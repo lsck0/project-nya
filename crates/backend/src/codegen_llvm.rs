@@ -46,8 +46,8 @@ use sharing::{PartSharing, SymbolLinkage, parts_share};
 use crate::c_import::{CSignatureTable, ModuleSignatures, c_abi_error};
 use crate::ir::opcode::{AtomicOperation, MemoryOrdering, Opcode, TrapKind};
 use crate::ir::{
-    Class, Edge, Instruction, IrFunction, Layout, Module, SymbolIndex, SymbolKind, Type, Value, VerifyError,
-    YIELD_SYMBOL, module_verify,
+    Class, Data, DataRelocation, Edge, Instruction, IrFunction, Layout, Module, SymbolIndex, SymbolKind, Type, Value,
+    VerifyError, YIELD_SYMBOL, module_verify,
 };
 pub use crate::trap_report::REPORT_OBJECT;
 use crate::trap_report::{HANDLER_FUNCTIONS, TrapPlace, TrapReport, Traps};
@@ -1003,6 +1003,8 @@ struct PartWriter<'part, 'writer, 'context> {
     functions: BTreeMap<&'part [u8], FunctionId>,
     /// Each string literal's global by its bytes, so equal literals share one copy.
     texts: BTreeMap<&'part [u8], GlobalId>,
+    /// Each block of data's global by its symbol.
+    data: BTreeMap<SymbolIndex, GlobalId>,
     /// The module's own fused multiply-add of `f32` and of `f64`, where the target has none.
     multiply_adds: BTreeMap<Class, FunctionId>,
     traps: Traps<'part>,
@@ -1026,6 +1028,7 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
             optimization: options.optimization,
             functions: BTreeMap::new(),
             texts: BTreeMap::new(),
+            data: BTreeMap::new(),
             multiply_adds: BTreeMap::new(),
             traps: Traps::new(options.target.architecture()?, report),
         })
@@ -1229,11 +1232,61 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         self.writer.tail_call(callee, &arguments)
     }
 
-    /// The address a relocation names: a string literal's global, its zero byte after its count, R-106, or a function,
-    /// declared once by name with its definition's signature or, when the file module defines none, that of the
-    /// module's first call of it. Each C call states its own type again, which is all native code reads, but
-    /// WebAssembly types the function itself, so there a function whose address no call of the module types, or that a
-    /// C call types unlike another or unlike the module's own definition, is refused.
+    /// The global of a block of data. The globals of the blocks it points into are written before it, without recursion
+    /// since their chain has any length.
+    fn data_global(&mut self, symbol: SymbolIndex) -> Result<GlobalId, NativeError> {
+        let mut waiting = vec![symbol];
+        while let Some(&block) = waiting.last() {
+            if self.data.contains_key(&block) {
+                waiting.pop();
+                continue;
+            }
+            let data = self.data_block(block)?;
+            let count_before = waiting.len();
+            for relocation in data.relocations() {
+                let Some(target) = relocation.symbol else { continue };
+                let is_block = self.module.symbols.data(target).is_some();
+                if is_block && !self.data.contains_key(&target) {
+                    waiting.push(target);
+                }
+            }
+            if waiting.len() == count_before {
+                let global = self.data_global_write(data)?;
+                self.data.insert(block, global);
+            }
+        }
+        Ok(self.data[&symbol])
+    }
+
+    fn data_block(&self, symbol: SymbolIndex) -> Result<Data<'part>, NativeError> {
+        self.module.symbols.data(symbol).ok_or_else(|| invalid("a block of data without its record"))
+    }
+
+    /// Writes the global of a block whose targets have theirs.
+    fn data_global_write(&mut self, data: Data<'part>) -> Result<GlobalId, NativeError> {
+        let mut relocations = Vec::new();
+        for relocation in data.relocations() {
+            relocations.push((relocation.offset, self.data_address(relocation)?));
+        }
+        let global = self.writer.constant_global(data.bytes, &relocations, data.align)?;
+        self.writer.global_share(global, &data.symbol_name())?;
+        Ok(global)
+    }
+
+    /// The address a block's relocation holds.
+    fn data_address(&mut self, relocation: DataRelocation) -> Result<Address, NativeError> {
+        let Some(target) = relocation.symbol else { return Ok(Address::Within(None, relocation.addend)) };
+        match self.data.get(&target) {
+            Some(&global) => Ok(Address::Within(Some(global), relocation.addend)),
+            None => self.symbol_address(target),
+        }
+    }
+
+    /// The address a relocation names: a string literal's global, its zero byte after its count, R-106, a block of
+    /// data's, or a function, declared once by name with its definition's signature or, when the file module defines
+    /// none, that of the module's first call of it. Each C call states its own type again, which is all native code
+    /// reads, but WebAssembly types the function itself, so there a function whose address no call of the module types,
+    /// or that a C call types unlike another or unlike the module's own definition, is refused.
     fn symbol_address(&mut self, symbol: SymbolIndex) -> Result<Address, NativeError> {
         let entry = self.module.symbols.get(symbol).ok_or_else(|| invalid("a relocation out of range"))?;
         let bytes = self.module.symbols.symbol_bytes(entry);
@@ -1249,6 +1302,7 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
                 self.texts.insert(bytes, global);
                 Ok(Address::Global(global))
             }
+            SymbolKind::Data => self.data_global(symbol).map(Address::Global),
             SymbolKind::CFunction => {
                 let prototypes = &self.ordered.c_prototypes;
                 let prototype = self.import_signature(prototypes, bytes)?;

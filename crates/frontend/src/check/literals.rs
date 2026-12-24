@@ -8,9 +8,9 @@ use super::names::Scope;
 use super::operators::has_literal_hook;
 use super::patterns::variant_index;
 use super::values::is_cyclic;
-use super::{BodyChecker, CheckedBody, Expression, FieldSignature, SITE_NONE, SignatureKind, Type, TypeKey, View};
+use super::{BodyChecker, CheckedBody, Expression, FieldSignature, SignatureKind, Type, TypeKey, View};
 use crate::database::{
-    self as queries, Declaration, DeclarationKind, declaration_file_id, declaration_name, name_text,
+    self as queries, Declaration, DeclarationKind, Instance, declaration_file_id, declaration_name, name_text,
 };
 use crate::diagnostic::{Applicability, Code, Diagnostic, Span};
 use crate::expand;
@@ -45,6 +45,8 @@ pub(super) enum DefaultCheck {
 pub(super) struct OpenDefault<'around> {
     declaration: Declaration,
     field: NameId,
+    /// The function or constant whose body takes the default, or the struct itself where it checks its own.
+    holder: Instance,
     /// Whether the struct is generic, so that only the literals that take its defaults report them.
     generic: bool,
     /// The default around it, and where that one takes this one.
@@ -158,6 +160,21 @@ impl BodyChecker<'_> {
         found.next().is_none().then(|| declaration_name(self.db, only.declaration).to_owned())
     }
 
+    /// Whether a literal of a slice type lists elements, R-280, and gives no fields: `.{ first, second }` does unless
+    /// both are names of fields, as in `.{ start, count }`.
+    fn is_slice_list(&self, written: Type, fields: &[FieldSignature], items: &[Item]) -> bool {
+        let Some((declaration, _)) = written.as_declared(self.db) else { return false };
+        if queries::language_items(self.db).slice != Some(declaration) || items.iter().any(|item| item.name.is_some()) {
+            return false;
+        }
+        let is_field = |item: &Item| {
+            let Some(key) = self.item_key(item) else { return false };
+            let name = self.view.token_text(key);
+            fields.iter().any(|field| name_text(self.db, field.name) == name)
+        };
+        !items.iter().all(is_field)
+    }
+
     /// The field an item names, `x` for the bare `x` too, R-102; `None` for a positional value.
     pub(super) fn item_key(&self, item: &Item) -> Option<NodeIndex> {
         let bare = || self.node_named(item.value).filter(|&node| self.view.kind(node) == NodeKind::Identifier);
@@ -229,7 +246,7 @@ impl BodyChecker<'_> {
             && let Some((declaration, arguments)) = written.as_declared(self.db)
         {
             let language_items = queries::language_items(self.db);
-            if language_items.string == Some(declaration) {
+            if [language_items.string, language_items.slice].contains(&Some(declaration)) {
                 return self.default_value(node, written);
             }
             if language_items.option == Some(declaration)
@@ -253,14 +270,10 @@ impl BodyChecker<'_> {
             }
             return self.error_expression();
         };
+        if self.is_slice_list(written, &fields, &items) {
+            return self.slice_list_check(node, &items, written);
+        }
         if let Some(position) = items.iter().position(|item| self.item_key(item).is_none()) {
-            if written.as_declared(self.db).map(|(named, _)| named) == queries::language_items(self.db).slice {
-                // A list for a slice is a constant in read-only data, R-280, R-070.
-                for item in items {
-                    self.fold_check(item.value, Some(Type::ERROR));
-                }
-                return self.value_waits("P3");
-            }
             let names: Vec<String> =
                 fields.iter().map(|field| format!("{} = ...", name_text(self.db, field.name))).collect();
             let message = format!("`{}` is a struct, whose literal names its fields", self.name(written));
@@ -372,7 +385,13 @@ impl BodyChecker<'_> {
 
     /// The values of the list `literal` as the elements of `storage` in order, whose count they are; `named` is the
     /// type a message calls it by.
-    fn elements_check(&mut self, literal: NodeIndex, items: &[Item], storage: Type, named: Type) -> Option<u32> {
+    pub(super) fn elements_check(
+        &mut self,
+        literal: NodeIndex,
+        items: &[Item],
+        storage: Type,
+        named: Type,
+    ) -> Option<u32> {
         let TypeKey::Storage { element, count } = *storage.key(self.db) else { panic!("a list fills a storage") };
         let count = count.as_value(self.db).unwrap_or(0);
         if element.as_scalar().is_some() && (items.len() as u64) < count {
@@ -511,8 +530,10 @@ impl BodyChecker<'_> {
         }
         let arguments = &arguments.to_vec(self.db);
         let around = self.default_open.map(|open| (open, takes));
-        let open = OpenDefault { declaration, field: field.name, generic: !arguments.is_empty(), around };
-        let start = self.body.expressions.len();
+        let open =
+            OpenDefault { declaration, field: field.name, holder: self.holder, generic: !arguments.is_empty(), around };
+        let expressions_before = self.body.expressions.len();
+        let list_constants_before = self.body.list_constants.len();
         let held = self.body.rows_held();
         let body = std::mem::take(&mut self.body);
         let (body, checked, unreached) = default_check(self.db, &open, arguments, field, body);
@@ -521,9 +542,7 @@ impl BodyChecker<'_> {
         self.rows_extra = self.rows_extra.with(self.body.rows_held(), 1).with(held, -1);
         self.unreached.extend(unreached);
         let site = self.view.start(literal);
-        for row in self.body.sites[start..].iter_mut().filter(|row| **row != SITE_NONE) {
-            *row = site;
-        }
+        self.body.sites_replace(expressions_before, list_constants_before, site);
         match checked {
             DefaultCheck::Checked(value) => value,
             DefaultCheck::Failed(failed) => {
@@ -758,7 +777,8 @@ pub(super) fn default_check(
     for (index, &callee) in body.callees.iter().enumerate() {
         callee_indices.insert(queries::instance_index(callee), index as u32);
     }
-    let mut checker = BodyChecker::new(db, Scope::around(db, declaration), view, &folded, Type::ERROR, Seen::NOTHING);
+    let scope = Scope::around(db, declaration);
+    let mut checker = BodyChecker::new(db, open.holder, scope, view, &folded, Type::ERROR, Seen::NOTHING);
     checker.parameters.clone_from(&queries::type_parameters(db, declaration).parameters);
     checker.arguments = arguments.to_vec();
     checker.body = body;
@@ -790,7 +810,8 @@ pub(super) fn defaults_check(db: super::Db<'_>, declaration: Declaration) -> Che
         return found;
     }
     for field in fields.iter().filter(|field| field.has_default) {
-        let open = OpenDefault { declaration, field: field.name, generic: false, around: None };
+        let holder = Instance::of(db, declaration);
+        let open = OpenDefault { declaration, field: field.name, holder, generic: false, around: None };
         let (body, checked, _) = default_check(db, &open, &[], field, CheckedBody::default());
         found.waits_for = found.waits_for.or(body.waits_for);
         match checked {

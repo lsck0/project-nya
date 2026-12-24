@@ -158,6 +158,18 @@ log = ["lsp.message", "lsp.program", "lsp.program_files"]
 counters = ["lsp.messages", "lsp.bytes", "lsp.publishes", "lsp.diagnostics", "lsp.cache_hits", "lsp.tree_bytes_peak"]
 dump = "language_server"
 
+[stage.constants]
+sources = ["crates/frontend/src/constant.rs", "crates/frontend/src/constant_order.rs"]
+bench = "compile_frontend::constants"
+gate = "compile_frontend::constants"
+instructions = 52391010
+fuzz = "serialize_constant"
+tests = { unit = "crates/frontend/src/constant.rs", property = "tests/fuzz/targets.rs::r290_constant_serializer_round_trips_byte_equal_across_thread_counts", simulation = "tests/simulation/main.rs::check_schedules" }
+probes = ["constant_body", "constant_value", "constant_data", "constants_failed", "file_constants_failed"]
+log = ["interpret"]
+counters = ["check.constants", "interpret.constants", "interpret.constant_bytes"]
+dump = "check"
+
 [stage.harness]
 infrastructure = true
 sources = ["crates/harness/src/**"]
@@ -225,7 +237,7 @@ paths = ["crates/frontend/src/expand.rs"]
 [component.interpreter]         # Line budgets: compile time interpreter, reflection, macros, message loop
 lines = 16000
 paths = ["crates/frontend/src/interpret.rs", "crates/frontend/src/interpret/**", "crates/frontend/src/constant.rs",
-         "crates/frontend/src/meta.rs", "crates/frontend/src/build_loop.rs"]
+         "crates/frontend/src/constant_order.rs", "crates/frontend/src/meta.rs", "crates/frontend/src/build_loop.rs"]
 [component.queries]             # Line budgets: incremental queries, scheduler, on-disk cache
 lines = 3500
 paths = ["crates/frontend/src/database.rs", "crates/frontend/src/query.rs", "crates/frontend/src/schedule.rs",

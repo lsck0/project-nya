@@ -16,18 +16,20 @@ use harness::intern::NameId;
 use harness::log::Level;
 
 use crate::check::{Db, Members, Type, TypeKey, members_of};
-use crate::database::{Database, Instance, SourceFile, declaration_name, instance_index, name_text};
-use crate::diagnostic::{Code as DiagnosticCode, Diagnostic, FileId, Span};
+use crate::database::{Instance, declaration_name, instance_index};
 use crate::lang::{Scalar, TrapKind};
-use crate::layout::{LayoutKind, type_layout};
 
 mod bytecode;
+mod interning;
 mod memory;
+mod report;
 mod scalar;
 
 pub use bytecode::{Bytecode, Instruction, Opcode, bytecode_build};
+pub use interning::value_intern;
 use memory::{Arena, FRAME_COST, Frame, REGISTER_COST, Register};
 pub use memory::{Class, Object, Pointer, Value};
+pub use report::{FileDiagnostic, cycle_diagnostic, failure_diagnostic};
 use scalar::{integer_operate, lane_index, operate};
 
 // ------------------------------------------------------------------------------------------------- what a run gives
@@ -58,15 +60,21 @@ pub enum Cause {
     Exceeded(Budget),
     /// It called this function, which cannot run while compiling, R-077.
     Unreachable(Instance),
-    /// Its value points into storage that ended, R-290.
-    Dangling,
-    /// It called a function in error. The report is the function's own diagnostics, R-380, or the form of a later phase
-    /// that `Database::file_check` gives beside them: a name only a pattern over a value binds, P6's, leaves its
+    /// Its value points into storage that ended, or, a constant's, at this path into such or to none, R-290.
+    Dangling(Option<NameId>),
+    /// Its value, a constant's, reaches a `*mut` at this path, R-290.
+    Writable(NameId),
+    /// It called this function or read this constant. The report is its own diagnostics, R-380, or the form of a later
+    /// phase that `Database::file_check` gives beside them: a name only a pattern over a value binds, P6's, leaves its
     /// readers in error.
-    Broken,
+    Broken(Instance),
     /// It called a function whose body holds what only this phase checks: no error of the program, which the driver
     /// refuses with `Database::phase_awaited` once it has no other, R-380.
     Awaits(&'static str),
+    /// It is a constant's that needs itself, R-198, whatever its other constants' are.
+    NeedsItself,
+    /// It read this constant, which has no value yet: no end, `ConstantRun` goes on from there.
+    Unevaluated(Instance),
 }
 
 /// A call or an operation being run: the byte of the declaration's copy it is at, and how many frames were there.
@@ -100,19 +108,23 @@ pub struct Evaluation {
 
 // ------------------------------------------------------------------------------------------------------ the program
 
-/// What a function is to the interpreter.
+/// What a function or a constant a body names is to the interpreter.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Code {
     Bytecode(Arc<Bytecode>),
+    /// A constant's value, from an evaluation of its own, R-070.
+    Constant(Arc<Evaluation>),
     /// A C function, which cannot run while compiling, R-077.
     Foreign,
-    /// A declaration in error, `Cause::Broken`.
+    /// A function in error, or a constant without a value, `Cause::Broken`.
     Broken,
     /// A function whose body waits for this phase, `CheckedBody::waits_for`.
     Awaits(&'static str),
+    /// A constant whose value is to be evaluated first, given only to a `ConstantRun`.
+    Unevaluated,
 }
 
-/// Where an evaluation finds the functions it calls, asked once each.
+/// Where an evaluation finds the functions it calls and the constants it reads, asked once each.
 pub trait Functions {
     fn code(&self, instance: Instance) -> Code;
 }
@@ -125,7 +137,7 @@ struct Loaded {
     links: u32,
     /// The first of `Interpreter::texts` that is its constants'.
     texts: u32,
-    /// Its address, once it is taken.
+    /// Its address, a constant's storage, once it is taken.
     address: Option<Register>,
     memo: Memo,
 }
@@ -207,31 +219,84 @@ pub fn evaluate(
 ) -> Evaluation {
     let _span = harness::probe!("interpret");
     harness::log!(Level::Debug, "interpret", text = declaration_name(db, instance.declaration(db)));
-    let mut interpreter = Interpreter {
-        db,
-        functions,
-        limits,
-        loaded: Vec::new(),
-        indices: BTreeMap::new(),
-        links: Vec::new(),
-        texts: Vec::new(),
-        arena: Arena::new(limits.bytes),
-        steps: 0,
-        stop: 0,
-        frames_peak: 0,
-        remembered: 0,
-        memo_hits: 0,
-        failed_lane: None,
-    };
-    let result = interpreter.evaluation(instance, arguments);
-    let bytes = interpreter.arena.live_max + interpreter.arena.interned;
-    let outcome =
-        result.map_err(|cause| Failure { cause, calls: interpreter.call_sites(), lane: interpreter.failed_lane });
-    harness::counter!("interpret.steps", interpreter.steps);
-    harness::counter!("interpret.bytes_peak", bytes);
-    harness::counter!("interpret.frames_peak", interpreter.frames_peak);
-    harness::counter!("interpret.memo_hits", interpreter.memo_hits);
-    Evaluation { outcome, steps: interpreter.steps, bytes }
+    let mut interpreter = Interpreter::new(db, functions, limits);
+    let function = interpreter.load(instance);
+    let outcome = interpreter.call_run(function, arguments);
+    interpreter.evaluation(outcome)
+}
+
+/// The evaluation of a constant, R-070, which can be suspended at each read of another constant and go on later.
+pub struct ConstantRun<'run> {
+    interpreter: Interpreter<'run>,
+    constant: Instance,
+    /// The constant's body in `Interpreter::loaded`, under no instance: no call of the evaluation reaches it.
+    body: u32,
+    written: Type,
+    has_begun: bool,
+}
+
+/// How far a constant's evaluation came.
+pub enum Progress {
+    Ended(Evaluation),
+    /// It read a constant that was `Code::Unevaluated`.
+    Suspended(Need),
+}
+
+/// That a constant's evaluation read another constant without a value, and the calls it was in.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Need {
+    pub constant: Instance,
+    pub needed: Instance,
+    pub calls: Vec<CallSite>,
+}
+
+impl<'run> ConstantRun<'run> {
+    /// `code` is that of the constant's body, `written` the constant's type.
+    pub fn new(
+        db: Db<'run>,
+        functions: &'run dyn Functions,
+        constant: Instance,
+        code: Code,
+        written: Type,
+        limits: Limits,
+    ) -> Self {
+        harness::log!(Level::Debug, "interpret", text = declaration_name(db, constant.declaration(db)));
+        let mut interpreter = Interpreter::new(db, functions, limits);
+        let body = interpreter.load_code(constant, code);
+        Self { interpreter, constant, body, written, has_begun: false }
+    }
+
+    /// Runs until the evaluation ends or reads a constant that is not evaluated yet.
+    pub fn advance(&mut self) -> Progress {
+        let _span = harness::probe!("interpret");
+        let outcome = self.value();
+        if let Err(Cause::Unevaluated(needed)) = outcome {
+            let calls = self.interpreter.call_sites();
+            return Progress::Suspended(Need { constant: self.constant, needed, calls });
+        }
+        Progress::Ended(self.interpreter.evaluation(outcome))
+    }
+
+    /// The constant's value as it is interned, R-290.
+    fn value(&mut self) -> Result<Value, Cause> {
+        if !self.has_begun {
+            self.has_begun = true;
+            self.interpreter.call_begin(self.body, &Value::of_bytes(&[]))?;
+        }
+        self.interpreter.run()?;
+        // It may point into storage that ended, which `value_intern` reports with its path.
+        let value = self.interpreter.call_result(self.body, true)?;
+        value_intern(self.interpreter.db, self.written, value)
+    }
+
+    /// Gives the constant the evaluation is suspended at its value, `Code::Constant`, or none, `Code::Broken`; the read
+    /// runs again.
+    pub fn needed_give(&mut self, needed: Instance, code: Code) {
+        let function = self.interpreter.load(needed);
+        self.interpreter.loaded[function as usize].code = code;
+        let frame = self.interpreter.arena.frames.last_mut().expect("a read stands in a call");
+        frame.cursor -= 1;
+    }
 }
 
 /// The offset of each of a call's arguments in the value holding them all, and that value's size.
@@ -268,9 +333,45 @@ pub fn arguments_join(bytecode: &Bytecode, arguments: &[Vec<Option<u8>>]) -> Opt
     Some(Value::new(vec![object]))
 }
 
-impl Interpreter<'_> {
-    fn evaluation(&mut self, instance: Instance, arguments: &Value) -> Result<Value, Cause> {
-        let function = self.load(instance);
+impl<'run> Interpreter<'run> {
+    fn new(db: Db<'run>, functions: &'run dyn Functions, limits: Limits) -> Self {
+        Self {
+            db,
+            functions,
+            limits,
+            loaded: Vec::new(),
+            indices: BTreeMap::new(),
+            links: Vec::new(),
+            texts: Vec::new(),
+            arena: Arena::new(limits.bytes),
+            steps: 0,
+            stop: 0,
+            frames_peak: 0,
+            remembered: 0,
+            memo_hits: 0,
+            failed_lane: None,
+        }
+    }
+
+    /// The evaluation that ended with an outcome, and its counters.
+    fn evaluation(&self, outcome: Result<Value, Cause>) -> Evaluation {
+        let bytes = self.arena.live_max + self.arena.interned;
+        harness::counter!("interpret.steps", self.steps);
+        harness::counter!("interpret.bytes_peak", bytes);
+        harness::counter!("interpret.frames_peak", self.frames_peak);
+        harness::counter!("interpret.memo_hits", self.memo_hits);
+        let outcome = outcome.map_err(|cause| Failure { cause, calls: self.call_sites(), lane: self.failed_lane });
+        Evaluation { outcome, steps: self.steps, bytes }
+    }
+
+    fn call_run(&mut self, function: u32, arguments: &Value) -> Result<Value, Cause> {
+        self.call_begin(function, arguments)?;
+        self.run()?;
+        self.call_result(function, false)
+    }
+
+    /// Lays the arguments of the evaluation's own call into its window and begins the call.
+    fn call_begin(&mut self, function: u32, arguments: &Value) -> Result<(), Cause> {
         let bytecode = self.bytecode(function)?;
         let (offsets, size) = arguments_place(&bytecode.parameters);
         assert_eq!(arguments.bytes().len() as u64, size, "the arguments are laid out as the parameters");
@@ -279,7 +380,7 @@ impl Interpreter<'_> {
             self.arena.registers[bytecode::RESULT as usize] = self.arena.allocate(size)?;
         }
         // A parameter without bytes reads nothing of the value.
-        let root = if size > 0 { self.value_write(arguments)? } else { Register::default() };
+        let root = if size > 0 { self.value_write(arguments, false)? } else { Register::default() };
         for (index, (&class, offset)) in bytecode.parameters.iter().zip(offsets).enumerate() {
             self.arena.registers[index + 1] = match class {
                 Class::Nothing => continue,
@@ -294,26 +395,29 @@ impl Interpreter<'_> {
                 }
             };
         }
-        self.call(function, 0)?;
-        self.run()?;
-        let result = (bytecode.result, self.arena.registers[bytecode::RESULT as usize]);
-        let value = self.value_read(&[result], u64::MAX)?;
+        self.call(function, 0)
+    }
+
+    /// What the evaluation's own call returned; `ended` lets it point into storage that ended, as `Arena::value_read`.
+    fn call_result(&self, function: u32, ended: bool) -> Result<Value, Cause> {
+        let result = (self.bytecode(function)?.result, self.arena.registers[bytecode::RESULT as usize]);
+        let value = self.value_read(&[result], u64::MAX, ended)?;
         Ok(value.expect("a value of any size is read"))
     }
 
-    /// Writes a value into the arena, loading the functions it names.
-    fn value_write(&mut self, value: &Value) -> Result<Register, Cause> {
+    /// Writes a value into the arena, `shared` by every call or not, loading the functions it names.
+    fn value_write(&mut self, value: &Value, shared: bool) -> Result<Register, Cause> {
         let mut addresses = Vec::new();
         for instance in value.objects().iter().filter_map(|object| object.function) {
             let function = self.load(instance);
             addresses.push(self.address_of(function)?);
         }
         let mut addresses = addresses.into_iter();
-        self.arena.value_write(value, || addresses.next().expect("one address per function of the value"))
+        self.arena.value_write(value, shared, || addresses.next().expect("one address per function of the value"))
     }
 
-    fn value_read(&self, parts: &[(Class, Register)], bytes_max: u64) -> Result<Option<Value>, Cause> {
-        self.arena.value_read(parts, bytes_max, |function| self.loaded[function as usize].instance)
+    fn value_read(&self, parts: &[(Class, Register)], bytes_max: u64, ended: bool) -> Result<Option<Value>, Cause> {
+        self.arena.value_read(parts, bytes_max, ended, |function| self.loaded[function as usize].instance)
     }
 
     // --------------------------------------------------------------------------------------------------- functions
@@ -324,7 +428,12 @@ impl Interpreter<'_> {
         if let Some(&function) = self.indices.get(&index) {
             return function;
         }
-        let code = self.functions.code(instance);
+        let function = self.load_code(instance, self.functions.code(instance));
+        self.indices.insert(index, function);
+        function
+    }
+
+    fn load_code(&mut self, instance: Instance, code: Code) -> u32 {
         let (links, texts) = (self.links.len() as u32, self.texts.len() as u32);
         if let Code::Bytecode(bytecode) = &code {
             self.links.resize(self.links.len() + bytecode.callees.len(), LINK_NONE);
@@ -332,7 +441,6 @@ impl Interpreter<'_> {
         }
         let function = self.loaded.len() as u32;
         self.loaded.push(Loaded { instance, code, links, texts, address: None, memo: Memo::default() });
-        self.indices.insert(index, function);
         function
     }
 
@@ -342,7 +450,8 @@ impl Interpreter<'_> {
         match &loaded.code {
             Code::Bytecode(bytecode) => Ok(Arc::clone(bytecode)),
             Code::Foreign => Err(Cause::Unreachable(loaded.instance)),
-            Code::Broken => Err(Cause::Broken),
+            Code::Constant(_) | Code::Unevaluated => panic!("a constant is read, never called"),
+            Code::Broken => Err(Cause::Broken(loaded.instance)),
             Code::Awaits(phase) => Err(Cause::Awaits(phase)),
         }
     }
@@ -356,11 +465,23 @@ impl Interpreter<'_> {
         self.links[slot]
     }
 
+    /// The address of a function, or of a constant's storage, one for the whole evaluation.
     fn address_of(&mut self, function: u32) -> Result<Register, Cause> {
         if let Some(address) = self.loaded[function as usize].address {
             return Ok(address);
         }
-        let address = self.arena.allocate_function(function)?;
+        let loaded = &self.loaded[function as usize];
+        let address = match &loaded.code {
+            Code::Constant(evaluated) => {
+                let evaluated = Arc::clone(evaluated);
+                let value = evaluated.outcome.as_ref().expect("a constant without a value is `Broken`");
+                self.value_write(value, true)?
+            }
+            Code::Broken => return Err(Cause::Broken(loaded.instance)),
+            Code::Unevaluated => return Err(Cause::Unevaluated(loaded.instance)),
+            Code::Awaits(phase) => return Err(Cause::Awaits(phase)),
+            Code::Bytecode(_) | Code::Foreign => self.arena.allocate_function(function)?,
+        };
         self.loaded[function as usize].address = Some(address);
         Ok(address)
     }
@@ -470,7 +591,7 @@ impl Interpreter<'_> {
         let registers = &self.arena.registers[first..first + bytecode.parameters.len()];
         let parts: Vec<(Class, Register)> =
             bytecode.parameters.iter().copied().zip(registers.iter().copied()).collect();
-        let value = self.value_read(&parts, MEMO_BYTES_MAX).ok()??;
+        let value = self.value_read(&parts, MEMO_BYTES_MAX, false).ok()??;
         // The key never leaves this evaluation, so a function's place in the program names it.
         Some(value.encode(|function| instance_index(function).to_string()))
     }
@@ -515,7 +636,7 @@ impl Interpreter<'_> {
         }
         let result = (bytecode.result, self.arena.registers[frame.window as usize]);
         let key = self.arguments_key(bytecode, frame.window);
-        let found = key.zip(self.value_read(&[result], MEMO_BYTES_MAX).ok().flatten());
+        let found = key.zip(self.value_read(&[result], MEMO_BYTES_MAX, false).ok().flatten());
         let bytes = self.arena.peak - frame.live;
         let memo = &mut self.loaded[frame.function as usize].memo;
         match found {
@@ -753,7 +874,7 @@ impl Interpreter<'_> {
             let at = (frame.cursor as usize).saturating_sub(1);
             let site = match &loaded.code {
                 Code::Bytecode(bytecode) => bytecode.sites.get(at).copied().unwrap_or(0),
-                Code::Foreign | Code::Broken | Code::Awaits(_) => 0,
+                Code::Constant(_) | Code::Foreign | Code::Broken | Code::Awaits(_) | Code::Unevaluated => 0,
             };
             match known.get(&(frame.function, site)) {
                 Some(&index) => calls[index].count += 1,
@@ -788,14 +909,18 @@ fn size_of_constant(bits: u128) -> u64 {
 
 // ------------------------------------------------------------------------------------------------------------ types
 
+/// The declared types `type_reaches` walks before it takes what it looks for as found.
+const TYPES_WALKED_MAX: usize = 1024;
+
 /// Whether `found` holds of a type or of one a value of it holds or points to; a function type's own types are no
-/// part of its value.
+/// part of its value. A generic type that points to a larger instance of itself reaches types without end, so past
+/// `TYPES_WALKED_MAX` of them the answer is yes, which costs time and never a wrong value.
 fn type_reaches(db: Db<'_>, written: Type, found: impl Fn(&TypeKey) -> bool) -> bool {
     let mut walked = BTreeSet::new();
     let mut stack = vec![written];
     while let Some(written) = stack.pop() {
         let key = written.key(db);
-        if found(key) {
+        if found(key) || walked.len() > TYPES_WALKED_MAX {
             return true;
         }
         match *key {
@@ -816,194 +941,4 @@ fn type_reaches(db: Db<'_>, written: Type, found: impl Fn(&TypeKey) -> bool) -> 
         }
     }
     false
-}
-
-/// A step of the interning walk: into a field, a variant's payload or an element, or through a pointer.
-#[derive(Clone, Copy)]
-enum PathStep {
-    Name(NameId),
-    /// By its index, which the byte budget of an evaluation keeps far below 2 to the 32.
-    Element(u32),
-    Pointee,
-}
-
-const _: () = assert!(size_of::<(u32, PathStep)>() == 12);
-
-/// The path of the value itself.
-const PATH_ROOT: u32 = u32::MAX;
-
-fn path_text(db: Db<'_>, steps: &[(u32, PathStep)], mut last: u32) -> String {
-    let mut names = Vec::new();
-    while let Some(&(from, step)) = steps.get(last as usize) {
-        names.push(match step {
-            PathStep::Name(name) => format!(".{}", name_text(db, name)),
-            PathStep::Element(index) => format!("[{index}]"),
-            PathStep::Pointee => ".*".to_owned(),
-        });
-        last = from;
-    }
-    names.reverse();
-    names.concat()
-}
-
-/// The interning walk of R-290 over a constant's final value: the path of the first `*mut` it reaches, `.node.next` a
-/// field, `[3]` an element and `.*` what a pointer points to, or `None` when run time code may read it.
-pub fn writable_path(db: Db<'_>, written: Type, value: &Value) -> Option<String> {
-    // Each place is walked once as each type, however many pointers or fields without bytes lead to it.
-    let mut seen: BTreeMap<(u32, u64), Vec<Type>> = BTreeMap::new();
-    // The steps walked, each behind the one it follows, and the last of them that leads to each entry of the stack.
-    let mut steps: Vec<(u32, PathStep)> = Vec::new();
-    let mut stack = vec![(written, 0u32, 0u64, PATH_ROOT)];
-    let step = |steps: &mut Vec<(u32, PathStep)>, from: u32, step: PathStep| {
-        steps.push((from, step));
-        steps.len() as u32 - 1
-    };
-    while let Some((written, object, offset, path)) = stack.pop() {
-        let Some(held) = value.objects().get(object as usize) else { continue };
-        if !matches!(written.key(db), TypeKey::Scalar(_)) {
-            let known = seen.entry((object, offset)).or_default();
-            if known.contains(&written) {
-                continue;
-            }
-            known.push(written);
-        }
-        // A pointer may lie outside its storage, R-327, so what is past it is wrapped to and found nowhere.
-        match written.key(db) {
-            TypeKey::Pointer { mutable: true, .. } => return Some(path_text(db, &steps, path)),
-            TypeKey::Pointer { pointee, .. } => {
-                if let Ok(index) = held.pointers.binary_search_by_key(&offset, |pointer| pointer.offset) {
-                    let pointer = held.pointers[index];
-                    let path = step(&mut steps, path, PathStep::Pointee);
-                    stack.push((*pointee, pointer.object, pointer.target, path));
-                }
-            }
-            TypeKey::Storage { element, .. } => {
-                // Bits and whatever holds no pointer have nothing to walk into.
-                if !type_reaches(db, *element, |key| matches!(key, TypeKey::Pointer { .. })) {
-                    continue;
-                }
-                let stride = type_layout(db, *element).size;
-                let count = type_layout(db, written).size / stride;
-                // The first element is walked first.
-                for index in (0..count).rev() {
-                    let path = step(&mut steps, path, PathStep::Element(index as u32));
-                    stack.push((*element, object, offset.wrapping_add(index * stride), path));
-                }
-            }
-            TypeKey::Named(_) | TypeKey::Instance { .. } | TypeKey::Tuple(_) | TypeKey::Union(_) => {
-                let layout = type_layout(db, written);
-                match (members_of(db, written), &layout.kind) {
-                    (Members::Fields(fields), LayoutKind::Struct { offsets }) => {
-                        // The first field is walked first.
-                        for (field, at) in fields.iter().zip(offsets).rev() {
-                            let path = step(&mut steps, path, PathStep::Name(field.name));
-                            stack.push((field.field_type, object, offset.wrapping_add(*at), path));
-                        }
-                    }
-                    (Members::Variants(variants), LayoutKind::Union { tag, payload_offset }) => {
-                        let start = offset as usize;
-                        let end = start.wrapping_add(tag.bytes() as usize);
-                        let Some(bytes) = held.bytes.get(start..end).filter(|_| held.is_written(start, end)) else {
-                            continue;
-                        };
-                        let index = bytes.iter().rev().fold(0usize, |index, &byte| index << 8 | usize::from(byte));
-                        let Some(variant) = variants.get(index) else { continue };
-                        if let Some(payload) = variant.payload {
-                            let path = step(&mut steps, path, PathStep::Name(variant.name));
-                            stack.push((payload, object, offset.wrapping_add(*payload_offset), path));
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            _ => {}
-        }
-    }
-    None
-}
-
-// ------------------------------------------------------------------------------------------------------ diagnostics
-
-/// The diagnostic of a failed evaluation under the caller's code, and the file it is in: a trap at the innermost
-/// operation of the program's own files, a budget or a function that cannot run at the evaluation's own call, R-143,
-/// every other call site of that file a label and of another a note. `None` for a call of a function in error, which
-/// its own diagnostics report, R-380, or of one that waits for a later phase, `Cause::Awaits`.
-pub fn failure_diagnostic(
-    database: &Database,
-    evaluated: Instance,
-    failure: &Failure,
-    code: DiagnosticCode,
-) -> Option<(SourceFile, Diagnostic)> {
-    let name = |instance: Instance| declaration_name(database, instance.declaration(database));
-    let file_of = |instance: Instance| instance.declaration(database).file(database);
-    let calls = &failure.calls;
-    let last = calls.len().checked_sub(1);
-    let innermost = calls.iter().position(|call| !crate::check::file_is_std(database, file_of(call.instance))).or(last);
-    let mut names: Vec<&str> = Vec::new();
-    for call in calls {
-        if !names.contains(&name(call.instance)) {
-            names.push(name(call.instance));
-        }
-    }
-    let stack = match names.is_empty() {
-        true => format!("`{}`", name(evaluated)),
-        false => names.iter().map(|name| format!("`{name}`")).collect::<Vec<String>>().join(", called by "),
-    };
-    let (primary, message, label) = match failure.cause {
-        Cause::Trap(kind) => {
-            let kind = kind.name();
-            let lane = failure.lane.map_or(String::new(), |lane| format!(" at lane {lane}"));
-            let message = format!("compile time code traps with `{kind}`{lane} in {stack}");
-            (innermost, message, format!("traps with `{kind}`{lane}"))
-        }
-        Cause::Exceeded(budget) => {
-            let limit = match budget {
-                Budget::Steps => format!("{} steps", Limits::BUILD.steps),
-                Budget::Bytes => format!("{} bytes", Limits::BUILD.bytes),
-            };
-            let message = format!("compile time code passes the {limit} one evaluation may take, in {stack}");
-            (last, message, "never ends within them".to_owned())
-        }
-        Cause::Unreachable(function) => {
-            let function = name(function);
-            let message = format!("`{function}` cannot run at compile time, called by {stack}");
-            (last, message, format!("reaches `{function}`"))
-        }
-        Cause::Dangling => {
-            let message = format!("the value of {stack} points into storage that ended");
-            (last, message, "gives a pointer to storage that ended".to_owned())
-        }
-        Cause::Broken | Cause::Awaits(_) => return None,
-    };
-    let site = |call: &CallSite| {
-        let start = database.declaration_start(call.instance.declaration(database)).unwrap_or(0);
-        let length = database.declaration_syntax(call.instance.declaration(database)).map_or(0, |syntax| {
-            let tokens = &syntax.tree.tokens;
-            let index = tokens.starts.partition_point(|&start| start <= call.site).saturating_sub(1);
-            tokens.starts.get(index + 1).map_or(0, |&end| {
-                let text = syntax.source.get(call.site as usize..end as usize).unwrap_or_default();
-                text.trim_ascii_end().len() as u32
-            })
-        });
-        Span::new(FileId(0), start + call.site, start + call.site + length)
-    };
-    let Some(primary) = primary else {
-        let span = site(&CallSite { instance: evaluated, site: 0, count: 1 });
-        return Some((file_of(evaluated), Diagnostic::error(code, message).with_primary(span, label)));
-    };
-    let file = file_of(calls[primary].instance);
-    let mut diagnostic = Diagnostic::error(code, message).with_primary(site(&calls[primary]), label);
-    for (index, call) in calls.iter().enumerate().filter(|&(index, _)| index != primary) {
-        let times = if call.count > 1 { format!(" {} times", call.count) } else { String::new() };
-        let what = if index == 0 { "stops here" } else { "calls here" };
-        let text = format!("`{}` {what}{times}", name(call.instance));
-        if file_of(call.instance) == file {
-            diagnostic = diagnostic.with_secondary(site(call), text);
-        } else {
-            let path = database.path(file_of(call.instance)).display();
-            let text = format!("{text}, in {path}");
-            diagnostic = diagnostic.with_note(text);
-        }
-    }
-    Some((file, diagnostic))
 }

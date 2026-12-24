@@ -156,7 +156,9 @@ crates/
     check/union_conversions.rs  a value wrapped into the union its place wants, a union widened into another
     check/early_return.rs   the early return of `!` and `?`, and the success a function's end returns
     check/integers.rs       literals, integer types, conversions and operator chains
+    check/folding.rs        operators over untyped operands alone, folded on exact numbers, R-261
     check/literals.rs       struct, union and storage literals, field defaults and the `meta` primitives a body calls
+    check/slices.rs         a list where a slice is wanted, the constant without a name it is, R-280
     check/tuples.rs         tuples, R-213: the literal, `let` patterns and conversions part by part, R-279
     check/values.rs         a type's zero and default, and a value's bytes, R-117, R-331
     check/vectors.rs        vectors and matrices: their literals, lanes, swizzles and operators, R-045
@@ -168,12 +170,15 @@ crates/
     lang.rs                 language items: the `@lang` table, its checks and native implementations, R-401
     layout.rs               type layouts and niches, R-232, R-239, R-254
     constant.rs             constant values and their serialization into read-only data, R-070
+    constant_order.rs       the order the program's constants are evaluated in and their cycles, R-070, R-198
     interpret.rs            the compile time interpreter, a register bytecode from CheckedBody over a heap frame
                             stack, tiering up to ORC -O0, and its reference mode, every illegal behaviour checked,
                             R-070, R-345, R-349
     interpret/bytecode.rs   the register bytecode and its compiler
     interpret/scalar.rs     the arithmetic and conversions of one scalar, a fused multiply-add among them, R-042
     interpret/memory.rs     the arena: allocations, registers and frames, and values in canonical form, R-289
+    interpret/interning.rs  the walk that interns a constant's value, R-290
+    interpret/report.rs     the diagnostics of a failed evaluation and of constants that need themselves
     meta.rs                 reflection, constructed types and the meta primitives, R-160, R-243
     build_loop.rs           build.nl and its message loop, R-260
     diagnostic.rs           diagnostics and the own renderer over a per-file line index, R-140
@@ -8703,8 +8708,7 @@ confirmed it. Requirement ids point to where the rule lives now.
   `convert_truncate` and `convert_saturate` parse now, their public functions staying `std/convert`'s. The implicit
   widening of R-031 holds for every number type where a place wants the wider one; the operand join stays the
   resolver's. `Array` attaches its list hook in `std/core`, and until P5 runs hooks the checker fills the storage that
-  is the type's one field, the temporary `literal_hook_lists`. An operator over untyped operands alone folds, R-261,
-  which the constants bring: until then it waits for its phase. A `.{ ... }` or `.name` without an expected type is
+  is the type's one field, the temporary `literal_hook_lists`. An operator over untyped operands alone folds, R-261. A `.{ ... }` or `.name` without an expected type is
   `TypeUnstated`, and its fix names a type only when exactly one type of the file fits, `suggested`, since the writer
   may have meant another. Rejected: a fix writing a placeholder `T`, which does not compile, and treating a bare `.{ a,
   b }` for an array as its fields.
@@ -8854,6 +8858,55 @@ confirmed it. Requirement ids point to where the rule lives now.
   where the declaration as written has the same one: a missing `;` and a malformed literal leave a declaration whole, so
   it expands with them. Its trees must still agree. A call of a macro ends the run of a body as written, since the
   reference evaluator took it for a call of a function.
+- 2026-12-23, the evaluation of a constant, decided by the agent under the principles of R-070, R-080 (one answer cold
+  and warm), R-198 and R-290. Each constant is a top level evaluation with a budget of its own. A constant or a function
+  that reads another takes its value and is charged that value's bytes, once for each evaluation, and none of its steps:
+  otherwise a chain of constants would charge the first ones again at every link. A constant is needed where a read of
+  it runs, so one named only in a branch the evaluation does not take is no need and closes no cycle. An evaluation ends
+  at its first read of a constant without a value, so each constant leads to at most one other and the cycles do not
+  depend on which was asked first; the error's spans are those reads, each in the function that makes it. A constant
+  without a value has one report, `N0048` for a trap, a budget, an unreachable call or a pointer no constant keeps, and
+  what reads it has none of its own. No evaluation of the program's constants nests in another, so neither a chain's nor
+  a cycle's length is a depth of the thread's stack: the constants are ordered by the names their bodies hold, each
+  after those it may read, and where those names lead around in a circle an evaluation that reads a constant without a
+  value yet is suspended on the heap until that one ended, and a read of a suspended one is the cycle. Before any
+  evaluation the check finds the constants without a type that need each other's types, by the names of their values; a
+  field a literal names, a local and a constant of a block of the value are none of those names. A compile time
+  evaluation the checker itself asks for, as a named count will, still nests by the depth of its types. The interning
+  walk is the one place that writes a NaN as the canonical one, beside the operators that make one, so bytes written
+  through `meta.bytes_mut` stay as given for as long as the evaluation runs. It takes a pointer to storage that ended
+  and a `meta.dangling` alike as pointing to nothing, an error with its path but for an empty slice's `start`, R-277, or
+  a pointee without bytes. Rejected: a constant's body run as a call inside the evaluation that reads it (evaluated
+  again by each reader, and its steps would depend on who reads) and a search of the names a body holds for cycles,
+  which finds needs that never run.
+- 2026-12-23, what a fold of untyped numbers is, decided by the agent under the principles of R-261 (exact, one answer
+  whatever the place) and R-262 (one bound on what a literal may cost): a fold's result has a form as a literal has, for
+  the form says how a value becomes a float type. It is an integer when both operands are, a decimal float, which
+  rounds, as soon as one operand is a decimal float, and a hexadecimal float, exact or refused, when a hexadecimal one
+  meets another or an integer, so `1.0 / 3` rounds into `f32` and `0x1p-1 / 3` is an error there. R-262 bounds an
+  integer's bits and a float's magnitude; a fraction has a numerator and a denominator, each at most the 200,000 bits
+  the two bounds of a float's magnitude lie apart, and past that the fold is the error R-262 states. A fraction is
+  written in lowest terms while it is under 2,048 bits, so that an operator costs what a multiplication of its operands
+  does. A diagnostic writes such a value as a fraction, `7/2`. Rejected: a fold in 128 or 256 bits (`(1 << 200) >> 190`
+  is `1024` by R-261) and a form that follows the place (one constant would then round in one use and be refused in
+  another).
+- 2026-12-23, a constant's value in the program, decided by the agent under the principles of R-070 (read-only data) and
+  R-113: each allocation of the value is one global named by the hash of its bytes, its alignment and what it points
+  into, so equal data of one alignment is one copy in a module and one over all modules once linked, and a constant's
+  address is the address of its data. The alignment of an allocation that only a pointer reaches is not known to the
+  value yet, TODO.md, so its data may stand twice. Allocations that point into each other in a circle are one global,
+  since neither has a hash without the other's. A pointer outside its storage, legal to hold by R-327, is a relocation
+  whose signed distance leads before or past the global. Rejected: a global per constant named by its
+  declaration, which keeps a copy for each of two equal tables.
+- 2026-12-23, the constant a list makes where a slice is wanted, decided by the agent under the principles of R-280 (a
+  constant `Array` in read-only data) and R-070 (one evaluation for each constant): it is a declaration without a name
+  that its holder owns, the function or constant whose body the list stands in, one for each instance of a generic
+  holder. The holder's checked body keeps the elements' body, so an edit elsewhere in the holder leaves the constant's
+  value as it was. Its elements are any constant expression, calls among them; a local of the holder has no value in
+  it, which is the error R-280 states. A list for a `Slice(*mut T)` is an error too, since nothing writes a constant.
+  `.{ first, second }` is a list unless each bare name is a field of `Slice`, as in `.{ start, count }`. Rejected: the
+  elements folded inside the holder's evaluation (the interpreter would build the list anew at each call, and native
+  code would need a second path to read-only data).
 - 2026-12-24, the seeds of `cargo xtask fuzz-smoke`, decided by the agent under the principles of COMPILER_SPEC,
   Fuzzing, refining the entries on its seed corpora: the `.nl` files under `examples/` and `std/` alone, none of an
   `out/`, copied in the order of their paths under the target directory's `fuzz/seeds/<target>/` before each run, so

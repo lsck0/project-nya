@@ -38,6 +38,12 @@ pub struct Natural {
     limbs: Vec<u64>,
 }
 
+/// A whole quotient and what remains.
+struct Division {
+    quotient: Natural,
+    remainder: Natural,
+}
+
 impl Natural {
     pub fn from_limbs(mut limbs: Vec<u64>) -> Self {
         while limbs.last() == Some(&0) {
@@ -117,19 +123,6 @@ impl Natural {
         Self::from_limbs(limbs)
     }
 
-    /// Halves the number, its lowest bit dropped.
-    fn halve(&mut self) {
-        let mut carry = 0;
-        for limb in self.limbs.iter_mut().rev() {
-            let low = *limb & 1;
-            *limb = *limb >> 1 | carry << (u64::BITS - 1);
-            carry = low;
-        }
-        if self.limbs.last() == Some(&0) {
-            self.limbs.pop();
-        }
-    }
-
     /// Subtracts `other`, which is no larger.
     fn subtract(&mut self, other: &Self) {
         let mut borrow = false;
@@ -144,30 +137,105 @@ impl Natural {
         }
     }
 
-    /// The quotient by a nonzero `divisor` and the remainder, or `None` when the quotient passes 128 bits: one compare
-    /// and subtraction per bit of the quotient.
+    /// The quotient by a nonzero `divisor` and the remainder, one limb of the quotient after the other as on paper:
+    /// Knuth, The Art of Computer Programming, volume 2, 4.3.1, algorithm D. It costs what the multiplication of the
+    /// quotient and the divisor does.
+    fn divide_whole(&self, divisor: &Self) -> Division {
+        if self < divisor {
+            return Division { quotient: Self::default(), remainder: self.clone() };
+        }
+        if let &[divisor] = divisor.limbs.as_slice() {
+            return self.divide_by_limb(divisor);
+        }
+        // With the divisor's highest bit set, a limb of the quotient guessed from two limbs is at most two too large.
+        let shift = u64::from(divisor.limbs.last().map_or(0, |last| last.leading_zeros()));
+        let divisor = divisor.shift_left(shift).limbs;
+        let mut remainder = self.shift_left(shift).limbs;
+        remainder.push(0);
+        let quotient_limbs = remainder.len() - divisor.len();
+        let mut quotient = vec![0; quotient_limbs];
+        for position in (0..quotient_limbs).rev() {
+            let window = &mut remainder[position..=position + divisor.len()];
+            quotient[position] = quotient_limb_take(window, &divisor);
+        }
+        let remainder = Self::from_limbs(remainder).shift_right(shift);
+        Division { quotient: Self::from_limbs(quotient), remainder }
+    }
+
+    fn divide_by_limb(&self, divisor: u64) -> Division {
+        let mut quotient = self.limbs.clone();
+        let mut remainder = 0u64;
+        for limb in quotient.iter_mut().rev() {
+            let dividend = u128::from(remainder) << LIMB_BITS | u128::from(*limb);
+            *limb = (dividend / u128::from(divisor)) as u64;
+            remainder = (dividend % u128::from(divisor)) as u64;
+        }
+        Division { quotient: Self::from_limbs(quotient), remainder: Self::from_limbs(vec![remainder]) }
+    }
+
+    /// `divide_whole`, or `None` when the quotient passes 128 bits.
     fn divide(&self, divisor: &Self) -> Option<(u128, Self)> {
-        let excess = self.bit_length().saturating_sub(divisor.bit_length());
-        if excess > u64::from(u128::BITS) {
+        if self.bit_length().saturating_sub(divisor.bit_length()) > u64::from(u128::BITS) {
             return None;
         }
-        let mut remainder = self.clone();
-        let mut shifted = divisor.shift_left(excess);
-        let mut quotient = 0u128;
-        for step in 0..=excess {
-            if quotient >> (u128::BITS - 1) != 0 {
-                return None;
-            }
-            quotient <<= 1;
-            if remainder >= shifted {
-                remainder.subtract(&shifted);
-                quotient |= 1;
-            }
-            if step < excess {
-                shifted.halve();
-            }
+        let division = self.divide_whole(divisor);
+        Some((division.quotient.as_u128()?, division.remainder))
+    }
+}
+
+/// How often `divisor`, of two limbs or more and its highest bit set, goes into `window`, which has one limb more and
+/// holds less than 2 to the 64 times the divisor; the window keeps what remains.
+fn quotient_limb_take(window: &mut [u64], divisor: &[u64]) -> u64 {
+    let count = divisor.len();
+    let divisor_high = u128::from(divisor[count - 1]);
+    let divisor_next = u128::from(divisor[count - 2]);
+    let window_high = u128::from(window[count]) << LIMB_BITS | u128::from(window[count - 1]);
+    let window_next = u128::from(window[count - 2]);
+
+    let mut guess = window_high / divisor_high;
+    let mut left_over = window_high % divisor_high;
+    while guess > u128::from(u64::MAX) || guess * divisor_next > (left_over << LIMB_BITS | window_next) {
+        guess -= 1;
+        left_over += divisor_high;
+        if left_over > u128::from(u64::MAX) {
+            break;
         }
-        Some((quotient, remainder))
+    }
+
+    let mut guess = guess as u64;
+    let is_too_large = multiple_subtract(window, divisor, guess);
+    if is_too_large {
+        guess -= 1;
+        divisor_add_back(window, divisor);
+    }
+    guess
+}
+
+/// Subtracts `factor` times `divisor` from `window`; whether the difference is negative, `window` then 2 to its width
+/// more.
+fn multiple_subtract(window: &mut [u64], divisor: &[u64], factor: u64) -> bool {
+    let mut carry = 0u64;
+    let mut borrow = false;
+    for (index, limb) in window.iter_mut().enumerate() {
+        let divisor_limb = divisor.get(index).copied().unwrap_or(0);
+        let product = u128::from(divisor_limb) * u128::from(factor) + u128::from(carry);
+        carry = (product >> LIMB_BITS) as u64;
+        let (partial, first) = limb.overflowing_sub(product as u64);
+        let (difference, second) = partial.overflowing_sub(u64::from(borrow));
+        *limb = difference;
+        borrow = first || second;
+    }
+    borrow
+}
+
+/// Adds `divisor` to `window`, the carry past its last limb dropped, which undoes the borrow of a guess one too large.
+fn divisor_add_back(window: &mut [u64], divisor: &[u64]) {
+    let mut carry = false;
+    for (index, limb) in window.iter_mut().enumerate() {
+        let (partial, first) = limb.overflowing_add(divisor.get(index).copied().unwrap_or(0));
+        let (sum, second) = partial.overflowing_add(u64::from(carry));
+        *limb = sum;
+        carry = first || second;
     }
 }
 
@@ -278,8 +346,11 @@ fn digits_cut(digits: &[u8], count: usize) -> Cow<'_, [u8]> {
 
 impl Number {
     /// The value of a number token under a `-` when `negative`, R-262: an integer in base 10, 16, 8 or 2, a decimal
-    /// float or a hexadecimal one with its binary exponent.
+    /// float or a hexadecimal one with its binary exponent; or the fraction `text` wrote.
     pub fn parse(text: &[u8], negative: bool) -> Result<Self, NumberFault> {
+        if let Some(fraction) = Self::fraction_parse(text, negative) {
+            return fraction;
+        }
         if number_fault(text).is_some() {
             return Err(NumberFault::Malformed);
         }
@@ -465,8 +536,355 @@ impl Number {
     }
 }
 
+// ------------------------------------------------------------------------------------------------------------ folding
+
+/// Past this many bits a fraction is no longer reduced, so an operator's cost stays that of a multiplication.
+const REDUCED_BITS_MAX: u64 = 2_048;
+/// The most bits a fraction's numerator or denominator takes: what the two bounds of its magnitude lie apart.
+const FRACTION_BITS_MAX: u64 = 2 * EXPONENT_MAX;
+
+/// Why an operator over untyped numbers has no value, R-261.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum FoldFault {
+    DivisionByZero,
+    /// `%`, a shift or a bitwise operator with a float operand.
+    IntegersOnly,
+    NegativeShift,
+    /// The exact value passes the bound of its form, R-262.
+    PastBound(Form),
+}
+
+/// What an operator over untyped numbers gives.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum FoldValue {
+    Number(Number),
+    Boolean(bool),
+}
+
+/// The numerators of two fractions over one denominator.
+struct JoinedFractions {
+    left: Natural,
+    right: Natural,
+    denominator: Natural,
+}
+
+impl Natural {
+    fn of(value: u128) -> Self {
+        Self::from_limbs(vec![value as u64, (value >> LIMB_BITS) as u64])
+    }
+
+    /// The value when 128 bits hold it.
+    fn as_u128(&self) -> Option<u128> {
+        let value = || self.limbs.iter().rev().fold(0u128, |value, limb| value << LIMB_BITS | u128::from(*limb));
+        (self.limbs.len() <= 2).then(value)
+    }
+
+    fn add(&self, other: &Self) -> Self {
+        let (long, short) = if self.limbs.len() >= other.limbs.len() { (self, other) } else { (other, self) };
+        let mut limbs = long.limbs.clone();
+        let mut carry = false;
+        for (index, limb) in limbs.iter_mut().enumerate() {
+            let (partial, first) = limb.overflowing_add(short.limbs.get(index).copied().unwrap_or(0));
+            let (sum, second) = partial.overflowing_add(u64::from(carry));
+            *limb = sum;
+            carry = first || second;
+        }
+        limbs.push(u64::from(carry));
+        Self::from_limbs(limbs)
+    }
+
+    fn multiply(&self, other: &Self) -> Self {
+        let mut limbs = vec![0u64; self.limbs.len() + other.limbs.len()];
+        for (start, &factor) in self.limbs.iter().enumerate() {
+            let mut carry = 0u64;
+            for (index, &limb) in other.limbs.iter().enumerate() {
+                let slot = &mut limbs[start + index];
+                let wide = u128::from(factor) * u128::from(limb) + u128::from(*slot) + u128::from(carry);
+                *slot = wide as u64;
+                carry = (wide >> LIMB_BITS) as u64;
+            }
+            limbs[start + other.limbs.len()] = carry;
+        }
+        Self::from_limbs(limbs)
+    }
+
+    /// Divided by 2 to `bits`, what falls off dropped.
+    fn shift_right(&self, bits: u64) -> Self {
+        let whole = usize::try_from(bits / LIMB_BITS).unwrap_or(usize::MAX).min(self.limbs.len());
+        let shift = (bits % LIMB_BITS) as u32;
+        let mut limbs = self.limbs[whole..].to_vec();
+        if shift == 0 {
+            return Self::from_limbs(limbs);
+        }
+        for index in 0..limbs.len() {
+            let above = limbs.get(index + 1).map_or(0, |next| next << (u64::BITS - shift));
+            limbs[index] = limbs[index] >> shift | above;
+        }
+        Self::from_limbs(limbs)
+    }
+
+    /// The greatest common divisor of two numbers that are not both zero.
+    fn common_divisor(&self, other: &Self) -> Self {
+        let (mut left, mut right) = (self.clone(), other.clone());
+        while !right.is_zero() {
+            let remainder = left.divide_whole(&right).remainder;
+            left = std::mem::replace(&mut right, remainder);
+        }
+        left
+    }
+
+    /// The infinite two's complement of the number under its sign, in `width` limbs, more than its own.
+    fn complement(&self, negative: bool, width: usize) -> Vec<u64> {
+        let mut limbs = self.limbs.clone();
+        limbs.resize(width, 0);
+        if negative {
+            let mut carry = true;
+            for limb in &mut limbs {
+                (*limb, carry) = (!*limb).overflowing_add(u64::from(carry));
+            }
+        }
+        limbs
+    }
+}
+
+impl Number {
+    fn new(form: Form, negative: bool, numerator: Natural, denominator: Natural) -> Self {
+        let has_sign = form != Form::Integer || !numerator.is_zero();
+        Self { form, negative: negative && has_sign, numerator, denominator }
+    }
+
+    fn whole(negative: bool, magnitude: Natural) -> Self {
+        Self::new(Form::Integer, negative, magnitude, Natural::of(1))
+    }
+
+    pub fn of_integer(value: Integer) -> Self {
+        Self::whole(value.negative, Natural::of(value.magnitude))
+    }
+
+    /// The number as `parse` reads it back, a `-` before it apart: an integer's digits, and any other value as the
+    /// fraction it is, which no source writes.
+    pub fn text(&self) -> String {
+        let digits = |number: &Natural| match number.as_u128() {
+            Some(value) => value.to_string(),
+            None => number.limbs.iter().rev().fold("0x".to_owned(), |text, limb| format!("{text}{limb:016x}")),
+        };
+        let sign = if self.negative { "-" } else { "" };
+        let form = match self.form {
+            Form::Integer => return format!("{sign}{}", digits(&self.numerator)),
+            Form::DecimalFloat => "",
+            Form::HexadecimalFloat => FRACTION_HEXADECIMAL,
+        };
+        format!("{sign}{}/{}{form}", digits(&self.numerator), digits(&self.denominator))
+    }
+
+    /// `text`'s fraction, `None` for a token's text, which has no `/`.
+    fn fraction_parse(text: &[u8], negative: bool) -> Option<Result<Self, NumberFault>> {
+        let text = std::str::from_utf8(text).ok()?;
+        let (numerator, rest) = text.split_once('/')?;
+        let (denominator, form) = match rest.strip_suffix(FRACTION_HEXADECIMAL) {
+            Some(denominator) => (denominator, Form::HexadecimalFloat),
+            None => (rest, Form::DecimalFloat),
+        };
+        let digits = |text: &str| {
+            let (digits, radix) = text.strip_prefix("0x").map_or((text, 10), |digits| (digits, 16));
+            let (digits, _) = digits_read(digits.as_bytes(), 0, radix);
+            Natural::from_digits(digits.into_iter(), radix)
+        };
+        Some(Ok(Self::new(form, negative, digits(numerator), digits(denominator))))
+    }
+
+    /// The form of an operator's result: a float beside a float, and one that rounds into its type beside a decimal
+    /// one, R-262.
+    fn form_joined(&self, other: &Self) -> Form {
+        match (self.form, other.form) {
+            (Form::Integer, form) | (form, Form::Integer) => form,
+            (Form::HexadecimalFloat, Form::HexadecimalFloat) => Form::HexadecimalFloat,
+            _ => Form::DecimalFloat,
+        }
+    }
+
+    /// The number in lowest terms, or the fault of one past its form's bound.
+    fn bounded(mut self) -> Result<Self, FoldFault> {
+        let past = FoldFault::PastBound(self.form);
+        if self.form == Form::Integer {
+            return if self.numerator.bit_length() > INTEGER_BITS_MAX { Err(past) } else { Ok(self) };
+        }
+        if self.numerator.is_zero() {
+            self.denominator = Natural::of(1);
+            return Ok(self);
+        }
+        if self.numerator.bit_length().max(self.denominator.bit_length()) <= REDUCED_BITS_MAX {
+            let divisor = self.numerator.common_divisor(&self.denominator);
+            self.numerator = self.numerator.divide_whole(&divisor).quotient;
+            self.denominator = self.denominator.divide_whole(&divisor).quotient;
+            return Ok(self);
+        }
+        let is_past = self.numerator.bit_length().max(self.denominator.bit_length()) > FRACTION_BITS_MAX
+            || self.numerator > self.denominator.shift_left(EXPONENT_MAX)
+            || self.numerator.shift_left(EXPONENT_MAX) < self.denominator;
+        if is_past { Err(past) } else { Ok(self) }
+    }
+
+    /// The numerators of both over one denominator.
+    fn joined(&self, other: &Self) -> JoinedFractions {
+        if self.denominator == other.denominator {
+            return JoinedFractions {
+                left: self.numerator.clone(),
+                right: other.numerator.clone(),
+                denominator: self.denominator.clone(),
+            };
+        }
+        JoinedFractions {
+            left: self.numerator.multiply(&other.denominator),
+            right: other.numerator.multiply(&self.denominator),
+            denominator: self.denominator.multiply(&other.denominator),
+        }
+    }
+
+    /// `-self`: an integer zero has no sign, and a float's flips.
+    pub fn negated(&self) -> Self {
+        Self::new(self.form, !self.negative, self.numerator.clone(), self.denominator.clone())
+    }
+
+    /// `~self` of an integer: `-self - 1`.
+    pub fn inverted(&self) -> Result<Self, FoldFault> {
+        if self.form != Form::Integer {
+            return Err(FoldFault::IntegersOnly);
+        }
+        self.negated().sum(&Self::whole(true, Natural::of(1)))
+    }
+
+    /// The exact sum; a zero is negative only when both terms are negative zeros, R-261.
+    fn sum(&self, other: &Self) -> Result<Self, FoldFault> {
+        let JoinedFractions { mut left, mut right, denominator } = self.joined(other);
+        let (negative, magnitude) = if self.negative == other.negative {
+            (self.negative, left.add(&right))
+        } else {
+            match left.cmp(&right) {
+                Ordering::Equal => (false, Natural::default()),
+                Ordering::Greater => {
+                    left.subtract(&right);
+                    (self.negative, left)
+                }
+                Ordering::Less => {
+                    right.subtract(&left);
+                    (other.negative, right)
+                }
+            }
+        };
+        Self::new(self.form_joined(other), negative, magnitude, denominator).bounded()
+    }
+
+    fn difference(&self, other: &Self) -> Result<Self, FoldFault> {
+        // An integer zero beside a float is `0.0`, whose sign flips as any float's.
+        self.sum(&Self { negative: !other.negative, ..other.clone() })
+    }
+
+    fn product(&self, other: &Self) -> Result<Self, FoldFault> {
+        let numerator = self.numerator.multiply(&other.numerator);
+        let denominator = self.denominator.multiply(&other.denominator);
+        Self::new(self.form_joined(other), self.negative != other.negative, numerator, denominator).bounded()
+    }
+
+    /// The exact quotient, or of two integers the one truncated toward zero.
+    fn quotient(&self, other: &Self) -> Result<Self, FoldFault> {
+        if other.numerator.is_zero() {
+            return Err(FoldFault::DivisionByZero);
+        }
+        let negative = self.negative != other.negative;
+        let form = self.form_joined(other);
+        if form == Form::Integer {
+            return Ok(Self::whole(negative, self.numerator.divide_whole(&other.numerator).quotient));
+        }
+        let numerator = self.numerator.multiply(&other.denominator);
+        let denominator = self.denominator.multiply(&other.numerator);
+        Self::new(form, negative, numerator, denominator).bounded()
+    }
+
+    /// An integer shifted by a non-negative one, to the right as its two's complement, so it floors.
+    fn shifted(&self, amount: &Self, left: bool) -> Result<Self, FoldFault> {
+        if amount.negative {
+            return Err(FoldFault::NegativeShift);
+        }
+        let bits = amount.numerator.as_u128().and_then(|bits| u64::try_from(bits).ok()).unwrap_or(u64::MAX);
+        if !left {
+            return Ok(self.shifted_right(bits));
+        }
+        if !self.numerator.is_zero() && self.numerator.bit_length().saturating_add(bits) > INTEGER_BITS_MAX {
+            return Err(FoldFault::PastBound(Form::Integer));
+        }
+        Ok(Self::whole(self.negative, self.numerator.shift_left(bits)))
+    }
+
+    /// Floored, so a negative number's magnitude rounds up: `-7 >> 1` is `-4`.
+    fn shifted_right(&self, bits: u64) -> Self {
+        if !self.negative {
+            return Self::whole(false, self.numerator.shift_right(bits));
+        }
+        let one = Natural::of(1);
+        let mut below = self.numerator.clone();
+        below.subtract(&one);
+        Self::whole(true, below.shift_right(bits).add(&one))
+    }
+
+    /// Two integers' infinite two's complements joined limb by limb.
+    fn bitwise(&self, other: &Self, join: impl Fn(u64, u64) -> u64) -> Result<Self, FoldFault> {
+        let width = self.numerator.limbs.len().max(other.numerator.limbs.len()) + 1;
+        let left = self.numerator.complement(self.negative, width);
+        let right = other.numerator.complement(other.negative, width);
+        let joined = Natural { limbs: left.iter().zip(&right).map(|(&left, &right)| join(left, right)).collect() };
+        let negative = joined.limbs[width - 1] >> (u64::BITS - 1) != 0;
+        Self::whole(negative, Natural::from_limbs(joined.complement(negative, width))).bounded()
+    }
+
+    /// The order of two numbers, a negative zero equal to any other.
+    fn order(&self, other: &Self) -> Ordering {
+        let JoinedFractions { left, right, .. } = self.joined(other);
+        let is_negative = |number: &Self| number.negative && !number.numerator.is_zero();
+        match (is_negative(self), is_negative(other)) {
+            (false, false) => left.cmp(&right),
+            (true, true) => right.cmp(&left),
+            (false, true) => Ordering::Greater,
+            (true, false) => Ordering::Less,
+        }
+    }
+
+    /// `self symbol other` as untyped numbers fold, R-261; `None` for an operator that does not.
+    pub fn fold(&self, symbol: &str, other: &Self) -> Option<Result<FoldValue, FoldFault>> {
+        let integers = self.form == Form::Integer && other.form == Form::Integer;
+        let is_order = |found: &[Ordering]| Some(Ok(FoldValue::Boolean(found.contains(&self.order(other)))));
+        let number = match symbol {
+            "+" => self.sum(other),
+            "-" => self.difference(other),
+            "*" => self.product(other),
+            "/" => self.quotient(other),
+            "==" => return is_order(&[Ordering::Equal]),
+            "!=" => return is_order(&[Ordering::Less, Ordering::Greater]),
+            "<" => return is_order(&[Ordering::Less]),
+            "<=" => return is_order(&[Ordering::Less, Ordering::Equal]),
+            ">" => return is_order(&[Ordering::Greater]),
+            ">=" => return is_order(&[Ordering::Greater, Ordering::Equal]),
+            "%" | "<<" | ">>" | "&" | "|" | "^" if !integers => Err(FoldFault::IntegersOnly),
+            "%" if other.numerator.is_zero() => Err(FoldFault::DivisionByZero),
+            "%" => Ok(Self::whole(self.negative, self.numerator.divide_whole(&other.numerator).remainder)),
+            "<<" => self.shifted(other, true),
+            ">>" => self.shifted(other, false),
+            "&" => self.bitwise(other, |left, right| left & right),
+            "|" => self.bitwise(other, |left, right| left | right),
+            "^" => self.bitwise(other, |left, right| left ^ right),
+            _ => return None,
+        };
+        Some(number.map(FoldValue::Number))
+    }
+}
+
+/// What ends the text of a fraction whose form is a hexadecimal float's.
+const FRACTION_HEXADECIMAL: &str = "p0";
+
 #[cfg(test)]
 mod tests {
+    use harness::sim::{Random, Seed};
+
     use super::*;
 
     fn parse(text: &str) -> Number {
@@ -596,5 +1014,154 @@ mod tests {
         for (text, scalar) in [("1e39", Scalar::F32), ("0x1p128", Scalar::F32), ("1e309", Scalar::F64)] {
             assert!(matches!(fault(text, scalar), NumberFault::OutOfRange { .. }), "{text}");
         }
+    }
+
+    /// `left symbol right` over literals, `-` before one included, as `Number::text` writes it.
+    fn folded(left: &str, symbol: &str, right: &str) -> Result<String, FoldFault> {
+        let number = |text: &str| {
+            let digits = text.strip_prefix('-');
+            let number = Number::parse(digits.unwrap_or(text).as_bytes(), false).expect("a literal");
+            if digits.is_some() { number.negated() } else { number }
+        };
+        number(left).fold(symbol, &number(right)).expect("an operator that folds").map(|value| match value {
+            FoldValue::Boolean(truth) => truth.to_string(),
+            FoldValue::Number(number) => {
+                let text = number.text();
+                let digits = text.strip_prefix('-');
+                let read = Number::parse(digits.unwrap_or(&text).as_bytes(), digits.is_some());
+                assert_eq!(read.as_ref(), Ok(&number), "{text}");
+                text
+            }
+        })
+    }
+
+    #[test]
+    fn untyped_operators_are_exact_with_the_signs_of_their_requirement() {
+        for (left, symbol, right, value) in [
+            ("7", "/", "2", "3"),
+            ("-7", "/", "2", "-3"),
+            ("-7", "%", "2", "-1"),
+            ("7", "%", "-2", "1"),
+            ("7", "/", "2.0", "7/2"),
+            ("0.1", "+", "0.2", "3/10"),
+            ("-7", ">>", "1", "-4"),
+            ("-1", ">>", "200", "-1"),
+            ("5", ">>", "200", "0"),
+            ("1", "<<", "20", "1048576"),
+            ("-6", "&", "11", "10"),
+            ("-6", "|", "3", "-5"),
+            ("-6", "^", "-6", "0"),
+            ("0xFFFFFFFFFFFFFFFF", "^", "-1", "-18446744073709551616"),
+            ("0xFFFFFFFFFFFFFFFF", "+", "1", "18446744073709551616"),
+            ("0", "-", "0", "0"),
+            ("0.0", "*", "-2", "-0/1"),
+            ("-0.0", "*", "2", "-0/1"),
+            ("-0.0", "+", "-0.0", "-0/1"),
+            ("-0.0", "-", "0.0", "-0/1"),
+            ("-0.0", "-", "0", "-0/1"),
+            ("-0.0", "+", "0.0", "0/1"),
+            ("1.0", "-", "1.0", "0/1"),
+            ("0x1p-1", "*", "3", "3/2p0"),
+            ("0x1p-1", "*", "3.0", "3/2"),
+            ("-0.0", "==", "0.0", "true"),
+            ("-0.0", "<", "0.0", "false"),
+            ("0.5", "<", "2", "true"),
+            ("-3", "<=", "-4", "false"),
+            ("1", "!=", "1.0", "false"),
+        ] {
+            assert_eq!(folded(left, symbol, right), Ok(value.to_owned()), "{left} {symbol} {right}");
+        }
+        for (left, symbol, right, fault) in [
+            ("1", "/", "0", FoldFault::DivisionByZero),
+            ("1.0", "/", "0.0", FoldFault::DivisionByZero),
+            ("1", "%", "0", FoldFault::DivisionByZero),
+            ("1.0", "%", "2", FoldFault::IntegersOnly),
+            ("1", "<<", "2.0", FoldFault::IntegersOnly),
+            ("1", "<<", "-1", FoldFault::NegativeShift),
+            ("1", "<<", "65536", FoldFault::PastBound(Form::Integer)),
+            ("0x1p100000", "*", "2.0", FoldFault::PastBound(Form::DecimalFloat)),
+        ] {
+            assert_eq!(folded(left, symbol, right), Err(fault), "{left} {symbol} {right}");
+        }
+        assert_eq!(folded("1", "<<", "65535").map(|text| text.len()), Ok(2 + 16_384));
+        assert_eq!(parse("0").inverted().map(|number| number.text()), Ok("-1".to_owned()));
+        assert_eq!(parse("1").fold("~=", &parse("1")), None);
+    }
+
+    #[test]
+    fn untyped_integers_fold_as_128_bit_ones_do() {
+        let mut random = Random::from_seed(Seed(261));
+        for _ in 0..20_000 {
+            let mut value = || {
+                let bits = random.below(80) as u32 + 1;
+                let magnitude =
+                    (u128::from(random.next_u64()) << 64 | u128::from(random.next_u64())) >> (u128::BITS - bits);
+                if random.below(2) == 0 { magnitude as i128 } else { -(magnitude as i128) }
+            };
+            let (left, right) = (value(), value() >> 20);
+            let number = |value: i128| {
+                let magnitude = value.unsigned_abs();
+                Number::of_integer(if value < 0 { Integer::negative(magnitude) } else { Integer::positive(magnitude) })
+            };
+            let amount = (right.unsigned_abs() % 90) as i128;
+            for (symbol, other, expected) in [
+                ("+", right, Some(left + right)),
+                ("-", right, Some(left - right)),
+                ("*", right >> 16, left.checked_mul(right >> 16)),
+                ("/", right, left.checked_div(right)),
+                ("%", right, left.checked_rem(right)),
+                ("&", right, Some(left & right)),
+                ("|", right, Some(left | right)),
+                ("^", right, Some(left ^ right)),
+                (">>", amount, Some(left >> amount)),
+            ] {
+                let folded = number(left).fold(symbol, &number(other)).expect("it folds");
+                let expected = expected.map(|value| FoldValue::Number(number(value)));
+                assert_eq!(folded.ok(), expected, "{left} {symbol} {other}");
+            }
+        }
+    }
+
+    /// Limbs of all ones, all zeros and one bit are what a guessed limb of a quotient goes wrong at.
+    #[test]
+    fn a_quotient_times_its_divisor_and_the_remainder_is_the_dividend() {
+        let mut random = Random::from_seed(Seed(0x6469_7669));
+        let mut natural = |limbs_max: u64| {
+            let mut limbs = Vec::new();
+            for _ in 0..random.below(limbs_max + 1) {
+                limbs.push(match random.below(5) {
+                    0 => 0,
+                    1 => u64::MAX,
+                    2 => 1 << random.below(64),
+                    3 => u64::MAX - random.below(3),
+                    _ => random.next_u64(),
+                });
+            }
+            Natural::from_limbs(limbs)
+        };
+        for _ in 0..200_000 {
+            let dividend = natural(7);
+            let divisor = natural(4);
+            if divisor.is_zero() {
+                continue;
+            }
+            let division = dividend.divide_whole(&divisor);
+            assert!(division.remainder < divisor, "{dividend:?} / {divisor:?}");
+            let product = division.quotient.multiply(&divisor);
+            assert_eq!(product.add(&division.remainder), dividend, "{dividend:?} / {divisor:?}");
+        }
+    }
+
+    /// `-(2^n - 1) & -(2^n - 2)` is `-2^n`, one bit wider than both.
+    #[test]
+    fn a_bitwise_result_past_the_bound_is_the_operators_error() {
+        let ones = vec![u64::MAX; (INTEGER_BITS_MAX / LIMB_BITS) as usize];
+        let mut even = ones.clone();
+        even[0] -= 1;
+        let mut nearest = ones.clone();
+        nearest[0] -= 2;
+        let [left, right, joined] = [ones, even, nearest].map(|limbs| Number::whole(true, Natural::from_limbs(limbs)));
+        assert!(left.fold("&", &right) == Some(Err(FoldFault::PastBound(Form::Integer))));
+        assert!(left.fold("|", &right) == Some(Ok(FoldValue::Number(joined))));
     }
 }

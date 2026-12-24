@@ -350,6 +350,8 @@ pub enum SymbolKind {
     CFunction,
     /// A string literal's bytes, R-106: read-only data with a zero byte after them.
     Text,
+    /// A block of a constant's read-only data, R-070, its symbol's bytes a `Data` record.
+    Data,
 }
 
 impl SymbolKind {
@@ -358,6 +360,7 @@ impl SymbolKind {
             Self::Function => "function",
             Self::CFunction => "c_function",
             Self::Text => "text",
+            Self::Data => "data",
         }
     }
 }
@@ -368,6 +371,69 @@ pub struct Symbol {
     pub kind: SymbolKind,
     pub bytes_start: u32,
     pub bytes_end: u32,
+}
+
+/// The word of a data record's relocation that names the record itself.
+const DATA_ITSELF: u32 = u32::MAX;
+
+/// An address in a block of data: the eight zero bytes at `offset` that hold it, and `addend` bytes past the start of
+/// what it names, an earlier block or a function, or the block itself where `symbol` is `None`. The address may lie
+/// outside its block, R-327.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct DataRelocation {
+    pub offset: u32,
+    pub addend: i64,
+    pub symbol: Option<SymbolIndex>,
+}
+
+impl DataRelocation {
+    const RECORD_BYTES: usize = 16;
+
+    /// Its offset, its symbol and its addend, little endian.
+    fn to_record(self) -> [u8; Self::RECORD_BYTES] {
+        let symbol = self.symbol.map_or(DATA_ITSELF, |symbol| symbol.0);
+        let words = u128::from(self.offset) | u128::from(symbol) << 32 | u128::from(self.addend as u64) << 64;
+        words.to_le_bytes()
+    }
+
+    fn of_record(record: [u8; Self::RECORD_BYTES]) -> Self {
+        let words = u128::from_le_bytes(record);
+        let symbol = Some((words >> 32) as u32).filter(|&symbol| symbol != DATA_ITSELF);
+        Self { offset: words as u32, addend: (words >> 64) as i64, symbol: symbol.map(SymbolIndex) }
+    }
+}
+
+/// A data symbol's record, borrowed: the hash of what it holds, equal in every module for equal data since it reads no
+/// symbol's index, its alignment, its relocations and its bytes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Data<'symbols> {
+    pub hash: [u8; 16],
+    pub align: u32,
+    pub bytes: &'symbols [u8],
+    relocations: &'symbols [[u8; DataRelocation::RECORD_BYTES]],
+}
+
+impl<'symbols> Data<'symbols> {
+    /// Its hash, alignment and relocation count.
+    const HEAD_BYTES: usize = 16 + 4 + 4;
+
+    fn read(record: &'symbols [u8]) -> Option<Self> {
+        let (hash, rest) = record.split_first_chunk::<16>()?;
+        let (align, rest) = rest.split_first_chunk::<4>()?;
+        let (count, rest) = rest.split_first_chunk::<4>()?;
+        let relocations_bytes = u32::from_le_bytes(*count) as usize * DataRelocation::RECORD_BYTES;
+        let (relocations, bytes) = rest.split_at_checked(relocations_bytes)?;
+        Some(Self { hash: *hash, align: u32::from_le_bytes(*align), bytes, relocations: relocations.as_chunks().0 })
+    }
+
+    pub fn relocations(&self) -> impl Iterator<Item = DataRelocation> + use<'symbols> {
+        self.relocations.iter().map(|&record| DataRelocation::of_record(record))
+    }
+
+    /// The hash as the name one copy of the data has across a program's modules.
+    pub fn symbol_name(&self) -> String {
+        format!("__nya_data_{:032x}", u128::from_be_bytes(self.hash))
+    }
 }
 
 /// The symbols a module's functions name, their bytes in one array.
@@ -385,6 +451,88 @@ impl Symbols {
         SymbolIndex(self.entries.len() as u32 - 1)
     }
 
+    /// The record of a block of data, the bytes of its `SymbolKind::Data` symbol; its relocations name symbols of this
+    /// table, in the order of their offsets.
+    pub fn data_record(&self, align: u32, bytes: &[u8], relocations: &[DataRelocation]) -> Vec<u8> {
+        let relocations_bytes = relocations.len() * DataRelocation::RECORD_BYTES;
+        let mut record = Vec::with_capacity(Data::HEAD_BYTES + relocations_bytes + bytes.len());
+        record.extend_from_slice(&self.data_hash(align, bytes, relocations.iter().copied()));
+        record.extend_from_slice(&align.to_le_bytes());
+        record.extend_from_slice(&(relocations.len() as u32).to_le_bytes());
+        for relocation in relocations {
+            record.extend_from_slice(&relocation.to_record());
+        }
+        record.extend_from_slice(bytes);
+        record
+    }
+
+    /// The hash of a block of data, what its relocations name by their own contents.
+    fn data_hash(&self, align: u32, bytes: &[u8], relocations: impl Iterator<Item = DataRelocation>) -> [u8; 16] {
+        let mut state = Xxh3::new();
+        state.update(&align.to_le_bytes());
+        state.update(&(bytes.len() as u64).to_le_bytes());
+        state.update(bytes);
+        for relocation in relocations {
+            state.update(&relocation.offset.to_le_bytes());
+            state.update(&relocation.addend.to_le_bytes());
+            match relocation.symbol {
+                Some(symbol) => self.symbol_hash(symbol, &mut state),
+                None => state.update(&DATA_ITSELF.to_le_bytes()),
+            }
+        }
+        state.digest128().to_be_bytes()
+    }
+
+    /// What tells a symbol in every module: its kind and its bytes, of a block of data the hash of its record alone,
+    /// whose relocations are indexes of this table.
+    fn symbol_identity(&self, index: SymbolIndex) -> Option<(SymbolKind, &[u8])> {
+        let symbol = self.get(index)?;
+        let bytes = self.symbol_bytes(symbol);
+        Some((symbol.kind, self.data(index).map_or(bytes, |_| &bytes[..16])))
+    }
+
+    /// Adds what a symbol is to a hash.
+    fn symbol_hash(&self, index: SymbolIndex, state: &mut Xxh3) {
+        let Some((kind, identity)) = self.symbol_identity(index) else {
+            return state.update(&u32::MAX.to_le_bytes());
+        };
+        state.update(&[kind as u8]);
+        state.update(&(identity.len() as u32).to_le_bytes());
+        state.update(identity);
+    }
+
+    /// A data symbol's record, `None` for a symbol of another kind.
+    pub fn data(&self, index: SymbolIndex) -> Option<Data<'_>> {
+        let symbol = self.get(index).filter(|symbol| symbol.kind == SymbolKind::Data)?;
+        Data::read(self.symbol_bytes(symbol))
+    }
+
+    /// Whether a data symbol's record is one `data_record` writes: its relocations fill zeroed pointers of its bytes in
+    /// order, each naming the start of a function, or any distance from this block or an earlier one.
+    fn data_is_valid(&self, index: SymbolIndex) -> bool {
+        let Some(data) = self.data(index) else { return false };
+        let mut end = 0;
+        let relocations_valid = data.relocations().all(|relocation| {
+            let start = u64::from(relocation.offset);
+            let slot = data.bytes.get(start as usize..start as usize + POINTER_BYTES as usize);
+            let follows = start >= end && slot.is_some_and(|slot| slot.iter().all(|&byte| byte == 0));
+            end = start + u64::from(POINTER_BYTES);
+            let Some(symbol) = relocation.symbol else { return follows };
+            if symbol >= index {
+                return false;
+            }
+            let names_target = match self.get(symbol).map(|symbol| symbol.kind) {
+                Some(SymbolKind::Data) => self.data(symbol).is_some(),
+                Some(SymbolKind::Function) => relocation.addend == 0,
+                _ => false,
+            };
+            follows && names_target
+        });
+        relocations_valid
+            && data.align.is_power_of_two()
+            && data.hash == self.data_hash(data.align, data.bytes, data.relocations())
+    }
+
     pub fn get(&self, index: SymbolIndex) -> Option<Symbol> {
         self.entries.get(index.0 as usize).copied()
     }
@@ -393,8 +541,20 @@ impl Symbols {
         self.bytes.get(symbol.bytes_start as usize..symbol.bytes_end as usize).unwrap_or_default()
     }
 
-    /// The symbol's bytes as text, lossy where they are not UTF-8.
+    /// The symbol's bytes as text, lossy where they are not UTF-8; a block of data as its alignment, its bytes and what
+    /// its relocations name, another block by its hash.
     pub fn text(&self, index: SymbolIndex) -> String {
+        if let Some(data) = self.data(index) {
+            let bytes: String = data.bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+            let relocations = data.relocations().map(|DataRelocation { offset, addend, symbol }| {
+                let name = symbol.map_or("itself".to_owned(), |symbol| match self.data(symbol) {
+                    Some(target) => target.symbol_name(),
+                    None => self.text(symbol),
+                });
+                format!(" @{offset}={name}{addend:+}")
+            });
+            return format!("align {} 0x{bytes}{}", data.align, relocations.collect::<String>());
+        }
         self.get(index)
             .map(|symbol| String::from_utf8_lossy(self.symbol_bytes(symbol)).into_owned())
             .unwrap_or_default()
@@ -1367,7 +1527,7 @@ pub fn module_verify(module: &Module) -> Result<(), VerifyError> {
             "a module name is letters, digits, `_` and `-`, so a part's `.` names no module".to_owned(),
         ));
     }
-    for symbol in &module.symbols.entries {
+    for (index, symbol) in module.symbols.entries.iter().enumerate() {
         let range_valid =
             symbol.bytes_start <= symbol.bytes_end && symbol.bytes_end as usize <= module.symbols.bytes.len();
         if !range_valid {
@@ -1380,6 +1540,12 @@ pub fn module_verify(module: &Module) -> Result<(), VerifyError> {
         }
         if symbol.kind == SymbolKind::Text && std::str::from_utf8(bytes).is_err() {
             return Err(module_error("a string literal is valid UTF-8, R-106".to_owned()));
+        }
+        if symbol.kind == SymbolKind::Data && !module.symbols.data_is_valid(SymbolIndex(index as u32)) {
+            return Err(module_error(
+                "a block of data has an alignment, its own hash, and relocations that fill its zeroed pointers in order"
+                    .to_owned(),
+            ));
         }
         if named && bytes.starts_with(LLVM_RESERVED_PREFIX) {
             return Err(module_error(
@@ -2418,7 +2584,7 @@ impl<'module> FunctionVerifier<'module> {
             end = offset + POINTER_BYTES;
             let kind = self.module.symbols.get(symbol).map(|symbol| symbol.kind);
             if kind.is_none() {
-                return fail("a relocation names a string literal, a C function or a nya function");
+                return fail("a relocation names a string literal, a block of data, a C function or a nya function");
             }
         }
         if let Some((lane, lanes)) = type_word.as_vector() {
@@ -2850,11 +3016,10 @@ impl<S: Sink> StreamWriter<'_, S> {
     }
 
     fn symbol(&mut self, index: SymbolIndex) {
-        let Some(symbol) = self.symbols.get(index) else { return self.word(WORD_INVALID) };
-        let bytes = self.symbols.symbol_bytes(symbol);
-        self.word(symbol.kind as u32);
-        self.word(bytes.len() as u32);
-        self.sink.put(bytes);
+        let Some((kind, identity)) = self.symbols.symbol_identity(index) else { return self.word(WORD_INVALID) };
+        self.word(kind as u32);
+        self.word(identity.len() as u32);
+        self.sink.put(identity);
     }
 
     fn type_word(&mut self, value_type: Type) {

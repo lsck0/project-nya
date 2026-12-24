@@ -2,13 +2,13 @@
 //! P1a is this file's.
 
 use super::calls::Receiver;
+use super::folding::NotFolded;
 use super::names::Found;
 use super::operators::operators_find;
-use super::union_conversions::UntypedValue;
 use super::{BodyChecker, Expression, SignatureKind, Type, View, prelude_broken};
 use crate::database as queries;
 use crate::diagnostic::{Code, Diagnostic, FileId, Span};
-use crate::exact::{EXPONENT_MAX, Form, INTEGER_BITS_MAX, Number, NumberFault};
+use crate::exact::{EXPONENT_MAX, FoldValue, Form, INTEGER_BITS_MAX, Number, NumberFault};
 use crate::lang::{self, Integer, Scalar, StringProblem};
 use crate::precedence::{FoldNode, FoldRef, Folded};
 use crate::query::Target;
@@ -33,6 +33,7 @@ pub(super) enum LiteralValue {
 }
 
 /// Why a literal gives its place no value.
+#[derive(Clone)]
 pub(super) enum LiteralError {
     /// The token is no literal of R-262, which the parser reports.
     Malformed,
@@ -109,28 +110,34 @@ pub(super) enum Operand {
         operator: NodeIndex,
         number: NodeIndex,
     },
-}
-
-impl Operand {
-    pub(super) fn is_literal(self) -> bool {
-        matches!(self, Self::Literal(_) | Self::Negated { .. })
-    }
+    /// Operators over untyped operands alone, folded into a value of `BodyChecker::untyped`.
+    Folded(u32),
 }
 
 impl<'checker> BodyChecker<'checker> {
-    /// Whether a node is untyped, R-261: a number, a negated number, a string, or a name of a number constant
-    /// declared without a type, which takes its place's type as a literal does.
-    pub(super) fn is_literal(&self, node: NodeIndex) -> bool {
+    /// Whether a value is an untyped number, R-261, or a string: a literal, a name of a number constant declared
+    /// without a type, or operators over those numbers, which take their place's type.
+    pub(super) fn is_literal(&self, at: impl Into<FoldRef>) -> bool {
         let view = &self.view;
-        match view.kind(node) {
-            NodeKind::Number | NodeKind::String => true,
-            NodeKind::Paren => view.slot(node, 0).is_some_and(|inner| self.is_literal(inner)),
-            NodeKind::Chain => {
-                let children = view.children(node);
-                matches!(children.as_slice(), [operator, number] if self.negates(*operator, *number))
+        let at = at.into();
+        if let Folded::Syntax(node) = at.get() {
+            match view.kind(node) {
+                NodeKind::Number | NodeKind::String => return true,
+                NodeKind::Paren => return view.slot(node, 0).is_some_and(|inner| self.is_literal(inner)),
+                NodeKind::Identifier | NodeKind::Member => return self.untyped_constant(node).is_some(),
+                NodeKind::Chain if self.negated_number(node).is_some() => return true,
+                NodeKind::Chain => {}
+                _ => return false,
             }
-            NodeKind::Identifier | NodeKind::Member => self.untyped_constant(node).is_some(),
-            _ => false,
+        }
+        matches!(self.untyped_value(at), Ok(FoldValue::Number(_)) | Err(NotFolded::Error(_)))
+    }
+
+    /// The number of a chain that is one negated literal, `-3`.
+    fn negated_number(&self, chain: NodeIndex) -> Option<NodeIndex> {
+        match self.view.children(chain).as_slice() {
+            &[operator, number] if self.negates(operator, number) => Some(number),
+            _ => None,
         }
     }
 
@@ -141,45 +148,30 @@ impl<'checker> BodyChecker<'checker> {
             && self.view.kind(number) == NodeKind::Number
     }
 
-    /// Whether a literal is a float's, itself, by a constant's name or within parentheses or behind a `-`, R-262.
-    pub(super) fn is_float_literal(&self, node: NodeIndex) -> bool {
-        let view = &self.view;
-        let is_float = |text: &str| literal_parse(text).is_ok_and(|number| number.form != Form::Integer);
-        match view.kind(node) {
-            NodeKind::Paren => view.slot(node, 0).is_some_and(|inner| self.is_float_literal(inner)),
-            NodeKind::Chain => view.children(node).last().is_some_and(|&number| self.is_float_literal(number)),
-            NodeKind::Number => is_float(view.token_text(node)),
-            NodeKind::Identifier | NodeKind::Member => {
-                matches!(self.untyped_constant(node), Some(UntypedNumber::Written(literal)) if is_float(literal))
-            }
-            _ => false,
-        }
-    }
-
     /// The type a literal has where nothing decides one, R-261; `None` for a node that is none, whose value has its own.
-    pub(super) fn literal_default(&self, node: NodeIndex) -> Option<Type> {
-        let number = |text: &str| {
-            let is_integer = literal_parse(text).ok()?.form == Form::Integer;
-            Some(Type::scalar(if is_integer { Scalar::S32 } else { Scalar::F64 }))
-        };
-        match self.view.kind(node) {
-            NodeKind::Boolean => Some(Type::scalar(Scalar::B8)),
-            NodeKind::String => queries::language_items(self.db).string.map(|string| Type::named(self.db, string)),
-            NodeKind::Paren => self.literal_default(self.view.slot(node, 0)?),
-            NodeKind::Number => number(self.view.token_text(node)),
-            NodeKind::Chain if self.is_literal(node) => number(self.view.token_text(*self.view.children(node).last()?)),
-            _ => match self.untyped_constant(node)? {
-                UntypedNumber::Integer(_) => Some(Type::scalar(Scalar::S32)),
-                UntypedNumber::Written(literal) => number(literal),
-            },
+    pub(super) fn literal_default(&self, at: impl Into<FoldRef>) -> Option<Type> {
+        let at = at.into();
+        if let Folded::Syntax(node) = at.get() {
+            match self.view.kind(node) {
+                NodeKind::Boolean => return Some(Type::scalar(Scalar::B8)),
+                NodeKind::String => {
+                    let string = queries::language_items(self.db).string;
+                    return string.map(|string| Type::named(self.db, string));
+                }
+                NodeKind::Paren => return self.literal_default(self.view.slot(node, 0)?),
+                _ => {}
+            }
         }
+        Some(Type::scalar(match self.untyped_value(at).ok()? {
+            FoldValue::Number(number) if number.form == Form::Integer => Scalar::S32,
+            FoldValue::Number(_) => Scalar::F64,
+            FoldValue::Boolean(_) => Scalar::B8,
+        }))
     }
 
     /// `true` or `false`, which take `b1` from their place, R-115.
     pub(super) fn boolean_check(&mut self, node: NodeIndex, expected: Option<Type>) -> u32 {
-        let bit = Type::scalar(Scalar::B1);
-        let written = expected.filter(|&expected| expected == bit).unwrap_or(Type::scalar(Scalar::B8));
-        self.push(Expression::Boolean(self.view.token_text(node) == "true"), written)
+        self.boolean_push(self.view.token_text(node) == "true", expected)
     }
 
     /// Whether a value is untyped in R-261's sense: a literal, an untyped constant, or operators over those alone, which
@@ -232,75 +224,19 @@ impl<'checker> BodyChecker<'checker> {
         is_operand_untyped(scrutinee) && cases.iter().all(|case| arm_value(case).is_some_and(is_operand_untyped))
     }
 
-    /// The scalar a value `is_untyped` holds of takes where nothing gives it one: `b8` for a comparison or a logic
-    /// operator, whatever its operands are, and for an integer the first of `s32`, `s64`, `u64`, `s128` and `u128` that
-    /// holds it. `None` where only the fold of several operators tells, R-261, or no type is certain.
-    pub(super) fn untyped_scalar(&self, node: NodeIndex) -> Option<Scalar> {
-        const TRUTHS: &[&str] = &["==", "!=", "<", "<=", ">", ">=", "and", "or", "not"];
+    /// Whether an untyped value that is no number is a comparison or a logic operator, whose result is a `b8`.
+    pub(super) fn is_untyped_truth(&self, node: NodeIndex) -> bool {
+        const COMPARISONS: &[&str] = &["==", "!=", "<", "<=", ">", ">="];
         let view = &self.view;
         match view.kind(node) {
-            NodeKind::Paren => return self.untyped_scalar(view.slot(node, 0)?),
-            NodeKind::Boolean | NodeKind::Switch => return Some(Scalar::B8),
+            NodeKind::Paren => view.slot(node, 0).is_some_and(|inner| self.is_untyped_truth(inner)),
+            NodeKind::Boolean | NodeKind::Switch => true,
             NodeKind::Chain => {
-                let is_truth = |child: NodeIndex| {
-                    view.kind(child) == NodeKind::Operator && TRUTHS.contains(&view.token_text(child))
-                };
-                if view.children(node).into_iter().any(is_truth) {
-                    return Some(Scalar::B8);
-                }
+                let children = view.children(node);
+                children.into_iter().any(|child| COMPARISONS.contains(&view.token_text(child)))
             }
-            _ => {}
+            _ => false,
         }
-        let value = self.untyped_integer(node)?;
-        let scalars = [Scalar::S32, Scalar::S64, Scalar::U64, Scalar::S128, Scalar::U128];
-        scalars.into_iter().find(|&scalar| lang::integer_literal(scalar, value).is_ok())
-    }
-
-    /// The exact value of an untyped integer: a literal, a constant, or one operator of `+ - * / %` over such values,
-    /// from the left, R-261. `None` for any other, one past what is computed here among them.
-    fn untyped_integer(&self, node: NodeIndex) -> Option<Integer> {
-        let view = &self.view;
-        match view.kind(node) {
-            NodeKind::Paren => return self.untyped_integer(view.slot(node, 0)?),
-            NodeKind::Number => return lang::integer_parse(view.token_bytes(node)).ok(),
-            NodeKind::Identifier | NodeKind::Member => match self.untyped_constant(node) {
-                Some(UntypedNumber::Integer(value)) => return Some(value),
-                Some(UntypedNumber::Written(_)) | None => return None,
-            },
-            NodeKind::Chain => {}
-            _ => return None,
-        }
-        let signed = |node: NodeIndex| {
-            let value = self.untyped_integer(node)?;
-            let magnitude = i128::try_from(value.magnitude).ok()?;
-            Some(if value.negative { -magnitude } else { magnitude })
-        };
-        let children = view.children(node);
-        let value = match children.as_slice() {
-            [operator, operand] if view.token_text(*operator) == "-" => {
-                let value = self.untyped_integer(*operand)?;
-                let magnitude = value.magnitude;
-                return Some(if value.negative { Integer::positive(magnitude) } else { Integer::negative(magnitude) });
-            }
-            [first, rest @ ..] if rest.len() % 2 == 0 => {
-                let symbol = view.token_text(*rest.first()?);
-                rest.as_chunks().0.iter().try_fold(signed(*first)?, |left, &[operator, operand]| {
-                    let right = signed(operand)?;
-                    match view.token_text(operator) {
-                        other if other != symbol => None,
-                        "+" => left.checked_add(right),
-                        "-" => left.checked_sub(right),
-                        "*" => left.checked_mul(right),
-                        "/" => left.checked_div(right),
-                        "%" => left.checked_rem(right),
-                        _ => None,
-                    }
-                })?
-            }
-            _ => return None,
-        };
-        let magnitude = value.unsigned_abs();
-        Some(if value < 0 { Integer::negative(magnitude) } else { Integer::positive(magnitude) })
     }
 
     /// The value of the number constant declared without a type that `name` or `scope.name` names, R-261; `None`
@@ -324,26 +260,44 @@ impl<'checker> BodyChecker<'checker> {
         }
     }
 
-    pub(super) fn literal_check(&mut self, node: NodeIndex, expected: Option<Type>) -> u32 {
-        let checked = match self.view.kind(node) {
+    pub(super) fn literal_check(&mut self, at: impl Into<FoldRef>, expected: Option<Type>) -> u32 {
+        let at = at.into();
+        let Folded::Syntax(node) = at.get() else { return self.untyped_tree_check(at, expected) };
+        let checked = self.literal_node_check(node, expected);
+        self.seen_at(node).typed(|| self.view.span(node), self.type_of(checked));
+        checked
+    }
+
+    fn literal_node_check(&mut self, node: NodeIndex, expected: Option<Type>) -> u32 {
+        let span = self.view.span(node);
+        match self.view.kind(node) {
             NodeKind::Paren => match self.view.slot(node, 0) {
                 Some(inner) => self.literal_check(inner, expected),
                 None => self.error_expression(),
             },
             NodeKind::String => self.string_check(node, expected),
-            NodeKind::Number => self.number_check(self.view.span(node), node, false, expected),
+            NodeKind::Number => self.number_check(span, node, false, expected),
             NodeKind::Identifier | NodeKind::Member => match self.untyped_constant(node) {
-                Some(UntypedNumber::Integer(value)) => self.integer_into(value, self.view.span(node), expected),
-                Some(UntypedNumber::Written(literal)) => self.number_into(literal, self.view.span(node), expected),
+                Some(UntypedNumber::Integer(value)) => self.integer_into(value, span, expected),
+                Some(UntypedNumber::Written(literal)) => self.number_into(literal, span, expected),
                 None => panic!("a literal name names a number constant without a type"),
             },
-            _ => match self.view.children(node).last() {
-                Some(&number) => self.number_check(self.view.span(node), number, true, expected),
-                None => self.error_expression(),
+            _ => match self.negated_number(node) {
+                Some(number) => self.number_check(span, number, true, expected),
+                None => self.untyped_tree_check(node.into(), expected),
             },
-        };
-        self.seen_at(node).typed(|| self.view.span(node), self.type_of(checked));
-        checked
+        }
+    }
+
+    /// Operators over untyped operands alone into the type their place wants, or their default, R-261.
+    fn untyped_tree_check(&mut self, tree: FoldRef, expected: Option<Type>) -> u32 {
+        match self.untyped_value(tree) {
+            Ok(value) => self.untyped_value_check(&value, self.fold_span(tree), expected),
+            Err(NotFolded::Error(error)) => self.fold_error_report(error),
+            Err(NotFolded::HasType | NotFolded::ConstantInError | NotFolded::ConstantMissing(_)) => {
+                panic!("a literal is untyped")
+            }
+        }
     }
 
     /// A string literal, R-106: valid UTF-8 after its escapes, a `String` of the `string` item, or `*u8` where one is
@@ -411,32 +365,20 @@ impl<'checker> BodyChecker<'checker> {
 
     /// The number `literal`, a `-` before it included, into `expected` or its default, from its exact value, R-262.
     pub(super) fn number_into(&mut self, literal: &str, at: Span, expected: Option<Type>) -> u32 {
-        let checked = literal_parse(literal).and_then(|number| {
-            let default = if number.form == Form::Integer { Scalar::S32 } else { Scalar::F64 };
-            let target = expected.unwrap_or(Type::scalar(default));
-            if target.is_error() {
-                return Ok(None);
-            }
-            match target.as_scalar().filter(|scalar| *scalar != Scalar::B8) {
-                Some(scalar) => literal_value(&number, literal, scalar).map(|value| Some((value, scalar, target))),
-                None => {
-                    let (noun, label) = literal_noun(&number);
-                    let message = format!("expected `{}`, found {noun}", self.name(target));
-                    Err(LiteralError::Refused(Code::TypeMismatch, message, label))
-                }
-            }
-        });
-        match checked {
-            Ok(Some((LiteralValue::Integer(value), scalar, target))) => match lang::integer_literal(scalar, value) {
-                Ok(bits) => self.literal_push(bits, target),
-                Err(_) => panic!("`{value}` left the range of `{scalar}` it was read in"),
-            },
-            Ok(Some((LiteralValue::Float(bits), _, target))) => self.literal_push(u128::from(bits), target),
-            Ok(None) => self.error_expression(),
+        match literal_parse(literal) {
+            Ok(number) => self.number_convert(&number, literal, at, expected),
             Err(error) => {
                 self.body.diagnostics.extend(error.diagnostic(at));
                 self.error_expression()
             }
+        }
+    }
+
+    /// An integer in the range of the integer type `target`.
+    pub(super) fn integer_push(&mut self, value: Integer, target: Type) -> u32 {
+        match target.as_scalar().map(|scalar| lang::integer_literal(scalar, value)) {
+            Some(Ok(bits)) => self.literal_push(bits, target),
+            _ => panic!("`{value}` left the range of the type it was read in"),
         }
     }
 
@@ -450,72 +392,44 @@ impl<'checker> BodyChecker<'checker> {
 
     /// Whether a literal's text reads as R-262's number or R-106's string, before any type is given it; an untyped
     /// constant's value was read at its declaration.
-    pub(super) fn literal_reads(view: &View<'_>, node: NodeIndex) -> bool {
-        match view.kind(node) {
-            NodeKind::String => lang::string_decode(view.token_bytes(node)).is_ok(),
-            NodeKind::Number => {
-                let text = view.token_bytes(node);
-                lang::integer_parse(text).is_ok() || Number::parse(text, false).is_ok()
-            }
-            NodeKind::Identifier | NodeKind::Member => true,
-            NodeKind::Paren => view.slot(node, 0).is_some_and(|inner| Self::literal_reads(view, inner)),
-            _ => view.children(node).last().is_some_and(|&number| Self::literal_reads(view, number)),
+    pub(super) fn literal_reads(&self, at: impl Into<FoldRef>) -> bool {
+        let at = at.into();
+        match self.node_named(at).filter(|&node| self.view.kind(node) == NodeKind::String) {
+            Some(node) => lang::string_decode(self.view.token_bytes(node)).is_ok(),
+            None => !matches!(self.untyped_value(at), Err(NotFolded::Error(_))),
         }
     }
 
     /// Whether a literal takes a type: a string `String` or `*u8` alone, R-106, a number or an untyped constant any
     /// integer scalar that holds it, R-261, R-310. Whether a number fits a float parameter is R-186's choice by a
     /// literal's class, P3's for floats.
-    pub(super) fn literal_fits(&self, node: NodeIndex, parameter: Type) -> bool {
-        let view = &self.view;
-        if parameter.is_float() && !matches!(view.kind(node), NodeKind::String | NodeKind::Paren) {
+    pub(super) fn literal_fits(&self, at: impl Into<FoldRef>, parameter: Type) -> bool {
+        let at = at.into();
+        let is = |kind: NodeKind| matches!(at.get(), Folded::Syntax(node) if self.view.kind(node) == kind);
+        if parameter.is_float() && !is(NodeKind::String) && !is(NodeKind::Paren) {
             harness::not_supported("P3");
         }
-        match view.kind(node) {
-            NodeKind::String => {
-                let string = queries::language_items(self.db).string;
-                parameter == Type::scalar(Scalar::U8).pointer_to(self.db, false)
-                    || string.is_some() && parameter.as_named(self.db) == string
-            }
-            NodeKind::Paren => view.slot(node, 0).is_some_and(|inner| self.literal_fits(inner, parameter)),
-            NodeKind::Identifier | NodeKind::Member => match (self.untyped_constant(node), parameter.as_scalar()) {
-                (Some(UntypedNumber::Integer(value)), Some(scalar)) => lang::integer_literal(scalar, value).is_ok(),
-                (Some(UntypedNumber::Written(literal)), Some(scalar)) => Self::written_fits(literal, scalar),
-                _ => false,
-            },
-            _ => {
-                let negative = view.kind(node) == NodeKind::Chain;
-                let number = if negative { view.children(node).last().copied() } else { Some(node) };
-                number
-                    .zip(parameter.as_scalar())
-                    .is_some_and(|(number, scalar)| Self::written_fits(&view.number_text(number, negative), scalar))
+        if let Folded::Syntax(node) = at.get() {
+            match self.view.kind(node) {
+                NodeKind::String => {
+                    let string = queries::language_items(self.db).string;
+                    return parameter == Type::scalar(Scalar::U8).pointer_to(self.db, false)
+                        || string.is_some() && parameter.as_named(self.db) == string;
+                }
+                NodeKind::Paren => {
+                    return self.view.slot(node, 0).is_some_and(|inner| self.literal_fits(inner, parameter));
+                }
+                _ => {}
             }
         }
+        let Some(scalar) = parameter.as_scalar().filter(|scalar| scalar.is_integer()) else { return false };
+        matches!(self.untyped_value(at), Ok(FoldValue::Number(number)) if number.integer(scalar).is_ok())
     }
 
-    /// Whether a number type holds the value of a literal or of a constant without a type, R-261, R-262.
-    pub(super) fn number_fits(&self, node: NodeIndex, negative: bool, scalar: Scalar) -> bool {
-        let holds = |text: &str| {
-            literal_parse(text).and_then(|number| literal_value(&number, text, scalar).map(|_| ())).is_ok()
-        };
-        match self.view.kind(node) {
-            NodeKind::Paren => self.view.slot(node, 0).is_some_and(|inner| self.number_fits(inner, negative, scalar)),
-            NodeKind::Number => holds(&self.view.number_text(node, negative)),
-            NodeKind::Chain => match self.view.children(node)[..] {
-                [operator, number] if self.negates(operator, number) => self.number_fits(number, true, scalar),
-                _ => false,
-            },
-            _ => match self.untyped_constant(node) {
-                Some(UntypedNumber::Integer(value)) => holds(&value.to_string()),
-                Some(UntypedNumber::Written(literal)) => holds(literal),
-                None => false,
-            },
-        }
-    }
-
-    /// Whether an integer type holds a number literal's exact value.
-    fn written_fits(literal: &str, scalar: Scalar) -> bool {
-        scalar.is_integer() && literal_parse(literal).is_ok_and(|number| number.integer(scalar).is_ok())
+    /// Whether a number type holds the value of an untyped number, R-261, R-262.
+    pub(super) fn number_fits(&self, tree: FoldRef, scalar: Scalar) -> bool {
+        let Ok(FoldValue::Number(number)) = self.untyped_value(tree) else { return false };
+        literal_value(&number, &number.text(), scalar).is_ok()
     }
 
     /// `T.(x)`, R-044: a literal into `T`, or a call of the one conversion `T.(_)` declared over `x`'s type, which
@@ -609,8 +523,11 @@ impl<'checker> BodyChecker<'checker> {
             }
             return self.error_expression();
         };
-        let operand = self.fold_operand(root, expected);
-        self.operand_value(operand, None)
+        match self.fold_operand(root, expected) {
+            Operand::Folded(folded) => self.folded_operand_check(folded, expected),
+            Operand::Negated { operator, number } => self.negated_check(operator, number, expected),
+            operand => self.operand_value(operand, None),
+        }
     }
 
     /// A tree of a folded chain, the whole of it or what stands after its `=`, checked as `expression_check` does.
@@ -619,13 +536,19 @@ impl<'checker> BodyChecker<'checker> {
             Operand::Checked(checked) => self.value_place(checked, self.fold_span(root), expected),
             Operand::Node(node) | Operand::Literal(node) => self.expression_check(node, expected),
             Operand::Negated { operator, number } => {
-                let span = self.fold_span(root);
-                let value = UntypedValue::Number { node: number, negative: true };
-                let plan = expected.map(|expected| self.wrap_plan(value, span, expected));
+                let plan = expected.map(|expected| self.number_wrap_plan(root, expected));
                 let checked = self.negated_check(operator, number, plan.as_ref().map(|plan| plan.built_type));
                 if let Some(plan) = plan {
                     self.wrap_plan_apply(checked, &plan);
                 }
+                checked
+            }
+            Operand::Folded(folded) => {
+                let is_number = matches!(self.untyped[folded as usize].value, FoldValue::Number(_));
+                let plan = expected.filter(|_| is_number).map(|expected| self.number_wrap_plan(root, expected));
+                let Some(plan) = plan else { return self.folded_operand_check(folded, expected) };
+                let checked = self.folded_operand_check(folded, Some(plan.built_type));
+                self.wrap_plan_apply(checked, &plan);
                 checked
             }
         }
@@ -670,7 +593,7 @@ impl<'checker> BodyChecker<'checker> {
             let symbol = self.view.token_text(node.operator);
             if matches!(symbol, ".." | "..=") {
                 let expected = expected.filter(|_| index == last as usize);
-                operands.push(Some(Operand::Checked(self.range_check(node, symbol, expected))));
+                operands.push(Some(Operand::Checked(self.range_operator_check(node, symbol, expected))));
                 continue;
             }
             let [left, right] = [node.left, node.right].map(|side| match side.get() {
@@ -696,8 +619,14 @@ impl<'checker> BodyChecker<'checker> {
                     }
                     Operand::Checked(self.value_waits("P6"))
                 }
-                (Some(left), Some(right)) => Operand::Checked(self.binary_check(left, right, node.operator)),
-                (None, Some(operand)) => self.prefix_check(node.operator, node.right, operand),
+                (Some(left), Some(right)) => {
+                    let root = FoldRef::operator(index);
+                    match self.binary_operands_fold(symbol, [left, right], node.operator, root) {
+                        Some(folded) => folded,
+                        None => Operand::Checked(self.binary_symbol_check(left, right, symbol, node.operator)),
+                    }
+                }
+                (None, Some(operand)) => self.prefix_check(node, operand, FoldRef::operator(index)),
                 (Some(operand), None) => {
                     let start = self.body.expressions.len() as u32;
                     let checked = self.operand_value(operand, None);
@@ -717,7 +646,7 @@ impl<'checker> BodyChecker<'checker> {
     }
 
     /// `start..end`, `start..=end`, `start..` or `..end`: a call of the operator of its form, R-278.
-    fn range_check(&mut self, node: FoldNode, symbol: &str, expected: Option<Type>) -> u32 {
+    fn range_operator_check(&mut self, node: FoldNode, symbol: &str, expected: Option<Type>) -> u32 {
         let sides: Vec<FoldRef> =
             [node.left, node.right].into_iter().filter(|side| side.get() != Folded::Absent).collect();
         let [before, after] = [node.left, node.right].map(|side| if side.get() == Folded::Absent { "" } else { "_" });
@@ -733,7 +662,8 @@ impl<'checker> BodyChecker<'checker> {
             Operand::Negated { operator, number } => {
                 self.negated_check(operator, number, Some(Type::ERROR));
             }
-            Operand::Checked(_) => {}
+            // An operator that does not fold has its error already.
+            Operand::Folded(_) | Operand::Checked(_) => {}
             Operand::Node(node) => {
                 self.expression_check(node, Some(Type::ERROR));
             }
@@ -752,26 +682,14 @@ impl<'checker> BodyChecker<'checker> {
         }
     }
 
-    /// An operator over untyped operands alone, which fold exactly and take their place's type, never `s32` on the way,
-    /// R-261: until they fold it waits, for P3 where one is a float.
-    pub(super) fn untyped_waits(&mut self, operands: &[Operand]) -> u32 {
-        for &operand in operands {
-            self.operand_alone(operand);
-        }
-        let is_float = operands.iter().any(|&operand| match operand {
-            Operand::Literal(node) | Operand::Negated { number: node, .. } => self.is_float_literal(node),
-            Operand::Node(_) | Operand::Checked(_) => false,
-        });
-        self.value_waits(if is_float { "P3" } else { "P2" })
+    /// Whether an operand is untyped, R-261: a literal, or an operator over untyped operands alone.
+    pub(super) fn is_untyped_operand(&self, operand: Operand) -> bool {
+        matches!(operand, Operand::Literal(_) | Operand::Negated { .. } | Operand::Folded(_))
     }
 
-    /// `left op right` through the one operator declaration over the operands' types, a literal taking the other
-    /// operand's type, R-261.
-    pub(super) fn binary_check(&mut self, left: Operand, right: Operand, operator: NodeIndex) -> u32 {
-        self.binary_symbol_check(left, right, self.view.token_text(operator), operator)
-    }
-
-    /// `binary_check` of the operator `symbol`, the one before the `=` of a compound assignment, R-116.
+    /// `left symbol right` through the one operator declaration over the operands' types, `symbol` also the one before
+    /// the `=` of a compound assignment, R-116: a literal takes the other operand's type, and both their defaults when
+    /// both are literals, R-261.
     pub(super) fn binary_symbol_check(
         &mut self,
         left: Operand,
@@ -779,13 +697,11 @@ impl<'checker> BodyChecker<'checker> {
         symbol: &str,
         operator: NodeIndex,
     ) -> u32 {
-        if left.is_literal() && right.is_literal() {
-            return self.untyped_waits(&[left, right]);
-        }
         let takes_type = |operand: Operand| match operand {
             Operand::Node(node) => self.takes_its_type(node),
-            operand => operand.is_literal(),
+            operand => self.is_untyped_operand(operand),
         };
+        let is_untyped = self.is_untyped_operand(left) && self.is_untyped_operand(right);
         let literal_first = takes_type(left) && !takes_type(right);
         let (left, right) = if literal_first {
             let right = self.operand_value(right, None);
@@ -799,6 +715,10 @@ impl<'checker> BodyChecker<'checker> {
         let (mut left_type, mut right_type) = (self.type_of(left), self.type_of(right));
         if left_type.is_error() || right_type.is_error() {
             return self.error_expression();
+        }
+        // An operator that does not fold is chosen among the overloads its floats fit, R-186's.
+        if is_untyped && (left_type.is_float() || right_type.is_float()) {
+            harness::not_supported("P2");
         }
         if let Some(checked) = self.lanes_operator(symbol, [left, right], operator) {
             return checked;
@@ -914,7 +834,7 @@ impl<'checker> BodyChecker<'checker> {
                 if other.is_none() || error.is_some() { checked } else { self.value_waits("P6") }
             }
             Operand::Node(node) => self.expression_check(node, None),
-            Operand::Literal(_) | Operand::Negated { .. } => {
+            Operand::Literal(_) | Operand::Negated { .. } | Operand::Folded(_) => {
                 let read = other.map(|other| other.pointee(self.db).map_or(other, |(pointee, _)| pointee));
                 let read = lanes_type.or(read);
                 // Beside an error a literal takes the error, silent but for its own text, and never `s32`, R-380.
@@ -922,6 +842,11 @@ impl<'checker> BodyChecker<'checker> {
                 let into = read.filter(|read| read.is_error() || is_number(read));
                 match operand {
                     Operand::Negated { operator, number } => self.negated_check(operator, number, into),
+                    Operand::Folded(folded) => {
+                        let is_boolean = matches!(self.untyped[folded as usize].value, FoldValue::Boolean(_));
+                        let truth = read.filter(|read| read.as_scalar().is_some_and(Scalar::is_boolean));
+                        self.folded_operand_check(folded, if is_boolean { truth } else { into })
+                    }
                     Operand::Literal(node) => self.literal_check(node, into),
                     _ => panic!("the arm takes literals alone"),
                 }

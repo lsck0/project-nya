@@ -452,7 +452,11 @@ fn declaration_uses(db: Db<'_>, declaration: Declaration) -> Vec<Use> {
             let spans = binding_spans(db, &view, node, declaration).map_or(Vec::new(), |binding| binding.path);
             add(target_walk(db, scope, names.text_of(entry.target)).steps, spans);
         }
-        DeclarationKind::Constant => value.into_iter().for_each(path_add),
+        DeclarationKind::Constant => {
+            let has_type = view.slot(node, 1).is_some();
+            let paths = value.map_or(Vec::new(), |value| signature_paths(&view, value, has_type));
+            paths.into_iter().for_each(&mut path_add);
+        }
         DeclarationKind::Type => {
             let members = value.and_then(|value| view.slot(value, 2)).map(|list| view.children(list));
             let fields = members.unwrap_or_default().into_iter().map(|member| member_without_marks(&view, member));
@@ -469,6 +473,61 @@ fn declaration_uses(db: Db<'_>, declaration: Declaration) -> Vec<Use> {
         DeclarationKind::Function | DeclarationKind::Import => {}
     }
     uses
+}
+
+/// The paths of a constant's value that its signature reads, in source order. Without a declared type its type is its
+/// value's, so those are every path in it. With one they are the names operators may fold over, R-261; what the rest of
+/// the value needs is found when it is evaluated, R-070.
+fn signature_paths(view: &View<'_>, value: NodeIndex, has_type: bool) -> Vec<NodeIndex> {
+    let own_names = queries::value_names(view.tree, value);
+    let is_own = |path: NodeIndex| {
+        let first = queries::path_tokens(view.tree, path).and_then(|names| names.first().copied());
+        first.is_some_and(|token| own_names.iter().any(|name| name.names(view.tree, view.source, token)))
+    };
+    let mut paths = Vec::new();
+    let mut open = vec![value];
+    while let Some(node) = open.pop() {
+        // A name inside a longer path is the path's.
+        if path_names(view, node).is_some() {
+            if !is_own(node) {
+                paths.push(node);
+            }
+            continue;
+        }
+        let is_read = match view.kind(node) {
+            NodeKind::Paren | NodeKind::Chain => true,
+            // Its body is checked apart from the value it is part of.
+            NodeKind::Function => false,
+            _ => !has_type,
+        };
+        if !is_read {
+            continue;
+        }
+        let first = open.len();
+        match view.kind(node) {
+            NodeKind::Literal => open.extend(literal_parts(view, node)),
+            _ => open.extend(view.children(node)),
+        }
+        open[first..].reverse();
+    }
+    paths
+}
+
+/// The type and the values a literal writes, without the names of its fields.
+fn literal_parts(view: &View<'_>, literal: NodeIndex) -> Vec<NodeIndex> {
+    let mut parts: Vec<NodeIndex> = view.slot(literal, 0).into_iter().collect();
+    for item in view.slot(literal, 1).map(|items| view.children(items)).unwrap_or_default() {
+        let children = view.children(item);
+        let is_named = view.kind(item) == NodeKind::Chain
+            && children.len() > 2
+            && view.kind(children[0]) == NodeKind::Identifier
+            && view.token_text(children[1]) == "=";
+        match is_named {
+            true => parts.extend(&children[2..]),
+            false => parts.push(item),
+        }
+    }
+    parts
 }
 
 /// `declaration_needs`' body.

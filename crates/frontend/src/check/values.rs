@@ -128,6 +128,10 @@ impl BodyChecker<'_> {
             let end = self.body.text.len() as u32;
             return self.push(Expression::Text { start: end, end }, written);
         }
+        // The empty slice starts at `meta.dangling`, R-277.
+        if declared.is_some() && declared == items.slice {
+            return self.empty_slice(written);
+        }
         if let Some(storage) = self.list_storage(written) {
             let TypeKey::Storage { element, count } = *storage.key(self.db) else { panic!("a list fills a storage") };
             if zero_refusal(self.db, element).is_none() && !self.is_default_declared(element) {
@@ -172,11 +176,24 @@ impl BodyChecker<'_> {
         }
     }
 
+    /// A slice of no elements, R-277, its first field the pointer nothing reads and its count zero.
+    fn empty_slice(&mut self, written: Type) -> u32 {
+        let Members::Fields(fields) = members_of(self.db, written) else { return self.error_expression() };
+        let mut pairs = Vec::with_capacity(2 * fields.len());
+        for (index, field) in fields.iter().enumerate() {
+            let is_pointer = field.field_type.pointee(self.db).is_some();
+            let row = if is_pointer { Expression::Dangling } else { Expression::Zero };
+            let value = self.push(row, field.field_type);
+            pairs.extend([index as u32, value]);
+        }
+        self.struct_push(pairs, written)
+    }
+
     /// Whether a type declares a default, R-237, so that its zero bytes are not it.
     fn is_default_declared(&self, written: Type) -> bool {
         let items = queries::language_items(self.db);
         let declared = written.as_declared(self.db).map(|(declaration, _)| declaration);
-        if declared.is_some() && (declared == items.option || declared == items.string) {
+        if declared.is_some() && (declared == items.option || declared == items.string || declared == items.slice) {
             return true;
         }
         if let Some(storage) = self.list_storage(written) {

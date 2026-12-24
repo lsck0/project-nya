@@ -2,7 +2,8 @@
 //! constant's interning walk, R-290.
 
 use frontend::check::Type;
-use frontend::interpret::{Object, Pointer, Value, writable_path};
+use frontend::database::{Database, name_text};
+use frontend::interpret::{Cause, Object, Pointer, Value, value_intern};
 use frontend::lang::Scalar;
 use fuzz::generate_body::{database_of, declared, named};
 
@@ -42,6 +43,14 @@ fn a_cycle_ends_and_an_address_or_padding_never_shows() {
     let mut second = pointing(16, &[(0, 0, 8)]);
     second.mark(12, 13, false);
     assert_eq!(Value::new(vec![first]), Value::new(vec![second]));
+}
+
+/// The path of the first `*mut` a constant's value reaches, R-290.
+fn writable_path(database: &Database, written: Type, value: &Value) -> Option<String> {
+    let Cause::Writable(path) = value_intern(database, written, value.clone()).err()? else {
+        panic!("the value points to nothing")
+    };
+    Some(name_text(database, path).to_owned())
 }
 
 const TYPES: &str = "scope main;\n\nconst Node := struct { value: u32; next: *Node; };\n\n\

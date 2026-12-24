@@ -4,7 +4,7 @@
 use std::cell::Cell;
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Once};
+use std::sync::{Arc, Once, OnceLock};
 
 #[cfg(feature = "backend")]
 use backend::bind::{INTERFACE_EXTENSION, header_bind};
@@ -17,6 +17,7 @@ use backend::codegen_spirv::{Form, shader_generate};
 #[cfg(feature = "backend")]
 use backend::ir::{Module, VerifyError};
 use frontend::check::{CheckedBody, FunctionInput, Implementation, SignatureKind};
+use frontend::constant::{ConstantData, DataTarget, EMPTY_ADDRESS};
 use frontend::database::{Database, Declaration, DeclarationSyntax, SourceFile, SourceText, panic_is_echo};
 use frontend::diagnostic::{
     Applicability, Code, Diagnostic, Edit, FileId, LineIndex, NoteKind, Severity, SourceView, Span, diagnostic_json,
@@ -29,9 +30,7 @@ use frontend::loader::{self, Layout};
 use frontend::precedence::FoldedChains;
 use frontend::query;
 use harness::crash::{NotSupported, not_supported};
-use harness::jobs::SimulatedExecutor;
-#[cfg(feature = "backend")]
-use harness::jobs::ThreadExecutor;
+use harness::jobs::{self, SimulatedExecutor, ThreadExecutor};
 use harness::sim::{Faults, Platform, Random, Seed};
 
 use crate::checkout::std_reached;
@@ -477,32 +476,42 @@ pub fn interpret(_bytes: &[u8]) {
 const GRAPH_OBJECTS_MAX: usize = 8;
 const GRAPH_POINTERS_MAX: usize = 4;
 
-/// A value graph the input describes and a copy with its allocations relabelled encode equally, R-289, and the graph
-/// with one written byte changed does not. The input gives the number of objects, then for each its pointers' targets
-/// and its bytes, a missing byte zero; the relabelling turns the objects after the first by an amount it gives too.
-pub fn canonical_encoding(bytes: &[u8]) {
+/// The allocations of a value the input describes: how many there are, then for each its pointers' targets and its
+/// bytes, a missing byte zero. Any but the first may hold no byte.
+fn value_graph_read(bytes: &[u8]) -> Vec<Object> {
     let mut input = bytes.iter().copied();
     let mut next = || input.next().unwrap_or(0);
     let count = usize::from(next()) % GRAPH_OBJECTS_MAX + 1;
-    let turn = usize::from(next());
     let mut objects: Vec<Object> = Vec::with_capacity(count);
-    for _ in 0..count {
+    for object_index in 0..count {
         let pointers = usize::from(next()) % (GRAPH_POINTERS_MAX + 1);
-        let plain = usize::from(next()) % 16 + 1;
+        let plain = usize::from(next()) % 16 + usize::from(object_index == 0);
         // Each pointer's eight bytes, then the plain ones, some of them left unwritten.
         let mut object = Object::unwritten(pointers * 8 + plain);
         object.mark(0, pointers * 8, true);
         for index in 0..pointers {
-            let (target, inside) = (usize::from(next()) % count, u64::from(next()));
-            object.pointers.push(Pointer { offset: index as u64 * 8, target: inside, object: target as u32 });
+            let target_object = usize::from(next()) % count;
+            // Past its storage or before it too, R-327.
+            let target = i64::from(next() as i8) as u64;
+            object.pointers.push(Pointer { offset: index as u64 * 8, target, object: target_object as u32 });
         }
-        for at in pointers * 8..pointers * 8 + plain {
-            let (byte, written) = (next(), next() % 4 != 0);
-            object.bytes[at] = byte;
-            object.mark(at, at + 1, written);
+        for byte_index in pointers * 8..pointers * 8 + plain {
+            object.bytes[byte_index] = next();
+            object.mark(byte_index, byte_index + 1, next() % 4 != 0);
         }
         objects.push(object);
     }
+    objects
+}
+
+/// A value graph the input describes and a copy with its allocations relabelled encode equally, R-289, and the graph
+/// with one written byte changed does not. The relabelling turns the objects after the first by the input's first byte;
+/// the rest is the graph.
+pub fn canonical_encoding(bytes: &[u8]) {
+    let (&turn, graph) = bytes.split_first().unwrap_or((&0, &[]));
+    let turn = usize::from(turn);
+    let mut objects = value_graph_read(graph);
+    let count = objects.len();
     let encode = |objects: Vec<Object>| Value::new(objects).encode(|_| String::new());
     let relabel = |index: usize| if index == 0 { 0 } else { (index - 1 + turn) % (count - 1) + 1 };
     let mut relabelled = vec![Object::default(); count];
@@ -540,10 +549,84 @@ fn random_of(bytes: &[u8]) -> Random {
     Random::from_seed(Seed(u64::from_le_bytes(seed)))
 }
 
+/// How many threads serialize one value at once.
+const SERIALIZER_THREADS: usize = 8;
+
 /// A constant's value graph the input describes, with cycles, interior pointers, padding and every scalar, serializes
 /// into read-only data that loads back equal, byte-equal at 1 and 8 threads, R-290.
-pub fn serialize_constant(_bytes: &[u8]) {
-    not_supported("P3")
+pub fn serialize_constant(bytes: &[u8]) {
+    static EXECUTOR: OnceLock<ThreadExecutor> = OnceLock::new();
+    let value = Arc::new(Value::new(value_graph_read(bytes)));
+    let data = value_serialize(&value);
+    data_loads_back(&value, &data);
+    let executor = EXECUTOR.get_or_init(|| ThreadExecutor::new(SERIALIZER_THREADS));
+    let values = vec![Arc::clone(&value); SERIALIZER_THREADS];
+    let serialize = Arc::new(|value: Arc<Value>| value_serialize(&value));
+    for serialized in jobs::map(executor, values, serialize) {
+        let serialized = serialized.unwrap_or_else(|panic| panic!("a job failed: {panic:?}"));
+        assert_eq!(serialized, data, "every thread serializes the value alike");
+    }
+}
+
+fn value_serialize(value: &Value) -> ConstantData {
+    ConstantData::new(value, 16, |_| panic!("the graph holds no function"))
+}
+
+/// Where an allocation of a value lies in its data.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct DataPlace {
+    block: usize,
+    offset: usize,
+}
+
+/// Follows every pointer of the value beside the relocation that stands for it: each allocation lies at one place of
+/// the data, its bytes are there, and no relocation stands where the value has no pointer.
+fn data_loads_back(value: &Value, data: &ConstantData) {
+    let objects = value.objects();
+    let mut places: Vec<Option<DataPlace>> = vec![None; objects.len()];
+    places[0] = Some(DataPlace { block: data.blocks.len() - 1, offset: 0 });
+    let mut waiting = vec![0];
+    let mut relocations_met = 0;
+    while let Some(object_index) = waiting.pop() {
+        let object = &objects[object_index];
+        let place = places[object_index].expect("a waiting allocation has its place");
+        let block = &data.blocks[place.block];
+        let mut expected = object.bytes.clone();
+        for pointer in &object.pointers {
+            let target_index = pointer.object as usize;
+            let slot = pointer.offset as usize;
+            if objects[target_index].bytes.is_empty() {
+                expected[slot..slot + 8].copy_from_slice(&EMPTY_ADDRESS.wrapping_add(pointer.target).to_le_bytes());
+                continue;
+            }
+            let target = relocation_target(data, place, slot, pointer);
+            relocations_met += 1;
+            match places[target_index] {
+                Some(known) => assert_eq!(known, target, "an allocation lies at one place"),
+                None => {
+                    places[target_index] = Some(target);
+                    waiting.push(target_index);
+                }
+            }
+        }
+        let loaded = &data.block_bytes(block)[place.offset..place.offset + object.bytes.len()];
+        assert_eq!(loaded, expected, "an allocation loads back with its bytes, an unwritten one zero");
+    }
+    assert_eq!(relocations_met, data.relocations.len(), "each relocation stands for a pointer");
+}
+
+/// Where the allocation starts that a pointer points into, read from the pointer's relocation.
+fn relocation_target(data: &ConstantData, holder: DataPlace, slot: usize, pointer: &Pointer) -> DataPlace {
+    let relocations = data.block_relocations(&data.blocks[holder.block]);
+    let offset = (holder.offset + slot) as u32;
+    let relocation = relocations.iter().find(|relocation| relocation.offset == offset);
+    let relocation = relocation.expect("a pointer has a relocation at its bytes");
+    let block = match relocation.target {
+        DataTarget::Block(block) => block as usize,
+        DataTarget::Itself => holder.block,
+        DataTarget::Function(_) => panic!("the graph holds no function"),
+    };
+    DataPlace { block, offset: relocation.addend.wrapping_sub(pointer.target as i64) as usize }
 }
 
 /// The oracle of `from_integer_literal`, written apart from the mirror over Rust's own integer conversions: the

@@ -13,6 +13,7 @@
 //! helpers the other parts share, `nya run`'s among them.
 
 mod calls;
+mod constants;
 mod control;
 mod coverage;
 mod dump;

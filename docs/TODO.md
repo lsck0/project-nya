@@ -232,6 +232,22 @@ waits for that.
   holds none any more, so no bench row measures the case: it wants a row of its own, or a check that does not read
   twice. Beside it, the defaults of the structs of `std/` are checked again in each pass and after each edit; a query of
   their own would end that.
+- Constants of struct, array, vector and slice type, R-070: `constant_value` evaluates the body of such a constant,
+  reports one without a value once, `N0048`, and one that needs itself through values, `N0035`, once a cycle. Open: a
+  count that calls a function, a constant of its own without a name as a list for a slice is; a function value as a
+  constant's bytes, R-263, whose relocation `ConstantData` and the backend carry already, so that `function_name_check`
+  of the function values and a native test are what is missing; `char`, R-108, whose struct with `@niche(0x110000)`
+  std/core does not declare and whose literal has no value yet; `..value` in a struct literal, whose text stands in
+  R-280, and a count over compile time parameters, `u8[M + N]`; independent constants evaluated in parallel, R-015; one
+  NaN for a compile time argument as for a constant, once a parameter takes one. The generated programs of
+  `crates/fuzz` hold no constants yet, so constants have unit tests alone; the interning walk's memory, a few entries
+  for each element of an array of structs with floats, is outside the byte budget of R-080. A `b8` constant named by a
+  `b1` one, or the reverse, waits for P2's conversion between the two, R-115. Equal data is a second copy where a
+  pointer reaches it: `const FAR: Point = ..; const NEAR: *Point = &FAR;`, two `u32`, gives `&FAR` and `NEAR` different
+  addresses, and so does `const TABLE: u8[4096] = .{}; const TABLE_AT: *u8[4096] = &TABLE;`. A constant's own block has
+  its type's alignment, one a pointer reaches the largest power of two that divides its size, up to a page, since
+  `interpret::Object` does not say it: `value_intern` would set it from the types it walks, and the arena's
+  `value_write` and `value_read` keep it.
 - The `language_server` fuzz target, R-081: its two sessions load what a document reaches three times, about 15 s under
   the sanitizer for a file of `std/`, past the 10 s an input has, so it starts from the files of `examples/` alone. It
   can read `std/` as documents once a session need not load `std/` anew.
@@ -280,9 +296,6 @@ waits for that.
   Phases table in the change that lands them: the last three P5, the text writer and the refusal of a secret P6.
 - P5's row closes parts of R-046, R-120, R-211, R-212, R-236 and R-253, which list no P5 test yet. They are written with
   P5's gate tests, before its first item, or `cargo xtask trace` fails once P5 is the current phase.
-- `&CONSTANT`, R-113, takes only an integer constant yet; `place_named` in `crates/frontend/src/check/places.rs` refuses
-  one of any other type. Until it takes them, `&$name` over such an operand of a template points to a temporary and not
-  to the constant's bytes, R-268: `operand_storage` in `check/names.rs` learns them in the same change.
 - C signatures with structs by value, R-303, P3: the back end lowers them, both ways and variadic, and the frontend's
   half waits for `wip/p3-values` on `master`. `c_import_types_check` in `check/signatures.rs` still refuses them.
   Missing: `FunctionInput` carrying a union's mark and a field's own alignment, as `AggregateLayout::element` carries an
@@ -672,8 +685,9 @@ their variants, and the wraps of R-120. What stays open:
 - 2026-12-23, P3's values in the checker: floats, list literals and untyped literals; vectors and matrices as their lane
   type's operators lane by lane, and the order of a matrix product's sums; which jumps a deferred statement may hold and
   when a failure is asked; what a refused zero, default or view as bytes names; floats, vectors and `defer` in the
-  interpreter; PROJECT_SPEC, Decisions. A struct whose field passes the largest size and takes a default is reported
-  twice, at the struct and at a function that asks for the struct's default, R-142. Open, R-045: a vector among an array's values,
+  interpreter; the evaluation of a constant; PROJECT_SPEC, Decisions. A struct whose field passes the largest size and
+  takes a default is reported twice, at the struct and at a function that asks for the struct's default, R-142. Open,
+  R-045: a vector among an array's values,
   `let packed: f32[4] = .{ position.xyz, 1 };`, waits for P3, whose row that lays its lanes out in the array is not
   written. R-045 is not ticked and P3 does not end before that. Open, R-439: completion offers the scalar types and not
   the vector and matrix ones, and no lane after a vector's `.`.

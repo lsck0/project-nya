@@ -10,7 +10,8 @@ use frontend::check::{Expression, Local, Pattern, Place, Statement, Target, Type
 use frontend::database::{Database, Instance};
 use frontend::diagnostic::Code;
 use frontend::interpret::{
-    Budget, Cause, Evaluation, Failure, Limits, Opcode, Value, arguments_join, evaluate, failure_diagnostic,
+    Budget, Cause, Evaluation, Failure, FileDiagnostic, Limits, Opcode, Value, arguments_join, evaluate,
+    failure_diagnostic,
 };
 use frontend::lang::{Intrinsic, Operation, Scalar, TrapKind};
 use fuzz::generate_body::{Rows, TYPES, Written, database_of, database_with, declared, named};
@@ -499,7 +500,8 @@ const SOURCE: &str = "scope main;\n\nconst Pair := struct { first: u8; second: u
     const reaches := fn() -> s32 {\n    return rand();\n};\n\n\
     const broken := fn() -> u32 {\n    return missing;\n};\n\n\
     const calls_broken := fn() -> u32 {\n    return broken();\n};\n\n\
-    const awaits := fn() -> u32 {\n    let sum := 1 + 2;\n    return 3;\n};\n\n\
+    const awaited := fn(x: u32) -> u32 {\n    return x;\n};\n\n\
+    const awaits := fn() -> u32 {\n    let piped := 3 |> awaited;\n    return 3;\n};\n\n\
     const calls_awaits := fn() -> u32 {\n    return awaits();\n};\n";
 
 /// The source beside the checkout's prelude.
@@ -519,8 +521,9 @@ fn pair(second: u32) -> Value {
 
 /// Each label's text with the source it covers, the primary first.
 fn labels(database: &Database, name: &str, failure: &Failure) -> (String, Vec<(String, String)>) {
-    let (file, diagnostic) = failure_diagnostic(database, declared(database, name), failure, Code::ArgumentsInvalid)
-        .expect("the failure is reported");
+    let FileDiagnostic { file, diagnostic } =
+        failure_diagnostic(database, declared(database, name), failure, Code::ArgumentsInvalid)
+            .expect("the failure is reported");
     let source = database.text(file).bytes();
     let labels = diagnostic
         .labels
@@ -566,7 +569,7 @@ fn a_c_function_or_a_function_in_error_ends_the_evaluation() {
 
     let broken = evaluation("calls_broken");
     let failure = broken.outcome.as_ref().expect_err("broken is in error");
-    assert_eq!(failure.cause, Cause::Broken);
+    assert_eq!(failure.cause, Cause::Broken(declared(&database, "broken")));
     let reported = failure_diagnostic(&database, declared(&database, "calls_broken"), failure, Code::NameUnknown);
     assert_eq!(reported, None, "its own diagnostic is the one report, R-380");
 }
@@ -578,11 +581,11 @@ fn a_function_that_waits_for_a_phase_ends_the_evaluation_with_it() {
     let database = source_database();
     for name in ["awaits", "calls_awaits"] {
         let evaluation = database.evaluation(declared(&database, name), Value::of_bytes(&[]));
-        let failure = evaluation.outcome.as_ref().expect_err("the sum waits for its phase");
-        assert_eq!(failure.cause, Cause::Awaits("P2"), "{name}");
+        let failure = evaluation.outcome.as_ref().expect_err("the pipe waits for its phase");
+        assert_eq!(failure.cause, Cause::Awaits("P6"), "{name}");
         assert_eq!(failure_diagnostic(&database, declared(&database, name), failure, Code::NameUnknown), None);
     }
-    assert_eq!(database.phase_awaited(), Some("P2"), "the driver's refusal");
+    assert_eq!(database.phase_awaited(), Some("P6"), "the driver's refusal");
 }
 
 const GUARDED: &str = "scope main;
@@ -1044,6 +1047,37 @@ const guarded := fn(n: u32) -> u32 {
     };
 };
 
+// Reaches a type that reaches a larger one, without end.
+const Growing := struct(T: type) {
+    next: *Growing(*T);
+};
+
+const growing_ignored := fn(_: *Growing(u32), n: u32) -> u32 {
+    return n;
+};
+
+const grown := fn(n: u32) -> u32 {
+    return growing_ignored(meta.dangling(*Growing(u32)), n);
+};
+
+const Holder := struct(T: type) {
+    target: *mut T;
+};
+
+// Long enough to be remembered, had it no pointer to write through.
+const count_up := fn(holder: Holder(u32)) -> u32 {
+    let mut rounds: u32 = 0;
+    for _ in 0..300 { rounds += 1; }
+    *holder.target += 1;
+    return rounds;
+};
+
+const counted := fn(n: u32) -> u32 {
+    let mut count := n;
+    let rounds := count_up(.{ target = &mut count }) + count_up(.{ target = &mut count });
+    return rounds + count;
+};
+
 const outside := fn(n: u32) -> u32 {
     let values: u32[2] = meta.storage_literal(u32[2], .{
         items = meta.storage_literal(meta.storage(u32, 2), .{ 3, 4 })
@@ -1080,6 +1114,9 @@ fn functions_over_std_evaluate() {
         ("guarded", 7, 2),
         ("guarded", 6, 12),
         ("outside", 1, 4),
+        // The second call writes through the pointer a generic struct holds as the first does.
+        ("counted", 5, 607),
+        ("grown", 4, 4),
     ];
     for (name, n, expected) in cases {
         assert_eq!(number(&evaluated(name, n)), expected, "{name}({n})");

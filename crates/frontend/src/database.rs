@@ -29,17 +29,19 @@ use crate::check::{
     self, Attached, Attachments, CheckedBody, Cycles, Found, FunctionInput, LanguageItems, MacroNames, Needs,
     Operators, Signature, SignatureKind, Type, TypeKey, TypeParameters,
 };
+use crate::constant::ConstantData;
+use crate::constant_order::{self, ConstantFailures};
 use crate::diagnostic::{Code, Diagnostic, FileId, Span};
 use crate::expand::{
     self, Expanded, Expansion, Fault, Template, TemplateCopy, TemplateCycle, TemplateCycles, TemplateNeeds,
     TemplateTable,
 };
-use crate::interpret::{self, Bytecode, Evaluation, Functions, Limits};
+use crate::interpret::{self, Bytecode, ConstantRun, Evaluation, Functions, Limits};
 use crate::layout::{self, FRAME_BYTES_MAX, TypeLayout};
 use crate::loader::Layout;
 use crate::outline::{self, Outline, OutlineEntry};
 use crate::precedence::{self, FilePrecedence, FoldedChains, PrecedenceTable};
-use crate::query::{self, DeclarationNames};
+use crate::query::{self, DeclarationNames, Seen};
 pub use crate::summary::{
     BLOCK_NONE, BodySummary, BodyTable, ConstantBlock, DeclarationEntry, DeclarationKind, DeclarationSyntax,
     DeclarationTable, DirectoryEntry, DirectoryTable, Expands, FileSummary, Import, LocalUse, NameEntry, NamesLost,
@@ -48,7 +50,7 @@ pub use crate::summary::{
 pub(crate) use crate::summary::{
     EditedDeclaration, aliases_of, body_summary_build, constants_within, declaration_edited, declaration_expands,
     declaration_node, path_tokens, pattern_bindings, signature_of, subtree_copy, summary_build, text_push,
-    text_summary, tree_of,
+    text_summary, tree_of, value_names,
 };
 use crate::syntax::{SyntaxTree, statement_parse};
 
@@ -616,8 +618,9 @@ pub(crate) fn file_head(db: &dyn salsa::Database, file: SourceFile) -> FileHead 
     }
 }
 
-/// The constants a function's body declares, R-050, R-210, with their positions in the function's copy: `file_summary`'s
-/// twin one scope further in. Asked only of a function whose `DeclarationEntry::has_constants` says it has any.
+/// The constants a function's body or a constant's value declares, R-050, R-210, with their positions in the function's
+/// copy: `file_summary`'s twin one scope further in. Asked only of a function whose `DeclarationEntry::has_constants`
+/// says it has any.
 #[salsa::tracked(returns(clone))]
 pub(crate) fn body_summary(db: &dyn salsa::Database, function: Declaration) -> Arc<BodySummary> {
     let _span = harness::probe!("body_summary");
@@ -656,6 +659,10 @@ pub(crate) fn declaration_syntax(db: &dyn salsa::Database, declaration: Declarat
     let _span = harness::probe!("declaration_syntax");
     let _passing = PhasePassing;
     if let Some(owner) = declaration.owner(db) {
+        // The body of a list's constant is positioned in the copy of what holds the list.
+        if check::is_list_constant(db, declaration) {
+            return declaration_syntax(db, owner);
+        }
         let summary = body_summary(db, owner);
         let entry = summary.names.declared(declaration)?;
         let syntax = declaration_syntax(db, owner)?;
@@ -1194,6 +1201,20 @@ fn body_check_or_phase(db: &dyn salsa::Database, instance: Instance) -> Result<A
     })
 }
 
+/// The body of a constant whose value is no number, boolean, string or name, R-070. A constant without a type takes it
+/// from here, so one whose value needs its own type is on a cycle, R-198, which its `body_check` reports.
+#[salsa::tracked(returns(clone), cycle_result = constant_body_cyclic)]
+pub(crate) fn constant_body(db: &dyn salsa::Database, constant: Declaration) -> Arc<CheckedBody> {
+    let _span = harness::probe!("constant_body");
+    let body = check::constant_body_build(db, constant, Seen::NOTHING);
+    harness::counter!("check.constants", 1);
+    Arc::new(body)
+}
+
+fn constant_body_cyclic(_db: &dyn salsa::Database, _id: salsa::Id, _constant: Declaration) -> Arc<CheckedBody> {
+    Arc::new(CheckedBody::refused(Vec::new()))
+}
+
 /// Every name a declaration writes with what the checker resolved it to, and every type it gave, R-340; asked by a
 /// query or the language server alone, never by a check.
 #[salsa::tracked(returns(clone))]
@@ -1268,16 +1289,108 @@ pub(crate) fn evaluation(db: &dyn salsa::Database, invocation: Invocation) -> Ar
     let _span = harness::probe!("evaluation");
     let _passing = PhasePassing;
     let (instance, arguments) = (invocation.instance(db), invocation.arguments(db));
-    Arc::new(interpret::evaluate(db, &QueriedFunctions(db), instance, arguments, Limits::BUILD))
+    Arc::new(interpret::evaluate(db, &FunctionsForCall { db }, instance, arguments, Limits::BUILD))
 }
 
-/// The program's functions, each through its query.
-struct QueriedFunctions<'database>(&'database dyn salsa::Database);
+/// What a constant's own evaluation gave, under a budget of its own, R-070, R-080: a constant that reads it takes the
+/// value and is charged its bytes alone. A read of a constant nobody asked for yet asks from inside the evaluation, so
+/// `constants_failed` asks for the program's in an order that nests none; a cycle, which it never asks for, gives none
+/// a value wherever it is entered, R-198.
+#[salsa::tracked(returns(clone), cycle_result = constant_value_cyclic)]
+pub(crate) fn constant_value(db: &dyn salsa::Database, instance: Instance) -> Arc<Evaluation> {
+    let _span = harness::probe!("constant_value");
+    harness::counter!("interpret.constants", 1);
+    let functions = FunctionsForConstant { db };
+    let interpret::Progress::Ended(evaluation) = constant_run(db, &functions, instance, Limits::BUILD).advance() else {
+        panic!("each constant's query gives its value or that it has none");
+    };
+    Arc::new(evaluation)
+}
 
-impl Functions for QueriedFunctions<'_> {
+fn constant_value_cyclic(_db: &dyn salsa::Database, _id: salsa::Id, _instance: Instance) -> Arc<Evaluation> {
+    Arc::new(constant_order::evaluation_cyclic())
+}
+
+/// A constant's value as the read-only data a function that reads it lowers to, R-070; `None` for one without a value.
+#[salsa::tracked(returns(clone))]
+pub(crate) fn constant_data(db: &dyn salsa::Database, instance: Instance) -> Option<Arc<ConstantData>> {
+    let _span = harness::probe!("constant_data");
+    let written = check::constant_type(db, instance)?;
+    let evaluation = constant_value(db, instance);
+    let value = evaluation.outcome.as_ref().ok()?;
+    let align = layout::type_layout(db, written).align;
+    let data = ConstantData::new(value, align, |function| check::instance_symbol(db, function));
+    harness::counter!("interpret.constant_bytes", data.bytes.len() as u64);
+    Some(Arc::new(data))
+}
+
+/// The evaluation of a constant, not begun yet.
+pub(crate) fn constant_run<'run>(
+    db: &'run dyn salsa::Database,
+    functions: &'run dyn Functions,
+    instance: Instance,
+    limits: Limits,
+) -> ConstantRun<'run> {
+    let written = check::constant_type(db, instance).expect("a constant whose value a body gives");
+    ConstantRun::new(db, functions, instance, function_bytecode(db, instance), written, limits)
+}
+
+/// The program's constants without a value, once every constant was asked for.
+#[salsa::tracked(returns(clone))]
+pub(crate) fn constants_failed(db: &dyn salsa::Database) -> Arc<ConstantFailures> {
+    let _span = harness::probe!("constants_failed");
+    Arc::new(constant_order::constants_evaluate(db, check::program_files(db)))
+}
+
+/// `constants_failed` among the constants that one file's bodies reach, so that an edit asks nothing of a file its
+/// bodies do not reach, R-016.
+#[salsa::tracked(returns(clone))]
+pub(crate) fn file_constants_failed(db: &dyn salsa::Database, file: SourceFile) -> Arc<ConstantFailures> {
+    let _span = harness::probe!("file_constants_failed");
+    Arc::new(constant_order::constants_evaluate(db, &[file]))
+}
+
+/// The program's functions and constants, each through its query, for the evaluation of a constant.
+struct FunctionsForConstant<'database> {
+    db: &'database dyn salsa::Database,
+}
+
+impl Functions for FunctionsForConstant<'_> {
     fn code(&self, instance: Instance) -> interpret::Code {
-        function_bytecode(self.0, instance)
+        if !check::is_constant(self.db, instance.declaration(self.db)) {
+            return function_bytecode(self.db, instance);
+        }
+        constant_code(constant_value(self.db, instance))
     }
+}
+
+/// The same for the evaluation of a call, which no constant's evaluation asks for, so that it may ask for all of them.
+struct FunctionsForCall<'database> {
+    db: &'database dyn salsa::Database,
+}
+
+impl Functions for FunctionsForCall<'_> {
+    fn code(&self, instance: Instance) -> interpret::Code {
+        if !check::is_constant(self.db, instance.declaration(self.db)) {
+            return function_bytecode(self.db, instance);
+        }
+        constant_code(program_constant_value(self.db, instance))
+    }
+}
+
+/// A constant's evaluation after those of all the constants it reads.
+fn program_constant_value(db: &dyn salsa::Database, constant: Instance) -> Arc<Evaluation> {
+    if let Some(failed) = constants_failed(db).evaluation_of(constant) {
+        return Arc::clone(failed);
+    }
+    constant_value(db, constant)
+}
+
+fn constant_code(evaluation: Arc<Evaluation>) -> interpret::Code {
+    if evaluation.outcome.is_err() {
+        return interpret::Code::Broken;
+    }
+    interpret::Code::Constant(evaluation)
 }
 
 /// A declaration of a file or of a function's body in it.
@@ -1328,7 +1441,7 @@ impl PlacedDeclaration {
             kind: entry.kind,
             imports: entry.kind == DeclarationKind::Import,
             is_bodiless: false,
-            has_constants: entry.kind == DeclarationKind::Function
+            has_constants: matches!(entry.kind, DeclarationKind::Function | DeclarationKind::Constant)
                 && behind_name.windows(b"const".len()).any(|word| word == b"const"),
             has_chains: true,
         }
@@ -1444,7 +1557,7 @@ pub(crate) fn function_code(db: &dyn salsa::Database, instance: Instance) -> Opt
     let _span = harness::probe!("function_code");
     let _passing = PhasePassing;
     let hash = (*CodeHasher::get(db).hash(db))?;
-    check::function_input_build(db, instance).map(|input| hash(&input))
+    check::function_input_lowered(db, instance).map(|input| hash(&input))
 }
 
 /// The trees `file_parse` holds across every handle of one database: how many and their bytes now, and the peak of
@@ -1801,9 +1914,14 @@ impl Database {
         self.asked(|database| evaluation(database, Invocation::new(database, instance, arguments)))
     }
 
+    /// What a constant's evaluation gave, R-070.
+    pub fn constant_value(&self, instance: Instance) -> Arc<Evaluation> {
+        self.asked(|database| program_constant_value(database, instance))
+    }
+
     /// `evaluation` under other budgets than the build's, outside salsa, for the executors of the differential tests.
     pub fn evaluation_within(&self, instance: Instance, arguments: &interpret::Value, limits: Limits) -> Evaluation {
-        interpret::evaluate(self, &QueriedFunctions(self), instance, arguments, limits)
+        interpret::evaluate(self, &FunctionsForCall { db: self }, instance, arguments, limits)
     }
 
     pub fn type_layout(&self, written: Type) -> Arc<TypeLayout> {
@@ -2107,7 +2225,7 @@ impl Database {
     }
 
     pub fn instance_input(&self, instance: Instance) -> Option<FunctionInput> {
-        check::function_input_build(self, instance)
+        self.asked(|database| check::function_input_lowered(database, instance))
     }
 
     /// One error, N0045, per `@c_import` the program calls that gives a C function another signature than the first
@@ -2205,11 +2323,7 @@ impl Database {
     /// The diagnostics of the instances the program reaches of the file's generic functions, each once however many
     /// instances give it. A mistake in a `std` instance is the compiler's own: its `requires` let the call in.
     fn instance_diagnostics(&self, file: SourceFile) -> Vec<Diagnostic> {
-        let is_generic = |&declaration: &Declaration| {
-            let signature = self.answer_ask(|| self.declaration_signature_or_phase(declaration));
-            signature.is_some_and(|signature| signature.function().is_some() && !signature.parameters.is_empty())
-        };
-        if check::file_is_std(self, file) || !self.declarations(file).iter().any(is_generic) {
+        if check::file_is_std(self, file) || !self.has_generic_function(file) {
             return Vec::new();
         }
         let mut diagnostics: Vec<Diagnostic> = Vec::new();
@@ -2230,6 +2344,34 @@ impl Database {
             }
         }
         diagnostics
+    }
+
+    fn has_generic_function(&self, file: SourceFile) -> bool {
+        self.declarations(file).into_iter().any(|declaration| {
+            let signature = self.answer_ask(|| self.declaration_signature_or_phase(declaration));
+            signature.is_some_and(|signature| signature.function().is_some() && !signature.parameters.is_empty())
+        })
+    }
+
+    /// The errors of the file's constants without a value, R-070, each where `interpret::failure_diagnostic` places it,
+    /// maybe in another file, and of the cycles that begin at one of them, each once, R-198.
+    fn constant_diagnostics(&self, file: SourceFile) -> Vec<Diagnostic> {
+        // A constant of a generic function, or of an outlined file, is reached from any file of the program.
+        let is_reached_from_outside = is_outlined(self, file) || self.has_generic_function(file);
+        let failures = self.asked(|database| match is_reached_from_outside {
+            true => constants_failed(database),
+            false => file_constants_failed(database, file),
+        });
+        let is_own = |constant: Instance| constant.declaration(self).file(self) == file;
+        let mut found = Vec::new();
+        for failed in failures.failed.iter().filter(|failed| is_own(failed.constant)) {
+            let Err(failure) = &failed.evaluation.outcome else { continue };
+            found.extend(interpret::failure_diagnostic(self, failed.constant, failure, Code::EvaluationFailed));
+        }
+        for cycle in failures.cycles.iter().filter(|cycle| is_own(cycle[0].constant)) {
+            found.extend(interpret::cycle_diagnostic(self, cycle));
+        }
+        found.into_iter().map(|found| found.reported_by(file)).collect()
     }
 
     /// A cached diagnostic with its places in their files: its own copy's moved by `start`, another declaration's by
@@ -2344,6 +2486,7 @@ impl Database {
             })?;
             step_run(0, &mut |database| database.instance_diagnostics(file).into_iter().collect())?;
         }
+        step_run(0, &mut |database| database.constant_diagnostics(file).into_iter().collect())?;
         // It reads the signatures of every function of the name, so its failure is the file's and not the declaration's.
         for &PlacedDeclaration { declaration, .. } in &declarations {
             step_run(0, &mut |database| database.duplicate_diagnostic(declaration).into_iter().collect())?;
@@ -2398,6 +2541,7 @@ impl Database {
     /// Where the declaration's copy starts in its file.
     pub fn declaration_start(&self, declaration: Declaration) -> Option<u32> {
         match declaration.owner(self) {
+            Some(owner) if check::is_list_constant(self, declaration) => self.declaration_start(owner),
             Some(owner) => {
                 let start = body_summary(self, owner).names.declared(declaration)?.start;
                 Some(self.declaration_start(owner)? + start)

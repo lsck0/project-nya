@@ -2,6 +2,8 @@
 
 pub mod check;
 pub mod completion;
+pub mod constant;
+pub mod constant_order;
 pub mod database;
 pub mod diagnostic;
 pub mod editor;

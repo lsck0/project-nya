@@ -726,6 +726,12 @@ fn declaration_shape(tree: &SyntaxTree, declaration: NodeIndex) -> (DeclarationK
     }
 }
 
+/// A constant's value, whose blocks may declare constants as a function's body does.
+fn value_of_constant(tree: &SyntaxTree, declaration: NodeIndex) -> Option<NodeIndex> {
+    let is_constant = declaration_shape(tree, declaration).0 == DeclarationKind::Constant;
+    tree.slot(declaration, 2).filter(|_| is_constant)
+}
+
 /// How a declaration's uses may expand, by its name and the result it writes.
 pub(crate) fn declaration_expands(tree: &SyntaxTree, source: &[u8], declaration: NodeIndex) -> Expands {
     let function = tree.slot(declaration, 2).filter(|&value| tree.kind(value) == NodeKind::Function);
@@ -848,7 +854,8 @@ fn entry_push<'source>(
         }
     });
     let signature = if kind == DeclarationKind::Function { signature_hash(tree, source, statement, body) } else { 0 };
-    let has_constants = fault == SyntaxFault::None && body.is_some_and(|body| constants_within(tree, body));
+    let declaring = body.or(value_of_constant(tree, declaration));
+    let has_constants = fault == SyntaxFault::None && declaring.is_some_and(|node| constants_within(tree, node));
     push(name.unwrap_or_default(), ("", 0), kind, signature, has_constants);
 }
 
@@ -858,12 +865,13 @@ pub(crate) fn constants_within(tree: &SyntaxTree, node: NodeIndex) -> bool {
     tree.tokens.kinds.get(first..=last).is_some_and(|kinds| kinds.contains(&TokenKind::Const))
 }
 
-/// The constants of a function's body from the function's copy, their declarations not yet interned. A function written
-/// inside the body keeps its own.
+/// The constants of a function's body or a constant's value from its copy, their declarations not yet interned. A
+/// function written inside the body keeps its own.
 pub(crate) fn body_summary_build(syntax: &DeclarationSyntax) -> BodySummary {
     let (tree, source) = (&syntax.tree, syntax.source.as_slice());
     let mut summary = BodySummary::default();
-    let body = declaration_node(tree, SyntaxTree::ROOT).and_then(|declaration| declaration_shape(tree, declaration).1);
+    let body = declaration_node(tree, SyntaxTree::ROOT)
+        .and_then(|declaration| declaration_shape(tree, declaration).1.or(value_of_constant(tree, declaration)));
     let mut constants: Vec<(NodeIndex, u32)> = Vec::new();
     let mut stack: Vec<(NodeIndex, u32)> = body.map(|body| (body, BLOCK_NONE)).into_iter().collect();
     while let Some((node, around)) = stack.pop() {
@@ -936,23 +944,59 @@ pub(crate) fn body_summary_build(syntax: &DeclarationSyntax) -> BodySummary {
 
 /// A name a function binds to a local and the tokens it is seen in, the first and the one past the last.
 #[derive(Clone, Copy)]
-struct BodyLocal {
+pub(crate) struct BodyLocal {
     name: TokenIndex,
     seen: [u32; 2],
 }
 const _: () = assert!(size_of::<BodyLocal>() == 12);
 
-/// The locals of a function, those of a function inside it left out: its parameters, seen in the whole of it, each
-/// `let`, seen after it to the end of its block, and the names of a pattern, seen to the end of its `case` or form.
+impl BodyLocal {
+    /// Whether the name at a token is this one: the token that binds it, or one that sees it.
+    pub(crate) fn names(&self, tree: &SyntaxTree, source: &[u8], token: TokenIndex) -> bool {
+        let is_seen = (self.seen[0]..self.seen[1]).contains(&token.0);
+        let text = |token: TokenIndex| tree.tokens.text(token, source);
+        self.name == token || is_seen && text(self.name) == text(token)
+    }
+}
+
+/// What a constant's value names itself, wherever it stands in the value: its locals, and the constants of its blocks,
+/// each seen in the whole of its block.
+pub(crate) fn value_names(tree: &SyntaxTree, value: NodeIndex) -> Vec<BodyLocal> {
+    let mut names = body_locals(tree, value);
+    let mut open = vec![value];
+    while let Some(node) = open.pop() {
+        if tree.kind(node) == NodeKind::Function || !constants_within(tree, node) {
+            continue;
+        }
+        open.extend(tree.children(node));
+        if tree.kind(node) != NodeKind::Block {
+            continue;
+        }
+        let seen = [tree.main_token(node).0, tree.last_token(node).0 + 1];
+        for declaration in tree.children(node).filter_map(|statement| declaration_node(tree, statement)) {
+            let is_constant = tree.tokens.kind(tree.main_token(declaration)) != TokenKind::Let;
+            let name = tree.slot(declaration, 0).filter(|&name| is_constant && tree.kind(name) == NodeKind::Identifier);
+            names.extend(name.map(|name| BodyLocal { name: tree.main_token(name), seen }));
+        }
+    }
+    names
+}
+
+/// The locals of a function or of a constant's value, those of a function inside it left out: its parameters, seen in
+/// the whole of it, each `let`, seen after it to the end of its block, and the names of a pattern, seen to the end of
+/// its `case` or form.
 fn body_locals(tree: &SyntaxTree, function: NodeIndex) -> Vec<BodyLocal> {
     let past = |node: NodeIndex| tree.last_token(node).0 + 1;
     let mut locals = Vec::new();
-    for parameter in tree.slot(function, 1).into_iter().flat_map(|list| tree.children(list)) {
+    let is_function = tree.kind(function) == NodeKind::Function;
+    let parameters = tree.slot(function, 1).filter(|_| is_function);
+    for parameter in parameters.into_iter().flat_map(|list| tree.children(list)) {
         let name = tree.slot(parameter, 0).filter(|_| tree.kind(parameter) == NodeKind::Parameter);
         let seen = [tree.main_token(function).0, past(function)];
         locals.extend(name.map(|name| BodyLocal { name: tree.main_token(name), seen }));
     }
-    let mut stack: Vec<(NodeIndex, u32)> = tree.slot(function, 5).map(|body| (body, past(body))).into_iter().collect();
+    let body = if is_function { tree.slot(function, 5) } else { Some(function) };
+    let mut stack: Vec<(NodeIndex, u32)> = body.map(|body| (body, past(body))).into_iter().collect();
     while let Some((node, end)) = stack.pop() {
         let mut bind = |pattern: NodeIndex, bound: NodeIndex, end: u32| {
             let seen = [past(bound), end];

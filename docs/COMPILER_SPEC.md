@@ -141,7 +141,10 @@ so an inserted line leaves every result below it equal and salsa backdates it.
 | precedence       | `precedence_table(program)`          | the graph of groups and each symbol's group                  | whole, cheap     |
 | fold             | `expression_fold(declaration)`       | folded chains, matched shapes, adjacency errors              | per declaration  |
 | signatures       | `declaration_signature(declaration)` | parameter and return `TypeId`s, defaults, `requires`, `limit`| per declaration  |
-| constants        | `constant_value(declaration, args)`  | `ConstValue`: bytes, relocations, compile time handles       | dependency order |
+| constants        | `constant_value(instance)`           | its `Evaluation`: bytes, relocations, compile time handles, or why it has none | dependency order |
+| failed constants | `constants_failed(program)`          | the constants without a value and the cycles among them, R-070, R-198, once each constant was asked for after those it reads | whole |
+| a file's failed constants | `file_constants_failed(file)` | the same among the constants the file's bodies reach, so an edit asks nothing of the rest of the program, R-016 | per file |
+| constant data    | `constant_data(instance)`            | a constant's blocks of read-only bytes and their relocations, which a function that reads it lowers to, R-070 | per constant |
 | layouts          | `type_layout(type, target)`          | size, alignment, field offsets, niche                        | per declared type |
 | bodies           | `body_check(instance)`               | `CheckedBody` plus diagnostics                               | per instance     |
 | expansion        | `expansion(use)`                     | interned `ExpansionId`: tree, origins, mark chains           | per use          |
@@ -511,9 +514,11 @@ does not handle would panic. Name and type resolution read a declaration's kind,
 from its file's summary, never from its signature, so `const f := fn(a: f)` never asks `f`'s signature from inside it.
 Every query user text reaches is acyclic by construction or declares `cycle_result`, and the `check` fuzz target gates
 it: measured 2026-12-22, it found that panic in 30 s where the kind came from the signature (design repo:
-`experiments/mini-a/`). The fallback reads `salsa::Backtrace::capture()` for the steps and maps each id to its
-stable key. Which query meets a cycle first depends on thread timing, so the diagnostic is rotated to start at the step
-with the smallest stable key and reported once per cycle, from whichever query found it, R-198.
+`experiments/mini-a/`). The fallback reads `salsa::Backtrace::capture()` for the steps and maps each id to its stable
+key; the cycles of constants through their values have their steps from the suspended evaluations instead,
+`constants_failed`, which asks for no constant that needs itself. Which query meets a cycle first depends on thread
+timing, so the diagnostic is rotated to start at the step with the smallest stable key and reported once per cycle, from
+whichever query found it, R-198.
 
 The machine code cache, R-017, keys on the hash of the function's nya IR, which already contains the bodies it inlines,
 plus target and compiler version. A fresh process reads `out/cache/` and skips every unchanged function. Constant

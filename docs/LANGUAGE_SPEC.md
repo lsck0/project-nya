@@ -4120,6 +4120,8 @@ const Bullets := meta.soa(Bullet);
       evaluation charged, and
       a hit, in memory, from the cache of R-017 or in a journal replay, R-260, charges them again, so a budget depends
       only on the program, never on what is cached: a constant fails at the same point cold, warm and in `nya lsp`.
+      A constant is a top level evaluation of its own: one that reads it is charged its value's bytes and none of its
+      steps.
 - [ ] **R-081** The language server evaluates compile time code exactly as `nya build` does and never carries out
       `Builder` requests, so a constant has the same value in the editor and in the build. It never clones or fetches,
       so opening a file pulls no code from the network and never prompts for credentials: a repository missing under

@@ -253,6 +253,11 @@ fn canonical(format: &Format, bits: u128) -> u128 {
     if is_nan { format.infinity | 1 << (format.precision - 2) } else { bits }
 }
 
+/// The bits of a float, or the canonical NaN's, R-289.
+pub(super) fn float_canonical(scalar: Scalar, bits: u128) -> u128 {
+    canonical(format_of(scalar), bits)
+}
+
 /// The answer of a comparison of floats, all three false beside a NaN, `None` for any other operation.
 fn compared(opcode: Opcode, equal: bool, less: bool, greater: bool) -> Option<bool> {
     match opcode {

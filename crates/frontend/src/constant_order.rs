@@ -1,0 +1,371 @@
+//! The evaluation of the constants that a file or the whole program reaches, R-070. In: the files. Out:
+//! `ConstantFailures`, the constants without a value; a value itself stays in its query, `constant_value`.
+//!
+//! 1. `file_bodies` lists the bodies of each file. The constants of lists, R-280, are declared nowhere, so a constant
+//!    is found through the body that names it.
+//! 2. `constants_group` finds the constants those bodies reach. It puts constants that reach each other into one group,
+//!    and each group after those it reaches.
+//! 3. `group_evaluate` evaluates a group's constants. One that is in no circle asks its query. The names of a circle
+//!    give no order, so its constants are run by `evaluate_suspending`: an evaluation that reads a constant without a
+//!    value is suspended until that constant has one.
+//! 4. `cycle_fail` fails the constants that need themselves, R-198.
+//!
+//! No evaluation runs inside another, so a chain of constants of any length uses no thread stack.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::Arc;
+
+use crate::check::{Db, declares_body, file_broken, is_constant};
+use crate::database::{self as queries, Instance, SourceFile, declaration_name, instance_index};
+use crate::interpret::{Cause, Code, ConstantRun, Evaluation, Failure, Functions, Limits, Need, Progress};
+
+/// The constants without a value among those evaluated.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct ConstantFailures {
+    pub failed: Vec<FailedConstant>,
+    /// The reads around each cycle of constants that need themselves, from the constant with the smallest stable key.
+    pub cycles: Vec<Vec<Need>>,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct FailedConstant {
+    pub constant: Instance,
+    pub evaluation: Arc<Evaluation>,
+}
+
+const _: () = assert!(size_of::<FailedConstant>() == 16);
+
+impl ConstantFailures {
+    pub fn evaluation_of(&self, constant: Instance) -> Option<&Arc<Evaluation>> {
+        let failed = self.failed.iter().find(|failed| failed.constant == constant)?;
+        Some(&failed.evaluation)
+    }
+}
+
+/// Evaluates every constant that the bodies of `files` reach, each after those it reads.
+pub(crate) fn constants_evaluate(db: Db<'_>, files: &[SourceFile]) -> ConstantFailures {
+    let bodies: Vec<Instance> = files.iter().flat_map(|&file| file_bodies(db, file)).collect();
+    let groups = constants_group(db, &bodies);
+    let functions = SuspendingFunctions { db };
+    let mut evaluator = ConstantEvaluator {
+        db,
+        functions: &functions,
+        states: BTreeMap::new(),
+        running: Vec::new(),
+        has_unasked_failure: false,
+        failures: ConstantFailures::default(),
+    };
+    for group in &groups {
+        evaluator.group_evaluate(group);
+    }
+    evaluator.failures
+}
+
+/// Every declaration of a file that has one body, a function's or a constant's.
+fn file_bodies(db: Db<'_>, file: SourceFile) -> Vec<Instance> {
+    // What the program reaches of an outlined file, the bodies of the others lead to.
+    if queries::is_outlined(db, file) || file_broken(db, file) {
+        return Vec::new();
+    }
+    let declared = queries::declarations(db, file).into_iter().filter(|&declaration| declares_body(db, declaration));
+    declared.map(|declaration| Instance::of(db, declaration)).collect()
+}
+
+// ----------------------------------------------------------------------------------------------------------- the order
+
+/// Constants whose bodies reach each other, themselves or through functions, or one constant alone.
+struct ConstantGroup {
+    constants: Vec<Instance>,
+    /// Whether the body of a constant of it reaches that constant again.
+    is_circular: bool,
+}
+
+const _: () = assert!(size_of::<ConstantGroup>() == 32);
+
+/// The groups of the constants that bodies reach, each group after those it reaches.
+fn constants_group(db: Db<'_>, bodies: &[Instance]) -> Vec<ConstantGroup> {
+    let mut search = GroupSearch {
+        db,
+        visited: BTreeMap::new(),
+        ungrouped: Vec::new(),
+        open_bodies: Vec::new(),
+        groups: Vec::new(),
+    };
+    for &body in bodies {
+        search.reachable_visit(body);
+    }
+    search.groups
+}
+
+/// Tarjan's search for the strongly connected parts of the graph of bodies and what they name, its recursion a stack.
+struct GroupSearch<'search> {
+    db: Db<'search>,
+    /// Each body visited, by its instance's index.
+    visited: BTreeMap<u32, Visited>,
+    /// The bodies visited whose group is not known yet, in the order they were met.
+    ungrouped: Vec<Instance>,
+    open_bodies: Vec<OpenBody>,
+    groups: Vec<ConstantGroup>,
+}
+
+struct Visited {
+    /// How many bodies were met before it.
+    order: u32,
+    /// The smallest order of an ungrouped body it is known to reach.
+    lowest_order: u32,
+    is_grouped: bool,
+}
+
+/// A body whose callees are being visited.
+struct OpenBody {
+    instance: Instance,
+    next_callee: usize,
+}
+
+const _: () = assert!(size_of::<OpenBody>() == 16);
+
+impl GroupSearch<'_> {
+    /// Visits a body and all it reaches that was not visited yet.
+    fn reachable_visit(&mut self, root: Instance) {
+        if self.visited.contains_key(&instance_index(root)) {
+            return;
+        }
+        self.body_open(root);
+        while let Some(open_body) = self.open_bodies.last_mut() {
+            let instance = open_body.instance;
+            let callee = queries::body_check(self.db, instance).callees.get(open_body.next_callee).copied();
+            open_body.next_callee += 1;
+            match callee {
+                Some(callee) => self.callee_visit(instance, callee),
+                None => self.body_close(instance),
+            }
+        }
+    }
+
+    fn body_open(&mut self, instance: Instance) {
+        let order = self.visited.len() as u32;
+        self.visited.insert(instance_index(instance), Visited { order, lowest_order: order, is_grouped: false });
+        self.ungrouped.push(instance);
+        self.open_bodies.push(OpenBody { instance, next_callee: 0 });
+    }
+
+    fn callee_visit(&mut self, instance: Instance, callee: Instance) {
+        let Some(found) = self.visited.get(&instance_index(callee)) else { return self.body_open(callee) };
+        if !found.is_grouped {
+            let order = found.order;
+            self.lowest_order_lower(instance, order);
+        }
+    }
+
+    fn body_close(&mut self, instance: Instance) {
+        self.open_bodies.pop();
+        let visited = &self.visited[&instance_index(instance)];
+        let (order, lowest_order) = (visited.order, visited.lowest_order);
+        if lowest_order == order {
+            self.group_take(instance);
+        } else if let Some(caller) = self.open_bodies.last() {
+            self.lowest_order_lower(caller.instance, lowest_order);
+        }
+    }
+
+    fn lowest_order_lower(&mut self, instance: Instance, order: u32) {
+        let visited = self.visited.get_mut(&instance_index(instance)).expect("an open body was visited");
+        visited.lowest_order = visited.lowest_order.min(order);
+    }
+
+    /// Groups the first body of a group with every body met after it that has none.
+    fn group_take(&mut self, first: Instance) {
+        let start = self.ungrouped.iter().rposition(|&instance| instance == first).expect("an open body is ungrouped");
+        let members = self.ungrouped.split_off(start);
+        for &member in &members {
+            let visited = self.visited.get_mut(&instance_index(member)).expect("an open body was visited");
+            visited.is_grouped = true;
+        }
+        let is_circular = members.len() > 1 || queries::body_check(self.db, first).callees.contains(&first);
+        let constants: Vec<Instance> =
+            members.into_iter().filter(|member| is_constant(self.db, member.declaration(self.db))).collect();
+        if !constants.is_empty() {
+            self.groups.push(ConstantGroup { constants, is_circular });
+        }
+    }
+}
+
+// ------------------------------------------------------------------------------------------------------ the evaluation
+
+/// The program's functions, and none of its constants, so that an evaluation is suspended where it reads one.
+struct SuspendingFunctions<'database> {
+    db: Db<'database>,
+}
+
+impl Functions for SuspendingFunctions<'_> {
+    fn code(&self, instance: Instance) -> Code {
+        if is_constant(self.db, instance.declaration(self.db)) {
+            return Code::Unevaluated;
+        }
+        queries::function_bytecode(self.db, instance)
+    }
+}
+
+struct ConstantEvaluator<'program> {
+    db: Db<'program>,
+    functions: &'program SuspendingFunctions<'program>,
+    /// Each constant met, by its instance's index.
+    states: BTreeMap<u32, State>,
+    /// The suspended evaluations, each waiting for the one after it, and the running one last.
+    running: Vec<Running<'program>>,
+    /// Whether a constant failed here, so that its `constant_value` was never asked for.
+    has_unasked_failure: bool,
+    failures: ConstantFailures,
+}
+
+enum State {
+    /// It is at this position of `ConstantEvaluator::running`.
+    Running(usize),
+    /// What a read of it gives, `Code::Constant` or `Code::Broken`.
+    Finished(Code),
+}
+
+struct Running<'program> {
+    constant: Instance,
+    run: ConstantRun<'program>,
+    /// The read it is suspended at.
+    need: Option<Need>,
+}
+
+impl ConstantEvaluator<'_> {
+    fn group_evaluate(&mut self, group: &ConstantGroup) {
+        for &constant in &group.constants {
+            // Asking the query of a constant asks those of all it reads, so where a failure was not asked for, none is.
+            if group.is_circular || self.has_unasked_failure {
+                self.evaluate_suspending(constant);
+            } else {
+                self.value_query(constant);
+            }
+        }
+    }
+
+    /// Takes a constant's value from its query; the queries of all it reads have run.
+    fn value_query(&mut self, constant: Instance) {
+        let evaluation = queries::constant_value(self.db, constant);
+        if evaluation.outcome.is_err() {
+            return self.failure_record(constant, evaluation);
+        }
+        self.states.insert(instance_index(constant), State::Finished(Code::Constant(evaluation)));
+    }
+
+    fn failure_record(&mut self, constant: Instance, evaluation: Arc<Evaluation>) {
+        self.states.insert(instance_index(constant), State::Finished(Code::Broken));
+        self.failures.failed.push(FailedConstant { constant, evaluation });
+    }
+
+    /// Runs a constant's evaluation to its end, and before it those of the constants it turns out to read.
+    fn evaluate_suspending(&mut self, constant: Instance) {
+        if self.states.contains_key(&instance_index(constant)) {
+            return;
+        }
+        self.evaluation_start(constant);
+        while let Some(running) = self.running.last_mut() {
+            let Some(need) = &running.need else {
+                self.last_evaluation_advance();
+                continue;
+            };
+            let needed = need.needed;
+            match self.states.get(&instance_index(needed)) {
+                Some(State::Finished(code)) => {
+                    running.run.needed_give(needed, code.clone());
+                    running.need = None;
+                }
+                Some(&State::Running(position)) => self.cycle_fail(position),
+                None => self.evaluation_start(needed),
+            }
+        }
+    }
+
+    fn evaluation_start(&mut self, constant: Instance) {
+        let run = queries::constant_run(self.db, self.functions, constant, Limits::BUILD);
+        self.states.insert(instance_index(constant), State::Running(self.running.len()));
+        self.running.push(Running { constant, run, need: None });
+    }
+
+    /// Runs the last evaluation until it reads a constant without a value, or to its end.
+    fn last_evaluation_advance(&mut self) {
+        let Some(running) = self.running.last_mut() else { return };
+        match running.run.advance() {
+            Progress::Suspended(need) => running.need = Some(need),
+            Progress::Ended(evaluation) => {
+                let constant = running.constant;
+                self.running.pop();
+                self.evaluation_end(constant, evaluation);
+            }
+        }
+    }
+
+    /// Keeps what an evaluation gave. A value comes from its query, for whoever asks later.
+    fn evaluation_end(&mut self, constant: Instance, evaluation: Evaluation) {
+        if evaluation.outcome.is_ok() {
+            return self.value_query(constant);
+        }
+        self.has_unasked_failure = true;
+        self.failure_record(constant, Arc::new(evaluation));
+    }
+
+    /// Fails the running evaluations from a position on, the last of which reads the first.
+    fn cycle_fail(&mut self, position: usize) {
+        self.has_unasked_failure = true;
+        let mut cycle = Vec::new();
+        for running in self.running.split_off(position) {
+            cycle.push(running.need.expect("a constant of a cycle is suspended at a read"));
+            self.failure_record(running.constant, Arc::new(evaluation_cyclic()));
+        }
+        cycle_begin_at_smallest_key(self.db, &mut cycle);
+        self.failures.cycles.push(cycle);
+    }
+}
+
+/// The evaluation of a constant that needs itself.
+pub(crate) fn evaluation_cyclic() -> Evaluation {
+    let failure = Failure { cause: Cause::NeedsItself, calls: Vec::new(), lane: None };
+    Evaluation { outcome: Err(failure), steps: 0, bytes: 0 }
+}
+
+/// Lets a cycle begin at the constant with the smallest stable key, whichever constant was evaluated first.
+fn cycle_begin_at_smallest_key(db: Db<'_>, cycle: &mut [Need]) {
+    let keys: Vec<StableKey> = cycle.iter().map(|need| StableKey::of_constant(db, need.constant)).collect();
+    let first = (0..keys.len()).min_by_key(|&index| &keys[index]).unwrap_or(0);
+    cycle.rotate_left(first);
+}
+
+/// What orders constants the same way however the files were loaded and the queries ran.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct StableKey<'database> {
+    path: &'database Path,
+    /// The constant, the function it stands in, if any, the one around that, and so on.
+    declarations: Vec<DeclarationKey<'database>>,
+}
+
+const _: () = assert!(size_of::<StableKey>() == 40);
+
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct DeclarationKey<'database> {
+    name: &'database str,
+    signature: u128,
+    ordinal: u32,
+}
+
+impl<'database> StableKey<'database> {
+    fn of_constant(db: Db<'database>, constant: Instance) -> Self {
+        let declaration = constant.declaration(db);
+        let mut declarations = Vec::new();
+        let mut enclosing = Some(declaration);
+        while let Some(declaration) = enclosing {
+            declarations.push(DeclarationKey {
+                name: declaration_name(db, declaration),
+                signature: declaration.signature(db),
+                ordinal: declaration.ordinal(db),
+            });
+            enclosing = declaration.owner(db);
+        }
+        Self { path: declaration.file(db).path(db), declarations }
+    }
+}

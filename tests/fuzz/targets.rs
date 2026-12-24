@@ -1275,6 +1275,11 @@ const VALUE_SOURCES: &[&str] = &[
      const f := fn(at: u64) -> u8 {\n    let mut value: P = meta.zero(P);\n    let bytes := meta.bytes_mut(&mut value);\n    \
      bytes[at] = 1;\n    let list := meta.default(P[4]);\n    let absent := meta.default(?P);\n    \
      let size := meta.size_of(P) + meta.align_of(f32x4);\n    return meta.bytes(&list)[size];\n};\n",
+    "scope main;\nconst HOUR := 60 * 60;\nconst RATIO: f32 = 0.1 + 0.2 * -1;\nconst double := fn(n: u32) -> u32 { return n * 2; };\n\
+     const SHIFT: u32 = double(HOUR) - 1;\nconst P := struct { x: u32 = double(4); list: Slice(*u32) = .{ 1, 2 }; };\n\
+     const TABLE: P[2] = .{ .{}, .{ x = SHIFT } };\nconst SECOND: *P = &TABLE[1];\n\
+     const f := fn(at: u64) -> u32 {\n    const STEP: u32 = TABLE[1].x;\n    let values: Slice(*u32) = .{ STEP, HOUR };\n    \
+     return *values.start + TABLE[at].x + SECOND.x;\n};\n",
 ];
 
 /// Programs of names: imports, scope patterns, aliases, members of types, cycles through two files and shadowing.

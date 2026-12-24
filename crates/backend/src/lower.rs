@@ -10,12 +10,15 @@
 use std::collections::BTreeMap;
 
 use frontend::check::{Conversion, Expression, FunctionInput, Shape};
+use frontend::constant::{ConstantData, DataTarget};
 use frontend::database::FunctionCode;
 use frontend::lang::{self, Scalar};
 use harness::log::Level;
 
 use crate::ir::opcode::TrapKind;
-use crate::ir::{Class, FunctionBuilder, IrFunction, Module, SymbolIndex, SymbolKind, Symbols, Type, Value};
+use crate::ir::{
+    Class, DataRelocation, FunctionBuilder, IrFunction, Module, SymbolIndex, SymbolKind, Symbols, Type, Value,
+};
 
 mod calls;
 mod control;
@@ -64,6 +67,27 @@ impl SymbolTable {
         let index = self.symbols.add(kind, bytes);
         self.known.insert(key, index);
         index
+    }
+
+    /// The symbol of a constant's own bytes, its blocks added each after those it points into.
+    pub fn add_constant(&mut self, data: &ConstantData) -> SymbolIndex {
+        let mut blocks: Vec<SymbolIndex> = Vec::with_capacity(data.blocks.len());
+        for block in &data.blocks {
+            let mut relocations = Vec::new();
+            for relocation in data.block_relocations(block) {
+                let symbol = match relocation.target {
+                    DataTarget::Block(index) => Some(blocks[index as usize]),
+                    DataTarget::Function(index) => {
+                        Some(self.add(SymbolKind::Function, data.functions[index as usize].as_bytes()))
+                    }
+                    DataTarget::Itself => None,
+                };
+                relocations.push(DataRelocation { offset: relocation.offset, addend: relocation.addend, symbol });
+            }
+            let record = self.symbols.data_record(block.align, data.block_bytes(block), &relocations);
+            blocks.push(self.add(SymbolKind::Data, &record));
+        }
+        *blocks.last().expect("a constant has its own bytes")
     }
 }
 
@@ -126,6 +150,7 @@ pub fn function_lower(input: &FunctionInput, table: &mut SymbolTable) -> IrFunct
         builder,
         locals: vec![Storage::Undefined; input.body.locals.len()],
         places: vec![None; input.body.places.len()],
+        constant_symbols: BTreeMap::new(),
         places_computed: Vec::new(),
         cleanups: Vec::new(),
         exits: vec![None; input.body.targets.len()],
@@ -171,6 +196,8 @@ struct Lowerer<'input, 'table> {
     locals: Vec<Storage>,
     /// Each place's address once computed, so rows sharing a place evaluate its operands once.
     places: Vec<Option<Value>>,
+    /// The symbol of each constant's data once added, by the constant's callee.
+    constant_symbols: BTreeMap<u32, SymbolIndex>,
     /// The places computed, in order, so rows lowered again at another exit compute theirs again.
     places_computed: Vec<u32>,
     /// The `defer`s live where the lowering stands, outermost first, R-056.

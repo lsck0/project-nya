@@ -6,11 +6,11 @@ use super::generics::{Members, members_of, parameter_field};
 use super::integers::Operand;
 use super::names::Found;
 use super::operators::operators_find;
-use super::{Block, BodyChecker, Expression, Place, Statement, Type};
+use super::{Block, BodyChecker, Expression, Place, SITE_NONE, Statement, Type};
 use crate::database::name_text;
 use crate::diagnostic::{Code, Diagnostic, Span};
 use crate::lang::Scalar;
-use crate::precedence::{FoldRef, Folded};
+use crate::precedence::{FoldNode, FoldRef, Folded};
 use crate::query::Target;
 use crate::syntax::{Fixity, NodeIndex, NodeKind, number_fault};
 
@@ -52,8 +52,20 @@ impl BodyChecker<'_> {
     pub(super) fn place_value(&mut self, place: u32) -> u32 {
         match self.body.places[place as usize] {
             Place::Value(value) => value,
-            _ => self.push(Expression::Read(place), self.body.place_types[place as usize]),
+            _ => self.push_at(Expression::Read(place), self.body.place_types[place as usize], self.place_site(place)),
         }
+    }
+
+    /// The site of a row that names a place: the name of the constant it is a part of, R-198, else none.
+    pub(super) fn place_site(&self, mut place: u32) -> u32 {
+        while let Place::Field { place: object, .. }
+        | Place::Lane { place: object, .. }
+        | Place::Swizzle { place: object, .. } = self.body.places[place as usize]
+        {
+            place = object;
+        }
+        let named = self.named_sites.binary_search_by_key(&place, |&(named, _)| named);
+        named.map_or(SITE_NONE, |at| self.named_sites[at].1)
     }
 
     /// The place itself, or what it points to when it holds a pointer, R-283.
@@ -351,7 +363,7 @@ impl BodyChecker<'_> {
         match self.place_root(place) {
             Place::Local(local) => self.body.locals[local as usize].mutable,
             Place::Pointee(pointer) => self.type_of(pointer).pointee(self.db).is_some_and(|(_, mutable)| mutable),
-            Place::Constant(_) | Place::Value(_) => false,
+            Place::Constant(_) | Place::Named(_) | Place::Value(_) => false,
             Place::Field { .. } | Place::Lane { .. } | Place::Swizzle { .. } => panic!("a root is part of no place"),
         }
     }
@@ -382,7 +394,7 @@ impl BodyChecker<'_> {
                     .map_or(format!("`{written}`"), |name| format!("`{name}` is a `{written}`, which"));
                 format!("{holder} only reads what it points to; writing takes a `*mut` pointer")
             }
-            Place::Constant(_) => "a constant is read-only memory".to_owned(),
+            Place::Constant(_) | Place::Named(_) => "a constant is read-only memory".to_owned(),
             _ => panic!("a place's root is a local, a pointee or a constant"),
         };
         let error = Diagnostic::error(Code::PlaceInvalid, message).with_primary(span, "not marked `mut`").with_help(
@@ -392,19 +404,19 @@ impl BodyChecker<'_> {
         false
     }
 
-    /// A prefix operator over the operand `side` holds: `&place`, `&mut place` and `*pointer`, R-113, which no `std`
-    /// declares, R-192, neighbouring symbols one token, or the `-` of a negated number. The others are overloads of
-    /// R-192's.
-    pub(super) fn prefix_check(&mut self, operator: NodeIndex, side: FoldRef, operand: Operand) -> Operand {
+    /// A prefix operator, the tree `root`, over its operand: `&place`, `&mut place` and `*pointer`, R-113, which no
+    /// `std` declares, R-192, neighbouring symbols one token, or the `-` of a negated number. The others are overloads
+    /// of R-192's.
+    pub(super) fn prefix_check(&mut self, prefix: FoldNode, operand: Operand, root: FoldRef) -> Operand {
+        let FoldNode { operator, right: side, .. } = prefix;
         let symbol = self.view.token_text(operator);
         let written = self.node_named(side);
         if let ("-", Some(number)) = (symbol, written.filter(|&node| self.view.kind(node) == NodeKind::Number)) {
             return Operand::Negated { operator, number };
         }
         if symbol.bytes().any(|byte| !matches!(byte, b'&' | b'*')) {
-            // Untyped operands alone fold exactly, R-261.
-            if operand.is_literal() {
-                return Operand::Checked(self.untyped_waits(&[operand]));
+            if let Some(folded) = self.prefix_operand_fold(symbol, operand, operator, root) {
+                return folded;
             }
             let checked = self.operand_value(operand, None);
             return Operand::Checked(self.prefix_operator_check(checked, symbol, operator));
@@ -530,7 +542,7 @@ impl BodyChecker<'_> {
             self.body.locals[local as usize].addressed = true;
         }
         let pointer = self.body.place_types[place as usize].pointer_to(self.db, mutable);
-        self.push(Expression::Address(place), pointer)
+        self.push_at(Expression::Address(place), pointer, self.place_site(place))
     }
 
     /// The value the pointer `checked` points to.

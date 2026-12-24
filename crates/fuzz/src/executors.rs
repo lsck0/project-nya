@@ -163,6 +163,7 @@ fn call_interpret(
     let bytecode = match database.function_bytecode(instance) {
         Code::Bytecode(bytecode) => bytecode,
         Code::Awaits(phase) => return Err(refused(format!("waits for {phase}"))),
+        Code::Constant(_) | Code::Unevaluated => return Err(refused("is a constant, not a function".to_owned())),
         Code::Foreign | Code::Broken => return Err(refused("has no body to interpret".to_owned())),
     };
     let arguments: Vec<Vec<Option<u8>>> =

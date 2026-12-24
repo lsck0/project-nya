@@ -544,6 +544,11 @@ impl BodyChecker<'_> {
             }
             return None;
         }
+        if self.in_constant {
+            let message = "a constant's value stands in no function that a `return` could leave".to_owned();
+            self.error(Code::ReturnInvalid, message, self.view.token_span(statement), "nothing to return from");
+            return None;
+        }
         match self.view.slot(statement, 0) {
             Some(value) if Some(self.result) == void => {
                 let message = "this function returns `void`, so its `return` takes no value".to_owned();
@@ -686,7 +691,7 @@ impl CheckedBody {
                             Place::Lane { place, index } => {
                                 stack.extend([Operand::Place(place), Operand::Value(index)]);
                             }
-                            Place::Local(_) | Place::Constant(_) => {}
+                            Place::Local(_) | Place::Constant(_) | Place::Named(_) => {}
                         }
                     }
                     continue;

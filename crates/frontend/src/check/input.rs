@@ -7,9 +7,10 @@ use std::sync::Arc;
 use super::generics::{Members, instance_function, members_of};
 use super::signatures::prelude_operator_read;
 use super::{
-    CheckedBody, Db, Expression, Implementation, Owner, SignatureKind, Type, TypeKey, file_broken, path_within,
-    scope_path, type_symbol,
+    CheckedBody, Db, Expression, FunctionSignature, Implementation, Owner, SignatureKind, Type, TypeKey, constant_type,
+    file_broken, is_constant, path_within, scope_path, type_symbol,
 };
+use crate::constant::ConstantData;
 use crate::database::{self as queries, Declaration, Instance, declaration_name, name_text};
 use crate::lang::{Lanes, Scalar};
 use crate::layout::{LayoutKind, instances_held, part_instances, type_layout};
@@ -93,6 +94,9 @@ pub struct FunctionInput {
     /// The shape of what each `Element` and `Dangling` row's pointer points to, by its expression, in order.
     pub pointees: Vec<(u32, Shape)>,
     pub callees: Vec<CalleeInput>,
+    /// The value of each callee that is a constant with bytes, by its index among them, in order; empty in the
+    /// interpreter's input, which asks for a constant's value where it reads it.
+    pub constants: Vec<(u32, Arc<ConstantData>)>,
     pub aggregates: Vec<AggregateLayout>,
     /// Each part's offset and shape, one aggregate's after another.
     pub parts: Vec<(u64, Shape)>,
@@ -103,6 +107,14 @@ pub struct FunctionInput {
 impl FunctionInput {
     pub fn callee_symbol(&self, callee: &CalleeInput) -> &str {
         &self.text[callee.symbol[0] as usize..callee.symbol[1] as usize]
+    }
+
+    /// The value of the constant that is the callee at this index.
+    pub fn constant(&self, callee: u32) -> &ConstantData {
+        match self.constants.binary_search_by_key(&callee, |&(index, _)| index) {
+            Ok(at) => &self.constants[at].1,
+            Err(_) => panic!("a lowered function has the value of every constant it names"),
+        }
     }
 
     /// The shape of what an `Element` or `Dangling` row's pointer points to.
@@ -231,11 +243,11 @@ fn is_attached_elsewhere(db: Db<'_>, declaration: Declaration) -> bool {
         }
 }
 
-/// The input of a function whose body checked clean and whose types have a size, `None` for any other declaration, one
-/// of a file that did not parse, whose text a recovery may have guessed, one duplicating another, one bound to `_` or
-/// within such a one, which nothing can name, R-064, one that calls or holds a declaration whose own signature is an
-/// error, reported where it stands, and one that touches the error type among them: a name an imported file that did not
-/// parse may have declared is an error without a diagnostic.
+/// The input of a function or a constant whose body checked clean and whose types have a size, `None` for any other
+/// declaration, one of a file that did not parse, whose text a recovery may have guessed, one duplicating another, one
+/// bound to `_` or within such a one, which nothing can name, R-064, one that calls or holds a declaration whose own
+/// signature is an error, reported where it stands, and one that touches the error type among them: a name an imported
+/// file that did not parse may have declared is an error without a diagnostic.
 pub(crate) fn function_input_build(db: Db<'_>, instance: Instance) -> Option<FunctionInput> {
     let declaration = instance.declaration(db);
     let mut around = std::iter::successors(Some(declaration), |inner| inner.owner(db));
@@ -244,22 +256,54 @@ pub(crate) fn function_input_build(db: Db<'_>, instance: Instance) -> Option<Fun
     if is_unnameable || file_broken(db, declaration.file(db)) {
         return None;
     }
-    // Most declarations of `std/` end here, before what only a function with a body needs is asked.
+    // Most declarations of `std/` end here, before what only a body needs is asked.
     let signature = queries::declaration_signature(db, declaration);
     let is_written = signature.function().is_some_and(|function| function.implementation == Implementation::Body);
-    if !is_written || !signature.diagnostics.is_empty() || !queries::declaration_lowers(db, declaration) {
+    if !is_written && !is_constant(db, declaration)
+        || !signature.diagnostics.is_empty()
+        || !queries::declaration_lowers(db, declaration)
+    {
         return None;
     }
     function_input_of(db, instance, queries::body_check(db, instance))
 }
 
-/// The input of a function whose body is `body`, the checker's or one a test builds from rows.
+/// The input of a function that code is generated for, with the values of the constants it names; `None` also for a
+/// constant, whose own body only the interpreter runs, and when one it names has no value, which is reported there.
+pub(crate) fn function_input_lowered(db: Db<'_>, instance: Instance) -> Option<FunctionInput> {
+    if is_constant(db, instance.declaration(db)) {
+        return None;
+    }
+    let mut input = function_input_build(db, instance)?;
+    let body = Arc::clone(&input.body);
+    for (index, &callee) in body.callees.iter().enumerate() {
+        if is_constant(db, callee.declaration(db)) {
+            input.constants.push((index as u32, queries::constant_data(db, callee)?));
+        }
+    }
+    Some(input)
+}
+
+/// A function whose code its body gives, or a constant, whose body has no parameters and its value as its result.
+fn instance_signature(db: Db<'_>, instance: Instance) -> Option<FunctionSignature> {
+    match constant_type(db, instance) {
+        Some(result) => Some(FunctionSignature {
+            names: Vec::new(),
+            parameters: Vec::new(),
+            result,
+            implementation: Implementation::Body,
+        }),
+        None => instance_function(db, instance),
+    }
+}
+
+/// The input of a function or a constant whose body is `body`, the checker's or one a test builds from rows.
 pub fn function_input_of(db: Db<'_>, instance: Instance, body: Arc<CheckedBody>) -> Option<FunctionInput> {
     let signature = queries::declaration_signature(db, instance.declaration(db));
     if signature.parameters.len() != instance.arguments(db).len() {
         return None;
     }
-    let function = instance_function(db, instance)?;
+    let function = instance_signature(db, instance)?;
     if function.implementation != Implementation::Body || !signature.diagnostics.is_empty() {
         return None;
     }
@@ -271,7 +315,7 @@ pub fn function_input_of(db: Db<'_>, instance: Instance, body: Arc<CheckedBody>)
     let mut callees = Vec::with_capacity(body.callees.len());
     for &callee in &body.callees {
         let callee_signature = queries::declaration_signature(db, callee.declaration(db));
-        let callee_function = instance_function(db, callee)?;
+        let callee_function = instance_signature(db, callee)?;
         if !callee_signature.diagnostics.is_empty()
             || callee_function.parameters.iter().any(|written| written.is_error())
         {
@@ -314,6 +358,7 @@ pub fn function_input_of(db: Db<'_>, instance: Instance, body: Arc<CheckedBody>)
         locals,
         pointees,
         callees,
+        constants: Vec::new(),
         aggregates: shapes.aggregates,
         parts: shapes.parts,
         text,

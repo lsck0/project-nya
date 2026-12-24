@@ -13,10 +13,11 @@ use super::{
 };
 use super::{declaration_kind, declaration_name_span, declaration_table, scope_name};
 use crate::database::{
-    self as queries, BLOCK_NONE, Declaration, DeclarationKind, DeclarationTable, Expands, LocalUse, NameEntry,
-    ScopeTarget, SourceFile, declaration_index, declaration_name, name_text,
+    self as queries, BLOCK_NONE, Declaration, DeclarationKind, DeclarationTable, Expands, Instance, LocalUse,
+    NameEntry, ScopeTarget, SourceFile, declaration_index, declaration_name, name_text,
 };
 use crate::diagnostic::{Code, Diagnostic, FileId, Span};
+use crate::exact::{FoldValue, Form};
 use crate::expand::Expansion;
 use crate::lang::{self, Lanes, Scalar};
 use crate::query::{Seen, Target};
@@ -135,6 +136,15 @@ impl Named {
         let seen = |position: &u32| names.ordered(*position as usize).public || !public_only;
         let positions: Vec<u32> = positions.iter().copied().filter(seen).collect();
         (!positions.is_empty()).then_some(Self { names, positions: Positions::Listed(positions), public_only })
+    }
+
+    /// A declaration by itself, whatever else has its name.
+    fn one(db: Db<'_>, declaration: Declaration) -> Self {
+        let names = declaration_table(db, declaration);
+        let mut positions = names.named(declaration_name(db, declaration));
+        let position = positions.find(|&position| names.ordered(position).declaration == declaration);
+        let first = position.expect("a declaration stands in its own table");
+        Self { positions: Positions::Run(first..first + 1), names, public_only: false }
     }
 
     pub(super) fn first_entry(&self) -> &NameEntry {
@@ -366,6 +376,7 @@ fn member_of(
         (None, Found::Declarations(named)) if named.kind() == DeclarationKind::Type => {
             type_member(db, file, named.first(), name, followed).map(Some)
         }
+        (None, Found::Scalar(scalar)) => Ok(Some(scalar_member(db, file, *scalar, name))),
         _ => Ok(None),
     }
 }
@@ -443,6 +454,19 @@ pub(super) fn member_name(db: Db<'_>, member: Declaration) -> Option<String> {
     let owner = member_owner(db, member)?;
     let (_, name) = declaration_name(db, member).rsplit_once('.')?;
     Some(format!("{}.{name}", declaration_name(db, owner)))
+}
+
+/// A member of a scalar type, `u32.maximum`, which the prelude's file declares, since no file declares the type.
+fn scalar_member(db: Db<'_>, file: SourceFile, owner: Scalar, name: &str) -> Found {
+    let Some(core) = prelude(db) else { return Found::Nothing { silent: true } };
+    let member = format!("{}.{name}", owner.name());
+    if let Some(visible) = Named::find(db, core, &member, core != file) {
+        return Found::Declarations(visible);
+    }
+    match Named::find(db, core, &member, false) {
+        Some(private) => Found::Private(private.first()),
+        None => Found::Nothing { silent: name_lost(db, core, &member) },
+    }
 }
 
 /// The names of a path from a scope, its first found as `name_find` finds one.
@@ -621,7 +645,8 @@ struct Following {
 const _: () = assert!(size_of::<Following>() == 80);
 
 /// `alias_target`'s body: follows the alias's path and every alias on the way on a stack of its own, so a chain of them
-/// takes none of the thread's. A path that stops early or finds nothing is its alias's own error, once, R-380.
+/// takes none of the thread's. A path that finds nothing is its alias's own error, once, R-380, and one that goes on
+/// into a value makes the alias a constant, which then names itself.
 pub(crate) fn alias_target_build(db: Db<'_>, alias: Declaration) -> Found {
     // Most aliases end within a few. A longer chain is measured before it is followed, since every alias of it would
     // follow it again.
@@ -650,7 +675,11 @@ fn aliases_follow(db: Db<'_>, alias: Declaration, open_max: usize) -> Option<Fou
             known.insert(declaration_index(alias), None);
         }
         let Some(path) = open.last_mut() else { return Some(nothing) };
-        if let Some(step) = alias_of(&path.found) {
+        let names_itself = |step: &Declaration| {
+            let found = known.get(&declaration_index(*step));
+            found.is_some_and(|found| found.as_ref().and_then(Found::declaration) == Some(*step))
+        };
+        if let Some(step) = alias_of(&path.found).filter(|step| !names_itself(step)) {
             match known.get(&declaration_index(step)) {
                 Some(Some(found)) => path.found = found.clone(),
                 // It needs itself.
@@ -659,22 +688,32 @@ fn aliases_follow(db: Db<'_>, alias: Declaration, open_max: usize) -> Option<Fou
             }
             continue;
         }
-        let is_missing = matches!(path.found, Found::Nothing { .. } | Found::Private(_));
-        if let Some(name) = path.names.get(path.next).filter(|_| !is_missing) {
+        // `ORIGIN.x` names a part of a value, so the alias is a constant of its own.
+        let mut is_value_member = false;
+        if matches!(path.found, Found::Nothing { .. } | Found::Private(_)) {
+            path.found = nothing.clone();
+        } else if let Some(name) = path.names.get(path.next) {
             // An alias still being followed is taken for none of the type's: it cannot name the type it needs.
             let followed = |alias: Declaration| {
                 known.get(&declaration_index(alias)).map(|found| found.clone().unwrap_or_else(|| nothing.clone()))
             };
             match member_of(db, path.alias.file(db), &path.found, name, &followed) {
+                Ok(None) if matches!(path.found, Found::Declarations(_)) => is_value_member = true,
                 Ok(member) => {
                     path.found = member.unwrap_or_else(|| nothing.clone());
                     path.next += 1;
+                    continue;
                 }
-                Err(alias) => waiting = Some(alias),
+                Err(alias) => {
+                    waiting = Some(alias);
+                    continue;
+                }
             }
-            continue;
         }
-        let found = if is_missing { nothing.clone() } else { path.found.clone() };
+        if is_value_member {
+            path.found = Found::Declarations(Named::one(db, path.alias));
+        }
+        let found = path.found.clone();
         known.insert(declaration_index(path.alias), Some(found.clone()));
         open.pop();
         if open.is_empty() {
@@ -719,6 +758,8 @@ pub(super) enum Binding {
     Local(u32),
     /// A template's eager operand, by its index in `BodyChecker::operands`.
     Operand(u32),
+    /// A local or operand of the body around the list's constant being checked, which has no value in it, R-280.
+    Enclosing,
 }
 
 /// What the name of a template's eager operand stands for, R-268: its place, which begins at a root and goes on through
@@ -736,6 +777,12 @@ enum OperandRoot {
     Pointee(u32),
     /// An integer constant its name gave, by its index in `CheckedBody::integers`, and its type.
     Constant(u32, Type),
+    /// A constant with a value in memory, by its index in `CheckedBody::callees`, its type and the byte of its name.
+    Named {
+        callee: u32,
+        constant_type: Type,
+        site: u32,
+    },
 }
 
 /// A name bound in a body: its text and the expansion that wrote it, which make its identity, R-271, what it stands for
@@ -744,6 +791,8 @@ enum OperandRoot {
 pub(super) struct Bound<'checker> {
     text: &'checker str,
     mark: u32,
+    /// Whether it is a `let mut`.
+    is_mutable: bool,
     binding: Binding,
     pub(super) span: Span,
 }
@@ -876,7 +925,10 @@ impl<'checker> BodyChecker<'checker> {
 
     /// The name the user wrote for a local, `None` for one of a template's.
     pub(super) fn local_name(&self, local: u32) -> Option<&str> {
-        let bound = self.names.iter().rev().find(|bound| matches!(bound.binding, Binding::Local(at) if at == local))?;
+        let bound = self.names[self.enclosing_names..]
+            .iter()
+            .rev()
+            .find(|bound| matches!(bound.binding, Binding::Local(at) if at == local))?;
         (bound.mark == 0).then_some(bound.text)
     }
 
@@ -896,15 +948,16 @@ impl<'checker> BodyChecker<'checker> {
             if position >= self.block_names {
                 return Some(name_bound_twice(text, span, bound.span));
             }
-            let mutable = matches!(bound.binding, Binding::Local(local) if self.body.locals[local as usize].mutable);
-            mutable.then(|| name_bound_again(format!("`{text}` shadows an outer `let mut`"), span, bound.span))
+            let shadows = || name_bound_again(format!("`{text}` shadows an outer `let mut`"), span, bound.span);
+            bound.is_mutable.then(shadows)
         });
         if let Some(error) = refused {
             self.error_once(error);
         } else if let Some(error) = scopes::local_shadow_error(self.db, self.scope_at(name), text, span) {
             self.error_once(error);
         }
-        self.names.push(Bound { text, mark, binding, span });
+        let is_mutable = matches!(binding, Binding::Local(local) if self.body.locals[local as usize].mutable);
+        self.names.push(Bound { text, mark, is_mutable, binding, span });
     }
 
     /// Adds an error that a template hands on with what it is about: `let pattern := value else { }` binds the names of
@@ -987,11 +1040,13 @@ impl<'checker> BodyChecker<'checker> {
             }
         };
         if !self.is_literal(value) {
-            self.body.diagnostics.push(unstated(&self.view, self.untyped_scalar(value)));
+            self.body.diagnostics.push(unstated(&self.view, self.is_untyped_truth(value).then_some(Scalar::B8)));
             return self.error_expression();
         }
         let reported = self.body.diagnostics.len();
-        let scalars: &[Scalar] = if self.is_float_literal(value) {
+        let is_float =
+            matches!(self.untyped_value(value.into()), Ok(FoldValue::Number(number)) if number.form != Form::Integer);
+        let scalars: &[Scalar] = if is_float {
             &[Scalar::F64]
         } else {
             &[Scalar::S32, Scalar::S64, Scalar::U64, Scalar::S128, Scalar::U128]
@@ -1059,6 +1114,12 @@ impl<'checker> BodyChecker<'checker> {
         let (root, fields, run) = match storage {
             Some((Place::Local(local), fields)) => (OperandRoot::Local(local), fields, None),
             Some((Place::Constant(integer), fields)) => (OperandRoot::Constant(integer, found), fields, None),
+            Some((Place::Named(callee), fields)) => {
+                let constant = super::constant_type(self.db, self.body.callees[callee as usize]);
+                let constant_type = constant.expect("a constant with a place has a type");
+                let site = self.body.sites[checked as usize];
+                (OperandRoot::Named { callee, constant_type, site }, fields, None)
+            }
             Some((Place::Pointee(pointer), fields)) => {
                 let local = self.local_push(self.type_of(pointer), false);
                 (OperandRoot::Pointee(local), fields, Some(Statement::Let { local, value: pointer }))
@@ -1111,6 +1172,7 @@ impl<'checker> BodyChecker<'checker> {
             }
             OperandRoot::Constant(number, written) => return self.push(Expression::Integer(number), written),
             OperandRoot::Local(local) => self.local_place(local),
+            OperandRoot::Named { callee, constant_type, site } => self.named_place(callee, constant_type, site),
             OperandRoot::Pointee(local) => {
                 let held = self.local_place(local);
                 let pointer_type = self.body.locals[local as usize].local_type;
@@ -1122,7 +1184,14 @@ impl<'checker> BodyChecker<'checker> {
         for (index, field_type) in fields {
             place = self.place_push(Place::Field { place, index }, field_type);
         }
-        self.push(Expression::Read(place), self.body.place_types[place as usize])
+        self.push_at(Expression::Read(place), self.body.place_types[place as usize], self.place_site(place))
+    }
+
+    /// The place of the constant `callee`, which the name at the byte `site` reads.
+    pub(super) fn named_place(&mut self, callee: u32, constant_type: Type, site: u32) -> u32 {
+        let place = self.place_push(Place::Named(callee), constant_type);
+        self.named_sites.push((place, site));
+        place
     }
 
     fn local_place(&mut self, local: u32) -> u32 {
@@ -1132,7 +1201,11 @@ impl<'checker> BodyChecker<'checker> {
     /// What the name the node starts with is bound to, innermost first; `None` when no local or operand has it.
     pub(super) fn local_find(&self, node: NodeIndex) -> Option<Binding> {
         let (text, mark) = (self.view.token_text(node), self.view.mark(node));
-        self.names.iter().rev().find(|bound| bound.text == text && bound.mark == mark).map(|bound| bound.binding)
+        let position = self.names.iter().rposition(|bound| bound.text == text && bound.mark == mark)?;
+        if position < self.enclosing_names {
+            return Some(Binding::Enclosing);
+        }
+        Some(self.names[position].binding)
     }
 
     /// The argument a compile time parameter in scope has in the instance being checked, R-051, and whether it is a
@@ -1149,6 +1222,10 @@ impl<'checker> BodyChecker<'checker> {
             let local = match binding {
                 Binding::Local(local) => local,
                 Binding::Operand(operand) => return self.operand_read(operand),
+                Binding::Enclosing => {
+                    self.enclosing_reads.push(self.view.token_span(node));
+                    return self.error_expression();
+                }
             };
             let local_type = self.body.locals[local as usize].local_type;
             self.seen_at(node).local(self.view.token_span(node), local, local_type, false);
@@ -1206,6 +1283,11 @@ impl<'checker> BodyChecker<'checker> {
             }
             SignatureKind::Boolean(truth) => self.push(Expression::Boolean(*truth), Type::scalar(Scalar::B8)),
             SignatureKind::Text { bytes, declared } => self.text_into(bytes, node, *declared),
+            &SignatureKind::Constant(written) => {
+                let callee = self.callee_index(Instance::of(self.db, named.first()));
+                let place = self.named_place(callee, written, span.start);
+                self.push_at(Expression::Read(place), written, span.start)
+            }
             SignatureKind::Function(_) | SignatureKind::Operator(_) | SignatureKind::Attached(_) => {
                 self.value_waits("P3")
             }

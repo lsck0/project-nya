@@ -247,7 +247,7 @@ impl BodyChecker<'_> {
     pub(super) fn lanes_part(&mut self, value: FoldRef, scalar: Type, column: Type) -> u32 {
         let expected = match self.node_named(value) {
             Some(node) if self.view.kind(node) == NodeKind::Literal && self.takes_its_type(node) => Some(column),
-            Some(node) if self.is_untyped(node) => Some(scalar),
+            _ if self.is_fold_untyped(value) => Some(scalar),
             _ => None,
         };
         self.fold_check(value, expected)
@@ -294,7 +294,7 @@ impl BodyChecker<'_> {
     /// `v[i]`, a lane, or `m[i]`, a column, `i` of any integer type, trapping past the last, R-045, R-278.
     pub(super) fn lane_index(&mut self, node: NodeIndex, object: u32, lanes: Lanes, index: FoldRef) -> Option<u32> {
         let wide = Type::scalar(Scalar::U64);
-        let is_literal = self.node_named(index).is_some_and(|node| self.is_literal(node));
+        let is_literal = self.is_literal(index);
         let checked = self.fold_check(index, is_literal.then_some(wide));
         let written = self.type_of(checked);
         if written.is_error() {

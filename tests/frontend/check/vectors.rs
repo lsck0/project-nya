@@ -30,6 +30,7 @@ fn lanes_are_built_read_written_and_combined() {
         "let same := v == .{ 1, 2, 3, 4 } and .{ 1, 2 } == pair;",
         "let negated := -v;",
         "let lane := v[2];",
+        "let lane := v[1 + 1];",
     ] {
         let (code, diagnostics) = statement_run(statement);
         assert_eq!((code, diagnostics.len()), (0, 0), "{statement}: {diagnostics:?}");
@@ -74,4 +75,52 @@ fn what_a_vector_refuses_is_one_error_that_says_why() {
         let message = diagnostics[0]["message"].as_str().unwrap_or_default();
         assert!(message.contains(what), "{statement}: {message}");
     }
+}
+
+/// An operator over untyped operands folds exactly, R-261: none is computed in the default type where another is wanted
+/// or where a float would round.
+#[test]
+fn an_untyped_operator_folds_into_the_type_its_place_wants() {
+    for statement in [
+        "let sum: f64 = 0.1 + 0.2;",
+        "let sum := 0.1 + 0.2;",
+        "let third: f32 = 1.0 / 3.0;",
+        "let half: f64 = 7 / 2.0;",
+        "let large: s64 = 100000 * 100000;",
+        "let scaled := k * (1 + 2);",
+        "let scaled := v * (1 + 2);",
+        "let built: f32x2 = .{ 1 + 1, 2 };",
+        "let negative: f32 = -(-1.5);",
+        "let converted := s64.(1 + 2);",
+        "let sum := 1 + 2 * 3;",
+        "let sum: s32 = (1 + 2) * 3;",
+        "let kept := s32.(1 + 2);",
+        "let truth := 1 + 1 == 2;",
+        "let truth: b8 = 0.1 + 0.2 == 0.3;",
+        "let both := (1 < 2) == (3 < 4);",
+        "let whole: u64 = 1.5 * 2;",
+    ] {
+        let (code, diagnostics) = statement_run(statement);
+        assert_eq!((code, diagnostics.len()), (0, 0), "{statement}: {diagnostics:?}");
+    }
+    for (statement, message) in [
+        ("let byte: u8 = 255 + 1;", "`256` is out of the range of `u8`"),
+        ("let none := 1 / 0;", "`/` by zero"),
+        ("let none := 1 % 0;", "`%` by zero"),
+        ("let rest := 1.5 % 2;", "`%` over untyped numbers takes integers"),
+        ("let half: u32 = 7 / 2.0;", "`7/2` is no value of `u32`, whose nearest values are 3 and 4"),
+        ("let truth: u32 = 1 < 2;", "expected `u32`, found `b8`"),
+    ] {
+        let (code, diagnostics) = statement_run(statement);
+        assert_eq!((code, diagnostics.len()), (1, 1), "{statement}: {diagnostics:?}");
+        let found = diagnostics[0]["message"].as_str().unwrap_or_default();
+        assert!(found.contains(message), "{statement}: {found}");
+    }
+}
+
+/// The operand that never returns leaves the choice of the operator to the other, which no phase does yet.
+#[test]
+fn a_vector_beside_a_call_that_never_returns_waits() {
+    let (code, diagnostics) = statement_run("let never := v + fail();");
+    assert_eq!((code, diagnostics.len()), (2, 0), "{diagnostics:?}");
 }

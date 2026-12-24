@@ -49,6 +49,7 @@ fn input_prepare(name: &str) -> inputs::Measured {
 #[bench::interpret(args = ("interpret"), setup = input_prepare)]
 #[bench::outline(args = ("outline"), setup = input_prepare)]
 #[bench::check_grown_std(args = ("check_grown_std"), setup = input_prepare)]
+#[bench::constants(args = ("constants"), setup = input_prepare)]
 fn input(measured: inputs::Measured) -> inputs::Kept {
     measured()
 }

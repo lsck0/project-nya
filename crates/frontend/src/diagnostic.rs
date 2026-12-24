@@ -272,6 +272,9 @@ pub enum Code {
     DeclarationUnbound = 46,
     /// A C header clang does not compile, for one target or for any, R-304.
     HeaderInvalid = 47,
+    /// A constant whose evaluation gives no value: it traps, R-121, passes a budget, R-080, reaches what cannot run
+    /// while compiling, R-077, or gives a pointer it may not, R-290.
+    EvaluationFailed = 48,
 }
 
 /// The digits every code is written with, R-145.
@@ -331,6 +334,7 @@ pub const CODES: &[CodeEntry] = &[
     CodeEntry { code: Code::ImportSignatures, summary: "two signatures of one C function" },
     CodeEntry { code: Code::DeclarationUnbound, summary: "C declaration not bound as it is" },
     CodeEntry { code: Code::HeaderInvalid, summary: "C header does not compile" },
+    CodeEntry { code: Code::EvaluationFailed, summary: "a constant without a value" },
 ];
 
 impl Code {

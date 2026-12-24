@@ -40,6 +40,7 @@ mod control;
 mod coverage;
 mod dump;
 mod early_return;
+mod folding;
 mod generics;
 mod input;
 mod integers;
@@ -50,6 +51,7 @@ mod patterns;
 mod places;
 mod scopes;
 mod signatures;
+mod slices;
 mod tuples;
 mod types;
 mod union_conversions;
@@ -65,7 +67,7 @@ pub use input::{
     AggregateLayout, CalleeInput, Conversion, FunctionInput, Shape, declaration_path, declaration_path_within,
     function_input_of, function_symbol, instance_symbol,
 };
-pub(crate) use input::{c_imports_clashing, function_input_build, name_last, written_as};
+pub(crate) use input::{c_imports_clashing, function_input_build, function_input_lowered, name_last, written_as};
 pub(crate) use names::{
     Found, MacroNames, alias_target_build, function_duplicated, macro_at_build, macro_names_build, scope_bound,
 };
@@ -82,6 +84,7 @@ pub use signatures::{
     SignatureKind, VariantSignature,
 };
 pub(crate) use signatures::{import_literal_error, signature_build};
+pub(crate) use slices::is_list_constant;
 pub(crate) use types::type_text;
 pub use types::{Type, TypeKey, TypeList, type_name, type_pool_new, type_symbol};
 
@@ -107,7 +110,7 @@ fn layout(db: Db<'_>) -> &Layout {
     Program::get(db).layout(db)
 }
 
-fn program_files(db: Db<'_>) -> &[SourceFile] {
+pub(crate) fn program_files(db: Db<'_>) -> &[SourceFile] {
     Program::get(db).files(db)
 }
 
@@ -650,6 +653,10 @@ pub enum Place {
     /// A typed integer constant's bytes in read-only memory, whose address lasts for the whole run, R-113: the index
     /// of its bits in `CheckedBody::integers`, its type the place's.
     Constant(u32),
+    /// A constant whose value its own body gives, `SignatureKind::Constant`, by its index in `CheckedBody::callees`:
+    /// read-only memory that lasts for the whole run, R-113. A `Read` or `Address` of it or of a part of it has the
+    /// byte of its name as its site.
+    Named(u32),
 }
 
 /// A checked statement; one that names an expression alone evaluates it and drops its value.
@@ -811,6 +818,8 @@ pub struct CheckedBody {
     pub targets: Vec<Target>,
     pub locals: Vec<Local>,
     pub callees: Vec<Instance>,
+    /// The bodies of the constants that the lists standing for a slice are, R-280, each a callee of this body.
+    pub list_constants: Vec<Arc<CheckedBody>>,
     pub integers: Vec<u128>,
     pub text: Vec<u8>,
     pub diagnostics: Vec<Diagnostic>,
@@ -837,7 +846,7 @@ impl CheckedBody {
     }
 
     /// The body of a function whose body did not parse or is missing, which never counts as clean.
-    fn refused(diagnostics: Vec<Diagnostic>) -> Self {
+    pub(crate) fn refused(diagnostics: Vec<Diagnostic>) -> Self {
         Self {
             expressions: vec![Expression::Error],
             types: vec![Type::ERROR],
@@ -845,6 +854,24 @@ impl CheckedBody {
             sites: vec![SITE_NONE],
             diagnostics,
             ..Self::default()
+        }
+    }
+
+    /// The type of the value a constant's body ends in; the error type for one that was refused.
+    fn result(&self) -> Type {
+        let value = self.blocks.last().and_then(|block| block.value);
+        value.map_or(Type::ERROR, |value| self.types[value as usize])
+    }
+
+    /// Gives the rows from an expression and a list's constant on the site `site`, in place of theirs in another copy.
+    fn sites_replace(&mut self, first_expression: usize, first_list_constant: usize, site: u32) {
+        for own_site in &mut self.sites[first_expression..] {
+            if *own_site != SITE_NONE {
+                *own_site = site;
+            }
+        }
+        for constant_body in &mut self.list_constants[first_list_constant..] {
+            Arc::make_mut(constant_body).sites_replace(0, 0, site);
         }
     }
 
@@ -856,6 +883,8 @@ impl CheckedBody {
 
 struct BodyChecker<'checker> {
     db: Db<'checker>,
+    /// The function or constant whose body is being checked.
+    holder: Instance,
     /// Where the names of the block being checked are looked up past its locals.
     scope: Scope,
     /// The body's constants, when it declares any.
@@ -869,9 +898,15 @@ struct BodyChecker<'checker> {
     names: Vec<names::Bound<'checker>>,
     /// The operands of the templates expanded so far, which their names in the quotes stand for.
     operands: Vec<names::HeldOperand>,
+    /// How many of `names` belong to the body around a list's constant, in which they have no value, R-280.
+    enclosing_names: usize,
+    /// The reads of those names.
+    enclosing_reads: Vec<Span>,
     /// Where the names of the block being checked start in `names`; the parameters are the function's own block's.
     block_names: usize,
     result: Type,
+    /// Whether this is a constant's value, which no function is around to return from.
+    in_constant: bool,
     /// Where the paths out of each block, `switch` and `loop` around the statement being checked meet, innermost last.
     joins: Vec<control::Join>,
     /// The loops and labelled blocks around the statement being checked, innermost last.
@@ -884,6 +919,8 @@ struct BodyChecker<'checker> {
     matched: BTreeMap<u32, patterns::Matched>,
     /// The working arrays of the coverage check.
     coverage: coverage::Coverage,
+    /// The values of operators over untyped operands alone, R-261, each with the tree it folded.
+    untyped: Vec<folding::FoldedOperator>,
     /// Whether a statement or an expression of `noreturn` ended the path being checked, R-060: nothing after it runs.
     /// A call in error that may have been one ends it too, so a missing `return` is no second mistake.
     path_ended: bool,
@@ -901,6 +938,8 @@ struct BodyChecker<'checker> {
     arguments: Vec<Type>,
     /// Each callee's index in `CheckedBody::callees`, by its instance's index.
     callee_indices: BTreeMap<u32, u32>,
+    /// Each `Place::Named` and the byte of the name that reads it, in the places' order.
+    named_sites: Vec<(u32, u32)>,
     /// The field's default being checked, none in a function's body.
     default_open: Option<&'checker literals::OpenDefault<'checker>>,
     /// The first cycle of defaults that checking it met, R-198.
@@ -916,6 +955,23 @@ struct BodyConstants {
     block_starts: Vec<u32>,
 }
 
+impl BodyConstants {
+    /// `summary`, the constants the copy `syntax` declares, when some stand within `node`, the body or value of its
+    /// core tree.
+    fn within(
+        view: View<'_>,
+        node: NodeIndex,
+        declaration: Declaration,
+        syntax: &DeclarationSyntax,
+        summary: impl FnOnce() -> Option<Arc<BodySummary>>,
+    ) -> Option<Self> {
+        let summary = queries::constants_within(view.tree, node).then(summary).flatten()?;
+        let written = View::new(syntax);
+        let block_starts = summary.blocks.iter().map(|declaring| written.start(declaring.node)).collect();
+        Some(Self { function: declaration, summary, block_starts })
+    }
+}
+
 /// The body of a declared type: no rows, and the errors of its layout, a cycle's, R-198, or its size's, R-330, and of
 /// its fields' defaults, R-049.
 fn type_body_build(db: Db<'_>, instance: Instance) -> CheckedBody {
@@ -929,6 +985,26 @@ fn type_body_build(db: Db<'_>, instance: Instance) -> CheckedBody {
         );
     }
     literals::defaults_check(db, declaration)
+}
+
+/// Whether a declaration is a constant whose value a body gives, one a list makes among them.
+pub(crate) fn is_constant(db: Db<'_>, declaration: Declaration) -> bool {
+    is_list_constant(db, declaration) || queries::declaration_signature(db, declaration).constant().is_some()
+}
+
+/// Whether a declaration has one body, a function's without compile time parameters or a constant's.
+pub(crate) fn declares_body(db: Db<'_>, declaration: Declaration) -> bool {
+    let signature = queries::declaration_signature(db, declaration);
+    signature.constant().is_some() || signature.function().is_some() && signature.parameters.is_empty()
+}
+
+/// The type of a constant whose value a body gives, `None` for any other declaration.
+pub(crate) fn constant_type(db: Db<'_>, constant: Instance) -> Option<Type> {
+    let declaration = constant.declaration(db);
+    if is_list_constant(db, declaration) {
+        return Some(queries::body_check(db, constant).result());
+    }
+    queries::declaration_signature(db, declaration).constant()
 }
 
 /// The error of a function whose stack slots pass `layout::FRAME_BYTES_MAX`, R-330, at its name in its copy.
@@ -983,6 +1059,9 @@ pub(crate) fn constant_or_type_diagnostics(db: Db<'_>, declaration: Declaration)
 /// any other declaration.
 fn constant_or_type_check(db: Db<'_>, instance: Instance, signature: &Signature) -> Option<CheckedBody> {
     let declaration = instance.declaration(db);
+    if slices::is_list_constant(db, declaration) {
+        return Some(slices::list_constant_body(db, instance));
+    }
     if matches!(signature.kind, SignatureKind::Struct(_) | SignatureKind::Union(_)) {
         return Some(type_body_build(db, instance));
     }
@@ -1002,6 +1081,12 @@ fn body_read<'read>(db: Db<'read>, instance: Instance, signature: &Signature, se
     let declaration = instance.declaration(db);
     if signature.parameters.len() != instance.arguments(db).len() {
         return CheckedBody::default();
+    }
+    if matches!(signature.kind, SignatureKind::Constant(_)) {
+        if seen.is_recording() {
+            return constant_body_build(db, declaration, seen);
+        }
+        return CheckedBody::clone(&queries::constant_body(db, declaration));
     }
     let Some(function) = generics::instance_function(db, instance) else { return CheckedBody::default() };
     if function.implementation != Implementation::Body {
@@ -1082,14 +1167,11 @@ fn body_copy_read<'read>(
     if view.kind(block) != NodeKind::Block {
         harness::not_supported("P6");
     }
-    let constants = queries::constants_within(view.tree, block).then(constants).flatten().map(|summary| {
-        let written = View::new(syntax);
-        let block_starts = summary.blocks.iter().map(|declaring| written.start(declaring.node)).collect();
-        BodyConstants { function: declaration, summary, block_starts }
-    });
+    let constants = BodyConstants::within(view, block, declaration, syntax, constants);
     // Its diagnostics are the copy's, which `Database::file_fold_diagnostics` gives, or a template's.
     let folded = precedence::chains_fold(&expanded.syntax, &queries::precedence_table(db));
-    let mut checker = BodyChecker::new(db, Scope::around(db, declaration), view, &folded, function.result, seen);
+    let scope = Scope::around(db, declaration);
+    let mut checker = BodyChecker::new(db, instance, scope, view, &folded, function.result, seen);
     checker.constants = constants;
     checker.body.diagnostics.clone_from(&expanded.diagnostics);
     checker.parameters = parameters.to_vec();
@@ -1106,10 +1188,53 @@ fn body_copy_read<'read>(
     if cfg!(debug_assertions) && checker.body.is_clean() {
         checker.rows_complete_assert(block);
     }
-    let mut body = checker.body;
-    // A generic type past the largest size has no declaration of its own to report it, so its first function does.
+    sizes_checked(db, declaration, function.result, checker.body)
+}
+
+/// `constant_body`'s body: the value alone, in a block without statements, checked as its declared type; `seen` records
+/// what it names.
+pub(crate) fn constant_body_build(db: Db<'_>, declaration: Declaration, seen: Seen<'_>) -> CheckedBody {
+    let (Some(syntax), Some(expansion)) =
+        (queries::declaration_syntax(db, declaration), queries::expansion(db, declaration))
+    else {
+        return CheckedBody::refused(Vec::new());
+    };
+    let expanded = expand::copy_expanded_build(db, declaration.file(db), &syntax, &expansion);
+    if expanded.is_cut {
+        return CheckedBody::refused(expanded.diagnostics);
+    }
+    if seen.is_recording() {
+        names::macros_seen(db, declaration, &expansion, &View::new(&syntax), seen);
+    }
+    let view = View::core(&expanded);
+    let node = view.declaration();
+    let Some(value) = node.and_then(|node| view.slot(node, 2)) else {
+        return CheckedBody::refused(Vec::new());
+    };
+    let declared =
+        node.and_then(|node| view.slot(node, 1)).map(|_| match queries::declaration_signature(db, declaration).kind {
+            SignatureKind::Constant(declared) => declared,
+            _ => Type::ERROR,
+        });
+    let folded = precedence::chains_fold(&expanded.syntax, &queries::precedence_table(db));
+    let holder = Instance::of(db, declaration);
+    let mut checker = BodyChecker::new(db, holder, Scope::of(db, declaration), view, &folded, Type::ERROR, seen);
+    checker.in_constant = true;
+    checker.constants =
+        BodyConstants::within(view, value, declaration, &syntax, || Some(queries::body_summary(db, declaration)));
+    checker.body.diagnostics.clone_from(&expanded.diagnostics);
+    let value = checker.expression_check(value, declared);
+    let statements = [checker.body.statements.len() as u32; 2];
+    checker.body.blocks.push(Block { statements, value: Some(value) });
+    let result = declared.unwrap_or(checker.body.result());
+    sizes_checked(db, declaration, result, checker.body)
+}
+
+/// The body with the error of a generic type past the largest size, which has no declaration of its own to report it,
+/// so the first body that holds it does.
+fn sizes_checked(db: Db<'_>, declaration: Declaration, result: Type, mut body: CheckedBody) -> CheckedBody {
     let held = body.locals.iter().map(|local| local.local_type).chain(body.types.iter().copied());
-    let passes = [function.result].into_iter().chain(held).find(|&written| layout::type_passes_size_max(db, written));
+    let passes = [result].into_iter().chain(held).find(|&written| layout::type_passes_size_max(db, written));
     if let Some(written) = passes {
         body.diagnostics.extend(too_large(db, declaration, &type_name(db, written)));
     }
@@ -1117,8 +1242,11 @@ fn body_copy_read<'read>(
 }
 
 impl<'checker> BodyChecker<'checker> {
+    /// The checker of the body of `holder`, whose names `scope` finds: its own, or that of the struct whose field's
+    /// default `holder` takes.
     fn new(
         db: Db<'checker>,
+        holder: Instance,
         scope: Scope,
         view: View<'checker>,
         folded: &'checker FoldedChains,
@@ -1127,20 +1255,25 @@ impl<'checker> BodyChecker<'checker> {
     ) -> Self {
         Self {
             db,
+            holder,
             scope,
             constants: None,
             view,
             folded,
             body: CheckedBody::default(),
             names: Vec::new(),
+            enclosing_names: 0,
+            enclosing_reads: Vec::new(),
             block_names: 0,
             result,
+            in_constant: false,
             joins: Vec::new(),
             open_targets: Vec::new(),
             deferred_from: None,
             conversions: union_conversions::UnionConversions::default(),
             matched: BTreeMap::new(),
             coverage: coverage::Coverage::default(),
+            untyped: Vec::new(),
             path_ended: false,
             unreached: Vec::new(),
             receivers_written: BTreeSet::new(),
@@ -1150,6 +1283,7 @@ impl<'checker> BodyChecker<'checker> {
             parameters: Vec::new(),
             arguments: Vec::new(),
             callee_indices: BTreeMap::new(),
+            named_sites: Vec::new(),
             default_open: None,
             default_needs: None,
         }
@@ -1224,6 +1358,7 @@ impl BodyChecker<'_> {
         let mut reader = signatures::SignatureReader::new(self.db, scope, self.view, &self.names, seen);
         reader.parameters.clone_from(&self.parameters);
         reader.arguments.clone_from(&self.arguments);
+        reader.folded = Some(self.folded);
         let written = reader.type_read(node);
         let mut diagnostics = reader.diagnostics;
         self.body.diagnostics.append(&mut diagnostics);
@@ -1246,10 +1381,12 @@ impl BodyChecker<'_> {
         if self.seen.is_recording() {
             self.wanted_record(node, expected);
         }
-        // What takes its type from its place takes it from the payload of an `@implicit` variant too, R-120.
-        let plan = expected.map(|expected| self.untyped_wrap_plan(node, expected));
+        // What takes its type from its place takes it from the payload of an `@implicit` variant too, R-120. A chain's own
+        // check finds what it folds to and wraps that.
+        let is_chain = self.view.kind(node) == NodeKind::Chain;
+        let plan = expected.filter(|_| !is_chain).map(|expected| self.untyped_wrap_plan(node, expected));
         let built_type = plan.as_ref().map(|plan| plan.built_type);
-        if self.is_literal(node) {
+        if !is_chain && self.is_literal(node) {
             let checked = self.literal_check(node, built_type);
             if let Some(plan) = plan {
                 self.wrap_plan_apply(checked, &plan);

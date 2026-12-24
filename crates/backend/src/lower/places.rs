@@ -64,6 +64,12 @@ impl Lowerer<'_, '_> {
             Place::Swizzle { place: object, .. } => self.lanes_address(object)?,
             Place::Value(value) => self.expression(value)?,
             Place::Constant(integer) => self.constant_address(place, integer),
+            Place::Named(_) if is_empty(self.input.places[place as usize]) => Value::NONE,
+            Place::Named(callee) => {
+                let data = self.input.constant(callee);
+                let symbol = *self.constant_symbols.entry(callee).or_insert_with(|| self.table.add_constant(data));
+                self.builder.address(symbol)
+            }
         };
         self.places[place as usize] = Some(address);
         self.places_computed.push(place);

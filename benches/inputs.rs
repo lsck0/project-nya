@@ -131,6 +131,12 @@ pub const INPUTS: &[Input] = &[
         prepare: Some(check_grown_std_prepare),
         items: lines_count(HELLO),
     },
+    Input {
+        name: "constants",
+        run: constants,
+        prepare: Some(constants_prepare),
+        items: CONSTANT_ROUNDS * ROUND_CONSTANTS,
+    },
 ];
 
 /// What a bench counts and times of `input`: the part its preparation leaves, or the whole run.
@@ -1472,4 +1478,68 @@ pub fn interpret() {
 /// The arguments of a function of one `u64`.
 fn number_argument(number: u64) -> frontend::interpret::Value {
     frontend::interpret::Value::of_bytes(&number.to_le_bytes())
+}
+
+// ---------------------------------------------------------------------------------------------------------- constants
+
+/// How often the input declares its constants, each round reading those of the round before.
+const CONSTANT_ROUNDS: u64 = 64;
+/// The constants whose value a body gives in one round: `SIZE`, `ROW`, `TABLE`, `LAST` and the list of `read`.
+const ROUND_CONSTANTS: u64 = 5;
+
+/// A round calls a function, builds a struct with a default of its own, an array, a pointer into it and a list for a
+/// slice, and a function reads them.
+static CONSTANTS: LazyLock<String> = LazyLock::new(|| {
+    let mut source = "scope main;\n\nconst twice := fn(value: u32) -> u32 {\n    return value * 2;\n};\n\n\
+        const Row := struct {\n    size: u32 = twice(4);\n    name: String = \"row\";\n};\n\n\
+        const LAST_0: *Row = &ROW_0;\nconst ROW_0: Row = .{};\n"
+        .to_owned();
+    for round in 1..=CONSTANT_ROUNDS {
+        let before = round - 1;
+        source.push_str(&format!(
+            "\nconst SIZE_{round}: u32 = twice({round} * 3) + 1;\n\
+             const ROW_{round}: Row = .{{ size = SIZE_{round} + LAST_{before}.size }};\n\
+             const TABLE_{round}: Row[3] = .{{ ROW_{before}, ROW_{round}, .{{}} }};\n\
+             const LAST_{round}: *Row = &TABLE_{round}[1];\n\
+             const read_{round} := fn(index: u64) -> u32 {{\n    \
+             let sizes: Slice(*u32) = .{{ SIZE_{round}, {round} }};\n    \
+             return *sizes.start + TABLE_{round}[index].size + LAST_{round}.size;\n}};\n"
+        ));
+    }
+    source
+});
+
+/// Checks the input's bodies, uncounted; what is left evaluates its constants, each after those it reads, and makes the
+/// read-only data the functions that read them lower to.
+fn constants_prepare() -> Measured {
+    let platform = Platform::simulated(Seed(0), Faults::NONE);
+    let files =
+        [(LOAD_ROOT, CONSTANTS.as_bytes()), ("/toolchain/std/core.nl", STD_CORE), ("/toolchain/std/meta.nl", STD_META)];
+    for (path, bytes) in files {
+        if platform.files.write(Path::new(path), bytes).is_err() {
+            panic!("the simulated file system refused {path}");
+        }
+    }
+    let layout = frontend::loader::Layout { std: LOAD_STD.into(), project: "/project".into() };
+    let mut loaded = frontend::loader::load(&platform, &ThreadExecutor::new(1), layout, Path::new(LOAD_ROOT));
+    loaded.database.code_hasher_install(lower::function_hash);
+    for &file in loaded.database.files() {
+        for declaration in loaded.database.declarations(file) {
+            black_box(loaded.database.body_check(declaration));
+        }
+    }
+    Box::new(move || {
+        let database = &loaded.database;
+        for &file in database.files() {
+            let diagnostics = database.file_check_diagnostics(file);
+            assert!(diagnostics.is_empty(), "every constant has a value: {diagnostics:?}");
+        }
+        assert!(database.functions_lower() >= CONSTANT_ROUNDS, "every reading function lowers");
+        Box::new(loaded)
+    })
+}
+
+/// `constants_prepare` and its measured part, as `tests/checklist.rs` runs the input.
+pub fn constants() {
+    drop(constants_prepare()());
 }

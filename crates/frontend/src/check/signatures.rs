@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use super::folding::{FoldError, NamedNumber, NotFolded, UntypedFolder};
 use super::generics::{
     CompileTimeParameter, Requirement, SIZES_MAX, attached_name, requirement_missed, requirements_read, type_operator,
 };
@@ -20,11 +21,13 @@ use super::{
     file_is_std, marks, path_scope, prelude, prelude_broken, scope_path, type_name,
 };
 use crate::database::{
-    self as queries, Declaration, DeclarationKind, DeclarationSyntax, ScopeTarget, SyntaxFault, declaration_name,
-    name_intern, name_text,
+    self as queries, Declaration, DeclarationKind, DeclarationSyntax, Instance, ScopeTarget, SyntaxFault,
+    declaration_name, name_intern, name_text,
 };
 use crate::diagnostic::{Code, Diagnostic, Span};
+use crate::exact::{FoldValue, Number};
 use crate::lang::{self, Integer, Intrinsic, IntrinsicProblem, Operation, Primitive, Scalar};
+use crate::precedence::{self, FoldedChains};
 use crate::query::{Seen, Target};
 use crate::syntax::{Fixity, NodeIndex, NodeKind};
 use harness::intern::NameId;
@@ -152,6 +155,9 @@ pub enum SignatureKind {
         bytes: Arc<[u8]>,
         declared: Option<Type>,
     },
+    /// Any other constant, a struct, an array, a vector, a slice or what a call gives, R-070, by its type, declared or
+    /// its value's. Its body, `body_check`'s, has no parameters and no statements, and its value is the constant's.
+    Constant(Type),
     /// A constant whose value the checker never reads, the `precedence` item, R-269.
     Skipped,
 }
@@ -188,6 +194,14 @@ impl Signature {
             SignatureKind::Function(function) => Some(function),
             SignatureKind::Operator(operator) => Some(&operator.function),
             SignatureKind::Attached(attached) => Some(&attached.function),
+            _ => None,
+        }
+    }
+
+    /// The type of a constant whose value its body gives, R-070.
+    pub fn constant(&self) -> Option<Type> {
+        match self.kind {
+            SignatureKind::Constant(written) => Some(written),
             _ => None,
         }
     }
@@ -279,6 +293,7 @@ impl Signature {
                 let text = format!("{:?}", String::from_utf8_lossy(bytes));
                 declared.map_or(text.clone(), |declared| format!("{text}: {}", type_name(db, declared)))
             }
+            SignatureKind::Constant(written) => format!("constant: {}", type_name(db, *written)),
             SignatureKind::Skipped => "skipped".to_owned(),
         };
         match self.item {
@@ -305,6 +320,8 @@ pub(super) struct SignatureReader<'reader> {
     requirements: Vec<Requirement>,
     /// Whether a `$T` declares a parameter, as in a function's parameter types.
     declares: bool,
+    /// The copy's operator chains as trees; none where only a type without them is read.
+    pub(super) folded: Option<&'reader FoldedChains>,
 }
 
 impl<'reader> SignatureReader<'reader> {
@@ -326,6 +343,7 @@ impl<'reader> SignatureReader<'reader> {
             arguments: Vec::new(),
             requirements: Vec::new(),
             declares: false,
+            folded: None,
         }
     }
 }
@@ -337,6 +355,116 @@ struct TypePrefix {
 }
 
 impl SignatureReader<'_> {
+    /// The untyped value of a node, R-261; `scalar` lets the constants of that type stand beside the untyped ones, each
+    /// operator's result one of its values.
+    fn untyped_value_read(&self, node: NodeIndex, scalar: Option<Scalar>) -> Result<FoldValue, NotFolded> {
+        let folded = self.folded.ok_or(NotFolded::HasType)?;
+        let constant = |node: NodeIndex| self.number_constant_find(node, scalar);
+        UntypedFolder { view: &self.view, folded, constant: &constant, scalar }.expression_fold(node)
+    }
+
+    /// The value of the number constant a path names, one without a type or of the type `scalar`.
+    fn number_constant_find(&self, path: NodeIndex, scalar: Option<Scalar>) -> Result<NamedNumber, NotFolded> {
+        let names = path_names(&self.view, path).ok_or(NotFolded::HasType)?;
+        let is_parameter = names.len() == 1 && self.parameter_find(names[0].0).is_some();
+        if is_parameter {
+            return Err(NotFolded::HasType);
+        }
+        let texts: Vec<&str> = names.iter().map(|(text, _)| *text).collect();
+        let walk = path_walk(self.db, self.scope, &texts);
+        let is_missing = matches!(walk.found, Found::Nothing { .. } | Found::Private(_));
+        if walk.steps.len() < names.len() || is_missing {
+            return Err(NotFolded::ConstantMissing(path));
+        }
+        let constant = walk.found.declaration().ok_or(NotFolded::HasType)?;
+        let written = scalar.map(Type::scalar);
+        match queries::declaration_signature(self.db, constant).kind {
+            SignatureKind::Integer { value, declared } if declared.is_none() || declared == written => {
+                Ok(NamedNumber { number: Number::of_integer(value), is_typed: declared.is_some() })
+            }
+            SignatureKind::Float { literal, declared: None } => {
+                let number = literal_parse(name_text(self.db, literal)).map_err(|_| NotFolded::ConstantInError)?;
+                Ok(NamedNumber { number, is_typed: false })
+            }
+            SignatureKind::Constant(own) if Some(own) == written => {
+                let value = self.integer_evaluated(constant, own).ok_or(NotFolded::ConstantInError)?;
+                Ok(NamedNumber { number: Number::of_integer(value), is_typed: true })
+            }
+            SignatureKind::Error => Err(NotFolded::ConstantInError),
+            _ => Err(NotFolded::HasType),
+        }
+    }
+
+    /// Reports a path that finds no constant, unless its error stands elsewhere.
+    fn constant_missing_report(&mut self, path: NodeIndex) {
+        let Some(names) = path_names(&self.view, path) else { return };
+        let Some(found) = self.path_find(&names, "constant") else { return };
+        let (name, span) = names[names.len() - 1];
+        self.diagnostics.extend(found.missing(self.db, "constant", name, span));
+    }
+
+    /// A constant whose value is untyped operators, R-261.
+    fn folded_constant_read(&mut self, value: &FoldValue, declared: Option<NodeIndex>, span: Span) -> SignatureKind {
+        let declared = declared.map(|node| self.type_read(node));
+        match value {
+            FoldValue::Number(number) => self.number_constant_read(&number.text(), declared, span),
+            FoldValue::Boolean(truth) => self.boolean_constant_read(*truth, declared, span),
+        }
+    }
+
+    fn fold_error_report(&mut self, folding: FoldError) {
+        let span = self.view.token_span(folding.node);
+        self.diagnostics.extend(folding.error.diagnostic(span));
+    }
+
+    /// The count that operators over untyped numbers and `u64` constants give, `None` once its error is reported.
+    fn count_read(&mut self, node: NodeIndex) -> Option<Integer> {
+        let count = Scalar::U64;
+        let mut folded = self.untyped_value_read(node, None);
+        if matches!(folded, Err(NotFolded::HasType)) {
+            folded = self.untyped_value_read(node, Some(count));
+        }
+        match folded {
+            Ok(FoldValue::Number(number)) => {
+                let span = self.view.span(node);
+                match self.number_constant_read(&number.text(), Some(Type::scalar(count)), span) {
+                    SignatureKind::Integer { value, .. } => Some(value),
+                    _ => None,
+                }
+            }
+            Err(NotFolded::Error(error)) => {
+                self.fold_error_report(error);
+                None
+            }
+            Ok(FoldValue::Boolean(_)) => {
+                self.literal_refuse("a boolean", Type::scalar(count), self.view.span(node));
+                None
+            }
+            Err(NotFolded::ConstantInError) => None,
+            Err(NotFolded::ConstantMissing(path)) => {
+                self.constant_missing_report(path);
+                None
+            }
+            // Any other value is a constant without a name, which the interpreter evaluates.
+            Err(NotFolded::HasType) => harness::not_supported("P3"),
+        }
+    }
+
+    /// The value of a constant of an integer type that the interpreter evaluates, R-070; `None` for another type, and
+    /// for one without a value, which is reported there.
+    fn integer_evaluated(&self, declaration: Declaration, written: Type) -> Option<Integer> {
+        let scalar = written.as_scalar().filter(|scalar| scalar.is_integer())?;
+        let evaluation = queries::constant_value(self.db, Instance::of(self.db, declaration));
+        let value = evaluation.outcome.as_ref().ok()?;
+        let bits = value.bytes().iter().rev().fold(0u128, |bits, &byte| bits << 8 | u128::from(byte));
+        let unused = u128::BITS - scalar.bits();
+        let signed = ((bits << unused) as i128) >> unused;
+        Some(match scalar.is_signed() && signed < 0 {
+            true => Integer::negative(signed.unsigned_abs()),
+            false => Integer::positive(bits),
+        })
+    }
+
     fn error(&mut self, code: Code, message: String, span: Span, label: &str) {
         self.diagnostics.push(Diagnostic::error(code, message).with_primary(span, label));
     }
@@ -371,9 +499,11 @@ impl SignatureReader<'_> {
         })
     }
 
-    /// A `b8` constant, whose declared type, when it states one, is `b8`.
+    /// A boolean constant, a `b8` unless it declares a `b1`.
     fn boolean_constant_read(&mut self, truth: bool, declared: Option<Type>, span: Span) -> SignatureKind {
         match declared {
+            // The constant's body gives its bit, R-115.
+            Some(declared) if declared == Type::scalar(Scalar::B1) => SignatureKind::Constant(declared),
             Some(declared) if declared != Type::scalar(Scalar::B8) => self.literal_refuse("a boolean", declared, span),
             _ => SignatureKind::Boolean(truth),
         }
@@ -658,10 +788,19 @@ impl SignatureReader<'_> {
                 match queries::declaration_signature(self.db, declaration).kind {
                     SignatureKind::Integer { value, .. } => value,
                     SignatureKind::Error => return Type::ERROR,
+                    SignatureKind::Constant(own) if own == Type::scalar(Scalar::U64) => {
+                        match self.integer_evaluated(declaration, own) {
+                            Some(value) => value,
+                            None => return Type::ERROR,
+                        }
+                    }
                     _ => harness::not_supported("P3"),
                 }
             }
-            _ => harness::not_supported("P3"),
+            _ => match self.count_read(node) {
+                Some(value) => value,
+                None => return Type::ERROR,
+            },
         };
         match lang::integer_literal(Scalar::U64, value) {
             Ok(bits) => Type::value(self.db, bits as u64),
@@ -861,10 +1000,15 @@ impl SignatureReader<'_> {
         if matches!(walk.found, Found::Nothing { .. }) {
             return SignatureKind::Error;
         }
-        // A member of a value or a type is no scope's: the interpreter's, or a pattern over a value, R-212.
+        // A member of a value is a value of its own, a constant, unless a pattern takes it apart, R-212.
         if walk.steps.len() < spans.path.len() {
-            let pattern = self.view.slot(node, 0).is_some_and(|name| self.view.kind(name) == NodeKind::Literal);
-            harness::not_supported(if pattern { "P6" } else { "P3" });
+            if self.view.slot(node, 0).is_some_and(|name| self.view.kind(name) == NodeKind::Literal) {
+                harness::not_supported("P6");
+            }
+            if !matches!(walk.found, Found::Declarations(_)) {
+                harness::not_supported("P3");
+            }
+            return self.constant_untyped_read(declaration);
         }
         SignatureKind::Alias(name_intern(self.db, target))
     }
@@ -899,13 +1043,23 @@ impl SignatureReader<'_> {
         target
     }
 
-    /// Whether a constant's value, a path, names something; what it does not find is reported here or, a local, by the
-    /// body around it.
-    fn constant_found(&mut self, names: &[(&str, Span)]) -> bool {
-        let Some(found) = self.path_find(names, "constant") else { return false };
-        let (name, span) = names[names.len() - 1];
-        self.diagnostics.extend(found.missing(self.db, "constant", name, span));
-        !matches!(found, Found::Private(_) | Found::Nothing { .. })
+    /// A constant without a type whose value has one of its own, R-070: its type is its value's, and what is wrong with
+    /// a value that has none is said here.
+    fn constant_untyped_read(&mut self, declaration: Declaration) -> SignatureKind {
+        let body = queries::constant_body(self.db, declaration);
+        let written = body.result();
+        if written.is_error() {
+            self.diagnostics.extend(body.diagnostics.iter().cloned());
+            return SignatureKind::Error;
+        }
+        SignatureKind::Constant(written)
+    }
+
+    /// Whether a path leads to a name through scopes alone, so that it is no member of a value.
+    fn path_ends(&self, names: &[(&str, Span)]) -> bool {
+        let texts: Vec<&str> = names.iter().map(|(text, _)| *text).collect();
+        let walk = path_walk(self.db, self.scope, &texts);
+        walk.steps.len() == names.len() || !matches!(walk.found, Found::Declarations(_))
     }
 
     /// A constant with a type whose value is another constant's, R-198: an untyped one takes the type as a literal
@@ -950,12 +1104,14 @@ impl SignatureReader<'_> {
                 return SignatureKind::Error;
             }
             SignatureKind::Boolean(_) => Type::scalar(Scalar::B8),
+            SignatureKind::Constant(own) => *own,
             SignatureKind::Text { declared: Some(own), .. } => *own,
             SignatureKind::Text { bytes, declared: None } => {
                 return self.text_constant_read(bytes.clone(), Some(declared), span);
             }
-            SignatureKind::Function(_)
-            | SignatureKind::Operator(_)
+            // A function's name takes the type its place wants, which the constant's body checks.
+            SignatureKind::Function(_) => return SignatureKind::Constant(declared),
+            SignatureKind::Operator(_)
             | SignatureKind::Attached(_)
             | SignatureKind::Primitive(_)
             | SignatureKind::Skipped => harness::not_supported("P3"),
@@ -965,8 +1121,18 @@ impl SignatureReader<'_> {
         if own == declared {
             return kind;
         }
+        // Its body converts a `b8` and a `b1` into each other, R-115.
+        let is_boolean = |written: Type| matches!(written.as_scalar(), Some(Scalar::B1 | Scalar::B8));
+        if is_boolean(own) && is_boolean(declared) {
+            return SignatureKind::Constant(declared);
+        }
         if own.widens_to(declared) {
-            harness::not_supported("P2");
+            return match kind {
+                SignatureKind::Integer { value, .. } => {
+                    self.number_constant_read(&value.to_string(), Some(declared), span)
+                }
+                _ => SignatureKind::Constant(declared),
+            };
         }
         self.not_supported_if_constant_wraps(declared);
         if !declared.is_error() {
@@ -1322,7 +1488,10 @@ pub(super) fn signature_copy_read<'read>(
         return Signature::error();
     }
     let scope = Scope::of(db, declaration);
+    let has_chains = syntax.tree.kinds.contains(&NodeKind::Chain);
+    let folded = has_chains.then(|| precedence::chains_fold(syntax, &queries::precedence_table(db)));
     let mut reader = SignatureReader::new(db, scope, view, &[], seen);
+    reader.folded = folded.as_ref();
     for slot in [3, 4] {
         if reader.view.slot(node, slot).is_some() {
             harness::not_supported("P1a");
@@ -1466,18 +1635,32 @@ pub(super) fn signature_copy_read<'read>(
             }
         }
         (None, Some(_)) if marks.item.is_some_and(|(row, _)| row.name == "precedence") => SignatureKind::Skipped,
-        (Some(_), Some((_, NodeKind::Function))) => harness::not_supported("P1a"),
-        (None, Some(_)) if let (Some(names), Some(declared)) = (&named_value, declared_type) => {
-            reader.constant_read(declaration, names, declared)
+        (_, Some((value, NodeKind::Chain | NodeKind::Paren)))
+            if let Ok(folded) = reader.untyped_value_read(value, None) =>
+        {
+            reader.folded_constant_read(&folded, declared_type, reader.view.span(value))
         }
-        // A member that names nothing says so before its value waits for the interpreter.
-        (None, Some(_)) if named_value.as_ref().is_some_and(|names| !reader.constant_found(names)) => {
+        (_, Some((value, NodeKind::Chain | NodeKind::Paren)))
+            if let Err(NotFolded::Error(error)) = reader.untyped_value_read(value, None) =>
+        {
+            reader.fold_error_report(error);
             SignatureKind::Error
+        }
+        (Some(_), Some((_, NodeKind::Function))) => harness::not_supported("P1a"),
+        (None, Some(_))
+            if let (Some(names), Some(declared)) = (&named_value, declared_type)
+                && reader.path_ends(names) =>
+        {
+            reader.constant_read(declaration, names, declared)
         }
         (_, Some((_, NodeKind::Enum | NodeKind::Tuple))) => harness::not_supported("P6"),
         (_, Some((_, NodeKind::Distinct))) => harness::not_supported("P2"),
         // Every other value is a constant the interpreter evaluates at compile time, R-070.
-        (_, Some(_)) => harness::not_supported("P3"),
+        (_, Some(_)) => match declared_type.map(|node| reader.type_read(node)) {
+            Some(declared) if declared.is_error() => SignatureKind::Error,
+            Some(declared) => SignatureKind::Constant(declared),
+            None => reader.constant_untyped_read(declaration),
+        },
         (_, None) => {
             let span = name_node.map_or(reader.view.token_span(node), |name| reader.view.token_span(name));
             match marks.implementation_mark {
@@ -1662,6 +1845,8 @@ impl SignatureReader<'_> {
             self.diagnostics.push(error);
             return SignatureKind::Error;
         }
+        // The scalar types have no declaration, so their constants stand in the prelude's file.
+        let is_prelude = prelude(self.db) == Some(self.scope.file);
         match found.declaration() {
             Some(named) if declaration_kind(self.db, named) == Some(DeclarationKind::Type) => {
                 // Another scope attaches functions to a type, R-185, whose constants are its own scope's.
@@ -1672,7 +1857,7 @@ impl SignatureReader<'_> {
                 kind
             }
             _ if found.is_faulty() || found == (Found::Nothing { silent: true }) => SignatureKind::Error,
-            None if matches!(found, Found::Scalar(_)) && attaches => kind,
+            None if matches!(found, Found::Scalar(_)) && (attaches || is_prelude) => kind,
             None if matches!(found, Found::Scalar(_)) => harness::not_supported("P3"),
             _ => {
                 self.error(Code::KindWrong, format!("`{owner}` is no type"), span, "a type goes here");

@@ -8,9 +8,10 @@
 
 use std::collections::BTreeMap;
 
+use super::scalar::float_canonical;
 use super::{Budget, Cause};
 use crate::database::Instance;
-use crate::lang::TrapKind;
+use crate::lang::{Scalar, TrapKind};
 
 /// The bytes a stored pointer takes on every target of R-002.
 pub(super) const POINTER_BYTES: u64 = 8;
@@ -397,22 +398,32 @@ impl Arena {
     // ----------------------------------------------------------------------------------------------------- values
 
     /// The value of the registers side by side, each at the next multiple of 16 bytes, and everything they point to,
-    /// `None` when it takes more than `bytes_max`; an error when it reaches an allocation that ended. `function` names
-    /// a function by its index.
+    /// `None` when it takes more than `bytes_max`. A pointer into an allocation that ended is an error or, where
+    /// `ended` says so, one to an object without bytes, as `meta.dangling`'s is, which the interning walk of a typed
+    /// value names. `function` names a function by its index.
     pub(super) fn value_read(
         &self,
         parts: &[(Class, Register)],
         bytes_max: u64,
+        ended: bool,
         function: impl Fn(u32) -> Instance,
     ) -> Result<Option<Value>, Cause> {
         let mut root = Object::default();
         let mut found: Vec<Handle> = Vec::new();
         let mut numbers: BTreeMap<Handle, u32> = BTreeMap::new();
-        let mut number_of = |handle: Handle, found: &mut Vec<Handle>| {
-            *numbers.entry(handle).or_insert_with(|| {
+        let mut pointer_out = |offset: u64, pointer: Register, found: &mut Vec<Handle>| {
+            let (handle, target) = match self.locate_target(pointer) {
+                Ok(slot) => {
+                    (pointer.handle(), pointer.address().wrapping_sub(address_of(&self.allocations[slot].bytes)))
+                }
+                Err(_) if ended => (Handle::default(), 0),
+                Err(cause) => return Err(cause),
+            };
+            let object = *numbers.entry(handle).or_insert_with(|| {
                 found.push(handle);
                 found.len() as u32
-            })
+            });
+            Ok(Pointer { offset, target, object })
         };
         let mut bytes = 0;
         for &(class, register) in parts {
@@ -433,9 +444,7 @@ impl Arena {
                 }
                 Class::Pointer if register == Register::NULL => bits_write(&mut root.initialized, start, end, true),
                 Class::Pointer => {
-                    let (slot, _) = self.locate_target(register)?;
-                    let target = number_of(register.handle(), &mut found);
-                    root.pointers.push(self.pointer_out(start as u64, slot, register.address(), target));
+                    root.pointers.push(pointer_out(start as u64, register, &mut found)?);
                     bits_write(&mut root.initialized, start, end, true);
                 }
                 Class::Aggregate(_) => {
@@ -448,9 +457,7 @@ impl Arena {
                     for relocation in &allocation.relocations[within] {
                         let offset = relocation.offset - from as u64 + start as u64;
                         let pointer = self.pointer_stored(allocation, *relocation);
-                        let (slot, _) = self.locate_target(pointer)?;
-                        let target = number_of(pointer.handle(), &mut found);
-                        root.pointers.push(self.pointer_out(offset, slot, pointer.address(), target));
+                        root.pointers.push(pointer_out(offset, pointer, &mut found)?);
                     }
                 }
             }
@@ -459,6 +466,10 @@ impl Arena {
         let mut next = 0;
         while let Some(&handle) = found.get(next) {
             next += 1;
+            if handle == Handle::default() {
+                objects.push(Object::default());
+                continue;
+            }
             let allocation = &self.allocations[handle.slot()];
             bytes += allocation.bytes.len() as u64;
             if bytes > bytes_max {
@@ -475,9 +486,7 @@ impl Arena {
             };
             for &relocation in &allocation.relocations {
                 let pointer = self.pointer_stored(allocation, relocation);
-                let (slot, _) = self.locate_target(pointer)?;
-                let target = number_of(pointer.handle(), &mut found);
-                object.pointers.push(self.pointer_out(relocation.offset, slot, pointer.address(), target));
+                object.pointers.push(pointer_out(relocation.offset, pointer, &mut found)?);
             }
             objects.push(object);
         }
@@ -491,32 +500,29 @@ impl Arena {
         Register::pointer(u64::from_le_bytes(bytes), relocation.handle)
     }
 
-    fn pointer_out(&self, offset: u64, slot: usize, address: u64, object: u32) -> Pointer {
-        let target = address.wrapping_sub(address_of(&self.allocations[slot].bytes));
-        Pointer { offset, target, object }
-    }
-
-    /// The allocation a pointer of a final value names, R-290; where in it the pointer stands is not checked.
-    fn locate_target(&self, pointer: Register) -> Result<(usize, u32), Cause> {
+    /// The slot of the allocation a pointer of a final value names, R-290; where in it the pointer stands is not
+    /// checked.
+    fn locate_target(&self, pointer: Register) -> Result<usize, Cause> {
         let handle = pointer.handle();
         match self.allocations.get(handle.slot()) {
-            Some(allocation) if allocation.id == handle.id() && handle.id() != 0 => Ok((handle.slot(), handle.id())),
-            _ => Err(Cause::Dangling),
+            Some(allocation) if allocation.id == handle.id() && handle.id() != 0 => Ok(handle.slot()),
+            _ => Err(Cause::Dangling(None)),
         }
     }
 
-    /// Writes a value into the arena, each of its objects an allocation, and points to the first; `function` gives the
-    /// address of each function among them in turn.
+    /// Writes a value into the arena, each of its objects an allocation, `shared` by the whole program or the running
+    /// call's, and points to the first; `function` gives the address of each function among them in turn.
     pub(super) fn value_write(
         &mut self,
         value: &Value,
+        shared: bool,
         mut function: impl FnMut() -> Register,
     ) -> Result<Register, Cause> {
         let mut placed = Vec::with_capacity(value.objects.len());
         for object in &value.objects {
             placed.push(match object.function {
                 Some(_) => function(),
-                None => self.object_write(object)?,
+                None => self.object_write(object, shared)?,
             });
         }
         for (object, &register) in value.objects.iter().zip(&placed) {
@@ -528,8 +534,9 @@ impl Arena {
     }
 
     /// Writes an object without its pointers.
-    fn object_write(&mut self, object: &Object) -> Result<Register, Cause> {
-        let register = self.allocate(object.bytes.len() as u64)?;
+    fn object_write(&mut self, object: &Object, shared: bool) -> Result<Register, Cause> {
+        let size = object.bytes.len() as u64;
+        let register = if shared { self.allocate_interned(size)? } else { self.allocate(size)? };
         let allocation = &mut self.allocations[register.handle().slot()];
         allocation.bytes.copy_from_slice(&object.bytes);
         allocation.initialized.copy_from_slice(&object.initialized);
@@ -761,6 +768,22 @@ impl Value {
         &self.objects[0].bytes
     }
 
+    /// Makes every NaN among `count` floats side by side from `offset` of an object the canonical one, R-289; one that
+    /// is unwritten or outside the object is none.
+    pub(super) fn floats_canonicalize(&mut self, object: u32, offset: u64, scalar: Scalar, count: u64) {
+        let object = &mut self.objects[object as usize];
+        let size = u64::from(scalar.bytes());
+        for start in (0..count).map(|index| offset.wrapping_add(index * size) as usize) {
+            let end = start.wrapping_add(size as usize);
+            if start <= end && end <= object.bytes.len() && object.is_written(start, end) {
+                let mut bits = [0; 16];
+                bits[..size as usize].copy_from_slice(&object.bytes[start..end]);
+                let bits = float_canonical(scalar, u128::from_le_bytes(bits));
+                object.bytes[start..end].copy_from_slice(&bits.to_le_bytes()[..size as usize]);
+            }
+        }
+    }
+
     /// The canonical encoding of R-289: equal for equal values alone, a function by the stable symbol `symbol` gives.
     pub fn encode(&self, symbol: impl Fn(Instance) -> String) -> Vec<u8> {
         let mut encoded = Vec::new();
@@ -918,7 +941,7 @@ mod tests {
             arena.store_pointer(first, 8, second.step(4)).expect("inside");
             arena.store_pointer(second, 0, first).expect("inside");
             let parts = [(Class::Pointer, first), (Class::Scalar(2), Register(513))];
-            arena.value_read(&parts, 1 << 10, no_function).expect("alive").expect("small")
+            arena.value_read(&parts, 1 << 10, false, no_function).expect("alive").expect("small")
         };
         let value = build(0, [0, 1]);
         assert_eq!(value, build(3, [1, 0]));
@@ -926,11 +949,11 @@ mod tests {
         assert_eq!(value.bytes()[16..18], [1, 2]);
         assert!(!value.objects()[1].is_written(1, 2), "padding stays unwritten");
         let mut arena = arena();
-        let written = arena.value_write(&value, || panic!("no function")).expect("within the budget");
+        let written = arena.value_write(&value, false, || panic!("no function")).expect("within the budget");
         let parts = [(Class::Aggregate(value.bytes().len() as u64), written)];
-        assert_eq!(arena.value_read(&parts, 1 << 10, no_function), Ok(Some(value)));
+        assert_eq!(arena.value_read(&parts, 1 << 10, false, no_function), Ok(Some(value)));
         let parts = [(Class::Aggregate(18), written)];
-        assert_eq!(arena.value_read(&parts, 40, no_function), Ok(None), "past the limit");
+        assert_eq!(arena.value_read(&parts, 40, false, no_function), Ok(None), "past the limit");
     }
 
     #[test]
@@ -940,8 +963,18 @@ mod tests {
         let ended = arena.allocate_owned(1).expect("within the budget");
         arena.store_pointer(holder, 0, ended).expect("inside");
         arena.release(0, 1);
-        assert_eq!(arena.value_read(&[(Class::Pointer, holder)], 1 << 10, no_function), Err(Cause::Dangling));
-        assert_eq!(arena.value_read(&[(Class::Pointer, ended)], 1 << 10, no_function), Err(Cause::Dangling));
+        assert_eq!(
+            arena.value_read(&[(Class::Pointer, holder)], 1 << 10, false, no_function),
+            Err(Cause::Dangling(None))
+        );
+        assert_eq!(
+            arena.value_read(&[(Class::Pointer, ended)], 1 << 10, false, no_function),
+            Err(Cause::Dangling(None))
+        );
+        let nothing = Pointer { offset: 0, target: 0, object: 1 };
+        let expected = Object { pointers: vec![nothing], ..Object::written(vec![0; 8]) };
+        let read = arena.value_read(&[(Class::Pointer, ended)], 1 << 10, true, no_function);
+        assert_eq!(read, Ok(Some(Value::new(vec![expected, Object::default()]))));
     }
 
     #[test]

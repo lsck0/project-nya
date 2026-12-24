@@ -63,7 +63,7 @@ pub enum Opcode {
     LaneIndex,
     /// `a =` the address of the constant bytes `c`.
     Text,
-    /// `a =` the address of the callee `c`.
+    /// `a =` the address of the callee `c`, or of the storage of the constant it is.
     Function,
     /// `a =` new storage of the frame, of the constant `c` bytes.
     Allocate,
@@ -425,7 +425,8 @@ impl ContentsFinder<'_> {
             Expression::Read(place) => self.add_place(&mut found, place),
             Expression::Address(place) => {
                 self.add_place(&mut found, place);
-                found.addresses |= !matches!(place_root(body, place), Place::Pointee(_) | Place::Constant(_));
+                found.addresses |=
+                    !matches!(place_root(body, place), Place::Pointee(_) | Place::Constant(_) | Place::Named(_));
             }
             Expression::Struct { fields } => {
                 body.list(fields).as_chunks().0.iter().for_each(|&[_, value]| self.add_operand(&mut found, value));
@@ -732,8 +733,15 @@ impl Compiler<'_> {
             && !matches!(self.bytecode.result, Class::Nothing)
             && !locals.iter().any(|local| type_reaches(self.db, local.local_type, is_writing));
         self.bytecode.memoizable = pure && !self.result_holds_pointer();
-        if let Some(block) = self.body.blocks.len().checked_sub(1) {
-            self.block(self.body.blocks[block], Destination::Nothing);
+        if let Some(&block) = self.body.blocks.last() {
+            // A constant's value stands where its block ends; a function's body ends without one, R-050.
+            let value = block.value.filter(|&value| !matches!(self.converted(value), Shape::Void | Shape::Never));
+            if value.is_some() {
+                (block.statements[0]..block.statements[1])
+                    .for_each(|index| self.statement(self.body.statements[index as usize]));
+                return self.function_return(value);
+            }
+            self.block(block, Destination::Nothing);
         }
         match self.input.result {
             Shape::Void => {
@@ -1117,6 +1125,12 @@ impl Compiler<'_> {
                 let register = self.temporary_register();
                 let bytes = self.body.integers[integer as usize].to_le_bytes();
                 self.bytes(register, &bytes[..self.size(shape) as usize]);
+                Location::Memory(Address { pointer: register, offset: 0 })
+            }
+            Place::Named(_) if matches!(shape, Shape::Void | Shape::Never) => Location::Nothing,
+            Place::Named(callee) => {
+                let register = self.temporary_register();
+                self.emit_plain(Opcode::Function, register, 0, callee);
                 Location::Memory(Address { pointer: register, offset: 0 })
             }
             Place::Value(value) => match self.converted(value) {

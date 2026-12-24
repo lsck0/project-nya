@@ -736,9 +736,9 @@ fn check_outcome(platform: &Platform, schedule: Seed) -> Result<Vec<String>, Str
     outcome.map_err(|_| format!("the check crashed under schedule {schedule:?}"))
 }
 
-const CHECK_SOURCE: &str = "scope main;\n\nconst io := scope \"std/io\";\nconst meta := scope \"std/meta\";\n\nconst LIMIT := 7;\n\n\
+const CHECK_SOURCE: &str = "scope main;\n\nconst io := scope \"std/io\";\nconst meta := scope \"std/meta\";\n\nconst LIMIT := 7;\nconst PAIRS: Pair[2] = .{ .{ left = LIMIT * 2, right = 1 }, .{ left = 3, right = LIMIT } };\n\n\
     const Pair := struct {\n    left: u32;\n    right: u64;\n};\n\n\
-    const sum := fn(pair: Pair) -> u64 {\n    return u64.(pair.left) + pair.right + LIMIT;\n};\n\n\
+    const sum := fn(pair: Pair) -> u64 {\n    return u64.(pair.left) + pair.right + PAIRS[1].right;\n};\n\n\
     const wrong := fn(count: u64) -> u8 {\n    return u8.(count);\n};\n\n\
     const wrong_text := fn() {\n    io.println(5);\n};\n\n\
     const swapped := fn(pair: *mut Pair) -> Pair {\n    let before: Pair = pair;\n    pair.right = 1;\n    \
@@ -1201,7 +1201,7 @@ fn interpret_schedules() {
         let faulted = written(Platform::simulated(seed, Faults::STANDARD));
         for (index, evaluation) in interpret_outcome(&faulted, seed)?.into_iter().enumerate() {
             let broken = evaluation.as_ref().is_none_or(|named| {
-                named.evaluation.outcome.as_ref().is_err_and(|failure| failure.cause == Cause::Broken)
+                named.evaluation.outcome.as_ref().is_err_and(|failure| matches!(failure.cause, Cause::Broken(_)))
             });
             if !broken && evaluation != reference[index] {
                 return Err(format!("call {index} gives {evaluation:?} after a faulted load under {seed:?}"));

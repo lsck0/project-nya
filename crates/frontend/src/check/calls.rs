@@ -483,7 +483,7 @@ impl BodyChecker<'_> {
             if let (None, TypeKey::Parameter(index)) = (value, parameter.key(self.db))
                 && let Some(slot @ None) = bound.get_mut(*index as usize)
             {
-                *slot = self.node_named(node).and_then(|node| self.literal_default(node));
+                *slot = self.literal_default(node);
             }
         }
         // A parameter that no argument binds, a literal's or a result's alone, is R-282's hole, P2's.
@@ -508,14 +508,14 @@ impl BodyChecker<'_> {
     /// Whether an argument without a type of its own may take one: a literal by R-261, a boolean by R-115, and `.{ ... }`
     /// or `.name` any declared type and any union written in place, whose own check follows.
     fn untyped_fits(&self, argument: FoldRef, parameter: Type) -> bool {
-        let Some(node) = self.node_named(argument) else { return false };
         // The default of a literal is what its class takes first, a float's too, R-261.
-        if self.literal_default(node) == Some(parameter) {
+        if self.literal_default(argument) == Some(parameter) {
             return true;
         }
-        if self.is_literal(node) {
-            return self.literal_fits(node, parameter);
+        if self.is_literal(argument) {
+            return self.literal_fits(argument, parameter);
         }
+        let Some(node) = self.node_named(argument) else { return false };
         if self.view.kind(node) == NodeKind::Boolean {
             return parameter.as_scalar().is_some_and(Scalar::is_boolean);
         }
@@ -524,8 +524,8 @@ impl BodyChecker<'_> {
 
     /// Whether an argument takes its type from its place, so it is checked after the candidate is chosen.
     fn is_untyped_argument(&self, argument: FoldRef) -> bool {
-        let Some(node) = self.node_named(argument) else { return false };
-        self.is_literal(node) || self.takes_its_type(node) || self.view.kind(node) == NodeKind::Boolean
+        let takes_type = |node| self.takes_its_type(node) || self.view.kind(node) == NodeKind::Boolean;
+        self.is_literal(argument) || self.node_named(argument).is_some_and(takes_type)
     }
 
     /// A call of the one candidate that takes the arguments, generic ones instantiated, R-051, R-186. Every value is
@@ -906,7 +906,7 @@ impl BodyChecker<'_> {
     /// may have meant another overload.
     fn literal_argument_fits(&self, argument: NodeIndex, parameter: Type) -> bool {
         parameter.is_error()
-            || !Self::literal_reads(&self.view, argument)
+            || !self.literal_reads(argument)
             || !parameter.is_float() && self.literal_fits(argument, parameter)
     }
 
@@ -983,7 +983,7 @@ impl BodyChecker<'_> {
     }
 
     fn fold_alone(&mut self, argument: FoldRef) {
-        if !self.node_named(argument).is_some_and(|node| self.is_literal(node)) {
+        if !self.is_literal(argument) {
             self.fold_check(argument, Some(Type::ERROR));
         } else {
             self.literal_refused(argument);
@@ -992,9 +992,11 @@ impl BodyChecker<'_> {
 
     /// Whether an argument is a literal whose text is malformed, which is then reported.
     fn literal_refused(&mut self, argument: FoldRef) -> bool {
-        let literal = self.node_named(argument).filter(|&node| self.is_literal(node));
-        let malformed = literal.filter(|&node| !Self::literal_reads(&self.view, node));
-        malformed.map(|node| self.literal_check(node, Some(Type::ERROR))).is_some()
+        let is_malformed = self.is_literal(argument) && !self.literal_reads(argument);
+        if is_malformed {
+            self.literal_check(argument, Some(Type::ERROR));
+        }
+        is_malformed
     }
 
     /// Whether each argument becomes the type of its parameter, by a conversion where it has another.
@@ -1037,11 +1039,11 @@ impl BodyChecker<'_> {
             .map(|&argument| (!self.is_literal(argument)).then(|| self.expression_check(argument, None)))
             .collect();
         let literals_read =
-            arguments.iter().all(|&argument| !self.is_literal(argument) || Self::literal_reads(&self.view, argument));
+            arguments.iter().all(|&argument| !self.is_literal(argument) || self.literal_reads(argument));
         let value_wrong = values.iter().flatten().any(|&value| self.type_of(value).is_error());
         if !literals_read || value_wrong {
             for (&argument, value) in arguments.iter().zip(&values) {
-                if value.is_none() && !Self::literal_reads(&self.view, argument) {
+                if value.is_none() && !self.literal_reads(argument) {
                     self.literal_check(argument, value_wrong.then_some(Type::ERROR));
                 }
             }
@@ -1132,12 +1134,18 @@ impl BodyChecker<'_> {
         if let Implementation::Intrinsic(intrinsic) = function.implementation {
             return self.push_at(Expression::Intrinsic { intrinsic, arguments }, function.result, site);
         }
+        let callee = self.callee_index(instance);
+        self.push_at(Expression::Call { callee, arguments }, function.result, site)
+    }
+
+    /// The index of a function or constant among those the body names, added at its first use.
+    pub(super) fn callee_index(&mut self, instance: Instance) -> u32 {
         let next = self.body.callees.len() as u32;
         let callee = *self.callee_indices.entry(instance_index(instance)).or_insert(next);
         if callee == next {
             self.body.callees.push(instance);
         }
-        self.push_at(Expression::Call { callee, arguments }, function.result, site)
+        callee
     }
 
     /// The call of an operator or conversion declaration over its checked operands.

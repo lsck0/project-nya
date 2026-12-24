@@ -13,7 +13,9 @@ use super::{
     CheckedBody, Db, FieldSignature, FunctionSignature, Implementation, Owner, SignatureKind, Type, TypeKey,
     VariantSignature, View, file_broken, prelude, program_files, type_name,
 };
-use crate::database::{self as queries, Declaration, Instance, SourceFile, instance_index, name_intern, name_text};
+use crate::database::{
+    self as queries, Declaration, DeclarationKind, Instance, SourceFile, instance_index, name_intern, name_text,
+};
 use crate::lang::Scalar;
 use crate::query::Seen;
 use crate::syntax::{NodeIndex, NodeKind};
@@ -377,10 +379,10 @@ pub(super) fn type_operator(db: Db<'_>, name: &str, arguments: &[Type]) -> Optio
     })
 }
 
-/// `program_instances`' body: a walk from every function of a file that is read whole, those of its bodies too, over
-/// what it calls, the instances with arguments and the functions of outlined files, which nothing else asks for; a
-/// function without arguments is its own file's, whoever reaches it first. `body_of` gives the body of an instance that
-/// many calls deep, `None` for one the walk goes past.
+/// `program_instances`' body: a walk from every function and constant of a file that is read whole, those of its bodies
+/// too, over what it names, the instances with arguments and the functions of outlined files, which nothing else asks
+/// for; a function without arguments is its own file's, whoever reaches it first. `body_of` gives the body of an
+/// instance that many calls deep, `None` for one the walk goes past.
 pub(crate) fn program_instances_build(
     db: Db<'_>,
     body_of: impl Fn(Instance, usize) -> Option<Arc<CheckedBody>>,
@@ -392,11 +394,13 @@ pub(crate) fn program_instances_build(
             continue;
         }
         let declared = queries::declarations(db, file).into_iter();
-        let functions = declared.filter(|&declaration| {
-            super::declaration_kind(db, declaration) == Some(queries::DeclarationKind::Function)
+        // By its syntax: a signature may hold a form of a later phase, which `body_of` alone goes past.
+        let with_body = declared.filter(|&declaration| {
+            let kind = super::declaration_kind(db, declaration);
+            matches!(kind, Some(DeclarationKind::Function | DeclarationKind::Constant | DeclarationKind::Alias))
         });
         let mut waiting: Vec<(Arc<CheckedBody>, usize)> = Vec::new();
-        for declaration in functions {
+        for declaration in with_body {
             waiting.extend(body_of(Instance::of(db, declaration), 0).map(|body| (body, 0)));
             while let Some((body, depth)) = waiting.pop() {
                 for &callee in &body.callees {

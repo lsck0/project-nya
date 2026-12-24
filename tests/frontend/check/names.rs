@@ -325,17 +325,20 @@ fn a_mutable_local_s_help_names_the_type_operators_give() {
         ("not (2 < 3)", Some("b8")),
         ("2 + 3", Some("s32")),
         ("-(LIMIT + 1)", Some("s32")),
-        ("7 / 0", None),
         ("2147483647 + 1", Some("s64")),
         ("LIMIT * 5000000000", Some("s64")),
         ("9223372036854775807 + 1", Some("u64")),
         ("0 - 9223372036854775807 - 2", Some("s128")),
-        ("2147483647 + 2 * 3", None),
+        ("2147483647 + 2 * 3", Some("s64")),
         ("1 << 40", None),
     ];
+    let source = |value: &str| {
+        format!("scope main;\nconst LIMIT := 5;\nconst f := fn() {{ let mut c := {value}; }};\n").into_bytes()
+    };
+    let (_, _, diagnostics) = check_run(&platform, &source("7 / 0"));
+    assert_eq!(codes_and_lines(&diagnostics), [("N0010".to_owned(), 3)], "no value, so no type: {diagnostics:?}");
     for (value, wanted) in values {
-        let source = format!("scope main;\nconst LIMIT := 5;\nconst f := fn() {{ let mut c := {value}; }};\n");
-        let (_, _, diagnostics) = check_run(&platform, source.as_bytes());
+        let (_, _, diagnostics) = check_run(&platform, &source(value));
         let mut codes = vec![("N0042".to_owned(), 3)];
         if value.contains("<<") {
             // `std/core` declares no shift yet, so the chain's operator is an error of its own.

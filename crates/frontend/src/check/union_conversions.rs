@@ -24,6 +24,7 @@ use crate::database::{self as queries, Declaration, name_text};
 use crate::diagnostic::{Code, Diagnostic, Span};
 use crate::lang::Scalar;
 use crate::layout::{LayoutKind, type_layout};
+use crate::precedence::FoldRef;
 use crate::syntax::{NodeIndex, NodeKind};
 
 // ------------------------------------------------------------------------------------- the variants a value may take
@@ -65,11 +66,8 @@ struct AmbiguousVariants {
 /// A value that takes its type from its place.
 #[derive(Clone, Copy)]
 pub(super) enum UntypedValue<'text> {
-    /// A number literal or a constant without a type, `negative` where a `-` stands before the node.
-    Number {
-        node: NodeIndex,
-        negative: bool,
-    },
+    /// A number literal, a constant without a type, or operators over those, which fold.
+    Number(FoldRef),
     Text,
     /// `.{ ... }`.
     StructLiteral(NodeIndex),
@@ -159,7 +157,7 @@ fn is_number(candidate: Type) -> bool {
 impl<'checker> BodyChecker<'checker> {
     /// The plan for a node that takes its type from its place, R-120.
     pub(super) fn untyped_wrap_plan(&mut self, node: NodeIndex, wanted: Type) -> WrapPlan {
-        let Some(value) = self.untyped_value(node) else { return WrapPlan::without_wrap(wanted) };
+        let Some(value) = self.untyped_value_kind(node) else { return WrapPlan::without_wrap(wanted) };
         // `.{}` for a `?T` is `.some` of `T`'s default, R-117, which the literal's own check builds.
         let is_empty_literal =
             matches!(value, UntypedValue::StructLiteral(literal) if self.literal_items(literal).is_empty());
@@ -169,10 +167,16 @@ impl<'checker> BodyChecker<'checker> {
         self.wrap_plan(value, self.view.span(node), wanted)
     }
 
+    /// The plan for the number that a tree of a folded chain folds to.
+    pub(super) fn number_wrap_plan(&mut self, tree: FoldRef, wanted: Type) -> WrapPlan {
+        let span = self.fold_span(tree);
+        self.wrap_plan(UntypedValue::Number(tree), span, wanted)
+    }
+
     /// `None` for a node whose value has a type of its own.
-    fn untyped_value(&self, node: NodeIndex) -> Option<UntypedValue<'checker>> {
+    fn untyped_value_kind(&self, node: NodeIndex) -> Option<UntypedValue<'checker>> {
         match self.view.kind(node) {
-            NodeKind::Paren => self.untyped_value(self.view.slot(node, 0)?),
+            NodeKind::Paren => self.untyped_value_kind(self.view.slot(node, 0)?),
             NodeKind::String => Some(UntypedValue::Text),
             NodeKind::Literal if self.view.slot(node, 0).is_none() => Some(UntypedValue::StructLiteral(node)),
             NodeKind::EnumLiteral => Some(UntypedValue::VariantNamed(self.view.enum_name(node)?)),
@@ -180,7 +184,7 @@ impl<'checker> BodyChecker<'checker> {
                 let callee = self.view.slot(node, 0)?;
                 Some(UntypedValue::VariantNamed(self.view.enum_name(callee)?))
             }
-            _ if self.is_literal(node) => Some(UntypedValue::Number { node, negative: false }),
+            _ if self.is_literal(node) => Some(UntypedValue::Number(node.into())),
             _ => None,
         }
     }
@@ -192,7 +196,7 @@ impl<'checker> BodyChecker<'checker> {
 
     /// The plan for a value where `wanted` stands. A value nothing in `wanted` takes is built as `wanted`, which
     /// reports it; one that two variants take is reported here.
-    pub(super) fn wrap_plan(&mut self, value: UntypedValue<'_>, span: Span, wanted: Type) -> WrapPlan {
+    fn wrap_plan(&mut self, value: UntypedValue<'_>, span: Span, wanted: Type) -> WrapPlan {
         if implicit_variants(self.db, wanted).is_empty() {
             return WrapPlan::without_wrap(wanted);
         }
@@ -211,8 +215,8 @@ impl<'checker> BodyChecker<'checker> {
 
     fn wrap_plans_for_value(&self, value: UntypedValue<'_>, wanted: Type) -> Vec<WrapPlan> {
         // Where several types hold a number, it has the one its class takes where nothing decides, R-261.
-        if let UntypedValue::Number { node, .. } = value
-            && let Some(default_type) = self.literal_default(node)
+        if let UntypedValue::Number(tree) = value
+            && let Some(default_type) = self.literal_default(tree)
         {
             let is_default = |candidate| candidate == default_type && self.type_holds_value(candidate, value);
             let default_plans = wrap_plans_find(self.db, wanted, &is_default);
@@ -232,7 +236,7 @@ impl<'checker> BodyChecker<'checker> {
     /// Whether a type takes values of this kind, whatever the value.
     fn type_has_kind_of(&self, candidate: Type, value: UntypedValue<'_>) -> bool {
         match value {
-            UntypedValue::Number { .. } => is_number(candidate),
+            UntypedValue::Number(_) => is_number(candidate),
             UntypedValue::Text => {
                 let byte_pointer = Type::scalar(Scalar::U8).pointer_to(self.db, false);
                 let string = queries::language_items(self.db).string;
@@ -255,9 +259,7 @@ impl<'checker> BodyChecker<'checker> {
             return false;
         }
         match value {
-            UntypedValue::Number { node, negative } => {
-                candidate.as_scalar().is_some_and(|scalar| self.number_fits(node, negative, scalar))
-            }
+            UntypedValue::Number(tree) => candidate.as_scalar().is_some_and(|scalar| self.number_fits(tree, scalar)),
             UntypedValue::StructLiteral(literal) => self.struct_takes_literal(candidate, literal),
             UntypedValue::Text | UntypedValue::VariantNamed(_) => true,
         }

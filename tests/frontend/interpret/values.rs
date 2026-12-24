@@ -312,10 +312,9 @@ fn a_lane_traps_past_its_vector_and_an_overflow_names_the_first() {
     let evaluation = run(&database, "doubled", i32::MAX.to_le_bytes());
     let failure = evaluation.outcome.as_ref().expect_err("the sum does not fit");
     assert_eq!((failure.cause, failure.lane), (Cause::Trap(TrapKind::Overflow), Some(2)));
-    let (_, diagnostic) =
-        failure_diagnostic(&database, declared(&database, "doubled"), failure, Code::ArgumentsInvalid)
-            .expect("a trap is reported");
-    assert_eq!(diagnostic.message, "compile time code traps with `overflow` at lane 2 in `doubled`");
+    let reported = failure_diagnostic(&database, declared(&database, "doubled"), failure, Code::ArgumentsInvalid)
+        .expect("a trap is reported");
+    assert_eq!(reported.diagnostic.message, "compile time code traps with `overflow` at lane 2 in `doubled`");
 }
 
 #[test]

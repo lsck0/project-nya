@@ -416,6 +416,8 @@ mod llvm {
         Function(FunctionId),
         Global(GlobalId),
         Block(BlockAddressId),
+        /// So many bytes from the start of a global, or of the one being made where it names none; it may lie outside.
+        Within(Option<GlobalId>, i64),
     }
 
     /// The machine an object is generated for: an LLVM target triple, `x86_64-pc-linux-gnu`, its CPU, features and ABI
@@ -1014,6 +1016,13 @@ mod llvm {
                     .get(address.0 as usize)
                     .copied()
                     .ok_or_else(|| NativeError::new("an unknown block address")),
+                Address::Within(global, offset) => {
+                    let own = GlobalId((self.globals.len() as u32).saturating_sub(1));
+                    let start = self.global(global.unwrap_or(own))?.as_pointer_value();
+                    let index = self.context.i64_type().const_int(offset as u64, true);
+                    // SAFETY: a constant GEP over `i8` with one index computes an address and reads nothing.
+                    Ok(unsafe { start.const_gep(self.context.i8_type(), &[index]) })
+                }
             }
         }
 
@@ -1148,30 +1157,56 @@ mod llvm {
             relocations: &[(u32, Address)],
             align: u32,
         ) -> Result<GlobalId, NativeError> {
-            let mut parts: Vec<BasicValueEnum<'context>> = Vec::with_capacity(relocations.len() * 2 + 1);
+            // The bytes before each relocation and after the last.
+            let mut runs: Vec<&[u8]> = Vec::with_capacity(relocations.len() + 1);
             let mut position = 0usize;
-            for (offset, target) in relocations {
+            for (offset, _) in relocations {
                 let offset = *offset as usize;
-                let run = bytes.get(position..offset).ok_or_else(|| NativeError::new("a relocation out of order"))?;
-                if !run.is_empty() {
-                    parts.push(self.context.const_string(run, false).into());
-                }
-                parts.push(self.address_pointer(*target)?.into());
+                runs.push(bytes.get(position..offset).ok_or_else(|| NativeError::new("a relocation out of order"))?);
                 position = offset + POINTER_BYTES as usize;
             }
-            let tail = bytes.get(position..).ok_or_else(|| NativeError::new("a relocation past the constant's end"))?;
-            if !tail.is_empty() || parts.is_empty() {
-                parts.push(self.context.const_string(tail, false).into());
+            runs.push(bytes.get(position..).ok_or_else(|| NativeError::new("a relocation past the constant's end"))?);
+            let pointer = self.context.ptr_type(AddressSpace::default());
+            let is_kept = |index: usize, run: &[u8]| !run.is_empty() || relocations.is_empty() && index == 0;
+            let mut types: Vec<BasicTypeEnum<'context>> = Vec::with_capacity(runs.len() * 2);
+            for (index, run) in runs.iter().enumerate() {
+                if is_kept(index, run) {
+                    types.push(self.context.i8_type().array_type(run.len() as u32).into());
+                }
+                if index < relocations.len() {
+                    types.push(pointer.into());
+                }
             }
-            let value = self.context.const_struct(&parts, true);
-            let global = self.module.add_global(value.get_type(), Some(AddressSpace::default()), "");
-            global.set_initializer(&value);
+            // The global stands before its value, which may hold its own address.
+            let global =
+                self.module.add_global(self.context.struct_type(&types, true), Some(AddressSpace::default()), "");
+            self.globals.push(global);
+            let mut parts: Vec<BasicValueEnum<'context>> = Vec::with_capacity(types.len());
+            for (index, run) in runs.iter().enumerate() {
+                if is_kept(index, run) {
+                    parts.push(self.context.const_string(run, false).into());
+                }
+                if let Some(&(_, target)) = relocations.get(index) {
+                    parts.push(self.address_pointer(target)?.into());
+                }
+            }
+            global.set_initializer(&self.context.const_struct(&parts, true));
             global.set_constant(true);
             global.set_linkage(self.constant_linkage);
             global.set_unnamed_address(UnnamedAddress::Global);
             global.set_alignment(align);
-            self.globals.push(global);
             Ok(GlobalId((self.globals.len() - 1) as u32))
+        }
+
+        /// Makes a constant global one the linker keeps a single copy of among the objects that hold it, `name` telling
+        /// its contents; no other library sees it.
+        pub fn global_share(&mut self, global: GlobalId, name: &str) -> Result<(), NativeError> {
+            let global = self.global(global)?;
+            global.set_name(name);
+            global.set_linkage(Linkage::LinkOnceODR);
+            global.set_visibility(GlobalVisibility::Hidden);
+            global.set_comdat(self.module.get_or_insert_comdat(name));
+            Ok(())
         }
 
         /// Puts a global into `section`, which the linker keeps only with the section of `kept_with`, where that is

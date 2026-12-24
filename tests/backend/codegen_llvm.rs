@@ -3687,7 +3687,7 @@ const ELF_SECTION_SYMBOLS: u32 = 2;
 const ELF_BINDING_WEAK: u8 = 2;
 
 /// Each symbol of an ELF64 little-endian file's `.symtab`: its name, whether it is defined and its binding.
-fn elf_symbols(bytes: &[u8]) -> Vec<(String, bool, u8)> {
+pub(crate) fn elf_symbols(bytes: &[u8]) -> Vec<(String, bool, u8)> {
     let word = |at: usize, width: usize| -> usize {
         let field = bytes.get(at..at + width).expect("the field lies in the file");
         field.iter().rev().fold(0, |value, byte| (value << 8) | usize::from(*byte))

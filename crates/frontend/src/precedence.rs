@@ -1469,7 +1469,7 @@ impl FoldRef {
     /// Set for an index of `FoldedChains::nodes`; a syntax tree's indices stay below it.
     const OPERATOR_BIT: u32 = 1 << 31;
 
-    fn operator(index: usize) -> Self {
+    pub fn operator(index: usize) -> Self {
         Self(index as u32 | Self::OPERATOR_BIT)
     }
 
@@ -1485,6 +1485,12 @@ impl FoldRef {
             Self(word) if word & Self::OPERATOR_BIT != 0 => Folded::Operator(word & !Self::OPERATOR_BIT),
             Self(word) => Folded::Syntax(NodeIndex(word)),
         }
+    }
+}
+
+impl From<NodeIndex> for FoldRef {
+    fn from(node: NodeIndex) -> Self {
+        Self::syntax(node)
     }
 }
 

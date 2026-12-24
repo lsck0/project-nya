@@ -134,6 +134,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "serialize_constant"
+path = "fuzz_targets/serialize_constant.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "interpret_body"
 path = "fuzz_targets/interpret_body.rs"
 test = false

@@ -29,6 +29,7 @@
 //! does not; an integer program lowers to the exit code it computes, and a `String` result reaches its caller.
 
 mod calls;
+mod constants;
 mod control;
 mod defer;
 mod indexing;

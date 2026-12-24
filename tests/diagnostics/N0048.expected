@@ -1,0 +1,7 @@
+error[N0048]: `held` points into storage that ended or to none, which no constant keeps
+ --> /project/tests/diagnostics/N0048.nl:7:1
+  |
+7 | const held := pointer_to(3);
+  | ^^^^^ its value points to nothing
+
+check: errors 1
