@@ -1,6 +1,6 @@
-//! The outline of a file of `std/`: where each top level declaration stands, what it is named and what kind it is, read
-//! in one pass over the bytes without a token or a tree, so a program pays for the declarations it uses and the rest of
-//! `std/` costs its bytes alone, COMPILER_SPEC, Salsa. A file whose shape the pass does not know has no outline and is
+//! The outline of a file of `std/` or of a shipped library's binding: where each top level declaration stands, what it
+//! is named and what kind it is, read in one pass over the bytes without a token or a tree, so a program pays for the
+//! declarations it uses and the rest of the file costs its bytes alone, COMPILER_SPEC, Salsa. A file whose shape the pass does not know has no outline and is
 //! parsed whole; a declaration whose inside does not parse says so where it is first read.
 //!
 //! `outline_read` goes from the file's bytes to its `Outline`:

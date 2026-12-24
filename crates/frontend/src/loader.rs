@@ -102,6 +102,11 @@ impl Library {
             || path.strip_prefix(&self.root).is_ok_and(|below| below.starts_with(STD_DIRECTORY))
     }
 
+    /// Whether a file is the binding of a shipped C library, R-403.
+    pub fn is_binding(&self, path: &Path) -> bool {
+        binding_name(path).is_some() && path.parent().is_some_and(|directory| directory == self.bindings())
+    }
+
     /// The scope of `lib/` that `path` lies in and the path from there; `None` for one outside and for a binding.
     pub fn scope_path<'path>(&self, path: &'path Path) -> Option<LibraryPath<'path>> {
         let mut below = path.strip_prefix(&self.root).ok()?.components();

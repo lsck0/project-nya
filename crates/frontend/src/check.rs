@@ -149,6 +149,11 @@ pub fn file_is_std(db: Db<'_>, file: SourceFile) -> bool {
     layout(db).library.is_std(file.path(db))
 }
 
+/// Whether a file is the binding of a shipped C library, R-403.
+pub(crate) fn file_is_binding(db: Db<'_>, file: SourceFile) -> bool {
+    layout(db).library.is_binding(file.path(db))
+}
+
 /// The prelude, `std/core.nl`, when the program holds it, through its query.
 pub fn prelude(db: Db<'_>) -> Option<SourceFile> {
     queries::prelude(db)

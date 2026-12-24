@@ -134,7 +134,7 @@ nya <command>
        file_precedence -> precedence_table -> expression_fold per declaration, syntax only  R-269 R-270
        file_summary -> declaration_syntax -> signature_syntax -> declaration_signature -> constant_value
        file_summary -> scope_declarations, names resolved per scope
-       file_outline -> outline_named, for a file of std/: a declaration parsed when the program first names it
+       file_outline -> outline_named, for a file of std/ or bindings/: a declaration parsed when the program first names it
        body_check per instance, compile time interpreter called from checking            R-077 to R-081
        templates copied once per operand shape, macro code native, cached               R-268 R-345
   -> @check functions and the build's message loop over the typed program                R-246 R-260
@@ -153,7 +153,7 @@ so an inserted line leaves every result below it equal and salsa backdates it.
 | lex and parse    | `file_syntax(file)`                  | one parse in scratch, and of it the summary, the diagnostics and a position-free copy of each declaration | per file |
 | whole tree       | `file_parse(file)`                   | `SyntaxTree`: token and node arrays and `extra`, for the formatter, the dumps and the language server alone | per file |
 | summary          | `file_summary(file)`                 | a part of `file_syntax`: scope line, declaration names and kinds (type, function, constant, import), signature syntax hashes, tags | per file         |
-| outline          | `file_outline(file)`, `is_outlined(file)` | of a file of `std/` the command does not name: each top level declaration's name, kind and bytes, without a token or a tree | per file |
+| outline          | `file_outline(file)`, `is_outlined(file)` | of a file of `std/` or a shipped library's binding the command does not name: each top level declaration's name, kind and bytes, without a token or a tree | per file |
 | outlined names   | `outline_keys(file)`, `outline_named(file, key)`, `outlined_attached(program, key)` | the keys of an outlined file's names, which answer for a name it lacks, the `DeclarationTable` of one name, and what the outlined files attach under one name | per file, and per name the program looks up |
 | declaration syntax | `declaration_syntax(declaration)`  | the declaration's tokens and nodes, its part of `file_syntax`, position-free, R-381, compared by value | per declaration |
 | signature syntax | `signature_syntax(declaration)`      | the copy with its body removed, the one input of `declaration_signature`, R-381 | per declaration |
@@ -673,34 +673,34 @@ declaration queries and, through its reverse index of `callees` and resolutions,
 Measured 2026-12-22 at 100k declarations: a body edit's own queries revalidate in 0.21 to 0.26 ms, a whole-program root
 in 243 to 287 ms (design repo: `notes/2026-12-22-spikes/salsa.md`).
 
-A program pays for what it uses of `std/`, not for what `std/` holds. `file_outline` reads a file of `std/` in one pass
-over its bytes into 40 bytes per declaration: its name, kind and place. The pass first marks each byte that brackets,
-quotes or ends something, a bit each in blocks of 64, and then goes from one marked byte to the next, so it reads the
-head of a declaration and passes over its body. A name the program looks up, a member or operator of a type it has or a
-form by its first word is found by the hash of the whole name; the declaration found is parsed from its own bytes, its
-signature read at that first use and its body checked at the first instance the program reaches. Every query below
-`declaration_syntax` is the one a project's file has. A mistake in `std/` is reported where a program reads it, at its
-own place, and nothing is said of a declaration no program names, but one the precedence table reads for every program
-and that does not parse. That holds of an import that names no scope, of an operator's or a group's mistake in the table
-and of a language item outside `std/core` too: each is reported where the program reads the declaration it stands in,
-and an item where the compiler asks for it. So `scope "std"` is a list of names: a file behind it that the load reads is
-read into its outline, and nothing of it is checked before a name reaches it. Each name of a scope pattern, `const .{
-math } := scope "std";`, is a declaration of the outline with the whole statement as its bytes. Whether a struct is a
-shape, R-223, is asked of the attached declarations the outline lists without a value, so a literal of it reads none of
-its functions. Each name found is noted beside the queries in rounds: an edit may take the last use of a name the round
-noted, so where one is mistaken or not looked at yet, or the edit is of `std/`, the edit begins another round, an input
-every lookup reads, whose verification has each lookup the program still makes note its name again and runs no query
-above it. The answer after an edit is a fresh database's, but for one case that lasts until the next edit: a mistaken
-name that a request of the editor alone reads is reported too where the request reads it before the check of its
-revision has found the names of the program. No command, edit or request builds a second database to give the answer.
-Every query answers with the phase of a form of a later phase that it met and does not panic, which a test holds of
-each: a query that panicked leaves no memo, so each asker would run it again, and a thread that waited for it is told
-that it panicked and not with what. The phase is kept as any answer is, until what the query read changes, so an edit of
-one file checks no body of another again. An operator is looked up at the types of its operands, so one of `std/` is
-attached to the type of one of them, which a test holds; `nya check lib/std/core.nl` reads the file it is given whole,
-as a test does with every file of `std/`, and a file whose shape the pass does not know is read whole too. The bench
-`check_grown_std` checks the program of the `check` bench over a `std/core` of ten times the size, so its budget is what
-an unused declaration costs.
+A program pays for what it uses of `std/`, not for what `std/` holds, and so of the binding of a shipped library, R-403,
+which declares thousands of functions. `file_outline` reads a file of either in one pass over its bytes into 40 bytes
+per declaration: its name, kind and place. The pass first marks each byte that brackets, quotes or ends something, a bit
+each in blocks of 64, and then goes from one marked byte to the next, so it reads the head of a declaration and passes
+over its body. A name the program looks up, a member or operator of a type it has or a form by its first word is found
+by the hash of the whole name; the declaration found is parsed from its own bytes, its signature read at that first use
+and its body checked at the first instance the program reaches. Every query below `declaration_syntax` is the one a
+project's file has. A mistake in `std/` is reported where a program reads it, at its own place, and nothing is said of a
+declaration no program names, but one the precedence table reads for every program and that does not parse. That holds
+of an import that names no scope, of an operator's or a group's mistake in the table and of a language item outside
+`std/core` too: each is reported where the program reads the declaration it stands in, and an item where the compiler
+asks for it. So `scope "std"` is a list of names: a file behind it that the load reads is read into its outline, and
+nothing of it is checked before a name reaches it. Each name of a scope pattern, `const .{ math } := scope "std";`, is a
+declaration of the outline with the whole statement as its bytes. Whether a struct is a shape, R-223, is asked of the
+attached declarations the outline lists without a value, so a literal of it reads none of its functions. Each name found
+is noted beside the queries in rounds: an edit may take the last use of a name the round noted, so where one is mistaken
+or not looked at yet, or the edit is of `std/`, the edit begins another round, an input every lookup reads, whose
+verification has each lookup the program still makes note its name again and runs no query above it. The answer after an
+edit is a fresh database's, but for one case that lasts until the next edit: a mistaken name that a request of the
+editor alone reads is reported too where the request reads it before the check of its revision has found the names of
+the program. No command, edit or request builds a second database to give the answer. Every query answers with the phase
+of a form of a later phase that it met and does not panic, which a test holds of each: a query that panicked leaves no
+memo, so each asker would run it again, and a thread that waited for it is told that it panicked and not with what. The
+phase is kept as any answer is, until what the query read changes, so an edit of one file checks no body of another
+again. An operator is looked up at the types of its operands, so one of `std/` is attached to the type of one of them,
+which a test holds; `nya check lib/std/core.nl` reads the file it is given whole, as a test does with every file of
+`std/`, and a file whose shape the pass does not know is read whole too. The bench `check_grown_std` checks the program
+of the `check` bench over a `std/core` of ten times the size, so its budget is what an unused declaration costs.
 
 The `scope name;` first line, R-238, is part of `file_summary`. A directory's scope reads the stated names of its files'
 summaries, R-021, so renaming a scope is a summary change and a body edit never is.

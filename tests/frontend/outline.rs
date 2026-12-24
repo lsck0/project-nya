@@ -995,3 +995,28 @@ fn a_mistake_in_a_file_of_the_program_is_reported_whatever_std_holds() {
         }
     }
 }
+
+/// The binding of a shipped C library, R-403, holds thousands of declarations of which a program calls a few: those it
+/// names are checked, and the file read whole reports every one.
+#[test]
+fn a_binding_is_checked_by_the_names_a_program_reads() {
+    let platform = platform_with_std(Seed(0));
+    let binding = "scope drawing;\n\n@c_import\npub const drawing_start: fn(flags: u32);\n\n\
+                   @c_import\npub const drawing_mistaken: fn(flags: Absent);\n";
+    let path = Path::new(LIBRARY_PATH).join("bindings/drawing.ni");
+    platform.files.write(&path, binding.as_bytes()).expect("the simulated file system writes");
+    let program = |called: &str| {
+        format!(
+            "scope main;\n\nconst drawing := scope \"drawing\";\n\nconst main := fn() {{\n    \
+             drawing.{called}(1);\n}};\n"
+        )
+    };
+    let (_, code, diagnostics) = check_run(&platform, program("drawing_start").as_bytes());
+    assert_eq!((code, diagnostics.len()), (0, 0), "the mistaken one is not named: {diagnostics:?}");
+    let (_, code, diagnostics) = check_run(&platform, program("drawing_mistaken").as_bytes());
+    let of_binding = diagnostics.iter().map(primary_place).find(|(file, _)| file.ends_with("bindings/drawing.ni"));
+    let line = of_binding.map(|(_, line)| line);
+    assert_eq!((code, line), (1, Some(line_of(binding.as_bytes(), "Absent"))), "{diagnostics:?}");
+    let (code, diagnostics) = check_existing(&platform, path.to_str().expect("the path is UTF-8"));
+    assert_eq!(code, 1, "the file read whole reports it: {diagnostics:?}");
+}

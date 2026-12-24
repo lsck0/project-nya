@@ -622,13 +622,15 @@ fn file_summary_or_phase(db: &dyn salsa::Database, file: SourceFile) -> Kept<Arc
     })
 }
 
-/// The outline of a file of `std/`, whose declarations are read one by one where the program uses them; `None` for a
-/// project's file, for the one a command names and for one the outline's pass does not know, which are read whole.
+/// The outline of a file of `std/` or of a shipped C library's binding, whose declarations are read one by one where the
+/// program uses them; `None` for a project's file, for the one a command names and for one the outline's pass does not
+/// know, which are read whole.
 #[salsa::tracked(returns(clone))]
 fn file_outline_or_phase(db: &dyn salsa::Database, file: SourceFile) -> Kept<Option<Arc<Outline>>> {
     answer_or_phase(|| {
         let is_root = || Program::get(db).roots(db).contains(file.path(db));
-        if !check::file_is_std(db, file) || is_root() {
+        let is_shipped = check::file_is_std(db, file) || check::file_is_binding(db, file);
+        if !is_shipped || is_root() {
             return None;
         }
         let _span = harness::probe!("file_outline");
