@@ -895,7 +895,6 @@ rename_candidate_rate = 0.0
 "tests/frontend/check.rs::r059_for_walks_a_character_range" = "62f75346c2dd27fd44d0e84f3f9d69b3"
 "tests/frontend/check.rs::r059_for_walks_a_type_attaching_walk" = "3c48167a6cf4a0ace820a54f69a8faca"
 "tests/frontend/check.rs::r112_strings_have_no_concatenation_operator_and_join_into_an_arena" = "836e6a855dc8ca2887228cbc70fbbf9a"
-"tests/properties.rs::r289_relabelled_value_graphs_encode_equally" = "3324a72aa9fd0acf9c0f2a187b999c9c"
 "tests/properties.rs::r289_memo_keys_tell_negative_zero_from_zero" = "b2808417bbcfeef88cb8124dbecd1876"
 "tests/fuzz/targets.rs::r347_verifier_catches_a_planted_bug_on_the_generator_target_before_codegen" = "ccd547fd95484865be5fdbe9d55a28e5"
 "tests/fuzz/targets.rs::r347_planted_lowering_bugs_are_caught_by_the_verifier_before_the_differential" = "a77b1d6443e5404184d31a10b7cdd4a6"
@@ -945,8 +944,6 @@ rename_candidate_rate = 0.0
 "tests/frontend/database.rs::r198_compile_time_code_uses_declarations_in_another_module" = "a083fa25dd744037ca9c1589c4682100"
 "tests/frontend/database.rs::r198_compile_time_code_uses_declarations_below_it" = "9fac44365e2b65fa4db0b1315128b954"
 "tests/frontend/constant.rs::r290_pointers_into_different_allocations_neither_compare_nor_become_integers" = "3a521f57e936cf15d2883ebd27ad37fd"
-"tests/frontend/constant.rs::r290_pointer_into_freed_allocation_is_error" = "7bc9b9be91728d384fdfd691f76ca772"
-"tests/frontend/constant.rs::r290_mut_pointer_reachable_from_constant_is_error_naming_field_path" = "bc83fa2e8e43624292c93586892fac1e"
 "tests/frontend/constant.rs::r290_constant_padding_is_written_as_zero" = "ed466f1d4c952a952175db4ab542da57"
 "tests/frontend/constant.rs::r280_slice_literal_of_run_time_values_is_error_with_help" = "9fe3bf9a7b55bc7599141f5d9d5e955b"
 "tests/frontend/constant.rs::r280_constant_slice_literal_is_read_only_data" = "f7de6aaa58723009739f98c5467e0a87"
@@ -1113,6 +1110,9 @@ rename_candidate_rate = 0.0
 "tests/backend/codegen_llvm.rs::r002_run_in_debug_and_dev_never_generates_a_file_no_call_reaches" = "f979d67d2a447ad9431a0151bf36d081"
 
 [gate.P5.tests]
+"tests/properties.rs::r289_relabelled_value_graphs_encode_equally" = "3324a72aa9fd0acf9c0f2a187b999c9c"
+"tests/frontend/constant.rs::r290_mut_pointer_reachable_from_constant_is_error_naming_field_path" = "bc83fa2e8e43624292c93586892fac1e"
+"tests/frontend/constant.rs::r290_pointer_into_freed_allocation_is_error" = "7bc9b9be91728d384fdfd691f76ca772"
 "tests/backend/lower.rs::r032_checked_math_returns_overflow_and_propagates" = "7169b53dd4ab9acbf9043b3530d37ac6"
 "tests/fuzz/port.rs::r191_random_nyangine_probe_equals_c_twin_for_100_seeds" = "9834da39cdf3231fc9b7f3d10c171904"
 "tests/frontend/constant.rs::r070_arena_copy_in_constant_becomes_read_only_data" = "2dc498591616f9476e5b1d4c2d2f9a8e"

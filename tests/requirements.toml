@@ -1716,16 +1716,16 @@ tests = [
 
 [R-289]
 tests = [
-    { test = "tests/properties.rs::r289_relabelled_value_graphs_encode_equally", phase = "P3" },
+    { test = "tests/properties.rs::r289_relabelled_value_graphs_encode_equally", phase = "P5" },
     { test = "tests/properties.rs::r289_memo_keys_tell_negative_zero_from_zero", phase = "P3" },
     { test = "tests/fuzz/targets.rs::r289_canonical_encoding_target_holds_on_seeded_inputs", phase = "P3" },
 ]
 
 [R-290]
 tests = [
-    { test = "tests/frontend/constant.rs::r290_mut_pointer_reachable_from_constant_is_error_naming_field_path", phase = "P3" },
+    { test = "tests/frontend/constant.rs::r290_mut_pointer_reachable_from_constant_is_error_naming_field_path", phase = "P5" },
     { test = "tests/frontend/constant.rs::r290_pointers_into_different_allocations_neither_compare_nor_become_integers", phase = "P3" },
-    { test = "tests/frontend/constant.rs::r290_pointer_into_freed_allocation_is_error", phase = "P3" },
+    { test = "tests/frontend/constant.rs::r290_pointer_into_freed_allocation_is_error", phase = "P5" },
     { test = "tests/frontend/constant.rs::r290_constant_padding_is_written_as_zero", phase = "P3" },
     { test = "tests/fuzz/targets.rs::r290_constant_serializer_round_trips_byte_equal_across_thread_counts", phase = "P3" },
     { test = "tests/frontend/constant.rs::r290_type_handle_read_at_run_time_is_error_naming_field", phase = "P5" },
