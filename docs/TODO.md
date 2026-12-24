@@ -233,7 +233,7 @@ waits for that.
   twice. Beside it, the defaults of the structs of `std/` are checked again in each pass and after each edit; a query of
   their own would end that.
 - Constants of struct, array, vector and slice type, R-070: `constant_value` evaluates the body of such a constant,
-  reports one without a value once, `N0048`, and one that needs itself through values, `N0035`, once a cycle. Open: a
+  reports one without a value once, `N0048`, and one that needs itself through values, `N0041`, once a cycle. Open: a
   count that calls a function, a constant of its own without a name as a list for a slice is; a function value as a
   constant's bytes, R-263, whose relocation `ConstantData` and the backend carry already, so that `function_name_check`
   of the function values and a native test are what is missing; `char`, R-108, whose struct with `@niche(0x110000)`
@@ -248,6 +248,10 @@ waits for that.
   its type's alignment, one a pointer reaches the largest power of two that divides its size, up to a page, since
   `interpret::Object` does not say it: `value_intern` would set it from the types it walks, and the arena's
   `value_write` and `value_read` keep it.
+- A file with a generic function reads the failed constants of the whole program, since any file may reach one of its
+  instances, so an edit anywhere verifies its constants again and R-016 is not reached for it: `constant_diagnostics` in
+  `crates/frontend/src/database.rs`. The instances of the file's own functions alone would do. A file's own constant
+  visits every body it reaches, also where the constants of other files visit the same ones in the same check.
 - The `language_server` fuzz target, R-081: its two sessions load what a document reaches three times, about 15 s under
   the sanitizer for a file of `std/`, past the 10 s an input has, so it starts from the files of `examples/` alone. It
   can read `std/` as documents once a session need not load `std/` anew.

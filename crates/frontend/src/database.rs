@@ -1339,15 +1339,15 @@ pub(crate) fn constant_run<'run>(
 #[salsa::tracked(returns(clone))]
 pub(crate) fn constants_failed(db: &dyn salsa::Database) -> Arc<ConstantFailures> {
     let _span = harness::probe!("constants_failed");
-    Arc::new(constant_order::constants_evaluate(db, check::program_files(db)))
+    Arc::new(constant_order::program_constants_evaluate(db))
 }
 
-/// `constants_failed` among the constants that one file's bodies reach, so that an edit asks nothing of a file its
-/// bodies do not reach, R-016.
+/// `constants_failed` among the constants that stand in one file and those they reach, so that an edit asks nothing of
+/// a file its constants do not reach, R-016.
 #[salsa::tracked(returns(clone))]
 pub(crate) fn file_constants_failed(db: &dyn salsa::Database, file: SourceFile) -> Arc<ConstantFailures> {
     let _span = harness::probe!("file_constants_failed");
-    Arc::new(constant_order::constants_evaluate(db, &[file]))
+    Arc::new(constant_order::file_constants_evaluate(db, file))
 }
 
 /// The program's functions and constants, each through its query, for the evaluation of a constant.

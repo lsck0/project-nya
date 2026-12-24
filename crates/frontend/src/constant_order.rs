@@ -1,8 +1,8 @@
-//! The evaluation of the constants that a file or the whole program reaches, R-070. In: the files. Out:
+//! The evaluation of the constants that stand in a file or that the whole program reaches, R-070. In: the files. Out:
 //! `ConstantFailures`, the constants without a value; a value itself stays in its query, `constant_value`.
 //!
-//! 1. `file_bodies` lists the bodies of each file. The constants of lists, R-280, are declared nowhere, so a constant
-//!    is found through the body that names it.
+//! 1. `file_bodies` lists the bodies of each file, for one file alone `file_constants` the constants among them. The
+//!    constants of lists, R-280, are declared nowhere, so a constant is found through the body that names it.
 //! 2. `constants_group` finds the constants those bodies reach. It puts constants that reach each other into one group,
 //!    and each group after those it reaches.
 //! 3. `group_evaluate` evaluates a group's constants. One that is in no circle asks its query. The names of a circle
@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
-use crate::check::{Db, declares_body, file_broken, is_constant};
+use crate::check::{Db, INSTANCE_DEPTH_MAX, declares_body, file_broken, is_constant, program_files};
 use crate::database::{self as queries, Instance, SourceFile, declaration_name, instance_index};
 use crate::interpret::{Cause, Code, ConstantRun, Evaluation, Failure, Functions, Limits, Need, Progress};
 
@@ -43,10 +43,40 @@ impl ConstantFailures {
     }
 }
 
-/// Evaluates every constant that the bodies of `files` reach, each after those it reads.
-pub(crate) fn constants_evaluate(db: Db<'_>, files: &[SourceFile]) -> ConstantFailures {
-    let bodies: Vec<Instance> = files.iter().flat_map(|&file| file_bodies(db, file)).collect();
-    let groups = constants_group(db, &bodies);
+/// Evaluates every constant that the program's bodies reach.
+pub(crate) fn program_constants_evaluate(db: Db<'_>) -> ConstantFailures {
+    let bodies: Vec<Instance> = program_files(db).iter().flat_map(|&file| file_bodies(db, file)).collect();
+    constants_evaluate(db, &bodies)
+}
+
+/// Evaluates the constants that stand in one file, and those they reach.
+pub(crate) fn file_constants_evaluate(db: Db<'_>, file: SourceFile) -> ConstantFailures {
+    let constants = file_constants(db, file);
+    constants_evaluate(db, &constants)
+}
+
+/// The constants that stand in a file outside its generic functions. One without a name of the file, of a list or
+/// within a function, is a callee of the body it stands in. What the bodies reach in other files is not looked at, so
+/// a check of many files does not read what they share again for each of them.
+fn file_constants(db: Db<'_>, file: SourceFile) -> Vec<Instance> {
+    let mut constants = Vec::new();
+    for body in file_bodies(db, file) {
+        if is_constant(db, body.declaration(db)) {
+            constants.push(body);
+        }
+        for &callee in &queries::body_check(db, body).callees {
+            let declaration = callee.declaration(db);
+            if declaration.file(db) == file && is_constant(db, declaration) {
+                constants.push(callee);
+            }
+        }
+    }
+    constants
+}
+
+/// Evaluates every constant that `bodies` reach, each after those it reads.
+fn constants_evaluate(db: Db<'_>, bodies: &[Instance]) -> ConstantFailures {
+    let groups = constants_group(db, bodies);
     let functions = SuspendingFunctions { db };
     let mut evaluator = ConstantEvaluator {
         db,
@@ -120,10 +150,12 @@ struct Visited {
 /// A body whose callees are being visited.
 struct OpenBody {
     instance: Instance,
-    next_callee: usize,
+    next_callee: u32,
+    /// How many instances with arguments lead to it one after another, itself among them.
+    instance_depth: u32,
 }
 
-const _: () = assert!(size_of::<OpenBody>() == 16);
+const _: () = assert!(size_of::<OpenBody>() == 12);
 
 impl GroupSearch<'_> {
     /// Visits a body and all it reaches that was not visited yet.
@@ -134,7 +166,7 @@ impl GroupSearch<'_> {
         self.body_open(root);
         while let Some(open_body) = self.open_bodies.last_mut() {
             let instance = open_body.instance;
-            let callee = queries::body_check(self.db, instance).callees.get(open_body.next_callee).copied();
+            let callee = queries::body_check(self.db, instance).callees.get(open_body.next_callee as usize).copied();
             open_body.next_callee += 1;
             match callee {
                 Some(callee) => self.callee_visit(instance, callee),
@@ -144,10 +176,19 @@ impl GroupSearch<'_> {
     }
 
     fn body_open(&mut self, instance: Instance) {
+        #[cfg(test)]
+        BODIES_VISITED.with(|visited| visited.set(visited.get() + 1));
         let order = self.visited.len() as u32;
         self.visited.insert(instance_index(instance), Visited { order, lowest_order: order, is_grouped: false });
         self.ungrouped.push(instance);
-        self.open_bodies.push(OpenBody { instance, next_callee: 0 });
+        let caller_depth = self.open_bodies.last().map_or(0, |caller| caller.instance_depth);
+        let instance_depth = if instance.arguments(self.db).is_empty() { 0 } else { caller_depth + 1 };
+        // One instance may lead to the next without end. The search for the program's instances, which counts the
+        // shortest way to each, refuses such a program, R-311; when it ends, so does this one.
+        if instance_depth as usize == INSTANCE_DEPTH_MAX + 1 {
+            queries::program_instances(self.db);
+        }
+        self.open_bodies.push(OpenBody { instance, next_callee: 0, instance_depth });
     }
 
     fn callee_visit(&mut self, instance: Instance, callee: Instance) {
@@ -367,5 +408,82 @@ impl<'database> StableKey<'database> {
             enclosing = declaration.owner(db);
         }
         Self { path: declaration.file(db).path(db), declarations }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many bodies the searches of this thread visited.
+    static BODIES_VISITED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::BODIES_VISITED;
+    use crate::database::{Database, SourceText};
+    use crate::loader::Layout;
+
+    const SHARED_FUNCTIONS: u32 = 20;
+
+    /// The bodies visited in a check of `files` files, each of which declares `own` and calls into one shared file,
+    /// whose functions form a chain down to one that reads the file's constant.
+    fn bodies_visited(files: u32, own: &str) -> u32 {
+        let mut shared =
+            "scope shared;\n\nconst start := fn() -> f32 {\n    return 1.5;\n};\nconst START: f32 = start();\n\n\
+            pub const step_0 := fn() -> f32 {\n    return START;\n};\n"
+                .to_owned();
+        for step in 1..SHARED_FUNCTIONS {
+            let before = step - 1;
+            shared += &format!("\npub const step_{step} := fn() -> f32 {{\n    return step_{before}();\n}};\n");
+        }
+        let last = SHARED_FUNCTIONS - 1;
+        let caller = |index: u32| {
+            format!(
+                "scope user_{index};\n\nconst shared := scope \"shared\";\n{own}\n\
+                 const read := fn() -> f32 {{\n    return shared.step_{last}();\n}};\n"
+            )
+        };
+        let mut paths = vec![PathBuf::from("/std/core.nl"), PathBuf::from("/project/shared.nl")];
+        let mut texts = vec!["scope core;\n\n@lang(.void)\npub const void := struct {};\n".to_owned(), shared];
+        for index in 0..files {
+            paths.push(PathBuf::from(format!("/project/user_{index}.nl")));
+            texts.push(caller(index));
+        }
+        let mut database = Database::new(Layout { std: PathBuf::from("/std"), project: PathBuf::from("/project") }, 1);
+        database.roots_set(paths[1..].to_vec());
+        let texts = texts.into_iter().map(|text| SourceText::read(text.into_bytes())).collect();
+        let added = database.apply_edit(&paths, texts).added;
+        BODIES_VISITED.with(|visited| visited.set(0));
+        for file in added {
+            let path = database.path(file).to_owned();
+            assert!(database.file_diagnostics(file).is_empty(), "{} parses", path.display());
+            assert_eq!(database.file_check_diagnostics(file), [], "{}", path.display());
+        }
+        BODIES_VISITED.with(std::cell::Cell::get)
+    }
+
+    /// The check of the outlined prelude asks for the constants of the whole program, which visits each body once: the
+    /// shared chain with the constant and its call, and `read` of each file. The shared file visits its own two again.
+    const SHARED_VISITED: u32 = (SHARED_FUNCTIONS + 2) + 2;
+
+    /// A file that only calls into another visits nothing of it a second time, R-014.
+    #[test]
+    fn files_without_constants_visit_no_body_they_share_again() {
+        for files in [10, 100] {
+            assert_eq!(bodies_visited(files, ""), SHARED_VISITED + files, "{files} files");
+        }
+    }
+
+    /// A file's own constant is evaluated after all it reaches, so files that share a chain of functions each visit it.
+    #[test]
+    fn a_constant_visits_what_it_reaches_once_for_its_file() {
+        let own = format!("const OWN: f32 = shared.step_{}();\n", SHARED_FUNCTIONS - 1);
+        // The constant, the functions, the constant they read and its call.
+        let reached = 1 + SHARED_FUNCTIONS + 2;
+        for files in [10, 100] {
+            assert_eq!(bodies_visited(files, &own), SHARED_VISITED + 2 * files + files * reached, "{files} files");
+        }
     }
 }
