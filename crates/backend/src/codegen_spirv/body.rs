@@ -370,7 +370,12 @@ impl<'shader> Emitter<'shader> {
         let shader = self.shader;
         for name in &shader.names {
             let shape = self.shape(name.function, name.value_type)?;
-            self.words.names.entry(shape).or_insert_with(|| (name.name.clone(), name.fields.clone()));
+            let function = &shader.module.functions[name.function as usize];
+            let layout = function.layout(name.value_type).ok_or("a type names no layout of its function")?;
+            let is_member = |index: usize| Words::member_index(function, layout, index as u32).is_some();
+            let fields = name.fields.iter().enumerate().filter(|(index, _)| is_member(*index));
+            let members = fields.map(|(_, field)| field.clone()).collect();
+            self.words.names.entry(shape).or_insert((name.name.clone(), members));
         }
         let entry = shader.entry;
         self.path.push((entry, None));
@@ -1493,9 +1498,10 @@ impl<'shader> Emitter<'shader> {
                 if shape != memory.shape {
                     return Err("a field is read out of another struct than stands there".to_owned());
                 }
-                let zero_or_index = self.words.unsigned(index);
-                memory.steps.push(Step::Id(zero_or_index));
-                memory.shape = self.parts(shape).get(index as usize).copied().ok_or("a struct has no such field")?;
+                let member = Words::member_index(function, layout, index).ok_or("a field of no bytes is read")?;
+                let member_id = self.words.unsigned(member);
+                memory.steps.push(Step::Id(member_id));
+                memory.shape = self.parts(shape).get(member as usize).copied().ok_or("a struct has no such field")?;
                 Place::Memory(memory)
             }
             _ => return Err("a field of a texture is read, which only its CPU run has".to_owned()),

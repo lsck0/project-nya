@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use rspirv::dr::{Instruction, Module, ModuleHeader, Operand};
 use rspirv::spirv::{AddressingModel, Capability, Decoration, MemoryModel, Op, StorageClass};
 
-use crate::ir::{Class, FIELD_WORDS, IrFunction, Type};
+use crate::ir::{Class, FIELD_WORDS, IrFunction, Layout, Type};
 
 /// The id rspirv registers as its generator, with no version, so an update of the crate changes no shader.
 const GENERATOR: u32 = 0x000f_0000;
@@ -240,7 +240,8 @@ impl Words {
     }
 
     /// The shape of `value_type` as `function` lays it out. A layout of one field at offset 0, repeated by a size of
-    /// two of it or more, is an array: `meta.storage` and a matrix, whose elements are its columns.
+    /// two of it or more, is an array: `meta.storage` and a matrix, whose elements are its columns. A `void` field, the
+    /// payload of a bare variant, is no member, which `member_index` leaves out of its count.
     pub fn shape_of(&mut self, function: &IrFunction, value_type: Type) -> Result<u32, String> {
         if let Some((class, lanes)) = value_type.as_lanes() {
             return Ok(self.shape_add(Shape::Lanes(class, lanes)));
@@ -252,7 +253,9 @@ impl Words {
         let mut fields = Vec::with_capacity(layout.field_count as usize);
         for index in 0..layout.field_count {
             let field = function.field(&layout, index).ok_or("a layout's field lies outside `extra`")?;
-            fields.push((field.offset, field.field_type));
+            if !field.field_type.is_void() {
+                fields.push((field.offset, field.field_type));
+            }
         }
         // The fourth word is a field's own alignment, which its offset already follows.
         const _: () = assert!(FIELD_WORDS == 4);
@@ -273,6 +276,12 @@ impl Words {
         let fields: Result<Vec<(u64, u32)>, String> =
             fields.into_iter().map(|(offset, field_type)| Ok((offset, self.shape_of(function, field_type)?))).collect();
         Ok(self.shape_add(Shape::Struct { size: layout.size, align: layout.align, fields: fields? }))
+    }
+
+    /// The member of `layout`'s struct that its field at `index` is, `None` for a `void` one, which is none.
+    pub fn member_index(function: &IrFunction, layout: &Layout, index: u32) -> Option<u32> {
+        let is_member = |at: u32| function.field(layout, at).is_some_and(|field| !field.field_type.is_void());
+        is_member(index).then(|| (0..index).filter(|&before| is_member(before)).count() as u32)
     }
 
     /// Whether the shape holds a pointer, so it names a resource instead of holding a value.
