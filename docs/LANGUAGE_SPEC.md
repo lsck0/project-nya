@@ -3999,16 +3999,16 @@ pub const version_get := fn() -> Version {
       A variadic function binds with `variadic = true`, R-057; one that takes a `va_list`, and a parameter or a field
       that points to a variadic function, is skipped with the `warning` below. Where C gives one value of an enum a
       second name, the enum keeps the first in C's order, and the other stands behind it as a constant, `pub const
-      Kind.OTHER: Kind = .FIRST;`: `.OTHER` is a value wherever a `Kind` is expected, and as a `case` of a `switch` an error that names
-      `.FIRST`, since the two are one arm. An object-like macro binds as a constant when clang evaluates it; a
-      function-like macro is not bound, and the binder reports each one it skipped as a `warning` diagnostic on standard
-      error, R-336. Each field of a struct it writes has its zero as its default, so `.{ target_unit_meters = 1.0 }`
-      builds a struct of sixty fields as C's designated initializers do, and `.{}` is C's `= {0}`, R-117. The default is
-      a literal: `0` for an integer or a bit-field, `0.0`, `false`, `.none` for an optional pointer, the name an enum
-      gives zero, and `.{}` for a struct and for an array of any length, R-280. A field whose zero has no such literal
-      has no default, so a literal names it, R-049: a `@c_union`, an enum that names no zero, and a struct or an array
-      that holds one of these; `meta.zero(T)` gives such a struct whole, R-117. The fields of a `@c_union` have no
-      defaults.
+      Kind.OTHER: Kind = .FIRST;`: `.OTHER` is a value wherever a `Kind` is expected, and as a `case` of a `switch` an
+      error that names `.FIRST`, since the two are one arm. An object-like macro binds as a constant when clang
+      evaluates it; a function-like macro is not bound, and the binder reports each one it skipped as a `warning`
+      diagnostic on standard error, R-336. Each field of a struct it writes has its zero as its default, so
+      `.{ target_unit_meters = 1.0 }` builds a struct of sixty fields as C's designated initializers do, and `.{}` is
+      C's `= {0}`, R-117. The default is a literal: `0` for an integer or a bit-field, `0.0`, `false`, `.none` for an
+      optional pointer, the name an enum gives zero, and `.{}` for a struct and for an array of any length, R-280. A
+      field whose zero has no such literal has no default, so a literal names it, R-049: a `@c_union`, an enum that
+      names no zero, and a struct or an array that holds one of these; `meta.zero(T)` gives such a struct whole, R-117.
+      The fields of a `@c_union` have no defaults.
 
       The files are written under `vendor/`, R-227, named by the header's file stem in lowercase, R-306, so `SDL.h`
       gives `vendor/sdl.ni`, and a `<...>` include resolves against the header's include root, the nearest directory

@@ -9649,6 +9649,6 @@ coordinates the work, was decided by an agent. Requirement ids point to where th
   named `from_value`, and `nya bind` writes a C name `from_value` as `from_value_`, R-304. New sentence in R-037. A
   constant of an enum's type in a `case` is matched by its value, which the check of that body asks the interpreter for,
   so a constant that needs the function it is a pattern in is the cycle error of R-198. A constant attached to the enum
-  is a second name of the value and an error in a `case` in both spellings, `.UP` and `Direction.UP`, whose edit writes the
-  value's own name; a free constant, which says what the program means by the value, is not. Rejected: waiting with
+  is a second name of the value and an error in a `case` in both spellings, `.UP` and `Direction.UP`, whose edit writes
+  the value's own name; a free constant, which says what the program means by the value, is not. Rejected: waiting with
   every constant until the body runs, where coverage could no longer count it.

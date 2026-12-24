@@ -1482,7 +1482,12 @@ impl<'header> Writer<'header> {
                 self.skip(enumeration.symbol, self.header.text(enumerator.name), "its name is no identifier of nya's");
                 continue;
             }
-            told.push((format!("{name}.{}", self.header.text(enumerator.name)), own.to_owned()));
+            let written = self.header.text(enumerator.name);
+            // The `_` of R-304 behind a reserved word or `from_value` is the rule's, so only a clash is told.
+            let is_spelled_by_rule = enumerator_identifier(written).is_ok_and(|spelled| spelled == own);
+            if !is_spelled_by_rule {
+                told.push((format!("{name}.{written}"), own.to_owned()));
+            }
             match self.enumerator_named(enumeration, enumerator.value) {
                 Some(first) if first != own => {
                     let _ = writeln!(second, "pub const {name}.{own}: {name} = .{first};");

@@ -280,6 +280,7 @@ const EDGES: &[(&str, &[&str], &[&str])] = &[
         &[],
     ),
     // Every enum has a `from_value` of its own.
+    ("enum Way { from_value };", &["    from_value_ = 0;"], &[]),
     ("enum Way { from_value, from_value_ };", &["    from_value__ = 0;\n    from_value_ = 1;"], &["`Way.from_value`"]),
     ("enum Truth : _Bool { NO, YES };", &["pub const Truth := enum open u8 {\n    NO = 0;\n    YES = 1;\n};"], &[]),
     // A tag without a body is told of as one with a body is.
