@@ -1,7 +1,10 @@
 //! The lowering's input: shapes, layouts and conversions as the checker answers them, and nothing for a body in error.
 
 use frontend::check::{Conversion, Shape};
+use frontend::database::Instance;
 use frontend::lang::Scalar;
+
+use crate::interpret::constants::program;
 
 use super::super::database::{database_of, declared};
 use super::places::structs_nested;
@@ -79,4 +82,22 @@ fn a_struct_that_holds_one_in_error_or_one_of_no_bytes_ends_the_walk() {
     assert!(!held("first: u32; second: missing;"));
     assert!(held("first: Nothing;"));
     assert!(held("first: u32;"));
+}
+
+/// No code is generated for a function that another declaration duplicates, nor for one that nothing can name, R-064.
+#[test]
+fn a_function_nothing_can_call_has_no_input() {
+    let database = program(
+        "const kept := fn() -> u8 {\n    return 1;\n};\n\nconst twice := fn() -> u8 {\n    return 1;\n};\n\n\
+         const twice := fn() -> u8 {\n    return 2;\n};\n\nconst _ := fn() -> u8 {\n    return 3;\n};\n",
+    );
+    let file = database.files()[0];
+    let has_input = |name: &str| -> Vec<bool> {
+        let declarations = database.declarations(file).into_iter();
+        let named = declarations.filter(|&declaration| database.declaration_key(declaration).name == name);
+        named.map(|declaration| database.instance_input(Instance::of(&database, declaration)).is_some()).collect()
+    };
+    assert_eq!(has_input("kept"), [true]);
+    assert_eq!(has_input("twice"), [true, false]);
+    assert_eq!(has_input("_"), [false]);
 }
