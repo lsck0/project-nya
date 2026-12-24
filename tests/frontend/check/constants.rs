@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use frontend::database::SourceText;
-use frontend::diagnostic::Code;
+use frontend::diagnostic::{Code, FileId};
 use frontend::loader::{Layout, Loaded, load};
 use harness::jobs::SimulatedExecutor;
 use harness::sim::Seed;
@@ -176,7 +176,7 @@ fn a_count_that_reads_what_it_counts_is_one_cycle() {
         ),
         (
             "const f := fn() -> u64 {\n    let list: u8[N] = .{ 1, 2 };\n    return 2;\n};\nconst N: u64 = f();",
-            &["`f` needs `N`", "`N` needs `f`"][..],
+            &["`N` needs itself to be computed: `N` needs `f`, `f` needs `N`"][..],
         ),
         ("const N: u64 = {\n    let list: u8[N] = .{ 1, 2 };\n    2\n};", &["`N` needs `N`"][..]),
         // The function comes first in the order of keys and has no body.
@@ -221,6 +221,12 @@ fn a_cycle_through_a_type_reports_the_same_whatever_is_asked_first() {
         ("const LIST: u8[N + A] = .{};\nconst N := LIST.count;\nconst A := LIST.count;", 1),
         ("const f := fn() -> u64 {\n    let list: u8[N] = .{ 1, 2 };\n    return 2;\n};\nconst N: u64 = f();", 1),
         ("const N: u64 = {\n    let list: u8[N] = .{ 1, 2 };\n    2\n};", 1),
+        // The second cycle leads to the first.
+        (
+            "const f := fn() -> u64 {\n    let list: u8[N] = .{ 1, 2 };\n    return 2;\n};\nconst N: u64 = f();\n\
+             const g := fn() -> u64 {\n    let list: u8[M] = .{ 1, 2 };\n    return f();\n};\nconst M: u64 = g();",
+            2,
+        ),
         (
             "const taken := fn(list: *u8[N]) -> u64 {\n    return 1;\n};\nconst taken := fn(value: u64) -> u64 {\n    \
              return value;\n};\nconst N: u64 = taken(2);",
@@ -258,7 +264,11 @@ fn a_cycle_through_a_type_reports_the_same_whatever_is_asked_first() {
             }
             let (diagnostics, waits_for) = loaded.file_check(file);
             assert!(waits_for.is_none(), "{rest}");
-            let messages = diagnostics.iter().map(|error| format!("{:?} {}", error.code, error.message));
+            let messages = diagnostics.iter().map(|error| {
+                let span = error.primary().expect("a cycle's error has a place").span;
+                assert_eq!(span.file, FileId(0), "{rest}: {error:?}");
+                format!("{:?} {} at {}", error.code, error.message, span.start)
+            });
             (messages.collect::<Vec<String>>(), declared.len())
         };
         let (expected, declared) = messages_after(None);

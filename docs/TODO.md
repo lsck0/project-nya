@@ -248,6 +248,9 @@ waits for that.
   its type's alignment, one a pointer reaches the largest power of two that divides its size, up to a page, since
   `interpret::Object` does not say it: `value_intern` would set it from the types it walks, and the arena's
   `value_write` and `value_read` keep it.
+- A cycle through a type or a body, R-198, is reported by the shortest way of names back: where two functions on one
+  cycle also call each other, its steps may name those calls and not the constant between them. An edge for what the
+  check of a body asked, in place of every name that its text holds, would tell the two apart.
 - A file with a generic function reads the failed constants of the whole program, since any file may reach one of its
   instances, so an edit anywhere verifies its constants again and R-016 is not reached for it: `constant_diagnostics` in
   `crates/frontend/src/database.rs`. The instances of the file's own functions alone would do. A file's own constant

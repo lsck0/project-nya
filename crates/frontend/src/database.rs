@@ -1350,7 +1350,10 @@ pub(crate) fn constant_value(db: &dyn salsa::Database, instance: Instance) -> Ar
 }
 
 #[salsa::tracked(returns(clone), cycle_result = constant_value_cyclic)]
-fn constant_value_or_phase(db: &dyn salsa::Database, instance: Instance) -> Result<Arc<Evaluation>, &'static str> {
+pub(crate) fn constant_value_or_phase(
+    db: &dyn salsa::Database,
+    instance: Instance,
+) -> Result<Arc<Evaluation>, &'static str> {
     let _span = harness::probe!("constant_value");
     cyclic_answer_or_phase(db, || {
         harness::counter!("interpret.constants", 1);
@@ -2579,6 +2582,13 @@ impl Database {
         step_run(0, &mut |database| database.file_fold_diagnostics(file).into_iter().collect())?;
         step_run(0, &mut |database| check::directory_diagnostics(database, file).into_iter().collect())?;
         step_run(0, &mut |database| check::scope_path_diagnostics(database, file).into_iter().collect())?;
+        // A cycle may start at another declaration of the file than the one that reports it, R-198.
+        let own = file_id(file);
+        for diagnostic in &mut diagnostics {
+            if diagnostic.primary().is_some_and(|label| label.span.file == own) {
+                diagnostic.spans_map(|span| if span.file == own { Span { file: FileId(0), ..span } } else { span });
+            }
+        }
         diagnostics.sort_by_key(|diagnostic| diagnostic.primary().map_or(0, |label| label.span.start));
         // Each name a scope pattern binds reads the statement's own parts, and the chains of a function in a body stand in
         // its own copy and in that of the function around it: one mistake is one error, R-142.

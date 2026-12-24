@@ -25,6 +25,7 @@ use crate::database::{
     declaration_name,
 };
 use crate::diagnostic::{Code, Diagnostic, FileId, Span};
+use crate::interpret::Cause;
 use crate::lang;
 use crate::loader::{self, INDEX_FILE};
 use crate::syntax::{NodeIndex, NodeKind};
@@ -717,7 +718,8 @@ pub(super) fn needs_diagnostics(db: Db<'_>, declaration: Declaration) -> Vec<Dia
         false => queries::cycles(db),
     };
     let own = cycles.get(&declaration_index(declaration)).map(Vec::as_slice).unwrap_or_default();
-    let mut diagnostics: Vec<Diagnostic> = own.iter().map(|steps| cycle_diagnostic(db, steps, Needs::All)).collect();
+    let reported = own.iter().map(|steps| cycle_diagnostic(db, declaration, steps, Needs::All));
+    let mut diagnostics: Vec<Diagnostic> = reported.collect();
     let is_first = !queries::declaration_needs(db, declaration).iter().any(|&step| queries::needs_too_long(db, step));
     if is_first && let Some(span) = declaration_name_span(db, declaration) {
         let name = declaration_name(db, declaration);
@@ -742,42 +744,53 @@ pub(crate) type Cycles = BTreeMap<u32, Vec<Vec<Step>>>;
 /// that computes its count. `None` for an instance on no such cycle and for one that leaves the report to another, so
 /// that a cycle is reported once, whatever query met it first:
 ///
-/// 1. Where the names lead back through declarations that met a cycle, the one of them with the smallest stable key
-///    reports it, by the shortest way.
-/// 2. Any other leaves it to those its names lead to. Where they lead only back to it, through names that met no cycle,
-///    the one with the smallest key reports it.
+/// 1. `around` is what the names lead to from the instance and back. In it a declaration met a cycle when its
+///    signature, its body or its value did. Where the names lead back through such declarations alone, the smallest of
+///    them by its stable key whose signature or body is cyclic reports the shortest way.
+/// 2. Any other leaves it to the cyclic ones its names lead to. Where they lead only back to it, through names that met
+///    no cycle, the smallest reports it.
 /// 3. Where no name leads back, as through an operator, it says that it needs itself.
+///
+/// The way starts at its step with the smallest key, R-198, which may be another than who reports it. A cycle through
+/// values alone is `constants_failed`'s.
 pub(crate) fn instance_cycle_diagnostic(db: Db<'_>, instance: Instance) -> Option<Diagnostic> {
     // One that waits for a later phase met no cycle.
-    let is_met = |instance: Instance| queries::body_check_or_phase(db, instance).is_ok_and(|body| body.is_cyclic);
-    if !is_met(instance) {
+    let is_body_cyclic =
+        |instance: Instance| queries::body_check_or_phase(db, instance).is_ok_and(|body| body.is_cyclic);
+    if !is_body_cyclic(instance) {
         return None;
     }
     let declaration = instance.declaration(db);
     let graph = NeedsGraph::build(db, vec![declaration], Needs::Named);
+    let declared = |member: u32| graph.declarations[member as usize];
     let named: Vec<u32> = (0..graph.declarations.len() as u32).collect();
-    let is_member_met = |member: &u32| *member == 0 || is_met(Instance::of(db, graph.declarations[*member as usize]));
-    let met: Vec<u32> = named.iter().copied().filter(is_member_met).collect();
+    let is_reporting = |&member: &u32| member == 0 || is_body_cyclic(Instance::of(db, declared(member)));
+    let reporting: Vec<u32> = named.iter().copied().filter(is_reporting).collect();
     // No other declaration knows of an instance with arguments.
-    if !instance.arguments(db).is_empty() && met.len() > 1 {
+    if !instance.arguments(db).is_empty() && reporting.len() > 1 {
         return None;
     }
-    let is_smallest = |members: &[u32]| {
-        let key = |&member: &u32| stable_key(db, graph.declarations[member as usize]);
-        members.iter().copied().min_by_key(key) == Some(0)
+    let around = graph.knots(&named).into_iter().find(|knot| knot.contains(&0)).unwrap_or_else(|| vec![0]);
+    let is_met = |member: &u32| reporting.contains(member) || is_value_cyclic(db, declared(*member));
+    let met: Vec<u32> = around.iter().copied().filter(is_met).collect();
+    let is_smallest_of = |members: &[u32]| {
+        let reporters = reporting.iter().copied().filter(|member| members.contains(member));
+        reporters.min_by_key(|&member| stable_key(db, declared(member))) == Some(0)
     };
     let cycle_through = |members: &[u32]| {
         let way = graph.ways_back(0, members).into_iter().min_by_key(Vec::len)?;
-        let step = |(member, place): (u32, u32)| (graph.declarations[member as usize], place);
-        let steps: Vec<Step> = way.into_iter().map(step).collect();
-        Some(cycle_diagnostic(db, &steps, Needs::Named))
+        let mut steps: Vec<Step> = way.into_iter().map(|(member, place)| (declared(member), place)).collect();
+        let first = (0..steps.len()).min_by_key(|&index| stable_key(db, steps[index].0))?;
+        steps.rotate_left(first);
+        Some(cycle_diagnostic(db, declaration, &steps, Needs::Named))
     };
-    let knots = graph.knots(&met);
+    let mut knots = graph.knots(&met);
+    knots.retain(|knot| knot.iter().any(|member| reporting.contains(member)));
     if let Some(knot) = knots.iter().find(|knot| knot.contains(&0)) {
-        return is_smallest(knot).then(|| cycle_through(knot)).flatten();
+        return if is_smallest_of(knot) { cycle_through(knot) } else { None };
     }
-    let around = graph.knots(&named).into_iter().find(|knot| knot.contains(&0)).unwrap_or_else(|| vec![0]);
-    if !knots.is_empty() || met.iter().any(|member| !around.contains(member)) || !is_smallest(&met) {
+    let leads_to_another = !knots.is_empty() || reporting.iter().any(|member| !around.contains(member));
+    if leads_to_another || !is_smallest_of(&around) {
         return None;
     }
     if let Some(cycle) = cycle_through(&around) {
@@ -787,6 +800,18 @@ pub(crate) fn instance_cycle_diagnostic(db: Db<'_>, instance: Instance) -> Optio
     let span = declaration_name_span(db, declaration)?;
     let error = Diagnostic::error(Code::NeedsItself, format!("`{name}` needs itself to be computed"));
     Some(error.with_primary(Span { file: FileId(0), ..span }, "its type or its body needs its own value"))
+}
+
+/// Whether the evaluation of a constant met itself, which says nothing of one that only reads such a constant.
+fn is_value_cyclic(db: Db<'_>, constant: Declaration) -> bool {
+    let signature = queries::declaration_signature_or_phase(db, constant);
+    if !signature.is_ok_and(|signature| signature.constant().is_some()) {
+        return false;
+    }
+    let evaluation = queries::constant_value_or_phase(db, Instance::of(db, constant));
+    evaluation.is_ok_and(|evaluation| {
+        evaluation.outcome.as_ref().is_err_and(|failure| matches!(failure.cause, Cause::NeedsItself))
+    })
 }
 
 /// What orders declarations the same way whatever query asks.
@@ -970,7 +995,7 @@ fn cycles_of(db: Db<'_>, graph: &NeedsGraph) -> Cycles {
 
 /// A cycle's error, reported for its first step: the primary span is the use through which that one needs the next,
 /// each other step's use a secondary one.
-fn cycle_diagnostic(db: Db<'_>, steps: &[Step], needs_followed: Needs) -> Diagnostic {
+fn cycle_diagnostic(db: Db<'_>, reporter: Declaration, steps: &[Step], needs_followed: Needs) -> Diagnostic {
     let uses_of = |step: Declaration| match needs_followed {
         Needs::Named => declaration_names(db, step),
         Needs::All | Needs::FirstNames => declaration_uses(db, step),
@@ -984,9 +1009,10 @@ fn cycle_diagnostic(db: Db<'_>, steps: &[Step], needs_followed: Needs) -> Diagno
     );
     for (index, (&(step, place), need)) in steps.iter().zip(&needs).enumerate() {
         let Some(&(_, span)) = uses_of(step).get(place as usize) else { continue };
-        // The first step's use stands in the copy the diagnostic is reported for.
+        // The reporter's own copy is the one that the diagnostic is reported for.
         error = match index {
-            0 => error.with_primary(Span { file: FileId(0), ..span }, format!("{need} here")),
+            0 if step == reporter => error.with_primary(Span { file: FileId(0), ..span }, format!("{need} here")),
+            0 => error.with_primary(span, format!("{need} here")),
             _ => error.with_secondary(span, format!("{need} here")),
         };
     }
