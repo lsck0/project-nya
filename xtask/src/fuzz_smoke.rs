@@ -563,7 +563,8 @@ fn corpus_run_command(
     toolchain: &Toolchain,
     directory: &Path,
 ) -> Result<Command, String> {
-    let corpus = directory.join("corpus").join(&part.name);
+    let corpora = directory.join("corpus");
+    let corpus = corpora.join(&part.name);
     let artifacts = directory.join("artifacts").join(&wrapper.name);
     let inputs = inputs_directory(directory, &part.name);
     let seeds = directory.join("seeds").join(&part.name);
@@ -572,7 +573,9 @@ fn corpus_run_command(
     for path in [&corpus, &artifacts] {
         fs::create_dir_all(path).map_err(|error| format!("{}: {error}", path.display()))?;
     }
-    seeds_write(seed_corpus_paths(&wrapper.name), part, &seeds)?;
+    let mut files = seed_sources_list(seed_corpus_paths(&wrapper.name))?;
+    files.extend(corpus_shared_list(&corpora, &wrapper.name, part)?);
+    seeds_write(&files, part, &seeds)?;
     let mut command = cargo_fuzz_command("run", wrapper, toolchain, directory);
     command
         .env(FUZZ_INPUTS_VARIABLE, &inputs)
@@ -594,16 +597,31 @@ fn seed_corpus_paths(target: &str) -> &'static [&'static str] {
     }
 }
 
-/// Writes the part's share of the nya sources under `paths` anew into `seeds`: libFuzzer reads every file of a
-/// directory, and a program built where its source stands leaves its `out/` there. A seed's number is its place in the
-/// order of the paths, the same in every checkout.
-fn seeds_write(paths: &[&str], part: &TargetPart, seeds: &Path) -> Result<(), String> {
-    directory_empty(seeds)?;
+/// The nya sources under `paths`, in the order of their paths, the same in every checkout: libFuzzer reads every file
+/// of a directory, and a program built where its source stands leaves its `out/` there.
+fn seed_sources_list(paths: &[&str]) -> Result<Vec<PathBuf>, String> {
     let mut files = Vec::new();
     for path in paths {
         files_collect(Path::new(path), &mut files)?;
     }
     files.retain(|file| file.extension().is_some_and(|extension| extension == SOURCE_EXTENSION));
+    Ok(files)
+}
+
+/// What `cargo xtask fuzz <target>` found by hand, for the parts of a target to share; a whole target has it as its own
+/// corpus.
+fn corpus_shared_list(corpora: &Path, target: &str, part: &TargetPart) -> Result<Vec<PathBuf>, String> {
+    let shared = corpora.join(target);
+    let mut files = Vec::new();
+    if part.name != target && shared.is_dir() {
+        files_collect(&shared, &mut files)?;
+    }
+    Ok(files)
+}
+
+/// Writes the part's share of `files` anew into `seeds`, each under its place among them.
+fn seeds_write(files: &[PathBuf], part: &TargetPart, seeds: &Path) -> Result<(), String> {
+    directory_empty(seeds)?;
     for (index, file) in files.iter().enumerate().skip(part.index).step_by(part.count) {
         let seed = seeds.join(format!("{index:010}"));
         fs::copy(file, &seed).map_err(|error| format!("{}: {error}", file.display()))?;
@@ -935,52 +953,48 @@ mod tests {
     }
 
     #[test]
-    fn seeds_write_takes_the_sources_and_leaves_what_a_build_wrote_beside_them() {
+    fn seed_sources_list_takes_the_sources_and_leaves_what_a_build_wrote_beside_them() {
         let directory = std::env::temp_dir().join(format!("nya-fuzz-seeds-{}", std::process::id()));
-        let [sources, seeds] = ["sources", "seeds"].map(|name| directory.join(name));
-        fs::create_dir_all(sources.join("hello/out/bin")).expect("the directory is made");
+        fs::create_dir_all(directory.join("hello/out/bin")).expect("the directory is made");
         let names =
             ["hello/main.nl", "window.nl", "box.nl", "hello/main.expected", "hello/out/bin/main", "hello/out/made.nl"];
         for name in names {
-            fs::write(sources.join(name), name).expect("the file writes");
+            fs::write(directory.join(name), name).expect("the file writes");
         }
-        let path = sources.to_str().expect("the path is text");
-        let whole = TargetPart::whole("lex");
-        assert_eq!(seeds_write(&[path], &whole, &seeds), Ok(()));
-        let written = replayed_inputs_list(&seeds).expect("the seeds list");
-        let texts: Vec<String> = written.iter().map(|seed| fs::read_to_string(seed).expect("it reads")).collect();
-        assert_eq!(texts, ["box.nl", "hello/main.nl", "window.nl"], "in the order of their paths");
-        assert_eq!(seeds_write(&[], &whole, &seeds), Ok(()));
-        assert_eq!(fs::read_dir(&seeds).expect("the directory lists").count(), 0, "no seed of the run before stays");
+        let path = directory.to_str().expect("the path is text");
+        let ordered = ["box.nl", "hello/main.nl", "window.nl"].map(|name| directory.join(name));
+        assert_eq!(seed_sources_list(&[path]), Ok(ordered.to_vec()));
         fs::remove_dir_all(&directory).expect("the directory is removed");
     }
 
     #[test]
-    fn the_parts_of_a_target_start_from_every_seed_once_and_under_its_own_number() {
+    fn the_parts_of_a_target_share_its_seeds_and_what_was_found_by_hand() {
         assert_eq!(target_parts_list("lex"), [TargetPart::whole("lex")]);
         let directory = std::env::temp_dir().join(format!("nya-fuzz-parts-{}", std::process::id()));
-        let [sources, seeds] = ["sources", "seeds"].map(|name| directory.join(name));
-        fs::create_dir_all(&sources).expect("the directory is made");
-        let numbers: Vec<String> = (0..11).map(|index| format!("{index:010}")).collect();
-        for number in &numbers {
-            fs::write(sources.join(format!("{number}.nl")), number).expect("the source writes");
-        }
-        let path = sources.to_str().expect("the path is text");
+        let [corpora, seeds] = ["corpus", "seeds"].map(|name| directory.join(name));
         for target in PROGRAM_KEEPING_TARGETS {
+            let found = corpora.join(target);
+            fs::create_dir_all(&found).expect("the directory is made");
+            let files: Vec<PathBuf> = (0..11).map(|index| found.join(format!("{index:010}"))).collect();
+            for file in &files {
+                fs::write(file, file.to_str().expect("the path is text")).expect("the file writes");
+            }
+            assert_eq!(corpus_shared_list(&corpora, target, &TargetPart::whole(target)), Ok(Vec::new()));
             let parts = target_parts_list(target);
             let names: BTreeSet<&str> = parts.iter().map(|part| part.name.as_str()).collect();
             assert_eq!(names.len(), PROGRAM_KEEPING_PARTS, "two parts of one name share their directories");
             let mut started = Vec::new();
             for part in &parts {
-                assert_eq!(seeds_write(&[path], part, &seeds), Ok(()));
+                assert_eq!(corpus_shared_list(&corpora, target, part).as_ref(), Ok(&files));
+                assert_eq!(seeds_write(&files, part, &seeds), Ok(()));
                 for seed in replayed_inputs_list(&seeds).expect("each part has seeds") {
-                    let number = fs::read_to_string(&seed).expect("the seed reads");
-                    assert_eq!(seed.file_name().and_then(|name| name.to_str()), Some(number.as_str()));
-                    started.push(number);
+                    let file = PathBuf::from(fs::read_to_string(&seed).expect("the seed reads"));
+                    assert_eq!(seed.file_name(), file.file_name(), "a seed keeps its number in every part");
+                    started.push(file);
                 }
             }
             started.sort();
-            assert_eq!(started, numbers, "{target}");
+            assert_eq!(started, files, "{target}: each once, and none of the part before");
         }
         fs::remove_dir_all(&directory).expect("the directory is removed");
     }
