@@ -101,8 +101,9 @@ const MODULE_NAME_HASH_BYTES: usize = 2 + 32;
 /// The module name of the file at `path`, its object's file name, in the letters, digits, `_` and `-` a module name
 /// takes: its path under the project root without `.nl`, `--` for each `/`, and `-` with two hexadecimal digits for any
 /// other byte; a file of the toolchain's `std/` opens with `std-_`, one of its `bindings/` with `bindings-_`, and one
-/// not ending in `.nl` ends in `-_`. No two paths share a name, `a/b.nl` giving `a--b` and `a-b.nl` `a-2db`. One over `MODULE_NAME_BYTES_MAX` keeps its start,
-/// cut between two bytes of the path, then `-h`, which no shorter name holds there, and the 128-bit hash of all of it.
+/// not ending in `.nl` ends in `-_`. No two paths share a name, `a/b.nl` giving `a--b` and `a-b.nl` `a-2db`. One over
+/// `MODULE_NAME_BYTES_MAX` keeps its start, cut between two bytes of the path, then `-h`, which no shorter name holds
+/// there, and the 128-bit hash of all of it.
 fn module_name(layout: &Layout, path: &Path) -> String {
     let (mut name, relative) = if let Ok(relative) = path.strip_prefix(&layout.std) {
         (format!("{}-_", loader::STD_DIRECTORY), relative)
