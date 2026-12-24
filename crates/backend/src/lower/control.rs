@@ -13,7 +13,7 @@
 use frontend::check::{DeferWhen, Expression, Shape, Statement, Target};
 use frontend::lang::Scalar;
 
-use super::{Arithmetic, Lowerer, OpenRegion, RegionExit, ir_type};
+use super::{Arithmetic, Lowerer, OpenRegion, RegionExit};
 use crate::codegen_spirv::RegionKind;
 use crate::ir::opcode::{Opcode, TrapKind};
 use crate::ir::{Class, CleanupScope, Label, Type, Value};
@@ -71,13 +71,41 @@ pub(super) struct Exit {
 impl Lowerer<'_, '_> {
     /// The function's own block, the body's last, which returns nothing where control reaches its end.
     pub(super) fn body(&mut self) {
-        let root = self.input.body.blocks.len().checked_sub(1);
-        if let Some(root) = root {
-            self.block_run(root as u32);
-        }
+        self.root_run();
         if !self.builder.is_terminated() {
             self.builder.return_value(None);
         }
+    }
+
+    /// Runs the function's own block, `None` when control never reaches its end.
+    pub(super) fn root_run(&mut self) -> Option<Value> {
+        let Some(root) = self.input.body.blocks.len().checked_sub(1) else { return Some(Value::NONE) };
+        self.block_run(root as u32)
+    }
+
+    /// Ends the path with the function's value, `None` for none: a `return`, or in an inlined body the way to where its
+    /// `return`s meet, none where the last statement is the one that returns.
+    fn function_return(&mut self, value: Option<Value>) {
+        let Some(call) = &mut self.inlined else { return self.builder.return_value(value) };
+        let Some(mut join) = call.join else {
+            call.returned = value;
+            return;
+        };
+        self.join_enter(&mut join, value.unwrap_or(Value::NONE));
+        if let Some(call) = &mut self.inlined {
+            call.join = Some(join);
+        }
+    }
+
+    /// The scope of the innermost `defer` live here, one around an inlined call among them.
+    pub(super) fn cleanup_innermost(&self) -> Option<CleanupScope> {
+        self.cleanup_within(self.cleanups.len())
+    }
+
+    /// The scope of the innermost of the first `live` `defer`s, or of the one around an inlined call.
+    fn cleanup_within(&self, live: usize) -> Option<CleanupScope> {
+        let own = self.cleanups[..live].last().map(|cleanup| cleanup.scope);
+        own.or_else(|| self.inlined.and_then(|call| call.cleanup_scope))
     }
 
     /// A block where it stands and its value, `None` when control never reaches its end; the statements after one that
@@ -118,7 +146,7 @@ impl Lowerer<'_, '_> {
             }
             Statement::Return(None) => {
                 if self.cleanups_run(0, None) {
-                    self.builder.return_value(None);
+                    self.function_return(None);
                 }
             }
             Statement::Return(Some(value)) => {
@@ -126,7 +154,7 @@ impl Lowerer<'_, '_> {
                     && let Some(failed) = self.failure(value)
                     && self.cleanups_run(0, failed)
                 {
-                    self.builder.return_value((value != Value::NONE).then_some(value));
+                    self.function_return((value != Value::NONE).then_some(value));
                 }
             }
             Statement::Break { target, value } => {
@@ -252,7 +280,7 @@ impl Lowerer<'_, '_> {
 
     /// Begins an entry's block, which lies in the innermost scope of the `defer`s live in it.
     pub(super) fn entry_begin(&mut self, entry: Entry, arguments: &[Type]) {
-        let innermost = self.cleanups[..entry.cleanups].last().map(|cleanup| cleanup.scope);
+        let innermost = self.cleanup_within(entry.cleanups);
         self.builder.cleanup_scope_set(innermost);
         self.builder.label_begin(entry.label, arguments);
     }
@@ -268,7 +296,7 @@ impl Lowerer<'_, '_> {
     }
 
     pub(super) fn join_open(&mut self, shape: Shape) -> Join {
-        let result = ir_type(shape);
+        let result = self.ir_type(shape);
         let slot = result.as_layout().map(|_| self.builder.local(result));
         Join { entry: self.entry(), result, slot }
     }

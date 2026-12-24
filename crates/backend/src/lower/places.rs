@@ -4,7 +4,7 @@
 use frontend::check::{Place, Shape};
 use frontend::lang::Scalar;
 
-use super::{Arithmetic, Lowerer, Storage, class_of, ir_type};
+use super::{Arithmetic, Lowerer, Storage, class_of};
 use crate::ir::opcode::{Opcode, TrapKind};
 use crate::ir::{Class, Type, Value};
 
@@ -14,7 +14,7 @@ const ZERO_CONSTANT_BYTES_MAX: u64 = 256;
 impl Lowerer<'_, '_> {
     /// A fresh slot holding `value`.
     pub(super) fn slot_of(&mut self, shape: Shape, value: Value) -> Value {
-        let slot = self.builder.local(ir_type(shape));
+        let slot = self.builder.local(self.ir_type(shape));
         self.value_store(shape, slot, value);
         slot
     }
@@ -57,7 +57,7 @@ impl Lowerer<'_, '_> {
                 if is_empty(self.input.places[place as usize]) {
                     return Some(Value::NONE);
                 }
-                self.builder.field(ir_type(object), address, index)
+                self.builder.field(self.ir_type(object), address, index)
             }
             Place::Lane { place: object, index } => self.lane_address(place, object, index)?,
             // The vector whose lanes it names.
@@ -95,7 +95,7 @@ impl Lowerer<'_, '_> {
         }
         Some(match shape {
             Shape::Scalar(_) | Shape::Vector(_) | Shape::Pointer | Shape::Aggregate(_) if !is_value => {
-                self.builder.load(ir_type(shape), address)
+                self.builder.load(self.ir_type(shape), address)
             }
             _ => address,
         })
@@ -104,7 +104,7 @@ impl Lowerer<'_, '_> {
     /// The address of a constant's bytes in read-only memory, R-113: an aggregate `const` is one, so a scalar's is the
     /// first field of a layout that holds it alone.
     fn constant_address(&mut self, place: u32, integer: u32) -> Value {
-        let value_type = ir_type(self.input.places[place as usize]);
+        let value_type = self.ir_type(self.input.places[place as usize]);
         let Some(class) = value_type.as_class() else { panic!("a number constant's type is no scalar class") };
         let bytes = self.input.body.integers[integer as usize].to_le_bytes();
         let layout = self.builder.layout_add(u64::from(class.bytes()), class.bytes(), &[(0, value_type)]);
@@ -148,7 +148,7 @@ impl Lowerer<'_, '_> {
 
     /// Writes a value of a shape at an address.
     pub(super) fn value_store(&mut self, shape: Shape, address: Value, value: Value) {
-        let written = ir_type(shape);
+        let written = self.ir_type(shape);
         if is_empty(shape) {
             return;
         }
@@ -161,7 +161,7 @@ impl Lowerer<'_, '_> {
 
     /// A pointer read where its pointee is wanted, R-283: a `load` of the pointee's class or layout.
     pub(super) fn pointee_read(&mut self, pointer: Value, pointee: Shape) -> Value {
-        if is_empty(pointee) { Value::NONE } else { self.builder.load(ir_type(pointee), pointer) }
+        if is_empty(pointee) { Value::NONE } else { self.builder.load(self.ir_type(pointee), pointer) }
     }
 
     /// `place = value`, the place's operands before the value, R-326.
@@ -189,12 +189,12 @@ impl Lowerer<'_, '_> {
             }
             return Some(Value::NONE);
         };
-        let slot = self.builder.local(ir_type(shape));
+        let slot = self.builder.local(self.ir_type(shape));
         for &[field, value] in pairs {
             let value = self.expression(value)?;
             self.part_store(aggregate, slot, field, value);
         }
-        Some(self.builder.load(ir_type(shape), slot))
+        Some(self.builder.load(self.ir_type(shape), slot))
     }
 
     /// A tuple of shape `from` as the aggregate `to`, each part converted to the one at its place, R-279: a number
@@ -203,15 +203,15 @@ impl Lowerer<'_, '_> {
         let input = self.input;
         let Shape::Aggregate(index) = from else { panic!("a tuple with parts to convert has bytes") };
         let (held, wanted) = (input.aggregates[index as usize], input.aggregates[to as usize]);
-        let written = ir_type(Shape::Aggregate(to));
+        let written = self.ir_type(Shape::Aggregate(to));
         let slot = self.builder.local(written);
         let parts = input.aggregate_parts(&held).iter().zip(input.aggregate_parts(&wanted));
         for (part, (&(_, from_part), &(_, to_part))) in parts.enumerate() {
             if is_empty(from_part) {
                 continue;
             }
-            let place = self.builder.field(ir_type(from), value, part as u32);
-            let read = self.builder.load(ir_type(from_part), place);
+            let place = self.builder.field(self.ir_type(from), value, part as u32);
+            let read = self.builder.load(self.ir_type(from_part), place);
             let converted = match (from_part, to_part) {
                 (Shape::Scalar(_), Shape::Scalar(scalar)) if from_part != to_part => self.widen(read, scalar),
                 (Shape::Aggregate(_), Shape::Aggregate(inner)) if from_part != to_part => {
@@ -237,20 +237,20 @@ impl Lowerer<'_, '_> {
         }
         // A union no variant of which can be built has no tag, and its payload ended the path, R-060.
         let Shape::Aggregate(aggregate) = shape else { return Some(Value::NONE) };
-        let slot = self.builder.local(ir_type(shape));
+        let slot = self.builder.local(self.ir_type(shape));
         let tag = self.builder.integer(self.tag_class(shape), u128::from(variant));
         self.part_store(aggregate, slot, 0, tag);
         if let Some(payload) = payload {
             self.part_store(aggregate, slot, variant + 1, payload);
         }
-        Some(self.builder.load(ir_type(shape), slot))
+        Some(self.builder.load(self.ir_type(shape), slot))
     }
 
     /// Writes a part of an aggregate at `place`, by its index in the layout.
     fn part_store(&mut self, aggregate: u32, place: Value, part: u32, value: Value) {
         let input = self.input;
         let (_, shape) = input.aggregate_parts(&input.aggregates[aggregate as usize])[part as usize];
-        let address = self.builder.field(ir_type(Shape::Aggregate(aggregate)), place, part);
+        let address = self.builder.field(self.ir_type(Shape::Aggregate(aggregate)), place, part);
         self.value_store(shape, address, value);
     }
 
@@ -266,21 +266,21 @@ impl Lowerer<'_, '_> {
     /// `meta.storage_literal` over a storage: each element at its index, R-280.
     pub(super) fn elements_make(&mut self, shape: Shape, elements: [u32; 2]) -> Option<Value> {
         let input = self.input;
-        let slot = (!is_empty(shape)).then(|| self.builder.local(ir_type(shape)));
+        let slot = (!is_empty(shape)).then(|| self.builder.local(self.ir_type(shape)));
         let items = input.body.list(elements);
         if items.first().is_some_and(|&item| self.wanted_shape(item) == Shape::Scalar(Scalar::B1)) {
-            return self.bits_make(ir_type(shape), items);
+            return self.bits_make(self.ir_type(shape), items);
         }
         for (index, &element) in items.iter().enumerate() {
             let value = self.expression(element)?;
             let part = self.wanted_shape(element);
             if let Some(slot) = slot {
                 let index = self.builder.integer(Class::U64, index as u128);
-                let address = self.builder.element(ir_type(part), slot, index);
+                let address = self.builder.element(self.ir_type(part), slot, index);
                 self.value_store(part, address, value);
             }
         }
-        Some(slot.map_or(Value::NONE, |slot| self.builder.load(ir_type(shape), slot)))
+        Some(slot.map_or(Value::NONE, |slot| self.builder.load(self.ir_type(shape), slot)))
     }
 
     /// `meta.zero`, R-117: a constant of zero bytes, or past `ZERO_CONSTANT_BYTES_MAX` a slot filled word by
@@ -298,7 +298,7 @@ impl Lowerer<'_, '_> {
         };
         // A shader reaches a struct's bytes by its fields alone, so none of its slots is filled by words.
         if size <= ZERO_CONSTANT_BYTES_MAX || self.arithmetic == Arithmetic::Wrapping {
-            return self.builder.constant(ir_type(shape), &vec![0; size as usize], &[]);
+            return self.builder.constant(self.ir_type(shape), &vec![0; size as usize], &[]);
         }
         let word = match align {
             1 => Scalar::U8,
@@ -306,10 +306,10 @@ impl Lowerer<'_, '_> {
             4 => Scalar::U32,
             _ => Scalar::U64,
         };
-        let slot = self.builder.local(ir_type(shape));
+        let slot = self.builder.local(self.ir_type(shape));
         let value = self.builder.integer(class_of(word), 0);
         self.fill(Shape::Scalar(word), slot, size / u64::from(class_of(word).bytes()), value);
-        self.builder.load(ir_type(shape), slot)
+        self.builder.load(self.ir_type(shape), slot)
     }
 
     /// A storage of copies of one value, evaluated once whatever their count, R-280.
@@ -319,9 +319,9 @@ impl Lowerer<'_, '_> {
         if is_empty(shape) || is_empty(part) {
             return Some(Value::NONE);
         }
-        let slot = self.builder.local(ir_type(shape));
+        let slot = self.builder.local(self.ir_type(shape));
         self.fill(part, slot, self.input.body.integers[count as usize] as u64, value);
-        Some(self.builder.load(ir_type(shape), slot))
+        Some(self.builder.load(self.ir_type(shape), slot))
     }
 
     /// Stores `value` at each of the `count` elements from `start` on, at least one.
@@ -334,7 +334,7 @@ impl Lowerer<'_, '_> {
             Class::U64 => index.value,
             _ => self.builder.unary(Opcode::Convert, Type::class(Class::U64), index.value),
         };
-        let address = self.builder.element(ir_type(element), start, offset);
+        let address = self.builder.element(self.ir_type(element), start, offset);
         self.value_store(element, address, value);
         let one = self.builder.integer(class, 1);
         let next = self.builder.binary(Opcode::AddWrap, Type::class(class), index.value, one);
@@ -412,7 +412,7 @@ impl Lowerer<'_, '_> {
         let pointer = self.expression(pointer)?;
         let index = self.expression(index)?;
         let pointee = self.input.pointee(row);
-        Some(if is_empty(pointee) { pointer } else { self.builder.element(ir_type(pointee), pointer, index) })
+        Some(if is_empty(pointee) { pointer } else { self.builder.element(self.ir_type(pointee), pointer, index) })
     }
 }
 

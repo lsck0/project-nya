@@ -9195,3 +9195,28 @@ confirmed it. Requirement ids point to where the rule lives now.
   once, so they are of salsa's `NEVER_CHANGE` durability instead of `HIGH`: salsa then records no edge for a read of
   them, and setting one again would panic. Of the 197,064 reads the queries of the `constants` row recorded, 128,039
   were such ones. Rejected: reading the pool outside salsa, which would need a second way to reach the database's state.
+- 2026-12-24, an index's trap at the user's line, R-121: "yes" by the designer to building now that a trap of
+  `std/core`'s indexes and slices names the line in the program, an exception to the stop on new features. The rest is
+  decided by the agent, under the principles of R-121 and R-278. The lowering puts the body of `std`'s `(_[_])` and
+  `(_[_] = _)` in the place of a call from outside `std`, with the bodies of the `std` functions it calls that reach a
+  `meta.trap` or are one `return`, and each of their rows has the call's site: the `[`, or a template's word where a
+  template makes the index. In such a body the `switch` that traps unless its value is `true` is one `check` row. No
+  other `std` function is inlined and no instance is made for a site. A trap's record is keyed by the address of its
+  instruction, so a body that several calls share names one line; the caller's line would take an argument, which R-121
+  forbids, or the return address through frames that `-O2` inlines, which is P7's stack, R-242. The price is code size
+  and compile time per index: the change stands only where a program with an index on about every tenth line takes at
+  most 10% more instructions to build and at most 15% more bytes of object. Measured on 21,010 lines with 2,000
+  indexes, reads, writes and slices, at one thread: `debug` takes 3.0% more instructions to build and 4.2% more bytes
+  of object, `release` 12% fewer and 14.6% more, since a function that indexes sooner passes the 32 nya IR instructions
+  up to which other units copy it; the same program without an index changes by 0.7% and 0.1%, its objects not at all.
+  The loops of `benches/runtime_release` that index run as before in `release` and in up to half the instructions in
+  `debug`. R-121 asks for more than this does: an index inside an ordinary `std` function still names std's line and
+  not the user's call, and a walk's check not its `for`, `docs/TODO.md`. The designer decided the user's line; two
+  frozen tests of P1b, which wanted `std`'s own, follow from that and are rehashed:
+  `r278_an_index_or_slice_out_of_bounds_stops_the_program` and `r278_what_stands_before_a_count_runs`, by
+  `assert_stops` of `tests/backend/lower/indexing.rs`, which both call and no hash covers. Before, it wanted the
+  report's first line to name `std/core.nl` at a line that holds `meta.trap(.bounds`. Now both hand it the program's
+  source, and it wants the program's path, the line of the statement that failed and the column of its `[`. The text
+  that asks for it is R-121's: "A trap's site is the operation as written in the innermost frame outside `std`, ...: an
+  operator's first byte, a compound assignment's `+=` and an index's `[` included". R-381 names what follows for an
+  edit of such a body in `std`: it runs `function_code` of every function that indexes by it.

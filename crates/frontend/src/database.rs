@@ -547,6 +547,8 @@ queries_asked! {
     declaration_names = declaration_names_or_phase(declaration: Declaration) -> Arc<DeclarationNames>;
     evaluation = evaluation_or_phase(invocation: Invocation) -> Arc<Evaluation>;
     constant_data = constant_data_or_phase(instance: Instance) -> Option<Arc<ConstantData>>;
+    is_index_trapping = is_index_trapping_or_phase(instance: Instance) -> bool;
+    index_input = index_input_or_phase(operator: Instance) -> Option<Arc<FunctionInput>>;
     function_code = function_code_or_phase(instance: Instance) -> Option<FunctionCode>;
 }
 
@@ -1415,6 +1417,20 @@ fn constant_data_or_phase(db: &dyn salsa::Database, instance: Instance) -> Kept<
         harness::counter!("interpret.constant_bytes", data.bytes.len() as u64);
         Some(Arc::new(data))
     })
+}
+
+/// Whether a function is an index operator of `std` that reaches a trap, whose body the lowering puts in the place of a
+/// call from outside `std`, R-121.
+#[salsa::tracked(returns(copy))]
+fn is_index_trapping_or_phase(db: &dyn salsa::Database, instance: Instance) -> Kept<bool> {
+    answer_or_phase(|| check::index_reaches_trap(db, instance))
+}
+
+/// The input of an `is_index_trapping` operator, which every function that indexes by it shares.
+#[salsa::tracked(returns(clone))]
+fn index_input_or_phase(db: &dyn salsa::Database, operator: Instance) -> Kept<Option<Arc<FunctionInput>>> {
+    let _span = harness::probe!("index_input");
+    answer_or_phase(|| check::index_input_build(db, operator).map(Arc::new))
 }
 
 /// The evaluation of a constant, not begun yet.

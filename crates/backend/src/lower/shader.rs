@@ -82,11 +82,15 @@ fn stage_of(stage: ShaderStage) -> Stage {
 }
 
 fn parameters_of(input: &ShaderInput) -> Vec<Parameter> {
+    // A shader's function has one layout for each of its aggregates, `layouts_each`.
+    let layouts: Vec<Type> = (0..input.functions[0].input.aggregates.len() as u32).map(Type::layout).collect();
     let mut parameters = Vec::with_capacity(input.parameters.len());
     for parameter in &input.parameters {
         let binding = match &parameter.role {
             ParameterRole::Input(marks) => Binding::Input(marks.iter().map(|&mark| stage_mark(mark)).collect()),
-            ParameterRole::Uniform { slot, value } => Binding::Uniform { slot: *slot, value: ir_type(*value) },
+            ParameterRole::Uniform { slot, value } => {
+                Binding::Uniform { slot: *slot, value: ir_type(*value, &layouts) }
+            }
             ParameterRole::Sampler { slot, texture } => {
                 Binding::Sampler { slot: *slot, texture: sampled_texture(*texture) }
             }

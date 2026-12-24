@@ -47,7 +47,8 @@ impl BodyChecker<'_> {
     /// The operator over an operand that is checked already.
     pub(super) fn postfix_operator_call(&mut self, operand: Receiver, operator: NodeIndex) -> u32 {
         let function_name = format!("_{}", self.view.token_text(operator));
-        let result = self.attached_call(&function_name, operand, &[], false, self.view.token_span(operator));
+        let span = self.view.token_span(operator);
+        let result = self.attached_call(&function_name, operand, &[], false, span, span.start);
         let Some(branch_types) = self.branch_types(self.type_of(result)) else { return result };
         if self.deferred_from.is_some() {
             self.deferred_leave_error(operator);

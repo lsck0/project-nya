@@ -194,7 +194,8 @@ impl BodyChecker<'_> {
         if let ([index], Some((_, lanes))) = (index, self.lanes_read(self.body.place_types[receiver.place as usize])) {
             return self.lane_index(node, receiver.place, lanes, *index).unwrap_or_else(|| self.error_place());
         }
-        let checked = self.attached_call("_[_]", receiver, index, writing, self.view.token_span(node));
+        let (span, trap) = (self.view.token_span(node), self.index_site(node));
+        let checked = self.attached_call("_[_]", receiver, index, writing, span, trap);
         let place = self.place_of(checked);
         self.place_through(place)
     }
@@ -277,7 +278,14 @@ impl BodyChecker<'_> {
             return self.value_waits("P2");
         }
         arguments.push(value);
-        self.attached_call(INDEX_ASSIGN, receiver, &arguments, true, self.view.token_span(node))
+        let (span, trap) = (self.view.token_span(node), self.index_site(node));
+        self.attached_call(INDEX_ASSIGN, receiver, &arguments, true, span, trap)
+    }
+
+    /// Where an index traps, R-121: its `[`, with which the list of its arguments starts.
+    pub(super) fn index_site(&self, node: NodeIndex) -> u32 {
+        let bracket = self.view.slot(node, 1).unwrap_or(node);
+        self.view.start(bracket)
     }
 
     /// The value `place op= right` writes: the operator over the place read and `right`, R-116.

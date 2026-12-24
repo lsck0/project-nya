@@ -146,6 +146,7 @@ so an inserted line leaves every result below it equal and salsa backdates it.
 | failed constants | `constants_failed(program)`          | the constants without a value and the cycles among them, R-070, R-198, once each constant was asked for after those it reads | whole |
 | a file's failed constants | `file_constants_failed(file)` | the same among the constants that stand in the file and those they reach, so an edit asks nothing of the rest of the program, R-016; a file with a generic function reads `constants_failed` | per file |
 | constant data    | `constant_data(instance)`            | a constant's blocks of read-only bytes and their relocations, which a function that reads it lowers to, R-070 | per constant |
+| an index's input | `is_index_trapping(instance)`, `index_input(instance)` | whether a function is an index operator of `std` that reaches a trap, and its body as the callers lower it in the place of the call, R-121 | per instance |
 | layouts          | `type_layout(type, target)`          | size, alignment, field offsets, niche                        | per declared type |
 | bodies           | `body_check(instance)`               | `CheckedBody` plus diagnostics                               | per instance     |
 | expansion        | `expansion(use)`                     | interned `ExpansionId`: tree, origins, mark chains           | per use          |
@@ -232,11 +233,13 @@ value; a `break` or `continue` names its target by index. A local records whethe
 is taken, so the lowering gives only those a `local`. An expression whose operand ended the path, R-060, is not lowered.
 An operation that can trap records its R-121 token as an offset in the declaration's copy; the driver turns it into a
 line and column after lowering, and the IR hash reads only the offset, so moving a function changes neither its body nor
-its hash. In nya IR a place is a `ptr` and an aggregate a value of its layout, which only a `const`, a parameter, a
-call, an `_overflow` row or a `load` of a place gives: calls, `return` and `copy` take the value, never the place, and
-no later write to the place reaches it. Codegen holds the value as the address of bytes of its own. A block argument
-carries scalars and pointers, and an aggregate joining several paths is copied into one slot on each and loaded where
-they join.
+its hash. A call from outside `std` of `std`'s `(_[_])` or `(_[_] = _)` is lowered as the callee's body in its place,
+with the bodies of what it calls in `std` that reach a trap or are one `return`, each row at the call's site, so the
+trap names the program's line, R-121; the caller's hash then holds those bodies. In nya IR a place is a `ptr` and an
+aggregate a value of its layout, which only a `const`, a parameter, a call, an `_overflow` row or a `load` of a place
+gives: calls, `return` and `copy` take the value, never the place, and no later write to the place reaches it. Codegen
+holds the value as the address of bytes of its own. A block argument carries scalars and pointers, and an aggregate
+joining several paths is copied into one slot on each and loaded where they join.
 
 - [ ] **R-380** An expression, binding or import that failed has the type `Error`. `Error` is compatible with every
       type, every rule that meets it reports nothing, and the flow checks, a missing `return` or a `break` outside a
@@ -427,7 +430,8 @@ inside a body, so a body checks on its own once the signatures it calls are know
 Imports may cycle, R-024: names resolve on demand, so two files that call each other need no order, and only a value,
 type or expansion that needs itself is a cycle, R-198.
 
-Function bodies have no dependants, Zig's property. A body edit changes `file_parse`; `file_summary` and every
+Function bodies have no dependants, Zig's property, but for an index operator of `std` and what it calls there, whose
+bodies stand in their callers' code, `index_input`. A body edit changes `file_parse`; `file_summary` and every
 `declaration_syntax` of the file re-execute, and all but one compare equal and are backdated. Only that function's
 `body_check` and `function_code` re-execute, the path R-016 budgets. No query below `declaration_syntax` reads
 `file_parse`, the firewall that keeps the edit local.
@@ -446,7 +450,8 @@ per line, a 2.2 GB peak to about 1.7 GB.
       `declaration_signature` reads only `signature_syntax`, which a body edit leaves equal, so salsa backdates it.
       The query-counter live invariant of the simulated session suite, Live invariants, is its test: a body edit
       executes `body_check` and `function_code` once each, and once more for each function whose body holds the edited
-      one, whose text it is part of, and `declaration_signature` never, and an inserted line above
+      one, whose text it is part of or, for an index operator of `std` and what it calls there, whose code it is part
+      of, and `declaration_signature` never, and an inserted line above
       a declaration executes none of its queries past `declaration_syntax`. P0 for the counters, week 4 for the
       invariant over `declaration_syntax`, P2 for every query. Measured 2026-12-22 (design repo: `experiments/mini-b/`):
       absolute token ranges in a declaration's syntax made one inserted line re-run 60 of 60 bodies, and only the query

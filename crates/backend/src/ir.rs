@@ -167,7 +167,7 @@ pub const VECTOR_BYTES_MAX: u32 = 64;
 /// An instruction's type word: a `Class`, a vector as its lane's class with its lane count above `LANES_SHIFT`, or with
 /// `Type::LAYOUT` set, an index into the function's layouts.
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
 pub struct Type(pub u32);
 
 impl Type {

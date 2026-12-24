@@ -472,7 +472,7 @@ impl BodyChecker<'_> {
             self.error(Code::ReturnInvalid, message, span, "of no failing return");
             return;
         }
-        let value = self.attached_call(name, receiver, &[], false, span);
+        let value = self.attached_call(name, receiver, &[], false, span, span.start);
         self.coerce_at(value, span, Type::scalar(Scalar::B8));
         self.body.failure = Some(Failure { local, value });
     }

@@ -1,13 +1,18 @@
 //! A program's modules: which file's holds the entry, which functions each holds, and where their trap sites stand.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use backend::ir::module_verify;
-use backend::lower::{function_hash, program_libraries, program_lower};
+use backend::ir::opcode::Opcode;
+use backend::lower::{function_hash, module_lower, program_libraries, program_lower};
+use frontend::check::FunctionInput;
 use frontend::loader::{self, Layout, Loaded};
 use fuzz::checkout::std_write;
 use harness::jobs::SimulatedExecutor;
 use harness::sim::{Faults, Platform, Seed};
+
+use crate::module_run;
 
 const ROOT_PATH: &str = "/project/main.nl";
 const ROOT: &str = "scope main;
@@ -98,4 +103,117 @@ fn the_root_s_own_main_is_the_entry_and_a_file_without_a_function_has_no_module(
     let sites: Vec<_> = shapes.functions.iter().flat_map(|function| &function.sites).collect();
     assert_eq!(sites.len(), 1, "the addition's overflow check");
     assert_eq!((sites[0].line, sites[0].column), (4, 19), "R-121: the `+` in its file");
+}
+
+/// An index outside `std` stands in the function that writes it, R-121: its bounds traps
+/// stand in that function and name its own `[`.
+#[test]
+fn an_index_is_lowered_where_the_program_writes_it() {
+    let root = "scope main;
+
+const pick := fn(values: Slice(*s32), index: s32) -> s32 {
+    return values[index];
+};
+
+const taken := fn(values: Slice(*s32), index: s32) -> Slice(*s32) {
+    return values[index..];
+};
+
+const main := fn() {};
+";
+    let loaded = program_load(&[(ROOT_PATH, root)]);
+    let modules = program_lower(&loaded, Path::new(ROOT_PATH), |path| path.to_string_lossy().into_owned());
+    let mut places = Vec::new();
+    for module in &modules {
+        assert_eq!(module_verify(module), Ok(()), "{}", module.name);
+        for function in &module.functions {
+            let symbol = module.symbols.text(function.symbol);
+            if !symbol.starts_with("main.") {
+                continue;
+            }
+            let rows = function.instructions.iter().enumerate();
+            let traps = rows.filter(|(_, instruction)| matches!(instruction.opcode, Opcode::Check | Opcode::Trap));
+            let sites = traps.filter_map(|(index, _)| function.site(index as u32));
+            places.extend(sites.map(|site| (symbol.contains("pick"), site.line, site.column)));
+        }
+    }
+    assert_eq!(places, [(true, 4, 18), (false, 8, 18)]);
+}
+
+/// A body in the place of its call returns from anywhere in it, runs its own `defer`s before it does, gives a struct
+/// as a call does, and stands inside the caller's `defer`.
+#[test]
+fn a_body_in_the_place_of_its_call_does_what_the_call_does() {
+    let root = "scope main;
+
+@c_import const putchar: fn(character: s32) -> s32;
+
+const Pair := struct {
+    low: s32;
+    high: s32;
+};
+
+const digit := fn(value: s32) {
+    let printed := putchar(48 + value);
+};
+
+const early := fn(value: s32) -> Pair {
+    switch value < 3 {
+        case true { return Pair.{ low = value, high = 1 }; }
+        case false {}
+    }
+    return Pair.{ low = 3, high = 2 };
+};
+
+const kept := fn(cell: *mut s32) -> s32 {
+    defer *cell = *cell + 1;
+    return *cell;
+};
+
+const cleared := fn(cell: *mut s32) {
+    switch *cell < 5 {
+        case true { return; }
+        case false {}
+    }
+    *cell = 0;
+};
+
+const main := fn() {
+    defer digit(9);
+    let mut cell: s32 = 4;
+    let first := early(2);
+    let second := early(7);
+    digit(first.low);
+    digit(first.high);
+    digit(second.low);
+    digit(second.high);
+    cleared(&mut cell);
+    digit(kept(&mut cell));
+    digit(cell);
+    cleared(&mut cell);
+    digit(cell);
+};
+";
+    let loaded = program_load(&[(ROOT_PATH, root)]);
+    let database = &loaded.database;
+    let file = database.file(Path::new(ROOT_PATH)).expect("the root file is loaded");
+    let declared = database.declarations(file).into_iter();
+    let mut inputs: Vec<FunctionInput> =
+        declared.filter_map(|declaration| database.function_input(declaration)).collect();
+    let entry = inputs.iter().position(|input| input.symbol.starts_with("main.main(")).expect("`main` lowers");
+    let called = module_lower("called", &inputs, Some(entry as u32));
+    let bodies: Vec<Arc<FunctionInput>> = inputs.iter().cloned().map(Arc::new).collect();
+    let main = &mut inputs[entry];
+    for (index, callee) in main.callees.iter().enumerate() {
+        let body = bodies.iter().find(|body| body.symbol == main.callee_symbol(callee));
+        main.inlined.extend(body.map(|body| (index as u32, body.clone())));
+    }
+    assert_eq!(main.inlined.len(), 4, "each function `main` calls stands in it");
+    let inlined = module_lower("inlined", &inputs, Some(entry as u32));
+    for module in [called, inlined] {
+        assert_eq!(module_verify(&module), Ok(()), "{}", module.name);
+        let name = module.name.clone();
+        let output = module_run(module);
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "21324509", "{name}");
+    }
 }

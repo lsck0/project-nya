@@ -8,8 +8,8 @@ use super::generics::{Members, instance_function, members_of};
 use super::signatures::{name_written, prelude_operator_read};
 use super::{
     CheckedBody, Db, Expression, FunctionSignature, Implementation, Owner, SampledTexture, ShaderMark, ShaderSignature,
-    ShaderStage, SignatureKind, Type, TypeKey, constant_type, file_broken, is_constant, path_within, scope_path,
-    texture_of, type_symbol,
+    ShaderStage, SignatureKind, Statement, Type, TypeKey, constant_type, file_broken, file_is_std, is_constant,
+    path_within, scope_path, texture_of, type_symbol,
 };
 use crate::constant::ConstantData;
 use crate::database::{self as queries, Declaration, Instance, declaration_name, name_text};
@@ -98,6 +98,8 @@ pub struct FunctionInput {
     /// The value of each callee that is a constant with bytes, by its index among them, in order; empty in the
     /// interpreter's input, which asks for a constant's value where it reads it.
     pub constants: Vec<(u32, Arc<ConstantData>)>,
+    /// The input of each callee the lowering puts in the place of its call, R-121, as `constants` holds theirs.
+    pub inlined: Vec<(u32, Arc<FunctionInput>)>,
     pub aggregates: Vec<AggregateLayout>,
     /// Each part's offset and shape, one aggregate's after another.
     pub parts: Vec<(u64, Shape)>,
@@ -117,6 +119,12 @@ impl FunctionInput {
             Ok(at) => &self.constants[at].1,
             Err(_) => panic!("a lowered function has the value of every constant it names"),
         }
+    }
+
+    /// The input of the callee at this index where its body stands in the place of its call.
+    pub fn inlined_callee(&self, callee: u32) -> Option<&FunctionInput> {
+        let at = self.inlined.binary_search_by_key(&callee, |&(index, _)| index).ok()?;
+        Some(&self.inlined[at].1)
     }
 
     /// The shape of what an `Element` or `Dangling` row's pointer points to.
@@ -297,6 +305,12 @@ fn declaration_has_input(db: Db<'_>, declaration: Declaration) -> bool {
 /// the constants it names; `None` also for a constant, whose own body only the interpreter runs, and when one it names
 /// has no value, which is reported there.
 pub(crate) fn function_input_lowered(db: Db<'_>, instance: Instance) -> Option<FunctionInput> {
+    input_lowered_within(db, instance, &mut Vec::new())
+}
+
+/// `function_input_lowered` of a function whose body stands within the calls of `around`, outermost first, none for
+/// one with code of its own.
+fn input_lowered_within(db: Db<'_>, instance: Instance, around: &mut Vec<Instance>) -> Option<FunctionInput> {
     let declaration = instance.declaration(db);
     if !declaration_has_input(db, declaration) || is_constant(db, declaration) {
         return None;
@@ -306,6 +320,16 @@ pub(crate) fn function_input_lowered(db: Db<'_>, instance: Instance) -> Option<F
     for (index, &callee) in body.callees.iter().enumerate() {
         if is_constant(db, callee.declaration(db)) {
             input.constants.push((index as u32, queries::constant_data(db, callee)?));
+        } else if !around.is_empty() {
+            if around.contains(&callee) || !is_inlined_within(db, callee) {
+                continue;
+            }
+            around.push(callee);
+            let inlined = input_lowered_within(db, callee, around);
+            around.pop();
+            input.inlined.push((index as u32, Arc::new(inlined?)));
+        } else if queries::is_index_trapping(db, callee) && !file_is_std(db, declaration.file(db)) {
+            input.inlined.push((index as u32, queries::index_input(db, callee)?));
         }
     }
     symbols_name(db, instance, &mut input);
@@ -411,11 +435,60 @@ fn function_shape(
         pointees,
         callees,
         constants: Vec::new(),
+        inlined: Vec::new(),
         aggregates: std::mem::take(&mut shapes.aggregates),
         parts: std::mem::take(&mut shapes.parts),
         text: String::new(),
         body,
     })
+}
+
+/// `index_input`'s body: the input of an index operator of `std` that stands in the place of its call.
+pub(crate) fn index_input_build(db: Db<'_>, operator: Instance) -> Option<FunctionInput> {
+    input_lowered_within(db, operator, &mut vec![operator])
+}
+
+/// `is_index_trapping`'s body: whether a function is `(_[_])` or `(_[_] = _)` of a type of `std`, R-278, and reaches a
+/// trap. The lowering puts its body in the place of a call from outside `std`, so that the trap names the call, R-121.
+pub(crate) fn index_reaches_trap(db: Db<'_>, instance: Instance) -> bool {
+    let is_index = match &queries::declaration_signature(db, instance.declaration(db)).kind {
+        SignatureKind::Attached(attached) => matches!(name_text(db, attached.name), "_[_]" | "_[_]=_"),
+        _ => false,
+    };
+    is_index && trap_is_reached(db, instance, &mut Vec::new())
+}
+
+/// Whether a function called in a body that stands in the place of its call stands so too: one of `std` that reaches a
+/// trap, or is one `return`, whose row is shorter than its call.
+fn is_inlined_within(db: Db<'_>, callee: Instance) -> bool {
+    let is_std = file_is_std(db, callee.declaration(db).file(db));
+    is_std && (returns_at_once(db, callee) || trap_is_reached(db, callee, &mut Vec::new()))
+}
+
+/// Whether a function's body is one `return`.
+fn returns_at_once(db: Db<'_>, instance: Instance) -> bool {
+    let signature = queries::declaration_signature(db, instance.declaration(db));
+    if !signature.function().is_some_and(|function| function.implementation == Implementation::Body) {
+        return false;
+    }
+    let body = queries::body_check(db, instance);
+    body.is_clean() && matches!(body.statements[..], [Statement::Return(_)])
+}
+
+/// Whether a function of `std` traps by `meta.trap`, itself or in another of `std` it calls; `asked` holds those asked
+/// already.
+fn trap_is_reached(db: Db<'_>, instance: Instance, asked: &mut Vec<Instance>) -> bool {
+    let declaration = instance.declaration(db);
+    let signature = queries::declaration_signature(db, declaration);
+    let is_written = signature.function().is_some_and(|function| function.implementation == Implementation::Body);
+    if !is_written || asked.contains(&instance) || !file_is_std(db, declaration.file(db)) {
+        return false;
+    }
+    asked.push(instance);
+    let body = queries::body_check(db, instance);
+    body.is_clean()
+        && (body.expressions.iter().any(|row| matches!(row, Expression::Trap { .. }))
+            || body.callees.iter().any(|&callee| trap_is_reached(db, callee, asked)))
 }
 
 // ------------------------------------------------------------------------------------------------------- shaders

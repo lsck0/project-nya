@@ -736,11 +736,23 @@ No file of `engine/` has been type checked, compiled or run: it is read, formatt
 - A generator of sources for indexes, judged by a reference evaluator over output, exit code and trap site: struct
   literal and union indexes, blocks, `let`, loops and labels in them, over types whose reading and writing `(_[_])` take
   different index types. Neither `generate_body.rs` nor `generate.rs` of `crates/fuzz` writes such sources.
-- An index's trap names the user's line, R-121. A trap of `std/core`'s indexes and slices prints std's own line, `trap:
-  bounds at std/core.nl:760:22`, and R-121 wants the operation in the innermost frame outside `std`, an index's `[`
-  included, and the `for` word for a walk's check. The site is an offset in the declaration that holds `meta.trap`, so
-  the caller's site has to reach it with no cost on the path that does not trap. std's line may stand beneath the first,
-  whose later lines R-121 leaves open. `tests/backend/lower/indexing.rs::assert_stops` holds std's line until then.
+- A trap that a call of `std` reaches names the user's line, R-121, beyond the index operators, which do: an index
+  inside an ordinary `std` function names std's own line where R-121 wants the first byte of the user's call, and a
+  walk's check, today the `overflow` of `RangeFrom.next` alone, wants the `for` word. A body in the place of each such
+  call would grow the code without limit, so both wait for P7's stack, R-242, which finds the caller by its return
+  address. PROJECT_SPEC, Decisions, 2026-12-24, an index's trap.
+- A small function that indexes passes the 32 nya IR instructions up to which the units of a `release` build copy each
+  other's functions, once the check stands in it. Measured on 44ba41ca5: 2,000 functions that each write one index
+  alone take 4,292,480 bytes of `release` objects, against 2,048,712 with the call of `std`; the mixed program of the
+  Decisions entry grows by 14.6%. The count, `is_small` in `codegen_llvm/sharing.rs`, leaves traps out already: such a
+  function has 31 instructions with the call and 38 with the check, 37 without the `check` row, the rest being the
+  count's load, the compare and the element's address. A better measure than a count of rows would help, a higher limit
+  would copy more of every program.
+- The index operators whose body stands in the place of each call, `is_inlined_within` in `check/input.rs`, have no
+  bound on size. `Map.(_[_] = _)` of `std/map.nl` calls `get_or_put`, which grows the table, so each `map[k] = v`
+  outside `std` would hold all of it. The file does not check yet. Whoever lands it measures a program with many such
+  writes against the 10% and 15% of that Decisions entry, taken on arrays and slices alone, and bounds the rule if it is
+  over.
 - `b8.(OFF)` over `const OFF := false;` and `b8.(true and false)` are refused with N0011, though R-044 and R-261 type an
   untyped boolean by the conversion as they do `b8.(true)`, `convert_check` in `crates/frontend/src/check/integers.rs`.
   The conversions between `b1` and `b8` of a value known when the program runs, R-115, wait for P2.

@@ -12,7 +12,8 @@
 //! 3. `clause_arm_lower` gives the names their values and goes to the arm.
 //! 4. `arm_lower` writes the guard and the block of the arm.
 //!
-//! Each clause and each arm stands once in the code, however the patterns overlap.
+//! Each clause and each arm stands once in the code, however the patterns overlap. In a body in the place of its call,
+//! a `switch` that only traps unless its value is `true` is one row instead, `trap_unless_true` and `check_lower`.
 //!
 //! For a shader each IR `switch` or branch is a region, and so is all that may go on at one block, which begins right
 //! behind it: the join, a shared arm, the arms after a guard, the clauses after a group.
@@ -20,11 +21,12 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
 
-use frontend::check::{Arm, Guard, Pattern, Shape};
+use frontend::check::{Arm, Expression, Guard, Pattern, Shape, Statement};
+use frontend::lang;
 
 use super::control::{Entry, Join};
 use super::places::is_empty;
-use super::{Lowerer, OpenRegion, RegionExit, ir_type};
+use super::{Lowerer, OpenRegion, RegionExit, trap_kind_of};
 use crate::codegen_spirv::RegionKind;
 use crate::ir::opcode::{Opcode, TrapKind};
 use crate::ir::{Class, Type, Value};
@@ -99,6 +101,14 @@ struct TestedValue {
     class: Class,
 }
 
+/// What a `meta.trap` says.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Trap {
+    kind: lang::TrapKind,
+    /// Where its message lies in the text of the body.
+    message: [u32; 2],
+}
+
 /// A `switch` being lowered.
 struct Matching<'input> {
     subjects: Subjects,
@@ -154,6 +164,12 @@ impl Lowerer<'_, '_> {
     pub(super) fn switch_lower(&mut self, shape: Shape, scrutinee: u32, arms: [u32; 2], site: u32) -> Option<Value> {
         let arms = &self.input.body.arms[arms[0] as usize..arms[1] as usize];
         let value = self.expression(scrutinee)?;
+        if self.inlined.is_some()
+            && let Some(trap) = self.trap_unless_true(arms)
+        {
+            self.check_lower(value, trap, site);
+            return Some(Value::NONE);
+        }
         let mut matching = Matching {
             subjects: Subjects::from_whole_value(value, self.wanted_shape(scrutinee)),
             arms,
@@ -180,6 +196,42 @@ impl Lowerer<'_, '_> {
         self.none_taken_trap(site);
         self.region_around_close(region, RegionExit::through(&matching.join.entry));
         self.join_close(matching.join)
+    }
+
+    /// The trap of `case true {} case false { meta.trap(...); }`, with which `std` checks an index.
+    fn trap_unless_true(&self, arms: &[Arm]) -> Option<Trap> {
+        let body = &self.input.body;
+        let [passed, failed] = arms else { return None };
+        if !self.arm_takes(passed, true) || !self.arm_takes(failed, false) {
+            return None;
+        }
+        let passed = body.blocks[passed.block as usize];
+        if passed.statements[0] != passed.statements[1] || passed.value.is_some() {
+            return None;
+        }
+        let failed = body.blocks[failed.block as usize];
+        let statements = &body.statements[failed.statements[0] as usize..failed.statements[1] as usize];
+        let [Statement::Expression(trap)] = *statements else { return None };
+        match body.expressions[trap as usize] {
+            Expression::Trap { kind, start, end } => Some(Trap { kind, message: [start, end] }),
+            _ => None,
+        }
+    }
+
+    /// Whether an arm is `case <wanted>` without a guard.
+    fn arm_takes(&self, arm: &Arm, wanted: bool) -> bool {
+        let is_alone = arm.patterns[1] - arm.patterns[0] == 1 && arm.guards[0] == arm.guards[1];
+        is_alone && self.input.body.patterns[arm.patterns[0] as usize] == Pattern::Boolean(wanted)
+    }
+
+    /// Traps unless the `b8` is `true`, in one row where a `switch` takes three blocks: a body in the place of its call
+    /// is lowered once for each index of the program.
+    fn check_lower(&mut self, condition: Value, trap: Trap, site: u32) {
+        let holds = self.truth(condition);
+        let message = self.trap_message(trap.message[0], trap.message[1]);
+        let outer = self.builder.site_set(site);
+        self.builder.check(holds, trap_kind_of(trap.kind), Some(message));
+        self.builder.site_set(outer);
     }
 
     /// Ends the path of a value that no arm takes, at the `switch`.
@@ -437,7 +489,7 @@ impl Lowerer<'_, '_> {
         let shape = self.input.patterns[pattern as usize];
         let value = match is_empty(shape) {
             true => Value::NONE,
-            false => self.builder.field(ir_type(whole.shape), whole.value, part.index),
+            false => self.builder.field(self.ir_type(whole.shape), whole.value, part.index),
         };
         subjects.part_add(part, Subject { value, shape, is_stored: true })
     }
@@ -457,7 +509,7 @@ impl Lowerer<'_, '_> {
         if is_empty(subject.shape) {
             return Value::NONE;
         }
-        if subject.is_stored { self.builder.load(ir_type(subject.shape), subject.value) } else { subject.value }
+        if subject.is_stored { self.builder.load(self.ir_type(subject.shape), subject.value) } else { subject.value }
     }
 
     /// A union's tag, the variant a `?*T` holds, or the value itself.
@@ -471,11 +523,11 @@ impl Lowerer<'_, '_> {
             return TestedValue { value, class: Class::B8 };
         }
         let Shape::Aggregate(_) = subject.shape else {
-            let class = ir_type(subject.shape).as_class().expect("a pattern tells scalars apart");
+            let class = self.ir_type(subject.shape).as_class().expect("a pattern tells scalars apart");
             return TestedValue { value: self.subject_value(subject), class };
         };
         let class = self.tag_class(subject.shape);
-        let tag = self.builder.field(ir_type(subject.shape), subject.value, 0);
+        let tag = self.builder.field(self.ir_type(subject.shape), subject.value, 0);
         TestedValue { value: self.builder.load(Type::class(class), tag), class }
     }
 
@@ -505,7 +557,7 @@ impl Lowerer<'_, '_> {
                 Pattern::Bind(local) | Pattern::Point(local) => {
                     let shape = input.locals[local as usize];
                     if !is_empty(shape) {
-                        slots.insert(local, self.builder.local(ir_type(shape)));
+                        slots.insert(local, self.builder.local(self.ir_type(shape)));
                     }
                 }
                 Pattern::Parts(patterns) => waiting.extend(input.body.list(patterns)),
@@ -522,7 +574,7 @@ impl Lowerer<'_, '_> {
         }
         self.entry_begin(shared.entry, &[]);
         for (&local, &slot) in &shared.slots {
-            let value = self.builder.load(ir_type(self.input.locals[local as usize]), slot);
+            let value = self.builder.load(self.ir_type(self.input.locals[local as usize]), slot);
             self.local_define(local, value);
         }
         self.arm_lower(matching, arm);

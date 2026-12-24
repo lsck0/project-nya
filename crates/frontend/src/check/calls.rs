@@ -336,7 +336,7 @@ impl BodyChecker<'_> {
 
     /// `object.name(arguments)`, `object[index]` or `object[index] = value`: a call of what the receiver's type has
     /// attached under `name`, its first argument the receiver, its address or what it points to, R-185. `writing`
-    /// picks the writing one of a pair, R-278. An error stands at `span`, and so does a trap of the call.
+    /// picks the writing one of a pair, R-278. An error stands at `span`, and a trap of the call at the byte `trap`.
     pub(super) fn attached_call(
         &mut self,
         name: &str,
@@ -344,6 +344,7 @@ impl BodyChecker<'_> {
         arguments: &[FoldRef],
         writing: bool,
         span: Span,
+        trap: u32,
     ) -> u32 {
         let written = self.receiver_type(receiver);
         if written.is_error() {
@@ -373,7 +374,7 @@ impl BodyChecker<'_> {
             self.error(code, message, span, "not found");
             return self.folds_alone(arguments);
         }
-        let site = CallSite { named: receiver.node, span, trap: span.start };
+        let site = CallSite { named: receiver.node, span, trap };
         self.candidates_call(&candidates, Some((receiver, writing)), arguments, None, site)
     }
 
@@ -944,7 +945,7 @@ impl BodyChecker<'_> {
                 let (name, span) = self.member_name(callee);
                 // A `mut` place picks the writing one of a pair, R-194.
                 let writing = self.is_writable(receiver.place);
-                return self.attached_call(name, receiver, &operands, writing, span);
+                return self.attached_call(name, receiver, &operands, writing, span, span.start);
             }
             Callees::Unknown => return self.arguments_alone(arguments, true),
             Callees::NoFunction => return self.arguments_alone(arguments, false),

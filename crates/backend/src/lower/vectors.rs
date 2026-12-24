@@ -5,7 +5,7 @@ use frontend::check::Shape;
 use frontend::lang::{Intrinsic, Lanes, Operation};
 
 use super::places::is_empty;
-use super::{Lowerer, class_of, ir_type};
+use super::{Lowerer, class_of};
 use crate::ir::opcode::{Opcode, TrapKind};
 use crate::ir::{Class, Type, Value};
 
@@ -36,7 +36,7 @@ impl Lowerer<'_, '_> {
             return value;
         }
         let Some((lanes, _)) = self.columns_of(shape) else { panic!("a value of columns is a vector or a matrix") };
-        let place = self.builder.field(ir_type(shape), value, column);
+        let place = self.builder.field(self.ir_type(shape), value, column);
         self.builder.load(vector_type(lanes), place)
     }
 
@@ -46,13 +46,13 @@ impl Lowerer<'_, '_> {
             return make(self, 0);
         }
         let Some((lanes, count)) = self.columns_of(shape) else { panic!("a value of columns is a vector or a matrix") };
-        let slot = self.builder.local(ir_type(shape));
+        let slot = self.builder.local(self.ir_type(shape));
         for column in 0..count {
             let value = make(self, column);
-            let place = self.builder.field(ir_type(shape), slot, column);
+            let place = self.builder.field(self.ir_type(shape), slot, column);
             self.builder.store(vector_type(lanes), place, value);
         }
-        self.builder.load(ir_type(shape), slot)
+        self.builder.load(self.ir_type(shape), slot)
     }
 
     /// The place of a lane whose index the compiler knows.
@@ -152,7 +152,7 @@ impl Lowerer<'_, '_> {
     pub(super) fn lane_address(&mut self, place: u32, object: u32, index: u32) -> Option<Value> {
         let address = self.lanes_address(object)?;
         let index = self.expression(index)?;
-        Some(self.builder.element(ir_type(self.input.places[place as usize]), address, index))
+        Some(self.builder.element(self.ir_type(self.input.places[place as usize]), address, index))
     }
 
     pub(super) fn swizzle_read(&mut self, shape: Shape, vector: Value, chosen: [u8; 4]) -> Value {

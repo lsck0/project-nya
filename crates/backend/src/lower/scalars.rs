@@ -4,7 +4,7 @@
 use frontend::check::Shape;
 use frontend::lang::{Intrinsic, Operation, Scalar};
 
-use super::{Arithmetic, Lowerer, class_of, ir_type};
+use super::{Arithmetic, Lowerer, class_of};
 use crate::ir::opcode::Opcode;
 use crate::ir::{Class, SymbolKind, Type, Value};
 
@@ -62,7 +62,7 @@ impl Lowerer<'_, '_> {
 
     /// A number literal of its type's class, by its bits' index, a float's its IEEE 754 encoding.
     pub(super) fn number(&mut self, shape: Shape, bits: u32) -> Value {
-        let Some(class) = ir_type(shape).as_class() else { panic!("a number literal's type is no scalar class") };
+        let Some(class) = self.ir_type(shape).as_class() else { panic!("a number literal's type is no scalar class") };
         self.builder.integer(class, self.input.body.integers[bits as usize])
     }
 
@@ -109,7 +109,7 @@ impl Lowerer<'_, '_> {
             _ => panic!("a string literal's type is no `String` of two fields"),
         };
         constant[count_offset..count_offset + 8].copy_from_slice(&(bytes.len() as u64).to_le_bytes());
-        self.builder.constant(Type::layout(index), &constant, &[(start_offset, symbol)])
+        self.builder.constant(self.layouts[index as usize], &constant, &[(start_offset, symbol)])
     }
 }
 

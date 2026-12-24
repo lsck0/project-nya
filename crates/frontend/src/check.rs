@@ -80,7 +80,8 @@ pub use input::{
     instance_symbol,
 };
 pub(crate) use input::{
-    c_imports_clashing, function_input_build, function_input_lowered, name_last, shader_input_build, written_as,
+    c_imports_clashing, function_input_build, function_input_lowered, index_input_build, index_reaches_trap, name_last,
+    shader_input_build, written_as,
 };
 pub(crate) use names::{
     Found, MacroNames, alias_target_build, function_duplicated, macro_at_build, macro_names_build, scope_bound,

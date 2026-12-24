@@ -3,6 +3,9 @@
 //! class: a `load` of a place gives one, no later write reaches it, and a call, a `return` and a slot's `copy` take it.
 //! A place is a `ptr`, or such a value, whose bytes a `field` or a `load` reads where they are.
 //!
+//! A callee whose input stands in `FunctionInput::inlined` is lowered where it is called, `calls.rs`, so its traps have
+//! the site of the call.
+//!
 //! This file walks the body's rows; `lower/` lowers them, a file per item of P1a: `places.rs`, `calls.rs`, `control.rs`
 //! and `scalars.rs`; `program.rs` gathers a program's modules and `shader.rs` a `@shader` entry's functions. A row
 //! whose item has not landed reports not supported yet.
@@ -18,7 +21,8 @@ use harness::log::Level;
 use crate::codegen_spirv::{BLOCK_NONE, Region, RegionKind};
 use crate::ir::opcode::TrapKind;
 use crate::ir::{
-    Class, DataRelocation, FunctionBuilder, IrFunction, Module, SymbolIndex, SymbolKind, Symbols, Type, Value,
+    Class, CleanupScope, DataRelocation, FunctionBuilder, IrFunction, Module, SymbolIndex, SymbolKind, Symbols, Type,
+    Value,
 };
 
 mod calls;
@@ -161,25 +165,32 @@ fn function_lower_with_regions(
 ) -> LoweredFunction {
     let symbol = table.add(SymbolKind::Function, input.symbol.as_bytes());
     let _span = harness::probe!("lower", u64::from(symbol.0));
-    let parameters: Vec<Type> = input.parameters.iter().map(|&parameter| ir_type(parameter)).collect();
+    // Their types stand in the signature, which the builder takes first.
+    let mut layouts_known = BTreeMap::new();
+    let mut layouts_own: Vec<LayoutParts> = Vec::new();
+    let layout_add = |layout: &LayoutParts| {
+        layouts_own.push(layout.clone());
+        Type::layout(layouts_own.len() as u32 - 1)
+    };
+    let layouts = if input.inlined.is_empty() {
+        layouts_each(input, arithmetic, layout_add)
+    } else {
+        layouts_find(input, &mut layouts_known, layout_add)
+    };
+    let parameters: Vec<Type> = input.parameters.iter().map(|&parameter| ir_type(parameter, &layouts)).collect();
     // A parameter of `void` is no parameter of the lowered function, as its argument is none of the call.
     let passed: Vec<Type> = parameters.iter().copied().filter(|parameter| !parameter.is_void()).collect();
-    let mut builder = FunctionBuilder::new(symbol, &passed, ir_type(input.result));
-    for layout in &input.aggregates {
-        let mut parts: Vec<(u64, Type)> =
-            input.aggregate_parts(layout).iter().map(|&(offset, part)| (offset, ir_type(part))).collect();
-        // A shader has no plain bytes: a storage there says what it repeats, as `Words::shape_of` reads it.
-        if arithmetic == Arithmetic::Wrapping
-            && let Some(element) = input.storage_element(layout)
-        {
-            parts.push((0, ir_type(element)));
-        }
-        builder.layout_add(layout.size, layout.align, &parts);
+    let mut builder = FunctionBuilder::new(symbol, &passed, ir_type(input.result, &layouts));
+    for (size, align, parts) in &layouts_own {
+        builder.layout_add(*size, *align, parts);
     }
     let mut lowerer = Lowerer {
         input,
         table,
-        builder,
+        builder: &mut builder,
+        layouts,
+        layouts_known: &mut layouts_known,
+        inlined: None,
         locals: vec![Storage::Undefined; input.body.locals.len()],
         places: vec![None; input.body.places.len()],
         constant_symbols: BTreeMap::new(),
@@ -198,18 +209,65 @@ fn function_lower_with_regions(
     lowerer.body();
     harness::log!(Level::Debug, "lower.function", text = &input.symbol);
     harness::counter!("lower.expressions", input.body.expressions.len() as u64);
-    LoweredFunction { function: lowerer.builder.finish(), regions: lowerer.regions }
+    let regions = std::mem::take(&mut lowerer.regions);
+    LoweredFunction { function: builder.finish(), regions }
 }
 
-/// A shape's IR type: its class, or its aggregate's layout by its index in the input, which is its layout's index in
-/// the function.
-fn ir_type(shape: Shape) -> Type {
+/// An aggregate's size, its alignment and its parts, each its offset and type.
+type LayoutParts = (u64, u32, Vec<(u64, Type)>);
+
+/// The type `add` gives each of an input's aggregates, in their order. An aggregate stands after those it holds.
+fn layouts_each(input: &FunctionInput, arithmetic: Arithmetic, mut add: impl FnMut(&LayoutParts) -> Type) -> Vec<Type> {
+    let mut layouts = Vec::with_capacity(input.aggregates.len());
+    for layout in &input.aggregates {
+        let parts = input.aggregate_parts(layout).iter();
+        let mut parts: Vec<(u64, Type)> = parts.map(|&(offset, part)| (offset, ir_type(part, &layouts))).collect();
+        // A shader has no plain bytes: a storage there says what it repeats, as `Words::shape_of` reads it.
+        if arithmetic == Arithmetic::Wrapping
+            && let Some(element) = input.storage_element(layout)
+        {
+            parts.push((0, ir_type(element, &layouts)));
+        }
+        layouts.push(add(&(layout.size, layout.align, parts)));
+    }
+    layouts
+}
+
+/// `layouts_each` with the type of `known` for an aggregate laid out as one before it, which a function with a body in
+/// the place of a call has: a value keeps its type where it goes from that body into the one around it.
+fn layouts_find(
+    input: &FunctionInput,
+    known: &mut BTreeMap<LayoutParts, Type>,
+    mut add: impl FnMut(&LayoutParts) -> Type,
+) -> Vec<Type> {
+    layouts_each(input, Arithmetic::Checked, |layout| *known.entry(layout.clone()).or_insert_with(|| add(layout)))
+}
+
+/// The kind `meta.trap` names, of those that a program raises before its handler can report the others.
+fn trap_kind_of(kind: lang::TrapKind) -> TrapKind {
+    match kind {
+        lang::TrapKind::Bounds => TrapKind::Bounds,
+        lang::TrapKind::Overflow => TrapKind::Overflow,
+        lang::TrapKind::Shift => TrapKind::Shift,
+        lang::TrapKind::Division => TrapKind::Division,
+        lang::TrapKind::Tag => TrapKind::Tag,
+        lang::TrapKind::Limit => TrapKind::Limit,
+        lang::TrapKind::Unreachable => TrapKind::Unreachable,
+        lang::TrapKind::Uninitialized => TrapKind::Uninitialized,
+        lang::TrapKind::Stack => TrapKind::Stack,
+        // The kinds only `std` raises, with their handler's report.
+        _ => harness::not_supported("P7"),
+    }
+}
+
+/// A shape's IR type: its class, or its aggregate's, which `layouts` holds at its index in the input.
+fn ir_type(shape: Shape, layouts: &[Type]) -> Type {
     match shape {
         Shape::Void | Shape::Never => Type::VOID,
         Shape::Scalar(scalar) => Type::class(class_of(scalar)),
         Shape::Vector(lanes) => vectors::vector_type(lanes),
         Shape::Pointer => Type::class(Class::Pointer),
-        Shape::Aggregate(index) => Type::layout(index),
+        Shape::Aggregate(index) => layouts[index as usize],
     }
 }
 
@@ -222,10 +280,29 @@ enum Storage {
 }
 const _: () = assert!(size_of::<Storage>() == 8);
 
-struct Lowerer<'input, 'table> {
+/// A body lowered where it is called, R-121: what stands for its `return` and for its sites.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct InlinedCall {
+    /// The site of the call, that of every row of the body.
+    site: u32,
+    /// The value its last statement returned.
+    returned: Option<Value>,
+    /// Where its `return`s meet, `None` for a body whose one `return` is its last statement.
+    join: Option<control::Join>,
+    /// The scope of the innermost `defer` live around the call.
+    cleanup_scope: Option<CleanupScope>,
+}
+
+struct Lowerer<'input, 'function> {
     input: &'input FunctionInput,
-    table: &'table mut SymbolTable,
-    builder: FunctionBuilder,
+    table: &'function mut SymbolTable,
+    builder: &'function mut FunctionBuilder,
+    /// The type of each of the input's aggregates.
+    layouts: Vec<Type>,
+    /// The layouts the function has, those of the bodies in the place of their calls among them.
+    layouts_known: &'function mut BTreeMap<LayoutParts, Type>,
+    /// The call the body stands for, `None` for the function's own.
+    inlined: Option<InlinedCall>,
     /// Each local of the body.
     locals: Vec<Storage>,
     /// Each place's address once computed, so rows sharing a place evaluate its operands once.
@@ -258,6 +335,10 @@ struct OpenRegion {
 }
 
 impl Lowerer<'_, '_> {
+    fn ir_type(&self, shape: Shape) -> Type {
+        ir_type(shape, &self.layouts)
+    }
+
     /// Opens a region at the block being lowered. Only a shader's regions are kept, since no one reads a host
     /// function's.
     fn region_open(&mut self, kind: RegionKind) -> OpenRegion {
@@ -322,7 +403,7 @@ impl Lowerer<'_, '_> {
     fn value_before_conversion(&mut self, expression: u32) -> Option<Value> {
         let index = expression as usize;
         let shape = self.input.shapes[index];
-        let site = self.input.body.sites[index];
+        let site = self.inlined.map_or(self.input.body.sites[index], |call| call.site);
         let value = match self.input.body.expressions[index] {
             Expression::Error => panic!("an expression the checker refused reached the lowering"),
             Expression::Integer(bits) | Expression::Float(bits) => Some(self.number(shape, bits)),
@@ -333,7 +414,7 @@ impl Lowerer<'_, '_> {
             Expression::Struct { fields } => self.struct_make(shape, fields),
             Expression::Variant { index, payload } => self.variant_make(shape, index, payload),
             Expression::Function(callee) => self.function_value(callee),
-            Expression::Call { callee, arguments } => self.call(callee, arguments),
+            Expression::Call { callee, arguments } => self.call(callee, arguments, site),
             Expression::CallValue { callee, arguments } => self.call_value(shape, callee, arguments),
             Expression::Intrinsic { intrinsic, arguments } => self.intrinsic(intrinsic, arguments, site),
             Expression::Element { pointer, index } => self.element(expression, pointer, index),
@@ -364,24 +445,15 @@ impl Lowerer<'_, '_> {
 
     /// `meta.trap`, whose message is a string's bytes, R-121.
     fn trap(&mut self, kind: lang::TrapKind, start: u32, end: u32, site: u32) -> Option<Value> {
-        let kind = match kind {
-            lang::TrapKind::Bounds => TrapKind::Bounds,
-            lang::TrapKind::Overflow => TrapKind::Overflow,
-            lang::TrapKind::Shift => TrapKind::Shift,
-            lang::TrapKind::Division => TrapKind::Division,
-            lang::TrapKind::Tag => TrapKind::Tag,
-            lang::TrapKind::Limit => TrapKind::Limit,
-            lang::TrapKind::Unreachable => TrapKind::Unreachable,
-            lang::TrapKind::Uninitialized => TrapKind::Uninitialized,
-            lang::TrapKind::Stack => TrapKind::Stack,
-            // The kinds only `std` raises, with their handler's report.
-            _ => harness::not_supported("P7"),
-        };
-        let message = self.table.add(SymbolKind::Text, &self.input.body.text[start as usize..end as usize]);
+        let message = self.trap_message(start, end);
         let outer = self.builder.site_set(site);
-        self.builder.trap(kind, Some(message));
+        self.builder.trap(trap_kind_of(kind), Some(message));
         self.builder.site_set(outer);
         None
+    }
+
+    fn trap_message(&mut self, start: u32, end: u32) -> SymbolIndex {
+        self.table.add(SymbolKind::Text, &self.input.body.text[start as usize..end as usize])
     }
 
     /// The shape of the value an expression's place wants, after its conversion.

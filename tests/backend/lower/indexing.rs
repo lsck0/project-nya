@@ -2,25 +2,36 @@
 //! `bounds` trap, R-277, R-278, R-059.
 
 use harness::sim::{Random, Seed};
+use serde_json::Value;
 
-use super::{EXIT_TRAP, ProgramRun, assert_prints, program, source_run};
+use super::{EXIT_TRAP, ProgramRun, assert_prints, program, real_run, source_run};
+use crate::lines::line_of;
 
-const CORE: &str = include_str!("../../../std/core.nl");
+/// Asserts the program trapped out of bounds, R-121: at the line of `source` that holds `statement`, and there at the
+/// first `operator` from `after` on.
+fn assert_stops_at(run: &ProgramRun, source: &str, statement: &str, [after, operator]: [&str; 2]) {
+    assert_eq!(run.code, EXIT_TRAP, "{statement} ends the run: {}", run.stderr);
+    let line = line_of(source.as_bytes(), statement);
+    let held = source.lines().nth(line as usize - 1).expect("the statement's line exists");
+    let start = held.find(after).expect("the statement holds what stands before the operator");
+    let column = start + held[start..].find(operator).expect("the operator follows it") + 1;
+    let first = run.stderr.lines().next().unwrap_or_default();
+    assert_eq!(first, format!("trap: bounds at {}:{line}:{column}", run.path), "{statement}: {}", run.stderr);
+}
 
-/// Asserts the program printed `stdout`, then trapped out of bounds at a `meta.trap` of `std/core`: nothing after it ran.
-fn assert_stops(run: &ProgramRun, statement: &str, stdout: &str) {
-    assert_eq!(run.code, EXIT_TRAP, "an index out of bounds ends the run: {}", run.stderr);
+/// Asserts the program printed `stdout`, then trapped out of bounds at the first `[` of `statement`: nothing after it
+/// ran.
+fn assert_stops(run: &ProgramRun, source: &str, statement: &str, stdout: &str) {
+    assert_stops_at(run, source, statement, [statement, "["]);
     assert_eq!(run.stdout, stdout, "no line runs past the trap");
-    let place = run.stderr.lines().next().and_then(|first| first.strip_prefix("trap: bounds at "));
-    let (_, place) =
-        place.and_then(|place| place.split_once("std/core.nl:")).expect("the trap names its kind and place");
-    let line: usize = place.split(':').next().and_then(|line| line.parse().ok()).expect("a place has its line");
-    let held = CORE.lines().nth(line - 1).unwrap_or_default();
-    assert!(held.contains("meta.trap(.bounds"), "{statement}: {}", run.stderr);
+}
+
+fn main_source(declarations: &str, body: &str) -> String {
+    program(&format!("{declarations}const main := fn() {{\n{body}}};\n"))
 }
 
 fn main_run(name: &str, declarations: &str, body: &str) -> ProgramRun {
-    source_run(name, program(&format!("{declarations}const main := fn() {{\n{body}}};\n")).as_bytes())
+    source_run(name, main_source(declarations, body).as_bytes())
 }
 
 /// Copies an element, writes one through its pointer and by assignment, and sums the slice of structs before and
@@ -131,8 +142,94 @@ fn r278_an_index_or_slice_out_of_bounds_stops_the_program() {
              let wide: u128 = 18446744073709551616;\n    let before := write(1, \"before\\n\", 7);\n    {statement}\n    \
              let after := write(1, \"after\\n\", 6);\n"
         );
-        assert_stops(&main_run(&format!("indexing_trap_{name}"), "", &body), statement, "before\n");
+        let source = main_source("", &body);
+        assert_stops(&main_run(&format!("indexing_trap_{name}"), "", &body), &source, statement, "before\n");
     }
+}
+
+/// A trap of `std`'s index operators names the operation as written in the innermost frame outside `std`, R-121: the
+/// `[` of the index that failed, whichever of a line's, of a function's instance or of a template's operand it is, and
+/// a template's own word for an index it makes.
+#[test]
+fn r121_an_index_s_trap_names_the_user_s_bracket() {
+    let declarations = "const set := fn(values: Slice(*mut s32), index: s32) {
+    values[index] = 1;
+};
+
+const picked := fn(values: Slice(*$T), index: s32) -> T {
+    return values[index];
+};
+
+const taken := fn(values: Slice(*s32), start: s32) -> Slice(*s32) {
+    return values[start..];
+};
+
+const (twice _) := fn(value: s32) -> meta.Code { return quote { $value + $value }; };
+
+const (number_at _) := fn(index: s32) -> meta.Code { return quote { numbers()[$index] }; };
+
+const Bag := struct { size: s32; };
+
+const Bag.(_[_]) := fn(bag: *Bag, index: s32) -> *s32 {
+    switch index < bag.size { case true {} case false { meta.trap(.bounds, \"no such size\"); } }
+    return &bag.size;
+};
+
+";
+    let failing = [
+        ("array_read", "let gone := values[four];", "let gone := values[four];", ["values", "["]),
+        ("array_write", "values[four] = 1;", "values[four] = 1;", ["values", "["]),
+        ("slice_read", "let gone := view[four];", "let gone := view[four];", ["view", "["]),
+        ("slice_write", "set(values[..], four);", "values[index] = 1;", ["values", "["]),
+        ("slice_of_a_range", "let gone := taken(view, five);", "return values[start..];", ["values", "["]),
+        ("generic", "let gone := picked(view, four);", "return values[index];", ["values", "["]),
+        ("operand", "let gone := (twice values[four]);", "let gone := (twice", ["values", "["]),
+        ("template", "let gone := (number_at four);", "let gone := (number_at", ["number_at", "number_at"]),
+        ("second", "let gone := values[one] + values[four];", "let gone := values[one] +", ["+ values", "["]),
+        ("inner", "let gone := values[view[four]];", "let gone := values[view", ["view", "["]),
+        ("outer", "let gone := values[view[three]];", "let gone := values[view", ["values", "["]),
+        ("own_operator", "let gone := bag[four];", "switch index < bag.size", ["meta.trap", "meta.trap"]),
+    ];
+    for (name, statement, held, place) in failing {
+        let body = format!(
+            "    let mut values: s32[4] = numbers();\n    let one: s32 = 1;\n    let three: s32 = 3;\n    \
+             let four: s32 = 4;\n    let five: s32 = 5;\n    let bag := Bag.{{ size = 1 }};\n    \
+             let view: Slice(*s32) = values[..];\n    {statement}\n"
+        );
+        let source = main_source(declarations, &body);
+        let run = main_run(&format!("indexing_site_{name}"), declarations, &body);
+        assert_stops_at(&run, &source, held, place);
+        assert_eq!(run.stdout, "", "{name}: nothing is printed");
+    }
+}
+
+/// An index out of bounds names one place, R-121, whether the program meets it as it runs or a constant's evaluation
+/// does: the `[` of the program, though the trap stands in `std` in both.
+#[test]
+fn an_index_s_trap_names_one_place_at_run_time_and_in_a_constant() {
+    let declarations = "const at := fn(index: u64) -> s32 {
+    let values: s32[4] = .{ 1, 2, 3, 4 };
+    return values[index];
+};
+
+";
+    let source = main_source(declarations, "    let gone := at(4);\n");
+    let run = source_run("indexing_site_run", source.as_bytes());
+    assert_stops_at(&run, &source, "return values[index];", ["values", "["]);
+    let place = run.stderr.lines().next().and_then(|first| first.rsplit_once(".nl:")).expect("the trap has a place").1;
+
+    let constant = format!("{source}\nconst GONE := at(4);\n");
+    let (code, events) = real_run("check", "indexing_site_constant", constant.as_bytes());
+    assert_eq!(code, 1, "the constant has no value: {events:?}");
+    let spans = events.iter().filter(|event| event["event"] == "diagnostic");
+    let spans: Vec<&Value> =
+        spans.flat_map(|event| event["spans"].as_array().expect("a diagnostic has spans")).collect();
+    let primary: Vec<String> = spans
+        .iter()
+        .filter(|span| span["primary"] == true)
+        .map(|span| format!("{}:{}", span["line"], span["column"]))
+        .collect();
+    assert_eq!(primary, [place], "one error at the same `[`: {events:?}");
 }
 
 /// `..` is a type of its own without bounds: it slices the whole of an array and of a slice, an empty one too.
@@ -296,7 +393,8 @@ const past := fn() -> u64 {
     digit_print(9);
 ";
     let run = main_run("indexing_count_runs", declarations, body);
-    assert_stops(&run, "let traps := rows[past()].count;", "7432\n");
+    let source = main_source(declarations, body);
+    assert_stops(&run, &source, "let traps := rows[past()].count;", "7432\n");
     let body = "    let bag: Bag = .{};\n    digit_print(bag.size);\n    let ended := putchar(10);\n";
     assert_prints(&main_run("indexing_default_block", declarations, body), "1\n");
 }

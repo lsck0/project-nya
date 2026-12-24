@@ -936,14 +936,22 @@ const RangeFull.within := fn(range: RangeFull, count: u64) -> Span {
 pub const Array.(_[_]) := fn(array: *Array($T, $count), index: $I) -> *T
 requires T != b1 and I: Integer
 {
-    let values := Slice(*T).{ start = meta.storage_start(&array.items), count = count };
-    return &values[index];
+    let at := index.offset();
+    switch at < count {
+        case true {}
+        case false { meta.trap(.bounds, "index out of bounds"); }
+    }
+    return meta.element(meta.storage_start(&array.items), at);
 };
 pub const Array.(_[_]) := fn(array: *mut Array($T, $count), index: $I) -> *mut T
 requires T != b1 and I: Integer
 {
-    let values := Slice(*mut T).{ start = meta.storage_start(&mut array.items), count = count };
-    return &mut values[index];
+    let at := index.offset();
+    switch at < count {
+        case true {}
+        case false { meta.trap(.bounds, "index out of bounds"); }
+    }
+    return meta.element(meta.storage_start(&mut array.items), at);
 };
 pub const Array.(_[_]) := fn(array: *Array($T, $count), range: $R) -> Slice(*T)
 requires T != b1 and R: Slicing
