@@ -1,5 +1,5 @@
 //! Shaders on Mesa's software Vulkan device through SDL's GPU API, shared by `tests/backend/` and `tests/shaders.rs`
-//! through `#[path]`. SDL is the devenv's, the version whose sources `library/sdl/` pins, R-403, R-406.
+//! through `#[path]`. SDL is the devenv's, the version whose sources `vendor/sdl/` pins, R-403, R-406.
 
 use std::path::{Path, PathBuf};
 
