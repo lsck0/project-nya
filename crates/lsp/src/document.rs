@@ -47,10 +47,29 @@ impl Encoding {
     }
 }
 
-/// The byte each line starts at, the first line's 0 included.
+/// How many bytes of a line lie between two marks, or up to three more where a character stands across the last.
+const MARK_BYTES: u32 = 256;
+
+/// Where each line starts and, in a line longer than `MARK_BYTES`, marks to count from: a report asks for the position
+/// of each mistake on a line, and counting each from the line's start would cost the square of its length.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Lines {
+    /// The byte each line starts at, the first line's 0 included.
     starts: Vec<u32>,
+    marks: Vec<Mark>,
+}
+
+/// A place between two characters of a line and the UTF-16 units before it there. In UTF-8 those units are its bytes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Mark {
+    byte: u32,
+    utf16: u32,
+}
+
+/// The bytes of a line between two of its marks, or its ends, and the units of the line before them.
+struct Stretch {
+    bytes: std::ops::Range<u32>,
+    units: u32,
 }
 
 impl Lines {
@@ -61,7 +80,42 @@ impl Lines {
                 starts.push(offset(index + 1));
             }
         }
-        Self { starts }
+        let mut marks = Vec::new();
+        for (index, &start) in starts.iter().enumerate() {
+            let next = starts.get(index + 1).copied().unwrap_or(offset(text.len()));
+            if next - start > MARK_BYTES {
+                line_marks_add(text, start..next, &mut marks);
+            }
+        }
+        Self { starts, marks }
+    }
+
+    /// The last stretch of the bytes `line`, which start a line, whose first place is not past what is looked for.
+    fn stretch(&self, line: std::ops::Range<u32>, encoding: Encoding, is_past: impl Fn(&Stretch) -> bool) -> Stretch {
+        let first = self.marks.partition_point(|mark| mark.byte <= line.start);
+        let after = self.marks.partition_point(|mark| mark.byte < line.end);
+        let marks = &self.marks[first..after];
+        let from = |index: usize| {
+            let end = marks.get(index + 1).map_or(line.end, |mark| mark.byte);
+            let units = match encoding {
+                Encoding::Utf8 => marks[index].byte - line.start,
+                Encoding::Utf16 => marks[index].utf16,
+            };
+            Stretch { bytes: marks[index].byte..end, units }
+        };
+        let (mut low, mut high) = (0, marks.len());
+        while low < high {
+            let middle = low.midpoint(high);
+            if is_past(&from(middle)) {
+                high = middle;
+            } else {
+                low = middle + 1;
+            }
+        }
+        match low.checked_sub(1) {
+            Some(index) => from(index),
+            None => Stretch { bytes: line.start..marks.first().map_or(line.end, |mark| mark.byte), units: 0 },
+        }
     }
 
     /// The bytes of `line` without its end, empty at the text's end for a line past the last.
@@ -80,10 +134,11 @@ impl Lines {
     pub fn position(&self, text: &[u8], at: u32, encoding: Encoding) -> Position {
         let at = at.min(offset(text.len()));
         let line = self.starts.partition_point(|&start| start <= at).saturating_sub(1);
-        let mut units = 0;
-        let mut byte = self.starts[line];
-        let next = self.starts.get(line + 1).map_or(text.len(), |&start| start as usize);
-        for chunk in text[byte as usize..next].utf8_chunks() {
+        let next = self.starts.get(line + 1).copied().unwrap_or(offset(text.len()));
+        let stretch = self.stretch(self.starts[line]..next, encoding, |stretch| stretch.bytes.start > at);
+        let mut units = stretch.units;
+        let mut byte = stretch.bytes.start;
+        for chunk in text[byte as usize..stretch.bytes.end as usize].utf8_chunks() {
             for character in chunk.valid().chars() {
                 byte += character.len_utf8() as u32;
                 if byte > at {
@@ -104,9 +159,10 @@ impl Lines {
     /// The byte offset of a position: one past its line's end is the line's end, one inside a character its start.
     pub fn offset(&self, text: &[u8], position: Position, encoding: Encoding) -> u32 {
         let content = self.content(text, position.line);
-        let mut left = position.character;
-        let mut byte = content.start;
-        for chunk in text[content.start as usize..content.end as usize].utf8_chunks() {
+        let stretch = self.stretch(content, encoding, |stretch| stretch.units > position.character);
+        let mut left = position.character - stretch.units;
+        let mut byte = stretch.bytes.start;
+        for chunk in text[byte as usize..stretch.bytes.end as usize].utf8_chunks() {
             for character in chunk.valid().chars() {
                 let units = encoding.units(character);
                 if units > left {
@@ -130,6 +186,29 @@ impl Lines {
     pub fn bytes(&self, text: &[u8], range: Range, encoding: Encoding) -> [u32; 2] {
         let start = self.offset(text, range.start, encoding);
         [start, self.offset(text, range.end, encoding).max(start)]
+    }
+}
+
+/// Adds a mark at the first place between two characters after every `MARK_BYTES` bytes of a line, none at its end,
+/// which is where the next line starts.
+fn line_marks_add(text: &[u8], line: std::ops::Range<u32>, marks: &mut Vec<Mark>) {
+    let mut place = Mark { byte: line.start, utf16: 0 };
+    let mut due = line.start + MARK_BYTES;
+    let mut step_over = |bytes: usize, units: u32| {
+        place.byte += offset(bytes);
+        place.utf16 += units;
+        if place.byte >= due && place.byte < line.end {
+            marks.push(place);
+            due = place.byte + MARK_BYTES;
+        }
+    };
+    for chunk in text[line.start as usize..line.end as usize].utf8_chunks() {
+        for character in chunk.valid().chars() {
+            step_over(character.len_utf8(), Encoding::Utf16.units(character));
+        }
+        if !chunk.invalid().is_empty() {
+            step_over(chunk.invalid().len(), offset(chunk.invalid().len()));
+        }
     }
 }
 
@@ -300,7 +379,7 @@ pub fn path_uri(path: &Path) -> Option<Uri> {
 
 #[cfg(test)]
 mod tests {
-    use harness::sim::{Faults, Platform};
+    use harness::sim::{Faults, Platform, Random};
 
     use super::*;
 
@@ -330,6 +409,72 @@ mod tests {
             }
         }
         assert_eq!(lines.starts, [0, 13, 19, 28, 29]);
+    }
+
+    /// A line of `count` pieces: characters of one to four bytes and bytes that are no UTF-8, whole or cut short.
+    fn long_line(random: &mut Random, count: usize) -> Vec<u8> {
+        let pieces: [&[u8]; 8] =
+            [b"a", "ä".as_bytes(), "€".as_bytes(), "𝄞".as_bytes(), b"\xff", b"\xe2\x82", b"\xf0\x9d\x84", b"\x80"];
+        (0..count).flat_map(|_| pieces[random.below(pieces.len() as u64) as usize]).copied().collect()
+    }
+
+    /// The same text without its marks counts every place from its line's start.
+    fn marks_change_nothing(text: &[u8]) {
+        let lines = Lines::new(text);
+        let unmarked = Lines { marks: Vec::new(), ..lines.clone() };
+        let length = offset(text.len());
+        let past_the_last = Position::new(offset(lines.starts.len()), 0);
+        for encoding in ENCODINGS {
+            for at in 0..=length + 1 {
+                let position = unmarked.position(text, at, encoding);
+                assert_eq!(lines.position(text, at, encoding), position, "byte {at} of {length} {encoding:?}");
+                for place in [position, Position::new(position.line, at), past_the_last] {
+                    let expected = unmarked.offset(text, place, encoding);
+                    assert_eq!(lines.offset(text, place, encoding), expected, "{place:?} of {length} {encoding:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn marks_change_no_position_and_no_offset() {
+        let mut random = Random::from_seed(Seed(7));
+        for (count, end) in [(200, "\n"), (600, "\r\n"), (900, ""), (300, "\r"), (257, "\n\n")] {
+            let text = [&b"short\n"[..], &long_line(&mut random, count), end.as_bytes(), &long_line(&mut random, 400)];
+            marks_change_nothing(&text.concat());
+        }
+    }
+
+    /// A line may end where its next mark would stand, which is also where the next line starts.
+    #[test]
+    fn marks_change_nothing_where_a_line_ends_on_one() {
+        for length in [255, 256, 257, 511, 512, 513, 768] {
+            for end in ["", "\n", "\r\n"] {
+                for after in ["", "\n", "next", "\nnext\n"] {
+                    let line = "a".repeat(length - end.len());
+                    marks_change_nothing([&line, end, after].concat().as_bytes());
+                }
+            }
+        }
+    }
+
+    /// `position` and `offset` read one stretch for a place, so what a report reads grows with its mistakes and not with
+    /// their square.
+    #[test]
+    fn a_place_on_a_long_line_is_counted_from_a_mark_beside_it() {
+        let text = long_line(&mut Random::from_seed(Seed(3)), 8_000);
+        let lines = Lines::new(&text);
+        for at in 0..offset(text.len()) {
+            for encoding in ENCODINGS {
+                let line = 0..offset(text.len());
+                let by_byte = lines.stretch(line.clone(), encoding, |stretch| stretch.bytes.start > at);
+                let by_units = lines.stretch(line, encoding, |stretch| stretch.units > at);
+                for stretch in [by_byte, by_units] {
+                    assert!(stretch.bytes.len() < MARK_BYTES as usize + 4, "{at}: {:?}", stretch.bytes);
+                }
+            }
+        }
+        assert!(Lines::new(&[b'a'; MARK_BYTES as usize]).marks.is_empty(), "a short line has none");
     }
 
     #[test]
