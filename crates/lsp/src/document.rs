@@ -218,7 +218,14 @@ impl FileSystem for Overlay {
     }
 
     fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
-        self.inner.canonicalize(path)
+        let error = match self.inner.canonicalize(path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound && self.exists(path) => error,
+            answer => return answer,
+        };
+        // A document not saved yet, or a directory that only such ones lie in, stands where its directory does.
+        let Some(directory) = path.parent() else { return Err(error) };
+        let Some(name) = path.file_name() else { return Err(error) };
+        Ok(self.canonicalize(directory)?.join(name))
     }
 
     fn is_symlink(&self, path: &Path) -> bool {

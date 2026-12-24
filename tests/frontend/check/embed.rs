@@ -167,6 +167,7 @@ fn a_file_outside_the_caller_s_repository_is_not_embedded() {
         let [diagnostic] = found.as_slice() else { panic!("{path} is one error: {found:?}") };
         assert_eq!(diagnostic.code, code, "{path}");
         assert!(diagnostic.message.contains(named), "{path}: {}", diagnostic.message);
+        assert!(!diagnostic.message.contains("R-"), "no message names a requirement: {}", diagnostic.message);
         assert_eq!(bytes_of_constant(&loaded.database, "/project/main.nl", "INSIDE"), b"inside");
     }
 }

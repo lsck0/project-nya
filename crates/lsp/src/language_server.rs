@@ -1535,11 +1535,11 @@ fn imports_unfiled(database: &Database) -> BTreeSet<ImportPath> {
 }
 
 /// Moves the loader's diagnostics of `file`'s imports to where the edit left them; false when the file no longer names
-/// the same imports in the same order.
+/// the same imports and the same files to embed, R-105, in the same order.
 fn imports_move(loaded: &mut Loaded, file: SourceFile, before: &FileHead) -> bool {
     let after = loaded.database.file_head(file);
     let before_paths = before.imports.iter().map(|(path, _)| path);
-    if !before_paths.eq(after.imports.iter().map(|(path, _)| path)) {
+    if !before_paths.eq(after.imports.iter().map(|(path, _)| path)) || before.embeds != after.embeds {
         return false;
     }
     let mut diagnostics = loaded.import_diagnostics.iter_mut().filter(|(importer, _)| *importer == file);
@@ -2483,6 +2483,36 @@ mod tests {
         let other: Vec<(Option<i64>, bool)> =
             of(OTHER).iter().map(|(_, version, found)| (*version, found.is_empty())).collect();
         assert_eq!(other, [(Some(1), false), (None, true)], "a file no program holds is cleared: {shown:?}");
+    }
+
+    /// An edit that changes nothing but the path of an embed reads the file it names now, R-105, also in a document
+    /// that was never saved.
+    #[test]
+    fn an_edited_embed_reads_its_new_file() {
+        let core = include_str!("../../../std/core.nl");
+        let meta = include_str!("../../../std/meta.nl");
+        let file = "scope file;\n\n@intrinsic(\"file.embed\")\npub const embed := fn(path: String) -> Slice(*u8);\n";
+        let platform = platform(&[
+            ("/toolchain/std/core.nl", core),
+            ("/toolchain/std/meta.nl", meta),
+            ("/toolchain/std/file.nl", file),
+            ("/project/a.txt", "a"),
+            ("/project/b.txt", "b"),
+        ]);
+        let embedding = |path: &str| {
+            format!("scope main;\n\nconst file := scope \"std/file\";\n\npub const HELD := file.embed(\"{path}\");\n")
+        };
+        let edits = vec![
+            open(MAIN, &embedding("a.txt")),
+            replace(MAIN, 2, &embedding("missing.txt")),
+            replace(MAIN, 3, &embedding("b.txt")),
+        ];
+        let (_, sent) = simulated(&platform, vec![initialize(json!({})), edits, end()]);
+        let shown = publishes(&sent);
+        let main: Vec<&Vec<String>> = shown.iter().filter(|(uri, ..)| uri == MAIN).map(|(.., found)| found).collect();
+        let [first, second, third] = main[..] else { panic!("one publish for each text: {shown:?}") };
+        assert_eq!((first.len(), third.len()), (0, 0), "{shown:?}");
+        assert!(matches!(&second[..], [message] if message.starts_with("`missing.txt` does not read")), "{shown:?}");
     }
 
     /// A server that is handed one message at a time and runs its jobs to their end.

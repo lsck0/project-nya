@@ -23,13 +23,13 @@ impl BodyChecker<'_> {
         let byte_pointer = Type::scalar(Scalar::U8).pointer_to(self.db, false);
         let Some(slice) = self.byte_slice(byte_pointer, path_node) else { return self.error_expression() };
         if Path::new(&path).is_absolute() {
-            let message = format!("`{path}` is absolute, and a file is embedded by its path from this file, R-105");
+            let message = format!("`{path}` is absolute, and a file is embedded by its path from this file");
             return self.embed_refuse(Code::ImportUnresolved, message, path_node);
         }
 
         let calling = self.call_written_in(call).file(self.db).path(self.db);
         let Some(embedded) = queries::embedded_file(self.db, &embed_key(calling, &path)) else {
-            // `embed` under another name, which the loader does not look for.
+            // `embed` under another name or in an outlined file, which the loader does not look for.
             harness::not_supported("P5");
         };
         match embedded.content(self.db) {
@@ -47,7 +47,7 @@ impl BodyChecker<'_> {
             }
             EmbedContent::Outside(reached) => {
                 let reached = reached.display();
-                let message = format!("`{path}` is `{reached}`, which this file's repository does not own, R-105");
+                let message = format!("`{path}` is `{reached}`, which this file's repository does not own");
                 self.embed_refuse(Code::ImportUnresolved, message, path_node)
             }
             EmbedContent::Failed(error) => {
