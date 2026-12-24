@@ -241,7 +241,7 @@ tests = [
     { test = "tests/backend/lower.rs::r032_sum_wrap_wraps_where_the_checked_loop_traps", phase = "P3" },
     { test = "tests/frontend/interpret.rs::r032_overflow_in_compile_time_code_is_a_compile_error_naming_overflow", phase = "P3" },
     { test = "tests/frontend/interpret.rs::r032_a_compile_time_vector_overflow_names_the_first_overflowing_lane", phase = "P3" },
-    { test = "tests/backend/lower.rs::r032_checked_math_returns_overflow_and_propagates", phase = "P6" },
+    { test = "tests/backend/lower.rs::r032_checked_math_returns_overflow_and_propagates", phase = "P5" },
     { test = "tests/backend/lower.rs::r032_a_vector_overflow_trap_names_the_first_overflowing_lane", phase = "P7" },
     { test = "tests/checklist.rs::r032_runtime_release_fails_a_checked_sum_slower_than_1_5x_its_sum_wrap_twin", phase = "P3" },
 ]
@@ -501,7 +501,7 @@ tests = [
 tests = [
     { test = "tests/frontend/constant.rs::r070_every_const_evaluates_at_compile_time", phase = "P3" },
     { test = "tests/frontend/constant.rs::r070_run_directive_does_not_exist", phase = "P3" },
-    { test = "tests/frontend/constant.rs::r070_arena_copy_in_constant_becomes_read_only_data", phase = "P3" },
+    { test = "tests/frontend/constant.rs::r070_arena_copy_in_constant_becomes_read_only_data", phase = "P5" },
     { test = "tests/checklist.rs::r070_compile_time_execution_runs_the_nyangine_corpus_within_its_item_budgets", phase = "P3" },
 ]
 
@@ -740,16 +740,16 @@ tests = [
     { test = "tests/cli/commands.rs::r107_text_views_at_run_time", phase = "P3" },
     { test = "tests/cli/commands.rs::r107_string_slice_off_a_character_boundary_traps_with_bounds", phase = "P3" },
     { test = "tests/frontend/check.rs::r107_string_slices_by_byte_range_and_has_no_integer_index", phase = "P3" },
-    { test = "tests/cli/commands.rs::r107_from_utf8_and_from_c_validate_at_run_time", phase = "P3" },
-    { test = "tests/cli/commands.rs::r107_text_cut_splits_at_the_first_separator", phase = "P3" },
-    { test = "tests/cli/commands.rs::r107_text_buffer_copy_lossy_and_c_string_write_into_an_arena", phase = "P3" },
+    { test = "tests/cli/commands.rs::r107_from_utf8_and_from_c_validate_at_run_time", phase = "P5" },
+    { test = "tests/cli/commands.rs::r107_text_cut_splits_at_the_first_separator", phase = "P6" },
+    { test = "tests/cli/commands.rs::r107_text_buffer_copy_lossy_and_c_string_write_into_an_arena", phase = "P5" },
 ]
 
 [R-108]
 tests = [
     { test = "tests/cli/commands.rs::r108_char_walk_skips_surrogates_and_from_checks_the_scalar_range", phase = "P3" },
     { test = "tests/frontend/check.rs::r108_char_compares_converts_and_has_no_arithmetic", phase = "P3" },
-    { test = "tests/frontend/check.rs::r108_char_attaches_hash", phase = "P3" },
+    { test = "tests/frontend/check.rs::r108_char_attaches_hash", phase = "P6" },
 ]
 
 [R-109]
@@ -762,7 +762,7 @@ tests = [
 tests = [
     { test = "tests/cli/commands.rs::r110_strings_compare_by_bytes_pointers_by_pointee_and_nan_unequal", phase = "P3" },
     { test = "tests/frontend/check.rs::r110_equality_over_strings_pointers_and_floats_and_none_over_slices", phase = "P3" },
-    { test = "tests/frontend/check.rs::r110_string_attaches_hash", phase = "P3" },
+    { test = "tests/frontend/check.rs::r110_string_attaches_hash", phase = "P6" },
 ]
 
 [R-111]
@@ -774,7 +774,7 @@ tests = [
 
 [R-112]
 tests = [
-    { test = "tests/cli/commands.rs::r112_join_writes_the_parts_into_an_arena", phase = "P3" },
+    { test = "tests/cli/commands.rs::r112_join_writes_the_parts_into_an_arena", phase = "P5" },
     { test = "tests/frontend/check.rs::r112_strings_have_no_concatenation_operator_and_join_into_an_arena", phase = "P3" },
 ]
 
@@ -983,7 +983,7 @@ tests = [
 
 [R-191]
 tests = [
-    { test = "tests/fuzz/port.rs::r191_random_nyangine_probe_equals_c_twin_for_100_seeds", phase = "P1b" },
+    { test = "tests/fuzz/port.rs::r191_random_nyangine_probe_equals_c_twin_for_100_seeds", phase = "P5" },
     { test = "tests/fuzz/oracle.rs::r191_oracle_runs_every_port_probe_naming_its_c_commit", phase = "P3" },
     { test = "tests/fuzz/oracle.rs::r191_arena_and_pool_probe_equals_its_c_twin_for_100_seeds", phase = "P3" },
     { test = "tests/fuzz/oracle.rs::r191_moved_c_head_leaves_the_oracle_green", phase = "P3" },
@@ -1227,7 +1227,7 @@ tests = [
 [R-232]
 tests = [
     { test = "tests/frontend/layout.rs::r232_align_on_a_type_and_a_field_sets_its_alignment", phase = "P3" },
-    { test = "tests/frontend/layout.rs::r232_arenas_honour_align_on_a_type", phase = "P3" },
+    { test = "tests/frontend/layout.rs::r232_arenas_honour_align_on_a_type", phase = "P5" },
     { test = "tests/frontend/check.rs::r232_build_target_is_arch_os_and_features", phase = "P5" },
 ]
 
@@ -1840,16 +1840,16 @@ tests = [
 
 [R-328]
 tests = [
-    { test = "tests/frontend/interpret.rs::r328_interpreter_traps_reading_an_unwritten_push_uninitialized_slot", phase = "P3" },
-    { test = "tests/backend/lower.rs::r328_arena_push_is_filled_with_the_default", phase = "P3" },
-    { test = "tests/backend/lower.rs::r328_push_uninitialized_bytes_are_0xaa_in_debug", phase = "P3" },
+    { test = "tests/frontend/interpret.rs::r328_interpreter_traps_reading_an_unwritten_push_uninitialized_slot", phase = "P5" },
+    { test = "tests/backend/lower.rs::r328_arena_push_is_filled_with_the_default", phase = "P5" },
+    { test = "tests/backend/lower.rs::r328_push_uninitialized_bytes_are_0xaa_in_debug", phase = "P5" },
 ]
 
 [R-329]
 tests = [
     { test = "tests/backend/lower.rs::r329_c_bool_of_2_traps_with_tag_in_every_build", phase = "P3" },
     { test = "tests/backend/lower.rs::r329_closed_enum_union_tag_char_and_niche_from_c_trap_with_tag_in_every_build", phase = "P3" },
-    { test = "tests/backend/lower.rs::r329_unwritten_push_uninitialized_b8_traps_with_tag_at_its_first_read_in_debug", phase = "P3" },
+    { test = "tests/backend/lower.rs::r329_unwritten_push_uninitialized_b8_traps_with_tag_at_its_first_read_in_debug", phase = "P5" },
     { test = "tests/backend/lower.rs::r329_loads_of_values_from_c_carry_no_range_metadata", phase = "P3" },
 ]
 

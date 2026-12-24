@@ -9411,6 +9411,21 @@ coordinates the work, was decided by an agent. Requirement ids point to where th
     (three phase placements reversed for one file).
   - The last spike of P3, `first_light` on `wasm64-web` in two browsers, is a gate test, with the browsers pinned in the
     devenv. Rejected: a dated measurement (an exit criterion passes or fails).
+  - The gate tests of the moved clauses, by the agent under the first answer, move with them, each hash as it was. To
+    P5: `r032_checked_math_returns_overflow_and_propagates`, `r191_random_nyangine_probe_equals_c_twin_for_100_seeds`,
+    `r070_arena_copy_in_constant_becomes_read_only_data`, `r107_from_utf8_and_from_c_validate_at_run_time`,
+    `r107_text_buffer_copy_lossy_and_c_string_write_into_an_arena`, `r112_join_writes_the_parts_into_an_arena`,
+    `r232_arenas_honour_align_on_a_type`, `r328_interpreter_traps_reading_an_unwritten_push_uninitialized_slot`,
+    `r328_arena_push_is_filled_with_the_default`, `r328_push_uninitialized_bytes_are_0xaa_in_debug`,
+    `r329_unwritten_push_uninitialized_b8_traps_with_tag_at_its_first_read_in_debug`. To P6:
+    `r107_text_cut_splits_at_the_first_separator`, `r108_char_attaches_hash`, `r110_string_attaches_hash`. A test that
+    holds a clause of each phase keeps its own until it is split:
+    `r112_strings_have_no_concatenation_operator_and_join_into_an_arena`, whose missing `+` is P3's and whose
+    `text.join` is P5's, and `r335_semantics_fixtures_cover_the_closed_list_and_each_traps_with_its_kind`,
+    `r349_reference_mode_traps_on_every_illegal_behaviour_fixture` and
+    `r349_reference_mode_runs_each_fixtures_legal_twin_to_its_value`, whose fixtures over an arena are P5's. The other
+    tests of R-110 stay at P3, since none compares through an induced `==`. Rejected: the split in this change (a new
+    body is a new gate test).
 - 2026-12-24, the language, twelve answers, decided by the designer, who took the recommended answer to each question
   put to him, "take all 36 as recommended":
   - A `scope` parameter is written `s: scope`, and `$s: scope` is an error as `$T: type` is, since both are known at
