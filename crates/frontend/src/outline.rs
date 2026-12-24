@@ -3,7 +3,7 @@
 //! `std/` costs its bytes alone, COMPILER_SPEC, Salsa. A file whose shape the pass does not know has no outline and is
 //! parsed whole; a declaration whose inside does not parse says so where it is first read.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
 use crate::database::DeclarationKind;
 use crate::summary::EMBED_NAME;
@@ -59,7 +59,8 @@ pub struct Outline {
     pub embeds: Vec<[u32; 2]>,
     /// The entries with a `@lang` mark.
     pub marked: Vec<u32>,
-    /// The operators whose heads say what a symbol folds as: one for each symbol under one mark, whatever its owner.
+    /// The operators whose heads say what a symbol folds as, whatever their owner: the first of each symbol and each one
+    /// under another mark than the one before it. One without a mark says nothing more after another of its symbol.
     pub heads: Vec<u32>,
     /// The constants that call `precedence_groups`.
     pub groups: Vec<u32>,
@@ -181,8 +182,8 @@ struct Pass<'source> {
     position: usize,
     marks: Vec<Marks>,
     outline: Outline,
-    /// The hashes of the heads `Outline::heads` holds.
-    heads_known: BTreeSet<u64>,
+    /// The mark of the last head in `Outline::heads` of each symbol, by the symbol's key.
+    head_groups: BTreeMap<u64, &'source [u8]>,
     /// Where the last comment ends.
     comment_end: usize,
 }
@@ -222,7 +223,7 @@ pub fn outline_read(source: &[u8]) -> Option<Outline> {
     // A declaration of `std/` takes about 140 bytes, its documentation among them.
     let outline = Outline { entries: Vec::with_capacity(source.len() / 128 + 1), ..Outline::default() };
     let mut pass =
-        Pass { source, position: 0, marks: marks_read(source), outline, heads_known: BTreeSet::new(), comment_end: 0 };
+        Pass { source, position: 0, marks: marks_read(source), outline, head_groups: BTreeMap::new(), comment_end: 0 };
     pass.scope_line()?;
     while pass.trivia_skip() {
         pass.declaration()?;
@@ -603,8 +604,11 @@ impl<'source> Pass<'source> {
             self.outline.marked.push(index);
         }
         if head.operator {
-            let symbol = self.text([head.owner_end, head.name[1]]);
-            if self.heads_known.insert(name_key([symbol, self.text(head.group)])) {
+            let symbol = name_key([self.text([head.owner_end, head.name[1]])]);
+            let group = self.text(head.group);
+            let known = self.head_groups.get(&symbol);
+            if known.is_none_or(|&known| !group.is_empty() && group != known) {
+                self.head_groups.insert(symbol, group);
                 self.outline.heads.push(index);
             }
         }
@@ -651,6 +655,18 @@ mod tests {
         }
         assert_eq!(outline.named(name_key([b"absent".as_slice()])).count(), 0);
         assert_eq!(outline.groups.len(), 1, "one constant calls precedence_groups");
+    }
+
+    #[test]
+    fn an_operator_is_a_head_where_its_symbol_or_the_mark_of_it_is_new() {
+        let source = "scope a;\nconst A.(_ + _): fn();\n@precedence(.add) const B.(_ + _): fn();\n\
+                      const C.(_ + _): fn();\n@precedence(.shift) const D.(_ + _): fn();\nconst E.(+_): fn();";
+        let outline = outline_read(source.as_bytes()).expect("the file has an outline");
+        let owner = |&head: &u32| {
+            let entry = &outline.entries[head as usize];
+            &source[entry.name[0] as usize..entry.owner_end as usize]
+        };
+        assert_eq!(outline.heads.iter().map(owner).collect::<Vec<_>>(), ["A", "B", "D", "E"]);
     }
 
     #[test]

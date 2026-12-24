@@ -638,9 +638,10 @@ fn is_outlined_or_phase(db: &dyn salsa::Database, file: SourceFile) -> Kept<bool
 fn outline_keys_or_phase(db: &dyn salsa::Database, file: SourceFile) -> Kept<Option<Vec<u64>>> {
     let _span = harness::probe!("outline_keys");
     answer_or_phase(|| {
-        let mut keys: Vec<u64> = file_outline(db, file)?.entries.iter().map(|entry| entry.key).collect();
+        let outline = file_outline(db, file)?;
+        let first_of_each_name = outline.entries.iter().filter(|entry| entry.ordinal == 0);
+        let mut keys: Vec<u64> = first_of_each_name.map(|entry| entry.key).collect();
         keys.sort_unstable();
-        keys.dedup();
         Some(keys)
     })
 }
