@@ -56,50 +56,56 @@ fn integer_operands_one_widening_into_the_other_wait_for_the_join() {
     assert_eq!(diagnostics[0]["message"], "no operator `+` takes `u8` and `s8`");
 }
 
+/// An operator over untyped operands folds exactly, R-261, into the type its place wants, and errs only where the
+/// result does not fit.
 #[test]
-fn operators_over_untyped_operands_alone_wait_for_their_folding() {
+fn operators_over_untyped_operands_alone_fold_into_the_type_wanted() {
     let platform = platform_with_std(Seed(0));
-    for (statement, phase) in [
-        ("let x: u8 = 2 + 3;", "P2"),
-        ("let x: u64 = (2 + 3) * 4;", "P2"),
-        ("let x := 2147483647 + 1;", "P2"),
-        ("let x: u8 = N + 1;", "P2"),
-        ("let x := 2 + 3 + value;", "P2"),
-        ("let x := value + (2 + 3);", "P2"),
-        ("g(2 + 3);", "P2"),
-        ("let x: u64 = 1 + 2 + 5000000000;", "P2"),
-        ("let x: u64 = (1 + 2) * 5000000000;", "P2"),
-        ("let x: u64 = 5000000000 * (1 + 2);", "P2"),
-        ("let x: u64 = 1 + 2 + LARGE;", "P2"),
-        ("let x := u64.(1 + 2); let y := x + 5000000000;", "P2"),
-        ("let x: u64 = 400000000000000000000000000000000000000 / 400000000000000000000000000000000000000;", "P2"),
-        ("let x: u64 = 1 + 2 + 400000000000000000000000000000000000000;", "P2"),
-        ("let x: f64 = 400000000000000000000000000000000000000 + 1.5;", "P3"),
-        ("let x: f64 = 1.5 + 2.5;", "P3"),
-        ("let x: f64 = 7 / (-2.0);", "P3"),
+    for (statement, codes) in [
+        ("let x: u8 = 2 + 3;", &[][..]),
+        ("let x: u64 = (2 + 3) * 4;", &[]),
+        ("let x := 2147483647 + 1;", &["N0010"]),
+        ("let x: u8 = N + 1;", &[]),
+        ("let x := 2 + 3 + value;", &[]),
+        ("let x := value + (2 + 3);", &[]),
+        ("g(2 + 3);", &[]),
+        ("let x: u64 = 1 + 2 + 5000000000;", &[]),
+        ("let x: u64 = (1 + 2) * 5000000000;", &[]),
+        ("let x: u64 = 5000000000 * (1 + 2);", &[]),
+        ("let x: u64 = 1 + 2 + LARGE;", &[]),
+        ("let x := u64.(1 + 2); let y := x + 5000000000;", &[]),
+        ("let x: u64 = 400000000000000000000000000000000000000 / 400000000000000000000000000000000000000;", &[]),
+        ("let x: u64 = 1 + 2 + 400000000000000000000000000000000000000;", &["N0010"]),
+        ("let x: f64 = 400000000000000000000000000000000000000 + 1.5;", &[]),
+        ("let x: f64 = 1.5 + 2.5;", &[]),
+        ("let x: f64 = 7 / (-2.0);", &[]),
     ] {
         let source = format!(
             "scope main;\n\nconst N := 5;\nconst LARGE := 5000000000;\n\nconst g := fn(value: u8) {{}};\n\n\
              const f := fn(value: u8) {{\n    {statement}\n}};\n"
         );
-        let (code, errors) = check_error_text(&platform, source.as_bytes());
-        assert_eq!((code, errors), (2, format!("nya check: not supported yet: {phase}\n")), "R-261: {statement}");
+        let (_, code, diagnostics) = check_run(&platform, source.as_bytes());
+        let found: Vec<String> = codes_and_lines(&diagnostics).into_iter().map(|(code, _)| code).collect();
+        assert_eq!(
+            (code, found),
+            (u8::from(!codes.is_empty()), codes.iter().map(|&code| code.to_owned()).collect()),
+            "{statement}"
+        );
     }
-    for (parameter, value, phase) in [("s32", "1 + 2", "P2"), ("f64", "1.5 + 2.5", "P3")] {
+    for (parameter, value) in [("s32", "1 + 2"), ("f64", "1.5 + 2.5")] {
         let source = format!(
             "scope main;\n\n@c_import const exit: fn(code: {parameter}) -> noreturn;\n\n\
              const f := fn() -> s32 {{\n    exit({value});\n}};\n"
         );
         let (code, errors) = check_error_text(&platform, source.as_bytes());
-        let expected = (2, format!("nya check: not supported yet: {phase}\n"));
-        assert_eq!((code, errors), expected, "`exit` ends the path whatever it is given");
+        assert_eq!((code, errors.as_str()), (0, ""), "`exit` ends the path whatever it is given");
     }
     let mixed = b"scope main;\n\n@c_import const exit: fn(code: s32) -> noreturn;\n\
                   const e := fn(a: s32, b: u8) -> noreturn {\n    exit(a);\n};\n\
                   const e := fn(a: s32, b: u16) -> s32 {\n    return a;\n};\n\
                   const f := fn(b: u8) -> s32 {\n    e(1 + 2, b);\n};\n";
     let (code, errors) = check_error_text(&platform, mixed);
-    assert_eq!((code, errors.as_str()), (2, "nya check: not supported yet: P2\n"), "the overload may be `noreturn`'s");
+    assert_eq!((code, errors.as_str()), (0, ""), "the overload chosen by `b` is `noreturn`'s");
 }
 
 /// A value that waits for a later phase never hides an error of the program, R-380, in its body or in another file.

@@ -64,11 +64,12 @@ fn a_dump_passes_over_a_form_of_a_later_phase_beside_an_error() {
 /// A body holding a value a later phase brings is dumped with that phase before the program is refused.
 #[test]
 fn check_dump_names_the_phase_a_body_waits_for() {
-    let source = b"scope main;\n\nconst f := fn() {\n    let x := 1 + 2;\n};\n";
+    let source = b"scope main;\n\nconst same := fn(x: u32) -> u32 {\n    return x;\n};\n\n\
+                   const f := fn() {\n    let x := 3 |> same;\n};\n";
     let platform = platform_with_std(Seed(0));
     let (_, code, events) = check_events(&platform, source, &["-compiler_dump", "check"]);
     let f = events.iter().find(|event| event["path"] == SOURCE_PATH && event["name"] == "f").expect("`f` is dumped");
-    assert_eq!((code, &f["waits_for"]), (2, &"P2".into()));
+    assert_eq!((code, &f["waits_for"]), (2, &"P6".into()));
 }
 
 /// Control flow's rows: each arm with its patterns and the range of its guard's entries, the loops and labelled blocks,

@@ -79,14 +79,14 @@ fn a_malformed_literal_is_named_at_its_first_wrong_byte_with_its_fix() {
     }
 }
 
-/// R-261: an operator over two untyped literals folds, which P2 brings, and is never an `s32` operation until then.
+/// R-261: an operator over untyped literals folds and is never an `s32` operation.
 #[test]
-fn an_operator_over_two_untyped_literals_waits_for_folding() {
+fn an_operator_over_two_untyped_literals_folds() {
     let platform = platform_with_std(Seed(0));
-    for value in ["1 + 2", "7 / 2", "2147483647 + 1", "1 == 1", "N + 1", "1 + 2 + n"] {
+    for value in ["1 + 2", "7 / 2", "2147483647 + 1 - 1", "1 == 1", "N + 1", "1 + 2 + n"] {
         let source = format!("scope main;\n\nconst N := 5;\n\nconst f := fn(n: u64) {{\n    let x := {value};\n}};\n");
         let (code, errors) = check_error_text(&platform, source.as_bytes());
-        assert_eq!((code, errors.as_str()), (2, "nya check: not supported yet: P2\n"), "{value}");
+        assert_eq!((code, errors.as_str()), (0, ""), "{value}");
     }
     // An error before it is reported in its place.
     let wrong = b"scope main;\n\nconst f := fn() {\n    let x := missing;\n    let y := 1 + 2;\n};\n";
@@ -96,10 +96,9 @@ fn an_operator_over_two_untyped_literals_waits_for_folding() {
     assert_eq!(check_error_text(&platform, typed), (0, String::new()));
 }
 
-/// R-261: an operator over untyped operands folds exactly, so until it does none is computed in a type of its own,
-/// whatever float, vector or conversion takes it.
+/// R-261: an operator over untyped operands folds exactly, whatever float, vector or conversion takes it.
 #[test]
-fn an_untyped_operator_waits_for_its_fold_beside_floats_and_vectors() {
+fn an_untyped_operator_folds_beside_floats_and_vectors() {
     let platform = platform_with_std(Seed(0));
     for statement in [
         "let sum: f64 = 0.1 + 0.2;",
@@ -114,15 +113,15 @@ fn an_untyped_operator_waits_for_its_fold_beside_floats_and_vectors() {
         "let converted := s64.(1 + 2);",
         "let lane := v[1 + 1];",
         "let sum := 1 + 2 * 3;",
-        "let never := v + fail();",
     ] {
-        let source = format!(
-            "scope main;\n\nconst fail := fn() -> noreturn {{\n    loop {{}}\n}};\n\n\
-             const f := fn(v: f32x4, k: f32) {{\n    {statement}\n}};\n"
-        );
+        let source = format!("scope main;\n\nconst f := fn(v: f32x4, k: f32) {{\n    {statement}\n}};\n");
         let (_, code, diagnostics) = check_run(&platform, source.as_bytes());
-        assert_eq!((code, diagnostics.len()), (2, 0), "{statement}: {diagnostics:?}");
+        assert_eq!((code, diagnostics.len()), (0, 0), "{statement}: {diagnostics:?}");
     }
+    let never = b"scope main;\n\nconst fail := fn() -> noreturn {\n    loop {}\n};\n\n\
+        const f := fn(v: f32x4) {\n    let never := v + fail();\n};\n";
+    let (_, code, diagnostics) = check_run(&platform, never);
+    assert_eq!((code, diagnostics.len()), (2, 0), "an operand of `noreturn` waits: {diagnostics:?}");
 }
 
 /// R-115: a constant of `true` or `false` is a `b8`, and a type that is no boolean takes neither.
