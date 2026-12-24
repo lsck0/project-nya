@@ -672,6 +672,42 @@ const applied := fn($step: fn(item: u32) -> u32) -> u32 {{ return step(1); }};
     }
 }
 
+/// An overload whose clause fails is no candidate, R-186, so one that takes the argument by a conversion is tried next:
+/// the choice P2 brings, and no error of the overload left out.
+#[test]
+fn an_overload_whose_clause_fails_leaves_the_call_to_one_that_converts() {
+    let check = |clause: &str, statement: &str| {
+        let source = format!(
+            "scope main;
+
+const Rock := struct {{ mass: u32; }};
+const widened := fn(item: u8) -> u32 requires {clause} {{ return 1; }};
+const widened := fn(item: u32) -> u32 {{ return 2; }};
+const read := fn(rock: *mut Rock) -> u32 requires {clause} {{ return 1; }};
+const read := fn(rock: *Rock) -> u32 {{ return 2; }};
+const apart := fn(item: u8) -> u32 requires {clause} {{ return 1; }};
+const apart := fn(item: b8) -> u32 {{ return 2; }};
+const main := fn() {{
+    let small: u8 = 1;
+    let mut rock: Rock = .{{ mass = 1 }};
+    {statement}
+}};
+"
+        );
+        let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
+        let messages = diagnostics.iter().map(|diagnostic| diagnostic["message"].as_str().unwrap_or_default());
+        (code, messages.map(str::to_owned).collect::<Vec<String>>())
+    };
+    let nothing = Vec::<String>::new;
+    for statement in ["let found := widened(small);", "let found := read(&mut rock);"] {
+        assert_eq!(check("1 > 2", statement), (2, nothing()), "{statement}");
+        assert_eq!(check("2 > 1", statement), (0, nothing()), "{statement}");
+    }
+    let refused = "`apart` requires `1 > 2`, which is false here".to_owned();
+    assert_eq!(check("1 > 2", "let found := apart(small);"), (1, vec![refused]));
+    assert_eq!(check("1 > 2", "let found := apart(true);"), (0, nothing()));
+}
+
 /// A type without compile time parameters is its own one instance, so its declaration has the error, once and whether or
 /// not the program names it.
 #[test]

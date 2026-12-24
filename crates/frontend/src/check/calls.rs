@@ -1498,7 +1498,8 @@ impl BodyChecker<'_> {
             .iter()
             .filter(|(_, function)| self.values_pass(function, &values, arguments) == Some(Passing::Exact))
             .collect();
-        // One whose clause fails is no candidate, R-186, and the error where no other takes the arguments.
+        // One whose clause fails is no candidate, R-186, and the error where no other could take the arguments: none by
+        // a conversion and none that a syntax error lost.
         let mut refused = None;
         fitting.retain(|(declaration, _)| {
             let missed = self.clause_missed(Instance::of(self.db, *declaration));
@@ -1506,7 +1507,16 @@ impl BodyChecker<'_> {
             refused = refused.take().or(missed.map(|missed| (*declaration, missed)));
             is_met
         });
-        if let Some((declaration, missed)) = refused.filter(|_| fitting.is_empty()) {
+        let another_converts = || {
+            signatures.iter().any(|(_, function)| {
+                self.values_pass(function, &values, arguments).is_some_and(|passing| passing != Passing::Exact)
+            })
+        };
+        if let Some((declaration, missed)) = refused
+            && fitting.is_empty()
+            && !another_converts()
+            && !self.overload_lost(callee, declaration)
+        {
             self.requirement_report(declaration, missed, self.callee_span(callee));
             return self.error_expression();
         }

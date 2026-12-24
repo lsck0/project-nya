@@ -1566,32 +1566,33 @@ requires divisor > 0 and quotient * divisor + remainder == dividend and remainde
       so the check when that call returns follows every such write. A clause is checked at run time, not proved. The
       checker decides an entry only when it reads nothing but constants and compile time parameters. An entry it decides
       false is a compile error whose primary span starts at the construct where this requirement checks it, R-143: the
-      type instantiation for a type's parameter entry, the struct literal, its `.{`, for a field entry of a constant,
-      the `scope` import expression for a scope's parameters, and the call for a function's input entry. A clause syntax
-      error spans what the reader wrote wrong: the unparenthesised `or`, the `requires` of a field, the `&mut` that does
-      not stand directly as a call argument, the impure call inside an entry, and a named return's name that is a
-      parameter's or is `result`. Every other entry is input to the two main tests. Under deterministic simulation,
-      R-224, `sim.run` checks at every step every struct and variable clause of every value reachable from the model
-      state and `context.state`, walked by reflection as the digest walks it, each pointer followed once; other values
-      are checked by the write schedule alone. Under property tests and fuzzing, R-166, only the clauses the generated
-      values meet directly reject a draw, within a budget: the test function's parameter types, their distinct
-      predicates and their struct clauses. Any clause failing deeper is a finding, reported with its seed and shrunk. So
-      a rare failure is found by a seed, and a program with a known one still builds and runs while its author works on
-      something else: correctness comes from the tests, the compiler stays fast. A failed entry traps with kind
-      `predicate`, R-121, naming the entry and printing every value it reads, and the simulation reports the seed that
-      reached it: `sim.run` records the first failed entry as `run.fail` records a failure, its message the entry as the
-      trap names it, with the seed and the step; a trap inside an entry's own evaluation, an overflow in `a + b <
-      bound`, is reported as `predicate` naming the entry, with the inner kind as its cause. `assert condition;` is the
-      same check at one point in a body, and its condition is pure by the same rule, so removing it removes nothing
-      else. A clause belongs to the module that declares it. Value clauses and `assert`s are on in every build by
-      default; an executable turns them off in `build.nl`, `build.add_executable(builder, .{ ..., checks = .off })`, or
-      per module, `checks_off = .{ "src/hot" }`, and then they are neither compiled nor run, except in `debug`, `test`
-      and `fuzz` builds, which ignore `checks = .off`, R-121. A distinct type's clause is its checked constructor and
-      stays on, R-154. Bounds, overflow and tag checks, R-121, are not clauses and stay, and a removed clause is never
-      an assumption, R-121. Clauses over type and scope parameters are part of the build and always hold. Input crosses
-      into a clause through `convert.checked`, a checked `math` call, R-032, or a `parse` returning a `Result`, R-234,
-      never by trapping on what a user typed. `convert.checked` rests on `meta.value_broken(T: type, value: *$V) ->
-      ?meta.Expression`, which gives the first entry of `T`'s own clause that the value breaks, a distinct type's
+      type instantiation for a type's parameter entry, the entry itself, in its declaration, for a type without
+      parameters, the struct literal, its `.{`, for a field entry of a constant, the `scope` import expression for a
+      scope's parameters, the call for a function's input entry, and the function's name where it is used as a value. A
+      clause syntax error spans what the reader wrote wrong: the unparenthesised `or`, the `requires` of a field, the
+      `&mut` that does not stand directly as a call argument, the impure call inside an entry, and a named return's name
+      that is a parameter's or is `result`. Every other entry is input to the two main tests. Under deterministic
+      simulation, R-224, `sim.run` checks at every step every struct and variable clause of every value reachable from
+      the model state and `context.state`, walked by reflection as the digest walks it, each pointer followed once;
+      other values are checked by the write schedule alone. Under property tests and fuzzing, R-166, only the clauses
+      the generated values meet directly reject a draw, within a budget: the test function's parameter types, their
+      distinct predicates and their struct clauses. Any clause failing deeper is a finding, reported with its seed and
+      shrunk. So a rare failure is found by a seed, and a program with a known one still builds and runs while its
+      author works on something else: correctness comes from the tests, the compiler stays fast. A failed entry traps
+      with kind `predicate`, R-121, naming the entry and printing every value it reads, and the simulation reports the
+      seed that reached it: `sim.run` records the first failed entry as `run.fail` records a failure, its message the
+      entry as the trap names it, with the seed and the step; a trap inside an entry's own evaluation, an overflow in `a
+      + b < bound`, is reported as `predicate` naming the entry, with the inner kind as its cause. `assert condition;`
+      is the same check at one point in a body, and its condition is pure by the same rule, so removing it removes
+      nothing else. A clause belongs to the module that declares it. Value clauses and `assert`s are on in every build
+      by default; an executable turns them off in `build.nl`, `build.add_executable(builder, .{ ..., checks = .off })`,
+      or per module, `checks_off = .{ "src/hot" }`, and then they are neither compiled nor run, except in `debug`,
+      `test` and `fuzz` builds, which ignore `checks = .off`, R-121. A distinct type's clause is its checked constructor
+      and stays on, R-154. Bounds, overflow and tag checks, R-121, are not clauses and stay, and a removed clause is
+      never an assumption, R-121. Clauses over type and scope parameters are part of the build and always hold. Input
+      crosses into a clause through `convert.checked`, a checked `math` call, R-032, or a `parse` returning a `Result`,
+      R-234, never by trapping on what a user typed. `convert.checked` rests on `meta.value_broken(T: type, value: *$V)
+      -> ?meta.Expression`, which gives the first entry of `T`'s own clause that the value breaks, a distinct type's
       predicate or the clause of a struct or a union, and `.none` where it breaks none. `V` is `T`, or, where `T` has a
       clause, the form of it that has none: the base of a distinct type, a struct whose fields have the same names,
       order and types in the same layout, R-252, or a `const`-bound union whose variants have, its tag's type the same,
