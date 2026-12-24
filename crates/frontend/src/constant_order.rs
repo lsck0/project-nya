@@ -10,7 +10,11 @@
 //!    value is suspended until that constant has one.
 //! 4. `cycle_fail` fails the constants that need themselves, R-198.
 //!
-//! No evaluation runs inside another, so a chain of constants of any length uses no thread stack.
+//! A count in a signature needs one constant before the order is known, since the search reads every signature:
+//! `constant_evaluate` gives it, by step 3's `evaluate_suspending` alone.
+//!
+//! No evaluation runs inside that of a constant that reads it, so a chain of values of any length uses no thread stack.
+//! A count in the type of a function's local nests one: the function's body needs the count before any of it runs.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -78,18 +82,23 @@ fn file_constants(db: Db<'_>, file: SourceFile) -> Vec<Instance> {
 fn constants_evaluate(db: Db<'_>, bodies: &[Instance]) -> ConstantFailures {
     let groups = constants_group(db, bodies);
     let functions = SuspendingFunctions { db };
-    let mut evaluator = ConstantEvaluator {
-        db,
-        functions: &functions,
-        states: BTreeMap::new(),
-        running: Vec::new(),
-        has_unasked_failure: false,
-        failures: ConstantFailures::default(),
-    };
+    let mut evaluator = ConstantEvaluator::new(&functions);
     for group in &groups {
         evaluator.group_evaluate(group);
     }
     evaluator.failures
+}
+
+/// Evaluates one constant and those its evaluation turns out to read. It asks for no body the evaluation does not run,
+/// which may hold the very count that asks.
+pub(crate) fn constant_evaluate(db: Db<'_>, constant: Instance) -> Arc<Evaluation> {
+    let functions = SuspendingFunctions { db };
+    let mut evaluator = ConstantEvaluator::new(&functions);
+    evaluator.evaluate_suspending(constant);
+    match evaluator.failures.evaluation_of(constant) {
+        Some(failed) => Arc::clone(failed),
+        None => queries::constant_value(db, constant),
+    }
 }
 
 /// Every declaration of a file that has one body, a function's or a constant's.
@@ -255,7 +264,8 @@ struct ConstantEvaluator<'program> {
     states: BTreeMap<u32, State>,
     /// The suspended evaluations, each waiting for the one after it, and the running one last.
     running: Vec<Running<'program>>,
-    /// Whether a constant failed here, so that its `constant_value` was never asked for.
+    /// Whether a constant failed in a suspending evaluation. `constant_value` asks for every constant an evaluation
+    /// reads, and the one that failed was never asked for, so its readers must not ask either.
     has_unasked_failure: bool,
     failures: ConstantFailures,
 }
@@ -274,10 +284,20 @@ struct Running<'program> {
     need: Option<Need>,
 }
 
-impl ConstantEvaluator<'_> {
+impl<'program> ConstantEvaluator<'program> {
+    fn new(functions: &'program SuspendingFunctions<'program>) -> Self {
+        Self {
+            db: functions.db,
+            functions,
+            states: BTreeMap::new(),
+            running: Vec::new(),
+            has_unasked_failure: false,
+            failures: ConstantFailures::default(),
+        }
+    }
+
     fn group_evaluate(&mut self, group: &ConstantGroup) {
         for &constant in &group.constants {
-            // Asking the query of a constant asks those of all it reads, so where a failure was not asked for, none is.
             if group.is_circular || self.has_unasked_failure {
                 self.evaluate_suspending(constant);
             } else {
@@ -342,7 +362,8 @@ impl ConstantEvaluator<'_> {
         }
     }
 
-    /// Keeps what an evaluation gave. A value comes from its query, for whoever asks later.
+    /// Keeps what an evaluation gave. A value comes from its query, for whoever asks later, which evaluates the
+    /// constant a second time, now without a read that suspends.
     fn evaluation_end(&mut self, constant: Instance, evaluation: Evaluation) {
         if evaluation.outcome.is_ok() {
             return self.value_query(constant);

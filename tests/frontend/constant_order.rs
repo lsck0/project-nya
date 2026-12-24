@@ -83,6 +83,24 @@ fn a_long_chain_through_one_function_evaluates() {
     assert_eq!(value(&database, "c0").bytes()[..4], [9, 0, 0, 0]);
 }
 
+/// A count is read before the program's constants have an order. The bodies are too many for one thread's stack.
+#[test]
+fn a_count_over_a_long_chain_evaluates() {
+    const LINKS: u32 = 5_000;
+    let mut constants = "const at := fn(n: u32) -> u64 {\n".to_owned();
+    for link in 1..LINKS {
+        constants.push_str(&format!("    if n == {link} {{ return c{link}; }}\n"));
+    }
+    constants.push_str("    return 9;\n};\n\n");
+    for link in 0..LINKS {
+        constants.push_str(&format!("const c{link}: u64 = at({});\n\n", link + 1));
+    }
+    constants.push_str("const Held := struct {\n    items: u8[c1];\n};\n\nconst held: Held = .{ items = .{} };\n");
+    let database = program(&constants);
+    assert_eq!(reported(&database), []);
+    assert_eq!(value(&database, "held").bytes().len(), 9);
+}
+
 #[test]
 fn a_long_cycle_is_one_error() {
     const LINKS: u32 = 5_000;

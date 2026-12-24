@@ -165,7 +165,7 @@ gate = "compile_frontend::constants"
 instructions = 52391010
 fuzz = "serialize_constant"
 tests = { unit = "crates/frontend/src/constant.rs", property = "tests/fuzz/targets.rs::r290_constant_serializer_round_trips_byte_equal_across_thread_counts", simulation = "tests/simulation/main.rs::check_schedules" }
-probes = ["constant_body", "constant_value", "constant_data", "constants_failed", "file_constants_failed"]
+probes = ["constant_body", "constant_value", "constant_count_value", "constant_data", "constants_failed", "file_constants_failed"]
 log = ["interpret"]
 counters = ["check.constants", "interpret.constants", "interpret.constant_bytes"]
 dump = "check"

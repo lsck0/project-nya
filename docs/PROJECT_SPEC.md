@@ -8895,8 +8895,11 @@ confirmed it. Requirement ids point to where the rule lives now.
   a field a literal names, a local and a constant of a block of the value are none of those names. A cycle that leads
   through a type, a count in a constant's own type or in the result of a function it calls, is not foreseen, since a
   name behind a pointer or in a default closes none: it is reported where reading a signature meets itself, once, by
-  the declaration with the smallest key of those that met it, along the names that lead back to it. A compile time
-  evaluation the checker itself asks for, as a named count will, still nests by the depth of its types. The interning
+  the declaration with the smallest key of those that met it, along the names that lead back to it. A count in a
+  signature needs its constant before the constants have an order, so `constant_count_value` runs that constant alone
+  by the same suspended evaluations. An evaluation the checker asks for while it reads a type, as that one is, still
+  nests by the depth of the program's types: a count whose constant calls a function that holds an array of another
+  such count. The interning
   walk is the one place that writes a NaN as the canonical one, beside the operators that make one, so bytes written
   through `meta.bytes_mut` stay as given for as long as the evaluation runs. It takes a pointer to storage that ended
   and a `meta.dangling` alike as pointing to nothing, an error with its path but for an empty slice's `start`, R-277, or

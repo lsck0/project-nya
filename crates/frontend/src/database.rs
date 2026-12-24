@@ -460,6 +460,7 @@ queries_asked! {
     declaration_lowers = declaration_lowers_or_phase(declaration: Declaration) -> bool;
     function_bytecode = function_bytecode_or_phase(instance: Instance) -> interpret::Code;
     constant_value = constant_value_or_phase(instance: Instance) -> Arc<Evaluation>;
+    constant_count_value = constant_count_value_or_phase(instance: Instance) -> Arc<Evaluation>;
     constants_failed = constants_failed_or_phase() -> Arc<ConstantFailures>;
     program_instances = program_instances_or_phase() -> Arc<Vec<(SourceFile, Instance)>>;
     program_read = program_read_or_phase(program: Program) -> ();
@@ -1332,6 +1333,14 @@ pub(crate) fn constant_value_or_phase(db: &dyn salsa::Database, instance: Instan
         };
         Arc::new(evaluation)
     })
+}
+
+/// `constant_value` for a count in a signature, R-070, which is read before `constants_failed` has asked for any
+/// constant in its order: it nests none in another along the constants whose values it reads, however many they are.
+#[salsa::tracked(returns(clone), cycle_result = constant_value_cyclic)]
+fn constant_count_value_or_phase(db: &dyn salsa::Database, instance: Instance) -> Kept<Arc<Evaluation>> {
+    let _span = harness::probe!("constant_count_value");
+    answer_or_phase(|| constant_order::constant_evaluate(db, instance))
 }
 
 fn constant_value_cyclic(_db: &dyn salsa::Database, _id: salsa::Id, _instance: Instance) -> Kept<Arc<Evaluation>> {

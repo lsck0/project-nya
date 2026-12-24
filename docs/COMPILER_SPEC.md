@@ -518,8 +518,9 @@ by construction or declares `cycle_result`, and the `check` fuzz target gates it
 panic in 30 s where the kind came from the signature (design repo: `experiments/mini-a/`). The fallback reads
 `salsa::Backtrace::capture()` for the steps and maps each id to its stable key; the cycles of constants through their
 values have their steps from the suspended evaluations instead, `constants_failed`, which asks for no constant that
-needs itself. Which query meets a cycle first depends on thread timing, so the diagnostic is rotated to start at the
-step with the smallest stable key and reported once per cycle, from whichever query found it, R-198.
+needs itself, and `constant_count_value` for a count, whose own cycle through signatures ends in the fallback. Which
+query meets a cycle first depends on thread timing, so the diagnostic is rotated to start at the step with the smallest
+stable key and reported once per cycle, from whichever query found it, R-198.
 
 The machine code cache, R-017, keys on the hash of the function's nya IR, which already contains the bodies it inlines,
 plus target and compiler version. A fresh process reads `out/cache/` and skips every unchanged function. Constant

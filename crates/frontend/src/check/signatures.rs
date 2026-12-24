@@ -493,7 +493,7 @@ impl SignatureReader<'_> {
     /// for one without a value, which is reported there.
     fn integer_evaluated(&self, declaration: Declaration, written: Type) -> Option<Integer> {
         let scalar = written.as_scalar().filter(|scalar| scalar.is_integer())?;
-        let evaluation = queries::constant_value(self.db, Instance::of(self.db, declaration));
+        let evaluation = queries::constant_count_value(self.db, Instance::of(self.db, declaration));
         let value = evaluation.outcome.as_ref().ok()?;
         let bits = value.bytes().iter().rev().fold(0u128, |bits, &byte| bits << 8 | u128::from(byte));
         let unused = u128::BITS - scalar.bits();
