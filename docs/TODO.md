@@ -677,7 +677,6 @@ their variants, and the wraps of R-120. What stays open:
 
 - The `site` of R-063 and `propagated` of R-242: `Result.(_!)` takes no `meta.caller()` default and calls no
   `propagated`, both added in `std` alone once `meta.caller` and `std/error` exist.
-- `!` and `?` on a failure in a constant's initializer, which fails the build with its trace: the interpreter's.
 - `or`, `or_error` and the help that writes them for a `?` in a `Result` function, R-034.
 - An error union inferred as `Result(T, _)`, and `error.Error`, R-253; the trace handle in the layout of a union
   written in place, R-213.

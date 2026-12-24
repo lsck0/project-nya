@@ -78,14 +78,17 @@ fn a_failure_in_a_constant_s_value_fails_the_build_at_its_operator() {
     let optional = |value: u32| format!("const DIGIT: u32 = digit({value})?;\n");
     let blocked =
         |value: u32| format!("const DIGIT: u32 = {{\n    let found := digit({value})!;\n    found + 1\n}};\n");
-    for (written, line, column) in
-        [(&listed as &dyn Fn(u32) -> String, 8, 24), (&named, 7, 25), (&optional, 7, 29), (&blocked, 8, 27)]
-    {
+    for (written, line, column, message) in [
+        (&listed as &dyn Fn(u32) -> String, 8, 24, "`!` met a failure in `.{ ... }`"),
+        (&named, 7, 25, "`!` met a failure in `DIGIT`"),
+        (&optional, 7, 29, "`?` met a failure in `DIGIT`"),
+        (&blocked, 8, 27, "`!` met a failure in `DIGIT`"),
+    ] {
         checks(&format!("{DIGIT}{}", written(7)));
         let source = format!("scope main;\n\n{DIGIT}{}", written(12));
         let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
         assert_eq!((code, diagnostics.len()), (1, 1), "{source}: {diagnostics:?}");
         assert_eq!(primary_positions(&diagnostics), [(line, column)], "{source}: {diagnostics:?}");
-        assert!(diagnostics[0]["message"].as_str().is_some_and(|text| text.contains("`assert`")), "{diagnostics:?}");
+        assert_eq!(diagnostics[0]["message"], message, "{source}");
     }
 }

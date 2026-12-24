@@ -8,6 +8,7 @@
 use super::{Budget, CallSite, Cause, Failure, Limits, Need};
 use crate::database::{Database, Declaration, Instance, SourceFile, declaration_name, file_id, name_text};
 use crate::diagnostic::{Code, Diagnostic, FileId, Span};
+use crate::lang::TrapKind;
 
 /// A diagnostic and the file it is in.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -94,6 +95,13 @@ fn failure_report(database: &Database, evaluated: Instance, failure: &Failure) -
     let callers = callers_text(database, evaluated, &failure.calls);
     let report = match failure.cause {
         Cause::Trap(kind) => {
+            if let Some(operator) = failed_operator(database, kind, &failure.calls) {
+                return Some(Report {
+                    primary: Primary::InnermostOwn,
+                    message: format!("`{operator}` met a failure in {callers}"),
+                    label: "no function returns this failure, so the build fails".to_owned(),
+                });
+            }
             let kind = kind.name();
             let lane = failure.lane.map_or(String::new(), |lane| format!(" at lane {lane}"));
             Report {
@@ -145,6 +153,17 @@ fn failure_report(database: &Database, evaluated: Instance, failure: &Failure) -
         Cause::Broken(_) | Cause::Awaits(_) | Cause::NeedsItself | Cause::Unevaluated(_) => return None,
     };
     Some(report)
+}
+
+/// The `!` or `?` of a constant's value that met a failure, R-036: the one trap of its kind that stands at such a token,
+/// `BodyChecker::build_failing_arm`.
+fn failed_operator(database: &Database, kind: TrapKind, calls: &[CallSite]) -> Option<String> {
+    if kind != TrapKind::Assert {
+        return None;
+    }
+    let innermost = calls.first()?;
+    let token = token_text(database, innermost.instance.declaration(database), innermost.site)?;
+    matches!(token.as_str(), "!" | "?").then_some(token)
 }
 
 /// The names of the call stack, innermost first and each once, or the evaluated declaration's where no frame ran.
@@ -223,16 +242,16 @@ fn program_call_innermost(database: &Database, calls: &[CallSite]) -> Option<usi
 fn call_place(database: &Database, call: &CallSite) -> Place {
     let declaration = call.instance.declaration(database);
     let start = database.declaration_start(declaration).unwrap_or(0) + call.site;
-    let length = token_length(database, declaration, call.site);
+    let length = token_text(database, declaration, call.site).map_or(0, |token| token.len() as u32);
     Place { file: declaration.file(database), span: Span::new(FileId(0), start, start + length) }
 }
 
-/// The length of the token at a byte of a declaration's copy, without the space behind it.
-fn token_length(database: &Database, declaration: Declaration, site: u32) -> u32 {
-    let Some(syntax) = database.declaration_syntax(declaration) else { return 0 };
+/// The token at a byte of a declaration's copy, without the space behind it.
+fn token_text(database: &Database, declaration: Declaration, site: u32) -> Option<String> {
+    let syntax = database.declaration_syntax(declaration)?;
     let token_starts = &syntax.tree.tokens.starts;
     let next_token = token_starts.partition_point(|&start| start <= site).max(1);
-    let Some(&end) = token_starts.get(next_token) else { return 0 };
-    let text = syntax.source.get(site as usize..end as usize).unwrap_or_default();
-    text.trim_ascii_end().len() as u32
+    let &end = token_starts.get(next_token)?;
+    let text = syntax.source.get(site as usize..end as usize)?;
+    String::from_utf8(text.trim_ascii_end().to_vec()).ok()
 }
