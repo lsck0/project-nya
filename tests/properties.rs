@@ -2074,6 +2074,29 @@ fn expand_diagnostics_lie_in_the_file_they_name() {
     }
 }
 
+/// A `requires` clause stands before the function's body, so what a form in it expands to, a `switch` with braces, stands
+/// in parentheses there, alone and as an entry, and reads back.
+#[test]
+fn expand_puts_a_form_of_a_requires_clause_in_parentheses() {
+    let conditions =
+        ["not is_small(T)", "not is_small(T) and T != void", "T != void and not is_small(T)", "is_small(not true)"];
+    for condition in conditions {
+        let source = format!("scope main;\n\nconst keep := fn(value: $T)\nrequires {condition}\n{{\n}};\n");
+        let counts = expand_compare(source.as_bytes()).unwrap_or_else(|broken| panic!("{condition}: {broken}"));
+        assert_eq!(counts.uses, 1, "{condition}");
+    }
+}
+
+/// A membership test is no boolean expression, R-084, so a `not` before one is no use of its template.
+#[test]
+fn expand_leaves_a_negated_membership_test_as_written() {
+    for condition in ["not T: Formattable", "T != void and not T: Formattable"] {
+        let source = format!("scope main;\n\nconst keep := fn(value: $T)\nrequires {condition}\n{{\n}};\n");
+        let counts = expand_compare(source.as_bytes()).unwrap_or_else(|broken| panic!("{condition}: {broken}"));
+        assert_eq!(counts.uses, 0, "{condition}");
+    }
+}
+
 /// A chain nests one core level per operand, which the parser's own bound of 256 does not read back.
 #[test]
 fn expand_compare_holds_a_core_deeper_than_the_parser_reads() {

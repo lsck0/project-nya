@@ -1815,7 +1815,9 @@ impl<'syntax, 'db> UseFinder<'syntax, 'db> {
         let mut conditions = std::mem::take(&mut self.scratch.conditions);
         guard_conditions(&self.syntax.tree, entries, &mut conditions);
         for &condition in &conditions {
-            self.boolean(condition);
+            if !is_membership(&self.syntax.tree, condition) {
+                self.boolean(condition);
+            }
         }
         self.scratch.conditions = conditions;
     }
@@ -2385,6 +2387,13 @@ fn holds_let(tree: &SyntaxTree, chain: NodeIndex) -> bool {
 fn let_misplaced(tree: &SyntaxTree, entry: Piece) -> Option<NodeIndex> {
     let mut slots = (entry.from..entry.to).filter_map(|slot| tree.slot(entry.node, slot as usize));
     slots.find(|&node| tree.kind(node) == NodeKind::LetOperand).filter(|_| entry.to != entry.from + 1)
+}
+
+/// Whether an entry of a clause is a membership test `T: Shape`, a `not` before it or none. The test is no boolean
+/// expression, R-084, so the template of `not` does not take it and the entry stays as written.
+fn is_membership(tree: &SyntaxTree, entry: Piece) -> bool {
+    let last = if entry.to == 0 { Some(entry.node) } else { tree.slot(entry.node, entry.to as usize - 1) };
+    last.is_some_and(|node| tree.kind(node) == NodeKind::Named)
 }
 
 /// Fills `conditions` with what stands between a guard's or a clause's top-level `and`s.
@@ -3291,8 +3300,10 @@ impl<'syntax> Writer<'syntax> {
         }
     }
 
-    /// Whether what a macro returns needs parentheses where its call stood, as an operand of what binds tighter.
-    fn binds_looser(&self, copy: &TemplateCopy, root: NodeIndex, call: NodeIndex) -> bool {
+    /// Whether what stands for a use needs parentheses where the use stood: what a macro returns as an operand of what
+    /// binds tighter, and any use that is an entry of a `requires` clause or the shape in one, `T: Shape`, whose braces
+    /// would begin the function's body.
+    fn needs_parentheses(&self, copy: &TemplateCopy, root: NodeIndex, used: NodeIndex) -> bool {
         let is_single = matches!(
             copy.template.syntax.tree.kind(root),
             NodeKind::Identifier
@@ -3306,8 +3317,15 @@ impl<'syntax> Writer<'syntax> {
                 | NodeKind::Paren
                 | NodeKind::Tuple
         );
-        let around = NodeIndex(self.scratch.runs.parents[call.0 as usize]);
-        !is_single && binds_tight(self.syntax.tree.kind(around))
+        if is_single {
+            return false;
+        }
+        let tree = &self.syntax.tree;
+        let around = tree.kind(NodeIndex(self.scratch.runs.parents[used.0 as usize]));
+        match around {
+            NodeKind::Requires | NodeKind::Named => true,
+            _ => tree.kind(used) == NodeKind::Call && binds_tight(around),
+        }
     }
 
     /// The expansion at the piece, or the piece as written.
@@ -3324,7 +3342,7 @@ impl<'syntax> Writer<'syntax> {
             };
             self.open += 1;
             let first = self.token_count;
-            if tree.kind(piece.node) == NodeKind::Call && self.binds_looser(copy, root, piece.node) {
+            if self.needs_parentheses(copy, root, piece.node) {
                 let at = copy.template.syntax.tree.main_token(root).0;
                 let added = |kind| Step::Added { expansion, kind, at };
                 let steps = [
@@ -4033,8 +4051,16 @@ mod tests {
         );
         assert_eq!(
             core("let mut health: u32 = 100 requires not dead and health > 0 and (a or b);"),
-            "let mut health: u32 = 100 requires switch dead { case true { false } case false { true } } and health > 0 \
+            "let mut health: u32 = 100 requires (switch dead { case true { false } case false { true } }) and health > 0 \
              and (switch a { case true { true } case false { b } });"
+        );
+        for clause in ["T: Formattable", "not T: Formattable", "count > 0 and not T: Formattable and T: Hashable"] {
+            let written = format!("let mut health: u32 = 100 requires {clause};");
+            assert_eq!(core(&written), written);
+        }
+        assert_eq!(
+            core("let mut health: u32 = 100 requires T: Numeric or dead;"),
+            "let mut health: u32 = 100 requires T: (switch Numeric { case true { true } case false { dead } });"
         );
         assert_eq!(codes("let mut health: u32 = 100 requires a or b;")[0].0, Code::UnexpectedToken);
     }

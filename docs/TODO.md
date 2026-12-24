@@ -188,9 +188,9 @@ nothing the grammar already colours.
 
 ## Next
 
-- The `expand` fuzz target fails on `std/console/call.nl`, so `cargo xtask fuzz-smoke` and `cargo xtask ci full` do: in
-  core forms `requires not T: Formattable` is `requires switch T: Formattable { ... }`, which does not read back, R-268,
-  R-240. `wip/expand-requires` holds half of the repair, the parentheses around the `switch`.
+- `std/html.nl`, `Render.induced`, R-240, R-084: `requires T: Numeric or T == b8 or T == char` reads as the one shape
+  `Numeric or T == b8 or T == char`, not as three alternatives. An entry takes no `or` between a membership test and a
+  boolean, so it needs a shape the three types meet, or an overload each.
 - The `language_server` fuzz target, R-081: its two sessions load what a document reaches three times, about 15 s under
   the sanitizer for a file of `std/`, past the 10 s an input has, so it starts from the files of `examples/` alone. It
   can read `std/` as documents once a session need not load `std/` anew.
@@ -689,6 +689,12 @@ No file of `engine/` has been type checked, compiled or run: it is read, formatt
 
 ## Questions
 
+- 2026-12-24, a negated membership test, `requires not T: Formattable`, R-084. The text calls `T: Shape` "the one entry
+  form that is not a boolean expression", so nothing says that `not` takes it, but the parser reads it and `std` writes
+  it three times, twice in `std/console/call.nl` and in `std/text/hole.nl`, for the overload of types without the
+  shape. Options: (a) an entry is `T: Shape` or `not T: Shape`, the second met by a type that is no member; (b) it is an
+  error, and `std` takes a boolean function of `std/meta` for membership, which does not exist yet. Recommended: (a).
+  Until then it is read and stands as written in the core forms.
 - 2026-12-23, the names of `std/gpu` the designer has not seen, R-091, R-092: `gpu.Texture3D`,
   `gpu.ubyte4_norm_unpack`, `gpu.ubyte4_norm_pack`, `gpu.trap_sites` with `gpu.TrapSite`, and
   `gpu.DISCARDED`. Each stands once in `std/gpu.nl`. Recommended: these.

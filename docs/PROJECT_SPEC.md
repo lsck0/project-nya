@@ -8672,3 +8672,11 @@ confirmed it. Requirement ids point to where the rule lives now.
   past the 10 s an input has, so the first run on this base ended at that file before an input of its own. An example
   takes 0.3 s. The files of `std/` as documents stay with `check`, `query`, `expand` and `incremental_edit`. Rejected:
   raising the limit, and one server for all inputs, whose documents would no longer be held to a fresh open.
+- 2026-12-24, a form in a `requires` clause, decided by the agent under the principles of R-268 and R-240: what it
+  expands to stands in parentheses there, so `requires not is_small(T)` is `requires (switch is_small(T) { ... })` in
+  core forms, in every clause, a variable's too: an entry is read without the braces of a `switch`, since a function's
+  body may follow, so the core text did not read back. The shape after `T:` is read the same way and takes them too. A
+  membership test is no boolean expression, R-084, so `not T: Formattable` is no use of `not`'s template and stays as
+  written. Whether a program may write it is a question to the designer in `docs/TODO.md`. Found by the `expand` fuzz
+  target on `std/console/call.nl` and `std/html.nl`; the unit test `a_requires_clause_keeps_its_own_conjunction` holds
+  each.
