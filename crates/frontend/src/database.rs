@@ -2113,9 +2113,19 @@ impl Database {
         })
     }
 
+    /// Finds what the program reads of its outlined files, which the check of each then takes as found. A caller that
+    /// checks them on several threads asks this first, or each thread finds it all again, `outlined_held`.
+    pub fn outlined_reads_find(&self) {
+        self.names_held();
+    }
+
+    fn names_held(&self) -> Arc<NamesFound> {
+        self.outlined_held(|reads| &mut reads.names, || self.names_find())
+    }
+
     /// The keys of the names found in an outlined file.
     fn names_found(&self, file: SourceFile) -> BTreeSet<u64> {
-        let found = self.outlined_held(|reads| &mut reads.names, || self.names_find());
+        let found = self.names_held();
         let file = salsa::plumbing::AsId::as_id(&file).index();
         found.keys.range((file, 0)..=(file, u64::MAX)).map(|&(_, key)| key).collect()
     }
@@ -2123,6 +2133,7 @@ impl Database {
     /// The names found in every outlined file, once all the program reads has been asked for: what its queries looked up
     /// and what the signatures, the constants and the types of that name in turn; then their mistakes.
     fn names_find(&self) -> NamesFound {
+        let _span = harness::probe!("names_find");
         self.program_ask();
         let mut keys: BTreeSet<(u32, u64)> = BTreeSet::new();
         loop {
@@ -2170,7 +2181,7 @@ impl Database {
 
     /// The mistakes of the names the program looks up in an outlined file.
     fn outline_diagnostics(&self, file: SourceFile) -> Vec<Diagnostic> {
-        let found = self.outlined_held(|reads| &mut reads.names, || self.names_find());
+        let found = self.names_held();
         found.mistakes.get(&salsa::plumbing::AsId::as_id(&file).index()).cloned().unwrap_or_default()
     }
 

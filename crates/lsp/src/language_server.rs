@@ -405,9 +405,11 @@ struct Check {
     generation: u64,
     reader: Reader,
     targets: std::vec::IntoIter<Target>,
+    /// Why what it shares with other checks was not found, which it publishes with its first file.
+    failure: Option<String>,
 }
 
-const _: () = assert!(size_of::<Check>() == 248);
+const _: () = assert!(size_of::<Check>() == 272);
 
 impl Check {
     /// Publishes the next target's diagnostics, and goes on in the background, until an edit ends its revision. A
@@ -416,7 +418,7 @@ impl Check {
         let _span = harness::probe!("lsp.check");
         let Some(target) = self.targets.next() else { return };
         let found = self.shared.catch_job(|| {
-            let report = self.reader.report(&self.shared, &target.path)?;
+            let report = self.reader.report(&self.shared, &target.path, self.failure.take())?;
             Ok(report.published(&target.uri, self.client))
         });
         let diagnostics = match found {
@@ -432,6 +434,40 @@ impl Check {
         self.shared.publish(&target, self.generation, diagnostics);
         if self.targets.len() > 0 {
             spawner.spawn_background(Box::new(move |spawner| self.step(spawner)));
+        }
+    }
+}
+
+/// The checks of a program's outlined files, `Database::is_outlined`, which all ask what the program reads of them.
+struct OutlinedChecks {
+    shared: Arc<Shared>,
+    reader: Reader,
+    /// Of those that are open.
+    documents: Vec<Check>,
+    imported: Vec<Check>,
+}
+
+const _: () = assert!(size_of::<OutlinedChecks>() == 248);
+
+impl OutlinedChecks {
+    /// Finds what the checks share, once and before the first of them, then starts them, those of the imported files in
+    /// the background. The first check publishes why the finding failed: a query that crashed once may name its crash to
+    /// no later reader, `ReadStop::Crashed`. An edit ends them all.
+    fn start(mut self, spawner: &Spawner) {
+        if let Reader::Loaded(loaded) = &self.reader
+            && let Err(stop) = self.shared.read(&loaded.database, Database::outlined_reads_find)
+        {
+            let Some(message) = stop.failure() else { return };
+            if let Some(first) = self.documents.iter_mut().chain(&mut self.imported).next() {
+                first.failure = Some(message);
+            }
+        }
+        drop(self.reader);
+        for check in self.documents {
+            spawner.spawn(Box::new(move |spawner| check.step(spawner)));
+        }
+        for check in self.imported {
+            spawner.spawn_background(Box::new(move |spawner| check.step(spawner)));
         }
     }
 }
@@ -810,8 +846,9 @@ impl LanguageServer {
 
     /// Starts the checks an update asks for: a job for each open document, and in the background, COMPILER_SPEC, LSP
     /// and the tool surface, each program's other files, spread over as many checks as threads: those of the `updated`
-    /// programs and the files another program checked before. A file two programs hold is the first
-    /// one's. What the client shows of a file no program holds any more is cleared.
+    /// programs and the files another program checked before. Those of its outlined files, an open one too, start once
+    /// `OutlinedChecks` found what they share. A file two programs hold is the first one's. What the client shows of a
+    /// file no program holds any more is cleared.
     fn checks_start(&mut self, updated: &BTreeSet<PathBuf>) -> Vec<Job> {
         self.generation += 1;
         let shared = self.shared.clone();
@@ -819,8 +856,11 @@ impl LanguageServer {
         let mut before = std::mem::take(&mut *checked);
         let mut jobs: Vec<Job> = Vec::new();
         let mut background: Vec<Check> = Vec::new();
+        let mut background_outlined: Vec<OutlinedChecks> = Vec::new();
         for (root, program) in &self.programs {
             let mut imported = Vec::new();
+            let mut imported_outlined = Vec::new();
+            let mut documents_outlined = Vec::new();
             for path in program.files() {
                 if checked.contains_key(&path) {
                     continue;
@@ -844,34 +884,59 @@ impl LanguageServer {
                 }
                 let file = Checked { uri: uri.clone(), root: root.clone(), generation: self.generation, shown };
                 checked.insert(path.clone(), file);
-                match document {
-                    Some(document) => {
-                        let target = Target { path, uri, version: Some(document.version) };
-                        let check = self.check(program, vec![target]);
+                let is_outlined = program.is_outlined(&shared, &path);
+                let target = Target { path, uri, version: document.map(|document| document.version) };
+                if document.is_some() {
+                    let check = self.check(program, vec![target]);
+                    if is_outlined {
+                        documents_outlined.push(check);
+                    } else {
                         jobs.push(Box::new(move |spawner| check.step(spawner)));
                     }
-                    None => imported.push(Target { path, uri, version: None }),
+                } else if is_outlined {
+                    imported_outlined.push(target);
+                } else {
+                    imported.push(target);
                 }
             }
-            let mut spread: Vec<Vec<Target>> = Vec::new();
-            spread.resize_with(self.executor.thread_count().min(imported.len()), Vec::new);
-            let count = spread.len();
-            for (index, target) in imported.into_iter().enumerate() {
-                spread[index % count].push(target);
+            background.extend(self.checks_spread(program, imported));
+            let outlined = OutlinedChecks {
+                shared: shared.clone(),
+                reader: program.reader(),
+                documents: documents_outlined,
+                imported: self.checks_spread(program, imported_outlined),
+            };
+            if !outlined.documents.is_empty() {
+                jobs.push(Box::new(move |spawner| outlined.start(spawner)));
+            } else if !outlined.imported.is_empty() {
+                background_outlined.push(outlined);
             }
-            background.extend(spread.into_iter().map(|targets| self.check(program, targets)));
         }
         for file in before.into_values().filter(|file| file.shown) {
             shared.publish_send(file.uri, None, Vec::new());
         }
-        if !background.is_empty() {
+        if !background.is_empty() || !background_outlined.is_empty() {
             jobs.push(Box::new(move |spawner| {
+                for outlined in background_outlined {
+                    spawner.spawn_background(Box::new(move |spawner| outlined.start(spawner)));
+                }
                 for check in background {
                     spawner.spawn_background(Box::new(move |spawner| check.step(spawner)));
                 }
             }));
         }
         jobs
+    }
+
+    /// The checks of `targets` over `program`, spread over as many as there are threads.
+    fn checks_spread(&self, program: &Program, targets: Vec<Target>) -> Vec<Check> {
+        let mut spread: Vec<Vec<Target>> = Vec::new();
+        spread.resize_with(self.executor.thread_count().min(targets.len()), Vec::new);
+        let count = spread.len();
+        for (index, target) in targets.into_iter().enumerate() {
+            spread[index % count].push(target);
+        }
+        spread.into_iter().map(|targets| self.check(program, targets)).collect()
     }
 
     /// The check of `targets` over `program`.
@@ -882,6 +947,7 @@ impl LanguageServer {
             generation: self.generation,
             reader: program.reader(),
             targets: targets.into_iter(),
+            failure: None,
         }
     }
 
@@ -971,7 +1037,7 @@ impl LanguageServer {
             if !wanted {
                 return Ok(json!([]));
             }
-            let report = reader.report(shared, &path)?;
+            let report = reader.report(shared, &path, None)?;
             let mut actions = report.actions(&uri, params.range, client);
             let unknown_names = report.unknown_names(&uri, params.range, client);
             if let Reader::Loaded(loaded) = &reader
@@ -1326,6 +1392,12 @@ impl Program {
         }
     }
 
+    /// Whether it reads the file at `path` declaration by declaration, `Database::is_outlined`.
+    fn is_outlined(&self, shared: &Shared, path: &Path) -> bool {
+        let is_outlined = |database: &Database| database.file(path).is_some_and(|file| database.is_outlined(file));
+        self.failure.is_none() && shared.read(&self.loaded.database, is_outlined).unwrap_or(false)
+    }
+
     /// The files it shows, by path.
     fn files(&self) -> Vec<PathBuf> {
         match self.failure {
@@ -1505,7 +1577,8 @@ impl Reader {
     }
 
     /// What `nya check` reports in the file at `path`, `Loaded::file_check_by`, and what the checker could not check.
-    fn report(&self, shared: &Shared, path: &Path) -> Result<Report, Stop> {
+    /// `failure_before` is one met before the file's check, which any of the whole file after it repeats, `Report::fail`.
+    fn report(&self, shared: &Shared, path: &Path, failure_before: Option<String>) -> Result<Report, Stop> {
         let loaded = match self {
             Self::Loaded(loaded) => loaded,
             Self::Failed(Failed { message, text }) => {
@@ -1526,6 +1599,9 @@ impl Reader {
             SourceText::Read(text) => text.clone(),
             SourceText::Failed(_) => Arc::default(),
         });
+        if let Some(message) = failure_before {
+            report.fail(0, message);
+        }
         report.diagnostics = loaded.file_check_by(file, &mut |at, step| match shared.read(&loaded.database, step) {
             Ok(found) => {
                 // `nya check` refuses the program for the first of these, R-081.
@@ -2161,9 +2237,115 @@ mod tests {
             "signature_syntax",
             "declaration_syntax",
             "body_check",
+            "names_find",
         ]
         .map(|name| (name, began(name)))
         .into()
+    }
+
+    /// The files of `std/` that a program imports are checked on many threads, and what it reads of them is found on one
+    /// of these, once for each revision, also where one of the files is open itself.
+    #[test]
+    fn what_a_program_reads_of_std_is_found_once_for_a_revision() {
+        let names: Vec<String> = (0..16).map(|index| format!("part_{index}")).collect();
+        let platform = platform(&[]);
+        for name in &names {
+            let path = PathBuf::from(format!("/toolchain/std/{name}.nl"));
+            let text = format!("scope {name};\n\npub const one := fn() -> u8 {{\n    return 1;\n}};\n");
+            platform.files.write(&path, text.as_bytes()).expect("the simulated file system writes");
+        }
+        let imports = names.iter().map(|name| format!("const {name} := scope \"std/{name}\";\n"));
+        let uses = names.iter().map(|name| format!("const {name}_one := fn() -> u8 {{ return {name}.one(); }};\n"));
+        let text: String = ["scope main;\n\n".to_owned()].into_iter().chain(imports).chain(uses).collect();
+        let part = "file:///toolchain/std/part_3.nl";
+        let part_text = "scope part_3;\n\npub const one := fn() -> u8 {\n    return 300;\n};\n";
+
+        let (server, client) = Connection::memory();
+        let executor: Arc<dyn Executor> = Arc::new(ThreadExecutor::new(8));
+        let mut server = LanguageServer::new(Arc::new(server), &platform, executor.clone(), settings());
+        let mut step = |message| {
+            let jobs = server.handle(message);
+            executor.run(Box::new(move |spawner| jobs.into_iter().for_each(|job| spawner.spawn(job))));
+            publishes(&client.receiver.try_iter().collect::<Vec<_>>())
+        };
+        for message in initialize(json!({})) {
+            step(message);
+        }
+        let edited = format!("{text}const two := fn() -> u8 {{ return 300; }};\n");
+        for (message, wrong) in
+            [(open(MAIN, &text), None), (replace(MAIN, 2, &edited), Some(MAIN)), (open(part, part_text), Some(part))]
+        {
+            let mut shown = Vec::new();
+            let executed = queries_executed(|| shown = step(message));
+            assert_eq!(executed["names_find"], 1, "{shown:?}");
+            let faulty: BTreeSet<&str> =
+                shown.iter().filter(|(.., found)| !found.is_empty()).map(|(uri, ..)| uri.as_str()).collect();
+            assert!(wrong.is_none_or(|wrong| faulty.contains(wrong)), "{shown:?}");
+        }
+    }
+
+    /// An open file of `std/` that another open file imports is checked before the files that are not open, as every
+    /// open file is.
+    #[test]
+    fn an_open_outlined_file_is_checked_before_the_files_in_the_background() {
+        let part = "file:///toolchain/std/part.nl";
+        let wrong = "scope part;\n\npub const one := fn() -> u8 {\n    return 300;\n};\n";
+        let main = format!(
+            "{IMPORTER}const part := scope \"std/part\";\n\nconst one := fn() -> u8 {{\n    return part.one();\n}};\n"
+        );
+        for seed in 0..16 {
+            let broken = "scope other;\n\nconst x := ;\n";
+            let platform = platform(&[("/project/other.nl", broken), ("/toolchain/std/part.nl", "scope part;\n")]);
+            let (server, client) = Connection::memory();
+            let executor: Arc<dyn Executor> = Arc::new(SimulatedExecutor::new(Seed(seed)));
+            let mut server = LanguageServer::new(Arc::new(server), &platform, executor.clone(), settings());
+            let mut shown = Vec::new();
+            for message in initialize(json!({})).into_iter().chain([open(MAIN, &main), open(part, wrong)]) {
+                let jobs = server.handle(message);
+                executor.run(Box::new(move |spawner| jobs.into_iter().for_each(|job| spawner.spawn(job))));
+                shown = publishes(&client.receiver.try_iter().collect::<Vec<_>>());
+            }
+            let place = |wanted: &str| shown.iter().position(|(uri, ..)| uri == wanted).expect("the file is published");
+            assert!(place(part) < place(OTHER), "seed {seed}: {shown:?}");
+        }
+    }
+
+    /// A crash while that is found reaches the client with its report's path, though the query that crashed answers each
+    /// later reader with an echo of it alone.
+    #[test]
+    fn a_crash_in_what_the_outlined_files_share_is_published_once() {
+        let text = "scope part;\n\npub const one := fn() -> u8 {\n    return 1;\n};\n";
+        let platform = platform(&[("/toolchain/std/part.nl", text)]);
+        let main = "scope main;\n\nconst part := scope \"std/part\";\n\nconst two := fn() -> u8 {\n    return part.one();\n};\n";
+        let (server, client) = Connection::memory();
+        let executor: Arc<dyn Executor> = Arc::new(SimulatedExecutor::new(Seed(0)));
+        let mut server = LanguageServer::new(Arc::new(server), &platform, executor.clone(), settings());
+        for message in initialize(json!({})).into_iter().chain([open(MAIN, main)]) {
+            drop(server.handle(message));
+        }
+        let (_, program) = server.programs.first_key_value().expect("the open file has a program");
+        let path = PathBuf::from("/toolchain/std/part.nl");
+        assert!(program.is_outlined(&server.shared, &path));
+        let uri = path_uri(&path).expect("the path is absolute");
+        let outlined = OutlinedChecks {
+            shared: server.shared.clone(),
+            reader: program.reader(),
+            documents: Vec::new(),
+            imported: vec![server.check(program, vec![Target { path, uri, version: None }])],
+        };
+        let session = session_begin(SessionOptions {
+            clock: platform.clock.clone(),
+            fault_probe: Some("declaration_signature".to_owned()),
+            log_level: Level::Error,
+        });
+        executor.run(Box::new(move |spawner| outlined.start(spawner)));
+        drop(session.end());
+        let shown = publishes(&client.receiver.try_iter().collect::<Vec<_>>());
+        let [(_, _, messages)] = &shown[..] else { panic!("the one file is published once: {shown:?}") };
+        assert!(
+            matches!(&messages[..], [message] if message.starts_with("internal error: fault injected")),
+            "{shown:?}"
+        );
     }
 
     /// A body edit runs the queries of the edited file and checks that body alone, however many files the program has,
@@ -2218,6 +2400,8 @@ mod tests {
             // The import's and the function's: each is a copy of the edited text.
             ("declaration_syntax", 2),
             ("body_check", 1),
+            // No file of `std/` is read.
+            ("names_find", 0),
         ]);
         assert_eq!(edit_executes(1), expected);
         assert_eq!(edit_executes(20), expected);
