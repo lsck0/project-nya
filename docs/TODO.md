@@ -951,41 +951,68 @@ Written ahead of the compiler and not covered by a clean whole check yet, held b
 `every_file_of_std_checks_clean_whole_or_is_named_in_the_to_do_list`, which fails on a file with a mistake that is not
 named here and on one named here that checks clean:
 `accounts/account.nl`, `accounts/base.nl`, `accounts/factor.nl`, `accounts/identity.nl`, `accounts/internal/logins.nl`,
-`accounts/internal/proof.nl`, `accounts/internal/sessions.nl`, `accounts/keys.nl`, `accounts/one_time.nl`,
-`accounts/passkey.nl`, `accounts/password.nl`, `accounts/risk.nl`, `accounts/throttle.nl`, `accounts/token.nl`,
-`allocation.nl`, `arena.nl`, `atomic.nl`, `bench.nl`, `bits.nl`, `build.nl`, `check.nl`, `cli.nl`, `color.nl`,
-`console/builtin.nl`, `console/call.nl`, `console/command.nl`, `console/follow.nl`, `console/line.nl`,
-`console/shell.nl`, `console/variable.nl`, `container.nl`, `context.nl`, `control/index.nl`, `cpu.nl`, `crash.nl`,
-`crypto/aead.nl`, `crypto/big_numbers.nl`, `crypto/ecdsa.nl`, `crypto/exchange.nl`, `crypto/hash.nl`,
-`crypto/password.nl`, `crypto/secret.nl`, `db/backup.nl`, `db/blob.nl`, `db/connection.nl`, `db/database.nl`,
-`db/failure.nl`, `db/migrate.nl`, `db/record.nl`, `db/storage.nl`, `db/writer.nl`, `error.nl`, `file.nl`, `flags.nl`,
-`geometry/index.nl`, `geometry/spatial/hash_grid.nl`, `geometry/spatial/search.nl`, `gpu.nl`, `handle.nl`, `heap.nl`,
-`hot.nl`, `html.nl`, `http/auth/attestation.nl`, `http/auth/files.nl`, `http/auth/mail.nl`, `http/auth/routes.nl`,
-`http/auth/signed_in.nl`, `http/client.nl`, `http/cookie.nl`, `http/cross_origin.nl`, `http/exchange.nl`,
-`http/guard.nl`, `http/headers.nl`, `http/idempotency.nl`, `http/message.nl`, `http/network.nl`, `http/openapi.nl`,
-`http/permissions.nl`, `http/request.nl`, `http/response.nl`, `http/route.nl`, `http/router.nl`, `http/schema.nl`,
-`http/server.nl`, `http/sockets.nl`, `http/static.nl`, `http/table.nl`, `http/transport.nl`, `http/webhook.nl`,
-`http/wire.nl`, `iter.nl`, `job/index.nl`, `list.nl`, `live.nl`, `log.nl`, `map.nl`, `math/index.nl`, `math/noise.nl`,
-`math/shader.nl`, `math/transform.nl`, `mcp/index.nl`, `net/conditions.nl`, `net/handshake.nl`, `net/identity.nl`,
-`net/index.nl`, `net/session.nl`, `net/transport.nl`, `orm/index.nl`, `orm/migration.nl`, `orm/model.nl`,
-`orm/schema.nl`, `os/linux/crash.nl`, `os/linux/file.nl`, `os/linux/host.nl`, `os/linux/keyring.nl`,
-`os/linux/local_socket.nl`, `os/linux/process.nl`, `os/linux/signal.nl`, `os/linux/start.nl`, `os/linux/terminal.nl`,
-`os/linux/thread.nl`, `os/linux/time.nl`, `os/socket.nl`, `os/socket_linux.nl`, `os/socket_ring.nl`,
-`os/socket_windows.nl`, `os/windows/code.nl`, `os/windows/crash.nl`, `os/windows/file.nl`, `os/windows/host.nl`,
-`os/windows/keyring.nl`, `os/windows/page.nl`, `os/windows/pipe.nl`, `os/windows/process.nl`, `os/windows/security.nl`,
+`accounts/internal/proof.nl`, `accounts/internal/sessions.nl`, `accounts/keys.nl`, `accounts/model.nl`,
+`accounts/one_time.nl`, `accounts/passkey.nl`, `accounts/password.nl`, `accounts/risk.nl`, `accounts/second_factor.nl`,
+`accounts/throttle.nl`, `accounts/token.nl`, `allocation.nl`, `arena.nl`, `atomic.nl`, `bench.nl`, `bits.nl`,
+`build.nl`, `c.nl`, `check.nl`, `cli.nl`, `clock.nl`, `color.nl`, `console/builtin.nl`, `console/call.nl`,
+`console/command.nl`, `console/follow.nl`, `console/line.nl`, `console/name.nl`, `console/prompt.nl`,
+`console/shell.nl`, `console/variable.nl`, `container.nl`, `context.nl`, `control/index.nl`, `convert.nl`, `cpu.nl`,
+`crash.nl`, `crypto/aead.nl`, `crypto/big_numbers.nl`, `crypto/counter.nl`, `crypto/ecdsa.nl`, `crypto/encoding.nl`,
+`crypto/exchange.nl`, `crypto/hash.nl`, `crypto/library.nl`, `crypto/minisign.nl`, `crypto/password.nl`,
+`crypto/rsa.nl`, `crypto/seal.nl`, `crypto/secret.nl`, `crypto/signature.nl`, `crypto/totp.nl`, `db/backup.nl`,
+`db/blob.nl`, `db/connection.nl`, `db/database.nl`, `db/failure.nl`, `db/migrate.nl`, `db/notice.nl`, `db/record.nl`,
+`db/storage.nl`, `db/writer.nl`, `entropy.nl`, `error.nl`, `file.nl`, `flags.nl`, `geometry/height.nl`,
+`geometry/index.nl`, `geometry/spatial/hash_grid.nl`, `geometry/spatial/search.nl`, `geometry/tile.nl`, `gpu.nl`,
+`handle.nl`, `hash.nl`, `heap.nl`, `hot.nl`, `html.nl`, `http/auth/answers.nl`, `http/auth/attestation.nl`,
+`http/auth/files.nl`, `http/auth/mail.nl`, `http/auth/mail_routes.nl`, `http/auth/provider_routes.nl`,
+`http/auth/routes.nl`, `http/auth/session_sockets.nl`, `http/auth/signed_in.nl`, `http/client.nl`, `http/cookie.nl`,
+`http/cross_origin.nl`, `http/exchange.nl`, `http/guard.nl`, `http/headers.nl`, `http/idempotency.nl`,
+`http/message.nl`, `http/multipart.nl`, `http/network.nl`, `http/openapi.nl`, `http/permissions.nl`, `http/plain.nl`,
+`http/request.nl`, `http/response.nl`, `http/route.nl`, `http/router.nl`, `http/schema.nl`, `http/server.nl`,
+`http/share.nl`, `http/sockets.nl`, `http/static.nl`, `http/table.nl`, `http/transport.nl`, `http/webhook.nl`,
+`http/websocket.nl`, `http/wire.nl`, `iter.nl`, `job/current.nl`, `job/index.nl`, `keyed.nl`, `list.nl`, `live.nl`,
+`log.nl`, `map.nl`, `math/elementary.nl`, `math/index.nl`, `math/noise.nl`, `math/numerics.nl`, `math/shader.nl`,
+`math/transform.nl`, `mcp/index.nl`, `net/conditions.nl`, `net/handshake.nl`, `net/identity.nl`, `net/index.nl`,
+`net/loopback.nl`, `net/session.nl`, `net/transport.nl`, `orm/checker.nl`, `orm/index.nl`, `orm/migration.nl`,
+`orm/model.nl`, `orm/parser.nl`, `orm/schema.nl`, `os/linux/crash.nl`, `os/linux/file.nl`, `os/linux/gpu.nl`,
+`os/linux/host.nl`, `os/linux/keyring.nl`, `os/linux/local_socket.nl`, `os/linux/page.nl`, `os/linux/process.nl`,
+`os/linux/signal.nl`, `os/linux/start.nl`, `os/linux/terminal.nl`, `os/linux/thread.nl`, `os/linux/time.nl`,
+`os/page.nl`, `os/raw.nl`, `os/socket.nl`, `os/socket_linux.nl`, `os/socket_ring.nl`, `os/socket_windows.nl`,
+`os/windows/code.nl`, `os/windows/crash.nl`, `os/windows/file.nl`, `os/windows/host.nl`, `os/windows/keyring.nl`,
+`os/windows/page.nl`, `os/windows/pipe.nl`, `os/windows/process.nl`, `os/windows/random.nl`, `os/windows/security.nl`,
 `os/windows/signal.nl`, `os/windows/start.nl`, `os/windows/terminal.nl`, `os/windows/thread.nl`, `os/windows/time.nl`,
-`permission/index.nl`, `permission/store.nl`, `platform/index.nl`, `platform/interprocess.nl`, `platform/signal.nl`,
-`profile.nl`, `random/index.nl`, `serde/exact.nl`, `serde/input.nl`, `serde/json_schema.nl`, `serde/nc_evaluator.nl`,
-`serde/nc_value.nl`, `serde/ns_schema.nl`, `serde/type.nl`, `serde/walk.nl`, `sim/digest.nl`, `sim/fault.nl`,
-`sim/model.nl`, `sim/platform.nl`, `sim/record.nl`, `sim/schedule.nl`, `sim/timeline.nl`, `sim/wire.nl`, `sim/world.nl`,
-`sql/index.nl`, `start.nl`, `terminal.nl`, `test/index.nl`, `test/invariant.nl`, `test/property.nl`, `test/report.nl`,
-`test/run.nl`, `test/source.nl`, `test/tags.nl`, `text/bidi.nl`, `text/casing.nl`, `text/hole.nl`, `text/index.nl`,
-`text/lexer.nl`, `text/number.nl`, `text/value.nl`, `thread.nl`, `time/index.nl`, `trace.nl`, `types.nl`, `url.nl`,
-`uuid.nl`, `validate.nl`, `version.nl`, `workflow/inspect.nl`, `workflow/kind.nl`, `workflow/model.nl`,
+`path.nl`, `permission/index.nl`, `permission/store.nl`, `platform/index.nl`, `platform/interprocess.nl`,
+`platform/signal.nl`, `process.nl`, `profile.nl`, `qr.nl`, `random/index.nl`, `random/nyangine.nl`, `rect.nl`,
+`serde/exact.nl`, `serde/input.nl`, `serde/json.nl`, `serde/json_schema.nl`, `serde/mend.nl`, `serde/nc_evaluator.nl`,
+`serde/nc_value.nl`, `serde/ns_schema.nl`, `serde/ns_text.nl`, `serde/plain.nl`, `serde/type.nl`, `serde/walk.nl`,
+`set.nl`, `sim/clock.nl`, `sim/digest.nl`, `sim/disk.nl`, `sim/fault.nl`, `sim/host.nl`, `sim/model.nl`,
+`sim/platform.nl`, `sim/process.nl`, `sim/record.nl`, `sim/schedule.nl`, `sim/timeline.nl`, `sim/wire.nl`,
+`sim/world.nl`, `slice.nl`, `sql/index.nl`, `sql/syntax.nl`, `start.nl`, `terminal.nl`, `test/index.nl`,
+`test/invariant.nl`, `test/property.nl`, `test/report.nl`, `test/run.nl`, `test/source.nl`, `test/tags.nl`,
+`text/bidi.nl`, `text/casing.nl`, `text/hole.nl`, `text/index.nl`, `text/lexer.nl`, `text/number.nl`, `text/value.nl`,
+`thread.nl`, `time/index.nl`, `time/rate.nl`, `time/zone.nl`, `trace.nl`, `types.nl`, `url.nl`, `uuid.nl`,
+`validate.nl`, `version.nl`, `wire.nl`, `workflow/inspect.nl`, `workflow/kind.nl`, `workflow/model.nl`,
 `workflow/queue.nl`, `workflow/run.nl`, `workflow/schedule.nl`, `workflow/worker.nl`.
 
 Three of them are right and wait for what the compiler or `std` lacks: `@opaque`, R-133, in `crypto/ecdsa.nl`,
 `u32.maximum` in `geometry/spatial/search.nl` and `meta.values` in `sim/fault.nl`.
+
+Some files are right where the checker answers with a mistake in place of the phase it waits for. These forms do so, each
+to be refused as "not supported yet" or built:
+
+- The parameters of `distinct(M: type)`, `orm.Id(Self)` in `accounts/model.nl`: "takes 0 arguments".
+- A compile time function parameter called in the body, `$height: fn(...)` in `geometry/height.nl` and `$held` in
+  `http/share.nl`: "no function named".
+- A path from a compile time parameter in a constant of the body, `T.bits`, and `$P` in a body's `@c_import`,
+  `os/raw.nl`: "nothing named".
+- The arguments of a scope read in its declarations, `landing` in `http/auth/mail_routes.nl`, `providers` in
+  `http/auth/provider_routes.nl`: "no value named".
+- A constant whose type is `type` and whose value is a function type, `console/name.nl`: "a function value takes a body".
+- An attached function called through its type's instance, `list.DynamicArray(u64).create(...)`, `orm/checker.nl`: "is no
+  function".
+- The marks `@opaque`, `@synchronizes` and `@not`: "no mark is named".
+- `context` without an import, R-200, `process.nl`: "no scope or value named".
+- An `@implicit` conversion function, `Slice(*u8)` into `Sensitive` in `crypto/signature.nl`, R-279: "expected".
 
 ## Questions
 
