@@ -463,3 +463,58 @@ const Held := struct(T: type) { first: Wide(T); };",
         assert_eq!(code, 2, "{declaration}: {diagnostics:?}");
     }
 }
+
+/// A clause compares a type with a written one, `*T` and `?*T` among them, and asks an optional pointer what it asks any
+/// type: its size is a pointer's, R-254, its kind a union's, and it has no function of what it points to.
+#[test]
+fn a_clause_asks_pointers_and_optional_ones() {
+    const DECLARED: &str = "scope main;
+
+const meta := scope \"std/meta\";
+
+const Named := struct {};
+const Named.name: fn(value: Self) -> u32;
+
+const Point := struct { x: u32; };
+const Point.name := fn(value: Point) -> u32 { return value.x; };
+
+const pointer := fn(value: $T) requires T == *u32 {};
+const writing := fn(value: $T) requires T == (*mut u32) {};
+const optional := fn(value: $T) requires ?*u32 == T {};
+const other := fn(value: $T) requires T != ?*u32 and not (T == *u32) {};
+const thin := fn(value: $T) requires meta.size_of(T) == 8 {};
+const united := fn(value: $T) requires meta.kind(T) is .union {};
+const named := fn(value: $T) requires T: Named {};
+const Held := struct(T: type) { inner: T; } requires T == ?*u32;
+
+const main := fn() {
+    let mut number: u32 = 1;
+    let point: Point = .{ x = 1 };
+    let at: *u32 = &number;
+    let maybe: ?*u32 = at;
+    let place: ?*Point = &point;
+";
+    let holds = "    pointer(at);\n    writing(&mut number);\n    optional(maybe);\n    other(number);\n    other(place);
+    thin(at);\n    thin(maybe);\n    united(maybe);\n    named(point);\n    let held: Held(?*u32) = .{ inner = maybe };\n";
+    let refused = [
+        ("pointer(maybe);", "`pointer` requires `T == *u32`, which is false here"),
+        ("writing(at);", "`writing` requires `T == (*mut u32)`, which is false here"),
+        ("optional(at);", "`optional` requires `?*u32 == T`, which is false here"),
+        ("optional(place);", "`optional` requires `?*u32 == T`, which is false here"),
+        ("other(maybe);", "`other` requires `T != ?*u32`, which is false here"),
+        ("other(at);", "`other` requires `not (T == *u32)`, which is false here"),
+        ("united(at);", "requires `meta.kind(T) is .union`, which `*u32` does not meet"),
+        ("named(place);", "does not meet `Named`: missing `name`"),
+        ("let held: Held(*u32) = .{ inner = at };", "`Held` requires `T == ?*u32`, which is false here"),
+    ];
+    let errors = |statements: &str| {
+        let source = format!("{DECLARED}{statements}}};\n");
+        check_run(&platform_with_std(Seed(0)), source.as_bytes()).2
+    };
+    assert_eq!(errors(holds), Vec::<serde_json::Value>::new());
+    for (statement, wanted) in refused {
+        let found = errors(&format!("    {statement}\n"));
+        assert_eq!(found.len(), 1, "{statement}: {found:?}");
+        assert!(found[0]["message"].as_str().is_some_and(|message| message.contains(wanted)), "{statement}: {found:?}");
+    }
+}

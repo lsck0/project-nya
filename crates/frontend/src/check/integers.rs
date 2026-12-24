@@ -582,10 +582,13 @@ impl<'checker> BodyChecker<'checker> {
         let nodes = folded.tree_nodes(last);
         let first = nodes.start;
         // The operators of ranges are nya over any type that adds, chosen by their names, R-278, and check their own
-        // sides, whose trees then have no operand here.
-        let ranges = |index: usize| matches!(self.view.token_text(folded.nodes[index].operator), ".." | "..=");
+        // sides, as a comparison of types does, whose trees then have no operand here.
+        let takes_sides = |index: usize| {
+            let node = folded.nodes[index];
+            matches!(self.view.token_text(node.operator), ".." | "..=") || self.compared_types(node).is_some()
+        };
         let mut sides = vec![false; nodes.len()];
-        for index in nodes.clone().filter(|&index| ranges(index)) {
+        for index in nodes.clone().filter(|&index| takes_sides(index)) {
             sides[folded.tree_nodes(index as u32).start - first..index - first].fill(true);
         }
         let mut operands: Vec<Option<Operand>> = Vec::with_capacity(nodes.len());
@@ -599,6 +602,10 @@ impl<'checker> BodyChecker<'checker> {
             if matches!(symbol, ".." | "..=") {
                 let expected = expected.filter(|_| index == last as usize);
                 operands.push(Some(Operand::Checked(self.range_operator_check(node, symbol, expected))));
+                continue;
+            }
+            if let Some(types) = self.compared_types(node) {
+                operands.push(Some(Operand::Checked(self.types_compare(types, symbol))));
                 continue;
             }
             let [left, right] = [node.left, node.right].map(|side| match side.get() {
@@ -692,20 +699,48 @@ impl<'checker> BodyChecker<'checker> {
         matches!(operand, Operand::Literal(_) | Operand::Negated { .. } | Operand::Folded(_))
     }
 
-    /// `T == void` or `T != b1`: a comparison of two types, known where the instance is, R-160; `None` for values.
-    fn types_compared(&mut self, left: Operand, right: Operand, symbol: &str) -> Option<u32> {
-        let Operand::Node(left) = left else { return None };
-        let Operand::Node(right) = right else { return None };
-        if !matches!(symbol, "==" | "!=") || !self.names_type(left) || !self.names_type(right) {
+    /// The two types that `T == void` or `T != *u32` compares, each as `written_type_nodes` gives it, R-160; `None` for
+    /// any other operator and for values.
+    fn compared_types(&self, node: FoldNode) -> Option<[Vec<NodeIndex>; 2]> {
+        if !matches!(self.view.token_text(node.operator), "==" | "!=") {
             return None;
         }
-        let left = self.type_read(left);
-        let right = self.type_read(right);
+        Some([self.written_type_nodes(node.left)?, self.written_type_nodes(node.right)?])
+    }
+
+    /// A type written as an operand: the operators before it, `*` and `?`, and the type behind them, last.
+    fn written_type_nodes(&self, side: FoldRef) -> Option<Vec<NodeIndex>> {
+        let mut nodes = Vec::new();
+        let mut side = side;
+        while let Folded::Operator(index) = side.get() {
+            let prefix = self.folded.nodes[index as usize];
+            let is_prefix = prefix.left.get() == Folded::Absent;
+            let symbols = self.view.token_text(prefix.operator);
+            if !is_prefix || !symbols.bytes().all(|symbol| b"*?".contains(&symbol)) {
+                return None;
+            }
+            nodes.push(prefix.operator);
+            side = prefix.right;
+        }
+        let Folded::Syntax(mut written) = side.get() else { return None };
+        while let (NodeKind::Paren, Some(within)) = (self.view.kind(written), self.view.slot(written, 0)) {
+            written = within;
+        }
+        nodes.push(written);
+        self.names_type(written).then_some(nodes)
+    }
+
+    /// Whether two written types are one, known where the instance is.
+    fn types_compare(&mut self, types: [Vec<NodeIndex>; 2], symbol: &str) -> u32 {
+        let [left, right] = types.map(|nodes| match nodes[..] {
+            [written] => self.type_read(written),
+            _ => self.type_read_by(nodes[0], |reader| reader.prefixed_type_read(&nodes)),
+        });
         if left.is_error() || right.is_error() {
-            return Some(self.value_unknown(Type::scalar(Scalar::B8)));
+            return self.value_unknown(Type::scalar(Scalar::B8));
         }
         let holds = (left == right) == (symbol == "==");
-        Some(self.push(Expression::Boolean(holds), Type::scalar(Scalar::B8)))
+        self.push(Expression::Boolean(holds), Type::scalar(Scalar::B8))
     }
 
     /// `left symbol right` through the one operator declaration over the operands' types, `symbol` also the one before
@@ -718,9 +753,6 @@ impl<'checker> BodyChecker<'checker> {
         symbol: &str,
         operator: NodeIndex,
     ) -> u32 {
-        if let Some(compared) = self.types_compared(left, right, symbol) {
-            return compared;
-        }
         let takes_type = |operand: Operand| match operand {
             Operand::Node(node) => self.takes_its_type(node),
             operand => self.is_untyped_operand(operand),

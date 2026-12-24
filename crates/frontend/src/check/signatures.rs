@@ -619,7 +619,7 @@ impl SignatureReader<'_> {
                     None => Type::ERROR,
                 }
             }
-            NodeKind::Chain => self.prefixed_type_read(node),
+            NodeKind::Chain => self.prefixed_type_read(&self.view.children(node)),
             NodeKind::Function => {
                 self.nested_function_tags_refuse(node);
                 let function = self.function_read(node, Implementation::Missing);
@@ -634,7 +634,8 @@ impl SignatureReader<'_> {
         }
     }
 
-    /// No declaration holds the tags of a function type that stands within a type, so nothing would read them.
+    /// No declaration holds the tags of a function type that stands within a type, so nothing would read them. The type
+    /// of a constant whose value is a name is read here too, and its tags wait with them.
     fn nested_function_tags_refuse(&self, function: NodeIndex) {
         let parameters = self.view.slot(function, 1).map(|list| self.view.children(list)).unwrap_or_default();
         if parameters.into_iter().chain(self.view.slot(function, 2)).any(|item| self.view.is_tagged(item)) {
@@ -751,10 +752,9 @@ impl SignatureReader<'_> {
     }
 
     /// `*T`, `*mut T`, `?T` and any run of them. Neighbouring symbols are one token, `**T` and `??T`, and each applies to
-    /// what stands after it.
-    fn prefixed_type_read(&mut self, chain: NodeIndex) -> Type {
-        let children = self.view.children(chain);
-        if self.is_undeclared_bang(&children) {
+    /// what stands after it. `children` are the operators and the type after them.
+    pub(super) fn prefixed_type_read(&mut self, children: &[NodeIndex]) -> Type {
+        if self.is_undeclared_bang(children) {
             return Type::ERROR;
         }
         let is_address = |&child: &NodeIndex| {

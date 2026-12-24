@@ -1479,12 +1479,21 @@ impl BodyChecker<'_> {
 
     /// A type written in the body, its diagnostics the body's.
     fn type_read(&mut self, node: NodeIndex) -> Type {
+        self.type_read_by(node, |reader| reader.type_read(node))
+    }
+
+    /// The type that `read` reads at a node of the body.
+    fn type_read_by(
+        &mut self,
+        node: NodeIndex,
+        read: impl FnOnce(&mut signatures::SignatureReader<'_>) -> Type,
+    ) -> Type {
         let (scope, seen) = (self.scope_at(node), self.seen_at(node));
         let mut reader = signatures::SignatureReader::new(self.db, scope, self.view, &self.names, seen);
         reader.parameters.clone_from(&self.parameters);
         reader.arguments.clone_from(&self.arguments);
         reader.folded = Some(self.folded);
-        let written = reader.type_read(node);
+        let written = read(&mut reader);
         let mut diagnostics = reader.diagnostics;
         self.body.diagnostics.append(&mut diagnostics);
         written
