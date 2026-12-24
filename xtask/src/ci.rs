@@ -11,7 +11,7 @@
 //!    `not_supported_calls_check`, `markers_check`, `tool_versions_check`, `cargo xtask structure`,
 //!    `cargo xtask archives --pins`.
 //! 3. Wait for one of the machine's few slots: `slot_wait`.
-//! 4. Judge the debug build: `clippy_check`, `nya_build`, `tests_run`, `nvim_plugin_test`.
+//! 4. Judge the debug build: `clippy_check`, `nya_build`, `tests_run`, `nvim_plugin_test`, `tests_beside_await`.
 //! 5. Under `full`, judge the release build: `nya_build`, `reference_machine_detect`, `cargo xtask archives --check`,
 //!    `tests_run`, `shuttle_tests_run`, `simulation_driver_build`, `cargo xtask fuzz-smoke`, `cargo xtask
 //!    bench`, `mutants_check`.
@@ -25,7 +25,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode, Stdio};
+use std::process::{Child, Command, ExitCode, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use crate::change::{
@@ -37,8 +37,8 @@ use crate::trace::{
     test_targets_parse,
 };
 use crate::{
-    BUDGETS_PATH, Failures, ListedTest, PHASES, PROJECT_SPEC_PATH, REQUIREMENTS_PATH, TODO_PATH, listed_tests_parse,
-    phase_index, toml_parse,
+    BUDGETS_PATH, Failures, ListedTest, PHASES, PROJECT_SPEC_PATH, REQUIREMENTS_PATH, SlowMark, TODO_PATH,
+    listed_tests_parse, phase_index, toml_parse,
 };
 
 const USAGE: &str = "usage: cargo xtask ci fast | cargo xtask ci full";
@@ -106,6 +106,8 @@ pub const SHUTTLE_FLAGS: &str = "--cfg shuttle";
 /// runs alone, and how long a test runs alone, past which it has failed: a hanging test hides no other.
 pub const TOGETHER_LIMIT: &str = "20m";
 pub const ALONE_LIMIT: &str = "2h";
+/// `ALONE_LIMIT` as `timeout` takes it.
+const ALONE_LIMITS: [&str; 3] = ["--kill-after", "10s", ALONE_LIMIT];
 /// How long `cargo xtask ci fast` runs a test marked `slow_while_open` before it stops it and counts it open.
 const OPEN_LIMIT: Duration = Duration::from_secs(60);
 const MARKER_ROOTS: &[&str] = &["crates", "tests", "xtask", "std"];
@@ -311,6 +313,8 @@ struct Ci {
     failures: usize,
     /// The listed tests that ran and failed, by id.
     failing: Vec<String>,
+    /// The slow tests that run beside the steps after they began, until `tests_beside_await`.
+    beside: Vec<BesideRun>,
     /// The `ci: skip <test> wall time` lines printed, each once.
     clauses_skipped: BTreeSet<String>,
     /// The machine's, `None`, or a test's own.
@@ -325,6 +329,13 @@ struct Ci {
     /// Every line the run would print, for the tests of this file.
     #[cfg(test)]
     printed: Vec<String>,
+}
+
+/// A listed test in a process of its own, which `tests_beside_await` waits for.
+struct BesideRun {
+    step: String,
+    test: GateTest,
+    process: std::io::Result<Child>,
 }
 
 struct PartTime {
@@ -363,7 +374,7 @@ struct GateTest {
     id: String,
     phase: String,
     function: TestFunction,
-    slow_while_open: bool,
+    slow_mark: Option<SlowMark>,
 }
 
 impl RunInputs {
@@ -418,6 +429,21 @@ struct Outcome {
 }
 
 impl Outcome {
+    fn from_ended(program: &Path, ended: std::io::Result<Output>) -> Self {
+        match ended {
+            Ok(output) => Self {
+                code: output.status.code(),
+                started: true,
+                stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+                stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+            },
+            Err(error) => {
+                let stderr = format!("{} does not start: {error}", program.display());
+                Self { code: None, started: false, stdout: String::new(), stderr }
+            }
+        }
+    }
+
     fn succeeded(&self) -> bool {
         self.code == Some(0)
     }
@@ -443,6 +469,7 @@ impl Ci {
             environment,
             failures: 0,
             failing: Vec::new(),
+            beside: Vec::new(),
             clauses_skipped: BTreeSet::new(),
             queue,
             open_limit: OPEN_LIMIT,
@@ -491,6 +518,9 @@ impl Ci {
         self.tests_run(&inputs.tier(false), &inputs.plan);
         self.nvim_plugin_test();
         self.part_end("nvim");
+        // Before `full`'s steps, whose wall-time clauses no other test may run beside.
+        self.tests_beside_await(phase.index);
+        self.part_end("slow tests");
 
         if self.mode == Mode::Full {
             self.nya_build(true);
@@ -741,18 +771,56 @@ impl Ci {
             self.tests_unlisted_run(run);
             self.part_end(&format!("{} unlisted", run.step));
         }
+        let (beside, listed): (Vec<&GateTest>, Vec<&GateTest>) =
+            run.listed.iter().partition(|test| self.test_runs_beside(test, run, plan));
+        for test in beside {
+            self.test_beside_begin(test, run.step);
+        }
         for target in &run.targets {
-            let listed: Vec<&GateTest> = run.listed.iter().filter(|test| test.function.target == target.name).collect();
-            // A clause measured beside other tests is wrong, and a test may pass on what another left in its process,
-            // which a phase gate's run does not accept.
-            let alone = plan.alone.contains(&target.name)
-                || self.environment_holds("NYA_REFERENCE")
-                || self.environment_holds("NYA_GATE");
+            let listed: Vec<&GateTest> =
+                listed.iter().copied().filter(|test| test.function.target == target.name).collect();
+            let alone = self.target_runs_alone(&target.name, plan);
             let verdicts = self.tests_judge(run.release, &target.name, &listed, alone, plan.current);
             for (test, verdict) in listed.iter().zip(verdicts) {
                 self.verdict_report(run.step, test, verdict, plan.current);
             }
             self.part_end(&format!("{} {}", run.step, target.name));
+        }
+    }
+
+    /// Whether each listed test of the target runs alone: a clause measured beside other tests is wrong, and a test may
+    /// pass on what another left in its process, which a phase gate's run does not accept.
+    fn target_runs_alone(&self, target: &str, plan: &Plan) -> bool {
+        plan.alone.iter().any(|alone| alone == target)
+            || self.environment_holds("NYA_REFERENCE")
+            || self.environment_holds("NYA_GATE")
+    }
+
+    /// Only a test marked `slow_passing` runs beside others, and only in debug: the release tests hold wall-time
+    /// clauses.
+    fn test_runs_beside(&self, test: &GateTest, run: &TestRun, plan: &Plan) -> bool {
+        let target = &test.function.target;
+        test.slow_mark == Some(SlowMark::Passing)
+            && !run.release
+            && run.targets.iter().any(|ran| ran.name == *target)
+            && !self.target_runs_alone(target, plan)
+    }
+
+    /// Starts a test alone, to its end or to the limit of a hanging one.
+    fn test_beside_begin(&mut self, test: &GateTest, step: &str) {
+        let arguments = ["test", "--test", &test.function.target];
+        let mut command = self.cargo_limited_command(&ALONE_LIMITS, &arguments, &[&test.function.name]);
+        let process = command.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
+        self.beside.push(BesideRun { step: step.to_owned(), test: test.clone(), process });
+    }
+
+    /// Waits for the tests that run beside the steps and judges each as any listed test.
+    fn tests_beside_await(&mut self, current: usize) {
+        for beside in std::mem::take(&mut self.beside) {
+            let ended = beside.process.and_then(Child::wait_with_output);
+            let outcome = Outcome::from_ended(Path::new("timeout"), ended);
+            self.skipped_wall_time_print(&outcome.stdout);
+            self.verdict_report(&beside.step, &beside.test, alone_verdict(&outcome), current);
         }
     }
 
@@ -821,7 +889,9 @@ impl Ci {
 
     /// Only `fast` stops a test, only one marked `slow_while_open`, and only while its phase has not passed.
     fn test_may_be_stopped(&self, test: &GateTest, current: usize) -> bool {
-        self.mode == Mode::Fast && test.slow_while_open && phase_index(&test.phase) >= Some(current)
+        self.mode == Mode::Fast
+            && test.slow_mark == Some(SlowMark::WhileOpen)
+            && phase_index(&test.phase) >= Some(current)
     }
 
     /// The verdicts that running a target's listed tests together settles. A pass counts only from a process that
@@ -868,7 +938,7 @@ impl Ci {
     }
 
     fn test_run_alone(&mut self, test: &[&str], name: &str) -> Verdict {
-        let outcome = self.cargo_limited(&["--kill-after", "10s", ALONE_LIMIT], test, &[name]);
+        let outcome = self.cargo_limited(&ALONE_LIMITS, test, &[name]);
         alone_verdict(&outcome)
     }
 
@@ -887,10 +957,15 @@ impl Ci {
     /// `cargo test ... -- --exact <name>...` under `timeout` with the options `limit`, which kills every process of its
     /// group past the limit.
     fn cargo_limited(&mut self, limit: &[&str], test: &[&str], names: &[&str]) -> Outcome {
-        let cargo = self.cargo.display().to_string();
-        let outcome = self.program_run("timeout", &[limit, &[&cargo], test, &["--", "--exact"], names].concat());
+        let ended = self.cargo_limited_command(limit, test, names).output();
+        let outcome = Outcome::from_ended(Path::new("timeout"), ended);
         self.skipped_wall_time_print(&outcome.stdout);
         outcome
+    }
+
+    fn cargo_limited_command(&self, limit: &[&str], test: &[&str], names: &[&str]) -> Command {
+        let cargo = self.cargo.display().to_string();
+        self.program_command("timeout", &[limit, &[&cargo], test, &["--", "--exact"], names].concat())
     }
 
     /// Prints the `ci: skip <test> wall time` line of each clause a test left out, once a run; libtest may have started
@@ -912,7 +987,7 @@ impl Ci {
     /// Fails a listed test that is missing, or that fails though its phase has passed; one of a later phase is open.
     fn verdict_report(&mut self, step: &str, test: &GateTest, verdict: Verdict, current: usize) {
         match verdict {
-            Verdict::Passed if test.slow_while_open => self.slow_test_passed_report(step, test),
+            Verdict::Passed if test.slow_mark == Some(SlowMark::WhileOpen) => self.slow_test_passed_report(step, test),
             Verdict::Passed => {}
             Verdict::Stopped => {
                 self.failing.push(test.id.clone());
@@ -1142,6 +1217,11 @@ impl Ci {
     }
 
     fn program_run(&self, program: impl AsRef<Path>, arguments: &[&str]) -> Outcome {
+        let ended = self.program_command(&program, arguments).output();
+        Outcome::from_ended(program.as_ref(), ended)
+    }
+
+    fn program_command(&self, program: impl AsRef<Path>, arguments: &[&str]) -> Command {
         let mut command = Command::new(program.as_ref());
         command.args(arguments).current_dir(&self.root).stdin(Stdio::null());
         for (name, value) in &self.environment {
@@ -1150,18 +1230,7 @@ impl Ci {
                 None => command.env_remove(name),
             };
         }
-        match command.output() {
-            Ok(output) => Outcome {
-                code: output.status.code(),
-                started: true,
-                stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-                stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-            },
-            Err(error) => {
-                let stderr = format!("{} does not start: {error}", program.as_ref().display());
-                Outcome { code: None, started: false, stdout: String::new(), stderr }
-            }
-        }
+        command
     }
 
     fn environment_set(&mut self, name: &str, value: &str) {
@@ -1240,12 +1309,7 @@ fn alone_verdict(outcome: &Outcome) -> Verdict {
 fn gate_tests(targets: &[TestTarget], listed: &[ListedTest]) -> Vec<GateTest> {
     let gate_test = |test: &ListedTest| {
         let function = listed_function(targets, test).ok()?;
-        Some(GateTest {
-            id: test.id.clone(),
-            phase: test.phase.clone(),
-            function,
-            slow_while_open: test.slow_while_open,
-        })
+        Some(GateTest { id: test.id.clone(), phase: test.phase.clone(), function, slow_mark: test.slow_mark })
     };
     listed.iter().filter_map(gate_test).collect()
 }
@@ -1557,11 +1621,11 @@ mod tests {
 
     fn gate_test(name: &str, phase: &str) -> GateTest {
         let function = TestFunction { target: "t".to_owned(), name: name.to_owned() };
-        GateTest { id: format!("tests/t.rs::{name}"), phase: phase.to_owned(), function, slow_while_open: false }
+        GateTest { id: format!("tests/t.rs::{name}"), phase: phase.to_owned(), function, slow_mark: None }
     }
 
     fn slow_test(name: &str, phase: &str) -> GateTest {
-        GateTest { slow_while_open: true, ..gate_test(name, phase) }
+        GateTest { slow_mark: Some(SlowMark::WhileOpen), ..gate_test(name, phase) }
     }
 
     fn plan(alone: &[&str]) -> Plan {
@@ -1818,6 +1882,41 @@ mod tests {
         let (_scratch, ci) = run(Mode::Full);
         assert!(ci.printed.contains(&"ci: open tests/t.rs::sleeps".to_owned()), "{:?}", ci.printed);
         assert!(!ci.printed.iter().any(|line| line.contains("stopped after")), "{:?}", ci.printed);
+    }
+
+    /// The slow test waits for a file that a test after it writes, so it passes only where both run at once.
+    #[test]
+    fn a_slow_passing_test_runs_beside_the_others_and_its_result_counts() {
+        let body = |slow_end: &str| {
+            format!(
+                "case \"$*\" in\n\
+                *--no-run) ;;\n\
+                *'--exact slow') for i in $(seq 100); do [ -e written ] && break; sleep 0.1; done\n\
+                    [ -e written ] || exit 101; {slow_end} ;;\n\
+                *'--exact other') echo > written; echo 'test other ... ok'; echo 'test result: ok. 1 passed' ;;\n\
+                *) echo 'ci: ran nya-tests t-0'; echo 'test result: ok. 0 passed' ;;\nesac"
+            )
+        };
+        let slow = |phase: &str| GateTest { slow_mark: Some(SlowMark::Passing), ..gate_test("slow", phase) };
+        let run = |name: &str, end: &str, phase: &str, alone: &[&str]| {
+            let (scratch, mut ci) = stand_in(&format!("ci-beside-{name}"), Mode::Fast, &body(end), "");
+            listed_run(&mut ci, &[gate_test("other", "P0"), slow(phase)], &plan(alone));
+            let begun = ci.beside.len();
+            ci.tests_beside_await(1);
+            (scratch, ci, begun)
+        };
+        let (_scratch, ci, begun) = run("passes", "echo 'test result: ok. 1 passed'", "P3", &[]);
+        assert_eq!((begun, ci.failures, ci.printed), (1, 0, vec![]));
+
+        let (_scratch, ci, _) = run("fails", "exit 101", "P0", &[]);
+        assert_eq!(ci.printed, ["ci: FAIL test tests/t.rs::slow fails, and P0 has passed"]);
+        assert_eq!(ci.failing, ["tests/t.rs::slow"]);
+
+        let (_scratch, ci, _) = run("missing", "echo 'test result: ok. 0 passed'", "P3", &[]);
+        assert_eq!(ci.printed, ["ci: FAIL test tests/t.rs::slow is listed but does not exist"]);
+
+        let (_scratch, ci, begun) = run("alone", "echo 'test result: ok. 1 passed'", "P3", &["t"]);
+        assert_eq!((begun, ci.failures), (0, 0), "a target that runs one test at a time runs none beside");
     }
 
     /// The mark leaves the list with the test's first pass: `fast` demands it, and `full` finds a pass past the limit.

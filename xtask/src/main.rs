@@ -174,8 +174,27 @@ struct ListedTest {
     path: String,
     function: String,
     phase: String,
-    /// Whether `cargo xtask ci fast` may stop it at `ci::OPEN_LIMIT` while its phase has not passed.
-    slow_while_open: bool,
+    slow_mark: Option<SlowMark>,
+}
+
+/// How a row marks a test that runs for minutes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum SlowMark {
+    /// It is open: `cargo xtask ci fast` may stop it at `ci::OPEN_LIMIT` while its phase has not passed.
+    WhileOpen,
+    /// It passes: `cargo xtask ci` runs it to its end beside the steps after it.
+    Passing,
+}
+
+impl SlowMark {
+    const ALL: [Self; 2] = [Self::WhileOpen, Self::Passing];
+
+    fn key(self) -> &'static str {
+        match self {
+            Self::WhileOpen => "slow_while_open",
+            Self::Passing => "slow_passing",
+        }
+    }
 }
 
 fn requirements_listed_tests() -> Result<Vec<ListedTest>, Failures> {
@@ -206,8 +225,8 @@ fn listed_tests_parse(text: &str) -> Result<Vec<ListedTest>, Failures> {
         if first.id == second.id && first.phase != second.phase {
             failures.push("requirements", &first.id, format!("is tagged {} and {}", first.phase, second.phase));
         }
-        if first.id == second.id && first.slow_while_open != second.slow_while_open {
-            failures.push("requirements", &first.id, "is slow_while_open in one of its entries alone");
+        if first.id == second.id && first.slow_mark != second.slow_mark {
+            failures.push("requirements", &first.id, "is not marked slow alike in all of its entries");
         }
     }
     failures.into_result()?;
@@ -225,18 +244,28 @@ fn listed_test_parse(requirement: &str, entry: &toml::Value) -> Result<ListedTes
     let Some((path, function)) = id.split_once("::") else {
         return Err(Failures::one("requirements", id, "is not <path>::<function>"));
     };
-    let slow_while_open = match entry.get("slow_while_open") {
-        None => false,
-        Some(toml::Value::Boolean(true)) => true,
-        Some(_) => return Err(Failures::one("requirements", id, "has a slow_while_open that is not true")),
-    };
     Ok(ListedTest {
         id: id.to_owned(),
         path: path.to_owned(),
         function: function.to_owned(),
         phase: phase.to_owned(),
-        slow_while_open,
+        slow_mark: slow_mark_parse(id, entry)?,
     })
+}
+
+fn slow_mark_parse(id: &str, entry: &toml::Value) -> Result<Option<SlowMark>, Failures> {
+    let mut found = None;
+    for mark in SlowMark::ALL {
+        let Some(value) = entry.get(mark.key()) else { continue };
+        if value.as_bool() != Some(true) {
+            return Err(Failures::one("requirements", id, format!("has a {} that is not true", mark.key())));
+        }
+        if found.is_some() {
+            return Err(Failures::one("requirements", id, "is marked slow_while_open and slow_passing"));
+        }
+        found = Some(mark);
+    }
+    Ok(found)
 }
 
 fn todo_phase_read() -> Result<String, Failures> {
@@ -1314,20 +1343,23 @@ mod tests {
     }
 
     #[test]
-    fn listed_tests_parse_reads_slow_while_open_alike_in_every_entry_of_a_test() {
+    fn listed_tests_parse_reads_one_slow_mark_alike_in_every_entry_of_a_test() {
         let entry = |mark: &str| format!("tests = [{{ test = \"tests/a.rs::one\", phase = \"P3\"{mark} }}]\n");
         let parse = |first: &str, second: &str| {
             let text = format!("[R-001]\n{}[R-002]\n{}", entry(first), entry(second));
             let tests = listed_tests_parse(&text).map_err(|failures| failures.lines)?;
-            Ok(tests.iter().map(|test| test.slow_while_open).collect::<Vec<_>>())
+            Ok(tests.iter().map(|test| test.slow_mark).collect::<Vec<_>>())
         };
-        let mark = ", slow_while_open = true";
-        assert_eq!(parse("", ""), Ok(vec![false]));
-        assert_eq!(parse(mark, mark), Ok(vec![true]));
-        let once = "ci: FAIL requirements tests/a.rs::one is slow_while_open in one of its entries alone";
-        assert_eq!(parse("", mark), Err(vec![once.to_owned()]));
-        let other = "ci: FAIL requirements tests/a.rs::one has a slow_while_open that is not true";
-        assert_eq!(parse("", ", slow_while_open = false"), Err(vec![other.to_owned()]));
+        let failed = |message: &str| Err(vec![format!("ci: FAIL requirements tests/a.rs::one {message}")]);
+        let open = ", slow_while_open = true";
+        let passing = ", slow_passing = true";
+        assert_eq!(parse("", ""), Ok(vec![None]));
+        assert_eq!(parse(open, open), Ok(vec![Some(SlowMark::WhileOpen)]));
+        assert_eq!(parse(passing, passing), Ok(vec![Some(SlowMark::Passing)]));
+        assert_eq!(parse("", open), failed("is not marked slow alike in all of its entries"));
+        assert_eq!(parse(passing, open), failed("is not marked slow alike in all of its entries"));
+        assert_eq!(parse("", ", slow_while_open = false"), failed("has a slow_while_open that is not true"));
+        assert_eq!(parse("", &format!("{open}{passing}")), failed("is marked slow_while_open and slow_passing"));
     }
 
     #[test]

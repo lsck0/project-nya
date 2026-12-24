@@ -37,7 +37,7 @@ use crate::trace::{
     target_is_full, test_paths, test_targets, test_targets_parse, tests_found,
 };
 use crate::{
-    Failures, ListedTest, REQUIREMENTS_PATH, file_read, listed_tests_parse, requirements_listed_tests,
+    Failures, ListedTest, REQUIREMENTS_PATH, SlowMark, file_read, listed_tests_parse, requirements_listed_tests,
     target_directory, toml_parse,
 };
 
@@ -301,7 +301,7 @@ fn parent_tests(root: &Path, parent: &str) -> Result<BTreeMap<TestFunction, Stri
 /// The tests the parent's own list marks `slow_while_open`, by id.
 fn parent_slow_tests(root: &Path, parent: &str) -> Result<Vec<String>, Failures> {
     let Some(text) = file_in_commit("parent", root, parent, REQUIREMENTS_PATH)? else { return Ok(Vec::new()) };
-    let marked = listed_tests_parse(&text)?.into_iter().filter(|test| test.slow_while_open);
+    let marked = listed_tests_parse(&text)?.into_iter().filter(|test| test.slow_mark == Some(SlowMark::WhileOpen));
     Ok(marked.map(|test| test.id).collect())
 }
 
@@ -720,7 +720,7 @@ mod tests {
             path: path.to_owned(),
             function: name.to_owned(),
             phase: phase.to_owned(),
-            slow_while_open: false,
+            slow_mark: None,
         }
     }
 

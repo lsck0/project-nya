@@ -1556,6 +1556,12 @@ goes with the test's first pass: one within the 60 s fails `cargo xtask ci fast`
 was stopped under `cargo xtask ci fast` as red there when the parent's own list marks it, `ci: skip parent <test>`, and
 else runs it there to its end, so a mark cannot hide a test that passed.
 
+A test entry may hold `slow_passing = true` instead, for a test that passes and runs for minutes. `cargo xtask ci`
+starts it in a process of its own before the listed tests of the first debug target, never stops it but at a hanging
+test's limit, and waits for its result after the `nvim` step, so no release build, wall-time clause or `cargo xtask
+bench` runs beside it. Its result counts as every listed test's does. In release, where the wall-time clauses run, at a
+gate and in a target that `[package.metadata.ci] alone` names, it runs as the tests beside it do.
+
 `[tools]` grows with the phase whose harness column first runs a tool, and that tool joins `devenv.nix` in the phase
 before: `spirv-val`, lavapipe, Chromium and Firefox before P3, the runners of R-287 before P8; `neovim` 0.13.0 is in
 `[tools]` and the devenv from P0, R-402, by the designer's decision. Coverage uses the devenv's `llvm-tools` component
@@ -9097,3 +9103,10 @@ confirmed it. Requirement ids point to where the rule lives now.
   an input has in a run beside other builds. The same input now takes 0.4 s, and the slowest of the 310 seeds of `check`
   3.0 s at that load. The limit stays 10 s of wall time. Rejected: a limit in CPU time, which never ends an input that
   sleeps or waits on a lock and hides this cost, and leaving out the seeds that take long, whose cost was not their own.
+- 2026-12-24, a slow test that passes runs beside the later steps, decided by the agent under the principles of
+  Development: `cargo xtask ci` runs a listed test marked `slow_passing = true` in a process of its own while the other
+  debug tests run, and waits for it before the release steps and the judging. The occasion is
+  `r080_memo_hit_charges_the_steps_of_its_first_evaluation`, which takes minutes. Its target has open tests, and the
+  tests that pass beside a failing one run together once more without it, so each run paid for it twice: the target took
+  1,048 s of 2,311 s. Every push stays guarded by it. Rejected: leaving it to `cargo xtask ci full` alone, and stopping
+  it, since it passes.

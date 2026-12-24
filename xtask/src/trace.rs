@@ -693,7 +693,7 @@ mod tests {
             path: path.to_owned(),
             function: function.to_owned(),
             phase: phase.to_owned(),
-            slow_while_open: false,
+            slow_mark: None,
         }
     }
 
