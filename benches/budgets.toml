@@ -46,7 +46,7 @@ dump = "load"
 sources = ["crates/frontend/src/outline.rs"]
 bench = "compile_frontend::outline"
 gate = "compile_frontend::outline"
-instructions = 716892
+instructions_per_byte = 19
 fuzz = "outline"
 tests = { unit = "crates/frontend/src/outline.rs", property = "tests/properties.rs::outline_agrees_with_the_tree", simulation = "tests/simulation/main.rs::check_schedules" }
 probes = ["file_outline"]

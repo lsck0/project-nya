@@ -436,28 +436,36 @@ fn r378_bench_check_fails_planted_regression() {
     assert!(failures[0].contains("lex"), "the failure names the lex row: {}", failures[0]);
 }
 
-/// The planted regression in a row budgeted per byte: `[stage.query]` fails under a rate 10% below what it measures and
-/// passes under one 9% below.
+/// The rows of `[stage]` budgeted per byte.
+const ROWS_PER_BYTE: &[&str] = &["outline", "query"];
+
+/// The planted regression in the rows budgeted per byte: each fails under a rate 10% below what it measures and passes
+/// under one 9% below. A rate is a whole number, so the first is rounded down and the second up.
 #[test]
 fn bench_check_fails_a_planted_regression_of_a_row_per_byte() {
     let platform = Platform::real();
     let measured = cargo_run(&platform, &["xtask", "bench"]);
     assert_eq!(measured.code, Some(0), "cargo xtask bench: {}", String::from_utf8_lossy(&measured.stderr));
     let measured = String::from_utf8_lossy(&measured.stdout).into_owned();
-    let line = measured.lines().find_map(|line| line.strip_prefix("bench query instructions "));
-    let count = line.and_then(|line| line.split_whitespace().next()).expect("cargo xtask bench reports the row");
-    let count: f64 = count.parse().expect("the count is a number");
-    let query = input_find("compile_frontend::query").expect("the row names an input");
-    let bytes = inputs::bytes_read(query).expect("the input says how many bytes it reads");
-    #[expect(clippy::cast_precision_loss, reason = "the bytes of std/ are far under 2^52")]
-    let rate = count / bytes as f64;
-    let check_run = |divisor: f64| {
+    let rate_measured = |name: &str| {
+        let line = measured.lines().find_map(|line| line.strip_prefix(&format!("bench {name} instructions ")));
+        let count = line.and_then(|line| line.split_whitespace().next()).expect("cargo xtask bench reports the row");
+        let count: f64 = count.parse().expect("the count is a number");
+        let input = input_find(&format!("compile_frontend::{name}")).expect("the row names an input");
+        let bytes = inputs::bytes_read(input).expect("the input says how many bytes it reads");
+        #[expect(clippy::cast_precision_loss, reason = "the bytes of std/ are far under 2^52")]
+        let rate = count / bytes as f64;
+        rate
+    };
+    let check_run = |divisor: f64, rounded: fn(f64) -> f64| {
         let mut budgets = budgets_read();
-        #[expect(clippy::cast_possible_truncation, reason = "a rate fits an i64")]
-        let planted = toml::Value::Integer((rate / divisor).round() as i64);
-        let row = budgets.get_mut("stage").and_then(|stages| stages.get_mut("query"));
-        let row = row.and_then(toml::Value::as_table_mut).expect("budgets.toml has [stage.query]");
-        assert!(row.insert("instructions_per_byte".to_owned(), planted).is_some(), "the row is budgeted per byte");
+        for name in ROWS_PER_BYTE {
+            #[expect(clippy::cast_possible_truncation, reason = "a rate fits an i64")]
+            let planted = toml::Value::Integer(rounded(rate_measured(name) / divisor) as i64);
+            let row = budgets.get_mut("stage").and_then(|stages| stages.get_mut(name));
+            let row = row.and_then(toml::Value::as_table_mut).expect("budgets.toml has the row");
+            assert!(row.insert("instructions_per_byte".to_owned(), planted).is_some(), "{name} is budgeted per byte");
+        }
         let text = toml::to_string(&budgets).expect("budgets serialize");
         platform.files.write(Path::new(RATE_BUDGETS_PATH), text.as_bytes()).expect("the copy writes");
         let checked = cargo_run(&platform, &["xtask", "bench", "--check", "--budgets", RATE_BUDGETS_PATH]);
@@ -465,11 +473,14 @@ fn bench_check_fails_a_planted_regression_of_a_row_per_byte() {
         let failures = stdout.lines().filter(|line| line.starts_with("ci: FAIL bench")).map(str::to_owned);
         (checked.code, failures.collect::<Vec<_>>())
     };
-    assert_eq!(check_run(WITHIN_BUDGET_DIVISOR), (Some(0), Vec::new()), "a count 9% over its rate passes");
-    let (code, regressed) = check_run(REGRESSION_DIVISOR);
+    assert_eq!(check_run(WITHIN_BUDGET_DIVISOR, f64::ceil), (Some(0), Vec::new()), "a count 9% over its rate passes");
+    let (code, regressed) = check_run(REGRESSION_DIVISOR, f64::floor);
     assert_ne!(code, Some(0), "a 10% regression passes the bench check");
-    assert_eq!(regressed.len(), 1, "one bench failure line, got: {regressed:?}");
-    assert!(regressed[0].starts_with("ci: FAIL bench query "), "the failure names the row: {}", regressed[0]);
+    assert_eq!(regressed.len(), ROWS_PER_BYTE.len(), "one bench failure line a row, got: {regressed:?}");
+    for name in ROWS_PER_BYTE {
+        let failure = format!("ci: FAIL bench {name} ");
+        assert!(regressed.iter().any(|line| line.starts_with(&failure)), "a failure names {name}: {regressed:?}");
+    }
 }
 
 /// Compiles every bench and returns the name and the path of each executable, and what cargo compiled for them anew.

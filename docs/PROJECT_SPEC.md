@@ -1483,7 +1483,7 @@ sources = ["crates/frontend/src/syntax.rs"]
 bench = "compile_frontend::lex"          # divan
 gate = "compile_frontend::lex"           # gungraun, run at one thread
 instructions = 0                         # 0: unmeasured, the first run writes the count; 10% above fails;
-                                         # [stage.query] has instructions_per_byte in its place
+                                         # [stage.query] and [stage.outline] have instructions_per_byte in its place
 fuzz = "lex"                             # a target may serve several rows
 tests = { unit = "crates/frontend/src/syntax.rs", property = "tests/properties.rs::lex_lossless",
           simulation = "tests/simulation/main.rs::lex_schedules" }
@@ -6143,6 +6143,13 @@ confirmed it. Requirement ids point to where the rule lives now.
   are one. The nullary `..` after an opening parenthesis, which that case alone held, stands in `counts(..,..,values,..)`
   beside the one between commas and the one before a closing parenthesis. No other case changes.
 
+- 2026-12-24, the budget of `[stage.outline]` is 19 instructions per byte of `std/core`, decided by the designer, in
+  place of a total of 716,892, with the margin of 10% every row has. The bench reads the outline of `std/core`, one pass
+  over its bytes, so its count grows with the file: when `std/core` grew from 38,304 to 42,299 bytes it rose to 785,135,
+  9.5% over a total that fails at 10%, and the next addition would have failed. That is 18.6 instructions per byte,
+  where the total was 18.7 for each byte before. Accepted with it: long comments in `std/core` buy room, as in
+  `[stage.query]`. `query` and `outline` alone are budgeted per byte, every other row keeps its total. COMPILER_SPEC,
+  Benchmarks and budgets.
 - 2026-12-24, the budget of `[stage.query]` is 653 instructions per byte of `std/`, decided by the designer, in place of
   a total of 18,414,664. The bench asks the names and types of every declaration of `std/`, so it grows with `std/`, and
   no program pays for it. Counted on 2026-12-24: 17,814,955 on master, 18,642,686 for the code that reads `std/`
