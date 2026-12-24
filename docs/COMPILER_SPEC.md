@@ -1118,15 +1118,15 @@ Three more messages from the technical review are added within R-260's order onc
 
 Workers finish out of order, so `crates/frontend/src/build_loop.rs` keeps a reorder buffer keyed by R-260's order:
 the round, 0 for the first and one more for each round that a scope added at or after a `.checked`, or a pending
-file's import, starts, a pending file sorting first in its round by its index in the import walk; then message
-kind rank, `.linked` and `.complete` ranked after every round; then for `.file` and `.declaration` the file's index in
-the depth-first import walk and the declaration's index in its file; then generic instances and constructed types by
-stable symbol, R-025; then diagnostics by file, line and column. A generated scope's declarations, R-243, added before
-its round's `.checked`, sort right after the message that added it: that message's key extended by each declaration's
-index in the scope. One added at or after a `.checked` opens the next round, where it sorts by the adding message's key
-extended the same way. A message is released once every smaller key is done. The keys use only stable keys, never
-interned id values, so the stream is identical across thread counts, seeds, cold and incremental builds, `nya build` and
-`nya lsp`.
+file's import, starts, a pending file sorting first in its round by its index in the import walk; then message kind
+rank, the diagnostics of `@check` functions ranked after the `.checked` they run at, `.linked` and `.complete` ranked
+after every round; then for `.file` and `.declaration` the file's index in the depth-first import walk and the
+declaration's index in its file; then generic instances and constructed types by stable symbol, R-025; then diagnostics
+by file, line and column. A generated scope's declarations, R-243, added before its round's `.checked`, sort right after
+the message that added it: that message's key extended by each declaration's index in the scope. One added at or after a
+`.checked` opens the next round, where it sorts by the adding message's key extended the same way. A message is released
+once every smaller key is done. The keys use only stable keys, never interned id values, so the stream is identical
+across thread counts, seeds, cold and incremental builds, `nya build` and `nya lsp`.
 
 A message is 16 bytes, a kind and a handle. `meta.body`, R-244, and the other reads go through salsa when the handler
 calls them, and each read is recorded as a dependency of the loop.

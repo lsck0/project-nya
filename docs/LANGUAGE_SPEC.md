@@ -4671,7 +4671,7 @@ const (timed _ {_}) := fn($label: String, $body: meta.Code) -> meta.Code {
       with its type, span and callee, R-160, and where an implicit conversion applies, widening, a pointer read or an
       `@implicit` wrap, the type it converts to. Each node is a `meta.Node`, an intrinsic type, R-247, read as
       `node.kind`, an enum of the statement and expression kinds, `node.type`, `node.span`, `node.callee:
-      ?meta.Declaration`, `node.converts_to: ?type` and `node.children: Slice(*meta.Node)`. Compile time code reads it;
+      ?meta.Declaration`, `node.converted_to: ?type` and `node.children: Slice(*meta.Node)`. Compile time code reads it;
       nothing writes it back. `meta.body`, `meta.uses`, R-245, `meta.files`, R-248, and a function's frame size, callers
       and callees, R-160, are read only from `@check` functions, R-246, tag checks, R-175, and message handlers, R-260,
       never from code a constant's type depends on, so a body edit never changes a signature. The tree reads as
@@ -4681,7 +4681,9 @@ const (timed _ {_}) := fn($label: String, $body: meta.Code) -> meta.Code {
       `handed`, what a `*mut` or a `Slice(*mut T)` among its parameters leads to; or `foreign`, anything else. `stores`
       lists the places the body writes to, the left side of each assignment and what a `&mut` is taken of, so that
       `#pure`, R-391, lets a function fill a list of its own and refuses one that writes through a `*T` it was given.
-      What a `@trace` adds is no part of the tree.
+      What a `@trace` adds is no part of the tree. `meta.written(function) -> Slice(*meta.Written)` returns the body as
+      the reader wrote it, before any template is expanded, and `meta.names_bound(scope) -> Slice(*String)` the names a
+      scope binds.
 - [ ] **R-251** A `name: meta.Expression` parameter receives its argument's typed tree, R-244, beside its value,
       computed at the call as usual, and `meta.value(T, expression)` reads the value; a function that does not return
       `meta.Code` never splices the tree; a `$` splice of its tree in such a function is one error at the `$`, R-142,
@@ -4738,18 +4740,17 @@ const (timed _ {_}) := fn($label: String, $body: meta.Code) -> meta.Code {
       template's own code and for its `meta.LoopBody` operands only, so a bare `break` in a `for` body leaves that
       `for`, while one in a `meta.Code` operand reaches the caller's loop. `fn` resets `current_loop`, so a `break`
       never leaves a function. A label the user writes stays lexical across any expansion, and a `break` through a
-      template's `defer` runs it, R-056. A lazy operand spliced twice outside a loop runs twice, and a `std/check`
-      check, R-246, warns. The compiler holds these semantics as rustc does, never as a set of scopes per name: each
-      name carries one interned expansion context, a chain of marks, and resolves by stripping marks, which suffices
-      because a template binds nothing its caller sees except through `meta.name` and the syntax parameters, which alone
-      may keep scope sets. A template's free name, one its `quote` does not bind, is looked up in the scope that
-      declares the template, the prelude's or a user's alike. Expansions of templates are interned by template and
-      operand shape, so one copy is shared until the checker types it. Should the P1b frontend gate fail even so, a
-      dated decision may let the checker check the prelude's `if`, `and`, `or` and `while` through a built-in rule
-      proven equal to the template by the template expansion differential, a stated exception to R-236, decided then
-      with the measured numbers. `std/check` warns, R-144, where a template splices a lazy operand twice outside a loop,
-      at the second splice of it, with a note at the use; binding the operand once is the explicit form that silences
-      it.
+      template's `defer` runs it, R-056. A lazy operand spliced twice outside a loop runs twice. The compiler holds
+      these semantics as rustc does, never as a set of scopes per name: each name carries one interned expansion
+      context, a chain of marks, and resolves by stripping marks, which suffices because a template binds nothing its
+      caller sees except through `meta.name` and the syntax parameters, which alone may keep scope sets. A template's
+      free name, one its `quote` does not bind, is looked up in the scope that declares the template, the prelude's or a
+      user's alike. Expansions of templates are interned by template and operand shape, so one copy is shared until the
+      checker types it. Should the P1b frontend gate fail even so, a dated decision may let the checker check the
+      prelude's `if`, `and`, `or` and `while` through a built-in rule proven equal to the template by the template
+      expansion differential, a stated exception to R-236, decided then with the measured numbers. `std/check` warns,
+      R-144, R-246, where a template splices a lazy operand twice outside a loop, at the second splice of it, with a
+      note at the use; binding the operand once is the explicit form that silences it.
 - [ ] **R-274** A user macro compiles once to native code, R-345 in `COMPILER_SPEC.md`, so a later build and the
       language server call the compiled code, and the interpreter, R-080, stays the reference: compiled and interpreted
       macros return the same tree, which a differential fuzz target checks. An expansion containing a macro call
@@ -4827,18 +4828,25 @@ const layering_check := fn(checked: *meta.Program) -> Slice(*meta.Diagnostic) {
       carrying one of those tags, and the default subscribes to `.file`, `.checked`, `.linked` and `.complete`, so a
       loop that never asks for declarations or instances never reruns for them. Tag checks and `@check` functions
       subscribe to what they read, their tag's declarations and `.checked`. Each message is a `build.Message`, and each
-      subscribed one arrives once, in this order: - `.file(file)` for every source and `.ni` file, once each, at its
-      first visit in a depth-first walk of the import graph from the root, each file's imports in the order their lines
-      stand, R-024. - `.declaration(declaration)` for every checked declaration, files in that order and each file in
-      source order, then every generic instance and constructed type by stable symbol, R-025, R-065. -
-      `.diagnostic(diagnostic)` for every diagnostic of checking and of `@check` functions, R-246, by file, line and
-      column. - `.checked`, once every file that is not pending is typed, every scope added before it included. - a
-      further round for each round that added a scope at or after its `.checked`, or added one a pending file imports:
-      the pending files' `.file` messages, then that round's `.declaration` and `.diagnostic` messages in the order
-      above, then a new `.checked`. - `.linked(artifact)`, the executable's path, size and hash, only when no error came
-      before. `nya` writes the executable after it. - `.complete(outcome)`, last: success or failure, with the counts of
-      errors and warnings. A `.file` message's `file.span` covers the whole file from byte 0, so a report at it stands
-      at `file:1:1`, above any `//!` comments the file opens with, R-122.
+      subscribed one arrives once, in this order:
+
+      - `.file(file)` for every source and `.ni` file, once each, at its first visit in a depth-first walk of the import
+        graph from the root, each file's imports in the order their lines stand, R-024.
+      - `.declaration(declaration)` for every checked declaration, files in that order and each file in source order,
+        then every generic instance and constructed type by stable symbol, R-025, R-065.
+      - `.diagnostic(diagnostic)` for every diagnostic of checking and of tag checks, R-175, by file, line and column.
+      - `.checked`, once every file that is not pending is typed, every scope added before it included.
+      - `.diagnostic(diagnostic)` for every diagnostic of the `@check` functions, R-246, which run at that `.checked`,
+        R-245, by file, line and column.
+      - a further round for each round that added a scope at or after its `.checked`, or added one a pending file
+        imports: the pending files' `.file` messages, then that round's `.declaration` and `.diagnostic` messages in the
+        order above, then a new `.checked` and the diagnostics of its `@check` functions.
+      - `.linked(artifact)`, the executable's path, size and hash, only when no error came before. `nya` writes the
+        executable after it.
+      - `.complete(outcome)`, last: success or failure, with the counts of errors and warnings.
+
+      A `.file` message's `file.span` covers the whole file from byte 0, so a report at it stands at `file:1:1`, above
+      any `//!` comments the file opens with, R-122.
 
       A `.file`'s value carries `path` and `span`; a `.declaration`'s carries `name`, an instance's being its
       generic's, and `symbol`, its stable symbol, R-025; `artifact` carries `path`, `size` in bytes and `hash`, the
@@ -5315,17 +5323,17 @@ const main := fn() {
       imports; a text object query, `textobjects.scm`, which the plugin's own text objects read, `af` for a function
       with its declaration and `if` for its body between its braces, in visual and operator-pending mode, all four in
       `editors/nvim/queries/nya/`, the one copy: `editors/tree-sitter-nya/tree-sitter.json` points its `highlights` at
-      `../nvim/queries/nya/highlights.scm`, and `editors/tree-sitter-nya/queries/` is removed in week 2, with no indent
-      or locals query, indentation being `nya format`'s; `nya lsp` started through `vim.lsp.config`, semantic tokens on
-      and inlay hints, R-437, on unless `vim.g.nya_hints` is `false`, or a table that switches off one kind;
-      format on save as the server's `textDocument/formatting`, never a second run of the CLI; and commands over the
-      `nya` CLI, `:Nya build`, `run`, `test`, `check` and `watch`, each on the current buffer's file, whose path is its
-      argument, which run with `-format json`, R-336, and fill the quickfix list from its `diagnostic` events, `:Nya
-      watch` running as a job that replaces the list at each `watch` event. It loads from a checkout, `nvim --cmd "set
-      rtp^=editors/nvim"` or a plugin manager's local directory, so it is developed against the compiler it ships with
-      before any machine installs it. A headless test, `nvim --headless`, opens every file under `examples/` and
-      `lib/std/`, finds no error node, and the diagnostics it receives equal `nya check -format json`'s for that file.
-      Installing it on a machine is that machine's configuration, never the toolchain's.
+      `../nvim/queries/nya/highlights.scm`, with no indent or locals query, indentation being `nya format`'s; `nya lsp`
+      started through `vim.lsp.config`, semantic tokens on and inlay hints, R-437, on unless `vim.g.nya_hints` is
+      `false`, or a table that switches off one kind; format on save as the server's `textDocument/formatting`, never a
+      second run of the CLI; and commands over the `nya` CLI, `:Nya build`, `run`, `test`, `check` and `watch`, each on
+      the current buffer's file, whose path is its argument, which run with `-format json`, R-336, and fill the quickfix
+      list from its `diagnostic` events, `:Nya watch` running as a job that replaces the list at each `watch` event. It
+      loads from a checkout, `nvim --cmd "set rtp^=editors/nvim"` or a plugin manager's local directory, so it is
+      developed against the compiler it ships with before any machine installs it. A headless test, `nvim --headless`,
+      opens every file under `examples/` and `lib/std/`, finds no error node, and the diagnostics it receives equal `nya
+      check -format json`'s for that file. Installing it on a machine is that machine's configuration, never the
+      toolchain's.
 - [ ] **R-010** The compiler stores build metadata (commit, dirty flag, timestamp, mode) in every executable, and
       `nya version` prints its own. No `std` function reads it back: a Rust test reads the section from the ELF and PE
       files.
@@ -5462,9 +5470,10 @@ pub const main := fn(builder: *mut build.Builder) {
       request carries the package its code came from. A request from a vendored package to run a process, or to write
       outside `out/`, needs a grant in the root `build.nl`, `build.grant_requests(builder, "github.com/someone/engine",
       .{ .run })`, and without one is an error naming the package and the request. The requests are `build.Request`,
-      `.run` and `.write`: `build.request_run(builder, .{ "program", "argument" })` asks to run a process by its
-      argument vector, R-317, returns nothing and runs it after `main` returns, and `.write` covers any write outside
-      `out/`; a grant names the kinds it allows. Grants of native macros, R-274, are stated the same way.
+      `.run`, `.write` and `.native_macros`: `build.request_run(builder, .{ "program", "argument" })` asks to run a
+      process by its argument vector, R-317, returns nothing and runs it after `main` returns, and `.write` covers any
+      write outside `out/`; a grant names the kinds it allows. `.native_macros` lets the package's macros run as native
+      code, R-274.
 
 ### The build's message loop
 
@@ -5520,7 +5529,7 @@ R-197; only what the compiler adds around it changes.
 | :--------- | :----------------------- | :---- | :------------------------------------------------------------------ |
 | `debug`    | LLVM `-O0`, per file     | yes   | measuring, hot reload, AddressSanitizer                             |
 | `dev`      | LLVM `-O1`, per file     | yes   | measuring, hot reload                                               |
-| `release`  | LLVM `-O2`, ThinLTO      | no    | names, line tables and frame pointers for stack traces              |
+| `release`  | LLVM `-O2`, ThinLTO, on `wasm64-web` without it, R-069 | no | names, line tables and frame pointers for stack traces |
 | `bench`    | LLVM `-O2`, ThinLTO      | no    | as `release`                                                        |
 | `profile`  | LLVM `-O2`, ThinLTO      | yes   | measuring                                                           |
 | `test`     | LLVM `-O1`               | yes   | measuring, race detector, AddressSanitizer                          |
@@ -5597,7 +5606,7 @@ const cycles_read := fn() -> u64 {
         case .aarch64 {
             asm(.aarch64)[out ticks: u64 = x0] { "mrs x0, cntvct_el0" }
         }
-                case _ {
+        case _ {
             context.profiler.now()
         }
     };
@@ -5830,7 +5839,7 @@ mechanism names its column.
 - [ ] **R-308** A library, `std/platform`, not the language: it declares the run time capabilities of each target as a
       constant table, and the table above is generated from it and checked against it in CI. Simulation, fuzzing and
       record and replay run on host targets, `linux` and `windows`; code for `android`, `none` and `wasm64-web` is
-      tested by running the same `std` tests through the runners of R-287, `wasmtime` as the host engine for wasm64 and
+      tested by running the same `std` tests through the runners of R-287, a headless browser for `wasm64-web` and
       `qemu-system` for `none`. A test that needs a capability its target lacks is skipped only where the table says so,
       and the skip is printed with the column. That it needs nothing more is the acceptance test of R-259.
 
@@ -5843,7 +5852,7 @@ diagnostic, and every independent error comes out of one run. Where the fix is c
 edit, which the editor offers and `nya fix` applies.
 
 ```text
-error[N0142]: no function `entity_hael` in scope
+error[N0008]: no function named `entity_hael`
   --> src/game.nl:12:5
    |
 12 |     entity_hael(&mut hero);
@@ -5855,7 +5864,7 @@ help: a function with a similar name exists
    |     ~~~~~~~~~~~
 ```
 - [ ] **R-140** Diagnostics are as good as Rust's, by R-309's measure. Each has a severity, a stable code such as
-      `N0142`, a message, a primary span with a label, secondary spans with labels in any file, notes, and help. It
+      `N0008`, a message, a primary span with a label, secondary spans with labels in any file, notes, and help. It
       renders with the source lines, underlines and `--> file:line:column`, in colour on a terminal and plain otherwise,
       by the compiler's own renderer, 10k diagnostics in under 10 ms, Observability and accessibility in
       `COMPILER_SPEC.md`, and as a `diagnostic` event under `-format json`, R-336. Every span there carries its byte
@@ -6165,13 +6174,13 @@ const console_attach := fn() { ... };
 ### Porting nyangine
 
 nyangine, a C engine, is the language's proving ground and the source of its `std` and of the engine that ships beside
-it. The port writes each engine module anew in nya in the new repository, by a table of one canonical form per C form,
-and a C form without a row is a missing language feature. The table grows as the port meets forms it does not hold yet,
-and a row added is a language decision. The C nyangine stays in its own repository, built by its own `./build`: a
-reference to read and an oracle to run, whose tests and headless gnyame give the per-seed outputs the port must equal.
-No C of the engine is imported, linked or built here. The port does not wait for the compiler to finish: from P1b on,
-each phase gate ports one real nyangine file by this table and matches its C twin, so a form the table lacks shows up in
-the phase that needs it, not at P11.
+it. The port writes each engine module anew in nya in this repository, by a table of one canonical form per C form, and
+a C form without a row is a missing language feature. The table grows as the port meets forms it does not hold yet, and
+a row added is a language decision. The C nyangine stays in its own repository, built by its own `./build`: a reference
+to read and an oracle to run, whose tests and headless gnyame give the per-seed outputs the port must equal. No C of the
+engine is imported, linked or built here. The port does not wait for the compiler to finish: from P1b on, the gates of
+P1b, P3, P6 and P9 each port one real nyangine file by this table and match its C twin, so a form the table lacks shows
+up in the phase that needs it, not at P11.
 
 | nyangine C                                       | nya                                                             |
 | :----------------------------------------------- | :-------------------------------------------------------------- |
@@ -6226,22 +6235,23 @@ const effect_apply := fn(name: String, entity: *mut Entity) {
 - [ ] **R-190** Every form nyangine's C uses has exactly one nya form, listed in the port table above, and the port
       translates by that table alone. A form with no row is a missing language feature, added before the port moves on.
       A ported module passes `nya fix` and `std/check` with nothing to change.
-- [ ] **R-191** The port goes one module at a time in nyangine's module order, std, core, renderer, ui, lib. A module is
-      written anew in nya, its tests ported with it, and is ported when those tests pass under `nya test` and its
-      outputs per seed, its tests' and gnyame's headless simulation's, equal the C nyangine's, run from its own
-      repository. The C nyangine the oracle runs is built with `-ffp-contract=off`, as `nya` builds C, R-013, since
-      clang contracts `a * b + c` into a fused multiply-add by default and every physics step would differ in the last
-      bit; the oracle refuses to compare against a build that lacks the flag. A ported module becomes part of `std` or
-      of the engine, which ships with `nya` beside `std`, its modules under `lib/engine/`, R-021, by the cut in
-      PROJECT_SPEC, The standard library. The oracle pins one C nyangine commit per module, the one it was ported from,
-      recorded in `tests/oracle/pins.nc` and built in a worktree, so a later C change never turns a ported module red; a
-      re-pin is a dated change that re-runs the module. Outputs compare as typed values and state hashes over bit
-      patterns, never as formatted text: a test whose only output is text prints integers and the bits of floats on both
-      sides. The oracle compares per file, not per module, so ports run in parallel, each file against its C twin.
-      `std`'s generator is ChaCha8Rand and its maps iterate in insertion order, R-226, while the C nyangine has its own
-      generator and map order, so an oracle run draws from `random.Nyangine`, a nyangine-compatible generator
-      `std/random` keeps for this alone, set with `with context.random`, and compares maps as sets of entries. From P1b
-      on, each phase gate ports one real nyangine file as a probe and compares it with its C twin for 100 seeds, Plan.
+- [ ] **R-191** A module counts as ported in nyangine's module order, std, core, renderer, ui, lib; it may be written
+      ahead of its turn, How a module moves. A module is written anew in nya, its tests ported with it, and is ported
+      when those tests pass under `nya test` and its outputs per seed, its tests' and gnyame's headless simulation's,
+      equal the C nyangine's, run from its own repository. The C nyangine the oracle runs is built with
+      `-ffp-contract=off`, as `nya` builds C, R-013, since clang contracts `a * b + c` into a fused multiply-add by
+      default and every physics step would differ in the last bit; the oracle refuses to compare against a build that
+      lacks the flag. A ported module becomes part of `std` or of the engine, which ships with `nya` beside `std`, its
+      modules under `lib/engine/`, R-021, by the cut in PROJECT_SPEC, The standard library. The oracle pins one C
+      nyangine commit per module, the one it was ported from, recorded in `tests/oracle/pins.nc` and built in a
+      worktree, so a later C change never turns a ported module red; a re-pin is a dated change that re-runs the module.
+      Outputs compare as typed values and state hashes over bit patterns, never as formatted text: a test whose only
+      output is text prints integers and the bits of floats on both sides. The oracle compares per file, not per module,
+      so ports run in parallel, each file against its C twin. `std`'s generator is ChaCha8Rand and its maps iterate in
+      insertion order, R-226, while the C nyangine has its own generator and map order, so an oracle run draws from
+      `random.Nyangine`, a nyangine-compatible generator `std/random` keeps for this alone, set with `with
+      context.random`, and compares maps as sets of entries. The gates of P1b, P3, P6 and P9 each port one real nyangine
+      file as a probe and compare it with its C twin for 100 seeds, Plan.
 - [ ] **R-196** The port has no preprocessor and no build script beside `build.nl`. The ported engine builds through its
       metaprogram `build.nl`, run by `nya build`, R-008; nyangine's `./build` and `nyangine-build` stay with the C
       nyangine in its own repository. Every job of nyangine's `pp` and of its build's code generators becomes compile
@@ -6252,9 +6262,7 @@ const effect_apply := fn(name: String, entity: *mut Entity) {
       function taking an options struct with defaults, R-117.
 - [ ] **R-179** The ported engine's bindings for other languages are generated: a compile time pass over reflection,
       R-160, writes C ABI bindings, R-058, R-201, with no hand written binding, and the Lua bindings built on them pass
-      the port's Lua tests. A nya program never links the C nyangine: first it was to call the C engine through a
-      generated `nyangine.ni` and its static archive until the port landed, dropped 2026-12-20 with the port from
-      scratch.
+      the port's Lua tests. A nya program never links the C nyangine.
 
 # Programs and their quality
 
@@ -6309,12 +6317,11 @@ const save_survives_a_failing_disk := fn() -> Result(void, error.Error) {
       `engine/window` and `engine/audio` beside it. "The core never touches the disk" is an import rule. That it needs
       nothing more is the acceptance test of R-246, R-247 and R-248. A module granted nothing, `build.grant(builder,
       "src/simulation", .{})`, is pure, and so is a module no grant covers: least authority by default, with a warning
-      naming the closest grant. The earlier glyphs Design's `build.module_mark_pure` is dropped, an empty grant being
-      the one form. A grant error's primary span is the offending expression from its first byte: an import a grant does
-      not allow, `std/os/*` from a module that is not a platform module among them, at its `scope` word; a call of an
-      effect table, `context.clock.now()`, at the call; a grant naming what no grant may name at its string literal; and
-      a call of an `@c_import` function whose library the module's grant lacks at that call, the `build.nl` grant a
-      secondary span, with a certain fix adding the library to it, R-057, R-141.
+      naming the closest grant. A grant error's primary span is the offending expression from its first byte: an import
+      a grant does not allow, `std/os/*` from a module that is not a platform module among them, at its `scope` word; a
+      call of an effect table, `context.clock.now()`, at the call; a grant naming what no grant may name at its string
+      literal; and a call of an `@c_import` function whose library the module's grant lacks at that call, the `build.nl`
+      grant a secondary span, with a certain fix adding the library to it, R-057, R-141.
 
 - [ ] ~~**R-131** `build.nl` substitutes one module for another with the same exports.~~ Replaced by R-224: the real and
       the simulated platform are two effect tables in the context, swapped by `with`.
@@ -6370,20 +6377,20 @@ const save_survives_a_failing_disk := fn() -> Result(void, error.Error) {
       `context.temporary`, a log level check, so in `release`, `bench` and `profile` a context field that the reachable
       program only ever holds at its default is a known constant, tests and simulations being unreachable from the
       release root, R-248, and its table calls become direct calls the optimizer inlines; a `with` on that field
-      anywhere reachable keeps it indirect, and a reachable `log.level_set`, R-265, keeps the level a load. That they
-      need nothing more is the acceptance test of R-053, R-130 and R-200. Durable workflows live in `std/workflow`,
-      `workflow.Queue`, `#workflow.Workflow` and `workflow.Run`, a workflow being a `fn(run: *mut workflow.Run,
-      argument: T) -> Result(R, error.Error)` tagged `#workflow.Workflow.{ version }`, and a job, one function without
-      steps, a `fn(attempt: *mut workflow.Attempt, argument: T) -> Result(R, error.Error)` tagged `#workflow.Job`. The
-      argument is left out where there is none, `R` is `void` where there is no result, both are stored through
-      `std/serde`, R-177, and any other signature is an error at the tag, R-175. `workflow.Queue.push` enqueues either
-      and checks the argument's type against the target. `run.undo(name, target, argument)` registers a job that takes
-      back a finished step: when the run fails or is cancelled, its undos run as jobs of the same queue once its
-      children have ended, one at a time, the last registered first, and one that does not get done stops the rest until
-      a person decides. Its test, at P11: over seeded failures, cancellations and restarts at every step, each
-      registered undo gets done in that order, or the run says which one stopped it. `std/job` stays the thread pool, so
-      the two names never differ by one letter. `context.environment` is a read-only pointer, `*Environment`: a store
-      through it is R-047's store through a reading pointer, at the assignment's target place, and `with
+      anywhere reachable keeps it indirect, and a reachable `context.logger.levels.set`, R-265, keeps the level a load.
+      That they need nothing more is the acceptance test of R-053, R-130 and R-200. Durable workflows live in
+      `std/workflow`, `workflow.Queue`, `#workflow.Workflow` and `workflow.Run`, a workflow being a `fn(run: *mut
+      workflow.Run, argument: T) -> Result(R, error.Error)` tagged `#workflow.Workflow.{ version }`, and a job, one
+      function without steps, a `fn(attempt: *mut workflow.Attempt, argument: T) -> Result(R, error.Error)` tagged
+      `#workflow.Job`. The argument is left out where there is none, `R` is `void` where there is no result, both are
+      stored through `std/serde`, R-177, and any other signature is an error at the tag, R-175. `workflow.Queue.push`
+      enqueues either and checks the argument's type against the target. `run.undo(name, target, argument)` registers a
+      job that takes back a finished step: when the run fails or is cancelled, its undos run as jobs of the same queue
+      once its children have ended, one at a time, the last registered first, and one that does not get done stops the
+      rest until a person decides. Its test, at P11: over seeded failures, cancellations and restarts at every step,
+      each registered undo gets done in that order, or the run says which one stopped it. `std/job` stays the thread
+      pool, so the two names never differ by one letter. `context.environment` is a read-only pointer, `*Environment`: a
+      store through it is R-047's store through a reading pointer, at the assignment's target place, and `with
       context.environment = &other` replaces the pointer for a block, which only `testing.main` and the test runner use.
 - [ ] **R-263** A function value of a type other than `c_fn` comes at run time only from naming a function or from a
       literal without captures, `let step := fn(n: u32) -> u32 { return n; };`, so a call through a value of type `F`
@@ -6451,11 +6458,13 @@ const party_is_whole := fn() {
       fault of weight `w` fires on a share `w / (1000 + total)` of them, `total` being the sum of the weights, and a
       seed fixes which crossings fail:
       `short_read`, `read_fails`, `write_fails`, `interrupted`, `write_reordered`, `write_dropped`, `delayed`,
-      `read_corrupted` and `power_loss`, which drops every unsynced write and restarts the run's step; left out, `files`
-      is an empty disk and `faults` is `.{}`, no fault, so `sim.platform(.{ seed = 7 })` is a fault-free platform over
-      an empty disk; a model's own faults stay `.{ name, weight, function }`. `options.step_count` has no default,
-      `options.heal_steps` defaults to `step_count / 10`, and `options.files` is a `Slice(*sim.File)`, each `.{ path:
-      String, bytes: String }`. That it needs nothing more is the acceptance test of R-224 and R-240.
+      `read_corrupted` and `power_loss`, which leaves of the unsynced writes what a real disk may, nothing, all, all
+      until some moment, or each sector until a moment of its own, and restarts the run's step, the first of them,
+      `sim.Fault` holding the whole list; left out, `files` is an empty disk and `faults` is `.{}`, no fault, so
+      `sim.platform(.{ seed = 7 })` is a fault-free platform over an empty disk; a model's own faults stay `.{ name,
+      weight, function }`. `options.step_count` has no default, `options.heal_steps` defaults to `step_count / 10`, and
+      `options.files` is a `Slice(*sim.File)`, each `.{ path: String, bytes: String }`. That it needs nothing more is
+      the acceptance test of R-224 and R-240.
 - [ ] **R-332** A run's inputs are its seed, its options, the platform facts, PCT depth, step count and faults among
       them, the build id and mode, and the environment the test supplies; its outcome is fixed by all of them together,
       and addresses and wall time are outside it. A seed alone carries across builds only through the choice sequence of
@@ -6769,15 +6778,17 @@ const warn := fn(message: String, site: meta.Location = meta.caller()) {
       exporter into `context.defaults.logger`, for every thread it starts from then on, and into `context.logger` for
       the thread that does so, R-200, text or JSON lines to standard output or a file among them, and one that takes
       `cli.Diagnostics` sets the level from its command line, R-178. The level is state of the logger `context.logger`
-      points to and no field of the context: `log.level_set(level)` stores it there, so it holds from then on, on every
-      thread; an exporter that wraps a logger holds no level of its own and passes both the set and the read to the one
-      it wraps. A logger's type is `@synchronizes`, R-250, as an effect table's is, so the threads that keep it share
-      it. A test reads the records it logged through `log.captured()`, a `Slice(*log.Record)` of the test's context, the
-      capture being the `logger` of the test's own `context.defaults`, R-200, which its own `context.logger` is too, so
-      what its threads log is among them. The last 64 records of each thread stay in a ring the crash report prints,
-      R-208. The program's control socket is the hot reload agent's owner-only, token-checked link, R-353, or, where no
-      agent runs, one the program opens itself, R-436, and `std/log` serves its records there; the list of R-432 is read
-      there through the console's commands.
+      points to and no field of the context: `context.logger.levels.set(source)` stores it there, so it holds from then
+      on, on every thread. `source` is a level for all, one per named module, or both, `"info,net=debug"`, a module
+      being any whole part of a source file's path, the longest that fits winning, and where any part of it does not
+      read, nothing changes. An exporter that wraps a logger holds no level of its own and passes both the set and the
+      read to the one it wraps. A logger's type is `@synchronizes`, R-250, as an effect table's is, so the threads that
+      keep it share it. A test reads the records it logged through `log.captured()`, a `Slice(*log.Record)` of the
+      test's context, the capture being the `logger` of the test's own `context.defaults`, R-200, which its own
+      `context.logger` is too, so what its threads log is among them. The last 64 records of each thread stay in a ring
+      the crash report prints, R-208. The program's control socket is the hot reload agent's owner-only, token-checked
+      link, R-353, or, where no agent runs, one the program opens itself, R-436, and `std/log` serves its records there;
+      the list of R-432 is read there through the console's commands.
 - [ ] **R-432** A library, `std/live`, not the language: `context.live`, R-200, is the list of everything a running
       program holds open, one `live.Registry` for the whole program: each arena, file, socket, process, thread, lock,
       timer, cache or pool, and whatever a program or library of its own adds. The module that makes an object lists it,
@@ -6958,12 +6969,12 @@ const no_print_in_rules := fn(checked: *meta.Program) -> Slice(*meta.Diagnostic)
       a `const` as `T.{ ... }` and one anywhere else a type is expected as `.{ ... }`, both as R-102 says and with its
       exceptions; `for x in xs` without `&`, `&mut` only to write; the pattern form of an operator for a trailing block;
       and `.{ x }` where name and field agree, R-102. `std/slice`'s algorithms are free calls and attach nothing to
-      `Slice`, R-185. A function takes as many parameters as it needs. It reads bodies through R-244 and layering and
-      the file tree through R-248. That it needs nothing more is the acceptance test of R-244, R-246 and R-248.
-      `std/core` imports `std/check`, so its checks run in every build by R-246's rule, the prelude counting as an
-      import. A finding is a warning, R-144, at the first byte of the spelling or construct it names, carrying a
-      `certain` `nya fix` edit where a canonical form is named; an allowlist entry is the explicit form that silences
-      it.
+      `Slice`, R-185. A function takes as many parameters as it needs. It reads bodies through R-244 and `meta.written`,
+      the tree as the reader wrote it, and layering and the file tree through R-248. That it needs nothing more is the
+      acceptance test of R-244, R-246 and R-248. `std/core` imports `std/check`, so its checks run in every build by
+      R-246's rule, the prelude counting as an import. A finding is a warning, R-144, at the first byte of the spelling
+      or construct it names, carrying a `certain` `nya fix` edit where a canonical form is named; an allowlist entry is
+      the explicit form that silences it.
 - [ ] **R-433** A library check, `std/check`, not the language: `#realtime`, a `std/core` tag beside `#pure`, R-391,
       marks a function that runs where nothing may stop it, a sound device's callback. Nothing it reaches through the
       call graph, R-053, allocates, locks or waits, what the compiler inserts among it: a span, a `defer`, a closure. So
@@ -7016,14 +7027,14 @@ const Mailbox.push := fn(queue: *mut Mailbox($T, $capacity), item: T) -> Result(
 };
 ```
 
-- [ ] **R-139** Libraries, `std/thread` and `std/io`, not the language: concurrency is `std/thread` running jobs over
-      slices, and I/O at scale is `std/io` queues of requests and completions as data. The language has no async. Every
-      queue has a fixed capacity the program states, and a full queue refuses the request rather than growing, so
-      overload pushes back to the caller. A request can be cancelled while it is queued or running. Requests submitted
-      in one batch are independent unless the program chains them, so the platform layer may run them in any order or
-      at once. A parallel reduction in `std` splits its input by element count, never by thread or processor count, so
-      its result is the same on every machine. That they need nothing more is the acceptance test of R-053, R-185 and
-      R-250.
+- [ ] **R-139** Libraries, `std/thread`, `std/job` and `std/io`, not the language: concurrency is `std/job` running jobs
+      over slices on a pool of `std/thread`'s threads, and I/O at scale is `std/io` queues of requests and completions
+      as data. The language has no async. Every queue has a fixed capacity the program states, and a full queue refuses
+      the request rather than growing, so overload pushes back to the caller. A request can be cancelled while it is
+      queued or running. Requests submitted in one batch are independent unless the program chains them, so the platform
+      layer may run them in any order or at once. A parallel reduction in `std` splits its input by element count, never
+      by thread or processor count, so its result is the same on every machine. That they need nothing more is the
+      acceptance test of R-053, R-185 and R-250.
 - [ ] **R-317** Libraries, `std/process` and `std/io`, not the language: a signal never runs nya code except the crash
       capture of R-208. `std/process` turns signals into `.signal` completions of `std/io`'s completion queue, R-139,
       which the program reads, through signalfd, a self-pipe or the console control handler posting to the queue, and
@@ -7222,7 +7233,7 @@ const MESH_VERTEX_INFO := gpu.shader_info(mesh_vertex);
       `@gpu.position`, `@gpu.uniform(n)`, `@gpu.storage(n)`, `@gpu.sampler(n)`, `@gpu.texture(n)`, `@gpu.target(n)`,
       `@gpu.workgroup(n)`, `@gpu.invocation`, `@gpu.local_invocation`, `@gpu.shared`, `@gpu.vertex_index`,
       `@gpu.instance_index` and `@gpu.layout`, listed with the compiler's marks of R-073. They resolve as names do, and
-      a module that takes one out of the scope hands it on with `pub` as a declaration is, `pub const { position } :=
+      a module that takes one out of the scope hands it on with `pub` as a declaration is, `pub const .{ position } :=
       scope "std/gpu";` giving `@name.position` to its importers, so they keep their meaning through any import of
       `std/gpu`, `const graphics := scope "std/gpu";` and `@graphics.layout(.std140)`. Buffer layout is the mark
       `@gpu.layout(.std140)` or `.std430`, one of the `@gpu` marks: a struct marked with it has that layout on the CPU
@@ -7559,13 +7570,16 @@ ns 1 2 096b6a9c12d76735
 - [ ] **R-172** Libraries, `std/html`, `std/sql`, `std/shell` and `std/url`, not the language: text that reaches an
       interpreter is a distinct type, R-044: `html.Safe`, `sql.Query`, `shell.Command` and `url.Url`. `html"..."` takes
       holes only, each escaped through the shape `html.Render`, which a type attaches to write itself as HTML, and
-      `html.each(items, $render) -> html.Safe` joins one rendering per item, and the language server serves the holes as
-      nya. Only their module builds one, from a literal, R-195, from an escaping or quoting function, or from parameters
-      bound separately. A `String` passed where one is expected is a type error, so injection is a compile error, not a
-      review finding. `std/html` attaches `html.Render` to `String`, escaping its text, and to the scalar types, and
-      `html.Safe` attaches it as the identity; `$render` is a `fn(item: *T) -> html.Safe`. `std/sql`'s literal checks
-      only SQL syntax and binds its holes as parameters; checking it against models is `std/db`'s addition, R-174, made
-      only where `std/db` is imported. That they need nothing more is the acceptance test of R-044 and R-195.
+      `html.each(items, $render)` joins one rendering per item, and the language server serves the holes as nya. Only
+      their module builds one, from a literal, R-195, from an escaping or quoting function, or from parameters bound
+      separately. A `String` passed where one is expected is a type error, so injection is a compile error, not a review
+      finding. `std/html` attaches `html.Render` to `String`, escaping its text, and to the scalar types, and
+      `html.Safe` attaches it as the identity. `html.Safe`, `html.Attributes`, `html.Css` and `html.Script` are
+      `html.Written` of one language each, with a literal each, `html"..."`, `attributes"..."`, `css"..."` and
+      `script"..."`, and `html.each` joins renderings of any of them but a script, `$render` being a `fn(item: *T)` that
+      returns the one it joins. `std/sql`'s literal checks only SQL syntax and binds its holes as parameters; checking
+      it against models is `std/orm`'s addition, R-174, made only where `std/orm` is imported. That they need nothing
+      more is the acceptance test of R-044 and R-195.
 - [ ] **R-173** Templates are a library, not part of the language, and the language is expressive enough
       to write one in nya with no compiler support: `file.embed` reads the file at compile time, compile time code
       parses it and checks every hole against the struct it renders through `meta.Field`, R-171, reports an error at the
@@ -7577,8 +7591,8 @@ ns 1 2 096b6a9c12d76735
       through reflection, R-072, and constructed types, R-170, names columns through `meta.Field`, R-171, and checks a
       `sql"..."` literal against the models with an SQL checker written in nya, binding its holes as parameters, R-195,
       R-172. A column read through an outer join is `?T`, and a relation readable only after a query loaded it is a type
-      the library builds. `std/db` is that library; that it needs nothing more is the acceptance test of R-070,
-      R-170 to R-172 and R-195.
+      the library builds. `std/orm` is that library, over `std/db`, the connection to SQLite; that it needs nothing more
+      is the acceptance test of R-070, R-170 to R-172 and R-195.
 - [ ] **R-176** A library, the engine's `ui`, not the language: a user interface is written once as immediate mode
       calls, and a presenter, a compile time table, R-083, puts it on a GPU window, a terminal, or server rendered HTML.
       A program that picks a presenter per window at run time does so with a `switch` over the instantiations; there is
@@ -7683,11 +7697,12 @@ ns 1 2 096b6a9c12d76735
       the default it declares, and the error it would have been goes into the list, as does that of a field
       `unknown_fields` steps over. Where neither an element nor a field that declares a default is around it, an option
       that declares none being no such field, it stays an error, and so does each past the 1000th in the list, while a
-      field past it is stepped over without a word. A field of a `Keyed` that names no value of `K` is `unknown_field`,
-      and with `skipped` it is stepped over as such a field is, no `unknown_fields` needed, and goes into the list once
-      for each type and name, however many tables hold it, and from a binary file whose schema names it in a type the
-      read does not step over, even where no table does. That it needs nothing more is the acceptance test of R-072,
-      R-170 and R-225.
+      field past it is stepped over and counted in `skipped_more`, a `?*mut u64` of the same options, which without a
+      `skipped` counts every field `unknown_fields` steps over. A field of a `Keyed` that names no value of `K` is
+      `unknown_field`, and with `skipped` it is stepped over as such a field is, no `unknown_fields` needed, and goes
+      into the list once for each type and name, however many tables hold it, and from a binary file whose schema names
+      it in a type the read does not step over, even where no table does. That it needs nothing more is the acceptance
+      test of R-072, R-170 and R-225.
 - [ ] **R-408** A library, `std/serde`, not the language: an `.ns` file is nya serialization, one value of one type,
       written by a program and read back fast: a save, a level an editor writes, a cache, a recording, the build's
       output. It is read in one pass with no evaluation: no name refers to another, `400 * 2` is a `syntax` error, and
@@ -8057,18 +8072,20 @@ ns 1 2 096b6a9c12d76735
 | `.ns`     | serialization a program writes: one value, as text or as binary, R-408, R-409                     | `ns 1 <version> <checksum>`, or `0x89` in the binary form |
 
 `build.nl` is an ordinary `.nl` file whose `main` takes a `*mut build.Builder`, R-008, and walks the build's messages,
-R-260. No other file name is special, and no directory name is special except `vendor/`, `out/` and `internal`, R-228.
+R-260. Two other file names are special: `index.nl`, whose scope is its directory's, R-021, and `src/main.nl`, the root
+of a directory without a `build.nl`, R-440. The special directory names are `vendor/`, `out/` and `internal`, R-228, and
+at a project's root the name of a folder of the toolchain's `lib/` or of a binding is refused, R-021.
 
 # Open questions
 
-Everything still undecided. Deciding one moves it into Decisions, in `PROJECT_SPEC.md`, and into its requirement.
+Undecided points that no current work waits for. A question that waits for the designer's answer stands in `TODO.md`,
+Questions. Deciding one moves it into Decisions, in `PROJECT_SPEC.md`, and into its requirement.
 
 - Whether compile time allocation, `meta.arena()`, can fail. Options: never, running out being the memory budget's
   error of R-080; or as at run time, a `Result` compile time code handles.
 
-- The shader builtins beyond the `@gpu` marks of R-092, R-095, and what `build.target` means inside a shader.
-  Options: builtins fixed by SPIR-V's builtins, `build.target` the CPU target's; or a GPU target of its own inside a
-  shader, naming the stage and the format.
+- What `build.target` means inside a shader, where `std` tells the two runs apart with `meta.in_shader()`, R-095.
+  Options: the CPU target's; or a GPU target of its own inside a shader, naming the stage and the format.
 - The context tables of the engine's GPU device, P12, and `std/jit`, R-224; `std/mmio` has none since 2026-12-20, R-181.
   Options: one table each, `context.gpu` and `context.jit`, simulated like the others; or folding them into
   `context.output` and `context.processes`.
