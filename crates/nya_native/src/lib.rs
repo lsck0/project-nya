@@ -1008,8 +1008,8 @@ mod llvm {
         }
 
         /// Takes the member at `index` out of a struct that an instruction gave.
-        fn member_push(&mut self, of: StructValue<'context>, index: u32) -> Result<ValueId, NativeError> {
-            let member = self.builder.build_extract_value(of, index, "").map_err(builder_error)?;
+        fn member_push(&mut self, structure: StructValue<'context>, index: u32) -> Result<ValueId, NativeError> {
+            let member = self.builder.build_extract_value(structure, index, "").map_err(builder_error)?;
             Ok(self.value_push(member))
         }
 
@@ -1174,7 +1174,6 @@ mod llvm {
             if !tail.is_empty() || parts.is_empty() {
                 parts.push(ConstantPart::Bytes(tail));
             }
-            // The global stands before its value, which may hold its own address.
             let part_type = |part: &ConstantPart<'_>| -> BasicTypeEnum<'context> {
                 match part {
                     ConstantPart::Bytes(run) => self.context.i8_type().array_type(run.len() as u32).into(),
@@ -1182,6 +1181,7 @@ mod llvm {
                 }
             };
             let types: Vec<_> = parts.iter().map(part_type).collect();
+            // The global stands before its value, which may hold its own address.
             let global =
                 self.module.add_global(self.context.struct_type(&types, true), Some(AddressSpace::default()), "");
             self.globals.push(global);
