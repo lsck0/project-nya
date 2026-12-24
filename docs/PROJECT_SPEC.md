@@ -1115,7 +1115,6 @@ recordings, which programs write, become `.ns`, R-408, in the binary form where 
 
 ## First four weeks
 
-
 The code of the four weeks stands since 2026-12-24, landed ahead of its dates, but for what is open below; how it was
 ordered and built stands in the history of `master`. This section keeps what is open of it, the rules a later change
 still has to hold and that stand nowhere else, and what the code, the tests and `AGENTS.md` cite by its week. Each week
@@ -1740,8 +1739,9 @@ coordinates the work, was decided by an agent. Requirement ids point to where th
   loads the system's own shared libraries, since GPU drivers ship only as shared libraries; CLI and server programs stay
   fully static, R-011 (proposed by the agent, adopted in R-011). Targets are 64-bit only. Rejected: fully static
   everywhere (no GPU on Linux), bundling SDL as a shared library (a file beside the program).
-- 2026-12-18: a program is one file, or a directory with `build.nl`. Rejected: a directory building its `main.nl` (a
-  third entry form).
+- 2026-12-18: a program is one file, or a directory with `build.nl`. Since 2026-12-24: a directory without one is built
+  by the `std/build/default.nl` that nya ships, P5, R-440, the entry on a default build program. Rejected: a directory
+  building its `main.nl` (a third entry form).
 - 2026-12-18: shaders are written in nya; formats beyond SPIR-V come from SDL_shadercross, linked into `nya`, first
   past v1, in v1 since 2026-12-20, R-090, R-094. Rejected: Vulkan only (macOS then needs MoltenVK as a dynamic
   library beside the program, which breaks the static executable), calling the `shadercross` executable (users
@@ -3964,12 +3964,12 @@ coordinates the work, was decided by an agent. Requirement ids point to where th
   regression is `r378_bench_check_fails_planted_regression` in `tests/checklist.rs`; a stage row added in weeks 1 to 4
   names `compile_frontend::<row>`; a test run without `NYA_CI` reads `full`; the missing scope line is `N0001`, week 3's
   first golden; week 4's `nya format +check` case is listed for P1a; the weeks' commands and the replay line run through
-  `cargo run` and `$NYA_BIN`. Calls go through R-019's slot from P4. Rejected: week 4's items landing together (one
-  large change, no commit before it shows LLVM working), `fuzz-smoke` printing open targets as `ci: open` (the honesty
-  rule widened to a second runner), gate tests never calling a fuzz target (reverses round 5's start ★), week 4's
-  checker refusing integer operators (moves a closed R-id between phases), the `check` target skipping successes the IR
-  cannot lower (a lowering gap the target cannot see). Options in
-  `notes/2026-12-22-final-review/DECISIONS-round6-compiler.md`.
+  `cargo run` and `$NYA_BIN`. Calls go through R-019's slot from P4. `meta.same` is the one address comparison and
+  `meta.address_order` orders pointers. Rejected: week 4's items landing together (one large change, no commit before it
+  shows LLVM working), `fuzz-smoke` printing open targets as `ci: open` (the honesty rule widened to a second runner),
+  gate tests never calling a fuzz target (reverses round 5's start ★), week 4's checker refusing integer operators
+  (moves a closed R-id between phases), the `check` target skipping successes the IR cannot lower (a lowering gap the
+  target cannot see). Options in `notes/2026-12-22-final-review/DECISIONS-round6-compiler.md`.
 - 2026-12-22, automatic self tail calls, by the designer: a function's call to itself as a `return` operand is a tail
   call without `tail` whenever R-390's rules allow it, in every mode and executor; `tail` stays the promise, and a
   call through other functions still needs it. Every other call is `notail` and `-O2` runs no `tailcallelim`, so no
@@ -6837,6 +6837,8 @@ coordinates the work, was decided by an agent. Requirement ids point to where th
   on an enum's values (a tag for each, for what a default answers).
 - 2026-12-23, `nya fix`, decided by the agent, under the principles of R-141 (an edit is `certain` where the fix is
   certain), R-380 and Failure modes (a run that fails leaves the files as they were):
+  - Since 2026-12-23: a program that does not load or check for want of a later phase has its named file fixed alone, by
+    the certain edits its text decides, the entry on `nya fix` where a later phase stops the program.
   - The program is checked in rounds over the files held in memory, each read once, a read that failed kept as its
     error. A diagnostic's certain edits are one fix, taken whole or not at all. In position order, a fix that touches
     one taken before it, sharing a byte or an end, waits for the next round, which checks the text the round made. The
@@ -8118,14 +8120,16 @@ coordinates the work, was decided by an agent. Requirement ids point to where th
     counting together in a compute shader.
 - 2026-12-23, `std/math` in a shader, decided by the designer: it is the GPU's own instruction, within the bound Vulkan
   gives, and only `+`, `-` and `*` are compared bit for bit between the GPU and the CPU, `/` and `sqrt` being held to
-  Vulkan's bounds like the rest of `std/math`. R-090, R-095, COMPILER_SPEC, The SPIR-V backend, and P10's exit
-  criterion, which changes with it. Reverses, for `/`, `sqrt` and `std/math`, "The P10 shader gate is bitwise for `+ - *
-  /`, `sqrt` and `std/math` on denormal-preserving devices" of 2026-12-20, compile time and incremental research, point
-  9. Rejected: keeping that rule (tens of instructions per pixel for a single `sin`). Taken with it by the agent, under
-  R-090's rule that a conforming device never fails: the device must also round to the nearest, ties to even, since
-  Vulkan leaves the rounding mode of `+`, `-` and `*` to the device where a shader requests none, and on any other
-  device either neighbour of the exact result passes. Where the device does not preserve denormals, a subnormal operand
-  or result may count as zero too, in every row, since zero is no neighbour of most subnormal numbers.
+  Vulkan's bounds like the rest of `std/math`. Since 2026-12-23: `+`, `-` and `*` are held to what Vulkan allows too and
+  compared bit for bit no more, the entry on shader floats and the CPU's bits. R-090, R-095, COMPILER_SPEC, The SPIR-V
+  backend, and P10's exit criterion, which changes with it. Reverses, for `/`, `sqrt` and `std/math`, "The P10 shader
+  gate is bitwise for `+ - * /`, `sqrt` and `std/math` on denormal-preserving devices" of 2026-12-20, compile time and
+  incremental research, point 9. Rejected: keeping that rule (tens of instructions per pixel for a single `sin`). Taken
+  with it by the agent, under R-090's rule that a conforming device never fails: the device must also round to the
+  nearest, ties to even, since Vulkan leaves the rounding mode of `+`, `-` and `*` to the device where a shader requests
+  none, and on any other device either neighbour of the exact result passes. Where the device does not preserve
+  denormals, a subnormal operand or result may count as zero too, in every row, since zero is no neighbour of most
+  subnormal numbers.
 - 2026-12-23, shader floats and the CPU's bits, decided by the designer: "It's fine if the shader code differs from the
   CPU, like bitwise." Replaces, for `+`, `-` and `*`, the entry on `std/math` in a shader of the same day, which
   compared them bit for bit, and with it the last of "The P10 shader gate is bitwise for `+ - * /`, `sqrt` and
