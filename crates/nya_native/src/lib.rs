@@ -394,16 +394,16 @@ mod llvm {
     #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
     pub struct GlobalId(pub u32);
 
-    /// A value of the function being written; the table restarts at each `body_begin`.
+    /// A value of the function being written; the table restarts at each `function_body_begin`.
     #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
     pub struct ValueId(pub u32);
 
-    /// A block of the function being written; the table restarts at each `body_begin`, the entry block first.
+    /// A block of the function being written; the table restarts at each `function_body_begin`, the entry block first.
     #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
     pub struct BlockId(pub u32);
 
     /// An argument of a block, `BlockId`'s, whose value each edge into it gives; the table restarts at each
-    /// `body_begin`.
+    /// `function_body_begin`.
     #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
     pub struct ArgumentId(pub u32);
 
@@ -1031,10 +1031,10 @@ mod llvm {
             }
         }
 
-        /// Declares a function, defined later by `body_begin` or imported from another object; a name declared before
-        /// is the same function. It carries `no-builtins`, so LLVM recognizes no library function in a definition and
-        /// infers no attribute for a C declaration of `write`'s name and type, R-294. A definition carries
-        /// `disable-tail-calls` too, which turns off `tailcallelim` and reaches no `musttail`, R-390, and
+        /// Declares a function, defined later by `function_body_begin` or imported from another object; a name declared
+        /// before is the same function. It carries `no-builtins`, so LLVM recognizes no library function in a
+        /// definition and infers no attribute for a C declaration of `write`'s name and type, R-294. A definition
+        /// carries `disable-tail-calls` too, which turns off `tailcallelim` and reaches no `musttail`, R-390, and
         /// `frame-pointer`, so one chain of frames leads through every function, a leaf too, R-208.
         pub fn function_declare(
             &mut self,
@@ -1287,7 +1287,7 @@ mod llvm {
         }
 
         /// Starts the body of a declared function; its values restart from zero.
-        pub fn body_begin(&mut self, function: FunctionId) -> Result<(), NativeError> {
+        pub fn function_body_begin(&mut self, function: FunctionId) -> Result<(), NativeError> {
             let function = self.function(function)?;
             for (name, value) in [("disable-tail-calls", "true"), ("frame-pointer", "all")] {
                 function.add_attribute(AttributeLoc::Function, self.context.create_string_attribute(name, value));
@@ -1557,7 +1557,7 @@ mod llvm {
                 let left = self.integer_resize(left, WASM_BITS_MIN, signed)?;
                 let right = self.integer_resize(right, WASM_BITS_MIN, signed)?;
                 let result = self.integer_binary(operation, left, right)?;
-                return self.integer_resize(result, bits, false);
+                return self.integer_resize_unsigned(result, bits);
             }
             let (left, right) = (self.value(left)?, self.value(right)?);
             let builder = &self.builder;
@@ -1734,8 +1734,8 @@ mod llvm {
                 && bits < from
                 && from < WASM_BITS_MIN
             {
-                let widened = self.integer_resize(value, WASM_BITS_MIN, false)?;
-                return self.integer_resize(widened, bits, false);
+                let widened = self.integer_resize_unsigned(value, WASM_BITS_MIN)?;
+                return self.integer_resize_unsigned(widened, bits);
             }
             let target = self.basic_type(from_type.with_lane(Lane::Integer(bits)))?;
             let resized = cast_value!(self.value(value)?, IntValue, target, IntType, |value, target| if bits < from {
@@ -1746,6 +1746,12 @@ mod llvm {
                 self.builder.build_int_z_extend(value, target, "")
             })?;
             Ok(self.value_push(resized))
+        }
+
+        /// `integer_resize` of an unsigned value, or of one that only narrows.
+        pub fn integer_resize_unsigned(&mut self, value: ValueId, bits: u32) -> Result<ValueId, NativeError> {
+            let is_signed = false;
+            self.integer_resize(value, bits, is_signed)
         }
 
         /// `value`, each lane a float of `bits`, rounded to nearest even when narrower.
@@ -2093,7 +2099,7 @@ mod llvm {
                         let caller = writer.function_declare("caller", &[], None)?;
                         writer.constant_global(b"before\0\0", &[], 8)?;
                         let text = writer.constant_global(b"text\0", &[], 1)?;
-                        writer.body_begin(caller)?;
+                        writer.function_body_begin(caller)?;
                         let callee = writer.address(Address::Global(text))?;
                         writer.call_value(callee, &[], None, &[], false)?;
                         writer.return_value(None)
@@ -2108,7 +2114,7 @@ mod llvm {
             let emitted = host_emit(|writer| {
                 let callee = writer.function_declare("callee", &[ValueType::Integer(32)], None)?;
                 let caller = writer.function_declare("caller", &[ValueType::Integer(32)], None)?;
-                writer.body_begin(caller)?;
+                writer.function_body_begin(caller)?;
                 let argument = writer.parameter(0)?;
                 let sum = writer.integer_binary(IntegerOperation::Add, argument, argument)?;
                 writer.call(callee, &[sum])?;
@@ -2129,11 +2135,11 @@ mod llvm {
                 let callee = writer.function_declare("callee", &[integer], Some(integer))?;
                 let caller = writer.function_declare("caller", &[integer], Some(integer))?;
                 writer.function_declare("elsewhere", &[integer], None)?;
-                writer.body_begin(callee)?;
+                writer.function_body_begin(callee)?;
                 let argument = writer.parameter(0)?;
                 let sum = writer.integer_binary(IntegerOperation::Add, argument, argument)?;
                 writer.return_value(Some(sum))?;
-                writer.body_begin(caller)?;
+                writer.function_body_begin(caller)?;
                 let argument = writer.parameter(0)?;
                 let result = writer.call(callee, &[argument])?;
                 writer.return_value(result)
@@ -2168,7 +2174,7 @@ mod llvm {
             let word = ValueType::Integer(32);
             let emitted = object_emit("facade_test", &TargetOptions::host(), options, |writer| {
                 let add = writer.function_declare("add", &[word, word], Some(word))?;
-                writer.body_begin(add)?;
+                writer.function_body_begin(add)?;
                 let (left, right) = (writer.parameter(0)?, writer.parameter(1)?);
                 let (sum, overflowed) = writer.integer_overflow(OverflowOperation::AddSigned, left, right)?;
                 let (trap, proceed) = (writer.block_create()?, writer.block_create()?);
@@ -2180,7 +2186,7 @@ mod llvm {
                 writer.return_value(Some(sum))?;
 
                 let total = writer.function_declare("total", &[word], Some(word))?;
-                writer.body_begin(total)?;
+                writer.function_body_begin(total)?;
                 let bound = writer.parameter(0)?;
                 let (again, done) = (writer.block_create()?, writer.block_create()?);
                 let (sum_pass, sum) = writer.block_argument(again, word)?;
@@ -2213,7 +2219,7 @@ mod llvm {
             let emitted = host_emit(|writer| {
                 let function =
                     writer.function_declare("sum", &[ValueType::Integer(64)], Some(ValueType::Integer(64)))?;
-                writer.body_begin(function)?;
+                writer.function_body_begin(function)?;
                 let bound = writer.parameter(0)?;
                 let zero = writer.integer_constant(64, 0)?;
                 let one = writer.integer_constant(64, 1)?;
@@ -2242,7 +2248,7 @@ mod llvm {
                     let options = EmitOptions { verify: true, text, optimization, ..EmitOptions::default() };
                     let emitted = object_emit("facade_test", &TargetOptions::host(), options, |writer| {
                         let function = writer.function_declare("divide", &[integer, integer], Some(integer))?;
-                        writer.body_begin(function)?;
+                        writer.function_body_begin(function)?;
                         let (dividend, divisor) = (writer.parameter(0)?, writer.parameter(1)?);
                         let zero = writer.integer_constant(64, 0)?;
                         let is_zero = writer.compare(Predicate::Equal, divisor, zero)?;
@@ -2269,7 +2275,7 @@ mod llvm {
                 EmitOptions { verify: true, text: true, ..EmitOptions::default() },
                 |writer| {
                     let function = writer.function_declare("half", &[ValueType::Integer(64)], None)?;
-                    writer.body_begin(function)?;
+                    writer.function_body_begin(function)?;
                     writer.return_value(None)
                 },
             )
@@ -2303,7 +2309,7 @@ mod llvm {
                 let integer = ValueType::Integer(bits);
                 let callee = writer.function_declare("callee", &[ValueType::Pointer, integer], None)?;
                 let caller = writer.function_declare("caller", &[ValueType::Pointer, integer], None)?;
-                writer.body_begin(caller)?;
+                writer.function_body_begin(caller)?;
                 let (context, value) = (writer.parameter(0)?, writer.parameter(1)?);
                 let (product, overflowed) =
                     writer.integer_overflow(OverflowOperation::MultiplyUnsigned, value, value)?;
@@ -2340,7 +2346,7 @@ mod llvm {
                 let options = EmitOptions { verify: true, ..EmitOptions::default() };
                 let emitted = object_emit("facade_test", &target, options, |writer| {
                     let function = writer.function_declare("again", &[ValueType::Pointer], None)?;
-                    writer.body_begin(function)?;
+                    writer.function_body_begin(function)?;
                     let callee = writer.parameter(0)?;
                     writer.tail_call(callee, &[callee])
                 })
@@ -2395,7 +2401,7 @@ mod llvm {
             let emitted = host_emit(|writer| {
                 let parameters = [ValueType::Pointer, ValueType::Integer(64)];
                 let function = writer.function_declare("large", &parameters, Some(ValueType::Pointer))?;
-                writer.body_begin(function)?;
+                writer.function_body_begin(function)?;
                 let (base, index) = (writer.parameter(0)?, writer.parameter(1)?);
                 let element = writer.element_address(base, index, SIZE)?;
                 let slot = writer.stack_slot(SIZE, 8)?;

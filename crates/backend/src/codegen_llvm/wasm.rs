@@ -144,7 +144,7 @@ mod tests {
         let options = EmitOptions { verify: true, text: true, ..EmitOptions::default() };
         let emitted = object_emit("wasm_test", &wasm64(), options, |writer| {
             let copy = writer.function_declare("copy", &[ValueType::Pointer, ValueType::Pointer], None)?;
-            writer.body_begin(copy)?;
+            writer.function_body_begin(copy)?;
             let (to, from) = (writer.parameter(0)?, writer.parameter(1)?);
             for size in [0, 1, 15, COPY_WORDS_MAX * 8 + 7, COPY_WORDS_MAX * 8 + 15] {
                 memory_copy_words(writer, to, from, size, 4)?;
@@ -178,7 +178,7 @@ mod tests {
         let options = EmitOptions { text: true, verify: true, ..EmitOptions::default() };
         let emitted = object_emit("wasm_test", &wasm64(), options, |writer| {
             let function = writer.function_declare("forms", &[], Some(ValueType::Integer(64)))?;
-            writer.body_begin(function)?;
+            writer.function_body_begin(function)?;
             let mut failed = writer.integer_constant(64, 0)?;
             for bits in [8u32, 32, 64] {
                 let (sign, half) = (1u64 << (bits - 1), 1u64 << (bits / 2));

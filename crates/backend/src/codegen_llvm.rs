@@ -1450,7 +1450,7 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
 
     fn function_write(&mut self, index: u32, function: &'part IrFunction) -> Result<(), NativeError> {
         let llvm_function = self.definition_declare(function)?;
-        self.writer.body_begin(llvm_function)?;
+        self.writer.function_body_begin(llvm_function)?;
         let environment = if function.takes_environment { Some(self.environment_read(function)?) } else { None };
         let context = self.writer.parameter(0)?;
         let leading = leading_parameters(function.result).len() as u32;
@@ -1519,7 +1519,7 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
     /// A parameter or call result of `crossing` as the body holds it, `prototype_enter` undone.
     fn prototype_leave(&mut self, value: ValueId, crossing: Type) -> Result<ValueId, NativeError> {
         match prototype_narrow(crossing) {
-            Some(class) => self.writer.integer_resize(value, value_bits(class), false),
+            Some(class) => self.writer.integer_resize_unsigned(value, value_bits(class)),
             None => Ok(value),
         }
     }
@@ -1533,7 +1533,7 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
     /// An `i1`, one per lane, as the body holds a value of `truth_type`: a scalar `b1` as its byte, R-294.
     fn truth_leave(&mut self, truth: ValueId, truth_type: Type) -> Result<ValueId, NativeError> {
         match truth_type.as_class() {
-            Some(class) => self.writer.integer_resize(truth, value_bits(class), false),
+            Some(class) => self.writer.integer_resize_unsigned(truth, value_bits(class)),
             None => Ok(truth),
         }
     }
@@ -1574,7 +1574,7 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         let left = writer.integer_resize(left, PROTOTYPE_BITS_MIN, signed)?;
         let right = writer.integer_resize(right, PROTOTYPE_BITS_MIN, signed)?;
         let exact = writer.integer_binary(operation, left, right)?;
-        let wrapped = writer.integer_resize(exact, value_bits(lane), false)?;
+        let wrapped = writer.integer_resize_unsigned(exact, value_bits(lane))?;
         let back = writer.integer_resize(wrapped, PROTOTYPE_BITS_MIN, signed)?;
         Ok((wrapped, writer.compare(Predicate::NotEqual, back, exact)?))
     }
@@ -1706,7 +1706,7 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
             let one = self.writer.integer_constant(value_bits(lane), 1)?;
             return self.writer.integer_binary(IntegerOperation::And, bytes, one);
         }
-        self.writer.integer_resize(bytes, 1, false)
+        self.writer.integer_resize_unsigned(bytes, 1)
     }
 
     /// Stores a scalar or vector at `place`, each `b1` as a byte and a zero after a third lane, R-045, but where
@@ -1721,7 +1721,7 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         let (lane, lanes) = Self::lanes_of(stored_type)?;
         let mut value = value;
         if lane == Class::B1 {
-            value = self.writer.integer_resize(value, Class::B8.bits(), false)?;
+            value = self.writer.integer_resize_unsigned(value, Class::B8.bits())?;
         }
         if !lanes.is_power_of_two() && !shares_tail {
             value = self.writer.lanes_widen(value, lanes.next_power_of_two())?;
@@ -1906,7 +1906,7 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
                     let left = self.writer.integer_resize(left, PROTOTYPE_BITS_MIN, lane.is_signed())?;
                     let right = self.writer.integer_resize(right, PROTOTYPE_BITS_MIN, lane.is_signed())?;
                     let exact = self.writer.integer_binary(operation, left, right)?;
-                    self.writer.integer_resize(exact, value_bits(lane), false)?
+                    self.writer.integer_resize_unsigned(exact, value_bits(lane))?
                 } else {
                     self.writer.integer_binary(operation, left, right)?
                 }
@@ -1917,7 +1917,7 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
                 let width = self.writer.splat_constant(value_type(count_type), u128::from(lane.bits()))?;
                 let past_width = self.writer.compare(Predicate::GreaterOrEqualUnsigned, count, width)?;
                 self.trap_write(Some(past_width), TrapKind::Shift, &place)?;
-                let mut count = self.writer.integer_resize(count, lane.bits(), false)?;
+                let mut count = self.writer.integer_resize_unsigned(count, lane.bits())?;
                 if lanes > 1 && count_type.as_class().is_some() {
                     count = number::splat(self.writer, count, lanes)?;
                 }
@@ -2134,7 +2134,7 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         // temporary(empty_context): until P5
         let root = self.nya_function_declare(entry.symbol, &Self::signature(entry))?;
         let main = self.writer.function_declare("main", &[], Some(ValueType::Integer(32)))?;
-        self.writer.body_begin(main)?;
+        self.writer.function_body_begin(main)?;
         let context = self.writer.stack_slot(0, 8)?;
         self.writer.call(root, &[context])?;
         let zero = self.writer.integer_constant(32, 0)?;

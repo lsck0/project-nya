@@ -65,7 +65,7 @@ pub(super) fn conversion_write(
     let types @ [source_type, _] = [value_type(source_type), value_type(target_type)];
     match (source.is_float(), target.is_float()) {
         (false, false) => match opcode {
-            Opcode::ConvertWrap => writer.integer_resize(value, target.bits(), false),
+            Opcode::ConvertWrap => writer.integer_resize_unsigned(value, target.bits()),
             Opcode::ConvertSaturate => integer_saturate(writer, value, types, classes),
             _ => integer_convert(writer, value, types, classes, trap),
         },
@@ -352,13 +352,13 @@ impl Bits<'_, '_> {
         let normal = self.writer.select(subnormal, scaled, raw)?;
         let field = self.with_constant(IntegerOperation::ShiftRightLogical, normal, bits, u128::from(fraction))?;
         let field = self.with_constant(IntegerOperation::And, field, bits, u128::from(exponent_maximum))?;
-        let field = self.writer.integer_resize(field, 64, false)?;
+        let field = self.writer.integer_resize_unsigned(field, 64)?;
         let (scaled_by, zero) = (self.constant(64, 64)?, self.constant(64, 0)?);
         let scaled_by = self.writer.select(subnormal, scaled_by, zero)?;
         let exponent = self.with(IntegerOperation::Subtract, field, scaled_by)?;
         let significand = self.with_constant(IntegerOperation::And, normal, bits, (1 << fraction) - 1)?;
         let significand = self.with_constant(IntegerOperation::Or, significand, bits, 1 << fraction)?;
-        Ok((self.writer.integer_resize(significand, 128, false)?, exponent))
+        Ok((self.writer.integer_resize_unsigned(significand, 128)?, exponent))
     }
 }
 
@@ -373,7 +373,7 @@ pub(super) fn float_multiply_add_define(
     use IntegerOperation as Do;
     let format = Format::new(class);
     let Format { bits, fraction, .. } = format;
-    writer.body_begin(function)?;
+    writer.function_body_begin(function)?;
     let mut body = Bits { writer };
     let mut operands = Vec::with_capacity(3);
     for index in 0..3 {
@@ -425,7 +425,7 @@ pub(super) fn float_multiply_add_define(
     let far = body.compare_constant(Predicate::GreaterUnsigned, distance, 64, 127)?;
     let farthest = body.constant(64, 127)?;
     let distance = body.writer.select(far, farthest, distance)?;
-    let distance = body.writer.integer_resize(distance, 128, false)?;
+    let distance = body.writer.integer_resize_unsigned(distance, 128)?;
     let high = body.writer.select(product_low, addend_significand, product)?;
     let low = body.writer.select(product_low, product, addend_significand)?;
     let high_sign = body.writer.select(product_low, addend_raw, product_sign)?;
@@ -434,7 +434,7 @@ pub(super) fn float_multiply_add_define(
     let aligned = body.with(Do::ShiftRightLogical, low, distance)?;
     let restored = body.with(Do::ShiftLeft, aligned, distance)?;
     let sticky = body.writer.compare(Predicate::NotEqual, restored, low)?;
-    let sticky = body.writer.integer_resize(sticky, 128, false)?;
+    let sticky = body.writer.integer_resize_unsigned(sticky, 128)?;
     let low = body.with(Do::Or, aligned, sticky)?;
 
     let sum = body.with(Do::Add, high, low)?;
@@ -472,7 +472,7 @@ pub(super) fn float_multiply_add_define(
     let dropped = body.writer.select(vanishes, farthest, dropped)?;
     let least = body.constant(128, 1)?;
     let significand = body.writer.select(vanishes, least, significand)?;
-    let dropped = body.writer.integer_resize(dropped, 128, false)?;
+    let dropped = body.writer.integer_resize_unsigned(dropped, 128)?;
     let kept = body.with(Do::ShiftRightLogical, significand, dropped)?;
     let whole = body.with(Do::ShiftLeft, kept, dropped)?;
     let rest = body.with(Do::Subtract, significand, whole)?;
@@ -480,11 +480,11 @@ pub(super) fn float_multiply_add_define(
     let half = body.with(Do::ShiftLeft, least, half_shift)?;
     let above_half = body.writer.compare(Predicate::GreaterUnsigned, rest, half)?;
     let tie = body.writer.compare(Predicate::Equal, rest, half)?;
-    let odd = body.writer.integer_resize(kept, 1, false)?;
+    let odd = body.writer.integer_resize_unsigned(kept, 1)?;
     let tie_up = body.with(Do::And, tie, odd)?;
     let up = body.with(Do::Or, above_half, tie_up)?;
-    let up = body.writer.integer_resize(up, 64, false)?;
-    let kept = body.writer.integer_resize(kept, 64, false)?;
+    let up = body.writer.integer_resize_unsigned(up, 64)?;
+    let kept = body.writer.integer_resize_unsigned(kept, 64)?;
     let kept = body.with(Do::Add, kept, up)?;
 
     // The kept bits hold the leading one, so they add the last one of the exponent field, and a carry the next.
@@ -493,7 +493,7 @@ pub(super) fn float_multiply_add_define(
     let magnitude = body.with(Do::Add, field, kept)?;
     let infinity = body.constant(64, format.infinity())?;
     let magnitude = body.writer.select(overflows, infinity, magnitude)?;
-    let magnitude = body.writer.integer_resize(magnitude, bits, false)?;
+    let magnitude = body.writer.integer_resize_unsigned(magnitude, bits)?;
     let sign = body.with_constant(Do::And, sign, bits, 1 << (bits - 1))?;
     let result = body.with(Do::Or, magnitude, sign)?;
     let result = body.writer.bit_cast(result, ValueType::Float(bits))?;

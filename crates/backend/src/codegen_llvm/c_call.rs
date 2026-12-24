@@ -247,7 +247,7 @@ impl<'part> PartWriter<'part, '_, '_> {
         let wrapper = self.c_function_declare(c_symbol, Some(signature.prototype))?;
         let nya_function = self.nya_function_declare(function.symbol, &Self::signature(function))?;
 
-        self.writer.body_begin(wrapper)?;
+        self.writer.function_body_begin(wrapper)?;
         // temporary(empty_context): until P5
         let context = self.writer.stack_slot(0, 8)?;
         let result_address = self.nya_result_address(&result)?;

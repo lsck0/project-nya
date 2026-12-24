@@ -504,7 +504,7 @@ fn field_read(
 /// The bytes of a record's line, in 64 bits.
 fn record_length_read(writer: &mut ModuleWriter<'_>, record: ValueId) -> Result<ValueId, NativeError> {
     let length = field_read(writer, record, u64::from(LENGTH_PLACE), WORD)?;
-    writer.integer_resize(length, 64, false)
+    writer.integer_resize_unsigned(length, 64)
 }
 
 /// What the handler keeps of the action that stood before its own: the `struct sigaction`, and after it a `u32`, one
@@ -590,7 +590,7 @@ impl TrapReport {
     ) -> Result<(), NativeError> {
         let install = writer.function_declare(&self.install_symbol, &[], None)?;
         writer.function_shared(install)?;
-        writer.body_begin(install)?;
+        writer.function_body_begin(install)?;
         writer.assembly(&format!(
             ".pushsection {}\n.balign {POINTER_BYTES}\n.quad {}\n.popsection",
             self.system.start_section(),
@@ -617,7 +617,7 @@ impl TrapReport {
         state: ReportState,
         previous: Option<PreviousAction>,
     ) -> Result<(), NativeError> {
-        writer.body_begin(functions.handler)?;
+        writer.function_body_begin(functions.handler)?;
         let (search, foreign) = (writer.block_create()?, writer.block_create()?);
         let fault = self.fault_read(writer)?;
         writer.branch(fault.is_illegal, search, foreign)?;
@@ -749,10 +749,10 @@ impl TrapReport {
         end: FunctionId,
         state: ReportState,
     ) -> Result<(), NativeError> {
-        writer.body_begin(end)?;
+        writer.function_body_begin(end)?;
         if let System::Exceptions = self.system {
             let milliseconds = writer.parameter(0)?;
-            let milliseconds = writer.integer_resize(milliseconds, 32, false)?;
+            let milliseconds = writer.integer_resize_unsigned(milliseconds, 32)?;
             c_call(writer, "Sleep", &[(WORD, milliseconds)], None)?;
         }
         let state = writer.address(Address::Global(state.global))?;
