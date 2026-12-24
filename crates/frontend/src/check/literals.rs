@@ -45,7 +45,7 @@ pub(super) enum DefaultCheck {
 /// A default being checked, and the one around it whose literal takes it.
 #[derive(Clone, Copy)]
 pub(super) struct OpenDefault<'around> {
-    declaration: Declaration,
+    pub(super) declaration: Declaration,
     field: NameId,
     /// The function or constant whose body takes the default, or the struct itself where it checks its own.
     holder: Instance,
@@ -629,7 +629,8 @@ impl BodyChecker<'_> {
             | Primitive::Bytes
             | Primitive::BytesMut
             | Primitive::SizeOf
-            | Primitive::AlignOf => 1,
+            | Primitive::AlignOf
+            | Primitive::Embed => 1,
             // Types and what reads them are values of the interpreter.
             Primitive::Storage | Primitive::Kind | Primitive::Handle => harness::not_supported("P5"),
         };
@@ -722,6 +723,7 @@ impl BodyChecker<'_> {
             (Primitive::AlignOf, [written]) => self.layout_check(*written, false),
             (Primitive::StorageLiteral, [written, literal]) => self.storage_literal(*written, *literal),
             (Primitive::TagFind, [target, tag]) => self.tag_find_call_check(*target, *tag),
+            (Primitive::Embed, [path]) => self.embed_check(node, *path),
             (Primitive::Trap, [kind, message]) => self.trap_check(*kind, *message, node),
             _ => panic!("a primitive's arguments are counted above"),
         }

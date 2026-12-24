@@ -173,6 +173,40 @@ fn simulated_file_system_lists_directories_sorted() {
     assert_eq!(files.remove_file(Path::new("/p/b.nl")).map_err(|error| error.kind()), Err(io::ErrorKind::NotFound));
 }
 
+/// A read, a listing and `canonicalize` follow a symbolic link, to a file, to a directory and relative to its own
+/// directory; `is_symlink` and `remove_file` mean the link itself; a loop is an error.
+#[test]
+fn file_systems_follow_symbolic_links() {
+    let directory = PathBuf::from("target/harness_symlink");
+    let real = RealFileSystem::new();
+    for name in ["in/file", "in/up", "in/loop", "in/directory", "out/data/kept"] {
+        let _absent = real.remove_file(&directory.join(name));
+    }
+    let simulated = SimulatedFileSystem::new(Seed(0), Faults::NONE);
+    for (files, root) in [(&real as &dyn FileSystem, directory.as_path()), (&simulated, Path::new("/p"))] {
+        let kept = root.join("out/data/kept");
+        files.write(&kept, b"kept").expect("the file writes");
+        let link = |target: &str, name: &str| {
+            files.symlink(Path::new(target), &root.join(name)).expect("the link is made");
+        };
+        link("../out/data/kept", "in/file");
+        link("../out/data", "in/directory");
+        link("loop", "in/loop");
+        let canonical = files.canonicalize(&kept).expect("the file exists");
+        for name in ["in/file", "in/directory/kept", "in/directory/../data/kept"] {
+            assert_eq!(files.read(&root.join(name)).ok(), Some(b"kept".to_vec()), "{name}");
+            assert_eq!(files.canonicalize(&root.join(name)).ok().as_ref(), Some(&canonical), "{name}");
+        }
+        assert_eq!(files.read_dir(&root.join("in/directory")).ok(), Some(vec![root.join("in/directory/kept")]));
+        let listed = files.read_dir(&root.join("in")).expect("the directory of links lists");
+        assert_eq!(listed, ["directory", "file", "loop"].map(|name| root.join("in").join(name)));
+        assert!(files.is_symlink(&root.join("in/file")) && !files.is_symlink(&root.join("in/directory/kept")));
+        assert!(files.read(&root.join("in/loop")).is_err(), "a link to itself leads nowhere");
+        files.remove_file(&root.join("in/file")).expect("the link is removed");
+        assert!(files.exists(&kept) && !files.is_symlink(&root.join("in/file")), "the link alone is gone");
+    }
+}
+
 /// `rename` moves a file in one step onto its target, replacing a file there, on the simulated and the real file
 /// system alike; a missing source, a directory target and a file standing in for a directory are errors that move
 /// nothing.

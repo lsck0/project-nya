@@ -1,0 +1,93 @@
+//! `file.embed(path)`, R-105: a file's bytes as a compile time `Slice(*u8)`. The loader has read the file, whose
+//! content is an input of the body checked here. The bytes become the body's text, as a string literal's do, so the
+//! interpreter and generated code read them as they read any other.
+
+use std::path::Path;
+
+use super::signatures::string_value;
+use super::{BodyChecker, Type};
+use crate::database::{self as queries, Declaration, EmbedContent};
+use crate::diagnostic::Code;
+use crate::lang::Scalar;
+use crate::loader::embed_key;
+use crate::syntax::{NodeIndex, NodeKind};
+
+impl BodyChecker<'_> {
+    pub(super) fn embed_check(&mut self, call: NodeIndex, path_node: NodeIndex) -> u32 {
+        // The loader reads the files before any constant has a value, so it finds a path that is a string alone.
+        if self.view.kind(path_node) != NodeKind::String {
+            harness::not_supported("P5");
+        }
+        // An invalid string has its own error.
+        let Some(path) = string_value(&self.view, path_node) else { return self.string_check(path_node, None) };
+        let byte_pointer = Type::scalar(Scalar::U8).pointer_to(self.db, false);
+        let Some(slice) = self.byte_slice(byte_pointer, path_node) else { return self.error_expression() };
+        if Path::new(&path).is_absolute() {
+            let message = format!("`{path}` is absolute, and a file is embedded by its path from this file, R-105");
+            return self.embed_refuse(Code::ImportUnresolved, message, path_node);
+        }
+
+        let calling = self.call_written_in(call).file(self.db).path(self.db);
+        let Some(embedded) = queries::embedded_file(self.db, &embed_key(calling, &path)) else {
+            // `embed` under another name, which the loader does not look for.
+            harness::not_supported("P5");
+        };
+        match embedded.content(self.db) {
+            EmbedContent::Bytes(bytes) => {
+                if !text_has_room(self.body.text.len(), bytes.len()) {
+                    let message = format!(
+                        "`{path}` holds {} bytes, and with it this body's text passes the 4 GiB that a body may hold",
+                        bytes.len()
+                    );
+                    return self.embed_refuse(Code::TypeTooLarge, message, path_node);
+                }
+                let start = self.text_into(bytes, path_node, Some(byte_pointer));
+                let count = self.literal_push(bytes.len() as u128, Type::scalar(Scalar::U64));
+                self.struct_push(vec![0, start, 1, count], slice)
+            }
+            EmbedContent::Outside(reached) => {
+                let reached = reached.display();
+                let message = format!("`{path}` is `{reached}`, which this file's repository does not own, R-105");
+                self.embed_refuse(Code::ImportUnresolved, message, path_node)
+            }
+            EmbedContent::Failed(error) => {
+                let message = format!("`{path}` does not read: {error}");
+                self.embed_refuse(Code::ReadFailed, message, path_node)
+            }
+        }
+    }
+
+    /// The declaration whose file holds the call: the template whose quote wrote it, R-271, the struct whose field's
+    /// default it is, or the one being checked.
+    fn call_written_in(&self, call: NodeIndex) -> Declaration {
+        if let Some(template) = self.view.expanded.and_then(|expanded| expanded.call_template(call)) {
+            return template;
+        }
+        self.default_open.map_or(self.holder.declaration(self.db), |default| default.declaration)
+    }
+
+    fn embed_refuse(&mut self, code: Code, message: String, path_node: NodeIndex) -> u32 {
+        self.error(code, message, self.view.span(path_node), "embedded here");
+        self.error_expression()
+    }
+}
+
+/// Whether a body's text takes the bytes: a row names its text by two `u32` offsets.
+fn text_has_room(text_bytes: usize, added_bytes: usize) -> bool {
+    text_bytes.checked_add(added_bytes).is_some_and(|end| u32::try_from(end).is_ok())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_body_s_text_ends_at_the_last_offset_a_row_holds() {
+        let offset_max = u32::MAX as usize;
+        assert!(text_has_room(0, offset_max));
+        assert!(text_has_room(10, offset_max - 10));
+        assert!(!text_has_room(10, offset_max - 9), "two files that fit alone may not fit together");
+        assert!(!text_has_room(0, offset_max + 11), "its end would wrap to 10");
+        assert!(!text_has_room(1, usize::MAX));
+    }
+}

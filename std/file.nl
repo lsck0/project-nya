@@ -782,7 +782,7 @@ const File.owner_set := fn(file: *mut File, owner: Owner) -> Result(void, Error)
 
 // Whole files.
 
-@intrinsic
+@intrinsic("file.embed")
 /// The file's bytes at compile time, `path` seen from the calling file, R-105.
 pub const embed := fn(path: String) -> Slice(*u8);
 

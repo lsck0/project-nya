@@ -161,6 +161,7 @@ crates/
     check/literals.rs       struct, union and storage literals, field defaults and the `meta` primitives a body calls
     check/slices.rs         a list where a slice is wanted, the constant without a name it is, R-280
     check/tuples.rs         tuples, R-213: the literal, `let` patterns and conversions part by part, R-279
+    check/embed.rs          `file.embed`: the bytes the loader read as a slice, and what is refused, R-105
     check/values.rs         a type's zero and default, and a value's bytes, R-117, R-331
     check/vectors.rs        vectors and matrices: their literals, lanes, swizzles and operators, R-045
     check/shaders.rs        `@shader` entries, the `@gpu` marks and what the code an entry reaches may hold, R-091
@@ -9177,3 +9178,14 @@ confirmed it. Requirement ids point to where the rule lives now.
   one that needs itself is the error of R-198. A function of types that is in error and that a clause calls has its
   error in that of the call, since no file reports an instance that only a clause reaches. Rejected: an entry evaluated
   as the caller sees it (one instance would have two values).
+- 2026-12-23, how `file.embed` finds and owns its file, decided by the agent under the principles of R-105 and R-078.
+  The loader reads each file named by a call of `embed` with one string once no import is new, so the checker reads
+  inputs alone; what the name means is the checker's to say, and a file read for another `embed` changes nothing. A path
+  is confined by where it leads after its links are followed: the owner of that place, `std`, the engine, the project or
+  one package, must be the owner of the calling file. A package's directory is the nearest one below `vendor/` that
+  holds a `.git`, as a submodule's does, R-286, and what lies under `vendor/` in no such directory has no owner and is
+  embedded by nobody. The calling file is the one that holds the call: for a call in a template's quote the template's,
+  R-271. An absolute path is an error, since R-105 makes a path relative to its file. An escape is `N0007`, a file that
+  does not read is `N0002`, and one that takes a body's text past the 4 GiB its offsets reach is `N0025`, each at the
+  path. Rejected: a check of the path's text alone, which a link passes, and a read from inside the checker, a query
+  with an effect.

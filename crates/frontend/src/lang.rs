@@ -845,6 +845,8 @@ pub enum Primitive {
     Require,
     /// `meta.trap(kind, message)`, R-121.
     Trap,
+    /// `file.embed(path)`, R-105, the one that `std/file` declares.
+    Embed,
     /// A type whose values exist at compile time alone, `meta.Code` and its like.
     Handle,
 }
@@ -873,8 +875,12 @@ const PRIMITIVES: &[(&str, Primitive)] = &[
 ];
 
 impl Primitive {
-    /// The primitive `@intrinsic("meta.<name>")` names, `None` for another name or one a later phase brings.
+    /// The primitive `@intrinsic("meta.<name>")` or `@intrinsic("file.embed")` names, `None` for another name or
+    /// one a later phase brings.
     pub fn parse(name: &str) -> Option<Self> {
+        if name == "file.embed" {
+            return Some(Self::Embed);
+        }
         let name = name.strip_prefix("meta.")?;
         PRIMITIVES.iter().find(|(known, _)| *known == name).map(|(_, primitive)| *primitive)
     }

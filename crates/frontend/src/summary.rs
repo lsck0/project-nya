@@ -456,6 +456,9 @@ pub struct FileSummary {
     /// nothing else reads it.
     by_declaration: Vec<u32>,
     pub imports: Vec<Import>,
+    /// The path of each call of a function named `embed` with one string, for the loader to read, R-105. What the name
+    /// means is the checker's to say, so a file may be read that nothing embeds.
+    pub embeds: Vec<String>,
     pub text: String,
     pub diagnostics: Arc<Vec<Diagnostic>>,
     pub names_lost: Arc<NamesLost>,
@@ -1412,6 +1415,24 @@ fn names_swallowed_push(tree: &SyntaxTree, source: &[u8], lost: &mut NamesLost) 
     }
 }
 
+/// The path of `file.embed("path")`, `None` for any other call.
+fn embed_path(tree: &SyntaxTree, source: &[u8], call: NodeIndex) -> Option<String> {
+    let callee = tree.slot(call, 0)?;
+    let is_name = matches!(tree.kind(callee), NodeKind::Identifier | NodeKind::Member);
+    if !is_name || tree.tokens.text(tree.last_token(callee), source) != EMBED_NAME {
+        return None;
+    }
+    let mut arguments = tree.children(tree.slot(call, 1)?);
+    let path = arguments.next().filter(|&path| tree.kind(path) == NodeKind::String)?;
+    if arguments.next().is_some() {
+        return None;
+    }
+    lang::string_text(tree.tokens.text(tree.main_token(path), source)).ok()
+}
+
+/// The name `std/file` declares `file.embed` by.
+const EMBED_NAME: &[u8] = b"embed";
+
 /// The summary of a file's tree, its declarations not yet interned; `by_name` for a file of `std/`.
 pub(crate) fn summary_build(tree: &SyntaxTree, source: &[u8], by_name: bool) -> FileSummary {
     let mut summary = FileSummary::default();
@@ -1432,10 +1453,13 @@ pub(crate) fn summary_build(tree: &SyntaxTree, source: &[u8], by_name: bool) -> 
     summary.entries_order();
     let mut imports: Vec<(u32, Import)> = Vec::new();
     for (index, kind) in tree.kinds.iter().enumerate() {
+        let node = NodeIndex(index as u32);
+        if *kind == NodeKind::Call {
+            summary.embeds.extend(embed_path(tree, source, node));
+        }
         if *kind != NodeKind::ScopeImport {
             continue;
         }
-        let node = NodeIndex(index as u32);
         let Some(path) = tree.slot(node, 0) else { continue };
         let token = tree.main_token(path);
         if tree.tokens.kind(token) != TokenKind::String {

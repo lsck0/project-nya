@@ -43,6 +43,7 @@ mod coverage;
 mod dead_arms;
 mod dump;
 mod early_return;
+mod embed;
 mod folding;
 mod generics;
 mod input;

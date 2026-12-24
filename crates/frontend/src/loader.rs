@@ -7,6 +7,8 @@
 //! `std/` or `engine/`, the project root or, by one name alone, the toolchain's `bindings/`, R-021, to a file or, where
 //! none stands there, to a directory, whose `index.nl` or whose files and directories the load then adds; git paths
 //! arrive at P5.
+//! Once no import is new, `embeds_read` reads the files that `file.embed` names, R-105, each once, and refuses those
+//! the calling file's repository does not own.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
@@ -19,7 +21,7 @@ use harness::jobs::{Executor, map};
 use harness::log::Level;
 use harness::sim::{FileSystem, Platform};
 
-use crate::database::{CheckRun, Database, FileHead, SourceFile, SourceText};
+use crate::database::{CheckRun, Database, EmbedContent, EmbedKey, FileHead, SourceFile, SourceText};
 use crate::diagnostic::{Code, Diagnostic, FileId, Span};
 
 /// The variable that names the toolchain's `std/` for tests, over both other places.
@@ -527,6 +529,7 @@ impl Loaded {
         if platform.files.exists(&prelude) && known.insert(prelude.clone()) {
             pending.insert(prelude.clone(), None);
         }
+        let mut calling_files: Vec<EmbeddingFile> = Vec::new();
         let mut round: u32 = 0;
         while !pending.is_empty() {
             let _round = harness::probe!("load.round", u64::from(round));
@@ -585,6 +588,9 @@ impl Loaded {
             reached.sort_by(|left, right| database.path(left.0).cmp(database.path(right.0)));
             for (file, head) in reached {
                 files.push(LoadedFile { file, round });
+                if !head.embeds.is_empty() {
+                    calling_files.push(EmbeddingFile { file, paths: head.embeds });
+                }
                 for (text, span) in &head.imports {
                     let resolved = import_resolve(database.layout(), text).and_then(|path| {
                         engine_check(platform.files.as_ref(), &path)?;
@@ -613,6 +619,7 @@ impl Loaded {
             round += 1;
         }
         database.program_set(files.iter().map(|loaded| loaded.file).collect(), directories);
+        embeds_read(platform, executor, database, &calling_files);
         let peak = database.trees_peak();
         harness::counter!("load.rounds", u64::from(round));
         harness::counter!("load.cache_hits", database.cache_hits());
@@ -751,6 +758,103 @@ pub fn load_roots(platform: &Platform, executor: &dyn Executor, layout: Layout, 
     let mut loaded = Loaded::new(layout, executor.thread_count(), roots);
     loaded.refresh(platform, executor);
     loaded
+}
+
+/// A file that calls `file.embed`, and the path of each call.
+struct EmbeddingFile {
+    file: SourceFile,
+    paths: Vec<String>,
+}
+
+/// Who owns a file that may be embedded, R-105.
+#[derive(Clone, PartialEq, Eq, Debug)]
+enum Repository {
+    Std,
+    /// The toolchain's `engine/`, which embeds from itself alone as `std/` does.
+    Engine,
+    Project,
+    /// A package's directory under `vendor/`, the nearest one around the file that holds a `.git`, as each submodule's
+    /// does, R-286.
+    Package(PathBuf),
+}
+
+/// The directories repositories are told apart by, their links followed.
+struct RepositoryRoots {
+    std: PathBuf,
+    engine: PathBuf,
+    project: PathBuf,
+    vendor: PathBuf,
+}
+
+impl RepositoryRoots {
+    fn new(files: &dyn FileSystem, layout: &Layout) -> Self {
+        let resolved = |path: &Path| files.canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        Self {
+            std: resolved(&layout.std),
+            engine: resolved(&layout.engine()),
+            project: resolved(&layout.project),
+            vendor: resolved(&layout.project.join(VENDOR_DIRECTORY)),
+        }
+    }
+
+    /// The owner of a file whose path has its links followed, `None` for one in no repository of the program.
+    fn owner(&self, files: &dyn FileSystem, path: &Path) -> Option<Repository> {
+        if path.starts_with(&self.std) {
+            return Some(Repository::Std);
+        }
+        if path.starts_with(&self.engine) {
+            return Some(Repository::Engine);
+        }
+        if path.starts_with(&self.vendor) {
+            let mut directories = path.ancestors().skip(1).take_while(|&directory| directory != self.vendor);
+            let package = directories.find(|directory| files.exists(&directory.join(".git")))?;
+            return Some(Repository::Package(package.to_path_buf()));
+        }
+        path.starts_with(&self.project).then_some(Repository::Project)
+    }
+}
+
+/// Reads the files that `file.embed` names, R-105, into the database's inputs. A file several calls name is read once,
+/// so the program holds one version of it.
+fn embeds_read(platform: &Platform, executor: &dyn Executor, database: &mut Database, calling_files: &[EmbeddingFile]) {
+    let _span = harness::probe!("load.embeds");
+    if calling_files.is_empty() {
+        return;
+    }
+    let files = platform.files.as_ref();
+    let mut contents: BTreeMap<EmbedKey, EmbedContent> = BTreeMap::new();
+    let mut reached: BTreeMap<PathBuf, Vec<EmbedKey>> = BTreeMap::new();
+    let roots = RepositoryRoots::new(files, database.layout());
+    for calling_file in calling_files {
+        let calling = database.path(calling_file.file);
+        let caller = files.canonicalize(calling).ok().and_then(|path| roots.owner(files, &path));
+        for path in &calling_file.paths {
+            let key = embed_key(calling, path);
+            match files.canonicalize(&key.directory.join(path)) {
+                Err(error) => {
+                    contents.insert(key, EmbedContent::Failed(error.to_string()));
+                }
+                Ok(target) if caller.is_none() || roots.owner(files, &target) != caller => {
+                    contents.insert(key, EmbedContent::Outside(target));
+                }
+                Ok(target) => reached.entry(target).or_default().push(key),
+            }
+        }
+    }
+    let reads = sources_read(platform, executor, reached.keys().cloned().collect());
+    for (keys, read) in reached.into_values().zip(reads) {
+        let content = match read {
+            Ok(bytes) => EmbedContent::Bytes(bytes.into()),
+            Err(error) => EmbedContent::Failed(error.to_string()),
+        };
+        contents.extend(keys.into_iter().map(|key| (key, content.clone())));
+    }
+    database.embeds_apply(contents);
+}
+
+/// What names the file at `path` as the file `calling` writes it.
+pub(crate) fn embed_key(calling: &Path, path: &str) -> EmbedKey {
+    EmbedKey { directory: calling.parent().unwrap_or(Path::new("")).to_path_buf(), path: path.to_owned() }
 }
 
 /// Each file's head, in the files' order, through `jobs::map` in batches of one file per thread, the trees past

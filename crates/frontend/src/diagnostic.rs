@@ -184,7 +184,8 @@ pub enum Code {
     InvalidToken = 5,
     /// A `///` comment above the scope line, where only `//!` and `//` stand, its fix making it `//!`, R-238.
     DocCommentAboveScopeLine = 6,
-    /// An import naming no file, or no path from the project root, R-021, reported once at the import, R-380.
+    /// An import naming no file, or no path from the project root, R-021, reported once at the import, R-380, or a
+    /// file to embed that the calling file's repository does not own, R-105.
     ImportUnresolved = 7,
     /// A name no scope declares, R-258.
     NameUnknown = 8,
@@ -221,7 +222,8 @@ pub enum Code {
     ParenthesesNeeded = 23,
     /// A precedence group or an operator's group the program's graph refuses, R-269.
     PrecedenceInvalid = 24,
-    /// A type past the largest size, once, at the declaration whose parts all have a size, R-330.
+    /// A type past the largest size, once, at the declaration whose parts all have a size, R-330, or an embedded file
+    /// past what a body's text may hold, R-105.
     TypeTooLarge = 25,
     /// A function whose values need more stack than `layout::FRAME_BYTES_MAX`, R-330.
     FrameTooLarge = 26,

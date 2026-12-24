@@ -102,6 +102,32 @@ pub struct SourceDirectory {
     pub held: Vec<ScopeTarget>,
 }
 
+/// What names a file to embed, R-105: the directory of the calling file and the path as its string holds it.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub struct EmbedKey {
+    pub directory: PathBuf,
+    pub path: String,
+}
+
+/// What the loader found for one path of `file.embed`.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum EmbedContent {
+    Bytes(Arc<[u8]>),
+    /// The file it reaches, with its links followed, which the calling file's repository does not own.
+    Outside(PathBuf),
+    /// The OS error, R-380.
+    Failed(String),
+}
+
+/// A file `file.embed` names, an input of each constant and function that embeds it.
+#[salsa::input(debug)]
+pub struct EmbeddedFile {
+    #[returns(ref)]
+    pub key: EmbedKey,
+    #[returns(ref)]
+    pub content: EmbedContent,
+}
+
 /// What an import names, R-021: a file's scope, or a directory's, which holds its files' and directories' scopes.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ScopeTarget {
@@ -121,11 +147,20 @@ pub struct Program {
     pub files: Vec<SourceFile>,
     #[returns(ref)]
     pub directories: Vec<SourceDirectory>,
+    /// Sorted by key.
+    #[returns(ref)]
+    pub embedded: Vec<EmbeddedFile>,
     #[returns(ref)]
     pub layout: Layout,
     /// The files a command names, read whole though they stand in `std/`.
     #[returns(ref)]
     pub roots: Vec<PathBuf>,
+}
+
+/// The file one path of `file.embed` names, when the loader looked it up.
+pub(crate) fn embedded_file(db: &dyn salsa::Database, key: &EmbedKey) -> Option<EmbeddedFile> {
+    let embedded = Program::get(db).embedded(db);
+    embedded.binary_search_by(|file| file.key(db).cmp(key)).ok().map(|index| embedded[index])
 }
 
 /// An id of an interner that never collects, so every generation stays 0 and the index alone is the id,
@@ -699,13 +734,15 @@ pub(crate) fn scope_entries(db: &dyn salsa::Database, file: SourceFile) -> Vec<S
     declared.map(|(entry, &declaration)| entry_of(declaration, entry.kind, entry.public)).collect()
 }
 
-/// What a file says of itself without its declarations: its stated name, empty without one, where it stands, and its
-/// imports, each a path without its quotes and the bytes of its string.
+/// What a file says of itself without its declarations: its stated name, empty without one, where it stands, its
+/// imports, each a path without its quotes and the bytes of its string, and the paths it embeds, which an outlined file
+/// gives none of.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct FileHead {
     pub scope_name: String,
     pub scope_name_span: [u32; 2],
     pub imports: Vec<(String, [u32; 2])>,
+    pub embeds: Vec<String>,
 }
 
 pub(crate) fn file_head(db: &dyn salsa::Database, file: SourceFile) -> FileHead {
@@ -715,6 +752,7 @@ pub(crate) fn file_head(db: &dyn salsa::Database, file: SourceFile) -> FileHead 
             scope_name: outline_text(db, file, outline.scope_name).to_owned(),
             scope_name_span: outline.scope_name,
             imports: outline.imports.iter().map(path).collect(),
+            embeds: Vec::new(),
         };
     }
     let summary = file_summary(db, file);
@@ -722,6 +760,7 @@ pub(crate) fn file_head(db: &dyn salsa::Database, file: SourceFile) -> FileHead 
         scope_name: summary.scope_name().to_owned(),
         scope_name_span: summary.scope_name_span,
         imports: summary.imports.iter().map(|import| (summary.import_path(import).to_owned(), import.span)).collect(),
+        embeds: summary.embeds.clone(),
     }
 }
 
@@ -1836,8 +1875,9 @@ impl Database {
         let storage = salsa::Storage::new(Some(events));
         let mut database =
             Self { storage, cache_hits: Arc::default(), files_left: Arc::default(), outlined: Arc::default() };
-        let _program =
-            Program::builder(Vec::new(), Vec::new(), layout, Vec::new()).durability(Durability::HIGH).new(&database);
+        let _program = Program::builder(Vec::new(), Vec::new(), Vec::new(), layout, Vec::new())
+            .durability(Durability::HIGH)
+            .new(&database);
         let _names = Names::builder(Arc::default()).durability(Durability::HIGH).new(&database);
         let _types = Types::builder(Arc::new(check::type_pool_new())).durability(Durability::HIGH).new(&database);
         let _ledger = TreeLedger::builder(Arc::default()).durability(Durability::HIGH).new(&database);
@@ -2766,6 +2806,28 @@ impl Database {
         if directories != self.directories() {
             Program::get(self).set_directories(self).with_durability(Durability::HIGH).to(directories);
         }
+    }
+
+    /// Sets what each path of `file.embed` holds, adding those the program does not hold. A content equal to the held
+    /// one writes nothing.
+    pub fn embeds_apply(&mut self, contents: BTreeMap<EmbedKey, EmbedContent>) {
+        let mut added = Vec::new();
+        for (key, content) in contents {
+            match embedded_file(self, &key) {
+                Some(file) if *file.content(self) == content => {}
+                Some(file) => {
+                    file.set_content(self).to(content);
+                }
+                None => added.push(EmbeddedFile::new(self, key, content)),
+            }
+        }
+        if added.is_empty() {
+            return;
+        }
+        let mut embedded = Program::get(self).embedded(self).clone();
+        embedded.extend(added);
+        embedded.sort_by(|left, right| left.key(self).cmp(right.key(self)));
+        Program::get(self).set_embedded(self).with_durability(Durability::LOW).to(embedded);
     }
 
     pub fn path(&self, file: SourceFile) -> &Path {

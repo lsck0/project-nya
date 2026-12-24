@@ -37,7 +37,7 @@ gate = "compile_frontend::load"
 instructions = 1217827
 fuzz = "incremental_edit"
 tests = { unit = "crates/frontend/src/database.rs", property = "tests/properties.rs::load_declarations_position_free", simulation = "tests/simulation/main.rs::load_schedules" }
-probes = ["load", "load.round", "load.read", "apply_edit", "file_parse", "file_summary", "file_diagnostics", "declaration_syntax", "signature_syntax"]
+probes = ["load", "load.round", "load.read", "load.embeds", "apply_edit", "file_parse", "file_summary", "file_diagnostics", "declaration_syntax", "signature_syntax"]
 log = ["load.round", "load.file"]
 counters = ["load.files", "load.bytes", "load.declarations", "load.rounds", "load.cache_hits", "load.trees_peak", "load.tree_bytes_peak"]
 dump = "load"

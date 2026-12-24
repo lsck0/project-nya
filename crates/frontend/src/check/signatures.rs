@@ -1493,7 +1493,7 @@ fn mark_items(view: &View<'_>, argument: NodeIndex) -> Option<Vec<(String, NodeI
 }
 
 /// A string literal's decoded text, `None` when it is no string or does not decode.
-fn string_value(view: &View<'_>, node: NodeIndex) -> Option<String> {
+pub(super) fn string_value(view: &View<'_>, node: NodeIndex) -> Option<String> {
     (view.kind(node) == NodeKind::String).then(|| lang::string_text(view.token_bytes(node)).ok()).flatten()
 }
 

@@ -414,11 +414,12 @@ for the compiler's own builds is untested.
 
 ## Incremental model and queries
 
-Salsa inputs are `SourceFile { path, text }`, `EmbeddedFile { path, bytes }` for R-105, `BuildOptions` and the `Program`
-file set. A text's durability is high for `std`, medium for `vendor/` and low for project files, and high for every path
-and for the file set, which an edit of a text never writes and a lookup in `std` reads, so a query whose texts are all
-`std`'s is verified in O(1) after a project edit; a query over the whole program still visits each `std` memo once.
-rust-analyzer paid 300 ms per edit before it had durability.
+Salsa inputs are `SourceFile { path, text }`, `EmbeddedFile { key, content }` for R-105, the calling directory and the
+path as written with the bytes or why there are none, `BuildOptions` and the `Program` file set. A text's durability is
+high for `std`, medium for `vendor/` and low for project files, and high for every path and for the file set, which an
+edit of a text never writes and a lookup in `std` reads, so a query whose texts are all `std`'s is verified in O(1)
+after a project edit; a query over the whole program still visits each `std` memo once. rust-analyzer paid 300 ms per
+edit before it had durability.
 
 There are no textual includes: each file, `.ni` included, parses once. Signatures are explicit and inference stays
 inside a body, so a body checks on its own once the signatures it calls are known, and recursion needs no fixed point.
@@ -999,6 +1000,7 @@ address comparison, lowering to `equal` on `ptr`, R-110. A new name is a row cha
 | volatile           | `volatile.load`, `volatile.store`                                                           | `std/mmio`   | a load or store LLVM keeps, R-181                        |
 | target features    | `cpu.<arch>.<instruction>`, `cpu.x86.popcnt`, `cpu.arm.crc32`; `cpu.cycles`, the cycle counter `context.profiler.now()` reads, R-134                               | `std/cpu`    | that instruction, under the function's target features, R-232 |
 | `meta` primitives  | every bodiless function of `std/meta`, `meta.fields`, `meta.element`, `meta.storage_bit`, `meta.storage_bit_set`, `meta.tagged`, `meta.trap`, `meta.check`, `meta.require`, `meta.hole`, `meta.tail_call`, `meta.trace`, `meta.trace_set`, `meta.is_structural`, `meta.same`, `meta.address_order`, `meta.in_shader`, callable from `std` alone, R-095, among them | `std/meta` | the interpreter; `meta.element`, `meta.storage_bit`, `meta.storage_bit_set`, `meta.trap`, `meta.check`, `meta.hole`, `meta.tail_call`, `meta.same`, `meta.address_order`, `meta.trace` and `meta.trace_set` also lower to nya IR, the last two as a field load and store of the union's trace handle, R-213; so do `meta.value_broken`, a `call` of the clause's asking instance, `meta.unwritten`, a `local`, and `meta.field_set`, a `store`, R-240, R-247, R-267, R-277 |
+| files              | `file.embed`                                                                                | `std/file`   | the checker, over the bytes the loader read, R-105       |
 | `meta` types       | `meta.Code`, `meta.Expression`, `meta.Pattern`, `meta.LoopBody`, `meta.Literal`, `meta.Diagnostic`, `meta.Program`, `meta.Declaration`, `meta.Span`, `meta.Any`, `meta.Scope`, `meta.Local`, `meta.Integer`, `meta.Number`, `meta.Edit`, `meta.Node`, `meta.Operator`; `literal.Error` | `std/meta`; `literal.Error` `std/core` | compile time handles, R-160, R-245, R-255, R-268, R-310; the `meta.Expression` of `meta.value_broken` also a text and a span at run time, R-240 |
 | `meta` results     | `meta.Use := struct { span: meta.Span; user: meta.Declaration; field: ?String; }`, `field` the field that the same word names in a `.{ width }`; `meta.Body := struct { statements: Slice(*meta.Node); expressions: Slice(*meta.Expression); stores: Slice(*meta.Expression); }`, R-244; `meta.Origin := enum u8 { own; handed; foreign; }`, what the handle field `meta.Expression.origin` gives, R-244; `meta.Written := struct { form: String; span: meta.Span; sign_span: meta.Span; operands: Slice(**meta.Written); type_span: ?meta.Span; expression: ?meta.Expression; callee: ?meta.Declaration; expected: ?type; reads_expected: b8; }`, a piece of a body as it was written, before any template was expanded, R-268, `expected` the type its place states and `reads_expected` whether that type had a part in what stands there | `std/meta` | what `meta.uses(declaration) -> Slice(*meta.Use)`, `meta.body(function) -> meta.Body` and `meta.written(function) -> Slice(*meta.Written)`, over a `meta.Scope` too, return, built by the checker for `@check` functions, R-244 to R-246; beside them `meta.names_bound(scope) -> Slice(*String)`, every name a file declares or binds, once each |
 | `build`            | `build.Message`, `build.Mode`, `build.Target`, `build.mode`, `build.target`, the `next` of `build.messages` | `std/build` | the build loop and the build options, R-197, R-260 |

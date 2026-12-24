@@ -258,18 +258,24 @@ impl BodyChecker<'_> {
         if let Some(refusal) = plain_refusal(self.db, pointee) {
             return self.refuse(node, pointee, "is not `Plain`, so it has no view as bytes", refusal);
         }
-        let Some(slice) = queries::language_items(self.db).slice else {
-            let message = "a view of bytes is a `Slice`, and `std/core.nl` marks no `@lang(.slice)`".to_owned();
-            self.error(Code::LanguageItemInvalid, message, self.view.span(node), "a view");
-            return self.error_expression();
-        };
         let byte_pointer = Type::scalar(Scalar::U8).pointer_to(self.db, mutable);
+        let Some(slice) = self.byte_slice(byte_pointer, node) else { return self.error_expression() };
         let word = Type::scalar(Scalar::U64);
         // The same address as a pointer to bytes.
         let index = self.literal_push(0, word);
         let start = self.push(Expression::Element { pointer, index }, byte_pointer);
         let count = self.literal_push(u128::from(type_layout(self.db, pointee).size), word);
-        self.struct_push(vec![0, start, 1, count], Type::declared(self.db, slice, &[byte_pointer]))
+        self.struct_push(vec![0, start, 1, count], slice)
+    }
+
+    /// `Slice` over a pointer to bytes, or `None` and an error at `node` where the prelude marks none.
+    pub(super) fn byte_slice(&mut self, byte_pointer: Type, node: NodeIndex) -> Option<Type> {
+        let Some(slice) = queries::language_items(self.db).slice else {
+            let message = "a view of bytes is a `Slice`, and `std/core.nl` marks no `@lang(.slice)`".to_owned();
+            self.error(Code::LanguageItemInvalid, message, self.view.span(node), "a view");
+            return None;
+        };
+        Some(Type::declared(self.db, slice, &[byte_pointer]))
     }
 
     /// `meta.size_of(T)` and `meta.align_of(T)`, R-330.

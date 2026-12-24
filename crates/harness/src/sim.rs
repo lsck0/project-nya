@@ -168,7 +168,7 @@ pub trait FileSystem: Send + Sync {
     /// Makes `link` a symbolic link to `target`, creating its parent directories, so a read of `link` reaches
     /// `target`: R-105's escape through a symlink, on the simulated platform as on the real one.
     fn symlink(&self, _target: &Path, _link: &Path) -> io::Result<()> {
-        crate::not_supported("P5")
+        Err(io::Error::new(io::ErrorKind::Unsupported, "this file system makes no symbolic link"))
     }
     /// Moves the file at `from` to `to` in one step, replacing a file at `to` and creating `to`'s parent directories,
     /// so a reader of `to` meets the old file or the new one whole, never a part of either.
@@ -676,6 +676,14 @@ impl FileSystem for RealFileSystem {
         std::fs::rename(from, to)
     }
 
+    #[cfg(unix)]
+    fn symlink(&self, target: &Path, link: &Path) -> io::Result<()> {
+        if let Some(parent) = link.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::os::unix::fs::symlink(target, link)
+    }
+
     /// Follows a symbolic link to the file it names, keeps the file's permissions and refuses a read-only one; the
     /// file beside it is this call's alone, created under a name of random digits that no file has.
     fn replace_stage(&self, path: &Path, bytes: &[u8]) -> io::Result<Staged> {
@@ -1036,7 +1044,68 @@ impl Clock for SimulatedClock {
 
 struct SimulatedFiles {
     files: BTreeMap<PathBuf, Vec<u8>>,
+    /// Each symbolic link and the path it names, relative to the link's directory unless it is absolute.
+    links: BTreeMap<PathBuf, PathBuf>,
     random: Random,
+}
+
+/// The most symbolic links one path may follow, Linux's 40; past it the path is a loop.
+const LINKS_FOLLOWED_MAX: u32 = 40;
+
+impl SimulatedFiles {
+    fn is_directory(&self, path: &Path) -> bool {
+        let links_after = self.links.range::<Path, _>((Bound::Excluded(path), Bound::Unbounded));
+        directory_holds_files(&self.files, path)
+            || links_after.map(|(link, _)| link).next().is_some_and(|link| link.starts_with(path))
+    }
+
+    /// Where a path's file is held. Without links that is `path_resolve`'s lexical answer.
+    fn path_follow(&self, path: &Path) -> io::Result<PathBuf> {
+        match self.links.is_empty() {
+            true => path_resolve(path).map(Cow::into_owned),
+            false => self.links_follow(&path_absolute(path)?),
+        }
+    }
+
+    /// Where a path's own entry is held, a link that it names not followed.
+    fn entry_follow(&self, path: &Path) -> io::Result<PathBuf> {
+        let absolute = path_absolute(path)?;
+        match (absolute.parent(), absolute.file_name()) {
+            (Some(parent), Some(name)) => Ok(self.path_follow(parent)?.join(name)),
+            _ => self.path_follow(&absolute),
+        }
+    }
+
+    /// An absolute path with its links followed and without `.` and `..`, each `..` after a directory. The entry
+    /// itself need not exist.
+    fn links_follow(&self, path: &Path) -> io::Result<PathBuf> {
+        let parts = |path: &Path| path.components().rev().map(|part| part.as_os_str().to_owned()).collect::<Vec<_>>();
+        let mut resolved = PathBuf::new();
+        let mut waiting = parts(path);
+        let mut followed = 0;
+        while let Some(part) = waiting.pop() {
+            if part == "." {
+                continue;
+            }
+            if part == ".." {
+                if !self.is_directory(&resolved) {
+                    return Err(error_not_found(path));
+                }
+                resolved.pop();
+                continue;
+            }
+            // An absolute target starts at the root again, as `push` does.
+            resolved.push(part);
+            let Some(target) = self.links.get(&resolved) else { continue };
+            followed += 1;
+            if followed > LINKS_FOLLOWED_MAX {
+                return Err(io::Error::other(format!("{}: too many levels of symbolic links", path.display())));
+            }
+            resolved.pop();
+            waiting.extend(parts(target));
+        }
+        Ok(resolved)
+    }
 }
 
 /// An in-memory `BTreeMap` of files; a read inside a trace session, the compiler's run, is a fault point and draws
@@ -1053,7 +1122,11 @@ pub struct SimulatedFileSystem {
 impl SimulatedFileSystem {
     pub fn new(seed: Seed, faults: Faults) -> Self {
         Self {
-            state: Mutex::new(SimulatedFiles { files: BTreeMap::new(), random: Random::from_seed(seed) }),
+            state: Mutex::new(SimulatedFiles {
+                files: BTreeMap::new(),
+                links: BTreeMap::new(),
+                random: Random::from_seed(seed),
+            }),
             faults,
             clock: Arc::new(SimulatedClock::new()),
         }
@@ -1108,20 +1181,23 @@ fn file_names_check(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// `path` as the simulated files hold it: a relative path below the simulated current directory, as the OS resolves
-/// one, each `..` folded with the segment before it, the root its own parent, and the empty path naming nothing. The
-/// fold is lexical, as the simulated files hold no symbolic link, so the folded segment need not exist and may be
-/// a file.
-fn path_resolve(path: &Path) -> io::Result<Cow<'_, Path>> {
+/// A relative path below the simulated current directory, an absolute one as it is; the empty path names nothing.
+fn path_absolute(path: &Path) -> io::Result<Cow<'_, Path>> {
     if path.as_os_str().is_empty() {
         return Err(error_not_found(path));
     }
     file_names_check(path)?;
-    let absolute = if path.is_absolute() {
-        Cow::Borrowed(path)
-    } else {
-        Cow::Owned(Path::new(SIMULATED_CURRENT_DIRECTORY).join(path))
-    };
+    match path.is_absolute() {
+        true => Ok(Cow::Borrowed(path)),
+        false => Ok(Cow::Owned(Path::new(SIMULATED_CURRENT_DIRECTORY).join(path))),
+    }
+}
+
+/// `path` as the simulated files hold it: a relative path below the simulated current directory, as the OS resolves
+/// one, each `..` folded with the segment before it, the root its own parent, and the empty path naming nothing. The
+/// fold is lexical, for files without a symbolic link, so the folded segment need not exist and may be a file.
+fn path_resolve(path: &Path) -> io::Result<Cow<'_, Path>> {
+    let absolute = path_absolute(path)?;
     if !absolute.components().any(|component| component == Component::ParentDir) {
         return Ok(absolute);
     }
@@ -1142,7 +1218,7 @@ impl FileSystem for SimulatedFileSystem {
         let mut guard = lock(&self.state);
         let state = &mut *guard;
         if !crate::trace::session_is_active() {
-            return state.files.get(path_resolve(path)?.as_ref()).cloned().ok_or_else(|| error_not_found(path));
+            return state.files.get(&state.path_follow(path)?).cloned().ok_or_else(|| error_not_found(path));
         }
         // Each fault draws at every rate, 0 too, so the rates leave the sequence of draws as it is.
         let faults = self.faults;
@@ -1156,7 +1232,7 @@ impl FileSystem for SimulatedFileSystem {
             self.clock.advance(state.random.below(READ_SLOW_NS_MAX + 1));
         }
         let short = state.random.happens(faults.read_short_per_mille);
-        let Some(bytes) = state.files.get(path_resolve(path)?.as_ref()) else { return Err(error_not_found(path)) };
+        let Some(bytes) = state.files.get(&state.path_follow(path)?) else { return Err(error_not_found(path)) };
         if short && !bytes.is_empty() {
             return Err(error_short_read(path, state.random.below(bytes.len() as u64), bytes.len()));
         }
@@ -1169,36 +1245,42 @@ impl FileSystem for SimulatedFileSystem {
     }
 
     fn write(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
-        let resolved = path_resolve(path)?;
         let mut state = lock(&self.state);
-        file_place_check(&state.files, &resolved)?;
-        state.files.insert(resolved.into_owned(), bytes.to_vec());
+        let place = state.path_follow(path)?;
+        file_place_check(&state.files, &place)?;
+        state.files.insert(place, bytes.to_vec());
         Ok(())
     }
 
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
-        let (from_resolved, to_resolved) = (path_resolve(from)?, path_resolve(to)?);
         let mut state = lock(&self.state);
-        if !state.files.contains_key(from_resolved.as_ref()) {
+        let (source, target) = (state.entry_follow(from)?, state.entry_follow(to)?);
+        if !state.files.contains_key(&source) && !state.links.contains_key(&source) {
             return Err(error_not_found(from));
         }
-        if from_resolved != to_resolved {
-            file_place_check(&state.files, &to_resolved)?;
-            let bytes = state.files.remove(from_resolved.as_ref()).ok_or_else(|| error_not_found(from))?;
-            state.files.insert(to_resolved.into_owned(), bytes);
+        if source == target {
+            return Ok(());
+        }
+        file_place_check(&state.files, &target)?;
+        if let Some(bytes) = state.files.remove(&source) {
+            state.links.remove(&target);
+            state.files.insert(target, bytes);
+        } else if let Some(link) = state.links.remove(&source) {
+            state.files.remove(&target);
+            state.links.insert(target, link);
         }
         Ok(())
     }
 
     fn read_dir(&self, path: &Path) -> io::Result<Vec<PathBuf>> {
-        let resolved = path_resolve(path)?;
         let state = lock(&self.state);
-        if state.files.contains_key(resolved.as_ref()) {
+        let directory = state.path_follow(path)?;
+        if state.files.contains_key(&directory) {
             return Err(io::Error::new(io::ErrorKind::NotADirectory, format!("{}: not a directory", path.display())));
         }
         let mut entries: Vec<PathBuf> = Vec::new();
-        for file in files_after(&state.files, &resolved) {
-            let Ok(relative) = file.strip_prefix(&resolved) else { break };
+        for file in files_after(&state.files, &directory) {
+            let Ok(relative) = file.strip_prefix(&directory) else { break };
             if let Some(first) = relative.components().next() {
                 let entry = path.join(first);
                 if entries.last() != Some(&entry) {
@@ -1206,21 +1288,56 @@ impl FileSystem for SimulatedFileSystem {
                 }
             }
         }
+        for link in state.links.keys() {
+            let first = link.strip_prefix(&directory).ok().and_then(|relative| relative.components().next());
+            entries.extend(first.map(|first| path.join(first)));
+        }
         if entries.is_empty() {
             return Err(error_not_found(path));
         }
+        entries.sort();
+        entries.dedup();
         Ok(entries)
     }
 
     fn exists(&self, path: &Path) -> bool {
-        let Ok(resolved) = path_resolve(path) else { return false };
         let state = lock(&self.state);
-        state.files.contains_key(resolved.as_ref()) || directory_holds_files(&state.files, &resolved)
+        state.path_follow(path).is_ok_and(|path| state.files.contains_key(&path) || state.is_directory(&path))
     }
 
     fn remove_file(&self, path: &Path) -> io::Result<()> {
-        let resolved = path_resolve(path)?;
-        lock(&self.state).files.remove(resolved.as_ref()).map(|_| ()).ok_or_else(|| error_not_found(path))
+        let mut state = lock(&self.state);
+        let entry = state.entry_follow(path)?;
+        if state.links.remove(&entry).is_some() || state.files.remove(&entry).is_some() {
+            return Ok(());
+        }
+        Err(error_not_found(path))
+    }
+
+    fn symlink(&self, target: &Path, link: &Path) -> io::Result<()> {
+        let mut state = lock(&self.state);
+        let entry = state.entry_follow(link)?;
+        if state.files.contains_key(&entry) || state.links.contains_key(&entry) {
+            return Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("{}: exists", link.display())));
+        }
+        file_place_check(&state.files, &entry)?;
+        state.links.insert(entry, target.to_path_buf());
+        Ok(())
+    }
+
+    fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
+        let state = lock(&self.state);
+        let resolved = state.links_follow(&path_absolute(path)?)?;
+        if state.files.contains_key(&resolved) || state.is_directory(&resolved) {
+            Ok(resolved)
+        } else {
+            Err(error_not_found(path))
+        }
+    }
+
+    fn is_symlink(&self, path: &Path) -> bool {
+        let state = lock(&self.state);
+        state.entry_follow(path).is_ok_and(|entry| state.links.contains_key(&entry))
     }
 }
 

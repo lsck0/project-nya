@@ -2638,6 +2638,13 @@ impl Expanded {
         self.expansion(self.mark(node)).map(|expanded| expanded.template)
     }
 
+    /// The template that wrote the node's last token, `None` for the user. It is who wrote a call: its `)` is the
+    /// writer's own, where its first token may be an operand's, as in `$module.embed("a.txt")`.
+    pub(crate) fn call_template(&self, call: NodeIndex) -> Option<Declaration> {
+        let origin = self.origins.get(self.syntax.tree.last_token(call).0 as usize)?;
+        self.expansion(origin.expansion).map(|expanded| expanded.template)
+    }
+
     /// The type the parameter of the eager operand at the node declares: the template and the type's node in it.
     pub fn operand_declared(&self, node: NodeIndex) -> Option<(Declaration, NodeIndex)> {
         let from = self.placed.partition_point(|placed| placed.node < node);
