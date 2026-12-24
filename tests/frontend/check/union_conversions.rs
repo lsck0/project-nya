@@ -344,4 +344,9 @@ fn an_optional_pointer_beside_none_has_no_operator_on_either_side() {
     refuses("const f := fn(p: ?*u32) -> b8 { return p == .none; };", "N0015", same);
     refuses("const f := fn(p: ?*u32) -> b8 { return .none != p; };", "N0015", same);
     refuses("const f := fn(p: ?*u32) -> b8 { return p == (.none); };", "N0015", same);
+    let source = "scope main;\n\nconst f := fn(p: ?*u32) -> b8 { return p == .none; };\n";
+    let (_, _, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
+    let help = &diagnostics[0]["notes"][0];
+    assert_eq!(help["kind"], "help");
+    assert!(help["text"].as_str().is_some_and(|text| text.contains("`case .none`")), "{help}");
 }

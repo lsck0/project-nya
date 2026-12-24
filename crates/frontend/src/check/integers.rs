@@ -770,7 +770,11 @@ impl<'checker> BodyChecker<'checker> {
             (None, _) => {
                 let message =
                     format!("no operator `{symbol}` takes `{}` and `{}`", self.name(left_type), self.name(right_type));
-                self.error(Code::OperatorUnknown, message, span, "this operator");
+                let mut error = Diagnostic::error(Code::OperatorUnknown, message).with_primary(span, "this operator");
+                if left_type.is_optional_pointer(self.db) || right_type.is_optional_pointer(self.db) {
+                    error = error.with_help("test a pointer that may be absent by pattern, `case .none`");
+                }
+                self.body.diagnostics.push(error);
                 self.error_expression()
             }
             (Some(_), count) => {
