@@ -224,6 +224,10 @@ nothing the grammar already colours.
 - The `language_server` fuzz target, R-081: its two sessions load what a document reaches three times, about 15 s under
   the sanitizer for a file of `std/`, past the 10 s an input has, so it starts from the files of `examples/` alone. It
   can read `std/` as documents once a session need not load `std/` anew.
+- The corpora of the fuzz targets, R-081: `cargo xtask fuzz-smoke` keeps what each run found, and libFuzzer runs it all
+  before it looks at its time, so in an old worktree a target can reach the kill at 100 s with no fault in the compiler.
+  On 2026-12-24 `language_server` took 74 s for 302 kept inputs, and `bind`, `incremental_edit`, `parse` and
+  `parse_differential` tried none of their own either. It wants a bound on what a run keeps or replays.
 - The end of a crash's echo in the language server: `Shared::read` gives up after `READS_MAX` echoes, and no test holds
   that since a form of a later phase gives none. A fault at the probe of a query crashes each input of it on its own,
   so a test needs one input that two steps of a check at different places ask.

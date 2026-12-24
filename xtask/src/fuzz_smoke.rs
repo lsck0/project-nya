@@ -608,8 +608,8 @@ fn seed_sources_list(paths: &[&str]) -> Result<Vec<PathBuf>, String> {
     Ok(files)
 }
 
-/// What `cargo xtask fuzz <target>` found by hand, for the parts of a target to share; a whole target has it as its own
-/// corpus.
+/// The corpus under the target's own name, for the parts of a target to share: what `cargo xtask fuzz <target>` found
+/// by hand, and what this command found while the target was one process. A whole target has it as its own corpus.
 fn corpus_shared_list(corpora: &Path, target: &str, part: &TargetPart) -> Result<Vec<PathBuf>, String> {
     let shared = corpora.join(target);
     let mut files = Vec::new();
