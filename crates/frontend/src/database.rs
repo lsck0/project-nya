@@ -2275,11 +2275,8 @@ impl Database {
     pub fn declaration_diagnostics(&self, declaration: Declaration) -> Vec<Diagnostic> {
         let signature = self.declaration_signature(declaration);
         let body = self.body_diagnostics(Instance::of(self, declaration), &self.body_check(declaration));
-        let shader = match signature.shader {
-            Some(_) => self.asked(|database| shader_diagnostics(database, declaration)),
-            None => Arc::default(),
-        };
-        let found = signature.diagnostics.iter().chain(&body).chain(shader.iter());
+        let entry = self.entry_diagnostics(declaration);
+        let found = signature.diagnostics.iter().chain(&body).chain(entry.iter());
         self.diagnostics_move(declaration, found)
     }
 
@@ -2291,6 +2288,16 @@ impl Database {
             diagnostics.extend(self.asked(|database| check::instance_cycle_diagnostic(database, instance)));
         }
         diagnostics
+    }
+
+    /// What breaks a rule of shaders in the code a `@shader` entry reaches, R-091, in its copy; nothing for any other
+    /// declaration, nor for an entry whose signature has errors, which may be of the same types.
+    fn entry_diagnostics(&self, declaration: Declaration) -> Arc<Vec<Diagnostic>> {
+        let signature = self.declaration_signature(declaration);
+        if signature.shader.is_none() || !signature.diagnostics.is_empty() {
+            return Arc::default();
+        }
+        self.asked(|database| shader_diagnostics(database, declaration))
     }
 
     /// The error of an import declaration's path literal that does not decode, R-106, a pattern's import among them.
@@ -2511,6 +2518,10 @@ impl Database {
                 let found = database.body_diagnostics(Instance::of(database, declaration), &body);
                 let found = found.iter().map(|found| database.diagnostic_moved(found, start)).collect();
                 StepFound { diagnostics: found, waits_for: body.waits_for }
+            })?;
+            step_run(start, &mut |database| {
+                let found = database.entry_diagnostics(declaration);
+                found.iter().map(|found| database.diagnostic_moved(found, start)).collect()
             })?;
         }
         if outline.is_none() {

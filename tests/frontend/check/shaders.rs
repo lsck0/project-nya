@@ -63,6 +63,10 @@ const entry := fn(varying: Varying) -> @gpu.target(0) f32x4 {
 const entry := fn() -> Colors {
     return .{ first = .{ 0, 0, 0, 1 }, second = 1 };
 };",
+        "@shader(.vertex)
+const entry := fn(@gpu.vertex_index vertex: u32, @gpu.uniform(0) camera: *Camera) -> @gpu.position f32x4 {
+    return .{ camera.offset[0], camera.offset[vertex % 4], 0, 1 };
+};",
         "const .{ position } := scope \"std/gpu\";
 
 @shader(.vertex)
@@ -156,7 +160,7 @@ fn each_rule_of_the_marks_is_one_error() {
 fn a_shader_mark_on_what_has_no_body_is_one_error() {
     let programs = [
         ("@shader(.vertex)\nconst entry: u32 = 1;", "`@shader` marks a function of a file scope"),
-        ("@shader(.vertex)\n@c_import const entry: fn() -> f32x4;", "`@shader` marks a function with a body"),
+        ("@shader(.vertex)\n@c_import const entry: fn() -> f32;", "`@shader` marks a function with a body"),
     ];
     let platform = platform_with_gpu();
     for (program, error) in programs {
@@ -312,7 +316,8 @@ const entry := fn(@gpu.vertex_index vertex: u32) -> @gpu.position f32x4 {
 }
 
 /// An array's index is a `u32` in a shader, R-091, and its `b1`s are packed into words of 64 bits, R-277. Nothing
-/// lowers either yet, nor a constant whose value is read-only data, R-113: said once, and no error of the program's.
+/// lowers either yet, nor a constant whose value is read-only data, R-113, nor a matrix's column by a variable: said
+/// once, and no error of the program's.
 #[test]
 fn what_nothing_lowers_for_a_shader_waits_for_its_phase() {
     let platform = platform_with_gpu();
@@ -320,6 +325,7 @@ fn what_nothing_lowers_for_a_shader_waits_for_its_phase() {
         "let list: u32[4] = .{ 1, 2, 3, 4 };\n    return list[value % 4];",
         "let flags: b1[4] = .{ true, false, true, false };\n    return value;",
         "const PAIR: u32x2 = .{ 1, 2 };\n    return value + PAIR.y;",
+        "let square: f32x2x2 = .{ 1, 2, 3, 4 };\n    return if square[value % 2].x > 1 { value } else { 1 };",
     ] {
         let program = format!(
             "{HEAD}const inner := fn(value: u32) -> u32 {{

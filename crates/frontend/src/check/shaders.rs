@@ -628,6 +628,10 @@ pub(crate) fn shader_diagnostics_build(db: Db<'_>, entry: Declaration) -> Vec<Di
     if bodies.iter().any(|body| body.expressions.iter().any(is_array_index)) {
         harness::not_supported("P10");
     }
+    // A matrix is a struct of its columns to the lowering, of which no index computed at run time picks one.
+    if bodies.iter().any(|body| body.places.iter().any(|place| is_column_computed(db, body, place))) {
+        harness::not_supported("P10");
+    }
     // The data of a constant is a symbol of the host's program, which no shader reads.
     if bodies.iter().any(|body| body.places.iter().any(|place| matches!(place, Place::Named(_)))) {
         harness::not_supported("P10");
@@ -780,6 +784,17 @@ fn is_array_index(expression: &Expression) -> bool {
     matches!(expression, Expression::Element { .. } | Expression::Bit { .. } | Expression::BitSet { .. })
 }
 
+/// Whether a place is a matrix's column by an index that is no number below the count of columns.
+fn is_column_computed(db: Db<'_>, body: &CheckedBody, place: &Place) -> bool {
+    let Place::Lane { place: object, index } = *place else { return false };
+    if !body.place_types[object as usize].as_lanes(db).is_some_and(|lanes| lanes.is_matrix()) {
+        return false;
+    }
+    let Expression::LaneIndex { index: written, count } = body.expressions[index as usize] else { return false };
+    let Expression::Integer(bits) = body.expressions[written as usize] else { return true };
+    body.integers[bits as usize] >= u128::from(count)
+}
+
 /// The expressions of a function that no shader may hold, whatever their types.
 fn forbidden_expressions_find(body: &CheckedBody) -> Vec<Violation> {
     let forbidden = |expression: &Expression| match *expression {
@@ -813,7 +828,9 @@ fn is_packed_storage(db: Db<'_>, held: Type) -> bool {
 fn types_held(db: Db<'_>, body: &CheckedBody) -> Vec<Type> {
     // The checker counts lanes and iterations by a `u64` that is no value of the program's; the lowering narrows it.
     let limits = body.targets.iter().filter_map(limit_of);
-    let counts: BTreeSet<usize> = body.places.iter().filter_map(lane_index_of).chain(limits).collect();
+    let lanes_written = body.expressions.iter().filter_map(lane_written_of);
+    let lane_indices = body.places.iter().filter_map(lane_index_of).chain(lanes_written);
+    let counts: BTreeSet<usize> = lane_indices.chain(limits).collect();
     let mut held: Vec<Type> = Vec::new();
     let mut hold = |written: Type| {
         if !held.contains(&written) {
@@ -845,6 +862,12 @@ fn types_held(db: Db<'_>, body: &CheckedBody) -> Vec<Type> {
 
 fn lane_index_of(place: &Place) -> Option<usize> {
     let Place::Lane { index, .. } = place else { return None };
+    Some(*index as usize)
+}
+
+/// The index as the program writes it, a literal's a `u64`, within the one that a lane is reached by.
+fn lane_written_of(expression: &Expression) -> Option<usize> {
+    let Expression::LaneIndex { index, .. } = expression else { return None };
     Some(*index as usize)
 }
 
