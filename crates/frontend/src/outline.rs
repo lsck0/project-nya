@@ -129,6 +129,7 @@ struct Marks {
     word_end: u64,
     newline: u64,
 }
+const _: () = assert!(size_of::<Marks>() == 24);
 
 /// A byte that opens or closes a bracket, a string, a character or a comment, or ends a statement or its head, and the
 /// zero byte, which no declaration holds.
