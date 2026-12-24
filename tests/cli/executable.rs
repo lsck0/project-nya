@@ -595,3 +595,68 @@ fn a_form_of_a_later_phase_is_refused_with_its_phase() {
     let error = String::from_utf8_lossy(&output.stderr).into_owned();
     assert_eq!((output.code, error.as_str()), (Some(2), "nya check: not supported yet: P6\n"));
 }
+
+/// A form of a later phase ends the check with its phase wherever the program reaches it: in what a plain function of
+/// `std/` names, a generic one, a constant of its body, the clause of a generic struct, a statement of the body, and the
+/// same behind a generic function of the program and in the layout of an instance. No query that a form stopped is asked
+/// again by the lowering.
+#[test]
+fn a_form_of_a_later_phase_is_refused_wherever_the_program_reaches_it() {
+    const KIND: &str = "const Kind := enum { first; };\n";
+    const CALLS_STD: &str =
+        "scope main;\n\nconst io := scope \"std/io\";\n\nconst main := fn() {\n    io.waits(\"hello\");\n};\n";
+    let in_std = [
+        ("plain", "P6", format!("{KIND}pub const waits := fn(text: String) {{\n    let kind: Kind = .first;\n}};\n")),
+        ("generic", "P6", format!("{KIND}pub const waits := fn(value: $T) {{\n    let kind: Kind = .first;\n}};\n")),
+        ("constant", "P6", format!("pub const waits := fn(value: $T) {{\n{KIND}    let kind: Kind = .first;\n}};\n")),
+        (
+            "clause",
+            "P5",
+            "const Held := struct(T: type) { value: T; } requires 1 < 2;\npub const waits := fn(value: $T) {\n    \
+             let held := Held(T).{ value = value };\n};\n"
+                .to_owned(),
+        ),
+        ("statement", "P3", "pub const waits := fn(value: $T) {\n    defer { }\n};\n".to_owned()),
+    ];
+    let in_program = [
+        ("own_constant", "P6", format!("const hold := fn(value: $T) {{\n{KIND}    let kind: Kind = .first;\n}};\n")),
+        (
+            "layout",
+            "P6",
+            "const Pair := struct(T: type) { first: T; second: T; };\nconst hold := fn(value: $T) {\n    \
+             let pair: Pair(T) = .{ first = value, second = value };\n};\n"
+                .to_owned(),
+        ),
+    ];
+    for (name, phase, added) in in_std {
+        assert_later_phase(name, phase, &added, CALLS_STD);
+    }
+    for (name, phase, declared) in in_program {
+        let calls = "const go := fn(flag: b1) { hold(flag); };\n\nconst main := fn() { };\n";
+        assert_later_phase(name, phase, "", &format!("scope main;\n\n{declared}\n{calls}"));
+    }
+}
+
+/// Asserts that `nya check` of `source`, over a `std/` whose `io` ends with `added`, says that `phase` brings a form.
+fn assert_later_phase(name: &str, phase: &str, added: &str, source: &str) {
+    let platform = Platform::real();
+    let directory = Path::new(PROGRAM_DIRECTORY).join(format!("later_phase_{name}"));
+    for file in ["core.nl", "io.nl", "meta.nl"] {
+        let text = platform.files.read(&Path::new("std").join(file)).expect("std/ reads");
+        let added = if file == "io.nl" { added } else { "" };
+        let text = [text.as_slice(), b"\n", added.as_bytes()].concat();
+        platform.files.write(&directory.join("std").join(file), &text).expect("std/ writes");
+    }
+    let path = directory.join("main.nl");
+    platform.files.write(&path, source.as_bytes()).expect("the program writes");
+    let std = std::path::absolute(directory.join("std")).expect("the directory has a path");
+    let command = ProcessCommand {
+        program: nya_path(&platform).into(),
+        arguments: ["check".to_owned(), path.to_string_lossy().into_owned()].to_vec(),
+        directory: None,
+        environment: vec![("NYA_STD".to_owned(), std.to_string_lossy().into_owned())],
+    };
+    let output = platform.processes.run(&command).expect("nya runs");
+    let error = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert_eq!((output.code, error), (Some(2), format!("nya check: not supported yet: {phase}\n")), "{name}");
+}

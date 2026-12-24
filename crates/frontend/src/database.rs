@@ -1359,8 +1359,8 @@ struct OutlinedReads {
     names_read: Option<Arc<BTreeMap<PathBuf, BTreeSet<u64>>>>,
     instances: Option<Arc<Vec<(SourceFile, Instance)>>>,
     /// The first form of a later phase met while the rest was found, which no later asker is told again.
-    form_dropped: Option<Arc<NotSupported>>,
-    /// The form that the check of an outlined file has only an echo of.
+    form_dropped: Option<Arc<Option<NotSupported>>>,
+    /// The first form the program reaches, for who has only an echo of it.
     form_echoed: Option<Arc<Option<NotSupported>>>,
 }
 
@@ -1611,12 +1611,19 @@ impl Database {
     }
 
     /// The bodies the program reads: those of the declarations of every file read whole, in load order, then of the
-    /// instances reached.
+    /// instances reached. All that follows the check of the files, the lowering first, starts here, so a form of a later
+    /// phase that the check met and no file named ends the run here with its phase: a query that met one gives every
+    /// later asker an echo alone.
     fn instances_read(&self) -> Vec<Instance> {
         let whole = self.files().iter().filter(|&&file| !is_outlined(self, file));
         let declared = whole.flat_map(|&file| self.declarations(file));
         let mut instances: Vec<Instance> = declared.map(|declaration| Instance::of(self, declaration)).collect();
-        instances.extend(self.program_instances().iter().map(|&(_, instance)| instance));
+        let reached = self.part_ask(|| self.program_instances());
+        if self.form_dropped().is_some() {
+            let NotSupported(phase) = self.form_echoed().expect("a check that dropped a form drops it again");
+            harness::not_supported(phase);
+        }
+        instances.extend(reached.iter().flat_map(|reached| reached.iter()).map(|&(_, instance)| instance));
         instances
     }
 
@@ -1692,15 +1699,13 @@ impl Database {
         self.instances_found();
     }
 
-    /// Asks one part of what the program reads; `None` where a form of a later phase stops it. The first form is held for
-    /// `form_echoed`, since a query that met one gives every later asker an echo alone.
+    /// Asks one part of what the program reads; `None` where a form of a later phase stops it. The first form is held,
+    /// `form_dropped`, since a query that met one gives every later asker an echo alone; so is an echo that came first.
     fn part_ask<Part>(&self, ask: impl FnOnce() -> Part) -> Option<Part> {
         match supported(ask) {
             Ok(part) => Some(part),
             Err(form) => {
-                if let Some(form) = form {
-                    self.outlined_held(|reads| &mut reads.form_dropped, || form);
-                }
+                self.outlined_held(|reads| &mut reads.form_dropped, || form);
                 None
             }
         }
@@ -1960,9 +1965,8 @@ impl Database {
     /// instances give it. A mistake in a `std` instance is the compiler's own: its `requires` let the call in.
     fn instance_diagnostics(&self, file: SourceFile) -> Vec<Diagnostic> {
         let is_generic = |&declaration: &Declaration| {
-            // One of a later phase reports it itself.
-            let signature = supported(|| self.declaration_signature(declaration));
-            signature.is_ok_and(|signature| signature.function().is_some() && !signature.parameters.is_empty())
+            let signature = self.part_ask(|| self.declaration_signature(declaration));
+            signature.is_some_and(|signature| signature.function().is_some() && !signature.parameters.is_empty())
         };
         if check::file_is_std(self, file) || !self.declarations(file).iter().any(is_generic) {
             return Vec::new();
@@ -1973,7 +1977,7 @@ impl Database {
             if declaration.file(self) != file {
                 continue;
             }
-            let Ok(body) = supported(|| self.instance_check(instance)) else { continue };
+            let Some(body) = self.part_ask(|| self.instance_check(instance)) else { continue };
             for diagnostic in self.diagnostics_move(declaration, body.diagnostics.iter()) {
                 let known = diagnostics.iter().any(|known| {
                     known.code == diagnostic.code
@@ -2025,7 +2029,7 @@ impl Database {
             false => {
                 let rebuilt = self.rebuilt();
                 let form = rebuilt.file(file.path(self)).and_then(|file| rebuilt.file_check_echoing(file).1);
-                form.unwrap_or_else(|| rebuilt.form_dropped())
+                form.unwrap_or_else(|| rebuilt.form_dropped().flatten())
             }
         });
         (diagnostics, form)
@@ -2047,20 +2051,25 @@ impl Database {
         (diagnostics, form)
     }
 
-    /// The first form of a later phase that the program reaches in its outlined files, one for them all, read from a
+    /// The first form of a later phase that the program reaches, one for all who have only an echo of it, read from a
     /// database of the same files that nothing else asked, so that the order of the checks chooses none.
     fn form_echoed(&self) -> Option<NotSupported> {
         let find = || {
             let rebuilt = self.rebuilt();
             rebuilt.names_find();
-            rebuilt.form_dropped()
+            let of_names = rebuilt.form_dropped().flatten();
+            let of_a_file = || rebuilt.files().iter().find_map(|&file| rebuilt.file_check_echoing(file).1.flatten());
+            of_names.or_else(of_a_file).or_else(|| rebuilt.form_dropped().flatten())
         };
         *self.outlined_held(|reads| &mut reads.form_echoed, find)
     }
 
-    fn form_dropped(&self) -> Option<NotSupported> {
+    /// The first form that `part_ask` passed over in this revision, `Some(None)` where an echo came first.
+    fn form_dropped(&self) -> Option<Option<NotSupported>> {
+        let revision = salsa::plumbing::current_revision(self);
         let outlined = self.outlined.lock().unwrap_or_else(PoisonError::into_inner);
-        outlined.as_ref().and_then(|(_, reads)| reads.form_dropped.as_deref().copied())
+        let (_, reads) = outlined.as_ref().filter(|(held, _)| *held == revision)?;
+        reads.form_dropped.as_deref().copied()
     }
 
     /// `file_check` in steps, for a caller that goes on past one that fails: `run` gets the byte a step's failure

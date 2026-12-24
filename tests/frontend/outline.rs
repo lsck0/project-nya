@@ -300,3 +300,28 @@ fn a_form_of_a_later_phase_behind_a_function_of_std_is_refused_with_its_phase() 
     let answer = check_error_text(&platform, main.as_bytes());
     assert_eq!(answer, (2, "nya check: not supported yet: P6\n".to_owned()));
 }
+
+/// Two forms of different phases, each in what only an instance reaches, so no file names either: what follows the check
+/// of the files refuses the program, and with the same phase in whatever order the files were checked.
+#[test]
+fn a_form_no_file_names_is_refused_before_the_lowering_whichever_file_is_checked_first() {
+    let waits =
+        "\npub const waits := fn(value: $T) {\n    const Kind := enum { first; };\n    let kind: Kind = .first;\n};\n";
+    let source = "scope main;\n\nconst io := scope \"std/io\";\n\nconst Pair := struct(T: type) { first: T; second: T; };\n\
+                  const hold := fn(value: $T) {\n    let pair: Pair(T) = .{ first = value, second = value };\n    \
+                  defer { }\n};\nconst main := fn() {\n    io.waits(\"hello\");\n    hold(true);\n};\n";
+    let phases = [false, true].map(|std_first| {
+        let (platform, _) = platform_with_io(waits);
+        platform.files.write(Path::new(MAIN_PATH), source.as_bytes()).expect("the simulated file system writes");
+        let loaded = program_load(&platform);
+        let mut files = loaded.database.files().to_vec();
+        files.sort_by_key(|&file| loaded.database.path(file).starts_with(STD_PATH) != std_first);
+        for &file in &files {
+            let (diagnostics, _) = loaded.file_check(file);
+            assert!(diagnostics.is_empty(), "std/ checked first: {std_first}: {diagnostics:?}");
+        }
+        harness::crash::not_supported_catch(|| loaded.database.functions_lower()).map_err(|form| form.0)
+    });
+    assert!(phases[0].is_err(), "a program that holds a form of a later phase lowers");
+    assert_eq!(phases[0], phases[1]);
+}

@@ -724,7 +724,7 @@ fn loaded_check(
         }
     }
     if !reported {
-        database.bodies_clean_assert();
+        reported = supported_run(|| database.bodies_clean_assert()).is_none();
     }
     // The two marks decide what a build never asks, so each must say what its query would have given. Asked
     // after the file's check, which reports a later phase only when it meets the phase itself and not its echo.
