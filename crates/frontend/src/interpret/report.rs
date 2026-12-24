@@ -9,7 +9,9 @@ use std::fmt::Write as _;
 use std::ops::Range;
 
 use super::{Budget, CallSite, Cause, Failure, Limits, Need};
-use crate::database::{Database, DeclarationSyntax, Instance, SourceFile, declaration_name, file_id, name_text};
+use crate::database::{
+    Database, Declaration, DeclarationSyntax, Instance, SourceFile, declaration_name, file_id, name_text,
+};
 use crate::diagnostic::{Code, Diagnostic, FileId, Span};
 use crate::lang::TrapKind;
 
@@ -204,24 +206,19 @@ fn callers_text(database: &Database, evaluated: Instance, calls: &[CallSite]) ->
 /// constant's read of the next one, wherever a function the evaluation called makes it, and each other constant's read
 /// is a secondary one.
 pub fn cycle_diagnostic(database: &Database, needs: &[Need]) -> Option<FileDiagnostic> {
-    let mut message = String::new();
-    constant_write(database, needs.first()?.constant, &mut message);
-    message.push_str(" needs itself to be computed: ");
-    // What each constant needs is a part of the message and its read's label.
-    let mut need_ranges: Vec<Range<usize>> = Vec::with_capacity(needs.len());
-    for need in needs {
-        if !need_ranges.is_empty() {
+    let constants: Vec<Instance> = needs.iter().map(|need| need.constant).collect();
+    let texts = constant_texts(database, &constants);
+    let mut message = format!("{} needs itself to be computed: ", texts.first()?);
+    // Around the cycle, each constant's read is of the one after it.
+    let texts_next = texts.iter().cycle().skip(1);
+    let mut labels = Vec::with_capacity(needs.len());
+    for (constant, needed) in texts.iter().zip(texts_next) {
+        let start = message.len();
+        message.extend([constant.as_str(), " needs ", needed.as_str()]);
+        labels.push(format!("{} here", &message[start..]));
+        if labels.len() < needs.len() {
             message.push_str(", ");
         }
-        let start = message.len();
-        constant_write(database, need.constant, &mut message);
-        message.push_str(" needs ");
-        constant_write(database, need.needed, &mut message);
-        need_ranges.push(start..message.len());
-    }
-    let mut labels = Vec::with_capacity(needs.len());
-    for need_range in need_ranges {
-        labels.push(format!("{} here", &message[need_range]));
     }
     let mut diagnostic = Diagnostic::error(Code::NeedsItself, message);
     let mut primary_file = None;
@@ -241,13 +238,15 @@ pub fn cycle_diagnostic(database: &Database, needs: &[Need]) -> Option<FileDiagn
     primary_file.map(|file| FileDiagnostic { file, diagnostic })
 }
 
-/// Writes a constant's name, and that of the function it stands in, which tells it from one of another function.
-fn constant_write(database: &Database, constant: Instance, text: &mut String) {
-    let declaration = constant.declaration(database);
-    text.extend(["`", declaration_name(database, declaration), "`"]);
-    if let Some(owner) = declaration.owner(database) {
-        text.extend([" in `", declaration_name(database, owner), "`"]);
-    }
+/// The constants' names, each with that of the function it stands in, which tells it from one of another function.
+fn constant_texts(database: &Database, constants: &[Instance]) -> Vec<String> {
+    let declarations: Vec<Declaration> = constants.iter().map(|constant| constant.declaration(database)).collect();
+    let names = crate::check::names_told_apart(database, &declarations).into_iter();
+    let constant_text = |(name, declaration): (String, &Declaration)| match declaration.owner(database) {
+        Some(owner) => format!("`{name}` in `{}`", declaration_name(database, owner)),
+        None => format!("`{name}`"),
+    };
+    names.zip(&declarations).map(constant_text).collect()
 }
 
 fn instance_name(database: &Database, instance: Instance) -> &str {

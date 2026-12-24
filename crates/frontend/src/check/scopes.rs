@@ -21,7 +21,7 @@ use super::tags::declaration_tags;
 use super::{
     Db, Found, FunctionSignature, Implementation, NEEDS_MAX, SignatureKind, Type, TypeArgument, View, binding_spans,
     declaration_kind, declaration_name_span, declaration_table, file_at, is_held_constant, layout, marks, prelude,
-    program_files, scope_path,
+    program_files, scope_name, scope_path,
 };
 use crate::database::{
     self as queries, BodySummary, Declaration, DeclarationKind, DeclarationSyntax, DeclarationTable, DirectoryEntry,
@@ -1508,7 +1508,7 @@ pub(crate) fn instance_cycle_diagnostic(db: Db<'_>, instance: Instance) -> Optio
     if leads_to_another {
         return None;
     }
-    let name = step_text(db, declaration);
+    let name = step_texts(db, &[declaration]).swap_remove(0);
     let own_spirv = spirv_entries_named(db, declaration).into_iter().find(|&(entry, _)| entry == declaration);
     if let Some((_, span)) = own_spirv {
         let need = format!("{name} needs {name}");
@@ -1834,12 +1834,35 @@ fn needs_by_declared_type(db: Db<'_>, (constant, place): Step) -> bool {
     place.is_some_and(|place| view.span(written).start <= place.start && place.end <= view.span(written).end)
 }
 
-/// How an error names a step of a cycle.
-fn step_text(db: Db<'_>, step: Declaration) -> String {
-    match step.owner(db).filter(|_| is_tag(db, step)) {
-        Some(owner) => format!("the tag of `{}`", declaration_name(db, owner)),
-        None => format!("`{}`", declaration_name(db, step)),
-    }
+/// The names one error gives `declarations`, each under its scope, `panel.WIDTH`, where another file's among them has
+/// the same name.
+pub(crate) fn names_told_apart(db: Db<'_>, declarations: &[Declaration]) -> Vec<String> {
+    let name_of = |declaration: &Declaration| declaration.name(db).0;
+    let mut by_name: Vec<Declaration> = declarations.to_vec();
+    by_name.sort_unstable_by_key(name_of);
+    let name_told_apart = |declaration: &Declaration| {
+        let name = declaration_name(db, *declaration);
+        let file = declaration.file(db);
+        let first = by_name.partition_point(|other| name_of(other) < name_of(declaration));
+        let mut of_the_name = by_name[first..].iter().take_while(|other| name_of(other) == name_of(declaration));
+        match of_the_name.any(|other| other.file(db) != file) {
+            true => format!("{}.{name}", scope_name(db, file)),
+            false => name.to_owned(),
+        }
+    };
+    declarations.iter().map(name_told_apart).collect()
+}
+
+/// How an error names the steps of a cycle.
+fn step_texts(db: Db<'_>, steps: &[Declaration]) -> Vec<String> {
+    let tagged = |step: Declaration| step.owner(db).filter(|_| is_tag(db, step));
+    let named: Vec<Declaration> = steps.iter().map(|&step| tagged(step).unwrap_or(step)).collect();
+    let names = names_told_apart(db, &named).into_iter();
+    let step_text = |(&step, name): (&Declaration, String)| match tagged(step) {
+        Some(_) => format!("the tag of `{name}`"),
+        None => format!("`{name}`"),
+    };
+    steps.iter().zip(names).map(step_text).collect()
 }
 
 /// A cycle's error, reported for its first step: the primary span is the use through which that one needs the next,
@@ -1850,8 +1873,10 @@ fn cycle_diagnostic(db: Db<'_>, reporter: Declaration, steps: &[Step], needs_fol
         Needs::NamedAndTags => declaration_names_and_tags(db, step),
         Needs::All | Needs::FirstNames => declaration_uses(db, step),
     };
-    let mut needs = Vec::with_capacity(steps.len());
     let mut spans = Vec::with_capacity(steps.len());
+    let mut named: Vec<Declaration> = steps.iter().map(|&(step, _)| step).collect();
+    // For each step the place in `named` of a constant that stands between it and the next.
+    let mut constants = Vec::with_capacity(steps.len());
     for (&(step, place), &(next, _)) in steps.iter().zip(steps.iter().cycle().skip(1)) {
         let uses = uses_of(step);
         let span = uses.get(place as usize).map(|&(_, span)| span);
@@ -1860,14 +1885,18 @@ fn cycle_diagnostic(db: Db<'_>, reporter: Declaration, steps: &[Step], needs_fol
             Some(at) == span && named != next && declaration_kind(db, named) == Some(DeclarationKind::Constant)
         };
         let constant = uses.iter().take(place as usize).find(|&named| is_constant(named));
-        let between = constant.map_or(String::new(), |&(constant, _)| {
-            let constant = step_text(db, constant);
-            format!("{constant}, {constant} needs ")
-        });
-        needs.push(format!("{} needs {between}{}", step_text(db, step), step_text(db, next)));
+        constants.push(constant.map(|_| named.len()));
+        named.extend(constant.map(|&(constant, _)| constant));
         spans.push(span);
     }
-    let message = format!("{} needs itself to be computed: {}", step_text(db, steps[0].0), needs.join(", "));
+    let names = step_texts(db, &named);
+    let need_text = |(index, constant): (usize, &Option<usize>)| {
+        let next = &names[(index + 1) % steps.len()];
+        let between = constant.map_or(String::new(), |place| format!("{0}, {0} needs ", names[place]));
+        format!("{} needs {between}{next}", names[index])
+    };
+    let needs: Vec<String> = constants.iter().enumerate().map(need_text).collect();
+    let message = format!("{} needs itself to be computed: {}", names[0], needs.join(", "));
     let mut error = Diagnostic::error(Code::NeedsItself, message);
     for (index, ((&(step, _), need), span)) in steps.iter().zip(&needs).zip(spans).enumerate() {
         let Some(span) = span else { continue };

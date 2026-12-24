@@ -9,7 +9,9 @@ use frontend::loader::{Layout, Library, Loaded, load};
 use harness::jobs::SimulatedExecutor;
 use harness::sim::Seed;
 
-use super::super::check::{CORE_PATH, LIBRARY_PATH, check_error_text, check_run, codes_and_lines, platform_with_std};
+use super::super::check::{
+    CORE_PATH, LIBRARY_PATH, check_error_text, check_run, codes_and_lines, platform_with_std, project_check,
+};
 
 const TYPES: &str = "scope main;
 
@@ -483,12 +485,15 @@ fn a_constant_waits_for_the_operators_of_its_type() {
         ("const N: u64 = 7;\nconst S := struct { a: u8[~N & 7]; };", "P3"),
         ("const SET := true;\nconst BIT: b1 = SET;", "P2"),
         ("const BIT: b1 = true;\nconst BYTE: b8 = BIT;", "P2"),
-        // The value has no type before the operator has its overloads, and neither has what reads the constant.
-        ("const LIMIT := >7;", "P2"),
-        ("const LIMIT := >7;\nconst f := fn() -> u8 {\n    return LIMIT;\n};", "P2"),
     ] {
         let (code, errors) = check_error_text(&platform, format!("{TYPES}{rest}\n").as_bytes());
         assert_eq!((code, errors), (2, format!("nya check: not supported yet: {phase}\n")), "{rest}");
+    }
+    // No phase brings an operator that nothing declares, and what reads the constant is silent.
+    for rest in ["const LIMIT := >7;", "const LIMIT := >7;\nconst f := fn() -> u8 {\n    return LIMIT;\n};"] {
+        let (code, diagnostics) = rest_run(rest);
+        let codes: Vec<String> = codes_and_lines(&diagnostics).into_iter().map(|(code, _)| code).collect();
+        assert_eq!((code, codes), (1, vec![Code::OperatorUnknown.to_string()]), "{rest}: {diagnostics:?}");
     }
 }
 
@@ -637,4 +642,43 @@ fn a_named_constant_widens_into_a_declared_type() {
          const TABLE: u8[WIDE] = .{};\n",
     );
     assert_eq!((code, diagnostics.len()), (0, 0), "{diagnostics:?}");
+}
+
+/// A constant that reads one of a cycle has no value and no error of its own, R-142, whatever its value does with it.
+#[test]
+fn a_constant_that_reads_one_of_a_cycle_has_no_error_of_its_own() {
+    for reader in ["COLUMNS", "COLUMNS * 12", "12 + COLUMNS", "COLUMNS * COLUMNS", "u64.(COLUMNS * 2)"] {
+        let rest = format!(
+            "const COLUMNS: u64 = WIDTH / 16;\nconst WIDTH: u64 = COLUMNS * 16;\nconst CELLS: u64 = {reader};\n\
+             const MORE: u64 = CELLS + 1;\n\
+             const Grid := struct {{ cells: u8[CELLS]; }};\n\
+             const main := fn() {{\n    let cells: u64 = CELLS;\n    if cells > 2 {{}}\n}};\n"
+        );
+        let (code, diagnostics) = rest_run(&rest);
+        let messages: Vec<&str> = diagnostics.iter().filter_map(|found| found["message"].as_str()).collect();
+        let cycle = "`COLUMNS` needs itself to be computed: `COLUMNS` needs `WIDTH`, `WIDTH` needs `COLUMNS`";
+        assert_eq!((code, messages), (1, vec![cycle]), "{reader}");
+    }
+    let of_itself = "const A := A + 1;\nconst B: u64 = A;\nconst C: u64 = B + 1;\nconst D: u64 = C + 1;";
+    let (code, diagnostics) = rest_run(of_itself);
+    assert_eq!((code, diagnostics.len()), (1, 1), "{diagnostics:?}");
+    assert_eq!(diagnostics[0]["code"], Code::NeedsItself.to_string(), "{diagnostics:?}");
+}
+
+/// Two constants of one name on a cycle are told apart by their scopes, in the message and in each label.
+#[test]
+fn a_cycle_through_two_constants_of_one_name_names_their_scopes() {
+    for value in ["window.WIDTH", "40 + window.WIDTH", "window.width()"] {
+        let panel = format!("scope panel;\n\nconst window := scope \"window\";\n\npub const WIDTH: u64 = {value};\n");
+        let window = "scope window;\n\nconst panel := scope \"panel\";\n\npub const WIDTH: u64 = panel.WIDTH + 2;\n\
+                      pub const width := fn() -> u64 {\n    return WIDTH;\n};\n";
+        let main = "scope main;\n\nconst window := scope \"window\";\n\nconst main := fn() {\n    \
+                    if window.WIDTH > 130 {}\n};\n";
+        let (code, diagnostics) = project_check(&[("main.nl", main), ("panel.nl", &panel), ("window.nl", window)]);
+        assert_eq!((code, diagnostics.len()), (1, 1), "{value}: {diagnostics:?}");
+        let message = diagnostics[0]["message"].as_str().unwrap_or_default();
+        let expected = "`panel.WIDTH` needs itself to be computed: `panel.WIDTH` needs `window.WIDTH`, \
+                        `window.WIDTH` needs `panel.WIDTH`";
+        assert_eq!(message, expected, "{value}");
+    }
 }
