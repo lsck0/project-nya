@@ -480,6 +480,7 @@ const Point.name := fn(value: Point) -> u32 { return value.x; };
 
 const pointer := fn(value: $T) requires T == *u32 {};
 const writing := fn(value: $T) requires T == (*mut u32) {};
+const bare := fn(value: $T) requires T == *mut u32 {};
 const optional := fn(value: $T) requires ?*u32 == T {};
 const other := fn(value: $T) requires T != ?*u32 and not (T == *u32) {};
 const thin := fn(value: $T) requires meta.size_of(T) == 8 {};
@@ -494,11 +495,12 @@ const main := fn() {
     let maybe: ?*u32 = at;
     let place: ?*Point = &point;
 ";
-    let holds = "    pointer(at);\n    writing(&mut number);\n    optional(maybe);\n    other(number);\n    other(place);
+    let holds = "    pointer(at);\n    writing(&mut number);\n    bare(&mut number);\n    optional(maybe);\n    other(number);\n    other(place);
     thin(at);\n    thin(maybe);\n    united(maybe);\n    named(point);\n    let held: Held(?*u32) = .{ inner = maybe };\n";
     let refused = [
         ("pointer(maybe);", "`pointer` requires `T == *u32`, which is false here"),
         ("writing(at);", "`writing` requires `T == (*mut u32)`, which is false here"),
+        ("bare(at);", "`bare` requires `T == *mut u32`, which is false here"),
         ("optional(at);", "`optional` requires `?*u32 == T`, which is false here"),
         ("optional(place);", "`optional` requires `?*u32 == T`, which is false here"),
         ("other(maybe);", "`other` requires `T != ?*u32`, which is false here"),

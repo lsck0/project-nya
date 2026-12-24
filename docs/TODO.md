@@ -940,7 +940,9 @@ that can stop the query again gets a row in both.
   `const Mapped.Item := B;`, a negated membership test, `not T: Shape`, the clause of a function without a body, a
   requirement's as `Traversable.traverse` has one, R-256, and an argument typed `T.Item` before the one that binds `T`
   are "not supported yet: P5"; an attached type written out, `u32[4]` or `?u8`, is read as a value and so is an error;
-  a wrong argument for a `T.Item` is refused as "expected `$T.Item`", which does not name the type it is there.
+  a wrong argument for a `T.Item` is refused as "expected `$T.Item`", which does not name the type it is there; a clause
+  that compares a type with an unknown name, `T == Missing` or `T == *Missing`, gives a second, false error that `T` is
+  a type used as a value, R-142, R-380, and `T == u32[]` is "not supported yet: P5".
 - 2026-12-23, tags. Open until reflection reads them: `meta.tag_find` on fields and parameters, `meta.tagged`,
   `tag_span`, and a tag type's `check` and `label`; a tag on a `let` in a body, on an enum value and on a generic's or
   lambda's parameter is "not supported yet: P5", and `#test(...)` over parameters with defaults waits for those.
