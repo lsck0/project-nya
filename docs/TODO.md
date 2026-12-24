@@ -248,6 +248,9 @@ waits for that.
   its type's alignment, one a pointer reaches the largest power of two that divides its size, up to a page, since
   `interpret::Object` does not say it: `value_intern` would set it from the types it walks, and the arena's
   `value_write` and `value_read` keep it.
+- On `wasm64` a module that holds the address of another module's function, in a constant's data or elsewhere, and calls
+  it nowhere is refused, since WebAssembly types a function and nothing in that module says its type: `symbol_address`
+  in `crates/backend/src/codegen_llvm.rs`. It matters once a function value stands in a constant, R-263.
 - A cycle through a type or a body, R-198, is reported by the shortest way of names back: where two functions on one
   cycle also call each other, its steps may name those calls and not the constant between them. An edge for what the
   check of a body asked, in place of every name that its text holds, would tell the two apart.
