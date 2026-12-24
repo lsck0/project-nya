@@ -419,7 +419,11 @@ impl Lowerer<'_, '_> {
             clause.tests.remove(at);
             return;
         };
-        let subject = self.part_subject(subjects, Part { whole: tested, index: payload.index }, payload.pattern);
+        let subject = match subjects.get(tested).shape {
+            // A `?*T` is its payload, R-254.
+            Shape::Pointer => tested,
+            _ => self.part_subject(subjects, Part { whole: tested, index: payload.index }, payload.pattern),
+        };
         clause.tests[at] = PatternTest { subject, pattern: payload.pattern };
     }
 
@@ -456,8 +460,16 @@ impl Lowerer<'_, '_> {
         if subject.is_stored { self.builder.load(ir_type(subject.shape), subject.value) } else { subject.value }
     }
 
-    /// A union's tag, or the value itself.
+    /// A union's tag, the variant a `?*T` holds, or the value itself.
     fn tested_value_load(&mut self, subject: Subject) -> TestedValue {
+        // The null address is `none`, variant 0 of a `?*T`, and every other one `some`, R-254.
+        if subject.shape == Shape::Pointer {
+            let pointer = self.subject_value(subject);
+            let null = self.zero(subject.shape);
+            let is_some = self.builder.compare(Opcode::NotEqual, pointer, null);
+            let value = self.builder.unary(Opcode::Convert, Type::class(Class::B8), is_some);
+            return TestedValue { value, class: Class::B8 };
+        }
         let Shape::Aggregate(_) = subject.shape else {
             let class = ir_type(subject.shape).as_class().expect("a pattern tells scalars apart");
             return TestedValue { value: self.subject_value(subject), class };

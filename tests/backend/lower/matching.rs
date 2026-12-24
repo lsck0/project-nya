@@ -143,6 +143,17 @@ enum Kind {
     Tuple(Vec<Kind>),
     /// A union by its index among the program's.
     Union(usize),
+    /// `?*T`.
+    OptionalPointer(Box<Kind>),
+    /// What a name behind a pointer is bound to, `*T`.
+    Pointer(Box<Kind>),
+}
+
+impl Kind {
+    /// What a name bound to a value of the kind is once the value lies behind a pointer.
+    fn behind_pointer(self) -> Self {
+        if matches!(self, Self::Pointer(_)) { self } else { Self::Pointer(Box::new(self)) }
+    }
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -151,6 +162,9 @@ enum Datum {
     Byte(u8),
     Tuple(Vec<Datum>),
     Variant(usize, Option<Box<Datum>>),
+    Absent,
+    /// A pointer to the value.
+    Present(Box<Datum>),
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -162,6 +176,9 @@ enum Shape {
     Tuple(Vec<Shape>),
     /// `None` for a payload the pattern leaves out.
     Variant(usize, Option<Box<Shape>>),
+    Absent,
+    /// `.some` with a pattern of the value behind the pointer.
+    Present(Option<Box<Shape>>),
 }
 
 struct Case {
@@ -185,6 +202,8 @@ struct Program<'random> {
     random: &'random mut Random,
     /// Each union's variants, `None` for one without a payload.
     unions: Vec<Vec<Option<Kind>>>,
+    /// The locals that optional pointers point to, by their type and value, each after those it points to.
+    pointees: Vec<(String, String)>,
     text: String,
 }
 
@@ -194,10 +213,11 @@ impl Program<'_> {
     }
 
     fn kind(&mut self, depth: usize) -> Kind {
-        match self.draw(if depth == 0 { 2 } else { 6 }) {
+        match self.draw(if depth == 0 { 2 } else { 8 }) {
             0 => Kind::Truth,
             1 => Kind::Byte,
             2 | 3 if !self.unions.is_empty() => Kind::Union(self.draw(self.unions.len())),
+            4 | 5 => Kind::OptionalPointer(Box::new(self.kind(depth - 1))),
             _ => {
                 let count = 2 + self.draw(2);
                 Kind::Tuple((0..count).map(|_| self.kind(depth - 1)).collect())
@@ -214,6 +234,8 @@ impl Program<'_> {
                 format!("({})", parts.join(", "))
             }
             Kind::Union(index) => format!("Union{index}"),
+            Kind::OptionalPointer(pointee) => format!("?*{}", self.kind_text(pointee)),
+            Kind::Pointer(pointee) => format!("*{}", self.kind_text(pointee)),
         }
     }
 
@@ -227,6 +249,8 @@ impl Program<'_> {
                 let payloads = self.unions[*index].iter().map(|payload| payload.as_ref());
                 payloads.map(|payload| payload.map_or(1, |kind| self.data_count(kind))).fold(0, usize::saturating_add)
             }
+            Kind::OptionalPointer(pointee) => self.data_count(pointee).saturating_add(1),
+            Kind::Pointer(_) => panic!("only a name is a pointer"),
         }
     }
 
@@ -253,6 +277,11 @@ impl Program<'_> {
                 });
                 data.collect()
             }
+            Kind::OptionalPointer(pointee) => {
+                let present = self.data(pointee).into_iter().map(|datum| Datum::Present(Box::new(datum)));
+                [Datum::Absent].into_iter().chain(present).collect()
+            }
+            Kind::Pointer(_) => panic!("only a name is a pointer"),
         }
     }
 
@@ -279,6 +308,46 @@ impl Program<'_> {
                 let payload = variants[variant].as_ref().filter(|_| self.draw(5) > 0);
                 Shape::Variant(variant, payload.map(|payload| Box::new(self.shape(payload, depth - 1, names))))
             }
+            Kind::OptionalPointer(_) if self.draw(3) == 0 => Shape::Absent,
+            Kind::OptionalPointer(_) if self.draw(5) == 0 => Shape::Present(None),
+            Kind::OptionalPointer(pointee) => {
+                let named_before = names.as_ref().map_or(0, Vec::len);
+                let shape = self.shape(pointee, depth - 1, names);
+                for name in names.iter_mut().flat_map(|names| &mut names[named_before..]) {
+                    *name = name.clone().behind_pointer();
+                }
+                Shape::Present(Some(Box::new(shape)))
+            }
+            Kind::Pointer(_) => panic!("only a name is a pointer"),
+        }
+    }
+
+    /// A value as the program writes it. What an optional pointer points to is a local.
+    fn datum_text(&mut self, kind: &Kind, datum: &Datum) -> String {
+        match (kind, datum) {
+            (_, Datum::Truth(value)) => value.to_string(),
+            (_, Datum::Byte(value)) => value.to_string(),
+            (Kind::Tuple(kinds), Datum::Tuple(parts)) => {
+                let parts: Vec<String> =
+                    kinds.iter().zip(parts).map(|(kind, part)| self.datum_text(kind, part)).collect();
+                format!("({})", parts.join(", "))
+            }
+            (_, Datum::Variant(variant, None)) => format!(".v{variant}"),
+            (Kind::Union(index), Datum::Variant(variant, Some(payload))) => {
+                let kind = self.unions[*index][*variant].clone().expect("the variant has a payload");
+                format!(".v{variant}({})", self.datum_text(&kind, payload))
+            }
+            (_, Datum::Absent) => ".none".to_owned(),
+            (Kind::OptionalPointer(kind), Datum::Present(pointee)) => {
+                let pointee = (self.kind_text(kind), self.datum_text(kind, pointee));
+                let known = self.pointees.iter().position(|known| *known == pointee);
+                let index = known.unwrap_or(self.pointees.len());
+                if known.is_none() {
+                    self.pointees.push(pointee);
+                }
+                format!(".some(&pointee{index})")
+            }
+            _ => panic!("{datum:?} is no value of {kind:?}"),
         }
     }
 
@@ -377,6 +446,8 @@ impl Program<'_> {
         match kind {
             Kind::Truth => return format!("truth({value})"),
             Kind::Byte => return format!("byte({value})"),
+            // A pointer passes as the value it points to, R-283.
+            Kind::Pointer(pointee) => return self.digest_text(pointee, value, functions),
             _ => {}
         }
         if let Some(index) = functions.iter().position(|(known, _)| known == kind) {
@@ -408,7 +479,12 @@ impl Program<'_> {
                 }
                 body.push_str("    };\n");
             }
-            Kind::Truth | Kind::Byte => {}
+            Kind::OptionalPointer(pointee) => {
+                let digest = sum_text("12", &self.digest_text(pointee, "held", functions));
+                writeln!(body, "    return switch value {{ case .none {{ 11 }} case .some(held) {{ {digest} }} }};")
+                    .expect("a string is written");
+            }
+            Kind::Truth | Kind::Byte | Kind::Pointer(_) => {}
         }
         let kind = self.kind_text(kind);
         functions[index].1 = format!("const digest{index} := fn(value: {kind}) -> u64 {{\n{body}}};\n\n");
@@ -433,16 +509,9 @@ fn shape_text(shape: &Shape) -> String {
         Shape::Tuple(parts) => format!("({})", parts.iter().map(shape_text).collect::<Vec<_>>().join(", ")),
         Shape::Variant(variant, None) => format!(".v{variant}"),
         Shape::Variant(variant, Some(payload)) => format!(".v{variant}({})", shape_text(payload)),
-    }
-}
-
-fn datum_text(datum: &Datum) -> String {
-    match datum {
-        Datum::Truth(value) => value.to_string(),
-        Datum::Byte(value) => value.to_string(),
-        Datum::Tuple(parts) => format!("({})", parts.iter().map(datum_text).collect::<Vec<_>>().join(", ")),
-        Datum::Variant(variant, None) => format!(".v{variant}"),
-        Datum::Variant(variant, Some(payload)) => format!(".v{variant}({})", datum_text(payload)),
+        Shape::Absent => ".none".to_owned(),
+        Shape::Present(None) => ".some".to_owned(),
+        Shape::Present(Some(payload)) => format!(".some({})", shape_text(payload)),
     }
 }
 
@@ -466,6 +535,9 @@ fn holds<'datum>(shape: &Shape, datum: &'datum Datum, names: &mut [Option<&'datu
                     _ => true,
                 }
         }
+        (Shape::Absent, Datum::Absent) | (Shape::Present(None), Datum::Present(_)) => true,
+        (Shape::Absent, Datum::Present(_)) | (Shape::Present(_), Datum::Absent) => false,
+        (Shape::Present(Some(shape)), Datum::Present(pointee)) => holds(shape, pointee, names),
         _ => panic!("{shape:?} is no pattern over {datum:?}"),
     }
 }
@@ -477,6 +549,8 @@ fn digest(datum: &Datum) -> u64 {
         Datum::Tuple(parts) => parts.iter().fold(7, |sum, part| (sum * 31 + digest(part)) % MODULUS),
         Datum::Variant(variant, None) => *variant as u64 + 11,
         Datum::Variant(variant, Some(payload)) => ((*variant as u64 + 11) * 31 + digest(payload)) % MODULUS,
+        Datum::Absent => 11,
+        Datum::Present(pointee) => (12 * 31 + digest(pointee)) % MODULUS,
     }
 }
 
@@ -502,7 +576,7 @@ const SWITCHES: usize = 8;
 /// A program of `switch`es over generated types, each reached by value and through a pointer, that names those which do
 /// not give what `taken` does.
 fn program_text(random: &mut Random) -> String {
-    let mut program = Program { random, unions: Vec::new(), text: String::new() };
+    let mut program = Program { random, unions: Vec::new(), pointees: Vec::new(), text: String::new() };
     program.text.push_str("scope main;\n\nconst io := scope \"std/io\";\n\n");
     for index in 0..3 {
         program.union_declare(index);
@@ -525,12 +599,17 @@ fn program_text(random: &mut Random) -> String {
         });
         program.text.push_str(&switch_text(&format!("value{index}"), &kind_name, &arms));
         program.text.push_str(&switch_text(&format!("pointer{index}"), &format!("*{kind_name}"), &arms));
+        let data: Vec<String> = data.iter().map(|datum| program.datum_text(&kind, datum)).collect();
         checks.push_str(&checks_text(index, &kind_name, &data, expected));
     }
     for (_, function) in &functions {
         program.text.push_str(function);
     }
-    let main = format!("const main := fn() {{\n{checks}    io.println(\"done\");\n}};\n");
+    let mut pointees = String::new();
+    for (index, (kind, value)) in program.pointees.iter().enumerate() {
+        writeln!(pointees, "    let pointee{index}: {kind} = {value};").expect("a string is written");
+    }
+    let main = format!("const main := fn() {{\n{pointees}{checks}    io.println(\"done\");\n}};\n");
     program.text.push_str(&main);
     program.text
 }
@@ -541,13 +620,12 @@ fn switch_text(name: &str, parameter: &str, arms: &str) -> String {
 
 /// The statements that sum what both functions of a `switch` give for each value, and name one whose sum is not
 /// `expected`.
-fn checks_text(index: usize, kind: &str, data: &[Datum], expected: u64) -> String {
+fn checks_text(index: usize, kind: &str, data: &[String], expected: u64) -> String {
     let mut lines = format!("    let mut value_sum{index}: u64 = 0;\n    let mut pointer_sum{index}: u64 = 0;\n");
     for (position, datum) in data.iter().enumerate() {
         let held = format!("held{index}_{position}");
-        let datum = datum_text(datum);
         lines.push_str(&format!("    let {held}: {kind} = {datum};\n"));
-        for (name, given) in [("value", &datum), ("pointer", &format!("&{held}"))] {
+        for (name, given) in [("value", datum), ("pointer", &format!("&{held}"))] {
             let sum = format!("{name}_sum{index}");
             lines.push_str(&format!("    {sum} = ({sum} * 31 + {name}{index}({given})) % {MODULUS};\n"));
         }
@@ -603,6 +681,48 @@ const main := fn() {
 ";
     let run = source_run("covering_arms", source.as_bytes());
     assert_eq!((run.code, run.stdout.as_str()), (0, "CAEDBB"), "{}", run.stderr);
+}
+
+/// A null pointer that C gives is `.none`, R-254, held by a tuple, a struct, a union, a `Result` and another optional,
+/// each of which keeps its own tag. It holds in `debug` and in `release`.
+#[test]
+fn a_null_from_c_is_none_in_every_holder() {
+    let source = exiting(
+        "@c_import const strchr: fn(text: *u8, character: s32) -> ?*u8;\n\n\
+         const Held := struct { count: u32; found: ?*u8; };\n\n\
+         const Choice := union { empty; first: ?*u8; second: ?*u8; };\n\n\
+         const in_tuple := fn(pair: (u32, ?*u8)) -> s32 {\n    \
+         return switch pair { case (_, .none) { 1 } case (3, .some(98)) { 2 } case (_, .some(_)) { 4 } };\n};\n\n\
+         const in_struct := fn(held: *Held) -> s32 {\n    \
+         return switch held.found { case .none { 1 } case .some(98) { 2 } case .some(_) { 4 } };\n};\n\n\
+         const in_union := fn(choice: Choice) -> s32 {\n    return switch choice {\n        \
+         case .second(.none) { 1 }\n        case .second(.some(98)) { 2 }\n        case .second(.some(_)) { 4 }\n        \
+         case .first(_) { 5 }\n        case .empty { 6 }\n    };\n};\n\n\
+         const looked_up := fn(character: s32) -> Result(?*u8, union { refused; }) {\n    \
+         if character == 0 { return .error(.refused); }\n    return strchr(\"abc\", character);\n};\n\n\
+         const in_result := fn(result: Result(?*u8, union { refused; })) -> s32 {\n    return switch result {\n        \
+         case .value(.none) { 1 }\n        case .value(.some(98)) { 2 }\n        case .value(.some(_)) { 4 }\n        \
+         case .error(.refused) { 7 }\n    };\n};\n\n\
+         const in_optional := fn(outer: ??*u8) -> s32 {\n    return switch outer {\n        \
+         case .none { 8 }\n        case .some(.none) { 1 }\n        case .some(.some(98)) { 2 }\n        \
+         case .some(.some(_)) { 4 }\n    };\n};\n",
+        "    let absent := strchr(\"abc\", 122);\n    let present := strchr(\"abc\", 98);\n    \
+         let held_absent: Held = .{ count = 3, found = absent };\n    \
+         let held_present: Held = .{ count = 3, found = present };\n    \
+         if in_tuple((3, absent)) != 1 { exit(1); }\n    if in_tuple((3, present)) != 2 { exit(2); }\n    \
+         if in_struct(&held_absent) != 1 { exit(3); }\n    if in_struct(&held_present) != 2 { exit(4); }\n    \
+         if in_union(.second(absent)) != 1 { exit(5); }\n    if in_union(.second(present)) != 2 { exit(6); }\n    \
+         if in_union(.first(absent)) != 5 { exit(7); }\n    if in_union(.empty) != 6 { exit(8); }\n    \
+         if in_result(looked_up(122)) != 1 { exit(9); }\n    if in_result(looked_up(98)) != 2 { exit(10); }\n    \
+         if in_result(looked_up(0)) != 7 { exit(11); }\n    \
+         if in_optional(.some(absent)) != 1 { exit(12); }\n    if in_optional(.some(present)) != 2 { exit(13); }\n    \
+         if in_optional(.none) != 8 { exit(14); }\n    exit(42);\n",
+    );
+    let run = source_run("null_from_c_held", source.as_bytes());
+    assert_eq!(run.code, 42, "{}", run.stderr);
+    let module = program_module(&database_with(source.as_bytes()), "null_from_c_held");
+    let run = module_run_with(module, &CodegenOptions::release());
+    assert_eq!(run.code, Some(42), "{}", String::from_utf8_lossy(&run.stderr));
 }
 
 /// A guard may write what its `switch` matches, R-276: the arms after it take the value it leaves, and one none of them
