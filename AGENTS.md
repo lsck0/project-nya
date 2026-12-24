@@ -117,6 +117,9 @@ PROJECT_SPEC, File system structure, is the map: a new file needs its row there 
 ## Commands
 
 Each week's command is listed here; week 1's from the start, each later one added once it passes `cargo xtask ci full`.
+A week passes once every unlisted test and every P0 test its command runs passes, PROJECT_SPEC, First four weeks: a
+failing test that `tests/requirements.toml` lists for a phase after P0 is left out, so `cargo test` exits non-zero on
+those while the week passes.
 
 - Every project command is `cargo xtask <command>`: `cargo xtask commands` lists them, and a new one is added there,
   never as a script. Heavy builds and tests: `fence <cmd>` (memory, CPU and IO caps); `cargo xtask ci` and `cargo xtask
@@ -128,8 +131,8 @@ Each week's command is listed here; week 1's from the start, each later one adde
   the input budgets and an hour of fuzzing. `cargo xtask ci` alone prints its usage and exits 2; PROJECT_SPEC,
   Development, says what each runs and which targets are the full tier. Every failure is one line starting `ci: FAIL`,
   but an xtask that does not build ends with cargo's own error.
-- Week 1: `cargo test --test determinism --test checklist -- --skip hello`, the planted 10% instruction regression
-  among them; the hello test stays `ci: open` until week 4.
+- Week 1: `cargo test --no-fail-fast --test determinism --test checklist -- --skip hello`, the planted 10% instruction
+  regression among them; the hello tests are week 4's.
 - A failing seed replays from the line `cargo xtask ci` printed: `NYA_SEED=<n> cargo test --test <t> <name>`, `cargo run
   --package cli --features simulation --bin nya-sim -- -replay <n>` for a simulation, or `-compiler_seed <n>` on
   `$NYA_BIN`, which `cargo xtask ci fast` builds in debug and `cargo xtask ci full` in release; fix it with that seed as

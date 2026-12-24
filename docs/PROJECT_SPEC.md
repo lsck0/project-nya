@@ -1134,7 +1134,9 @@ recordings, which programs write, become `.ns`, R-408, in the binary form where 
 The code of the four weeks stands since 2026-12-24, landed ahead of its dates, but for what is open below; how it was
 ordered and built stands in the history of `master`. This section keeps what is open of it, the rules a later change
 still has to hold and that stand nowhere else, and what the code, the tests and `AGENTS.md` cite by its week. Each week
-ends with one command, listed in `AGENTS.md`, that passes `cargo xtask ci full`. Heavy runs go through `fence`.
+ends with one command, listed in `AGENTS.md`, that passes `cargo xtask ci full`. The week passes once every unlisted
+test and every test `tests/requirements.toml` lists for P0 that the command runs passes; a failing test listed for a
+phase after P0 is left out, since the week's targets fill with later phases' gate tests. Heavy runs go through `fence`.
 
 Open:
 
@@ -1178,8 +1180,8 @@ Open:
   `llvmorg-23.1.7` release, targets X86, AArch64, RISCV and WebAssembly, with every component also as a static archive
   and `LLVM_SYS_231_PREFIX` exported, the tree-sitter CLI 0.26.9, cargo-fuzz 0.13.2, cargo-mutants 27.1.0, valgrind
   3.25.1, mold, ripgrep and git. It provides packages and environment alone, no script.
-- The week's command: `cargo test --test determinism --test checklist -- --skip hello`, the planted 10% instruction
-  regression among them.
+- The week's command: `cargo test --no-fail-fast --test determinism --test checklist -- --skip hello`, the planted 10%
+  instruction regression among them; the hello tests are week 4's.
 
 ### Week 2: syntax and properties
 
@@ -1219,8 +1221,8 @@ Open:
 - `benches/compile_frontend.rs` reports lexing, parsing, interning and the fold as separate stages, in lines per second
   beside the instruction counts; a `divan` bench parses one corpus at 1 and 8 threads through `jobs::map`, and `cargo
   xtask ci full` gates the ratio as `speedup_8`, a wall-time clause.
-- The week's command: `cargo test --test properties --test diagnostics --test fuzz`, the last being the target of
-  `tests/fuzz/`.
+- The week's command: `cargo test --no-fail-fast --test properties --test diagnostics --test fuzz`, the last being the
+  target of `tests/fuzz/`.
 
 ### Week 4: the checker and the first executable
 
@@ -9592,3 +9594,17 @@ coordinates the work, was decided by an agent. Requirement ids point to where th
   is the nearest directory above it that holds a `build.nl`, else the file stands alone, so the examples run from the
   checkout itself once the repository's root has its `build.nl`, which comes with P5. Rejected: a copy of the asset in
   each example's directory, and a list of examples to skip.
+- 2026-12-23, the weeks' commands beside later phases' gate tests, decided by the agent under the principles of the
+  first honesty rule and First four weeks: every phase's gate tests are committed open in the target their subject
+  belongs to, so the targets the commands of weeks 1 to 3 name hold tests of P1a to P6, and `cargo test` over them exits
+  non-zero whatever the state of P0. The four weeks are P0's, so a week's command is judged against P0, whatever the
+  header's phase: a failing test `tests/requirements.toml` lists for a phase after P0 is left out of the verdict, and
+  every other test it runs, the unlisted and those listed for P0, must pass. `cargo xtask ci full` gives that verdict,
+  since it runs the same targets and prints every listed test that fails, `ci: open` for one of the current or a later
+  phase and `ci: FAIL` for one of a passed phase, and `ci: FAIL` for an unlisted one: the week is open while a P0 test
+  or an unlisted one of its command is among them. The commands of weeks 1 and 3 name several targets and take
+  `--no-fail-fast`, so an open test in one target does not keep `cargo test` from running the next. No test, requirement
+  or gate changes. Rejected: a `--skip` for each later test in the command (a second list of what
+  `tests/requirements.toml` holds, stale at the next gate commit), later gate tests in targets of their own (moves
+  frozen tests), and the commands judged only until P1a's gate commit (they would no longer say whether week 1 to 3's
+  work holds).
