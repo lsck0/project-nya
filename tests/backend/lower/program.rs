@@ -72,6 +72,15 @@ fn a_library_only_a_reached_function_of_std_calls_is_linked() {
 }
 
 #[test]
+fn a_library_only_a_side_that_never_runs_calls_is_not_linked() {
+    let program = "scope main;\n\nconst IS_THERE := VALUE;\n\n\
+        @c_import(.{ library = \"c\" }) const abs: fn(value: s32) -> s32;\n\n\
+        const main := fn() {\n    if IS_THERE {\n        let held := abs(3);\n    }\n};\n";
+    assert_eq!(libraries_linked(&program.replace("VALUE", "true")), ["c"]);
+    assert_eq!(libraries_linked(&program.replace("VALUE", "false")), Vec::<String>::new(), "R-197");
+}
+
+#[test]
 fn the_root_s_own_main_is_the_entry_and_a_file_without_a_function_has_no_module() {
     let root = ROOT.replacen("\n\n", "\n\nconst limits := scope \"limits\";\n", 1);
     let files = [(ROOT_PATH, root.as_str()), ("/project/shapes.nl", SHAPES), ("/project/limits.nl", LIMITS)];

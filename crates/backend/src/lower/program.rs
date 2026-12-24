@@ -91,7 +91,8 @@ fn file_instances(database: &Database, file: SourceFile, instances: &[(SourceFil
 }
 
 /// The C libraries the lowered functions call into, R-057, by the name their `@c_import` states: what the link takes,
-/// R-403, since an object names the C symbols of every function in it.
+/// R-403, since an object names the C symbols of every function in it. A call on a side that never runs is not lowered,
+/// R-197, so its library is none of them.
 pub fn program_libraries(loaded: &Loaded) -> BTreeSet<String> {
     let database = &loaded.database;
     let instances = database.program_instances();
@@ -100,7 +101,7 @@ pub fn program_libraries(loaded: &Loaded) -> BTreeSet<String> {
         if database.instance_code(instance).is_none() {
             continue;
         }
-        for &callee in &database.instance_check(instance).callees {
+        for &callee in &database.instance_live(instance).callees {
             let signature = database.declaration_signature(callee.declaration(database));
             let Some(function) = signature.function() else { continue };
             if let Implementation::CImport { library, .. } = &function.implementation {
