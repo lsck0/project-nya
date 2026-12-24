@@ -424,8 +424,10 @@ pub(crate) fn program_instances_build(
 pub(super) fn is_parameter_around(db: Db<'_>, constant: Declaration, name: &str) -> bool {
     let is_named =
         |parameters: &[CompileTimeParameter]| parameters.iter().any(|parameter| name_text(db, parameter.name) == name);
-    let mut around = std::iter::successors(constant.owner(db), |inner| inner.owner(db));
-    if around.any(|outer| is_named(&queries::declaration_signature(db, outer).parameters)) {
+    // A constant takes none, and asking an untyped one's signature would ask for the value that holds the name.
+    let mut functions = std::iter::successors(constant.owner(db), |inner| inner.owner(db))
+        .filter(|&outer| declaration_kind(db, outer) == Some(DeclarationKind::Function));
+    if functions.any(|outer| is_named(&queries::declaration_signature(db, outer).parameters)) {
         return true;
     }
     let Some((owner, _)) = declaration_name(db, constant).split_once('.') else { return false };

@@ -275,6 +275,8 @@ fn a_cycle_through_a_type_reports_the_same_whatever_is_asked_first() {
              const HELD := S.{ k = 2 };\nconst N: u64 = HELD.taken();",
             0,
         ),
+        // Asking whether `B` is a type asks `A` for nothing.
+        ("const g := fn(value: u64) -> u64 {\n    return value;\n};\nconst A := {\n    const B := g(1);\n    B\n};", 0),
     ] {
         let main = PathBuf::from("/project/main.nl");
         let messages_after = |asked: Option<(usize, bool)>| {
@@ -436,6 +438,16 @@ fn a_constant_that_is_a_type_waits_for_its_phase() {
         let (code, diagnostics) = rest_run(rest);
         assert_eq!((code, codes_and_lines(&diagnostics)), (1, vec![(Code::KindWrong.to_string(), 19)]), "{rest}");
     }
+}
+
+/// A constant within one without a type asks the outer one for no signature, which would need the inner one's.
+#[test]
+fn a_constant_within_a_constant_is_no_cycle() {
+    let (code, diagnostics) =
+        rest_run("const g := fn(value: u64) -> u64 { return value; };\nconst A := { const B := g(1); B };");
+    assert_eq!((code, codes_and_lines(&diagnostics)), (0, vec![]));
+    let (code, diagnostics) = rest_run("const A := { const B := 1 + missing; B };");
+    assert_eq!((code, codes_and_lines(&diagnostics)), (1, vec![(Code::NameUnknown.to_string(), 19)]));
 }
 
 /// The constants of a scalar type stand in the prelude, whose file declares what no file declares the type of.
