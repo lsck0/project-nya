@@ -1072,10 +1072,11 @@ interpreter before LLVM runs it. The probes are one real nyangine file per phase
 R-190: P3 a data-heavy one, an arena and a pool, P5 a pure leaf, the generator core of `math/math_random.c`, P6 one with
 tagged unions, P9 the job system. Each matches its C twin for 100 seeds.
 
-The C nyangine draws from its own generator and iterates its maps in its own order, while nya's `std/random` defaults
-to ChaCha8Rand and its `Map` keeps insertion order. So every oracle run draws from `random.Nyangine`, the port of
-nyangine's generator, through `with context.random`, and compares a map as a set of entries, never in order, R-191;
-gnyame's state hash at P12 hashes its maps the same way.
+The C nyangine draws from its own generator and iterates its maps in its own order, while nya's `std/random` defaults to
+ChaCha8Rand and its `Map` keeps insertion order. So from P5, where both land, every oracle run whose module draws does
+so from `random.Nyangine`, the port of nyangine's generator, through `with context.random`; before it no probe draws,
+and the oracle gives both sides the values of a seed as data. Every run compares a map as a set of entries, never in
+order, R-191; gnyame's state hash at P12 hashes its maps the same way.
 
 The port lands in the new repository, which starts fresh: no freeze tag of nyangine and no rule applying a C fix to
 two trees. Each module is ported from nyangine's head when its turn comes, and once ported its C original is no longer
@@ -9426,6 +9427,11 @@ coordinates the work, was decided by an agent. Requirement ids point to where th
     `r349_reference_mode_runs_each_fixtures_legal_twin_to_its_value`, whose fixtures over an arena are P5's. The other
     tests of R-110 stay at P3, since none compares through an induced `==`. Rejected: the split in this change (a new
     body is a new gate test).
+  - What an oracle run draws from, by the agent under the first answer: the clause of R-191 that a run draws from
+    `random.Nyangine`, set with `with context.random`, holds from P5, where the generator and R-200 land. A probe before
+    P5 is of a file that draws nothing, and the oracle writes the values of each seed into both programs, as the
+    generator's own probe does with its seeds. No gate test or exit criterion moves. Rejected: the generator at P3 (its
+    probe has just moved to P5 for the shifts).
 - 2026-12-24, the language, twelve answers, decided by the designer, who took the recommended answer to each question
   put to him, "take all 36 as recommended":
   - A `scope` parameter is written `s: scope`, and `$s: scope` is an error as `$T: type` is, since both are known at
