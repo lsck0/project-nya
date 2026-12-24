@@ -90,7 +90,7 @@ sources = [
 ]
 bench = "compile_frontend::check"
 gate = "compile_frontend::check"
-instructions = 7062275
+instructions = 6356040
 fuzz = "check"
 tests = { unit = "crates/frontend/src/lang.rs", property = "tests/properties.rs::check_literals_take_their_type_or_one_error", simulation = "tests/simulation/main.rs::check_schedules" }
 probes = ["scope_declarations", "outline_keys", "outline_named", "statement_parse", "scope_diagnostics", "prelude", "language_items", "declaration_signature", "type_parameters", "declaration_layout", "body_check", "program_instances", "function_code", "functions_lower", "lower", "lower.module"]
@@ -102,7 +102,7 @@ dump = "check"
 sources = ["crates/frontend/src/check/names.rs", "crates/frontend/src/check/scopes.rs"]
 bench = "compile_frontend::names"
 gate = "compile_frontend::names"
-instructions = 48659612
+instructions = 37802689
 fuzz = "check"
 tests = { unit = "crates/frontend/src/lang.rs", property = "tests/properties.rs::check_reports_each_cycle_of_constants_once", simulation = "tests/simulation/main.rs::check_schedules" }
 probes = ["scope_declarations", "body_summary", "body_declarations", "alias_target", "macro_names", "macro_at", "import_scope", "directory_scopes", "scope_paths", "scope_diagnostics", "declaration_needs", "needs_past", "needs_too_long", "cycles", "outlined_attached", "variant_order"]
@@ -138,7 +138,7 @@ dump = "interpret"
 sources = ["crates/frontend/src/completion.rs", "crates/frontend/src/editor.rs"]
 bench = "compile_frontend::editor"
 gate = "compile_frontend::editor"
-instructions = 15223224
+instructions = 13956173
 fuzz = "language_server"
 tests = { unit = "crates/frontend/src/completion.rs", property = "tests/properties.rs::hint_edits_write_the_types_the_checker_found", simulation = "tests/simulation/main.rs::language_server_schedules" }
 probes = ["editor.describe", "editor.hints", "completion.complete", "completion.call_help", "query.members", "query.placeholder"]
@@ -150,7 +150,7 @@ dump = "names"
 sources = ["crates/lsp/src/**"]
 bench = "compile_frontend::language_server"
 gate = "compile_frontend::language_server"
-instructions = 49134577
+instructions = 37958554
 fuzz = "language_server"
 tests = { unit = "crates/lsp/src/language_server.rs", property = "tests/properties.rs::language_server_edits_equal_a_fresh_open", simulation = "tests/simulation/main.rs::language_server_schedules" }
 probes = ["lsp.message", "lsp.update", "lsp.load", "lsp.check", "lsp.request"]
@@ -345,7 +345,7 @@ instructions = 252675129
 # hover, completion, definition and references of one place, the last over the project's files loaded cold
 [bench.language_server_place]
 bench = "compile_frontend::language_server_place"
-instructions = 26167331
+instructions = 14935364
 
 [bench.hot_reload]
 bench = "hot_reload::session"
