@@ -206,6 +206,30 @@ waits for that.
 
 ## Next
 
+### Branches that wait for the next run
+
+Work that is written and not on `master`, as of 2026-12-24. Each is kept as a branch; none is to be deleted before it
+landed or the designer dropped it. The gate branches of P5 to P13 are not listed here.
+
+- `wip/p6-enums`, 17c0162b5: enums, their integers, conversions, comparisons and arms, R-046's coverage among them.
+  Its own work is that one commit, on a chain of others that landed in newer forms. It conflicts in 19 files: the
+  coverage of a `switch`, name lookup and the choice of operators were rewritten since. It needs a port and a new
+  review.
+- `wip/p2-resolver`, 503bcdda5: overloads and operators resolved in two passes, held to a brute-force oracle, and the
+  forms that work named for an operator no form reaches. Six commits on c5fe14aee, 7,685 lines in 44 files; 29 files
+  conflict, `check/calls.rs`, `check/operators.rs`, `check/signatures.rs`, `database.rs` and the oracle in substance.
+  A port and a new review.
+- `wip/std-prelude-2`, e5fc675b0: the library's own `core.nl`, `io.nl` and `meta.nl` in place of the trunk's. One
+  commit on 05891d2a0; `std/core.nl` and `std/meta.nl` conflict in substance.
+- `wip/p5-char-t33`, 54ec186d4: `char`, its literals and comparisons, `..=`, and the walk of a text, over an older form
+  of those shifts, on 2cb4ae242. No review yet. It waits for the question on the budgets of `check` and `editor` below.
+- `wip/requires-or`, 562972187: the alternatives of a `requires` clause in parentheses in `std/`. It applies as it is
+  and waits for the parser, the entry on R-084 below.
+- `wip/p5-format-land`, 338120245, and `wip/p5-format-scalars`, bb2b31bcc: `io.Writer` and the default forms of the
+  scalars, R-209, the entry below.
+
+### Open work
+
 - A gap of the simulation, for the audit, COMPILER_SPEC, Deterministic simulation with seeds and faults: the
   `SimulatedExecutor` runs each job to its end on one OS thread, so no seed shows one query waiting for another thread's
   run of it, nor what the waiting thread is told when that run panics. A fault of this kind lost errors of `std/` in
@@ -760,7 +784,7 @@ No file of `engine/` has been type checked, compiled or run: it is read, formatt
   call would grow the code without limit, so both wait for P7's stack, R-242, which finds the caller by its return
   address. PROJECT_SPEC, Decisions, 2026-12-24, an index's trap.
 - A small function that indexes passes the 32 nya IR instructions up to which the units of a `release` build copy each
-  other's functions, once the check stands in it. Measured on 44ba41ca5: 2,000 functions that each write one index
+  other's functions, once the check stands in it. Measured by its author: 2,000 functions that each write one index
   alone take 4,292,480 bytes of `release` objects, against 2,048,712 with the call of `std`; the mixed program of the
   Decisions entry grows by 14.6%. The count, `is_small` in `codegen_llvm/sharing.rs`, leaves traps out already: such a
   function has 31 instructions with the call and 38 with the check, 37 without the `check` row, the rest being the
@@ -1085,6 +1109,13 @@ Open, whether the file, `std` or the compiler is to change:
 
 ## Questions
 
+- 2026-12-24, the budgets of `check` and `editor` once `std/core.nl` grows by the characters of `wip/p5-char-t33`, about
+  4,600 bytes. Every program outlines the whole file, so each byte added to it costs every program. The two rows counted
+  7,108,884 and 16,085,979 instructions over limits of 6,991,644 and 15,351,790, on 2cb4ae242 and before later savings.
+  Options: (a) count them again on the trunk, and give them a budget per byte, as `check_grown_std` has by the
+  designer's decision of 2026-12-24, if they are still over; (b) outline only the declarations a program reaches, which
+  takes the cost away and is work of its own; (c) leave the characters out. Recommended: (a) with the characters, (b)
+  when the checker is next worked on.
 - 2026-12-23, the names of `std/gpu` the designer has not seen, R-091, R-092: `gpu.Texture3D`,
   `gpu.ubyte4_norm_unpack`, `gpu.ubyte4_norm_pack`, `gpu.trap_sites` with `gpu.TrapSite`, and
   `gpu.DISCARDED`. Each stands once in `std/gpu.nl`. Recommended: these.
