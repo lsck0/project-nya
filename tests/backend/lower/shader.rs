@@ -205,6 +205,16 @@ fn every_form_of_control_flow_gives_a_module_the_readers_take() {
     }
 }
 
+/// The input of a shader's functions is built without symbols, which no later step would miss: each has its own, R-025.
+#[test]
+fn each_function_of_a_shader_has_its_symbol() {
+    let shader = entry_lower(&helper_program("    return value;\n"), "entry");
+    let count = shader.module.functions.len() as u32;
+    let names: Vec<String> =
+        (0..count).map(|index| String::from_utf8_lossy(shader.module.function_name(index)).into_owned()).collect();
+    assert_eq!(names, ["main.entry(u32) -> f32x4", "main.mixed(u32) -> u32"]);
+}
+
 /// A zero past what the lowering writes as a constant for the host, a lane by a literal and by a variable index, a
 /// matrix's column by a constant of a declared type, and an array of copies of a declared default: none counts by a
 /// `u64`, which no shader holds, R-091.
