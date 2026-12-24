@@ -9089,3 +9089,11 @@ confirmed it. Requirement ids point to where the rule lives now.
   it costs: a marked test that passes only past the limit, and is broken later, is found by `cargo xtask ci full` and
   not before each commit. Rejected: the limit for every test whose phase has not passed (it would stop tests that pass
   today), and stopping the test inside the process it shares with others (their results would be lost with it).
+- 2026-12-24, what the first input of a fuzzing process pays, decided by the agent under the principles of
+  COMPILER_SPEC, Fuzzing, refining the entry on one loaded `std/` a fuzzing process: `check`, `query` and `expand` run
+  once, before the first input, over a program that imports every file of `std/` and calls a generic function. The load
+  alone left the first input with such a call to have the check find the instances of all of `std/`, 39 G instructions
+  under the sanitizer: 3 to 5 s alone, up to 10 s at a load of 40, and an altered `std/http/rules.nl` ran past the 10 s
+  an input has in a run beside other builds. The same input now takes 0.4 s, and the slowest of the 310 seeds of `check`
+  3.0 s at that load. The limit stays 10 s of wall time. Rejected: a limit in CPU time, which never ends an input that
+  sleeps or waits on a lock and hides this cost, and leaving out the seeds that take long, whose cost was not their own.

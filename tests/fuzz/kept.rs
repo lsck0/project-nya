@@ -6,8 +6,12 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 
 use frontend::loader::Loaded;
-use fuzz::kept::kept_run;
-use harness::sim::panic_message;
+use fuzz::checkout::std_sources;
+use fuzz::kept::{kept_run, std_run};
+use fuzz::targets::supported_run;
+use harness::log::Level;
+use harness::sim::{Faults, Platform, Seed, panic_message};
+use harness::trace::{EventKind, SessionOptions, session_begin};
 
 const INPUT_PATH: &str = "/project/main.nl";
 
@@ -45,6 +49,35 @@ fn a_kept_program_answers_as_one_loaded_for_the_input_alone() {
         let alone: &'static str = format!("alone {index}").leak();
         assert_eq!(kept, kept_run(alone, input.as_bytes(), program_describe), "{input}");
     }
+}
+
+/// Checks the input over the kept program of `target`, as the target `check` does.
+fn input_check(target: &'static str, input: &[u8]) {
+    kept_run(target, input, |loaded| {
+        let database = &loaded.expect("the imports of the input load").database;
+        let file = database.file(Path::new(INPUT_PATH)).expect("the program holds its input");
+        supported_run(|| database.file_check_diagnostics(file));
+    });
+}
+
+/// How many bodies are checked for the input over the kept program of `target`.
+fn bodies_checked(target: &'static str, input: &[u8]) -> usize {
+    let clock = Platform::simulated(Seed(0), Faults::NONE).clock;
+    let session = session_begin(SessionOptions { clock, fault_probe: None, log_level: Level::Error });
+    input_check(target, input);
+    let trace = session.end();
+    let begun = trace.events.iter().filter(|event| event.kind == EventKind::SpanBegin);
+    begun.filter(|event| trace.name(event) == "body_check").count()
+}
+
+/// The first input pays for its own bodies, those of `std/` having been checked before it.
+#[test]
+fn the_first_input_after_std_run_checks_few_bodies_of_std() {
+    let (_, input) = std_sources().find(|(path, _)| *path == Path::new("http/rules.nl")).expect("the file is in std/");
+    let alone = bodies_checked("first input", input);
+    std_run(|source| input_check("input after std", source));
+    let after = bodies_checked("input after std", input);
+    assert!(after * 10 < alone, "{after} bodies after std_run, {alone} without it");
 }
 
 #[test]

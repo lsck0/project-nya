@@ -704,7 +704,7 @@ thread_local! {
 /// ends the run. libFuzzer's panic hook aborts before a panic
 /// unwinds, so the hook standing at the first call is kept from this function's `NotSupported` ones: caught alone, they
 /// would end the fuzzer at the first input a later phase reads.
-pub(crate) fn supported_run<Output>(work: impl FnOnce() -> Output) -> Option<Output> {
+pub fn supported_run<Output>(work: impl FnOnce() -> Output) -> Option<Output> {
     static HOOK: Once = Once::new();
     HOOK.call_once(|| {
         let previous = std::panic::take_hook();

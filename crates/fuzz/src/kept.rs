@@ -1,7 +1,8 @@
 //! The program a fuzz target keeps from one input to the next. An input's own file is exchanged in it as an editor's is
 //! in the language server's, so an input costs what it brings and not the parsing of the `std/` it imports.
 //!
-//! 1. `target_start`, from the wrapper's `init`, loads every file of `std/` once, outside the time of any input.
+//! 1. `target_start`, from the wrapper's `init`, loads every file of `std/` once, and `std_run` runs the target over a
+//!    program of them, so that what the first use of `std/` costs falls outside the time of any input.
 //! 2. `kept_run` takes a program of the target, `Program::input_set` brings it to the input, and the target's work runs
 //!    over it, its panic held back.
 //! 3. After a panic the work runs again over a program loaded for this input alone. A panic there is the input's
@@ -30,18 +31,28 @@ use crate::targets::{CHECK_PARTS, CHECK_PATH, CHECK_STD_PATH, not_supported_unwi
 /// command's arguments.
 const INPUTS_MAX: u64 = 4_096;
 
-/// Prepares a fuzzing process of `target`, from its wrapper's `init`: a later phase's panic unwinds to the target, and
-/// `std/` is loaded before libFuzzer times the first input.
-pub fn target_start(target: &'static str) {
+/// A call of a generic function: the first one in a program has the check find the instances of all its files.
+const GENERIC_CALL: &str = "const same := fn(value: $T) -> T {\n    return value;\n};\n\
+                            const call := fn(value: u32) -> u32 {\n    return same(value);\n};\n";
+
+/// Prepares a fuzzing process of `target`, whose body is `run`, from its wrapper's `init`: a later phase's panic unwinds
+/// to the target, and the target has run over `std/` before libFuzzer times the first input.
+pub fn target_start(target: &'static str, run: impl Fn(&[u8])) {
     not_supported_unwinds();
     let mut program = Program::new(target);
+    program.directory = RealEnvironment::new().variable(FUZZ_INPUTS_VARIABLE).map(PathBuf::from);
+    program_return(program);
+    std_run(run);
+}
+
+/// Runs a target over a program that imports every file of `std/` and calls a generic function. The kept program then
+/// holds what else the first input to reach `std/` would pay for, 39 G instructions of `check` on 2026-12-24.
+pub fn std_run(run: impl Fn(&[u8])) {
     let imports = std_sources().enumerate().map(|(index, (path, _))| {
         format!("const file_{index} := scope \"std/{}\";\n", path.with_extension("").display())
     });
     let source: String = std::iter::once("scope main;\n".to_owned()).chain(imports).collect();
-    supported_run(|| program.input_set(source.as_bytes()));
-    program.directory = RealEnvironment::new().variable(FUZZ_INPUTS_VARIABLE).map(PathBuf::from);
-    program_return(program);
+    run(format!("{source}{GENERIC_CALL}").as_bytes());
 }
 
 /// What `work` gives over the program of the input `bytes`, `None` where its imports name what a later phase brings.
