@@ -475,7 +475,7 @@ impl<'source> Pass<'source> {
         }
         head.name = [start, self.position];
         // `(_ // _)` is a comment, which the pass took for a part of the name.
-        if self.text(head.name).windows(2).any(|pair| pair == b"//") {
+        if self.comment_end > start {
             return None;
         }
         self.trivia_skip();
