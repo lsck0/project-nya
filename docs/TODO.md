@@ -437,7 +437,10 @@ waits for that.
   of `std/`, which report P5 since the loader does not see them; the warning when a file changed during the build,
   R-017; a save of an embedded file reaching the running program, R-018, which calls `Database::embeds_apply`, or the
   language server's, which reads it again once an import or an embed of an open file changes; and the gate tests with a
-  vendored package, which wait for `harness::sim::git_repository_write` and git imports, R-286. A package is known by a
+  vendored package, which wait for `harness::sim::git_repository_write` and git imports, R-286. The language server
+  finds an open document only under the path its client opened, `Overlay::read`, and `embeds_read` reads the path its
+  links lead to: an embedded file with unsaved changes that is reached through a symbolic link is read from the disk,
+  and one that was never saved there does not read. A package is known by a
   `.git` below `vendor/` alone: the cache per user of R-286 and a source archive without one need another way to know
   its directory. A program reaches `embed` through `std/file`, and that file's imports are ahead of the checker:
   `std/allocation.nl` and more than 100 of the 309 files of `std/` have no outline, for a tag before a declaration,
