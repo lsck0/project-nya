@@ -9379,4 +9379,5 @@ confirmed it. Requirement ids point to where the rule lives now.
 - 2026-12-24, what `lib/` beside the executable must hold, decided by the agent, under the principles of R-012 and
   R-380. `<directory of the nya executable>/../lib` is taken only when `std/` stands in it, since `/usr/bin/nya` would
   otherwise take the system's own `/usr/lib`. A `lib/` that does not list for another reason than its absence is an
-  error at each import but `std`'s, naming `lib/` and the OS error, since what a name means is then not known.
+  error at each import but `std`'s, naming the folder that failed and its OS error, since what a name means is then not
+  known. The language server lists it again at its next update.

@@ -3,10 +3,10 @@
 //! so each file parses once, in `file_parse`, and the loader parses nothing itself. A round reads its new files
 //! through `FileSystem` and summarizes them through `jobs::map`, one job per file over its own database clone, results
 //! in path order whatever thread ran them, in batches of one file per thread with the trees past `file_parse`'s LRU
-//! dropped after each, so a load holds at most twice the threads' trees. An import resolves under the toolchain's
-//! `std/` or `engine/`, the project root or, by one name alone, the toolchain's `bindings/`, R-021, to a file or, where
-//! none stands there, to a directory, whose `index.nl` or whose files and directories the load then adds; git paths
-//! arrive at P5.
+//! dropped after each, so a load holds at most twice the threads' trees. `Library::listed` lists the folders of the
+//! toolchain's `lib/` once before a load, and an import resolves under one of them, the project root or, by one name
+//! alone, `lib/bindings/`, R-021, to a file or, where none stands there, to a directory, whose `index.nl` or whose
+//! files and directories the load then adds; git paths arrive at P5.
 //! Once no import is new, `embeds_read` reads the files that `file.embed` names, R-105, each once, and refuses those
 //! the calling file's repository does not own.
 
@@ -45,8 +45,15 @@ pub struct Library {
     /// The folders of `lib/` that are scopes, each by its name, R-021. `bindings/` is none: its files have names of
     /// their own.
     pub scopes: Vec<String>,
-    /// Why `lib/` did not list, R-380; a folder that is not there lists as empty.
-    pub unread: Option<String>,
+    /// What of `lib/` did not list, R-380; a folder that is not there lists as empty.
+    pub unread: Option<UnreadFolder>,
+}
+
+/// A folder that did not list, with its OS error.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct UnreadFolder {
+    pub path: PathBuf,
+    pub error: String,
 }
 
 impl Library {
@@ -54,8 +61,7 @@ impl Library {
     pub fn listed(files: &dyn FileSystem, root: PathBuf) -> Self {
         let (scopes, unread) = match library_scopes(files, &root) {
             Ok(scopes) => (scopes, None),
-            Err(error) if is_absent(&error) => (Vec::new(), None),
-            Err(error) => (Vec::new(), Some(error.to_string())),
+            Err(unread) => (Vec::new(), Some(unread)),
         };
         Self { root, scopes, unread }
     }
@@ -105,21 +111,28 @@ impl Library {
 }
 
 /// The names of the folders at `root` that an import can name, sorted.
-fn library_scopes(files: &dyn FileSystem, root: &Path) -> io::Result<Vec<String>> {
+fn library_scopes(files: &dyn FileSystem, root: &Path) -> Result<Vec<String>, UnreadFolder> {
     let mut scopes = Vec::new();
-    for entry in files.read_dir(root)? {
+    for entry in library_folder_list(files, root)?.unwrap_or_default() {
         let Some(name) = entry.file_name().and_then(|name| name.to_str()) else { continue };
         if name.contains('.') || name == BINDINGS_DIRECTORY {
             continue;
         }
-        match files.read_dir(&entry) {
-            Ok(_) => scopes.push(name.to_owned()),
-            Err(error) if is_absent(&error) => {}
-            Err(error) => return Err(error),
+        if library_folder_list(files, &entry)?.is_some() {
+            scopes.push(name.to_owned());
         }
     }
     scopes.sort();
     Ok(scopes)
+}
+
+/// What the folder at `path` holds; `None` where no folder is.
+fn library_folder_list(files: &dyn FileSystem, path: &Path) -> Result<Option<Vec<PathBuf>>, UnreadFolder> {
+    match files.read_dir(path) {
+        Ok(held) => Ok(Some(held)),
+        Err(error) if is_absent(&error) => Ok(None),
+        Err(error) => Err(UnreadFolder { path: path.to_path_buf(), error: error.to_string() }),
+    }
 }
 
 /// A path in a scope of the toolchain's `lib/`.
@@ -245,8 +258,8 @@ pub fn import_resolve(layout: &Layout, text: &str) -> Result<ImportPath, ImportP
         _ => (layout.project.clone(), &segments[..]),
     };
     // Which scopes `lib/` has is not known, so what the name means is not.
-    if let Some(error) = library.unread.as_ref().filter(|_| segments[0] != STD_DIRECTORY) {
-        return Err(ImportProblem::Unreadable(library.root.clone(), error.clone()));
+    if let Some(unread) = library.unread.as_ref().filter(|_| segments[0] != STD_DIRECTORY) {
+        return Err(ImportProblem::Unreadable(unread.path.clone(), unread.error.clone()));
     }
     let directory = rest.iter().fold(root, |path, segment| path.join(segment));
     let file = match rest.split_last() {
@@ -257,7 +270,8 @@ pub fn import_resolve(layout: &Layout, text: &str) -> Result<ImportPath, ImportP
         [name] if !library.holds(name) => Some(library.bindings().join(format!("{name}.{INTERFACE_EXTENSION}"))),
         _ => None,
     };
-    // `std` is asked by nearly every file, and no program has one of its own.
+    // `std` is left out: nearly every file imports from it, and each look at the project's root costs system calls. So
+    // a project's own `std` is not refused as R-021 wants, docs/TODO.md.
     let is_shipped = segments[0] != STD_DIRECTORY && library.holds(segments[0]);
     let shipped = is_shipped
         .then(|| ShippedPlaces { shipped: library.root.join(segments[0]), own: layout.project.join(segments[0]) });

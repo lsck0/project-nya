@@ -797,9 +797,11 @@ impl LanguageServer {
         if texts.iter().any(|(path, text)| !self.programs.values().any(|program| program.read(path, text))) {
             self.shared.projects_outdate();
         }
+        let is_library_relisted = self.library_relist();
         let mut updated = BTreeSet::new();
         for (root, mut program) in std::mem::take(&mut self.programs) {
-            if !self.documents.contains_key(&root) {
+            // One loaded over a `lib/` that did not list loads again below.
+            if is_library_relisted || !self.documents.contains_key(&root) {
                 program.close();
                 continue;
             }
@@ -839,6 +841,15 @@ impl LanguageServer {
             }
         }
         updated
+    }
+
+    /// Lists `lib/` again where a folder of it did not list before; whether it does now.
+    fn library_relist(&mut self) -> bool {
+        if self.library.unread.is_none() {
+            return false;
+        }
+        self.library = Library::listed(self.shared.platform.files.as_ref(), self.library.root.clone());
+        self.library.unread.is_none()
     }
 
     /// The platform whose files hold the open documents' texts.
@@ -2027,7 +2038,7 @@ pub fn symbols_dump(loaded: &Loaded) -> Vec<(Map<String, Value>, String)> {
 #[cfg(test)]
 mod tests {
     use harness::jobs::{SimulatedExecutor, ThreadExecutor};
-    use harness::sim::{Faults, RealFileSystem, Seed, directory_files};
+    use harness::sim::{FailingReads, Faults, ReadFailure, RealFileSystem, Seed, directory_files};
     use harness::trace::{EventKind, SessionOptions, session_begin};
 
     use super::*;
@@ -2218,6 +2229,35 @@ mod tests {
         step(refused.into());
         let shown = step(notify("textDocument/didSave", json!({ "textDocument": { "uri": MAIN } })));
         assert!(shown.contains(&(OTHER.to_owned(), None, Vec::new())), "no watcher, so the save reads: {shown:?}");
+    }
+
+    /// A `lib/` that did not list when the server started is listed again, and the programs over it load again.
+    #[test]
+    fn a_library_that_did_not_list_is_listed_again() {
+        let main = "scope main;\n\nconst window := scope \"engine/window\";\n";
+        let platform = platform(&[
+            ("/toolchain/std/part.nl", "scope part;\n"),
+            ("/toolchain/engine/window.nl", "scope window;\n"),
+        ]);
+        let (server, client) = Connection::memory();
+        let executor: Arc<dyn Executor> = Arc::new(SimulatedExecutor::new(Seed(0)));
+        let mut server = LanguageServer::new(Arc::new(server), &platform, executor.clone(), settings());
+        let failing = vec![(PathBuf::from("/toolchain/engine"), ReadFailure::Error)];
+        let files = FailingReads { inner: platform.files.clone(), failing };
+        let unread = Library::listed(&files, PathBuf::from("/toolchain"));
+        let root = PathBuf::from("/project/main.nl");
+        platform.files.write(&root, main.as_bytes()).expect("the file writes");
+        let program = Program::load(&server.shared, &platform, executor.as_ref(), &unread, &root);
+        assert_eq!(program.loaded.import_diagnostics.len(), 1, "what `engine` names is not known");
+        server.programs.insert(root, program);
+        server.library = unread;
+        let mut shown = Vec::new();
+        for message in initialize(json!({})).into_iter().chain([open(MAIN, main)]) {
+            let jobs = server.handle(message);
+            executor.run(Box::new(move |spawner| jobs.into_iter().for_each(|job| spawner.spawn(job))));
+            shown = publishes(&client.receiver.try_iter().collect::<Vec<_>>());
+        }
+        assert!(shown.contains(&(MAIN.to_owned(), Some(1), Vec::new())), "the import resolves: {shown:?}");
     }
 
     /// How often each query that an edit of one body may run ran while `work` did, and how often a program loaded.

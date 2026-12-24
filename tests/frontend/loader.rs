@@ -2702,6 +2702,37 @@ fn a_directory_that_does_not_list_is_one_error_with_its_cause() {
 }
 
 #[test]
+fn a_library_that_does_not_list_is_an_error_at_each_import_but_stds() {
+    let main = "scope main;\nconst io := scope \"std/io\";\nconst window := scope \"engine/window\";\n";
+    let sources = [
+        ("/project/main.nl", main),
+        ("/toolchain/std/core.nl", "scope core;\n"),
+        ("/toolchain/std/io.nl", "scope io;\n"),
+        ("/toolchain/engine/window.nl", "scope window;\n"),
+    ];
+    let listed = |failing: Option<&str>, root: &str| {
+        let platform = platform(&sources);
+        let failing = failing.map(|path| (PathBuf::from(path), ReadFailure::Error)).into_iter().collect();
+        let files = Arc::new(FailingReads { inner: platform.files.clone(), failing });
+        let platform = Platform { files, ..platform };
+        let library = Library::listed(platform.files.as_ref(), PathBuf::from(root));
+        let layout = Layout { library: library.clone(), project: PathBuf::from("/project") };
+        (library, load(&platform, &SimulatedExecutor::new(Seed(8)), layout, Path::new("/project/main.nl")))
+    };
+    let (library, loaded) = listed(None, "/toolchain");
+    assert_eq!(library, Library::of_scopes("/toolchain", &["engine", "std"]));
+    assert!(loaded.import_diagnostics.is_empty(), "{:?}", loaded.import_diagnostics);
+    for unread in ["/toolchain", "/toolchain/engine"] {
+        let (_, loaded) = listed(Some(unread), "/toolchain");
+        let [(_, diagnostic)] = loaded.import_diagnostics.as_slice() else { panic!("{:?}", loaded.import_diagnostics) };
+        assert_eq!(diagnostic.message, "`engine/window` names a directory that does not read");
+        assert!(format!("{:?}", diagnostic.notes).contains(&format!("`{unread}`: ")), "{:?}", diagnostic.notes);
+    }
+    let (library, _) = listed(None, "/absent");
+    assert_eq!(library, Library::of_scopes("/absent", &[]), "an absent `lib/` has no scopes and is no failed read");
+}
+
+#[test]
 fn a_crashed_job_resumes_its_panic_after_the_round() {
     let platform = platform(&[("/project/main.nl", "scope main;\n")]);
     let session = session_begin(SessionOptions {

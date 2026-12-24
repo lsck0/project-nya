@@ -1036,6 +1036,9 @@ that can stop the query again gets a row in both.
 - 2026-12-23, tags. Open until reflection reads them: `meta.tag_find` on fields and parameters, `meta.tagged`,
   `tag_span`, and a tag type's `check` and `label`; a tag on a `let` in a body, on an enum value and on a generic's or
   lambda's parameter is "not supported yet: P5", and `#test(...)` over parameters with defaults waits for those.
+- 2026-12-24, a project's own `std`. R-021 refuses a scope at the project's root under the name of a folder of `lib/`;
+  `import_resolve` leaves `std` out, as before `lib/`, so a project's own `std/` or `std.nl` gets no error and is never
+  reached. The check belongs into `import_resolve` once the bench row `load` has room for its system calls.
 
 ## Files of `std/` with mistakes
 

@@ -1820,10 +1820,10 @@ operators are highlighted by semantic tokens, never by the tree-sitter grammar, 
 
 Hints, R-437, are read from `declaration_names` of the declarations the asked range meets. Completion and signature help
 check a copy of the function around the cursor with the name being written replaced, which writes no revision. The index
-of public names, R-438, holds one entry per file of the project and of the toolchain's `std/`, `bindings/` and
-`engine/`, made from the file's summary alone by a job at priority one and again for a file that changed; no file is
-checked for it. A request reads the project's files still missing first and the engine's last, up to 256 KiB, or one
-larger file alone, and offers at most 100 of what it finds, 20 scopes among them.
+of public names, R-438, holds one entry per file of the project and of each folder of the toolchain's `lib/`, made from
+the file's summary alone by a job at priority one and again for a file that changed; no file is checked for it. A
+request reads the project's files still missing first, then those of `std/` and `bindings/` before the other folders,
+up to 256 KiB, or one larger file alone, and offers at most 100 of what it finds, 20 scopes among them.
 
 The formatter and the server read the tree as written, never an expansion, R-004, R-272; a hover shows the expansion
 of the form under the cursor, and `nya query expand -at <file:line:column>` prints it. Completion inside a macro
