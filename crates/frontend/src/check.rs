@@ -52,7 +52,9 @@ mod types;
 
 pub(crate) use dump::declaration_item;
 pub use generics::{CompileTimeParameter, Requirement, TypeParameters};
-pub(crate) use generics::{INSTANCE_DEPTH_MAX, Members, members_of, program_instances_build, type_parameters_build};
+pub(crate) use generics::{
+    INSTANCE_DEPTH_MAX, Members, declared_parameters_named, members_of, program_instances_build, type_parameters_build,
+};
 pub use input::{
     AggregateLayout, CalleeInput, Conversion, FunctionInput, Shape, declaration_path, declaration_path_within,
     function_input_of, function_symbol, instance_symbol,

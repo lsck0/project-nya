@@ -930,9 +930,12 @@ fn signature_described(
     if signature.parameters.iter().chain([&signature.result]).any(|written| written.is_error()) {
         return None;
     }
+    let written_of = |written: Type| {
+        check::declared_parameters_named(database, type_spelled(database, file, written).text, function)
+    };
     let mut parameters = Vec::with_capacity(signature.parameters.len());
     for (&name, &parameter) in signature.names.iter().zip(&signature.parameters) {
-        let written = type_spelled(database, file, parameter).text;
+        let written = written_of(parameter);
         parameters.push(ParameterDescribed { name: name_text(database, name).to_owned(), written });
     }
     let start = database.declaration_start(function);
@@ -941,7 +944,7 @@ fn signature_described(
     Some(SignatureDescribed {
         name: name.to_owned(),
         parameters,
-        result: type_spelled(database, file, signature.result).text,
+        result: written_of(signature.result),
         documentation,
     })
 }

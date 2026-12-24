@@ -41,7 +41,7 @@ pub fn describe(database: &Database, file: SourceFile, offset: u32) -> Option<De
     let _span = harness::probe!("editor.describe");
     let Some(named) = query::name_at(database, file, offset) else {
         let typed = query::type_at(database, file, offset)?;
-        return Some(plain(check::type_symbol(database, typed.written), typed.location));
+        return Some(plain(query::type_answer_text(database, &typed), typed.location));
     };
     match named.target {
         Target::Declaration(declaration) => describe_declaration(database, declaration, named.location),
@@ -72,15 +72,17 @@ fn plain(code: String, location: Location) -> Description {
 /// `name: type` of the field or local at a place.
 fn named_with_type(database: &Database, file: SourceFile, offset: u32, target: Target) -> Option<String> {
     let typed = query::type_at(database, file, offset)?;
-    Some(format!("{}: {}", query::target_name(database, target), check::type_symbol(database, typed.written)))
+    Some(format!("{}: {}", query::target_name(database, target), query::type_answer_text(database, &typed)))
 }
 
 fn describe_declaration(database: &Database, declaration: Declaration, location: Location) -> Option<Description> {
     let mut facts = Vec::new();
-    match &database.declaration_signature(declaration).kind {
+    let signature = database.declaration_signature(declaration);
+    match &signature.kind {
         SignatureKind::Integer { value, .. } => facts.push(format!("value {value}")),
         SignatureKind::Float { literal, .. } => facts.push(format!("value {}", name_text(database, *literal))),
-        SignatureKind::Struct(_) | SignatureKind::Union(_) => {
+        // A generic type has no size: its instances have.
+        SignatureKind::Struct(_) | SignatureKind::Union(_) if signature.parameters.is_empty() => {
             let layout = database.type_layout(Type::named(database, declaration));
             if !matches!(layout.kind, LayoutKind::Cyclic | LayoutKind::TooLarge) {
                 facts.push(format!("size {}, alignment {}", layout.size, layout.align));
@@ -597,8 +599,9 @@ pub fn type_spelled(database: &Database, file: SourceFile, written: Type) -> Typ
         }
     };
     let text = check::type_text(database, written, NESTING_MAX, &named);
-    // A type deeper than a program may write is cut there.
-    if text.contains("...") {
+    // A type deeper than a program may write is cut there, and a storage is written through an import of `meta` that
+    // the file may lack.
+    if text.contains("...") || text.contains("meta.storage(") {
         writable.set(false);
     }
     TypeSpelled { text, imports: imports.into_inner(), writable: writable.get() }
@@ -610,5 +613,5 @@ fn declared_in(database: &Database, written: Type) -> Option<Declaration> {
     while let TypeKey::Pointer { pointee, .. } = inner.key(database) {
         inner = *pointee;
     }
-    inner.as_named(database)
+    inner.as_declared(database).map(|(declaration, _)| declaration)
 }

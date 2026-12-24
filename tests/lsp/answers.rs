@@ -264,6 +264,56 @@ fn r439_what_waits_for_a_later_phase_is_left_out() {
     assert_eq!(ask(&text, byte(&text, "any(", "(") + 1, "textDocument/signatureHelp"), Value::Null);
 }
 
+const GENERIC: &str = "scope main;
+
+const Held := struct(T: type) {
+    start: *T;
+    count: u64;
+};
+
+const same := fn(value: $T) -> $T {
+    return value;
+};
+
+const read := fn(bytes: Slice(*u8), held: Held(u8)) -> u64 {
+    let count := held.count;
+    return same(count);
+};
+";
+
+/// A generic type has no size of its own, its instances have; a parameter reads as its author wrote it, and a value's
+/// fields have the types its arguments give them.
+#[test]
+fn r439_a_generic_declaration_answers_with_its_parameters_names() {
+    let ask = |text: &str, at: usize, method: &str| {
+        let platform = script_platform(&[("main.nl", text)]);
+        let mut script = Script::new();
+        script.open(MAIN_URI, 1, text);
+        let place = json!({ "textDocument": { "uri": MAIN_URI }, "position": position(text, at) });
+        let asked = script.request(method, place);
+        let transcript = script.run(&platform, Seed(0));
+        transcript.crash_free();
+        transcript.result(asked).clone()
+    };
+    let hover = |context: &str, inside: &str| {
+        let answer = ask(GENERIC, byte(GENERIC, context, inside), "textDocument/hover");
+        answer["contents"]["value"].as_str().expect("a hover has a text").to_owned()
+    };
+    for (context, name) in [("bytes: Slice", "Slice"), ("held: Held", "Held")] {
+        let shown = hover(context, name);
+        assert!(shown.contains("declared at") && !shown.contains("size "), "{shown:?}");
+    }
+    assert!(hover("start: *T", "start").starts_with("start: *T"), "{:?}", hover("start: *T", "start"));
+
+    let help = ask(GENERIC, byte(GENERIC, "same(count)", "(") + 1, "textDocument/signatureHelp");
+    assert_eq!(help["signatures"][0]["label"], "same(value: $T) -> $T");
+    let members = ask(GENERIC, byte(GENERIC, "held.count", ".") + 1, "textDocument/completion");
+    assert_eq!(labels(&members), [("start", "*u8"), ("count", "u64")]);
+    let names = GENERIC.replace("return same(count)", "return sam");
+    let names = ask(&names, byte(&names, "return sam", "sam") + 3, "textDocument/completion");
+    assert!(labels(&names).contains(&("same", "fn(value: $T) -> $T")), "{names}");
+}
+
 #[test]
 fn r439_signature_help_marks_the_parameter_being_written() {
     let source = "scope main;

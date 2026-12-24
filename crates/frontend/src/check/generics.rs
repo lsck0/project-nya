@@ -282,9 +282,21 @@ pub(super) fn parameter_field(db: Db<'_>, written: Type, name: &str) -> Option<T
 
 /// A pattern or type of a generic signature as its author wrote it, `Box($T)`.
 pub(super) fn pattern_name(db: Db<'_>, pattern: Type, parameters: &[CompileTimeParameter]) -> String {
-    let mut text = type_name(db, pattern);
+    parameters_named(db, type_name(db, pattern), parameters, "$")
+}
+
+/// A type's text, which writes the compile time parameters of `declaration` by their indices, with their names as the
+/// declaration's author wrote them: `$T` in a function, `T` in a type.
+pub(crate) fn declared_parameters_named(db: Db<'_>, text: String, declaration: Declaration) -> String {
+    let signature = queries::declaration_signature(db, declaration);
+    let mark = if signature.function().is_some() { "$" } else { "" };
+    parameters_named(db, text, &signature.parameters, mark)
+}
+
+fn parameters_named(db: Db<'_>, mut text: String, parameters: &[CompileTimeParameter], mark: &str) -> String {
+    // From the last, so that `$1` is not found in `$12`.
     for (index, parameter) in parameters.iter().enumerate().rev() {
-        text = text.replace(&format!("${index}"), &format!("${}", name_text(db, parameter.name)));
+        text = text.replace(&format!("${index}"), &format!("{mark}{}", name_text(db, parameter.name)));
     }
     text
 }

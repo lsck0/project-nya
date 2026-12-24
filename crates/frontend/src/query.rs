@@ -387,17 +387,21 @@ enum NameType {
     /// The type of what it names, and the function when it names one.
     Known { written: Type, overload: Option<Declaration> },
     /// What the checker recorded where it stands.
-    Recorded,
+    Recorded { overload: Option<Declaration> },
 }
 
 fn name_type(database: &Database, name: &Name) -> NameType {
     let named = match name.target {
         Target::Scope(_) => return NameType::Nothing,
-        Target::Field { .. } | Target::Local { .. } => return NameType::Recorded,
+        Target::Field { .. } | Target::Local { .. } => return NameType::Recorded { overload: None },
         Target::Declaration(named) => named,
     };
     let signature = database.declaration_signature(named);
     if let Some(function) = signature.function() {
+        // Each instance has a result of its own.
+        if !signature.parameters.is_empty() && !name.declares {
+            return NameType::Recorded { overload: Some(named) };
+        }
         return NameType::Known { written: function.result, overload: Some(named) };
     }
     match signature.kind {
@@ -411,7 +415,7 @@ fn name_type(database: &Database, name: &Name) -> NameType {
         SignatureKind::Struct(_) | SignatureKind::Union(_) if name.declares => {
             NameType::Known { written: Type::named(database, named), overload: None }
         }
-        _ => NameType::Recorded,
+        _ => NameType::Recorded { overload: None },
     }
 }
 
@@ -422,17 +426,27 @@ pub fn type_at(database: &Database, file: SourceFile, offset: u32) -> Option<Typ
     let holder = Holder::at(database, file, offset)?;
     let names = database.declaration_names(holder.declaration);
     let offset = offset - holder.start;
+    let mut chosen = None;
     if let Some(name) = names.name_at(offset) {
         match name_type(database, name) {
             NameType::Nothing => return None,
             NameType::Known { written, overload } => {
                 return Some(TypeAnswer { written, location: holder.location(name.start, name.end), overload });
             }
-            NameType::Recorded => {}
+            NameType::Recorded { overload } => chosen = overload,
         }
     }
     let typed = names.found_require(names.typed_at(offset))?;
-    Some(TypeAnswer { written: typed.written, location: holder.location(typed.start, typed.end), overload: None })
+    Some(TypeAnswer { written: typed.written, location: holder.location(typed.start, typed.end), overload: chosen })
+}
+
+/// The type `type_at` found, as a stable symbol writes it and with the names of the parameters it holds.
+pub(crate) fn type_answer_text(database: &Database, typed: &TypeAnswer) -> String {
+    let text = check::type_symbol(database, typed.written);
+    match Holder::at(database, typed.location.file, typed.location.start) {
+        Some(holder) => check::declared_parameters_named(database, text, holder.declaration),
+        None => text,
+    }
 }
 
 /// A member of a value: what its name means and its type.
@@ -545,8 +559,8 @@ fn brackets_closing(text: &[u8]) -> BracketsClosing {
 /// The fields of a struct's value or of a pointer to one.
 fn fields(database: &Database, written: Type) -> Vec<Member> {
     let value = written.pointee(database).map_or(written, |(pointee, _)| pointee);
-    let Some(owner) = value.as_named(database) else { return Vec::new() };
-    let SignatureKind::Struct(fields) = &database.declaration_signature(owner).kind else { return Vec::new() };
+    let Some((owner, _)) = value.as_declared(database) else { return Vec::new() };
+    let check::Members::Fields(fields) = check::members_of(database, value) else { return Vec::new() };
     let members = fields.iter().enumerate();
     members
         .map(|(index, field)| Member {
@@ -801,7 +815,7 @@ impl Places {
 pub fn type_answer(database: &Database, file: SourceFile, offset: u32) -> Answer {
     let Some(found) = type_at(database, file, offset) else { return Answer { value: Value::Null, lines: Vec::new() } };
     let (span, place) = Places::default().show(database, found.location);
-    let written = check::type_symbol(database, found.written);
+    let written = type_answer_text(database, &found);
     let overload = found.overload.map(|declaration| database.function_symbol(declaration));
     let line = match &overload {
         Some(overload) => format!("{place}: {written}, {overload}"),

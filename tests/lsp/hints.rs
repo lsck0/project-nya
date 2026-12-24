@@ -252,3 +252,19 @@ const total := fn(reading: Reading, count: u32) -> u64 {
     assert_eq!(labels(&hints, TYPE_KIND), [": u32", ": u64"]);
     assert!(hints.iter().all(|hint| hint.get("textEdits").is_none()), "neither name takes a written type");
 }
+
+/// The hint of a generic type leads to its declaration, and a type that only `meta` spells is shown and never written.
+#[test]
+fn r437_a_hint_of_a_generic_type_leads_to_its_declaration() {
+    let text = "scope main;\n\nconst Held := struct(T: type) {\n    start: T;\n};\n\n\
+        const read := fn(held: Held(u8), array: Array(u8, 4)) {\n    let kept := held;\n    let items := array.items;\n};\n";
+    let shown = hints(text, whole(text), Value::Null);
+    assert_eq!(labels(&shown, TYPE_KIND), [": Held(u8)", ": meta.storage(u8, 4)"]);
+    let leads = |hint: &Value| {
+        let parts = hint["label"].as_array().expect("a type's label is parts").iter();
+        parts.filter_map(|part| part["location"]["range"]["start"]["line"].as_u64()).collect::<Vec<_>>()
+    };
+    assert_eq!(leads(&shown[0]), [2]);
+    assert!(shown[0]["textEdits"].is_array(), "{}", shown[0]);
+    assert!(shown[1]["textEdits"].is_null(), "{}", shown[1]);
+}
