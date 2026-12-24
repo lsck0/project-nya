@@ -1378,6 +1378,7 @@ fn constant_value_cyclic(
 #[salsa::tracked(returns(clone))]
 pub(crate) fn constant_data(db: &dyn salsa::Database, instance: Instance) -> Option<Arc<ConstantData>> {
     let _span = harness::probe!("constant_data");
+    let _passing = PhasePassing;
     let written = check::constant_type(db, instance)?;
     let evaluation = constant_value(db, instance);
     let value = evaluation.outcome.as_ref().ok()?;
