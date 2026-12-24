@@ -475,8 +475,10 @@ no program names, but one the precedence table reads for every program and that 
 constants of groups and the first operator of each symbol and mark. Each name found is noted beside the queries in
 rounds: an edit may take the last use of a name the round noted, so where one is mistaken or not looked at yet, or the
 edit is of `std/`, the edit begins another round, an input every lookup reads, whose verification has each lookup the
-program still makes note its name again and runs no query above it. The answer after an edit is a fresh database's, and
-no command, edit or request builds a second database to give it. A query that recovers from cycles answers with the
+program still makes note its name again and runs no query above it. The answer after an edit is a fresh database's, but for
+one case that lasts until the next edit: a mistaken name that a request of the editor alone reads is reported too where
+the request reads it before the check of its revision has found the names of the program. No command, edit or request
+builds a second database to give the answer. A query that recovers from cycles answers with the
 phase of a form of a later phase that it met and does not panic, since salsa tells a later asker of such a query that it
 panicked and not with what. An operator is looked up at the types
 of its operands, so one of `std/` is attached to the type of one of them, which a test holds; `nya check std/core.nl` reads the file it is given whole, as a test does with every file of

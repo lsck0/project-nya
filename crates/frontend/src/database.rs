@@ -382,7 +382,8 @@ impl NamesNoted {
 struct NameLedger {
     #[returns(ref)]
     noted: Arc<Mutex<NamesNoted>>,
-    /// Read by each `outline_named`, so a new round has every lookup the program still makes note its name again.
+    /// Read by each query that notes a name, `name_note`, so a new round has every one the program still asks note it
+    /// again.
     #[returns(copy)]
     round: u64,
 }
@@ -399,6 +400,7 @@ fn names_noted(db: &dyn salsa::Database) -> std::sync::MutexGuard<'_, NamesNoted
 
 /// Notes that a query read what an outlined file declares under a name.
 pub(crate) fn name_note(db: &dyn salsa::Database, file: SourceFile, key: u64) {
+    let _round = NameLedger::get(db).round(db);
     let file = salsa::plumbing::AsId::as_id(&file).index();
     names_noted(db).keys.insert((file, key));
 }
@@ -472,7 +474,6 @@ pub(crate) fn outline_keys(db: &dyn salsa::Database, file: SourceFile) -> Option
 #[salsa::tracked(returns(clone))]
 pub(crate) fn outline_named(db: &dyn salsa::Database, file: SourceFile, key: u64) -> Arc<DeclarationTable> {
     let _span = harness::probe!("outline_named");
-    let _round = NameLedger::get(db).round(db);
     let Some(outline) = file_outline(db, file) else { return Arc::default() };
     let mut table = DeclarationTable::default();
     for entry in outline.named(key) {
@@ -802,15 +803,12 @@ fn declaration_signature_or_phase(
 
 /// Runs the body of a query that recovers from cycles; its answer is the phase of the form of a later phase that stopped
 /// it. If such a query panicked, salsa would tell each later asker of the revision that it did and not with what.
-fn answer_or_phase<Answer>(db: &dyn salsa::Database, build: impl FnOnce() -> Answer) -> Result<Answer, &'static str> {
-    let payload = match catch_unwind(AssertUnwindSafe(build)) {
-        Ok(answer) => return Ok(answer),
-        Err(payload) => payload,
-    };
-    let Some(NotSupported(phase)) = payload.downcast_ref::<NotSupported>() else { resume_unwind(payload) };
-    // Salsa holds no dependency on a query that panicked, so an edit there would not run this one again.
-    db.report_untracked_read();
-    Err(phase)
+fn answer_or_phase<Answer>(db: &dyn salsa::Database, build: impl FnMut() -> Answer) -> Result<Answer, &'static str> {
+    supported_or_form(build).map_err(|NotSupported(phase)| {
+        // Salsa holds no dependency on a query that panicked, so an edit there would not run this one again.
+        db.report_untracked_read();
+        phase
+    })
 }
 
 fn declaration_signature_build(db: &dyn salsa::Database, declaration: Declaration) -> Arc<Signature> {
@@ -2658,6 +2656,27 @@ mod tests {
     const GROUPED_CORE: &str = "scope core;\n@lang(.void) pub const void := struct {}; \
         const meta := scope \"std/meta\"; \
         @lang(.precedence) pub const PRECEDENCE := meta.precedence_groups(.{ .add = .{} });\n";
+
+    /// Another thread's form is met by asking again; an echo that never ends, as a crash's, goes on as one.
+    #[test]
+    fn an_echo_is_asked_again_and_not_for_ever() {
+        let echo = || resume_unwind(Box::new(salsa::Cancelled::PropagatedPanic));
+        let mut asked = 0;
+        let form = supported_or_form(|| {
+            asked += 1;
+            if asked == 1 { echo() } else { harness::not_supported("P6") }
+        });
+        assert_eq!((form, asked), (Err::<(), _>(NotSupported("P6")), 2));
+        let mut asked = 0;
+        let endless = catch_unwind(AssertUnwindSafe(|| {
+            supported_or_form(|| -> () {
+                asked += 1;
+                echo()
+            })
+        }));
+        assert!(endless.is_err_and(|payload| panic_is_echo(payload.as_ref())));
+        assert_eq!(asked, ECHOES_MAX + 1);
+    }
 
     /// The codes of the file's check beside a prelude that declares `void`, each with its line.
     fn check_codes(text: &str) -> Vec<(Code, usize)> {

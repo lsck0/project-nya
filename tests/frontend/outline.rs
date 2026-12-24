@@ -116,6 +116,39 @@ fn a_form_of_a_later_phase_hides_no_mistake_of_std() {
     }
 }
 
+/// How many errors a program that stays open reports when it is opened, after an edit of `main.nl` that changes nothing
+/// `std/` is read for, after such an edit before its first check, and once an edit writes the mistake into the file of
+/// `std/` at `mistaken`; and how many `nya check` does beside a dump, which reads `std/` before it.
+fn errors_through_edits(platform: &Platform, source: &str, mistaken: &Path) -> [usize; 5] {
+    let errors = |loaded: &Loaded| {
+        let files = loaded.database.files().iter();
+        files.map(|&file| loaded.file_check(file).0.len()).sum::<usize>()
+    };
+    let read = |text: &str| SourceText::read(text.as_bytes().to_vec());
+    let edit = |loaded: &mut Loaded, path: &Path, text| loaded.database.apply_edit(&[path.to_path_buf()], vec![text]);
+    let edited = format!("{source}\nconst unrelated := 1;\n");
+    platform.files.write(Path::new(MAIN_PATH), source.as_bytes()).expect("the simulated file system writes");
+    let mut loaded = program_load(platform);
+    loaded.database.precedence_hold();
+    let opened = errors(&loaded);
+    edit(&mut loaded, Path::new(MAIN_PATH), read(&edited));
+    let after = errors(&loaded);
+    let mut loaded = program_load(platform);
+    loaded.database.precedence_hold();
+    edit(&mut loaded, Path::new(MAIN_PATH), read(&edited));
+    let unchecked = errors(&loaded);
+    let file = loaded.database.file(mistaken).expect("the program holds the file of std");
+    let mistake = loaded.database.text(file).clone();
+    let sound = platform_with_std(Seed(0)).files.read(mistaken).expect("the file of std reads");
+    edit(&mut loaded, mistaken, SourceText::read(sound));
+    errors(&loaded);
+    edit(&mut loaded, mistaken, mistake);
+    let broken = errors(&loaded);
+    let (_, _, events) = check_events(platform, source.as_bytes(), &["-compiler_dump", "fold"]);
+    let dumped = events.iter().filter(|event| event["event"] == "diagnostic").count();
+    [opened, after, unchecked, broken, dumped]
+}
+
 /// Mistakes in what the compiler itself names of `std/core` for a program: a form's template, one that does not parse,
 /// a shape's requirement.
 #[test]
@@ -171,6 +204,9 @@ fn a_mistake_in_std_core_is_reported_where_a_program_uses_it() {
         assert_eq!(code, 1, "{to}: {diagnostics:?}");
         assert!(places.contains(&(path.clone(), line_of(core.as_bytes(), place))), "{to}: {places:?}");
         assert!(places.iter().all(|(file, _)| file == &path), "{to} is the one mistake: {diagnostics:?}");
+        for (source, found) in [("scope main;\n", errors), (used, diagnostics.len())] {
+            assert_eq!(errors_through_edits(&platform, source, Path::new(&path)), [found; 5], "{to} under {source}");
+        }
     }
 }
 
@@ -195,6 +231,13 @@ fn a_mistake_in_a_form_of_an_imported_std_file_is_reported_where_a_program_uses_
         let expected = place.map(|place| (format!("{STD_PATH}/io.nl"), line_of(text.as_bytes(), place)));
         assert_eq!(code, u8::from(place.is_some()), "{added}: {diagnostics:?}");
         assert!(places.iter().all(|found| Some(found) == expected.as_ref()), "{added}: {diagnostics:?}");
+        for (source, found) in [(program_calling("println"), errors), (used.clone(), diagnostics.len())] {
+            assert_eq!(
+                errors_through_edits(&platform, &source, Path::new(OF_STD)),
+                [found; 5],
+                "{added} under {source}"
+            );
+        }
     }
 }
 

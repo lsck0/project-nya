@@ -148,6 +148,9 @@ pub struct FilePrecedence {
     /// `NamesLost::precedence`; it declares nothing here and what it would declare is not missed aloud, R-380. A
     /// mistake inside one body leaves the file whole here, whatever the body declares.
     broken: bool,
+    /// The keys of an outlined file's declarations that did not parse. Every chain folds by what is declared there, so
+    /// the table notes them as read, whether the program uses them or not.
+    unparsed: Vec<u64>,
     /// An entry or a whole literal did not read as far as its name, so a group missing here may be the one it declares.
     partial: bool,
     /// A declaration binds the names of a pattern over a value, which P6 reads, so one declared nowhere else may be one
@@ -598,8 +601,7 @@ impl FilePrecedence {
         read: impl FnOnce(&mut Self, &CopyView<'_>, NodeIndex),
     ) {
         let Some(syntax) = queries::signature_syntax(db, declaration) else {
-            // Every chain folds by what is declared here, so the program reads the declaration whether it uses it.
-            queries::name_note(db, declaration.file(db), declaration.signature(db) as u64);
+            self.unparsed.push(declaration.signature(db) as u64);
             self.broken = true;
             return;
         };
@@ -1395,6 +1397,11 @@ pub(crate) fn precedence_table_build(db: Db<'_>) -> PrecedenceTable {
     let (core, others): (Vec<_>, Vec<_>) =
         program.files(db).iter().copied().zip(reads).partition(|&(file, _)| Some(file) == prelude);
     let (order, files): (Vec<SourceFile>, Vec<Arc<FilePrecedence>>) = core.into_iter().chain(others).unzip();
+    for (&file, read) in order.iter().zip(&files) {
+        for &key in &read.unparsed {
+            queries::name_note(db, file, key);
+        }
+    }
     if files.iter().any(|read| read.literal_awaited) {
         harness::not_supported("P6");
     }

@@ -2480,18 +2480,17 @@ mod tests {
         assert!(shown.iter().any(|(uri, _, found)| uri == OTHER && found.len() == 1), "{shown:?}");
     }
 
-    /// Every declaration behind `B` reads its layout, which a later phase brings: the first ask crashed, each later one
-    /// gets its echo alone, and that ends the read instead of being asked for ever.
+    /// Every declaration behind `B` reads its layout, which a later phase brings: each names the phase, not the first one
+    /// alone.
     #[test]
-    fn the_echo_of_a_crash_ends_the_read() {
+    fn a_later_phase_behind_a_layout_is_named_by_every_declaration_that_reads_it() {
         let platform = platform(&[]);
         let source = "scope main;\n\nconst B := enum { a; };\nconst A := struct { x: B; };\n\
                       const C := struct { x: A; };\nconst D := struct { x: A; };\nconst E := struct { x: C; y: D; };\n";
         let (code, sent) = simulated(&platform, vec![initialize(json!({})), vec![open(MAIN, source)], end()]);
         let shown = publishes(&sent);
         assert_eq!(code, 0);
-        let (phase, echo) = ("not supported yet: P6", ECHO_MESSAGE);
-        assert_eq!(shown[0].2, [phase, echo, echo, echo, echo], "{shown:?}");
+        assert_eq!(shown[0].2, ["not supported yet: P6"; 5], "{shown:?}");
     }
 
     #[test]
