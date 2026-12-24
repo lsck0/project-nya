@@ -683,6 +683,66 @@ const main := fn() {
     assert_eq!((run.code, run.stdout.as_str()), (0, "CAEDBB"), "{}", run.stderr);
 }
 
+/// A `?*T` is its pointer, without a tag, R-254, wherever a pattern meets one: around a pattern of what it points to,
+/// beside another part of a tuple, and in a guard.
+#[test]
+fn an_optional_pointer_matches_by_its_address_in_every_place() {
+    let source = "scope main;
+
+@c_import const putchar: fn(character: s32) -> s32;
+
+const Shape := union { circle: u32; square: u32; empty; };
+
+const nested := fn(shape: ?*Shape) -> s32 {
+    return switch shape {
+        case .some(.circle(7)) { 65 }
+        case .some(.circle(_)) { 66 }
+        case .some(.square(_)) { 67 }
+        case .some(.empty) { 68 }
+        case .none { 69 }
+    };
+};
+
+const beside := fn(pair: (?*u32, b8)) -> s32 {
+    return switch pair {
+        case (.none, true) { 70 }
+        case (.some(number), true) if *number == 7 { 71 }
+        case (.some(_), _) { 72 }
+        case (.none, false) { 73 }
+    };
+};
+
+const guarded := fn(first: ?*u32, second: ?*u32) -> s32 {
+    return switch first {
+        case .some(left) if let .some(right) := second { if *left == *right { 74 } else { 75 } }
+        case .some(_) { 76 }
+        case .none if let .none := second { 77 }
+        case .none { 78 }
+    };
+};
+
+const main := fn() {
+    let circle: Shape = .circle(7);
+    let wide: Shape = .circle(8);
+    let square: Shape = .square(7);
+    let empty: Shape = .empty;
+    let seven: u32 = 7;
+    let eight: u32 = 8;
+    let written: s32[14] = .{
+        nested(&circle), nested(&wide), nested(&square), nested(&empty), nested(.none),
+        beside((.none, true)), beside((&seven, true)), beside((&eight, true)), beside((.none, false)),
+        guarded(&seven, &seven), guarded(&seven, &eight), guarded(&seven, .none), guarded(.none, .none),
+        guarded(.none, &seven),
+    };
+    for character in written[..] {
+        let printed := putchar(character);
+    }
+};
+";
+    let run = source_run("optional_pointer_patterns", source.as_bytes());
+    assert_eq!((run.code, run.stdout.as_str()), (0, "ABCDEFGHIJKLMN"), "{}", run.stderr);
+}
+
 /// A null pointer that C gives is `.none`, R-254, held by a tuple, a struct, a union, a `Result` and another optional,
 /// each of which keeps its own tag. It holds in `debug` and in `release`.
 #[test]

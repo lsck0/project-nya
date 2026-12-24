@@ -340,6 +340,16 @@ fn an_optional_pointer_is_one_pointer_and_every_other_optional_has_a_tag() {
 }
 
 #[test]
+fn an_optional_pointer_is_tested_by_pattern_and_never_read_as_a_pointer() {
+    checks("const f := fn(p: *mut u32) -> ?*u32 { return p; };");
+    checks("const f := fn(p: ?*mut u32) -> ?*u32 { return p; };");
+    checks("const meta := scope \"std/meta\";\nconst f := fn() -> u64 { return meta.size_of(?*mut u32); };");
+    refuses("const f := fn(p: ?*u32) -> *u32 { return p; };", "N0009", "expected `*u32`");
+    refuses("const f := fn() -> *u32 { return .none; };", "N0009", "found the variant `.none`");
+    refuses("const f := fn(p: ?*u32) -> u32 { return *p; };", "N0015", "is none");
+}
+
+#[test]
 fn an_optional_pointer_beside_none_has_no_operator_on_either_side() {
     let same = "takes `Option(*u32)` and `Option(*u32)`";
     refuses("const f := fn(p: ?*u32) -> b8 { return p == .none; };", "N0015", same);
