@@ -320,9 +320,7 @@ impl Arena {
         if !relocations_within(&allocation.relocations, start, end).is_empty() {
             return Err(Cause::Trap(TrapKind::Memory));
         }
-        let mut bytes = [0; 16];
-        bytes[..size as usize].copy_from_slice(&allocation.bytes[start..end]);
-        Ok(u128::from_le_bytes(bytes))
+        Ok(scalar_read(&allocation.bytes[start..end]))
     }
 
     pub(super) fn load_pointer(&self, pointer: Register, offset: u64) -> Result<Register, Cause> {
@@ -348,7 +346,7 @@ impl Arena {
         let allocation = &mut self.allocations[slot];
         let end = start + size as usize;
         relocations_drop(allocation, start, end);
-        allocation.bytes[start..end].copy_from_slice(&bits.to_le_bytes()[..size as usize]);
+        scalar_write(&mut allocation.bytes[start..end], bits);
         bits_write(&mut allocation.initialized, start, end, true);
         Ok(())
     }
@@ -568,6 +566,34 @@ fn address_of(bytes: &[u8]) -> u64 {
     bytes.as_ptr().addr() as u64
 }
 
+/// The bits of a scalar's bytes. The sizes a program reads most are copied as one word each, since every round of a
+/// loop comes here.
+fn scalar_read(bytes: &[u8]) -> u128 {
+    if let Ok(bytes) = bytes.try_into() {
+        return u128::from(u64::from_le_bytes(bytes));
+    }
+    if let &[byte] = bytes {
+        return u128::from(byte);
+    }
+    let mut bits = [0; 16];
+    bits[..bytes.len()].copy_from_slice(bytes);
+    u128::from_le_bytes(bits)
+}
+
+/// Writes the low bits of `bits` to a scalar's bytes, `scalar_read`'s counterpart.
+fn scalar_write(bytes: &mut [u8], bits: u128) {
+    if let Ok(bytes) = <&mut [u8; 8]>::try_from(&mut *bytes) {
+        *bytes = (bits as u64).to_le_bytes();
+        return;
+    }
+    if let [byte] = bytes {
+        *byte = bits as u8;
+        return;
+    }
+    let length = bytes.len();
+    bytes.copy_from_slice(&bits.to_le_bytes()[..length]);
+}
+
 // ------------------------------------------------------------------------------------------------ relocation ranges
 
 /// The relocations whose bytes overlap `start..end`.
@@ -580,8 +606,17 @@ fn relocations_within(relocations: &[Relocation], start: usize, end: usize) -> s
     first..last.max(first)
 }
 
-/// Drops the pointers `start..end` overlaps, whole, so no part of an address stays readable.
+/// Drops the pointers `start..end` overlaps, whole, so no part of an address stays readable. Most storage holds none,
+/// so that check alone stands inline in a store, as the case of one word does in the bit ranges below.
+#[inline]
 fn relocations_drop(allocation: &mut Allocation, start: usize, end: usize) {
+    if !allocation.relocations.is_empty() {
+        relocations_overlapping_drop(allocation, start, end);
+    }
+}
+
+#[inline(never)]
+fn relocations_overlapping_drop(allocation: &mut Allocation, start: usize, end: usize) {
     for relocation in allocation.relocations.drain(relocations_within(&allocation.relocations, start, end)) {
         let offset = relocation.offset as usize;
         bits_write(&mut allocation.initialized, offset, offset + POINTER_BYTES as usize, false);
@@ -600,14 +635,44 @@ fn bit_words(start: usize, end: usize) -> impl Iterator<Item = (usize, u64)> {
     })
 }
 
+/// The mask of the bits `start..end` where one word holds them all, as it does for a scalar that is aligned.
+#[inline]
+fn word_mask(start: usize, end: usize) -> Option<u64> {
+    let length = end - start;
+    let low = start % 64;
+    (length > 0 && low + length <= 64).then(|| u64::MAX >> (64 - length) << low)
+}
+
+#[inline]
 fn bits_all_set(words: &[u64], start: usize, end: usize) -> bool {
+    match word_mask(start, end) {
+        Some(mask) => words[start / 64] & mask == mask,
+        None => bits_all_set_across_words(words, start, end),
+    }
+}
+
+#[inline(never)]
+fn bits_all_set_across_words(words: &[u64], start: usize, end: usize) -> bool {
     bit_words(start, end).all(|(word, mask)| words[word] & mask == mask)
 }
 
+#[inline]
 fn bits_write(words: &mut [u64], start: usize, end: usize, set: bool) {
-    for (word, mask) in bit_words(start, end) {
-        words[word] = if set { words[word] | mask } else { words[word] & !mask };
+    match word_mask(start, end) {
+        Some(mask) => word_write(&mut words[start / 64], mask, set),
+        None => bits_write_across_words(words, start, end, set),
     }
+}
+
+#[inline(never)]
+fn bits_write_across_words(words: &mut [u64], start: usize, end: usize, set: bool) {
+    for (word, mask) in bit_words(start, end) {
+        word_write(&mut words[word], mask, set);
+    }
+}
+
+fn word_write(word: &mut u64, mask: u64, set: bool) {
+    *word = if set { *word | mask } else { *word & !mask };
 }
 
 /// The `length` bits from `start`, moved to bit 0.
@@ -856,6 +921,19 @@ mod tests {
                 assert_eq!(bits_all_set(&words, index, index + 1), bit, "bit {index}");
             }
             assert_eq!(bits_all_set(&words, start, end), model[start..end].iter().all(|&bit| bit));
+        }
+    }
+
+    /// Whatever its size, a scalar's bytes are its low ones, least first, and reading them gives the rest as zero.
+    #[test]
+    fn a_scalar_of_every_size_is_its_low_bytes() {
+        let bits = u128::from_le_bytes(std::array::from_fn(|index| 0xf0 + index as u8));
+        for size in [1, 2, 4, 8, 16] {
+            let mut bytes = [0; 16];
+            scalar_write(&mut bytes[..size], bits);
+            assert_eq!(bytes[..size], bits.to_le_bytes()[..size], "{size} bytes are written");
+            assert_eq!(bytes[size..], [0; 16][size..], "and none past them");
+            assert_eq!(scalar_read(&bytes[..size]), u128::from_le_bytes(bytes), "{size} bytes are read");
         }
     }
 
