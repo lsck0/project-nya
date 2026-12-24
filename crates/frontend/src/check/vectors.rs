@@ -320,7 +320,7 @@ impl BodyChecker<'_> {
             true => (lanes.columns, Type::lanes(self.db, lanes.column())),
             false => (lanes.count, Type::scalar(lanes.lane)),
         };
-        let site = self.view.token_span(node).start;
+        let site = self.index_site(node);
         let index = self.push_at(Expression::LaneIndex { index: checked, count: u32::from(count) }, wide, site);
         Some(self.place_push(Place::Lane { place, index }, part))
     }

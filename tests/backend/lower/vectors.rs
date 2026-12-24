@@ -117,7 +117,11 @@ fn vectors_and_matrices_compute_lane_by_lane_and_an_index_past_them_traps() {
     let run = source_run("vector_operators", VECTORS.as_bytes());
     assert_eq!((run.code, run.stdout.as_str()), (101, lines), "{}", run.stderr);
     assert!(run.stderr.starts_with("trap: bounds at "), "{}", run.stderr);
-    assert!(run.stderr.lines().next().is_some_and(|line| line.ends_with(":16:12")), "at the index: {}", run.stderr);
+    assert!(
+        run.stderr.lines().next().is_some_and(|line| line.ends_with(":16:17")),
+        "at the index's `[`: {}",
+        run.stderr
+    );
 }
 
 /// Writes the 16 bytes of a three-lane vector, stored each way a program stores one.
