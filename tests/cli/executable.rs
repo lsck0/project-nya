@@ -768,7 +768,7 @@ fn a_form_of_a_later_phase_is_refused_wherever_the_program_reaches_it() {
 
 /// A clause that names no parameter is evaluated, R-084: one that holds lets the program build and run.
 #[test]
-fn r084_a_clause_without_a_parameter_that_holds_builds_and_runs() {
+fn a_clause_without_a_parameter_that_holds_builds_and_runs() {
     let source = "scope main;\n\nconst io := scope \"std/io\";\n\n\
                   const Held := struct(T: type) { value: T; } requires 1 < 2;\n\
                   const hold := fn(value: $T) requires 1 < 2 {\n    let held := Held(T).{ value = value };\n    \
