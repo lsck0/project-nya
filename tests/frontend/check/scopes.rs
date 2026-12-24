@@ -217,6 +217,24 @@ fn cycles_that_share_steps_are_each_reported_once() {
     }
 }
 
+/// A type holds the bytes of an array's elements and of an optional's payload, R-198, so it cannot be one of them; what
+/// a pointer, a slice or a function type names is no part of it.
+#[test]
+fn a_type_that_an_array_or_an_optional_of_it_is_held_in_needs_itself() {
+    for held in ["Loop[2]", "Loop[2][3]", "?Loop", "(Loop)", "(?Loop)[2]", "?(Loop[2])", "(?Outer)"] {
+        for declared in [format!("struct {{ held: {held}; }}"), format!("union {{ held: {held}; none; }}")] {
+            let source = format!("scope main;\nconst Loop := {declared};\nconst Outer := struct {{ inner: Loop; }};\n");
+            assert_eq!(errors(&source), [("N0041".to_owned(), 2)], "{declared}");
+        }
+    }
+    for held in
+        ["*Loop", "?*Loop", "(*Loop)[2]", "*(Loop[2])", "Slice(*Loop)", "Slice(*Loop)[2]", "fn(given: Loop) -> Loop"]
+    {
+        let source = format!("scope main;\nconst Loop := struct {{ held: {held}; }};\n");
+        assert_eq!(errors(&source), [], "{held}");
+    }
+}
+
 #[test]
 fn two_files_of_one_scope_path_are_one_error_naming_both() {
     let platform = platform_with_std(Seed(0));

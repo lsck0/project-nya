@@ -341,8 +341,7 @@ pub(crate) fn name_diagnostics(db: Db<'_>, file: SourceFile, names: &Declaration
 type Use = (Declaration, Span);
 
 /// The declarations a constant's value or a type's layout needs, in source order, each once: the names of an alias's
-/// path or of a constant's value, and the types a struct's fields or a union's variants hold by value, R-198. A pointer
-/// and a function type need no layout of what they name.
+/// path or of a constant's value, and the types a struct's fields or a union's variants hold by value, R-198.
 fn declaration_uses(db: Db<'_>, declaration: Declaration) -> Vec<Use> {
     let syntax = queries::signature_syntax(db, declaration).filter(|syntax| syntax.fault == SyntaxFault::None);
     let Some(syntax) = syntax else { return Vec::new() };
@@ -384,11 +383,48 @@ fn declaration_uses(db: Db<'_>, declaration: Declaration) -> Vec<Use> {
         DeclarationKind::Type => {
             let members = value.and_then(|value| view.slot(value, 2)).map(|list| view.children(list));
             let fields = members.unwrap_or_default().into_iter().filter(|&member| view.kind(member) == NodeKind::Field);
-            fields.filter_map(|field| view.slot(field, 1)).for_each(&mut path_add);
+            let mut held: Vec<NodeIndex> = Vec::new();
+            fields
+                .filter_map(|field| view.slot(field, 1))
+                .for_each(|written| types_held_add(&view, written, &mut held));
+            held.into_iter().for_each(&mut path_add);
         }
         DeclarationKind::Function | DeclarationKind::Import => {}
     }
     uses
+}
+
+/// Adds the names of the types whose bytes a value of the written type holds: the type itself, an array's element or an
+/// optional's payload. What a pointer or a function type names is none of them. A constructor's arguments are not
+/// followed, since only its fields tell which of them it holds.
+fn types_held_add(view: &View<'_>, written: NodeIndex, held: &mut Vec<NodeIndex>) {
+    match view.kind(written) {
+        NodeKind::Identifier | NodeKind::Member => held.push(written),
+        NodeKind::Paren => {
+            if let Some(inner) = view.slot(written, 0) {
+                types_held_add(view, inner, held);
+            }
+        }
+        NodeKind::Index => {
+            // `T[]` is a dynamic array, whose elements stand behind a pointer, R-277.
+            let is_sized = view.slot(written, 1).is_some_and(|sizes| !view.children(sizes).is_empty());
+            if let Some(element) = view.slot(written, 0).filter(|_| is_sized) {
+                types_held_add(view, element, held);
+            }
+        }
+        NodeKind::Tuple => {
+            view.children(written).into_iter().for_each(|element| types_held_add(view, element, held));
+        }
+        NodeKind::Chain => {
+            let children = view.children(written);
+            if let [operator, payload] = children.as_slice()
+                && view.token_text(*operator) == "?"
+            {
+                types_held_add(view, *payload, held);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// `declaration_needs`' body.
