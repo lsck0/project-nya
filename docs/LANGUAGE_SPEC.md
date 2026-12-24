@@ -1083,7 +1083,7 @@ const ages_sum := fn(first: u32, second: u32) -> Validated(u32) {
       `std/core` attaches `Option.from_residual(residual: void) -> ?$T`, `.none`. That it needs nothing more is the
       acceptance test of R-120, R-211, R-236 and R-246. A `?` in a function returning `Result(T, E)` is a compile error
       whose help writes `x.or_error(.missing)!`, `or_error` being `Option`'s attached function to a `Result`.
-- [ ] **R-035** A library, `std/core`, not the language: `Result(T, E)` is the union
+- [x] **R-035** A library, `std/core`, not the language: `Result(T, E)` is the union
       `union { @implicit value: T; error: E; }`, R-211, read by pattern like every union. `std/core` attaches
       `Result.from_residual(residual: $E) -> Result($T, E)`, `.error(residual)`, which the wrap site widens into the
       caller's union, R-253. It has no type shorthand: `T ! E` does not exist, so `!` is only the postfix unwrap, R-036.
@@ -2397,7 +2397,7 @@ let nodes := root.walk() |> iter.count();
       `'a'..='z'` builds a `RangeInclusive(char)` that walks too, R-108, R-278, so `for index in 0..count` and
       `for value in values` are the same mechanism. `while condition` loops, bounded by its `limit` clause or listed by
       the check, R-067. `break` and `continue` act on the innermost loop.
-- [ ] **R-230** `break name;` and `continue name;` name the loop by its loop variable,
+- [x] **R-230** `break name;` and `continue name;` name the loop by its loop variable,
       `for row in grid { for cell in row { if cell is .wall { continue row; } } }`; a loop without one is named by a
       label, `for:outer _ in 0..n`. A bare `break` and `continue` act on the innermost loop. A `while` has no loop
       variable and is named only by a label, `while:retry pending > 0`, and so is a `while let`, whose label stands
