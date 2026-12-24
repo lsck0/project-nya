@@ -3,6 +3,7 @@
 //! too many others in a row, R-198, and two declarations of one symbol, R-025. Each problem is one diagnostic naming
 //! every declaration it is about.
 
+use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ops::Range;
 use std::path::Path;
@@ -510,7 +511,11 @@ fn declaration_names(db: Db<'_>, declaration: Declaration) -> Vec<Use> {
 /// value's, so those are every path in it. With one they are the names operators may fold over, R-261; what the rest of
 /// the value needs is found when it is evaluated, R-070.
 fn signature_paths(view: &View<'_>, value: NodeIndex, has_type: bool) -> Vec<NodeIndex> {
-    let own_names = queries::value_names(view.tree, value);
+    // A value that is a path binds no names of its own.
+    if path_names(view, value).is_some() {
+        return vec![value];
+    }
+    let own_names = LazyCell::new(|| queries::value_names(view.tree, value));
     let is_own = |path: NodeIndex| {
         let first = queries::path_tokens(view.tree, path).and_then(|names| names.first().copied());
         first.is_some_and(|token| own_names.iter().any(|name| name.names(view.tree, view.source, token)))
