@@ -1384,8 +1384,8 @@ impl BodyChecker<'_> {
         if self.seen.is_recording() {
             self.wanted_record(node, expected);
         }
-        // What takes its type from its place takes it from the payload of an `@implicit` variant too, R-120. A chain's own
-        // check finds what it folds to and wraps that.
+        // What takes its type from its place takes it from the payload of an `@implicit` variant too, R-120. A chain's
+        // own check finds what it folds to and wraps that.
         let is_chain = self.view.kind(node) == NodeKind::Chain;
         let plan = expected.filter(|_| !is_chain).map(|expected| self.untyped_wrap_plan(node, expected));
         let built_type = plan.as_ref().map(|plan| plan.built_type);

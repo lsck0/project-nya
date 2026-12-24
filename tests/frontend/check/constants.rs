@@ -50,6 +50,8 @@ fn constants_of_every_type_check() {
         "const AXIS: f32x4 = .{ 0.0, 1.0, 0.0, 0.0 };",
         "const NOBODY: ?Point = .none;",
         "const SOMEBODY: ?Point = .some(.{ x = 1 });",
+        "const THREE: ?u32 = 3;\nconst FOUR: ?u32 = 1 + 3;\nconst LEAST: ?s32 = -(1 + 3);\nconst TRUE: ?b8 = 1 < 3;",
+        "const f := fn() -> ?u8 {\n    let half: ?f32 = 1 / 2.0;\n    return 255 - 1;\n};",
         "const LINE := Line.{ from = .{ x = 1 }, to = .{ x = 2 } };\nconst FROM := LINE.from;\nconst X: u32 = LINE.from.x;",
         "const POINTER: *Point = &ORIGIN;\nconst ORIGIN := Point.{ x = 0 };",
         "const CHOSEN: u32 = switch true { case true { 1 } case false { 2 } };",
