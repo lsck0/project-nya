@@ -271,7 +271,7 @@ const Held := struct(T: type) {
     count: u64;
 };
 
-const same := fn(value: $T) -> $T {
+const same := fn(value: $T) -> T {
     return value;
 };
 
@@ -284,7 +284,7 @@ const read := fn(bytes: Slice(*u8), held: Held(u8)) -> u64 {
 /// A generic type has no size of its own, its instances have; a parameter reads as its author wrote it, and a value's
 /// fields have the types its arguments give them.
 #[test]
-fn r439_a_generic_declaration_answers_with_its_parameters_names() {
+fn a_generic_declaration_answers_with_its_parameters_names() {
     let ask = |text: &str, at: usize, method: &str| {
         let platform = script_platform(&[("main.nl", text)]);
         let mut script = Script::new();

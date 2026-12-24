@@ -255,7 +255,7 @@ const total := fn(reading: Reading, count: u32) -> u64 {
 
 /// The hint of a generic type leads to its declaration, and a type that only `meta` spells is shown and never written.
 #[test]
-fn r437_a_hint_of_a_generic_type_leads_to_its_declaration() {
+fn a_hint_of_a_generic_type_leads_to_its_declaration() {
     let text = "scope main;\n\nconst Held := struct(T: type) {\n    start: T;\n};\n\n\
         const read := fn(held: Held(u8), array: Array(u8, 4)) {\n    let kept := held;\n    let items := array.items;\n};\n";
     let shown = hints(text, whole(text), Value::Null);
