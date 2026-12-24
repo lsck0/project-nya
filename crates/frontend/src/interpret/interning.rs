@@ -169,7 +169,7 @@ impl PartsCheck<'_> {
         }
     }
 
-    /// Lets wait the elements side by side from a place on.
+    /// Queues the elements side by side from a place on.
     fn elements_visit(&mut self, first: WaitingPlace, element: Type, count: u64) {
         // Elements that hold neither a pointer nor a float, a file's bytes, are not visited one by one.
         if !type_reaches(self.db, element, is_pointer_or_float) {
@@ -180,11 +180,11 @@ impl PartsCheck<'_> {
         }
         let element_size = type_layout(self.db, element).size;
         for index in (0..count).rev() {
-            self.part_wait(first, PathPart::Element(index as u32), element, index * element_size);
+            self.part_queue(first, PathPart::Element(index as u32), element, index * element_size);
         }
     }
 
-    /// Lets the fields of a struct, the parts of a tuple, the elements of a slice or the payload of a union wait.
+    /// Queues the fields of a struct, the parts of a tuple, the elements of a slice or the payload of a union.
     fn declared_visit(&mut self, place: WaitingPlace) -> Result<(), Cause> {
         let layout = type_layout(self.db, place.written);
         match members_of(self.db, place.written) {
@@ -194,7 +194,7 @@ impl PartsCheck<'_> {
                     return self.slice_visit(place, &fields, offsets);
                 }
                 for (field, &offset) in fields.iter().zip(offsets).rev() {
-                    self.part_wait(place, PathPart::Name(field.name), field.field_type, offset);
+                    self.part_queue(place, PathPart::Name(field.name), field.field_type, offset);
                 }
             }
             Members::Variants(variants) => match &layout.kind {
@@ -213,13 +213,19 @@ impl PartsCheck<'_> {
         written.as_declared(self.db).is_some_and(|(declaration, _)| Some(declaration) == self.slice)
     }
 
-    /// Lets wait the elements of a `@lang(.slice)`, a start and a count. The start of an empty one may point to
-    /// nothing, R-277.
+    /// The `count` of a slice, zero where its storage does not hold one.
+    fn slice_count(&self, slice: WaitingPlace, count_offset: u64) -> u64 {
+        let start = slice.offset.wrapping_add(count_offset) as usize;
+        let bytes = self.object(slice).bytes.get(start..).and_then(|bytes| bytes.first_chunk());
+        bytes.map_or(0, |&bytes| u64::from_le_bytes(bytes))
+    }
+
+    /// Queues the elements of a `@lang(.slice)`, a start and a count. The start of an empty one may point to nothing,
+    /// R-277.
     fn slice_visit(&mut self, place: WaitingPlace, fields: &[FieldSignature], offsets: &[u64]) -> Result<(), Cause> {
-        let ([start, _], &[start_offset, count_offset]) = (fields, offsets) else { return Ok(()) };
-        let count_start = place.offset.wrapping_add(count_offset) as usize;
-        let count_bytes = self.object(place).bytes.get(count_start..).and_then(|bytes| bytes.first_chunk());
-        let count = count_bytes.map_or(0, |&bytes| u64::from_le_bytes(bytes));
+        let Some(start) = fields.first() else { return Ok(()) };
+        let &[start_offset, count_offset] = offsets else { return Ok(()) };
+        let count = self.slice_count(place, count_offset);
         if count == 0 {
             return Ok(());
         }
@@ -252,7 +258,7 @@ impl PartsCheck<'_> {
         Ok(())
     }
 
-    /// Lets wait the payload of the variant the tag names, none where the tag is unwritten.
+    /// Queues the payload of the variant the tag names, none where the tag is unwritten.
     fn union_visit(&mut self, place: WaitingPlace, variants: &[VariantSignature], tag: Scalar, payload_offset: u64) {
         let object = self.object(place);
         let tag_start = place.offset as usize;
@@ -264,7 +270,7 @@ impl PartsCheck<'_> {
         let variant_index = tag_bytes.iter().rev().fold(0usize, |index, &byte| index << 8 | usize::from(byte));
         let Some(variant) = variants.get(variant_index) else { return };
         let Some(payload) = variant.payload else { return };
-        self.part_wait(place, PathPart::Name(variant.name), payload, payload_offset);
+        self.part_queue(place, PathPart::Name(variant.name), payload, payload_offset);
     }
 
     /// Lets wait the pointer that a `?*T` is, none for the null address, R-254.
@@ -274,7 +280,7 @@ impl PartsCheck<'_> {
         }
         for variant in variants {
             if let Some(payload) = variant.payload {
-                self.part_wait(place, PathPart::Name(variant.name), payload, 0);
+                self.part_queue(place, PathPart::Name(variant.name), payload, 0);
             }
         }
     }
@@ -283,8 +289,8 @@ impl PartsCheck<'_> {
         &self.value.objects()[place.object as usize]
     }
 
-    /// Lets a part of a place wait, `offset` bytes into it.
-    fn part_wait(&mut self, whole: WaitingPlace, part: PathPart, written: Type, offset: u64) {
+    /// Queues a part of a place, `offset` bytes into it.
+    fn part_queue(&mut self, whole: WaitingPlace, part: PathPart, written: Type, offset: u64) {
         let path_step = self.path_step_add(whole.path_step, part);
         self.waiting.push(WaitingPlace {
             written,

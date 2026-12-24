@@ -128,7 +128,7 @@ fn constants_group(db: Db<'_>, bodies: &[Instance]) -> Vec<ConstantGroup> {
         db,
         visited: BTreeMap::new(),
         ungrouped: Vec::new(),
-        open_bodies: Vec::new(),
+        bodies_in_visit: Vec::new(),
         groups: Vec::new(),
     };
     for &body in bodies {
@@ -144,7 +144,7 @@ struct GroupSearch<'search> {
     visited: BTreeMap<u32, Visited>,
     /// The bodies visited whose group is not known yet, in the order they were met.
     ungrouped: Vec<Instance>,
-    open_bodies: Vec<OpenBody>,
+    bodies_in_visit: Vec<BodyInVisit>,
     groups: Vec<ConstantGroup>,
 }
 
@@ -157,14 +157,14 @@ struct Visited {
 }
 
 /// A body whose callees are being visited.
-struct OpenBody {
+struct BodyInVisit {
     instance: Instance,
     next_callee: u32,
     /// How many instances with arguments lead to it one after another, itself among them.
     instance_depth: u32,
 }
 
-const _: () = assert!(size_of::<OpenBody>() == 12);
+const _: () = assert!(size_of::<BodyInVisit>() == 12);
 
 impl GroupSearch<'_> {
     /// Visits a body and all it reaches that was not visited yet.
@@ -172,64 +172,66 @@ impl GroupSearch<'_> {
         if self.visited.contains_key(&instance_index(root)) {
             return;
         }
-        self.body_open(root);
-        while let Some(open_body) = self.open_bodies.last_mut() {
-            let instance = open_body.instance;
-            let callee = queries::body_check(self.db, instance).callees.get(open_body.next_callee as usize).copied();
-            open_body.next_callee += 1;
+        self.body_visit_begin(root);
+        while let Some(body_in_visit) = self.bodies_in_visit.last_mut() {
+            let instance = body_in_visit.instance;
+            let callee =
+                queries::body_check(self.db, instance).callees.get(body_in_visit.next_callee as usize).copied();
+            body_in_visit.next_callee += 1;
             match callee {
                 Some(callee) => self.callee_visit(instance, callee),
-                None => self.body_close(instance),
+                None => self.body_visit_end(instance),
             }
         }
     }
 
-    fn body_open(&mut self, instance: Instance) {
+    fn body_visit_begin(&mut self, instance: Instance) {
         #[cfg(test)]
         BODIES_VISITED.with(|visited| visited.set(visited.get() + 1));
         let order = self.visited.len() as u32;
         self.visited.insert(instance_index(instance), Visited { order, lowest_order: order, is_grouped: false });
         self.ungrouped.push(instance);
-        let caller_depth = self.open_bodies.last().map_or(0, |caller| caller.instance_depth);
+        let caller_depth = self.bodies_in_visit.last().map_or(0, |caller| caller.instance_depth);
         let instance_depth = if instance.arguments(self.db).is_empty() { 0 } else { caller_depth + 1 };
         // One instance may lead to the next without end. The search for the program's instances, which counts the
         // shortest way to each, refuses such a program, R-311; when it ends, so does this one.
         if instance_depth as usize == INSTANCE_DEPTH_MAX + 1 {
             queries::program_instances(self.db);
         }
-        self.open_bodies.push(OpenBody { instance, next_callee: 0, instance_depth });
+        self.bodies_in_visit.push(BodyInVisit { instance, next_callee: 0, instance_depth });
     }
 
     fn callee_visit(&mut self, instance: Instance, callee: Instance) {
-        let Some(found) = self.visited.get(&instance_index(callee)) else { return self.body_open(callee) };
+        let Some(found) = self.visited.get(&instance_index(callee)) else { return self.body_visit_begin(callee) };
         if !found.is_grouped {
             let order = found.order;
             self.lowest_order_lower(instance, order);
         }
     }
 
-    fn body_close(&mut self, instance: Instance) {
-        self.open_bodies.pop();
+    fn body_visit_end(&mut self, instance: Instance) {
+        self.bodies_in_visit.pop();
         let visited = &self.visited[&instance_index(instance)];
         let (order, lowest_order) = (visited.order, visited.lowest_order);
         if lowest_order == order {
-            self.group_take(instance);
-        } else if let Some(caller) = self.open_bodies.last() {
+            self.group_complete(instance);
+        } else if let Some(caller) = self.bodies_in_visit.last() {
             self.lowest_order_lower(caller.instance, lowest_order);
         }
     }
 
     fn lowest_order_lower(&mut self, instance: Instance, order: u32) {
-        let visited = self.visited.get_mut(&instance_index(instance)).expect("an open body was visited");
+        let visited = self.visited.get_mut(&instance_index(instance)).expect("a body in visit was visited");
         visited.lowest_order = visited.lowest_order.min(order);
     }
 
     /// Groups the first body of a group with every body met after it that has none.
-    fn group_take(&mut self, first: Instance) {
-        let start = self.ungrouped.iter().rposition(|&instance| instance == first).expect("an open body is ungrouped");
+    fn group_complete(&mut self, first: Instance) {
+        let start =
+            self.ungrouped.iter().rposition(|&instance| instance == first).expect("a body in visit is ungrouped");
         let members = self.ungrouped.split_off(start);
         for &member in &members {
-            let visited = self.visited.get_mut(&instance_index(member)).expect("an open body was visited");
+            let visited = self.visited.get_mut(&instance_index(member)).expect("a body in visit was visited");
             visited.is_grouped = true;
         }
         let is_circular = members.len() > 1 || queries::body_check(self.db, first).callees.contains(&first);
@@ -263,7 +265,7 @@ struct ConstantEvaluator<'program> {
     /// Each constant met, by its instance's index.
     states: BTreeMap<u32, State>,
     /// The suspended evaluations, each waiting for the one after it, and the running one last.
-    running: Vec<Running<'program>>,
+    running: Vec<RunningEvaluation<'program>>,
     /// Whether a constant failed in a suspending evaluation. `constant_value` asks for every constant an evaluation
     /// reads, and the one that failed was never asked for, so its readers must not ask either.
     has_unasked_failure: bool,
@@ -277,7 +279,7 @@ enum State {
     Finished(Code),
 }
 
-struct Running<'program> {
+struct RunningEvaluation<'program> {
     constant: Instance,
     run: ConstantRun<'program>,
     /// The read it is suspended at.
@@ -346,7 +348,7 @@ impl<'program> ConstantEvaluator<'program> {
     fn evaluation_start(&mut self, constant: Instance) {
         let run = queries::constant_run(self.db, self.functions, constant, Limits::BUILD);
         self.states.insert(instance_index(constant), State::Running(self.running.len()));
-        self.running.push(Running { constant, run, need: None });
+        self.running.push(RunningEvaluation { constant, run, need: None });
     }
 
     /// Runs the last evaluation until it reads a constant without a value, or to its end.
