@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
+use frontend::check::PRELUDE_FILE;
 use frontend::completion::{Outside, OutsideScope};
 use frontend::database::{Database, FileHead, ReadStop, ReadToken, ShaderCompiler, SourceFile, SourceText};
 use frontend::diagnostic::{self, Applicability, Code, Diagnostic, FileId, Severity};
@@ -1452,9 +1453,15 @@ impl Program {
         self.failure.is_some() || changed.iter().any(|path| self.holds(path) || self.may_name(path))
     }
 
-    /// Whether a file at `path` can be one that an import without a file of its own names, R-021.
+    /// Whether a file at `path` can be one that an import without a file of its own names, R-021, or the prelude, which
+    /// no import names, where it was not found.
     fn may_name(&self, path: &Path) -> bool {
         self.unfiled_naming(path).next().is_some()
+            || self.prelude() == path && self.loaded.database.file(path).is_none()
+    }
+
+    fn prelude(&self) -> PathBuf {
+        self.loaded.database.layout().library.std_file(PRELUDE_FILE)
     }
 
     fn unfiled_naming(&self, path: &Path) -> impl Iterator<Item = &ImportPath> {
@@ -1464,13 +1471,17 @@ impl Program {
     /// Whether a load would read the file at `path`, which it does not hold: one its imports missed, or one added to a
     /// directory whose scope they name. A file such a scope leaves out, as beside an `index.nl`, is none.
     fn would_read(&self, files: &dyn FileSystem, path: &PathBuf) -> bool {
-        self.loaded.database.file(path).is_none()
-            && self.unfiled_naming(path).any(|import| loader::import_files(files, import.clone()).contains(path))
+        let is_imported = || {
+            let mut unfiled = self.unfiled_naming(path);
+            unfiled.any(|import| loader::import_files(files, import.clone()).contains(path))
+        };
+        self.loaded.database.file(path).is_none() && (is_imported() || self.prelude() == *path && files.exists(path))
     }
 
     /// Every path whose change on disk changes it: the files it read, and those a load would read now.
     fn paths(&self, files: &dyn FileSystem) -> BTreeSet<PathBuf> {
-        let mut paths: BTreeSet<PathBuf> = self.paths_read().chain([&self.root]).cloned().collect();
+        let mut paths: BTreeSet<PathBuf> =
+            self.paths_read().chain([&self.root]).cloned().chain([self.prelude()]).collect();
         paths.extend(self.unfiled.iter().flat_map(|import| loader::import_files(files, import.clone())));
         paths
     }
