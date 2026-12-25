@@ -500,10 +500,14 @@ impl ThreadRing {
         self.events_written += 1;
     }
 
-    /// The kept events, oldest first.
-    fn events_ordered(&self) -> impl Iterator<Item = &Event> {
+    /// Appends the last `count` kept events to `events`, oldest first.
+    fn events_copy_last(&self, count: usize, events: &mut Vec<Event>) {
         let start = ring_start(self.events.len(), self.event_capacity, self.events_written);
-        self.events[start..].iter().chain(&self.events[..start])
+        let (newer, older) = self.events.split_at(start);
+        let skipped = self.events.len().saturating_sub(count);
+        let skipped_older = skipped.min(older.len());
+        events.extend_from_slice(&older[skipped_older..]);
+        events.extend_from_slice(&newer[skipped - skipped_older..]);
     }
 
     /// Appends the text, cut at a character boundary to the ring's capacity, and returns its offset and length.
@@ -561,12 +565,13 @@ impl Trace {
     /// Every thread's events, or, with a `limit`, the last that many over all threads, merged by time.
     fn from_rings(shared: &SessionShared, limit: Option<usize>) -> Self {
         let rings = shared.rings_registered();
-        let mut events: Vec<Event> = Vec::new();
+        let limit_per_ring = limit.unwrap_or(usize::MAX);
+        let kept: usize = rings.iter().map(|ring| lock(ring).events.len().min(limit_per_ring)).sum();
+        let mut events: Vec<Event> = Vec::with_capacity(kept);
         let mut texts = Vec::with_capacity(rings.len());
         for ring in &rings {
             let ring = lock(ring);
-            let skip = limit.map_or(0, |limit| ring.events.len().saturating_sub(limit));
-            events.extend(ring.events_ordered().skip(skip));
+            ring.events_copy_last(limit_per_ring, &mut events);
             texts.push(ring.text_ordered());
         }
         if let Some(limit) = limit {
@@ -767,8 +772,31 @@ mod tests {
         for timestamp in 0..6 {
             ring.event_push(event_at(timestamp));
         }
-        let kept: Vec<u64> = ring.events_ordered().map(|event| event.timestamp_ns).collect();
-        assert_eq!(kept, [2, 3, 4, 5]);
+        let last = |count: usize| {
+            let mut events = Vec::new();
+            ring.events_copy_last(count, &mut events);
+            events.iter().map(|event| event.timestamp_ns).collect::<Vec<u64>>()
+        };
+        assert_eq!(last(usize::MAX), [2, 3, 4, 5]);
+        assert_eq!(last(4), [2, 3, 4, 5]);
+        assert_eq!(last(3), [3, 4, 5]);
+        assert_eq!(last(1), [5]);
+        assert_eq!(last(0), [0; 0]);
+    }
+
+    /// The events of a second thread would grow a list that holds the first one's alone.
+    #[test]
+    fn trace_takes_room_for_every_ring_at_once() {
+        let session =
+            session_begin(SessionOptions { clock: Arc::new(ZeroClock), fault_probe: None, log_level: Level::Trace });
+        let name = name_register("trace.unit.room");
+        (0..100).for_each(|value| counter_record(name, value));
+        let second = Arc::new(Mutex::new(ThreadRing::new(1, 4, 4)));
+        lock(&second).event_push(event_at(1));
+        let thread_id = lock(&session.shared.rings)[0].thread_id;
+        lock(&session.shared.rings).push(RegisteredRing { thread_id, ring: second });
+        let trace = session.end();
+        assert_eq!((trace.events.len(), trace.events.capacity()), (101, 101));
     }
 
     /// A ring that grew while it recorded would make the allocator calls of a run depend on its events.
