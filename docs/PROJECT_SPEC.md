@@ -662,10 +662,10 @@ them for the C++ shims, the signal handlers and the tree-sitter grammar's loader
 | P0 | harness over hello | R-010 (`nya version`'s commit and dirty flag), R-145 (runner), R-337 (declared commands), R-378 (its clauses on memory and batches with the refactor), R-401 (the item table, `void`, `noreturn`, `string` and native literal conversion into the scalars), R-044 (part, integer `T.(x)`), R-057 (part, scalar `@c_import`), R-106 (part, the literal and its layout) | seeds, xoshiro256** generator, `FileSystem` and `Clock` traits with simulated faults, the `Executor` trait with `ThreadExecutor` and the seeded `SimulatedExecutor`, trace rings, the harness logger and counters, R-378, crash funnel, golden diagnostics coded `N`, bench runner with `divan` and `gungraun` instruction counts and budgets and the reference machine in `benches/budgets.toml`, `cargo xtask lines` with the line budgets in `benches/budgets.toml`, in-tree byte fuzzer, reducer, one grep-able line per `cargo xtask ci` failure, the two modes of `cargo xtask ci`, `fast` before every commit and `full` in release, the `cargo xtask ci` checks of Development: frozen gate tests, red on the parent, traceability through `tests/requirements.toml`, a gate naming no harness item of a later phase, and the timebox's days remaining from `TODO.md`, the R-378 checklist test over `crates/`; with the refactor of R-378 a counting allocator, the gates of COMPILER_SPEC, Gates of memory and threads, `cargo xtask same`, and `benches/compile_twins` and the wall times of `benches/runtime_release` for the ceilings of R-014 | `nya build examples/hello/main.nl` at `-compiler_threads` 1, 2 and the host's count writes byte-identical executables, and `nya run examples/hello/main.nl` prints `hello, world` at each; `tests/determinism.rs` gives identical trace event sequences for 1000 seeds, and a job graph run under the `SimulatedExecutor` gives one result under 100 schedule seeds; 1M inputs of the in-tree mutator never panic or hang, each under 1 s wall; `benches/compile_frontend_ir` fails a 10% regression on instruction counts through `cargo xtask bench --check`, wall time reported beside them on the reference machine; the R-378 checklist passes over every crate, the harness, the driver and the generator as infrastructure rows; `budgets.toml` names the reference machine, P0's 2 CPU hours and the tool versions; no stage's allocator calls grow with its input, the exemptions by name apart, two items of each parallel stage are open at once, checking and lowering run on all threads and constants by level, moved here from P2 and P3 on 2026-12-25, and each planted break of those gates fails, R-378, R-015; the ceilings of R-014 hold, moved here from P4 on 2026-12-25: each program's `release` run time against its C twin and its build against `clang`, by wall time on the reference machine, its `debug` run time reported alone until the trial of TPDE, R-294, has an answer | the devenv's LLVM, built from source, is slow on a cold cache |
 | P1a | the core alone: structs, functions, calls, `switch`, `loop`, places, C calls, through LLVM | R-015 (parsing and code generation in parallel), R-001 (part), R-002 (ahead of time), R-004, R-007 (but `.nc` and `.ns` files), R-021 (part), R-022, R-025 (but vendor paths), R-026 to R-028, R-030 (but 128-bit, `and`, `or`, `not`, `Equatable`, `Hashable` and vectors), R-044 (integer `T.(_)`, rest), R-047, R-050 (but functions as run time values, P3), R-057 (part), R-113 (but indexed elements), R-121 (part: the run time `overflow` and `division` checks, a trap per check site, and the default handler's trap line and status 101), R-122, R-140 (part, the model and its forms: severity, code, message, labelled primary and secondary spans in any file, notes and help, the human, short and JSON forms with every span's fields, colour on a terminal), R-198 (part), R-210 (part), R-211 (union variants in `switch`), R-221 (`<` and `>`), R-238 (first line), R-262 (`f32` and `f64` known to the checker for float literals alone), R-102 (part: `.{ x = 1, y = 2 }` naming every field where a struct is expected, and `T.{ x = 1, y = 2 }`), R-118 (part: `.idle` and `.counted(25)` where a union is expected), R-267 (part), R-283 (the pointer read), R-284, R-294 (but the `none` rows, P5, and TPDE, P4), R-315, R-326 (but a callee that is a function value, P3), R-336 (but the trust section), R-337 (rest), R-346 (typed model, C twin), R-247 (`meta.element`) | parser differential against tree-sitter, program generator over the core with its own typed model and a C twin that clang builds, an oracle that never reads the checker, a standing planted-bug test of that differential, corpus generator, `tests/c_abi/`'s seeded differential over scalar C signatures, R-057, R-303, a refused spawn of the linker, R-337, a CI check finding `inkwell` and `llvm_sys` only in `crates/nya_native`, a fixture adding a `std/core` operator with no grammar change, R-007, `hello` compiled for every row of the target table but the three `none` ones, P5, from week 5, P1a's first week, `benches/compile_cold` from week 5, P1a's first week, on a generated corpus, reporting lines/s per core for LLVM alone and FastISel fallbacks per thousand functions on `x86_64` and `aarch64`, R-294, and the ORC measurement of 2026-12-22, edit to swap 0.15 to 0.39 ms per function, repeated on nya's own lowering with FastISel fallbacks counted, beside it lld's link of the 1M corpus with DWARF, only extrapolated so far, a golden test of evaluation order writing through `@c_import` `write` until `context.output` exists, then through it, a backend test that no emitted `nsw`, `nuw`, `exact`, `inbounds` or `noundef` lacks a nya check before it in its block | `examples/first_light/`, written in core forms, builds and runs, and its output equals its C twin byte for byte; the generator's model and C twin agree with the nya build on 10k `first_light`-shaped seeds, R-346, and each of two planted lowering bugs, a signed `<` lowered as an unsigned compare and an unsigned subtraction checked with the signed overflow flag, is found within 5 s; every command prints versioned JSON lines ending in one `summary` event under `-format json`, R-336, and exits 0 to 4 by its outcome, R-337; the order golden test records R-326's order, and P3's interpreter is held to it; every generated program of 10k seeds formats idempotently; the scalar C ABI differential agrees with clang-built C both ways; `nya` links LLVM 23.1.7 under the version rule of Dependencies, R-069, and a `cargo build` of `nya` with LLVM unchanged stays under 60 s cold and 2 s for a one-crate edit on the reference machine; `hello` compiles, without running, to an object for every target row but the three `none` ones, P5, in CI, linked for each from P8; the ORC path's per-function latency on nya's lowering is recorded as a dated measurement confirming R-016's 8 ms before P4 depends on it, with lld's DWARF link time of the 1M corpus and IR instructions per source line; a `debug` build of `first_light` counts zero FastISel fallbacks | the subset grows into P2 before the harness covers it; LLVM in the build from week 4 slows `nya`'s own build |
 | P1b | templates, a scope's own among them, and the prelude: `if`, `while`, `for`, `and`, `or`, arrays, slices, ranges | R-034 (part), R-051 (part), R-059 (ranges, slices), R-067 (part), R-101, R-030 (`and`, `or`, `not`), R-113 (indexed elements), R-121 (the run time `bounds` check), R-185 (part), R-192 (the templates a scope sees), R-211 (part), R-221 (indexing and type postfixes), R-230 (but the tuple binding), R-257, R-268 (but the `requires` of prelude operators, `defer` and `!` in a block operand, P5, and `?` in a block operand, P6), R-269 (`std/core`'s groups), R-270 (matching a form, its reserved words), R-271 (but a `break` through a template's `defer` and the `std/check` warning on a lazy operand spliced twice, P5), R-273 (origins), R-275 (but `unroll for`, P5, and the `defer` of `for`, P6), R-267 (a `quote` as a template's body), R-198 (a template that needs itself), R-276 (guards but the coverage check), R-277 (but `T[]`, `T[_]`, the uninitialized trap, the index check under `checks = .off` and `_` as an index), R-278, R-280 (`meta.storage_literal`), R-401 (`option`, `slice`, `literal_struct`; each other item with its feature) | fold fuzz target against precedence climbing, hygiene fuzz target, template expansion differential | `first_light` rewritten with `if`, `while` and `for` over `Slice(*Reading)` gives the same output; 10k generated programs fold as precedence climbing does; `benches/compile_body` over a corpus with one template use per three lines reports `body_check` time per expanded node, the number P2 gates, R-271, and `for` apart, the number P6 holds the `defer` of R-194 against; `let x := xs[i]` copies the element and `&mut xs[i]` is a pointer into the buffer, R-278 | the template engine, hygiene, generics and `Option` all land before the checker core |
-| P2 | checker core: parameter overloads, operators, defaults, attachment, prelude | R-015 (part: body checks in parallel, moved to P0 on 2026-12-25), R-003, R-005, R-006, R-014 (frontend), R-021 (a path under the toolchain's `lib/engine/`), R-024, R-031 (but floats), R-033 (but shape membership and field defaults), R-044 (rest but floats), R-063, R-115, R-116 (but the shifts and floats), R-124, R-140 (rest but `nya explain`'s texts), R-141 (but floats), R-001 (`fix`), R-142, R-144, R-145 (every code), R-146, R-437, R-438, R-439, R-185 (rest but floats and the struct-of-arrays receiver), R-186 (parameters), R-210 (overloads), R-192 (rest), R-222, R-247 (but the `meta` primitives), R-249, R-258 (but `f"..."`, `\|>`, `!`, `?` and `Result`), R-261 (but floats), R-269 (import rules), R-270 (rest), R-272 (diagnostics), R-276 (let-chains), R-279 (but `requires`, tuples and anonymous structs), R-282 (parameters, but floats), R-283 (rest), R-309, R-313 (but untyped literals), R-340 (`type`, `definition`, `references`, `symbols`), R-346 (resolver), R-351 (part), R-380, R-381, R-401 (native `widen`, `types.converts`, `types.subtype`), R-081 (`nya check` against the replayed session), R-198 (the cycle diagnostic under schedule seeds) | metamorphic declaration shuffle, query execution counters, LSP session simulation, its live invariants held by the `invariant!` macro after every step and a request cancelled at a seeded probe among its faults, a brute-force overload resolver enumerating every assignment of candidates over generated expressions of up to 8 nodes, widening, literal classes and the conversion tier included, with a golden fixture per resolution niche of R-282, kept from here on as the `overload` fuzz target, the one-mutation diagnostics suite of R-309, the generated test of `nya check` against a replayed LSP session per seed, R-081, a CI check finding salsa's macros only in `crates/frontend/src/database.rs`, salsa's `shuttle` feature under `--cfg shuttle` for readers on clones, R-003, `cargo-mutants` in `cargo xtask ci full` over the checker and resolver | parameter overload fixtures pass; the brute-force resolver and the two-pass one agree on "one solution, its choice" or "error" for 100k seeds; the mutation suite runs on 10k seeds and reports its rate against `benches/budgets.toml`; the checker's and resolver's surviving mutant share is recorded there as their budget; every diagnostic of the golden suite carries byte spans with text, `certain` or `suggested` edits and its `source` under `-format json`, R-141, R-309; `nya query` answers `type`, `definition`, `references` and `symbols` in the simulated session suite, R-340; `nya check` and the replayed server agree on every seed; 10k shuffled seeds resolve alike; 10k LSP session seeds equal a fresh database, and in them every body edit executes `body_check` once, `function_code` once in a session that asks for the hash and never in `nya lsp`, and `declaration_signature` never, R-381; each known cascade gives one diagnostic, R-380, and a duplicate declaration one naming both, R-186; a golden cycle diagnostic is identical under 100 schedule seeds, R-198; the frontend, R-014's stages, runs over 1M generated lines under 1 s on one core, held to instruction counts, its wall time on the reference machine, and the body check, templates expanded at P1b's corpus mix, under 0.7 s | result-type sets over untyped literals and widening grow past the frontend budget on long chains |
-| P3 | nya IR complete, interpreter, all data, `release` as `-O2` per file | R-069 (`release`), R-032 (but checked math, P5, and the run time lane, P7), R-042 (but `wasm64-web`, P8), R-043, R-045 (but the shifts, P5, and the run time lane, P7), R-049, R-056 (but `!`, `?`, `from_residual`, `defer(.error)` over a `Result` and `with`, P5, and a failure dropped with `_ =`, P6), R-059 (rest), R-070 (but a constant's copy out of an arena, P5), R-077, R-080 (but other targets' sizes, P8, and the budget error in `nya lsp`, P5), R-100, R-102 (rest but `$T` arguments, P5), R-106 (rest), R-107 (but `text.from_utf8`, `text.from_c` and what writes into an arena, P5, and `text.cut`, P6), R-108 (but `Hashable`, P6), R-109, R-110 (but `String.hash` and the induced `==`, P6), R-111, R-112 (but `text.join`, P5), R-117 (but generic fills, P5), R-118 (rest), R-198 (compile time code), R-199, R-030 (128-bit, `b8` vectors), R-232 (`@align`), R-254, R-263 (but `$` arguments and literals as values, P5), R-050 (functions as run time values), R-326 (a callee that is a function value), R-266, R-280 (`meta.constant` slice literals), R-289 (but what stands in `meta.arena()`, P5), R-290 (but `type` handles and what stands in `meta.arena()`, P5), R-303, R-121 (trap kind `memory` under the reference mode), R-325, R-327 (but a step across an arena's pushes, P5), R-328 (but an arena's slots, P5), R-329 (but an arena slot never written, P5), R-330 (but tuples, P6, and anonymous unions, P10), R-331, R-247 (`meta.same`, `meta.address_order`), R-191 (the oracle runner, the arena and pool probe), R-335 (text, fixtures), R-347, R-349 (fixtures), R-350 (the `yield` opcode), R-390 (but the stack report, P9, and when a `defer` counts as live, P6), R-031 (floats), R-033 (field defaults), R-044 (floats), R-116 (floats), R-141 (floats), R-185 (floats), R-261 (floats), R-282 (floats) | the oracle of `tests/oracle/`, moved here from P11: it builds the pinned C nyangine commit of each ported file in a worktree and compares typed values and bit patterns per seed, each probe through the interpreter before LLVM runs it, R-191, building each pinned C commit with nya's own pinned clang; the register bytecode compiled from `CheckedBody` and the interpreter's reference mode over it with every illegal behaviour checked; the IR verifier after every lowering in debug and fuzz builds; interpreter versus LLVM `-O0` differential, over generated arithmetic with edge values (`min`, `-1`, `0`, the width, NaN, infinities) on every operator and conversion too, vector lanes, subnormal inputs and `math.fma` included, initialization-mask memory model, step and memory budgets, running out of memory injected as a seeded ceiling of `Budget`, R-080, NaN-producing and denormal inputs in the differential compared by canonical encoding, R-042, the `canonical_encoding` property test, R-289, but over values in `meta.arena()`, P5, the constant serializer fuzz target over graphs with cycles, interior pointers, padding and every scalar, byte-equal across 1 and 8 threads, R-290, `benches/compile_time_execution` over a nyangine compile time corpus, books read by a reader written for the bench, since `std/serde` comes at P8, SoA tables, tag sets and one shader, `benches/runtime_release`, `tests/c_abi/` over aggregates, `@c_layout` structs up to 64 bytes with nested arrays, float-only and mixed, `u128` and `f32x4`, against the system `cc` until P8; three spikes beside the phase: `first_light` as `wasm64-web`, one compute shader, `nya bind` over SDL3's headers; `benches/runtime_release` | the two executors agree on 10k generated programs and on the edge-value corpus; `benches/compile_time_execution` runs the nyangine corpus within its per-item budgets; `benches/runtime_release` fails when a checked summing loop is slower than 1.5x its `math.sum_wrap` twin, R-032, R-121, and reports what frame pointers cost each C twin, R-242; null-versus-zero fixtures pass; the aggregate C ABI differential agrees both ways; spike: `first_light` on `wasm64-web` with threads and one WebGPU clear, under headless Chromium and Firefox in CI, prints what the native build prints; spike: a compute shader with a labelled `break` and a `defer` passes `spirv-val`, translates through naga to WGSL, is read by SPIRV-Cross, and runs on lavapipe as its CPU run does, R-090; spike: SDL3's `.ni` offsets match clang's; the oracle runner runs every port probe so far in CI, each naming the C commit it compared against, and a deliberately moved C head leaves it green; the probe of an arena and a pool matches its C twin for 100 seeds; an interpreter run checkpointed and resumed at a seeded step equals the uninterrupted run on 10k seeds; the reference mode, R-349, traps on every fixture of `tests/semantics/` but those over an arena, P5, R-325, R-335, out-of-provenance steps and a C `bool` of `2`, which traps with `tag`; a golden test prints the `type_info` offsets of a fixed set of types on every target, the interpreter equal to native; a planted lowering bug, a dropped cleanup edge, is caught by the IR verifier, R-347, before the differential runs, and so are a mistyped add, a block without a terminator and an instruction using itself, each a standing CI test; one program built in two processes at different thread counts gives equal IR hashes per function, R-017; clang 23.1.7 is in `nya` before this phase starts, and nyangine's `./build` uses `-ffp-contract=off` before its first float-bearing probe; a tail cycle of 10^8 calls runs on a 64 KiB thread stack in the interpreter, `debug` and `release`, so does a self call of 10^8 without `tail`, and each refused `tail` gives its golden error, R-390; a module test finds `Range.next` inlined into its caller at `-O2`, its instance emitted `linkonce_odr`, R-069 | the interpreter's memory model drifts from the target layout |
+| P2 | checker core: parameter overloads, operators, defaults, attachment, prelude | R-015 (part: body checks in parallel, moved to P0 on 2026-12-25), R-003, R-005, R-006, R-014 (frontend), R-021 (a path under the toolchain's `lib/engine/`), R-024, R-031 (but floats), R-033 (but shape membership and field defaults), R-044 (rest but floats), R-063, R-115, R-116 (but the shifts and floats), R-124, R-140 (rest but `nya explain`'s texts), R-141 (but floats), R-001 (`fix`), R-142, R-144 (a function that calls itself directly), R-145 (every code), R-146, R-437, R-438, R-439, R-185 (rest but floats and the struct-of-arrays receiver), R-186 (parameters), R-210 (overloads), R-192 (rest), R-222, R-247 (but the `meta` primitives), R-249, R-258 (but `f"..."`, `\|>`, `!`, `?` and `Result`), R-261 (but floats), R-269 (import rules), R-270 (rest), R-272 (diagnostics), R-276 (let-chains), R-279 (but `requires`, tuples and anonymous structs), R-282 (parameters, but floats), R-283 (rest), R-309, R-313 (but untyped literals), R-340 (`type`, `definition`, `references`, `symbols`), R-346 (resolver), R-351 (part), R-380, R-381, R-401 (native `widen`, `types.converts`, `types.subtype`), R-081 (`nya check` against the replayed session), R-198 (the cycle diagnostic under schedule seeds) | metamorphic declaration shuffle, query execution counters, LSP session simulation, its live invariants held by the `invariant!` macro after every step and a request cancelled at a seeded probe among its faults, a brute-force overload resolver enumerating every assignment of candidates over generated expressions of up to 8 nodes, widening, literal classes and the conversion tier included, with a golden fixture per resolution niche of R-282, kept from here on as the `overload` fuzz target, the one-mutation diagnostics suite of R-309, the generated test of `nya check` against a replayed LSP session per seed, R-081, a CI check finding salsa's macros only in `crates/frontend/src/database.rs`, salsa's `shuttle` feature under `--cfg shuttle` for readers on clones, R-003, `cargo-mutants` in `cargo xtask ci full` over the checker, resolver, expansion and lowering, the last a `[mutants.backend]` row of its own | parameter overload fixtures pass; the brute-force resolver and the two-pass one agree on "one solution, its choice" or "error" for 100k seeds; the mutation suite runs on 10k seeds and reports its rate against `benches/budgets.toml`; the checker's and resolver's surviving mutant share is recorded there as their budget; every diagnostic of the golden suite carries byte spans with text, `certain` or `suggested` edits and its `source` under `-format json`, R-141, R-309; `nya query` answers `type`, `definition`, `references` and `symbols` in the simulated session suite, R-340; `nya check` and the replayed server agree on every seed; 10k shuffled seeds resolve alike; 10k LSP session seeds equal a fresh database, and in them every body edit executes `body_check` once, `function_code` once in a session that asks for the hash and never in `nya lsp`, and `declaration_signature` never, R-381; each known cascade gives one diagnostic, R-380, and a duplicate declaration one naming both, R-186; a golden cycle diagnostic is identical under 100 schedule seeds, R-198; the frontend, R-014's stages, runs over 1M generated lines under 1 s on one core, held to instruction counts, its wall time on the reference machine, and the body check, templates expanded at P1b's corpus mix, under 0.7 s | result-type sets over untyped literals and widening grow past the frontend budget on long chains |
+| P3 | nya IR complete, interpreter, all data, `release` as `-O2` per file | R-069 (`release`), R-032 (but checked math, P5, and the run time lane, P7), R-042 (but `wasm64-web`, P8), R-043, R-045 (but the shifts, P5, and the run time lane, P7), R-049, R-056 (but `!`, `?`, `from_residual`, `defer(.error)` over a `Result` and `with`, P5, and a failure dropped with `_ =`, P6), R-059 (rest), R-070 (but a constant's copy out of an arena, P5), R-077, R-080 (but other targets' sizes, P8, and the budget error in `nya lsp`, P5), R-100, R-102 (rest but `$T` arguments, P5), R-106 (rest), R-107 (but `text.from_utf8`, `text.from_c` and what writes into an arena, P5, and `text.cut`, P6), R-108 (but `Hashable`, P6), R-109, R-110 (but `String.hash` and the induced `==`, P6), R-111, R-112 (but `text.join`, P5), R-117 (but generic fills, P5), R-118 (rest), R-198 (compile time code), R-199, R-030 (128-bit, `b8` vectors), R-232 (`@align`), R-254, R-263 (but `$` arguments and literals as values, P5), R-050 (functions as run time values), R-326 (a callee that is a function value), R-266, R-280 (`meta.constant` slice literals), R-289 (but what stands in `meta.arena()`, P5), R-290 (but `type` handles and what stands in `meta.arena()`, P5), R-303, R-121 (trap kind `memory` under the reference mode), R-325, R-327 (but a step across an arena's pushes, P5), R-328 (but an arena's slots, P5), R-329 (but an arena slot never written, P5), R-330 (but tuples, P6, and anonymous unions, P10), R-331, R-247 (`meta.same`, `meta.address_order`), R-191 (the oracle runner, the probe of its mathematics), R-335 (text, fixtures), R-347, R-349 (fixtures), R-350 (the `yield` opcode), R-390 (but the stack report, P9, and when a `defer` counts as live, P6), R-031 (floats), R-033 (field defaults), R-044 (floats), R-116 (floats), R-141 (floats), R-185 (floats), R-261 (floats), R-282 (floats) | the oracle of `tests/oracle/`, moved here from P11: it builds the pinned C nyangine commit of each ported file in a worktree and compares typed values and bit patterns per seed, each probe through the interpreter before LLVM runs it, R-191, building each pinned C commit with nya's own pinned clang; the register bytecode compiled from `CheckedBody` and the interpreter's reference mode over it with every illegal behaviour checked; the IR verifier after every lowering in debug and fuzz builds; interpreter versus LLVM `-O0` differential, over generated arithmetic with edge values (`min`, `-1`, `0`, the width, NaN, infinities) on every operator and conversion too, vector lanes, subnormal inputs and `math.fma` included, initialization-mask memory model, step and memory budgets, running out of memory injected as a seeded ceiling of `Budget`, R-080, NaN-producing and denormal inputs in the differential compared by canonical encoding, R-042, the `canonical_encoding` property test, R-289, but over values in `meta.arena()`, P5, the constant serializer fuzz target over graphs with cycles, interior pointers, padding and every scalar, byte-equal across 1 and 8 threads, R-290, `benches/compile_time_execution` over a nyangine compile time corpus, books read by a reader written for the bench, since `std/serde` comes at P8, SoA tables, tag sets and one shader, `benches/runtime_release`, `tests/c_abi/` over aggregates, `@c_layout` structs up to 64 bytes with nested arrays, float-only and mixed, `u128` and `f32x4`, against the system `cc` until P8; three spikes beside the phase: `first_light` as `wasm64-web`, one compute shader, `nya bind` over SDL3's headers; `benches/runtime_release` | the two executors agree on 10k generated programs and on the edge-value corpus; `benches/compile_time_execution` runs the nyangine corpus within its per-item budgets; `benches/runtime_release` fails when a checked summing loop is slower than 1.5x its `math.sum_wrap` twin, R-032, R-121, and reports what frame pointers cost each C twin, R-242; null-versus-zero fixtures pass; the aggregate C ABI differential agrees both ways; spike: `first_light` on `wasm64-web` with threads and one WebGPU clear, under headless Chromium and Firefox in CI, prints what the native build prints; spike: a compute shader with a labelled `break` and a `defer` passes `spirv-val`, translates through naga to WGSL, is read by SPIRV-Cross, and runs on lavapipe as its CPU run does, R-090; spike: SDL3's `.ni` offsets match clang's; the oracle runner runs every port probe so far in CI, each naming the C commit it compared against, and a deliberately moved C head leaves it green; the probe of one small file of nyangine's mathematics matches its C twin for 100 seeds; an interpreter run checkpointed and resumed at a seeded step equals the uninterrupted run on 10k seeds; the reference mode, R-349, traps on every fixture of `tests/semantics/` but those over an arena, P5, R-325, R-335, out-of-provenance steps and a C `bool` of `2`, which traps with `tag`; a golden test prints the `type_info` offsets of a fixed set of types on every target, the interpreter equal to native; a planted lowering bug, a dropped cleanup edge, is caught by the IR verifier, R-347, before the differential runs, and so are a mistyped add, a block without a terminator and an instruction using itself, each a standing CI test; one program built in two processes at different thread counts gives equal IR hashes per function, R-017; clang 23.1.7 is in `nya` before this phase starts, and nyangine's `./build` uses `-ffp-contract=off` before its first float-bearing probe; a tail cycle of 10^8 calls runs on a 64 KiB thread stack in the interpreter, `debug` and `release`, so does a self call of 10^8 without `tail`, and each refused `tail` gives its golden error, R-390; a module test finds `Range.next` inlined into its caller at `-O2`, its instance emitted `linkonce_odr`, R-069 | the interpreter's memory model drifts from the target layout |
 | P4 | speed: cached, incremental, hot reload | R-002 (ORC), R-003 (salsa's bookkeeping on the real checker), R-014 (rest), R-015 (whole-program waits), R-016 (but `@inline` edits), R-017 (but the instrumentation, the target and embedded files), R-018 (but `file.embed` and compile time data, `context.state`, `.nc` and `.ns` clauses, the restart on `none` and `wasm64-web`, `nya test +affected`, `#program.Startup`, invariant and check failures, and the rerun), R-019 (but registered callbacks, comparators, the `c_fn` trampoline and real worker threads, which the simulated program models), R-069 (per file and ORC, which R-274 needs), R-294 (TPDE for `debug` on Linux, whose trial comes before this phase), R-345 (the tier-up to ORC), R-352 (but crash reports, trace frames and `nya crash`, P10), R-353 (but `nya mcp`, the named pipe and the Android port), R-402 | the parallel scheduler over P0's seeded executor, asking only the edited files' queries and the dependants of a changed summary, the `notify-debouncer-full` watcher at 1 ms, the tier-up of hot compile time functions to ORC `-O0`, R-345, the query grain measured on the real checker, pair then fused then the analysis-unit table, wall-time scaling on 1 to 8 cores of the idle reference machine, `std/hot`'s nya side, safe points, the slot swap and the token check, R-019, R-353, with LLVM's `OrcTargetProcess` mapping memory and applying relocations through `crates/nya_native` until P10, hot reload simulation, `shuttle` over the executor, its deque swapped for a locked queue, the language server session suite under eviction pressure, a refused spawn of the executor, an edit that races a build of `nya watch`, `benches/hot_reload` reporting save to pending and pending to swap | a body edit is pending in the agent under 10 ms from the save's first inotify event on the 1M corpus, rebuilt to the ORC hand-off under 8 ms, and the wait for the next safe point is reported beside it, with the executable's rewrite against its 60 ms target and the hot session start against its 100 ms target; a changed signature patches its callers in one revision, and with a caller's old frame live the revision is refused naming the caller until R-029's rerun lands at P10; a project function edited under `nya watch` in `dev` regenerates one function; no handle outlives its interned entry under eviction, R-003; `benches/compile_cold` builds the 1M corpus on 8 cores under R-014's 6 s gate and reports against its 3 s target, a miss failing unless a dated decision raises the gate; a warm build from the mapped `out/cache/` stays under 1 s; salsa bookkeeping stays under 15% of check time or the grain changes as Salsa, with a fence around it, orders; output is byte-identical across 1 and 8 threads and 100 schedule seeds; a fixture per rule of R-018 and R-352 passes in the simulated session suite; a connection to the agent's socket without its token is closed and logged, R-353; a compile time function returning `?T` tiers up and gives the interpreter's result, and an endless loop in tiered-up code ends in the budget error and a cancelled revision unwinds it, R-345 | salsa parallelism and seeded scheduling fight |
-| P5 | compile time, generics, reflection, `build.nl` and its message loop | R-001 (`query expand`, `update`), R-102 (`$T` arguments), R-117 (generic fills), R-232 (rest), R-263 (`$` arguments, literals without captures as values), R-289 (what stands in `meta.arena()`), R-290 (`type` handles and what stands in `meta.arena()`), R-018 (`file.embed` and compile time data, `context.state` across a patch), R-016 (`@inline` edits), R-017 (embedded files), R-025 (vendor paths), R-008, R-440, R-048, R-051 (rest), R-052, R-053, R-065, R-066, R-067 (rest but per-process counters), R-071 to R-075, R-078, R-079, R-080 (the budget error in `nya lsp`), R-081 to R-085, R-086 (but constants, enums and `@c_layout` structs), R-374, R-105, R-035, R-036 (but the trace, P10), R-032 (checked math), R-056 (`!`, `?`, `from_residual`, `defer(.error)` over a `Result`, and `with`), R-069 (`Option._?` and `Result._!` inlined), R-070 (a constant's copy out of an arena), R-107 (`text.from_utf8`, `text.from_c` and what writes into an arena), R-112 (`text.join`), R-188 (part: `std/arena`'s `arena.Arena.create`, `destroy`, the pushes, `scope_begin`, `scope_end` and `reset`), R-191 (the generator's probe), R-327 (a step across an arena's pushes), R-328 (an arena's slots), R-329 (an arena slot never written), R-335 and R-349 (the fixtures over an arena), R-060 (but a tuple that holds it), with what R-035, R-036 and R-060 need of R-120, R-211, R-236 and R-253, of R-212 the patterns inside a variant's pattern and the matching through a pointer, and of R-046 their coverage, R-258 (`!`, `?` and `Result`), R-154 (but its fuzz gate), R-175, R-195, R-197, R-200 (but the per-thread split), R-209 (with `io.Writer`'s `write` and the `format` of the integers, `f32`, `f64`, `b8`, `b1`, `char` and `String`), R-208 (the `#secret` tag and its `<redacted>` in `std/text`), R-116 (the shifts), R-121 (the run time `shift` check), R-294 (the `none` rows), R-045 (vector shifts), R-221 (rest but `asm`), R-225, R-229, R-238 (rest), R-240 (but stores through `*mut`), R-243 to R-246, R-248, R-251, R-255, R-198 (the header block, expansions), R-210 (the ahead form), R-256 (but shape requirements), R-260, R-267 (`quote` in code, macros that run code), R-272 (`nya query expand`, hover), R-274, R-345, R-275 (`unroll for`), R-277 (`T[]`, `T[_]`, `std/list`), R-280 (the hooks), R-281, R-021 (rest), R-286, R-291, R-292, R-306, R-307, R-310, R-311, R-312, R-324, R-336 (the trust section), R-340 (rest but `holes`, `tests` and `data`), R-341 (but the counts of holes and allowlists, P7), R-351 (attached `nya check`), R-391, R-247 (the `meta` primitives declared in `std/meta` but `meta.same` and `meta.address_order`), R-370, R-268 (rest but `?` in a block operand), R-271 (rest), R-401 (the `integer_literal` and `float_literal` items, and the interpreted differential of every mirror), R-279 (`requires`), R-033 (shape membership), R-019 (registered callbacks), R-353 (`nya mcp` stdio only) | the port probe of `random.Nyangine`, R-191; the shifts joining P3's edge-value corpus of the interpreter versus LLVM `-O0` differential, every shift over each left edge value and every count below and at the width, `<<` with set high bits among them, R-042, R-116; message sequence test, compile time fuzzing, which also generates type constructor calls over float, string and slice arguments and checks their identity after the metamorphic declaration shuffle and after an incremental edit elsewhere, constant serializer fuzz, a simulated git remote serving tags, commits and failures by seed, and repositories breaking each file name rule of R-306, moving tags, diamonds and each clone-time code execution shape of R-292; the macro host process of R-081; language server latency in the simulated session suite, R-312; the `memo_identity` fuzz target, R-071; the `canonical_encoding` property test over values in `meta.arena()`, R-289; fixtures for each interning error of R-290; a budget fixture failing at the same constant cold, warm and in `nya lsp`, R-080; dead-branch fixtures with a Windows-only `requires`, R-197; `nya check +all_targets` over `examples/`, R-081; fixtures for a cycle through a constructed tagged scope, the stale tagged-set error and a frame size check alike in the server and the build, R-160, R-175, R-260; the simulated build adding a generated import from a late file; `benches/language_server_edit` with a `build.nl` subscribed to every declaration; `macro_native` with random helper edits and over hot ordinary compile time functions, R-274; a native macro that traps and one that loops; completion inside a macro operand in the LSP session simulation, R-255; `skills/nya/SKILL.md` with its command table generated from the CLI's command table and checked in CI, printed by `nya version +skill` | the message sequence is identical across 100 schedule seeds; a module test finds `Option._?` and `Result._!` inlined into their callers at `-O2`, their instances emitted `linkonce_odr`, R-069; the reference mode traps on the fixtures of `tests/semantics/` over an arena, a step across its pushes, an access past its `reset` and a read of a `push_uninitialized` slot, which `debug` reads as `0xaa`, R-327 to R-329, R-349; one real nyangine file's pure leaf, the generator core of `math/math_random.c`, its state step and integer draws, ported by R-190's table as `std/random`'s `random.Nyangine`, gives its C twin's output for 100 seeds, R-191; type identity is unchanged by the shuffle and the edit on 10k seeds, and polymorphic recursion gives the golden depth error, R-311; two distinct types of one layout attaching different `hash` functions give different map layouts per seed, and the interpreter and LLVM agree over generated generic code, R-085; `io.println` given an `f"..."` prints each scalar's form with no options, R-209; `build.nl` fixtures give the same results in `nya build` and `nya lsp`; every R-306 violation a seeded remote serves is refused with an error naming the file; fixtures pass for a diamond agreed, one the root overrides, one in error and a package import without `@`, R-291; a remote moving a tag changes no build whose submodule is in place, and the build of a fresh clone fails naming both commits, R-286; each CVE shape is refused with a diagnostic and runs nothing; an embed escape through `..` and through a symlink fails, an ungranted vendored native macro runs interpreted and gives the same tree, and an ungranted `Builder` run request from a package fails, R-105, R-274, R-307; a crashing native macro in `nya lsp` gives a diagnostic and the server answers on; completion and hover p99 under 50 ms and open-file diagnostics p99 under 50 ms after a body edit and 200 ms after a summary change on the 1M corpus, R-312; memo on, off and randomly evicted give equal identities, constants and diagnostics on 10k seeds; the late generated import leaves its file pending, never hung, under 100 schedule seeds; a body edit in the subscribed `benches/language_server_edit` stays under 50 ms; a trapping and a looping native macro each give a diagnostic and the server stays up; every `examples/` target pair passes `nya check +all_targets`; a warm `nya check` after a body edit finishes under 200 ms on the reference machine, R-351; query counters show that adding a tagged function reruns no signature query, R-175; every command in the skill runs in CI against an example, R-324; the summary's trust section counts `limit none`, clauses off, grants and C imports, and flags a rise, R-341; a `#pure` function two calls from a context write fails naming the path, and one filling a local `DynamicArray` passes, R-391; `hello` compiles through a `build.nl` to an object for the three `none` target rows, R-008, R-288, R-294 | the loop breaks "the editor computes what the build computes", R-081 |
+| P5 | compile time, generics, reflection, `build.nl` and its message loop | R-001 (`query expand`, `update`), R-102 (`$T` arguments), R-117 (generic fills), R-232 (rest), R-263 (`$` arguments, literals without captures as values), R-289 (what stands in `meta.arena()`), R-290 (`type` handles and what stands in `meta.arena()`), R-018 (`file.embed` and compile time data, `context.state` across a patch), R-016 (`@inline` edits), R-017 (embedded files, target features in the key), R-025 (vendor paths), R-008, R-440, R-048, R-051 (rest), R-052, R-053, R-065, R-066, R-067 (rest but per-process counters), R-071 to R-075, R-078, R-079, R-080 (the budget error in `nya lsp`), R-081 to R-085, R-086 (but constants, enums and `@c_layout` structs), R-374, R-105, R-035, R-036 (but the trace, P10), R-032 (checked math), R-056 (`!`, `?`, `from_residual`, `defer(.error)` over a `Result`, and `with`), R-069 (`Option._?` and `Result._!` inlined), R-070 (a constant's copy out of an arena), R-107 (`text.from_utf8`, `text.from_c` and what writes into an arena), R-112 (`text.join`), R-188 (part: `std/arena`'s `arena.Arena.create`, `destroy`, the pushes, `scope_begin`, `scope_end` and `reset`), R-144 (rest, over the exact call graph), R-191 (the generator's probe, the arena and pool probe), R-327 (a step across an arena's pushes), R-328 (an arena's slots), R-329 (an arena slot never written), R-335 and R-349 (the fixtures over an arena), R-060 (but a tuple that holds it), with what R-035, R-036 and R-060 need of R-120, R-211, R-236 and R-253, of R-212 the patterns inside a variant's pattern and the matching through a pointer, and of R-046 their coverage, R-258 (`!`, `?` and `Result`), R-154 (but its fuzz gate), R-175, R-195, R-197, R-200 (but the per-thread split), R-209 (with `io.Writer`'s `write` and the `format` of the integers, `f32`, `f64`, `b8`, `b1`, `char` and `String`), R-208 (the `#secret` tag and its `<redacted>` in `std/text`), R-116 (the shifts), R-121 (the run time `shift` check), R-294 (the `none` rows), R-045 (vector shifts), R-221 (rest but `asm`), R-225, R-229, R-238 (rest), R-240 (but stores through `*mut`), R-243 to R-246, R-248, R-251, R-255, R-198 (the header block, expansions), R-210 (the ahead form), R-256 (but shape requirements), R-260, R-267 (`quote` in code, macros that run code), R-272 (`nya query expand`, hover), R-274, R-345, R-275 (`unroll for`), R-277 (`T[]`, `T[_]`, `std/list`), R-280 (the hooks), R-281, R-021 (rest), R-286, R-291, R-292, R-306, R-307, R-310, R-311, R-312, R-324, R-336 (the trust section), R-340 (rest but `holes`, `tests` and `data`), R-341 (but the counts of holes and allowlists, P7), R-351 (attached `nya check`), R-391, R-247 (the `meta` primitives declared in `std/meta` but `meta.same` and `meta.address_order`), R-370, R-268 (rest but `?` in a block operand), R-271 (rest), R-401 (the `integer_literal` and `float_literal` items, and the interpreted differential of every mirror), R-279 (`requires`), R-033 (shape membership), R-019 (registered callbacks), R-353 (`nya mcp` stdio only) | the port probe of `random.Nyangine`, R-191; the shifts joining P3's edge-value corpus of the interpreter versus LLVM `-O0` differential, every shift over each left edge value and every count below and at the width, `<<` with set high bits among them, R-042, R-116; message sequence test, compile time fuzzing, which also generates type constructor calls over float, string and slice arguments and checks their identity after the metamorphic declaration shuffle and after an incremental edit elsewhere, constant serializer fuzz, a simulated git remote serving tags, commits and failures by seed, and repositories breaking each file name rule of R-306, moving tags, diamonds and each clone-time code execution shape of R-292; the macro host process of R-081; language server latency in the simulated session suite, R-312; the `memo_identity` fuzz target, R-071; the `canonical_encoding` property test over values in `meta.arena()`, R-289; fixtures for each interning error of R-290; a budget fixture failing at the same constant cold, warm and in `nya lsp`, R-080; dead-branch fixtures with a Windows-only `requires`, R-197; `nya check +all_targets` over `examples/`, R-081; fixtures for a cycle through a constructed tagged scope, the stale tagged-set error and a frame size check alike in the server and the build, R-160, R-175, R-260; the simulated build adding a generated import from a late file; `benches/language_server_edit` with a `build.nl` subscribed to every declaration; `macro_native` with random helper edits and over hot ordinary compile time functions, R-274; a native macro that traps and one that loops; completion inside a macro operand in the LSP session simulation, R-255; `skills/nya/SKILL.md` with its command table generated from the CLI's command table and checked in CI, printed by `nya version +skill` | the message sequence is identical across 100 schedule seeds; a module test finds `Option._?` and `Result._!` inlined into their callers at `-O2`, their instances emitted `linkonce_odr`, R-069; the reference mode traps on the fixtures of `tests/semantics/` over an arena, a step across its pushes, an access past its `reset` and a read of a `push_uninitialized` slot, which `debug` reads as `0xaa`, R-327 to R-329, R-349; one real nyangine file's pure leaf, the generator core of `math/math_random.c`, its state step and integer draws, ported by R-190's table as `std/random`'s `random.Nyangine`, gives its C twin's output for 100 seeds, and so does the probe of an arena and a pool, R-191; type identity is unchanged by the shuffle and the edit on 10k seeds, and polymorphic recursion gives the golden depth error, R-311; two distinct types of one layout attaching different `hash` functions give different map layouts per seed, and the interpreter and LLVM agree over generated generic code, R-085; `io.println` given an `f"..."` prints each scalar's form with no options, R-209; `build.nl` fixtures give the same results in `nya build` and `nya lsp`; every R-306 violation a seeded remote serves is refused with an error naming the file; fixtures pass for a diamond agreed, one the root overrides, one in error and a package import without `@`, R-291; a remote moving a tag changes no build whose submodule is in place, and the build of a fresh clone fails naming both commits, R-286; each CVE shape is refused with a diagnostic and runs nothing; an embed escape through `..` and through a symlink fails, an ungranted vendored native macro runs interpreted and gives the same tree, and an ungranted `Builder` run request from a package fails, R-105, R-274, R-307; a crashing native macro in `nya lsp` gives a diagnostic and the server answers on; completion and hover p99 under 50 ms and open-file diagnostics p99 under 50 ms after a body edit and 200 ms after a summary change on the 1M corpus, R-312; memo on, off and randomly evicted give equal identities, constants and diagnostics on 10k seeds; the late generated import leaves its file pending, never hung, under 100 schedule seeds; a body edit in the subscribed `benches/language_server_edit` stays under 50 ms; a trapping and a looping native macro each give a diagnostic and the server stays up; every `examples/` target pair passes `nya check +all_targets`; a warm `nya check` after a body edit finishes under 200 ms on the reference machine, R-351; query counters show that adding a tagged function reruns no signature query, R-175; every command in the skill runs in CI against an example, R-324; the summary's trust section counts `limit none`, clauses off, grants and C imports, and flags a rise, R-341; a `#pure` function two calls from a context write fails naming the path, and one filling a local `DynamicArray` passes, R-391; `hello` compiles through a `build.nl` to an object for the three `none` target rows, R-008, R-288, R-294 | the loop breaks "the editor computes what the build computes", R-081 |
 | P6 | unions, patterns, absence, return-type overloads | R-034 (rest), R-160 (a declaration's signature, and `meta.pointer` over its unbound variables, which R-217 asks), R-330 (tuples), R-186 (return types), R-258 (rest), R-268 (`?` in a block operand), R-282 (return types), R-408 (the text writer, for `build.write_data`, over the types up to here), R-177 (a writer's refusal of a secret, over the types up to here), R-037, R-046 (rest), R-060 (a tuple that holds it), R-230 (the tuple binding), R-276 (the coverage check), R-061, R-064, R-210 (`const _`), R-087, R-120 (rest), R-143, R-193 (part), R-194 (part), R-211 (rest), R-212 (rest), R-213 to R-215, R-217 (part), R-218, R-219, R-223, R-256 (shape requirements), R-086 (enums), R-373, R-226 (`Hashable`, `Equatable`, `hash.of`), R-231 (part), R-056 (a failure dropped with `_ =`), R-107 (`text.cut`), R-108 (`Hashable`), R-110 (`String.hash` and the induced `==`), R-236 (rest), R-237 (but `Sendable`, `Parseable`, `Serializable` for reading, `Semigroup`, `Monoid` and the coinductive clause), R-030 (`Equatable`, `Hashable`), R-239, R-253 (rest but the trace, P10), R-121 (the `checks = .off` table), R-277 (the uninitialized trap, the index check under `checks = .off`), R-348, R-279 (tuples and anonymous structs), R-313 (untyped literals), R-275 (the `defer` of `for`, and `unroll for` ending its walk), R-390 (when a `defer` counts as live) | exhaustiveness differential against a brute-force enumerator, generated generic switches included, return-type overload fuzzer, a property test over `std` that `a == b` implies equal hashes for every induced and attached pair | `examples/algebraic/`, overview's part through P6, type checks with 0 diagnostics; Lippert's 3-SAT program in nya is the postponed-argument error and a generated nest of 30 literals checks in linear time by the query counters, R-313; a member writing through `*mut` fails to meet a reading requirement, and operator resolution on concrete types never iterates every shape by the counters, R-223; a switch over 30 boolean columns finishes inside the coverage budget, R-046; the hash property holds; a test of the backend finds no `noalias` or `nocapture` attribute on a nya function in any emitted module, R-087; `let start: Transform = origin();` resolves and `let start := origin();` errors; the port probe of a nyangine file with tagged unions matches its C twin for 100 seeds; a program built with checks on and off gives equal output on inputs that pass every check, and no emitted module holds an `llvm.assume` from a clause, R-121; `benches/compile_body` reports `for` with the `defer` of R-194 beside P1b's number, and P2's body check budget holds with it; the backend attribute test of R-348 passes on every module the examples hand to LLVM, at every level, before any pass; a `build.nl` fixture's `build.write_data` gives the same `.ns` bytes, checksum included, in two builds and at 1 and 8 threads, R-408 | inferred error unions over recursion need fixed points |
 | P7 | the language's own test, simulation and check libraries, and the basic-CLI `std` | R-001 (rest, `test +affected`, `watch +test`), R-032 and R-045 (the run time lane a vector trap names), R-018 (`nya test +affected`'s mark, `#program.Startup`, invariant and check failures naming their revision), R-017 (the instrumentation in the cache key), R-009, R-130, R-132 to R-135, R-140 (`nya explain`'s texts), R-138, R-166 to R-168, R-178 (part), R-420 to R-429 (but what R-178's P10 part gives), R-317 (part: the streams `io.output` and `io.input`, output that a trap or an exit never loses, the short-write loop of `io.println` and `io.print` and their own exits 141 and 74), R-204, R-206, R-207, R-216, R-341 (the counts of holes and allowlists), R-193 (a `std` map's entries, the trap of a full allocator and `std/check`'s `allocations_forbidden`), R-194 (maps and sets), R-217 (`counts` and `group`), R-231 (`retain` on a map and a set), R-277 (`_` as an index), R-224, R-228, R-233, R-234, R-259, R-264, R-265 (but the level and the logger across threads, P9), R-432 (but the list across threads, P9, and in the crash report, P10), R-319 to R-322, R-334, R-338, R-340 (`holes`, `tests`), R-351 (`+affected`), R-240 (clauses on stores through `*mut`, rejection only on clauses a draw meets directly), R-121 (`assert`, `meta.check`, the trap kinds the earlier rows leave and the handler's API), R-188 (trap kind `memory` from AddressSanitizer), R-375 to R-377, R-226 (rest), R-237 (`Parseable`, `Semigroup`, `Monoid`), R-392, R-400, R-371, R-372, R-019 (comparators) | `nya test` and `nya fuzz` on `std` itself; `std/fuzz` over SanitizerCoverage, with `testing.Source` behind every generator; one conformance suite per effect table, run against the real and the simulated table; `std/cli`, `std/error`, `std/io`, `std/file`, `std/process`, `std/text`, `std/list`, `std/map`, `std/set`, `std/slice`, `std/math`, `std/random`, `std/time`, `std/geometry`, `std/parse` and `std/persistent`, single-threaded, tested through `testing.main` | every `std` module tests itself under `nya test`; the summary's trust section counts holes and allowlists and flags a rise, R-341; a simulated-platform program replays a seed byte for byte; a planted bug behind a 32-bit magic comparison is found by `nya fuzz` within 10^7 executions on one core; a failing property shrinks to its known minimum; the mailbox model runs coverage guided under `nya fuzz`; a function breaking its result entry on one return path of five traps on that path, the function named, R-319; `testing.contract` finds a planted off-by-one in a `std` function with a result entry within the CI seed budget and shrinks it to a case meeting every entry clause, R-320; R-321 names, for each trusted part, the test or oracle that watches it or none; the conformance suites of `context.files`, `context.clock` and `context.threads` pass on `linux`, real and simulated, each divergence fixed or listed as a model limit, R-322; a write through a stored `*mut` breaking a clause is reported by `sim.run` at the next step, and a property test pushing past capacity reports a finding, not a rejection, R-240; a test file with one failing `assert` among ten reports one failure and nine passes, a trapping property shrinks in one process, and a `fault` restarts the child and the run goes on, R-334; a property or fuzz failure and a failing test's event each carry a `repro` command and an `artifact` path, R-338; `nya test +affected` runs only the tests the edit reaches, and `nya watch +test` reruns them on save, R-351; a CLI tool over `std/cli`, `std/file` and `std/io` run through `testing.main` exits 0 and 64 on a usage error with the closest flag from inside `cli.parse`, R-178 (part); `io.println` over the simulated file system finishes a short write and exits 141 on a broken pipe and 74 on another failed write, R-317; `std/persistent`'s containers pass their model properties with every older version unchanged, and `benches/persistent` reports each against its model, R-392 | the hooks of R-259 leak compiler knowledge into `std` |
 | P8 | linking, C libraries, every target, bare metal, JIT, runners | R-021 (a project's own scope under the name of a binding or of `engine`, refused where nothing imports either), R-011 to R-013, R-042 (`wasm64-web`), R-080 (other targets' sizes), R-018 (the restart on `none` and `wasm64-web`, `.nc` and `.ns` clauses), R-017 (the target in the cache key), R-058, R-086 (constants and `@c_layout` structs), R-154 (its fuzz gate), R-177, R-408 (rest), R-409 to R-411, R-430, R-431, R-412 (but its release tracking, crash report and `exit_code`), R-007 (`.nc` and `.ns` files), R-237 (`Serializable` for reading), R-180 to R-182, R-201, R-227, R-241, R-221 (rest), R-285, R-287, R-288, R-300 to R-302, R-304, R-403 to R-405, R-407, R-057 (rest), R-305, R-308, R-317 (rest: the signal disposition, `io.eprint` and `io.eprintln` among it), R-178 (part: the quiet exit 141 on a closed output pipe, over R-317), R-019 (the `c_fn` trampoline), R-340 (`data`), R-353 (the named pipe and the Android port, on their runners) | the capability table generated from `std/capability`, R-308, every example through each runner, a refused spawn of a runner among them, R-287, cross-target differential with a float corpus of NaN-producing and denormal inputs under `qemu-user` on all three architectures, R-042, `tests/c_abi/` under every runner, `tests/bind/` checking each `.ni` against `clang -fsyntax-only` with a `_Static_assert` of every `offsetof`, `apksigner verify` from pinned build-tools as a CI-only oracle, containers of the oldest and newest supported distribution, the effect tables' conformance suites under each runner; `benches/serde`, R-409; the `nc_expression` fuzz target, R-411; `ns_parse` and `nc_parse` over mutated files and `plain_read` over mutated messages under `nya fuzz`; the simulated writer of R-412 | examples build for every target and run through each runner available, `qemu-user`, `qemu-system`, Wine, `adb` and a headless browser, with `nya watch` restarting on `none` and web and patching elsewhere, and on `wasm64-web` in both Chromium and Firefox; a `none` kernel, built in `debug` and `release` for all three architectures, boots under `qemu-system`; a link of every example lists no undefined builtin; a program calls SDL3 through `scope "sdl"` with nothing but its grant in `build.nl`, R-130, a project holding its own `sdl.nl` at its root fails with the error naming both places, imported or not, R-021, and one compiles a C library of its own from source, R-013; every shipped library's test program links and runs on each target its row names, and every archive rebuilds to the recorded hash, R-403, R-404; `nya` runs with no system `cc` on the machine; a windowed program linked against the glibc stubs runs on both distribution containers; an `.apk` built on a Linux host with no Android SDK installs and starts on an emulator and passes `apksigner verify`; a Windows build in a 300-character directory succeeds; the same seed gives the same state hash on `x86_64`, `aarch64` and `riscv64` under `qemu-user` and on `wasm64-web`; a linked executable is byte-identical across 1 and 8 threads; a Linux program becomes a dynamic ELF exactly when it first reaches a function of a shipped library without a musl archive or names a library through `build.link_optional`, R-011; a stand-in shared library that `build.nl` names as optional lies beside the executable, loads when present and is reported absent when removed, R-233, R-405; `wasm64-web`'s speed against the native build on `benches/runtime_release` and the browsers that load it are recorded as a dated measurement; an SDL audio callback registered inside a simulated block reads the simulated clock; a thread C created exits 10k times without growing memory; `#traps(.stack)` and `#traps(.fault)` tests pass on Linux, Windows and Android; a trap on a worker thread prints its report on the terminal and exits 101, and a program's own `@crash_handler` runs in the default's place, R-121; `curl` finds the system's certificates and refuses without them, R-407; capability-dependent tests are skipped only where the table says so, the skip printed; the conformance suites of R-322 pass on `windows` and `android` under their runners; R-390's tail cycle runs on every target, `wasm64-web` in both browsers; P7's CLI tool over `std/cli`, `std/file` and `std/io` exits 141 quietly on a closed output pipe, R-178, R-317; every generated value of 10k seeds reads back equal from both forms of `.ns`, `nya fuzz` over a struct of predicated fields filled by `std/config` never traps, R-154, no mutated `.ns` or `.nc` file or plain message traps, a plain message that reads writes back as the same bytes, R-431, `nc_expression` finds no difference on 10k seeds, and a watched `.nc` file holds R-412's two properties under 100 seeds of torn and failing writes | lld and clang make `nya` slower to build and audit |
@@ -684,8 +684,9 @@ reported per phase, may not fall. Wall-time clauses run in `cargo xtask ci full`
 budget is also reported per IR instruction, with IR instructions per source line for the generated corpus and every
 ported file, the generator's statement mix fitted to the ported files at each gate from P3. From P3 on, every exit gate
 also ports one real nyangine file by the table of R-190, a port probe, and matches it to its C twin for 100 seeds,
-R-191: P3 an arena and a pool, P5 a pure leaf, P6 a file with tagged unions, P9 the job system, and the phases between
-them a file of what they add. So the first contact of real C with the language is P3, not P11.
+R-191: P3 a small file of its mathematics, P5 a pure leaf and an arena and a pool, P6 a file with tagged unions, P9 the
+job system, and the phases between them a file of what they add. So the first contact of real C with the language is P3,
+not P11.
 
 Every compiler requirement has a phase, and none waits past v1. The libraries of R-172 to R-174, R-176 and R-379 are
 `std`, written in nya once the compiler they need exists, and have no phase; `std/cli`, R-178, and the basic-CLI modules
@@ -1078,8 +1079,8 @@ never as printed text, and the oracle compares file by file, so several ports ru
 
 The oracle runs from P3, where the interpreter already runs code, not from P11: each probe compares through the
 interpreter before LLVM runs it. The probes are one real nyangine file per phase gate from P3 on, ported by the table of
-R-190: P3 a data-heavy one, an arena and a pool, P5 a pure leaf, the generator core of `math/math_random.c`, P6 one with
-tagged unions, P9 the job system. Each matches its C twin for 100 seeds.
+R-190: P3 a small one of its mathematics, P5 a pure leaf, the generator core of `math/math_random.c`, and a data-heavy
+one, an arena and a pool, P6 one with tagged unions, P9 the job system. Each matches its C twin for 100 seeds.
 
 The C nyangine draws from its own generator and iterates its maps in its own order, while nya's `std/random` defaults to
 ChaCha8Rand and its `Map` keeps insertion order. So from P5, where both land, every oracle run whose module draws does
@@ -1213,6 +1214,8 @@ Open:
   (design repo: `experiments/mini-a/`, `experiments/mini-b/`).
 - `nya develop corpus -lines N -seed S`, hidden, writes a generated corpus to `out/corpus/`: the units `unit_<n>.nl`,
   each a generated program, and the root `main.nl`, which imports every unit and calls its `main`, N lines in all.
+- `nya develop cc <arguments>`, hidden, runs the clang that `nya` links over its arguments, so the port oracle builds
+  the C twin with nya's own compiler, R-191.
 - `benches/compile_frontend.rs` reports lexing, parsing, interning and the fold as separate stages, in lines per second
   beside the instruction counts; a `divan` bench parses one corpus at 1 and 8 threads through `jobs::map`, and `cargo
   xtask ci full` gates the ratio as `speedup_8`, a wall-time clause.
@@ -2748,10 +2751,10 @@ Requirement ids point to where the rule lives now.
 - 2026-12-20, project and ecosystem research: the agent proposed each item in
   `notes/2026-12-20-project-ecosystem-risks/RESEARCH.md`, its decisions and its niche cases, and the designer adopted
   them all; decisions 16 and 17 by choosing the research's version over R-286's earlier text.
-  1. Port probes: from P1b every phase gate ports one real nyangine file by R-190's table and matches its C twin for
-     100 seeds, P1b a pure leaf, P3 an arena and a pool, P6 tagged unions, P9 the job system, R-191, Plan. Reverses
-     the first contact of real C at P11. Rejected: waiting for P11 (the port would find missing forms after ten phases
-     built without them).
+  1. Port probes: from P1b every phase gate ports one real nyangine file by R-190's table and matches its C twin for 100
+     seeds, P1b a pure leaf, P3 an arena and a pool, since 2026-12-25 a file of its mathematics at P3 and the arena and
+     the pool at P5, P6 tagged unions, P9 the job system, R-191, Plan. Reverses the first contact of real C at P11.
+     Rejected: waiting for P11 (the port would find missing forms after ten phases built without them).
   2. The oracle of `engine/oracle/` moves from P11 to P3 and runs probes through the interpreter before LLVM, Plan.
      Reverses the oracle as a P11 harness item. Rejected: an oracle only once LLVM runs everything.
   3. The oracle pins the C nyangine commit each file was ported from, in `engine/oracle/pins.nc`, built in a
@@ -3123,9 +3126,10 @@ Requirement ids point to where the rule lives now.
   27. Hot reload per target, matching R-287: ORC patching on every os but `none` and `web`; there `nya watch`
       rebuilds and restarts carrying the context, and on web the restart may reinstantiate the module, R-018,
       R-287. Reverses nothing. Rejected: patching wasm in place (no browser allows it).
-  28. The LLVM lowering emits only FastISel-friendly IR, counts fallbacks as bugs, and turns GlobalISel off in
-      `debug` on every architecture, SelectionDAG on `riscv64`, which has no FastISel, R-294. Reverses GlobalISel on
-      `aarch64` and `riscv64`. Rejected: GlobalISel (2.7 times slower than FastISel in cheap mode).
+  28. The LLVM lowering emits only FastISel-friendly IR, counts fallbacks as bugs, and turns GlobalISel off in `debug`
+      on every architecture, SelectionDAG on `riscv64`, which has no FastISel, R-294. Since 2026-12-25: the shapes of
+      COMPILER_SPEC's lists are counted apart, tools and gates. Reverses GlobalISel on `aarch64` and `riscv64`.
+      Rejected: GlobalISel (2.7 times slower than FastISel in cheap mode).
   29. If the P4 cold gate fails, TPDE's LLVM-IR backend replaces LLVM `-O0` for `debug` on `x86_64` and `aarch64` behind
       `function_code`, decided now, R-294, R-014, R-069. Reverses "a dated decision raises the gate" as the only answer.
       Rejected: Cranelift or a hand-written backend (a second lowering), deciding at P4. Since 2026-12-24: TPDE compiles
@@ -4396,25 +4400,25 @@ Requirement ids point to where the rule lives now.
   them, which the decision did not ask).
 - 2026-12-22, the golden document, by the designer: one document, `tests/golden/language.md`, holds every feature and
   use case of nya as a golden case, 2736 cases over LANGUAGE_SPEC's 32 sections in its order, and golden-tests the
-  compiler. Its format: a `##` heading per section and a `###` heading per case, at most one plain sentence under it;
-  a metadata line `<!-- case: <id> | requires: R-001, R-002 | phase: P1a | kind: run -->`, the id unique and snake
-  case, the phase the latest Phases-table row among the requirements, the kind `run`, `check`, `error`, `build` or
-  `command`; source blocks fenced `nya`, `nc` or `c` with `path=` under the project; one `expected` block with
-  `command: nya <args>`, `exit:`, and sections `stdout:`, `stderr:` and `artifacts:` of `| ` lines and `diagnostics:`
-  of `- <severity> [<code>] [<file>:<line>:<column>] [<message>]` lines. An empty section means no output, a section
-  left out is not compared, and a diagnostic compares only the parts it names, its code only where the specs fix it.
-  Its runner, `tests/golden.rs`, a target of the full tier since a run case spawns `NYA_BIN`, parses the document,
-  failing on a malformed line by its number, and runs each case whose phase is at or before `TODO.md`'s: `run` as
-  `$NYA_BIN run main.nl -format json` in `target/tmp/golden/<case>`, `check` and `error` as `nya check main.nl -format
-  json`, `build` as its command line or `nya build main.nl` with `-format json`, and `command` as written, `-format
-  json` added when it lists diagnostics, each through `cli::run` on the simulated platform with std from `NYA_STD`;
-  under `-format json` stdout and stderr are the `output` events with nya's own standard error, and the diagnostics
-  the `diagnostic` events. Cases of later phases are counted, never run. Each phase's gate requires every case of that
-  phase to pass, Development; the test is listed under R-145, the golden runner, at P0. The clauses the cases found
-  open are TODO.md's Questions. Rejected: one golden file per case (the document reads as the language's whole
-  behaviour in one place, and one file keeps ids and order checked together), comparing nya's short rendering of
-  diagnostics (its text is R-140's, not fixed per case), and running later phases' cases expected to fail (a gate
-  would then need a failure list beside the document).
+  compiler. Its format: a `##` heading per section and a `###` heading per case, at most one plain sentence under it; a
+  metadata line `<!-- case: <id> | requires: R-001, R-002 | phase: P1a | kind: run -->`, the id unique and snake case,
+  the phase the latest Phases-table row among the requirements, the kind `run`, `check`, `error`, `build` or `command`;
+  source blocks fenced `nya`, `nc` or `c` with `path=` under the project; one `expected` block with `command: nya
+  <args>`, `exit:`, and sections `stdout:`, `stderr:` and `artifacts:` of `| ` lines and `diagnostics:` of `- <severity>
+  [<code>] [<file>:<line>:<column>] [<message>]` lines. An empty section means no output, a section left out is not
+  compared, and a diagnostic compares only the parts it names, its code only where the specs fix it. Its runner,
+  `tests/golden.rs`, a target of the full tier since a run case spawns `NYA_BIN`, parses the document, failing on a
+  malformed line by its number, and runs each case whose phase is at or before `TODO.md`'s: `run` as `$NYA_BIN run
+  main.nl -format json` in `target/tmp/golden/<case>`, `check` and `error` as `nya check main.nl -format json`, `build`
+  as its command line or `nya build main.nl` with `-format json`, and `command` as written, `-format json` added when it
+  lists diagnostics, each through `cli::run` on the simulated platform with std from `NYA_STD`; under `-format json`
+  stdout and stderr are the `output` events with nya's own standard error, and the diagnostics the `diagnostic` events.
+  Cases of later phases are counted, never run. Each phase's gate requires every case of that phase to pass,
+  Development; the test is listed under R-145, the golden runner, at P0. The clauses the cases found open were questions
+  of `TODO.md`, decided since. Rejected: one golden file per case (the document reads as the language's whole behaviour
+  in one place, and one file keeps ids and order checked together), comparing nya's short rendering of diagnostics (its
+  text is R-140's, not fixed per case), and running later phases' cases expected to fail (a gate would then need a
+  failure list beside the document).
 
 - 2026-12-22, P1a's gate for declarations, control and integer conversions, decided by the agent under the principles
   of the P1a row, the designer's `T.(x)` decision of the same day, R-044, R-198, R-210, R-221 and R-267. P1a's "R-044
@@ -4835,15 +4839,15 @@ Requirement ids point to where the rule lives now.
   edge value and every count below and at the width. Rejected: shifts declared per left and right type pair until P5,
   a temporary for a test's sake.
 
-- 2026-12-22, the generated programs of P3's gate, decided by the agent, under the principles of R-042 and
-  Development's gate-test rules: the 10k generated programs of the differential come from
-  `fuzz::executors::program_generated(seed)`, a source, its calls and what it covers, each operator, conversion,
-  vector type and edge value by name, and the gate test runs and compares them itself and asserts that the 10k seeds
-  together cover every one the edge-value corpus names, so a generator of trivial programs fails it. R-289's property
-  test and R-290's fuzz target read the compiler's own constants, through `nya check -compiler_dump constant`, on the
-  compile time execution branch, one gate test per clause. The edge-value corpus's memory programs run over locals;
-  the `push_uninitialized` slots join them once `std/arena`'s P3 shape is decided, TODO.md, Questions. Since 2026-12-24:
-  `std/arena`'s first part and these slots are P5's, plan and gates, five answers.
+- 2026-12-22, the generated programs of P3's gate, decided by the agent, under the principles of R-042 and Development's
+  gate-test rules: the 10k generated programs of the differential come from `fuzz::executors::program_generated(seed)`,
+  a source, its calls and what it covers, each operator, conversion, vector type and edge value by name, and the gate
+  test runs and compares them itself and asserts that the 10k seeds together cover every one the edge-value corpus
+  names, so a generator of trivial programs fails it. R-289's property test and R-290's fuzz target read the compiler's
+  own constants, through `nya check -compiler_dump constant`, on the compile time execution branch, one gate test per
+  clause. The edge-value corpus's memory programs run over locals; the `push_uninitialized` slots join them once
+  `std/arena`'s P3 shape is decided. Since 2026-12-24: `std/arena`'s first part and these slots are P5's, plan and
+  gates, five answers.
 
 - 2026-12-22, P3's trace names, decided by the agent under the principles of R-378, R-347, R-390 and COMPILER_SPEC,
   Tracing and The interpreter: the interpreter counts the deepest its frame stack grew as `interpret.frames_peak`, and
@@ -4881,21 +4885,21 @@ Requirement ids point to where the rule lives now.
   architecture alone (clang's own support is what R-303 names), a second planted-bug enum per target.
 
 - 2026-12-22, P3's requirements split by the phase landing what their clauses need, decided by the agent under the
-  principles of Development, a gate checking exactly the clauses its phase closes, and of the P1a entry splitting
-  R-198, R-210 and R-221 the same way: R-032's checked math, `math.add_checked` and its kin returning `Result` and
-  propagating with `!`, closes at P6 with R-035, R-036 and R-253; the lane a vector trap names at run time, R-032 and
-  R-045, at P7, where a `@crash_handler` can print `meta.Trap`'s message and exit, R-224, R-121's default line keeping
-  its one format, the compile time diagnostic naming the lane at P3; R-042's `wasm64-web` code without relaxed SIMD at
-  P8 with R-285; R-080's sizes of a target other than the host at P8 with R-012's `-target`, the compile time
-  `type_info` golden of every target staying P3's through `fuzz::differential::constant_interpret`; R-102's `$T`
-  arguments, R-117's generic fills, R-232's `build.target` and `cpu.has`, R-263's `$` arguments and R-290's `type`
-  handles in a constant at P5 with R-053, R-197, R-200 and R-071; R-330's tuples at P6 with R-213 and its anonymous
-  unions with `error.Trace` at P10 with R-242; the oracle of `engine/oracle/`, which the designer moved from P11 into
-  P3's harness column, names R-191's runner and the arena and pool probe in P3's row. Each later part's gate test is
-  listed at its phase, the vector shifts of R-045's P3 tests among them, which moved into two P5 tests with the
-  vector shifts entry, a lane's division by zero now the P3 trap. Phases. Rejected: the R-ids whole at P3 (the gate
-  could not pass before P10), the features they need pulled into P3 (a reorder of five phases), tests of later clauses
-  left unlisted (an untraced test). Since 2026-12-23: R-035, R-036 and what they need of R-253 close at P5, what moves
+  principles of Development, a gate checking exactly the clauses its phase closes, and of the P1a entry splitting R-198,
+  R-210 and R-221 the same way: R-032's checked math, `math.add_checked` and its kin returning `Result` and propagating
+  with `!`, closes at P6 with R-035, R-036 and R-253; the lane a vector trap names at run time, R-032 and R-045, at P7,
+  where a `@crash_handler` can print `meta.Trap`'s message and exit, R-224, R-121's default line keeping its one format,
+  the compile time diagnostic naming the lane at P3; R-042's `wasm64-web` code without relaxed SIMD at P8 with R-285;
+  R-080's sizes of a target other than the host at P8 with R-012's `-target`, the compile time `type_info` golden of
+  every target staying P3's through `fuzz::differential::constant_interpret`; R-102's `$T` arguments, R-117's generic
+  fills, R-232's `build.target` and `cpu.has`, R-263's `$` arguments and R-290's `type` handles in a constant at P5 with
+  R-053, R-197, R-200 and R-071; R-330's tuples at P6 with R-213 and its anonymous unions with `error.Trace` at P10 with
+  R-242; the oracle of `engine/oracle/`, which the designer moved from P11 into P3's harness column, names R-191's
+  runner and the arena and pool probe in P3's row, the probe at P5 since 2026-12-25. Each later part's gate test is
+  listed at its phase, the vector shifts of R-045's P3 tests among them, which moved into two P5 tests with the vector
+  shifts entry, a lane's division by zero now the P3 trap. Phases. Rejected: the R-ids whole at P3 (the gate could not
+  pass before P10), the features they need pulled into P3 (a reorder of five phases), tests of later clauses left
+  unlisted (an untraced test). Since 2026-12-23: R-035, R-036 and what they need of R-253 close at P5, what moves
   between P5 and P6. Since 2026-12-24: checked math closes at P5 with them, plan and gates, five answers.
 
 - 2026-12-22, `io.print_line`'s write failures, by the designer: all of them land at P7 with R-178's exit codes, E1,
@@ -5535,40 +5539,40 @@ Requirement ids point to where the rule lives now.
   scratch's two vectors, its two data words being either its children or a `[start, end)` range of `extra`, 0 an absent
   child at a fixed slot. Fixity follows R-257's list as written, `[ ( ,` on an operator's left and `] ) , ;` on its
   right, and the file's two ends, where no character stands to touch; so `{-x}` is an infix `-` without a left operand,
-  `N0003`, while whether `{`, `;` and `}` join the list waits for the designer under TODO.md, Questions. R-270 shows the
-  leading word only by example, which waits for the designer under TODO.md, Questions; meanwhile the parser reads one as
-  a name where a statement or an operand starts that a spaced operand or a `{` follows, the narrowest reading under
-  which the specs' own forms parse, `retry 3 { send() }` and R-121's `assert condition;`, a form without a block, so
-  `retry(3)` and `x - 1` open none. Inside a form, a name standing where an operator would, followed by an operand, is
-  the next word, so `while count < limit {` reads `limit` as a variable and `while x > 0 limit iterations 8 {` as a
-  word, as R-270 says; a form's operand touching the operand before it, `f a'c'`, is `N0003`, since spacing it would
-  make the first a word. A parenthesised group holding only holes `_`, `{_}`, operator symbols and reserved words is an
-  operator name. Recovery: a missing `;` is `N0003`, unexpected token, with a `;` inserted after the previous token, and
-  when the next token is on the same line the rest of the statement is skipped as one error node, up to its `;` or the
-  first token of a later line outside brackets, so the next line's statement survives; a list skips to its next `,` or
-  its closer, an empty item between commas or before the first is `N0003`, a `switch` skips to its next `case`, a stray
-  `}` or `;` is one error node; a function's `requires` after its `limit` ends its clauses, R-067 putting `limit` after
-  `requires`, and is `N0003` there; a lexer error token is `N0005`, invalid token, and no `N0003` is reported at a
-  position already reported or next to an error token. Nesting: a level is an operand that holds others, `(`, `[a] {`,
-  `{`, `.{`, `fn`, `mut`, `$`, a form and the like, and each suffix, a call, an index, a member or a literal after its
-  type, so 256 levels of each shape parse and the 257th is one `N0004` per file, the innermost operand with the rest of
-  its group up to the group's closer or a `;` one error node; the tree's walk takes one step per node, never needing a
-  depth bound. A missing scope line is one `N0001` even when only its `;` is missing, and a scope line below the file's
-  start, which that `N0001` reports, parses as a scope line with no further diagnostic; the fix moves it up, with the
-  `@single` and `@override_syntax` marks after it and its line when nothing else stands there, so the fixed file has no
-  `N0001`, R-141, and inserting `scope <stem>;` is only suggested while a `scope name` the move cannot take stands
-  below. Of R-238's first-line rules the parser reports, beside a missing scope line, `///` comments above it, `N0006`,
-  one per file, whose fixes turn each into `//!`; a file without its scope line gets `N0001` alone. A stated name other
-  than the file's stem stays R-246's `std/check` check, R-238, at P5. `nya check` parses the file on the executor and
-  reports the tree's diagnostics; `-compiler_dump syntax` writes one event per node but the root, `-compiler_dump
-  format` lays the file out as `nya format` would, writing nothing, one event per line, and none for a file the
-  formatter refuses. The arrays start at 3/5 of a node and of an `extra` word per token, measured 2026-12-22 at 0.51 and
-  0.49 over LANGUAGE_SPEC's examples and 0.60 and 0.59 over the property tests' generated programs. The `parse` fuzz
-  target calls `frontend::format::parse_target`, which checks the lossless print, and that every input formats and
-  formats again to itself. Rejected: a precedence-resolved tree (R-269 resolves chains in the checker), a parse that
-  stops at the first error, a missing `;` that skips to the next `;` (one forgotten `;` would swallow the next
-  statement), a depth counted per recursion frame (a block level cost two, so 128 blocks failed), and a node's end
-  derived from its last child, as Zig's AST does (an error node and a node's own `)`, `}` and `;` lie past it).
+  `N0003`, since 2026-12-25 `{`, `;` and `}` are in the list and it is a prefix `-`. R-270 showed the leading word only
+  by example; the parser reads one, as R-270 says since 2026-12-25, as a name where a statement or an operand starts
+  that a spaced operand or a `{` follows, the narrowest reading under which the specs' own forms parse, `retry 3 {
+  send() }` and R-121's `assert condition;`, a form without a block, so `retry(3)` and `x - 1` open none. Inside a form,
+  a name standing where an operator would, followed by an operand, is the next word, so `while count < limit {` reads
+  `limit` as a variable and `while x > 0 limit iterations 8 {` as a word, as R-270 says; a form's operand touching the
+  operand before it, `f a'c'`, is `N0003`, since spacing it would make the first a word. A parenthesised group holding
+  only holes `_`, `{_}`, operator symbols and reserved words is an operator name. Recovery: a missing `;` is `N0003`,
+  unexpected token, with a `;` inserted after the previous token, and when the next token is on the same line the rest
+  of the statement is skipped as one error node, up to its `;` or the first token of a later line outside brackets, so
+  the next line's statement survives; a list skips to its next `,` or its closer, an empty item between commas or before
+  the first is `N0003`, a `switch` skips to its next `case`, a stray `}` or `;` is one error node; a function's
+  `requires` after its `limit` ends its clauses, R-067 putting `limit` after `requires`, and is `N0003` there; a lexer
+  error token is `N0005`, invalid token, and no `N0003` is reported at a position already reported or next to an error
+  token. Nesting: a level is an operand that holds others, `(`, `[a] {`, `{`, `.{`, `fn`, `mut`, `$`, a form and the
+  like, and each suffix, a call, an index, a member or a literal after its type, so 256 levels of each shape parse and
+  the 257th is one `N0004` per file, the innermost operand with the rest of its group up to the group's closer or a `;`
+  one error node; the tree's walk takes one step per node, never needing a depth bound. A missing scope line is one
+  `N0001` even when only its `;` is missing, and a scope line below the file's start, which that `N0001` reports, parses
+  as a scope line with no further diagnostic; the fix moves it up, with the `@single` and `@override_syntax` marks after
+  it and its line when nothing else stands there, so the fixed file has no `N0001`, R-141, and inserting `scope <stem>;`
+  is only suggested while a `scope name` the move cannot take stands below. Of R-238's first-line rules the parser
+  reports, beside a missing scope line, `///` comments above it, `N0006`, one per file, whose fixes turn each into
+  `//!`; a file without its scope line gets `N0001` alone. A stated name other than the file's stem stays R-246's
+  `std/check` check, R-238, at P5. `nya check` parses the file on the executor and reports the tree's diagnostics;
+  `-compiler_dump syntax` writes one event per node but the root, `-compiler_dump format` lays the file out as `nya
+  format` would, writing nothing, one event per line, and none for a file the formatter refuses. The arrays start at 3/5
+  of a node and of an `extra` word per token, measured 2026-12-22 at 0.51 and 0.49 over LANGUAGE_SPEC's examples and
+  0.60 and 0.59 over the property tests' generated programs. The `parse` fuzz target calls
+  `frontend::format::parse_target`, which checks the lossless print, and that every input formats and formats again to
+  itself. Rejected: a precedence-resolved tree (R-269 resolves chains in the checker), a parse that stops at the first
+  error, a missing `;` that skips to the next `;` (one forgotten `;` would swallow the next statement), a depth counted
+  per recursion frame (a block level cost two, so 128 blocks failed), and a node's end derived from its last child, as
+  Zig's AST does (an error node and a node's own `)`, `}` and `;` lie past it).
 - 2026-12-22, the formatter's edges, decided by the agent under the principles of R-004, R-257, R-262 and R-272,
   formatting changing only whitespace, trailing commas and number spellings, and PROJECT_SPEC's P1a row, the tree being
   lossless so `nya format` never refuses a file: a statement, a child of the file, a block or a struct's members, that
@@ -5599,8 +5603,8 @@ Requirement ids point to where the rule lives now.
   syntax errors (PROJECT_SPEC's P1a row has `nya format` never refuse one), formatting inside a statement with an error
   (a recovery that depends on spacing could change the tree), a formatter that rebuilds the text from the tree (it would
   lose what R-004 keeps as written), joining every line that fits (R-004 keeps line breaks the rules do not fix), and a
-  list overflowing into a block of its last item, `run(a, fn() {` ... `});` (R-004 breaks a list that does not fit;
-  TODO.md, Questions, asks the designer).
+  list overflowing into a block of its last item, `run(a, fn() {` ... `});` (R-004 breaks a list that does not fit).
+  Since 2026-12-25: such a list keeps its first line, syntax and formatting.
 
 - 2026-12-22, the program generator's subset and choice sequence, decided by the agent, under the principles of
   COMPILER_SPEC, Fuzzing (choice sequences, valid by construction, shrinking toward simple programs, programs that run
@@ -5662,11 +5666,11 @@ Requirement ids point to where the rule lives now.
   an operator applies to the selection they make, and the inside of a block whose braces stand on their own lines
   selects linewise, as `i{` does. `./ci fast` runs the headless test from the root, `nvim --headless --clean --cmd "set
   rtp^=editors/nvim" -l editors/nvim/test/run.lua`, by the designer's decision below; the f-string hole's injection is a
-  question in `TODO.md`, waiting for the grammar to parse a hole's content. Rejected: `vim.lsp.rpc.start` with Neovim's
-  exit warning (it names only the log, once per buffer), `vim.lsp.rpc.create_read_loop` and `vim.lsp.rpc.client_errors`
-  (private and undocumented in Neovim 0.13, free to change), reading the server's message from the LSP log (a file
-  format of Neovim's own), a `nya` line run before the server to probe it (a second process for what the first one
-  says).
+  question in `TODO.md`, waiting for the grammar to parse a hole's content. Since 2026-12-25: a hole is an expression in
+  the grammar's one tree, syntax and formatting. Rejected: `vim.lsp.rpc.start` with Neovim's exit warning (it names only
+  the log, once per buffer), `vim.lsp.rpc.create_read_loop` and `vim.lsp.rpc.client_errors` (private and undocumented in
+  Neovim 0.13, free to change), reading the server's message from the LSP log (a file format of Neovim's own), a `nya`
+  line run before the server to probe it (a second process for what the first one says).
 
 - 2026-12-22, the Neovim plugin's headless test in `./ci` from P0, by the designer: `./ci fast`, and so `./ci full`,
   runs `nvim --headless --clean --cmd "set rtp^=editors/nvim" -l editors/nvim/test/run.lua` from the root with
@@ -5677,24 +5681,24 @@ Requirement ids point to where the rule lives now.
 
 - 2026-12-22, the loader's and the database's edges, decided by the agent under the principles of R-021, R-380 and
   R-381, one diagnostic per mistake and every result below the file position-free: the loader follows the imports a file
-  states, so a file without imports loads alone and `core`'s implicit load lands with the checker that reads it. An
-  import's path resolves from its text alone, under the toolchain's `std/` for a first segment `std`, else from the
-  project root, its last segment naming `<segment>.nl`; a first segment holding a dot, R-286, and a directory's scope,
-  R-021, `scope "std"` among them, are P5's; an empty, `.` or `..` segment is `N0007`, unresolved import, once per text
-  at its first import. Whether the file exists is its read's to say, since a stat drops the OS error: a read finding
-  nothing is `N0007` at the first import naming the path, once, unless a directory stands there, P5's; any other failed
-  read is that file as an empty text and its one `N0002` carrying the OS error, and the file imports nothing. Each
-  file's diagnostics render over that file alone, so its diagnostics name it `FileId(0)`. `SourceFile` keeps salsa's
-  8-byte id, its generation always 0, since salsa 0.29's input takes no `id =` and inputs are never deleted, so
-  `LoadedFile` is 12 bytes; the u32 adapter of Interned ids and arenas serves the interned kinds. A declaration is
-  interned by file, name, the xxh3-128 of its significant tokens without its body when it is a function, 0 otherwise,
-  and its ordinal among the file's equal keys; a pattern declaration has the empty name until R-212 binds its names at
-  P6. The name is a `NameId` of the database's one `NameInterner`, a singleton input set once at `HIGH` durability,
-  so the key stays 4 bytes and is ordered by spelling, never by id. The code `N0006` went to R-238's `///` rule, which
-  landed first, so unresolved import is `N0007`. Fuzzing's `incremental` target is named `incremental_edit`, since
-  cargo refuses a binary named `incremental`, which conflicts with its build directory names, and `cargo xtask
-  fuzz-smoke` holds each wrapper to a `[[bin]]` of its own name. Every tracked function takes
-  `&dyn salsa::Database`: executions are counted from the
+  states, so a file without imports loads alone and `core`'s implicit load lands with the checker that reads it. Since
+  2026-12-25: an import in a file of `std/` only once a reached declaration names it, what a program loads. An import's
+  path resolves from its text alone, under the toolchain's `std/` for a first segment `std`, else from the project root,
+  its last segment naming `<segment>.nl`; a first segment holding a dot, R-286, and a directory's scope, R-021, `scope
+  "std"` among them, are P5's; an empty, `.` or `..` segment is `N0007`, unresolved import, once per text at its first
+  import. Whether the file exists is its read's to say, since a stat drops the OS error: a read finding nothing is
+  `N0007` at the first import naming the path, once, unless a directory stands there, P5's; any other failed read is
+  that file as an empty text and its one `N0002` carrying the OS error, and the file imports nothing. Each file's
+  diagnostics render over that file alone, so its diagnostics name it `FileId(0)`. `SourceFile` keeps salsa's 8-byte id,
+  its generation always 0, since salsa 0.29's input takes no `id =` and inputs are never deleted, so `LoadedFile` is 12
+  bytes; the u32 adapter of Interned ids and arenas serves the interned kinds. A declaration is interned by file, name,
+  the xxh3-128 of its significant tokens without its body when it is a function, 0 otherwise, and its ordinal among the
+  file's equal keys; a pattern declaration has the empty name until R-212 binds its names at P6. The name is a `NameId`
+  of the database's one `NameInterner`, a singleton input set once at `HIGH` durability, so the key stays 4 bytes and is
+  ordered by spelling, never by id. The code `N0006` went to R-238's `///` rule, which landed first, so unresolved
+  import is `N0007`. Fuzzing's `incremental` target is named `incremental_edit`, since cargo refuses a binary named
+  `incremental`, which conflicts with its build directory names, and `cargo xtask fuzz-smoke` holds each wrapper to a
+  `[[bin]]` of its own name. Every tracked function takes `&dyn salsa::Database`: executions are counted from the
   trace's query events, a cache hit is a method's answer with no query executing or blocking on its thread as salsa's
   `WillExecute` and `WillBlockOn` events report them, and `file_parse` counts the trees it holds in a singleton input,
   `TreeLedger`, set once at `HIGH` durability. `file_parse` keeps one tree per thread under salsa's LRU, read only by
@@ -5978,35 +5982,35 @@ Requirement ids point to where the rule lives now.
   `f x! times { }`, a reserved label, an assignment as an operator. The class table names every kind of the grammar, so
   a new kind fails until it is placed. It skips an input only where the two disagree and an open question of `TODO.md`
   alone parts them: a run ending in `/`, a reserved word or an assignment after a block on its line, each written so
-  that the question does not arise, after which the two must agree. It also skips nesting past R-378's bound, which the
-  hand parser alone has. `tests/properties.rs` fails past one skip in a thousand mutated inputs, 15 in 100,000 measured,
-  and below one accepted in four.
-  Both parsers now read alike, the hand parser changed unless said: what stands whole, a `switch`, a form, a block, is
-  no operand of a chain and takes no suffix, and a function literal is a type or a chain's last operand only with
-  braces, its braceless body any one expression, a form among them, R-219; `=` and the compound assignments are never
-  operators, whatever their spacing, and an assignment is a statement, a form's operand or, without its `;`, the end of
-  a `quote`, R-255, R-269; an operator a `.` touches is postfix, `x!.bytes()`; a `$` between two symbols joins their
-  run, `<$>`, R-192; `mut` follows a symbol operator; `distinct` takes prefix operators and no infix one; an `enum`
-  takes no parameters; a function type's result may be a function type; a `limit` clause also follows a type's
-  `requires`, R-067; a `const` names no bare literal, a declaration names no reserved word, and only a form's leading
-  word takes a label; an `asm` operand is `in`, `out` or `inout` with a register, or `clobber`, R-241; an index holds
-  one value, a tuple of one keeps its `,`, and `()` is an error; a mark touches its names, and `@single` and
-  `@override_syntax` below the scope line take no arguments; a NUL or a byte that is no UTF-8 is `N0005` in a comment or
-  a literal too. In a form a name after a word is the operand unless an operand that is no name follows it, `f a b.c`
-  and `f a 3 { }`, a name after an operand is a word, a `[` after a space opens the captures of the form's block, `if
-  ready [total] { }`, R-066, which the grammar lacked, and a prefixed literal after a block on its line is that name
-  touching a string, an error. An operator's name is the expression its use would be, with holes for operands: its holes
-  and not its spacing place its operators, `(_ ..)`, and `(_ + -> _)` or `( or _)` is `N0003`. Corrects the parser's
-  edges of 2026-12-22 where a group of holes, symbols and reserved words in any order is an operator name, and the
-  grammar's edges of that day where the summary starts at the loader's question.
-  The two are known to differ still on a few malformed or unlikely inputs, 17 in a million mutations of the test suite's
-  own programs and none in a million of generated ones. About half are a postfix or a nullary operator before a name
-  inside a form, `f x! t y! u;` or `f let a := .. b { }`, which the grammar, reading no spacing, takes for an infix one;
-  the rest are shapes met once each, as `const (ping {_} if) := f;`. The fuzz target reports each as a finding; the
-  first kind needs a scanner that reads spacing, as `TODO.md`'s question on the grammar's tokens recommends one.
-  Rejected: comparing acceptance alone (two trees of one text would pass), an outline read from the hand parser's words
-  (the differential could not fail), and a skip wherever the source holds an open question's input (it would excuse
-  every other disagreement beside it).
+  that the question does not arise, after which the two must agree. Since 2026-12-25: the grammar's external scanner
+  answers that question, syntax and formatting, and the change that adds it takes these skips away. It also skips
+  nesting past R-378's bound, which the hand parser alone has. `tests/properties.rs` fails past one skip in a thousand
+  mutated inputs, 15 in 100,000 measured, and below one accepted in four. Both parsers now read alike, the hand parser
+  changed unless said: what stands whole, a `switch`, a form, a block, is no operand of a chain and takes no suffix, and
+  a function literal is a type or a chain's last operand only with braces, its braceless body any one expression, a form
+  among them, R-219; `=` and the compound assignments are never operators, whatever their spacing, and an assignment is
+  a statement, a form's operand or, without its `;`, the end of a `quote`, R-255, R-269; an operator a `.` touches is
+  postfix, `x!.bytes()`; a `$` between two symbols joins their run, `<$>`, R-192; `mut` follows a symbol operator;
+  `distinct` takes prefix operators and no infix one; an `enum` takes no parameters; a function type's result may be a
+  function type; a `limit` clause also follows a type's `requires`, R-067; a `const` names no bare literal, a
+  declaration names no reserved word, and only a form's leading word takes a label; an `asm` operand is `in`, `out` or
+  `inout` with a register, or `clobber`, R-241; an index holds one value, a tuple of one keeps its `,`, and `()` is an
+  error; a mark touches its names, and `@single` and `@override_syntax` below the scope line take no arguments; a NUL or
+  a byte that is no UTF-8 is `N0005` in a comment or a literal too. In a form a name after a word is the operand unless
+  an operand that is no name follows it, `f a b.c` and `f a 3 { }`, a name after an operand is a word, a `[` after a
+  space opens the captures of the form's block, `if ready [total] { }`, R-066, which the grammar lacked, and a prefixed
+  literal after a block on its line is that name touching a string, an error. An operator's name is the expression its
+  use would be, with holes for operands: its holes and not its spacing place its operators, `(_ ..)`, and `(_ + -> _)`
+  or `( or _)` is `N0003`. Corrects the parser's edges of 2026-12-22 where a group of holes, symbols and reserved words
+  in any order is an operator name, and the grammar's edges of that day where the summary starts at the loader's
+  question. The two are known to differ still on a few malformed or unlikely inputs, 17 in a million mutations of the
+  test suite's own programs and none in a million of generated ones. About half are a postfix or a nullary operator
+  before a name inside a form, `f x! t y! u;` or `f let a := .. b { }`, which the grammar, reading no spacing, takes for
+  an infix one; the rest are shapes met once each, as `const (ping {_} if) := f;`. The fuzz target reports each as a
+  finding; the first kind needs a scanner that reads spacing, which R-007 has since 2026-12-25. Rejected: comparing
+  acceptance alone (two trees of one text would pass), an outline read from the hand parser's words (the differential
+  could not fail), and a skip wherever the source holds an open question's input (it would excuse every other
+  disagreement beside it).
 - 2026-12-23, `nya format` as a command, decided by the agent under the principles of R-004, R-336, R-337 and R-015: a
   path names a file or a directory; a directory is walked in path order for its `.nl` files, past `out/` and `vendor/`,
   R-228, hidden entries and symbolic links, each of which a path may still name; no path is the current directory, and a
@@ -6021,14 +6025,14 @@ Requirement ids point to where the rule lives now.
   and `human` line `<file>:<line>:<column>: not formatted`, exit 1: a difference is no diagnostic, so it takes no code.
   Not decided here, a file with a syntax error: COMPILER_SPEC, Failure modes 4, has it left unchanged and named, exit 1,
   while the P1a text of Phases, "`nya format` never refuses a file", and the formatter's entry of 2026-12-22, which
-  rejects refusing such a file, have the rest of it formatted; the command follows Failure modes 4 until the designer
-  answers the question in `TODO.md`. The summary counts `errors`, `warnings` and `changed`, the files written or, under
-  `+check`, to be written. `-` writes the formatted text alone to standard output, an `output` event in `json`, and only
-  diagnostics for a source with errors; messages name it `<stdin>`, and output that does not write is exit 3, a pipe its
-  reader closed excepted. `std/core.nl`'s precedence literal is laid out as R-004 breaks a list, one item per line.
-  Rejected: writing in place through `write` (a full disk leaves half a file), a new code for a difference (a code names
-  what is wrong with a program), and a difference as a plain line on standard error (a `json` reader would learn how
-  many files differ, never which).
+  rejects refusing such a file, have the rest of it formatted; the command follows Failure modes 4, which R-004 says
+  since 2026-12-25. The summary counts `errors`, `warnings` and `changed`, the files written or, under `+check`, to be
+  written. `-` writes the formatted text alone to standard output, an `output` event in `json`, and only diagnostics for
+  a source with errors; messages name it `<stdin>`, and output that does not write is exit 3, a pipe its reader closed
+  excepted. `std/core.nl`'s precedence literal is laid out as R-004 breaks a list, one item per line. Rejected: writing
+  in place through `write` (a full disk leaves half a file), a new code for a difference (a code names what is wrong
+  with a program), and a difference as a plain line on standard error (a `json` reader would learn how many files
+  differ, never which).
 
 - 2026-12-23, seven P1a gate tests that contradicted a text or could pass or fail for a wrong reason, decided by the
   agent, under the principles of Development, a gate checking exactly the clauses its phase closes, each rehashed:
@@ -6439,20 +6443,21 @@ Requirement ids point to where the rule lives now.
   else is as likely meant. So a split is suggested whose prefix is `&` or `*`, `a&&b` and `a**b` being other languages'
   operators, but after an assignment, `x=&y`; one that makes a whole statement a comparison, `x<-1;`; and one into an
   assignment where none stands, as in an argument or `if`'s condition, a statement, a literal's field and `with`'s
-  operand being where one does. That is narrower than R-257's text, a question in `TODO.md`. What a failure hides gives
-  no second error, R-380: with a file or an import missing, a symbol nothing declares, in any fixity, and one whose
-  declarations here name no group have an unknown group; a literal's entry that does not read is one error and the
-  others are read, and a literal whose `meta` names no declaration or an import that failed hides its file's groups; a
-  name that only a pattern may bind ends the run at P6, which reads patterns, R-212. Two groups that a missing relation
-  could have joined, above or below the group that lost it, are unknown beside each other, but not two that its file
-  could only have bridged, so an error in one file hides none about others' groups, R-142. A group declared twice has no
-  known associativity. A group that relates two imported ones is judged by the file's own relations: where an import
-  cycle lets an imported group place itself on the file's, that is its own placement. A chain that compares an unknown
-  group has no tree and no error. A second group of one symbol in another file names that file and line in a note.
-  `-compiler_dump fold` is one event per chain with its `name`, `span` and `tree`, the chain written with every pair of
-  parentheses, null for one that did not fold. The `fold` bench folds with the table built, and `precedence_table` has a
-  bench and a budget of its own. Rejected: folding on past an error with a guessed order, which types a tree the source
-  does not state, and one diagnostic per pair of a chain.
+  operand being where one does. That is narrower than R-257's text, a question in `TODO.md`. Since 2026-12-25: R-257
+  says the same, syntax and formatting. What a failure hides gives no second error, R-380: with a file or an import
+  missing, a symbol nothing declares, in any fixity, and one whose declarations here name no group have an unknown
+  group; a literal's entry that does not read is one error and the others are read, and a literal whose `meta` names no
+  declaration or an import that failed hides its file's groups; a name that only a pattern may bind ends the run at P6,
+  which reads patterns, R-212. Two groups that a missing relation could have joined, above or below the group that lost
+  it, are unknown beside each other, but not two that its file could only have bridged, so an error in one file hides
+  none about others' groups, R-142. A group declared twice has no known associativity. A group that relates two imported
+  ones is judged by the file's own relations: where an import cycle lets an imported group place itself on the file's,
+  that is its own placement. A chain that compares an unknown group has no tree and no error. A second group of one
+  symbol in another file names that file and line in a note. `-compiler_dump fold` is one event per chain with its
+  `name`, `span` and `tree`, the chain written with every pair of parentheses, null for one that did not fold. The
+  `fold` bench folds with the table built, and `precedence_table` has a bench and a budget of its own. Rejected: folding
+  on past an error with a guessed order, which types a tree the source does not state, and one diagnostic per pair of a
+  chain.
 - 2026-12-23, the shared ground of P1a's checker track, decided by the agent under the principles of R-378 (flat
   arrays), R-017 (one hash in every process), R-121 and R-337: `check.rs` and `lower.rs` keep the walk over a body and
   split into a file per item of the phase, each with its test file. A type is a `TypeId` of the database's pool, whose
@@ -6597,7 +6602,7 @@ Requirement ids point to where the rule lives now.
   the start of `main` have run by then; and `replay` landing at P10 with R-165, the rest at P7 with R-178. New golden
   cases: `s22_r178_diagnostics_field_sets_the_log_level`, `s22_r178_without_diagnostics_seed_is_unknown`. Rejected:
   names reserved in every program (each costs every program a name), environment variables alone (help never lists
-  them), and nothing. Open, `TODO.md`, Questions: how a built program writes the recording it replays.
+  them), and nothing. Open, `TODO.md`, Open work: compiler: how a built program writes the recording it replays.
 - 2026-12-23, where the engine's modules live, decided by the designer: `engine/<module>` beside `std/`, imported as
   `scope "engine/window"`, and the engine's port starts now, speculatively, ahead of P12. R-021, R-105, R-130, R-191,
   R-260, File system structure, How a module moves, P8, P12. `engine` is so a name the toolchain holds, under the rule
@@ -6657,15 +6662,15 @@ Requirement ids point to where the rule lives now.
   empty path names nothing, both as `RealFileSystem`, one test holding the two alike. A golden of `tests/diagnostics/`
   reports the code it is named after, once and alone, beside `std/` and with its `.read_fails` honoured, held at each
   run, a blessing one too. One that reaches no prelude item and has no `.read_fails` renders the same without `std/`;
-  how P0's runner renders the others waits for the designer, `TODO.md`, Questions. A missing `;` has a certain fix only
-  where the next token is on a later line, is `}` or is the file's end: where the statement goes on on the same line an
-  operator or a comma may be missing instead, so the edit is suggested, R-141. A `limit` there starts no statement, so
-  no `;` repairs it: the error is the reserved word, at that word and without an edit, R-122, and so is a `limit` that
-  neither a word of a clause nor a bound follows, `return count limit;`. A malformed number stands at its first wrong
-  byte and names it, R-262, a prefix without digits, `0x`, at the literal's first byte as a hex float without its `p`
-  does. No diagnostic's text names a requirement id, R-140: the reader has the message, not the spec. Rejected:
-  `read_dir` returning absolute paths for a relative directory (the real one does not), and reading the blessed files
-  for the check (a wrong blessing passes until the next run).
+  since 2026-12-25 P0's runner renders the others too, with `std/` beside them and their `.read_fails` honoured. A
+  missing `;` has a certain fix only where the next token is on a later line, is `}` or is the file's end: where the
+  statement goes on on the same line an operator or a comma may be missing instead, so the edit is suggested, R-141. A
+  `limit` there starts no statement, so no `;` repairs it: the error is the reserved word, at that word and without an
+  edit, R-122, and so is a `limit` that neither a word of a clause nor a bound follows, `return count limit;`. A
+  malformed number stands at its first wrong byte and names it, R-262, a prefix without digits, `0x`, at the literal's
+  first byte as a hex float without its `p` does. No diagnostic's text names a requirement id, R-140: the reader has the
+  message, not the spec. Rejected: `read_dir` returning absolute paths for a relative directory (the real one does not),
+  and reading the blessed files for the check (a wrong blessing passes until the next run).
 - 2026-12-23, three questions P2's gate left open, decided by the designer.
   - The float lines of six P2 gate tests move into P3 tests of their own, floats being P3's by the entry above; each of
     the six keeps its integer clauses. `r044_conversions_are_explicit_and_only_widening_or_declared` gives its float
@@ -6710,8 +6715,7 @@ Requirement ids point to where the rule lives now.
   right operand, R-257, and is `bytes[from..]`; a `"` inside a hole ends the literal, whose text is raw with `\"` its
   only escape, R-195, so a quoted text there is `f"{name(\"b\")}"`; and a function type, the last operand of its chain,
   stands in parentheses in a form, `if T == (fn(a: u32) -> u32) { }`, which R-219 now says, its `{` reading as a body
-  otherwise. The scanner that `TODO.md`'s question on the grammar's tokens asks for is still open, for its two rules
-  alone.
+  otherwise. The scanner of the grammar's tokens is R-007's since 2026-12-25, for its two rules alone.
 - 2026-12-23, the codegen row names the counters its bench input emits, decided by the agent, under the principles of
   R-378, whose checklist finds every counter a row names in the trace of its bench input: `[stage.codegen]` lists
   `codegen.functions`, `codegen.bytes`, `link.objects` and `link.bytes`, and each later counter joins the row in the
@@ -6944,28 +6948,28 @@ Requirement ids point to where the rule lives now.
   checked arithmetic and division at `i32`, and a shift's count is masked to the width after its trap check,
   COMPILER_SPEC, Backends, linking and targets, tested by running every scalar row's IR through the devenv's `llc`; what
   still falls back, `wasm64`'s rows, 128-bit values and the parameters past the registers, contradicts R-294 as written
-  and is a question in `TODO.md`. The minimum by minus one is one compare, of the two operands' differences from them
-  or-ed together. A C function is declared with the signature of its file module's first call of it, whichever part of a
-  split module holds the call, `no-builtins` as a definition is, so LLVM infers nothing from a library name; a native
-  call through an address states its own type, but WebAssembly types the function, so on `wasm64` one without a call in
-  its file module to type it, or with two calls there of two types, is a code generation error. A nya function of
-  another file module is declared the same way, by the module's calls, which the verifier holds to one signature, and
-  refused on `wasm64` when its address alone is named. A C scalar is widened as the pinned clang 23.1.7 widens it: under
-  32 bits by its own sign on `x86_64`, `riscv64` and `wasm64`, a 32-bit one by sign on `riscv64`, only `b8` on Windows,
-  and nothing on `aarch64`, whose callee leaves a result's upper bits unspecified. These classes are the temporary
-  `c_scalar_classes`, since the Plan has clang classify every C signature from P3, an aggregate's among them, where the
-  entry of 2026-12-22 on week 4's nya IR says P8. A test holds them to the pinned clang itself: C calls over every
-  scalar class, in the registers and past them, taken and returned, compile to the instructions clang gives the same
-  calls in C, on every target row of R-012. A 128-bit C scalar on `x86_64-windows`, which clang passes by a pointer and
-  returns in a vector register, is reported as not supported yet, P3, never passed as a pair of registers. The shape
-  test of R-294 takes the volatile flag of `llvm.memcpy` and `llvm.memset`, an immediate `i1 false` LLVM's own signature
-  asks for, as no value. A link that fails before the linker runs, two objects of one name, a path that is not UTF-8 or
-  an object that cannot be written, removes the executable as every failed link does. Reverses the C import declared
-  `void()`, which made LLVM's `wasm64` backend drop a call's arguments. Rejected: a verifier rule that every call of a C
-  function has one signature (a file may import one symbol under two types, a program error at most, never an internal
-  one), the widened arithmetic on `x86_64` too (its FastISel takes the narrow intrinsics, and the instructions per line
-  would rise), and refusing `call_c` on `wasm64` and `riscv64` until P8 (a scalar of 64 bits or fewer crosses there as
-  clang passes it).
+  and is a question in `TODO.md`. Since 2026-12-25: R-294 counts the listed shapes apart, tools and gates. The minimum
+  by minus one is one compare, of the two operands' differences from them or-ed together. A C function is declared with
+  the signature of its file module's first call of it, whichever part of a split module holds the call, `no-builtins` as
+  a definition is, so LLVM infers nothing from a library name; a native call through an address states its own type, but
+  WebAssembly types the function, so on `wasm64` one without a call in its file module to type it, or with two calls
+  there of two types, is a code generation error. A nya function of another file module is declared the same way, by the
+  module's calls, which the verifier holds to one signature, and refused on `wasm64` when its address alone is named. A
+  C scalar is widened as the pinned clang 23.1.7 widens it: under 32 bits by its own sign on `x86_64`, `riscv64` and
+  `wasm64`, a 32-bit one by sign on `riscv64`, only `b8` on Windows, and nothing on `aarch64`, whose callee leaves a
+  result's upper bits unspecified. These classes are the temporary `c_scalar_classes`, since the Plan has clang classify
+  every C signature from P3, an aggregate's among them, where the entry of 2026-12-22 on week 4's nya IR says P8. A test
+  holds them to the pinned clang itself: C calls over every scalar class, in the registers and past them, taken and
+  returned, compile to the instructions clang gives the same calls in C, on every target row of R-012. A 128-bit C
+  scalar on `x86_64-windows`, which clang passes by a pointer and returns in a vector register, is reported as not
+  supported yet, P3, never passed as a pair of registers. The shape test of R-294 takes the volatile flag of
+  `llvm.memcpy` and `llvm.memset`, an immediate `i1 false` LLVM's own signature asks for, as no value. A link that fails
+  before the linker runs, two objects of one name, a path that is not UTF-8 or an object that cannot be written, removes
+  the executable as every failed link does. Reverses the C import declared `void()`, which made LLVM's `wasm64` backend
+  drop a call's arguments. Rejected: a verifier rule that every call of a C function has one signature (a file may
+  import one symbol under two types, a program error at most, never an internal one), the widened arithmetic on `x86_64`
+  too (its FastISel takes the narrow intrinsics, and the instructions per line would rise), and refusing `call_c` on
+  `wasm64` and `riscv64` until P8 (a scalar of 64 bits or fewer crosses there as clang passes it).
 
 - 2026-12-23, a debugger's checkpoint includes the counter pages of `std/crypto`, R-165. Decided by the agent under the
   principle that a replay reruns the program bit for bit. An `aead.Channel` counts its nonces, and an `exchange.Opening`
@@ -9447,7 +9451,8 @@ Requirement ids point to where the rule lives now.
     dropped with `_ =`, R-056, `text.cut`, whose tuple is R-213's, `Hashable` and the induced `==` of R-108 and R-110;
     to P7 what R-193, R-194, R-217 and R-231 say of `std/map` and `std/set`, and the counts of holes and allowlists,
     R-341; to P9 what R-194 and R-231 say of a handle pool; to P10 the trace of R-036 and R-253 and the debugger's steps
-    of R-217. The probe of an arena and a pool stays at P3, the one probe its oracle has to run there.
+    of R-217. The probe of an arena and a pool stays at P3, the one probe its oracle has to run there. Since 2026-12-25:
+    it goes to P5 with the arena, and P3 probes a file of the mathematics.
   - `std/geometry`, by the agent under the first answer: P7, beside `std/math` in row 12, from whose component of
     nyangine it is written. It imports `std/arena` and `std/list`, both P5, and `std/live`, R-432 at P7, and closes when
     `nya test` runs its tests. The module table named it and no row gave it a phase.
@@ -9885,3 +9890,129 @@ Requirement ids point to where the rule lives now.
     failures passed on with `!` and `?`, ports and compiler tested by each other, features before tests.
   - An agent's decision holds as it stands: "keep agents' decisions as face value for now. I will intervene later on."
     Rejected: a mark that asks for confirmation, and a list of all of them for the designer.
+
+- 2026-12-25, what a program loads, and P3's probe, decided by the agent under the principles of R-024, R-191, R-258 and
+  R-378 and under the designer's words by voice: "Take the results, take the defaults." and "do best effort um,
+  decisions for now. Unless I actually change that requirement or I actually give feedback myself." COMPILER_SPEC,
+  Packages and the loader, The memory system; Phases, P3 and P5.
+  - An import in a file of `std/` is loaded once a declaration that the program reaches there names it, R-258. Reverses
+    the loader that follows every import: with printing in the prelude each program would read 165 files of `std/`.
+    An import whose scope declares free operators, foreign attachments, `@implicit` conversions or literal functions is
+    loaded with the file that states it as before, since a program uses those without a name, until the change that
+    builds this narrows it in an entry of its own. Rejected: a prelude that imports nothing, which could not hold
+    `io.Writer`, and waiting until those files check.
+  - P3's probe ports a small file of nyangine's mathematics, and the probe of an arena and a pool moves to P5, R-191.
+    Reverses the sentence of the entry of 2026-12-24 that keeps it at P3: `std/arena` is P5's by the same entry, since
+    each push returns a `Result`, so the probe could not be written at P3. Rejected: no probe at P3, which would leave
+    the oracle's runner without a run. `tests/fuzz/oracle.rs::r191_arena_and_pool_probe_equals_its_c_twin_for_100_seeds`
+    moves to P5 in `tests/requirements.toml`, and P3 gets a test of its own.
+  - LLVM's arena lands with LLVM's teardown kept, R-378. Its spike gave equal bytes and saved 1 to 3% of a build for
+    about 700 lines; most of the gain lies in leaving the teardown out, which nothing has proven safe. Rejected:
+    `mimalloc` alone, since speed is the goal, and no teardown from the start.
+
+- 2026-12-25, syntax and formatting, decided by the agent under the principles of R-004, R-007, R-141 and R-257 and
+  under the designer's words by voice, "Take the results, take the defaults." and "do best effort um, decisions for
+  now." LANGUAGE_SPEC, the requirements named; COMPILER_SPEC, Dependencies.
+  - The help for an unspaced operator run is `certain` only where the split has one likely reading, R-257. Reverses the
+    edit that is always machine-applicable, which would turn `x<-1;` into one of two programs. Rejected: `suggested`
+    everywhere, since `nya fix` then repairs none.
+  - `{` and `;` join what counts as space on an operator's left and `}` on its right, R-257. Reverses the parser's entry
+    of 2026-12-22, where `{-x}` is an error. Rejected: the shorter list, under which `{ -x }` and `{-x}` differ.
+  - A leading word is a name where a statement or an operand starts that a spaced operand or a `{` follows, R-270.
+    Rejected: a list of leading words, which a library could not extend.
+  - A list whose only line break lies in its last item keeps its first line, R-004. Reverses the formatter's entry of
+    2026-12-22. Rejected: one item per line there too, which indents each callback twice.
+  - `nya format` leaves a file with a syntax error alone, R-004. Reverses "never refuses a file" for the command, not
+    for the library. Rejected: writing the rest of the file, since a recovery that guesses wrong would move code.
+  - A hole of a prefixed literal is an expression in the grammar's one tree, and an external scanner holds the two rules
+    no grammar states, R-007, R-402. Reverses the injection of `nya` into holes. Rejected: a second entry rule that is
+    injected, a hole as raw text, and two dated exceptions of the parser differential in place of the scanner.
+  - Inline assembly, R-241: `[inout total: u64 = rax = start + 1]`, no list where it is empty, `inout` for a register
+    both read and written, Intel's syntax. Rejected: the input through a local's name or after `<-`, two operands tied
+    by register, `[]` required or allowed, AT&T's syntax and an argument that picks one.
+  - `@naked` and `@interrupt`, R-180: a block for another architecture is left out, `@naked @interrupt` takes no
+    parameters, `@interrupt` alone is R-181's handler. Rejected: an error at the block, which would ask for a mark that
+    names the target, a declared frame pointer or error code, and a mark `@interrupt_handler`.
+  - `pub` on a forward declaration follows its definition, R-256, so the header block says what the file offers.
+    Rejected: `pub` on the definition alone, and on either.
+  - A `//!` below the scope line is an error with a `certain` fix, R-122. Rejected: reading it as a comment, which loses
+    documentation in silence.
+  - A body of one expression may initialize a field of a struct literal, R-219. Rejected: braces there, since the `,` or
+    `}` after it ends the body as clearly as a `)` does.
+  - A payload of `OneOf` is named by the last segment of its path, R-120, and two of one name are the error that stood
+    there already. Rejected: the whole path as a name, which no `.name` can spell.
+
+- 2026-12-25, the language's open points, decided by the agent under the principles of R-053, R-141, R-186, R-289 and
+  R-325 and under the designer's words by voice, "Take the results, take the defaults." and "do best effort um,
+  decisions for now." LANGUAGE_SPEC, the requirements named.
+  - `std/re` holds `re"..."`, and the import of a scope brings its literal functions, R-195, R-258. Rejected: the
+    literal functions of `std` in the prelude, which every program would then load.
+  - A literal in an annotation is a use of `literal_struct`, R-401. Rejected: annotations that read literals natively, a
+    second meaning for one form.
+  - An arm of the wrong type is told at the arm's value, R-143. Rejected: at the `switch`, which is not what has to
+    change.
+  - An unwritten slot at compile time comes from `push_uninitialized`, at P5, and `freeze`, at P6, and an index's sign
+    extension are read from the LLVM dump, R-277, R-278. A hole as an index is a `u64`. Rejected: a second primitive
+    that makes unwritten slots, and clauses that no test holds.
+  - A lane's overflow is `lane <n>` in the trap's message, at P7, and the handler's one line stays as it is, R-032.
+    Rejected: the lane in that line, whose form programs read.
+  - A type constructor's parameter of a function type takes a declared function alone, R-311. Reverses the error at the
+    parameter's declaration, which no type could trigger, since a closure's type is written as a function's. Rejected: a
+    spelling of its own for closure types.
+  - `meta.Variant(U)` is numbered in the order of the tags, R-211. Rejected: an order left open, so that no test could
+    see a tag.
+  - A copy moves padding bytes as they are, R-330, so that a test of `hash.of` can fill them. Rejected: a `hash.of` that
+    takes a pointer.
+  - For coverage a pointer to an empty type is empty, R-060. It holds for a `switch` on a value; the designer's entry of
+    2026-12-23 on an empty payload behind a pointer stands, there the arm may be written and is never required.
+    Rejected: only a `for` over a `Slice(*noreturn)` as dead code.
+
+- 2026-12-25, tools and gates, decided by the agent under the principles of R-015, R-145, R-294, R-336, R-346, R-351 and
+  R-378 and under the designer's words by voice, "Take the results, take the defaults." and "do best effort um,
+  decisions for now." LANGUAGE_SPEC and COMPILER_SPEC, the requirements named; Development; Phases, P2 and P5.
+  - FastISel's fallbacks, R-294: each shape of COMPILER_SPEC's lists is counted apart, but the conversions a wider
+    signed integer avoids, which stay bugs, and any other stays a bug at zero. Reverses the sentence that calls every
+    fallback but Windows' and `musttail`'s a bug. Rejected: arguments past the registers in a slot of the caller, which
+    costs every call and breaks P1a's frozen
+    `r315_nya_calls_keep_every_argument_beside_the_context_and_c_calls_take_none`, and a 128-bit value as two of 64
+    bits.
+  - Goldens, R-145: P0's runner places `std/` and honours `.read_fails`. Rejected: retiring that runner for P2's, and
+    keeping it red.
+  - The `command_line` target takes the runner as an argument. Rejected: a crate of its own for the parser of command
+    lines.
+  - `cargo-mutants` covers expansion and lowering from P2 on, as Development says and P2's row did not. Rejected: both
+    from P3 on, since lowering exists since week 4.
+  - A row's bench is `compile_<file>::<input>`, and the renderer of diagnostics is an infrastructure row. Reverses
+    `compile_frontend::<input>` alone in `r378_checklist_passes_over_every_crate`, whose change names it again.
+    Rejected: one bench file for every stage.
+  - Of two P2 tests that hold one clause, R-003, R-014, R-309, R-346 and R-381, the narrower goes once the bodies of
+    both have run, by the entry of the change that deletes it. Rejected: both, which pays each seed budget twice, and a
+    choice now, before either ran.
+  - The cold path of `!` is found by the tag it writes, R-036. Rejected: a mark `@noinline` for one test. That a memo is
+    used is held by `memo_identity`, R-289. Rejected: a counter, which would fix how often the interpreter runs.
+  - The numbers of names and types are counters at a session's end, R-003. Rejected: a dump `memory` and a section of
+    `cargo xtask bench`. The rows `[stage_budget.*]` and `[memory.*]` of R-014 land with their first measurement and a
+    dated entry, unless a gate of the refactor holds the same number. Rejected: guessed budgets.
+  - `nya query`'s summary holds `database` and `stale`, R-336, and a socket that refuses is no socket, R-351: `nya
+    check` runs cold and says so. Rejected: both in the text of a message, and exit 3, since the answer does not depend
+    on the server.
+  - At P2 only a function that calls itself directly warns, R-144; a cycle through others needs the exact call graph,
+    P5. Rejected: the graph at P2, and no warning before P5.
+  - The uses of a template at one shape share one copy across files, R-271, and a root of `std` never inlines `main`,
+    R-248. Rejected: a table for each file, and a root that every edit of `main` generates again.
+  - `nya develop cc`, hidden, builds the C twin, R-191. Rejected: the devenv's clang, which may contract floats another
+    way than the one `nya` links.
+  - A target of P8 writes its objects and ends in `not supported yet: P8`, R-012. Rejected: a refusal before code
+    generation, which would leave that code untested.
+  - The slots of R-019 are read from the LLVM dumps under `nya run` and `nya watch`. Rejected: a kind of `nya query`,
+    which would publish generated code.
+  - The socket and token of `nya watch` go at every exit, R-353. The cache's header has a stated order and its checksum
+    covers all that follows it, R-017. Rejected: leaving either to review, since no test could then tell a wrong version
+    from a flipped byte.
+  - The revision that a failure names is of a check at a safe point, from P7, R-018, R-242. Rejected: the traps of
+    R-121, whose revision comes with the crash report at P10.
+  - The language server checks for the target of `build.nl`'s first executable, R-081. Rejected: a settings file, a new
+    public format, and an editor's setting, which the build would not see.
+  - A command of the skill that serves gets its input in the line, R-324. Rejected: leaving it out of the run.
+  - COMPILER_SPEC, Backends, linking and targets, states the three shapes P6's backend tests read, R-305, R-277, R-087.
+    Rejected: tests that hold what no text says.
