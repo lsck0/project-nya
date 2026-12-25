@@ -44,6 +44,7 @@ const map := scope "std/map";
 const math := scope "std/math";
 const meta := scope "std/meta";
 const slice := scope "std/slice";
+const storage := scope "std/memory";
 const text := scope "std/text";
 const time := scope "std/time";
 const tween := scope "engine/tween";
@@ -222,15 +223,9 @@ const State.copy_from := fn(state: *mut State($E), source: *State(E)) {
 /// All but the program's fields.
 const State.notes_copy_from := fn(state: *mut State($E), source: *State(E)) {
     state.core.copy_from(&source.core);
-    for word in 0 .. source.members.count {
-        state.members[word] = source.members[word];
-    }
-    for at in 0 .. source.moves_count {
-        state.moves[at] = source.moves[at];
-    }
-    for at in 0 .. source.dying_count {
-        state.dying[at] = source.dying[at];
-    }
+    storage.copy(state.members[0 .. source.members.count], source.members[0 .. source.members.count]);
+    storage.copy(state.moves[0 .. u64.(source.moves_count)], source.moves[0 .. u64.(source.moves_count)]);
+    storage.copy(state.dying[0 .. u64.(source.dying_count)], source.dying[0 .. u64.(source.dying_count)]);
     state.moves_count = source.moves_count;
     state.dying_count = source.dying_count;
     state.count = source.count;
@@ -1099,15 +1094,11 @@ pub const World.begin := fn(world: *mut World($E)) {
     state.is_indexed = false;
     let positions := state.fields.column(.position);
     let positions_before := state.core.column(.position_before);
-    for slot in 0 .. positions.count {
-        positions_before[slot] = positions[slot];
-    }
+    storage.copy(positions_before[0 .. positions.count], positions);
     unroll for rotation in meta.fields_named(E, "rotation", math.Quaternion) {
         let rotations := state.fields.column(rotation);
         let rotations_before := state.core.column(.rotation_before);
-        for slot in 0 .. rotations.count {
-            rotations_before[slot] = rotations[slot];
-        }
+        storage.copy(rotations_before[0 .. rotations.count], rotations);
     }
     world.counters.begin = now_measured() - started;
 };
@@ -1225,12 +1216,19 @@ const Below.past := fn(below: *mut Below($E)) -> ?u32 {
 /// Puts everything under `root` where its place in its parent's space says.
 const State.below_place := fn(state: *mut State($E), root: u32) {
     let mut below := state.below(root);
+    // Siblings share their parent, whose place is worked out once for all of them.
+    let mut parent_slot := NONE;
+    let mut parent_place: math.Transform = .{};
     while let .some(slot) := below.next() limit none {
         if .driven in state.fields.column(.status)[slot] {
             continue;
         }
-        let parent := state.transform(state.core.column(.parent)[slot]);
-        state.transform_set(slot, parent * state.core.column(.local)[slot]);
+        let parent := state.core.column(.parent)[slot];
+        if parent != parent_slot {
+            parent_place = state.transform(parent);
+            parent_slot = parent;
+        }
+        state.transform_set(slot, parent_place * state.core.column(.local)[slot]);
     }
 };
 
@@ -1707,22 +1705,23 @@ requires snapshot.state.fields.count <= world.capacity
     let source := &snapshot.state;
     let rows := math.min(state.fields.count, source.fields.count);
     let mut stayed_count: u32 = 0;
+    // The rows before this one are the snapshot's already, taken a run for each column at a time.
+    let mut taken: u32 = 0;
     for slot in 0 .. rows {
         let status := state.fields.column(.status)[slot];
         if .lasting in status and state.is_live(slot) and source.contains(state.handle_of(slot)) {
+            state.fields.rows_copy_from(&source.fields, taken, slot);
+            taken = slot + 1;
             // Whether it is leaving is the snapshot's to say, whose list of the dying comes with it.
             let is_dying := .dying in source.fields.column(.status)[slot];
             state.fields.column(.status)[slot] = if is_dying { status.with(.dying) } else { status.without(.dying) };
             world.stayed[stayed_count] = state.stayed(slot);
             stayed_count += 1;
-        } else {
-            state.fields.write(slot, source.fields.read(slot));
         }
     }
+    state.fields.rows_copy_from(&source.fields, taken, rows);
     state.fields.truncate(rows);
-    while state.fields.count < source.fields.count limit iterations u32.maximum {
-        _ = state.fields.push(source.fields.read(state.fields.count));
-    }
+    state.fields.rows_append_from(&source.fields, rows);
     state.notes_copy_from(source);
     state.stayed_put(world.stayed[0 .. stayed_count]);
     context.live.set(world.object, ENTITIES, u64.(state.count));
@@ -1978,9 +1977,17 @@ pub const World.scene := fn(world: *World($E), memory: *mut arena.Arena) -> Resu
         numbers[slot] = if stays { count } else { NONE };
         count += if stays { 1 } else { 0 };
     }
+    // Room for the ones that hang under one that stays, which is all the loop below names.
+    let parents := core.column(.parent);
+    let mut hanging_total: u64 = 0;
+    for slot in 0 .. state.fields.count {
+        if numbers[slot] != NONE and parents[slot] != NONE and numbers[parents[slot]] != NONE {
+            hanging_total += 1;
+        }
+    }
     let numbering: Numbering(E) = .{ state, numbers };
     let entities := memory.push_uninitialized(SceneEntity(E), u64.(count))!;
-    let hanging := memory.push_uninitialized(SceneHanging, u64.(count))!;
+    let hanging := memory.push_uninitialized(SceneHanging, hanging_total)!;
     let moves := memory.push_uninitialized(SceneMove, u64.(state.moves_count))!;
     let mut hanging_count: u64 = 0;
     for slot in 0 .. state.fields.count {

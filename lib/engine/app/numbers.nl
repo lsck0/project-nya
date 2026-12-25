@@ -78,6 +78,9 @@ pub const summary := fn() -> Summary {
     };
     let mut intervals := time.Duration[].create(memory);
     let mut works := time.Duration[].create(memory);
+    if intervals.reserve(kept.count) is .error(_) or works.reserve(kept.count) is .error(_) {
+        return .{};
+    }
     let mut told: Summary = .{};
     for one in kept {
         if one.number <= FRAMES_WARMING and context.app.ring_count > FRAMES_WARMING {
@@ -89,16 +92,16 @@ pub const summary := fn() -> Summary {
         told.dropped = told.dropped + one.dropped;
     }
     told.frames = intervals.items.count;
-    told.interval = spread_of(intervals.items);
-    told.work = spread_of(works.items);
+    told.interval = spread_of(intervals.items, memory);
+    told.work = spread_of(works.items, memory);
     return told;
 };
 
-const spread_of := fn(values: Slice(*mut time.Duration)) -> Spread {
+const spread_of := fn(values: Slice(*mut time.Duration), memory: *mut arena.Arena) -> Spread {
     if values.count == 0 {
         return .{};
     }
-    slice.sort(values);
+    slice.sort(values, .some(arena.scratch(memory)));
     let mut sum: s64 = 0;
     for value in values {
         sum += value.count;
@@ -142,7 +145,11 @@ pub const report := fn() {
         }
         all += rows[index].total.count;
     }
-    slice.sort_by(order.items, fn[rows](left, right) rows[*left].total > rows[*right].total);
+    slice.sort_by(
+        order.items,
+        fn[rows](left, right) rows[*left].total > rows[*right].total,
+        .some(arena.scratch(memory)),
+    );
     for index in order.items[0 .. math.min(order.items.count, SYSTEMS_REPORTED)] {
         let row := &rows[*index];
         let share := convert.round_nearest(f64, row.total.count) / convert.round_nearest(f64, all);

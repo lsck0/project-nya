@@ -191,7 +191,7 @@ const AXIS_NAMES: struct { name: String; lower: String; higher: String; }[6] = .
     .{ name = "Right trigger", lower = "", higher = "" },
 };
 
-/// "Space", "Ctrl+S", "Cross", "Left stick up".
+/// "Space", "Ctrl+S", "Cross", "Left stick up". A label that is the same text always is no copy in `memory`.
 pub const Binding.label := fn(
     binding: *Binding,
     kind: pads.GamepadKind,
@@ -207,8 +207,7 @@ pub const Binding.label := fn(
             arena.print(memory, f"{control}{shift}{alt}{super}{chord.key.label()}")
         }
         case .mouse(button) {
-            arena.print(
-                memory,
+            .value(
                 switch button {
                     case .left { "Left mouse button" }
                     case .middle { "Middle mouse button" }
@@ -218,12 +217,12 @@ pub const Binding.label := fn(
                 },
             )
         }
-        case .button(button) { arena.print(memory, pads.button_label(kind, button)) }
+        case .button(button) { .value(pads.button_label(kind, button)) }
         case .axis(bound) {
             let names := &AXIS_NAMES[meta.enum_value(bound.axis)];
             arena.print(memory, f"{names.name}{if bound.threshold > 0.0 { names.higher } else { names.lower }}")
         }
-        case .touch(_) { arena.print(memory, "Touch") }
+        case .touch(_) { .value("Touch") }
     };
 };
 

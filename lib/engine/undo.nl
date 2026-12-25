@@ -9,9 +9,14 @@
 //! if let .some(edit) := edits.undo(memory)! { edit.revert(); }
 //! ```
 //!
-//! `History` is the same for one value whose versions are kept whole. Both keep the last `capacity`, and an edit made
-//! after an undo drops what was undone. What is recorded is written as `.ns`, R-409, so an edit may hold strings and
-//! lists, and what `at` reads back is the edit itself.
+//! `History` is the same for one value whose versions are kept whole. Both keep the last `capacity`, within `bytes_max`
+//! bytes, and an edit made after an undo drops what was undone. What is recorded is written as `.ns`, R-409, so an edit
+//! may hold strings and lists, and what `at` reads back is the edit itself.
+//!
+//! What `undo`, `redo` and `at` read back, strings and lists, stands in the arena they are given until it is reset. A
+//! caller that applies an edit by copy takes a scope round it, which gives the bytes back: `let mark :=
+//! memory.scope_begin(); defer memory.scope_end(mark);`. A panel that lists the edits asks `row` for each, which parses
+//! nothing and holds the number, the time, the place that recorded it and its size, and calls `at` for the one it shows.
 scope undo;
 
 const arena := scope "std/arena";
@@ -25,6 +30,10 @@ pub const CAPACITY_MAX: u32 = 1024;
 
 pub const Options := struct {
     capacity: u32 = 256;
+    /// The most bytes the edits kept may take together, as recorded: the oldest go for room, but the newest edit stays
+    /// whatever its size. 0 for no limit. A history of a whole document, whose every edit is the whole of it, is held by
+    /// this and not by `capacity`.
+    bytes_max: u64 = 67108864;
     /// What `context.live` calls it.
     name: String = "";
 } requires capacity > 0 and capacity <= CAPACITY_MAX;
@@ -37,6 +46,9 @@ pub const Stack := struct(E: type) {
     /// How many of them are done; the rest are undone and wait for `redo`.
     done: u32 = 0;
     capacity: u32;
+    bytes_max: u64;
+    /// The bytes of the `count` edits.
+    bytes_kept: u64 = 0;
     /// The number of the newest edit ever recorded, and of the newest one dropped for room.
     recorded: u64 = 0;
     evicted: u64 = 0;
@@ -79,7 +91,13 @@ pub const Stack.create := fn(
 ) -> Stack($E) {
     let object := context.live.open(&STACK, options.name, site);
     context.live.capacity_set(object, STACK_EDITS, options.capacity);
-    return .{ slots = Slot[].create(memory), capacity = options.capacity, spare = u8[].create(memory), object };
+    return .{
+        slots = Slot[].create(memory),
+        capacity = options.capacity,
+        bytes_max = options.bytes_max,
+        spare = u8[].create(memory),
+        object,
+    };
 };
 
 /// Its bytes go with the arena.
@@ -105,8 +123,11 @@ pub const Stack.record := fn(
         log.error("an edit cannot be undone: it was not recorded", .{ refusal }, site);
         return .error(refusal);
     }
-    let is_full := stack.done == stack.capacity;
-    let position := if is_full { stack.first } else { (stack.first + stack.done) % stack.capacity };
+    // The oldest go for the bytes the stack may hold, and one more where the edits are as many as it may hold.
+    let dropped_for_bytes := stack.bytes_dropped(stack.spare.items.count);
+    let done_kept := stack.done - dropped_for_bytes;
+    let is_full := done_kept == stack.capacity;
+    let position := (stack.first + dropped_for_bytes + done_kept) % stack.capacity;
     // Slots are made as they are first needed, in order, and used again from then on.
     if position == stack.slots.items.count {
         let empty: Slot = .{
@@ -118,6 +139,15 @@ pub const Stack.record := fn(
     let slot := &mut stack.slots[position];
     if stack.count > stack.done {
         log.debug("undone edits are forgotten: another was made", .{ count = stack.count - stack.done }, site);
+        stack.undone_forget();
+    }
+    for _ in 0 .. dropped_for_bytes {
+        log.debug(
+            "the oldest edit is dropped: the undo stack holds its bytes",
+            .{ number = stack.slot(0).row.number, made_by = stack.slot(0).row.site, bytes_max = stack.bytes_max },
+            site,
+        );
+        stack.oldest_drop();
     }
     if is_full {
         log.debug(
@@ -125,14 +155,12 @@ pub const Stack.record := fn(
             .{ number = slot.row.number, made_by = slot.row.site, capacity = stack.capacity },
             site,
         );
-        stack.evicted = slot.row.number;
-        stack.first = (stack.first + 1) % stack.capacity;
-        context.live.add(stack.object, STACK_DROPPED);
-    } else {
-        stack.done += 1;
+        stack.oldest_drop();
     }
+    stack.done += 1;
     stack.count = stack.done;
     stack.recorded += 1;
+    stack.bytes_kept += stack.spare.items.count;
     let written := stack.spare;
     stack.spare = slot.bytes;
     *slot = .{
@@ -146,6 +174,43 @@ pub const Stack.record := fn(
         },
     };
     stack.listed_update();
+};
+
+/// How many of the oldest edits that are done go to make room for `written` more bytes, so that the stack stays within
+/// `bytes_max`. The newest edit is kept whatever its size.
+const Stack.bytes_dropped := fn(stack: *mut Stack($E), written: u64) -> u32 {
+    if stack.bytes_max == 0 {
+        return 0;
+    }
+    let mut held := stack.bytes_kept;
+    for index in stack.done .. stack.count {
+        held -= stack.slot(index).row.bytes;
+    }
+    let mut dropped: u32 = 0;
+    while dropped < stack.done and held + written > stack.bytes_max limit iterations stack.done {
+        held -= stack.slot(dropped).row.bytes;
+        dropped += 1;
+    }
+    return dropped;
+};
+
+/// The edits that are undone are gone, and their bytes with them.
+const Stack.undone_forget := fn(stack: *mut Stack($E)) {
+    for index in stack.done .. stack.count {
+        stack.bytes_kept -= stack.slot(index).row.bytes;
+    }
+    stack.count = stack.done;
+};
+
+/// The oldest edit that is done gives way. Its slot is used again by the caller or later.
+const Stack.oldest_drop := fn(stack: *mut Stack($E)) {
+    let oldest := stack.slot(0);
+    stack.bytes_kept -= oldest.row.bytes;
+    stack.evicted = oldest.row.number;
+    stack.first = (stack.first + 1) % stack.capacity;
+    stack.done -= 1;
+    stack.count -= 1;
+    context.live.add(stack.object, STACK_DROPPED);
 };
 
 /// The newest edit that is done, now undone, for the program to revert, its strings and lists in `memory`. `.none` when

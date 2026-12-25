@@ -124,7 +124,7 @@ pub const Ledger.close := fn(ledger: *mut Ledger($Input), site: meta.Location = 
 
 /// The host writes every arrival, departure and command itself; a game adds its digests.
 pub const Ledger.push := fn(ledger: *mut Ledger($Input), entry: Entry(Input)) {
-    let mut bytes: u8[ENTRY_BYTES_MAX] = .{};
+    let mut bytes := meta.unwritten(u8[ENTRY_BYTES_MAX]);
     let mut out: wire.Writer = .{ bytes = bytes[..] };
     if plain.plain_write(&mut out, &entry) is .error(_) {
         // A player's input was finite when it was read, so this is the host's own, and nothing a player can bring
@@ -158,7 +158,7 @@ const Ledger.not_kept := fn(ledger: *mut Ledger($Input)) {
 };
 
 const chain_push := fn(head: *mut Head, tick: u64, record: Slice(*u8)) {
-    let mut bytes: u8[HASH_BYTES + ENTRY_BYTES_MAX] = .{};
+    let mut bytes := meta.unwritten(u8[HASH_BYTES + ENTRY_BYTES_MAX]);
     let mut out: wire.Writer = .{ bytes = bytes[..] };
     out.append(head.chain[..]);
     out.append(record);
@@ -222,20 +222,18 @@ pub const Ledger.save := fn(
     key: *signature.KeyPair,
     path: String,
 ) -> Result(void, union { file: file.Error; out_of_memory: arena.OutOfMemory; }) {
-    let mark := context.temporary.scope_begin();
-    defer context.temporary.scope_end(mark);
-    let count := FILE_START.count + HEAD_BYTES + 1 + signature.SIGNATURE_BYTES + ledger.used;
-    let bytes := context.temporary.push_uninitialized(u8, count)!;
     let mut sealing: u8[SEAL.count + HEAD_BYTES + 1] = .{};
     let mut sealed: wire.Writer = .{ bytes = sealing[..] };
     seal_message(&ledger.head, ledger.is_whole, &mut sealed);
-    let mut out: wire.Writer = .{ bytes };
+    // The start of the file is small and stands here; the records are written from where they are.
+    let mut start: u8[FILE_START.count + HEAD_BYTES + 1 + signature.SIGNATURE_BYTES] = .{};
+    let mut out: wire.Writer = .{ bytes = start[..] };
     out.append(FILE_START.bytes());
     ledger.head.write(&mut out);
     out.byte(if ledger.is_whole { 1 } else { 0 });
     out.append(key.sign(sealing[..]).bytes[..]);
-    out.append(ledger.records[0 .. ledger.used]);
-    file.write(path, bytes[0 .. out.count])!;
+    let parts: Slice(*u8)[2] = .{ start[0 .. out.count], ledger.records[0 .. ledger.used] };
+    file.write_parts(path, parts[..])!;
     log.info("a ledger was sealed", .{ path, entries = ledger.head.entries, is_whole = ledger.is_whole });
 };
 
@@ -273,7 +271,11 @@ pub const load := fn(
     memory: *mut arena.Arena,
     site: meta.Location = meta.caller(),
 ) -> Result(Ledger(Input), LoadError) {
-    let bytes := file.read_all(path, memory)!;
+    // The file is read into scratch, so `memory` keeps the records once and not the whole file as well.
+    let scratch := arena.scratch(memory);
+    let scratch_mark := scratch.scope_begin();
+    defer scratch.scope_end(scratch_mark);
+    let bytes := file.read_all(path, scratch)!;
     let mut reader: wire.Reader = .{ bytes };
     if not slice.equal(reader.take(FILE_START.count), FILE_START.bytes()) {
         return .error(.malformed);

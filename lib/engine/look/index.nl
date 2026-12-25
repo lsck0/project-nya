@@ -50,10 +50,31 @@ requires field.type == Solid
 {
     for row in world.query(.{ without_status = .{ .dying, .hidden } }) {
         let solid := row.at(field);
-        if solid.size.x > 0.0 and solid.size.y > 0.0 and solid.size.z > 0.0 {
-            let placed := row.transform_at(alpha);
-            scene.cube(placed.position, solid.size * placed.scale, placed.rotation, solid.paint);
-        }
+        solid_draw(scene, solid, row.transform_at(alpha));
+    }
+};
+
+/// `solids_draw` of the entities in `box` only, which the world's index finds without a look at the rest. The box is
+/// the view grown by half the largest a solid is, since an entity is found by its position and a cube reaches past it.
+@trace("look.solids_in")
+pub const solids_draw_in := fn(
+    scene: *mut render3d.Scene,
+    world: *mut World($E),
+    $field: meta.Field(E),
+    alpha: f32,
+    box: Box,
+)
+requires field.type == Solid
+{
+    for row in world.in_box(box, .{ without_status = .{ .dying, .hidden } }) {
+        let solid := row.at(field);
+        solid_draw(scene, solid, row.transform_at(alpha));
+    }
+};
+
+const solid_draw := fn(scene: *mut render3d.Scene, solid: *Solid, placed: $Placed) {
+    if solid.size.x > 0.0 and solid.size.y > 0.0 and solid.size.z > 0.0 {
+        scene.cube(placed.position, solid.size * placed.scale, placed.rotation, solid.paint);
     }
 };
 
@@ -108,6 +129,8 @@ requires field.type == DrawOrder
     let start := scratch.scope_begin();
     defer scratch.scope_end(start);
     let mut found := list.DynamicArray(Ranked).create(scratch);
+    // Room for all that could be in view, so that the list grows no step by step: it is the frame's scratch.
+    found.reserve(world.count(.{ without_status = .{ .dying, .hidden } }))!;
     let box: Box = .{ low = .{ low - margin, -f32.infinity }, high = .{ high + margin, f32.infinity } };
     for row in world.in_box(box, .{ without_status = .{ .dying, .hidden } }) {
         let order := row.at(field);
@@ -158,7 +181,7 @@ pub const Kept := struct {
 };
 
 /// Fills `out` with the lights that reach a rectangle, the one that matters most first. It asks every entity, since the
-/// world's index knows positions and not how far a light reaches.
+/// world's index knows positions and not how far a light reaches. `lights_near` asks those near the rectangle.
 @trace("look.lights")
 pub const lights := fn(
     world: *World($E),
@@ -170,41 +193,78 @@ pub const lights := fn(
 ) -> Kept
 requires field.type == Glow
 {
-    let middle := (low + high) * 0.5;
     let mut kept: Kept = .{ count = 0, left_out = 0 };
     for row in world.query(.{ without_status = .{ .dying, .hidden } }) {
         let glow := row.at(field);
-        // Said so that a NaN lights nothing and does not outrank the rest.
-        if not (glow.radius > 0.0 and glow.intensity > 0.0) {
-            continue;
-        }
-        let position := row.transform_at(alpha).position.xy + glow.offset;
-        let is_reaching := position.x + glow.radius >= low.x
-            and position.x - glow.radius <= high.x
-            and position.y + glow.radius >= low.y
-            and position.y - glow.radius <= high.y;
-        if not is_reaching {
-            continue;
-        }
-        let light: Lit = .{ position, glow = *glow };
-        let mut place := kept.count;
-        while place > 0 and light.is_before(&out[place - 1], middle) limit iterations out.count {
-            place -= 1;
-        }
-        if kept.count == out.count {
-            kept.left_out += 1;
-            if place == out.count {
-                continue;
-            }
-        } else {
-            kept.count += 1;
-        }
-        let mut slot := kept.count - 1;
-        while slot > place limit iterations out.count {
-            out[slot] = out[slot - 1];
-            slot -= 1;
-        }
-        out[place] = light;
+        light_keep(glow, row.transform_at(alpha).position.xy, low, high, out, &mut kept);
     }
     return kept;
+};
+
+/// `lights` of the entities within `reach_max` of the rectangle, which the world's index finds without a look at the
+/// rest. `reach_max` is the most a light reaches past the position of its entity, the largest `Glow.radius` and
+/// `Glow.offset` of the program together, since an entity is found by its position; one that reaches further is not
+/// found from so far.
+@trace("look.lights_near")
+pub const lights_near := fn(
+    world: *mut World($E),
+    $field: meta.Field(E),
+    low: f32x2,
+    high: f32x2,
+    alpha: f32,
+    reach_max: f32,
+    out: Slice(*mut Lit),
+) -> Kept
+requires field.type == Glow
+{
+    let box: Box = .{ low = .{ low - reach_max, -f32.infinity }, high = .{ high + reach_max, f32.infinity } };
+    let mut kept: Kept = .{ count = 0, left_out = 0 };
+    for row in world.in_box(box, .{ without_status = .{ .dying, .hidden } }) {
+        let glow := row.at(field);
+        light_keep(glow, row.transform_at(alpha).position.xy, low, high, out, &mut kept);
+    }
+    return kept;
+};
+
+/// Puts the light of an entity among those kept where it belongs, or leaves it out.
+const light_keep := fn(
+    glow: *Glow,
+    entity_position: f32x2,
+    low: f32x2,
+    high: f32x2,
+    out: Slice(*mut Lit),
+    kept: *mut Kept,
+) {
+    let middle := (low + high) * 0.5;
+    // Said so that a NaN lights nothing and does not outrank the rest.
+    if not (glow.radius > 0.0 and glow.intensity > 0.0) {
+        return;
+    }
+    let position := entity_position + glow.offset;
+    let is_reaching := position.x + glow.radius >= low.x
+        and position.x - glow.radius <= high.x
+        and position.y + glow.radius >= low.y
+        and position.y - glow.radius <= high.y;
+    if not is_reaching {
+        return;
+    }
+    let light: Lit = .{ position, glow = *glow };
+    let mut place := kept.count;
+    while place > 0 and light.is_before(&out[place - 1], middle) limit iterations out.count {
+        place -= 1;
+    }
+    if kept.count == out.count {
+        kept.left_out += 1;
+        if place == out.count {
+            return;
+        }
+    } else {
+        kept.count += 1;
+    }
+    let mut slot := kept.count - 1;
+    while slot > place limit iterations out.count {
+        out[slot] = out[slot - 1];
+        slot -= 1;
+    }
+    out[place] = light;
 };

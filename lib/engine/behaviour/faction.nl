@@ -41,6 +41,10 @@ pub const Factions := struct(Faction: type) {
     friendly_from: s32;
     /// A pair that is not here stands at 0, and every faction is its own best friend.
     relations: Slice(*Relation(Faction));
+    /// How every faction regards every other, which `checked` fills from `relations`, so a query is two loads.
+    standings: Keyed(Faction, Keyed(Faction, s32)) = .{};
+    /// Whether `checked` filled `standings`.
+    is_indexed: b8 = false;
 } requires Faction: Enumeration + Equatable and standing_low < hostile_to and hostile_to < 0 and 0 < friendly_from
     and friendly_from < standing_high;
 
@@ -80,7 +84,14 @@ pub const Factions.checked := fn(factions: Factions($Faction)) -> Result(Faction
             }
         }
     }
-    return .value(factions);
+    let mut indexed := factions;
+    for (first, row) in indexed.standings.walk() {
+        for (second, value) in row.walk() {
+            *value = factions.relation_scan(first, second);
+        }
+    }
+    indexed.is_indexed = true;
+    return .value(indexed);
 };
 
 const Relation.is_between := fn(relation: *Relation($Faction), first: Faction, second: Faction) -> b8 {
@@ -90,6 +101,14 @@ const Relation.is_between := fn(relation: *Relation($Faction), first: Faction, s
 
 /// How two factions regard each other.
 pub const Factions.relation := fn(factions: *Factions($Faction), first: Faction, second: Faction) -> s32 {
+    if factions.is_indexed {
+        return *factions.standings[first][second];
+    }
+    return factions.relation_scan(first, second);
+};
+
+/// `relation` by a search of the relations, for `checked` to fill `standings` with, and for a `Factions` it did not see.
+const Factions.relation_scan := fn(factions: *Factions($Faction), first: Faction, second: Faction) -> s32 {
     if first == second {
         return factions.standing_high;
     }
@@ -177,7 +196,7 @@ pub const Factions.restore := fn(
     for (faction, value) in reputation.standing.walk() {
         let held := math.clamp(*value, factions.standing_low ..= factions.standing_high);
         if held != *value {
-            restoring.add(.{ kind = "standing", name = name_of(faction), became = .clamped })!;
+            restoring.add_static(.{ kind = "standing", name = name_of(faction), became = .clamped })!;
             *value = held;
         }
     }

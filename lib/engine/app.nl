@@ -92,6 +92,9 @@ const NESTED_BYTES_MAX: u64 = 67108864;
 /// What the loop keeps from its start to its end: the frames' numbers, the systems and the entries on `context.live`.
 const KEPT_BYTES_MAX: u64 = 67108864;
 
+/// What the entries of `engine/shown` take: one small object for each shown value of the state.
+const SHOWN_BYTES_MAX: u64 = 1048576;
+
 /// A frame that took longer, as after the machine slept, counts as this long.
 pub const ELAPSED_MAX := time.hours(24);
 pub const TICK_MAX := time.seconds(10);
@@ -245,6 +248,8 @@ pub const App := struct {
     object: live.Object = .{};
     /// The entries of what `context.state` holds, `engine/shown`.
     shown: Slice(*mut live.Object) = .{};
+    /// What `shown` stands in, emptied by each `begin`.
+    shown_memory: ?arena.Arena = .none;
 };
 
 /// Runs the program until it quits.
@@ -332,8 +337,9 @@ pub const begin := fn(options: Options = .{}, site: meta.Location = meta.caller(
     phase_enter(app, .start)!;
     // Anew after a rerun, whose state may have other fields.
     shown.close(app.shown);
+    app.shown = .{};
     if HAS_STATE {
-        app.shown = shown.open(&mut context.state, memory)!;
+        app.shown = shown.open(&mut context.state, shown_memory_take(app)!)!;
     }
     window.show_opened();
     context.live.state_set(app.object, APP_RUNNING);
@@ -342,6 +348,18 @@ pub const begin := fn(options: Options = .{}, site: meta.Location = meta.caller(
         .{ app_id = app.app_id, systems = systems().count, windows = window.count(), facilities = app.facilities },
     );
     tell(.started);
+};
+
+/// The arena of the shown entries, emptied: each run of `begin` opens them anew, and an arena gives none back.
+const shown_memory_take := fn(app: *mut App) -> Result(*mut arena.Arena, arena.OutOfMemory) {
+    if app.shown_memory is .none {
+        app.shown_memory = .some(arena.Arena.create(.{ name = "shown", capacity_bytes = SHOWN_BYTES_MAX })!);
+    }
+    let .some(memory) := &mut app.shown_memory else {
+        unreachable;
+    };
+    memory.reset();
+    return memory;
 };
 
 const pace_of := fn(options: *Options) -> Pace {
@@ -446,6 +464,9 @@ pub const end := fn() {
     shown.close(app.shown);
     shown.names_close();
     context.live.close(app.object);
+    if let .some(memory) := &mut app.shown_memory {
+        memory.destroy();
+    }
     if let .some(memory) := &mut app.memory {
         memory.destroy();
     }

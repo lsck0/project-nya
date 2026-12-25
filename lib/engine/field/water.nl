@@ -75,7 +75,7 @@ pub const Waves.height := fn(waves: Waves, place: f32x2, seconds: f32) -> f32 {
     let mut height: f32 = 0.0;
     for index in 0 .. BANDS.count {
         let band := BANDS[index];
-        height += band.weight * math.sin(band.phase_at(waves, band.direction(heading), place, seconds));
+        height += band.height_term(band.phase_at(waves, band.direction(heading), place, seconds));
     }
     return waves.amplitude * height;
 };
@@ -87,8 +87,7 @@ pub const Waves.slope := fn(waves: Waves, place: f32x2, seconds: f32) -> f32x2 {
     for index in 0 .. BANDS.count {
         let band := BANDS[index];
         let direction := band.direction(heading);
-        let phase := band.phase_at(waves, direction, place, seconds);
-        slope += direction * (band.weight * band.frequency * waves.frequency * math.cos(phase));
+        slope += band.slope_term(waves, direction, band.phase_at(waves, direction, place, seconds));
     }
     return slope * waves.amplitude;
 };
@@ -101,9 +100,51 @@ pub const Waves.pinch := fn(waves: Waves, place: f32x2, seconds: f32) -> f32x2 {
     for index in 0 .. BANDS.count {
         let band := BANDS[index];
         let direction := band.direction(heading);
-        pinch += direction * (band.weight * math.cos(band.phase_at(waves, direction, place, seconds)));
+        pinch += band.pinch_term(direction, band.phase_at(waves, direction, place, seconds));
     }
     return pinch * (waves.amplitude * waves.choppiness);
+};
+
+/// What `Waves.height`, `Waves.slope` and `Waves.pinch` give at one place.
+pub const WaveSample := struct {
+    height: f32;
+    slope: f32x2;
+    pinch: f32x2;
+};
+
+/// All three at once, for a float's buoyancy and normal or a vertex: the heading, and each band's direction and phase,
+/// are worked out once and not three times. Each part is what its own function gives.
+pub const Waves.sample := fn(waves: Waves, place: f32x2, seconds: f32) -> WaveSample {
+    let heading := waves.heading();
+    let mut height: f32 = 0.0;
+    let mut slope: f32x2 = .{ 0.0, 0.0 };
+    let mut pinch: f32x2 = .{ 0.0, 0.0 };
+    for index in 0 .. BANDS.count {
+        let band := BANDS[index];
+        let direction := band.direction(heading);
+        let phase := band.phase_at(waves, direction, place, seconds);
+        height += band.height_term(phase);
+        slope += band.slope_term(waves, direction, phase);
+        pinch += band.pinch_term(direction, phase);
+    }
+    return .{
+        height = waves.amplitude * height,
+        slope = slope * waves.amplitude,
+        pinch = pinch * (waves.amplitude * waves.choppiness),
+    };
+};
+
+/// What a band adds to the height, to the slope and to the pinch at a phase.
+const Band.height_term := fn(band: Band, phase: f32) -> f32 {
+    return band.weight * math.sin(phase);
+};
+
+const Band.slope_term := fn(band: Band, waves: Waves, direction: f32x2, phase: f32) -> f32x2 {
+    return direction * (band.weight * band.frequency * waves.frequency * math.cos(phase));
+};
+
+const Band.pinch_term := fn(band: Band, direction: f32x2, phase: f32) -> f32x2 {
+    return direction * (band.weight * math.cos(phase));
 };
 
 /// Two layers of ripples that scroll along the flow and start over half a cycle apart, so one covers the other's jump.

@@ -70,7 +70,10 @@ pub const Dice := struct {
     minimum: s32;
     maximum: s32;
     mean: f64;
+    /// `.none` for dice past the bounds above, and for dice from `parse_lazy` until `distribution_make`.
     distribution: ?Distribution;
+    /// Whether `distribution` was worked out, so that its `.none` then says "past the bounds".
+    is_distribution_made: b8 = true;
 };
 
 pub const Problem := union {
@@ -121,8 +124,20 @@ pub const dice := fn($source: String) -> Dice {
     };
 };
 
-/// Dice read while the program runs, from a file or a player. Their terms and distribution live in `memory`.
+/// Dice read while the program runs, from a file or a player. Their terms and distribution live in `memory`; what the
+/// distribution took to make does not. `parse_lazy` leaves the distribution for `Dice.distribution_make`.
 pub const parse := fn(
+    source: String,
+    memory: *mut arena.Arena,
+) -> Result(Dice, union { malformed: Malformed; out_of_memory; }) {
+    let mut thrown := parse_lazy(source, memory)!;
+    thrown.distribution_make(memory)!;
+    return .value(thrown);
+};
+
+/// `parse` without the distribution, which is most of what it costs, for dice that are rolled and never asked for their
+/// odds.
+pub const parse_lazy := fn(
     source: String,
     memory: *mut arena.Arena,
 ) -> Result(Dice, union { malformed: Malformed; out_of_memory; }) {
@@ -152,9 +167,20 @@ pub const parse := fn(
             minimum,
             maximum,
             mean,
-            distribution = distribution_of(terms.view(), constant, memory)!,
+            distribution = .none,
+            is_distribution_made = false,
         },
     );
+};
+
+/// Makes the distribution of dice from `parse_lazy`, which `.distribution` holds from then on: `.none` for dice past
+/// the bounds above. It is made once, and the working memory it needs is the thread's scratch arena's.
+pub const Dice.distribution_make := fn(pool: *mut Dice, memory: *mut arena.Arena) -> Result(void, arena.OutOfMemory) {
+    if pool.is_distribution_made {
+        return .value;
+    }
+    pool.distribution = distribution_of(pool.terms, pool.constant, memory)!;
+    pool.is_distribution_made = true;
 };
 
 // READING
@@ -377,8 +403,12 @@ const distribution_of := fn(
         return .value(.none);
     }
 
-    let mut ways := memory.push_slice(u128, totals)!;
-    let mut next := memory.push_slice(u128, totals)!;
+    // The tables of the work are the scratch arena's and are given back at the end; only the result lies in `memory`.
+    let scratch := arena.scratch(memory);
+    let mark := scratch.scope_begin();
+    defer scratch.scope_end(mark);
+    let mut ways := scratch.push_slice(u128, totals)!;
+    let mut next := scratch.push_slice(u128, totals)!;
     let mut count: u64 = 1;
     let mut first := constant;
     ways[0] = 1;
@@ -391,11 +421,11 @@ const distribution_of := fn(
                 (ways, next) = (next, ways);
             }
         } else {
-            count = term_added(ways, count, term, next, memory)!;
+            count = term_added(ways, count, term, next, scratch)!;
             (ways, next) = (next, ways);
         }
     }
-    return .value(.some(.{ first, ways = ways[0 .. count], outcomes }));
+    return .value(.some(.{ first, ways = memory.copy(ways[0 .. count])!, outcomes }));
 };
 
 /// Each total of one more die is the sum of the `sides` totals below it, carried along as a window.
@@ -491,15 +521,26 @@ pub const Distribution.chance_at_least := fn(distribution: *Distribution, total:
     return convert.round_nearest(f64, ways) / convert.round_nearest(f64, distribution.outcomes);
 };
 
-/// One line per total: the total, its chance and the chance to reach it, a table for a console or a tool tip.
+/// One line per total: the total, its chance and the chance to reach it, a table for a console or a tool tip. The
+/// chance to reach a total is the ways of all, less those below it, which one running sum carries along.
 pub const Distribution.format := fn(
     distribution: *Distribution,
     out: *mut io.Writer,
     _: text.Options,
 ) -> Result(void, error.Error) {
+    let mut ways_all: u128 = 0;
+    for ways in distribution.ways {
+        ways_all += *ways;
+    }
+    let mut ways_below: u128 = 0;
     for total in distribution.first .. distribution.last() + 1 {
         let exactly := distribution.chance(total) * 100.0;
-        out.write(f"{total:>6} {exactly:>7.3}% {distribution.chance_at_least(total) * 100.0:>7.3}%\n")!;
+        let at_least := convert.round_nearest(f64, ways_all - ways_below) / convert.round_nearest(
+            f64,
+            distribution.outcomes,
+        );
+        out.write(f"{total:>6} {exactly:>7.3}% {at_least * 100.0:>7.3}%\n")!;
+        ways_below += distribution.ways_to(total);
     }
 };
 
@@ -546,6 +587,37 @@ pub const Dice.roll := fn(pool: *Dice, generator: *mut random.Generator) -> Roll
         roll.total += if term.is_subtracted { -sum } else { sum };
     }
     return roll;
+};
+
+/// What `roll` totals, with the same draws in the same order, for a caller that wants the number and not why: no die is
+/// written down but those of a term that leaves some out, which are judged in a row of one term's size.
+pub const Dice.total := fn(pool: *Dice, generator: *mut random.Generator) -> s32 {
+    let mut total := pool.constant;
+    for number in 0 .. pool.terms.count {
+        let term := pool.terms[number];
+        let mut sum: s32 = 0;
+        if term.keep is .all {
+            for _ in 0 .. term.count {
+                sum += convert.exact(s32, generator.below(term.sides) + 1);
+            }
+        } else {
+            let mut thrown: Face[COUNT_MAX] = meta.zero(Face[COUNT_MAX]);
+            let faces := thrown[0 .. u64.(term.count)];
+            for face in faces {
+                *face = .{ value = convert.exact(u16, generator.below(term.sides) + 1) };
+            }
+            switch term.keep {
+                case .all {}
+                case .highest(count) { best_keep(faces, count, true); }
+                case .lowest(count) { best_keep(faces, count, false); }
+            }
+            for face in faces {
+                sum += if face.is_kept { face.value } else { 0 };
+            }
+        }
+        total += if term.is_subtracted { -sum } else { sum };
+    }
+    return total;
 };
 
 /// Among equal faces the first thrown is kept.

@@ -217,7 +217,9 @@ requires math.is_finite(humidity) and math.is_finite(warmth)
 };
 
 /// Steers for a weather by name: the front that, at the clock's hour, leaves it falling so hard once the air has
-/// settled. The air still has to get there: `advance` it, or `settle` it for now.
+/// settled. The air still has to get there: `advance` it, or `settle` it for now. It settles an air ten times over to
+/// find the front, about five thousand steps, so it is for the start of a level and a change of weather, and not for a
+/// call each frame: one that eases the weather calls it once and `front_set`s along the way.
 pub const Atmosphere.front_toward := fn(
     air: *mut Atmosphere,
     clock: *sky.SkyClock,
@@ -286,8 +288,10 @@ const Atmosphere.run := fn(air: *mut Atmosphere, clock: *sky.SkyClock, world_sec
     let daylight := clock.daylight();
     let steps := math.clamp(math.ceil(world_seconds / STEP_SECONDS), 1.0 ..= f64.(STEPS_MAX));
     let step_seconds := world_seconds / steps;
+    let step_length := convert.round_nearest(f32, step_seconds);
+    let approaches := Approaches.of(step_length);
     for _ in 0 .. convert.truncate(u32, steps) {
-        air.step(season, daylight, convert.round_nearest(f32, step_seconds));
+        air.step(season, daylight, step_length, approaches);
         if ages {
             air.time = math.fmod(air.time + step_seconds, sky.DAY_SECONDS * f64.(sky.YEAR_DAYS));
         }
@@ -299,25 +303,50 @@ const approach := fn(step_seconds: f32, rate_seconds: f32) -> f32 {
     return 1.0 - math.exp(-step_seconds / rate_seconds);
 };
 
-const Atmosphere.step := fn(air: *mut Atmosphere, season: f32, daylight: f32, step_seconds: f32) {
+/// What `approach` gives for each of the air's values. The steps of a run are of one length, so it is worked out once.
+const Approaches := struct {
+    front: f32;
+    cloud: f32;
+    precipitation: f32;
+    temperature: f32;
+    wind: f32;
+};
+
+const Approaches.of := fn(step_seconds: f32) -> Approaches {
+    return .{
+        front = approach(step_seconds, FRONT_SECONDS),
+        cloud = approach(step_seconds, CLOUD_SECONDS),
+        precipitation = approach(step_seconds, PRECIPITATION_SECONDS),
+        temperature = approach(step_seconds, TEMPERATURE_SECONDS),
+        wind = approach(step_seconds, WIND_SECONDS),
+    };
+};
+
+const Atmosphere.step := fn(
+    air: *mut Atmosphere,
+    season: f32,
+    daylight: f32,
+    step_seconds: f32,
+    approaches: Approaches,
+) {
     // The arriving air replaces what is here, and what falls takes its water along.
-    air.humidity += (air.front_humidity_now() - air.humidity) * approach(step_seconds, FRONT_SECONDS);
+    air.humidity += (air.front_humidity_now() - air.humidity) * approaches.front;
     let rained_out := air.precipitation * step_seconds / RAINOUT_SECONDS;
     air.humidity = math.clamp(air.humidity - rained_out, 0.0 ..= 1.0);
 
     let cloud := math.smoothstep(CLOUD_HUMIDITY_LOW .. CLOUD_HUMIDITY_HIGH, air.humidity);
-    air.cloud_cover += (cloud - air.cloud_cover) * approach(step_seconds, CLOUD_SECONDS);
+    air.cloud_cover += (cloud - air.cloud_cover) * approaches.cloud;
 
     let falling := math.smoothstep(FALL_CLOUD_LOW .. FALL_CLOUD_HIGH, air.cloud_cover)
         * math.smoothstep(FALL_HUMIDITY_LOW .. FALL_HUMIDITY_HIGH, air.humidity);
-    air.precipitation += (falling - air.precipitation) * approach(step_seconds, PRECIPITATION_SECONDS);
+    air.precipitation += (falling - air.precipitation) * approaches.precipitation;
 
     // Cloud shades the day and holds the night's warmth, and falling water cools the air it falls through.
     let warmth := season + air.front_warmth - air.cloud_cover * daylight * CLOUD_SHADE
         + air.cloud_cover * (1.0 - daylight) * CLOUD_BLANKET - air.precipitation * FALL_CHILL;
-    air.temperature += (warmth - air.temperature) * approach(step_seconds, TEMPERATURE_SECONDS);
+    air.temperature += (warmth - air.temperature) * approaches.temperature;
 
-    air.wind += (air.wind_wanted(daylight) - air.wind) * approach(step_seconds, WIND_SECONDS);
+    air.wind += (air.wind_wanted(daylight) - air.wind) * approaches.wind;
 };
 
 /// Smooth and seeded, from -1 to 1, one swing every `period` world seconds.

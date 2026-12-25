@@ -6,6 +6,7 @@ scope column;
 const arena := scope "std/arena";
 const hash := scope "std/hash";
 const meta := scope "std/meta";
+const storage := scope "std/memory";
 const value := scope "engine/world/value";
 
 pub const Table := struct(T: type) {
@@ -105,6 +106,30 @@ requires source.count <= table.capacity
         meta.field_set(&mut table.lists, LIST, list);
     }
     table.count = source.count;
+};
+
+/// Makes rows `first` to before `end` those of `source`, one copy of the run for each column. Both hold them already.
+pub const Table.rows_copy_from := fn(table: *mut Table($T), source: *Table(T), first: u32, end: u32)
+requires first <= end and end <= table.count and end <= source.count
+{
+    unroll for field in meta.fields(T) {
+        storage.copy(table.column(field)[u64.(first) .. u64.(end)], source.column(field)[u64.(first) .. u64.(end)]);
+    }
+};
+
+/// Adds the rows of `source` from `first` on, at the end, one append for each column.
+pub const Table.rows_append_from := fn(table: *mut Table($T), source: *Table(T), first: u32)
+requires first <= source.count and table.count + (source.count - first) <= table.capacity
+{
+    unroll for field in meta.fields(T) {
+        const LIST := list_of(T, field);
+        let mut list := meta.field_get(table.lists, LIST);
+        let .value(_) := list.append(source.column(field)[u64.(first)..]) else {
+            unreachable("the list was reserved at `create`");
+        };
+        meta.field_set(&mut table.lists, LIST, list);
+    }
+    table.count += source.count - first;
 };
 
 pub const Table.digest := fn(table: *Table($T), row: u32, hasher: *mut hash.Hasher) {

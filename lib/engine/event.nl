@@ -36,6 +36,7 @@ const math := scope "std/math";
 const meta := scope "std/meta";
 const serde := scope "std/serde";
 const slice := scope "std/slice";
+const storage := scope "std/memory";
 const text := scope "std/text";
 const thread := scope "std/thread";
 const time := scope "std/time";
@@ -417,7 +418,7 @@ pub const start := fn(site: meta.Location = meta.caller()) -> Result(void, error
         fn(settled) {
             for index in 0 .. settled.rooms.count {
                 let room := &mut settled.rooms[index];
-                room.events = Event[].create(&mut room.memory);
+                room_events_make(room);
             }
         },
     );
@@ -426,6 +427,18 @@ pub const start := fn(site: meta.Location = meta.caller()) -> Result(void, error
 };
 
 const ROOM_NAMES: String[DELIVERIES_MAX + 1] = .{ "events 0", "events 1", "events 2", "events 3", "events 4" };
+
+/// What a room has room for at the least, so that a frame of ordinary size grows nothing while the queue's lock is held.
+const EVENTS_RESERVED_MIN: u64 = 256;
+
+/// The events of a room, empty, with room for `EVENTS_RESERVED_MIN` of them, so that more payload room stays for the
+/// events that arrive. Called with the queue's lock held.
+const room_events_make := fn(room: *mut Room) {
+    room.events = Event[].create(&mut room.memory);
+    if room.events.reserve(EVENTS_RESERVED_MIN) is .error(_) {
+        log.debug("no room kept for the events of the next frame", .{ wanted = EVENTS_RESERVED_MIN });
+    }
+};
 
 const rooms_close := fn(arriving: *mut Arriving) {
     for index in 0 .. arriving.rooms.count {
@@ -475,15 +488,19 @@ const rows_build := fn(events: *mut Events) -> Result(void, arena.OutOfMemory) {
 
 const rows_order := fn(events: *mut Events) {
     // Stable, so handlers of one order stay as `meta.tagged` sorts them, by symbol, those added later behind them.
-    slice.sort_by(
-        events.rows.items,
-        fn(left, right) {
-            if left.kind != right.kind {
-                return meta.enum_value(left.kind) < meta.enum_value(right.kind);
-            }
-            return left.options.order > right.options.order;
-        },
-    );
+    slice.sort_by(events.rows.items, fn(left, right) row_is_before(left, right));
+    rows_starts_set(events);
+};
+
+/// Whether `left` is heard before `right`: the kinds in their order, within a kind the higher order first.
+const row_is_before := fn(left: *HandlerRow, right: *HandlerRow) -> b8 {
+    if left.kind != right.kind {
+        return meta.enum_value(left.kind) < meta.enum_value(right.kind);
+    }
+    return left.options.order > right.options.order;
+};
+
+const rows_starts_set := fn(events: *mut Events) {
     events.starts = .{};
     for row in events.rows {
         events.starts[convert.exact(u64, meta.enum_value(row.kind)) + 1] += 1;
@@ -493,18 +510,37 @@ const rows_order := fn(events: *mut Events) {
     }
 };
 
-/// The rows added and removed during a delivery take effect once none runs.
+/// Puts `added` behind the rows of its place that stand already, where a stable sort of all would put it.
+const row_insert := fn(events: *mut Events, added: *HandlerRow) -> Result(void, arena.OutOfMemory) {
+    let mut low: u64 = 0;
+    let mut high := events.rows.items.count;
+    while low < high limit iterations 64 {
+        let middle := low + (high - low) / 2;
+        if row_is_before(added, &events.rows.items[middle]) {
+            high = middle;
+        } else {
+            low = middle + 1;
+        }
+    }
+    events.rows.insert(low, *added)!;
+};
+
+/// The rows added and removed during a delivery take effect once none runs. The rows kept stay in their order, so
+/// each one added finds its place by a search and one move.
 const rows_settle := fn(events: *mut Events) {
     if events.depth > 0 or (not events.has_removed and events.added.items.count == 0) {
         return;
     }
     events.rows.retain(fn(row) not row.is_removed);
     events.has_removed = false;
-    if events.rows.append(events.added.items) is .error(_) {
-        log.error("no memory for the handlers added", .{ count = events.added.items.count });
+    for added in events.added {
+        if row_insert(events, added) is .error(_) {
+            log.error("no memory for the handlers added", .{ count = events.added.items.count });
+            break;
+        }
     }
     events.added.clear();
-    rows_order(events);
+    rows_starts_set(events);
 };
 
 /// A handler while the program runs, beside the tagged ones. One added during a delivery hears from the next event on.
@@ -653,9 +689,9 @@ const value_copy := fn(T: type, value: meta.Any, memory: *mut arena.Arena) -> Re
     // Chunks as strictly aligned as any type is.
     let chunks := memory.push_uninitialized(u64x8, (information.size + 63) / 64)!;
     let target := meta.cast(*mut u8, chunks.start);
-    for index in 0 .. information.size {
-        *meta.element(target, index) = *meta.element(source, index);
-    }
+    let target_run: Slice(*mut u8) = .{ start = target, count = information.size };
+    let source_run: Slice(*u8) = .{ start = source, count = information.size };
+    storage.copy(target_run, source_run);
     return .{ pointer = .some(target), type_info = .some(information) };
 };
 
@@ -711,7 +747,7 @@ pub const deliver := fn() {
             }
             let next := &mut arriving.rooms[arriving.turn];
             next.memory.reset();
-            next.events = Event[].create(&mut next.memory);
+            room_events_make(next);
         },
     );
     if events.deliveries.push(.{ events = taken.events }) is .error(_) {

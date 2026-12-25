@@ -117,6 +117,7 @@ pub const body_locks := box3d.b3Body_GetMotionLocks;
 pub const shape_is_valid := box3d.b3Shape_IsValid;
 pub const shape_body := box3d.b3Shape_GetBody;
 pub const shape_friction_set := box3d.b3Shape_SetFriction;
+pub const shape_presolve_set := box3d.b3Shape_EnablePreSolveEvents;
 pub const shape_restitution_set := box3d.b3Shape_SetRestitution;
 pub const shape_density_set := box3d.b3Shape_SetDensity;
 
@@ -344,8 +345,9 @@ const shape_create := fn(body: BodyId, plan: *Plan, units: f32) -> Result(Geomet
     definition.enableSensorEvents = true;
     definition.enableContactEvents = true;
     definition.enableHitEvents = not plan.is_quiet;
-    // Whatever its kind, which may change later. A contact has a dynamic body in any case, so nothing is asked twice.
-    definition.enablePreSolveEvents = true;
+    // Only where the body may be passed from one side, which a contact is asked about by `contact_solve`. A contact keeps
+    // what its shapes had when it began, so `World` makes the contacts of a body anew where it changes that.
+    definition.enablePreSolveEvents = plan.is_passable;
     switch plan.shape {
         case .box(size) {
             let sides := size / units;
@@ -417,7 +419,8 @@ const mesh_create := fn(
     let memory := arena.scratch(context.allocator);
     let mark := memory.scope_begin();
     defer memory.scope_end(mark);
-    let points := memory.push_slice(box3d.b3Vec3, vertices.count).or_error(.refused(.solver_refused))!;
+    // Each is written whole before the call that reads it, and an early return leaves the call out.
+    let points := memory.push_uninitialized(box3d.b3Vec3, vertices.count).or_error(.refused(.solver_refused))!;
     for (index, vertex) in vertices |> iter.enumerate() {
         if not math.is_finite(*vertex) {
             return .error(.refused(.number_out_of_bounds));
@@ -427,7 +430,7 @@ const mesh_create := fn(
         }
         points[index] = metres(*vertex, units);
     }
-    let corners := memory.push_slice(s32, indices.count).or_error(.refused(.solver_refused))!;
+    let corners := memory.push_uninitialized(s32, indices.count).or_error(.refused(.solver_refused))!;
     for (index, corner) in indices |> iter.enumerate() {
         if u64.(*corner) >= vertices.count {
             return .error(.refused(.triangles_broken));
@@ -470,7 +473,7 @@ const ground_create := fn(
     let memory := arena.scratch(context.allocator);
     let mark := memory.scope_begin();
     defer memory.scope_end(mark);
-    let heights := memory.push_slice(f32, ground.heights.count).or_error(.refused(.solver_refused))!;
+    let heights := memory.push_uninitialized(f32, ground.heights.count).or_error(.refused(.solver_refused))!;
     let mut lowest := ground.heights[0] / units;
     let mut highest := lowest;
     for (index, height) in ground.heights |> iter.enumerate() {
@@ -857,7 +860,7 @@ pub const image_create := fn(kept: *Kept, memory: *mut arena.Arena) -> Result(Im
     };
     // Pushed first: a snapshot holds address space that a failure after it would have to give back.
     let entry := memory.push_slice(u8, kept.entry.count)!;
-    return .{ solver = arena.Snapshot.create(solver.memory.capacity_bytes)!, entry };
+    return .{ solver = arena.Snapshot.create_growing(solver.memory.used_bytes, solver.memory.capacity_bytes)!, entry };
 };
 
 pub const image_destroy := fn(image: *mut Image) {

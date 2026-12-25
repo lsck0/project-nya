@@ -43,6 +43,8 @@ pub const Events := struct(T: type) {
     count: u32 = 0;
     /// Deliveries so far.
     tick: u64 = 0;
+    /// Whether an event was refused since the last delivery, which the log has been told of.
+    is_refusing: b8 = false;
     name: String;
     object: live.Object = .{};
 };
@@ -79,7 +81,14 @@ pub const Events.destroy := fn(events: *mut Events($T)) {
 pub const Events.emit := fn(events: *mut Events($T), event: T) -> Result(void, union { full; }) {
     if events.count == events.queue.count {
         context.live.add(events.object, REFUSED);
-        log.error("an event was refused: the tick's queue is full", .{ events = events.name, capacity = events.count });
+        // Once a tick: the counter has how many, and a runaway emitter would else write a record each.
+        if not events.is_refusing {
+            events.is_refusing = true;
+            log.error(
+                "an event was refused: the tick's queue is full",
+                .{ events = events.name, capacity = events.count },
+            );
+        }
         return .error(.full);
     }
     events.queue[events.count] = .{ tick = events.tick, event };
@@ -94,6 +103,7 @@ pub const Events.deliver := fn(events: *mut Events($T)) -> Slice(*Stamped(T)) {
     events.queue = events.delivered;
     events.delivered = arrived;
     events.count = 0;
+    events.is_refusing = false;
     events.tick += 1;
     context.live.set(events.object, QUEUED, 0);
     return arrived[0 .. count];

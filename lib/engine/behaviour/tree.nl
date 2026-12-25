@@ -500,9 +500,12 @@ pub const Mind := struct {
 pub const Crowd := struct(A: type) {
     tree: *Tree(A);
     minds: Slice(*mut Mind);
-    /// `tree.counts_count` and `tree.marks_count` an agent, sized for any tree, since a reload may bring another.
+    /// `counts_stride` and `marks_stride` an agent, which are the tree's `counts_count` and `marks_count` as of `shape`.
+    /// A reload that brings another shape lays them out anew, in these slices where they are large enough.
     counts: Slice(*mut u32);
     marks: Slice(*mut f64);
+    counts_stride: u32;
+    marks_stride: u32;
     /// The seconds of every tick, summed.
     clock: f64 = 0.0;
     /// The agent the next tick begins with.
@@ -530,8 +533,10 @@ pub const Crowd.create := fn(
     let crowd: Crowd(A) = .{
         tree,
         minds = memory.push_slice(Mind, options.agents_max)!,
-        counts = memory.push_slice(u32, options.agents_max * NODES_MAX)!,
-        marks = memory.push_slice(f64, options.agents_max * NODES_MAX)!,
+        counts = memory.push_slice(u32, u64.(options.agents_max) * u64.(tree.counts_count))!,
+        marks = memory.push_slice(f64, u64.(options.agents_max) * u64.(tree.marks_count))!,
+        counts_stride = tree.counts_count,
+        marks_stride = tree.marks_count,
         shape = tree.shape,
         names = names_of(memory, tree)!,
         memory,
@@ -561,7 +566,7 @@ const Crowd.begin := fn(crowd: *mut Crowd($A), index: u32) {
     }
     *mind = .{ ticked = crowd.clock, is_active = true };
     // A cooldown reads its mark before it ever sets it. The counts are cleared so that nothing of the agent before is
-    // in a digest.
+    // in a digest. Only the slots the tree uses are, which are all that are read.
     for mark in crowd.marks_of(index) {
         *mark = 0.0;
     }
@@ -594,6 +599,53 @@ const names_of := fn(memory: *mut arena.Arena, tree: *Tree($A)) -> Result(Slice(
         }
     }
     return .value(names);
+};
+
+/// `names_of` unless `before` already holds them, which it does when an edit changed a number or a node and no leaf's
+/// name, so a reload copies no name.
+const names_reused := fn(
+    memory: *mut arena.Arena,
+    tree: *Tree($A),
+    before: Slice(*String),
+) -> Result(Slice(*String), arena.OutOfMemory) {
+    if before.count != tree.nodes.count {
+        return names_of(memory, tree);
+    }
+    for position in 0 .. convert.exact(u32, tree.nodes.count) {
+        let name := if tree.nodes[position].kind is .leaf(_) { tree.name(position) } else { "" };
+        if name != before[position] {
+            return names_of(memory, tree);
+        }
+    }
+    return .value(before);
+};
+
+/// The room of a crowd's counts and marks for the agents in `tree`: the ones it has when they are large enough, else new
+/// ones in `memory`. Nothing is copied, since every agent starts over in a tree of another shape.
+const Columns := struct {
+    counts: Slice(*mut u32);
+    marks: Slice(*mut f64);
+};
+
+const Crowd.columns_for := fn(crowd: *Crowd($A), tree: *Tree(A)) -> Result(Columns, arena.OutOfMemory) {
+    let mut columns: Columns = .{ counts = crowd.counts, marks = crowd.marks };
+    let counts_needed := crowd.minds.count * u64.(tree.counts_count);
+    if counts_needed > columns.counts.count {
+        columns.counts = crowd.memory.push_slice(u32, counts_needed)!;
+    }
+    let marks_needed := crowd.minds.count * u64.(tree.marks_count);
+    if marks_needed > columns.marks.count {
+        columns.marks = crowd.memory.push_slice(f64, marks_needed)!;
+    }
+    return .value(columns);
+};
+
+/// Lays the columns out for `tree`, whose agents all start over right after.
+const Crowd.columns_set := fn(crowd: *mut Crowd($A), columns: Columns, tree: *Tree(A)) {
+    crowd.counts = columns.counts;
+    crowd.marks = columns.marks;
+    crowd.counts_stride = tree.counts_count;
+    crowd.marks_stride = tree.marks_count;
 };
 
 pub const Fit := enum u8 {
@@ -633,7 +685,8 @@ requires agents.count <= crowd.minds.count
         return .value(change);
     }
     // All that can fail comes first, so a refusal leaves the crowd with its old tree.
-    let names := names_of(crowd.memory, tree)!;
+    let names := names_reused(crowd.memory, tree, crowd.names)!;
+    let columns := crowd.columns_for(tree)!;
     let restored := crowd.change_report(crowd.names, names, crowd.minds)!;
     for index in 0 .. convert.exact(u32, agents.count) {
         if crowd.minds[index].is_active and crowd.shape == crowd.tree.shape {
@@ -642,6 +695,7 @@ requires agents.count <= crowd.minds.count
     }
     crowd.tree = tree;
     crowd.names = names;
+    crowd.columns_set(columns, tree);
     return .value(.{ fit = .other_shape, agents_restarted = crowd.restart(), restored });
 };
 
@@ -652,8 +706,16 @@ const Crowd.reload := fn(crowd: *mut Crowd($A)) -> Result(CrowdChange, arena.Out
     // Even when there is no memory for the report the minds may not run on in a tree of another shape.
     crowd.names = .{};
     let active := crowd.active_count;
+    let .value(columns) := crowd.columns_for(crowd.tree) else {
+        // Without the room for its counts and marks no agent can run in this tree, so none does.
+        log.error("there is no memory for a reloaded tree's counts and marks", .{ agents_taken_out = active });
+        crowd.shape = crowd.tree.shape;
+        crowd.empty(crowd.clock, crowd.cursor);
+        return .error(.out_of_memory);
+    };
+    crowd.columns_set(columns, crowd.tree);
     defer _ = crowd.restart();
-    let names := names_of(crowd.memory, crowd.tree)!;
+    let names := names_reused(crowd.memory, crowd.tree, before)!;
     crowd.names = names;
     let restored := crowd.change_report(before, names, crowd.minds)!;
     return .value(.{ fit = .other_shape, agents_restarted = active, restored });
@@ -679,18 +741,24 @@ const Crowd.change_report := fn(
             restoring.add(.{ kind = "leaf", name, became = .fresh })!;
         }
     }
+    // One pass over the agents, the leaf each was busy with asked once, then a row for each leaf with its count.
     let mut idle: u32 = 0;
+    let mut busy_counts: u32[NODES_MAX] = meta.zero(u32[NODES_MAX]);
     for mind in minds {
-        idle += if mind.is_active and busy_with(before, mind) is .none { 1 } else { 0 };
+        if not mind.is_active {
+            continue;
+        }
+        if let .some(position) := busy_with(before, mind) {
+            busy_counts[position] += 1;
+        } else {
+            idle += 1;
+        }
     }
     if idle > 0 {
         restoring.add(.{ kind = "agents busy with", name = "nothing", became = .restarted, count = idle })!;
     }
     for position in 0 .. convert.exact(u32, before.count) {
-        let mut busy: u32 = 0;
-        for mind in minds {
-            busy += if mind.is_active and busy_with(before, mind) == .some(position) { 1 } else { 0 };
-        }
+        let busy := busy_counts[position];
         if busy > 0 {
             restoring.add(.{ kind = "agents busy with", name = before[position], became = .restarted, count = busy })!;
         }
@@ -800,13 +868,13 @@ requires agents.count <= crowd.minds.count
 };
 
 const Crowd.marks_of := fn(crowd: *mut Crowd($A), index: u32) -> Slice(*mut f64) {
-    let first := u64.(index) * NODES_MAX;
-    return crowd.marks[first .. first + NODES_MAX];
+    let first := u64.(index) * u64.(crowd.marks_stride);
+    return crowd.marks[first .. first + u64.(crowd.marks_stride)];
 };
 
 const Crowd.counts_of := fn(crowd: *mut Crowd($A), index: u32) -> Slice(*mut u32) {
-    let first := u64.(index) * NODES_MAX;
-    return crowd.counts[first .. first + NODES_MAX];
+    let first := u64.(index) * u64.(crowd.counts_stride);
+    return crowd.counts[first .. first + u64.(crowd.counts_stride)];
 };
 
 const Crowd.run_of := fn(crowd: *mut Crowd($A), index: u32, agent: *mut A, seconds: f32) -> Run(A) {
@@ -1107,19 +1175,30 @@ const Crowd.columns_read := fn(crowd: *Crowd($A), copy: *mut CrowdCopy) -> Resul
     copy.shape = crowd.shape;
     copy.clock = crowd.clock;
     copy.cursor = crowd.cursor;
+    // The sizes are known, so each column grows once, and a copy that is taken again keeps its room.
+    let counts_stride := u64.(crowd.counts_stride);
+    let marks_stride := u64.(crowd.marks_stride);
+    let active_count := u64.(crowd.active_count);
+    copy.agents.reserve(active_count)!;
+    copy.minds.reserve(active_count)!;
+    copy.counts.reserve(active_count * counts_stride)!;
+    copy.marks.reserve(active_count * marks_stride)!;
+    // The scan ends at the last active agent.
+    let mut left := crowd.active_count;
     for index in 0 .. convert.exact(u32, crowd.minds.count) {
+        if left == 0 {
+            break;
+        }
         if not crowd.minds[index].is_active {
             continue;
         }
+        left -= 1;
         _ = copy.agents.push(index)!;
         _ = copy.minds.push(crowd.minds[index])!;
-        let first := u64.(index) * NODES_MAX;
-        for slot in 0 .. crowd.tree.counts_count {
-            _ = copy.counts.push(crowd.counts[first + slot])!;
-        }
-        for slot in 0 .. crowd.tree.marks_count {
-            _ = copy.marks.push(crowd.marks[first + slot])!;
-        }
+        let counts_first := u64.(index) * counts_stride;
+        copy.counts.append(crowd.counts[counts_first .. counts_first + counts_stride])!;
+        let marks_first := u64.(index) * marks_stride;
+        copy.marks.append(crowd.marks[marks_first .. marks_first + marks_stride])!;
     }
 };
 
@@ -1134,7 +1213,8 @@ pub const Crowd.copy_ready := fn(_: *mut Crowd($A), copy: *CrowdCopy) -> Result(
 pub const Crowd.copy_restore := fn(crowd: *mut Crowd($A), copy: *CrowdCopy) {
     let saved := copy.view(crowd.names);
     crowd.empty(copy.clock, copy.cursor);
-    let is_same := copy.shape == crowd.shape and crowd.has_columns(&saved);
+    // Counts and marks are laid out for the tree of `crowd.shape`: a tree reloaded since, before a tick, starts them over.
+    let is_same := copy.shape == crowd.shape and crowd.shape == crowd.tree.shape and crowd.has_columns(&saved);
     for position in 0 .. saved.agents.count {
         crowd.begin(saved.agents[position]);
         if is_same {
@@ -1164,11 +1244,11 @@ pub const Crowd.digest := fn(crowd: *Crowd($A)) -> u64 {
         hasher.write_word(mind.running);
         hasher.write_word(mind.succeeded);
         hasher.write_word(convert.bits(mind.ticked));
-        for slot in 0 .. crowd.tree.counts_count {
-            hasher.write_word(crowd.counts[index * NODES_MAX + slot]);
+        for slot in 0 .. u64.(crowd.counts_stride) {
+            hasher.write_word(crowd.counts[index * u64.(crowd.counts_stride) + slot]);
         }
-        for slot in 0 .. crowd.tree.marks_count {
-            hasher.write_word(convert.bits(crowd.marks[index * NODES_MAX + slot]));
+        for slot in 0 .. u64.(crowd.marks_stride) {
+            hasher.write_word(convert.bits(crowd.marks[index * u64.(crowd.marks_stride) + slot]));
         }
     }
     return hasher.finish();
@@ -1336,15 +1416,22 @@ pub const Crowd.restore := fn(crowd: *mut Crowd($A), saved: *CrowdSaved) -> Resu
         .same_shape
     };
     let is_same := fit == .same_shape;
+    // Whether an agent's state is sound is asked once, here, and its answer is read again when the agents begin.
+    let memory := context.temporary;
+    let mark := memory.scope_begin();
+    defer memory.scope_end(mark);
+    let sound := memory.push_slice(b8, saved.agents.count)!;
     let mut damaged: u32 = 0;
     for position in 0 .. saved.agents.count {
-        damaged += if is_same and not crowd.is_sound(saved, position) { 1 } else { 0 };
+        sound[position] = is_same and crowd.is_sound(saved, position);
+        damaged += if is_same and not sound[position] { 1 } else { 0 };
     }
     // All that can fail comes first, so a refusal leaves the crowd as it is.
     let mut names := crowd.names;
     if crowd.shape != crowd.tree.shape {
-        names = names_of(crowd.memory, crowd.tree)!;
+        names = names_reused(crowd.memory, crowd.tree, crowd.names)!;
     }
+    let columns := crowd.columns_for(crowd.tree)!;
     let before: Slice(*String) = if saved.names.count <= NODES_MAX { saved.names } else { .{} };
     let restored := if is_same {
         crowd.damage_report(damaged)!
@@ -1354,6 +1441,7 @@ pub const Crowd.restore := fn(crowd: *mut Crowd($A), saved: *CrowdSaved) -> Resu
 
     crowd.names = names;
     crowd.shape = crowd.tree.shape;
+    crowd.columns_set(columns, crowd.tree);
     crowd.empty(if fit == .broken_save { 0.0 } else { saved.clock }, saved.cursor);
     let mut change: CrowdChange = .{ fit, restored };
     for position in 0 .. saved.agents.count {
@@ -1367,7 +1455,7 @@ pub const Crowd.restore := fn(crowd: *mut Crowd($A), saved: *CrowdSaved) -> Resu
             continue;
         }
         crowd.begin(index);
-        if is_same and crowd.is_sound(saved, position) {
+        if is_same and sound[position] {
             crowd.agent_put(saved, position);
             change.agents_kept += 1;
         } else {

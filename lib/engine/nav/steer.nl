@@ -364,35 +364,210 @@ const Wall.is_near := fn(wall: *Wall, point: f32x2, range_squared: f32) -> b8 {
 pub const Nearest := list.Fixed(Wall, WALLS_MAX);
 
 /// The walls whose open side `position` stands on within `range`, the nearest first, at most what `avoid` weighs.
-/// Equally near ones keep the order given.
+/// Equally near ones keep the order given. It looks at every wall: for a map, `WallIndex` looks at the near ones only.
 pub const walls_nearest := fn(walls: Slice(*Wall), position: f32x2, range: f32) -> Nearest {
     let mut nearest: Nearest = .{};
-    let mut left_out: u64 = 0;
-    for wall in walls {
-        if not wall.is_near(position, range * range) {
-            continue;
-        }
-        let distance := wall.distance_squared(position);
-        let mut slot := nearest.count;
-        while slot > 0 and nearest[slot - 1].distance_squared(position) > distance limit iterations WALLS_MAX {
-            slot -= 1;
-        }
-        left_out += if nearest.count == WALLS_MAX { 1 } else { 0 };
-        if slot == WALLS_MAX {
-            continue;
-        }
-        if nearest.count == WALLS_MAX {
-            _ = nearest.pop();
-        }
-        // There is room: the last one just left when there was none.
-        _ = nearest.insert(slot, *wall);
+    let mut candidates: Candidates = .{};
+    for number in 0 .. walls.count {
+        candidates.offer(&mut nearest, &walls[number], number, position, range * range);
     }
+    candidates.report(&nearest);
+    return nearest;
+};
+
+/// What a search for the nearest walls knows of those it holds: each one's squared distance and its number among the
+/// walls given. A wall comes in by those, so the answer is the same in whatever order the walls are looked at, and the
+/// distance of a wall already held is never worked out again.
+const Candidates := struct {
+    distances: f32[WALLS_MAX] = .{};
+    numbers: u64[WALLS_MAX] = .{};
+    /// The near walls that came when the list was full.
+    left_out: u64 = 0;
+};
+
+/// Holds `wall`, number `number` among the walls given, when `position` stands on its open side within the range.
+const Candidates.offer := fn(
+    candidates: *mut Candidates,
+    nearest: *mut Nearest,
+    wall: *Wall,
+    number: u64,
+    position: f32x2,
+    range_squared: f32,
+) {
+    if not wall.is_near(position, range_squared) {
+        return;
+    }
+    let distance := wall.distance_squared(position);
+    let mut slot := nearest.count;
+    while slot > 0 and candidates.is_after(slot - 1, distance, number) limit iterations WALLS_MAX {
+        slot -= 1;
+    }
+    candidates.left_out += if nearest.count == WALLS_MAX { 1 } else { 0 };
+    if slot == WALLS_MAX {
+        return;
+    }
+    if nearest.count == WALLS_MAX {
+        _ = nearest.pop();
+    }
+    // There is room: the last one just left when there was none.
+    let held := nearest.count;
+    for back in 0 .. held - slot {
+        let from := held - 1 - back;
+        candidates.distances[from + 1] = candidates.distances[from];
+        candidates.numbers[from + 1] = candidates.numbers[from];
+    }
+    candidates.distances[slot] = distance;
+    candidates.numbers[slot] = number;
+    _ = nearest.insert(slot, *wall);
+};
+
+/// Whether the wall held in `slot` comes after one at `distance` with number `number`: it is farther, or as far and
+/// given later.
+const Candidates.is_after := fn(candidates: *Candidates, slot: u64, distance: f32, number: u64) -> b8 {
+    let held := candidates.distances[slot];
+    return held > distance or (held == distance and candidates.numbers[slot] > number);
+};
+
+const Candidates.report := fn(candidates: *Candidates, nearest: *Nearest) {
     // Each agent asks each tick, so a release build does not count.
     if live.IS_MEASURING {
         log.gauge("nav.walls.near", nearest.count);
-        log.count("nav.walls.left_out", left_out);
+        log.count("nav.walls.left_out", candidates.left_out);
     }
-    return nearest;
+};
+
+// A map's walls by place.
+
+/// The walls of a map by the squares of a coarse grid they touch, so an agent looks at the walls near it and no more,
+/// however many the map has. Built from the walls once, and again once they changed, with `grid.revision`.
+pub const WallIndex := struct {
+    walls: Slice(*Wall);
+    /// The corner of the first square.
+    origin: f32x2;
+    square_size: f32;
+    columns: u32;
+    rows: u32;
+    /// The walls of square `s` are `members[starts[s] .. starts[s + 1]]`, by their numbers among `walls`, in the order
+    /// given. A square is the row times `columns` plus the column.
+    starts: Slice(*mut u64);
+    members: Slice(*mut u32);
+};
+
+/// The squares from one column and row to another, both included.
+const Squares := struct {
+    first_column: u32;
+    last_column: u32;
+    first_row: u32;
+    last_row: u32;
+};
+
+/// `square_size` is best about the range an agent asks within.
+pub const WallIndex.create := fn(
+    memory: *mut arena.Arena,
+    walls: Slice(*Wall),
+    square_size: f32,
+) -> Result(WallIndex, arena.OutOfMemory)
+requires square_size > 0
+{
+    let mut low := ZERO;
+    let mut high := ZERO;
+    if walls.count > 0 {
+        low = math.min(walls[0].start, walls[0].end);
+        high = math.max(walls[0].start, walls[0].end);
+    }
+    for wall in walls {
+        low = math.min(low, math.min(wall.start, wall.end));
+        high = math.max(high, math.max(wall.start, wall.end));
+    }
+    let columns := convert.saturate(u32, math.floor((high.x - low.x) / square_size) + 1.0);
+    let rows := convert.saturate(u32, math.floor((high.y - low.y) / square_size) + 1.0);
+    let squares := u64.(columns) * rows;
+    let mut index: WallIndex = .{
+        walls,
+        origin = low,
+        square_size,
+        columns,
+        rows,
+        starts = memory.push_slice(u64, squares + 1)!,
+        members = .{},
+    };
+
+    // The count of each square lands one place on, so the sums are where the squares begin.
+    for number in 0 .. walls.count {
+        let touched := index.squares_between(walls[number].start, walls[number].end);
+        for row in touched.first_row ..= touched.last_row {
+            for column in touched.first_column ..= touched.last_column {
+                index.starts[u64.(row) * columns + column + 1] += 1;
+            }
+        }
+    }
+    for square in 0 .. squares {
+        index.starts[square + 1] += index.starts[square];
+    }
+
+    let scratch := arena.scratch(memory);
+    let mark := scratch.scope_begin();
+    defer scratch.scope_end(mark);
+    let filled := scratch.push_uninitialized(u64, squares)!;
+    for square in 0 .. squares {
+        filled[square] = index.starts[square];
+    }
+    index.members = memory.push_uninitialized(u32, index.starts[squares])!;
+    for number in 0 .. walls.count {
+        let touched := index.squares_between(walls[number].start, walls[number].end);
+        for row in touched.first_row ..= touched.last_row {
+            for column in touched.first_column ..= touched.last_column {
+                let square := u64.(row) * columns + column;
+                index.members[filled[square]] = convert.exact(u32, number);
+                filled[square] += 1;
+            }
+        }
+    }
+    return index;
+};
+
+/// The squares that the box of two points touches, taken onto the squares there are.
+const WallIndex.squares_between := fn(index: *WallIndex, from: f32x2, to: f32x2) -> Squares {
+    let low := math.min(from, to);
+    let high := math.max(from, to);
+    return .{
+        first_column = index.column_of(low.x),
+        last_column = index.column_of(high.x),
+        first_row = index.row_of(low.y),
+        last_row = index.row_of(high.y),
+    };
+};
+
+const WallIndex.column_of := fn(index: *WallIndex, x: f32) -> u32 {
+    return math.min(convert.saturate(u32, math.floor((x - index.origin.x) / index.square_size)), index.columns - 1);
+};
+
+const WallIndex.row_of := fn(index: *WallIndex, y: f32) -> u32 {
+    return math.min(convert.saturate(u32, math.floor((y - index.origin.y) / index.square_size)), index.rows - 1);
+};
+
+/// As `walls_nearest` over the walls of the index, into `nearest`, which it empties first. It looks through the
+/// squares within `range` of `position`, a wall that touches several in the first of them.
+pub const WallIndex.nearest_find := fn(index: *WallIndex, position: f32x2, range: f32, nearest: *mut Nearest) {
+    nearest.clear();
+    let mut candidates: Candidates = .{};
+    let reach: f32x2 = .{ range, range };
+    let asked := index.squares_between(position - reach, position + reach);
+    for row in asked.first_row ..= asked.last_row {
+        for column in asked.first_column ..= asked.last_column {
+            let square := u64.(row) * index.columns + column;
+            for slot in index.starts[square] .. index.starts[square + 1] {
+                let number := index.members[slot];
+                let wall := &index.walls[number];
+                let touched := index.squares_between(wall.start, wall.end);
+                if math.max(touched.first_column, asked.first_column) == column
+                    and math.max(touched.first_row, asked.first_row) == row {
+                        candidates.offer(nearest, wall, number, position, range * range);
+                    }
+            }
+        }
+    }
+    candidates.report(nearest);
 };
 
 // Avoidance.

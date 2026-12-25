@@ -168,8 +168,25 @@ pub const Condition.explain := fn(
     memory: *mut arena.Arena,
 ) -> Result(Slice(*Line(Check)), arena.OutOfMemory) {
     let mut lines := list.DynamicArray(Line(Check)).create(memory);
+    // The parts are counted first, so the lines are made in one piece and no abandoned buffer stays in `memory`.
+    lines.reserve(condition.parts_count())!;
     _ = condition.lines_write(answer, 0, &mut lines)!;
     return .value(lines.items);
+};
+
+/// How many parts there are, this one and all inside it.
+const Condition.parts_count := fn(condition: *Condition($Check)) -> u64
+limit depth DEPTH_MAX
+{
+    let parts: Slice(*Condition(Check)) = switch *condition {
+        case .always, .check(_) { .{} }
+        case .all(inner), .any(inner), .none_of(inner) { inner }
+    };
+    let mut count: u64 = 1;
+    for part in parts {
+        count += part.parts_count();
+    }
+    return count;
 };
 
 const Condition.lines_write := fn(

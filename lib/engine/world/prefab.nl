@@ -22,6 +22,7 @@ const iter := scope "std/iter";
 const list := scope "std/list";
 const log := scope "std/log";
 const meta := scope "std/meta";
+const storage := scope "std/memory";
 const value := scope "engine/world/value";
 const world := scope "engine/world";
 
@@ -175,6 +176,8 @@ pub const Prefabs.level_of := fn(
     memory: *mut arena.Arena,
 ) -> Result(Level(P), arena.OutOfMemory) {
     const E := catalog.EntryOf(P);
+    // None of an entity's fields is differing twice, and the status once besides: so many at the most.
+    const OVERRIDES_MOST := meta.fields(E).count + 1;
     let mut spawns := list.DynamicArray(Spawn(P)).create(memory);
     spawns.reserve(u64.(entities.count(.{ status = .{ .authored } })))!;
     let mut left_out: u32 = 0;
@@ -184,27 +187,30 @@ pub const Prefabs.level_of := fn(
             left_out += 1;
             continue;
         };
-        let mut prototype := *catalog.entry(prefabs.watch.entries, name);
-        prototype.status = entity.status;
-        let mut overrides := list.DynamicArray(Override(E)).create(memory);
+        let prototype := catalog.entry(prefabs.watch.entries, name);
+        let mut found: list.Fixed(Override(E), OVERRIDES_MOST) = .{};
         // A status is part of the difference, but for what the level sets itself. Whether a body drives it stays as the
         // prefab says, since a level brings no body.
-        let made_status := catalog.entry(prefabs.watch.entries, name).status;
+        let made_status := prototype.status;
         let body_status := made_status & .{ .driven };
         let status := entity.status.without(.authored).without(.driven) | body_status;
         if status != made_status {
-            _ = overrides.push(.{ .status(status) })!;
+            _ = found.push(.{ .status(status) });
         }
         unroll for (field, variant) in meta.fields(E) |> iter.zip(meta.variants(Override(E))) {
             const HOLDS_HANDLE := value.holds_handle(field.type, E) or value.holds_handle_of_other(field.type, E);
             const IS_KEPT := not (is_own(field.name) or HOLDS_HANDLE);
             let now := meta.field_get(entity, field);
-            let made := meta.field_get(prototype, field);
+            // The status was weighed above, against the prefab's own.
+            let made := if field.name == "status" { now } else { meta.field_get(*prototype, field) };
             if IS_KEPT and not value.is_same(&now, &made) {
-                _ = overrides.push(meta.variant_make(Override(E), variant, now))!;
+                _ = found.push(meta.variant_make(Override(E), variant, now));
             }
         }
-        _ = spawns.push(.{ prefab = name, position = entity.position, overrides = overrides.items })!;
+        // Exactly as many as differ, in one run.
+        let overrides := memory.push_uninitialized(Override(E), found.view().count)!;
+        storage.copy(overrides, found.view());
+        _ = spawns.push(.{ prefab = name, position = entity.position, overrides })!;
     }
     if left_out > 0 {
         log.warn("entities made from no prefab are not in the level", .{ entities = left_out });

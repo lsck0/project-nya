@@ -3,7 +3,7 @@
 //!
 //! ```nya
 //! monsters_step(&mut monsters, &mut rest, tick, &input);
-//! recording.push(tick, input, monsters.digest())!;
+//! recording.push(tick, input, fn[monsters]() monsters.digest())!;
 //! // When something went wrong:
 //! recording.save("crash.ns", "a crate fell through the floor")!;
 //! ```
@@ -137,14 +137,15 @@ pub const Recording.close := fn(recording: *mut Recording($Input), site: meta.Lo
     kept.destroy(site);
 };
 
-/// After each tick, with the input it ran with and the world's digest after it. `tick` is the one the step was given,
-/// which a replay gives it again. Beside a `History` that is the history's own: when the world goes back it does too,
-/// and the recording ends as `.not_whole` where the number of the game's step would hide it.
+/// After each tick, with the input it ran with and the world's digest after it, which `digest` works out only on the
+/// ticks that keep one, one in `digest_every`. `tick` is the one the step was given, which a replay gives it again.
+/// Beside a `History` that is the history's own: when the world goes back it does too, and the recording ends as
+/// `.not_whole` where the number of the game's step would hide it.
 pub const Recording.push := fn(
     recording: *mut Recording($Input),
     tick: u64,
     input: Input,
-    digest: u64,
+    $digest: fn() -> u64,
 ) -> Result(void, RecordingError) {
     if recording.ticks == 0 {
         recording.first = tick;
@@ -162,9 +163,10 @@ pub const Recording.push := fn(
             return recording.full();
         }
     recording.ticks += 1;
-    if (recording.ticks - 1) % recording.digest_every == 0 and recording.digests.push(.{ tick, digest }) is .error(_) {
-        return recording.full();
-    }
+    if (recording.ticks - 1) % recording.digest_every == 0
+        and recording.digests.push(.{ tick, digest = digest() }) is .error(_) {
+            return recording.full();
+        }
     context.live.set(recording.object, TICKS, recording.ticks);
     context.live.set(recording.object, RUNS, recording.runs.items.count);
     return .value(.{});
@@ -177,10 +179,45 @@ const Recording.full := fn(recording: *mut Recording($Input)) -> Result(void, Re
     return .error(.not_whole);
 };
 
+/// How much of the executable is read at a time to hash it.
+const BUILD_PIECE_BYTES: u64 = 65536;
+/// What a saved file holds beside its runs and digests, apart from the arguments and the text of the reason: its
+/// numbers, the build's name and the names of the fields.
+const SAVE_HEADER_BYTES: u64 = 1024;
+
 /// The build a recording holds to: the executable, hashed.
 const build_name := fn() -> Result(String, RecordingError) {
-    let bytes := file.read_all(context.environment.executable, context.temporary).or_error(.file)!;
-    return .value(f"{hash.sha256(bytes)}");
+    let digest := build_digest()!;
+    return .value(f"{digest}");
+};
+
+/// The executable read in pieces, so that no copy of the program stands in memory.
+const build_digest := fn() -> Result(hash.Digest(hash.SHA256_BYTES), RecordingError) {
+    let mark := context.temporary.scope_begin();
+    defer context.temporary.scope_end(mark);
+    let mut program := file.File.open(context.environment.executable).or_error(.file)!;
+    defer program.close();
+    let piece := context.temporary.push_uninitialized(u8, BUILD_PIECE_BYTES).or_error(.out_of_memory)!;
+    let mut running := hash.Sha256.create();
+    loop limit none {
+        let count := program.read(piece).or_error(.file)!;
+        if count == 0 {
+            break;
+        }
+        running.write(piece[0 .. count]);
+    }
+    return .value(running.finish());
+};
+
+/// How many bytes `save` is to take: a little more than it writes, so that the buffer is made once.
+const Recording.save_bytes_estimate := fn(recording: *Recording($Input), reason: String) -> u64 {
+    let environment := &context.environment;
+    let mut count := SAVE_HEADER_BYTES + reason.count + environment.executable.count;
+    for argument in environment.arguments {
+        count += argument.count + 8;
+    }
+    return count + recording.runs.items.count * meta.size_of(Run(Input))
+        + recording.digests.items.count * meta.size_of(Checked);
 };
 
 /// Written whole or not at all, and readable by this user alone: it holds what every player did.
@@ -193,6 +230,7 @@ pub const Recording.save := fn(
     defer context.temporary.scope_end(mark);
     let environment := &context.environment;
     let mut out := list.DynamicArray(u8).create(context.temporary);
+    out.reserve(recording.save_bytes_estimate(reason)).or_error(.out_of_memory)!;
     let contents: Contents(Input) = .{
         build = build_name()!,
         program = environment.executable,

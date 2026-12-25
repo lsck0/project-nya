@@ -107,7 +107,7 @@ pub const Grid.destroy := fn(grid: *mut Grid) {
     grid.object = .{};
 };
 
-const Grid.numbers_show := fn(grid: *Grid) {
+pub const Grid.numbers_show := fn(grid: *Grid) {
     context.live.set(grid.object, CELLS, u64.(grid.width) * grid.height);
     context.live.set(grid.object, OPEN, grid.open_count);
     context.live.set(grid.object, WEIGHTED, grid.weighted_count);
@@ -145,19 +145,36 @@ pub const Grid.is_open := fn(grid: *Grid, cell: Cell) -> b8 {
 
 /// Nothing off the grid, which stays blocked.
 pub const Grid.cost_set := fn(grid: *mut Grid, cell: Cell, cost: u8) {
+    if grid.cost_edit(cell, cost) {
+        grid.numbers_show();
+    }
+};
+
+/// As `cost_set`, without writing the live numbers, and whether the cell changed. A run of edits ends with one
+/// `numbers_show` where any of them did.
+pub const Grid.cost_edit := fn(grid: *mut Grid, cell: Cell, cost: u8) -> b8 {
     let .some(position) := grid.position(cell) else {
-        return;
+        return false;
     };
     let before := grid.costs[position];
     if before == cost {
-        return;
+        return false;
     }
     grid.costs[position] = cost;
     grid.open_count = grid.open_count - count_if(before != BLOCKED) + count_if(cost != BLOCKED);
     grid.weighted_count = grid.weighted_count - count_if(is_weighted(before)) + count_if(is_weighted(cost));
     grid.open_bits_set(position % grid.stride, position / grid.stride, cost != BLOCKED);
     grid.revision = grid.revision -% cell_hash(position, before) +% cell_hash(position, cost);
-    grid.numbers_show();
+    return true;
+};
+
+/// Writes one cost and nothing that follows from it, nothing off the grid. A run of them ends with `costs_count`, which
+/// works every counter, bit and the revision out in one pass: the way to change most of a grid.
+pub const Grid.cost_put := fn(grid: *mut Grid, cell: Cell, cost: u8) {
+    let .some(position) := grid.position(cell) else {
+        return;
+    };
+    grid.costs[position] = cost;
 };
 
 /// The part one cell has in a grid's revision, the sum of them all.
@@ -175,7 +192,7 @@ pub const Grid.fill := fn(grid: *mut Grid, cost: u8) {
 };
 
 /// Works out again all that follows from the costs.
-const Grid.costs_count := fn(grid: *mut Grid) {
+pub const Grid.costs_count := fn(grid: *mut Grid) {
     let mut size := hash.Hasher.create(grid.width);
     size.write_word(grid.height);
     grid.revision = size.finish();
@@ -201,9 +218,10 @@ pub const Grid.read := fn(grid: *mut Grid, $is_solid: fn(cell: Cell) -> b8) {
         for y in 0 .. grid.height {
             for x in 0 .. grid.width {
                 let cell: Cell = .{ x = convert.exact(s32, x), y = convert.exact(s32, y) };
-                grid.cost_set(cell, if is_solid(cell) { BLOCKED } else { COST_DEFAULT });
+                grid.cost_put(cell, if is_solid(cell) { BLOCKED } else { COST_DEFAULT });
             }
         }
+        grid.costs_count();
     }
 };
 
@@ -415,10 +433,22 @@ const distance_between := fn(left: u32, right: u32) -> u32 {
     return if left > right { left - right } else { right - left };
 };
 
-/// The cost of the way from one position to another over open cells at the default cost, never more than the true one.
-const Grid.estimate := fn(grid: *Grid, from: u32, to: u32, diagonal: b8) -> u32 {
-    let across := distance_between(from % grid.stride, to % grid.stride);
-    let along := distance_between(from / grid.stride, to / grid.stride);
+/// A position by column and row, split once where a search asks about it often.
+const Spot := struct {
+    position: u32 = 0;
+    column: u32 = 0;
+    row: u32 = 0;
+};
+
+const Grid.spot := fn(grid: *Grid, position: u32) -> Spot {
+    let row := position / grid.stride;
+    return .{ position, column = position - row * grid.stride, row };
+};
+
+/// The cost of the way from one cell to another over open cells at the default cost, never more than the true one.
+const estimate_between := fn(from: *Spot, to: *Spot, diagonal: b8) -> u32 {
+    let across := distance_between(from.column, to.column);
+    let along := distance_between(from.row, to.row);
     if not diagonal {
         return (across + along) * STEP_STRAIGHT;
     }
@@ -448,6 +478,9 @@ pub const Options := struct {
     /// Whether a goal out of reach is answered by the way to the explored cell nearest it.
     partial: b8 = false;
     method: Method = .automatic;
+    /// How many cells a path may have: a longer one is refused as `.out_of_memory`, as if its memory had run out. `.none`
+    /// is no bound.
+    cells_max: ?u32 = .none;
 };
 
 pub const Path := struct {
@@ -650,7 +683,7 @@ const Search.path_find := fn(
     }
     return .value(
         .{
-            cells = search.cells_write(memory, start, reached.end)!,
+            cells = search.cells_write(memory, start, reached.end, options.cells_max)!,
             cost = search.nodes[reached.end].cost,
             is_partial = not reached.is_found,
             expanded = reached.expanded,
@@ -666,28 +699,36 @@ const Reached := struct {
     expanded: u32 = 0;
 };
 
-const Search.explore := fn(search: *mut Search, start: u32, goal: u32, options: Options, jumps: b8) -> Reached {
+const Search.explore := fn(
+    search: *mut Search,
+    start: u32,
+    goal_position: u32,
+    options: Options,
+    jumps: b8,
+) -> Reached {
     let grid := search.grid;
     let budget := options.expanded_max.or(grid.width * grid.height);
-    search.begin(start, grid.estimate(start, goal, options.diagonal));
+    let goal := grid.spot(goal_position);
+    let start_spot := grid.spot(start);
+    search.begin(start, estimate_between(&start_spot, &goal, options.diagonal));
 
     let mut reached: Reached = .{ end = start };
     while let .some(position) := search.open_pop() limit none {
-        if position == goal {
-            reached.end = goal;
+        if position == goal.position {
+            reached.end = goal.position;
             reached.is_found = true;
             break;
         }
-        reached.end = search.closer(reached.end, position, goal, options.diagonal);
+        reached.end = search.closer(reached.end, position);
         if reached.expanded == budget {
             reached.is_out_of_budget = true;
             break;
         }
         reached.expanded += 1;
         if jumps {
-            search.jumps_open(position, start, goal, options.cuts_corners);
+            search.jumps_open(position, start, &goal, options.cuts_corners);
         } else {
-            search.neighbours_open(position, goal, options);
+            search.neighbours_open(position, &goal, options);
         }
     }
     return reached;
@@ -711,22 +752,33 @@ const Search.begin := fn(search: *mut Search, start: u32, estimate: u64) {
 };
 
 /// Of two explored cells the one with the lower estimate to the goal, of equal ones the cheaper to reach.
-const Search.closer := fn(search: *Search, best: u32, candidate: u32, goal: u32, diagonal: b8) -> u32 {
-    let best_left := search.grid.estimate(best, goal, diagonal);
-    let left := search.grid.estimate(candidate, goal, diagonal);
+const Search.closer := fn(search: *Search, best: u32, candidate: u32) -> u32 {
+    let best_left := search.estimate_left(best);
+    let left := search.estimate_left(candidate);
     let is_closer := left < best_left or (left == best_left and search.nodes[candidate].cost < search.nodes[best].cost);
     return if is_closer { candidate } else { best };
 };
 
-const Search.neighbours_open := fn(search: *mut Search, position: u32, goal: u32, options: Options) {
+/// What `node_open` added to the cost of an explored cell: its estimate to the goal.
+const Search.estimate_left := fn(search: *Search, position: u32) -> u64 {
+    let node := &search.nodes[position];
+    return node.estimate - node.cost;
+};
+
+const Search.neighbours_open := fn(search: *mut Search, position: u32, goal: *Spot, options: Options) {
+    let from := search.grid.spot(position);
     let around := search.grid.around(position);
     let cost := search.nodes[position].cost;
     let steps: u32 = if options.diagonal { 8 } else { 4 };
     for step in 0 .. steps {
         if around.is_open(step, options.cuts_corners) {
-            let next := around.positions[step];
+            let next: Spot = .{
+                position = around.positions[step],
+                column = from.column +% STEPS_X[step],
+                row = from.row +% STEPS_Y[step],
+            };
             let next_cost := cost + step_cost(step) * around.costs[step];
-            search.node_reach(position, next, next_cost, search.grid.estimate(next, goal, options.diagonal));
+            search.node_reach(position, next.position, next_cost, estimate_between(&next, goal, options.diagonal));
         }
     }
 };
@@ -805,12 +857,14 @@ const Search.bucket_next := fn(search: *Search, from: u32) -> u32 {
     return word * 64 + convert.exact(u32, bits.trailing_zeros(occupied));
 };
 
-/// The cells from `start` to `end`, filled in where the way ran straight from one to the next. Counted first.
+/// The cells from `start` to `end`, filled in where the way ran straight from one to the next. Counted first, and
+/// refused where there are more than `cells_max`.
 const Search.cells_write := fn(
     search: *Search,
     memory: *mut arena.Arena,
     start: u32,
     end: u32,
+    cells_max: ?u32,
 ) -> Result(Slice(*Cell), arena.OutOfMemory) {
     let grid := search.grid;
     let mut count: u64 = 1;
@@ -820,6 +874,9 @@ const Search.cells_write := fn(
         let across := distance_between(walked % grid.stride, from % grid.stride);
         count += math.max(across, distance_between(walked / grid.stride, from / grid.stride));
         walked = from;
+    }
+    if let .some(most) := cells_max and count > most {
+        return .error(.out_of_memory);
     }
 
     let cells := memory.push_uninitialized(Cell, count)!;
@@ -844,22 +901,25 @@ const toward := fn(from: s32, to: s32) -> s32 {
 // Jumps: a run goes on in one direction to the goal, a wall or a cell where a wall beside it forces a turn, and only
 // those cells are opened. After Harabor and Grastien, with the corner rule of `expand`, so both agree on every cost.
 
-const Search.jumps_open := fn(search: *mut Search, position: u32, start: u32, goal: u32, cuts_corners: b8) {
+const Search.jumps_open := fn(search: *mut Search, position: u32, start: u32, goal: *Spot, cuts_corners: b8) {
     let grid := search.grid;
     let node := search.nodes[position];
+    let here := grid.spot(position);
     let mut runs: Runs = .{};
     if position == start {
         for step in 0 .. 8 {
             runs.add(STEPS_X[step], STEPS_Y[step]);
         }
     } else {
-        runs.follow(grid, position, node.came_from);
+        let from := grid.spot(node.came_from);
+        runs.follow(grid, &here, &from);
     }
     for run in 0 .. runs.count {
-        if let .some(found) := grid.jump(position, runs.x[run], runs.y[run], goal, cuts_corners) {
+        if let .some(found_position) := grid.jump(&here, runs.x[run], runs.y[run], goal, cuts_corners) {
+            let found := grid.spot(found_position);
             // A run is straight or diagonal, so its estimate is its cost.
-            let cost := node.cost + grid.estimate(position, found, true);
-            search.node_reach(position, found, cost, grid.estimate(found, goal, true));
+            let cost := node.cost + estimate_between(&here, &found, true);
+            search.node_reach(position, found_position, cost, estimate_between(&found, goal, true));
         }
     }
 };
@@ -878,9 +938,10 @@ const Runs.add := fn(runs: *mut Runs, x: u32, y: u32) {
 };
 
 /// Onward from where the way came, and past each wall that ends beside the cell.
-const Runs.follow := fn(runs: *mut Runs, grid: *Grid, position: u32, from: u32) {
-    let x := direction(from % grid.stride, position % grid.stride);
-    let y := direction(from / grid.stride, position / grid.stride);
+const Runs.follow := fn(runs: *mut Runs, grid: *Grid, here: *Spot, from: *Spot) {
+    let position := here.position;
+    let x := direction(from.column, here.column);
+    let y := direction(from.row, here.row);
     runs.add(x, y);
     if x != 0 and y != 0 {
         runs.add(x, 0);
@@ -913,25 +974,29 @@ const Grid.is_wall := fn(grid: *Grid, position: u32, x: u32, y: u32) -> b8 {
 };
 
 /// Where a run from `position` stops to turn, `.none` when it hits a wall.
-const Grid.jump := fn(grid: *Grid, position: u32, x: u32, y: u32, goal: u32, cuts_corners: b8) -> ?u32 {
+const Grid.jump := fn(grid: *Grid, from: *Spot, x: u32, y: u32, goal: *Spot, cuts_corners: b8) -> ?u32 {
     if x == 0 or y == 0 {
-        return grid.jump_straight(position, x, y, goal);
+        return grid.jump_straight(from, x, y, goal);
     }
-    let mut at := position;
+    let mut at := from.position;
+    let mut spot: Spot = *from;
     // A run is a straight line, so it meets the border within the longer side.
     for _ in 0 ..= math.max(grid.width, grid.height) {
         if not cuts_corners and grid.is_wall(at, x, 0) and grid.is_wall(at, 0, y) {
             return .none;
         }
         at = at +% x +% y *% grid.stride;
+        spot.position = at;
+        spot.column = spot.column +% x;
+        spot.row = spot.row +% y;
         if grid.costs[at] == BLOCKED {
             return .none;
         }
         let is_forced := (not grid.is_wall(at, 0 -% x, y) and grid.is_wall(at, 0 -% x, 0))
             or (not grid.is_wall(at, x, 0 -% y) and grid.is_wall(at, 0, 0 -% y));
         // A diagonal also stops where one of its straight runs would find something.
-        let turns := at == goal or is_forced or grid.jump_straight(at, x, 0, goal) is .some(_)
-            or grid.jump_straight(at, 0, y, goal) is .some(_);
+        let turns := at == goal.position or is_forced or grid.jump_straight(&spot, x, 0, goal) is .some(_)
+            or grid.jump_straight(&spot, 0, y, goal) is .some(_);
         if turns {
             return .some(at);
         }
@@ -939,11 +1004,11 @@ const Grid.jump := fn(grid: *Grid, position: u32, x: u32, y: u32, goal: u32, cut
     return .none;
 };
 
-const Grid.jump_straight := fn(grid: *Grid, position: u32, x: u32, y: u32, goal: u32) -> ?u32 {
-    let column := position % grid.stride;
-    let row := position / grid.stride;
-    let goal_column := goal % grid.stride;
-    let goal_row := goal / grid.stride;
+const Grid.jump_straight := fn(grid: *Grid, from: *Spot, x: u32, y: u32, goal: *Spot) -> ?u32 {
+    let column := from.column;
+    let row := from.row;
+    let goal_column := goal.column;
+    let goal_row := goal.row;
     if x != 0 {
         let line: Line = .{
             open = line_of(grid.open_rows, grid.row_words, row),

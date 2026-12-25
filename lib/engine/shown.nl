@@ -28,6 +28,7 @@ const log := scope "std/log";
 const map := scope "std/map";
 const math := scope "std/math";
 const meta := scope "std/meta";
+const text := scope "std/text";
 
 // NUMBERS
 
@@ -117,8 +118,27 @@ pub const name_show := fn(object: live.Object, place: u64, id: ?u64) {
     if let .some(name) := name_of(asked) {
         context.live.text_set(object, place, name);
     } else {
-        context.live.text_set(object, place, f"#{asked:016x}");
+        let mut digits := meta.unwritten(u8[ID_TEXT_BYTES]);
+        context.live.text_set(object, place, id_text(asked, digits[..]));
     }
+};
+
+const ID_DIGITS := "0123456789abcdef";
+/// `#` and the 16 digits of an id.
+const ID_TEXT_BYTES: u64 = 17;
+
+/// `#00000000000000ff`, written into `room`: nothing is taken from the arena for an id that is shown each frame.
+const id_text := fn(id: u64, room: Slice(*mut u8)) -> String
+requires room.count == ID_TEXT_BYTES
+{
+    room[0] = '#';
+    for index in 0 .. 16 {
+        room[16 - index] = ID_DIGITS.bytes()[(id >> (4 * index)) & 15];
+    }
+    let .value(shown) := text.from_utf8(room) else {
+        unreachable("hexadecimal digits are UTF-8");
+    };
+    return shown;
 };
 
 /// Forgets every name, once nothing is shown any more. `app.end` does it.

@@ -17,6 +17,7 @@ scope surface;
 const arena := scope "std/arena";
 const .{ Color } := scope "std/color";
 const convert := scope "std/convert";
+const job := scope "std/job";
 const lattice := scope "engine/field/lattice";
 const list := scope "std/list";
 const live := scope "std/live";
@@ -25,6 +26,7 @@ const math := scope "std/math";
 const meta := scope "std/meta";
 const noise := scope "std/math/noise";
 const random := scope "std/random";
+const storage := scope "std/memory";
 
 /// Cells along a chunk's side.
 pub const CHUNK_CELLS: u32 = 16;
@@ -129,10 +131,13 @@ pub const Terrain := struct {
     highest: f32 = 0.0;
     /// One, of the whole surface, unless `is_chunked`.
     chunks: Slice(*mut TerrainChunk);
-    /// The chunks with geometry waiting, each once.
+    /// The chunks with geometry waiting, each once, in the order of their vertices.
     waiting: Slice(*mut u32);
     waiting_count: u32 = 0;
     vertices: list.DynamicArray(TerrainVertex);
+    /// Vertices of `vertices` that a rebuilt chunk left behind; `vertices_compact` takes them out once they outnumber
+    /// the live ones.
+    dead_vertices: u64 = 0;
     /// Chunks the last `levels_select` built.
     rebuilt: u32 = 0;
     object: live.Object = .{};
@@ -185,16 +190,70 @@ pub const Terrain.destroy := fn(terrain: *mut Terrain) {
 /// Draws the ground anew in the same memory: rolling in the middle, a rim rising at the edge. One seed of the generator
 /// gives one ground. All geometry is built again by the next `levels_select`; a body on the heights is made again by
 /// whoever holds it.
+///
+/// With `jobs` the heights are drawn in chunks on its workers, and the same heights come out as without.
 @trace("terrain.generate")
-pub const Terrain.generate := fn(terrain: *mut Terrain, generator: *mut random.Generator) {
-    let options := &terrain.options;
+pub const Terrain.generate := fn(
+    terrain: *mut Terrain,
+    generator: *mut random.Generator,
+    jobs: ?*mut job.Pool = .none,
+) {
     let seed := generator.seed;
     let hills := noise.create(generator);
+    let hills_read := &hills;
+    let count := u64.(terrain.side) * u64.(terrain.side);
+    let read := terrain;
+    let extent: HeightExtent = if let .some(pool) := jobs {
+        pool.reduce(
+            count,
+            HeightExtent.{},
+            fn[read, hills_read](chunk) -> HeightExtent { return read.heights_draw(hills_read, chunk); },
+            HeightExtent.merge,
+        )
+    } else {
+        terrain.heights_draw(hills_read, .{ index = 0, first = 0, end = count })
+    };
+    terrain.lowest = extent.lowest;
+    terrain.highest = extent.highest;
+    terrain.geometry_forget();
+    terrain.all_bounds_find();
+    log.info(
+        "a terrain was generated",
+        .{ side = terrain.side, seed = f"{seed:?}", lowest = terrain.lowest, highest = terrain.highest },
+    );
+};
+
+/// The lowest and the highest of the heights a part of the draw wrote, and how many it wrote; with none they say nothing.
+pub const HeightExtent := struct {
+    lowest: f32 = 0.0;
+    highest: f32 = 0.0;
+    count: u64 = 0;
+};
+
+pub const HeightExtent.merge := fn(total: HeightExtent, other: HeightExtent) -> HeightExtent {
+    if other.count == 0 {
+        return total;
+    }
+    if total.count == 0 {
+        return other;
+    }
+    return .{
+        lowest = math.min(total.lowest, other.lowest),
+        highest = math.max(total.highest, other.highest),
+        count = total.count + other.count,
+    };
+};
+
+/// Writes the heights `chunk` names, each by its place alone, so chunks write apart and in any order.
+const Terrain.heights_draw := fn(terrain: *Terrain, hills: *noise.Noise, chunk: job.Chunk) -> HeightExtent {
+    let options := &terrain.options;
     let half := options.extent * 0.5;
-    terrain.lowest = f32.maximum;
-    terrain.highest = -f32.maximum;
-    for index in 0 .. terrain.side * terrain.side {
-        let place := terrain.place_of(index % terrain.side, index / terrain.side);
+    let mut lowest := f32.maximum;
+    let mut highest := -f32.maximum;
+    for index in chunk.first .. chunk.end {
+        let column := convert.exact(u32, index % u64.(terrain.side));
+        let row := convert.exact(u32, index / u64.(terrain.side));
+        let place := terrain.place_of(column, row);
         let rolling := hills.fractal(place * options.frequency, options.octaves);
         // To the nearest edge and not to the middle, so the rim is as square as the ground.
         let outward := math.max(math.abs(place.x), math.abs(place.y)) / half;
@@ -202,15 +261,10 @@ pub const Terrain.generate := fn(terrain: *mut Terrain, generator: *mut random.G
         // The noise fades as the rim comes up, so its lip is clean.
         let height := (rolling * (1.0 - rim) + rim * options.rim_height) * options.amplitude;
         terrain.heights[index] = height;
-        terrain.lowest = math.min(terrain.lowest, height);
-        terrain.highest = math.max(terrain.highest, height);
+        lowest = math.min(lowest, height);
+        highest = math.max(highest, height);
     }
-    terrain.geometry_forget();
-    terrain.all_bounds_find();
-    log.info(
-        "a terrain was generated",
-        .{ side = terrain.side, seed = f"{seed:?}", lowest = terrain.lowest, highest = terrain.highest },
-    );
+    return .{ lowest, highest, count = chunk.end - chunk.first };
 };
 
 /// Level ground again, with no geometry.
@@ -230,6 +284,7 @@ const Terrain.geometry_forget := fn(terrain: *mut Terrain) {
         chunk.vertex_count = 0;
     }
     terrain.waiting_count = 0;
+    terrain.dead_vertices = 0;
     terrain.vertices.clear();
     context.live.set(terrain.object, VERTICES, 0);
 };
@@ -334,7 +389,7 @@ pub const Terrain.levels_select := fn(
         }
     }
     context.live.add(terrain.object, REBUILT, u64.(terrain.rebuilt));
-    context.live.set(terrain.object, VERTICES, terrain.vertices.items.count);
+    context.live.set(terrain.object, VERTICES, terrain.vertices.items.count - terrain.dead_vertices);
 };
 
 /// To the chunk's ball and not to its middle: one the camera stands in would else read as half a chunk away.
@@ -388,22 +443,64 @@ pub const Terrain.uploaded := fn(terrain: *mut Terrain) {
         terrain.chunks[terrain.waiting[index]].vertex_count = 0;
     }
     terrain.waiting_count = 0;
+    terrain.dead_vertices = 0;
     terrain.vertices.clear();
     context.live.set(terrain.object, VERTICES, 0);
 };
 
-/// Leaves out the geometry a chunk still has waiting, so a run that never uploads holds each chunk once.
+/// Says that one waiting chunk is on the GPU, so an upload may take some of `pending` and leave the rest for a later
+/// call. The chunk leaves `waiting` and its vertices are counted dead, as in `waiting_close`; the room is taken back
+/// once no chunk waits. The chunks behind it move down in `waiting`, so a caller that takes chunks one by one asks
+/// `pending` anew for each.
+pub const Terrain.uploaded_chunk := fn(terrain: *mut Terrain, chunk: *TerrainChunk) {
+    terrain.waiting_close(&mut terrain.chunks[chunk.index]);
+    if terrain.waiting_count > 0 {
+        context.live.set(terrain.object, VERTICES, terrain.vertices.items.count - terrain.dead_vertices);
+        return;
+    }
+    terrain.dead_vertices = 0;
+    terrain.vertices.clear();
+    context.live.set(terrain.object, VERTICES, 0);
+};
+
+/// Leaves out the geometry a chunk still has waiting, so a run that never uploads holds each chunk once. Its vertices
+/// are counted dead and not shifted out, and the chunk leaves `waiting`, which keeps the order of the vertices.
 const Terrain.waiting_close := fn(terrain: *mut Terrain, chunk: *mut TerrainChunk) {
-    let first := chunk.vertex_first;
-    let count := chunk.vertex_count;
-    terrain.vertices.remove_range(u64.(first) .. u64.(first + count));
-    for index in 0 .. terrain.waiting_count {
-        let other := &mut terrain.chunks[terrain.waiting[index]];
-        if other.vertex_first > first {
-            other.vertex_first -= count;
+    let position := terrain.waiting_position(chunk);
+    storage.move(terrain.waiting, position + 1 .. u64.(terrain.waiting_count), position);
+    terrain.waiting_count -= 1;
+    terrain.dead_vertices += u64.(chunk.vertex_count);
+    chunk.vertex_count = 0;
+};
+
+/// Where a waiting chunk stands in `waiting`, found by its first vertex, which rises along it.
+const Terrain.waiting_position := fn(terrain: *Terrain, chunk: *TerrainChunk) -> u64 {
+    let mut low: u64 = 0;
+    let mut high := u64.(terrain.waiting_count);
+    while low < high limit iterations 32 {
+        let middle := low + (high - low) / 2;
+        if terrain.chunks[terrain.waiting[middle]].vertex_first < chunk.vertex_first {
+            low = middle + 1;
+        } else {
+            high = middle;
         }
     }
-    chunk.vertex_count = 0;
+    return low;
+};
+
+/// Moves the live vertices down over the dead ones, in the order of `waiting`, which is the order they stand in.
+const Terrain.vertices_compact := fn(terrain: *mut Terrain) {
+    let mut end: u64 = 0;
+    for index in 0 .. terrain.waiting_count {
+        let chunk := &mut terrain.chunks[terrain.waiting[index]];
+        let first := u64.(chunk.vertex_first);
+        let count := u64.(chunk.vertex_count);
+        storage.move(terrain.vertices.items, first .. first + count, end);
+        chunk.vertex_first = convert.exact(u32, end);
+        end += count;
+    }
+    terrain.vertices.truncate(end);
+    terrain.dead_vertices = 0;
 };
 
 const Terrain.chunk_build := fn(
@@ -421,14 +518,16 @@ const Terrain.chunk_build := fn(
     let skirt_quads := if terrain.options.is_chunked { 2 * (steps_x + steps_z) } else { 0 };
     let count := (steps_x * steps_z + skirt_quads) * QUAD_VERTICES;
 
+    if terrain.dead_vertices > terrain.vertices.items.count - terrain.dead_vertices {
+        terrain.vertices_compact();
+    }
     // Before anything changes, so a full arena leaves the chunk as it was.
     let room := terrain.vertices.items.count + u64.(count);
     if room > terrain.vertices.capacity {
         // Doubled, so a walk across the ground settles on the most one pass builds.
         terrain.vertices.reserve(math.max(room, terrain.vertices.capacity * 2))!;
     }
-    let is_waiting := chunk.vertex_count > 0;
-    if is_waiting {
+    if chunk.vertex_count > 0 {
         terrain.waiting_close(chunk);
     }
     let first := convert.exact(u32, terrain.vertices.items.count);
@@ -459,10 +558,8 @@ const Terrain.chunk_build := fn(
             terrain.skirt_push(.{ end_x, near }, .{ end_x, near + step });
         }
     }
-    if not is_waiting {
-        terrain.waiting[terrain.waiting_count] = chunk.index;
-        terrain.waiting_count += 1;
-    }
+    terrain.waiting[terrain.waiting_count] = chunk.index;
+    terrain.waiting_count += 1;
     chunk.vertex_first = first;
     chunk.vertex_count = count;
     chunk.level = .some(level);

@@ -11,6 +11,7 @@ const io := scope "std/io";
 const list := scope "std/list";
 const live := scope "std/live";
 const log := scope "std/log";
+const map := scope "std/map";
 const meta := scope "std/meta";
 const slice := scope "std/slice";
 const text := scope "std/text";
@@ -204,9 +205,20 @@ const order_check := fn(system: *System, target: meta.Declaration) -> Slice(*met
             );
         }
     }
-    // The first of a cycle reports it for all.
-    if let .error(.cycle(circle)) := ordered(links.items, memory) and circle.first == own {
-        return refused(target.span, f"these systems wait for each other: {circle.way}");
+    // The phase is put in order once, by its first system, which reports a cycle at the system that starts it.
+    if own > 0 {
+        return .{};
+    }
+    if let .error(.cycle(circle)) := ordered(links.items, memory) {
+        let mut seen: u64 = 0;
+        for entry in SYSTEMS {
+            if entry.tag.phase == system.phase {
+                if seen == circle.first {
+                    return refused(entry.target.span, f"these systems wait for each other: {circle.way}");
+                }
+                seen += 1;
+            }
+        }
     }
     return .{};
 };
@@ -262,27 +274,57 @@ const precedes := fn(first: *Link, second: *Link) -> b8 {
 };
 
 /// The positions of `links` in the order they run: always the first, by its place in `links`, that waits for none.
+///
+/// 1. `edges_set` asks `precedes` once for each pair, and counts for each link how many have to run before it.
+/// 2. Each round places the first link with none left to wait for, then takes it off the count of those it precedes.
 const ordered := fn(links: Slice(*Link), memory: *mut arena.Arena) -> Result(Slice(*u64), OrderError) {
     let order := memory.push_uninitialized(u64, links.count)!;
     let is_placed := memory.push_uninitialized(b8, links.count)!;
     for placed in is_placed {
         *placed = false;
     }
+    let waiting := memory.push_uninitialized(u64, links.count)!;
+    let edges := memory.push_uninitialized(b8, links.count * links.count)!;
+    edges_set(links, edges, waiting);
     for position in 0 .. links.count {
-        let mut next: ?u64 = .none;
-        for candidate in 0 .. links.count {
-            if not is_placed[candidate] and waits_for(links, is_placed, candidate) is .none {
-                next = .some(candidate);
-                break;
-            }
-        }
-        let .some(found) := next else {
+        let .some(found) := link_first_free(is_placed, waiting) else {
             return .error(cycle_of(links, is_placed, memory)!);
         };
         order[position] = found;
         is_placed[found] = true;
+        for second in 0 .. links.count {
+            if edges[found * links.count + second] {
+                waiting[second] -= 1;
+            }
+        }
     }
     return order;
+};
+
+/// `edges[first * links.count + second]` says `first` has to run before `second`; `waiting[second]` counts those.
+const edges_set := fn(links: Slice(*Link), edges: Slice(*mut b8), waiting: Slice(*mut u64)) {
+    for second in 0 .. links.count {
+        waiting[second] = 0;
+    }
+    for first in 0 .. links.count {
+        for second in 0 .. links.count {
+            let is_edge := first != second and precedes(&links[first], &links[second]);
+            edges[first * links.count + second] = is_edge;
+            if is_edge {
+                waiting[second] += 1;
+            }
+        }
+    }
+};
+
+/// The first link not placed yet that none not placed has to run before.
+const link_first_free := fn(is_placed: Slice(*b8), waiting: Slice(*u64)) -> ?u64 {
+    for candidate in 0 .. waiting.count {
+        if not is_placed[candidate] and waiting[candidate] == 0 {
+            return .some(candidate);
+        }
+    }
+    return .none;
 };
 
 /// One not placed yet that has to run before `waiting`.
@@ -367,6 +409,10 @@ pub const SystemRow := struct {
     total: time.Duration = .{};
     /// Its place among the tagged ones, `.none` for one added while the program runs.
     tagged: ?u32 = .none;
+    /// Its module, `engine/physics` of `engine/physics.step`, set where the rows are put in order.
+    module: String = "";
+    /// No row before it in its phase belongs to its module, set where the rows are put in order.
+    is_first_of_module: b8 = false;
     /// What runs in place of the tagged function.
     function: ?SystemFunction = .none;
 };
@@ -398,6 +444,8 @@ pub const Schedule := struct {
     /// The rows of each phase, `rows[starts[phase]..starts[phase + 1]]`.
     starts: u64[PHASES.count + 1] = .{};
     groups_off: String[];
+    /// The place in `rows` of each name, for `row_find`. `.none` until `memory_set` gives it its arena.
+    names: ?map.Map(String, u32) = .none;
     /// How many phases run inside one another.
     depth: u32 = 0;
     changes: list.Fixed(Change, CHANGES_MAX) = .{};
@@ -465,14 +513,33 @@ const rows_set := fn(fresh: Slice(*SystemRow)) -> Result(void, SystemError) {
             }
             case .error(.out_of_memory) { return .error(.out_of_memory); }
         };
+        let mut modules := map.Map(String, b8).create(memory);
         for position in order {
-            _ = sorted.push(fresh[places.items[*position]])!;
+            let mut row := fresh[places.items[*position]];
+            row.module = module_of(row.name);
+            let seen := modules.ensure(row.module, false)!;
+            row.is_first_of_module = seen.is_new;
+            _ = sorted.push(row)!;
         }
         starts[index_of(*phase) + 1] = sorted.items.count;
     }
     schedule.rows.clear();
     schedule.rows.append(sorted.items)!;
     schedule.starts = starts;
+    names_set()!;
+};
+
+/// Makes `names` say where each row stands, once the rows are in order. A name two rows have is found at the first.
+const names_set := fn() -> Result(void, arena.OutOfMemory) {
+    let schedule := held();
+    let .some(names) := &mut schedule.names else {
+        return;
+    };
+    names.clear();
+    names.reserve(schedule.rows.items.count)!;
+    for position in 0 .. schedule.rows.items.count {
+        _ = names.ensure(schedule.rows.items[position].name, convert.exact(u32, position))!;
+    }
 };
 
 const owner_of := fn(path: String) -> String {
@@ -482,8 +549,14 @@ const owner_of := fn(path: String) -> String {
     return if first == "src" { "program" } else { first };
 };
 
+/// The row of `name`: found by the whole name in one lookup, and otherwise by `is_named`, which also takes the name
+/// without the directories of its module.
 const row_find := fn(name: String) -> ?*mut SystemRow {
-    for row in &mut held().rows {
+    let schedule := held();
+    if let .some(names) := &schedule.names and let .some(place) := names.get(name) {
+        return .some(&mut schedule.rows.items[convert.exact(u64, place)]);
+    }
+    for row in &mut schedule.rows {
         if is_named(&.{ name = row.name, tag = .{ phase = row.tag.phase } }, name) {
             return .some(row);
         }
@@ -523,8 +596,10 @@ pub const memory_set := fn(memory: *mut arena.Arena) -> Result(void, arena.OutOf
     let groups_off := schedule.groups_off.items;
     schedule.rows = .create(memory);
     schedule.groups_off = .create(memory);
+    schedule.names = .some(map.Map(String, u32).create(memory));
     schedule.rows.append(rows)!;
     schedule.groups_off.append(groups_off)!;
+    names_set()!;
 };
 
 const change_apply := fn(wanted: Change) -> Result(void, SystemError) {
@@ -720,7 +795,7 @@ pub const phase_run := fn(phase: Phase, view: ?*mut window.Window = .none, clock
             _ = row_run(row, &moment);
         }
         // Until the last of a module closes, the others find what the module provides.
-        if is_closing and is_last_of_module(schedule.rows.items[from ..= position]) {
+        if is_closing and row.is_first_of_module {
             context.app.facilities = context.app.facilities & ~provided_by(row, phase);
         }
     }
@@ -814,8 +889,8 @@ const is_due := fn(row: *mut SystemRow, view: ?*mut window.Window) -> b8 {
     return true;
 };
 
-const module_of := fn(row: *SystemRow) -> String {
-    return if let .some(dot) := text.find_last(row.name, ".") { row.name[0 .. dot] } else { row.name };
+const module_of := fn(name: String) -> String {
+    return if let .some(dot) := text.find_last(name, ".") { name[0 .. dot] } else { name };
 };
 
 /// Whether the module of `row` got through `opening`: one with nothing there to open has, if the phase came at all.
@@ -829,7 +904,7 @@ const has_opened := fn(row: *SystemRow, opening: Phase) -> b8 {
     let (from, to) := range_of(opening);
     let mut has_any := false;
     for other in held().rows.items[from .. to] {
-        if module_of(other) == module_of(row) {
+        if other.module == row.module {
             if other.state is .ready {
                 return true;
             }
@@ -839,24 +914,13 @@ const has_opened := fn(row: *SystemRow, opening: Phase) -> b8 {
     return not has_any;
 };
 
-/// Whether no row before the last belongs to its module: closing goes from the end to the start.
-const is_last_of_module := fn(rows: Slice(*SystemRow)) -> b8 {
-    let last := &rows[rows.count - 1];
-    for row in rows[0 .. rows.count - 1] {
-        if module_of(row) == module_of(last) {
-            return false;
-        }
-    }
-    return true;
-};
-
 /// What the systems of the module that got through their opening provide.
 const provided_by := fn(row: *SystemRow, closing: Phase) -> Facilities {
     let mut provided: Facilities = .{};
     if let .some(opening) := closing.opening() {
         let (from, to) := range_of(opening);
         for other in held().rows.items[from .. to] {
-            if module_of(other) == module_of(row) and other.state is .ready {
+            if other.module == row.module and other.state is .ready {
                 provided = provided | other.tag.provides;
             }
         }
@@ -959,7 +1023,7 @@ pub const owners := fn(memory: *mut arena.Arena) -> Result(Slice(*Owner), arena.
         owner.last_frame = owner.last_frame + row.last_frame;
         owner.total = owner.total + row.total;
     }
-    slice.sort_by(found.items, fn(left, right) left.total > right.total);
+    slice.sort_by(found.items, fn(left, right) left.total > right.total, .some(arena.scratch(memory)));
     return found.items;
 };
 

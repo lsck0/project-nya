@@ -233,16 +233,24 @@ const marks_push := fn(signals: *mut Signals, clip: *Clip, frame: u32) {
 /// script may give, moves nothing.
 pub const Animator.advance := fn(animator: *mut Animator, seconds: f32) -> Signals {
     let mut signals: Signals = .{};
+    animator.advance_into(seconds, &mut signals);
+    return signals;
+};
+
+/// `advance` into `signals`, which it empties first: one that is kept from tick to tick is not made anew for each
+/// animator.
+pub const Animator.advance_into := fn(animator: *mut Animator, seconds: f32, signals: *mut Signals) {
+    signals.clear();
     let .some(clip) := &animator.clip else {
-        return signals;
+        return;
     };
     if animator.is_fresh {
         animator.is_fresh = false;
-        signal_push(&mut signals, .started);
-        marks_push(&mut signals, clip, 0);
+        signal_push(signals, .started);
+        marks_push(signals, clip, 0);
     }
     if animator.is_finished {
-        return signals;
+        return;
     }
     if math.is_finite(seconds) and seconds > 0.0 {
         animator.seconds += seconds * animator.speed;
@@ -261,18 +269,17 @@ pub const Animator.advance := fn(animator: *mut Animator, seconds: f32) -> Signa
         if not clip.ending.goes_on() and animator.step >= clip.last_step() {
             animator.is_finished = true;
             animator.loops = if clip.ending == .returns { 1 } else { 0 };
-            signal_push(&mut signals, .finished);
+            signal_push(signals, .finished);
             break;
         }
         animator.step += 1;
         if clip.ending.goes_on() and animator.step == clip.period() {
             animator.step = 0;
             animator.loops = math.add_saturate(animator.loops, 1);
-            signal_push(&mut signals, .looped);
+            signal_push(signals, .looped);
         }
-        marks_push(&mut signals, clip, clip.frame_of(animator.step));
+        marks_push(signals, clip, clip.frame_of(animator.step));
     }
-    return signals;
 };
 
 const ANIMATOR_EMPTY: u64 = 0;

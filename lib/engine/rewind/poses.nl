@@ -51,8 +51,10 @@ pub const Poses := struct(E: type) {
     /// How many captures were ever made, and how many of the last stand.
     made: u64 = 0;
     count: u64 = 0;
-    /// The present, while a view stands.
+    /// The present, of the entities a view put elsewhere, while it stands.
     present: Slice(*mut Pose);
+    /// The slot of each entity that a view moved, so that ending it visits those and not every slot.
+    moved: Slice(*mut u32);
     is_viewing: b8 = false;
     object: live.Object;
 };
@@ -70,10 +72,11 @@ requires options.captures > 0
     for capture in captures {
         capture.poses = memory.push_uninitialized(Pose, capacity)!;
     }
-    let present := memory.push_slice(Pose, capacity)!;
+    let present := memory.push_uninitialized(Pose, capacity)!;
+    let moved := memory.push_uninitialized(u32, capacity)!;
     let object := context.live.open(&POSES, options.name, site);
     context.live.capacity_set(object, CAPTURES, options.captures);
-    return .{ captures, present, object };
+    return .{ captures, present, moved, object };
 };
 
 #resource.Release
@@ -166,9 +169,9 @@ pub const Poses.view_begin := fn(
     let mut view: View = .{ tick, slots_used = kept.column(.position).count, moved = 0 };
     for index in 0 .. view.slots_used {
         let slot := convert.exact(u32, index);
-        let now := pose_read(kept, slot);
-        poses.present[index] = .{};
-        if now.generation == 0 or index >= from.slots_used or from.poses[index].generation != now.generation {
+        // The generation first: a slot nobody lives in, or one that came to be since, needs no pose read.
+        let generation := generation_read(kept, slot);
+        if generation == 0 or index >= from.slots_used or from.poses[index].generation != generation {
             continue;
         }
         let row: world.Row(*mut world.World(E)) = .{ world = kept, slot };
@@ -184,13 +187,22 @@ pub const Poses.view_begin := fn(
             pose.position = math.lerp(pose.position, later.poses[index].position, share);
             pose.rotation = pose.rotation.slerp(later.poses[index].rotation, share);
         }
-        poses.present[index] = now;
+        poses.present[view.moved] = pose_read(kept, slot);
+        poses.moved[view.moved] = slot;
         pose_write(row, &pose);
         view.moved += 1;
     }
     poses.is_viewing = true;
     context.live.add(poses.object, VIEWS);
     return view;
+};
+
+const generation_read := fn(kept: *world.World($E), slot: u32) -> u32 {
+    if not kept.is_live(slot) {
+        return 0;
+    }
+    let row: world.Row(*world.World(E)) = .{ world = kept, slot };
+    return row.handle().generation;
 };
 
 const pose_write := fn(row: world.Row(*mut world.World($E)), pose: *Pose) {
@@ -206,10 +218,10 @@ const pose_write := fn(row: world.Row(*mut world.World($E)), pose: *Pose) {
 pub const Poses.view_end := fn(poses: *mut Poses($E), kept: *mut world.World(E), view: View)
 requires poses.is_viewing
 {
-    for index in 0 .. view.slots_used {
-        let was := &poses.present[index];
-        let slot := convert.exact(u32, index);
-        if was.generation != 0 and kept.is_live(slot) {
+    for place in 0 .. view.moved {
+        let was := &poses.present[place];
+        let slot := poses.moved[place];
+        if kept.is_live(slot) {
             let row: world.Row(*mut world.World(E)) = .{ world = kept, slot };
             if row.handle().generation == was.generation {
                 pose_write(row, was);

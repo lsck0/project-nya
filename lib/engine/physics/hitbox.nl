@@ -259,11 +259,14 @@ requires math.is_finite(seconds) and seconds >= 0.0
         }
         let frame := placement * frames[limb.bone];
         let target := point_in(frame, limb.offset);
-        if not Place.is_there(frame) or not math.is_finite(target) {
+        let .some(bone) := Place.read(frame) else {
+            world.refuse(limb.body);
+            continue;
+        };
+        if not math.is_finite(target) {
             world.refuse(limb.body);
             continue;
         }
-        let bone := Place.of(frame);
         let turned := (bone.rotation * limb.turn).normalize();
         let body := world[limb.body];
         let position := body.position;
@@ -430,20 +433,24 @@ requires weight >= 0.0 and weight <= 1.0
     let memory := arena.scratch(context.allocator);
     let mark := memory.scope_begin();
     defer memory.scope_end(mark);
-    // The pose's own frames in the model as far as they are done, a parent before its children.
-    let frames := memory.push_slice(f32x4x4, locals.count)!;
+    // The pose's own frames in the model as far as they are done, a parent before its children, each written before it
+    // is read.
+    let frames := memory.push_uninitialized(f32x4x4, locals.count)!;
     let is_carried := memory.push_slice(b8, locals.count)!;
+    let limb_of_bone := memory.push_uninitialized(u8, locals.count)!;
+    boxes.limb_of_bone_fill(limb_of_bone);
     let model := Place.of(placement);
     for index in 0 .. locals.count {
         let bone := convert.exact(u32, index);
         let above := bones.parents[index];
         let local := &mut locals[index];
         if let .some(parent) := above {
-            is_carried[index] = is_carried[parent] or boxes.limb_on(parent) is .some(_);
+            is_carried[index] = is_carried[parent] or limb_of_bone[parent] != NO_LIMB;
         }
         let is_there := math.normalize_or(local.rotation.lanes, .{}) != f32x4.{}
             and (if let .some(parent) := above { Place.is_there(frames[parent]) } else { true });
-        if let .some(place) := boxes.limb_on(bone) and is_there and world.contains(boxes.limbs[place].body) {
+        let place := limb_of_bone[bone];
+        if place != NO_LIMB and is_there and world.contains(boxes.limbs[place].body) {
             let loose := boxes.bone_place(world, boxes.limbs[place]);
             let origin := point_from(placement, loose.position);
             let turned := model.rotation.conjugate() * loose.rotation;
@@ -473,6 +480,22 @@ const Hitboxes.limb_on := fn(boxes: *Hitboxes($Layer), bone: u32) -> ?u64 {
         }
     }
     return .none;
+};
+
+/// What `limb_of_bone` holds for a bone with no hitbox.
+const NO_LIMB: u8 = 255;
+
+/// Writes into `limb_of_bone`, a place for each bone, the place of the first hitbox on the bone, `NO_LIMB` where there
+/// is none: what `limb_on` answers, for a pass that asks it of every bone.
+const Hitboxes.limb_of_bone_fill := fn(boxes: *Hitboxes($Layer), limb_of_bone: Slice(*mut u8)) {
+    for slot in limb_of_bone {
+        *slot = NO_LIMB;
+    }
+    for (place, limb) in boxes.limbs.view() |> iter.enumerate() {
+        if limb.bone < limb_of_bone.count and limb_of_bone[limb.bone] == NO_LIMB {
+            limb_of_bone[limb.bone] = convert.exact(u8, place);
+        }
+    }
 };
 
 /// The limb that the one at `place` hangs on.
@@ -518,6 +541,22 @@ const Place.is_there := fn(matrix: f32x4x4) -> b8 {
         is_whole = is_whole and math.normalize_or(matrix[axis].xyz, .{}) != f32x3.{};
     }
     return is_whole;
+};
+
+/// The place a matrix gives, without its scale, `.none` where it gives none: the matrix is not finite, or one of its
+/// axes has no length. Both in one go for `Place.is_there` and `Place.of`.
+const Place.read := fn(matrix: f32x4x4) -> ?Place {
+    if not math.is_finite(matrix[3].xyz) {
+        return .none;
+    }
+    let x := math.normalize_or(matrix[0].xyz, .{});
+    let y := math.normalize_or(matrix[1].xyz, .{});
+    let z := math.normalize_or(matrix[2].xyz, .{});
+    if x == f32x3.{} or y == f32x3.{} or z == f32x3.{} {
+        return .none;
+    }
+    let turn: f32x3x3 = .{ x, y, z };
+    return .some(.{ position = matrix[3].xyz, rotation = math.Quaternion.from_matrix(turn).normalize() });
 };
 
 /// The place a matrix gives, without its scale.

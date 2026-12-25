@@ -57,8 +57,29 @@ pub const Stats := fn(Name: type, Source: type) -> type {
     return keyed.Keyed(Name, Stat(Source));
 };
 
+/// The value `explain` ends on, folded without writing the steps down: a read of one number costs one pass over the
+/// modifiers, three of them in the order `explain` takes them, so both give the same bits.
 pub const Stat.value := fn(stat: *Stat($Source)) -> f32 {
-    return stat.explain().value;
+    let mut value := stat.base;
+    for modifier in stat.modifiers {
+        if modifier.operation == .flat {
+            value = held(value + modifier.amount);
+        }
+    }
+    let whole := value;
+    let mut shares: f32 = 0.0;
+    for modifier in stat.modifiers {
+        if modifier.operation == .share {
+            shares = held(shares + modifier.amount);
+            value = held(whole * (1.0 + shares));
+        }
+    }
+    for modifier in stat.modifiers {
+        if modifier.operation == .factor {
+            value = held(value * modifier.amount);
+        }
+    }
+    return math.clamp(value, stat.minimum ..= stat.maximum);
 };
 
 /// The value and every step to it, flats before shares before factors, in each group the largest amount first. A step

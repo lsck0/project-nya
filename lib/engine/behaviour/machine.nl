@@ -18,6 +18,8 @@
 scope machine;
 
 const .{ arena, convert, error, io, list, live, math, meta, text } := scope "std";
+const cpu := scope "std/cpu";
+const thread := scope "std/thread";
 const condition := scope "engine/rules/condition";
 const .{ position_of } := scope "std/keyed";
 const .{ Subject, explain, holds } := scope "engine/rules/subject";
@@ -183,7 +185,9 @@ pub const Changed := struct(State: type) {
     change: Change(State);
 };
 
-/// Steps `places[index]` for `subjects[index]`, and appends what changed to `changed` in that order.
+/// Steps `places[index]` for `subjects[index]`, and appends what changed to `changed` in that order. The agents are
+/// stepped in chunks on all the cores: each agent is written by its own chunk alone, and what changed is gathered in
+/// chunk order, so the result is the one of a single thread.
 pub const Machine.step_all := fn(
     machine: *Machine($State, $S),
     places: Slice(*mut Place(State)),
@@ -194,12 +198,90 @@ pub const Machine.step_all := fn(
 requires places.count == subjects.count
 {
     @trace("behaviour.machine.step_all") {
-        for index in 0 .. places.count {
-            if let .some(change) := machine.step(&mut places[index], &subjects[index], seconds) {
-                _ = changed.push(.{ index = convert.exact(u32, index), change })!;
+        let chunks_count := (places.count + STEP_CHUNK_AGENTS - 1) / STEP_CHUNK_AGENTS;
+        let found := context.temporary.push_uninitialized(Changed(State), places.count)!;
+        let counts := context.temporary.push_uninitialized(u64, chunks_count)!;
+        for chunk in 0 .. chunks_count {
+            counts[chunk] = CHUNK_NOT_STEPPED;
+        }
+        machine.chunks_step_spread(places, subjects, seconds, found, counts);
+        // A thread that did not start leaves its chunks here, and so does a run with one chunk alone.
+        for chunk in 0 .. chunks_count {
+            if counts[chunk] == CHUNK_NOT_STEPPED {
+                machine.chunk_step(places, subjects, seconds, found, counts, chunk);
             }
         }
+        let mut changes_count: u64 = 0;
+        for chunk in 0 .. chunks_count {
+            changes_count += counts[chunk];
+        }
+        changed.reserve(changed.items.count + changes_count)!;
+        for chunk in 0 .. chunks_count {
+            let first := chunk * STEP_CHUNK_AGENTS;
+            changed.append(found[first .. first + counts[chunk]])!;
+        }
     }
+};
+
+/// How many agents one chunk of `step_all` steps, which one thread takes whole.
+const STEP_CHUNK_AGENTS: u64 = 256;
+
+/// The count of a chunk that no thread has stepped yet, one more than a chunk can hold.
+const CHUNK_NOT_STEPPED: u64 = STEP_CHUNK_AGENTS + 1;
+
+/// Steps the chunks on one thread each, lane by lane, where there are two chunks or more and cores for them.
+const Machine.chunks_step_spread := fn(
+    machine: *Machine($State, $S),
+    places: Slice(*mut Place(State)),
+    subjects: Slice(*S),
+    seconds: f32,
+    found: Slice(*mut Changed(State)),
+    counts: Slice(*mut u64),
+) {
+    let lanes := math.min(cpu.logical_count(), counts.count);
+    if lanes < 2 {
+        return;
+    }
+    // A group that fails to start a thread has stepped what its threads got to, and `step_all` steps the rest.
+    _ = thread.group(
+        fn[machine, places, subjects, seconds, found, counts, lanes](workers) {
+            for lane in 0 .. lanes {
+                workers.spawn(
+                    .{ name = f"machine {lane}", context = context.for_thread(.{}) },
+                    fn[machine, places, subjects, seconds, found, counts, lane, lanes]() {
+                        let mut chunk := lane;
+                        while chunk < counts.count limit none {
+                            machine.chunk_step(places, subjects, seconds, found, counts, chunk);
+                            chunk += lanes;
+                        }
+                    },
+                )!;
+            }
+        },
+    );
+};
+
+/// Steps the agents of one chunk, and puts what changed in `found` from the chunk's first agent on, its count in
+/// `counts`.
+const Machine.chunk_step := fn(
+    machine: *Machine($State, $S),
+    places: Slice(*mut Place(State)),
+    subjects: Slice(*S),
+    seconds: f32,
+    found: Slice(*mut Changed(State)),
+    counts: Slice(*mut u64),
+    chunk: u64,
+) {
+    let first := chunk * STEP_CHUNK_AGENTS;
+    let end := math.min(first + STEP_CHUNK_AGENTS, places.count);
+    let mut count: u64 = 0;
+    for index in first .. end {
+        if let .some(change) := machine.step(&mut places[index], &subjects[index], seconds) {
+            found[first + count] = .{ index = convert.exact(u32, index), change };
+            count += 1;
+        }
+    }
+    counts[chunk] = count;
 };
 
 // LIVE VIEW
@@ -303,7 +385,9 @@ pub const Refusal := struct(State: type, S: type) {
     condition: Slice(*condition.Line(S.Check));
 };
 
-/// Every transition open to `place` with what holds it back, for a debug window.
+/// Every transition open to `place` with what holds it back, for a debug window. It takes the array and each
+/// explanation from `memory` and gives none back, so pass `context.temporary` or an arena that is reset or scoped
+/// once the window has drawn.
 pub const Machine.refusals := fn(
     machine: *Machine($State, $S),
     memory: *mut arena.Arena,
@@ -314,6 +398,7 @@ pub const Machine.refusals := fn(
     let .some(state) := place.state else {
         return .value(refusals.items);
     };
+    refusals.reserve(machine.transitions.count)!;
     for index in 0 .. machine.transitions.count {
         let transition := &machine.transitions[index];
         if transition.is_from(state) {

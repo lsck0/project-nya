@@ -327,6 +327,8 @@ pub const Hints.reasons := fn(
         }
     }
     let seconds_left := math.max(one.quiet_seconds - progress.quiet_seconds, 0.0);
+    // The first line is the whole condition, which `explain` answers as `holds` does, so it is asked once.
+    let show := explain(memory, &one.show, subject)!;
 
     let held_by: HintHeld = if progress.is_off {
         .hints_off
@@ -338,7 +340,7 @@ pub const Hints.reasons := fn(
         .already_done
     } else if after is .some(_) {
         .after_another
-    } else if not holds(&one.show, subject) {
+    } else if not show[0].holds {
         .not_its_moment
     } else if behind is .some(_) {
         .behind_another
@@ -351,9 +353,7 @@ pub const Hints.reasons := fn(
     if let .some(wanted) := &one.done {
         done = explain(memory, wanted, subject)!;
     }
-    return .value(
-        .{ id, state, held_by, after, behind, seconds_left, show = explain(memory, &one.show, subject)!, done },
-    );
+    return .value(.{ id, state, held_by, after, behind, seconds_left, show, done });
 };
 
 pub const HintReasons.format := fn(

@@ -21,6 +21,7 @@
 scope router;
 
 const .{ arena, convert, error, hash, live, log, math, meta, thread } := scope "std";
+const atomic := scope "std/atomic";
 const grids := scope "engine/nav/grid";
 const .{ Cell, Content, Contents, CopyError, Grid, Options, Path, Refusal, Search } := grids;
 const values := scope "engine/world/value";
@@ -55,6 +56,10 @@ pub const RouterOptions := struct {
     questions_max: u32 = 64;
     /// 0 searches inside `tick`, with the same answers.
     threads_count: u32 = 2;
+    /// How many cells a path may have, and so how much memory each thread keeps for the paths of a tick. A longer one
+    /// is refused as `.out_of_memory`, whichever thread searched it. `.none` is the grid's cell count, so no
+    /// route is refused for its length.
+    path_cells_max: ?u32 = .none;
     /// The tick the game stands at, so a ticket of a loaded game is not taken for a new one.
     tick: u64 = 0;
     name: String = "";
@@ -91,8 +96,13 @@ const Batch := struct {
     questions: Slice(*mut Question);
     count: u32 = 0;
     answers: Slice(*mut Result(Path, Refusal));
-    /// One a thread, so the threads never share an arena.
+    /// One a thread, so the threads never share an arena. Each holds the paths of every question, whichever thread the
+    /// questions fall to.
     memories: Slice(*mut arena.Arena);
+    /// How many cells a path of the batch may have, which its memories are sized for.
+    path_cells_max: u32;
+    /// The next question no thread has taken.
+    next: atomic.Atomic(u32) = .{};
     finished: thread.Semaphore;
     is_sent: b8 = false;
     /// Whether every thread was waited for.
@@ -157,9 +167,13 @@ const Router.start := fn(
 ) -> Result(void, error.Error) {
     let questions_max := router.options.questions_max;
     let shares := math.max(router.options.threads_count, 1);
-    // Every question may end in a path over every cell, and no more; address space only until it does.
+    // Every question may end in a path of `path_cells_max` cells, by default of as many cells as the grid has, so no
+    // route is refused for its length; address space only until it does. Which
+    // thread takes a question is left to the threads, so each one's memory holds all of them.
     let cells := u64.(grid.width) * grid.height;
-    let share_bytes := (questions_max / shares + 1) * cells * meta.size_of(Cell);
+    let path_cells_default := convert.saturate(u32, cells);
+    let path_cells := math.min(cells, u64.(router.options.path_cells_max.or(path_cells_default)));
+    let share_bytes := (u64.(questions_max) + 1) * path_cells * meta.size_of(Cell);
 
     let batches_count := router.batches.count;
     router.batches.count = 0;
@@ -181,7 +195,14 @@ const Router.start := fn(
         is_kept = true;
         router.batches.count = index + 1;
         let batch := &mut router.batches[index];
-        *batch = .{ grid = own, questions, answers, memories, finished };
+        *batch = .{
+            grid = own,
+            questions,
+            answers,
+            memories,
+            path_cells_max = convert.exact(u32, path_cells),
+            finished,
+        };
         for share in 0 .. shares {
             let paths := arena.Arena.create(.{ name = "nav router's paths", capacity_bytes = share_bytes }, site)!;
             batch.memories.count = share + 1;
@@ -204,9 +225,9 @@ const Router.start := fn(
         let search := &mut worker.search;
         let running := thread.start(
             .{ name = f"nav router {index}", context = context.for_thread(.{}) },
-            fn[work, search, index, shares]() {
+            fn[work, search, index]() {
                 while let .some(next) := work.receive() limit none {
-                    next.batch.share_answer(search, index, shares);
+                    next.batch.share_answer(search, index);
                     next.batch.finished.post();
                 }
             },
@@ -284,12 +305,13 @@ const Router.batch_of := fn(router: *mut Router, tick: u64) -> *mut Batch {
 /// Without threads it answers at once.
 const Router.send := fn(router: *mut Router, batch: *mut Batch) {
     batch.is_sent = true;
+    batch.next.store(0, .relaxed);
     for worker in router.workers {
         let sent := worker.work.send(.{ batch });
         assert sent is .value(_);
     }
     if router.workers.count == 0 {
-        batch.share_answer(&mut router.search, 0, 1);
+        batch.share_answer(&mut router.search, 0);
     }
 };
 
@@ -337,20 +359,19 @@ const Router.batch_wait := fn(router: *mut Router, batch: *mut Batch) {
     }
 };
 
-/// Answers every `shares`th question from `first` on.
-const Batch.share_answer := fn(batch: *mut Batch, search: *mut Search, first: u32, shares: u32) {
+/// Answers questions as they come, each thread taking the next none has taken: a search that runs long holds one
+/// thread, and the others go on with the rest. The answer to a question does not depend on which thread gave it. It
+/// goes in the memory of `first`, the thread's own.
+const Batch.share_answer := fn(batch: *mut Batch, search: *mut Search, first: u32) {
     @trace("nav.router.batch") {
         search.grid = &batch.grid;
-        let mut index := first;
+        let mut index := batch.next.add(1, .relaxed);
         while index < batch.count limit none {
             let question := &batch.questions[index];
-            batch.answers[index] = search.path(
-                &mut batch.memories[first],
-                question.from,
-                question.to,
-                question.options,
-            );
-            index += shares;
+            let mut options := question.options;
+            options.cells_max = .some(math.min(options.cells_max.or(batch.path_cells_max), batch.path_cells_max));
+            batch.answers[index] = search.path(&mut batch.memories[first], question.from, question.to, options);
+            index = batch.next.add(1, .relaxed);
         }
     }
 };

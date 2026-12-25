@@ -231,6 +231,15 @@ pub const Book.roll := fn(
         drops = list.DynamicArray(Drop(Item)).create(memory),
         picks = list.DynamicArray(Pick(Name)).create(memory),
     };
+    // Room for what the table's own rolls pick, which is all of most rolls, so they come to no growth; a nested table
+    // may grow it further.
+    let table := book.table(name);
+    let mut expected: u64 = u64.(table.rolls_maximum);
+    for position in 0 .. table.entries.count {
+        expected += if table.entries[position].is_guaranteed { 1 } else { 0 };
+    }
+    rolling.picks.reserve(math.min(expected, PICKS_MAX))!;
+    rolling.drops.reserve(math.min(expected, PICKS_MAX))!;
     if let .error(failure) := rolling.table_roll(name, 0) {
         *generator = generator_before;
         *misses = misses_before;

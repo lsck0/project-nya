@@ -212,11 +212,13 @@ pub const SolverMemory := struct {
     memory: arena.Arena;
     context: contexts.Context;
     arenas: sealed.Sealed;
-    /// The solver allocates on its workers. Outside the arena, since a restore writes the arena's bytes under it.
+    /// Held by whoever takes a block that is new. Outside the arena, since a restore writes the arena's bytes under it.
     lock: thread.SpinLock;
-    /// By the power of two of a block's size, the address of the first free one, 0 for none. It stands in the arena
-    /// itself, and so does each block's next, so a restore brings the lists back with the blocks.
-    free: Slice(*mut u64);
+    /// By the class of a block's size, the head of a list of the free blocks of that class: the offset of the first one
+    /// from the arena's start, 0 for none, with a count of how often the head changed in the 16 bits above, so a block
+    /// that left and came back is not taken for one that never went. Each free block holds the offset of the next in
+    /// its first word. Both stand in the arena itself, so a restore brings the lists back with the blocks.
+    free: Slice(*mut atomic.Atomic(u64));
 };
 
 /// The widest alignment either library asks for.
@@ -227,7 +229,11 @@ const Block := struct {
     bytes: u8[64];
 };
 
-const SIZES_COUNT: u64 = 40;
+const CLASSES_COUNT: u64 = 160;
+
+/// A free list's head holds the offset in its low 48 bits and the count of changes above them.
+const FREE_OFFSET_MASK: u64 = (u64.(1) << 48) - 1;
+const FREE_COUNT_STEP: u64 = u64.(1) << 48;
 
 pub const SolverMemory.create := fn(
     capacity_bytes: u64,
@@ -237,7 +243,8 @@ pub const SolverMemory.create := fn(
     let made := memory.push(SolverMemory)!;
     made.memory = arena.Arena.create(.{ name = "physics solver", capacity_bytes }, site)!;
     defer(.error) made.memory.destroy(site);
-    made.free = made.memory.push_slice(u64, SIZES_COUNT)!;
+    // First in the arena, so no block is at offset 0, which a list's head says for none.
+    made.free = made.memory.push_slice(atomic.Atomic(u64), CLASSES_COUNT)!;
     made.arenas = sealed.Sealed.create(site)!;
     made.context = made.arenas.context_make();
     made.context.physics = .{ memory = .some(made) };
@@ -250,18 +257,16 @@ pub const SolverMemory.destroy := fn(solver: *mut SolverMemory, site: meta.Locat
 };
 
 /// Traps when the arena is full: a solver that finds no memory in the middle of a step cannot go on, and its C has no
-/// way to say so. The message is all it says, since a record of the log would need memory on this worker.
+/// way to say so. The message is all it says, since a record of the log would need memory on this worker. A free block
+/// is taken without a lock, and the lock is only for a block that is new, since an arena takes pushes from one thread.
 pub const SolverMemory.take := fn(solver: *mut SolverMemory, size_bytes: u64) -> *mut u8 {
-    let size := size_of(size_bytes);
-    solver.lock.acquire();
-    defer solver.lock.release();
-    let first := solver.free[size];
-    if first != 0 {
-        let freed := raw.at(first);
-        solver.free[size] = *raw.typed(u64, freed);
+    let class := class_of(size_bytes);
+    if let .some(freed) := solver.free_pop(class) {
         return freed;
     }
-    let .value(blocks) := solver.memory.push_uninitialized(Block, 1 << size) else {
+    solver.lock.acquire();
+    defer solver.lock.release();
+    let .value(blocks) := solver.memory.push_uninitialized(Block, class_blocks(class)) else {
         meta.trap(.memory, "the physics solver ran out of memory; give the world a larger `rewind_bytes`");
     };
     return raw.typed(u8, blocks.start);
@@ -273,20 +278,75 @@ pub const SolverMemory.give := fn(solver: *mut SolverMemory, freed: *mut u8, siz
     if address < first or address - first >= solver.memory.position {
         meta.trap(.memory, "a physics block from before the world's memory was routed was freed into it");
     }
-    let size := size_of(size_bytes);
-    solver.lock.acquire();
-    defer solver.lock.release();
-    *raw.typed(u64, freed) = solver.free[size];
-    solver.free[size] = address;
+    solver.free_push(class_of(size_bytes), freed);
 };
 
-/// The power of two of blocks that hold `size_bytes`.
-const size_of := fn(size_bytes: u64) -> u64 {
-    let mut size: u64 = 0;
-    while (u64.(64) << size) < size_bytes limit iterations SIZES_COUNT {
-        size += 1;
+/// The first free block of the class, `.none` when there is none.
+const SolverMemory.free_pop := fn(solver: *mut SolverMemory, class: u64) -> ?*mut u8 {
+    let head := &solver.free[class];
+    let first := meta.address(solver.memory.reservation.bytes.start);
+    let mut seen := head.load(.acquire);
+    while (seen & FREE_OFFSET_MASK) != 0 limit none {
+        let freed := raw.at(first + (seen & FREE_OFFSET_MASK));
+        // Another worker may take the block and write in it before the exchange. The count of the head has changed
+        // by then, and the exchange fails.
+        let next := raw.typed(atomic.Atomic(u64), freed).load(.relaxed) & FREE_OFFSET_MASK;
+        let desired := next | ((seen & ~FREE_OFFSET_MASK) +% FREE_COUNT_STEP);
+        switch head.compare_exchange_weak(seen, desired, .acquire, .relaxed) {
+            case .value(_) {
+                return .some(freed);
+            }
+            case .error(found) {
+                seen = found;
+            }
+        }
     }
-    return size;
+    return .none;
+};
+
+const SolverMemory.free_push := fn(solver: *mut SolverMemory, class: u64, freed: *mut u8) {
+    let head := &solver.free[class];
+    let offset := meta.address(freed) - meta.address(solver.memory.reservation.bytes.start);
+    let next := raw.typed(atomic.Atomic(u64), freed);
+    let mut seen := head.load(.relaxed);
+    let mut is_pushed := false;
+    while not is_pushed limit none {
+        next.store(seen & FREE_OFFSET_MASK, .relaxed);
+        let desired := offset | ((seen & ~FREE_OFFSET_MASK) +% FREE_COUNT_STEP);
+        switch head.compare_exchange_weak(seen, desired, .release, .relaxed) {
+            case .value(_) {
+                is_pushed = true;
+            }
+            case .error(found) {
+                seen = found;
+            }
+        }
+    }
+};
+
+/// The class of the blocks that hold `size_bytes`, a block being 64 bytes. The first four classes are one to four
+/// blocks, and each power of two of blocks after them has four classes, a quarter of it apart, so no block is more than
+/// a quarter larger than what it holds.
+const class_of := fn(size_bytes: u64) -> u64 {
+    let blocks := math.max((size_bytes + 63) / 64, 1);
+    if blocks <= 4 {
+        return blocks - 1;
+    }
+    let last := blocks - 1;
+    // The power of two of `last`, less 2.
+    let mut group: u64 = 0;
+    while (last >> (group + 3)) != 0 limit iterations CLASSES_COUNT {
+        group += 1;
+    }
+    return 4 + group * 4 + ((last >> group) & 3);
+};
+
+/// How many blocks a block of the class has.
+const class_blocks := fn(class: u64) -> u64 {
+    if class < 4 {
+        return class + 1;
+    }
+    return (5 + (class - 4) % 4) << ((class - 4) / 4);
 };
 
 // WORDS

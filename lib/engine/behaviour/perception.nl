@@ -70,6 +70,9 @@ pub const Sense := enum u8 {
     hearing;
 };
 
+/// How sure an agent is of one thing it sensed, 7 fields and about 64 bytes. `Memory` holds `REMEMBERED_MAX` of them in
+/// place, so one is a guard's handful and a crowd of thousands takes about half a kilobyte each: a crowd keeps what it
+/// needs of the world in a coarser form of its own and gives `Memory` to the few agents that act on what they know.
 pub const Remembered := struct(E: type) {
     /// `.none` for a noise nobody made.
     source: ?handle.Handle(E) = .none;

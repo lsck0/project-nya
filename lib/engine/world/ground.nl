@@ -24,6 +24,7 @@ const live := scope "std/live";
 const math := scope "std/math";
 const shown := scope "engine/shown";
 const sky := scope "engine/world/sky";
+const storage := scope "std/memory";
 
 const CELLS: u32 = field.CELLS;
 const CELL_COUNT: u32 = field.CELL_COUNT;
@@ -310,21 +311,37 @@ const Shift := struct {
     z: s32;
 };
 
+/// Moves the values the grid keeps by `shift` cells, where each stays, and sets the cells that enter. A row is moved in
+/// one piece, and rows go in the order that reads each before it is written, so no copy of the whole is made.
 const Shift.move := fn(shift: *Shift, values: *mut $T[CELL_COUNT], entering: T) {
-    let before := *values;
     let side := convert.exact(s32, CELLS);
-    for z in 0 .. side {
-        for x in 0 .. side {
-            let from_x := x + shift.x;
-            let from_z := z + shift.z;
-            let stays := from_x >= 0 and from_x < side and from_z >= 0 and from_z < side;
-            let to := math.bits(z * side + x);
-            (*values)[to] = if stays { before[math.bits(from_z * side + from_x)] } else { entering };
+    let width := u64.(CELLS);
+    let cells: Slice(*mut T) = (*values)[..];
+    let overlap := side - math.abs(shift.x);
+    let from_x := convert.exact(u64, math.max(shift.x, 0));
+    let to_x := convert.exact(u64, math.max(-shift.x, 0));
+    for step in 0 .. side {
+        // A row reads one at `shift.z` on, so it is written before that one is read when `shift.z` is not up.
+        let z := if shift.z >= 0 { step } else { side - 1 - step };
+        let from_z := z + shift.z;
+        let row := convert.exact(u64, z) * width;
+        if from_z < 0 or from_z >= side or overlap <= 0 {
+            storage.fill(cells[row .. row + width], entering);
+            continue;
+        }
+        let from := convert.exact(u64, from_z) * width + from_x;
+        let kept := convert.exact(u64, overlap);
+        storage.move(cells, from .. from + kept, row + to_x);
+        if shift.x > 0 {
+            storage.fill(cells[row + kept .. row + width], entering);
+        } else if shift.x < 0 {
+            storage.fill(cells[row .. row + to_x], entering);
         }
     }
 };
 
-/// Names the open water there is. The columns are traced again when it changed, so calling it each tick costs nothing.
+/// Names the open water there is. The columns under a pool that changed are traced again, so calling it each tick costs
+/// nothing while the water is as it was, and no more than those columns while one rises or falls.
 pub const Ground.pools_set := fn(ground: *mut Ground, pools: Slice(*GroundPool), caster: *$C)
 requires C: Caster and pools.count <= POOLS_MAX
 {
@@ -335,13 +352,45 @@ requires C: Caster and pools.count <= POOLS_MAX
     if is_same {
         return;
     }
+    // Where water was is ground now, and where it is the ground lies under it.
+    ground.pools_forget(pools);
     ground.pools.clear();
     for pool in pools {
         _ = ground.pools.push(*pool);
     }
-    // Where water was is ground now, and where it is the ground lies under it.
-    ground.all_forget();
     ground.unknown_trace(caster);
+};
+
+/// Marks the columns under every pool that differs from the one before at its place in the list, in the old state of it
+/// and the new, as not traced.
+const Ground.pools_forget := fn(ground: *mut Ground, pools: Slice(*GroundPool)) {
+    let before_count := ground.pools.view().count;
+    for index in 0 .. math.max(before_count, pools.count) {
+        let is_before := index < before_count;
+        let is_after := index < pools.count;
+        if is_before and is_after and ground.pools.view()[index] == pools[index] {
+            continue;
+        }
+        if is_before {
+            let pool := ground.pools.view()[index];
+            ground.footprint_forget(pool);
+        }
+        if is_after {
+            ground.footprint_forget(pools[index]);
+        }
+    }
+};
+
+/// Marks the columns a pool's box lies over as not traced.
+const Ground.footprint_forget := fn(ground: *mut Ground, pool: GroundPool) {
+    for cell in 0 .. CELL_COUNT {
+        let column := ground.column(cell);
+        let is_over := column.x >= pool.low.x and column.x < pool.high.x and column.y >= pool.low.z
+            and column.y < pool.high.z;
+        if is_over {
+            ground.height[cell] = UNTRACED;
+        }
+    }
 };
 
 /// Ages the ground by seconds of play: what falls lands, snow melts, water runs, soaks and dries in a wind of `wind`.

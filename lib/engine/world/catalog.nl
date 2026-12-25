@@ -39,15 +39,13 @@ pub const is_catalog := fn(P: type) -> b8 {
     return is_whole;
 };
 
+/// One load: the entries are of one type and lie in declaration order without a gap, R-330, so the entry of a name is
+/// the one that many places on from the first, whichever name it is.
 pub const entry := fn(entries: *$P, name: meta.Field(P)) -> *EntryOf(P)
 requires is_catalog(P)
 {
-    unroll for field in meta.fields(P) {
-        if field == name {
-            return &meta.field_get(*entries, field);
-        }
-    }
-    unreachable("every name is a field");
+    const FIRST := meta.fields(P)[0];
+    return meta.element(&meta.field_get(*entries, FIRST), meta.enum_value(name));
 };
 
 /// What a saved value calls an entry by: it stays the same when entries are added or change places. Never 0.

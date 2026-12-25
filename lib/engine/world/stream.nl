@@ -67,6 +67,8 @@ const Candidate := struct {
     cell: StreamCell;
     /// Squared.
     distance: f32;
+    /// Where a resident cell stands in `resident`, for one that is to go.
+    index: u32 = 0;
 };
 
 pub const Stream := struct {
@@ -80,6 +82,10 @@ pub const Stream := struct {
     pending: u32 = 0;
     loads: u64 = 0;
     unloads: u64 = 0;
+    /// How far the focus may go from `focus_last` before a cell is due to load or to unload; 0 where one is due, or
+    /// nothing is known. An update that the focus has not gone that far for names nothing, and asks no cell.
+    slack: f32 = 0.0;
+    focus_last: f32x2 = .{ 0.0, 0.0 };
     /// Whether each cell around the focus is there, for the update under way.
     present: Slice(*mut b8);
     loaded: Slice(*mut Candidate);
@@ -185,6 +191,7 @@ pub const Stream.cells_set := fn(stream: *mut Stream, cells: Slice(*StreamCell))
         }
     }
     stream.pending = 0;
+    stream.slack = 0.0;
     stream.count_most = math.max(stream.count_most, stream.count);
     context.live.set(stream.object, RESIDENT, u64.(stream.count));
     context.live.set(stream.object, PENDING, 0);
@@ -197,8 +204,17 @@ pub const Stream.update := fn(stream: *mut Stream, focus: f32x2) -> StreamChange
     if not math.is_finite(focus) {
         return .{ loaded = .{}, unloaded = .{} };
     }
+    if stream.is_settled(focus) {
+        return .{ loaded = .{}, unloaded = .{} };
+    }
+    stream.slack = f32.infinity;
     let unloads := stream.unload_far(focus);
     let loads := stream.load_near(focus);
+    // Right after a change the next update looks again, which also takes in the cells that came.
+    if loads > 0 or unloads > 0 or stream.pending > 0 {
+        stream.slack = 0.0;
+    }
+    stream.focus_last = focus;
     stream.unloads += u64.(unloads);
     stream.loads += u64.(loads);
     stream.count_most = math.max(stream.count_most, stream.count);
@@ -209,24 +225,42 @@ pub const Stream.update := fn(stream: *mut Stream, focus: f32x2) -> StreamChange
     return .{ loaded = stream.cells_loaded[0 .. loads], unloaded = stream.cells_unloaded[0 .. unloads] };
 };
 
-/// First, so the room is there for this update's loads.
+/// Whether the focus is where no cell can have come due since `focus_last`: each distance changes by no more than the
+/// focus went, and the margin takes in what an `f32` gets wrong far from the origin.
+const Stream.is_settled := fn(stream: *Stream, focus: f32x2) -> b8 {
+    if not (stream.slack > 0.0) {
+        return false;
+    }
+    let travelled := math.length(focus - stream.focus_last);
+    let rounding := 1.0e-5 * (1.0 + math.max(math.abs(focus.x), math.abs(focus.y)));
+    return travelled * 2.0 + rounding < stream.slack;
+};
+
+/// First, so the room is there for this update's loads. A resident cell that is kept bounds how far the focus may go.
 const Stream.unload_far := fn(stream: *mut Stream, focus: f32x2) -> u32 {
     let radius := stream.options.unload_radius;
     let mut kept: u32 = 0;
-    for cell in stream.cells() {
-        let distance := stream.distance_squared(*cell, focus);
+    let mut stays_furthest: f32 = 0.0;
+    for index in 0 .. stream.count {
+        let cell := stream.resident[index];
+        let distance := stream.distance_squared(cell, focus);
         if distance > radius * radius {
-            candidate_keep(stream.unloaded, &mut kept, .{ cell = *cell, distance }, .furthest);
+            candidate_keep(stream.unloaded, &mut kept, .{ cell, distance, index }, .furthest);
+        } else {
+            stays_furthest = math.max(stays_furthest, distance);
         }
     }
-    for index in 0 .. kept {
-        let cell := stream.unloaded[index].cell;
-        stream.cells_unloaded[index] = cell;
-        for at in 0 .. stream.count {
-            if stream.resident[at].x == cell.x and stream.resident[at].z == cell.z {
-                stream.count -= 1;
-                stream.resident[at] = stream.resident[stream.count];
-                break;
+    stream.slack = math.min(stream.slack, radius - math.sqrt(stays_furthest));
+    for at in 0 .. kept {
+        let removed := stream.unloaded[at];
+        stream.cells_unloaded[at] = removed.cell;
+        stream.count -= 1;
+        // The last takes its place, and a cell still to go that was the last now stands there.
+        let last := stream.count;
+        stream.resident[removed.index] = stream.resident[last];
+        for later in at + 1 .. kept {
+            if stream.unloaded[later].index == last {
+                stream.unloaded[later].index = removed.index;
             }
         }
     }
@@ -259,6 +293,8 @@ const Stream.load_near := fn(stream: *mut Stream, focus: f32x2) -> u32 {
     let budget := math.min(u64.(stream.options.loads), room);
     let mut wanted: u32 = 0;
     let mut kept: u32 = 0;
+    // The nearest absent cell that is not wanted, and the nearest any cell past the window is.
+    let mut unwanted_nearest: f32 = f32.infinity;
     for z in 0 .. side {
         for x in 0 .. side {
             if stream.present[math.bits(z * side + x)] {
@@ -269,9 +305,13 @@ const Stream.load_near := fn(stream: *mut Stream, focus: f32x2) -> u32 {
             if distance <= radius * radius {
                 wanted += 1;
                 candidate_keep(stream.loaded[0 .. budget], &mut kept, .{ cell, distance }, .nearest);
+            } else {
+                unwanted_nearest = math.min(unwanted_nearest, distance);
             }
         }
     }
+    let past_window := convert.round_nearest(f32, reach) * size - radius;
+    stream.slack = math.min(stream.slack, math.min(past_window, math.sqrt(unwanted_nearest) - radius));
     for index in 0 .. kept {
         stream.cells_loaded[index] = stream.loaded[index].cell;
         stream.resident[stream.count] = stream.loaded[index].cell;
@@ -363,6 +403,7 @@ pub const Stream.copy_restore := fn(stream: *mut Stream, copy: *StreamCopy) {
         stream.resident[index] = copy.resident[index];
     }
     stream.count = copy.count;
+    stream.slack = 0.0;
     context.live.set(stream.object, RESIDENT, u64.(stream.count));
 };
 

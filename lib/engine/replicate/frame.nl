@@ -214,12 +214,14 @@ pub const Frame.row_of := fn(frame: *Frame, slot: u32, generation: u32) -> ?u64 
 };
 
 /// Reads the entities `query` names into `frame`, and returns how many found no room. `number` counts snapshots, and
-/// `before` is the last one, whose values stand for the columns whose turn it is not.
+/// `before` is the last one, whose values stand for the columns whose turn it is not. Where `positions` has room, the
+/// position of each row is put there too, so that whoever tests distances reads one flat array.
 pub const Frame.capture := fn(
     frame: *mut Frame,
     kept: *world.World($E),
     query: world.Query(E),
     before: ?*Frame,
+    positions: Slice(*mut f32x3),
     number: u64,
     tick: u64,
 ) -> u64 {
@@ -241,6 +243,9 @@ pub const Frame.capture := fn(
         frame.kinds[at] = kind_read(row);
         frame.owners[at] = owner_read(row);
         frame.teams[at] = team_read(row);
+        if positions.count > 0 {
+            positions[at] = row.transform().position;
+        }
         let mut known: ?Slice(*s64) = .none;
         if let .some(last) := before {
             while old < last.count and last.slots[old] < row.slot limit iterations last.count {
@@ -265,8 +270,13 @@ pub const Frame.capture := fn(
 };
 
 const kind_read := fn(row: world.Row(*world.World($E))) -> u16 {
+    const IS_DENSE := kind_is_dense(E);
     unroll for field in meta.fields(E) {
         if field.name == "kind" and meta.kind(field.type) is .enum {
+            // Values that count from 0 without a gap are their own index.
+            if IS_DENSE {
+                return convert.truncate(u16, meta.enum_value(*row.at(field)));
+            }
             for index in 0 .. meta.values(field.type).count {
                 if meta.values(field.type)[index] == *row.at(field) {
                     return convert.truncate(u16, index);
@@ -275,6 +285,20 @@ const kind_read := fn(row: world.Row(*world.World($E))) -> u16 {
         }
     }
     return 0;
+};
+
+/// Whether the values of the `kind` of `E`, if it has one, are 0, 1, 2 and so on in the order they are declared.
+const kind_is_dense := fn(E: type) -> b8 {
+    unroll for field in meta.fields(E) {
+        if field.name == "kind" and meta.kind(field.type) is .enum {
+            for index in 0 .. meta.values(field.type).count {
+                if meta.enum_value(meta.values(field.type)[index]) != index {
+                    return false;
+                }
+            }
+        }
+    }
+    return true;
 };
 
 const owner_read := fn(row: world.Row(*world.World($E))) -> u32 {
@@ -347,12 +371,17 @@ pub const write := fn(E: type, out: *mut wire.Writer, from: ?Seen, to: Seen, acc
     const MASKS: u64[3] = .{ mask_of(E, .other), mask_of(E, .ally), mask_of(E, .owner) };
     if let .some(old) := from {
         let mut last: u64 = 0;
+        // Both frames are in the order of their slots, so one merge finds each old slot's row in the new frame.
+        let mut now_row: u64 = 0;
         for row in 0 .. old.frame.count {
             if old.marks[row] == 0 {
                 continue;
             }
             let slot := old.frame.slots[row];
-            let is_there := if let .some(now) := to.frame.row_of(slot) { to.marks[now] != 0 } else { false };
+            while now_row < to.frame.count and to.frame.slots[now_row] < slot limit iterations to.frame.count {
+                now_row += 1;
+            }
+            let is_there := now_row < to.frame.count and to.frame.slots[now_row] == slot and to.marks[now_row] != 0;
             if not is_there {
                 out.unsigned(u64.(slot) + 1 - last);
                 last = u64.(slot) + 1;

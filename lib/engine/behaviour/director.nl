@@ -240,6 +240,8 @@ requires seconds >= 0
     }
 };
 
+/// `tick` without the logging. The spawns, at most `SPAWNS_MAX` of `Foe` and two `u32` each, come back by value, which
+/// the code generator returns in the caller's place; a director count that shows a copy here takes an out pointer.
 const Script.place_tick := fn(
     script: *Script($Foe),
     director: *mut Director,

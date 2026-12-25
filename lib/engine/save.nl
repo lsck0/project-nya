@@ -249,22 +249,35 @@ const value_write := fn(relative: String, value: *$T, options: Options) -> Resul
         let memory := context.temporary;
         let mark := memory.scope_begin();
         defer(.success) memory.scope_end(mark);
-        let mut bytes := u8[].create(memory);
-        switch options.format {
-            case .binary {
-                serde.ns_write_binary(&mut bytes, value, .{}, .write).map_error(fn(refusal) Error.content(refusal))!;
-            }
-            case .text {
-                let mut words := text.Buffer.create(memory);
-                // A person's edit would never match one.
-                serde.ns_write(&mut words, value, .{ checksum = false }, .write).map_error(
-                    fn(refusal) Error.content(refusal),
-                )!;
-                bytes.append(words.view().bytes())!;
-            }
-        }
-        return bytes_write(relative, bytes.items, options.is_private);
+        return switch options.format {
+            case .binary { binary_write(relative, value, options, memory) }
+            case .text { text_write(relative, value, options, memory) }
+        };
     }
+};
+
+const binary_write := fn(
+    relative: String,
+    value: *$T,
+    options: Options,
+    memory: *mut arena.Arena,
+) -> Result(void, Error) {
+    let mut bytes := u8[].create(memory);
+    serde.ns_write_binary(&mut bytes, value, .{}, .write).map_error(fn(refusal) Error.content(refusal))!;
+    return bytes_write(relative, bytes.items, options.is_private);
+};
+
+/// The words go to the file from the buffer that holds them, with no copy of them in between.
+const text_write := fn(
+    relative: String,
+    value: *$T,
+    options: Options,
+    memory: *mut arena.Arena,
+) -> Result(void, Error) {
+    let mut words := text.Buffer.create(memory);
+    // A person's edit would never match one.
+    serde.ns_write(&mut words, value, .{ checksum = false }, .write).map_error(fn(refusal) Error.content(refusal))!;
+    return bytes_write(relative, words.view().bytes(), options.is_private);
 };
 
 const bytes_write := fn(relative: String, bytes: Slice(*u8), is_private: b8) -> Result(void, Error) {

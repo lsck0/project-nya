@@ -37,18 +37,21 @@ scope coedit;
 
 const arena := scope "std/arena";
 const container := scope "std/container";
+const convert := scope "std/convert";
 const error := scope "std/error";
 const handle := scope "std/handle";
+const hash := scope "std/hash";
 const io := scope "std/io";
-const iter := scope "std/iter";
 const list := scope "std/list";
 const live := scope "std/live";
 const log := scope "std/log";
+const map := scope "std/map";
 const math := scope "std/math";
 const memory := scope "std/memory";
 const meta := scope "std/meta";
 const replicate := scope "engine/replicate";
 const serde := scope "std/serde";
+const slice := scope "std/slice";
 const text := scope "std/text";
 const world := scope "engine/world";
 
@@ -71,6 +74,8 @@ const SELECTIONS_MAX: u64 = PEOPLE_MAX + 1;
 const PART_BYTES_MOST: u64 = 98304;
 /// Old values are left where they lie until they are half of it all, and at least this much.
 const WASTE_BYTES_MIN: u64 = 1048576;
+/// Letters that were sent lie where they are until they are at least this many and as many as those that wait.
+const LETTERS_MOVE_MIN: u64 = 64;
 
 /// On a field of an entity: people may edit it. All others are out of their reach, whatever path they send.
 pub const Editable := struct {};
@@ -135,6 +140,9 @@ pub const Letter := struct {
     /// What a host tells; a person's goes to the host whatever stands here.
     to: replicate.Listeners;
     message: Message;
+    /// The number the session gave it, rising with each letter, so that it is found again by it. It is the session's
+    /// own: leave it as it is.
+    serial: u64 = 0;
 };
 
 pub const Error := union {
@@ -149,7 +157,7 @@ pub const Error := union {
     /// Longer than `VALUE_BYTES_MAX`, empty, refused by `Options.accepts`, or none for a field of an entity, which
     /// always holds something.
     value_invalid;
-    /// `LOCKS_MAX`, `PEOPLE_MAX` or `Options.person_locks_max`.
+    /// `LOCKS_MAX`, `PEOPLE_MAX`, `Options.person_locks_max` or `Options.accounts_max`.
     full;
     /// The host does not know the person, or the message goes the other way.
     not_allowed;
@@ -195,6 +203,8 @@ const Selected := struct {
 /// An edit of this person's the host has not answered yet, the newest to that path.
 const Flying := struct {
     path: String;
+    /// `hash.of(path)`, so that the search for a path compares numbers first.
+    path_hash: u64;
     newest: u64 = 0;
     /// The newest one before it that was answered.
     answered: u64 = 0;
@@ -234,6 +244,12 @@ pub const Options := struct {
     /// entity is held against the world by `world_receive`.
     accepts: ?fn(path: String, value: ?String) -> b8 = .none;
     bytes_max: u64 = 256 * memory.MEBIBYTE;
+    /// What the messages of one tick may take: each of the two memories that hold the letters has this much, since what
+    /// stays unsent moves to the other. Half of it is the budget a tick is expected to stay in.
+    letters_bytes_max: u64 = 16 * memory.MEBIBYTE;
+    /// How many keys the host keeps an account for, `person_bytes_max` of each. A key that wrote something keeps its
+    /// account, so a host that admits any key stops at this many, and `person_add` answers `.full` for another.
+    accounts_max: u64 = 4096;
     /// What one person at another machine may hold at once.
     person_locks_max: u64 = 32;
     /// How much of the document may be one such person's, by the `who` of `person_add`, however often they come back.
@@ -252,6 +268,12 @@ pub const Session := struct {
     edits_made: u64 = 0;
     flying: list.DynamicArray(Flying);
     accounts: list.DynamicArray(Account);
+    /// Where each key's account stands in `accounts`, by `who_hash`; the first of keys that hash alike.
+    accounts_index: map.Map(u64, u32);
+    /// Whether two keys hashed alike once, after which an account is also looked for by a walk over all.
+    accounts_collided: b8 = false;
+    /// What the hashes of this session are keyed by, taken from the context once: stored hashes stay good.
+    hash_key: (u64, u64);
     /// By path.
     values: list.DynamicArray(Entry);
     locks: list.Fixed(Lock, LOCKS_MAX) = .{};
@@ -268,6 +290,14 @@ pub const Session := struct {
     letters_memories: arena.Arena[2];
     letters_at: u64 = 0;
     letters: list.DynamicArray(Letter) = .{};
+    /// The letters before it were sent. They lie where they are until all of them are, or until they are as many as
+    /// those that wait, when what waits moves.
+    letters_head: u64 = 0;
+    /// The `serial` of the next letter.
+    letters_serial: u64 = 0;
+    /// The `serial` of the newest letter that a newer one of its `letter_key` takes the place of. An entry of a letter
+    /// that went is no harm: it is not found among the letters.
+    letters_index: map.Map(u64, u64);
     changes: list.DynamicArray(Change) = .{};
     object: live.Object;
 };
@@ -286,9 +316,25 @@ pub const Session.create := fn(
     defer(.error) texts.destroy(site);
     let mut spare := arena.Arena.create(.{ name = "coedit texts spare", capacity_bytes }, site)!;
     defer(.error) spare.destroy(site);
-    let mut letters := arena.Arena.create(.{ name = "coedit letters", capacity_bytes }, site)!;
+    // A tick's messages are few; what passes the budget is logged.
+    let letters_budget: ?u64 = .some(options.letters_bytes_max / 2);
+    let mut letters := arena.Arena.create(
+        .{
+            name = "coedit letters",
+            capacity_bytes = options.letters_bytes_max,
+            budget_bytes_per_reset = letters_budget,
+        },
+        site,
+    )!;
     defer(.error) letters.destroy(site);
-    let letters_spare := arena.Arena.create(.{ name = "coedit letters spare", capacity_bytes }, site)!;
+    let letters_spare := arena.Arena.create(
+        .{
+            name = "coedit letters spare",
+            capacity_bytes = options.letters_bytes_max,
+            budget_bytes_per_reset = letters_budget,
+        },
+        site,
+    )!;
     return .value(
         .{
             options,
@@ -297,9 +343,12 @@ pub const Session.create := fn(
             values = .create(into, site),
             flying = .create(into, site),
             accounts = .create(into, site),
+            accounts_index = .create(into, site),
+            hash_key = context.hash_key,
             texts,
             spare,
             letters_memories = .{ letters, letters_spare },
+            letters_index = .create(into, site),
             object = context.live.open(&SESSION, options.name, site),
         },
     );
@@ -547,6 +596,17 @@ requires session.is_host and session.people.count == 0
         if not is_value(.some(entry.value)) {
             return .error(.value_invalid);
         }
+    }
+    // In the order of the paths each new one goes behind the others: a document of any size loads in one pass. A path
+    // that comes twice keeps the later, as the sort is stable.
+    let scratch := context.temporary;
+    let mark := scratch.scope_begin();
+    defer scratch.scope_end(mark);
+    let mut sorted := Value[].create(scratch);
+    sorted.append(values)!;
+    slice.sort_by(sorted.items, fn(left, right) left.path < right.path, .some(arena.scratch(scratch)));
+    session.values.reserve(session.values.items.count + sorted.items.count)!;
+    for entry in sorted.items {
         session.write(.{ path = entry.path, value = .some(entry.value) })!;
     }
     return .value(.{});
@@ -598,7 +658,8 @@ const Session.edit_make := fn(session: *mut Session, path: String, value: ?Strin
         let at := if let .some(there) := session.flying_find(path) {
             there
         } else {
-            session.flying.push(.{ path = session.text_keep(path)! })!;
+            let kept := session.text_keep(path)!;
+            session.flying.push(.{ path = kept, path_hash = hash.of_keyed(kept, session.hash_key) })!;
             session.flying.items.count - 1
         };
         let number := session.edits_made + 1;
@@ -694,24 +755,76 @@ const Session.person_find := fn(session: *Session, person: Player) -> ?u64 {
     return .none;
 };
 
-/// The account of `who`, a new one or the place of an empty one nobody here has when there is none.
-const Session.account_open := fn(session: *mut Session, who: Who) -> Result(u64, arena.OutOfMemory) {
+/// The account of `who`, a new one or the place of an empty one nobody here has when there is none. Keys are found by a
+/// hash of them in `accounts_index`; where `Options.accounts_max` stand and none is empty, `.full`.
+const Session.account_open := fn(session: *mut Session, who: Who) -> Result(u64, Error) {
+    let key := session.who_hash(who);
+    if let .some(place) := session.accounts_index.get(key) and session.accounts[u64.(place)].who == who {
+        return .value(u64.(place));
+    }
+    if session.accounts_collided {
+        for at in 0 .. session.accounts.items.count {
+            if session.accounts[at].who == who {
+                return .value(at);
+            }
+        }
+    }
     let mut free: ?u64 = .none;
     for at in 0 .. session.accounts.items.count {
-        let account := &session.accounts[at];
-        if account.who == who {
-            return .value(at);
-        }
-        if account.bytes == 0 and not (session.people.view() |> iter.any(fn[at](person) person.account == at)) {
+        if session.accounts[at].bytes == 0 and not session.account_is_held(at) {
             free = .some(at);
         }
     }
     if let .some(at) := free {
+        session.account_unindex(at);
         session.accounts[at] = .{ who };
+        session.account_index(key, at)!;
         return .value(at);
     }
+    if session.accounts.items.count >= session.options.accounts_max {
+        log.warn(
+            "a host keeps no more accounts",
+            .{ session = session.options.name, accounts_max = session.options.accounts_max },
+        );
+        return .error(.full);
+    }
     session.accounts.push(.{ who })!;
-    return .value(session.accounts.items.count - 1);
+    let at := session.accounts.items.count - 1;
+    session.account_index(key, at)!;
+    return .value(at);
+};
+
+const Session.who_hash := fn(session: *Session, who: Who) -> u64 {
+    let mut hasher := hash.Hasher.create_keyed(session.hash_key);
+    hasher.write(who[..]);
+    return hasher.finish();
+};
+
+/// Whether one of the people here has the account.
+const Session.account_is_held := fn(session: *Session, at: u64) -> b8 {
+    for person in &session.people {
+        if person.account == at {
+            return true;
+        }
+    }
+    return false;
+};
+
+/// Files the account at `at` under `key`. A key that another account has filed already stays with it, and the walk over
+/// all accounts finds the rest.
+const Session.account_index := fn(session: *mut Session, key: u64, at: u64) -> Result(void, arena.OutOfMemory) {
+    let filed := session.accounts_index.ensure(key, convert.exact(u32, at))!;
+    if not filed.is_new and u64.(*filed.value) != at {
+        session.accounts_collided = true;
+    }
+};
+
+/// Takes the account at `at` out of the index, before its place is another key's.
+const Session.account_unindex := fn(session: *mut Session, at: u64) {
+    let key := session.who_hash(session.accounts[at].who);
+    if session.accounts_index.get(key) == .some(convert.exact(u32, at)) {
+        _ = session.accounts_index.remove(key);
+    }
 };
 
 const Session.account_of := fn(session: *Session, person: Player) -> ?u64 {
@@ -720,8 +833,9 @@ const Session.account_of := fn(session: *Session, person: Player) -> ?u64 {
 };
 
 const Session.flying_find := fn(session: *Session, path: String) -> ?u64 {
+    let path_hash := hash.of_keyed(path, session.hash_key);
     for at in 0 .. session.flying.items.count {
-        if session.flying[at].path == path {
+        if session.flying[at].path_hash == path_hash and session.flying[at].path == path {
             return .some(at);
         }
     }
@@ -948,6 +1062,7 @@ const Session.part_push := fn(session: *mut Session, index: u64) -> Result(void,
         end += 1;
     }
     let mut values := list.DynamicArray(Value).create(context.temporary);
+    values.reserve(end - start)!;
     for entry in session.values[start .. end] {
         values.push(.{ path = entry.path, value = entry.value })!;
     }
@@ -1010,22 +1125,88 @@ const Session.letter_push := fn(
     if session.letters.items.count == 0 and session.letters.capacity == 0 {
         session.letters = .create(session.letters_memory());
     }
-    session.letters.push(.{ to, message = serde.plain_copy(&message, session.letters_memory())! })!;
-    context.live.set(session.object, WAITING, session.letters.items.count);
+    let serial := session.letters_serial;
+    session.letters.push(.{ to, message = serde.plain_copy(&message, session.letters_memory())!, serial })!;
+    session.letters_serial += 1;
+    context.live.set(session.object, WAITING, session.letters.items.count - session.letters_head);
 };
 
-/// Takes out what the newest letter makes old: of a slider dragged for a tick, only where it ended is sent.
+/// Takes out what the newest letter makes old: of a slider dragged for a tick, only where it ended is sent. The older
+/// letter is found by its `letter_key` in `letters_index` and not by a walk over all the letters.
 const Session.letters_coalesce := fn(session: *mut Session) {
     let count := session.letters.items.count;
-    for back in 1 .. count {
-        let index := count - back - 1;
-        if is_replaced(&session.letters[index], &session.letters[count - 1]) {
-            // There is one at most, since that one took out those before it.
-            _ = session.letters.remove(index);
-            break;
+    if count > session.letters_head {
+        session.letter_older_take(&session.letters[count - 1]);
+    }
+    context.live.set(session.object, WAITING, session.letters.items.count - session.letters_head);
+};
+
+/// `newer` is the last letter. There is one older letter at most that it takes the place of, since that one took out
+/// those before it.
+const Session.letter_older_take := fn(session: *mut Session, newer: *Letter) {
+    let .some(key) := letter_key(newer, session.hash_key) else {
+        return;
+    };
+    let serial := newer.serial;
+    // A letter that cannot be filed is sent as it is.
+    let .value(filed) := session.letters_index.ensure(key, serial) else {
+        return;
+    };
+    if filed.is_new {
+        return;
+    }
+    let older := *filed.value;
+    *filed.value = serial;
+    let .some(place) := session.letter_place(older) else {
+        return;
+    };
+    let last := session.letters.items.count - 1;
+    if is_replaced(&session.letters[place], &session.letters[last]) {
+        _ = session.letters.remove(place);
+    }
+};
+
+/// Where the letter of `serial` stands among those that wait, which lie in the order of their serials.
+const Session.letter_place := fn(session: *Session, serial: u64) -> ?u64 {
+    let mut low := session.letters_head;
+    let mut high := session.letters.items.count;
+    while low < high limit iterations 64 {
+        let middle := low + (high - low) / 2;
+        let found := session.letters[middle].serial;
+        if found == serial {
+            return .some(middle);
+        }
+        if found < serial {
+            low = middle + 1;
+        } else {
+            high = middle;
         }
     }
-    context.live.set(session.object, WAITING, session.letters.items.count);
+    return .none;
+};
+
+/// What makes a letter take the place of an older one: a hash of its kind and of the path or the person it is about,
+/// `.none` for a letter that takes the place of none. `is_replaced` is the exact test; this finds the candidate.
+const letter_key := fn(letter: *Letter, hash_key: (u64, u64)) -> ?u64 {
+    let mut hasher := hash.Hasher.create_keyed(hash_key);
+    switch &letter.message {
+        case .edit(now) {
+            hasher.write_word(1);
+            hasher.write(now.change.path.bytes());
+        }
+        case .applied(now) {
+            hasher.write_word(2);
+            hasher.write_word(u64.(u32.(now.author)));
+            hasher.write(now.change.path.bytes());
+        }
+        case .selection(now) {
+            hasher.write_word(3);
+            hasher.write_word(u64.(u32.(now.person)));
+        }
+        case .select(_) { hasher.write_word(4); }
+        case _ { return .none; }
+    }
+    return .some(hasher.finish());
 };
 
 const is_replaced := fn(older: *Letter, newer: *Letter) -> b8 {
@@ -1048,19 +1229,50 @@ const is_replaced := fn(older: *Letter, newer: *Letter) -> b8 {
 
 /// What is to be sent, in this order.
 pub const Session.outgoing := fn(session: *Session) -> Slice(*Letter) {
-    return session.letters.items;
+    return session.letters.items[session.letters_head..];
 };
 
-/// The first `sent` letters are gone, all of them unless it is told, and the others wait for the next time.
+/// The first `sent` letters are gone, all of them unless it is told, and the others wait for the next time. Those
+/// that wait stay where they lie, until all are sent and the memory is emptied, or until moving them is worth it.
 pub const Session.outgoing_clear := fn(session: *mut Session, sent: ?u64 = .none) {
-    let count := session.letters.items.count;
-    let gone := math.min(sent.or(count), count);
+    let waiting := session.letters.items.count - session.letters_head;
+    let gone := math.min(sent.or(waiting), waiting);
     session.changes = .{};
-    if session.letters_move(gone) is .error(_) {
-        // They stay where they are, and the memory is given back another time.
-        session.letters.remove_range(0 .. gone);
+    session.letters_head += gone;
+    if session.letters_head == session.letters.items.count {
+        session.letters_forget();
+    } else if session.letters_is_worth_moving() {
+        session.letters_compact();
     }
-    context.live.set(session.object, WAITING, count - gone);
+    context.live.set(session.object, WAITING, waiting - gone);
+};
+
+/// Every letter was sent: nothing stands in the memory of the letters any more.
+const Session.letters_forget := fn(session: *mut Session) {
+    session.letters = .{};
+    session.letters_head = 0;
+    session.letters_index.clear();
+    session.letters_memory().reset();
+};
+
+/// Moving the letters that wait costs what they take, so it is done once the letters before them are as many, which
+/// makes it cost a copy for each letter in all; or once the memory holds more than a tick is expected to take.
+const Session.letters_is_worth_moving := fn(session: *mut Session) -> b8 {
+    let waiting := session.letters.items.count - session.letters_head;
+    if session.letters_head >= LETTERS_MOVE_MIN and session.letters_head >= waiting {
+        return true;
+    }
+    return session.letters_memory().used_bytes >= session.options.letters_bytes_max / 2;
+};
+
+/// Copies the letters that wait into the other memory, which becomes the memory of the letters.
+const Session.letters_compact := fn(session: *mut Session) {
+    if session.letters_move(session.letters_head) is .error(_) {
+        // They stay where they are, and are moved another time.
+        return;
+    }
+    session.letters_head = 0;
+    session.letters_index_rebuild();
 };
 
 const Session.letters_move := fn(session: *mut Session, gone: u64) -> Result(void, arena.OutOfMemory) {
@@ -1070,14 +1282,33 @@ const Session.letters_move := fn(session: *mut Session, gone: u64) -> Result(voi
     let mut kept: list.DynamicArray(Letter) = .{};
     if gone < session.letters.items.count {
         kept = .create(into);
+        kept.reserve(session.letters.items.count - gone)!;
         for letter in session.letters[gone .. session.letters.items.count] {
-            kept.push(.{ to = letter.to, message = serde.plain_copy(&letter.message, into)! })!;
+            kept.push(.{ to = letter.to, message = serde.plain_copy(&letter.message, into)!, serial = letter.serial })!;
         }
     }
     session.letters = kept;
     session.letters_memories[session.letters_at].reset();
     session.letters_at = next;
     return .value(.{});
+};
+
+/// Files the letters again, after they moved: of each kind the newest.
+const Session.letters_index_rebuild := fn(session: *mut Session) {
+    session.letters_index.clear();
+    for index in 0 .. session.letters.items.count {
+        let letter := &session.letters[index];
+        let .some(key) := letter_key(letter, session.hash_key) else {
+            continue;
+        };
+        if session.letters_index.put(key, letter.serial) is .error(_) {
+            log.warn(
+                "letters are sent as they are, for none is left to file them",
+                .{ session = session.options.name },
+            );
+            return;
+        }
+    }
 };
 
 /// Takes a message, from a person at the host and from the host anywhere else. What it returns has changed here and

@@ -87,10 +87,17 @@ pub const Restoring.create := fn(memory: *mut arena.Arena) -> Restoring {
     return .{ memory, items = list.DynamicArray(Item).create(memory) };
 };
 
+/// Adds `item` with copies of its names, except an empty `within`, which has nothing to copy.
 pub const Restoring.add := fn(restoring: *mut Restoring, item: Item) -> Result(void, arena.OutOfMemory) {
     let name := arena.print(restoring.memory, f"{item.name}")!;
-    let within := arena.print(restoring.memory, f"{item.within}")!;
+    let within := if item.within.count == 0 { item.within } else { arena.print(restoring.memory, f"{item.within}")! };
     _ = restoring.items.push(.{ kind = item.kind, name, within, became = item.became, count = item.count })!;
+};
+
+/// Adds `item` as it is, for names that stand as long as the report does: a literal, or `name_of` of a key. It copies
+/// nothing, so a name that a save holds goes to `add`.
+pub const Restoring.add_static := fn(restoring: *mut Restoring, item: Item) -> Result(void, arena.OutOfMemory) {
+    _ = restoring.items.push(item)!;
 };
 
 /// A table as a save holds it, by the names of its keys. A key that the save did not know is `.none`, so it is told
@@ -115,11 +122,12 @@ pub const Restoring.table := fn(
     table: *mut Keyed($Key, $Value),
     saved: *Saved(Key, Value),
 ) -> Result(void, arena.OutOfMemory) {
+    restoring.items.reserve(restoring.items.items.count + saved.values.count)!;
     for (key, entry) in saved.walk() {
         if let .some(value) := *entry {
             *table[key] = value;
         }
-        restoring.add(.{ kind, name = name_of(key), became = if *entry is .some(_) { .kept } else { .fresh } })!;
+        restoring.add_static(.{ kind, name = name_of(key), became = if *entry is .some(_) { .kept } else { .fresh } })!;
     }
 };
 

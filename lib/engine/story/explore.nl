@@ -10,7 +10,10 @@
 //! ```
 scope explore;
 
-const .{ arena, convert, hash, list, log, map } := scope "std";
+const .{ arena, convert, hash, list, log, map, math } := scope "std";
+
+/// The states a walk's lists have room for before it meets the first of them.
+const ROOM_FIRST: u64 = 4096;
 
 pub const ExploreOptions := struct {
     /// Past it the walk stops and says it is not complete. In states and not in time, so it stops alike everywhere. The
@@ -78,6 +81,11 @@ requires S: Hashable + Equatable
             earlier = list.DynamicArray(?u32).create(memory),
         };
         let mut open := list.DynamicArray(Move).create(memory);
+        // Most walks meet a few thousand states, so the lists begin with room for that and grow only for a larger one.
+        let room := math.min(u64.(options.states_max), ROOM_FIRST);
+        visits.reserve(room)!;
+        met.earlier.reserve(room)!;
+        met.last.reserve(room)!;
         _ = visits.push(.{ state = start, from = 0, move = .none, depth = 0 })!;
         met.add(hash.of(start), 0)!;
 

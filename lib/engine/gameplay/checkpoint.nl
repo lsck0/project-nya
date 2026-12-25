@@ -110,6 +110,9 @@ pub const Starts := struct(E: type) {
     records: list.DynamicArray(Record(E));
     /// The `World.generation` they were recorded in.
     generation: u32 = 0;
+    /// Counts up with every change of the records, and never goes back, so a copy that holds this number holds these
+    /// records.
+    revision: u64 = 0;
 };
 
 pub const Starts.create := fn(memory: *mut arena.Arena, site: meta.Location = meta.caller()) -> Starts($E) {
@@ -122,7 +125,11 @@ const is_before := fn(left: handle.Handle($E), right: handle.Handle(E)) -> b8 {
 
 /// Where the entity's record is, or as the error where it would stand.
 const Starts.position_of := fn(starts: *Starts($E), entity: handle.Handle(E)) -> Result(u64, u64) {
-    let records := starts.records.items;
+    return records_position_of(starts.records.items, entity);
+};
+
+/// `position_of` among records that stand in order.
+const records_position_of := fn(records: Slice(*Record($E)), entity: handle.Handle(E)) -> Result(u64, u64) {
     let position := slice.partition_point(records, fn[entity](record) is_before(record.entity, entity));
     if position < records.count and records[position].entity == entity {
         return .value(position);
@@ -136,7 +143,7 @@ const Starts.are_outdated := fn(starts: *Starts($E), place: *world.World(E)) -> 
 };
 
 /// Records an entity as it is now, in place of what was recorded of it before. From here on a respawn makes it again,
-/// at its place in the world and under no other.
+/// at its place in the world and under no other. Many at once are `record_many`.
 pub const Starts.record := fn(
     starts: *mut Starts($E),
     place: *world.World(E),
@@ -151,6 +158,52 @@ pub const Starts.record := fn(
         case .error(position) { starts.records.insert(position, .{ entity, start })!; }
     }
     starts.generation = place.generation();
+    starts.revision += 1;
+};
+
+/// `record` for each of `entities`, with one room made and one sort instead of a shift of the records behind each: the
+/// new ones go on behind the others and the whole is put in order once. Every one of them has to be in the world, or
+/// nothing is recorded.
+pub const Starts.record_many := fn(
+    starts: *mut Starts($E),
+    place: *world.World(E),
+    entities: Slice(*handle.Handle(E)),
+) -> Result(void, union { gone; recorded_before_a_load; out_of_memory; }) {
+    if starts.are_outdated(place) {
+        return .error(.recorded_before_a_load);
+    }
+    for entity in entities {
+        _ = place.find(*entity).or_error(.gone)!;
+    }
+    starts.records.reserve(starts.records.items.count + entities.count)!;
+    let ordered_count := starts.records.items.count;
+    for entity in entities {
+        let start := place.find(*entity).or_error(.gone)!.read();
+        switch records_position_of(starts.records.items[0 .. ordered_count], *entity) {
+            case .value(position) { starts.records[position].start = start; }
+            case .error(_) { _ = starts.records.push(.{ entity = *entity, start })!; }
+        }
+    }
+    starts.generation = place.generation();
+    starts.revision += 1;
+    if starts.records.items.count > ordered_count {
+        starts.records_order();
+    }
+};
+
+/// Puts the records in order and leaves one of those that stand for the same entity.
+const Starts.records_order := fn(starts: *mut Starts($E)) {
+    let records := starts.records.items;
+    slice.sort_by(records, fn(left, right) is_before(left.entity, right.entity));
+    let mut kept: u64 = 0;
+    for position in 0 .. records.count {
+        if kept > 0 and records[kept - 1].entity == records[position].entity {
+            continue;
+        }
+        records[kept] = records[position];
+        kept += 1;
+    }
+    starts.records.truncate(kept);
 };
 
 /// Records every entity the rules reset, once a level stands or a scene is loaded, in place of all that was recorded
@@ -168,6 +221,7 @@ pub const Starts.record_all := fn(
     starts.records.reserve(count)!;
     starts.records.clear();
     starts.generation = place.generation();
+    starts.revision += 1;
     // In the order of the slots, which is the one records stand in.
     for row in place.query(.{}) {
         if policy_of(place, row.slot, rules) == .reset {
@@ -181,11 +235,13 @@ pub const Starts.record_all := fn(
 pub const Starts.forget := fn(starts: *mut Starts($E), entity: handle.Handle(E)) {
     if let .value(position) := starts.position_of(entity) {
         _ = starts.records.remove(position);
+        starts.revision += 1;
     }
 };
 
 pub const Starts.clear := fn(starts: *mut Starts($E)) {
     starts.records.clear();
+    starts.revision += 1;
 };
 
 const CopyError := union {
@@ -197,6 +253,8 @@ const CopyError := union {
 pub const Copy := struct(E: type) {
     records: list.DynamicArray(Record(E));
     generation: u32 = 0;
+    /// The `Starts.revision` it was taken at.
+    revision: u64 = 0;
     is_whole: b8 = false;
 };
 
@@ -215,10 +273,16 @@ pub const Starts.copy_destroy := fn(copy: *mut Copy($E)) {
 };
 
 pub const Starts.copy_take := fn(starts: *mut Starts($E), copy: *mut Copy(E)) -> Result(void, error.Error) {
+    // The records change at a level load and at a checkpoint, and not while a game plays, so a copy that holds this
+    // revision already is this moment.
+    if copy.is_whole and copy.revision == starts.revision {
+        return .value;
+    }
     copy.is_whole = false;
     copy.records.clear();
     copy.records.append(starts.records.items)!;
     copy.generation = starts.generation;
+    copy.revision = starts.revision;
     copy.is_whole = true;
 };
 
@@ -235,6 +299,8 @@ pub const Starts.copy_restore := fn(starts: *mut Starts($E), copy: *Copy(E)) {
         meta.trap(.unreachable, "`copy_ready` made room for every record");
     }
     starts.generation = copy.generation;
+    // A number of its own, since the records are those of the copy and no revision of this `starts` stands for them.
+    starts.revision += 1;
 };
 
 /// Without the generation, as `World.digest` is: whoever joined by loading a scene has another one.
@@ -414,6 +480,7 @@ pub const Starts.respawn := fn(
         }
     }
     slice.sort_by(records, fn(left, right) is_before(left.entity, right.entity));
+    starts.revision += 1;
     back.gone = gone[0 .. flushed.count];
     back.driven = driven.items;
     back.reset = reset.items;

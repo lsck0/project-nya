@@ -207,14 +207,14 @@ requires types.converts(Origin(Status), Source)
         return .value(.immune);
     }
     let statuses_before := *statuses;
-    let stats_before := *target.stats;
+    let stats_before := statuses.stats_save(definitions, status, target);
     let (position, outcome) := statuses.place(definitions, status, giver, target)!;
     if outcome is .kept(_) {
         return .value(outcome);
     }
-    if change_keep(&statuses.active[position], definition, target) is .error(_) {
+    if change_sync(&statuses.active[position], definition, target) is .error(_) {
         *statuses = statuses_before;
-        *target.stats = stats_before;
+        stats_restore(&stats_before, target);
         return .error(.too_many_modifiers);
     }
     statuses.tags_sync(definitions, target.tags);
@@ -288,9 +288,72 @@ const is_same_group := fn(
     return left_rank.group.or(left) == right_rank.group.or(right);
 };
 
-/// Makes the stats hold what this status does and nothing else of it, so a definition edited under a running game and
-/// stats built anew after a load are put right too.
+/// A stat as it stood before `apply`, to put back when the status does not fit.
+const Saved := struct(Stat: type, Source: type) {
+    name: Stat;
+    before: stat.Stat(Source);
+};
+
+/// The stats `apply` can change: the one `status` acts on and the one of the status it would push out of its group.
+const Statuses.stats_save := fn(
+    statuses: *Statuses($Status, $Giver, $Tag),
+    definitions: *Definitions(Status, $Stat, $Attribute, Tag),
+    status: Status,
+    target: Target(Stat, $Source, Tag),
+) -> list.Fixed(Saved(Stat, Source), 2) {
+    let mut saved: list.Fixed(Saved(Stat, Source), 2) = .{};
+    stat_save(&mut saved, definitions.get(status), target);
+    for active in statuses.active {
+        if active.status != status and is_same_group(definitions, active.status, status) {
+            stat_save(&mut saved, definitions.get(active.status), target);
+        }
+    }
+    return saved;
+};
+
+const stat_save := fn(
+    saved: *mut list.Fixed(Saved($Stat, $Source), 2),
+    definition: *Definition($Status, Stat, $Attribute, $Tag),
+    target: Target(Stat, Source, Tag),
+) {
+    let .some(change) := definition.change else {
+        return;
+    };
+    for position in 0 .. saved.count {
+        if saved[position].name == change.stat {
+            return;
+        }
+    }
+    _ = saved.push(.{ name = change.stat, before = *target.stats[change.stat] });
+};
+
+const stats_restore := fn(saved: *list.Fixed(Saved($Stat, $Source), 2), target: Target(Stat, Source, $Tag)) {
+    for position in 0 .. saved.count {
+        *target.stats[saved[position].name] = saved[position].before;
+    }
+};
+
+/// Makes the stat this status acts on hold what it does of it, that stat and no other, so a tick costs one stat's
+/// modifiers and not every stat's. A stat built anew after a load gets its modifier here at the next tick.
 const change_keep := fn(
+    active: *Active($Status, $Giver),
+    definition: *Definition(Status, $Stat, $Attribute, $Tag),
+    target: Target(Stat, $Source, Tag),
+) -> Result(void, union { full; amount_not_finite; time_not_positive; }) {
+    let .some(change) := definition.change else {
+        return .value;
+    };
+    let source: Source = Origin(Status).{ status = active.status };
+    _ = target.stats[change.stat].keep(
+        source,
+        change.operation,
+        stat.stacked(change.operation, change.amount, active.stacks),
+    )!;
+};
+
+/// Makes every stat hold what this status does and nothing else of it, so a definition edited under a running game is
+/// put right too: its modifier on the stat it acts on is kept, its modifier on every other stat is taken off.
+const change_sync := fn(
     active: *Active($Status, $Giver),
     definition: *Definition(Status, $Stat, $Attribute, $Tag),
     target: Target(Stat, $Source, Tag),
@@ -301,6 +364,23 @@ const change_keep := fn(
             _ = changed.keep(source, change.operation, stat.stacked(change.operation, change.amount, active.stacks))!;
         } else {
             _ = changed.remove(source);
+        }
+    }
+};
+
+/// Puts every stat right against the definitions anew. `tick` keeps only the stat each status acts on, so call this
+/// after a definition was edited under a running game, and after statuses were loaded into stats built anew.
+pub const Statuses.resync := fn(
+    statuses: *mut Statuses($Status, $Giver, $Tag),
+    definitions: *Definitions(Status, $Stat, $Attribute, Tag),
+    target: Target(Stat, $Source, Tag),
+) -> Result(void, union { too_many_modifiers; })
+requires types.converts(Origin(Status), Source)
+{
+    for position in 0 .. statuses.active.count {
+        let active := &statuses.active[position];
+        if change_sync(active, definitions.get(active.status), target) is .error(_) {
+            return .error(.too_many_modifiers);
         }
     }
 };

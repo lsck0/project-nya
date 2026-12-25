@@ -226,8 +226,9 @@ const is_frequent := fn(kind: event.Name) -> b8 {
 };
 
 const event_heard := fn(happened: *mut event.Event) {
+    let name := happened.name();
     for index in 0 .. context.hooks.rows.items.count {
-        if context.hooks.rows.items[index].hook.on == happened.name() {
+        if context.hooks.rows.items[index].hook.on == name {
             hook_start(index);
         }
     }
@@ -335,10 +336,14 @@ const hooks_reap := fn() {
             index += 1;
         }
     }
+    let now := context.clock.elapsed();
     for number in 0 .. state.rows.items.count {
         let row := &state.rows.items[number];
-        let is_early := if let .some(last) := row.last { context.clock.elapsed() - last < INTERVAL_LEAST } else { false };
-        if row.is_due and not is_early and state.running.items.count < RUNNING_MAX {
+        if not row.is_due or state.running.items.count >= RUNNING_MAX {
+            continue;
+        }
+        let is_early := if let .some(last) := row.last { now - last < INTERVAL_LEAST } else { false };
+        if not is_early {
             hook_start(number);
         }
     }

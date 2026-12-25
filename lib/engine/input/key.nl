@@ -232,13 +232,23 @@ pub const of_place := fn(place: u32) -> Key {
 
 /// The name in code, `left_shift`, by which a settings file writes a key; empty for one nobody named.
 pub const Key.name := fn(key: Key) -> String {
+    let number := convert.exact(u64, meta.enum_value(key));
+    if number >= KEYS_MAX or NAME_SLOTS[number] == 0 {
+        return "";
+    }
+    return meta.type_info(Key).variants[u64.(NAME_SLOTS[number]) - 1].name;
+};
+
+/// For each key number, one more than the place of its variant among `meta.values(Key)`, 0 where nobody named it.
+const NAME_SLOTS: u16[KEYS_MAX] = name_slots_make();
+
+const name_slots_make := fn() -> u16[KEYS_MAX] {
+    let mut slots: u16[KEYS_MAX] = .{};
     let named := meta.values(Key);
     for index in 0 .. named.count {
-        if named[index] == key {
-            return meta.type_info(Key).variants[index].name;
-        }
+        slots[convert.exact(u64, meta.enum_value(named[index]))] = convert.exact(u16, index + 1);
     }
-    return "";
+    return slots;
 };
 
 pub const Key.from_name := fn(name: String) -> ?Key {

@@ -67,11 +67,22 @@ const STILL: f32 = 1e-6;
 pub const Sea.of := fn(speed: f32, fetch: f32) -> Sea
 requires math.is_finite(speed) and math.is_finite(fetch)
 {
-    if speed <= 0.0 or fetch <= 0.0 {
+    if speed <= 0.0 {
         return .{};
     }
-    // The wind stress factor, equation 3-28a. The laws are fitted to it and not to the wind.
-    let stress := 0.71 * math.pow(speed, 1.23);
+    return Sea.of_stress(wind_stress(speed), fetch);
+};
+
+/// The wind stress factor, equation 3-28a. The laws are fitted to it and not to the wind.
+const wind_stress := fn(speed: f32) -> f32 {
+    return 0.71 * math.pow(speed, 1.23);
+};
+
+/// `Sea.of` for a wind whose stress factor is at hand: the one thing in it that does not change with the fetch.
+const Sea.of_stress := fn(stress: f32, fetch: f32) -> Sea {
+    if fetch <= 0.0 {
+        return .{};
+    }
     let run := GRAVITY * fetch / (stress * stress);
     let height := math.min(HEIGHT_GROWTH * math.sqrt(run), HEIGHT_FULL) * stress * stress / GRAVITY;
     let period := math.min(PERIOD_GROWTH * math.cbrt(run), PERIOD_FULL) * stress / GRAVITY;
@@ -125,20 +136,55 @@ requires math.is_finite(fetch) and wave_share > 0.0 and units_per_meter > 0.0
     };
 };
 
+/// What a volume's wind fixes of its sea at every point of it: the direction it blows along, and the stress factor,
+/// which comes of the speed alone. A caller that asks `wave_height` at many points makes it once.
+pub const SeaWind := struct {
+    along: f32x3;
+    stress: f32;
+};
+
+/// `.none` where the volume raises no sea of its own: its surface is given, its wind is still or no number.
+pub const Volume.sea_wind := fn(volume: *Volume, units_per_meter: f32) -> ?SeaWind
+requires units_per_meter > 0.0
+{
+    if volume.is_sea_given {
+        return .none;
+    }
+    let speed := math.length(f32x3.{ volume.wind.x, 0.0, volume.wind.z });
+    // Written so that a wind that is no number is none.
+    if not (speed > STILL and math.is_finite(speed)) {
+        return .none;
+    }
+    let stress := wind_stress(speed / units_per_meter);
+    // A stress of 0 raises no sea, as a speed of 0 does not.
+    if not (stress > 0.0) {
+        return .none;
+    }
+    return .some(.{ along = volume.wind / speed, stress });
+};
+
 /// How far the wind's sea stands over the still surface at `point`, `time` seconds into the run: the spectrum's peak as
 /// one wave of the same energy, running downwind, its fetch reaching back from `point` to the volume's upwind wall.
 pub const Volume.wave_height := fn(volume: *Volume, point: f32x3, time: f64, units_per_meter: f32) -> f32
 requires math.is_finite(time) and units_per_meter > 0.0
 {
-    if volume.is_sea_given {
+    let .some(wind) := volume.sea_wind(units_per_meter) else {
         return 0.0;
-    }
-    let speed := math.length(f32x3.{ volume.wind.x, 0.0, volume.wind.z });
-    // Written so that a wind that is no number is none.
-    if not (speed > STILL and math.is_finite(speed)) {
-        return 0.0;
-    }
-    let along := volume.wind / speed;
+    };
+    return volume.wave_height_in(wind, point, time, units_per_meter);
+};
+
+/// `wave_height` for the wind that `sea_wind` gave.
+pub const Volume.wave_height_in := fn(
+    volume: *Volume,
+    wind: SeaWind,
+    point: f32x3,
+    time: f64,
+    units_per_meter: f32,
+) -> f32
+requires math.is_finite(time) and units_per_meter > 0.0
+{
+    let along := wind.along;
     let fetch := math.max(
         math.min(
             fetch_on(along.x, point.x, volume.min.x, volume.max.x),
@@ -147,7 +193,7 @@ requires math.is_finite(time) and units_per_meter > 0.0
         0.0,
     );
     // Capped, since a wall may stand at infinity.
-    let sea := Sea.of(speed / units_per_meter, math.min(fetch / units_per_meter, FETCH_MAX));
+    let sea := Sea.of_stress(wind.stress, math.min(fetch / units_per_meter, FETCH_MAX));
     if sea.height <= 0.0 {
         return 0.0;
     }

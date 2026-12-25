@@ -9,6 +9,7 @@
 scope tilemap;
 
 const .{ arena, convert, list, math, meta } := scope "std";
+const storage := scope "std/memory";
 const .{ Clip } := scope "engine/clip";
 
 pub const Orientation := enum u8 {
@@ -104,10 +105,11 @@ pub const Tilemap.layer_add := fn(
     name: String,
 ) -> Result(u64, arena.OutOfMemory) {
     let mut tiles := u32[].create(memory);
-    tiles.reserve(map.cells())!;
-    for _ in 0 .. map.cells() {
-        tiles.push(0)!;
-    }
+    let cells := map.cells();
+    tiles.reserve(cells)!;
+    // Reserved room is unwritten, and the arena holds no zero for it: one fill makes every cell empty.
+    tiles.items.count = cells;
+    storage.fill(tiles.items, 0);
     map.layers.push(.{ name, tiles })!;
     return .value(map.layers.items.count - 1);
 };
@@ -140,7 +142,8 @@ pub const Tilemap.tile_set := fn(map: *mut Tilemap, layer: u64, cell: s32x2, til
 };
 
 /// Keeps the top left corner, so tiles stay in their cells and new ones are empty. Where memory is refused the map is
-/// as it was.
+/// as it was. A layer with room for the new size is rearranged where it stands; one without is copied into `memory`
+/// first, and its old buffer stays in that arena until it resets.
 pub const Tilemap.resize := fn(
     map: *mut Tilemap,
     memory: *mut arena.Arena,
@@ -148,22 +151,48 @@ pub const Tilemap.resize := fn(
 ) -> Result(void, arena.OutOfMemory)
 requires size.x > 0 and size.y > 0 and size.x <= SIDE_MAX and size.y <= SIDE_MAX and is_within(size)
 {
-    let mut layers := list.DynamicArray(u32[]).create(memory);
+    let cells := u64.(size.x) * u64.(size.y);
+    // Every refusal comes here, before a tile moves; a layer copied in the meantime holds the same tiles.
     for layer in 0 .. map.layers.items.count {
-        let mut tiles := u32[].create(memory);
-        tiles.reserve(u64.(size.x) * u64.(size.y))!;
-        for row in 0 .. size.y {
-            for column in 0 .. size.x {
-                tiles.push(map.tile_at(layer, .{ convert.exact(s32, column), convert.exact(s32, row) }))!;
-            }
+        let held := &mut map.layers[layer].tiles;
+        if held.capacity >= cells {
+            continue;
         }
-        layers.push(tiles)!;
+        let mut grown := u32[].create(memory);
+        grown.reserve(cells)!;
+        grown.append(held.items)!;
+        *held = grown;
     }
-    for layer in 0 .. layers.items.count {
-        map.layers[layer].tiles = layers[layer];
+    for layer in 0 .. map.layers.items.count {
+        tiles_reshape(&mut map.layers[layer].tiles, map.size, size);
     }
     map.size = size;
     return .value;
+};
+
+/// Rows of `from.x` tiles become rows of `to.x`, cut or padded with empty cells at the right and bottom. Moves each row
+/// once, from the end that does not write over a row still to move, and needs room for `to` in the capacity.
+const tiles_reshape := fn(tiles: *mut list.DynamicArray(u32), from: u32x2, to: u32x2) {
+    let columns_from := u64.(from.x);
+    let columns_to := u64.(to.x);
+    // A short layer, as a file may give, is empty where it ends.
+    let held := math.min(tiles.items.count, columns_from * u64.(from.y));
+    let rows_kept := u64.(math.min(from.y, to.y));
+    let cells := columns_to * u64.(to.y);
+    let room: Slice(*mut u32) = .{ start = tiles.items.start, count = tiles.capacity };
+    for step in 0 .. rows_kept {
+        let row := if columns_to <= columns_from { step } else { rows_kept - 1 - step };
+        let first := row * columns_from;
+        let present := if held > first { math.min(held - first, columns_from) } else { 0 };
+        let moved := math.min(present, columns_to);
+        let target := row * columns_to;
+        storage.move(room, first .. first + moved, target);
+        storage.fill(room[target + moved .. target + columns_to], 0);
+    }
+    // Last, since for a narrower map these cells hold rows that were still to move.
+    storage.fill(room[rows_kept * columns_to .. cells], 0);
+    tiles.items.count = cells;
+    tiles.changes = tiles.changes +% 1;
 };
 
 /// The frame of the sheet a tile shows, `seconds` on the clock all tiles share. `.none` for an empty one.
@@ -328,10 +357,55 @@ pub const tile_case := fn(cell: s32x2, neighbours: Neighbours, is_filled: fn(cel
             mask = mask | (u32.(1) << index);
         }
     }
+    return case_of_mask(mask, neighbours);
+};
+
+/// The case for the neighbours `mask` has filled, one bit each, clockwise from north as `AROUND` has them.
+const case_of_mask := fn(mask: u32, neighbours: Neighbours) -> u32 {
     if neighbours == .all {
         return CASES[mask];
     }
     return (mask & 1) | ((mask >> 1) & 2) | ((mask >> 2) & 4) | ((mask >> 3) & 8);
+};
+
+/// Whether a layer's cell is filled, `outside` past the edge and empty past the tiles it has.
+const is_cell_filled := fn(before: Slice(*u32), size: u32x2, outside: b8, cell: s32x2) -> b8 {
+    if cell.x < 0 or cell.y < 0 {
+        return outside;
+    }
+    let at: u32x2 = .{ convert.exact(u32, cell.x), convert.exact(u32, cell.y) };
+    if at.x >= size.x or at.y >= size.y {
+        return outside;
+    }
+    let place := u64.(at.y) * u64.(size.x) + u64.(at.x);
+    return place < before.count and before[place] != 0;
+};
+
+/// The neighbours of a cell that are filled, as `case_of_mask` takes them. A cell with all eight neighbours on the
+/// layer reads them by index, and one at the edge asks `is_cell_filled`.
+const neighbours_mask := fn(before: Slice(*u32), size: u32x2, outside: b8, column: u32, row: u32) -> u32 {
+    let stride := u64.(size.x);
+    let has_all := column > 0 and row > 0 and column + 1 < size.x and row + 1 < size.y
+        and (u64.(row) + 2) * stride <= before.count;
+    let cell: s32x2 = .{ convert.exact(s32, column), convert.exact(s32, row) };
+    let place := u64.(row) * stride + u64.(column);
+    let mut mask: u32 = 0;
+    for index in u32.(0) .. 8 {
+        let around := AROUND[index];
+        let mut is_filled := false;
+        if has_all {
+            // Inside, so the neighbour is one row up or down and one column either way, all on the layer.
+            let near := convert.exact(s64, place) + convert.exact(s64, around.y) * convert.exact(s64, stride)
+                + convert.exact(s64, around.x);
+            is_filled = before[convert.exact(u64, near)] != 0;
+        } else {
+            is_filled = is_cell_filled(before, size, outside, cell + around);
+        }
+        if is_filled {
+            mask = mask | (u32.(1) << index);
+        }
+    }
+    return mask;
 };
 
 /// Gives each filled cell of a layer the tile its neighbours ask for: `tiles` by case. Past the edge counts as
@@ -351,23 +425,15 @@ requires layer < map.layers.items.count and tiles.count >= u64.(neighbours.count
     // A tile fitted to 0 would empty its cell for the ones after it.
     let before := scratch.copy(map.layers[layer].tiles[..])!;
     let size := map.size;
-    let is_filled := fn[before, size, outside](cell: s32x2) -> b8 {
-        if cell.x < 0 or cell.y < 0 {
-            return outside;
-        }
-        let at: u32x2 = .{ convert.exact(u32, cell.x), convert.exact(u32, cell.y) };
-        if at.x >= size.x or at.y >= size.y {
-            return outside;
-        }
-        let place := u64.(at.y) * u64.(size.x) + u64.(at.x);
-        return place < before.count and before[place] != 0;
-    };
+    let fitted := map.layers[layer].tiles.items;
     for row in 0 .. map.rows_of(layer) {
         for column in 0 .. size.x {
-            let cell: s32x2 = .{ convert.exact(s32, column), convert.exact(s32, row) };
-            if is_filled(cell) {
-                _ = map.tile_set(layer, cell, tiles[tile_case(cell, neighbours, is_filled)]);
+            let place := u64.(row) * u64.(size.x) + u64.(column);
+            if place >= before.count or before[place] == 0 {
+                continue;
             }
+            let mask := neighbours_mask(before, size, outside, column, row);
+            fitted[place] = tiles[case_of_mask(mask, neighbours)];
         }
     }
     return .value;

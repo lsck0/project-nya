@@ -36,6 +36,9 @@ pub const QuestCheck := union(Quest: type, T: type) {
 pub const Stage := struct(Quest: type, T: type) {
     /// Its id in saves and conditions, unique in its quest.
     name: String;
+    /// The hash of `name` that progress knows it by, worked out once by `Book.of`. 0 where it was not, and then `id_of`
+    /// hashes the name.
+    id: u64 = 0;
     /// What the player reads, a key of the game's texts.
     title: String;
     /// It is open while this holds, and locked again when it no longer does.
@@ -169,9 +172,34 @@ pub const Book.checked := fn(book: Book($Quest, $T)) -> Result(Book(Quest, T), B
 /// `.nc` file.
 pub const Book.of := fn($source: Book($Quest, $T)) -> Book(Quest, T) {
     switch source.checked() {
-        case .value(sound) { return sound; }
+        case .value(sound) { return sound.ids_made(); }
         case .error(problem) { meta.fail_at_value(source.place_of(&problem), f"{problem}"); }
     }
+};
+
+/// The book with the id of every stage worked out, so that a running game never hashes a name to line a quest up.
+const Book.ids_made := fn(book: Book($Quest, $T)) -> Book(Quest, T) {
+    let memory := meta.arena();
+    let .value(quests) := memory.push_slice(Definition(Quest, T), book.quests.count) else {
+        meta.trap(.out_of_memory, "the stage ids of a book");
+    };
+    for position in 0 .. book.quests.count {
+        let definition := &book.quests[position];
+        let .value(stages) := memory.push_slice(Stage(Quest, T), definition.stages.count) else {
+            meta.trap(.out_of_memory, "the stage ids of a book");
+        };
+        for index in 0 .. stages.count {
+            stages[index] = definition.stages[index];
+            stages[index].id = stage_id(definition.stages[index].name);
+        }
+        quests[position] = *definition;
+        quests[position].stages = stages;
+    }
+    return .{ quests };
+};
+
+const Stage.id_of := fn(stage: *Stage($Quest, $T)) -> u64 {
+    return if stage.id != 0 { stage.id } else { stage_id(stage.name) };
 };
 
 const Book.place_of := fn(book: *Book($Quest, $T), problem: *BookProblem(Quest)) -> String {
@@ -633,7 +661,7 @@ const QuestProgress.is_lined_up := fn(progress: *QuestProgress, definition: *Def
     for index in 0 .. STAGES_MAX {
         let one := &progress.stages[index];
         if index < definition.stages.count {
-            if one.id != stage_id(definition.stages[index].name) {
+            if one.id != definition.stages[index].id_of() {
                 return false;
             }
         } else if one.id != 0 and (not one.is_remembered or progress.has_id(one.id, index)) {
@@ -705,7 +733,7 @@ const QuestProgress.stages_gone := fn(progress: *QuestProgress, definition: *Def
     for one in progress.stages[..] {
         let mut is_there := one.id == 0 or one.is_remembered;
         for stage in definition.stages {
-            is_there = is_there or stage_id(stage.name) == one.id;
+            is_there = is_there or stage.id_of() == one.id;
         }
         gone += if is_there { 0 } else { 1 };
     }
@@ -719,7 +747,7 @@ const stages_take := fn(progress: *mut QuestProgress, definition: *Definition($Q
     let is_over := before.state == .finished or before.state == .failed;
     progress.stages = .{};
     for index in 0 .. definition.stages.count {
-        let id := stage_id(definition.stages[index].name);
+        let id := definition.stages[index].id_of();
         let known := before.stage_known(id);
         progress.stages[index] = .{
             id,
@@ -1139,7 +1167,7 @@ const Book.progress_of := fn(book: *Book($Quest, $T), outline: *Outline(Quest)) 
         one.was_finished = kept.was_finished;
         for index in 0 .. definition.stages.count {
             one.stages[index] = .{
-                id = stage_id(definition.stages[index].name),
+                id = definition.stages[index].id_of(),
                 state = kept.stages[index],
                 has_given = (kept.given & (u16.(1) << index)) != 0,
             };

@@ -107,9 +107,16 @@ pub const Miss := enum u8 {
 
 /// How good a target `candidate` is, the higher the better, or why it is none.
 pub const Targeting.score := fn(targeting: *Targeting, viewer: Viewer, candidate: *Candidate($E)) -> Result(f32, Miss) {
-    let angle := angle_between(viewer.facing, candidate.position - viewer.position);
-    let score := targeting.score_anywhere(viewer, candidate)!;
-    return if angle > targeting.cone_half_angle { .error(.outside_cone) } else { .value(score) };
+    let offset := candidate.position - viewer.position;
+    let distance := math.length(offset);
+    if distance > targeting.range {
+        return .error(.out_of_range);
+    }
+    let angle := angle_between(viewer.facing, offset);
+    if angle > targeting.cone_half_angle {
+        return .error(.outside_cone);
+    }
+    return .value(targeting.score_at(distance, angle, candidate));
 };
 
 /// Behind the viewer the angle adds nothing, and takes nothing away.
@@ -123,13 +130,14 @@ const Targeting.score_anywhere := fn(
     if distance > targeting.range {
         return .error(.out_of_range);
     }
+    return .value(targeting.score_at(distance, angle_between(viewer.facing, offset), candidate));
+};
+
+/// The score of a candidate in range, from its distance and its angle off the facing, each found once.
+const Targeting.score_at := fn(targeting: *Targeting, distance: f32, angle: f32, candidate: *Candidate($E)) -> f32 {
     let near := 1.0 - distance / targeting.range;
-    let ahead := math.max(1.0 - angle_between(viewer.facing, offset) / targeting.cone_half_angle, 0.0);
-    return .value(
-        targeting.distance_weight * near
-            + targeting.angle_weight * ahead
-            + targeting.threat_weight * candidate.threat,
-    );
+    let ahead := math.max(1.0 - angle / targeting.cone_half_angle, 0.0);
+    return targeting.distance_weight * near + targeting.angle_weight * ahead + targeting.threat_weight * candidate.threat;
 };
 
 /// Brings `lock` up to this tick's candidates and returns its target. Of equal ones the one in the lower slot wins.
@@ -199,9 +207,8 @@ pub const Targeting.next := fn(
     side: Side,
     lock: *mut Lock(E),
 ) -> ?handle.Handle(E) {
-    let from := if let .some(current) := find(candidates, lock.target) { viewer.bearing(
-        current.position,
-    ) } else { 0.0 };
+    let frame := viewer.frame();
+    let from := if let .some(current) := find(candidates, lock.target) { frame.bearing(current.position) } else { 0.0 };
     let mut nearest: ?*Candidate(E) = .none;
     let mut turn_least: f32 = 0.0;
     let mut nearest_score: f32 = 0.0;
@@ -210,7 +217,7 @@ pub const Targeting.next := fn(
             continue;
         };
         // The short way around, also across the line behind the viewer.
-        let turned := math.angle_wrap(viewer.bearing(candidate.position) - from);
+        let turned := math.angle_wrap(frame.bearing(candidate.position) - from);
         let turn := if side == .left { turned } else { -turned };
         // In line with the current one is on neither side.
         if .some(candidate.entity) == lock.target or turn <= 0 {
@@ -234,16 +241,29 @@ pub const Targeting.next := fn(
     return lock.target;
 };
 
-/// The angle from the facing to `point` around `up`, positive to the left. Flat, so height does not tilt it.
-const Viewer.bearing := fn(viewer: Viewer, point: f32x3) -> f32 {
+/// What `Frame.bearing` asks of the viewer alone, found once for all the candidates of a pick.
+const Frame := struct {
+    position: f32x3;
+    up: f32x3;
+    /// The facing with its height taken out, and whether nothing of it is left.
+    facing: f32x3;
+    has_no_facing: b8;
+};
+
+const Viewer.frame := fn(viewer: Viewer) -> Frame {
     let up := math.normalize(viewer.up);
-    let offset := point - viewer.position;
     let facing := viewer.facing - up * math.dot(viewer.facing, up);
-    let toward := offset - up * math.dot(offset, up);
-    if math.length(toward) <= 0 or math.length(facing) <= 0 {
+    return .{ position = viewer.position, up, facing, has_no_facing = math.length(facing) <= 0 };
+};
+
+/// The angle from the facing to `point` around `up`, positive to the left. Flat, so height does not tilt it.
+const Frame.bearing := fn(frame: Frame, point: f32x3) -> f32 {
+    let offset := point - frame.position;
+    let toward := offset - frame.up * math.dot(offset, frame.up);
+    if math.length(toward) <= 0 or frame.has_no_facing {
         return 0.0;
     }
-    return math.atan2(math.dot(math.cross(facing, toward), up), math.dot(facing, toward));
+    return math.atan2(math.dot(math.cross(frame.facing, toward), frame.up), math.dot(frame.facing, toward));
 };
 
 const angle_between := fn(facing: f32x3, offset: f32x3) -> f32 {

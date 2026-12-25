@@ -55,6 +55,7 @@ pub const .{
     Steering,
     WALLS_MAX,
     Wall,
+    WallIndex,
     Wander,
     Want,
     arrive,

@@ -20,6 +20,7 @@ const io := scope "std/io";
 const list := scope "std/list";
 const log := scope "std/log";
 const math := scope "std/math";
+const meta := scope "std/meta";
 const rewind := scope "engine/rewind";
 const text := scope "std/text";
 const world := scope "engine/world";
@@ -51,9 +52,20 @@ pub const Marker := struct {
 /// `1840 error: tick 1839 ran differently`
 pub const Marker.format := fn(marker: *Marker, out: *mut io.Writer, _: text.Options) -> Result(void, error.Error) {
     out.write(f"{marker.tick} {marker.kind}: ")!;
+    // The label is encoded once and written once, not one format step a character.
+    let mut bytes := meta.unwritten(u8[LABEL_MAX * 4]);
+    let mut count: u64 = 0;
     for character in marker.label {
-        out.write(f"{*character}")!;
+        let encoded := text.encode(*character);
+        for index in 0 .. encoded.count {
+            bytes[count + index] = encoded.bytes[index];
+        }
+        count += encoded.count;
     }
+    let .value(label) := text.from_utf8(bytes[0 .. count]) else {
+        unreachable("the characters of a label encode to UTF-8");
+    };
+    out.write(label)!;
 };
 
 pub const Player := struct(E: type, Rest: type, Input: type) {

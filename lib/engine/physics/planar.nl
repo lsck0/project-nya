@@ -107,6 +107,7 @@ pub const body_locks := box2d.b2Body_GetMotionLocks;
 pub const shape_is_valid := box2d.b2Shape_IsValid;
 pub const shape_body := box2d.b2Shape_GetBody;
 pub const shape_friction_set := box2d.b2Shape_SetFriction;
+pub const shape_presolve_set := box2d.b2Shape_EnablePreSolveEvents;
 pub const shape_restitution_set := box2d.b2Shape_SetRestitution;
 pub const shape_density_set := box2d.b2Shape_SetDensity;
 
@@ -338,8 +339,9 @@ const shape_create := fn(body: BodyId, plan: *Plan, units: f32) -> Result(void, 
     definition.enableSensorEvents = true;
     definition.enableContactEvents = true;
     definition.enableHitEvents = not plan.is_quiet;
-    // Whatever its kind, which may change later. A contact has a dynamic body in any case, so nothing is asked twice.
-    definition.enablePreSolveEvents = true;
+    // Only where the body may be passed from one side, which a contact is asked about by `contact_solve`. A contact keeps
+    // what its shapes had when it began, so `World` makes the contacts of a body anew where it changes that.
+    definition.enablePreSolveEvents = plan.is_passable;
     switch plan.shape {
         case .box(size) {
             if not terms.is_size(size.x / units) or not terms.is_size(size.y / units) {

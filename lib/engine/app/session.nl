@@ -472,7 +472,8 @@ pub const replay := fn(path: String, memory: *mut arena.Arena) -> Result(void, E
     let header := serde.json_parse(Header, first, memory, .{ source = path }).map_error(
         fn(refusal) Error.content(refusal),
     )!;
-    let entries := entries_read(path, rest, memory)!;
+    let recorded := entries_read(path, rest, memory)!;
+    let entries := recorded.entries;
     if context.random.restore(header.random) is .error(_) {
         // With another seed it could only stray.
         return .error(.refused("the state of the random numbers is none"));
@@ -483,10 +484,7 @@ pub const replay := fn(path: String, memory: *mut arena.Arena) -> Result(void, E
     if header.build_id != crash.build_id(memory)! {
         log.info("another build recorded the session, so it may rightly go another way", .{ path });
     }
-    let mut has_states := false;
-    for entry in entries {
-        has_states = has_states or entry is .state(_);
-    }
+    let has_states := recorded.has_states;
     if not has_states or not header.is_whole {
         log.info("the state is not compared", .{ path, has_states, is_whole = header.is_whole });
     }
@@ -503,8 +501,19 @@ const line_take := fn(rest: *mut Slice(*u8)) -> ?Slice(*u8) {
     return .some(bytes[..count]);
 };
 
-const entries_read := fn(path: String, bytes: Slice(*u8), memory: *mut arena.Arena) -> Result(Slice(*Entry), Error) {
+/// The entries of a session, and whether one of them holds digests of the state.
+const Recorded := struct { entries: Slice(*Entry); has_states: b8; };
+
+/// The lines are counted first, so that the entries are made room for once.
+const entries_read := fn(path: String, bytes: Slice(*u8), memory: *mut arena.Arena) -> Result(Recorded, Error) {
     let mut entries := Entry[].create(memory);
+    let mut lines_left := bytes;
+    let mut lines_count: u64 = 0;
+    while let .some(_) := line_take(&mut lines_left) limit none {
+        lines_count += 1;
+    }
+    entries.reserve(lines_count)!;
+    let mut has_states := false;
     let mut lasted: time.Duration = .{};
     let mut rest := bytes;
     while let .some(line) := line_take(&mut rest) limit none {
@@ -521,12 +530,13 @@ const entries_read := fn(path: String, bytes: Slice(*u8), memory: *mut arena.Are
             log.error("the session cannot be played", .{ path, line = number, reason });
             return .error(.refused(reason));
         }
+        has_states = has_states or entry is .state(_);
         _ = entries.push(entry)!;
     }
     if rest.count > 0 {
         log.warn("the program ended while it wrote, so the last entry is cut off", .{ path, bytes = rest.count });
     }
-    return .value(entries.items);
+    return .value(.{ entries = entries.items, has_states });
 };
 
 const refusal_of := fn(entry: *Entry, lasted: *mut time.Duration) -> ?String {

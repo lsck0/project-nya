@@ -54,6 +54,10 @@ pub const Options := struct {
     keyframes: u32 = 64;
     /// Keeps each tick's digest and checks a tick run again against it. It costs one pass over the world a tick.
     has_digests: b8 = true;
+    /// A digest is taken on the ticks that are a multiple of this, so it costs one pass over the world in so many ticks.
+    /// A tick that comes out different is then named by the first digest that shows it, which may be up to this many
+    /// ticks after the first that ran differently. With 1 it is the tick itself.
+    digest_every: u32 = 1;
 };
 
 const Moment := struct(E: type, Rest: type) {
@@ -71,7 +75,7 @@ pub const Record := struct(Input: type) {
     /// and the steps never go back.
     step: u64 = 0;
     input: Input;
-    /// The world's and all parts' after the tick, 0 without `has_digests`.
+    /// The world's and all parts' after the tick, 0 without `has_digests` and on a tick that has none, `digest_every`.
     digest: u64 = 0;
 };
 
@@ -133,7 +137,7 @@ pub const History.create := fn(
     options: Options = .{},
     site: meta.Location = meta.caller(),
 ) -> Result(History(E, Rest, $Input), error.Error)
-requires options.recent > 0 and options.keyframe_every > 0 and options.keyframes > 0
+requires options.recent > 0 and options.keyframe_every > 0 and options.keyframes > 0 and options.digest_every > 0
 {
     let records_count := u64.(options.keyframe_every) * u64.(options.keyframes) + u64.(options.recent);
     let records := memory.push_uninitialized(Record(Input), records_count)!;
@@ -220,7 +224,7 @@ pub const History.capture := fn(
             log.warn("the history starts over at a gap", .{ newest = past.newest, tick });
             past.clear();
         }
-        let digest := if past.options.has_digests {
+        let digest := if past.is_digest_tick(tick) {
             let parts := past.part_digests_of(tick);
             copies.digests_write(rest, parts);
             whole_digest(kept.digest(), parts)
@@ -293,6 +297,11 @@ const whole_digest := fn(of_world: u64, of_parts: Slice(*u64)) -> u64 {
         hasher.write_word(*digest);
     }
     return hasher.finish();
+};
+
+/// Whether `tick` has a digest.
+const History.is_digest_tick := fn(past: *History($E, $Rest, $Input), tick: u64) -> b8 {
+    return past.options.has_digests and tick % u64.(past.options.digest_every) == 0;
 };
 
 /// Where the parts' digests of `tick` stand.
@@ -408,7 +417,8 @@ pub const Sought := struct {
     /// The copy it restored, `.none` when it went on from where the world stood.
     restored: ?u64;
     run_again: u64;
-    /// The first tick that came out different from when it ran before. From there on this is another past.
+    /// The first tick with a digest that came out different from when it ran before, which is the tick that ran
+    /// differently when `digest_every` is 1. From there on this is another past.
     diverged: ?u64 = .none;
 };
 
@@ -450,7 +460,7 @@ pub const History.seek := fn(
             };
             step_again(kept, rest, record, step);
             sought.run_again += 1;
-            if sought.diverged is .none and past.options.has_digests {
+            if sought.diverged is .none and past.is_digest_tick(next) {
                 copies.digests_write(rest, parts[..]);
                 if record.digest != whole_digest(kept.digest(), parts[..]) {
                     sought.diverged = .some(next);

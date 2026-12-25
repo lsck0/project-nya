@@ -18,6 +18,9 @@ const .{ Cell, Content, Contents, Grid } := grids;
 /// How many cells around a blocked end are looked at for an open one.
 const NEAREST_REACH: s32 = 3;
 
+/// A half cell each way, from a cell's corner to its middle.
+const CELL_HALF: f32x2 = .{ 0.5, 0.5 };
+
 /// How many turns past a hidden cell the string still tries before it bends.
 const TURNS_AHEAD: u64 = 4;
 
@@ -65,6 +68,11 @@ pub const Ground := struct {
     /// The island each cell is on, counted from 1, 0 where blocked, so no search is spent on a way between two.
     islands: Slice(*mut u32);
     islands_count: u32 = 0;
+    /// Whether the grid changed since the islands were labelled: the next route labels them again.
+    islands_stale: b8 = false;
+    /// How many walkers may plan their routes again in one tick after the grid changed, `.none` for all of them.
+    plans_per_tick: ?u32 = .none;
+    plans_done: u32 = 0;
     queue: Slice(*mut Cell);
     search: grids.Search;
     object: live.Object = .{};
@@ -76,6 +84,10 @@ pub const GroundOptions := struct {
     width: u32;
     depth: u32;
     name: String = "";
+    /// A change of the ground, a door that shut, makes every walker plan its route again. With a number here only that
+    /// many do in one tick, after `Ground.plans_reset` at its start, and the others keep their way until the next, so
+    /// no frame holds all the searches.
+    plans_per_tick: ?u32 = .none;
 } requires cell_size > 0;
 
 /// All of it flat at height 0 and walkable, until `read`.
@@ -96,6 +108,7 @@ pub const Ground.create := fn(
         contents = Contents(Floor).create(memory),
         islands = memory.push_slice(u32, cells)!,
         queue = memory.push_uninitialized(Cell, cells)!,
+        plans_per_tick = options.plans_per_tick,
         search = grids.Search.create(memory, &ground.grid, site)!,
         object = context.live.open(&GROUND, options.name, site),
     };
@@ -111,6 +124,23 @@ pub const Ground.destroy := fn(ground: *mut Ground) {
     ground.grid.destroy();
     context.live.close(ground.object);
     ground.object = .{};
+};
+
+/// Starts a tick's count of the plans `GroundOptions.plans_per_tick` bounds.
+pub const Ground.plans_reset := fn(ground: *mut Ground) {
+    ground.plans_done = 0;
+};
+
+/// Whether a walker may plan its route again now, which it then has used up one of the tick's plans for.
+pub const Ground.plan_take := fn(ground: *mut Ground) -> b8 {
+    let .some(plans_max) := ground.plans_per_tick else {
+        return true;
+    };
+    if ground.plans_done >= plans_max {
+        return false;
+    }
+    ground.plans_done += 1;
+    return true;
 };
 
 pub const ReadOptions := struct {
@@ -162,7 +192,7 @@ pub const Ground.read := fn(
             } else {
                 report.empty += 1;
             }
-            grid.cost_set(cell, cost);
+            grid.cost_put(cell, cost);
         }
 
         // Each of the two rules below judges the cells as the one before left them, or a cell it blocks would block
@@ -176,7 +206,7 @@ pub const Ground.read := fn(
             }
         }
         for cell in ground.queue[0 .. waiting] {
-            grid.cost_set(*cell, grids.BLOCKED);
+            grid.cost_put(*cell, grids.BLOCKED);
         }
         report.step = convert.exact(u32, waiting);
 
@@ -184,19 +214,22 @@ pub const Ground.read := fn(
             waiting = 0;
             let share := options.clearance / ground.cell_size;
             let reach := convert.saturate(s32, math.ceil(share + 0.5));
+            ground.clearance_mark(share, reach);
             for index in 0 .. ground.floors.count {
                 let cell := ground.cell_of(index);
-                if grid.is_open(cell) and ground.is_within(cell, share, reach) {
+                if grid.is_open(cell) and ground.islands[index] != 0 {
                     ground.queue[waiting] = cell;
                     waiting += 1;
                 }
             }
             for cell in ground.queue[0 .. waiting] {
-                grid.cost_set(*cell, grids.BLOCKED);
+                grid.cost_put(*cell, grids.BLOCKED);
             }
             report.clearance = convert.exact(u32, waiting);
         }
 
+        // The costs were only written, so every counter, bit and the revision follows from them in one pass.
+        grid.costs_count();
         for index in 0 .. ground.floors.count {
             ground.floors[index].is_walkable = grid.is_open(ground.cell_of(index));
         }
@@ -234,24 +267,57 @@ const Ground.is_at_step := fn(ground: *Ground, cell: Cell, step_max: f32) -> b8 
     return false;
 };
 
-/// Whether the square of a blocked cell on the grid lies within `share` cells of the cell's middle.
-const Ground.is_within := fn(ground: *Ground, cell: Cell, share: f32, reach: s32) -> b8 {
-    for y in -reach ..= reach {
-        for x in -reach ..= reach {
-            let next := beside(cell, x, y);
-            if not ground.grid.contains(next) or ground.grid.is_open(next) {
-                continue;
+/// Marks in `islands`, which holds nothing meant to last until the next `islands_label`, each cell that has a blocked
+/// cell of the grid within `share` cells of its middle: the square of the blocked cell, on the grid, lies that near. A
+/// row of the window holds the blocked cells of a stretch of columns, so each cell is judged by one count a row of the
+/// window, kept as the window slides along.
+const Ground.clearance_mark := fn(ground: *mut Ground, share: f32, reach: s32) {
+    for index in ground.islands {
+        *index = 0;
+    }
+    let grid := &ground.grid;
+    let width := convert.exact(s32, grid.width);
+    let height := convert.exact(s32, grid.height);
+    for rows_away in -reach ..= reach {
+        let across := clearance_across(share, rows_away, reach);
+        if across < 0 {
+            continue;
+        }
+        for y in math.max(0, -rows_away) .. math.min(height, height - rows_away) {
+            let row := y + rows_away;
+            let mut blocked: u32 = 0;
+            for x in 0 ..= math.min(across, width - 1) {
+                blocked += count_blocked(grid, .{ x, y = row });
             }
-            let gap: f32x2 = .{
-                math.max(convert.exact(f32, math.abs(x)) - 0.5, 0.0),
-                math.max(convert.exact(f32, math.abs(y)) - 0.5, 0.0),
-            };
-            if math.dot(gap, gap) < share * share {
-                return true;
+            for x in 0 .. width {
+                if blocked > 0 {
+                    ground.islands[ground.index_of(.{ x, y })] = 1;
+                }
+                blocked += count_blocked(grid, .{ x = x + across + 1, y = row });
+                blocked -= count_blocked(grid, .{ x = x - across, y = row });
             }
         }
     }
-    return false;
+};
+
+/// How many cells to each side of a cell's middle a blocked cell `rows_away` rows off may stand and be within `share`,
+/// `-1` where none is.
+const clearance_across := fn(share: f32, rows_away: s32, reach: s32) -> s32 {
+    let gap_y := math.max(convert.exact(f32, math.abs(rows_away)) - 0.5, 0.0);
+    let mut across: s32 = -1;
+    for columns_away in 0 ..= reach {
+        let gap_x := math.max(convert.exact(f32, columns_away) - 0.5, 0.0);
+        if not (gap_x * gap_x + gap_y * gap_y < share * share) {
+            break;
+        }
+        across = columns_away;
+    }
+    return across;
+};
+
+/// 1 for a blocked cell on the grid, 0 for any other and for one off it.
+const count_blocked := fn(grid: *Grid, cell: Cell) -> u32 {
+    return if grid.contains(cell) and not grid.is_open(cell) { 1 } else { 0 };
 };
 
 const Ground.index_of := fn(ground: *Ground, cell: Cell) -> u64
@@ -291,27 +357,54 @@ const Ground.cells_from_origin := fn(ground: *Ground, point: f32x3) -> f32x2 {
 
 /// Sets every cell whose middle lies from `low` to `high` on the xz plane: `BLOCKED` for a door that closed, a cost
 /// above the default for mud. What `read` found no walker can stand on stays blocked, so a door that opens takes no
-/// rock beside it along. The islands are labelled again and `grid.revision` changes, so walkers plan again.
+/// rock beside it along. `grid.revision` changes, so walkers plan again, and the islands are labelled again by the next
+/// route, which a run of changes in one frame shares.
 pub const Ground.cost_set := fn(ground: *mut Ground, low: f32x2, high: f32x2, cost: u8)
 requires low.x <= high.x and low.y <= high.y
 {
-    for index in 0 .. ground.floors.count {
-        if cost != grids.BLOCKED and not ground.floors[index].is_walkable {
-            continue;
-        }
-        let cell := ground.cell_of(index);
-        let middle := ground.origin + cell.middle() * ground.cell_size;
-        if middle.x >= low.x and middle.x <= high.x and middle.y >= low.y and middle.y <= high.y {
-            ground.grid.cost_set(cell, cost);
+    let grid := &mut ground.grid;
+    // The box in cells, a cell wider each way than the middles in it, so the test of each cell below stays the rule.
+    let first := grids.cell_at((low - ground.origin) / ground.cell_size - CELL_HALF);
+    let last := grids.cell_at((high - ground.origin) / ground.cell_size - CELL_HALF);
+    let x_first := math.max(math.add_saturate(first.x, -1), 0);
+    let y_first := math.max(math.add_saturate(first.y, -1), 0);
+    let x_last := math.min(math.add_saturate(last.x, 1), convert.exact(s32, grid.width) - 1);
+    let y_last := math.min(math.add_saturate(last.y, 1), convert.exact(s32, grid.height) - 1);
+    if x_first > x_last or y_first > y_last {
+        return;
+    }
+    let mut is_changed := false;
+    for y in y_first ..= y_last {
+        for x in x_first ..= x_last {
+            let cell: Cell = .{ x, y };
+            if cost != grids.BLOCKED and not ground.floors[ground.index_of(cell)].is_walkable {
+                continue;
+            }
+            let middle := ground.origin + cell.middle() * ground.cell_size;
+            if middle.x >= low.x and middle.x <= high.x and middle.y >= low.y and middle.y <= high.y {
+                is_changed = grid.cost_edit(cell, cost) or is_changed;
+            }
         }
     }
-    ground.islands_label();
+    if is_changed {
+        grid.numbers_show();
+        context.live.set(ground.object, WALKABLE, grid.open_count);
+        ground.islands_stale = true;
+    }
+};
+
+/// Labels the islands again where the grid changed since the last time.
+const Ground.islands_refresh := fn(ground: *mut Ground) {
+    if ground.islands_stale {
+        ground.islands_label();
+    }
 };
 
 /// Floods each island over the four sides, which is enough: a diagonal step needs one of its two sides open, so it
 /// joins nothing they do not.
 const Ground.islands_label := fn(ground: *mut Ground) {
     @trace("nav.ground.islands") {
+        ground.islands_stale = false;
         for island in ground.islands {
             *island = 0;
         }
@@ -387,7 +480,7 @@ pub const Ground.copy_restore := fn(ground: *mut Ground, copy: *GroundCopy) {
     let before := ground.grid.revision;
     ground.grid.copy_restore(&copy.grid);
     if ground.grid.revision != before {
-        ground.islands_label();
+        ground.islands_stale = true;
     }
 };
 
@@ -476,6 +569,7 @@ const Ground.route_find := fn(
     partial: b8,
 ) -> Result(Route, RouteRefusal) {
     let start := ground.open_near(from).or_error(.start_off_ground(from))!;
+    ground.islands_refresh();
     let island := ground.islands[ground.index_of(start)];
     let near := ground.open_near(to);
     let is_joined := if let .some(cell) := near { ground.islands[ground.index_of(cell)] == island } else { false };
@@ -523,24 +617,66 @@ const Ground.open_near := fn(ground: *Ground, point: f32x3) -> ?Cell {
     return nearest;
 };
 
-/// The cell of an island with its middle nearest `point`, the first in row order of equally near ones.
+/// The cell of an island with its middle nearest `point`, the first in row order of equally near ones. It looks through
+/// the cells in rings around the point's cell, taken onto the grid, and stops at a ring that lies farther off than the
+/// nearest found: a cell `ring` rings out has its middle at least `ring - 0.5` cells from the point, so `ring - 1`
+/// leaves room for rounding. A goal so far away that no distance is finite any more still gets the island's first cell.
 const Ground.island_nearest := fn(ground: *Ground, island: u32, point: f32x3) -> Cell {
     let at := ground.cells_from_origin(point);
-    let mut nearest: ?u64 = .none;
-    let mut distance_least := f32.maximum;
-    for index in 0 .. ground.islands.count {
-        if ground.islands[index] == island {
-            let offset := ground.cell_of(index).middle() - at;
-            let distance := math.dot(offset, offset);
-            // A goal so far away that no distance is finite any more still gets a cell of the island.
-            if nearest is .none or distance < distance_least {
-                nearest = .some(index);
-                distance_least = distance;
+    let width := convert.exact(s32, ground.grid.width);
+    let height := convert.exact(s32, ground.grid.height);
+    let under := grids.cell_at(at);
+    let centre: Cell = .{
+        x = math.min(math.max(under.x, 0), width - 1),
+        y = math.min(math.max(under.y, 0), height - 1),
+    };
+    let mut nearest: Nearest = .{ island, at };
+    for ring in 0 .. math.max(width, height) {
+        let gap := convert.exact(f32, ring) - 1.0;
+        if nearest.index is .some(_) and gap > 0 and gap * gap > nearest.distance {
+            break;
+        }
+        for y in math.max(centre.y - ring, 0) ..= math.min(centre.y + ring, height - 1) {
+            if y == centre.y - ring or y == centre.y + ring {
+                for x in math.max(centre.x - ring, 0) ..= math.min(centre.x + ring, width - 1) {
+                    ground.nearest_try(&mut nearest, .{ x, y });
+                }
+            } else {
+                ground.nearest_try(&mut nearest, .{ x = centre.x - ring, y });
+                ground.nearest_try(&mut nearest, .{ x = centre.x + ring, y });
             }
         }
     }
     // The walker stands on it, so it has a cell.
-    return ground.cell_of(nearest.or(0));
+    return ground.cell_of(nearest.index.or(0));
+};
+
+/// The cell of an island nearest a point so far.
+const Nearest := struct {
+    island: u32;
+    at: f32x2;
+    index: ?u64 = .none;
+    distance: f32 = f32.maximum;
+};
+
+/// Takes `cell` as the nearest where it is on the island and nearer than the nearest, or as near and earlier in row order.
+const Ground.nearest_try := fn(ground: *Ground, nearest: *mut Nearest, cell: Cell) {
+    if not ground.grid.contains(cell) {
+        return;
+    }
+    let index := ground.index_of(cell);
+    if ground.islands[index] != nearest.island {
+        return;
+    }
+    let offset := cell.middle() - nearest.at;
+    let distance := math.dot(offset, offset);
+    let held := nearest.index.or(index);
+    let is_nearer := nearest.index is .none or distance < nearest.distance
+        or (not (distance > nearest.distance) and index < held);
+    if is_nearer {
+        nearest.index = .some(index);
+        nearest.distance = distance;
+    }
 };
 
 /// The cells of a path with the exact goal in place of the last one's middle where it lies in that cell.

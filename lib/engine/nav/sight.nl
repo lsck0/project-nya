@@ -76,9 +76,7 @@ pub const Sight.compute := fn(sight: *mut Sight, origin: Cell, radius: u32)
 requires sight.grid.contains(origin)
 {
     @trace("nav.sight") {
-        for word in sight.visible {
-            *word = 0;
-        }
+        sight.visible_clear();
         sight.visible_count = 0;
         sight.origin = origin;
         sight.radius = radius;
@@ -91,6 +89,36 @@ requires sight.grid.contains(origin)
         context.live.add(sight.object, COMPUTED);
         context.live.set(sight.object, VISIBLE, sight.visible_count);
     }
+};
+
+/// Clears what the last compute saw, which lies in the square of its radius around its origin: from each row of that
+/// square the bits between its first and last column.
+const Sight.visible_clear := fn(sight: *mut Sight) {
+    let width := convert.exact(s64, sight.grid.width);
+    let height := convert.exact(s64, sight.grid.height);
+    let radius := s64.(sight.radius);
+    let x_first := math.max(s64.(sight.origin.x) - radius, 0);
+    let x_last := math.min(s64.(sight.origin.x) + radius, width - 1);
+    let y_first := math.max(s64.(sight.origin.y) - radius, 0);
+    let y_last := math.min(s64.(sight.origin.y) + radius, height - 1);
+    for y in y_first ..= y_last {
+        sight.bits_clear(convert.exact(u64, y * width + x_first), convert.exact(u64, y * width + x_last));
+    }
+};
+
+/// Clears bits `first` to `last`, both included.
+const Sight.bits_clear := fn(sight: *mut Sight, first: u64, last: u64) {
+    let first_mask := ~u64.(0) << (first % 64);
+    let last_mask := ~u64.(0) >> (63 - last % 64);
+    if first / 64 == last / 64 {
+        sight.visible[first / 64] = sight.visible[first / 64] & ~(first_mask & last_mask);
+        return;
+    }
+    sight.visible[first / 64] = sight.visible[first / 64] & ~first_mask;
+    for word in first / 64 + 1 .. last / 64 {
+        sight.visible[word] = 0;
+    }
+    sight.visible[last / 64] = sight.visible[last / 64] & ~last_mask;
 };
 
 /// False off the grid.

@@ -3,11 +3,13 @@ scope line;
 
 const arena := scope "std/arena";
 const convert := scope "std/convert";
+const job := scope "std/job";
 const log := scope "std/log";
 const math := scope "std/math";
 const meta := scope "std/meta";
 const noise := scope "std/math/noise";
 const random := scope "std/random";
+const .{ HeightExtent } := scope "engine/terrain/surface";
 
 /// The most steps a line has, which a file cannot take past what a chain of bodies is good for.
 const STEPS_MOST: f32 = 1048576.0;
@@ -51,23 +53,48 @@ pub const TerrainLine.create := fn(
 };
 
 /// Draws the line anew in the same memory. One seed of the generator gives one line; a body made from the old one is
-/// made again by whoever holds it.
+/// made again by whoever holds it. With `jobs` the points are drawn in chunks on its workers, to the same points.
 @trace("terrain.generate")
-pub const TerrainLine.generate := fn(line: *mut TerrainLine, generator: *mut random.Generator) {
+pub const TerrainLine.generate := fn(
+    line: *mut TerrainLine,
+    generator: *mut random.Generator,
+    jobs: ?*mut job.Pool = .none,
+) {
     let seed := generator.seed;
     let hills := noise.create(generator);
-    line.lowest = f32.maximum;
-    line.highest = -f32.maximum;
-    for point in line.points {
-        let height := hills.fractal(point.x * line.options.frequency, line.options.octaves);
-        point.y = line.options.base + height * line.options.amplitude;
-        line.lowest = math.min(line.lowest, point.y);
-        line.highest = math.max(line.highest, point.y);
-    }
+    let hills_read := &hills;
+    let read := line;
+    let count := line.points.count;
+    let extent: HeightExtent = if let .some(pool) := jobs {
+        pool.reduce(
+            count,
+            HeightExtent.{},
+            fn[read, hills_read](chunk) -> HeightExtent { return read.points_draw(hills_read, chunk); },
+            HeightExtent.merge,
+        )
+    } else {
+        line.points_draw(hills_read, .{ index = 0, first = 0, end = count })
+    };
+    line.lowest = extent.lowest;
+    line.highest = extent.highest;
     log.info(
         "a terrain line was generated",
         .{ points = line.points.count, seed = f"{seed:?}", lowest = line.lowest, highest = line.highest },
     );
+};
+
+/// Writes the heights of the points `chunk` names, each by its x alone, so chunks write apart and in any order.
+const TerrainLine.points_draw := fn(line: *TerrainLine, hills: *noise.Noise, chunk: job.Chunk) -> HeightExtent {
+    let mut lowest := f32.maximum;
+    let mut highest := -f32.maximum;
+    for index in chunk.first .. chunk.end {
+        let point := &mut line.points[index];
+        let height := hills.fractal(point.x * line.options.frequency, line.options.octaves);
+        point.y = line.options.base + height * line.options.amplitude;
+        lowest = math.min(lowest, point.y);
+        highest = math.max(highest, point.y);
+    }
+    return .{ lowest, highest, count = chunk.end - chunk.first };
 };
 
 /// The ground at an x, straight between the points beside it and level past the ends. At a NaN it is a NaN.

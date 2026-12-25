@@ -47,6 +47,7 @@ const slice := scope "std/slice";
 const text := scope "std/text";
 const time := scope "std/time";
 const transport := scope "std/net/transport";
+const types := scope "std/types";
 const wire := scope "std/wire";
 const world := scope "engine/world";
 
@@ -65,6 +66,9 @@ const PACKET_BYTES: f64 = 1024.0;
 /// The host's own player sits in the last seat and has no connection.
 const SEATS: u64 = u64.(transport.PEERS_MAX) + 1;
 const LOCAL: u64 = SEATS - 1;
+/// What the tables of a seat take beside their rows: the alignment of each and, in a build that checks, the guard
+/// between them.
+const SEAT_TABLES_SLACK_BYTES: u64 = 64 * memory.KIBIBYTE;
 /// How long a connection may stay without a greeting.
 const HELLO_DEADLINE: time.Duration = time.seconds(5);
 /// How long one that was refused has to read why.
@@ -197,6 +201,8 @@ const Seat := struct(E: type, Input: type) {
     /// What this player's messages are read into, so one who fills it takes room from nobody else.
     decoded: ?arena.Arena = .none;
     account: ?frame.Account = .none;
+    /// The snapshot of this publish between its planning and its sending.
+    outgoing: ?Outgoing = .none;
     budget: f64 = 0.0;
     snapshot_bytes: u64 = 0;
     skipped: u64 = 0;
@@ -208,6 +214,15 @@ const Seat := struct(E: type, Input: type) {
     dropped: u64 = 0;
     violations: u64[3] = .{};
     score: f32 = 0.0;
+};
+
+/// A snapshot that `snapshot_plan` decided to send, which `snapshot_encode` fills and `snapshot_send` sends.
+const Outgoing := struct {
+    from: ?frame.Seen;
+    to: frame.Seen;
+    /// Into this seat's own room, so that seats are encoded side by side.
+    out: wire.Writer;
+    is_encoded: b8 = false;
 };
 
 pub const Happened := union(E: type, Event: type) {
@@ -273,7 +288,15 @@ pub const Server := struct(E: type, Input: type, Event: type, C: type) {
     round: arena.Arena;
     happened: list.DynamicArray(Happened(E, Event)) = .{};
     gone: list.Fixed(Happened(E, Event), SEATS * 2) = .{};
+    /// Where one event is written for a seat, one at a time.
     out: Slice(*mut u8);
+    /// Where each seat's snapshot is written, `MESSAGE_BYTES_MAX` bytes a seat, so that seats are encoded side by side.
+    snapshots: Slice(*mut u8);
+    /// What a seat's snapshots need, taken when a player first sits there: the marks and the base.
+    tables: arena.Arena;
+    /// The newest frame's positions, and the cells they stand in, for an interest of `near`; empty otherwise.
+    positions: Slice(*mut f32x3);
+    grid: ?Grid = .none;
 } requires C: transport.Carrier and message.is_input(Input) and plain.is_plain(Event);
 
 pub const Server.create := fn(
@@ -291,20 +314,33 @@ requires options.interval > 0 and options.players_max <= transport.PEERS_MAX and
         *one = frame.Frame.create(into, E, rows)!;
     }
     let seats := into.push_slice(Seat(E, Input), SEATS)!;
-    for seat in seats {
-        seat.marks = into.push_uninitialized(u8, rows * FRAMES)!;
-        seat.base = frame.Frame.create(into, E, rows)!;
-        seat.base_marks = into.push_uninitialized(u8, rows)!;
+    for index in 0 .. SEATS {
+        let seat := &mut seats[index];
         seat.account = .some(frame.Account.create(into, E)!);
+        // The host's own player is sent no snapshot and reads no greeting.
+        if index == LOCAL {
+            continue;
+        }
         // As much as one message may take, since the longest greeting has to fit.
         seat.decoded = .some(arena.Arena.create(.{ name = "replicate seat", capacity_bytes = memory.MEBIBYTE }, site)!);
     }
+    // Room for every seat to have its tables, which are taken from it as players sit down, and a seat that never has
+    // one costs none of it.
+    let tables_bytes := LOCAL * (rows * (FRAMES + 24 + 8 * frame.lanes_of(E)) + SEAT_TABLES_SLACK_BYTES);
+    let tables := arena.Arena.create(.{ name = "replicate seat tables", capacity_bytes = tables_bytes }, site)!;
     let poses_kept: ?rewind.Poses(E) = if options.poses > 0 {
         .some(rewind.Poses(E).create(into, kept, .{ captures = options.poses }, site)!)
     } else {
         .none
     };
     let out := into.push_uninitialized(u8, transport.MESSAGE_BYTES_MAX)!;
+    let snapshots := into.push_uninitialized(u8, LOCAL * transport.MESSAGE_BYTES_MAX)!;
+    let mut positions: Slice(*mut f32x3) = .{};
+    let mut grid: ?Grid = .none;
+    if let .near(near) := options.interest {
+        positions = into.push_uninitialized(f32x3, rows)!;
+        grid = .some(Grid.create(into, rows, near)!);
+    }
     // All the news of a tick, in a list that doubles as it grows.
     let news_bytes := SEATS * (SAID_MAX + NEWS_OTHER) * meta.size_of(Happened(E, Event));
     let capacity_bytes := 4 * news_bytes + memory.MEBIBYTE;
@@ -312,7 +348,23 @@ requires options.interval > 0 and options.players_max <= transport.PEERS_MAX and
     let object := context.live.open(&HOST, options.name, site);
     context.live.capacity_set(object, PLAYERS, options.players_max);
     let slots := kept.statistics().capacity;
-    return .value(.{ options, carrier, object, seats, frames, slots, poses = poses_kept, round, out });
+    return .value(
+        .{
+            options,
+            carrier,
+            object,
+            seats,
+            frames,
+            slots,
+            poses = poses_kept,
+            round,
+            out,
+            snapshots,
+            tables,
+            positions,
+            grid,
+        },
+    );
 };
 
 /// Lets every player go and says why. The carrier stays its owner's.
@@ -336,6 +388,7 @@ pub const Server.close := fn(server: *mut Server($E, $Input, $Event, $C), site: 
     }
     context.live.close(server.object, site);
     server.round.destroy(site);
+    server.tables.destroy(site);
 };
 
 const seat_clear := fn(seat: *mut Seat($E, $Input)) {
@@ -609,6 +662,11 @@ const Server.hello_take := fn(server: *mut Server($E, $Input, $Event, $C), index
         server.refuse(index, .full, .full);
         return;
     }
+    if server.seat_tables(index) is .error(_) {
+        log.error("no memory for the tables of a seat", .{ index });
+        server.refuse(index, .full, .full);
+        return;
+    }
     let player := server.player_seat(index, hello.name, hello.tick);
     let welcome: message.Welcome = .{
         player,
@@ -627,6 +685,25 @@ const Server.hello_take := fn(server: *mut Server($E, $Input, $Event, $C), index
     }
     let name := server.seats[index].name;
     server.everyone_send(.joined, &(player, name.view()), .some(index));
+};
+
+/// Takes the marks and the base of a seat the first time a player sits there. They stay with the seat, whoever sits
+/// there next.
+const Server.seat_tables := fn(
+    server: *mut Server($E, $Input, $Event, $C),
+    index: u64,
+) -> Result(void, arena.OutOfMemory) {
+    let seat := &mut server.seats[index];
+    if seat.marks.count > 0 {
+        return .value(.{});
+    }
+    let rows := u64.(server.options.entities_max);
+    let marks := server.tables.push_uninitialized(u8, rows * FRAMES)!;
+    let base := frame.Frame.create(&mut server.tables, E, rows)!;
+    let base_marks := server.tables.push_uninitialized(u8, rows)!;
+    seat.marks = marks;
+    seat.base = base;
+    seat.base_marks = base_marks;
 };
 
 const Server.player_seat := fn(
@@ -854,22 +931,69 @@ pub const Server.publish := fn(server: *mut Server($E, $Input, $Event, $C), kept
         let number := server.number;
         let last: ?*frame.Frame = if number > 0 { .some(&server.frames[(number - 1) % FRAMES]) } else { .none };
         let now := &mut server.frames[number % FRAMES];
-        let left_out := now.capture(kept, server.options.query, last, number, server.tick);
+        let left_out := now.capture(kept, server.options.query, last, server.positions, number, server.tick);
         server.number += 1;
         if left_out > 0 {
             context.live.add(server.object, LEFT_OUT, left_out);
             context.live.failed(server.object, "more entities than `entities_max`");
         }
-        for index in 0 .. LOCAL {
-            if server.seats[index].player is .some(_) {
-                server.snapshot_send(kept, index, number);
-            }
+        if let .some(grid) := &mut server.grid {
+            grid.fill(server.positions[0 .. now.count]);
         }
+        server.snapshots_plan(kept, number);
+        server.snapshots_encode();
+        server.snapshots_send(number);
     }
     server.carrier.flush();
 };
 
-const Server.snapshot_send := fn(
+const Server.snapshots_plan := fn(server: *mut Server($E, $Input, $Event, $C), kept: *world.World(E), number: u64) {
+    for index in 0 .. LOCAL {
+        if server.seats[index].player is .some(_) {
+            server.snapshot_plan(kept, index, number);
+        }
+    }
+};
+
+/// Encodes the planned snapshots of all seats side by side: each reads the shared frames and writes its own seat's
+/// room and account, so the bytes do not depend on which thread runs which seat.
+const Server.snapshots_encode := fn(server: *mut Server($E, $Input, $Event, $C)) {
+    let mark := context.temporary.scope_begin();
+    defer context.temporary.scope_end(mark);
+    let mut planned: list.Fixed(u64, LOCAL) = .{};
+    for index in 0 .. LOCAL {
+        if server.seats[index].outgoing is .some(_) {
+            _ = planned.push(index);
+        }
+    }
+    let planned_view: Slice(*u64) = planned.view();
+    let run := iter.parallel_fold_into(
+        planned_view,
+        fn[server](_: *mut types.Sum(u64), index: *u64) { server.snapshot_encode(*index); },
+        context.temporary,
+        .{ name = "replicate snapshots", grain = 2 },
+    );
+    // A seat that no worker reached is encoded by `snapshot_send`, one after another.
+    if let .error(failure) := run {
+        log.warn("snapshots could not be encoded side by side", .{ why = f"{failure:?}" });
+    }
+};
+
+const Server.snapshots_send := fn(server: *mut Server($E, $Input, $Event, $C), number: u64) {
+    for index in 0 .. LOCAL {
+        let .some(outgoing) := server.seats[index].outgoing else {
+            continue;
+        };
+        if not outgoing.is_encoded {
+            server.snapshot_encode(index);
+        }
+        server.snapshot_send(index, number);
+    }
+};
+
+/// Decides whether a player is sent a snapshot now, and from which one it goes. A player whose snapshot is held for
+/// one on its way, whose bytes are used up or who has no connection is marked for nothing.
+const Server.snapshot_plan := fn(
     server: *mut Server($E, $Input, $Event, $C),
     kept: *world.World(E),
     index: u64,
@@ -878,7 +1002,7 @@ const Server.snapshot_send := fn(
     let seat := &mut server.seats[index];
     let place := number % FRAMES;
     seat.sent[place] = 0;
-    server.interest_mark(kept, index, number);
+    seat.outgoing = .none;
     let seconds := server.options.tick_length.seconds() * f64.(server.options.interval);
     let is_affordable := seat.can_afford(server.options.bytes_per_second, seconds);
     // The base arrives for certain. What went beside it would stand on something older, as large and less likely there.
@@ -893,9 +1017,10 @@ const Server.snapshot_send := fn(
         context.live.add(server.object, SKIPPED);
         return;
     }
-    let .some(peer) := seat.peer else {
+    if seat.peer is .none {
         return;
-    };
+    }
+    server.interest_mark(kept, index, number);
     let mut from: ?frame.Seen = .none;
     for back in 0 .. FRAMES {
         if seat.acknowledged != 0 and seat.sent[back] == seat.acknowledged {
@@ -906,23 +1031,54 @@ const Server.snapshot_send := fn(
         from = .some(.{ frame = &seat.base, marks = seat.base_marks });
     }
     let to: frame.Seen = .{ frame = &server.frames[place], marks = server.marks_of(index, place) };
-    let mut out: wire.Writer = .{ bytes = server.out };
+    seat.outgoing = .some(.{ from, to, out = .{ bytes = server.snapshot_room(index) } });
+};
+
+const Server.snapshot_room := fn(server: *Server($E, $Input, $Event, $C), index: u64) -> Slice(*mut u8) {
+    return server.snapshots[index * transport.MESSAGE_BYTES_MAX .. (index + 1) * transport.MESSAGE_BYTES_MAX];
+};
+
+/// Writes the snapshot that was planned for a seat into the seat's own room.
+const Server.snapshot_encode := fn(server: *mut Server($E, $Input, $Event, $C), index: u64) {
+    let seat := &mut server.seats[index];
+    let .some(outgoing) := &mut seat.outgoing else {
+        return;
+    };
+    let out := &mut outgoing.out;
     out.byte(meta.enum_value(message.Kind.snapshot));
     out.unsigned(server.tick);
-    out.unsigned(if let .some(old) := &from { server.tick - old.frame.tick } else { 0 });
+    out.unsigned(if let .some(old) := &outgoing.from { server.tick - old.frame.tick } else { 0 });
     out.unsigned(seat.applied);
     // From 1, and 0 for an entity that is gone, though another may stand in its slot by now.
-    out.unsigned(if let .some(row) := row_of(to.frame, seat.entity) { u64.(to.frame.slots[row]) + 1 } else { 0 });
+    out.unsigned(
+        if let .some(row) := row_of(outgoing.to.frame, seat.entity) { u64.(outgoing.to.frame.slots[
+            row
+        ]) + 1 } else { 0 },
+    );
     if let .some(sums) := &mut seat.account {
-        frame.write(E, &mut out, from, to, sums);
+        frame.write(E, out, outgoing.from, outgoing.to, sums);
     }
-    let .some(bytes) := out.written() else {
-        log.error("a snapshot does not fit a message", .{ entities = to.frame.count, most = server.out.count });
+    outgoing.is_encoded = true;
+};
+
+const Server.snapshot_send := fn(server: *mut Server($E, $Input, $Event, $C), index: u64, number: u64) {
+    let seat := &mut server.seats[index];
+    let .some(outgoing) := seat.outgoing else {
+        return;
+    };
+    seat.outgoing = .none;
+    let .some(peer) := seat.peer else {
+        return;
+    };
+    let place := number % FRAMES;
+    let to := outgoing.to;
+    let .some(bytes) := outgoing.out.written() else {
+        log.error("a snapshot does not fit a message", .{ entities = to.frame.count, most = outgoing.out.bytes.count });
         context.live.failed(server.object, "a snapshot larger than a message");
         return;
     };
     // A whole one goes reliably however small it is, since without it the player has no world.
-    let is_certain := from is .none or server.is_loss_likely(peer, bytes.count);
+    let is_certain := outgoing.from is .none or server.is_loss_likely(peer, bytes.count);
     let channel: transport.Channel = if is_certain { .reliable } else { .unreliable };
     if server.carrier.send(peer, channel, bytes) is .error(_) {
         return;
@@ -967,45 +1123,141 @@ const Server.marks_of := fn(server: *Server($E, $Input, $Event, $C), index: u64,
     return server.seats[index].marks[place * rows .. (place + 1) * rows];
 };
 
-/// Marks which rows of the newest frame a player is told of, and as what they stand to each.
+/// Who looks, and from where, for the rows of one snapshot.
+const Looker := struct(E: type) {
+    viewer: Viewer(E);
+    /// The row of the viewer's own entity.
+    own: ?u64;
+    team: s64;
+    centre: ?f32x3;
+};
+
+const Server.looker_of := fn(
+    server: *Server($E, $Input, $Event, $C),
+    kept: *world.World(E),
+    index: u64,
+    now: *frame.Frame,
+) -> Looker(E) {
+    let seat := &server.seats[index];
+    let viewer := viewer_of(seat);
+    let own := row_of(now, seat.entity);
+    let team := if let .some(row) := own { now.teams[row] } else { frame.NO_TEAM };
+    return .{ viewer, own, team, centre = viewer_centre(kept, &viewer) };
+};
+
+const Looker.relation_of := fn(looker: *Looker($E), now: *frame.Frame, row: u64) -> frame.Relation {
+    if looker.own == .some(row) or now.owners[row] == u32.(looker.viewer.player) {
+        return .owner;
+    }
+    if looker.team != frame.NO_TEAM and now.teams[row] == looker.team {
+        return .ally;
+    }
+    return .other;
+};
+
+/// Marks which rows of the newest frame a player is told of, and as what they stand to each. Only a player who is sent
+/// a snapshot is marked, and `why` marks the one row it is asked about for any other.
 const Server.interest_mark := fn(
     server: *mut Server($E, $Input, $Event, $C),
     kept: *world.World(E),
     index: u64,
     number: u64,
 ) {
-    let seat := &server.seats[index];
     let now := &server.frames[number % FRAMES];
-    let marks := server.marks_of(index, number % FRAMES);
-    let before := &server.frames[(number + FRAMES - 1) % FRAMES];
-    let marks_before := server.marks_of(index, (number + FRAMES - 1) % FRAMES);
-    let viewer := viewer_of(seat);
-    let own := row_of(now, seat.entity);
-    let team := if let .some(row) := own { now.teams[row] } else { frame.NO_TEAM };
-    let centre := viewer_centre(kept, &viewer);
-    let mut old: u64 = 0;
-    for row in 0 .. now.count {
-        let slot := now.slots[row];
-        // Right after joining there is no snapshot before, and its marks are another player's.
-        let mut was_sent := false;
-        if number > 0 and seat.sent[(number + FRAMES - 1) % FRAMES] != 0 {
-            while old < before.count and before.slots[old] < slot limit iterations before.count {
-                old += 1;
-            }
-            was_sent = old < before.count and before.slots[old] == slot
-                and before.generations[old] == now.generations[row] and marks_before[old] != 0;
-        }
-        let relation: frame.Relation = if own == .some(row) or now.owners[row] == u32.(viewer.player) {
-            .owner
-        } else if team != frame.NO_TEAM and now.teams[row] == team {
-            .ally
-        } else {
-            .other
-        };
-        let entity: handle.Handle(E) = .{ slot, generation = now.generations[row] };
-        let is_told := relation == .owner or server.is_of_interest(kept, &viewer, centre, entity, was_sent);
-        marks[row] = if is_told { frame.mark_of(relation) } else { 0 };
+    let room := server.marks_of(index, number % FRAMES);
+    let marks := room[0 .. now.count];
+    memory.fill(marks, 0);
+    let looker := server.looker_of(kept, index, now);
+    if let .near(near) := server.options.interest {
+        server.interest_near_mark(&looker, near, index, number);
+        return;
     }
+    for row in 0 .. now.count {
+        marks[row] = server.row_mark(kept, &looker, index, number, row);
+    }
+};
+
+/// What a player is told of by distance: their own rows, and of the rows in the cells around where they look, those
+/// that are near enough. A row far from them is not looked at.
+const Server.interest_near_mark := fn(
+    server: *Server($E, $Input, $Event, $C),
+    looker: *Looker(E),
+    near: Near,
+    index: u64,
+    number: u64,
+) {
+    let now := &server.frames[number % FRAMES];
+    let room := server.marks_of(index, number % FRAMES);
+    let marks := room[0 .. now.count];
+    for row in 0 .. now.count {
+        let relation := looker.relation_of(now, row);
+        if relation == .owner {
+            marks[row] = frame.mark_of(relation);
+        }
+    }
+    let .some(centre) := looker.centre else {
+        return;
+    };
+    let .some(grid) := &server.grid else {
+        unreachable("an interest of near has a grid");
+    };
+    let cell := grid.cell_of(centre);
+    let mut visited: u32[GRID_CELLS_AROUND] = .{};
+    let mut visited_count: u64 = 0;
+    for step in 0 .. GRID_CELLS_AROUND {
+        let bucket := grid.bucket_of(
+            cell.x + convert.truncate(s32, step / 9) - 1,
+            cell.y + convert.truncate(s32, step / 3 % 3) - 1,
+            cell.z + convert.truncate(s32, step % 3) - 1,
+        );
+        // Cells that share a bucket are looked at once.
+        if visited[0 .. visited_count] |> iter.any(fn[bucket](seen) *seen == bucket) {
+            continue;
+        }
+        visited[visited_count] = bucket;
+        visited_count += 1;
+        for place in u64.(grid.starts[u64.(bucket)]) .. u64.(grid.starts[u64.(bucket) + 1]) {
+            let row := u64.(grid.rows[place]);
+            if marks[row] != 0 {
+                continue;
+            }
+            let was_sent := server.row_was_sent(index, number, row);
+            if near_reaches(near, server.positions[row] - centre, was_sent) {
+                marks[row] = frame.mark_of(looker.relation_of(now, row));
+            }
+        }
+    }
+};
+
+/// The mark of one row: 0 for a row the player is not told of.
+const Server.row_mark := fn(
+    server: *Server($E, $Input, $Event, $C),
+    kept: *world.World(E),
+    looker: *Looker(E),
+    index: u64,
+    number: u64,
+    row: u64,
+) -> u8 {
+    let now := &server.frames[number % FRAMES];
+    let relation := looker.relation_of(now, row);
+    if relation == .owner or server.is_of_interest(kept, looker, index, number, row) {
+        return frame.mark_of(relation);
+    }
+    return 0;
+};
+
+/// Whether the row of a snapshot was in the last snapshot sent to the player, and so is let go of a little further out.
+const Server.row_was_sent := fn(server: *Server($E, $Input, $Event, $C), index: u64, number: u64, row: u64) -> b8 {
+    let place := (number + FRAMES - 1) % FRAMES;
+    // Right after joining there is no snapshot before, and its marks are another player's.
+    if number == 0 or server.seats[index].sent[place] == 0 {
+        return false;
+    }
+    let now := &server.frames[number % FRAMES];
+    let .some(old) := server.frames[place].row_of(now.slots[row], now.generations[row]) else {
+        return false;
+    };
+    return server.marks_of(index, place)[old] != 0;
 };
 
 const viewer_of := fn(seat: *Seat($E, $Input)) -> Viewer(E) {
@@ -1025,24 +1277,126 @@ const viewer_centre := fn(kept: *world.World($E), viewer: *Viewer(E)) -> ?f32x3 
 const Server.is_of_interest := fn(
     server: *Server($E, $Input, $Event, $C),
     kept: *world.World(E),
-    viewer: *Viewer(E),
-    centre: ?f32x3,
-    entity: handle.Handle(E),
-    was_sent: b8,
+    looker: *Looker(E),
+    index: u64,
+    number: u64,
+    row: u64,
 ) -> b8 {
     return switch server.options.interest {
         case .everything { true }
         case .near(near) {
-            if let .some(from) := centre and let .some(row) := kept.find(entity) {
-                let reach := near.radius * (if was_sent { 1.0 + near.band } else { 1.0 });
-                let way := row.transform().position - from;
-                math.dot(way, way) <= reach * reach
+            if let .some(from) := looker.centre {
+                near_reaches(near, server.positions[row] - from, server.row_was_sent(index, number, row))
             } else {
                 false
             }
         }
-        case .custom(rule) { rule(kept, viewer, entity, was_sent) }
+        case .custom(rule) {
+            let now := &server.frames[number % FRAMES];
+            let entity: handle.Handle(E) = .{ slot = now.slots[row], generation = now.generations[row] };
+            rule(kept, &looker.viewer, entity, server.row_was_sent(index, number, row))
+        }
     };
+};
+
+/// Whether a row `way` from where a player looks is near enough: a row that was sent is let go of only further out.
+const near_reaches := fn(near: Near, way: f32x3, was_sent: b8) -> b8 {
+    let reach := if was_sent { near.radius * (1.0 + near.band) } else { near.radius };
+    return math.dot(way, way) <= reach * reach;
+};
+
+/// The cells around a point that a viewer's reach touches: 3 along each of 3 axes.
+const GRID_CELLS_AROUND: u64 = 27;
+/// A row without a position to test is in no bucket.
+const GRID_NO_BUCKET: u32 = 4294967295;
+/// Cell numbers stay well inside an `s32`, so a cell next to one never wraps. A row further out than this shares the last
+/// cell, which the exact test over its position settles.
+const GRID_CELL_MAX: s32 = 1073741824;
+const GRID_EDGE_MIN: f32 = 1.0 / 1024.0;
+
+/// The rows of one frame by the cell of space they stand in, built once a snapshot for all the players. A cell is a
+/// bucket of a table, and another cell may share it, which the test over the exact distance settles.
+const Grid := struct {
+    /// The furthest a player is told of, so that what is within reach lies in the cell of the viewer and the 26 around.
+    edge: f32;
+    /// The buckets are a power of two, and this is one less.
+    mask: u64;
+    /// Where the rows of each bucket begin in `rows`, and one more for where the last ends.
+    starts: Slice(*mut u32);
+    rows: Slice(*mut u32);
+    /// The bucket of each row, `GRID_NO_BUCKET` for one without a finite position.
+    buckets: Slice(*mut u32);
+};
+
+const Cell := struct {
+    x: s32;
+    y: s32;
+    z: s32;
+};
+
+const Grid.create := fn(into: *mut arena.Arena, rows: u64, near: Near) -> Result(Grid, arena.OutOfMemory) {
+    let mut buckets: u64 = 1;
+    while buckets < rows limit iterations 64 {
+        buckets *= 2;
+    }
+    let reach := math.max(near.radius, near.radius * (1.0 + near.band));
+    return .value(
+        .{
+            edge = math.max(reach, GRID_EDGE_MIN),
+            mask = buckets - 1,
+            starts = into.push_uninitialized(u32, buckets + 1)!,
+            rows = into.push_uninitialized(u32, rows)!,
+            buckets = into.push_uninitialized(u32, rows)!,
+        },
+    );
+};
+
+/// Sorts the rows into their buckets by counting: one pass to count, one to place.
+const Grid.fill := fn(grid: *mut Grid, positions: Slice(*f32x3)) {
+    memory.fill(grid.starts, 0);
+    for row in 0 .. positions.count {
+        if not math.is_finite(positions[row]) {
+            grid.buckets[row] = GRID_NO_BUCKET;
+            continue;
+        }
+        let cell := grid.cell_of(positions[row]);
+        let bucket := grid.bucket_of(cell.x, cell.y, cell.z);
+        grid.buckets[row] = bucket;
+        grid.starts[u64.(bucket)] += 1;
+    }
+    let buckets_count := grid.starts.count - 1;
+    for bucket in 1 .. buckets_count {
+        grid.starts[bucket] += grid.starts[bucket - 1];
+    }
+    grid.starts[buckets_count] = grid.starts[buckets_count - 1];
+    // From the last row back, so that each bucket ends up holding its rows in the order of the frame.
+    for offset in 0 .. positions.count {
+        let row := positions.count - 1 - offset;
+        let bucket := grid.buckets[row];
+        if bucket == GRID_NO_BUCKET {
+            continue;
+        }
+        grid.starts[u64.(bucket)] -= 1;
+        grid.rows[u64.(grid.starts[u64.(bucket)])] = convert.truncate(u32, row);
+    }
+};
+
+const Grid.cell_of := fn(grid: *Grid, position: f32x3) -> Cell {
+    return .{
+        x = grid.cell_coordinate(position.x),
+        y = grid.cell_coordinate(position.y),
+        z = grid.cell_coordinate(position.z),
+    };
+};
+
+const Grid.cell_coordinate := fn(grid: *Grid, value: f32) -> s32 {
+    return math.clamp(convert.saturate(s32, math.floor(value / grid.edge)), -GRID_CELL_MAX ..= GRID_CELL_MAX);
+};
+
+const Grid.bucket_of := fn(grid: *Grid, x: s32, y: s32, z: s32) -> u32 {
+    let mixed := (u64.(convert.truncate(u32, x)) * 73856093) ^ (u64.(convert.truncate(u32, y)) * 19349663)
+        ^ (u64.(convert.truncate(u32, z)) * 83492791);
+    return convert.truncate(u32, mixed & grid.mask);
 };
 
 // EVENTS
@@ -1261,7 +1615,13 @@ pub const Server.why := fn(
             let is_named := kept.contains(entity) and kept.matches(entity.slot, &server.options.query);
             return if is_named and now.count == now.slots.count { .no_room } else { .not_replicated };
         };
-        let mark := server.marks_of(index, place)[row];
+        let mark := if seat.sent[place] != 0 {
+            server.marks_of(index, place)[row]
+        } else {
+            // This snapshot was not made for the player, so no one marked it: the row is marked now, for the question.
+            let looker := server.looker_of(kept, index, now);
+            server.row_mark(kept, &looker, index, server.number - 1, row)
+        };
         if mark == 0 {
             return .not_of_interest;
         }

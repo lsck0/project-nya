@@ -7,7 +7,7 @@
 //! ```
 scope place;
 
-const .{ arena, error, io, math, meta, text } := scope "std";
+const .{ arena, convert, error, io, math, meta, text } := scope "std";
 const .{ Ground, RouteRefusal } := scope "engine/nav/ground";
 
 /// The corners of a route a walker keeps. A longer one is cut there and planned again from its end.
@@ -116,6 +116,35 @@ pub const Places.lane := fn(places: *Places, name: String) -> ?*Lane {
     return .none;
 };
 
+/// `place`, found where `hint` says it stood last time by one comparison of names, and by a scan only when the map
+/// changed since, which sets the hint again. A map gives each name once, as `checked` asks, so both find the same one.
+const Places.place_hinted := fn(places: *Places, name: String, hint: *mut u32) -> ?*Place {
+    if *hint < places.places.count and places.places[*hint].name == name {
+        return .some(&places.places[*hint]);
+    }
+    for index in 0 .. places.places.count {
+        if places.places[index].name == name {
+            *hint = convert.exact(u32, index);
+            return .some(&places.places[index]);
+        }
+    }
+    return .none;
+};
+
+/// As `place_hinted`, for a lane.
+const Places.lane_hinted := fn(places: *Places, name: String, hint: *mut u32) -> ?*Lane {
+    if *hint < places.lanes.count and places.lanes[*hint].name == name {
+        return .some(&places.lanes[*hint]);
+    }
+    for index in 0 .. places.lanes.count {
+        if places.lanes[index].name == name {
+            *hint = convert.exact(u32, index);
+            return .some(&places.lanes[index]);
+        }
+    }
+    return .none;
+};
+
 const Lane.is_finite := fn(lane: *Lane) -> b8 {
     for point in lane.points {
         if not math.is_finite(*point) {
@@ -144,7 +173,12 @@ pub const Lane.length := fn(lane: *Lane) -> f32 {
 
 /// The point `distance` along the lane, held at its ends when it is open and around again when it is closed.
 pub const Lane.at := fn(lane: *Lane, distance: f32) -> f32x3 {
-    let mut left := lane.held(distance, lane.length());
+    return lane.point_at(distance, lane.length());
+};
+
+/// As `at`, for a caller that has the lane's `length` already.
+const Lane.point_at := fn(lane: *Lane, distance: f32, length: f32) -> f32x3 {
+    let mut left := lane.held(distance, length);
     for leg in 0 .. lane.legs_count() {
         let start := lane.points[leg];
         let end := lane.leg_end(leg);
@@ -261,6 +295,8 @@ pub const ErrandRoute := struct {
     is_cut: b8 = false;
     /// Why the errand is stuck.
     refusal: ?RouteRefusal = .none;
+    /// Where its goal's place or lane stood in the map last time, so the tick finds it by one comparison of names.
+    name_index: u32 = 0;
 } requires corners_count <= ROUTE_CORNERS_MAX;
 
 /// What a document holds of a route, so none that is damaged ever leads a walker.
@@ -302,7 +338,7 @@ pub const Errand.tick := fn(
             if errand.state == .arrived {
                 return still;
             }
-            let .some(place) := places.place(name) else {
+            let .some(place) := places.place_hinted(name, &mut route.name_index) else {
                 return if errand.stop() { .error(.unknown_place(name)) } else { .value(still) };
             };
             return errand.go_to(route, place, ground, position);
@@ -311,14 +347,14 @@ pub const Errand.tick := fn(
             if errand.state == .arrived {
                 return still;
             }
-            let .some(lane) := places.lane(name) else {
+            let .some(lane) := places.lane_hinted(name, &mut route.name_index) else {
                 return if errand.stop() { .error(.unknown_lane(name)) } else { .value(still) };
             };
             errand.state = .moving;
             return errand.follow(lane, position);
         }
         case .stay_in(name) {
-            let .some(place) := places.place(name) else {
+            let .some(place) := places.place_hinted(name, &mut route.name_index) else {
                 return if errand.stop() { .error(.unknown_place(name)) } else { .value(still) };
             };
             return errand.stay_in(place, position);
@@ -372,13 +408,15 @@ const Errand.go_to := fn(
 };
 
 /// Whether it still is what planning it again would give, for a walker on its way. A walker without ground may have
-/// been carried to some, and memory may be free again, so those two refusals never last.
+/// been carried to some, and memory may be free again, so those two refusals never last. A change of the ground makes
+/// it plan again only while the ground has plans left for the tick, `GroundOptions.plans_per_tick`.
 const ErrandRoute.holds_for := fn(route: *ErrandRoute, ground: ?*mut Ground, goal: f32x3) -> b8 {
     if not route.is_planned or math.distance(route.goal, goal) > 0 {
         return false;
     }
     if let .some(land) := ground and route.revision != land.grid.revision {
-        return false;
+        // Over the tick's budget of plans, it keeps its way one more tick and asks again.
+        return not land.plan_take();
     }
     let .some(refusal) := route.refusal else {
         return true;
@@ -391,7 +429,8 @@ const ErrandRoute.holds_for := fn(route: *ErrandRoute, ground: ?*mut Ground, goa
 };
 
 const ErrandRoute.plan := fn(route: *mut ErrandRoute, ground: ?*mut Ground, from: f32x3, to: f32x3, near: f32) {
-    *route = .{ next = 1, is_planned = true, goal = to };
+    let name_index := route.name_index;
+    *route = .{ next = 1, is_planned = true, goal = to, name_index };
     let .some(land) := ground else {
         let straight: f32x3[2] = .{ from, to };
         corners_keep(route, straight[..]);
@@ -430,12 +469,12 @@ const Errand.follow := fn(errand: *mut Errand, lane: *Lane, position: f32x3) -> 
     errand.progress = math.max(errand.progress, lane.nearest(position, errand.progress, ahead));
     let aim := errand.progress + LOOKAHEAD;
     let is_last := not lane.is_closed and aim >= length;
-    if is_last and math.length(across(lane.at(length) - position)) <= errand.near {
+    if is_last and math.length(across(lane.point_at(length, length) - position)) <= errand.near {
         errand.progress = length;
         errand.state = .arrived;
         return .{ 0.0, 0.0, 0.0 };
     }
-    return errand.toward(position, lane.at(aim), is_last);
+    return errand.toward(position, lane.point_at(aim, length), is_last);
 };
 
 const Errand.stay_in := fn(errand: *mut Errand, place: *Place, position: f32x3) -> f32x3 {

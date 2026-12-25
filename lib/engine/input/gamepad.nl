@@ -1,6 +1,7 @@
 //! A gamepad's state and what its buttons are called. `engine/input` holds the pads and passes all of this on.
 scope gamepad;
 
+const bits := scope "std/bits";
 const convert := scope "std/convert";
 const math := scope "std/math";
 const meta := scope "std/meta";
@@ -127,6 +128,19 @@ pub const Edges := struct(COUNT: u64) {
     pressed: b8[COUNT] = .{};
     released: b8[COUNT] = .{};
     changes: Changes[COUNT] = .{};
+    /// Bit `index` is set unless its entry rests: not down, no edge and no change waiting. A pass over the table goes
+    /// over the entries that are set alone, for a tick has a few keys that are down or changed among hundreds.
+    touched: u64[(COUNT + 63) / 64] = .{};
+};
+
+const WORD_BITS: u64 = 64;
+
+const Edges.touched_set := fn(edges: *mut Edges($COUNT), index: u64) {
+    edges.touched[index / WORD_BITS] |= u64.(1) << (index % WORD_BITS);
+};
+
+const Edges.touched_clear := fn(edges: *mut Edges($COUNT), index: u64) {
+    edges.touched[index / WORD_BITS] &= ~(u64.(1) << (index % WORD_BITS));
 };
 
 /// A repeat of what is held already is no new press.
@@ -134,6 +148,7 @@ pub const Edges.press := fn(edges: *mut Edges($COUNT), index: u64) {
     if not edges.down[index] {
         edges.pressed[index] = true;
         edges.changes[index].presses = math.add_saturate(edges.changes[index].presses, 1);
+        edges.touched_set(index);
     }
     edges.down[index] = true;
 };
@@ -142,40 +157,70 @@ pub const Edges.release := fn(edges: *mut Edges($COUNT), index: u64) {
     if edges.down[index] {
         edges.released[index] = true;
         edges.changes[index].releases = math.add_saturate(edges.changes[index].releases, 1);
+        edges.touched_set(index);
     }
     edges.down[index] = false;
 };
 
 pub const Edges.roll := fn(edges: *mut Edges($COUNT)) {
-    edges.pressed = .{};
-    edges.released = .{};
-    edges.changes = .{};
+    for word in 0 .. edges.touched.count {
+        let mut pending := edges.touched[word];
+        while pending != 0 limit iterations WORD_BITS {
+            let index := word * WORD_BITS + bits.trailing_zeros(pending);
+            pending &= pending - 1;
+            edges.pressed[index] = false;
+            edges.released[index] = false;
+            edges.changes[index] = .{};
+            if not edges.down[index] {
+                edges.touched_clear(index);
+            }
+        }
+    }
 };
 
-/// Adds a tick's edges, `now`, to the game's, and answers how many presses were dropped.
+/// Adds a tick's edges, `now`, to the game's, and answers how many presses were dropped. An entry at rest in both has
+/// nothing to add.
 pub const Edges.add := fn(edges: *mut Edges($COUNT), now: *Edges(COUNT), is_still: b8) -> u64 {
     let mut dropped: u64 = 0;
-    for index in 0 .. COUNT {
-        let told := &now.changes[index];
-        dropped += edges.changes[index].add(told.presses, told.releases, now.down[index], is_still);
-        edges.show(index);
+    for word in 0 .. edges.touched.count {
+        let mut pending := edges.touched[word] | now.touched[word];
+        while pending != 0 limit iterations WORD_BITS {
+            let index := word * WORD_BITS + bits.trailing_zeros(pending);
+            pending &= pending - 1;
+            let told := &now.changes[index];
+            dropped += edges.changes[index].add(told.presses, told.releases, now.down[index], is_still);
+            edges.show(index);
+        }
     }
     return dropped;
 };
 
 /// Goes on to the next step of the game.
 pub const Edges.step := fn(edges: *mut Edges($COUNT)) {
-    for index in 0 .. COUNT {
-        edges.changes[index].step();
-        edges.show(index);
+    for word in 0 .. edges.touched.count {
+        let mut pending := edges.touched[word];
+        while pending != 0 limit iterations WORD_BITS {
+            let index := word * WORD_BITS + bits.trailing_zeros(pending);
+            pending &= pending - 1;
+            edges.changes[index].step();
+            edges.show(index);
+        }
     }
 };
 
+/// Writes what the changes of the entry say, and whether the entry rests now.
 const Edges.show := fn(edges: *mut Edges($COUNT), index: u64) {
     let changes := &edges.changes[index];
     edges.pressed[index] = changes.presses > 0;
     edges.released[index] = changes.releases > 0;
     edges.down[index] = changes.is_held();
+    let is_resting := not edges.down[index] and changes.presses == 0 and changes.releases == 0 and not changes.is_down
+        and not changes.was_down;
+    if is_resting {
+        edges.touched_clear(index);
+    } else {
+        edges.touched_set(index);
+    }
 };
 
 pub const Gamepad.create := fn(id: GamepadId, information: *GamepadInformation) -> Gamepad {

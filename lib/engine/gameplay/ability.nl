@@ -194,7 +194,8 @@ pub const Cast := struct(Ability: type, Resource: type, Status: type, Damage: ty
     share: f32;
     /// Its direction of length one, its point within range.
     aim: Aim;
-    definition: Definition(Resource, Status, Damage);
+    /// In the table of definitions, which an edit under a running game changes in its place.
+    definition: *Definition(Resource, Status, Damage);
 };
 
 pub const Abilities.add := fn(
@@ -283,7 +284,7 @@ pub const Abilities.begin := fn(
                 state = if is_instant { .completed } else { .casting },
                 share = if is_instant { 1.0 } else { 0.0 },
                 aim = placed,
-                definition = *definition,
+                definition,
             },
         );
     }
@@ -330,7 +331,7 @@ requires delta_s >= 0.0 and math.is_finite(delta_s)
             state,
             share = if is_whole { 1.0 } else { math.min(1.0, elapsed_s / definition.cast_s) },
             aim = casting.aim,
-            definition = *definition,
+            definition,
         },
     );
 };

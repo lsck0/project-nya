@@ -286,6 +286,18 @@ const Dialogue.find := fn(dialogue: *Dialogue($T, $Speaker), id: String) -> ?u64
     return .none;
 };
 
+/// `find`, asking the node at `near` and the one after it first: a node mostly leads to the one that follows it, and a
+/// talk stands where it stood, so a step costs a compare or two and not a scan.
+const Dialogue.find_near := fn(dialogue: *Dialogue($T, $Speaker), id: String, near: u64) -> ?u64 {
+    let first := math.min(near, dialogue.nodes.count);
+    for index in first .. math.min(first + 2, dialogue.nodes.count) {
+        if dialogue.nodes[index].id == id {
+            return .some(index);
+        }
+    }
+    return dialogue.find(id);
+};
+
 /// Whether a conversation can stand on it.
 const Node.waits := fn(node: *Node($T, $Speaker)) -> b8 {
     return node.kind is .line(_) or node.kind is .choice(_) or node.kind is .end;
@@ -350,6 +362,9 @@ const NODE: u64 = 1;
 /// One conversation, plain values. Save `at`; the counts are this run's.
 pub const Talk := struct {
     at: TalkPlace = .{};
+    /// Where `at.node` stood among the dialogue's nodes when the talk came there. Only a hint: it is asked first, and a
+    /// dialogue edited since is searched for the node as before.
+    node_index: u32 = 0;
     /// How many nodes it stood on.
     stops: u32 = 0;
     picks: u32 = 0;
@@ -408,16 +423,18 @@ pub const TalkError.format := fn(
 pub const Dialogue.begin := fn(dialogue: *Dialogue($T, $Speaker), tale: *mut T) -> Talk {
     @trace("dialogue.begin") {
         let mut talk: Talk = .{};
-        dialogue.stand(&mut talk, tale, dialogue.run(tale, dialogue.start));
+        dialogue.stand(&mut talk, tale, dialogue.run(tale, dialogue.start, 0));
         return talk;
     }
 };
 
-const Dialogue.stand := fn(dialogue: *Dialogue($T, $Speaker), talk: *mut Talk, tale: *T, at: TalkPlace) {
-    log.debug("a talk went on", .{ dialogue = dialogue.name, from = talk.at.node, to = at.node });
-    talk.at = at;
+const Dialogue.stand := fn(dialogue: *Dialogue($T, $Speaker), talk: *mut Talk, tale: *T, landing: Landing) {
+    log.debug("a talk went on", .{ dialogue = dialogue.name, from = talk.at.node, to = landing.at.node });
+    talk.at = landing.at;
+    talk.node_index = landing.index;
     talk.stops = math.add_saturate(talk.stops, 1);
-    talk.is_stuck = if let .value(node) := dialogue.stop(&at) and let .choice(choice) := node.kind {
+    // The landing is on a node that waits, so it is a choice or it is not.
+    talk.is_stuck = if let .choice(choice) := dialogue.nodes[landing.index].kind {
         choice.timeout is .none and not any_shown(&choice, tale)
     } else {
         false
@@ -425,7 +442,7 @@ const Dialogue.stand := fn(dialogue: *Dialogue($T, $Speaker), talk: *mut Talk, t
     if talk.is_stuck {
         log.warn(
             "a talk stands on a choice none of whose options shows",
-            .{ dialogue = dialogue.name, node = at.node },
+            .{ dialogue = dialogue.name, node = landing.at.node },
         );
     }
 };
@@ -466,17 +483,27 @@ const Talk.refuse := fn(talk: *mut Talk, failure: TalkError) -> TalkError {
     return failure;
 };
 
+/// Where a step ended: the node that waits, by its place and by its index among the dialogue's nodes.
+const Landing := struct {
+    at: TalkPlace;
+    index: u32;
+};
+
 /// Goes from `id` on over changes, branches and jumps to the next node that waits. `checked` saw that there is one.
-const Dialogue.run := fn(dialogue: *Dialogue($T, $Speaker), tale: *mut T, id: String) -> TalkPlace {
+/// `near` is where the node `id` is likely to stand, see `find_near`.
+const Dialogue.run := fn(dialogue: *Dialogue($T, $Speaker), tale: *mut T, id: String, near: u64) -> Landing {
     let mut at := id;
+    let mut hint := near;
     loop limit iterations NODES_MAX + 1 {
-        let .some(index) := dialogue.find(at) else {
+        let .some(index) := dialogue.find_near(at, hint) else {
             // `checked` found every target.
             unreachable;
         };
+        hint = index;
         switch dialogue.nodes[index].kind {
             case .line(_), .choice(_), .end {
-                return .{ dialogue = dialogue.name, node = at };
+                let node := dialogue.nodes[index].id;
+                return .{ at = .{ dialogue = dialogue.name, node }, index = convert.exact(u32, index) };
             }
             case .change(change) {
                 for one in change.changes {
@@ -492,16 +519,29 @@ const Dialogue.run := fn(dialogue: *Dialogue($T, $Speaker), tale: *mut T, id: St
 
 /// The node the talk stands on.
 pub const Dialogue.node := fn(dialogue: *Dialogue($T, $Speaker), talk: *Talk) -> Result(*Node(T, Speaker), TalkError) {
-    return dialogue.stop(&talk.at);
+    return dialogue.stop(&talk.at, u64.(talk.node_index));
 };
 
-const Dialogue.stop := fn(dialogue: *Dialogue($T, $Speaker), at: *TalkPlace) -> Result(*Node(T, Speaker), TalkError) {
+const Dialogue.stop := fn(
+    dialogue: *Dialogue($T, $Speaker),
+    at: *TalkPlace,
+    near: u64,
+) -> Result(*Node(T, Speaker), TalkError) {
+    let index := dialogue.stop_index(at, near)!;
+    return .value(&dialogue.nodes[index]);
+};
+
+/// The index of the node a place stands on, which has to wait. `near` is where it stood, see `find_near`.
+const Dialogue.stop_index := fn(
+    dialogue: *Dialogue($T, $Speaker),
+    at: *TalkPlace,
+    near: u64,
+) -> Result(u64, TalkError) {
     if at.dialogue != dialogue.name {
         return .error(.other_dialogue(at.dialogue));
     }
-    let index := dialogue.find(at.node).or_error(.node_gone(at.node))!;
-    let node := &dialogue.nodes[index];
-    return if node.waits() { .value(node) } else { .error(.node_passes(at.node)) };
+    let index := dialogue.find_near(at.node, near).or_error(.node_gone(at.node))!;
+    return if dialogue.nodes[index].waits() { .value(index) } else { .error(.node_passes(at.node)) };
 };
 
 pub const Dialogue.is_over := fn(dialogue: *Dialogue($T, $Speaker), talk: *Talk) -> Result(b8, TalkError) {
@@ -515,8 +555,8 @@ pub const Dialogue.next := fn(
     tale: *mut T,
 ) -> Result(void, TalkError) {
     @trace("dialogue.next") {
-        switch dialogue.line_take(&talk.at, tale) {
-            case .value(at) { dialogue.stand(talk, tale, at); }
+        switch dialogue.line_take(&talk.at, tale, u64.(talk.node_index)) {
+            case .value(landing) { dialogue.stand(talk, tale, landing); }
             case .error(failure) { return .error(talk.refuse(failure)); }
         }
     }
@@ -526,19 +566,22 @@ const Dialogue.line_take := fn(
     dialogue: *Dialogue($T, $Speaker),
     at: *TalkPlace,
     tale: *mut T,
-) -> Result(TalkPlace, TalkError) {
-    let .line(line) := dialogue.stop(at)!.kind else {
+    near: u64,
+) -> Result(Landing, TalkError) {
+    let index := dialogue.stop_index(at, near)!;
+    let .line(line) := dialogue.nodes[index].kind else {
         return .error(.not_a_line(at.node));
     };
-    return .value(dialogue.run(tale, line.next));
+    return .value(dialogue.run(tale, line.next, index));
 };
 
 /// A talk from a save, or from before the dialogue was reloaded, standing on this dialogue's own node again. The names
 /// it came with may go afterwards, but not those in an error, which are the save's own. The error says why nothing
 /// could be kept; `begin` starts over.
 pub const Dialogue.resume := fn(dialogue: *Dialogue($T, $Speaker), saved: *TalkPlace) -> Result(Talk, TalkError) {
-    switch dialogue.stop(saved) {
-        case .value(node) {
+    switch dialogue.stop_index(saved, 0) {
+        case .value(index) {
+            let node := &dialogue.nodes[index];
             // At its time or past it only a damaged save stands, or one from before the time was made shorter. Picked
             // at once, the player would never see the choice.
             let is_past := if let .choice(choice) := node.kind and let .some(timeout) := choice.timeout {
@@ -554,7 +597,13 @@ pub const Dialogue.resume := fn(dialogue: *Dialogue($T, $Speaker), saved: *TalkP
             }
             let seconds := if is_past { 0.0 } else { saved.seconds };
             log.info("a talk was kept", .{ dialogue = dialogue.name, node = node.id, seconds });
-            return .value(.{ at = .{ dialogue = dialogue.name, node = node.id, seconds }, stops = 1 });
+            return .value(
+                .{
+                    at = .{ dialogue = dialogue.name, node = node.id, seconds },
+                    node_index = convert.exact(u32, index),
+                    stops = 1,
+                },
+            );
         }
         case .error(failure) {
             log.warn("a talk was dropped", .{ dialogue = saved.dialogue, node = saved.node, why = failure });
@@ -571,11 +620,11 @@ pub const Dialogue.pick := fn(
     option: u32,
 ) -> Result(void, TalkError) {
     @trace("dialogue.pick") {
-        switch dialogue.option_take(&talk.at, tale, option) {
-            case .value(at) {
+        switch dialogue.option_take(&talk.at, tale, option, u64.(talk.node_index)) {
+            case .value(landing) {
                 log.debug("an option was picked", .{ dialogue = dialogue.name, node = talk.at.node, option });
                 talk.picks = math.add_saturate(talk.picks, 1);
-                dialogue.stand(talk, tale, at);
+                dialogue.stand(talk, tale, landing);
             }
             case .error(failure) { return .error(talk.refuse(failure)); }
         }
@@ -587,8 +636,10 @@ const Dialogue.option_take := fn(
     at: *TalkPlace,
     tale: *mut T,
     option: u32,
-) -> Result(TalkPlace, TalkError) {
-    let .choice(choice) := dialogue.stop(at)!.kind else {
+    near: u64,
+) -> Result(Landing, TalkError) {
+    let index := dialogue.stop_index(at, near)!;
+    let .choice(choice) := dialogue.nodes[index].kind else {
         return .error(.not_a_choice(at.node));
     };
     if option >= choice.options.count {
@@ -601,7 +652,7 @@ const Dialogue.option_take := fn(
     for change in picked.changes {
         tale.apply(change);
     }
-    return .value(dialogue.run(tale, picked.next));
+    return .value(dialogue.run(tale, picked.next, index));
 };
 
 /// Counts the time on a choice, and picks its default once it is up. The option picked, `.none` while there is time or
@@ -655,11 +706,13 @@ pub const Dialogue.offers := fn(
     let offers := memory.push_uninitialized(Offer(T), choice.options.count)!;
     for index in 0 .. offers.count {
         let option := &choice.options[index];
+        let reasons := explain(memory, &option.when, tale)!;
         offers[index] = .{
             option = convert.exact(u32, index),
             text = option.text,
-            is_shown = holds(&option.when, tale),
-            reasons = explain(memory, &option.when, tale)!,
+            // The first line is the whole condition, which `explain` answers as `holds` does.
+            is_shown = reasons[0].holds,
+            reasons,
         };
     }
     return .value(offers);
@@ -739,12 +792,50 @@ pub const Dialogue.findings := fn(
     $node_of: fn(state: *State) -> ?u32,
     $tale_of: fn(state: *State) -> *T,
 ) -> Result(TalkFindings, arena.OutOfMemory) {
+    return dialogue.findings_over(memory, visits, .{}, true, node_of, tale_of);
+};
+
+/// `findings` of only the visits at these places in `visits`, ascending, which a walk of many dialogues sorts out once
+/// for all of them, so that no dialogue goes through the visits of the others.
+pub const Dialogue.findings_among := fn(
+    dialogue: *Dialogue($T, $Speaker),
+    memory: *mut arena.Arena,
+    visits: Slice(*walks.Visit($State, $Move)),
+    among: Slice(*u32),
+    $node_of: fn(state: *State) -> ?u32,
+    $tale_of: fn(state: *State) -> *T,
+) -> Result(TalkFindings, arena.OutOfMemory) {
+    return dialogue.findings_over(memory, visits, among, false, node_of, tale_of);
+};
+
+const Dialogue.findings_over := fn(
+    dialogue: *Dialogue($T, $Speaker),
+    memory: *mut arena.Arena,
+    visits: Slice(*walks.Visit($State, $Move)),
+    among: Slice(*u32),
+    is_every: b8,
+    $node_of: fn(state: *State) -> ?u32,
+    $tale_of: fn(state: *State) -> *T,
+) -> Result(TalkFindings, arena.OutOfMemory) {
     let mut was_reached: b8[NODES_MAX] = meta.zero(b8[NODES_MAX]);
+    // Whether an option showed anywhere, by its node's first slot and its place among the node's options.
+    let mut option_firsts: u64[NODES_MAX] = meta.zero(u64[NODES_MAX]);
+    let mut options_count: u64 = 0;
+    for index in 0 .. dialogue.nodes.count {
+        option_firsts[index] = options_count;
+        if let .choice(choice) := dialogue.nodes[index].kind {
+            options_count += choice.options.count;
+        }
+    }
+    let was_shown := memory.push_slice(b8, options_count)!;
     let mut never_shown := list.DynamicArray(struct { node: String; option: u32; }).create(memory);
     let mut unreached := list.DynamicArray(String).create(memory);
     let mut stuck := list.DynamicArray(u32).create(memory);
     let mut ended := list.DynamicArray(u32).create(memory);
-    for index in 0 .. convert.exact(u32, visits.count) {
+    // One pass over the visits does all of it: an option is asked only until it has shown once.
+    let visited_count := if is_every { visits.count } else { among.count };
+    for turn in 0 .. visited_count {
+        let index := if is_every { convert.exact(u32, turn) } else { among[turn] };
         let state := &visits[index].state;
         let .some(position) := node_of(state) else {
             continue;
@@ -754,8 +845,18 @@ pub const Dialogue.findings := fn(
         if node.kind is .end {
             _ = ended.push(index)!;
         }
-        if let .choice(choice) := node.kind and not any_shown(&choice, tale_of(state)) {
+        let .choice(choice) := node.kind else {
+            continue;
+        };
+        let tale := tale_of(state);
+        if not any_shown(&choice, tale) {
             _ = stuck.push(index)!;
+        }
+        for option in 0 .. choice.options.count {
+            let slot := option_firsts[position] + option;
+            if not was_shown[slot] and holds(&choice.options[option].when, tale) {
+                was_shown[slot] = true;
+            }
         }
     }
     for index in 0 .. dialogue.nodes.count {
@@ -769,16 +870,7 @@ pub const Dialogue.findings := fn(
             continue;
         };
         for option in 0 .. choice.options.count {
-            let mut is_shown := false;
-            for visit in visits {
-                if node_of(&visit.state) == .some(convert.exact(u32, index))
-                    and holds(&choice.options[option].when, tale_of(&visit.state))
-                    {
-                        is_shown = true;
-                        break;
-                    }
-            }
-            if not is_shown {
+            if not was_shown[option_firsts[index] + option] {
                 _ = never_shown.push(.{ node = node.id, option = convert.exact(u32, option) })!;
             }
         }
@@ -805,15 +897,7 @@ const any_shown := fn(choice: *Choice($T, $Speaker), tale: *T) -> b8 {
 
 /// Begins the dialogue in a walk, where nothing is listed or logged, and returns the node it stands on.
 pub const Dialogue.enter := fn(dialogue: *Dialogue($T, $Speaker), tale: *mut T) -> u32 {
-    return dialogue.index_of(dialogue.run(tale, dialogue.start).node);
-};
-
-const Dialogue.index_of := fn(dialogue: *Dialogue($T, $Speaker), id: String) -> u32 {
-    let .some(index) := dialogue.find(id) else {
-        // Asked only of a node a talk just came to.
-        unreachable;
-    };
-    return convert.exact(u32, index);
+    return dialogue.run(tale, dialogue.start, 0).index;
 };
 
 /// Appends what a player can do on a node, as the walk's own moves.
@@ -841,12 +925,12 @@ pub const Dialogue.moves := fn(
 pub const Dialogue.take := fn(dialogue: *Dialogue($T, $Speaker), node: u32, tale: *mut T, move: *TalkMove) -> u32 {
     let at: TalkPlace = .{ dialogue = dialogue.name, node = dialogue.nodes[node].id };
     let taken := switch *move {
-        case .next { dialogue.line_take(&at, tale) }
-        case .pick(option) { dialogue.option_take(&at, tale, option) }
+        case .next { dialogue.line_take(&at, tale, u64.(node)) }
+        case .pick(option) { dialogue.option_take(&at, tale, option, u64.(node)) }
     };
     let .value(stands) := taken else {
         // `moves` gives only what the node allows.
         unreachable;
     };
-    return dialogue.index_of(stands.node);
+    return stands.index;
 };

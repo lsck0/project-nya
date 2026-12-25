@@ -14,5 +14,5 @@ scope field;
 pub const lattice := scope "engine/field/lattice";
 pub const water := scope "engine/field/water";
 pub const .{ Air, SWAY_TRAVEL, Sway, Wind, WindGrid, WindOptions, sway_share } := scope "engine/field/wind";
-pub const .{ Waves } := scope "engine/field/water";
+pub const .{ WaveSample, Waves } := scope "engine/field/water";
 pub const .{ GroundCell, GroundGrid, GroundLee } := scope "engine/field/ground";

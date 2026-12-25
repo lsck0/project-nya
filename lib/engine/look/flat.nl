@@ -186,9 +186,11 @@ pub const tilemap_draw := fn(
     seconds: f32,
     site: meta.Location = meta.caller(),
 ) {
+    // The view's corners are found once for all the layers.
+    let seen := view_box(view);
     for layer in 0 .. map.layers.items.count {
         if map.layers[layer].is_visible {
-            tile_layer_draw(view, map, layer, sheet, seconds, site);
+            tile_layer_draw_in(view, map, layer, sheet, seconds, seen, site);
         }
     }
 };
@@ -204,7 +206,18 @@ pub const tile_layer_draw := fn(
 )
 requires layer < map.layers.items.count
 {
-    let seen := view_box(view);
+    tile_layer_draw_in(view, map, layer, sheet, seconds, view_box(view), site);
+};
+
+const tile_layer_draw_in := fn(
+    view: *mut window.Window,
+    map: *Tilemap,
+    layer: u64,
+    sheet: *render2d.Sheet,
+    seconds: f32,
+    seen: Seen,
+    site: meta.Location,
+) {
     let given := &map.layers[layer];
     let frame: f32x2 = .{ convert.round_nearest(f32, sheet.frame.x), convert.round_nearest(f32, sheet.frame.y) };
     let overhang := switch map.orientation {

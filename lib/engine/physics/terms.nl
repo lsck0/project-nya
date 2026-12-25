@@ -209,6 +209,10 @@ pub const Plan := struct(Shape: type, Coordinates: type, Rotation: type, Spin: t
     is_upright: b8;
     is_sensor: b8;
     is_quiet: b8;
+    /// Whether another body may pass this one from one side, `wiring.Passage.through`. Only then are its contacts put to
+    /// the veto in the middle of a step, a call from the solver's C into nya for each contact each step; for a body
+    /// solid from every side it only ever answers yes. `World` turns it on again when the body is given a way through.
+    is_passable: b8 = true;
     layers: u64;
     meets: u64;
     name: *u8;

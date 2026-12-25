@@ -127,11 +127,30 @@ requires T: Hashable + Equatable
             },
         )!;
 
+        // The visits of each dialogue's talks, sorted out in one pass over all of them: each dialogue looks only at its own.
+        let talk_first := memory.push_slice(u64, dialogues.count + 1)!;
+        for visit in walk.visits {
+            if let .some(talk) := visit.state.talk {
+                talk_first[talk.dialogue + 1] += 1;
+            }
+        }
+        for index in 0 .. dialogues.count {
+            talk_first[index + 1] += talk_first[index];
+        }
+        let talk_filled := memory.copy(talk_first[0 .. dialogues.count])!;
+        let talk_visits := memory.push_slice(u32, talk_first[dialogues.count])!;
+        for index in 0 .. walk.visits.count {
+            if let .some(talk) := walk.visits[index].state.talk {
+                talk_visits[talk_filled[talk.dialogue]] = convert.exact(u32, index);
+                talk_filled[talk.dialogue] += 1;
+            }
+        }
         let talks := memory.push_uninitialized(TalkFindings, dialogues.count)!;
         for index in 0 .. convert.exact(u32, dialogues.count) {
-            talks[index] = dialogues[index].findings(
+            talks[index] = dialogues[index].findings_among(
                 memory,
                 walk.visits,
+                talk_visits[talk_first[index] .. talk_first[index + 1]],
                 fn[index](moment: *Moment(Quest, T)) -> ?u32 {
                     let .some(talk) := moment.talk else {
                         return .none;

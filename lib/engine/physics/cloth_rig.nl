@@ -201,13 +201,23 @@ const Rig.resolve := fn(
     return held;
 };
 
-/// Moves every pin and capsule to where its bone is, before the cloth's step, which sweeps them there.
+/// Moves every pin and capsule to where its bone is, before the cloth's step, which sweeps them there. The pins and
+/// the capsules of one bone, which come together, share its frame.
 pub const Attached.follow := fn(held: *Attached, sheet: *mut cloth.Cloth, frames: Slice(*f32x4x4), placement: f32x4x4) {
+    let mut frame_bone: ?u32 = .none;
+    let mut frame := placement;
     for pin in held.pins.view() {
-        sheet.pin(pin.particle, hitbox.point_in(placement * frames[pin.bone], pin.offset));
+        if frame_bone != .some(pin.bone) {
+            frame = placement * frames[pin.bone];
+            frame_bone = .some(pin.bone);
+        }
+        sheet.pin(pin.particle, hitbox.point_in(frame, pin.offset));
     }
     for capsule in held.capsules.view() {
-        let frame := placement * frames[capsule.bone];
+        if frame_bone != .some(capsule.bone) {
+            frame = placement * frames[capsule.bone];
+            frame_bone = .some(capsule.bone);
+        }
         let from := hitbox.point_in(frame, capsule.from);
         sheet.capsule_move(capsule.capsule, from, hitbox.point_in(frame, capsule.to));
     }

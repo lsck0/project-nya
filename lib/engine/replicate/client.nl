@@ -148,6 +148,9 @@ pub const Client := struct(E: type, Input: type, Event: type, C: type) {
     host_tick_length: time.Duration = .{};
     /// By the host's slot.
     locals: Slice(*mut Local(E));
+    /// By the slot of the entity here: one more than the host's slot it stands for, 0 for none. An entry of an entity
+    /// that went is no harm, for `reference` checks it against `locals`.
+    host_slots: Slice(*mut u32);
     own_slot: ?u32 = .none;
     // Prediction.
     tick: u64 = 0;
@@ -194,7 +197,9 @@ requires manifest.is_sorted(options.contents)
     }
     let marks := into.push_slice(u8, rows * FRAMES)!;
     let locals := into.push_slice(Local(E), kept.statistics().capacity)!;
-    let trail := rewind.Trail(E).create(into, convert.exact(u32, HISTORY))!;
+    let host_slots := into.push_slice(u32, kept.statistics().capacity)!;
+    // The client follows the one entity it controls, so a step of the trail keeps one.
+    let trail := rewind.Trail(E).create(into, convert.exact(u32, HISTORY), 1)!;
     let out := into.push_uninitialized(u8, message.HELLO_BYTES_MAX)!;
     let mut round := arena.Arena.create(
         .{ name = "replicate client round", capacity_bytes = 16 * memory.MEBIBYTE },
@@ -205,7 +210,7 @@ requires manifest.is_sorted(options.contents)
     let object := context.live.open(&CLIENT, options.name, site);
     context.live.capacity_set(object, ENTITIES, rows);
     context.live.state_set(object, meta.enum_value(State.connecting));
-    return .value(.{ options, carrier, object, frames, marks, locals, trail, round, kept_refusal, out });
+    return .value(.{ options, carrier, object, frames, marks, locals, host_slots, trail, round, kept_refusal, out });
 };
 
 /// Leaves the host and takes what it had sent out of the world. The carrier stays its owner's.
@@ -544,6 +549,7 @@ const Client.row_take := fn(
         switch kept.spawn(fresh) {
             case .value(entity) {
                 *local = .{ entity = .some(entity), generation = now.frame.generations[row] };
+                client.host_slots[u64.(entity.slot)] = slot + 1;
                 frame.row_apply(now, row, kept[entity], .all);
             }
             case .error(failure) {
@@ -818,12 +824,18 @@ pub const Client.reference := fn(
     client: *Client($E, $Input, $Event, $C),
     entity: handle.Handle(E),
 ) -> ?frame.Reference {
-    for slot in 0 .. client.locals.count {
-        if client.locals[slot].entity == .some(entity) {
-            return .some(.{ slot = convert.exact(u32, slot), generation = client.locals[slot].generation });
-        }
+    if u64.(entity.slot) >= client.host_slots.count {
+        return .none;
     }
-    return .none;
+    let filed := client.host_slots[u64.(entity.slot)];
+    if filed == 0 or u64.(filed) > client.locals.count {
+        return .none;
+    }
+    let slot := u64.(filed) - 1;
+    if client.locals[slot].entity != .some(entity) {
+        return .none;
+    }
+    return .some(.{ slot = filed - 1, generation = client.locals[slot].generation });
 };
 
 pub const Client.name_of := fn(client: *Client($E, $Input, $Event, $C), player: Player) -> ?String {

@@ -39,12 +39,14 @@ pub const Candidate := struct(Entity: type) {
 pub const focus := fn(viewer: Viewer, candidates: Slice(*Candidate($Entity))) -> ?Candidate(Entity) {
     let mut best: ?Candidate(Entity) = .none;
     let mut best_squared: f32 = 0.0;
+    // The same for every candidate.
+    let cos_half := math.cos(viewer.view_half_radians);
     for candidate in candidates {
         let offset := candidate.position - viewer.position;
         let squared := math.dot(offset, offset);
         let range := candidate.interactable.range;
         // Said as what must hold, so one at no place, a NaN, is never meant.
-        if not (range > 0.0 and squared <= range * range) or not viewer.sees(offset, squared) {
+        if not (range > 0.0 and squared <= range * range) or not viewer.sees(offset, squared, cos_half) {
             continue;
         }
         let is_better := if let .some(held) := best {
@@ -61,12 +63,12 @@ pub const focus := fn(viewer: Viewer, candidates: Slice(*Candidate($Entity))) ->
     return best;
 };
 
-const Viewer.sees := fn(viewer: Viewer, offset: f32x3, squared: f32) -> b8 {
+const Viewer.sees := fn(viewer: Viewer, offset: f32x3, squared: f32, cos_half: f32) -> b8 {
     let facing_squared := math.dot(viewer.facing, viewer.facing);
     if facing_squared <= 0.0 or squared <= 0.0 {
         return true;
     }
-    return math.dot(viewer.facing, offset) >= math.cos(viewer.view_half_radians) * math.sqrt(facing_squared * squared);
+    return math.dot(viewer.facing, offset) >= cos_half * math.sqrt(facing_squared * squared);
 };
 
 pub const Input := struct {

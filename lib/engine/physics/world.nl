@@ -64,9 +64,15 @@ pub const Options := struct {
     capacity_bytes: u64 = 256 << 20;
     /// The memory a world in space lives in when it has to be imaged. The plane needs none, and images always.
     rewind_bytes: u64 = 0;
+    /// About how many bodies the world will hold. Their lists are given room once, so that growing them leaves no dead
+    /// buffers in the world's arena, which every image of it copies. 0 leaves the lists to grow as bodies come.
+    bodies_expected: u32 = 0;
+    /// Address space for each image of the world, `capacity_bytes` for 0. An image of a world that has come to use more
+    /// fails, so it is the most the world's arena is expected to hold, with room.
+    image_bytes: u64 = 0;
 } requires math.is_finite(gravity) and math.is_finite(hit_speed) and hit_speed >= 0.0
     and units_per_meter >= terms.UNITS_MIN and units_per_meter <= terms.UNITS_MAX and sub_steps > 0 and workers > 0
-    and workers <= wiring.WORKERS_MAX;
+    and workers <= wiring.WORKERS_MAX and image_bytes <= capacity_bytes;
 
 pub const CreateError := union {
     /// The process has as many worlds as the solver was built for.
@@ -152,6 +158,8 @@ pub const Body := struct {
     /// Seconds it still falls through what is one-way.
     dropping: f32 = 0.0;
     joints_count: u32 = 0;
+    /// The first of its joints, the rest following by `Joint.next_after`; `joints_count` long.
+    joint_first: ?JointId = .none;
     /// The step `ground` was worked out in.
     ground_step: u64 = 0;
     /// What holds it up.
@@ -186,10 +194,26 @@ pub const Joint := struct {
     name: terms.Name;
     body: BodyId;
     other: BodyId;
+    /// The joint after this one in the list of `body`'s joints, and in that of `other`'s.
+    next_body: ?JointId = .none;
+    next_other: ?JointId = .none;
 };
 /// Good in the run that made it, as a `BodyId` is. A program joins its bodies again after a load.
 pub const JointId := handle.Handle(Joint);
 pub const JointId.IS_OF_ONE_RUN: b8 = true;
+
+/// Which joint follows `joint` in the list of the joints of `body`, one of the two it joins.
+const Joint.next_after := fn(joint: *Joint, body: BodyId) -> ?JointId {
+    return if joint.body == body { joint.next_body } else { joint.next_other };
+};
+
+const Joint.next_set := fn(joint: *mut Joint, body: BodyId, next: ?JointId) {
+    if joint.body == body {
+        joint.next_body = next;
+    } else {
+        joint.next_other = next;
+    }
+};
 
 pub const Hit := struct {
     kind: terms.HitKind;
@@ -219,11 +243,13 @@ const State := struct(Owner: type) {
     gravity: Coordinates;
     steps: u64;
     seconds: f64;
-    /// How many bodies have a drop window open.
-    dropping_count: u32;
+    /// The bodies that have a drop window open, each once. `add` keeps room for as many as there are bodies.
+    dropping: list.DynamicArray(BodyId);
     /// `through_set` changed what the next step has to ask about every contact.
     is_asking_anew: b8;
     hits: list.DynamicArray(Hit);
+    /// Where the hits of sensors begin in `hits`, after the impacts of the step.
+    sensors_first: u64;
     moved: list.DynamicArray(BodyId);
 };
 
@@ -238,6 +264,8 @@ pub const World := struct(Layer: type, Owner: type) {
     kept: solver.Kept;
     /// Hits that no step reported, since the world was made.
     hits_dropped: u64;
+    /// Address space for each image of `memory`.
+    image_bytes: u64;
     /// The lasting bodies as they are, while `copy_restore` puts the rest back. Outside `memory`, which is put back.
     lasting: list.DynamicArray(Lasting);
     listed: live.Object;
@@ -296,6 +324,15 @@ pub const World.create := fn(
     state.passages = list.DynamicArray(wiring.Passage).create(&mut world.memory, site);
     state.hits = list.DynamicArray(Hit).create(&mut world.memory, site);
     state.moved = list.DynamicArray(BodyId).create(&mut world.memory, site);
+    state.dropping = list.DynamicArray(BodyId).create(&mut world.memory, site);
+    if options.bodies_expected > 0 {
+        let expected := u64.(options.bodies_expected);
+        state.bodies.reserve(expected, site)!;
+        state.owners.reserve(expected, site)!;
+        state.known.reserve(expected, site)!;
+        state.passages.reserve(expected, site)!;
+        state.dropping.reserve(expected, site)!;
+    }
     state.gravity = options.gravity;
     world.state = state;
     world.id = id;
@@ -304,6 +341,7 @@ pub const World.create := fn(
     world.stage = stage;
     world.kept = kept;
     world.hits_dropped = 0;
+    world.image_bytes = if options.image_bytes > 0 { options.image_bytes } else { options.capacity_bytes };
     world.lasting = list.DynamicArray(Lasting).create(memory, site);
     world.listed = context.live.open(&WORLD, options.name, site);
     context.live.set(world.listed, WORKERS, workers);
@@ -365,6 +403,7 @@ pub const World.add := fn(
         is_upright = options.is_upright,
         is_sensor = options.is_sensor,
         is_quiet = options.is_quiet,
+        is_passable = options.through != Coordinates.{},
         layers = layer_bits(options.layers),
         meets = layer_bits(options.meets),
         name = name.start(),
@@ -381,6 +420,10 @@ pub const World.add := fn(
     }
     while state.passages.items.count <= index limit none {
         state.passages.push(.{})!;
+    }
+    // So that opening a drop window, which cannot fail, never has to grow the list.
+    if state.bodies.count >= state.dropping.capacity {
+        state.dropping.reserve(math.max(state.bodies.count + 1, state.dropping.capacity * 2))!;
     }
     let body := state.bodies.insert(
         .{
@@ -428,15 +471,17 @@ const World.body_refused := fn(
 pub const World.remove := fn(world: *mut World($Layer, $Owner), body: BodyId, site: meta.Location = meta.caller()) {
     let state := world.state;
     let gone := *state.bodies.get(body);
-    if gone.joints_count > 0 {
-        for (id, joint) in state.joints.walk() {
-            if joint.body == body or joint.other == body {
-                world.unjoin(id, site);
-            }
-        }
+    // Each `unjoin` leaves the list, so the next is read first.
+    let mut at := gone.joint_first;
+    for _ in 0 .. gone.joints_count {
+        let .some(joint) := at else {
+            break;
+        };
+        at = state.joints.get(joint).next_after(body);
+        world.unjoin(joint, site);
     }
     if gone.dropping > 0.0 {
-        state.dropping_count -= 1;
+        state.windows_forget(body);
     }
     let index := solver.body_index(gone.id);
     state.known[index] = .none;
@@ -797,6 +842,12 @@ pub const World.through_set := fn(
     world.touching_wake(held);
     world.state.is_asking_anew = true;
     world.state.passages[solver.body_index(held.id)].through = math.normalize_or(solver.widened(through), .{});
+    // Only a body with a way through is put to the veto. A contact keeps the flag its shapes had when it began, which
+    // `is_asking_anew` renews.
+    let mut shapes: solver.ShapeId[solver.SHAPES_MAX] = .{};
+    for shape in held.shapes(&mut shapes) {
+        solver.shape_presolve_set(*shape, through != Coordinates.{});
+    }
     solver.body_awake_set(held.id, true);
 };
 
@@ -812,10 +863,11 @@ pub const World.drop_through := fn(world: *mut World($Layer, $Owner), body: Body
     held.dropping = math.max(seconds, 0.0);
     let is_open := held.dropping > 0.0;
     if is_open and not was_open {
-        state.dropping_count += 1;
+        let pushed := state.dropping.push(body);
+        assert pushed is .value(_);
     }
     if was_open and not is_open {
-        state.dropping_count -= 1;
+        state.windows_forget(body);
     }
     state.passages[solver.body_index(held.id)].is_dropping = is_open;
     solver.body_awake_set(held.id, true);
@@ -857,13 +909,14 @@ requires math.is_finite(seconds)
 {
     let state := world.state;
     state.hits.clear();
+    state.sensors_first = 0;
     state.moved.clear();
     if seconds <= 0.0 {
         return state.hits.items;
     }
     state.steps += 1;
     state.seconds += seconds;
-    let dropping_before := state.dropping_count;
+    let dropping_before := state.dropping.items.count;
     if dropping_before > 0 {
         world.windows_close(seconds);
     }
@@ -877,14 +930,14 @@ requires math.is_finite(seconds)
         solver.recycling_set(world.id, 0.0);
     }
     world.stage.begin(state.passages.items);
-    let started := context.clock.elapsed();
-    @trace("physics.step") {
-        solver.world_step(world.id, seconds, c_int.(convert.exact(s32, world.sub_steps)));
-    }
     if live.IS_MEASURING {
+        let started := context.clock.elapsed();
+        world.solve(seconds);
         let spent := (context.clock.elapsed() - started).nanoseconds();
         context.live.set(world.listed, STEP_TIME, convert.saturate(u64, spent));
         log.histogram("physics.step", convert.exact(f64, spent) / 1e9);
+    } else {
+        world.solve(seconds);
     }
     if is_asking {
         solver.recycling_set(world.id, distance);
@@ -895,6 +948,13 @@ requires math.is_finite(seconds)
     log.gauge("physics.bodies_awake", counters.bodies_awake);
     log.gauge("physics.contacts", counters.contacts);
     return state.hits.items;
+};
+
+/// The solver's own step, where the trace sees it.
+const World.solve := fn(world: *mut World($Layer, $Owner), seconds: f32) {
+    @trace("physics.step") {
+        solver.world_step(world.id, seconds, c_int.(convert.exact(s32, world.sub_steps)));
+    }
 };
 
 /// After whatever may change all of them, a step and a `copy_restore`.
@@ -918,16 +978,31 @@ pub const World.moved := fn(world: *World($Layer, $Owner)) -> Slice(*BodyId) {
     return world.state.moved.items;
 };
 
-/// Counts the drop windows down. One that reaches its end is closed for this step already.
+/// Counts the drop windows down, those of the bodies in `dropping` alone. One that reaches its end is closed for this
+/// step already, and leaves the list.
 const World.windows_close := fn(world: *mut World($Layer, $Owner), seconds: f32) {
     let state := world.state;
-    state.dropping_count = 0;
-    for (_, body) in state.bodies.walk() {
+    let mut position: u64 = 0;
+    let count := state.dropping.items.count;
+    while position < state.dropping.items.count limit iterations count + 1 {
+        let body := state.bodies.get(state.dropping[position]);
         body.dropping = math.max(body.dropping - seconds, 0.0);
         let is_open := body.dropping > 0.0;
         state.passages[solver.body_index(body.id)].is_dropping = is_open;
         if is_open {
-            state.dropping_count += 1;
+            position += 1;
+        } else {
+            _ = state.dropping.remove_swap(position);
+        }
+    }
+};
+
+/// Takes a body whose window closed before its time out of `dropping`.
+const State.windows_forget := fn(state: *mut State($Owner), body: BodyId) {
+    for position in 0 .. state.dropping.items.count {
+        if state.dropping[position] == body {
+            _ = state.dropping.remove_swap(position);
+            return;
         }
     }
 };
@@ -990,6 +1065,7 @@ const World.hits_collect := fn(world: *mut World($Layer, $Owner)) {
         );
     }
     // None is left out for being many: a `leave` that is lost would keep who left inside a trigger for good.
+    state.sensors_first = state.hits.items.count;
     for event in begins {
         world.sensor_collect(.enter, event.sensorShapeId, event.visitorShapeId);
     }
@@ -1127,10 +1203,44 @@ requires body != other
         .{ id, kind = options.kind, name = terms.Name.of(options.name), body, other },
         site,
     )!;
+    world.joint_link(joint, body);
+    world.joint_link(joint, other);
     state.bodies.get(body).joints_count += 1;
     state.bodies.get(other).joints_count += 1;
     context.live.set(world.listed, JOINTS, state.joints.count);
     return joint;
+};
+
+/// Puts a new joint first in the list of the joints of `body`.
+const World.joint_link := fn(world: *mut World($Layer, $Owner), joint: JointId, body: BodyId) {
+    let state := world.state;
+    let held := state.bodies.get(body);
+    state.joints.get(joint).next_set(body, held.joint_first);
+    held.joint_first = .some(joint);
+};
+
+/// Takes a joint out of the list of the joints of `body`, which it is in. The list is as long as the body's joints.
+const World.joint_unlink := fn(world: *mut World($Layer, $Owner), joint: JointId, body: BodyId) {
+    let state := world.state;
+    let held := state.bodies.get(body);
+    let mut at := held.joint_first;
+    let mut before: ?JointId = .none;
+    for _ in 0 .. held.joints_count {
+        let .some(current) := at else {
+            return;
+        };
+        let next := state.joints.get(current).next_after(body);
+        if current == joint {
+            if let .some(previous) := before {
+                state.joints.get(previous).next_set(body, next);
+            } else {
+                held.joint_first = next;
+            }
+            return;
+        }
+        before = at;
+        at = next;
+    }
 };
 
 const World.joint_refused := fn(
@@ -1161,6 +1271,8 @@ pub const World.unjoin := fn(world: *mut World($Layer, $Owner), joint: JointId, 
     let state := world.state;
     let gone := *state.joints.get(joint);
     solver.joint_destroy(gone.id);
+    world.joint_unlink(joint, gone.body);
+    world.joint_unlink(joint, gone.other);
     state.bodies.get(gone.body).joints_count -= 1;
     state.bodies.get(gone.other).joints_count -= 1;
     state.joints.free(joint, site);
@@ -1291,7 +1403,9 @@ pub const World.trigger_update := fn(
     }
     if trigger.step_read != world.state.steps {
         trigger.step_read = world.state.steps;
-        for hit in world.hits() {
+        // The impacts of the step stand before the sensors' hits and concern no trigger.
+        let sensors_first := world.state.sensors_first;
+        for hit in world.hits()[sensors_first..] {
             if hit.body == trigger.sensor {
                 switch hit.kind {
                     case .enter { trigger.come(hit.other, admits) }
@@ -1466,14 +1580,51 @@ const World.volumes_push := fn(
             if body.kind != .dynamic or body.is_sensor {
                 continue;
             }
-            let .some(frame) := world.frame_of(body) else {
+            let .some(reach) := body_reach(body) else {
                 continue;
             };
+            let place := solver.widened(body.position);
+            // Made for the first volume the body is near, and for no body that no volume is near.
+            let mut frame: ?water.Frame = .none;
             for volume in volumes {
-                world.volume_push(id, body, &frame, volume, seconds, is_moving, height_at);
+                if not volume_is_near(volume, place, reach) {
+                    continue;
+                }
+                if frame is .none {
+                    frame = world.frame_of(body);
+                }
+                let .some(made) := frame else {
+                    break;
+                };
+                world.volume_push(id, body, &made, volume, seconds, is_moving, height_at);
             }
         }
     }
+};
+
+/// How far from its place a body's outline reaches, in world units: a ball that holds the whole of it.
+const body_reach := fn(body: *Body) -> ?f32 {
+    let outline := body.outline?;
+    return switch outline {
+        case .box(size) { .some(math.length(size) * 0.5) }
+        case .ball(ball) { .some(ball.radius) }
+        case .capsule(capsule) { .some(capsule.length * 0.5 + capsule.radius) }
+    };
+};
+
+/// Whether the ball of `reach` around `place` meets the box of `volume`, which a body outside of is not in. A little
+/// more than the reach, for the place the body is kept at being the step's before. The plane leaves out its depth.
+const volume_is_near := fn(volume: *water.Volume, place: f32x3, reach: f32) -> b8 {
+    let slack := reach * 1.25;
+    for axis in 0 .. 3 {
+        if solver.IS_PLANAR and axis == 2 {
+            break;
+        }
+        if place[axis] + slack < volume.min[axis] or place[axis] - slack > volume.max[axis] {
+            return false;
+        }
+    }
+    return true;
 };
 
 /// How much of a body is in the still water of `volume`, 0 to 1. `.none` for a chain, a mesh or a ground.
@@ -1511,12 +1662,19 @@ const World.volume_push := fn(
     let units := world.units_per_meter;
     let down := world.down();
     let time := world.state.seconds;
+    let wind := volume.sea_wind(units);
     let under := frame.submersion(
         volume,
         down,
-        fn[volume, down, time, units](point: f32x3) -> f32 {
+        fn[volume, down, time, units, wind](point: f32x3) -> f32 {
             let height := height_at(volume, point);
-            return if solver.IS_PLANAR { height } else { height - down * volume.wave_height(point, time, units) };
+            if solver.IS_PLANAR {
+                return height;
+            }
+            let .some(sea) := wind else {
+                return height;
+            };
+            return height - down * volume.wave_height_in(sea, point, time, units);
         },
     );
     if under.fraction <= 0.0 {
@@ -1584,8 +1742,8 @@ const Lasting := struct {
 // These make a world a `rewind.Kept`, so a history can hold one. A program that keeps a moment itself calls them too.
 pub const World.Copy := Image;
 
-/// Takes address space for the most the world can hold; memory is used as copies are taken. A world in space needs
-/// `Options.rewind_bytes`.
+/// Takes address space for the most the world can hold, `Options.image_bytes` of it; memory is used as copies are taken.
+/// A world in space needs `Options.rewind_bytes`.
 pub const World.copy_create := fn(
     world: *World($Layer, $Owner),
     memory: *mut arena.Arena,
@@ -1594,7 +1752,7 @@ pub const World.copy_create := fn(
     defer(.error) solver.image_destroy(&mut image);
     return .value(
         .{
-            bodies = arena.Snapshot.create(world.memory.capacity_bytes)!,
+            bodies = arena.Snapshot.create_growing(world.memory.used_bytes, world.image_bytes)!,
             solver = image,
             owner = (world.listed, world.id),
         },
@@ -1902,7 +2060,7 @@ pub const World.elapsed := fn(world: *World($Layer, $Owner)) -> struct { steps: 
 /// Whether the two halves of the world agree. An `#invariant` of the program calls it.
 pub const World.verify := fn(world: *mut World($Layer, $Owner)) -> Result(void, union { broken: String; }) {
     let state := world.state;
-    let mut windows: u32 = 0;
+    let mut windows: u64 = 0;
     for (id, body) in state.bodies.walk() {
         if not solver.body_is_valid(body.id) {
             return .error(.broken("a body the solver does not have"));
@@ -1915,7 +2073,7 @@ pub const World.verify := fn(world: *mut World($Layer, $Owner)) -> Result(void, 
             windows += 1;
         }
     }
-    if windows != state.dropping_count {
+    if windows != state.dropping.items.count {
         return .error(.broken("a count of drop windows that is off"));
     }
     for standing in state.standing.items {

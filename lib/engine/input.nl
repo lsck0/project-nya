@@ -33,6 +33,7 @@ scope input;
 const action := scope "engine/input/action";
 const app := scope "engine/app";
 const arena := scope "std/arena";
+const bits := scope "std/bits";
 const convert := scope "std/convert";
 const event := scope "engine/event";
 const flags := scope "std/flags";
@@ -227,6 +228,8 @@ const State := struct {
     mouse_window: ?window.Handle = .none;
     wheel_frame: f32x2 = .{ 0.0, 0.0 };
     offered: ?Binding = .none;
+    /// What `keys_pressed` answered last.
+    keys_pressed_last: list.Fixed(Key, keys.KEYS_MAX) = .{};
     is_enabled: b8 = true;
     action_changes: u64 = 0;
     composed: texts.Fixed(COMPOSITION_BYTES_MAX) = .{};
@@ -743,6 +746,11 @@ pub const tick_begin := fn(is_game_still: b8 = true) {
         let step_seconds := app.step().seconds();
         for number in 0 ..= PLAYERS_MAX {
             let view := &mut state.program.views[number];
+            // A player nobody holds a device of reads nothing: `source_assign` and `seat_take` mark a view before
+            // any binding can read a pad for it.
+            if number != 0 and not view.is_used {
+                continue;
+            }
             for index in 0 .. action.DECLARED.count {
                 let mut reading: Reading = .{};
                 if state.is_enabled {
@@ -965,6 +973,25 @@ const ActionState.advance := fn(state: *mut ActionState, reading: Reading, how: 
 
 pub const key_pressed := fn(key: Key, by: Player = ANY) -> b8 {
     return view_of(by).keys.pressed[meta.enum_value(key)];
+};
+
+/// The keys pressed in this tick, by their numbers: one pass over the keys that are down or changed and not over all
+/// of them. The slice stands until the next call.
+pub const keys_pressed := fn(by: Player = ANY) -> Slice(*Key) {
+    let pressed := &mut held().keys_pressed_last;
+    pressed.clear();
+    let table := &view_of(by).keys;
+    for word in 0 .. table.touched.count {
+        let mut pending := table.touched[word];
+        while pending != 0 limit iterations 64 {
+            let number := word * 64 + bits.trailing_zeros(pending);
+            pending &= pending - 1;
+            if table.pressed[number] and let .some(key) := Key.from_value(convert.exact(u16, number)) {
+                _ = pressed.push(key);
+            }
+        }
+    }
+    return pressed.view();
 };
 
 pub const key_down := fn(key: Key, by: Player = ANY) -> b8 {
@@ -1666,7 +1693,11 @@ const chord_of := fn(stroke: event.Key) -> Binding {
 /// Rolls the program's edges over and forgets what was typed. `app.tick_end` calls it.
 pub const tick_end := fn() {
     let state := held();
-    for view in state.program.views {
+    for number in 0 .. VIEWS {
+        let view := &mut state.program.views[number];
+        if number != 0 and not view.is_used {
+            continue;
+        }
         view.keys.roll();
         view.places.roll();
         view.mouse.roll();

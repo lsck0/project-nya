@@ -92,14 +92,23 @@ pub const Window := struct {
     is_mouse_grabbed: b8 = false;
     is_mouse_relative: b8 = false;
     is_typing: b8 = false;
+    /// The last `typing_area` that was told to the system.
+    typing_area: f32x4 = .{ 0.0, 0.0, 0.0, 0.0 };
     fits_display: b8;
     /// Asked to stay hidden, so that nothing but its owner shows it.
     is_held: b8 = false;
     /// SDL's window, `.none` for a headless or an attached one. Everything SDL can do is reachable through it.
     raw: ?*mut sdl.SDL_Window = .none;
+    /// SDL's number of `raw`, 0 without one, so that an event finds its window without a call into SDL.
+    raw_id: u32 = 0;
     /// Something else owns the surface, a terminal: nothing here changes it.
     is_attached: b8 = false;
     region: ?RegionFunction = .none;
+    /// The canvas `render2d` keeps for this window and the screen `gpu` opened on it, where they stand, so that a drawing
+    /// call finds them without a search. Those modules set and clear them; both lie above this one, so here they are
+    /// bytes.
+    canvas: ?*mut u8 = .none;
+    screen: ?*mut u8 = .none;
     sequence: u64;
     object: live.Object;
 };
@@ -181,9 +190,10 @@ pub const Windows := struct {
     slots: Slot[WINDOWS_MAX] = .{};
     count: u64 = 0;
     opened: u64 = 0;
-    /// An image's pixels stand in `cursor_memory`.
+    /// An image's pixels stand in `cursor_memory`, and the next one is copied into `cursor_spare`, the two changing places.
     cursor: Cursor = .arrow;
     cursor_memory: ?arena.Arena = .none;
+    cursor_spare: ?arena.Arena = .none;
     /// Set once the program is up: a window opened from then on shows itself.
     is_showing: b8 = false;
 };
@@ -246,6 +256,9 @@ pub const stop := fn() {
         display.is_started = false;
     }
     if let .some(memory) := &mut windows.cursor_memory {
+        memory.destroy();
+    }
+    if let .some(memory) := &mut windows.cursor_spare {
         memory.destroy();
     }
     // The slots keep their generations, so a handle from before finds no window opened after the next `start`.
@@ -431,6 +444,19 @@ pub const Walk.walk := fn(windows: Walk) -> Walk {
     return windows;
 };
 
+/// The window whose `raw_id` is `id`, for what SDL tells by that number.
+pub const find_by_raw_id := fn(id: u32) -> ?*mut Window {
+    if id == 0 {
+        return .none;
+    }
+    for slot in &mut context.windows.slots {
+        if let .some(view) := &mut slot.window and view.raw_id == id {
+            return .some(view);
+        }
+    }
+    return .none;
+};
+
 // What runs as a window opens and closes.
 
 /// Tags `fn(view: *mut Window) -> Result(void, error.Error)`, which runs as a window opens, the lowest `order` first. One
@@ -580,6 +606,11 @@ pub const Window.change := fn(view: *mut Window, change: Change) -> Result(void,
         // Written so that a NaN becomes 1.
         wanted = .opacity(if opacity >= 0.0 { math.min(opacity, 1.0) } else if opacity < 0.0 { 0.0 } else { 1.0 });
     }
+    // What a caller asks for every frame, a title with a score or the place of the text being typed, costs the system
+    // nothing while it stays as it is.
+    if view.is_unchanged(wanted) {
+        return;
+    }
     // The system may ask for the region while it is being set.
     let region_before := view.region;
     if let .region(region) := wanted {
@@ -607,10 +638,25 @@ pub const Window.change := fn(view: *mut Window, change: Change) -> Result(void,
         case .mouse_grabbed(is_grabbed) { view.is_mouse_grabbed = is_grabbed; }
         case .mouse_relative(is_relative) { view.is_mouse_relative = is_relative; }
         case .typing(kind) { view.is_typing = kind is .some(_); }
+        case .typing_area(area) { view.typing_area = area; }
         case .settled { display.read(display, view); }
         case _ {}
     }
     view.listed_update();
+};
+
+/// Whether the window already is what `change` asks, for the changes whose result is a field of it.
+const Window.is_unchanged := fn(view: *Window, change: Change) -> b8 {
+    return switch change {
+        case .title(title) { view.title_text.view() == title }
+        case .shown(is_shown) { view.is_shown == is_shown and view.is_held == (not is_shown) }
+        case .on_top(is_on_top) { view.is_on_top == is_on_top }
+        case .opacity(opacity) { view.opacity == opacity }
+        case .mouse_grabbed(is_grabbed) { view.is_mouse_grabbed == is_grabbed }
+        case .mouse_relative(is_relative) { view.is_mouse_relative == is_relative }
+        case .typing_area(area) { view.typing_area == area }
+        case _ { false }
+    };
 };
 
 const Window.listed_update := fn(view: *mut Window) {
@@ -625,9 +671,7 @@ const Window.listed_update := fn(view: *mut Window) {
 /// Takes what an event says about a window into its fields, before any handler hears it.
 pub const event_apply := fn(happened: *event.Event) {
     if happened.kind is .display_changed(_) {
-        for view in walk() {
-            view.refit();
-        }
+        refit_all();
     }
     let .some(wanted) := happened.window else {
         return;
@@ -709,16 +753,53 @@ const fit_before_opening := fn(display: *mut Display, size: u32x2) -> u32x2 {
 };
 
 const Window.refit := fn(view: *mut Window) {
-    let .value(display) := display_held() else {
-        return;
-    };
-    if view.is_attached or not view.fits_display or view.mode != .windowed or display.capabilities.is_headless {
+    if not view.is_fitting() {
         return;
     }
     let memory := context.temporary;
     let mark := memory.scope_begin();
     defer memory.scope_end(mark);
-    let .value(screen) := view.screen(memory) else {
+    let .value(found) := screens(memory) else {
+        return;
+    };
+    view.refit_among(found);
+};
+
+/// Every window, after the displays changed: they are asked for once, and only if some window is fitted to one.
+const refit_all := fn() {
+    let memory := context.temporary;
+    let mark := memory.scope_begin();
+    defer memory.scope_end(mark);
+    let mut found: ?Slice(*Screen) = .none;
+    for view in walk() {
+        if not view.is_fitting() {
+            continue;
+        }
+        if found is .none {
+            let .value(listed) := screens(memory) else {
+                return;
+            };
+            found = .some(listed);
+        }
+        if let .some(listed) := found {
+            view.refit_among(listed);
+        }
+    }
+};
+
+/// Whether the window is kept within what its display leaves usable.
+const Window.is_fitting := fn(view: *Window) -> b8 {
+    let .value(display) := display_held() else {
+        return false;
+    };
+    return not (view.is_attached or not view.fits_display or view.mode != .windowed or display.capabilities.is_headless);
+};
+
+const Window.refit_among := fn(view: *mut Window, found: Slice(*Screen)) {
+    let .value(display) := display_held() else {
+        return;
+    };
+    let .some(screen) := view.screen_among(found) else {
         return;
     };
     let fitted := size_fit(view.points, screen.usable_size());
@@ -773,12 +854,20 @@ pub const screens := fn(memory: *mut arena.Arena) -> Result(Slice(*Screen), Erro
 
 /// The one the window is on.
 pub const Window.screen := fn(view: *Window, memory: *mut arena.Arena) -> Result(Screen, Error) {
-    for screen in screens(memory)! {
+    let found := screens(memory)!;
+    let .some(screen) := view.screen_among(found) else {
+        return .error(.unsupported(.{ operation = "window.screen", reason = "the window is on no known display" }));
+    };
+    return screen;
+};
+
+const Window.screen_among := fn(view: *Window, found: Slice(*Screen)) -> ?Screen {
+    for screen in found {
         if screen.id == view.display {
-            return *screen;
+            return .some(*screen);
         }
     }
-    return .error(.unsupported(.{ operation = "window.screen", reason = "the window is on no known display" }));
+    return .none;
 };
 
 /// Whether the person's desktop is light, `.none` where the system does not say.
@@ -824,30 +913,32 @@ pub const cursor_set := fn(wanted: Cursor) -> Result(void, Error) {
     let display := display_held()!;
     let no_memory := Error.failed(.{ operation = "cursor.set", reason = "no memory" });
     let mut shown := wanted;
-    let mut memory: ?arena.Arena = .none;
-    defer(.error) {
-        if let .some(own) := &mut memory {
-            own.destroy();
-        }
-    }
     if let .image(image) := &mut shown {
-        memory = .some(
-            arena.Arena.create(.{ name = "cursor", capacity_bytes = image.pixels.count }).map_error(
-                fn[no_memory](_) no_memory,
-            )!,
-        );
-        let .some(own) := &mut memory else {
+        // Into the arena that does not hold the shown image, which stays whole where the system refuses this one.
+        if windows.cursor_spare is .none {
+            windows.cursor_spare = .some(
+                arena.Arena.create(.{ name = "cursor", capacity_bytes = CURSOR_BYTES_MAX }).map_error(
+                    fn[no_memory](_) no_memory,
+                )!,
+            );
+        }
+        let .some(spare) := &mut windows.cursor_spare else {
             unreachable;
         };
-        image.pixels = own.copy(image.pixels).map_error(fn[no_memory](_) no_memory)!;
+        spare.reset();
+        image.pixels = spare.copy(image.pixels).map_error(fn[no_memory](_) no_memory)!;
     }
     display.cursor(display, shown)!;
-    if let .some(before) := &mut windows.cursor_memory {
-        before.destroy();
+    if shown is .image(_) {
+        let before := windows.cursor_memory;
+        windows.cursor_memory = windows.cursor_spare;
+        windows.cursor_spare = before;
     }
-    windows.cursor_memory = memory;
     windows.cursor = shown;
 };
+
+/// The most pixel bytes of a cursor image, a square of 4096 pixels. Address space alone: only what an image takes is used.
+const CURSOR_BYTES_MAX: u64 = 4096 * 4096 * 4;
 
 const is_same_cursor := fn(left: *Cursor, right: *Cursor) -> b8 {
     if let .image(one) := *left and let .image(other) := *right {

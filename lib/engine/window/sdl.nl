@@ -28,6 +28,8 @@ pub const Sdl := struct {
     pads: (?Pad)[input.GAMEPADS_MAX] = .{};
     /// How often the events were drained. The pads start with the second time, so a slow one holds up no first frame.
     drains: u64 = 0;
+    /// The events taken in this drain so far, which `EVENTS_PER_DRAIN` bounds.
+    taken: u64 = 0;
     has_pads: b8 = false;
 };
 
@@ -151,6 +153,7 @@ const window_open := fn(
     let height := signed(options.size_points.y);
     let raw := present(sdl.SDL_CreateWindow(title, width, height, wanted), "window.open")!;
     view.raw = .some(raw);
+    view.raw_id = sdl.SDL_GetWindowID(raw);
     if options.is_transparent {
         // SDL_ClaimWindowForGPUDevice refuses a window with the flag, and SDL takes it off none that is open.
         view.is_transparent = false;
@@ -196,6 +199,7 @@ const window_close := fn(_: *mut window.Display, view: *mut window.Window) {
         sdl.SDL_DestroyWindow(raw);
     }
     view.raw = .none;
+    view.raw_id = 0;
 };
 
 const mode_of := fn(raw: *mut sdl.SDL_Window) -> window.Mode {
@@ -773,13 +777,20 @@ const event_watch := fn(_: ?*mut u8, happened: *mut sdl.SDL_Event) -> b8 {
 };
 
 const event_next := fn(table: *mut window.Display) -> ?event.Event {
-    let mut happened := meta.zero(sdl.SDL_Event);
-    while sdl.SDL_PollEvent(&mut happened) limit none {
-        if let .some(translated) := event_translate(table, &happened) {
-            return .some(translated);
-        }
-    }
     let made := &mut context.sdl;
+    let mut happened := meta.zero(sdl.SDL_Event);
+    // What is left past the budget waits in SDL's queue for the next frame, so a burst does not make the frame that
+    // meets it longer than the one before.
+    while made.taken < EVENTS_PER_DRAIN and sdl.SDL_PollEvent(&mut happened) limit none {
+        made.taken += 1;
+        let .some(first) := event_translate(table, &happened) else {
+            continue;
+        };
+        let mut translated := first;
+        event_coalesce(table, &mut translated);
+        return .some(translated);
+    }
+    made.taken = 0;
     made.drains += 1;
     if made.drains >= 2 and not made.has_pads {
         pads_start();
@@ -787,13 +798,52 @@ const event_next := fn(table: *mut window.Display) -> ?event.Event {
     return .none;
 };
 
-const view_find := fn(id: sdl.SDL_WindowID) -> ?*mut window.Window {
-    for view in window.walk() {
-        if let .some(raw) := view.raw and sdl.SDL_GetWindowID(raw) == id {
-            return .some(view);
+/// Folds the events that come next and are of the same stream into `happened`: a burst of motion of one mouse becomes
+/// one event with the last position and the whole way moved, and of one axis one with the last value. Only the very
+/// next event in the queue is taken, so nothing moves past a click or a key.
+const event_coalesce := fn(table: *mut window.Display, happened: *mut event.Event) {
+    let made := &mut context.sdl;
+    while made.taken < EVENTS_PER_DRAIN limit iterations EVENTS_PER_DRAIN {
+        let mut next := meta.zero(sdl.SDL_Event);
+        if sdl.SDL_PeepEvents(&mut next, 1, .SDL_PEEKEVENT, 0, 65535) != 1 {
+            return;
         }
+        let kind := meta.c_union_read(sdl.SDL_EventType, next);
+        if kind != .SDL_EVENT_MOUSE_MOTION and kind != .SDL_EVENT_GAMEPAD_AXIS_MOTION {
+            return;
+        }
+        let .some(later) := event_translate(table, &next) else {
+            return;
+        };
+        if not event_merge(happened, &later) {
+            return;
+        }
+        _ = sdl.SDL_PeepEvents(&mut next, 1, .SDL_GETEVENT, 0, 65535);
+        made.taken += 1;
     }
-    return .none;
+};
+
+/// Whether `later` says what `into` says, further on, and `into` now holds both.
+const event_merge := fn(into: *mut event.Event, later: *event.Event) -> b8 {
+    if into.window != later.window or into.source != later.source {
+        return false;
+    }
+    if let .mouse_moved(first) := into.kind and let .mouse_moved(second) := later.kind {
+        into.kind = .mouse_moved(.{ position = second.position, delta = first.delta + second.delta });
+        return true;
+    }
+    if let .gamepad_axis(first) := into.kind and let .gamepad_axis(second) := later.kind and first.axis == second.axis {
+        into.kind = .gamepad_axis(second);
+        return true;
+    }
+    return false;
+};
+
+/// The most events one drain takes, of all the frame's, before the rest waits for the next frame.
+const EVENTS_PER_DRAIN: u64 = 4096;
+
+const view_find := fn(id: sdl.SDL_WindowID) -> ?*mut window.Window {
+    return window.find_by_raw_id(id);
 };
 
 /// In pixels of the window, for SDL tells points.
