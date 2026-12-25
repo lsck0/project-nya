@@ -244,11 +244,12 @@ pub struct ConstantRun<'run> {
 /// How far a constant's evaluation came.
 pub enum Progress {
     Ended(Evaluation),
-    /// It read a constant that was `Code::Unevaluated`.
+    /// It read a constant or called a function that was `Code::Unevaluated`.
     Suspended(Instance),
 }
 
-/// That a constant's evaluation read another constant without a value, and the calls it was in.
+/// That a constant's evaluation read another constant without a value or called a function without code, and the calls
+/// it was in.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Need {
     pub constant: Instance,
@@ -299,11 +300,11 @@ impl<'run> ConstantRun<'run> {
         value_intern(self.interpreter.db, self.written, value)
     }
 
-    /// Gives the constant the evaluation is suspended at its value, `Code::Constant`, or none, `Code::Broken`; the read
-    /// runs again.
+    /// Gives the constant the evaluation is suspended at its value, `Code::Constant`, or none, `Code::Broken`, and the
+    /// function its code; the read or the call runs again.
     pub fn needed_give(&mut self, needed: Instance, code: Code) {
         let function = self.interpreter.load(needed);
-        self.interpreter.loaded[function as usize].code = code;
+        self.interpreter.code_set(function, code);
         let frame = self.interpreter.arena.frames.last_mut().expect("a read stands in a call");
         frame.cursor -= 1;
     }
@@ -450,14 +451,29 @@ impl<'run> Interpreter<'run> {
     }
 
     fn load_code(&mut self, instance: Instance, code: Code) -> u32 {
-        let (links, texts) = (self.links.len() as u32, self.texts.len() as u32);
+        let function = self.loaded.len() as u32;
+        let code_none = Code::Unevaluated;
+        self.loaded.push(Loaded {
+            instance,
+            code: code_none,
+            links: 0,
+            texts: 0,
+            address: None,
+            memo: Memo::default(),
+        });
+        self.code_set(function, code);
+        function
+    }
+
+    /// Gives a loaded function its code, and its places among the links and the texts.
+    fn code_set(&mut self, function: u32, code: Code) {
+        let loaded = &mut self.loaded[function as usize];
         if let Code::Bytecode(bytecode) = &code {
+            (loaded.links, loaded.texts) = (self.links.len() as u32, self.texts.len() as u32);
             self.links.resize(self.links.len() + bytecode.callees.len(), LINK_NONE);
             self.texts.resize(self.texts.len() + bytecode.texts.len(), None);
         }
-        let function = self.loaded.len() as u32;
-        self.loaded.push(Loaded { instance, code, links, texts, address: None, memo: Memo::default() });
-        function
+        loaded.code = code;
     }
 
     /// The function's bytecode, or why it does not run.
@@ -466,7 +482,8 @@ impl<'run> Interpreter<'run> {
         match &loaded.code {
             Code::Bytecode(bytecode) => Ok(Arc::clone(bytecode)),
             Code::Foreign => Err(Cause::Unreachable(loaded.instance)),
-            Code::Constant(_) | Code::Unevaluated => panic!("a constant is read, never called"),
+            Code::Constant(_) => panic!("a constant is read, never called"),
+            Code::Unevaluated => Err(Cause::Unevaluated(loaded.instance)),
             Code::Broken => Err(Cause::Broken(loaded.instance)),
             Code::Awaits(phase) => Err(Cause::Awaits(phase)),
         }

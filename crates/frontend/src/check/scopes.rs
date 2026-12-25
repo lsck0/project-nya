@@ -19,7 +19,7 @@ use super::operators::attached_named;
 use super::signatures::{names_function_type, string_value};
 use super::tags::declaration_tags;
 use super::{
-    Db, FunctionSignature, Implementation, NEEDS_MAX, SignatureKind, Type, TypeArgument, View, binding_spans,
+    Db, Found, FunctionSignature, Implementation, NEEDS_MAX, SignatureKind, Type, TypeArgument, View, binding_spans,
     declaration_kind, declaration_name_span, declaration_table, file_at, is_held_constant, layout, marks, prelude,
     program_files, scope_path,
 };
@@ -950,56 +950,137 @@ fn runs_past(graph: &NeedsGraph) -> BTreeSet<u32> {
     (0..count).filter(is_past).map(|index| declaration_index(graph.declarations[index])).collect()
 }
 
-/// What the names of a constant lead to, through functions and types too. `constants` are those declared in a scope,
-/// each after those its own names lead to, without any that leads back to one in evaluation; `circular` is the first in
-/// evaluation that the names lead back to.
-pub(crate) struct ConstantsBelow {
-    pub(crate) constants: Vec<Declaration>,
-    pub(crate) circular: Option<Declaration>,
+/// Which part of a declaration is read.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum PartRead {
+    /// All of a constant or a type, a function with its body.
+    Whole,
+    /// What `declaration_signature` reads: a function's parameters and result, a constant's type or else its value.
+    Signature,
 }
 
-const _: () = assert!(size_of::<ConstantsBelow>() == 32);
+/// The counts that the check and the bytecode of an instance may read before any of it runs, in no order of theirs: the
+/// constants that stand as a size or an argument of a type in its text, in the signatures its text names and in the
+/// types it names. It asks for no signature, which would read the counts itself, so it only foresees: a count it does
+/// not find is read all the same, within the query that needs it, and one it finds may never be read.
+pub(crate) fn counts_read(db: Db<'_>, instance: Instance) -> Vec<Declaration> {
+    let mut search = CountsSearch { db, looked: BTreeSet::new(), open: Vec::new(), counts: Vec::new() };
+    search.part_open(instance.declaration(db), PartRead::Whole);
+    for &argument in instance.arguments(db) {
+        search.argument_open(argument);
+    }
+    while let Some((declaration, part)) = search.open.pop() {
+        search.part_look(declaration, part);
+    }
+    search.counts
+}
 
-/// The constants below the last of those `in_evaluation`, each of which is evaluated within the one before it.
-pub(crate) fn constants_below(db: Db<'_>, in_evaluation: &[Declaration]) -> ConstantsBelow {
-    const LAST: u32 = 0;
-    let (last, before) = in_evaluation.split_last().expect("a constant is in evaluation");
-    let graph = NeedsGraph::build(db, vec![*last], Needs::Named);
-    let count = graph.declarations.len();
-    let mut users: Vec<(u32, u32)> = Vec::with_capacity(graph.needs.len());
-    for user in graph.indexes() {
-        users.extend(graph.needs_of(user).iter().map(|&need| (need, user)));
-    }
-    users.sort_unstable();
-    let mut leads_back = vec![false; count];
-    let mut open: Vec<u32> =
-        graph.indexes().filter(|&index| in_evaluation.contains(&graph.declarations[index as usize])).collect();
-    while let Some(need) = open.pop() {
-        if !std::mem::replace(&mut leads_back[need as usize], true) {
-            let first = users.partition_point(|&(of, _)| of < need);
-            open.extend(users[first..].iter().take_while(|&&(of, _)| of == need).map(|&(_, user)| user));
-        }
-    }
-    let circular = before.iter().copied().find(|constant| graph.declarations.contains(constant));
-    // Depth first: a declaration is met again below all it leads to, and taken then.
-    let mut constants = Vec::new();
-    let (mut is_met, mut is_taken) = (vec![false; count], leads_back);
-    open.extend(graph.needs_of(LAST));
-    while let Some(&index) = open.last() {
-        let declaration = graph.declarations[index as usize];
-        if !std::mem::replace(&mut is_met[index as usize], true) {
-            open.extend(graph.needs_of(index).iter().filter(|&&need| !is_met[need as usize]));
-            continue;
-        }
-        open.pop();
-        if !std::mem::replace(&mut is_taken[index as usize], true)
-            && declaration.owner(db).is_none()
-            && declaration_kind(db, declaration) == Some(DeclarationKind::Constant)
+struct CountsSearch<'search> {
+    db: Db<'search>,
+    looked: BTreeSet<(u32, PartRead)>,
+    open: Vec<(Declaration, PartRead)>,
+    counts: Vec<Declaration>,
+}
+
+impl CountsSearch<'_> {
+    fn part_open(&mut self, declaration: Declaration, part: PartRead) {
+        // No declaration of `std` reads a constant of the program.
+        if !queries::is_outlined(self.db, declaration.file(self.db))
+            && self.looked.insert((declaration_index(declaration), part))
         {
-            constants.push(declaration);
+            self.open.push((declaration, part));
         }
     }
-    ConstantsBelow { constants, circular }
+
+    /// Opens the declared types within an argument of the instance.
+    fn argument_open(&mut self, argument: Type) {
+        if let Some((declaration, _)) = argument.as_declared(self.db) {
+            self.part_open(declaration, PartRead::Whole);
+        }
+        for part in argument.parts(self.db) {
+            self.argument_open(part);
+        }
+    }
+
+    fn part_look(&mut self, declaration: Declaration, part: PartRead) {
+        let syntax = queries::declaration_syntax(self.db, declaration);
+        let Some(syntax) = syntax.filter(|syntax| syntax.fault == SyntaxFault::None) else { return };
+        let view = View::new(&syntax);
+        let Some(declared) = view.declaration() else { return };
+        let (written, value) = (view.slot(declared, 1), view.slot(declared, 2));
+        let function = value.filter(|&value| view.kind(value) == NodeKind::Function);
+        let mut nodes: Vec<NodeIndex> = match (part, function) {
+            (PartRead::Whole, Some(function)) => view.children(function),
+            (PartRead::Signature, Some(function)) => signature_nodes(&view, function),
+            (PartRead::Whole, None) => [written, value].into_iter().flatten().collect(),
+            (PartRead::Signature, None) => written.or(value).into_iter().collect(),
+        };
+        let body = queries::body_summary(self.db, declaration);
+        while let Some(node) = nodes.pop() {
+            if let Some((inner, _)) = declared_in_body(&view, &body, node).filter(|&(inner, _)| inner != declaration) {
+                self.part_open(inner, PartRead::Signature);
+                continue;
+            }
+            self.node_look(&view, declaration, node);
+            match view.kind(node) {
+                NodeKind::Function => nodes.extend(signature_nodes(&view, node)),
+                _ => nodes.extend(view.children(node)),
+            }
+        }
+    }
+
+    fn node_look(&mut self, view: &View<'_>, declaration: Declaration, node: NodeIndex) {
+        match view.kind(node) {
+            NodeKind::Index | NodeKind::Call => self.sizes_look(view, declaration, node),
+            NodeKind::Identifier | NodeKind::Member => {
+                for (found, _) in declarations_found(self.db, view, Scope::of(self.db, declaration), node) {
+                    let is_type = declaration_kind(self.db, found) == Some(DeclarationKind::Type);
+                    self.part_open(found, if is_type { PartRead::Whole } else { PartRead::Signature });
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Takes the constants among the sizes of `T[a, b]` and the arguments of `T(a, b)`.
+    fn sizes_look(&mut self, view: &View<'_>, declaration: Declaration, node: NodeIndex) {
+        let Some(sizes) = view.slot(node, 1).filter(|_| self.is_type_node(view, declaration, node)) else { return };
+        let mut open = view.children(sizes);
+        while let Some(size) = open.pop() {
+            match view.kind(size) {
+                NodeKind::Chain | NodeKind::Paren => open.extend(view.children(size)),
+                NodeKind::Identifier | NodeKind::Member => {
+                    for (found, _) in declarations_found(self.db, view, Scope::of(self.db, declaration), size) {
+                        let is_constant = declaration_kind(self.db, found) == Some(DeclarationKind::Constant);
+                        if is_constant && found.owner(self.db).is_none() && !self.counts.contains(&found) {
+                            self.counts.push(found);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Whether `T[...]` or `T(...)` starts from the name of a type.
+    fn is_type_node(&self, view: &View<'_>, declaration: Declaration, node: NodeIndex) -> bool {
+        let mut start = node;
+        while matches!(view.kind(start), NodeKind::Index | NodeKind::Call | NodeKind::Paren) {
+            let Some(inner) = view.slot(start, 0) else { return false };
+            start = inner;
+        }
+        let Some(path) = path_names(view, start) else { return false };
+        match path_walk(self.db, Scope::of(self.db, declaration), &path_texts(&path)).found {
+            Found::Scalar(_) | Found::Lanes(_) => true,
+            Found::Declarations(named) => declaration_kind(self.db, named.first()) == Some(DeclarationKind::Type),
+            _ => false,
+        }
+    }
+}
+
+/// The parameters and the result of a function literal.
+fn signature_nodes(view: &View<'_>, function: NodeIndex) -> Vec<NodeIndex> {
+    [view.slot(function, 1), view.slot(function, 2)].into_iter().flatten().collect()
 }
 
 /// Whether more than `NEEDS_MAX` needs follow each other from the declaration on, as they do without end before a

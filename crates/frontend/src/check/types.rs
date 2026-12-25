@@ -318,7 +318,7 @@ impl Type {
     }
 
     /// The types this one is written over, in order.
-    fn parts(self, db: Db<'_>) -> impl Iterator<Item = Type> {
+    pub(super) fn parts(self, db: Db<'_>) -> impl Iterator<Item = Type> {
         let (list, rest) = match *self.key(db) {
             TypeKey::Error
             | TypeKey::Scalar(_)

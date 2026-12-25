@@ -453,6 +453,41 @@ fn r070_a_row_of_counts_through_functions_takes_no_stack_of_the_compiler() {
     }
 }
 
+/// The last count of a row names the first in a branch of its function: a circle where the branch runs and none where
+/// it does not, at every length of the row and in either order of its lines, R-070.
+#[test]
+fn a_count_that_a_branch_not_run_names_closes_no_circle() {
+    let platform = platform_with_std(Seed(0));
+    for (skip, wanted) in [("true", 0), ("false", 1)] {
+        for count in [3, 15, 17, 20, 40, 400] {
+            let mut rows: Vec<String> = (0..count)
+                .map(|index| {
+                    let next = index + 1;
+                    format!(
+                        "const C{index}: u64 = g{index}();\nconst g{index} := fn() -> u64 {{\n    \
+                        let a: u8[C{next}] = .{{}};\n    return a.count;\n}};\n"
+                    )
+                })
+                .collect();
+            rows.push(format!(
+                "const C{count}: u64 = g{count}({skip});\nconst g{count} := fn(skip: b8) -> u64 {{\n    \
+                if skip {{\n        return 2;\n    }}\n    return C0;\n}};\n"
+            ));
+            for order in ["forward", "backward"] {
+                let source = format!("scope main;\n\n{}\nconst main := fn() {{\n}};\n", rows.concat());
+                let (_, code, diagnostics) = check_run(&platform, source.as_bytes());
+                assert_eq!(
+                    (code, diagnostics.len()),
+                    (wanted, wanted as usize),
+                    "{skip}, {count}, {order}: {diagnostics:?}"
+                );
+                assert!(diagnostics.iter().all(|diagnostic| diagnostic["code"] == "N0041"), "{diagnostics:?}");
+                rows.reverse();
+            }
+        }
+    }
+}
+
 /// Cycles that share steps: every use through which the smallest step needs itself, then what is left without it.
 #[test]
 fn cycles_that_share_steps_are_each_reported_once() {
