@@ -10,6 +10,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use super::clauses::evaluated_nodes;
+use super::depth::is_growing_by_value;
 use super::enums::enum_name_taken;
 use super::names::{
     Named, OwnMembers, PathName, Scope, first_names, import_split, member_name, member_owner, path_names, path_read,
@@ -19,9 +20,9 @@ use super::operators::attached_named;
 use super::signatures::{names_function_type, string_value};
 use super::tags::declaration_tags;
 use super::{
-    Db, Found, FunctionSignature, Implementation, NEEDS_MAX, SignatureKind, Type, TypeArgument, View, binding_spans,
-    declaration_kind, declaration_name_span, declaration_table, file_at, is_held_constant, layout, marks, prelude,
-    program_files, scope_name, scope_path,
+    Db, Found, FunctionSignature, Implementation, Members, NEEDS_MAX, SignatureKind, Type, TypeArgument, TypeKey, View,
+    binding_spans, declaration_kind, declaration_name_span, declaration_table, file_at, is_held_constant, layout,
+    marks, members_of, prelude, program_files, scope_name, scope_path,
 };
 use crate::database::{
     self as queries, BodySummary, Declaration, DeclarationKind, DeclarationSyntax, DeclarationTable, DirectoryEntry,
@@ -474,7 +475,7 @@ impl Scope {
 
 /// The compile time parameters whose types a value of the generic holds by value, by index. A generic that leads to
 /// more than `NEEDS_NEAR` others is answered by the one pass over the program, unless it stands in a body.
-fn held_parameters(db: Db<'_>, generic: Declaration) -> BTreeSet<u32> {
+pub(super) fn held_parameters(db: Db<'_>, generic: Declaration) -> BTreeSet<u32> {
     let near = HeldSearch::run(db, [generic], NEEDS_NEAR);
     if let Some(found) = near.and_then(|near| near.held_of(generic)) {
         return found;
@@ -491,6 +492,18 @@ pub(crate) fn generics_held_build(db: Db<'_>, program: Program) -> GenericsHeld 
     let declared = whole.flat_map(|&file| queries::declarations_placed(db, file));
     let types = declared.filter(|placed| placed.kind == DeclarationKind::Type).map(|placed| placed.declaration);
     HeldSearch::run(db, types, usize::MAX).unwrap_or_default()
+}
+
+/// The types of a struct's fields, of a union's payloads, of a tuple's or an array's elements.
+pub(super) fn members_by_value(db: Db<'_>, written: Type) -> Vec<Type> {
+    if let TypeKey::Storage { element, .. } = *written.key(db) {
+        return vec![element];
+    }
+    match members_of(db, written) {
+        Members::Fields(fields) | Members::Overlaid(fields) => fields.iter().map(|field| field.field_type).collect(),
+        Members::Variants(variants) => variants.iter().filter_map(|variant| variant.payload).collect(),
+        Members::Values(_) | Members::Error | Members::None => Vec::new(),
+    }
 }
 
 /// Which parameters of generic types a value holds by value: the number of each generic looked at, by its declaration,
@@ -787,6 +800,12 @@ fn clause_names(db: Db<'_>, function: Declaration) -> Vec<Declaration> {
     names_within(db, function, &view, nodes).into_iter().map(|(named, _)| named).collect()
 }
 
+/// Whether what the names of an evaluated entry lead to names the declaration whose clause it stands in.
+pub(super) fn is_clause_circular(db: Db<'_>, entry: Declaration) -> bool {
+    let holder = entry.owner(db).expect("an entry has the declaration its clause stands on");
+    NeedsGraph::build(db, clause_names(db, holder), Needs::Named).declarations.contains(&holder)
+}
+
 /// The `@shader` entries whose SPIR-V a declaration takes by what it writes, for one that has no checked body.
 pub(super) fn spirv_entries_taken(db: Db<'_>, declaration: Declaration) -> Vec<Instance> {
     let named = spirv_entries_named(db, declaration).into_iter().map(|(entry, _)| entry);
@@ -1063,7 +1082,7 @@ pub(crate) fn needs_past_build(db: Db<'_>, program: Program, needs: Needs) -> BT
 /// The declarations of a graph whose runs are longer than `NEEDS_MAX`.
 fn runs_past(graph: &NeedsGraph) -> BTreeSet<u32> {
     let count = graph.declarations.len();
-    let mut users: Vec<(u32, u32)> = Vec::with_capacity(graph.needs.len());
+    let mut users: Vec<(u32, u32)> = Vec::with_capacity(graph.graph.needs.len());
     let (mut waiting, mut runs) = (vec![0u32; count], vec![0u32; count]);
     for user in graph.indexes() {
         for &need in graph.needs_of(user) {
@@ -1362,15 +1381,18 @@ pub(crate) fn needs_too_long_build(db: Db<'_>, declaration: Declaration) -> bool
     needs_run_past(db, declaration, Needs::All)
 }
 
-/// The errors of a declaration `needs_too_long` holds for: the cycles that start at it and, where each of its own needs
-/// is still computed, that it is the first one too far. Any other says nothing: what it needs is the error.
+/// The errors of a declaration `needs_too_long` holds for: the cycles that start at it, but for one through a type that
+/// grows its own argument, and, where each of its own needs is still computed, that it is the first one too far. Any
+/// other says nothing: what it needs is the error.
 pub(super) fn needs_diagnostics(db: Db<'_>, declaration: Declaration) -> Vec<Diagnostic> {
     let cycles = match queries::is_outlined(db, declaration.file(db)) {
         true => queries::outlined_cycles(db, declaration),
         false => queries::cycles(db),
     };
     let own = cycles.get(&declaration_index(declaration)).map(Vec::as_slice).unwrap_or_default();
-    let reported = own.iter().map(|steps| cycle_diagnostic(db, declaration, steps, Needs::All));
+    let is_growing = |steps: &[Step]| steps.iter().any(|&(step, _)| is_growing_by_value(db, step));
+    let cyclic = own.iter().filter(|steps| !is_growing(steps));
+    let reported = cyclic.map(|steps| cycle_diagnostic(db, declaration, steps, Needs::All));
     let mut diagnostics: Vec<Diagnostic> = reported.collect();
     // A function is computed whatever it needs, and what its signature needs is in error itself.
     let is_function = |step: Declaration| declaration_kind(db, step) == Some(DeclarationKind::Function);
@@ -1548,7 +1570,7 @@ fn is_value_cyclic(db: Db<'_>, constant: Declaration) -> bool {
 
 /// What orders declarations the same way whatever query asks.
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
-struct StableKey<'db> {
+pub(super) struct StableKey<'db> {
     path: &'db Path,
     name: &'db str,
     signature: u128,
@@ -1557,7 +1579,7 @@ struct StableKey<'db> {
     owner: Option<Box<StableKey<'db>>>,
 }
 
-fn stable_key(db: Db<'_>, declaration: Declaration) -> StableKey<'_> {
+pub(super) fn stable_key(db: Db<'_>, declaration: Declaration) -> StableKey<'_> {
     StableKey {
         path: declaration.file(db).path(db),
         name: declaration_name(db, declaration),
@@ -1567,60 +1589,21 @@ fn stable_key(db: Db<'_>, declaration: Declaration) -> StableKey<'_> {
     }
 }
 
-/// Constants, aliases and types with their needs as indices into the list, the aliases alone with `Needs::FirstNames`.
-struct NeedsGraph {
-    declarations: Vec<Declaration>,
-    /// The needs of declaration `i` are `needs[starts[i]..starts[i + 1]]`.
-    needs: Vec<u32>,
-    starts: Vec<u32>,
+/// What needs what, each by its number.
+pub(super) struct Graph {
+    /// The needs of number `i` are `needs[starts[i]..starts[i + 1]]`.
+    pub(super) needs: Vec<u32>,
+    pub(super) starts: Vec<u32>,
 }
 
-impl NeedsGraph {
-    fn indexes(&self) -> Range<u32> {
-        0..u32::try_from(self.declarations.len()).expect("a program has under 2^32 declarations")
-    }
-
-    /// The graph of what the files read whole declare and all it leads to; aliases alone with `Needs::FirstNames`.
-    fn of_whole_files(db: Db<'_>, program: Program, needs: Needs) -> Self {
-        let whole = program.files(db).iter().filter(|&&file| !queries::is_outlined(db, file));
-        let declared = whole.flat_map(|&file| queries::declarations_placed(db, file));
-        let is_listed = |kind: DeclarationKind| match kind {
-            DeclarationKind::Alias => true,
-            DeclarationKind::Constant | DeclarationKind::Type => needs == Needs::All,
-            _ => false,
-        };
-        let listed = declared.filter(|placed| is_listed(placed.kind));
-        Self::build(db, listed.map(|placed| placed.declaration).collect(), needs)
-    }
-
-    /// The graph of `declarations` and all they lead to.
-    fn build(db: Db<'_>, mut declarations: Vec<Declaration>, needs: Needs) -> Self {
-        let mut indices: BTreeMap<u32, u32> =
-            declarations.iter().zip(0..).map(|(&declaration, index)| (declaration_index(declaration), index)).collect();
-        let (mut listed, mut starts) = (Vec::new(), vec![0]);
-        let mut looked = 0;
-        while let Some(&declaration) = declarations.get(looked) {
-            for &need in needs_of(db, declaration, needs).iter() {
-                let next = declarations.len() as u32;
-                let index = *indices.entry(declaration_index(need)).or_insert(next);
-                if index == next {
-                    declarations.push(need);
-                }
-                listed.push(index);
-            }
-            starts.push(listed.len() as u32);
-            looked += 1;
-        }
-        Self { declarations, needs: listed, starts }
-    }
-
+impl Graph {
     fn needs_of(&self, index: u32) -> &[u32] {
         &self.needs[self.starts[index as usize] as usize..self.starts[index as usize + 1] as usize]
     }
 
     /// The sets of `members`, more than one or one that needs itself, whose every member needs every other through
     /// members alone: Tarjan's search, each need looked at once, on a stack of its own.
-    fn knots(&self, members: &[u32]) -> Vec<Vec<u32>> {
+    pub(super) fn knots(&self, members: &[u32]) -> Vec<Vec<u32>> {
         #[derive(Clone, Copy)]
         struct Visit {
             /// The order it was met in, 0 before.
@@ -1675,6 +1658,56 @@ impl NeedsGraph {
             visits.entry(at).and_modify(|visit| visit.low = visit.low.min(low));
         }
         knots
+    }
+}
+
+/// Constants, aliases and types with their needs as indices into the list, the aliases alone with `Needs::FirstNames`.
+struct NeedsGraph {
+    declarations: Vec<Declaration>,
+    graph: Graph,
+}
+
+impl NeedsGraph {
+    /// The graph of what the files read whole declare and all it leads to; aliases alone with `Needs::FirstNames`.
+    fn of_whole_files(db: Db<'_>, program: Program, needs: Needs) -> Self {
+        let whole = program.files(db).iter().filter(|&&file| !queries::is_outlined(db, file));
+        let declared = whole.flat_map(|&file| queries::declarations_placed(db, file));
+        let is_listed = |kind: DeclarationKind| match kind {
+            DeclarationKind::Alias => true,
+            DeclarationKind::Constant | DeclarationKind::Type => needs == Needs::All,
+            _ => false,
+        };
+        let listed = declared.filter(|placed| is_listed(placed.kind));
+        Self::build(db, listed.map(|placed| placed.declaration).collect(), needs)
+    }
+
+    /// The graph of `declarations` and all they lead to.
+    fn build(db: Db<'_>, mut declarations: Vec<Declaration>, needs: Needs) -> Self {
+        let mut indices: BTreeMap<u32, u32> =
+            declarations.iter().zip(0..).map(|(&declaration, index)| (declaration_index(declaration), index)).collect();
+        let (mut listed, mut starts) = (Vec::new(), vec![0]);
+        let mut looked = 0;
+        while let Some(&declaration) = declarations.get(looked) {
+            for &need in needs_of(db, declaration, needs).iter() {
+                let next = declarations.len() as u32;
+                let index = *indices.entry(declaration_index(need)).or_insert(next);
+                if index == next {
+                    declarations.push(need);
+                }
+                listed.push(index);
+            }
+            starts.push(listed.len() as u32);
+            looked += 1;
+        }
+        Self { declarations, graph: Graph { needs: listed, starts } }
+    }
+
+    fn needs_of(&self, index: u32) -> &[u32] {
+        self.graph.needs_of(index)
+    }
+
+    fn knots(&self, members: &[u32]) -> Vec<Vec<u32>> {
+        self.graph.knots(members)
     }
 
     /// What the declaration the graph was built from leads to and back from, itself alone where nothing leads back.

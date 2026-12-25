@@ -280,6 +280,8 @@ pub enum Code {
     /// Code a `@shader` entry reaches that no shader may hold, once for an entry and a construct, by the path to the
     /// first function that holds it, R-091.
     ShaderInvalid = 49,
+    /// Instances of generic declarations nested deeper than 64, once per endless instantiation, R-311.
+    InstancesTooDeep = 50,
 }
 
 /// The digits every code is written with, R-145.
@@ -341,6 +343,7 @@ pub const CODES: &[CodeEntry] = &[
     CodeEntry { code: Code::HeaderInvalid, summary: "C header does not compile" },
     CodeEntry { code: Code::EvaluationFailed, summary: "a constant without a value" },
     CodeEntry { code: Code::ShaderInvalid, summary: "code no shader may hold" },
+    CodeEntry { code: Code::InstancesTooDeep, summary: "instances nested too deep" },
 ];
 
 impl Code {

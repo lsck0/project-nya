@@ -11,10 +11,13 @@
 //! 4. `requirement_missed` asks where a use of a function or a type names an instance, `entry_failure` for the value of
 //!    an evaluated entry.
 
+use std::cell::Cell;
 use std::sync::Arc;
 
+use super::depth::arguments_nest_past;
 use super::generics::{CompileTimeKind, CompileTimeParameter, INSTANCE_DEPTH_MAX};
 use super::names::{Found, PathName, Scope, attachment_unseen, path_names, path_texts, path_walk};
+use super::scopes::is_clause_circular;
 use super::shapes::Membership;
 use super::{
     Block, BodyChecker, CheckedBody, Db, Expression, FunctionSignature, Signature, SignatureKind, Type, TypeKey, View,
@@ -542,16 +545,51 @@ fn type_clause_error(db: Db<'_>, signature: &Signature) -> Option<Diagnostic> {
     })
 }
 
+/// How many entries a thread evaluates within one another, each asked by a call in what the one before it evaluates.
+/// One takes up to 40 KiB of the stack in a debug build, and `harness::jobs::WORKER_STACK_BYTES` holds them all with as
+/// much again for what stands between them. `arguments_nest_past` ends a row that grows its types after 64 rounds.
+const ENTRIES_NESTED_MAX: u32 = 800;
+
+thread_local! {
+    static ENTRIES_NESTED: Cell<u32> = const { Cell::new(0) };
+}
+
+/// An entry's place among those its thread evaluates, which it leaves when dropped, also where a phase's end unwinds.
+struct NestedEntry;
+
+impl NestedEntry {
+    /// `None` where no more may nest.
+    fn enter() -> Option<Self> {
+        let count = ENTRIES_NESTED.get();
+        (count < ENTRIES_NESTED_MAX).then(|| {
+            ENTRIES_NESTED.set(count + 1);
+            Self
+        })
+    }
+}
+
+impl Drop for NestedEntry {
+    fn drop(&mut self) {
+        ENTRIES_NESTED.set(ENTRIES_NESTED.get() - 1);
+    }
+}
+
 /// Why an evaluated entry does not hold for the arguments; `None` for one that does, for arguments in error or not
 /// known yet, and for an entry whose error stands elsewhere, where it is written or at a declaration it names, R-380.
 pub(super) fn entry_failure(db: Db<'_>, constant: Declaration, arguments: &[Type]) -> Option<String> {
     if arguments.iter().any(|argument| argument.is_error() || argument.is_generic(db)) {
         return None;
     }
-    // An entry whose check needs the clause over an ever larger type, R-311.
-    if arguments.iter().any(|argument| argument.nests_past(db, INSTANCE_DEPTH_MAX)) {
-        harness::not_supported("P5");
+    // As one whose check needs the clause over an ever larger type, R-311.
+    if arguments_nest_past(db, arguments) {
+        return Some(match is_clause_circular(db, constant) {
+            true => entry_without_end(),
+            false => format!(", which is asked over a type in which more than {INSTANCE_DEPTH_MAX} types nest"),
+        });
     }
+    let Some(_nested) = NestedEntry::enter() else {
+        return Some(entry_nested_too_deep());
+    };
     let instance = Instance::new(db, constant, arguments.to_vec());
     let body = queries::body_check(db, instance);
     if !body.is_clean() {
@@ -562,14 +600,29 @@ pub(super) fn entry_failure(db: Db<'_>, constant: Declaration, arguments: &[Type
         if body.is_cyclic {
             return Some(", which is in error: it needs itself".to_owned());
         }
-        let reason = &body.diagnostics.first()?.message;
-        return Some(format!(", which is in error: {reason}"));
+        return Some(entry_failure_of("is in error", &body.diagnostics.first()?.message));
     }
     match &queries::constant_value(db, instance).outcome {
         Ok(value) if value.bytes().first() == Some(&1) => None,
         Ok(_) => Some(", which is false here".to_owned()),
-        Err(failure) => Some(format!(", which has no value: {}", failure_text(db, failure)?)),
+        Err(failure) => Some(entry_failure_of("has no value", &failure_text(db, failure)?)),
     }
+}
+
+/// An entry's failure for a reason of its own. Each entry between the first and one that nests too deep has that one's.
+fn entry_failure_of(state: &str, reason: &str) -> String {
+    let passed_on = [entry_without_end(), entry_nested_too_deep()].into_iter().find(|cause| reason.ends_with(cause));
+    passed_on.unwrap_or_else(|| format!(", which {state}: {reason}"))
+}
+
+/// Why the last of a long row of entries, each asked within the one before it, is not evaluated.
+fn entry_nested_too_deep() -> String {
+    format!(", which asks for more than {ENTRIES_NESTED_MAX} others in a row")
+}
+
+/// Why an entry that asks for itself over ever larger types does not hold, R-311.
+fn entry_without_end() -> String {
+    format!(", which needs itself over ever larger types, and instances nest at most {INSTANCE_DEPTH_MAX} deep")
 }
 
 /// Why an entry has no value; `None` where a declaration in error is the cause and has the report.

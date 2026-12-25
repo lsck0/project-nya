@@ -540,7 +540,10 @@ Types, calls and generics:
   a `let`, an enum value or a parameter of a generic or lambda, P5. Tags of an outlined file of `std/` are checked only
   where it is read whole.
 - P5, reported as such: a constant or function literal in a body that names a compile time parameter around it, R-210;
-  instances past 64, whose error has to name the depth and what grows, R-311; `{x:?}`, R-209, for want of reflection.
+  `{x:?}`, R-209, for want of reflection.
+- Instances past 64, R-311: `limit depth N` and the whole chain of instantiations in the error. A value argument that
+  grows, `f(n + 1)`, needs its bound in the same change that brings it, P5: its types do not nest. Entries of clauses
+  asked within one another are evaluated on the thread's stack, 800 at most.
 - An argument that never gives a value fits no overload, `values[{ stop(1); 0 }]`, against R-060. A receiver reached to
   be written keeps the reading `(_[_])` in `CheckedBody::callees`, so a function nothing calls is lowered. A template's
   operand is reached to be read, so a quote that writes it is an error, R-268.

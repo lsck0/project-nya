@@ -204,6 +204,7 @@ crates/
     check/shaders.rs        `@shader` entries, the `@gpu` marks and what the code an entry reaches may hold, R-091;
                             `gpu.spirv`, R-093
     check/generics.rs       compile time parameters and the instances of generics
+    check/depth.rs          instances that nest too deep: types and calls that instantiate themselves without end, R-311
     check/clauses.rs        `requires` clauses: what the entries ask, and those evaluated for each instance, R-082
     check/shapes.rs         shapes: whether a type has the fields, functions and constants one asks for, R-223
     check/input.rs          the lowering's input: shapes, layouts and conversions
@@ -2983,7 +2984,8 @@ Requirement ids point to where the rule lives now.
       Rejected: equality by `==` (`0.0` and `-0.0` one type, NaN never equal to itself), pointers by address
       (allocation order changes with edits elsewhere).
   11. Instantiation nests at most 64 deep, raised by `limit depth N` on the constructor, R-311, R-067. Rejected: the
-      step budget alone (it counts steps, not instantiations, so polymorphic recursion runs until memory ends).
+      step budget alone (it counts steps, not instantiations, so polymorphic recursion runs until memory ends). Since
+      2026-12-25 counted in the types nested in an instance's arguments.
   12. A trap or budget overrun in a `requires` entry during resolution is a hard error at the use, and a cycle
       through resolution is an error naming the chain, R-186. Rejected: dropping the candidate (C++'s substitution
       failure, errors vanishing into "no candidate fits").
@@ -10703,3 +10705,27 @@ Requirement ids point to where the rule lives now.
   `std/meta` too, which every program imports by that name; `lib/prelude/`, the designer's other word, since the folder
   may come to hold more of the language than its one prelude; and an alias for the old path, a second name for one
   scope.
+- 2026-12-25, one rule for instances without an end, R-311, decided by the agent, under the principles of R-142 and
+  R-198. Whether an instance may be is a number of its own, how many types nest in its arguments, so the answer needs no
+  walk to it, holds for functions, clauses and compile time evaluation alike and depends on no order of declarations or
+  threads. The program's instances are found in one walk, depth first, so an argument that grows passes 64 after 64
+  steps in however many ways it grows, and the walk ends there. Only then the declarations are put in the order of their
+  stable keys and walked again, which chooses the one error.
+
+  Types are decided from their declarations: a graph of the parameters of the program's type constructors, one step from
+  each parameter to each argument of a held instance written over it. A step that grows its argument and lies on a
+  circle is an endless type. One pass over the program finds all of them, asked for only where a member holds a grown
+  argument.
+
+  What changes in R-311's text: a row of more than 64 calls over arguments that stay is accepted, where it was refused
+  by its length, and a type that holds itself by value over a larger argument is this error, where it was R-198's.
+  Doubling instances get a budget, 131,072 of 4 nested types or 512 of 12 and more, since 40 functions that each call
+  the next in two ways end after 2^40 instances. An entry of a clause is evaluated within the one that asks for it, on
+  the thread's stack: past 800 in one another it is an error at the use, in place of a crash. Such a row is met whole or
+  in parts by the order in which threads ask, so of a program with one of more than 800 the place of the error may
+  differ.
+
+  Rejected: a cap on the instances of each level, which refuses programs that end; the length of the shortest way to an
+  instance, which depends on what else is declared and needs all ways; a count of the instances of one function, which
+  refuses a table of 65 callbacks; the walk over types by their instances, which doubles at each level; and evaluating
+  the entries of a clause apart from the body that asks, which overload resolution cannot wait for.

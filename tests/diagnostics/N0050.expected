@@ -1,0 +1,9 @@
+error[N0050]: `Nested` instantiates itself without end, and instances nest at most 64 deep: its argument `Element` is `Element`, then `*Element`, then `**Element`, and so on
+ --> /project/tests/diagnostics/N0050.nl:4:13
+  |
+4 |     inner: *Nested(*Element);
+  |             ^^^^^^ the argument grows to `*Element` here
+  |
+  = help: hold `Nested` over the same argument at each level
+
+check: errors 1

@@ -1,4 +1,4 @@
-//! The instances of generics: how deep they nest and how often a body's error is reported.
+//! The instances of generics: which types they take and how often a body's error is reported.
 
 use frontend::diagnostic::Code;
 use harness::sim::Seed;
@@ -6,25 +6,16 @@ use harness::sim::Seed;
 use super::super::check::{check_error_text, check_run, codes_and_lines, platform_with_std};
 use super::indexing::body_check;
 
-/// A function calling itself over ever larger arguments ends in R-311's phase, never in a hang.
+/// A generic type that holds itself by value over an ever larger argument has no two instances that are one, so it is
+/// no cycle of R-198: it instantiates itself without end, R-311.
 #[test]
-fn endless_instances_stop_at_their_depth() {
-    let platform = platform_with_std(Seed(0));
-    let source = "scope main;\n\nconst deep := fn(value: *$T) { deep(&value); };\n\
-                  const f := fn(value: *u8) { deep(value); };\n";
-    let (code, errors) = check_error_text(&platform, source.as_bytes());
-    assert_eq!((code, errors.as_str()), (2, "nya check: not supported yet: P5\n"));
-}
-
-/// A generic type that holds itself by value has no size whatever its argument, R-198.
-#[test]
-fn a_type_held_by_value_over_ever_larger_arguments_needs_itself() {
+fn a_type_held_by_value_over_ever_larger_arguments_is_endless() {
     let platform = platform_with_std(Seed(0));
     let source = "scope main;\n\nconst Nest := struct(T: type) { inner: Nest(*T); };\n\
                   const f := fn(value: Nest(u8)) { };\n";
     let (_, code, diagnostics) = check_run(&platform, source.as_bytes());
     let codes: Vec<String> = codes_and_lines(&diagnostics).into_iter().map(|(code, _)| code).collect();
-    assert_eq!((code, codes), (1, vec!["N0041".to_owned()]), "{diagnostics:?}");
+    assert_eq!((code, codes), (1, vec!["N0050".to_owned()]), "{diagnostics:?}");
 }
 
 /// An error in a generic body is one, at the body, however many instances the program reaches.

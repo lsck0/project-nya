@@ -28,8 +28,8 @@ use salsa::{Durability, Setter as _};
 use serde_json::{Map, Value};
 
 use crate::check::{
-    self, Attached, Attachments, CheckedBody, Cycles, Found, FunctionInput, LanguageItems, MacroNames, Needs,
-    Operators, ShaderInput, Signature, SignatureKind, Type, TypeKey, TypeParameters,
+    self, Attached, Attachments, CheckedBody, Cycles, Found, FunctionInput, GrowingTypes, HeldBy, LanguageItems,
+    MacroNames, Needs, Operators, ShaderInput, Signature, SignatureKind, Type, TypeKey, TypeParameters,
 };
 use crate::constant::ConstantData;
 use crate::constant_order::{self, ConstantFailures};
@@ -572,6 +572,7 @@ queries_asked! {
     alias_target = alias_target_or_phase(declaration: Declaration) -> Found;
     generics_held = generics_held_or_phase(program: Program) -> Arc<check::GenericsHeld>;
     needs_past = needs_past_or_phase(program: Program, needs: Needs) -> Arc<BTreeSet<u32>>;
+    growing_types = growing_types_or_phase(program: Program, held_by: HeldBy) -> Arc<GrowingTypes>;
     outlined_cycles = outlined_cycles_or_phase(declaration: Declaration) -> Arc<Cycles>;
     import_scope = import_scope_or_phase(_program: Program, path: String) -> Option<ScopeTarget>;
     directory_scopes = directory_scopes_or_phase(directory: SourceDirectory) -> Arc<DirectoryTable>;
@@ -613,7 +614,7 @@ macro_rules! program_queries_asked {
 program_queries_asked! {
     language_items = language_items_or_phase -> Arc<LanguageItems>;
     constants_failed = constants_failed_or_phase -> Arc<ConstantFailures>;
-    program_instances = program_instances_or_phase -> Arc<Vec<(SourceFile, Instance)>>;
+    program_instances = program_instances_or_phase -> Arc<check::ProgramInstances>;
     cycles = cycles_or_phase -> Arc<Cycles>;
     scope_paths = scope_paths_or_phase -> Arc<BTreeMap<String, SourceFile>>;
     prelude = prelude_or_phase -> Option<SourceFile>;
@@ -1026,6 +1027,14 @@ pub(crate) fn needs_too_long(db: &dyn salsa::Database, declaration: Declaration)
 fn needs_too_long_or_phase(db: &dyn salsa::Database, declaration: Declaration) -> Kept<bool> {
     let _span = harness::probe!("needs_too_long");
     answer_or_phase(Owner::Names, || check::needs_too_long_build(db, declaration))
+}
+
+/// The generic types that hold themselves over an ever larger argument, R-311, found by one pass over all of them; asked
+/// only for a type whose members grow an argument.
+#[salsa::tracked(returns(clone))]
+fn growing_types_or_phase(db: &dyn salsa::Database, program: Program, held_by: HeldBy) -> Kept<Arc<GrowingTypes>> {
+    let _span = harness::probe!("growing_types");
+    answer_or_phase(Owner::Check, || Arc::new(check::growing_types_build(db, program, held_by)))
 }
 
 /// The cycles of the constants, aliases and types of the files read whole, R-198, found by one search over all of them;
@@ -1567,6 +1576,10 @@ fn function_bytecode_cyclic(_db: &dyn salsa::Database, _id: salsa::Id, _instance
 }
 
 fn function_bytecode_build(db: &dyn salsa::Database, instance: Instance) -> interpret::Code {
+    // The walk over the program's instances reports it, so that no evaluation goes on over ever larger types.
+    if check::arguments_nest_past(db, instance.arguments(db)) {
+        return interpret::Code::Broken;
+    }
     let signature = declaration_signature(db, instance.declaration(db));
     match signature.function().map(|function| &function.implementation) {
         Some(check::Implementation::CImport { .. }) => interpret::Code::Foreign,
@@ -1782,7 +1795,7 @@ fn program_read_or_phase(db: &dyn salsa::Database, program: Program) -> Kept<()>
                 }
             }
         }
-        for &(_, instance) in program_instances(db).iter() {
+        for &(_, instance) in &program_instances(db).reached {
             body_check(db, instance);
         }
     })
@@ -1791,23 +1804,17 @@ fn program_read_or_phase(db: &dyn salsa::Database, program: Program) -> Kept<()>
 /// The instances with arguments that the program's functions reach, each with the file of the function that reaches it
 /// first, in path and source order, COMPILER_SPEC, Code generation.
 #[salsa::tracked(returns(clone))]
-fn program_instances_or_phase(db: &dyn salsa::Database, _program: Program) -> Kept<Arc<Vec<(SourceFile, Instance)>>> {
+fn program_instances_or_phase(db: &dyn salsa::Database, _program: Program) -> Kept<Arc<check::ProgramInstances>> {
     let _span = harness::probe!("program_instances");
     answer_or_phase(Owner::Check, || {
-        let found = check::program_instances_build(db, |instance, depth| {
-            Some(answer_or_raise(reached_body(db, instance, depth)))
-        });
-        harness::counter!("check.instances", found.len() as u64);
+        let found = check::program_instances_build(db, |instance| Some(answer_or_raise(reached_body(db, instance))));
+        harness::counter!("check.instances", found.reached.len() as u64);
         Arc::new(found)
     })
 }
 
-/// The body of an instance the program reaches `depth` calls deep, without the arms that never run, R-197, or the phase
-/// that stops it; one past the depth is R-311's error.
-pub(crate) fn reached_body(db: &dyn salsa::Database, instance: Instance, depth: usize) -> Kept<Arc<CheckedBody>> {
-    if depth > check::INSTANCE_DEPTH_MAX {
-        return Err("P5");
-    }
+/// The body of an instance the program reaches, without the arms that never run, R-197, or the phase that stops it.
+pub(crate) fn reached_body(db: &dyn salsa::Database, instance: Instance) -> Kept<Arc<CheckedBody>> {
     // A body that waits for a phase keeps it, and no second query raises it to keep it once more.
     salsa_ask(|| body_check_or_phase(db, instance))?;
     salsa_ask(|| live_body_or_phase(db, instance))
@@ -1939,7 +1946,7 @@ pub struct Database {
 #[derive(Clone, Default)]
 struct OutlinedReads {
     names: Option<Arc<NamesFound>>,
-    instances: Option<Arc<Vec<(SourceFile, Instance)>>>,
+    instances: Option<Arc<check::ProgramInstances>>,
     /// The first form the program reaches, in the order of its files and not in that of the checks.
     form_reached: Option<Arc<Option<NotSupported>>>,
 }
@@ -2280,11 +2287,11 @@ impl Database {
     }
 
     /// The instances with arguments that the program's functions reach, each with the file that reaches it first.
-    pub fn program_instances(&self) -> Arc<Vec<(SourceFile, Instance)>> {
+    pub fn program_instances(&self) -> Arc<check::ProgramInstances> {
         answer_or_raise(self.program_instances_or_phase())
     }
 
-    fn program_instances_or_phase(&self) -> Kept<Arc<Vec<(SourceFile, Instance)>>> {
+    fn program_instances_or_phase(&self) -> Kept<Arc<check::ProgramInstances>> {
         self.asked(|database| salsa_ask(|| program_instances_or_phase(database, Program::get(database))))
     }
 
@@ -2309,7 +2316,7 @@ impl Database {
             harness::not_supported(phase);
         }
         let reached = reached.expect("the instances of a program that reaches no form of a later phase");
-        instances.extend(reached.iter().map(|&(_, instance)| instance));
+        instances.extend(reached.reached.iter().map(|&(_, instance)| instance));
         instances
     }
 
@@ -2429,13 +2436,13 @@ impl Database {
         held(Some(found.clone())).unwrap_or(found)
     }
 
-    /// `program_instances`, past the bodies that hold a form of a later phase and past the depth.
-    fn instances_found(&self) -> Arc<Vec<(SourceFile, Instance)>> {
+    /// `program_instances`, past the bodies that hold a form of a later phase.
+    fn instances_found(&self) -> Arc<check::ProgramInstances> {
         self.answer_ask(|| self.program_instances_or_phase()).unwrap_or_else(|| {
             self.outlined_held(
                 |reads| &mut reads.instances,
                 || {
-                    let body_of = |instance, depth| self.answer_ask(|| reached_body(self, instance, depth));
+                    let body_of = |instance| self.answer_ask(|| reached_body(self, instance));
                     check::program_instances_build(self, body_of)
                 },
             )
@@ -2537,9 +2544,9 @@ impl Database {
 
     /// The functions of outlined files that constants in error reach.
     fn constants_functions(&self, constants: &[Declaration]) -> Vec<Instance> {
-        let body_of = |instance, depth| self.answer_ask(|| reached_body(self, instance, depth));
+        let body_of = |instance| self.answer_ask(|| reached_body(self, instance));
         let reached = check::constants_instances_build(self, constants, body_of);
-        reached.into_iter().map(|(_, instance)| instance).collect()
+        reached.reached.into_iter().map(|(_, instance)| instance).collect()
     }
 
     /// Begins a round of notes, after which only what the program reads from here on is known as read: every query that
@@ -2567,7 +2574,8 @@ impl Database {
         let names = self.names_held();
         let is_own =
             |instance: &Instance| instance.declaration(self).file(self) == file && instance.arguments(self).is_empty();
-        let mut functions: Vec<Instance> = reached.iter().map(|&(_, instance)| instance).filter(is_own).collect();
+        let mut functions: Vec<Instance> =
+            reached.reached.iter().map(|&(_, instance)| instance).filter(is_own).collect();
         for &instance in names.functions.iter().filter(|&instance| is_own(instance)) {
             if !functions.contains(&instance) {
                 functions.push(instance);
@@ -2582,7 +2590,7 @@ impl Database {
         let reached = self.instances_found();
         let mut held: Vec<PlacedDeclaration> = Vec::new();
         let mut looked: BTreeSet<u32> = BTreeSet::new();
-        for instance in reached.iter().map(|&(_, instance)| instance).chain(functions.iter().copied()) {
+        for instance in reached.reached.iter().map(|&(_, instance)| instance).chain(functions.iter().copied()) {
             let declaration = instance.declaration(self);
             if !is_outlined(self, declaration.file(self)) || !looked.insert(declaration_index(declaration)) {
                 continue;
@@ -2720,7 +2728,7 @@ impl Database {
                 found.extend(functions.map(|entry| outline_declaration(self, file, entry)));
             }
         }
-        for &(_, instance) in self.instances_found().iter() {
+        for &(_, instance) in self.instances_found().reached.iter() {
             if is_outlined(self, instance.declaration(self).file(self)) {
                 let body = self.instance_check(instance);
                 found.extend(body.callees.iter().map(|callee| callee.declaration(self)));
@@ -2868,7 +2876,7 @@ impl Database {
         }
         let file_of = |instance: Instance| instance.declaration(self).file(self);
         let found = self.instances_found();
-        found.iter().map(|&(_, instance)| instance).find(|&instance| takes(instance)).map(file_of)
+        found.reached.iter().map(|&(_, instance)| instance).find(|&instance| takes(instance)).map(file_of)
     }
 
     /// Where the functions of a shader stand in their files.
@@ -2921,29 +2929,32 @@ impl Database {
             return declared.map(|placed| placed.declaration).collect();
         }
         let instances = self.instances_found();
-        let mut reached: Vec<Declaration> = Vec::new();
-        for declaration in instances.iter().map(|&(_, instance)| instance.declaration(self)) {
-            if declaration.file(self) == file && !reached.contains(&declaration) {
-                reached.push(declaration);
-            }
-        }
-        reached
+        let mut met = BTreeSet::new();
+        let declarations = instances.reached.iter().map(|&(_, instance)| instance.declaration(self));
+        let own = declarations.filter(|declaration| declaration.file(self) == file);
+        own.filter(|&declaration| met.insert(declaration_index(declaration))).collect()
     }
 
     /// The diagnostics of the instances the program reaches of the file's generic functions, each once however many
-    /// instances give it.
+    /// instances give it, and those of its calls that instantiate without end, R-311.
     fn instance_diagnostics(&self, file: SourceFile) -> Vec<Diagnostic> {
         if !is_outlined(self, file) && !self.has_generic_function(file) {
             return Vec::new();
         }
         let mut diagnostics: Vec<Diagnostic> = Vec::new();
-        for &(_, instance) in self.instances_found().iter() {
+        let instances = self.instances_found();
+        let deep_calls = instances.deep.as_ref().and_then(|calls| check::deep_calls_diagnostic(self, calls));
+        if let Some((caller, error)) = deep_calls.filter(|(caller, _)| caller.file(self) == file) {
+            diagnostics.extend(self.diagnostics_move(caller, [&error].into_iter()));
+        }
+        for &(_, instance) in &instances.reached {
             let declaration = instance.declaration(self);
             if declaration.file(self) != file || instance.arguments(self).is_empty() {
                 continue;
             }
             let Some(body) = self.answer_ask(|| self.instance_check_or_phase(instance)) else { continue };
-            for diagnostic in self.diagnostics_move(declaration, self.body_diagnostics(instance, &body).iter()) {
+            let found = self.body_diagnostics(instance, &body);
+            for diagnostic in self.diagnostics_move(declaration, found.iter()) {
                 let known = diagnostics.iter().any(|known| {
                     known.code == diagnostic.code
                         && known.primary().map(|label| label.span) == diagnostic.primary().map(|label| label.span)
@@ -4327,7 +4338,7 @@ mod tests {
                 database.program_ask();
                 let found = database.instances_found();
                 // The function of the outlined prelude that the program calls is among them, without arguments.
-                let generic = found.iter().filter(|(_, instance)| !instance.arguments(&database).is_empty());
+                let generic = found.reached.iter().filter(|(_, instance)| !instance.arguments(&database).is_empty());
                 assert_eq!(generic.count(), functions, "every instance is found past the forms");
                 assert!(database.form_passed().is_some(), "the functions hold a form of a later phase");
             }

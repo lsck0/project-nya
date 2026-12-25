@@ -161,7 +161,7 @@ impl<'run> AskedAhead<'run> {
         let mut wave = self.declarations_ask(declarations);
         let mut depth = 1;
         while !wave.is_empty() && depth <= INSTANCE_DEPTH_MAX {
-            wave = self.instances_ask(wave, depth);
+            wave = self.instances_ask(wave);
             depth += 1;
         }
         self.constants_ask();
@@ -189,11 +189,11 @@ impl<'run> AskedAhead<'run> {
         self.named_take()
     }
 
-    /// The new instances that those of a wave call, all of them `depth` calls deep.
-    fn instances_ask(&mut self, wave: Vec<Instance>, depth: usize) -> Vec<Instance> {
+    /// The new instances that those of a wave call.
+    fn instances_ask(&mut self, wave: Vec<Instance>) -> Vec<Instance> {
         let _span = harness::probe!("check_ahead.instances", wave.len() as u64);
         self.each_ask(BatchItems::stateless(item_count(&wave), RANGE_BODIES), move |worker, index| {
-            worker.instance_ask(wave[index as usize], depth);
+            worker.instance_ask(wave[index as usize]);
         });
         self.named_take()
     }
@@ -347,16 +347,16 @@ impl AheadWorker {
             if check::is_constant(database, declaration) {
                 self.constants.push(ahead.instance);
             }
-            self.instance_ask(ahead.instance, 0);
+            self.instance_ask(ahead.instance);
         } else if !ahead.is_bodiless || signature.is_cyclic {
             let _ = salsa_ask(|| queries::body_check_or_phase(database, ahead.instance));
         }
     }
 
     /// Asks an instance for its body and lists what that names.
-    fn instance_ask(&mut self, instance: Instance, depth: usize) {
+    fn instance_ask(&mut self, instance: Instance) {
         let database = &self.database;
-        let Ok(body) = queries::reached_body(database, instance, depth) else { return };
+        let Ok(body) = queries::reached_body(database, instance) else { return };
         for &callee in &body.callees {
             let declaration = callee.declaration(database);
             if !callee.arguments(database).is_empty() || queries::is_outlined(database, declaration.file(database)) {

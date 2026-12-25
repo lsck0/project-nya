@@ -21,6 +21,7 @@ mod constants;
 mod control;
 mod coverage;
 mod dead_arms;
+mod depth;
 mod dump;
 mod early_return;
 mod embed;

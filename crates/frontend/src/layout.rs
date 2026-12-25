@@ -141,9 +141,9 @@ pub fn type_layout(db: Db<'_>, written: Type) -> Arc<TypeLayout> {
     match written.key(db) {
         TypeKey::Named(declaration) => declaration_layout(db, Instance::of(db, *declaration)),
         TypeKey::Instance { declaration, arguments } => {
-            // A type holding an instance over ever larger types is R-311's error.
-            if written.nests_past(db, INSTANCE_DEPTH_MAX) {
-                harness::not_supported("P5");
+            // What holds it reports R-311's error.
+            if is_too_deep(db, written) {
+                return Arc::new(TypeLayout::too_large());
             }
             declaration_layout(db, Instance::new(db, *declaration, arguments.to_vec(db)))
         }
@@ -187,6 +187,43 @@ pub fn type_layout(db: Db<'_>, written: Type) -> Arc<TypeLayout> {
     }
 }
 
+/// Whether a type is an instance in which type constructors nest deeper than instances may, R-311. It has no layout. A
+/// `?*T` is a pointer, whose layout needs none of what it points to.
+pub(crate) fn is_too_deep(db: Db<'_>, written: Type) -> bool {
+    matches!(written.key(db), TypeKey::Instance { .. })
+        && written.nests_constructors_past(db, INSTANCE_DEPTH_MAX)
+        && !written.is_optional_pointer(db)
+}
+
+/// The first type nested too deep that a declared struct or union holds by value, which it reports.
+pub(crate) fn deep_type_held(db: Db<'_>, instance: Instance) -> Option<Type> {
+    if declaration_layout(db, instance).kind != LayoutKind::TooLarge {
+        return None;
+    }
+    parts_of(&instance_members(db, instance)).into_iter().flatten().find_map(|part| deep_type_within(db, part))
+}
+
+/// The first type nested too deep that `written` is or holds by value. What a declaration without arguments holds, that
+/// one reports.
+pub(crate) fn deep_type_within(db: Db<'_>, written: Type) -> Option<Type> {
+    let mut met = BTreeSet::new();
+    let mut open = vec![written];
+    while let Some(part) = open.pop() {
+        if is_too_deep(db, part) {
+            return Some(part);
+        }
+        if !met.insert(part.index()) || type_layout(db, part).kind != LayoutKind::TooLarge {
+            continue;
+        }
+        match part.key(db) {
+            TypeKey::Named(_) => {}
+            TypeKey::Storage { element, .. } => open.push(*element),
+            _ => open.extend(parts_of(&members_of(db, part)).into_iter().rev().flatten()),
+        }
+    }
+    None
+}
+
 /// The types a declared struct or union holds by value, `None` for a variant that carries nothing.
 fn parts_of(members: &Members) -> Vec<Option<Type>> {
     match members {
@@ -228,7 +265,7 @@ impl Drop for NestedBuild {
 
 /// The declared types whose layouts a part's own needs, in order: the part, what an array holds, the parts of a tuple,
 /// what the variants of a union written in place carry and what a literal captures. An instance nested past
-/// `INSTANCE_DEPTH_MAX`, which `type_layout` refuses, is left out.
+/// `INSTANCE_DEPTH_MAX`, which has no layout, is left out.
 fn part_types(db: Db<'_>, part: Type) -> Vec<Type> {
     let mut declared = Vec::new();
     let mut open = vec![part];
@@ -241,7 +278,7 @@ fn part_types(db: Db<'_>, part: Type) -> Vec<Type> {
             _ => {
                 if let Some((_, arguments)) = part.as_declared(db)
                     // One without arguments nests nothing.
-                    && (arguments == TypeList::EMPTY || !part.nests_past(db, INSTANCE_DEPTH_MAX))
+                    && (arguments == TypeList::EMPTY || !is_too_deep(db, part))
                 {
                     declared.push(part);
                 }
@@ -292,16 +329,17 @@ pub(crate) fn declaration_layout_build(db: Db<'_>, instance: Instance) -> TypeLa
     if Type::declared(db, instance.declaration(db), instance.arguments(db)).is_optional_pointer(db) {
         return pointer_layout();
     }
+    let members = instance_members(db, instance);
+    // Before what it holds is laid out, whose instances may have no end.
+    if matches!(members, Members::Fields(_) | Members::Variants(_)) && needs_too_long(db, instance.declaration(db)) {
+        return TypeLayout::cyclic();
+    }
     let (_nested, around) = NestedBuild::enter();
     if around == NESTED_BUILDS_MAX {
         layouts_held_build(db, instance);
     }
     if let Some(base) = Type::declared(db, instance.declaration(db), instance.arguments(db)).distinct_base(db) {
         return TypeLayout::clone(&type_layout(db, base));
-    }
-    let members = instance_members(db, instance);
-    if matches!(members, Members::Fields(_) | Members::Variants(_)) && needs_too_long(db, instance.declaration(db)) {
-        return TypeLayout::cyclic();
     }
     members_layout(db, &members)
 }
@@ -368,12 +406,15 @@ pub(crate) fn declaration_passes_size_max(db: Db<'_>, instance: Instance) -> boo
             .all(|part| type_layout(db, part).kind != LayoutKind::TooLarge || type_passes_size_max(db, part))
 }
 
-/// Whether a type passes `SIZE_MAX` and no declaration reports it: an instance, a tuple, a union written in place or a
-/// storage, which whatever names it first reports.
+/// Whether a type has no layout, since it passes `SIZE_MAX` or nests too deep, and no declaration reports it: an
+/// instance, a tuple, a union written in place or a storage, which whatever names it first reports. An instance of a
+/// type constructor that passes over any argument is the constructor's own error.
 pub(crate) fn type_passes_size_max(db: Db<'_>, written: Type) -> bool {
     match written.key(db) {
+        TypeKey::Instance { .. } if is_too_deep(db, written) => true,
         TypeKey::Instance { declaration, arguments } => {
             declaration_passes_size_max(db, Instance::new(db, *declaration, arguments.to_vec(db)))
+                && declaration_layout(db, Instance::of(db, *declaration)).kind != LayoutKind::TooLarge
         }
         TypeKey::Tuple(_) | TypeKey::Union(_) => {
             let parts = parts_of(&members_of(db, written));

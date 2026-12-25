@@ -1048,19 +1048,6 @@ const guarded := fn(n: u32) -> u32 {
     };
 };
 
-// Reaches a type that reaches a larger one, without end.
-const Growing := struct(T: type) {
-    next: *Growing(*T);
-};
-
-const growing_ignored := fn(_: *Growing(u32), n: u32) -> u32 {
-    return n;
-};
-
-const grown := fn(n: u32) -> u32 {
-    return growing_ignored(meta.dangling(*Growing(u32)), n);
-};
-
 const Holder := struct(T: type) {
     target: *mut T;
 };
@@ -1118,7 +1105,6 @@ fn functions_over_std_evaluate() {
         ("outside", 1, 4),
         // The second call writes through the pointer a generic struct holds as the first does.
         ("counted", 5, 607),
-        ("grown", 4, 4),
     ];
     for (name, n, expected) in cases {
         assert_eq!(number(&evaluated(name, n)), expected, "{name}({n})");

@@ -1110,7 +1110,7 @@ fn loaded_check(
         });
         let of_instances = supported_run(|| {
             let instances = database.program_instances();
-            instances.iter().filter_map(|&(_, instance)| database.instance_input(instance)).collect::<Vec<_>>()
+            instances.reached.iter().filter_map(|&(_, instance)| database.instance_input(instance)).collect::<Vec<_>>()
         });
         let modules = [Some(inputs), of_beside, of_instances].into_iter().flatten();
         let modules = modules.map(|inputs| Arc::new(backend::lower::module_lower("check", &inputs, None))).collect();

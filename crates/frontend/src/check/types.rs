@@ -2,6 +2,8 @@
 //! pool, so two types are equal exactly when their ids are, and a key names other types by id. The error type and the
 //! scalars are the pool's seeds, whose ids are constants, so asking a type for its scalar reads no pool.
 
+use std::collections::BTreeSet;
+
 use harness::intern::{NameId, TypeId, TypePool};
 
 use super::generics::instance_function;
@@ -355,26 +357,109 @@ impl Type {
 
     /// Whether the type names a compile time parameter, as a generic signature's does.
     pub fn is_generic(self, db: Db<'_>) -> bool {
-        self.all_parts(db).iter().any(|part| matches!(part.key(db), TypeKey::Parameter(_)))
+        let mut is_generic = false;
+        self.parts_visit(db, &mut |part| is_generic |= matches!(part.key(db), TypeKey::Parameter(_)));
+        is_generic
     }
 
     /// Whether the type is `part` or written over it.
     pub(super) fn names(self, db: Db<'_>, part: Type) -> bool {
-        self.all_parts(db).contains(&part)
+        let mut is_named = false;
+        self.parts_visit(db, &mut |other| is_named |= other == part);
+        is_named
     }
 
-    /// Whether the type nests types deeper than `depth`, each level's types looked at once.
-    pub(crate) fn nests_past(self, db: Db<'_>, depth: usize) -> bool {
+    /// Calls `visit` with the type and all it is written over, each before its own parts, up to `TYPE_PARTS_MAX` and one
+    /// more.
+    pub(super) fn parts_visit(self, db: Db<'_>, visit: &mut dyn FnMut(Type)) {
+        self.parts_visit_within(db, &mut (TYPE_PARTS_MAX + 1), visit);
+    }
+
+    fn parts_visit_within(self, db: Db<'_>, left: &mut usize, visit: &mut dyn FnMut(Type)) {
+        if *left == 0 {
+            return;
+        }
+        *left -= 1;
+        visit(self);
+        for part in self.parts(db) {
+            part.parts_visit_within(db, left, visit);
+        }
+    }
+
+    /// How many types nest in the type under one another, `limit` for as many or more.
+    pub(crate) fn nesting(self, db: Db<'_>, limit: usize) -> usize {
+        self.nesting_within(db, limit, &mut { TYPE_PARTS_MAX }).unwrap_or_else(|| self.nesting_by_level(db, limit))
+    }
+
+    /// `nesting` by one look at each part, `None` once more than are `left`, as one type over itself twice at each
+    /// level has.
+    fn nesting_within(self, db: Db<'_>, limit: usize, left: &mut usize) -> Option<usize> {
+        let mut nesting = 0;
+        for part in self.parts(db) {
+            if nesting == limit {
+                break;
+            }
+            *left = left.checked_sub(1)?;
+            nesting = nesting.max(1 + part.nesting_within(db, limit - 1, left)?);
+        }
+        Some(nesting)
+    }
+
+    /// `nesting` level by level, each level's types looked at once.
+    fn nesting_by_level(self, db: Db<'_>, limit: usize) -> usize {
         let mut level = vec![self];
-        for _ in 0..=depth {
+        for nesting in 0..limit {
             level = level.iter().flat_map(|written| written.parts(db)).collect();
             level.sort_unstable_by_key(|written| written.index());
             level.dedup();
             if level.is_empty() {
-                return false;
+                return nesting;
             }
         }
+        limit
+    }
+
+    /// Whether the type nests types deeper than `depth`.
+    pub(crate) fn nests_past(self, db: Db<'_>, depth: usize) -> bool {
+        self.nesting(db, depth + 1) > depth
+    }
+
+    /// Whether type constructors nest in the type deeper than `depth`, R-311: a pointer, an array and `?` are no level
+    /// of their own. A type of more levels of any kind than `TYPE_PARTS_MAX` is too deep, since no program writes it.
+    pub(crate) fn nests_constructors_past(self, db: Db<'_>, depth: usize) -> bool {
+        if !self.nests_past(db, depth) {
+            return false;
+        }
+        if self.nests_past(db, TYPE_PARTS_MAX) {
+            return true;
+        }
+        let mut level = vec![self];
+        for _ in 0..=depth {
+            level = Self::outermost_constructed(db, level);
+            if level.is_empty() {
+                return false;
+            }
+            level = level.iter().flat_map(|constructed| constructed.parts(db)).collect();
+        }
         true
+    }
+
+    /// The instances of type constructors that the types are written over, or are, within no other instance.
+    fn outermost_constructed(db: Db<'_>, mut open: Vec<Type>) -> Vec<Type> {
+        let mut met = BTreeSet::new();
+        let mut constructed = Vec::new();
+        while let Some(written) = open.pop() {
+            if !met.insert(written.index()) {
+                continue;
+            }
+            let is_instance = matches!(written.key(db), TypeKey::Instance { .. });
+            if is_instance && written.optional_payload(db).is_none() {
+                constructed.push(written);
+            } else {
+                open.extend(written.parts(db));
+            }
+        }
+        constructed
     }
 
     /// Whether the type has more parts than an instantiation may give.
@@ -725,9 +810,17 @@ pub(crate) fn type_text(db: Db<'_>, written: Type, depth_max: u32, names: &NameW
 /// The type as a diagnostic writes it: `u8`, `*mut u8`, `String`. Past the depth a program may write, `NESTING_MAX`,
 /// it is cut with `...`.
 pub fn type_name(db: Db<'_>, written: Type) -> String {
+    type_name_shown(db, written, NESTING_MAX)
+}
+
+/// How many types under one another a message writes of one that nests without end.
+pub(super) const NESTED_NAMES_SHOWN: u32 = 4;
+
+/// `type_name`, with `...` for what stands under `depth_max` others.
+pub(super) fn type_name_shown(db: Db<'_>, written: Type, depth_max: u32) -> String {
     let declared = |declaration: Declaration| declaration_name(db, declaration).to_owned();
     let function = |known: Instance| declared(known.declaration(db));
-    type_text(db, written, NESTING_MAX, &NameWriting { declared: &declared, function: &function })
+    type_text(db, written, depth_max, &NameWriting { declared: &declared, function: &function })
 }
 
 /// The type as a stable symbol writes it, R-025: a declared type by its scope path, `language.core.String`, one of the

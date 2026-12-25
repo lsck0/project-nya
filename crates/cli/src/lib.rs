@@ -813,7 +813,8 @@ fn check(
         let lowered = loaded.database.functions_lower(executor);
         waits_for = lowered.waits_for;
         let instances = loaded.database.program_instances();
-        let state = FrontendState { database: &loaded.database, files: &[], trees_before: 0, instances: &instances };
+        let state =
+            FrontendState { database: &loaded.database, files: &[], trees_before: 0, instances: &instances.reached };
         platform.invariants.laws_check("check.lowered", &state, FrontendState::LAWS);
         platform.invariants.laws_check("check.lowered", &platform.memory.account(), MEMORY_LAWS);
         if lowered.has_frames_too_large() {
@@ -923,7 +924,7 @@ fn interpret_dump(loaded: &Loaded, output: &Output<'_>) {
     for loaded_file in &loaded.files {
         let declared = database.declarations(loaded_file.file).into_iter();
         let declared = declared.map(|declaration| Instance::of(database, declaration));
-        let reached = program_instances.iter().filter(|(file, _)| *file == loaded_file.file);
+        let reached = program_instances.reached.iter().filter(|(file, _)| *file == loaded_file.file);
         let reached = reached.map(|&(_, instance)| instance);
         for instance in declared.chain(reached) {
             let Some(input) = database.instance_input(instance) else { continue };

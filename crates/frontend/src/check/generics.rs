@@ -3,22 +3,23 @@
 //! program reaches. A type argument is a type and a value argument a `u64`; the other values and a `$T` in a value's
 //! place are P5's.
 
-use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use super::clauses::{Asks, Requirement, TypeRule, requirements_read};
+use super::depth::{WEIGHT_MAX, arguments_nesting, is_row_reported, nesting_weight};
 use super::enums::EnumSignature;
 use super::function_values::has_adapter_argument;
 use super::names::{Scope, name_declared};
 use super::operators::{operator_name_key, type_operators};
+use super::scopes::stable_key;
 use super::signatures::SignatureReader;
 use super::{
     CheckedBody, Db, FieldSignature, FunctionSignature, Implementation, SignatureKind, Type, TypeKey, TypeList,
     VariantSignature, View, declaration_kind, file_broken, is_constant, prelude, program_files, type_name,
 };
+use crate::constant_order::InstanceNumbers;
 use crate::database::{
-    self as queries, Declaration, DeclarationKind, Instance, SourceFile, declaration_name, instance_index, name_intern,
-    name_text,
+    self as queries, Declaration, DeclarationKind, Instance, SourceFile, declaration_name, name_intern, name_text,
 };
 use crate::diagnostic::Diagnostic;
 use crate::query::Seen;
@@ -287,31 +288,45 @@ pub(super) fn type_operator(db: Db<'_>, name: &str, arguments: &[Type]) -> Optio
     })
 }
 
-/// `program_instances`' body: a walk from every function and constant of a file that is read whole, those of its bodies
-/// and the literals too, over what it names, the instances with arguments and the functions of outlined files, the
-/// `@shader` entries among them, which nothing else asks for; a function without arguments is its own file's, whoever
-/// reaches it first. `body_of` gives the body of an instance that many calls deep, without the arms that never run,
-/// R-197, `None` for one the walk goes past.
-pub(crate) fn program_instances_build<BodyOf>(db: Db<'_>, body_of: BodyOf) -> Vec<(SourceFile, Instance)>
+/// The instances a program reaches past the declarations of the files it reads whole.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct ProgramInstances {
+    /// Each with the file of the function that reaches it first, in the order met; none where the program has no end.
+    pub reached: Vec<(SourceFile, Instance)>,
+    /// The calls that lead to an instance that may not be, R-311: the program's one such error, whatever else grows.
+    pub deep: Option<DeepCalls>,
+}
+
+/// A row of calls, from an instance without arguments to one that may not be.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct DeepCalls {
+    pub(super) calls: Vec<Instance>,
+    pub(super) refusal: Refusal,
+}
+
+/// Why an instance may not be.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Refusal {
+    /// It nests deeper than `INSTANCE_DEPTH_MAX`.
+    Depth,
+    /// The instances before it and it weigh more than `WEIGHT_MAX`.
+    Weight,
+}
+
+/// `program_instances`' body. `body_of` gives the body of an instance without the arms that never run, R-197, `None` for
+/// one the walk goes past.
+pub(crate) fn program_instances_build<BodyOf>(db: Db<'_>, body_of: BodyOf) -> ProgramInstances
 where
-    BodyOf: Fn(Instance, usize) -> Option<Arc<CheckedBody>>,
+    BodyOf: Fn(Instance) -> Option<Arc<CheckedBody>>,
 {
-    let mut walk = InstanceWalk::new(db, body_of);
-    for &file in program_files(db) {
-        if queries::is_outlined(db, file) || file_broken(db, file) {
-            continue;
-        }
-        let declared = queries::declarations(db, file).into_iter();
-        // By its syntax: a signature may hold a form of a later phase, which `body_of` alone goes past.
-        let with_body = declared.filter(|&declaration| {
-            let kind = super::declaration_kind(db, declaration);
-            matches!(kind, Some(DeclarationKind::Function | DeclarationKind::Constant | DeclarationKind::Alias))
-        });
-        for declaration in with_body {
-            walk.instances_add(file, Instance::of(db, declaration));
-        }
-    }
-    walk.found
+    let is_read_whole = |file: &SourceFile| !queries::is_outlined(db, *file) && !file_broken(db, *file);
+    // By its syntax: a signature may hold a form of a later phase, which `body_of` alone goes past.
+    let has_body = |declaration: &Declaration| {
+        let kind = declaration_kind(db, *declaration);
+        matches!(kind, Some(DeclarationKind::Function | DeclarationKind::Constant | DeclarationKind::Alias))
+    };
+    let files = || program_files(db).iter().copied().filter(is_read_whole);
+    instances_build(db, || files().flat_map(|file| queries::declarations(db, file)).filter(has_body), body_of)
 }
 
 /// What `program_instances_build` finds from constants alone. A body that names a constant in error holds no callee
@@ -320,50 +335,144 @@ pub(crate) fn constants_instances_build<BodyOf>(
     db: Db<'_>,
     constants: &[Declaration],
     body_of: BodyOf,
-) -> Vec<(SourceFile, Instance)>
+) -> ProgramInstances
 where
-    BodyOf: Fn(Instance, usize) -> Option<Arc<CheckedBody>>,
+    BodyOf: Fn(Instance) -> Option<Arc<CheckedBody>>,
 {
-    let mut walk = InstanceWalk::new(db, body_of);
-    for &constant in constants {
-        walk.instances_add(constant.file(db), Instance::of(db, constant));
-    }
-    walk.found
+    instances_build(db, || constants.iter().copied(), body_of)
 }
 
-/// A walk over bodies. `found` are the instances it reached, each with the file that reports it, in the order they were
-/// reached.
-struct InstanceWalk<'db, BodyOf> {
-    db: Db<'db>,
-    body_of: BodyOf,
-    known: BTreeSet<u32>,
-    found: Vec<(SourceFile, Instance)>,
+/// The instances that the bodies of the declarations lead to. Whether one of them may not be follows from the instances
+/// alone, so any order finds it. Which one is reported does not, so the walk to it begins again in the order of the
+/// declarations' stable keys.
+fn instances_build<Starts, BodyOf>(db: Db<'_>, starts: impl Fn() -> Starts, body_of: BodyOf) -> ProgramInstances
+where
+    Starts: Iterator<Item = Declaration>,
+    BodyOf: Fn(Instance) -> Option<Arc<CheckedBody>>,
+{
+    if let Ok(reached) = InstancesWalk::new(db, &body_of).run(starts()) {
+        return ProgramInstances { reached, deep: None };
+    }
+    let mut ordered: Vec<Declaration> = starts().collect();
+    ordered.sort_by_cached_key(|&declaration| stable_key(db, declaration));
+    let deep = InstancesWalk::new(db, &body_of).run(ordered.into_iter()).err();
+    ProgramInstances { reached: Vec::new(), deep }
 }
 
-impl<'db, BodyOf> InstanceWalk<'db, BodyOf>
+/// An instance whose callees a walk over the program's instances looks at.
+struct WalkedInstance {
+    instance: Instance,
+    /// The file of the declaration that the walk came from.
+    file: SourceFile,
+    /// Which walked instance calls it, `CALLER_NONE` for a declaration the walk starts from.
+    caller: u32,
+}
+
+const _: () = assert!(size_of::<WalkedInstance>() == 16);
+
+const CALLER_NONE: u32 = u32::MAX;
+
+/// A walk over the instances that bodies name, depth first, so that an argument that grows passes the bound after as
+/// many steps as it nests, whatever other ways it grows in.
+struct InstancesWalk<'walk, BodyOf> {
+    db: Db<'walk>,
+    body_of: &'walk BodyOf,
+    known: InstanceNumbers,
+    reached: Vec<(SourceFile, Instance)>,
+    /// What the declaration that the walk is at leads to, itself first.
+    walked: Vec<WalkedInstance>,
+    /// The bodies whose callees are looked at next, the last first, each of a walked instance.
+    open: Vec<(u32, Arc<CheckedBody>)>,
+    weight: u64,
+}
+
+impl<'walk, BodyOf> InstancesWalk<'walk, BodyOf>
 where
-    BodyOf: Fn(Instance, usize) -> Option<Arc<CheckedBody>>,
+    BodyOf: Fn(Instance) -> Option<Arc<CheckedBody>>,
 {
-    fn new(db: Db<'db>, body_of: BodyOf) -> Self {
-        Self { db, body_of, known: BTreeSet::new(), found: Vec::new() }
+    fn new(db: Db<'walk>, body_of: &'walk BodyOf) -> Self {
+        Self {
+            db,
+            body_of,
+            known: InstanceNumbers::default(),
+            reached: Vec::new(),
+            walked: Vec::new(),
+            open: Vec::new(),
+            weight: 0,
+        }
     }
 
-    /// Adds what the body of `start`, which stands in `file`, reaches.
-    fn instances_add(&mut self, file: SourceFile, start: Instance) {
-        let db = self.db;
-        let mut waiting: Vec<(Arc<CheckedBody>, usize)> = Vec::new();
-        waiting.extend((self.body_of)(start, 0).map(|body| (body, 0)));
-        while let Some((body, depth)) = waiting.pop() {
-            for &callee in body.callees.iter().chain(&body.shader_entries) {
-                let declared_in = callee.declaration(db).file(db);
-                let generic = !callee.arguments(db).is_empty();
-                if !(generic || queries::is_outlined(db, declared_in)) || !self.known.insert(instance_index(callee)) {
-                    continue;
+    /// The instances with arguments and the functions of outlined files that the declarations lead to, or the first row
+    /// of calls to an instance that may not be.
+    fn run(mut self, starts: impl Iterator<Item = Declaration>) -> Result<Vec<(SourceFile, Instance)>, DeepCalls> {
+        let walked = self.starts_walk(starts);
+        harness::counter!("check.instances_met", u64::from(self.known.count));
+        walked.map(|()| self.reached)
+    }
+
+    fn starts_walk(&mut self, starts: impl Iterator<Item = Declaration>) -> Result<(), DeepCalls> {
+        for start in starts {
+            self.walked.clear();
+            let start = WalkedInstance {
+                instance: Instance::of(self.db, start),
+                file: start.file(self.db),
+                caller: CALLER_NONE,
+            };
+            self.body_open(start);
+            while let Some((caller, body)) = self.open.pop() {
+                for &callee in body.callees.iter().chain(&body.shader_entries) {
+                    self.callee_visit(caller, callee)?;
                 }
-                self.found.push((if generic { file } else { declared_in }, callee));
-                waiting.extend((self.body_of)(callee, depth + 1).map(|body| (body, depth + 1)));
             }
         }
+        Ok(())
+    }
+
+    fn body_open(&mut self, walked: WalkedInstance) {
+        let index = self.walked.len() as u32;
+        self.open.extend((self.body_of)(walked.instance).map(|body| (index, body)));
+        self.walked.push(walked);
+    }
+
+    /// Takes `callee`, which `caller` leads to, into the program's instances: one with arguments, or a function of an
+    /// outlined file, a `@shader` entry among them, which nothing else asks for. At a function without arguments of any
+    /// other file the walk starts anyway. Gives the row of calls to one that may not be.
+    fn callee_visit(&mut self, caller: u32, callee: Instance) -> Result<(), DeepCalls> {
+        let arguments = callee.arguments(self.db);
+        let own_file = callee.declaration(self.db).file(self.db);
+        if arguments.is_empty() && !queries::is_outlined(self.db, own_file) || self.known.number_find(callee).is_some()
+        {
+            return Ok(());
+        }
+        self.known.number_add(callee);
+        let nesting = arguments_nesting(self.db, arguments);
+        self.weight += nesting_weight(nesting);
+        if nesting > INSTANCE_DEPTH_MAX {
+            let calls = self.calls_to(caller, callee);
+            let is_reported = is_row_reported(self.db, &calls);
+            return if is_reported { Ok(()) } else { Err(DeepCalls { calls, refusal: Refusal::Depth }) };
+        }
+        if self.weight > WEIGHT_MAX {
+            return Err(DeepCalls { calls: self.calls_to(caller, callee), refusal: Refusal::Weight });
+        }
+        let file = self.walked[caller as usize].file;
+        self.reached.push((if arguments.is_empty() { own_file } else { file }, callee));
+        self.body_open(WalkedInstance { instance: callee, file, caller });
+        Ok(())
+    }
+
+    /// The calls from the last instance without arguments that leads to a walked one, that one and then `callee`.
+    fn calls_to(&self, caller: u32, callee: Instance) -> Vec<Instance> {
+        let mut calls = vec![callee];
+        let mut caller = Some(caller);
+        while let Some(walked) = caller.and_then(|caller| self.walked.get(caller as usize)) {
+            calls.push(walked.instance);
+            // `CALLER_NONE` is no walked instance.
+            caller = (!walked.instance.arguments(self.db).is_empty()).then_some(walked.caller);
+        }
+        calls.reverse();
+        assert!(calls[0].arguments(self.db).is_empty(), "a row of calls starts at an instance without arguments");
+        calls
     }
 }
 

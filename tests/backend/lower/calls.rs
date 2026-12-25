@@ -576,7 +576,8 @@ const main := fn() {{
     let module = program_module(&database, "lower_known");
     assert_eq!(module_verify(&module), Ok(()));
     let instances = database.program_instances();
-    let symbols: Vec<String> = instances.iter().map(|&(_, instance)| database.instance_symbol(instance)).collect();
+    let symbols: Vec<String> =
+        instances.reached.iter().map(|&(_, instance)| database.instance_symbol(instance)).collect();
     for symbol in [
         "main.apply[main.main() -> void.add(s32) -> s32](fn(s32) -> s32, s32) -> s32",
         "main.apply[main.main() -> void.fn(s32) -> s32](fn(s32) -> s32, s32) -> s32",

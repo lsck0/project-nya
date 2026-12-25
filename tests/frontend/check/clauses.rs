@@ -253,19 +253,21 @@ const sink := fn(value: $T) requires T.density > 1 {};
 fn an_entry_that_needs_its_clause_over_ever_larger_types_ends_in_an_error() {
     let source = "scope main;
 
-const meta := scope \"std/meta\";
 const f := fn(value: $T) requires g(T) {};
 const g := fn(T: type) -> b8 {
-    let held: T = meta.default(T);
-    f(&held);
+    let held: ?T = .none;
+    f(held);
     return true;
 };
 const main := fn() {
     f(1);
 };
 ";
-    let (_, code, _) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
-    assert_eq!(code, 2, "R-311's error waits for P5");
+    let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
+    let messages: Vec<&str> = diagnostics.iter().filter_map(|found| found["message"].as_str()).collect();
+    assert_eq!((code, messages.len()), (1, 1), "{messages:?}");
+    let reason = "which needs itself over ever larger types, and instances nest at most 64 deep";
+    assert!(messages[0].ends_with(reason) && messages[0].len() < 200, "{messages:?}");
 }
 
 /// `most` calls what only `most` allows, so neither has an answer: an error, and no endless check.
