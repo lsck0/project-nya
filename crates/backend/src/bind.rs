@@ -1603,7 +1603,7 @@ impl<'header> Writer<'header> {
             .chain([&signature.first])
             .any(|&id| matches!(self.canonical(id).kind, TypeKind::Int128 | TypeKind::UnsignedInt128));
         if has_wide {
-            declaration.push_str("/// ABI-safe only with C that clang built, R-303.\n");
+            declaration.push_str("/// ABI-safe only with C that clang built.\n");
         }
         let _ = writeln!(declaration, "@c_import(.{{ {options} }})\npub const {name}: {text};");
         self.add(function.symbol, &name, ItemKind::Function, &declaration);

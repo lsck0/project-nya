@@ -894,7 +894,7 @@ fn build(
     let host = codegen_llvm::Target::host();
     let Some(row) = invocation.text("target").map_or(host, codegen_llvm::Target::find) else {
         let name = invocation.command.name;
-        output.error(&format!("nya {name}: no target of R-012 is this host's: name one with -target"));
+        output.error(&format!("nya {name}: nya has no target for this host: name one with -target"));
         return EXIT_USAGE;
     };
     let (exit_code, loaded) = check(invocation, target, platform, executor, output);

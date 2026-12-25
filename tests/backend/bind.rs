@@ -384,11 +384,7 @@ const EDGES: &[(&str, &[&str], &[&str])] = &[
     ),
     ("enum Later;\nvoid later(enum Later *later);", &["@opaque\npub const Later := struct {};"], &[]),
     ("struct Sized { enum { SIZE = 4 } ; int held[SIZE]; };", &["pub const SIZE: c_int = 4;", "held: c_int[4]"], &[]),
-    (
-        "typedef __int128 Big;\nvoid big(Big big);",
-        &["/// ABI-safe only with C that clang built, R-303.\n@c_import"],
-        &[],
-    ),
+    ("typedef __int128 Big;\nvoid big(Big big);", &["/// ABI-safe only with C that clang built.\n@c_import"], &[]),
     (
         "typedef unsigned char u8;\ntypedef long s64;\ns64 low(u8 a);",
         &["pub const s64_ := c_long;", "fn(a: u8) -> s64_;"],
