@@ -48,7 +48,7 @@ dump = "load"
 sources = ["crates/frontend/src/outline.rs"]
 bench = "compile_frontend::outline"
 gate = "compile_frontend::outline"
-instructions_per_byte = 19
+instructions_per_byte = 15
 fuzz = "outline"
 tests = { unit = "crates/frontend/src/outline.rs", property = "tests/properties.rs::outline_agrees_with_the_tree", simulation = "tests/simulation/main.rs::check_schedules" }
 probes = ["file_outline"]
@@ -140,7 +140,7 @@ dump = "interpret"
 sources = ["crates/frontend/src/completion.rs", "crates/frontend/src/editor.rs"]
 bench = "compile_frontend::editor"
 gate = "compile_frontend::editor"
-instructions = 13956173
+instructions = 9120135
 fuzz = "language_server"
 tests = { unit = "crates/frontend/src/completion.rs", property = "tests/properties.rs::hint_edits_write_the_types_the_checker_found", simulation = "tests/simulation/main.rs::language_server_schedules" }
 probes = ["editor.describe", "editor.hints", "completion.complete", "completion.call_help", "query.members", "query.placeholder"]
@@ -359,7 +359,7 @@ instructions = 285883
 # The `check` row's program over a `std/core` of ten times the size, so what a declaration no program names costs.
 [bench.check_grown_std]
 bench = "compile_frontend::check_grown_std"
-instructions_per_byte = 350
+instructions_per_byte = 341
 
 [bench.shader]
 bench = "compile_frontend::shader"
