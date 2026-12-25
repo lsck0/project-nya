@@ -151,6 +151,12 @@ impl<'checker> BodyChecker<'checker> {
             && self.view.kind(number) == NodeKind::Number
     }
 
+    /// The value of a number token that is an integer of at most 128 bits, `None` for any other node.
+    fn integer_written(&self, at: FoldRef) -> Option<Integer> {
+        let node = self.node_named(at).filter(|&node| self.view.kind(node) == NodeKind::Number)?;
+        lang::integer_parse(self.view.token_bytes(node)).ok()
+    }
+
     /// The type a literal has where nothing decides one, R-261; `None` for a node that is none, whose value has its own.
     pub(super) fn literal_default(&self, at: impl Into<FoldRef>) -> Option<Type> {
         let at = at.into();
@@ -164,6 +170,9 @@ impl<'checker> BodyChecker<'checker> {
                 NodeKind::Paren => return self.literal_default(self.view.slot(node, 0)?),
                 _ => {}
             }
+        }
+        if self.integer_written(at).is_some() {
+            return Some(Type::scalar(Scalar::S32));
         }
         Some(Type::scalar(match self.untyped_value(at).ok()? {
             FoldValue::Number(number) if number.form == Form::Integer => Scalar::S32,
@@ -307,21 +316,24 @@ impl<'checker> BodyChecker<'checker> {
     /// wanted.
     pub(super) fn string_check(&mut self, node: NodeIndex, expected: Option<Type>) -> u32 {
         let span = self.view.token_span(node);
-        let bytes = match lang::string_decode(self.view.token_bytes(node)) {
-            Ok(bytes) => bytes,
-            Err(problem) => {
-                let (at, message) = string_problem_text(&problem, span);
-                self.error(Code::LiteralInvalid, message.to_owned(), at, "here");
-                return self.error_expression();
-            }
-        };
-        self.text_into(&bytes, node, expected)
+        let start = self.body.text.len() as u32;
+        if let Err(problem) = lang::string_decode_into(self.view.token_bytes(node), &mut self.body.text) {
+            let (at, message) = string_problem_text(&problem, span);
+            self.error(Code::LiteralInvalid, message.to_owned(), at, "here");
+            return self.error_expression();
+        }
+        self.text_push(start, node, expected)
     }
 
     /// A string's bytes, a literal's or a constant's, into the type its place wants: a `String` or a `*u8`, R-106.
     pub(super) fn text_into(&mut self, bytes: &[u8], node: NodeIndex, expected: Option<Type>) -> u32 {
         let start = self.body.text.len() as u32;
         self.body.text.extend_from_slice(bytes);
+        self.text_push(start, node, expected)
+    }
+
+    /// The bytes of the body's text from `start` on as a value of the type its place wants.
+    fn text_push(&mut self, start: u32, node: NodeIndex, expected: Option<Type>) -> u32 {
         let expression = Expression::Text { start, end: self.body.text.len() as u32 };
         let byte_pointer = Type::scalar(Scalar::U8).pointer_to(self.db, false);
         if expected == Some(byte_pointer) {
@@ -357,6 +369,9 @@ impl<'checker> BodyChecker<'checker> {
 
     pub(super) fn integer_into(&mut self, value: Integer, at: Span, expected: Option<Type>) -> u32 {
         let target = expected.unwrap_or(Type::scalar(Scalar::S32));
+        if let Some(bits) = target.as_scalar().and_then(|scalar| lang::integer_as_float(scalar, value)) {
+            return self.literal_push(u128::from(bits), target);
+        }
         match target.as_scalar().filter(|scalar| scalar.is_integer()) {
             Some(scalar) => match lang::integer_literal(scalar, value) {
                 Ok(bits) => self.literal_push(bits, target),
@@ -398,7 +413,8 @@ impl<'checker> BodyChecker<'checker> {
     pub(super) fn literal_reads(&self, at: impl Into<FoldRef>) -> bool {
         let at = at.into();
         match self.node_named(at).filter(|&node| self.view.kind(node) == NodeKind::String) {
-            Some(node) => lang::string_decode(self.view.token_bytes(node)).is_ok(),
+            Some(node) => lang::string_problem(self.view.token_bytes(node)).is_none(),
+            None if self.integer_written(at).is_some() => true,
             None => !matches!(self.untyped_value(at), Err(NotFolded::Error(_))),
         }
     }
@@ -426,6 +442,9 @@ impl<'checker> BodyChecker<'checker> {
             }
         }
         let Some(scalar) = parameter.as_scalar().filter(|scalar| scalar.is_integer()) else { return false };
+        if let Some(value) = self.integer_written(at) {
+            return lang::integer_literal(scalar, value).is_ok();
+        }
         matches!(self.untyped_value(at), Ok(FoldValue::Number(number)) if number.integer(scalar).is_ok())
     }
 

@@ -195,8 +195,13 @@ pub struct Lanes {
 }
 const _: () = assert!(size_of::<Lanes>() == 3);
 
-/// The lane counts a vector has.
-const LANE_COUNTS: &[u8] = &[2, 3, 4, 8, 16, 32, 64];
+/// The lane counts a vector has, as a name writes them.
+const LANE_COUNTS: &[(&str, u8)] = &[("2", 2), ("3", 3), ("4", 4), ("8", 8), ("16", 16), ("32", 32), ("64", 64)];
+
+fn lane_count_parse(written: &str) -> Option<u8> {
+    LANE_COUNTS.iter().find(|(name, _)| *name == written).map(|(_, count)| *count)
+}
+
 /// The bytes of the widest vector.
 const VECTOR_BYTES_MAX: u32 = 64;
 
@@ -216,21 +221,21 @@ impl Lanes {
         if !name.ends_with(|last: char| last.is_ascii_digit()) {
             return None;
         }
-        let mut parts = name.split('x');
-        let lane = Scalar::from_name(parts.next()?).filter(|&lane| lane != Scalar::B1)?;
-        let mut count_read = || {
-            let written = parts.next()?;
-            LANE_COUNTS.iter().copied().find(|count| count.to_string() == written)
+        let (lane, counts) = name.split_once('x')?;
+        let lane = Scalar::from_name(lane).filter(|&lane| lane != Scalar::B1)?;
+        Self::from_counts(lane, counts)
+    }
+
+    /// The type of lanes of the scalar `lane` that `counts` writes, `3` or `4x4`.
+    fn from_counts(lane: Scalar, counts: &str) -> Option<Self> {
+        let Some((count, columns)) = counts.split_once('x') else {
+            let lanes = Self::vector(lane, lane_count_parse(counts)?);
+            return (lanes.bytes() <= VECTOR_BYTES_MAX).then_some(lanes);
         };
-        let count = count_read()?;
-        let columns = count_read();
-        let lanes = Self { lane, count, columns: columns.unwrap_or(1) };
-        let is_valid = match columns {
-            None => lanes.bytes() <= VECTOR_BYTES_MAX,
-            Some(columns) => lane.is_float() && columns == count && count <= 4,
-        };
-        // Whatever is left, a third count or one no vector has, names nothing.
-        (is_valid && lanes.to_string() == name).then_some(lanes)
+        let count = lane_count_parse(count)?;
+        let columns = lane_count_parse(columns)?;
+        let is_valid = lane.is_float() && columns == count && count <= 4;
+        is_valid.then_some(Self { lane, count, columns })
     }
 
     pub fn is_matrix(self) -> bool {
@@ -309,6 +314,22 @@ pub fn integer_literal(scalar: Scalar, value: Integer) -> Result<u128, LiteralEr
     Ok(bits & mask)
 }
 
+/// The bits of `value` as one of the float type `scalar`, `None` for another scalar and for a value of more bits than
+/// the type's precision, which may lie between two of its values.
+pub fn integer_as_float(scalar: Scalar, value: Integer) -> Option<u64> {
+    let precision = match scalar {
+        Scalar::F32 => f32::MANTISSA_DIGITS,
+        Scalar::F64 => f64::MANTISSA_DIGITS,
+        _ => return None,
+    };
+    if value.magnitude > 1 << precision {
+        return None;
+    }
+    let sign = u64::from(value.negative) << (scalar.bits() - 1);
+    let magnitude = value.magnitude as f64;
+    Some(sign | if scalar == Scalar::F32 { u64::from((magnitude as f32).to_bits()) } else { magnitude.to_bits() })
+}
+
 /// Why a number token is no integer literal week 4 reads.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum NumberProblem {
@@ -323,6 +344,9 @@ pub enum NumberProblem {
 /// The exact value of an integer token by R-262: decimal without a leading `0` unless it is `0`, or `0x`, `0o` or
 /// `0b` digits, `_` only between two digits.
 pub fn integer_parse(text: &[u8]) -> Result<Integer, NumberProblem> {
+    if let Some(magnitude) = short_integer_parse(text) {
+        return Ok(Integer::positive(u128::from(magnitude)));
+    }
     if number_fault(text).is_some() {
         return Err(NumberProblem::Malformed);
     }
@@ -342,6 +366,28 @@ pub fn integer_parse(text: &[u8]) -> Result<Integer, NumberProblem> {
     if too_wide { Err(NumberProblem::TooWide) } else { Ok(Integer::positive(magnitude)) }
 }
 
+/// The value of an integer token that 64 bits hold, read in one pass; `None` for any other token.
+fn short_integer_parse(text: &[u8]) -> Option<u64> {
+    let (radix, digits_start) = number_radix(text);
+    let digits = &text[digits_start..];
+    let has_leading_zero = radix == 10 && digits.len() > 1 && digits[0] == b'0';
+    if has_leading_zero {
+        return None;
+    }
+    let mut magnitude = 0u64;
+    let mut is_after_digit = false;
+    for &byte in digits {
+        if byte == b'_' && is_after_digit {
+            is_after_digit = false;
+            continue;
+        }
+        let digit = char::from(byte).to_digit(radix)?;
+        magnitude = magnitude.checked_mul(u64::from(radix))?.checked_add(u64::from(digit))?;
+        is_after_digit = true;
+    }
+    is_after_digit.then_some(magnitude)
+}
+
 // --------------------------------------------------------------------------------------------------- string literal
 
 /// Why a string literal's text is refused, R-106, at a byte offset in the token.
@@ -358,64 +404,103 @@ pub enum StringProblem {
 /// The bytes of a `"..."` token, its quotes stripped and its escapes of R-106 applied: `\n`, `\t`, `\0`, `\\`, `\"`,
 /// `\'` and `\u{...}`. A line break is a `\n` in a file of `\r\n` too. The result is valid UTF-8 or a problem.
 pub fn string_decode(token: &[u8]) -> Result<Vec<u8>, StringProblem> {
-    let inner = token.get(1..token.len().saturating_sub(1)).unwrap_or_default();
-    let mut bytes = Vec::with_capacity(inner.len());
-    let mut index = 0;
-    while index < inner.len() {
-        let offset = index as u32 + 1;
-        if breaks_line_in_two_bytes(&inner[index..]) {
-            index += 1;
-            continue;
-        }
-        if inner[index] != b'\\' {
-            bytes.push(inner[index]);
-            index += 1;
-            continue;
-        }
-        let escaped = match inner.get(index + 1) {
-            Some(b'n') => b'\n',
-            Some(b't') => b'\t',
-            Some(b'0') => 0,
-            Some(b'\\') => b'\\',
-            Some(b'"') => b'"',
-            Some(b'\'') => b'\'',
-            Some(b'u') => {
-                let close = inner[index..].iter().position(|byte| *byte == b'}').map(|close| index + close);
-                let digits = match close {
-                    Some(close) if inner.get(index + 2) == Some(&b'{') => &inner[index + 3..close],
-                    _ => return Err(StringProblem::UnknownEscape(offset, 2)),
-                };
-                let length = (close.unwrap_or(index) + 1 - index) as u32;
-                let valid_digits = (1..=6).contains(&digits.len()) && digits.iter().all(u8::is_ascii_hexdigit);
-                let value = valid_digits
-                    .then(|| u32::from_str_radix(std::str::from_utf8(digits).unwrap_or_default(), 16).ok())
-                    .flatten()
-                    .and_then(char::from_u32);
-                let Some(character) = value else { return Err(StringProblem::InvalidScalar(offset, length)) };
-                let mut buffer = [0; 4];
-                bytes.extend_from_slice(character.encode_utf8(&mut buffer).as_bytes());
-                index += length as usize;
-                continue;
-            }
-            Some(other) => {
-                let width = utf8_width(*other);
-                return Err(StringProblem::UnknownEscape(offset, 1 + width));
-            }
-            None => return Err(StringProblem::UnknownEscape(offset, 1)),
-        };
-        bytes.push(escaped);
-        index += 2;
-    }
-    if let Err(error) = std::str::from_utf8(&bytes) {
-        let decoded = error.valid_up_to();
-        return Err(StringProblem::InvalidUtf8(source_offset(inner, decoded) + 1));
-    }
+    let mut bytes = Vec::with_capacity(token.len());
+    string_decode_into(token, &mut bytes)?;
     Ok(bytes)
+}
+
+/// `string_decode` behind what `bytes` holds, which a problem leaves as it was.
+pub fn string_decode_into(token: &[u8], bytes: &mut Vec<u8>) -> Result<(), StringProblem> {
+    let start = bytes.len();
+    let decoded = string_pieces_read(token, |piece| bytes.extend_from_slice(piece.as_bytes()));
+    if decoded.is_err() {
+        bytes.truncate(start);
+    }
+    decoded
 }
 
 /// A `"..."` token's text, `string_decode`'s bytes: what a name or a path written as a literal says.
 pub fn string_text(token: &[u8]) -> Result<String, StringProblem> {
-    string_decode(token).map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+    let mut text = String::with_capacity(token.len());
+    string_pieces_read(token, |piece| text.push_str(piece))?;
+    Ok(text)
+}
+
+/// Why a `"..."` token has no text, `None` for one that has.
+pub fn string_problem(token: &[u8]) -> Option<StringProblem> {
+    string_pieces_read(token, |_| {}).err()
+}
+
+/// Gives `piece_write` the text of a `"..."` token, a run without escapes or one escape's character at a time. A wrong
+/// escape is the problem even behind bytes that are no UTF-8.
+fn string_pieces_read<PieceWrite>(token: &[u8], mut piece_write: PieceWrite) -> Result<(), StringProblem>
+where
+    PieceWrite: FnMut(&str),
+{
+    let inner = token.get(1..token.len().saturating_sub(1)).unwrap_or_default();
+    let mut invalid = None;
+    let mut index = 0;
+    while index < inner.len() {
+        let run_ends = |at: &usize| inner[*at] == b'\\' || breaks_line_in_two_bytes(&inner[*at..]);
+        let run_end = (index..inner.len()).find(run_ends).unwrap_or(inner.len());
+        match std::str::from_utf8(&inner[index..run_end]) {
+            Ok(run) => piece_write(run),
+            Err(error) if invalid.is_none() => {
+                invalid = Some(StringProblem::InvalidUtf8((index + error.valid_up_to()) as u32 + 1));
+            }
+            Err(_) => {}
+        }
+        index = run_end;
+        if breaks_line_in_two_bytes(&inner[index..]) {
+            index += 1;
+        } else if index < inner.len() {
+            let escape = escape_read(&inner[index..], index as u32 + 1)?;
+            piece_write(escape.character.encode_utf8(&mut [0; 4]));
+            index += escape.length as usize;
+        }
+    }
+    invalid.map_or(Ok(()), Err)
+}
+
+/// An escape of R-106: what it stands for, and how many bytes write it.
+struct Escape {
+    character: char,
+    length: u32,
+}
+
+/// The escape `text` starts with, which stands at `offset` in its token.
+fn escape_read(text: &[u8], offset: u32) -> Result<Escape, StringProblem> {
+    let character = match text.get(1) {
+        Some(b'n') => '\n',
+        Some(b't') => '\t',
+        Some(b'0') => '\0',
+        Some(b'\\') => '\\',
+        Some(b'"') => '"',
+        Some(b'\'') => '\'',
+        Some(b'u') => return scalar_escape_read(text, offset),
+        Some(&other) => return Err(StringProblem::UnknownEscape(offset, 1 + utf8_width(other))),
+        None => return Err(StringProblem::UnknownEscape(offset, 1)),
+    };
+    Ok(Escape { character, length: 2 })
+}
+
+/// The `\u{...}` that `text` starts with.
+fn scalar_escape_read(text: &[u8], offset: u32) -> Result<Escape, StringProblem> {
+    let unknown = StringProblem::UnknownEscape(offset, 2);
+    if text.get(2) != Some(&b'{') {
+        return Err(unknown);
+    }
+    let close = text.iter().position(|&byte| byte == b'}').ok_or(unknown)?;
+    let digits = &text[3..close];
+    let length = close as u32 + 1;
+    let invalid = StringProblem::InvalidScalar(offset, length);
+    if !(1..=6).contains(&digits.len()) || !digits.iter().all(u8::is_ascii_hexdigit) {
+        return Err(invalid);
+    }
+    let digit_values = digits.iter().filter_map(|&digit| char::from(digit).to_digit(16));
+    let scalar = digit_values.fold(0, |scalar, digit| scalar << 4 | digit);
+    let character = char::from_u32(scalar).ok_or(invalid)?;
+    Ok(Escape { character, length })
 }
 
 /// Whether a text starts with the `\r` of a `\r\n`, of which only the `\n` is part of a literal.
@@ -431,30 +516,6 @@ fn utf8_width(first: u8) -> u32 {
         0xf0..=0xf7 => 4,
         _ => 1,
     }
-}
-
-/// The offset in the token's inner text of the `decoded`-th decoded byte; escapes before it all decode to valid
-/// UTF-8, so the first invalid byte is a raw one and the walk is exact.
-fn source_offset(inner: &[u8], decoded: usize) -> u32 {
-    let mut produced = 0;
-    let mut index = 0;
-    while index < inner.len() && produced < decoded {
-        if breaks_line_in_two_bytes(&inner[index..]) {
-            index += 1;
-            continue;
-        }
-        if inner[index] == b'\\' && inner.get(index + 1) == Some(&b'u') {
-            let close = inner[index..].iter().position(|byte| *byte == b'}').map_or(inner.len(), |close| index + close);
-            let digits = std::str::from_utf8(&inner[(index + 3).min(close)..close]).unwrap_or_default();
-            let width = u32::from_str_radix(digits, 16).ok().and_then(char::from_u32).map_or(1, char::len_utf8);
-            produced += width;
-            index = close + 1;
-        } else {
-            produced += 1;
-            index += if inner[index] == b'\\' { 2 } else { 1 };
-        }
-    }
-    index as u32
 }
 
 // ------------------------------------------------------------------------------------------------------- C symbols
@@ -750,8 +811,12 @@ impl Intrinsic {
     /// conversion and `b8` for a compare, R-030. A shift's count stands as the operand scalar, though a use may give it
     /// any unsigned one, R-116: who needs the count's own scalar reads it from the count.
     pub fn signature(self) -> (Vec<Scalar>, Scalar) {
-        let result = if self.operation.is_compare() { Scalar::B8 } else { self.target };
-        (vec![self.operand; self.operation.operand_count()], result)
+        (vec![self.operand; self.operation.operand_count()], self.result())
+    }
+
+    /// The scalar its row gives, `b8` for a compare.
+    pub fn result(self) -> Scalar {
+        if self.operation.is_compare() { Scalar::B8 } else { self.target }
     }
 }
 
@@ -804,7 +869,7 @@ pub fn later_type_phase(name: &str) -> Option<&'static str> {
     // Two bytes a lane, so an `f16` vector has the counts of a `u16` one.
     let vector_phase = name.split_once('x').and_then(|(lane, count)| {
         let phase = later_scalar_phase(lane)?;
-        Lanes::from_name(&format!("u16x{count}")).map(|_| phase)
+        Lanes::from_counts(Scalar::U16, count).map(|_| phase)
     });
     vector_phase.or(matches!(name, "char" | "type").then_some("P3"))
 }
@@ -847,36 +912,38 @@ pub fn intrinsic_parse(name: &str) -> Result<Intrinsic, IntrinsicProblem> {
     if let Some((_, phase)) = FAMILIES.iter().find(|(prefix, _)| name.starts_with(prefix)) {
         return Err(IntrinsicProblem::Later(phase));
     }
-    let parts: Vec<&str> = name.split('.').collect();
-    let scalar_of = |part: &str| match Scalar::from_name(part) {
+    let (operand, rest) = name.split_once('.').ok_or(IntrinsicProblem::Unknown)?;
+    let Some((opcode, target)) = rest.split_once('.') else { return scalar_operation_parse(operand, rest) };
+    if target.contains('.') || !opcode.starts_with("convert") {
+        return Err(IntrinsicProblem::Unknown);
+    }
+    let (operand, target) = (intrinsic_scalar_parse(operand)?, intrinsic_scalar_parse(target)?);
+    let mut conversions = Operation::ALL.iter().copied().filter(|operation| operation.is_conversion());
+    conversions
+        .find(|operation| operation.name() == opcode && operation.converts(operand, target))
+        .map(|operation| Intrinsic { operation, operand, target })
+        .ok_or(IntrinsicProblem::Unknown)
+}
+
+/// `<scalar>.<opcode>`, no conversion.
+fn scalar_operation_parse(operand: &str, opcode: &str) -> Result<Intrinsic, IntrinsicProblem> {
+    let operand = intrinsic_scalar_parse(operand)?;
+    let Some(operation) = Operation::ALL.iter().copied().find(|operation| operation.name() == opcode) else {
+        let later = OPCODES_LATER.iter().find(|(later, _)| *later == opcode);
+        return Err(later.map_or(IntrinsicProblem::Unknown, |(_, phase)| IntrinsicProblem::Later(phase)));
+    };
+    if operation.is_conversion() || !operation.takes(operand) {
+        return Err(IntrinsicProblem::Unknown);
+    }
+    Ok(Intrinsic { operation, operand, target: operand })
+}
+
+fn intrinsic_scalar_parse(name: &str) -> Result<Scalar, IntrinsicProblem> {
+    match Scalar::from_name(name) {
         // `b1`'s operators are `b8`'s, R-115.
         Some(Scalar::B1) => Err(IntrinsicProblem::Later("P2")),
         Some(scalar) => Ok(scalar),
-        None => Err(later_scalar_phase(part).map_or(IntrinsicProblem::Unknown, IntrinsicProblem::Later)),
-    };
-    match parts.as_slice() {
-        [operand, opcode] => {
-            let operand = scalar_of(operand)?;
-            let Some(operation) = Operation::ALL.iter().copied().find(|operation| operation.name() == *opcode) else {
-                return match OPCODES_LATER.iter().find(|(later, _)| later == opcode) {
-                    Some((_, phase)) => Err(IntrinsicProblem::Later(phase)),
-                    None => Err(IntrinsicProblem::Unknown),
-                };
-            };
-            if operation.is_conversion() || !operation.takes(operand) {
-                return Err(IntrinsicProblem::Unknown);
-            }
-            Ok(Intrinsic { operation, operand, target: operand })
-        }
-        [operand, opcode, target] if opcode.starts_with("convert") => {
-            let (operand, target) = (scalar_of(operand)?, scalar_of(target)?);
-            let mut conversions = Operation::ALL.iter().copied().filter(|operation| operation.is_conversion());
-            conversions
-                .find(|operation| operation.name() == *opcode && operation.converts(operand, target))
-                .map(|operation| Intrinsic { operation, operand, target })
-                .ok_or(IntrinsicProblem::Unknown)
-        }
-        _ => Err(IntrinsicProblem::Unknown),
+        None => Err(later_scalar_phase(name).map_or(IntrinsicProblem::Unknown, IntrinsicProblem::Later)),
     }
 }
 
@@ -1054,6 +1121,7 @@ const _: () = assert!(size_of::<Intrinsic>() == 3);
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::exact::Number;
 
     #[test]
     fn a_scalar_is_found_by_its_whole_name_only() {
@@ -1093,9 +1161,36 @@ mod tests {
         for malformed in ["0755", "0_1", "0km", "12km", "1_km", "1__0", "1_", "0_", "0x"] {
             assert_eq!(integer_parse(malformed.as_bytes()), Err(NumberProblem::Malformed), "{malformed}");
         }
+        // What 64 bits hold is read in one pass, and what they do not beside it.
+        for (text, value) in [
+            ("18446744073709551615", u128::from(u64::MAX)),
+            ("18446744073709551616", 1 << 64),
+            ("0xffff_ffff_ffff_ffff", u128::from(u64::MAX)),
+            ("0x0000_0000_0000_0000_0001", 1),
+            ("0b1_0", 2),
+        ] {
+            assert_eq!(integer_parse(text.as_bytes()), Ok(Integer::positive(value)), "{text}");
+        }
+        assert_eq!(integer_parse(b"0x1.8"), Err(NumberProblem::Malformed));
         assert_eq!(integer_parse(b"1.5"), Err(NumberProblem::Float));
         assert_eq!(integer_parse(b"1e9"), Err(NumberProblem::Float));
         assert_eq!(integer_parse(b"340282366920938463463374607431768211456"), Err(NumberProblem::TooWide));
+    }
+
+    #[test]
+    fn an_integer_is_the_float_its_literal_is() {
+        for scalar in [Scalar::F32, Scalar::F64] {
+            for magnitude in [0, 1, 7, 1 << 23, (1 << 24) - 1, 1 << 24, (1 << 53) - 1, 1 << 53] {
+                for value in [Integer::positive(magnitude), Integer::negative(magnitude)] {
+                    let exact = Number::parse(magnitude.to_string().as_bytes(), value.negative);
+                    let exact = exact.and_then(|number| number.float(scalar)).ok();
+                    let is_beyond = scalar == Scalar::F32 && magnitude > 1 << 24;
+                    assert_eq!(integer_as_float(scalar, value), exact.filter(|_| !is_beyond), "{value} as {scalar}");
+                }
+            }
+        }
+        assert_eq!(integer_as_float(Scalar::F64, Integer::positive((1 << 53) + 2)), None);
+        assert_eq!(integer_as_float(Scalar::U64, Integer::positive(1)), None);
     }
 
     #[test]
@@ -1107,6 +1202,17 @@ mod tests {
         assert_eq!(string_decode(br#""\u{}""#), Err(StringProblem::InvalidScalar(1, 4)));
         assert_eq!(string_decode(b"\"ab\xff\""), Err(StringProblem::InvalidUtf8(3)));
         assert_eq!(string_decode(b"\"\\u{e9}\xff\""), Err(StringProblem::InvalidUtf8(7)));
+        // A sequence that an escape cuts is no UTF-8, the first such byte is named, and a wrong escape goes before it.
+        assert_eq!(string_decode(b"\"a\xc3\\n\xff\""), Err(StringProblem::InvalidUtf8(2)));
+        assert_eq!(string_decode(b"\"\xff\\q\""), Err(StringProblem::UnknownEscape(2, 2)));
+        assert_eq!(string_decode(br#""\u{41""#), Err(StringProblem::UnknownEscape(1, 2)));
+        assert_eq!(string_decode(br#""\u41}""#), Err(StringProblem::UnknownEscape(1, 2)));
+
+        let mut bytes = b"before".to_vec();
+        assert_eq!(string_decode_into(br#""a\q""#, &mut bytes), Err(StringProblem::UnknownEscape(2, 2)));
+        assert_eq!(bytes, b"before", "a problem leaves the bytes as they were");
+        assert_eq!(string_decode_into(br#""\ta""#, &mut bytes), Ok(()));
+        assert_eq!(bytes, b"before\ta");
     }
 
     #[test]
