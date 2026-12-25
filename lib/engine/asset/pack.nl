@@ -321,7 +321,7 @@ const files_find := fn(
     if refused > 0 {
         return .error(.refused(refused));
     }
-    slice.sort(found.items);
+    slice.sort(found.items, .some(arena.scratch(memory)));
     // Two directories of which one lies in the other list a file twice.
     let mut kept: u64 = 0;
     for index in 0 .. found.items.count {

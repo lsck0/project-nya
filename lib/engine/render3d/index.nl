@@ -84,7 +84,7 @@ pub const .{ Lamp, Sun } := light;
 pub const .{ Mesh, MeshPart } := scope "engine/render3d/mesh";
 pub const .{ Occlusion } := scope "engine/render3d/occlusion";
 pub const .{ Renderer, RendererOptions, program_of } := scope "engine/render3d/renderer";
-pub const .{ Billboard, Blend, Depth, Look, MeshHandle, Options, Paint, Placed, Scene, Sight, Streak } :=
+pub const .{ Billboard, Blend, Depth, Look, MeshHandle, Options, Paint, Placed, RetainedPatch, Scene, Sight, Streak } :=
     scope "engine/render3d/scene";
 pub const .{ CloudShadow, Fog, Ground, Material, Weathering } := shading;
 pub const .{ Shadows } := scope "engine/render3d/shadow";

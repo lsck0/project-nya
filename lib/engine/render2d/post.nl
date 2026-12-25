@@ -11,8 +11,10 @@
 //! ```
 //!
 //! An effect that is `.none`, or that the player switched off in `engine/settings`, costs nothing. They run in the
-//! order `Post` declares them, the program's own passes before `bloom`. An effect that reads depth or normals, as
-//! ambient occlusion does, belongs to the 3D renderer, which gives it to `post_end` as a pass.
+//! order `Post` declares them, the program's own passes before `bloom`. The effects that only change a pixel by itself,
+//! from `speed_lines` to `crt`, are one last pass that draws over the target, as one picture is shown. An effect that
+//! reads depth or normals, as ambient occlusion does, belongs to the 3D renderer, which gives it to `post_end` as a
+//! pass.
 scope post;
 
 const cameras := scope "engine/render2d/camera";
@@ -520,6 +522,7 @@ pub const post_end := fn(view: *mut window.Window, passes: Slice(*Pass) = .{}, s
     };
     @trace("post effects") {
         let mut last := picture;
+        let mut finish := Finish.empty();
         let device := frame.device;
         let format := device.texture(picture).format;
         let before := device.purpose_set(gpu.Label.of("post"));
@@ -533,15 +536,22 @@ pub const post_end := fn(view: *mut window.Window, passes: Slice(*Pass) = .{}, s
                     destination = between,
                     steps = &mut chain.steps,
                 };
-                effects_run(&mut walk, chain, passes);
+                finish = effects_run(&mut walk, chain, passes);
                 last = walk.source;
             }
             case .error(failure) { log.error("a scene has no effects", .{ failure = f"{failure}" }); }
         }
         _ = device.purpose_set(before);
         canvas.target_resume();
-        // Over what was there before the scene, as if it had been drawn there.
-        if let .some(pipeline) := canvases.pipeline_of(device, &COPY, .alpha) {
+        // Over what was there before the scene, as if it had been drawn there. The last effects draw it themselves.
+        let is_finished := finish.names.count > 0 and finish.draw(canvas, frame, last, site);
+        if is_finished {
+            for name in finish.names.view() {
+                if chain.steps.push(*name) is .error(_) {
+                    log.warn("more passes ran than are listed", .{ most = STEPS_MAX });
+                }
+            }
+        } else if let .some(pipeline) := canvases.pipeline_of(device, &COPY, .alpha) {
             let source: gpu.Binding = .{ texture = last, sampler = .some(SAMPLER) };
             if let .error(failure) := frame.fullscreen(pipeline, slice.of_one(&source), .{}, site) {
                 log.error("a scene is not shown", .{ failure = f"{failure}" });
@@ -554,7 +564,8 @@ pub const post_end := fn(view: *mut window.Window, passes: Slice(*Pass) = .{}, s
     }
 };
 
-const effects_run := fn(walk: *mut Walk, chain: *mut Chain, passes: Slice(*Pass)) {
+/// The passes before the finish effects, whose own are left in the result for `Finish.draw`.
+const effects_run := fn(walk: *mut Walk, chain: *mut Chain, passes: Slice(*Pass)) -> Finish {
     let options := &chain.options;
     let device := walk.frame.device;
     let format := device.texture(walk.source).format;
@@ -641,68 +652,104 @@ const effects_run := fn(walk: *mut Walk, chain: *mut Chain, passes: Slice(*Pass)
     } else {
         chain.bloom_shown = 0.0;
     }
+    // The last effects are drawn by `Finish.draw`, in one pass over the target.
+    let mut finish := Finish.empty();
+    let uniform := &mut finish.uniform;
+    uniform.aspect = aspect;
+    uniform.pixel = 1.0 / size.y;
     if let .some(lines) := &options.speed_lines and lines.amount > 0.0 {
-        let uniform: LinesUniform = .{
-            center = lines.center,
-            aspect,
-            // Each drawing stands for some frames. It wraps so that the number keeps its precision.
-            drawing = convert.round_nearest(
-                f32,
-                math.fmod(math.floor(clock.running * lines.drawings_per_second), 997.0),
-            ),
-            amount = gpu.saturate(lines.amount),
-            density = math.max(math.round(math.clamp(lines.density, 0.0 ..= 1024.0)), 1.0),
-            clear_radius = math.clamp(lines.clear_radius, 0.0 ..= 2.0),
-            pixel = 1.0 / size.y,
-            color = lines.color.to_vector(),
-        };
-        let given := gpu.uniform_of(LINES, .fragment, 0, &uniform);
-        _ = walk.step("speed lines", &LINES, .{}, slice.of_one(&given));
+        uniform.has_lines = 1.0;
+        uniform.lines_center = lines.center;
+        // Each drawing stands for some frames. It wraps so that the number keeps its precision.
+        uniform.lines_drawing = convert.round_nearest(
+            f32,
+            math.fmod(math.floor(clock.running * lines.drawings_per_second), 997.0),
+        );
+        uniform.lines_amount = gpu.saturate(lines.amount);
+        uniform.lines_density = math.max(math.round(math.clamp(lines.density, 0.0 ..= 1024.0)), 1.0);
+        uniform.lines_clear_radius = math.clamp(lines.clear_radius, 0.0 ..= 2.0);
+        uniform.lines_color = lines.color.to_vector();
+        _ = finish.names.push("speed lines");
     }
     if let .some(vignette) := &options.vignette and vignette.amount > 0.0 {
-        let uniform: VignetteUniform = .{
-            amount = gpu.saturate(vignette.amount),
-            radius = math.clamp(vignette.radius, 0.0 ..= 2.0),
-            softness = math.clamp(vignette.softness, 0.0001 ..= 2.0),
-            aspect,
-            color = vignette.color.to_vector(),
-        };
-        let given := gpu.uniform_of(VIGNETTE, .fragment, 0, &uniform);
-        _ = walk.step("vignette", &VIGNETTE, .{}, slice.of_one(&given));
+        uniform.has_vignette = 1.0;
+        uniform.vignette_amount = gpu.saturate(vignette.amount);
+        uniform.vignette_radius = math.clamp(vignette.radius, 0.0 ..= 2.0);
+        uniform.vignette_softness = math.clamp(vignette.softness, 0.0001 ..= 2.0);
+        uniform.vignette_color = vignette.color.to_vector();
+        _ = finish.names.push("vignette");
     }
     if let .some(grade) := &options.grade and grade.strength > 0.0 {
         let table := device.texture(grade.table);
         if table.state == .ready and table.height > 1 {
-            let uniform: GradeUniform = .{
-                side = convert.round_nearest(f32, table.height),
-                strength = gpu.saturate(grade.strength),
-            };
-            let given := gpu.uniform_of(GRADE, .fragment, 0, &uniform);
-            let looked_up: gpu.Binding = .{ texture = grade.table, sampler = .some(SAMPLER) };
-            _ = walk.step("grade", &GRADE, slice.of_one(&looked_up), slice.of_one(&given));
+            uniform.has_grade = 1.0;
+            uniform.grade_side = convert.round_nearest(f32, table.height);
+            uniform.grade_strength = gpu.saturate(grade.strength);
+            finish.table = .some(grade.table);
+            _ = finish.names.push("grade");
         } else {
             let reason: canvases.Drop = if table.state == .reserved { .texture_loading } else { .texture_failed };
             walk.canvas.drop("grade", reason, walk.site);
         }
     }
     if let .some(blocks) := &options.pixelate {
-        let uniform: PixelateUniform = .{ blocks = math.max(blocks.blocks, f32x2.{ 1.0, 1.0 }) };
-        let given := gpu.uniform_of(PIXELATE, .fragment, 0, &uniform);
-        _ = walk.step("pixelate", &PIXELATE, .{}, slice.of_one(&given));
+        uniform.blocks = math.max(blocks.blocks, f32x2.{ 1.0, 1.0 });
+        _ = finish.names.push("pixelate");
     }
     if options.is_grayscale {
-        _ = walk.step("grayscale", &GRAYSCALE, .{}, .{});
+        uniform.has_gray = 1.0;
+        _ = finish.names.push("grayscale");
     }
     if let .some(crt) := &options.crt {
-        let uniform: CrtUniform = .{
-            curvature = crt.curvature,
-            scanlines = crt.scanlines,
-            scanline_strength = gpu.saturate(crt.scanline_strength),
-            aberration = crt.aberration,
-        };
-        let given := gpu.uniform_of(CRT, .fragment, 0, &uniform);
-        _ = walk.step("crt", &CRT, .{}, slice.of_one(&given));
+        uniform.has_crt = 1.0;
+        uniform.crt_curvature = crt.curvature;
+        uniform.crt_scanlines = crt.scanlines;
+        uniform.crt_scanline_strength = gpu.saturate(crt.scanline_strength);
+        uniform.crt_aberration = crt.aberration;
+        _ = finish.names.push("crt");
     }
+    return finish;
+};
+
+/// The effects that stand last, which are one pass.
+const Finish := struct {
+    uniform: FinishUniform;
+    /// Of the effects that are in `uniform`, in their order.
+    names: list.Fixed(String, FINISH_EFFECTS_MAX) = .{};
+    /// The grade's table, where there is a grade.
+    table: ?gpu.Texture = .none;
+};
+
+const Finish.empty := fn() -> Finish {
+    return .{ uniform = meta.zero(FinishUniform) };
+};
+
+/// Draws `last` with the finish effects over the target, in one pass with the blend that puts a scene over what stood
+/// there. Returns whether it was drawn, which is not for a refused shader. `last` is as the effects before left it.
+const Finish.draw := fn(
+    finish: *Finish,
+    canvas: *mut Canvas,
+    frame: *mut gpu.Frame,
+    last: gpu.Texture,
+    site: meta.Location,
+) -> b8 {
+    let .some(pipeline) := canvases.pipeline_of(frame.device, &FINISH, .alpha) else {
+        canvas.drop(FINISH_PASS, .shader_refused, site);
+        return false;
+    };
+    let picture: gpu.Binding = .{ texture = last, sampler = .some(SAMPLER) };
+    // A texture the shader leaves unread where there is no grade.
+    let table: gpu.Binding = .{ texture = finish.table.or(last), sampler = .some(SAMPLER) };
+    let textures: gpu.Binding[2] = .{ picture, table };
+    let given := gpu.uniform_of(FINISH, .fragment, 0, &finish.uniform);
+    let section := frame.section_set(gpu.Label.of(FINISH_PASS));
+    let drawn := frame.fullscreen(pipeline, textures[..], slice.of_one(&given), site);
+    _ = frame.section_set(section);
+    if let .error(failure) := drawn {
+        log.error("a pass was not drawn", .{ pass = FINISH_PASS, failure = f"{failure}" });
+        return false;
+    }
+    return if let .value(outcome) := drawn { outcome.is_drawn() } else { false };
 };
 
 const adaptation_run := fn(walk: *mut Walk, chain: *mut Chain, options: *EyeAdaptation) {
@@ -1143,164 +1190,151 @@ const bloom_fragment := fn(
 
 const BLOOM := gpu.shaders(gpu.fullscreen_vertex, bloom_fragment);
 
+/// What the last effects need, which run in one pass: each is a function of the pixel alone, and `pixelate` only moves
+/// where the pixel is read, so one read of the picture serves them all. An effect that is not there has its `has_`
+/// number at 0, and `blocks` at 0.
 @gpu.layout(.std140)
-const LinesUniform := struct {
-    center: f32x2;
+const FinishUniform := struct {
+    lines_center: f32x2;
     aspect: f32;
-    drawing: f32;
-    amount: f32;
-    density: f32;
-    clear_radius: f32;
+    lines_drawing: f32;
+    lines_amount: f32;
+    lines_density: f32;
+    lines_clear_radius: f32;
+    /// The height of a pixel in the picture's.
     pixel: f32;
-    color: f32x4;
+    lines_color: f32x4;
+    vignette_amount: f32;
+    vignette_radius: f32;
+    vignette_softness: f32;
+    /// Entries of the grade's table along each channel.
+    grade_side: f32;
+    vignette_color: f32x4;
+    grade_strength: f32;
+    crt_curvature: f32;
+    crt_scanlines: f32;
+    crt_scanline_strength: f32;
+    crt_aberration: f32;
+    has_lines: f32;
+    has_vignette: f32;
+    has_grade: f32;
+    /// Blocks across and down of `pixelate`, 0 for none.
+    blocks: f32x2;
+    has_gray: f32;
+    has_crt: f32;
 };
 
-@shader(.fragment)
-const lines_fragment := fn(
-    input: gpu.FullscreenVarying,
-    @gpu.sampler(0) picture: gpu.Texture2D(f32x4),
-    @gpu.uniform(0) lines: *LinesUniform,
-) -> gpu.Shaded {
-    let scene := picture.sample_level(input.uv, 0.0);
-    let offset := (input.uv - lines.center) * f32x2.{ lines.aspect, 1.0 };
-    let radius := math.max(math.length(offset), lines.pixel);
-    let around := (math.atan2(offset.y, offset.x) / math.tau + 0.5) * lines.density;
+/// The effects in `FinishUniform`, in the order `Post` declares them.
+const FINISH_EFFECTS_MAX: u64 = 6;
+
+const FINISH_PASS := "finish";
+
+const lines_apply := fn(scene: f32x4, uv: f32x2, finish: *FinishUniform) -> f32x4 {
+    let offset := (uv - finish.lines_center) * f32x2.{ finish.aspect, 1.0 };
+    let radius := math.max(math.length(offset), finish.pixel);
+    let around := (math.atan2(offset.y, offset.x) / math.tau + 0.5) * finish.lines_density;
     let wedge := math.floor(around);
     let aside := math.abs(fraction(around) - 0.5);
-    let is_there := scatter(wedge, lines.drawing) <= lines.amount * 0.5;
-    let start := lines.clear_radius * (2.2 - 1.2 * lines.amount) + scatter(wedge, lines.drawing + 7.0) * 0.2;
-    let widest := math.lerp(0.04, 0.32, scatter(wedge, lines.drawing + 3.0));
+    let is_there := scatter(wedge, finish.lines_drawing) <= finish.lines_amount * 0.5;
+    let start := finish.lines_clear_radius * (2.2 - 1.2 * finish.lines_amount)
+        + scatter(wedge, finish.lines_drawing + 7.0) * 0.2;
+    let widest := math.lerp(0.04, 0.32, scatter(wedge, finish.lines_drawing + 3.0));
     let half_width := widest * gpu.saturate((radius - start) / 0.4);
     // A pixel's width in wedges, for an edge that is smooth at every radius.
-    let pixel := lines.density * lines.pixel / (math.tau * radius);
-    let shown: f32 = if is_there { lines.color.w } else { 0.0 };
+    let pixel := finish.lines_density * finish.pixel / (math.tau * radius);
+    let shown: f32 = if is_there { finish.lines_color.w } else { 0.0 };
     let coverage := gpu.saturate((half_width - aside) / pixel) * shown;
-    let line: f32x4 = .{ lines.color.x, lines.color.y, lines.color.z, 1.0 };
-    return .{ color = scene * (1.0 - coverage) + line * coverage };
+    let line: f32x4 = .{ finish.lines_color.x, finish.lines_color.y, finish.lines_color.z, 1.0 };
+    return scene * (1.0 - coverage) + line * coverage;
 };
 
-const LINES := gpu.shaders(gpu.fullscreen_vertex, lines_fragment);
-
-@gpu.layout(.std140)
-const VignetteUniform := struct {
-    amount: f32;
-    radius: f32;
-    softness: f32;
-    aspect: f32;
-    color: f32x4;
+const vignette_apply := fn(scene: f32x4, uv: f32x2, finish: *FinishUniform) -> f32x4 {
+    let offset := (uv - f32x2.{ 0.5, 0.5 }) * f32x2.{ finish.aspect, 1.0 };
+    let edge := gpu.smoothstep(
+        finish.vignette_radius,
+        finish.vignette_radius + finish.vignette_softness,
+        math.length(offset),
+    );
+    let share := edge * finish.vignette_amount * finish.vignette_color.w;
+    let color: f32x4 = .{ finish.vignette_color.x, finish.vignette_color.y, finish.vignette_color.z, 1.0 };
+    return scene * (1.0 - share) + color * share;
 };
 
+/// Speed lines, vignette, grade, pixelate, grayscale and an old screen over the picture, each only where `finish` has
+/// it. A CRT reads the picture at three places, and so runs the others at each.
 @shader(.fragment)
-const vignette_fragment := fn(
-    input: gpu.FullscreenVarying,
-    @gpu.sampler(0) picture: gpu.Texture2D(f32x4),
-    @gpu.uniform(0) vignette: *VignetteUniform,
-) -> gpu.Shaded {
-    let offset := (input.uv - f32x2.{ 0.5, 0.5 }) * f32x2.{ vignette.aspect, 1.0 };
-    let edge := gpu.smoothstep(vignette.radius, vignette.radius + vignette.softness, math.length(offset));
-    let share := edge * vignette.amount * vignette.color.w;
-    let color: f32x4 = .{ vignette.color.x, vignette.color.y, vignette.color.z, 1.0 };
-    return .{ color = picture.sample_level(input.uv, 0.0) * (1.0 - share) + color * share };
-};
-
-const VIGNETTE := gpu.shaders(gpu.fullscreen_vertex, vignette_fragment);
-
-@gpu.layout(.std140)
-const GradeUniform := struct {
-    /// Entries of the table along each channel.
-    side: f32;
-    strength: f32;
-};
-
-@shader(.fragment)
-const grade_fragment := fn(
+const finish_fragment := fn(
     input: gpu.FullscreenVarying,
     @gpu.sampler(0) picture: gpu.Texture2D(f32x4),
     @gpu.sampler(1) table: gpu.Texture2D(f32x4),
-    @gpu.uniform(0) grade: *GradeUniform,
+    @gpu.uniform(0) finish: *FinishUniform,
 ) -> gpu.Shaded {
-    let color := picture.sample_level(input.uv, 0.0);
-    let straight := gpu.unmultiplied(color);
-    let shown := gpu.saturate(straight);
-    let entry := shown * (grade.side - 1.0);
-    // Blue lies between two slices, which are mixed by hand.
-    let slab := math.min(math.floor(entry.z), grade.side - 2.0);
-    let near: f32x2 = .{
-        (slab * grade.side + entry.x + 0.5) / (grade.side * grade.side),
-        (entry.y + 0.5) / grade.side,
-    };
-    let far := near + f32x2.{ 1.0 / grade.side, 0.0 };
-    let graded := math.lerp(table.sample_level(near, 0.0), table.sample_level(far, 0.0), entry.z - slab);
-    // The table ends at 1. What a glow has above it is kept and stands on what the table gives.
-    let result := math.lerp(straight, graded.xyz + (straight - shown), grade.strength);
-    return .{ color = .{ result.x * color.w, result.y * color.w, result.z * color.w, color.w } };
-};
-
-const GRADE := gpu.shaders(gpu.fullscreen_vertex, grade_fragment);
-
-@gpu.layout(.std140)
-const PixelateUniform := struct {
-    blocks: f32x2;
-};
-
-@shader(.fragment)
-const pixelate_fragment := fn(
-    input: gpu.FullscreenVarying,
-    @gpu.sampler(0) picture: gpu.Texture2D(f32x4),
-    @gpu.uniform(0) pixelate: *PixelateUniform,
-) -> gpu.Shaded {
-    let place := input.uv * pixelate.blocks;
-    let middle: f32x2 = .{ math.floor(place.x) + 0.5, math.floor(place.y) + 0.5 };
-    return .{ color = picture.sample_level(middle / pixelate.blocks, 0.0) };
-};
-
-const PIXELATE := gpu.shaders(gpu.fullscreen_vertex, pixelate_fragment);
-
-@shader(.fragment)
-const grayscale_fragment := fn(
-    input: gpu.FullscreenVarying,
-    @gpu.sampler(0) picture: gpu.Texture2D(f32x4),
-) -> gpu.Shaded {
-    let color := picture.sample_level(input.uv, 0.0);
-    let gray := luma(color);
-    return .{ color = .{ gray, gray, gray, color.w } };
-};
-
-const GRAYSCALE := gpu.shaders(gpu.fullscreen_vertex, grayscale_fragment);
-
-@gpu.layout(.std140)
-const CrtUniform := struct {
-    curvature: f32;
-    scanlines: f32;
-    scanline_strength: f32;
-    aberration: f32;
-};
-
-@shader(.fragment)
-const crt_fragment := fn(
-    input: gpu.FullscreenVarying,
-    @gpu.sampler(0) picture: gpu.Texture2D(f32x4),
-    @gpu.uniform(0) crt: *CrtUniform,
-) -> gpu.Shaded {
-    // Bent outward, each side by how far along the other it is.
-    let mut from := (input.uv - f32x2.{ 0.5, 0.5 }) * 2.0;
-    let bend_x := from.y * crt.curvature;
-    from.x *= 1.0 + bend_x * bend_x;
-    let bend_y := from.x * crt.curvature;
-    from.y *= 1.0 + bend_y * bend_y;
-    let uv := from * 0.5 + f32x2.{ 0.5, 0.5 };
-    if uv.x < 0.0 or uv.x > 1.0 or uv.y < 0.0 or uv.y > 1.0 {
-        return .{ color = .{ 0.0, 0.0, 0.0, 1.0 } };
+    let has_crt := finish.has_crt > 0.5;
+    let mut uv := input.uv;
+    let mut apart: f32x2 = .{ 0.0, 0.0 };
+    if has_crt {
+        // Bent outward, each side by how far along the other it is.
+        let mut from := (input.uv - f32x2.{ 0.5, 0.5 }) * 2.0;
+        let bend_x := from.y * finish.crt_curvature;
+        from.x *= 1.0 + bend_x * bend_x;
+        let bend_y := from.x * finish.crt_curvature;
+        from.y *= 1.0 + bend_y * bend_y;
+        uv = from * 0.5 + f32x2.{ 0.5, 0.5 };
+        if uv.x < 0.0 or uv.x > 1.0 or uv.y < 0.0 or uv.y > 1.0 {
+            return .{ color = .{ 0.0, 0.0, 0.0, 1.0 } };
+        }
+        apart = (uv - f32x2.{ 0.5, 0.5 }) * (finish.crt_aberration * 0.01);
     }
-    let apart := (uv - f32x2.{ 0.5, 0.5 }) * (crt.aberration * 0.01);
-    let middle := picture.sample_level(uv, 0.0);
-    let red := picture.sample_level(uv + apart, 0.0).x;
-    let blue := picture.sample_level(uv - apart, 0.0).z;
-    let line := math.sin(uv.y * crt.scanlines * math.pi);
-    let scanline := 1.0 - crt.scanline_strength * (0.5 - line * 0.5);
+    let places: f32x2[3] = .{ uv, uv + apart, uv - apart };
+    let reads := if has_crt { 3 } else { 1 };
+    let mut colors: f32x4[3] = .{};
+    for index in 0 .. 3 {
+        if index >= reads {
+            break;
+        }
+        let mut at := places[index];
+        if finish.blocks.x > 0.5 {
+            let place := at * finish.blocks;
+            let middle: f32x2 = .{ math.floor(place.x) + 0.5, math.floor(place.y) + 0.5 };
+            at = middle / finish.blocks;
+        }
+        let mut color := picture.sample_level(at, 0.0);
+        if finish.has_lines > 0.5 {
+            color = lines_apply(color, at, finish);
+        }
+        if finish.has_vignette > 0.5 {
+            color = vignette_apply(color, at, finish);
+        }
+        if finish.has_grade > 0.5 {
+            let straight := gpu.unmultiplied(color);
+            let shown := gpu.saturate(straight);
+            let entry := shown * (finish.grade_side - 1.0);
+            // Blue lies between two slices, which are mixed by hand.
+            let slab := math.min(math.floor(entry.z), finish.grade_side - 2.0);
+            let near: f32x2 = .{
+                (slab * finish.grade_side + entry.x + 0.5) / (finish.grade_side * finish.grade_side),
+                (entry.y + 0.5) / finish.grade_side,
+            };
+            let far := near + f32x2.{ 1.0 / finish.grade_side, 0.0 };
+            let graded := math.lerp(table.sample_level(near, 0.0), table.sample_level(far, 0.0), entry.z - slab);
+            // The table ends at 1. What a glow has above it is kept and stands on what the table gives.
+            let result := math.lerp(straight, graded.xyz + (straight - shown), finish.grade_strength);
+            color = .{ result.x * color.w, result.y * color.w, result.z * color.w, color.w };
+        }
+        if finish.has_gray > 0.5 {
+            let gray := luma(color);
+            color = .{ gray, gray, gray, color.w };
+        }
+        colors[index] = color;
+    }
+    if not has_crt {
+        return .{ color = colors[0] };
+    }
+    let line := math.sin(uv.y * finish.crt_scanlines * math.pi);
+    let scanline := 1.0 - finish.crt_scanline_strength * (0.5 - line * 0.5);
     let corner := uv.x * (1.0 - uv.y) * uv.y * (1.0 - uv.x) * 15.0;
     let shade := scanline * gpu.saturate(math.pow(corner, 0.25));
-    return .{ color = .{ red * shade, middle.y * shade, blue * shade, middle.w } };
+    return .{ color = .{ colors[1].x * shade, colors[0].y * shade, colors[2].z * shade, colors[0].w } };
 };
 
-const CRT := gpu.shaders(gpu.fullscreen_vertex, crt_fragment);
+const FINISH := gpu.shaders(gpu.fullscreen_vertex, finish_fragment);

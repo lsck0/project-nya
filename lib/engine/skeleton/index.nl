@@ -97,6 +97,9 @@ pub const Skeleton := struct {
     /// Parents before their children.
     bones: Slice(*Bone);
     clips: Slice(*Clip);
+    /// Whether `clips` stands in order of `id`, read as a number, which lets `clip` find one by a search where otherwise it
+    /// looks at each. The importer that sorts them says so.
+    is_clips_sorted: b8 = false;
     /// Of the bones' names and parents. Another value than before means that numbers of bones may name others now.
     stamp: u64;
 };
@@ -147,6 +150,11 @@ pub const Skeleton.fault := fn(skeleton: *Skeleton) -> ?String {
                 return .some(f"two clips with one id, {other.name} and {clip.name}");
             }
         }
+        if skeleton.is_clips_sorted and index > 0 and u64.(skeleton.clips[index - 1].id) > u64.(clip.id) {
+            return .some(
+                f"clip {clip.name} stands before one with a smaller id, in clips that are said to be in order",
+            );
+        }
         let is_pose := clip.seconds == 0.0;
         if not math.is_finite(clip.seconds) or not (is_pose or clip.seconds >= CLIP_SECONDS_MIN) {
             return .some(f"clip {clip.name} lasts {clip.seconds} seconds");
@@ -171,12 +179,43 @@ const is_placed := fn(placed: *math.Transform) -> b8 {
 };
 
 pub const Skeleton.clip := fn(skeleton: *Skeleton, id: ClipId) -> ?*Clip {
+    if skeleton.is_clips_sorted {
+        return skeleton.clip_search(id);
+    }
     for clip in skeleton.clips {
         if clip.id == id {
             return .some(clip);
         }
     }
     return .none;
+};
+
+/// `clip` in clips that stand in order of id, by halving.
+const Skeleton.clip_search := fn(skeleton: *Skeleton, id: ClipId) -> ?*Clip {
+    let wanted := u64.(id);
+    let mut low: u64 = 0;
+    let mut high := skeleton.clips.count;
+    while low < high limit iterations 64 {
+        let middle := low + (high - low) / 2;
+        let found := u64.(skeleton.clips[middle].id);
+        if found == wanted {
+            return .some(&skeleton.clips[middle]);
+        }
+        if found < wanted {
+            low = middle + 1;
+        } else {
+            high = middle;
+        }
+    }
+    return .none;
+};
+
+/// `clip` for an id that may be missing, so that who holds an optional one finds it once and hands it on.
+pub const Skeleton.clip_asked := fn(skeleton: *Skeleton, id: ?ClipId) -> ?*Clip {
+    let .some(asked) := id else {
+        return .none;
+    };
+    return skeleton.clip(asked);
 };
 
 pub const Skeleton.bone := fn(skeleton: *Skeleton, name: String) -> ?u32 {
@@ -209,18 +248,25 @@ pub const Skeleton.is_under := fn(skeleton: *Skeleton, bone: u32, ancestor: u32)
     return false;
 };
 
-/// Every bone relative to its parent. Written to freely: a pose is where a game's own hand comes in.
+/// Every bone relative to its parent. Written to freely: a pose is where a game's own hand comes in. Whatever the bone
+/// count, it holds the transforms of `BONES_MAX`; the functions that fill one touch the first `bone_count` of them alone.
 pub const Pose := struct {
     local: math.Transform[BONES_MAX] = .{};
     bone_count: u32 = 0;
 };
 
 pub const Skeleton.rest := fn(skeleton: *Skeleton) -> Pose {
-    let mut pose: Pose = .{ bone_count = convert.exact(u32, skeleton.bones.count) };
-    for index in 0 .. skeleton.bones.count {
-        pose.local[index] = skeleton.bones[index].rest;
-    }
+    let mut pose: Pose = .{};
+    skeleton.rest_into(&mut pose);
     return pose;
+};
+
+/// `rest` written into `out`, the bones of the skeleton and no others.
+pub const Skeleton.rest_into := fn(skeleton: *Skeleton, out: *mut Pose) {
+    out.bone_count = convert.exact(u32, skeleton.bones.count);
+    for index in 0 .. skeleton.bones.count {
+        out.local[index] = skeleton.bones[index].rest;
+    }
 };
 
 /// The two frames around a moment and how far it is from the first to the second.
@@ -247,18 +293,26 @@ const Clip.moment := fn(clip: *Clip, seconds: f32) -> Moment {
 
 /// `clip` at `seconds`, or the rest pose without one, so a character whose animation is missing still stands.
 pub const Skeleton.sample := fn(skeleton: *Skeleton, clip: ?*Clip, seconds: f32) -> Pose {
+    let mut pose: Pose = .{};
+    skeleton.sample_into(clip, seconds, &mut pose);
+    return pose;
+};
+
+/// `sample` written into `out`, the bones of the skeleton and no others: what a caller that samples every frame keeps one
+/// pose for.
+pub const Skeleton.sample_into := fn(skeleton: *Skeleton, clip: ?*Clip, seconds: f32, out: *mut Pose) {
     let .some(playing) := clip else {
-        return skeleton.rest();
+        skeleton.rest_into(out);
+        return;
     };
     let count := skeleton.bones.count;
     let moment := playing.moment(seconds);
     let current := playing.frames[moment.frame * count .. (moment.frame + 1) * count];
     let upcoming := playing.frames[moment.next * count .. (moment.next + 1) * count];
-    let mut pose: Pose = .{ bone_count = convert.exact(u32, count) };
+    out.bone_count = convert.exact(u32, count);
     for index in 0 .. count {
-        pose.local[index] = transform_blend(current[index], upcoming[index], moment.share);
+        out.local[index] = transform_blend(current[index], upcoming[index], moment.share);
     }
-    return pose;
 };
 
 /// One bone of `sample`, without the others.
@@ -300,6 +354,14 @@ pub const Pose.blend := fn(from: *Pose, onto: *Pose, share: f32) -> Pose {
     return mixed;
 };
 
+/// `blend` into `pose` itself: `share` of the way to `onto`, over the bones both have.
+pub const Pose.blend_onto := fn(pose: *mut Pose, onto: *Pose, share: f32) {
+    pose.bone_count = math.min(pose.bone_count, onto.bone_count);
+    for index in 0 .. pose.bone_count {
+        pose.local[index] = transform_blend(pose.local[index], onto.local[index], share);
+    }
+};
+
 /// A matrix for each bone, as many as the skeleton has.
 pub const Palette := f32x4x4[BONES_MAX];
 
@@ -336,6 +398,28 @@ pub const Skeleton.model := fn(skeleton: *Skeleton, pose: *Pose, bone: u32) -> f
         at = skeleton.bones[index].parent;
     }
     return model;
+};
+
+/// The product of all rotations above `bone` under `pose`: the frame its own is written in.
+pub const Skeleton.frame := fn(skeleton: *Skeleton, pose: *Pose, bone: u32) -> math.Quaternion {
+    let mut rotation := math.Quaternion.identity;
+    let mut at := skeleton.bones[bone].parent;
+    while let .some(index) := at limit iterations BONES_MAX {
+        rotation = pose.local[index].rotation * rotation;
+        at = skeleton.bones[index].parent;
+    }
+    return rotation.normalize();
+};
+
+/// Where `bone` is in the model's space.
+pub const Skeleton.position := fn(skeleton: *Skeleton, pose: *Pose, bone: u32) -> f32x3 {
+    let mut position := pose.local[bone].position;
+    let mut at := skeleton.bones[bone].parent;
+    while let .some(index) := at limit iterations BONES_MAX {
+        position = pose.local[index].point(position);
+        at = skeleton.bones[index].parent;
+    }
+    return position;
 };
 
 /// The rotation of everything above `bone` at rest, which is the frame its own rest stands in.
@@ -401,9 +485,16 @@ pub const Animator.play := fn(animator: *mut Animator, clip: ClipId, is_looping:
 pub const Animator.update := fn(animator: *mut Animator, skeleton: *Skeleton, seconds: f32)
 requires math.is_finite(seconds)
 {
+    animator.update_clip(skeleton.clip_asked(animator.clip), seconds);
+};
+
+/// `update` with the animator's clip found by the caller, who has use for it too. `clip` is `.none` for one the skeleton
+/// lacks.
+pub const Animator.update_clip := fn(animator: *mut Animator, clip: ?*Clip, seconds: f32)
+requires math.is_finite(seconds)
+{
     // Also without the clip, as after its model was loaded again without it, or a frame would go on between the two.
     animator.seconds_before = animator.seconds;
-    let clip := if let .some(id) := animator.clip { skeleton.clip(id) } else { .none };
     let .some(playing) := clip else {
         return;
     };
@@ -457,10 +548,18 @@ pub const clock_between := fn(before: f32, now: f32, length: f32, is_looping: b8
 
 /// The pose to draw at `app.Frame.alpha`; 1 is that of the last update.
 pub const Animator.pose := fn(animator: *Animator, skeleton: *Skeleton, alpha: f32 = 1.0) -> Pose {
-    let clip := if let .some(id) := animator.clip { skeleton.clip(id) } else { .none };
+    let mut pose: Pose = .{};
+    animator.pose_into(skeleton, alpha, &mut pose);
+    return pose;
+};
+
+/// `pose` written into `out`, the bones of the skeleton and no others.
+pub const Animator.pose_into := fn(animator: *Animator, skeleton: *Skeleton, alpha: f32, out: *mut Pose) {
+    let clip := skeleton.clip_asked(animator.clip);
     let length: f32 = if let .some(playing) := clip { playing.seconds } else { 0.0 };
-    return skeleton.sample(
+    skeleton.sample_into(
         clip,
         clock_between(animator.seconds_before, animator.seconds, length, animator.is_looping, alpha),
+        out,
     );
 };

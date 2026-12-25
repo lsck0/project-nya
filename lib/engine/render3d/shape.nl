@@ -41,6 +41,11 @@ pub const quad := fn(out: *mut Vertices, a: f32x3, b: f32x3, c: f32x3, d: f32x3,
 
 /// 1 along each side, around the origin.
 pub const cube := fn(out: *mut Vertices) -> Built {
+    return box(out, .{ 0, 0, 0 }, .{ 0.5, 0.5, 0.5 });
+};
+
+/// A box around `center` that reaches `half` along each axis from it, its sides on the axes.
+pub const box := fn(out: *mut Vertices, center: f32x3, half: f32x3, color: f32x4 = WHITE) -> Built {
     // For each face its outward axis and its right; up is what stands square to both.
     const FACES: (f32x3, f32x3)[6] = .{
         (f32x3.{ 0, 0, 1 }, f32x3.{ 1, 0, 0 }),
@@ -54,10 +59,11 @@ pub const cube := fn(out: *mut Vertices) -> Built {
         let up := math.cross(outward, right);
         quad(
             out,
-            (outward - right - up) * 0.5,
-            (outward + right - up) * 0.5,
-            (outward + right + up) * 0.5,
-            (outward - right + up) * 0.5,
+            center + (outward - right - up) * half,
+            center + (outward + right - up) * half,
+            center + (outward + right + up) * half,
+            center + (outward - right + up) * half,
+            color,
         )!;
     }
     return .value;

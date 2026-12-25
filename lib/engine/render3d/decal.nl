@@ -2,7 +2,8 @@
 //! whatever a probe finds there, draped as a small grid and lit like what is under it.
 //!
 //! A draped grid is remembered by where its box stands, so a mark that stays put is probed once, and one that shrinks in
-//! place reads the grid it was draped at.
+//! place reads the grid it was draped at. The grids stand in slots of a table made at the first use, a map finds a
+//! box's slot, and a hit reads the grid where it stands.
 scope decal;
 
 const .{ arena, convert, live, map, math, meta } := scope "std";
@@ -60,7 +61,6 @@ const Box := struct {
 
 const Draped := struct {
     size: f32x2;
-    last_used: u64;
     points: f32x3[CORNERS];
     /// Zero where there was no ground or it is too steep, which the shader cuts away.
     normals: f32x3[CORNERS];
@@ -75,7 +75,15 @@ const DRAPES: live.Kind = .{
 };
 
 pub const Drapes := struct {
-    grids: map.Map(Box, Draped);
+    memory: *mut arena.Arena;
+    /// The slot of the grid of a box.
+    places: map.Map(Box, u32);
+    /// Slots made at the first use, `REMEMBERED_MAX` of each. The first `count` hold a grid, the box it was draped for and
+    /// the tick it was last used at.
+    grids: Slice(*mut Draped) = .{};
+    boxes: Slice(*mut Box) = .{};
+    used: Slice(*mut u64) = .{};
+    count: u32 = 0;
     clock: u64 = 0;
     /// Since the start: grids probed anew, and grids found again.
     probed: u64 = 0;
@@ -84,7 +92,11 @@ pub const Drapes := struct {
 };
 
 pub const Drapes.create := fn(memory: *mut arena.Arena, site: meta.Location = meta.caller()) -> Drapes {
-    return .{ grids = map.Map(Box, Draped).create(memory), object = context.live.open(&DRAPES, "render3d", site) };
+    return .{
+        memory,
+        places = map.Map(Box, u32).create(.{ memory = .some(memory), hashing = .fast }),
+        object = context.live.open(&DRAPES, "render3d", site),
+    };
 };
 
 /// Takes it off `context.live`. The grids go with their arena.
@@ -95,11 +107,13 @@ pub const Drapes.destroy := fn(drapes: *mut Drapes) {
 
 /// Forgets every grid: the ground is another one now.
 pub const Drapes.forget := fn(drapes: *mut Drapes) {
-    drapes.grids.clear();
+    drapes.places.clear();
+    drapes.count = 0;
 };
 
-/// The grid under a decal, from memory or probed now.
-const Drapes.under := fn(drapes: *mut Drapes, decal: *Decal, probe: Probe) -> Result(Draped, arena.OutOfMemory) {
+/// The grid under a decal, from memory or probed now. It stands in its slot until the next call.
+const Drapes.under := fn(drapes: *mut Drapes, decal: *Decal, probe: Probe) -> Result(*Draped, arena.OutOfMemory) {
+    drapes.slots_make()!;
     let box: Box = .{
         center = .{ math.bits(decal.center.x), math.bits(decal.center.y), math.bits(decal.center.z) },
         depth = math.bits(decal.size.y),
@@ -107,44 +121,62 @@ const Drapes.under := fn(drapes: *mut Drapes, decal: *Decal, probe: Probe) -> Re
     };
     drapes.clock += 1;
     let size := decal.size.xz;
-    if let .some(found) := drapes.grids.get(box) {
+    let mut slot := drapes.count;
+    let mut is_known := false;
+    if let .some(place) := drapes.places.get(box) {
+        let found := &drapes.grids[place];
         if found.size.x >= size.x and found.size.y >= size.y {
-            let mut kept := found;
-            kept.last_used = drapes.clock;
-            _ = drapes.grids.put(box, kept)!;
+            drapes.used[place] = drapes.clock;
             drapes.found += 1;
-            return .value(kept);
+            return .value(found);
         }
-    } else if drapes.grids.count >= convert.exact(u64, REMEMBERED_MAX) {
-        drapes.oldest_drop();
+        slot = place;
+        is_known = true;
+    } else if drapes.count >= REMEMBERED_MAX {
+        slot = drapes.oldest_slot();
+        _ = drapes.places.remove(drapes.boxes[slot]);
+    }
+    if not is_known {
+        drapes.places.put(box, slot)!;
+        drapes.count = math.max(drapes.count, slot + 1);
     }
     drapes.probed += 1;
-    let draped := drape(decal, probe, drapes.clock);
-    _ = drapes.grids.put(box, draped)!;
-    return .value(draped);
+    drapes.grids[slot] = drape(decal, probe);
+    drapes.boxes[slot] = box;
+    drapes.used[slot] = drapes.clock;
+    return .value(&drapes.grids[slot]);
 };
 
-const Drapes.oldest_drop := fn(drapes: *mut Drapes) {
-    let mut oldest: ?Box = .none;
-    let mut least: u64 = u64.maximum;
-    for (box, draped) in &drapes.grids {
-        if draped.last_used < least {
-            least = draped.last_used;
-            oldest = .some(*box);
+/// The slots, once.
+const Drapes.slots_make := fn(drapes: *mut Drapes) -> Result(void, arena.OutOfMemory) {
+    if drapes.grids.count > 0 {
+        return .value;
+    }
+    let count := convert.exact(u64, REMEMBERED_MAX);
+    drapes.grids = drapes.memory.push_uninitialized(Draped, count)!;
+    drapes.boxes = drapes.memory.push_uninitialized(Box, count)!;
+    drapes.used = drapes.memory.push_slice(u64, count)!;
+    return .value;
+};
+
+/// The slot of the grid used longest ago, which is where a new one goes. Walks one column of ticks.
+const Drapes.oldest_slot := fn(drapes: *Drapes) -> u32 {
+    let mut oldest: u32 = 0;
+    for slot in u32.(1) .. drapes.count {
+        if drapes.used[slot] < drapes.used[oldest] {
+            oldest = slot;
         }
     }
-    if let .some(box) := oldest {
-        _ = drapes.grids.remove(box);
-    }
+    return oldest;
 };
 
-const drape := fn(decal: *Decal, probe: Probe, clock: u64) -> Draped {
+const drape := fn(decal: *Decal, probe: Probe) -> Draped {
     let cosine := math.cos(decal.rotation);
     let sine := math.sin(decal.rotation);
     let across := f32x3.{ cosine, 0, -sine } * decal.size.x;
     let along := f32x3.{ sine, 0, cosine } * decal.size.z;
     let down: f32x3 = .{ 0, -decal.size.y, 0 };
-    let mut draped: Draped = .{ size = decal.size.xz, last_used = clock, points = .{}, normals = .{} };
+    let mut draped: Draped = .{ size = decal.size.xz, points = .{}, normals = .{} };
     for corner in 0 .. CORNERS {
         let column := convert.exact(f32, corner % SIDE) / convert.exact(f32, CELLS) - 0.5;
         let row := convert.exact(f32, corner / SIDE) / convert.exact(f32, CELLS) - 0.5;
@@ -164,7 +196,7 @@ const drape := fn(decal: *Decal, probe: Probe, clock: u64) -> Draped {
 /// The decal's triangles.
 pub const Drapes.lay := fn(drapes: *mut Drapes, out: *mut shape.Vertices, decal: *Decal, probe: Probe) -> shape.Built {
     let draped := drapes.under(decal, probe)!;
-    context.live.set(drapes.object, NUMBER_GRIDS, drapes.grids.count);
+    context.live.set(drapes.object, NUMBER_GRIDS, drapes.places.count);
     context.live.set(drapes.object, NUMBER_PROBED, drapes.probed);
     context.live.set(drapes.object, NUMBER_FOUND, drapes.found);
     let scale := decal.size.xz / draped.size;

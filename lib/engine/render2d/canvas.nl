@@ -19,10 +19,12 @@ const log := scope "std/log";
 const math := scope "std/math";
 const meta := scope "std/meta";
 const post := scope "engine/render2d/post";
+const raw := scope "std/os/raw";
 const sdl := scope "sdl";
 const settings := scope "engine/settings";
 const shader := scope "engine/render2d/shader";
 const slice := scope "std/slice";
+const storage := scope "std/memory";
 const texts := scope "engine/render2d/text";
 const window := scope "engine/window";
 
@@ -33,6 +35,9 @@ pub const VERTICES_MAX: u32 = 98304;
 pub const INDICES_MAX: u32 = VERTICES_MAX * 2;
 pub const BATCHES_MAX: u64 = 512;
 pub const TEXTURES_MAX: u64 = 4;
+
+/// Different values of the program's own shaders that one flush holds.
+const SHADERS_MAX: u64 = 64;
 
 /// How many batches back one may be joined.
 const JOIN_DISTANCE_MAX: u64 = 16;
@@ -192,7 +197,8 @@ const Batch := struct {
     layer: s32 = 0;
     first: u32 = 0;
     count: u32 = 0;
-    shader: ?Shader = .none;
+    /// In `Canvas.shaders`, where the flush keeps the value of the program's own shader.
+    shader: ?*Shader = .none;
     blend: Blend = .alpha;
     scissor: ?gpu.Rect = .none;
     space: u32 = 0;
@@ -252,6 +258,11 @@ pub const Canvas := struct {
     ordered: Slice(*mut u32);
     index_count: u32 = 0;
     batches: list.Fixed(Batch, BATCHES_MAX) = .{};
+    /// The values of the program's own shaders that the batches name, each once, until the flush.
+    shaders: list.Fixed(Shader, SHADERS_MAX) = .{};
+    /// The draws of a flush: batches that were joined, in the order they are drawn. Not in the canvas itself, since
+    /// a draw is handed to calls that take the canvas too.
+    draws: Slice(*mut Joined);
     /// Whether the last batch may still grow.
     is_open: b8 = false;
     /// The log has said that a call was too large, and that the last flush was refused.
@@ -269,6 +280,9 @@ pub const Canvas := struct {
     statistics: Statistics = .{};
     statistics_last: Statistics = .{};
     calls: list.DynamicArray(Drawn);
+    /// Calls and batches this frame made past `CALLS_PER_FRAME_MAX` and `RECORDS_PER_FRAME_MAX`, which are not listed.
+    calls_unlisted: u64 = 0;
+    records_unlisted: u64 = 0;
     /// What this frame's passes were to draw and did not. A pass that reads one of them is left out.
     stale: list.Fixed(gpu.Texture, STALE_MAX) = .{};
     calls_last: list.DynamicArray(Drawn);
@@ -311,6 +325,11 @@ const PIPELINES_MAX: u64 = 128;
 
 /// Calls that are listed while a window has no frame. The statistics count the others.
 const CALLS_OUTSIDE_MAX: u64 = 1024;
+
+/// Calls and batches a frame lists in the builds that measure, held in room reserved when the canvas opens. The
+/// statistics count the others, and the log says how many were left out.
+const CALLS_PER_FRAME_MAX: u64 = 65536;
+const RECORDS_PER_FRAME_MAX: u64 = 8192;
 
 /// Textures one frame's passes may fail to draw.
 pub const STALE_MAX: u64 = 32;
@@ -373,14 +392,10 @@ pub const canvas_existing := fn(view: *mut window.Window) -> ?*mut Canvas {
     return if canvas_find(view) is .some(_) { canvas_of(view) } else { .none };
 };
 
+/// The window keeps where its canvas stands, which `canvas_open` sets and `canvas_close` clears.
 const canvas_find := fn(view: *window.Window) -> ?*mut Canvas {
-    let kept := &mut context.render2d.canvases;
-    for index in 0 .. kept.count {
-        if kept[index].view.handle == view.handle {
-            return .some(kept[index]);
-        }
-    }
-    return .none;
+    let kept := view.canvas?;
+    return .some(raw.typed(Canvas, kept));
 };
 
 const canvas_open := fn(device: *mut gpu.Device, view: *mut window.Window) -> Result(*mut Canvas, gpu.Error) {
@@ -399,22 +414,35 @@ const canvas_open := fn(device: *mut gpu.Device, view: *mut window.Window) -> Re
     let vertices := memory.push_uninitialized(Vertex, VERTICES_MAX)!;
     let indices := memory.push_uninitialized(u32, INDICES_MAX)!;
     let ordered := memory.push_uninitialized(u32, INDICES_MAX)!;
-    *canvas = .{ view, memory, vertices, indices, ordered, vertex_buffer, index_buffer };
+    let draws := memory.push_uninitialized(Joined, BATCHES_MAX)!;
+    *canvas = .{ view, memory, vertices, indices, ordered, draws, vertex_buffer, index_buffer };
     // The arena lies in the canvas from here on, so that is where the lists take their memory.
     canvas.calls = list.DynamicArray(Drawn).create(&mut canvas.memory);
     canvas.calls_last = list.DynamicArray(Drawn).create(&mut canvas.memory);
     canvas.records = list.DynamicArray(BatchRecord).create(&mut canvas.memory);
     canvas.records_last = list.DynamicArray(BatchRecord).create(&mut canvas.memory);
+    if live.IS_MEASURING {
+        // Room for all a frame lists, so that no growth leaves a block behind in an arena that never frees one.
+        let is_reserved := canvas.calls.reserve(CALLS_PER_FRAME_MAX) is .value(_)
+            and canvas.calls_last.reserve(CALLS_PER_FRAME_MAX) is .value(_)
+            and canvas.records.reserve(RECORDS_PER_FRAME_MAX) is .value(_)
+            and canvas.records_last.reserve(RECORDS_PER_FRAME_MAX) is .value(_);
+        if not is_reserved {
+            log.warn("a canvas has no room for the calls it lists", .{ window = view.title() });
+        }
+    }
     canvas.object = context.live.open(&CANVAS, view.title());
     if context.render2d.canvases.push(canvas) is .error(_) {
         unreachable("a window can be open that has no place in the list");
     }
+    view.canvas = .some(raw.typed(u8, canvas));
     return .value(canvas);
 };
 
 /// Before the window's screen closes.
-pub const canvas_close := fn(view: *window.Window) {
+pub const canvas_close := fn(view: *mut window.Window) {
     _ = refusal_forget(view);
+    view.canvas = .none;
     let kept := &mut context.render2d.canvases;
     for index in 0 .. kept.count {
         let canvas := kept[index];
@@ -476,6 +504,8 @@ const Canvas.frame_start := fn(canvas: *mut Canvas, number: u64) {
     canvas.statistics = .{};
     canvas.calls.clear();
     canvas.records.clear();
+    canvas.calls_unlisted = 0;
+    canvas.records_unlisted = 0;
     canvas.stale.clear();
 };
 
@@ -483,6 +513,7 @@ const Canvas.gathered_clear := fn(canvas: *mut Canvas) {
     canvas.vertex_count = 0;
     canvas.index_count = 0;
     canvas.batches.clear();
+    canvas.shaders.clear();
     canvas.spaces.clear();
     canvas.space = .none;
     canvas.is_open = false;
@@ -490,6 +521,16 @@ const Canvas.gathered_clear := fn(canvas: *mut Canvas) {
 
 /// The frame is over: what it took and left out can be read until the next one is.
 pub const Canvas.frame_finish := fn(canvas: *mut Canvas) {
+    if canvas.calls_unlisted > 0 or canvas.records_unlisted > 0 {
+        log.warn(
+            "a frame made more calls than are listed",
+            .{
+                window = canvas.view.title(),
+                calls_unlisted = canvas.calls_unlisted,
+                batches_unlisted = canvas.records_unlisted,
+            },
+        );
+    }
     let calls := canvas.calls;
     canvas.calls = canvas.calls_last;
     canvas.calls_last = calls;
@@ -518,8 +559,9 @@ pub const Canvas.frame_finish := fn(canvas: *mut Canvas) {
 pub const Need := struct {
     /// `.none` for a color alone. One that is released before the flush leaves the whole batch out, `.texture_failed`.
     texture: ?gpu.Binding = .none;
-    /// The program's own fragment function, which is given `texture` in slot 0.
-    shader: ?Shader = .none;
+    /// The program's own fragment function, which is given `texture` in slot 0. It stands where the caller keeps it
+    /// for the call, and the canvas keeps the value it needs for the flush.
+    shader: ?*Shader = .none;
     vertices: u32;
     indices: u32;
 };
@@ -580,6 +622,10 @@ const Canvas.call_list := fn(canvas: *mut Canvas, call: Drawn) {
     if canvas.frame is .none and canvas.calls.items.count >= CALLS_OUTSIDE_MAX {
         return;
     }
+    if canvas.calls.items.count >= CALLS_PER_FRAME_MAX {
+        canvas.calls_unlisted += 1;
+        return;
+    }
     if canvas.calls.push(call) is .error(_) {
         log.warn("no memory to list a call", .{});
     }
@@ -601,7 +647,7 @@ pub const Canvas.room := fn(canvas: *mut Canvas, what: String, need: *Need, site
         return .none;
     }
     if canvas.vertex_count + need.vertices > VERTICES_MAX or canvas.index_count + need.indices > INDICES_MAX
-        or canvas.batches.count == BATCHES_MAX
+        or canvas.batches.count == BATCHES_MAX or canvas.shaders_are_full(need.shader)
         or (canvas.spaces.count == SPACES_MAX and canvas.space_find() is .none)
         {
             canvas.flush(.full);
@@ -697,7 +743,7 @@ pub const Canvas.size := fn(canvas: *Canvas) -> f32x2 {
     return cameras.size_in_pixels(size);
 };
 
-const shader_is_same := fn(left: *?Shader, right: *?Shader) -> b8 {
+const shader_is_same := fn(left: ?*Shader, right: ?*Shader) -> b8 {
     let .some(first) := left else {
         return right is .none;
     };
@@ -707,11 +753,43 @@ const shader_is_same := fn(left: *?Shader, right: *?Shader) -> b8 {
     return meta.same(first.shaders, second.shaders);
 };
 
-const uniform_is_same := fn(left: *?Shader, right: *?Shader) -> b8 {
+const uniform_is_same := fn(left: ?*Shader, right: ?*Shader) -> b8 {
     if let .some(first) := left and let .some(second) := right {
         return first.value_is_same(second);
     }
     return true;
+};
+
+/// The place in `canvas.shaders` of a value like `wanted`.
+const Canvas.shader_find := fn(canvas: *Canvas, wanted: *Shader) -> ?u64 {
+    for index in 0 .. canvas.shaders.count {
+        let kept := &canvas.shaders[index];
+        if meta.same(kept.shaders, wanted.shaders) and kept.value_is_same(wanted) {
+            return .some(index);
+        }
+    }
+    return .none;
+};
+
+/// Whether keeping `wanted` for a batch needs a place that the flush's table has not.
+const Canvas.shaders_are_full := fn(canvas: *Canvas, wanted: ?*Shader) -> b8 {
+    let .some(own) := wanted else {
+        return false;
+    };
+    return canvas.shaders.count == SHADERS_MAX and canvas.shader_find(own) is .none;
+};
+
+/// The value of `wanted` as the batch holds it until the flush, kept once however many batches name it.
+const Canvas.shader_keep := fn(canvas: *mut Canvas, wanted: ?*Shader) -> ?*Shader {
+    let .some(own) := wanted else {
+        return .none;
+    };
+    if let .some(place) := canvas.shader_find(own) {
+        return .some(&canvas.shaders[place]);
+    }
+    // `room` flushed a full table.
+    _ = canvas.shaders.push(*own);
+    return .some(&canvas.shaders[canvas.shaders.count - 1]);
 };
 
 const scissor_is_same := fn(left: ?gpu.Rect, right: ?gpu.Rect) -> b8 {
@@ -775,10 +853,10 @@ const Canvas.split_of := fn(canvas: *Canvas, need: *Need, space: u32) -> ?Split 
     if batch.layer != canvas.state.layer {
         return .some(.layer);
     }
-    if not shader_is_same(&batch.shader, &need.shader) {
+    if not shader_is_same(batch.shader, need.shader) {
         return .some(.shader);
     }
-    if not uniform_is_same(&batch.shader, &need.shader) {
+    if not uniform_is_same(batch.shader, need.shader) {
         return .some(.uniform);
     }
     if batch.blend != canvas.state.blend {
@@ -804,7 +882,7 @@ const Canvas.batch_start := fn(canvas: *mut Canvas, need: *Need, space: u32, spl
     let batch: Batch = .{
         layer = canvas.state.layer,
         first = canvas.index_count,
-        shader = need.shader,
+        shader = canvas.shader_keep(need.shader),
         blend = canvas.state.blend,
         scissor = clip_pixels(canvas.state.clip),
         space,
@@ -816,7 +894,9 @@ const Canvas.batch_start := fn(canvas: *mut Canvas, need: *Need, space: u32, spl
     canvas.is_open = true;
     canvas.statistics.batches += 1;
     canvas.statistics.splits[meta.enum_value(split)] += 1;
-    if live.IS_MEASURING {
+    if live.IS_MEASURING and canvas.records.items.count >= RECORDS_PER_FRAME_MAX {
+        canvas.records_unlisted += 1;
+    } else if live.IS_MEASURING {
         let record: BatchRecord = .{
             site,
             split,
@@ -956,8 +1036,8 @@ const Canvas.order_make := fn(canvas: *Canvas, order: *mut list.Fixed(u16, BATCH
 
 /// Whether the two can be one draw, where nothing in between is in the way.
 const batches_join := fn(before: *Batch, after: *Batch) -> b8 {
-    if before.space != after.space or before.blend != after.blend or not shader_is_same(&before.shader, &after.shader)
-        or not uniform_is_same(&before.shader, &after.shader) or not scissor_is_same(before.scissor, after.scissor)
+    if before.space != after.space or before.blend != after.blend or not shader_is_same(before.shader, after.shader)
+        or not uniform_is_same(before.shader, after.shader) or not scissor_is_same(before.scissor, after.scissor)
         {
             return false;
         }
@@ -998,10 +1078,36 @@ pub const Canvas.flush := fn(canvas: *mut Canvas, reason: Flush) {
     }
 };
 
+/// The batches in `order` as draws, with the indices of each draw laid out in a run of the upload: the indices as the
+/// calls wrote them, where the draws stand as the batches did, else `canvas.ordered`.
 const Canvas.batches_draw := fn(canvas: *mut Canvas, frame: *mut gpu.Frame) -> Result(void, gpu.Error) {
     let mut order: list.Fixed(u16, BATCHES_MAX) = .{};
     canvas.order_make(&mut order);
-    let draws := context.temporary.push_uninitialized(Joined, order.count)!;
+    let draws := canvas.draws;
+    let draw_count := canvas.draws_join(&order, draws);
+    let is_in_place := canvas.draws_place(draws[..draw_count]);
+    let written := draws_index_count(draws[..draw_count]);
+    if not is_in_place {
+        canvas.draws_indices_order(draws[..draw_count]);
+    }
+    let indices := if is_in_place { canvas.indices[..written] } else { canvas.ordered[..written] };
+    let mut copy := frame.copy();
+    defer copy.close();
+    // Nothing of a flush before this one is needed, and the frames that still read it keep it.
+    copy.buffer(canvas.vertex_buffer, 0, gpu.bytes_of(canvas.vertices[..canvas.vertex_count]), true)!;
+    copy.buffer(canvas.index_buffer, 0, gpu.bytes_of(indices), true)!;
+    copy.end()!;
+    for index in 0 .. draw_count {
+        canvas.batch_draw(frame, &draws[index].batch);
+    }
+};
+
+/// Fills `draws`: each batch of `order` goes into an earlier draw that can take it, or makes one. Returns how many.
+const Canvas.draws_join := fn(
+    canvas: *mut Canvas,
+    order: *list.Fixed(u16, BATCHES_MAX),
+    draws: Slice(*mut Joined),
+) -> u64 {
     let mut draw_count: u64 = 0;
     for position in 0 .. order.count {
         let index := order[position];
@@ -1025,26 +1131,45 @@ const Canvas.batches_draw := fn(canvas: *mut Canvas, frame: *mut gpu.Frame) -> R
         _ = draws[draw_count].chain.push(index);
         draw_count += 1;
     }
+    return draw_count;
+};
+
+/// Gives each draw its first index in the upload, and returns whether every batch already stands there in the indices
+/// the calls wrote: nothing was joined across a gap, and no layer moved a batch.
+const Canvas.draws_place := fn(canvas: *Canvas, draws: Slice(*mut Joined)) -> b8 {
     let mut written: u32 = 0;
-    for index in 0 .. draw_count {
+    let mut is_in_place := true;
+    for index in 0 .. draws.count {
         let joined := &mut draws[index];
         joined.batch.first = written;
         for link in joined.chain.view() {
             let source := &canvas.batches[*link];
-            for offset in 0 .. source.count {
-                canvas.ordered[written + offset] = canvas.indices[source.first + offset];
-            }
+            is_in_place = is_in_place and source.first == written;
             written += source.count;
         }
     }
-    let mut copy := frame.copy();
-    defer copy.close();
-    // Nothing of a flush before this one is needed, and the frames that still read it keep it.
-    copy.buffer(canvas.vertex_buffer, 0, gpu.bytes_of(canvas.vertices[..canvas.vertex_count]), true)!;
-    copy.buffer(canvas.index_buffer, 0, gpu.bytes_of(canvas.ordered[..written]), true)!;
-    copy.end()!;
-    for index in 0 .. draw_count {
-        canvas.batch_draw(frame, &draws[index].batch);
+    return is_in_place;
+};
+
+const draws_index_count := fn(draws: Slice(*Joined)) -> u64 {
+    let mut written: u64 = 0;
+    for index in 0 .. draws.count {
+        written += u64.(draws[index].batch.count);
+    }
+    return written;
+};
+
+/// The indices of the batches in the order of the draws, in `canvas.ordered`.
+const Canvas.draws_indices_order := fn(canvas: *mut Canvas, draws: Slice(*Joined)) {
+    let mut written: u64 = 0;
+    for index in 0 .. draws.count {
+        for link in draws[index].chain.view() {
+            let source := &canvas.batches[*link];
+            let first := u64.(source.first);
+            let count := u64.(source.count);
+            storage.copy(canvas.ordered[written .. written + count], canvas.indices[first .. first + count]);
+            written += count;
+        }
     }
 };
 
@@ -1066,7 +1191,15 @@ const join_find := fn(draws: Slice(*Joined), batch: *Batch) -> ?u64 {
 
 const Canvas.batch_draw := fn(canvas: *mut Canvas, frame: *mut gpu.Frame, batch: *Batch) {
     let device := frame.device;
-    let shaders := if let .some(own) := &batch.shader { own.shaders } else { &shader.BUILT_IN };
+    // A batch of colors alone has no picture to read, so it takes the shader that binds none.
+    let is_color := batch.shader is .none and batch.textures.count == 0;
+    let shaders := if let .some(own) := batch.shader {
+        own.shaders
+    } else if is_color {
+        &shader.BUILT_IN_COLOR
+    } else {
+        &shader.BUILT_IN
+    };
     let .some(pipeline) := pipeline_of(device, shaders, batch.blend) else {
         canvas.outcome_set(batch, .pipeline_refused);
         return;
@@ -1079,9 +1212,16 @@ const Canvas.batch_draw := fn(canvas: *mut Canvas, frame: *mut gpu.Frame, batch:
     }
     let space := Space.create(&canvas.spaces[batch.space], canvas.size());
     let vertex_uniform := gpu.uniform_of(shader.BUILT_IN, .vertex, 0, &space);
-    // The built-in shader binds all its places. One that is empty shows the first, which no vertex asks for.
+    // The built-in shader binds all its places. One that is empty shows the first, which no vertex asks for. Colors alone
+    // bind none.
     let mut textures := batch.textures;
-    let wanted := if batch.shader is .some(_) { shaders.fragment.samplers } else { convert.exact(u32, TEXTURES_MAX) };
+    let wanted: u32 = if batch.shader is .some(_) {
+        shaders.fragment.samplers
+    } else if is_color {
+        0
+    } else {
+        convert.exact(u32, TEXTURES_MAX)
+    };
     while textures.count < wanted limit iterations TEXTURES_MAX {
         let filler: gpu.Binding = if textures.count > 0 {
             textures[0]
@@ -1096,7 +1236,7 @@ const Canvas.batch_draw := fn(canvas: *mut Canvas, frame: *mut gpu.Frame, batch:
     // A shader of the program's own may paint without reading the picture it is given.
     textures.truncate(math.min(textures.count, wanted));
     let mut uniforms: list.Fixed(gpu.Uniform, 1) = .{};
-    if let .some(own) := &batch.shader and own.value_count > 0 {
+    if let .some(own) := batch.shader and own.value_count > 0 {
         _ = uniforms.push(own.uniform());
     }
     let outcome := frame.draw(

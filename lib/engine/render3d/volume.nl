@@ -23,6 +23,10 @@ pub const Volume := struct {
     cells: u32x3;
     /// x fastest, then y, then z. Over 1 a cell glows into the bloom.
     colors: Slice(*f32x4);
+    /// A number the program changes whenever `colors` change and keeps while they do not, so a volume that stands still
+    /// is not converted and sent to the GPU again. 0 for colours that are sent every frame. Two volumes of one run of
+    /// frames need not differ in it: the renderer also tells them by where their colours lie.
+    generation: u32 = 0;
     // A NaN passes: `Scene.volume` leaves it out.
 } requires not (size.x <= 0.0)
     and not (size.y <= 0.0)

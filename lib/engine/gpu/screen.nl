@@ -16,10 +16,10 @@ const math := scope "std/math";
 const meta := scope "std/meta";
 const outputs := scope "engine/gpu/output";
 const pipelines := scope "engine/gpu/pipeline";
+const raw := scope "std/os/raw";
 const sdl := scope "sdl";
 const slice := scope "std/slice";
 const tables := scope "engine/gpu/table";
-const text := scope "std/text";
 const time := scope "std/time";
 const timing := scope "engine/gpu/times";
 const reports := scope "engine/gpu/traps";
@@ -124,6 +124,13 @@ pub const FrameStatistics := struct {
     is_repeated: b8 = false;
 };
 
+/// What `Device.sample_count` said for a format and a wanted count, which no frame asks again.
+const SamplesAsked := struct {
+    format: sdl.SDL_GPUTextureFormat;
+    wanted: u32;
+    answer: u32;
+};
+
 /// What a window's textures were last asked to be.
 const Asked := struct {
     present: Present;
@@ -150,6 +157,8 @@ pub const Screen := struct {
     /// In pixels, the window's.
     size: u32x2 = .{ 0, 0 };
     samples: u32 = 1;
+    /// The device's answer for `format` and `options.samples`, asked again only where either changed.
+    samples_asked: ?SamplesAsked = .none;
     /// With more than one sample a pixel, where they are drawn.
     multisampled: ?Texture = .none;
     depth: ?Texture = .none;
@@ -218,6 +227,7 @@ pub const open := fn(
         screen.claim_fit()!;
     }
     device.screens.push(screen)!;
+    view.screen = .some(raw.typed(u8, screen));
     return .value(screen);
 };
 
@@ -252,6 +262,10 @@ pub const Screen.close := fn(screen: *mut Screen, site: meta.Location = meta.cal
         screen.capture.memory = .none;
     }
     window_release(screen);
+    // Another screen of the window, on another device, is found by the list.
+    if let .some(kept) := screen.view.screen and meta.same(raw.typed(Screen, kept), screen) {
+        screen.view.screen = .none;
+    }
     context.live.close(screen.object, site);
     for index in 0 .. device.screens.items.count {
         if meta.same(device.screens[index], screen) {
@@ -437,10 +451,23 @@ pub const Screen.present_skip := fn(screen: *mut Screen) {
     screen.kept_frames = SKIP_FRAMES_KEPT;
 };
 
+/// The samples the device draws the screen's format with, asked of it only where the format or the wanted count changed.
+const Screen.samples_read := fn(screen: *mut Screen) -> u32 {
+    let wanted := screen.options.samples;
+    if let .some(asked) := screen.samples_asked {
+        if asked.format == screen.format and asked.wanted == wanted {
+            return asked.answer;
+        }
+    }
+    let answer := screen.device.sample_count(screen.format, wanted);
+    screen.samples_asked = .some(.{ format = screen.format, wanted, answer });
+    return answer;
+};
+
 /// Makes what the frame needs at the window's size now.
 const Screen.textures_fit := fn(screen: *mut Screen, size: u32x2, needs_scene: b8) -> Result(void, Error) {
     let device := screen.device;
-    let samples := device.sample_count(screen.format, screen.options.samples);
+    let samples := screen.samples_read();
     if screen.size.x != size.x or screen.size.y != size.y or screen.samples != samples {
         texture_drop(device, &mut screen.multisampled);
         texture_drop(device, &mut screen.depth);
@@ -791,8 +818,6 @@ pub const Frame := struct {
     /// What the next pass starts with instead of what stands in the target.
     clear: ?f32x4 = .none;
     clears_depth: b8 = false;
-    /// Samples were drawn since they last became a picture.
-    needs_resolve: b8 = false;
     bound: Bound = .{};
     section: Label = .{};
     has_scene_mark: b8 = false;
@@ -809,13 +834,14 @@ pub const Frame.pass_open := fn(frame: *mut Frame) -> ?*mut sdl.SDL_GPURenderPas
     if frame.has_pass {
         return frame.pass;
     }
-    frame.pass_start(false);
-    frame.needs_resolve = frame.surface.shape.samples > 1;
+    frame.pass_start();
     return frame.pass;
 };
 
-/// Opens a pass that keeps what it draws, or one that only turns samples into a picture.
-const Frame.pass_start := fn(frame: *mut Frame, resolves: b8) {
+/// Opens a pass that keeps what it draws. Where the color has samples it also becomes the picture at the pass's end, so
+/// a target's last pass needs no pass of its own to resolve it, and a pass the frame cuts and goes on with, with `LOAD`,
+/// finds the samples as they were.
+const Frame.pass_start := fn(frame: *mut Frame) {
     let surface := &frame.surface;
     frame.has_pass = true;
     frame.bound = .{};
@@ -832,7 +858,7 @@ const Frame.pass_start := fn(frame: *mut Frame, resolves: b8) {
             color.clear_color = .{ r = cleared.x, g = cleared.y, b = cleared.z, a = cleared.w };
         }
         color.store_op = sdl.SDL_GPU_STOREOP_STORE;
-        if resolves and surface.resolves[index] is .some(_) {
+        if surface.resolves[index] is .some(_) {
             color.store_op = sdl.SDL_GPU_STOREOP_RESOLVE_AND_STORE;
             color.resolve_texture = surface.resolves[index];
         }
@@ -867,19 +893,14 @@ pub const Frame.pass_end := fn(frame: *mut Frame) {
     frame.has_pass = false;
 };
 
-/// Everything the target was given so far, as a picture that can be read. Samples become one here and nowhere else, so
-/// a frame that is cut into passes pays for it once.
+/// Everything the target was given so far, as a picture that can be read. The pass that draws samples ends in their
+/// resolve, so this only ends the pass, and opens one for a clear that nothing drew on.
 const Frame.target_finish := fn(frame: *mut Frame) {
     // A clear nobody drew on still clears.
     if frame.clear is .some(_) or frame.clears_depth {
         _ = frame.pass_open();
     }
     frame.pass_end();
-    if frame.needs_resolve {
-        frame.pass_start(true);
-        frame.pass_end();
-        frame.needs_resolve = false;
-    }
 };
 
 /// Draws go into `target` from here on, `.none` for the screen. With `clear` it starts as that color, else as it is.
@@ -967,18 +988,39 @@ const rect_cut := fn(wanted: Rect, size: u32x2) -> Rect {
     return .{ x = left, y = top, width = right - left, height = bottom - top };
 };
 
-/// Whether every texture has pixels and a sampler, and what else becomes of the draw.
-const textures_check := fn(device: *mut Device, bindings: Slice(*Binding)) -> ?Outcome {
-    for binding in bindings {
+/// The textures and samplers of one draw as SDL takes them, found once by `textures_resolve` and bound by `textures_bind`.
+const TextureBindings := struct {
+    raws: sdl.SDL_GPUTextureSamplerBinding[TEXTURES_MAX];
+    count: u32 = 0;
+};
+
+/// Whether every texture has pixels and a sampler, and what else becomes of the draw. Fills `resolved` with what the
+/// bind takes, so the sampler of a binding is looked up once for the draw.
+const textures_resolve := fn(
+    device: *mut Device,
+    bindings: Slice(*Binding),
+    resolved: *mut TextureBindings,
+) -> ?Outcome {
+    assert bindings.count <= TEXTURES_MAX;
+    let has_sampler := device.raw is .some(_);
+    resolved.count = convert.exact(u32, bindings.count);
+    for index in 0 .. bindings.count {
+        let binding := bindings[index];
         let entry := device.texture(binding.texture);
         switch entry.state {
             case .ready {}
             case .reserved { return .some(.texture_loading); }
             case .failed { return .some(.texture_failed); }
         }
-        if device.raw is .some(_) and device.sampler(binding.sampler.or(entry.sampler)) is .none {
+        let sampler: ?*mut sdl.SDL_GPUSampler = if has_sampler {
+            device.sampler(binding.sampler.or(entry.sampler))
+        } else {
+            .none
+        };
+        if has_sampler and sampler is .none {
             return .some(.sampler_refused);
         }
+        resolved.raws[index] = .{ texture = entry.raw, sampler };
     }
     return .none;
 };
@@ -1016,10 +1058,12 @@ const Frame.draw_run := fn(frame: *mut Frame, draw: *Draw) -> Outcome {
     if draw.count == 0 or draw.instance_count == 0 {
         return .nothing_to_draw;
     }
-    if let .some(outcome) := textures_check(device, draw.textures) {
+    let mut fragment_bindings := meta.zero(TextureBindings);
+    let mut vertex_bindings := meta.zero(TextureBindings);
+    if let .some(outcome) := textures_resolve(device, draw.textures, &mut fragment_bindings) {
         return outcome;
     }
-    if let .some(outcome) := textures_check(device, draw.vertex_textures) {
+    if let .some(outcome) := textures_resolve(device, draw.vertex_textures, &mut vertex_bindings) {
         return outcome;
     }
     let size := frame.surface.size;
@@ -1075,8 +1119,8 @@ const Frame.draw_run := fn(frame: *mut Frame, draw: *Draw) -> Outcome {
     }
     buffer_bind(device, open_pass, 0, draw.vertices, &mut frame.bound.vertices);
     buffer_bind(device, open_pass, 1, draw.instances, &mut frame.bound.instances);
-    textures_bind(device, open_pass, draw.vertex_textures, sdl.SDL_BindGPUVertexSamplers);
-    textures_bind(device, open_pass, draw.textures, sdl.SDL_BindGPUFragmentSamplers);
+    textures_bind(open_pass, &vertex_bindings, sdl.SDL_BindGPUVertexSamplers);
+    textures_bind(open_pass, &fragment_bindings, sdl.SDL_BindGPUFragmentSamplers);
     storage_bind(device, open_pass, draw.vertex_storage, sdl.SDL_BindGPUVertexStorageBuffers);
     storage_bind(device, open_pass, draw.storage, sdl.SDL_BindGPUFragmentStorageBuffers);
     for uniform in draw.vertex_uniforms {
@@ -1158,17 +1202,11 @@ const buffer_bind := fn(
     sdl.SDL_BindGPUVertexBuffers(pass, slot, &binding, 1);
 };
 
-const textures_bind := fn(device: *mut Device, pass: *mut $P, bindings: Slice(*Binding), $bind: $F) {
-    if bindings.count == 0 {
+const textures_bind := fn(pass: *mut $P, resolved: *TextureBindings, $bind: $F) {
+    if resolved.count == 0 {
         return;
     }
-    assert bindings.count <= TEXTURES_MAX;
-    let mut raws := meta.zero(sdl.SDL_GPUTextureSamplerBinding[TEXTURES_MAX]);
-    for index in 0 .. bindings.count {
-        let entry := device.texture(bindings[index].texture);
-        raws[index] = .{ texture = entry.raw, sampler = device.sampler(bindings[index].sampler.or(entry.sampler)) };
-    }
-    bind(pass, 0, &raws[0], convert.exact(u32, bindings.count));
+    bind(pass, 0, &resolved.raws[0], resolved.count);
 };
 
 const storage_bind := fn(device: *Device, pass: *mut $P, buffers: Slice(*Buffer), $bind: $F) {
@@ -1196,8 +1234,21 @@ pub const Frame.fullscreen := fn(
     uniforms: Slice(*Uniform) = .{},
     site: meta.Location = meta.caller(),
 ) -> Result(Outcome, Error) {
+    return frame.fullscreen_within(pipeline, textures, uniforms, .none, site);
+};
+
+/// `fullscreen` that shades only the pixels of `scissor`, in the target's own, `.none` for all of them: a blur of one
+/// panel costs the panel and not the target.
+pub const Frame.fullscreen_within := fn(
+    frame: *mut Frame,
+    pipeline: Pipeline,
+    textures: Slice(*Binding),
+    uniforms: Slice(*Uniform),
+    scissor: ?Rect,
+    site: meta.Location,
+) -> Result(Outcome, Error) {
     let vertices := outputs.fullscreen_buffer(frame.device)!;
-    return .value(frame.draw(.{ pipeline, vertices = .some(vertices), textures, uniforms, count = 3 }, site));
+    return .value(frame.draw(.{ pipeline, vertices = .some(vertices), textures, uniforms, scissor, count = 3 }, site));
 };
 
 /// Uploads inside the frame, before the draws that follow. End it before the next draw.
@@ -1245,7 +1296,8 @@ const dispatch_check := fn(shader: *pipelines.ComputeShader, dispatch: *Dispatch
 
 const Frame.compute_run := fn(frame: *mut Frame, dispatch: *Dispatch, site: meta.Location) -> Outcome {
     let device := frame.device;
-    if let .some(outcome) := textures_check(device, dispatch.textures) {
+    let mut bindings := meta.zero(TextureBindings);
+    if let .some(outcome) := textures_resolve(device, dispatch.textures, &mut bindings) {
         return outcome;
     }
     let entry := device.compute_pipeline(dispatch.pipeline);
@@ -1302,7 +1354,7 @@ const Frame.compute_run := fn(frame: *mut Frame, dispatch: *Dispatch, site: meta
         return .pass_refused;
     };
     sdl.SDL_BindGPUComputePipeline(pass, pipeline);
-    textures_bind(device, pass, dispatch.textures, sdl.SDL_BindGPUComputeSamplers);
+    textures_bind(pass, &bindings, sdl.SDL_BindGPUComputeSamplers);
     storage_bind(device, pass, dispatch.storage, sdl.SDL_BindGPUComputeStorageBuffers);
     for uniform in dispatch.uniforms {
         let count := convert.exact(u32, uniform.bytes.count);
@@ -1328,10 +1380,8 @@ pub const Frame.section_set := fn(frame: *mut Frame, name: Label) -> Label {
         frame.commands_cut();
     }
     frame.section = name;
-    if let .some(commands) := frame.commands {
-        if let .value(label) := text.c_string(context.temporary, name.text()) {
-            sdl.SDL_InsertGPUDebugLabel(commands, label);
-        }
+    if frame.device.has_names and let .some(commands) := frame.commands {
+        sdl.SDL_InsertGPUDebugLabel(commands, name.c_text());
     }
     return before;
 };

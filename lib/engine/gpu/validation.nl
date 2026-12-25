@@ -9,6 +9,9 @@ const log := scope "std/log";
 const sdl := scope "sdl";
 const text := scope "std/text";
 
+/// A line ends here.
+const NEWLINE: u8 = 10;
+
 /// Lines of one `read` that are logged. The rest are only counted.
 const LINES_LOGGED_MAX: u32 = 16;
 
@@ -58,22 +61,38 @@ const variable_set := fn(name: String, value: String) {
     }
 };
 
-/// Counts and logs what came since the last call. The layer makes the file with its first line, so none is nothing to
-/// report.
+/// Counts and logs what came since the last call, from where the last one stopped: only what the file gained is read.
+/// The layer makes the file with its first line, so none is nothing to report. A line it has not finished is read by
+/// the call after the one that found it.
 pub const read := fn(validation: *mut Validation) -> Counts {
     let mut counts: Counts = .{};
-    if validation.path.count == 0 or not file.exists(validation.path).or(false) {
+    if validation.path.count == 0 {
         return counts;
     }
-    let .value(content) := file.read_all(validation.path, context.temporary) else {
+    let mut opened := switch file.File.open(validation.path) {
+        case .value(made) { made }
+        case .error(_) { return counts; }
+    };
+    defer opened.close();
+    let .value(size) := opened.seek(0, .end) else {
         return counts;
     };
     // Truncated from outside, so what stands there is new.
-    if content.count < validation.position {
+    if size < validation.position {
         validation.position = 0;
     }
+    if size == validation.position or opened.seek(s64.(validation.position), .start) is .error(_) {
+        return counts;
+    }
+    let .value(gained) := opened.read_all(context.temporary) else {
+        return counts;
+    };
+    let mut complete := gained.count;
+    while complete > 0 and gained[complete - 1] != NEWLINE limit none {
+        complete -= 1;
+    }
     let mut logged: u32 = 0;
-    for line in text.lines(text.from_utf8_lossy(context.temporary, content[validation.position..]).or("")) {
+    for line in text.lines(text.from_utf8_lossy(context.temporary, gained[..complete]).or("")) {
         let is_error := text.starts_with(line, "Validation Error:");
         let is_warning := text.starts_with(line, "Validation Warning:");
         let is_slow := text.starts_with(line, "Validation Performance Warning:");
@@ -92,7 +111,7 @@ pub const read := fn(validation: *mut Validation) -> Counts {
             }
         }
     }
-    validation.position = content.count;
+    validation.position += complete;
     validation.total.errors += counts.errors;
     validation.total.warnings += counts.warnings;
     validation.total.performance += counts.performance;

@@ -37,9 +37,10 @@ pub const Inertializer := struct {
     elapsed: f32 = 0.0;
     /// The longest channel's time.
     longest: f32 = 0.0;
-    /// The last two poses let through, whose difference is the speed on screen.
-    shown: Pose = .{};
-    shown_before: Pose = .{};
+    /// The last two poses let through, whose difference is the speed on screen. `latest` is the newer, and the next one
+    /// takes the place of the older, so none is copied from one to the other.
+    shown: Pose[2] = .{};
+    latest: u8 = 0;
     /// Between those two.
     shown_seconds: f32 = 0.0;
     /// Of the last update.
@@ -175,8 +176,8 @@ pub const Inertializer.transition := fn(
         shown = if inertializer.shown_count >= 2 { inertializer.shown_seconds } else { 0.0 },
         target = if let .some(earlier) := target_before { earlier.seconds } else { 0.0 },
     };
-    let shown := &inertializer.shown;
-    let shown_before := &inertializer.shown_before;
+    let shown := &inertializer.shown[inertializer.latest];
+    let shown_before := &inertializer.shown[1 - inertializer.latest];
     let count := math.min(target.bone_count, shown.bone_count);
     let before := if let .some(earlier) := target_before { earlier.pose } else { target };
     for bone in 0 .. BONES_MAX {
@@ -273,9 +274,9 @@ pub const Inertializer.update := fn(inertializer: *mut Inertializer, pose: *mut 
     }
     // An update of no time, as in a hit stop, leaves the speed on screen as it was.
     if seconds > 0.0 or inertializer.shown_count == 0 {
-        inertializer.shown_before = inertializer.shown;
+        inertializer.latest = 1 - inertializer.latest;
         inertializer.shown_seconds = seconds;
         inertializer.shown_count = math.min(inertializer.shown_count + 1, 2);
     }
-    inertializer.shown = *pose;
+    inertializer.shown[inertializer.latest] = *pose;
 };

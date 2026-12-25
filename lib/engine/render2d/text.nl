@@ -174,6 +174,9 @@ const Opened := struct {
     used: u64 = 0;
     /// Never given twice, so a letter in the atlas cannot be taken for another font's.
     id: u32;
+    /// The ASCII characters the face itself is known to have, one bit each, so a text of them asks SDL_ttf once.
+    ascii_low: u64 = 0;
+    ascii_high: u64 = 0;
 };
 
 const GlyphKey := struct {
@@ -191,12 +194,26 @@ const GlyphPlace := struct {
     height: u32 = 0;
 };
 
-/// A page is filled row by row, a row being as high as its highest letter.
+/// Shelves are a multiple of this high, so letters of about one height share them.
+const SHELF_STEP: u32 = 8;
+const SHELVES_MAX: u64 = u64.(PAGE_SIDE) / u64.(SHELF_STEP);
+
+/// A row of a page that letters of one height class stand in, side by side.
+const Shelf := struct {
+    y: u32;
+    height: u32;
+    /// Where the next letter starts.
+    x: u32 = 0;
+};
+
+/// A page is filled shelf by shelf, and a letter goes to any shelf of its height class that has room.
 const Page := struct {
     texture: gpu.Texture;
-    x: u32 = 0;
+    /// Where the next new shelf starts.
     y: u32 = 0;
-    row_height: u32 = 0;
+    shelves: list.Fixed(Shelf, SHELVES_MAX) = .{};
+    /// The number of the last font use that drew a letter of it, by which the oldest page is found.
+    used: u64 = 0;
 };
 
 /// Everything text needs, in `context.render2d.fonts`.
@@ -210,6 +227,8 @@ pub const Fonts := struct {
     uses: u64 = 0;
     ids: u32 = 0;
     halves: ?RunHalf[2] = .none;
+    /// Where in `opened` the last font that was asked for stood, which a text asks for again several times.
+    recent: u64 = 0;
     /// The half new layouts go into.
     young: u64 = 0;
     glyphs: map.Map(GlyphKey, GlyphPlace) = .{};
@@ -229,7 +248,7 @@ pub const TextStatistics := struct {
     kept: u64 = 0;
     letters: u64 = 0;
     pages: u64 = 0;
-    /// How often every page was full and the atlas began anew. More than now and then means too many sizes.
+    /// How often every page was full and the one longest unused began anew. More than now and then means too many sizes.
     cleared: u64 = 0;
     sizes_open: u64 = 0;
 };
@@ -268,7 +287,7 @@ const fonts_start := fn(fonts: *mut Fonts) -> Result(void, gpu.Error) {
     }
     fonts.memory = .some(arena.Arena.create(.{ name = "fonts", capacity_bytes = FONTS_BYTES_MAX })!);
     if let .some(memory) := &mut fonts.memory {
-        fonts.glyphs = map.Map(GlyphKey, GlyphPlace).create(memory);
+        fonts.glyphs = map.Map(GlyphKey, GlyphPlace).create(.{ memory = .some(memory), hashing = .fast });
     }
     let mut first := arena.Arena.create(.{ name = "text layouts", capacity_bytes = RUNS_BYTES_MAX })!;
     defer(.error) first.destroy();
@@ -503,10 +522,16 @@ const font_open := fn(font: Font) -> ?*mut Opened {
         return .none;
     };
     fonts.uses += 1;
+    if fonts.recent < fonts.opened.count and fonts.opened[fonts.recent].font == font {
+        let opened := &mut fonts.opened[fonts.recent];
+        opened.used = fonts.uses;
+        return .some(opened);
+    }
     for index in 0 .. fonts.opened.count {
         let opened := &mut fonts.opened[index];
         if opened.font == font {
             opened.used = fonts.uses;
+            fonts.recent = index;
             return .some(opened);
         }
     }
@@ -531,8 +556,30 @@ const font_open := fn(font: Font) -> ?*mut Opened {
     fonts.ids += 1;
     // The oldest made room.
     _ = fonts.opened.push(.{ font, raw, used = fonts.uses, id = fonts.ids });
+    fonts.recent = fonts.opened.count - 1;
     fonts.statistics.sizes_open = fonts.opened.count;
     return .some(&mut fonts.opened[fonts.opened.count - 1]);
+};
+
+/// Whether the font's own face has the character. An ASCII one that it has is asked of SDL_ttf once.
+const Opened.has_glyph := fn(opened: *mut Opened, code: u32) -> b8 {
+    if code >= 128 {
+        return ttf.TTF_FontHasGlyph(opened.raw, code);
+    }
+    let bit := u64.(1) << (code % 64);
+    let known := if code < 64 { opened.ascii_low } else { opened.ascii_high };
+    if (known & bit) != 0 {
+        return true;
+    }
+    if not ttf.TTF_FontHasGlyph(opened.raw, code) {
+        return false;
+    }
+    if code < 64 {
+        opened.ascii_low = opened.ascii_low | bit;
+    } else {
+        opened.ascii_high = opened.ascii_high | bit;
+    }
+    return true;
 };
 
 /// Puts the fallbacks behind the font once `words` has a character it lacks. A font that never meets one never opens
@@ -546,7 +593,10 @@ const fallbacks_cover := fn(opened: *mut Opened, words: String) {
     for character in words {
         // A line break or a tab is laid out and has no letter.
         let code := u32.(character);
-        is_missing = is_missing or (code >= 0x20 and code != 0x7F and not ttf.TTF_FontHasGlyph(opened.raw, code));
+        if code >= 0x20 and code != 0x7F and not opened.has_glyph(code) {
+            is_missing = true;
+            break;
+        }
     }
     if not is_missing {
         return;
@@ -634,7 +684,7 @@ const run_keep := fn(fonts: *mut Fonts, key: u64, run: *Run) -> ?*Run {
     }
     let half := &mut halves[fonts.young];
     if half.count == 0 {
-        half.runs = map.Map(u64, *mut Run).create(&mut half.memory);
+        half.runs = map.Map(u64, *mut Run).create(.{ memory = .some(&mut half.memory), hashing = .fast });
     }
     let .value(kept) := run_copy(&mut half.memory, &source) else {
         // Long texts filled the half before its count did. This one is not kept and the next starts the other half.
@@ -679,6 +729,11 @@ const run_make := fn(opened: *mut Opened, words: String, wrap: s32) -> Result(Ru
     let mut glyphs := list.DynamicArray(Glyph).create(context.temporary);
     let mut lines := list.DynamicArray(Line).create(context.temporary);
     let mut clusters := list.DynamicArray(Cluster).create(context.temporary);
+    // A letter and a cluster each take at least a byte of the text. Breaks give the lines, and wrapping adds more, which
+    // grow the list.
+    glyphs.reserve(words.count)!;
+    clusters.reserve(words.count)!;
+    lines.reserve(1 + strings.count_of(words, "\n"))!;
     // Where lines are broken the shaper sets the directions itself, since only it knows the lines.
     if run.is_leftward and wrap == 0 and strings.find(words, "\n") is .none {
         run.size = runs_shape(opened, words, &mut glyphs, &mut clusters)!;
@@ -1048,11 +1103,13 @@ pub const Font.fit := fn(font: Font, words: String, room: f32) -> ?u64 {
 
 /// Every one of these letters that is not in the atlas yet, drawn into it in one copy. The copy goes to the GPU before
 /// any frame that is open does, so a second window finds the letters too. Where it fails, the letters it was to bring
-/// count as not there, and the next text that needs them tries again.
+/// count as not there, and the next text that needs them tries again. `places` gets where each letter stands, which a
+/// draw then reads without asking the atlas again; after a page was cleared in the call it is not up to date.
 const letters_bake := fn(
     device: *mut gpu.Device,
     opened: *mut Opened,
     glyphs: Slice(*Glyph),
+    places: Slice(*mut GlyphPlace),
 ) -> Result(void, gpu.Error) {
     let mut copy: ?gpu.Copy = .none;
     let mut entered := list.DynamicArray(GlyphKey).create(context.temporary);
@@ -1064,20 +1121,26 @@ const letters_bake := fn(
             _ = context.render2d.fonts.glyphs.remove(*key);
         }
     }
-    letters_upload(device, opened, glyphs, &mut copy, &mut entered)!;
+    letters_upload(device, opened, glyphs, places, &mut copy, &mut entered)!;
 };
 
 const letters_upload := fn(
     device: *mut gpu.Device,
     opened: *mut Opened,
     glyphs: Slice(*Glyph),
+    places: Slice(*mut GlyphPlace),
     copy: *mut ?gpu.Copy,
     entered: *mut list.DynamicArray(GlyphKey),
 ) -> Result(void, gpu.Error) {
     let fonts := &mut context.render2d.fonts;
-    for glyph in glyphs {
+    for index in 0 .. glyphs.count {
+        let glyph := &glyphs[index];
         let key: GlyphKey = .{ font = opened.id, index = glyph.index, face = glyph.face };
-        if fonts.glyphs.contains(key) {
+        if let .some(known) := fonts.glyphs.get(key) {
+            places[index] = known;
+            if known.width > 0 {
+                fonts.pages[known.page].used = fonts.uses;
+            }
             continue;
         }
         let raw := if glyph.face == 0 { opened.raw } else { opened.behind[u64.(glyph.face) - 1] };
@@ -1097,6 +1160,7 @@ const letters_upload := fn(
         }
         entered.push(key)!;
         fonts.glyphs.put(key, place)!;
+        places[index] = place;
         fonts.statistics.letters += 1;
     }
     if let .some(open) := &mut *copy {
@@ -1139,7 +1203,7 @@ const glyph_draw := fn(raw: *mut ttf.TTF_Font, index: u32) -> Result(GlyphPictur
     return .value(.{ coverage, size = .{ convert.exact(u32, width), convert.exact(u32, height) } });
 };
 
-/// Room in the atlas, none for a letter larger than a page.
+/// Room in the atlas, none for a letter larger than a page. Where every page is full, the one longest unused is cleared.
 const place_find := fn(device: *mut gpu.Device, copy: *mut ?gpu.Copy, size: u32x2) -> Result(GlyphPlace, gpu.Error) {
     let fonts := &mut context.render2d.fonts;
     if size.x + 2 > PAGE_SIDE or size.y + 2 > PAGE_SIDE {
@@ -1148,35 +1212,76 @@ const place_find := fn(device: *mut gpu.Device, copy: *mut ?gpu.Copy, size: u32x
     }
     for index in 0 .. fonts.pages.count {
         if let .some(place) := page_take(&mut fonts.pages[index], convert.exact(u32, index), size) {
+            fonts.pages[index].used = fonts.uses;
             return .value(place);
         }
     }
     if fonts.pages.count == PAGES_MAX {
-        // What was gathered still shows letters of the old pages, so it is drawn before they go. New pages take their
-        // place, since a frame that is not submitted yet reads the old ones.
-        if let .some(open) := &mut *copy {
-            open.end()!;
-        }
-        *copy = .none;
-        for index in 0 .. context.render2d.canvases.count {
-            context.render2d.canvases[index].flush(.full);
-        }
-        for index in 0 .. fonts.pages.count {
-            device.texture_release(fonts.pages[index].texture);
-        }
-        fonts.pages.clear();
-        fonts.glyphs.clear();
-        fonts.statistics.letters = 0;
-        fonts.statistics.cleared += 1;
-        context.live.add(fonts.object, CLEARED);
-        log.info("every page of letters was full, so the atlas starts anew", .{ cleared = fonts.statistics.cleared });
+        let oldest := page_oldest(fonts);
+        page_clear(device, copy, oldest)!;
+        let place := page_take(&mut fonts.pages[oldest], convert.exact(u32, oldest), size).or(.{});
+        return .value(place);
     }
     let texture := page_create(device)!;
-    _ = fonts.pages.push(.{ texture });
+    _ = fonts.pages.push(.{ texture, used = fonts.uses });
     fonts.statistics.pages = fonts.pages.count;
     context.live.set(fonts.object, PAGES, fonts.pages.count);
     let last := fonts.pages.count - 1;
     return .value(page_take(&mut fonts.pages[last], convert.exact(u32, last), size).or(.{}));
+};
+
+/// The page whose letters were drawn longest ago.
+const page_oldest := fn(fonts: *Fonts) -> u64 {
+    let mut oldest: u64 = 0;
+    for index in 0 .. fonts.pages.count {
+        oldest = if fonts.pages[index].used < fonts.pages[oldest].used { index } else { oldest };
+    }
+    return oldest;
+};
+
+/// Empties a page: its letters leave the atlas and it starts anew on a fresh texture. What was gathered still shows
+/// letters of the old page, so it is drawn before they go. The new texture takes its place, since a frame that is not
+/// submitted yet reads the old one.
+const page_clear := fn(device: *mut gpu.Device, copy: *mut ?gpu.Copy, index: u64) -> Result(void, gpu.Error) {
+    let fonts := &mut context.render2d.fonts;
+    if let .some(open) := &mut *copy {
+        open.end()!;
+    }
+    *copy = .none;
+    for canvas in 0 .. context.render2d.canvases.count {
+        context.render2d.canvases[canvas].flush(.full);
+    }
+    // The keys of the letters that go, with room for all of them, and the new texture are made first, so a refusal
+    // leaves the page as it was.
+    let scratch := context.temporary;
+    let mark := scratch.scope_begin();
+    defer scratch.scope_end(mark);
+    let mut gone := list.DynamicArray(GlyphKey).create(scratch);
+    gone.reserve(fonts.glyphs.count)!;
+    let texture := page_create(device)!;
+    device.texture_release(fonts.pages[index].texture);
+    fonts.pages[index] = .{ texture, used = fonts.uses };
+    letters_forget(fonts, convert.exact(u32, index), &mut gone);
+    fonts.statistics.cleared += 1;
+    context.live.add(fonts.object, CLEARED);
+    log.info(
+        "every page of letters was full, so the one longest unused starts anew",
+        .{ cleared = fonts.statistics.cleared },
+    );
+};
+
+/// Takes the letters that stand on the page out of the atlas. Those without ink stay, since no page holds them. `gone`
+/// has room for every letter of the atlas.
+const letters_forget := fn(fonts: *mut Fonts, page: u32, gone: *mut list.DynamicArray(GlyphKey)) {
+    for (key, place) in &fonts.glyphs {
+        if place.width > 0 and place.page == page and gone.push(*key) is .error(_) {
+            unreachable;
+        }
+    }
+    for index in 0 .. gone.items.count {
+        _ = fonts.glyphs.remove(gone.items[index]);
+    }
+    fonts.statistics.letters = fonts.glyphs.count;
 };
 
 const page_create := fn(device: *mut gpu.Device) -> Result(gpu.Texture, gpu.Error) {
@@ -1186,8 +1291,12 @@ const page_create := fn(device: *mut gpu.Device) -> Result(gpu.Texture, gpu.Erro
         .{ name = "letters", width = PAGE_SIDE, height = PAGE_SIDE, format = sdl.SDL_GPU_TEXTUREFORMAT_R8_UNORM },
     )!;
     defer(.error) device.texture_release(texture);
-    // The texels between letters have to be empty, and fresh memory is not.
-    let empty := context.temporary.push_slice(u8, u64.(PAGE_SIDE) * PAGE_SIDE)!;
+    // The texels between letters have to be empty, and fresh memory is not. The zeros are given back once the copy has
+    // staged them.
+    let scratch := context.temporary;
+    let mark := scratch.scope_begin();
+    defer scratch.scope_end(mark);
+    let empty := scratch.push_slice(u8, u64.(PAGE_SIDE) * PAGE_SIDE)!;
     let mut copy := device.copy_begin()!;
     defer copy.close();
     copy.texture(texture, .{ width = PAGE_SIDE, height = PAGE_SIDE }, empty)!;
@@ -1197,19 +1306,45 @@ const page_create := fn(device: *mut gpu.Device) -> Result(gpu.Texture, gpu.Erro
 
 /// With an empty texel around it, so a filter finds nothing of its neighbour.
 const page_take := fn(page: *mut Page, index: u32, size: u32x2) -> ?GlyphPlace {
-    if page.x + size.x + 2 > PAGE_SIDE {
-        page.y += page.row_height;
-        page.x = 0;
-        page.row_height = 0;
-    }
-    // A higher letter only makes the row higher, since nothing is below it yet.
-    if page.y + size.y + 2 > PAGE_SIDE {
+    let height := (size.y + 1 + SHELF_STEP - 1) / SHELF_STEP * SHELF_STEP;
+    let .some(shelf) := shelf_find(page, size, height) else {
         return .none;
-    }
-    let place: GlyphPlace = .{ page = index, x = page.x + 1, y = page.y + 1, width = size.x, height = size.y };
-    page.x += size.x + 1;
-    page.row_height = math.max(page.row_height, size.y + 1);
+    };
+    let place: GlyphPlace = .{ page = index, x = shelf.x + 1, y = shelf.y + 1, width = size.x, height = size.y };
+    shelf.x += size.x + 1;
     return .some(place);
+};
+
+/// The shelf a letter stands on: one of its height class with room, else a new one, else the lowest taller one with room.
+const shelf_find := fn(page: *mut Page, size: u32x2, height: u32) -> ?*mut Shelf {
+    let mut taller: ?u64 = .none;
+    for index in 0 .. page.shelves.count {
+        let shelf := &page.shelves[index];
+        if shelf.x + size.x + 2 > PAGE_SIDE or shelf.height < height {
+            continue;
+        }
+        if shelf.height == height {
+            return .some(&mut page.shelves[index]);
+        }
+        if let .some(held) := taller {
+            if shelf.height >= page.shelves[held].height {
+                continue;
+            }
+        }
+        taller = .some(index);
+    }
+    // Room below the last shelf for the letter and the empty texel under it.
+    if page.y + size.y + 2 <= PAGE_SIDE {
+        let new_height := math.min(height, PAGE_SIDE - page.y);
+        if page.shelves.push(.{ y = page.y, height = new_height }) is .value(_) {
+            page.y += new_height;
+            return .some(&mut page.shelves[page.shelves.count - 1]);
+        }
+    }
+    let .some(index) := taller else {
+        return .none;
+    };
+    return .some(&mut page.shelves[index]);
 };
 
 // Drawing.
@@ -1317,14 +1452,23 @@ const glyphs_draw := fn(
     let .some(frame) := canvas.frame else {
         return;
     };
+    // The places of the letters, made once here and read below for each page. They are given back at the end, and so is
+    // what the bake drew into the temporary arena.
+    let scratch := context.temporary;
+    let mark := scratch.scope_begin();
+    defer scratch.scope_end(mark);
+    let .value(places) := scratch.push_uninitialized(GlyphPlace, glyphs.count) else {
+        canvas.drop("text", .out_of_memory, site);
+        return;
+    };
     let mut is_baked := false;
-    // A second time where the first emptied the atlas under its own letters.
+    // A second time where the first cleared a page under its own letters.
     for _ in 0 .. 2 {
         if is_baked {
             break;
         }
         let cleared := fonts.statistics.cleared;
-        if let .error(failure) := letters_bake(frame.device, opened, glyphs) {
+        if let .error(failure) := letters_bake(frame.device, opened, glyphs, places) {
             log.error("letters were not drawn into the atlas", .{ failure = f"{failure}" });
             canvas.drop("text", .out_of_memory, site);
             return;
@@ -1343,14 +1487,19 @@ const glyphs_draw := fn(
     // a pixel, which keeps its edge one pixel wide, and never nothing, which the shader would divide by.
     let smoothing := 0.25 / (convert.round_nearest(f32, DISTANCE_SPREAD) * math.clamp(canvas.zoom(), 0.001 ..= 512.0));
     let filter: gpu.Filter = if font.is_scalable { .linear } else { .nearest };
-    for page in 0 .. fonts.pages.count {
-        let mut on_page: u32 = 0;
-        for glyph in glyphs {
-            on_page += if glyph_place(opened, glyph).is_on(page) { 1 } else { 0 };
+    // The letters of each page, counted in one pass.
+    let mut counts := meta.zero(u32[PAGES_MAX]);
+    for index in 0 .. places.count {
+        if places[index].width > 0 {
+            counts[places[index].page] += 1;
         }
+    }
+    for page in 0 .. fonts.pages.count {
+        let on_page := counts[page];
         if on_page == 0 {
             continue;
         }
+        fonts.pages[page].used = fonts.uses;
         let texture: gpu.Binding = .{ texture = fonts.pages[page].texture, sampler = .some(.{ filter }) };
         let need: canvases.Need = .{ texture = .some(texture), vertices = on_page * 4, indices = on_page * 6 };
         let .some(room) := canvas.room("text", &need, site) else {
@@ -1358,11 +1507,12 @@ const glyphs_draw := fn(
         };
         let shape := shader.kind_pack(kind, room.slot, smoothing);
         let mut quad: u32 = 0;
-        for glyph in glyphs {
-            let place := glyph_place(opened, glyph);
+        for index in 0 .. glyphs.count {
+            let place := places[index];
             if not place.is_on(page) {
                 continue;
             }
+            let glyph := &glyphs[index];
             let mut low := origin + real(glyph.x, glyph.y);
             if not font.is_scalable {
                 // On whole pixels, as the letter's picture was made.
@@ -1386,11 +1536,6 @@ const glyphs_draw := fn(
 
 const GlyphPlace.is_on := fn(place: GlyphPlace, page: u64) -> b8 {
     return place.width > 0 and place.page == page;
-};
-
-const glyph_place := fn(opened: *Opened, glyph: *Glyph) -> GlyphPlace {
-    let key: GlyphKey = .{ font = opened.id, index = glyph.index, face = glyph.face };
-    return context.render2d.fonts.glyphs.get(key).or(.{});
 };
 
 /// As the C engine writes its two calls down.

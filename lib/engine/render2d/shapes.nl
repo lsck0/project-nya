@@ -54,14 +54,18 @@ pub const rectangle := fn(
     };
     let outer := radius + half;
     let zoom := canvas.zoom();
-    let edge: Edge = .{
+    let mut edge: Edge = .{
         area,
         radius,
         segments = if outer > 0.0 { convert.saturate(u32, math.clamp(outer * zoom * 0.5, 2.0 ..= 16.0)) } else { 0 },
-        rotation = .{ math.cos(options.rotation), math.sin(options.rotation) },
+        rotation = if options.rotation == 0.0 { .{ 1.0, 0.0 } } else { .{
+            math.cos(options.rotation),
+            math.sin(options.rotation),
+        } },
         top = options.color.to_vector(),
         bottom = bottom.to_vector(),
     };
+    edge.arc_fill();
     let count := edge.count();
     let is_ring := options.outline > 0.0;
     let has_middle := not is_ring;
@@ -101,6 +105,9 @@ pub const rectangle := fn(
     rectangle(view, .{ x = position.x, y = position.y, width = size.x, height = size.y }, .{ color }, site);
 };
 
+/// The points of a corner's arc on the circle of radius 1, one more than the segments of a corner, which is at most 16.
+const ARC_POINTS_MAX: u64 = 17;
+
 /// The rim of a rectangle, clockwise from the left end of its top left corner.
 const Edge := struct {
     area: Rect;
@@ -111,10 +118,34 @@ const Edge := struct {
     rotation: f32x2;
     top: f32x4;
     bottom: f32x4;
+    /// The top left corner's arc, `arc_fill`. The other corners' are it turned by quarters.
+    arc: f32x2[ARC_POINTS_MAX] = .{};
 };
 
 const Edge.count := fn(edge: *Edge) -> u32 {
     return 4 * (edge.segments + 1);
+};
+
+/// Finds the points of the arc once, for every `write` of the rim, which each place a point of it at each corner.
+const Edge.arc_fill := fn(edge: *mut Edge) {
+    if edge.segments == 0 {
+        return;
+    }
+    for step in 0 ..= edge.segments {
+        let share := convert.round_nearest(f32, step) / convert.round_nearest(f32, edge.segments);
+        let angle := math.pi * (1.0 + 0.5 * share);
+        edge.arc[step] = .{ math.cos(angle), math.sin(angle) };
+    }
+};
+
+/// A point of the top left corner's arc at another corner, which is a quarter turn clockwise from the one before.
+const arc_turned := fn(point: f32x2, corner: u32) -> f32x2 {
+    return switch corner {
+        case 0 { point }
+        case 1 { .{ -point.y, point.x } }
+        case 2 { .{ -point.x, -point.y } }
+        case _ { .{ point.y, -point.x } }
+    };
 };
 
 /// Its points moved inward by `inset`, outward where that is negative.
@@ -125,22 +156,29 @@ const Edge.write := fn(edge: *Edge, room: *Room, first: u32, inset: f32, opacity
     let middle: f32x2 = .{ area.x + area.width * 0.5, area.y + area.height * 0.5 };
     let half: f32x2 = .{ area.width * 0.5 - reach, area.height * 0.5 - reach };
     let sides: f32x2[4] = .{ .{ -1.0, -1.0 }, .{ 1.0, -1.0 }, .{ 1.0, 1.0 }, .{ -1.0, 1.0 } };
+    // One color all over where the rim does not run from one to another.
+    let is_flat := edge.top.x == edge.bottom.x and edge.top.y == edge.bottom.y and edge.top.z == edge.bottom.z
+        and edge.top.w == edge.bottom.w;
+    let flat_packed := color_pack(.{ edge.top.x, edge.top.y, edge.top.z, edge.top.w * opacity });
     let mut at := first;
-    for corner in 0 .. 4 {
+    for corner in u32.(0) .. 4 {
         for step in 0 ..= edge.segments {
             let mut offset := sides[corner] * half;
             if edge.segments > 0 {
-                let share := convert.round_nearest(f32, step) / convert.round_nearest(f32, edge.segments);
-                let angle := math.pi * (1.0 + 0.5 * (convert.round_nearest(f32, corner) + share));
-                offset += f32x2.{ math.cos(angle), math.sin(angle) } * radius;
+                offset += arc_turned(edge.arc[step], corner) * radius;
             }
-            let height := math.clamp((middle.y + offset.y - area.y) / area.height, 0.0 ..= 1.0);
-            let color := math.lerp(edge.top, edge.bottom, height);
+            let packed := if is_flat {
+                flat_packed
+            } else {
+                let height := math.clamp((middle.y + offset.y - area.y) / area.height, 0.0 ..= 1.0);
+                let color := math.lerp(edge.top, edge.bottom, height);
+                color_pack(.{ color.x, color.y, color.z, color.w * opacity })
+            };
             let turned: f32x2 = .{
                 offset.x * edge.rotation.x - offset.y * edge.rotation.y,
                 offset.x * edge.rotation.y + offset.y * edge.rotation.x,
             };
-            vertex_write(room, at, middle + turned, color_pack(.{ color.x, color.y, color.z, color.w * opacity }));
+            vertex_write(room, at, middle + turned, packed);
             at += 1;
         }
     }
@@ -242,10 +280,19 @@ const circle_segments := fn(pixels: f32) -> u32 {
     return convert.saturate(u32, math.clamp(pixels * 1.5, 8.0 ..= most));
 };
 
+/// The points of the circle by turning the one before by a step. Every 16th is found anew, so that the turns' rounding
+/// does not add up.
 const circle_write := fn(room: *Room, first: u32, center: f32x2, radius: f32, count: u32, color: u32) {
+    let step_angle := math.tau / convert.round_nearest(f32, count);
+    let turn: f32x2 = .{ math.cos(step_angle), math.sin(step_angle) };
+    let mut unit: f32x2 = .{ 1.0, 0.0 };
     for step in 0 .. count {
-        let angle := math.tau * convert.round_nearest(f32, step) / convert.round_nearest(f32, count);
-        vertex_write(room, first + step, center + f32x2.{ math.cos(angle), math.sin(angle) } * radius, color);
+        if step % 16 == 0 {
+            let angle := math.tau * convert.round_nearest(f32, step) / convert.round_nearest(f32, count);
+            unit = .{ math.cos(angle), math.sin(angle) };
+        }
+        vertex_write(room, first + step, center + unit * radius, color);
+        unit = .{ unit.x * turn.x - unit.y * turn.y, unit.x * turn.y + unit.y * turn.x };
     }
 };
 

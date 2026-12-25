@@ -52,6 +52,7 @@ const handle := scope "std/handle";
 const hash := scope "std/hash";
 const io := scope "std/io";
 const iter := scope "std/iter";
+const job := scope "std/job";
 const list := scope "std/list";
 const live := scope "std/live";
 const log := scope "std/log";
@@ -366,6 +367,9 @@ pub const Loading := struct {
     /// For messages, and for files that lie beside this one.
     path: String;
     bytes: Slice(*u8);
+    /// Whether `bytes` are the executable's own, which stay as they are for the whole run: an embedded asset. A decoder
+    /// keeps the slice itself then and copies it only where this is false, since the others lie in `staging`.
+    is_static: b8 = false;
     /// The asset's own, freed with it.
     memory: *mut arena.Arena;
     /// Gone once the asset is ready, after its `upload`: pixels on their way to the GPU belong here.
@@ -380,6 +384,19 @@ pub const Loading := struct {
     files: ?*mut Files = .none;
     /// Of an embedded asset.
     others: Slice(*File) = .{};
+    /// Workers a decoder may spread independent work over, as the block compression of a texture. `.none` runs it on the
+    /// loader's own thread, and is what the compiler has.
+    jobs: ?*mut job.Pool = .none;
+};
+
+/// The bytes of the asset as they are to stay: the executable's own where `is_static`, else a copy in `memory`, since
+/// `staging` goes once the asset is ready.
+pub const Loading.bytes_kept := fn(loading: *mut Loading) -> Result(Slice(*u8), arena.OutOfMemory) {
+    if loading.is_static {
+        return .value(loading.bytes);
+    }
+    let copied := loading.memory.copy(loading.bytes)!;
+    return .value(copied);
 };
 
 /// `return .error(loading.malformed(f"a row of {count} values"));`
@@ -803,6 +820,14 @@ const Entry := struct {
 const Shared := struct {
     decoding_bytes_max: u64;
     decoding_bytes: atomic.Atomic(u64) = .{};
+    /// Posted when a decoding gives its room back, for the loaders that wait for room. Set before any loader starts.
+    decoding_room: ?thread.Semaphore = .none;
+    /// How many loaders wait on `decoding_room`, so an end posts only where one does.
+    decoding_waiters: atomic.Atomic(u32) = .{};
+    /// Posted when a load ends, for `Assets.wait`. Set before any loader starts.
+    loads_ended: ?thread.Semaphore = .none;
+    /// How many callers wait on `loads_ended`, so an end posts only where one does.
+    loads_waiters: atomic.Atomic(u32) = .{};
     root: String;
     pack: ?*mut pack.Pack = .none;
     has_blocks: b8 = false;
@@ -838,6 +863,11 @@ pub const Assets := struct {
     /// The places among them to give out again.
     vacant: list.DynamicArray(u32);
     by_name: map.Map(String, u32);
+    /// The address of a constant's name to its entry, which `entry_of` checks: what lets a draw find its asset with no
+    /// string hashed.
+    by_address: map.Map(u64, u32);
+    /// How many entries were opened by path and are not given up yet.
+    by_path_count: u64 = 0;
     /// In the order they were replaced.
     retired: list.DynamicArray(Retired);
     users: handle.Pool(User);
@@ -873,6 +903,8 @@ requires options.settings.from == SETTINGS.from
     let settings := options.settings;
     let shared := memory.push_slice(Shared, 1)!.start;
     *shared = .{ decoding_bytes_max = settings.decoding_bytes_max, root = settings.root };
+    shared.decoding_room = .some(thread.Semaphore.create(.{ name = "asset decoding room", memory = .some(memory) })!);
+    shared.loads_ended = .some(thread.Semaphore.create(.{ name = "asset loads ended", memory = .some(memory) })!);
     if settings.from == .pack {
         let opened := memory.push_uninitialized(pack.Pack, 1)!.start;
         *opened = pack.Pack.open(settings.pack, memory)!;
@@ -889,6 +921,7 @@ requires options.settings.from == SETTINGS.from
         entries = .create(memory, site),
         vacant = .create(memory, site),
         by_name = .create(memory, site),
+        by_address = .create(memory, site),
         retired = .create(memory, site),
         users = .create(.{ memory = .some(memory), name = "asset users" }, site),
         site,
@@ -954,6 +987,14 @@ pub const Assets.destroy := fn(assets: *mut Assets) {
         queue.destroy();
         assets.queue = .none;
     }
+    if let .some(room) := assets.shared.decoding_room {
+        room.destroy();
+        assets.shared.decoding_room = .none;
+    }
+    if let .some(ended) := assets.shared.loads_ended {
+        ended.destroy();
+        assets.shared.loads_ended = .none;
+    }
     for (_, user) in assets.users {
         log.warn(
             "an asset was never closed",
@@ -999,10 +1040,17 @@ const Assets.entry_of := fn(
     const NAME := f"{meta.type_info(K).name} {asset.source.path} {asset.options:?}";
     const OPTIONS := asset.options;
     const FACTS := asset.facts;
-    if let .some(found) := assets.by_name.get(NAME) {
-        return .value(found);
+    // The constant's own address names it for as long as it is the name of an entry, so a repeated use of it hashes
+    // no string.
+    let address := meta.address(NAME.bytes().start);
+    if let .some(found) := assets.by_address.get(address) {
+        let entry := assets.entries[found];
+        if not entry.is_vacant and meta.address(entry.name.bytes().start) == address {
+            return .value(found);
+        }
     }
-    return assets.entry_add(
+    let index := assets.entry_named(
+        NAME,
         .{
             kind = &KIND,
             name = NAME,
@@ -1012,7 +1060,20 @@ const Assets.entry_of := fn(
             place = SETTINGS.from,
             first_site = site,
         },
-    );
+    )!;
+    // Only where the entry holds this very constant: another constant of the same words finds it by name.
+    if meta.address(assets.entries[index].name.bytes().start) == address {
+        _ = assets.by_address.put(address, index);
+    }
+    return .value(index);
+};
+
+/// The entry of `name`, which `made` makes where there is none.
+const Assets.entry_named := fn(assets: *mut Assets, name: String, made: Entry) -> Result(u32, arena.OutOfMemory) {
+    if let .some(found) := assets.by_name.get(name) {
+        return .value(found);
+    }
+    return assets.entry_add(made);
 };
 
 /// What `shown` has of an asset at this moment.
@@ -1085,7 +1146,7 @@ const Assets.entry_by_path := fn(
     *options_kept = options;
     let name_kept := arena.print(&mut own, name)!;
     let path_kept := arena.print(&mut own, path)!;
-    return assets.entry_add(
+    let index := assets.entry_add(
         .{
             kind,
             name = name_kept,
@@ -1096,7 +1157,9 @@ const Assets.entry_by_path := fn(
             place = .directory,
             first_site = site,
         },
-    );
+    )!;
+    assets.by_path_count += 1;
+    return .value(index);
 };
 
 const Assets.entry_add := fn(assets: *mut Assets, made: Entry) -> Result(u32, arena.OutOfMemory) {
@@ -1133,6 +1196,7 @@ const Assets.place_take := fn(assets: *mut Assets) -> Result(u32, arena.OutOfMem
 const Assets.entry_vacate := fn(assets: *mut Assets, index: u32) {
     let entry := assets.entries[index];
     _ = assets.by_name.remove(entry.name);
+    assets.by_path_count -= 1;
     context.live.close(entry.object);
     entry_words_drop(entry);
     entry.is_vacant = true;
@@ -1197,15 +1261,25 @@ pub const Assets.get_or := fn(assets: *Assets, reference: Reference($K), fallbac
     return assets.get(reference).or(fallback);
 };
 
+/// How long `Assets.wait` sleeps at most before it looks at the loads again.
+const LOADS_WAIT_MS: s64 = 2;
+
 /// Waits until the asset is ready or refused, so a run with one seed goes on at the same point every time.
 pub const Assets.wait := fn(assets: *mut Assets, reference: Reference($K)) -> Result(*K, Failure) {
     _ = assets.users.get(reference.user);
     let entry := assets.entries[reference.entry];
     @trace("asset.wait") {
+        // A load that ends posts, so the wait is no polling; the timeout is a safety for a post that came before it.
+        _ = assets.shared.loads_waiters.add(1, .acquire_release);
+        defer _ = assets.shared.loads_waiters.subtract(1, .acquire_release);
         while entry.value is .none and entry.state == .loading limit none {
             assets.loads_begin();
             if not assets.loads_finish() and entry.state == .loading {
-                context.clock.sleep(time.microseconds(100));
+                if let .some(ended) := assets.shared.loads_ended {
+                    _ = ended.wait_for(time.milliseconds(LOADS_WAIT_MS));
+                } else {
+                    context.clock.sleep(time.microseconds(100));
+                }
             }
         }
     }
@@ -1457,6 +1531,9 @@ const entry_load := fn(entry: *mut Entry, shared: *Shared) {
     }
     task.took = context.clock.elapsed() - started;
     task.is_done.store(true, .release);
+    if let .some(ended) := shared.loads_ended and shared.loads_waiters.load(.acquire) > 0 {
+        ended.post();
+    }
 };
 
 const too_large := fn(memory: *mut arena.Arena, size_bytes: u64) -> Failure {
@@ -1501,6 +1578,7 @@ const task_load := fn(entry: *Entry, task: *mut Task, shared: *Shared) -> Result
     let mut loading: Loading = .{
         path = entry.path,
         bytes = content,
+        is_static = entry.place == .embedded,
         memory = &mut task.memory,
         staging = &mut task.staging,
         has_blocks = shared.has_blocks,
@@ -1575,6 +1653,9 @@ const link_check := fn(
     log.info("an asset is a link out of the program's files, which a release refuses", .{ path = whole, found });
 };
 
+/// How long a loader waits for room before it looks again, when no decoding has ended.
+const DECODING_WAIT_MS: s64 = 10;
+
 /// Room for an image of `size` while it is decoded: the decoder's pixels, those of the form the GPU takes, and the ones
 /// that stay. Waits for the images of other threads, none of which waits while it holds room itself.
 pub const Loading.decoding_begin := fn(loading: *mut Loading, size: u32x2) -> Result(u64, Failure) {
@@ -1585,16 +1666,33 @@ pub const Loading.decoding_begin := fn(loading: *mut Loading, size: u32x2) -> Re
         let asked := f"the image is {size.x} by {size.y} pixels, which take {room} bytes to decode";
         return .error(loading.unsupported(f"{asked}, and Settings.decoding_bytes_max is {most}"));
     }
-    while store.decoding_bytes.add(room, .acquire_release) + room > most limit none {
-        _ = store.decoding_bytes.subtract(room, .acquire_release);
-        context.clock.sleep(time.milliseconds(1));
+    // Taken by compare and swap, so a thread that finds no room changes nothing for the others, and waits for an end.
+    loop limit none {
+        let used := store.decoding_bytes.load(.acquire);
+        if used + room <= most {
+            if store.decoding_bytes.compare_exchange(used, used + room, .acquire_release) is .value(_) {
+                return .value(room);
+            }
+            continue;
+        }
+        let .some(ended) := store.decoding_room else {
+            context.clock.sleep(time.milliseconds(DECODING_WAIT_MS));
+            continue;
+        };
+        _ = store.decoding_waiters.add(1, .acquire_release);
+        // A decoding that ends posts for one waiter, which may still find too little: the others come back by themselves.
+        _ = ended.wait_for(time.milliseconds(DECODING_WAIT_MS));
+        _ = store.decoding_waiters.subtract(1, .acquire_release);
     }
-    return .value(room);
 };
 
 /// Gives back what `decoding_begin` returned.
 pub const Loading.decoding_end := fn(loading: *mut Loading, room: u64) {
-    _ = loading.store.decoding_bytes.subtract(room, .acquire_release);
+    let store := loading.store;
+    _ = store.decoding_bytes.subtract(room, .acquire_release);
+    if let .some(ended) := store.decoding_room and store.decoding_waiters.load(.acquire) > 0 {
+        ended.post();
+    }
 };
 
 /// Never from the disk: a program that is one file would work only where it was built.
@@ -1870,7 +1968,8 @@ const files_changed := fn(entry: *mut Entry) -> b8 {
 const Assets.budget_keep := fn(assets: *mut Assets) {
     let settings := &assets.settings;
     let mut totals := assets.totals_read();
-    if assets.is_excessive(&totals) {
+    // With nothing unused that holds bytes, what is over is all in use, and a list of the unused would free nothing.
+    if assets.is_excessive(&totals) and totals.unused_bytes > 0 {
         let mut unused := list.DynamicArray(*mut Entry).create(context.temporary);
         for held in assets.entries {
             let entry := *held;
@@ -1880,7 +1979,11 @@ const Assets.budget_keep := fn(assets: *mut Assets) {
                 break;
             }
         }
-        slice.sort_by(unused.items, fn(left, right) (*left).used_at < (*right).used_at);
+        slice.sort_by(
+            unused.items,
+            fn(left, right) (*left).used_at < (*right).used_at,
+            .some(arena.scratch(context.temporary)),
+        );
         for held in unused {
             if not assets.is_excessive(&totals) {
                 break;
@@ -1899,14 +2002,9 @@ const Assets.budget_keep := fn(assets: *mut Assets) {
             entry_state_set(entry, .unloaded);
         }
     }
-    for index in 0 .. assets.entries.items.count {
-        let entry := assets.entries[index];
-        if entry.is_vacant or entry.named is .some or not assets.is_unused(entry) {
-            continue;
-        }
-        if entry.state == .unloaded or entry.state == .failed {
-            assets.entry_vacate(convert.exact(u32, index));
-        }
+    // Only an asset opened by path is given up, so there is nothing to look for where none was.
+    if assets.by_path_count > 0 {
+        assets.unused_paths_vacate();
     }
     let is_over := totals.memory_bytes > settings.memory_bytes_max or totals.gpu_bytes > settings.gpu_bytes_max;
     if is_over and not totals.is_over_budget {
@@ -1926,6 +2024,19 @@ const Assets.budget_keep := fn(assets: *mut Assets) {
     context.live.set(assets.object, GPU, totals.gpu_bytes);
     context.live.set(assets.object, STORE_READY, u64.(totals.ready));
     context.live.set(assets.object, STORE_EVICTED, totals.evicted);
+};
+
+/// Gives up the assets opened by path that nobody uses and that have nothing in memory.
+const Assets.unused_paths_vacate := fn(assets: *mut Assets) {
+    for index in 0 .. assets.entries.items.count {
+        let entry := assets.entries[index];
+        if entry.is_vacant or entry.named is .some or not assets.is_unused(entry) {
+            continue;
+        }
+        if entry.state == .unloaded or entry.state == .failed {
+            assets.entry_vacate(convert.exact(u32, index));
+        }
+    }
 };
 
 /// Whether something unused has to go.
@@ -2139,7 +2250,7 @@ pub const Bytes.check := fn(_: Slice(*u8), _: *Bytes.Options) -> Result(Bytes.Fa
 };
 
 pub const Bytes.decode := fn(loading: *mut Loading, _: *Bytes.Options, _: ?*Bytes.Facts) -> Result(Bytes, Failure) {
-    return .value(.{ bytes = loading.memory.copy(loading.bytes)! });
+    return .value(.{ bytes = loading.bytes_kept()! });
 };
 
 /// A file of text, which is UTF-8 or does not build.
@@ -2156,7 +2267,7 @@ pub const Words.check := fn(content: Slice(*u8), _: *Words.Options) -> Result(Wo
 };
 
 pub const Words.decode := fn(loading: *mut Loading, _: *Words.Options, _: ?*Words.Facts) -> Result(Words, Failure) {
-    let kept := loading.memory.copy(loading.bytes)!;
+    let kept := loading.bytes_kept()!;
     return switch text.from_utf8(kept) {
         case .value(read) { .value(.{ words = read }) }
         case .error(.invalid_utf8(at)) { .error(loading.malformed(f"no UTF-8 from byte {at} on")) }

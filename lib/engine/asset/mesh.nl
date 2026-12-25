@@ -21,6 +21,7 @@ const list := scope "std/list";
 const log := scope "std/log";
 const math := scope "std/math";
 const meta := scope "std/meta";
+const slice := scope "std/slice";
 const text := scope "std/text";
 const ufbx := scope "ufbx";
 const .{
@@ -278,6 +279,7 @@ const rigging_read := fn(loading: *mut asset.Loading, scene: *ufbx.ufbx_scene) -
     }
     rigging.skeleton.stamp = Skeleton.stamp_of(bones);
     rigging.skeleton.clips = clips_read(loading, scene, &rigging)!;
+    rigging.skeleton.is_clips_sorted = true;
     if let .some(reason) := rigging.skeleton.fault() {
         return .error(loading.malformed(reason));
     }
@@ -345,6 +347,12 @@ const clips_read := fn(
     let bones := rigging.skeleton.bones;
     let clips := loading.memory.push_uninitialized(Clip, stacks.count)!;
     let mut worlds: Worlds = .{ known = loading.staging.push_slice(World, scene.nodes.count)! };
+    let mut is_parent: b8[BONES_MAX] = .{};
+    for bone in 0 .. bones.count {
+        if let .some(parent) := bones[bone].parent {
+            is_parent[parent] = true;
+        }
+    }
     for (index, stack) in stacks |> iter.enumerate() {
         let name := words(stack.name, loading.memory)!;
         let span := math.max(stack.time_end - stack.time_begin, 0.0);
@@ -363,12 +371,19 @@ const clips_read := fn(
             let time := math.min(stack.time_begin + convert.exact(f64, frame) / rate, stack.time_end);
             // The world first and then each bone against its parent bone, which need not be its node's parent.
             let mut world := meta.zero(ufbx.ufbx_matrix[BONES_MAX]);
+            let mut world_inverse := meta.zero(ufbx.ufbx_matrix[BONES_MAX]);
             for bone in 0 .. bones.count {
                 world[bone] = worlds.at(stack.anim, rigging.nodes[bone], time);
             }
+            // Each parent once, not once for each of its children.
+            for bone in 0 .. bones.count {
+                if is_parent[bone] {
+                    world_inverse[bone] = inverse(world[bone]);
+                }
+            }
             for bone in 0 .. bones.count {
                 let local := if let .some(parent) := bones[bone].parent {
-                    product(inverse(world[parent]), world[bone])
+                    product(world_inverse[parent], world[bone])
                 } else {
                     world[bone]
                 };
@@ -384,6 +399,8 @@ const clips_read := fn(
             frames,
         };
     }
+    // In order of id, so that `Skeleton.clip` finds one by halving.
+    slice.sort_by(clips, fn(left, right) u64.(left.id) < u64.(right.id), .some(loading.staging));
     return .value(clips);
 };
 
@@ -581,6 +598,15 @@ const Asked := struct {
     texture: ?u32;
 };
 
+const Pictures.asked_find := fn(pictures: *mut Pictures, content: ?*u8, path: String) -> ?*Asked {
+    for asked in pictures.asked {
+        if asked.content == content and (content is .some or asked.path == path) {
+            return .some(asked);
+        }
+    }
+    return .none;
+};
+
 const Pictures.find := fn(
     pictures: *mut Pictures,
     loading: *mut asset.Loading,
@@ -593,12 +619,20 @@ const Pictures.find := fn(
     } else {
         .none
     };
+    // An image asked for before is found by the words as ufbx has them, before they are copied for the first time.
+    let own_words := if named.relative_filename.length > 0 { named.relative_filename } else { named.filename };
+    let raw: Slice(*u8) = if let .some(first) := own_words.data {
+        .{ start = meta.cast(*u8, first), count = own_words.length }
+    } else {
+        .{}
+    };
+    if let .value(borrowed) := text.from_utf8(raw) and let .some(found) := pictures.asked_find(content, borrowed) {
+        return .value(found.texture);
+    }
     let relative := words(named.relative_filename, loading.memory)!;
     let path := if relative.count > 0 { relative } else { words(named.filename, loading.memory)! };
-    for asked in pictures.asked {
-        if asked.content == content and (content is .some or asked.path == path) {
-            return .value(asked.texture);
-        }
+    if let .some(found) := pictures.asked_find(content, path) {
+        return .value(found.texture);
     }
     let name := words(named.name, loading.memory)!;
     let read := if let .some(start) := content {
@@ -766,10 +800,12 @@ const Model.add := fn(
     let mesh := source.mesh;
     let runs := items(mesh.material_parts.data, mesh.material_parts.count);
     let materials := pointers(mesh.materials.data, mesh.materials.count);
+    // Once for the mesh, not for each of its faces.
+    let onto_normals := ufbx.ufbx_matrix_for_normals(&source.onto_world);
     if runs.count == 0 {
         let first := model.count;
         for face in 0 .. mesh.faces.count {
-            model.face_add(source, convert.exact(u32, face), .{ 1, 1, 1, 1 });
+            model.face_add(source, &onto_normals, convert.exact(u32, face), .{ 1, 1, 1, 1 });
         }
         model.part_add(first, .{ first = 0, count = 0 })!;
     }
@@ -792,7 +828,7 @@ const Model.add := fn(
         }
         let first := model.count;
         for face in items(run.face_indices.data, run.face_indices.count) {
-            model.face_add(source, *face, part.color);
+            model.face_add(source, &onto_normals, *face, part.color);
         }
         model.part_add(first, part)!;
     }
@@ -815,14 +851,19 @@ const Model.part_add := fn(model: *mut Model, first: u64, part: Part) -> Result(
     model.parts.push(placed)!;
 };
 
-const Model.face_add := fn(model: *mut Model, source: *Source, face: u32, color: f32x4) {
+const Model.face_add := fn(
+    model: *mut Model,
+    source: *Source,
+    onto_normals: *ufbx.ufbx_matrix,
+    face: u32,
+    color: f32x4,
+) {
     let mesh := source.mesh;
     let faces := items(mesh.faces.data, mesh.faces.count);
     let triangles := ufbx.ufbx_triangulate_face(model.triangle.start, model.triangle.count, mesh, faces[face]);
     let positions := items(mesh.vertex_position.values.data, mesh.vertex_position.values.count);
     let normals := items(mesh.vertex_normal.values.data, mesh.vertex_normal.values.count);
     let uvs := items(mesh.vertex_uv.values.data, mesh.vertex_uv.values.count);
-    let onto_normals := ufbx.ufbx_matrix_for_normals(&source.onto_world);
     for corner in model.triangle[0 .. u64.(triangles) * 3] {
         if model.count == model.vertices.count {
             return;
@@ -836,7 +877,7 @@ const Model.face_add := fn(model: *mut Model, source: *Source, face: u32, color:
             uv = .{ narrow(found.x), narrow(1.0 - found.y) };
         }
         // Stretched unevenly a normal loses its length.
-        let turned := vector(ufbx.ufbx_transform_direction(&onto_normals, normal));
+        let turned := vector(ufbx.ufbx_transform_direction(onto_normals, normal));
         let placed := vector(ufbx.ufbx_transform_position(&source.onto_world, position));
         model.is_finite = model.is_finite and math.is_finite(placed) and math.is_finite(uv);
         model.vertices[model.count] = .{

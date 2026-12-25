@@ -12,6 +12,7 @@ scope effects;
 const arena := scope "std/arena";
 const convert := scope "std/convert";
 const math := scope "std/math";
+const meta := scope "std/meta";
 const panner := scope "engine/audio/panner";
 
 /// What the parameters step by.
@@ -288,24 +289,33 @@ const ReverbLine.comb := fn(line: *mut ReverbLine, input: f32, room_size: f32, d
     let delayed := line.buffer[line.cursor];
     line.damped = panner.settled(delayed * (1.0 - damping) + line.damped * damping);
     line.buffer[line.cursor] = input * REVERB_FEED + line.damped * room_size;
-    line.cursor = (line.cursor + 1) % line.length;
+    line.cursor += 1;
+    if line.cursor >= line.length {
+        line.cursor = 0;
+    }
     return delayed;
 };
 
 const ReverbLine.allpass := fn(line: *mut ReverbLine, input: f32) -> f32 {
     let delayed := line.buffer[line.cursor];
     line.buffer[line.cursor] = panner.settled(input + delayed * ALLPASS_FEEDBACK);
-    line.cursor = (line.cursor + 1) % line.length;
+    line.cursor += 1;
+    if line.cursor >= line.length {
+        line.cursor = 0;
+    }
     return delayed - input;
 };
 
-/// `delay` frames behind `cursor`, between two frames.
-const delayed_read := fn(buffer: Slice(*f32), cursor: u64, delay: f32) -> f32 {
+/// `delay` frames behind `cursor`, between two frames. The buffer's length is a power of two, so a mask wraps it.
+const delayed_read := fn(buffer: Slice(*f32), cursor: u64, delay: f32) -> f32
+requires (buffer.count & (buffer.count - 1)) == 0
+{
     let whole := convert.truncate(u64, delay);
     let fraction := delay - convert.round_nearest(f32, whole);
-    let back := (cursor + buffer.count - whole) % buffer.count;
+    let mask := buffer.count - 1;
+    let back := (cursor + buffer.count - whole) & mask;
     let newer := buffer[back];
-    let older := buffer[(back + buffer.count - 1) % buffer.count];
+    let older := buffer[(back + mask) & mask];
     return newer + (older - newer) * fraction;
 };
 
@@ -458,7 +468,8 @@ requires samples.count <= BLOCK_FRAMES * CHANNELS_MAX
         return;
     }
     let is_fading := mix_before < 1.0 or pass.mix < 1.0;
-    let mut dry: f32[BLOCK_FRAMES * CHANNELS_MAX] = .{};
+    // Only the fade reads it, and then only what was copied into it.
+    let mut dry := meta.unwritten(f32[BLOCK_FRAMES * CHANNELS_MAX]);
     if is_fading {
         for index in 0 .. samples.count {
             dry[index] = samples[index];
@@ -473,10 +484,14 @@ requires samples.count <= BLOCK_FRAMES * CHANNELS_MAX
     if not is_fading {
         return;
     }
-    let step := (pass.mix - mix_before) / convert.round_nearest(f32, samples.count / channels);
-    for index in 0 .. samples.count {
-        let mix := mix_before + step * convert.round_nearest(f32, index / channels + 1);
-        samples[index] = math.lerp(dry[index], samples[index], mix);
+    let frames := samples.count / channels;
+    let step := (pass.mix - mix_before) / convert.round_nearest(f32, frames);
+    for frame in 0 .. frames {
+        let mix := mix_before + step * convert.round_nearest(f32, frame + 1);
+        for channel in 0 .. channels {
+            let index := frame * channels + channel;
+            samples[index] = math.lerp(dry[index], samples[index], mix);
+        }
     }
     if pass.mix > 0.9999 {
         pass.mix = 1.0;
@@ -692,8 +707,11 @@ const Chain.compress := fn(chain: *mut Chain, wanted: *Compressor, run: Slice(*m
     }
     let start := chain.compressor_gain;
     let step := (goal - start) / convert.round_nearest(f32, frames);
-    for index in 0 .. run.count {
-        run[index] *= start + step * convert.round_nearest(f32, index / channels + 1);
+    for frame in 0 .. frames {
+        let gain := start + step * convert.round_nearest(f32, frame + 1);
+        for channel in 0 .. channels {
+            run[frame * channels + channel] *= gain;
+        }
     }
     chain.compressor_gain = goal;
     if not wanted.is_enabled {

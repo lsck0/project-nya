@@ -224,7 +224,7 @@ const corners_draw := fn(
     }
     let need: canvases.Need = .{
         texture = .some(binding_of(texture, options.sampler)),
-        shader = options.shader,
+        shader = Shader.address(&options.shader),
         vertices = 4,
         indices = 6,
     };
@@ -664,11 +664,13 @@ pub const sprite := fn(
     };
     turned_record(figure.texture, &figure.source.or(.{}), &area, &options);
     let mut corners := area.corners();
-    let cosine := math.cos(figure.rotation);
-    let sine := math.sin(figure.rotation);
-    for corner in 0 .. 4 {
-        let from := corners[corner] - position;
-        corners[corner] = position + f32x2.{ from.x * cosine - from.y * sine, from.x * sine + from.y * cosine };
+    if figure.rotation != 0.0 {
+        let cosine := math.cos(figure.rotation);
+        let sine := math.sin(figure.rotation);
+        for corner in 0 .. 4 {
+            let from := corners[corner] - position;
+            corners[corner] = position + f32x2.{ from.x * cosine - from.y * sine, from.x * sine + from.y * cosine };
+        }
     }
     corners_draw(view, "sprite", figure.texture, corners, &options, site);
 };

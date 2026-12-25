@@ -568,6 +568,7 @@ pub const PipelineEntry.variant := fn(
         entry.oldest = (taken + 1) % VARIANTS_MAX;
         taken
     };
+    context.live.set(entry.object, 0, entry.variants.count);
     return &entry.variants[place];
 };
 

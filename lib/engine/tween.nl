@@ -86,6 +86,12 @@ const Holder.is_held := fn(holder: *Holder, pool: *handle.Pool(Running)) -> b8 {
 /// So many more holders than tweens are cleared away together.
 const HOLDERS_SPARE: u64 = 256;
 
+/// A tween by the address it writes to, which is what `cancel_in` looks for.
+const Placed := struct {
+    address: u64;
+    tween: Tween;
+};
+
 #context.Field.{ name = "tweens" }
 pub const Tweens := struct {
     pool: ?handle.Pool(Running) = .none;
@@ -93,6 +99,9 @@ pub const Tweens := struct {
     order: list.DynamicArray(Tween) = .{};
     /// By the address of each value that has a tween. Those of tweens that are gone stay until there are too many.
     holders: map.Map(u64, Holder) = .{};
+    /// Every tween again, in the order of the address it writes to, so that `cancel_in` finds those in a range by a
+    /// search. Those of tweens that are gone stay until there are too many.
+    placed: list.DynamicArray(Placed) = .{};
     motion: Motion = .{};
 };
 
@@ -102,6 +111,7 @@ const pool_held := fn() -> *mut handle.Pool(Running) {
         tweens.pool = .some(handle.Pool(Running).create(.{ memory = .some(context.allocator), name = "tweens" }));
         tweens.order = .create(context.allocator);
         tweens.holders = .create(context.allocator);
+        tweens.placed = .create(context.allocator);
     }
     let .some(pool) := &mut tweens.pool else {
         unreachable;
@@ -109,8 +119,27 @@ const pool_held := fn() -> *mut handle.Pool(Running) {
     return pool;
 };
 
+/// How many entries of `placed` stand before the first at `address` or past it.
+const placed_first := fn(placed: *list.DynamicArray(Placed), address: u64) -> u64 {
+    let mut low: u64 = 0;
+    let mut high := placed.items.count;
+    while low < high limit iterations 64 {
+        let middle := low + (high - low) / 2;
+        if placed.items[middle].address < address {
+            low = middle + 1;
+        } else {
+            high = middle;
+        }
+    }
+    return low;
+};
+
 /// A value has one tween at a time: once this one's delay is over it ends the one that moves the value then, which calls
 /// no `done`. Of a vector and one of its parts, each with a tween, nothing is noticed.
+///
+/// The tween keeps the address of `value` and writes through it every tick until it arrives, so `value` must stay where
+/// it is until then: R-187, a raw pointer is for what outlives its holder. A value in a list that grows, a map or a
+/// pool that moves its rows is not that, and what holds it ends its tweens first, with `cancel_in`.
 ///
 /// A repeated step, `app.is_running_again`, starts none: a value that no tween holds is at once where this one would
 /// end, any other goes on as it does, no `done` is called, and the handle is that of a tween that is gone.
@@ -125,8 +154,9 @@ pub const to := fn(
 ) -> Result(Tween, union { full; }) {
     let pool := pool_held();
     let target_place := target_of(value);
+    let address := target_place.address();
     if app.is_running_again() {
-        let is_held := if let .some(holder) := context.tweens.holders.get(target_place.address()) {
+        let is_held := if let .some(holder) := context.tweens.holders.get_pointer(address) {
             holder.is_held(pool)
         } else {
             false
@@ -162,18 +192,26 @@ pub const to := fn(
         site,
     );
     let started := inserted.map_error(fn(_) .full)!;
-    let writer := if let .some(holder) := context.tweens.holders.get(target_place.address()) {
-        holder.writer
-    } else {
-        .none
-    };
-    let is_kept := context.tweens.holders.put(target_place.address(), .{ asked = started, writer }) is .value(_)
-        and context.tweens.order.push(started) is .value(_);
-    if not is_kept {
+    if not holder_keep(address, started, site) {
         pool.free(started);
         return .error(.full);
     }
     return .value(started);
+};
+
+/// Notes `started` as the last one asked for `address`, in the order of starts, and by its address. Whether all of it fit.
+const holder_keep := fn(address: u64, started: Tween, site: meta.Location) -> b8 {
+    let tweens := &mut context.tweens;
+    // The writer stays as it was, so a held value is looked up once.
+    let .value(ensured) := tweens.holders.ensure(address, .{ asked = started }, site) else {
+        return false;
+    };
+    ensured.value.asked = started;
+    if tweens.order.push(started) is .error(_) {
+        return false;
+    }
+    let place := placed_first(&tweens.placed, address);
+    return tweens.placed.insert(place, .{ address, tween = started }, site) is .value(_);
 };
 
 const target_of := fn(value: *mut f32) -> Target { return .f32(value); };
@@ -252,20 +290,28 @@ pub const cancel := fn(tween: Tween) {
     }
 };
 
-/// Every tween that writes into `bytes`, `meta.bytes(&card)`, before what holds them goes.
+/// Every tween that writes into `bytes`, `meta.bytes(&card)`, before what holds them goes. It finds them by a search of
+/// the addresses the tweens write to, so it costs what it ends and not what runs.
 pub const cancel_in := fn(bytes: Slice(*u8)) -> u64 {
     if bytes.count == 0 {
         return 0;
     }
     let pool := pool_held();
+    let placed := &mut context.tweens.placed;
     let first := meta.address(bytes.start);
     let before := pool.count;
-    for (tween, row) in pool.walk() {
-        let address := row.target.address();
-        if address >= first and address - first < bytes.count {
+    let start := placed_first(placed, first);
+    let mut end := start;
+    let count := placed.items.count;
+    // Past `first`, so the difference is no wrap.
+    while end < count and placed.items[end].address - first < bytes.count limit iterations count {
+        let tween := placed.items[end].tween;
+        if pool.contains(tween) {
             pool.free(tween);
         }
+        end += 1;
     }
+    placed.remove_range(start .. end);
     return before - pool.count;
 };
 
@@ -274,6 +320,7 @@ pub const cancel_all := fn() {
     for (tween, _) in pool.walk() {
         pool.free(tween);
     }
+    context.tweens.placed.clear();
 };
 
 pub const is_running := fn(tween: Tween) -> b8 {
@@ -386,6 +433,9 @@ const advance := fn(tick: app.Tick) {
         if context.tweens.holders.count > pool.count + HOLDERS_SPARE {
             context.tweens.holders.retain(fn[pool](entry) entry.1.is_held(pool));
         }
+        if context.tweens.placed.items.count > pool.count + HOLDERS_SPARE {
+            context.tweens.placed.retain(fn[pool](entry) pool.contains(entry.tween));
+        }
     }
 };
 
@@ -398,9 +448,8 @@ const close := fn() {
         }
         pool.destroy();
     }
-    context.tweens.pool = .none;
-    context.tweens.order = .{};
-    context.tweens.holders = .{};
+    // What the tweens hold is gone with the pool; the motion setting stays.
+    context.tweens = .{ motion = context.tweens.motion };
 };
 
 // A COURSE

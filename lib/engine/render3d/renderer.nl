@@ -28,13 +28,15 @@ const .{ Clock, blade_vertex, plant_shadow_vertex, plant_vertex } := scope "engi
 const .{ Camera } := scope "engine/render3d/camera";
 const .{ Frame, Pass, Recipe, Step } := scope "engine/render3d/frame";
 const .{ Kind, Mesh, MeshPart } := scope "engine/render3d/mesh";
-const .{ MeshHandle, Options, Program, Scene, Solids } := scope "engine/render3d/scene";
+const .{ MeshHandle, Options, Placed, Program, RetainedPatch, Scene, Sizes, Solids, patch_rows } :=
+    scope "engine/render3d/scene";
 const .{ WHOLE_TARGET, whole_target, whole_target_far } := scope "engine/render3d/shader";
 const .{ CASCADES_MAX, Cascade, Grid } := scope "engine/render3d/shadow";
 const sky := scope "engine/render3d/sky";
 const surfaces := scope "engine/render3d/surface";
 const targets := scope "engine/render3d/target";
 const volumes := scope "engine/render3d/volume";
+const .{ Volume } := volumes;
 const waters := scope "engine/render3d/water";
 
 // THE SHADERS, each vertex stage with each fragment stage it meets
@@ -319,7 +321,15 @@ const VolumeTexture := struct {
     texture: ?gpu.Texture = .none;
     cells: u32x3 = .{ 0, 0, 0 };
     refusal: targets.Refusal = .{};
+    /// The number of the last frame whose scene had a volume in this slot.
+    used: u64 = 0;
+    /// Where the colours lay and their `generation` when they were last sent, with 0 for none that stays.
+    sent_from: u64 = 0;
+    sent_generation: u32 = 0;
 };
+
+/// Frames a slot of volumes keeps its texture after the last one that had a volume in it.
+const VOLUME_FRAMES: u64 = 120;
 
 /// Of the last scene drawn.
 pub const Statistics := struct {
@@ -435,6 +445,11 @@ pub const Renderer := struct {
     copy_pipeline: gpu.Pipeline;
     statistics: Statistics = .{};
     told: Told = .{};
+    /// What the scenes drawn so far held, which each new scene is given room for.
+    sizes: Sizes = .{};
+    /// The recipe the last draw took its pipeline for, and that pipeline.
+    recipe_last: ?Recipe = .none;
+    pipeline_last: ?gpu.Pipeline = .none;
     object: live.Object = .{};
 };
 
@@ -492,7 +507,7 @@ const empty := fn(
             meshes = handle.Pool(Mesh).create(.{ memory = .some(memory), name = "3d meshes" }, site),
             borrowed = list.DynamicArray(MeshHandle).create(memory, site),
             solids = meta.zero(Solids),
-            pipelines = map.Map(Recipe, ?gpu.Pipeline).create(memory, site),
+            pipelines = map.Map(Recipe, ?gpu.Pipeline).create(.{ memory = .some(memory), hashing = .fast }, site),
             streams,
             box,
             corners,
@@ -642,6 +657,45 @@ requires model.buffer is .some(_)
     return .value(created);
 };
 
+/// Uploads the blades of a patch of grass once, so a patch that stays as it is costs a frame no more than one test and one
+/// draw: `Scene.grass_patch` draws it, and `patch_free` gives it back, after the frames that draw it are done. `mesh` is
+/// the blade, which has to stay as long as the patch. Blades without a place are left out.
+pub const Renderer.patch_create := fn(
+    renderer: *mut Renderer,
+    name: String,
+    mesh: MeshHandle,
+    blades: Slice(*Placed),
+    site: meta.Location = meta.caller(),
+) -> Result(RetainedPatch, gpu.Error)
+requires blades.count > 0 and renderer.meshes.get(mesh).kind == .solid
+{
+    let device := renderer.device;
+    let purpose := device.purpose_set(PURPOSE);
+    defer device.purpose_set(purpose);
+    let scratch := arena.scratch(renderer.memory);
+    let mark := scratch.scope_begin();
+    defer scratch.scope_end(mark);
+    let .some(made) := patch_rows(scratch, &renderer.meshes.get(mesh).bounds, blades)! else {
+        return .error(gpu.Refused.{ operation = .buffer_create, reason = "no blade of the patch has a place" });
+    };
+    let buffer := device.buffer_from(name, made.rows, STORAGE, site)!;
+    return .value(
+        .{
+            mesh,
+            buffer,
+            count = convert.exact(u32, made.rows.count),
+            low = made.low,
+            high = made.high,
+            sphere = made.sphere,
+        },
+    );
+};
+
+/// Gives the buffer of a patch back. Frames under way still draw it.
+pub const Renderer.patch_free := fn(renderer: *mut Renderer, patch: RetainedPatch) {
+    renderer.device.buffer_release(patch.buffer);
+};
+
 /// Frames under way still draw it. A handle to it traps from now on.
 pub const Renderer.mesh_free := fn(renderer: *mut Renderer, mesh: MeshHandle, site: meta.Location = meta.caller())
 requires not renderer.meshes.get(mesh).is_borrowed
@@ -691,6 +745,7 @@ pub const Renderer.scene := fn(
         .some(renderer.device),
         site,
     );
+    scene.reserve(&renderer.sizes);
     if is_lost {
         scene.lose(1, "camera", site);
     }
@@ -755,7 +810,7 @@ pub const Renderer.upload := fn(
     renderer.maps_fit(frame, scene);
     renderer.has_mirror = false;
     let mut copy := frame.copy();
-    let written := renderer.scene_write(&mut copy, prepared);
+    let written := renderer.scene_write(&mut copy, prepared, frame.number);
     // Ended after a refusal too: no draw may begin while the frame's commands hold an open copy.
     let ended := copy.end();
     written!;
@@ -770,6 +825,7 @@ const Renderer.scene_write := fn(
     renderer: *mut Renderer,
     copy: *mut gpu.Copy,
     prepared: *Frame,
+    frame_number: u64,
 ) -> Result(void, gpu.Error) {
     let device := renderer.device;
     let scene := prepared.scene;
@@ -789,13 +845,14 @@ const Renderer.scene_write := fn(
         Slice(*u8).{}
     };
     streams.ground.write(device, copy, ground)!;
-    return renderer.volumes_write(copy, scene);
+    return renderer.volumes_write(copy, scene, frame_number);
 };
 
 /// Hands the frame back to `render2d`, counts it, for `statistics`, `context.live` and the metrics, and forgets its
 /// models.
 pub const Renderer.end := fn(renderer: *mut Renderer, frame: *mut gpu.Frame, scene: *Scene) {
     target_open(frame, .none);
+    renderer.sizes = renderer.sizes.merge(scene.sizes());
     let done := &renderer.statistics;
     let object := renderer.object;
     renderer.device.record.call("3d_end");
@@ -869,10 +926,13 @@ const Renderer.maps_fit := fn(renderer: *mut Renderer, frame: *gpu.Frame, scene:
     );
 };
 
+/// Sends each volume's colours to the texture of its slot, which a volume that stands still keeps. A slot that no volume
+/// has had for a while gives its texture back.
 const Renderer.volumes_write := fn(
     renderer: *mut Renderer,
     copy: *mut gpu.Copy,
     scene: *Scene,
+    frame_number: u64,
 ) -> Result(void, gpu.Error) {
     let device := renderer.device;
     for number in 0 .. scene.volumes.items.count {
@@ -881,11 +941,12 @@ const Renderer.volumes_write := fn(
             renderer.volumes.push(.{})!;
         }
         let kept := &mut renderer.volumes[number];
+        kept.used = frame_number;
         if kept.cells != volume.cells {
             if let .some(before) := kept.texture {
                 device.texture_release(before);
             }
-            *kept = .{ cells = volume.cells };
+            *kept = .{ cells = volume.cells, used = frame_number };
         }
         if kept.texture is .none and kept.refusal.is_due() {
             let made := device.texture_create(
@@ -906,23 +967,65 @@ const Renderer.volumes_write := fn(
         let .some(texture) := kept.texture else {
             continue;
         };
-        let halves := scene.memory.push_uninitialized(f16[4], volume.colors.count)!;
-        for index in 0 .. volume.colors.count {
-            let color := volume.colors[index];
-            for lane in 0 .. 4 {
-                // A NaN is empty air and an infinity the brightest there is, where the filter would spread either.
-                halves[index][lane] = convert.saturate(f16, color[lane]);
-            }
+        let from := meta.address(volume.colors.start);
+        if volume.generation != 0 and kept.sent_generation == volume.generation and kept.sent_from == from {
+            continue;
         }
-        let whole: gpu.Region = .{
-            width = volume.cells.x,
-            height = volume.cells.y,
-            depth = volume.cells.z,
-            cycles = true,
-        };
-        copy.texture(texture, whole, gpu.bytes_of(halves))!;
+        volume_send(copy, scene, volume, texture)!;
+        let sent := &mut renderer.volumes[number];
+        sent.sent_from = from;
+        sent.sent_generation = volume.generation;
     }
+    renderer.volumes_release(frame_number);
     return .value;
+};
+
+/// The colours as halves, in the scene's memory until the copy has taken them, and one copy of the whole texture.
+const volume_send := fn(
+    copy: *mut gpu.Copy,
+    scene: *Scene,
+    volume: *Volume,
+    texture: gpu.Texture,
+) -> Result(void, gpu.Error) {
+    let mark := scene.memory.scope_begin();
+    defer scene.memory.scope_end(mark);
+    let halves := scene.memory.push_uninitialized(f16[4], volume.colors.count)!;
+    for index in 0 .. volume.colors.count {
+        let color := volume.colors[index];
+        for lane in 0 .. 4 {
+            // A NaN is empty air and an infinity the brightest there is, where the filter would spread either.
+            halves[index][lane] = convert.saturate(f16, color[lane]);
+        }
+    }
+    let whole: gpu.Region = .{ width = volume.cells.x, height = volume.cells.y, depth = volume.cells.z, cycles = true };
+    copy.texture(texture, whole, gpu.bytes_of(halves))!;
+    return .value;
+};
+
+/// Gives back the texture of every slot past this frame's volumes that none has had for `VOLUME_FRAMES`, and the empty
+/// slots at the end of the list.
+const Renderer.volumes_release := fn(renderer: *mut Renderer, frame_number: u64) {
+    let device := renderer.device;
+    for number in 0 .. renderer.volumes.items.count {
+        let kept := &mut renderer.volumes[number];
+        if kept.used + VOLUME_FRAMES >= frame_number {
+            continue;
+        }
+        if let .some(texture) := kept.texture {
+            device.texture_release(texture);
+            kept.texture = .none;
+        }
+        kept.sent_generation = 0;
+    }
+    let mut count := renderer.volumes.items.count;
+    while count > 0 limit iterations renderer.volumes.items.count {
+        let last := &renderer.volumes[count - 1];
+        if last.texture is .some(_) or last.used + VOLUME_FRAMES >= frame_number {
+            break;
+        }
+        count -= 1;
+    }
+    renderer.volumes.truncate(count);
 };
 
 const MIRROR_SIZE_MAX: u32 = 1024;
@@ -1105,13 +1208,18 @@ pub const Renderer.pass_draw := fn(
 /// is the caller's. The device says why, once, and knows when a patch changed them, so the next draw after a repair has
 /// its pipeline.
 const Renderer.pipeline_for := fn(renderer: *mut Renderer, step: *Step) -> Result(?gpu.Pipeline, gpu.Error) {
+    if let .some(last) := &renderer.recipe_last and *last == step.recipe and renderer.pipeline_last is .some(_) {
+        return .value(renderer.pipeline_last);
+    }
+    let kept := renderer.pipelines.get(step.recipe);
+    if let .some(.some(pipeline)) := kept {
+        renderer.recipe_last = .some(step.recipe);
+        renderer.pipeline_last = .some(pipeline);
+        return .value(.some(pipeline));
+    }
     let device := renderer.device;
     let purpose := device.purpose_set(PURPOSE);
     defer device.purpose_set(purpose);
-    let kept := renderer.pipelines.get(step.recipe);
-    if let .some(.some(pipeline)) := kept {
-        return .value(.some(pipeline));
-    }
     let shaders := shaders_of(step);
     let was_refused := kept is .some(_);
     if was_refused and device.shader_refusal(shaders) is .some(_) {
@@ -1127,6 +1235,10 @@ const Renderer.pipeline_for := fn(renderer: *mut Renderer, step: *Step) -> Resul
             device.pipeline_release(pipeline);
         }
         return .error(failure);
+    }
+    if let .some(pipeline) := made {
+        renderer.recipe_last = .some(step.recipe);
+        renderer.pipeline_last = .some(pipeline);
     }
     if made is .none and not was_refused {
         renderer.pipelines_refused += 1;
@@ -1211,7 +1323,7 @@ const Renderer.step_draw := fn(
         }
         case .blades {
             put(&mut vertex_uniforms, gpu.uniform_bytes(1, &scene.patches[step.number]));
-            put(&mut vertex_storage, streams.copies.bound());
+            put(&mut vertex_storage, step.copies.or(streams.copies.bound()));
             put(&mut vertex_storage, streams.plants.bound());
         }
         case .water {

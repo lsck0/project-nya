@@ -9,6 +9,7 @@ const build := scope "std/build";
 const convert := scope "std/convert";
 const error := scope "std/error";
 const handle := scope "std/handle";
+const hot := scope "std/hot";
 const image := scope "sdl_image";
 const list := scope "std/list";
 const live := scope "std/live";
@@ -16,9 +17,11 @@ const log := scope "std/log";
 const math := scope "std/math";
 const meta := scope "std/meta";
 const pipelines := scope "engine/gpu/pipeline";
+const raw := scope "std/os/raw";
 const records := scope "engine/gpu/record";
 const screens := scope "engine/gpu/screen";
 const sdl := scope "sdl";
+const storage := scope "std/memory";
 const tables := scope "engine/gpu/table";
 const text := scope "std/text";
 const timing := scope "engine/gpu/times";
@@ -152,8 +155,10 @@ pub const SamplerOptions.is_same := fn(left: *SamplerOptions, right: *SamplerOpt
 const SamplerEntry := struct {
     options: SamplerOptions;
     raw: ?*mut sdl.SDL_GPUSampler;
-    /// SDL refused it, which the log has said. Each use asks again.
+    /// SDL refused it, which the log has said. It is asked again once `REFUSED_FRAMES` frames went by.
     is_refused: b8 = false;
+    /// `Device.frames` when SDL was asked last.
+    asked_at: u64 = 0;
 };
 
 pub const TextureState := enum u8 {
@@ -263,7 +268,8 @@ const ShaderRefusal := struct {
     /// Of the code that was refused. A patch changes it, and then it is worth another try.
     key: u64;
     operation: tables.Operation;
-    reason: String;
+    /// SDL's words, cut where a `Label` ends, which is enough for a line of the log and takes no memory of the arena.
+    reason: Label;
 };
 
 pub const Memory := struct {
@@ -292,6 +298,8 @@ pub const Device := struct {
     is_lost: b8 = false;
     memory: *mut arena.Arena;
     options: DeviceOptions = .{};
+    /// Whether SDL is told the names of textures and buffers and the sections of a frame, `Device.open`.
+    has_names: b8 = false;
     driver: Label = .{};
     textures: handle.Pool(TextureEntry);
     buffers: handle.Pool(BufferEntry);
@@ -299,6 +307,10 @@ pub const Device := struct {
     compute_pipelines: handle.Pool(ComputePipelineEntry);
     shader_refusals: list.DynamicArray(ShaderRefusal);
     samplers: list.DynamicArray(SamplerEntry);
+    /// The entry of `samplers` that `Device.sampler` found last, tried first since draws repeat their options.
+    sampler_last: u64 = 0;
+    /// `hot.revision()` when `shaders_refresh` walked the pipelines last.
+    shaders_revision: u32 = 0;
     screens: list.DynamicArray(*mut screens.Screen);
     staging: Staging = .{};
     /// `output.fullscreen_buffer`.
@@ -314,6 +326,8 @@ pub const Device := struct {
     times: timing.Times = .{};
     /// Where compute shaders say that they trapped, `engine/gpu/traps`.
     trap_places: list.DynamicArray(reports.Place);
+    /// Places for traps that are zeroed already, ahead of the dispatches that take them.
+    trap_ready: list.DynamicArray(reports.Place);
     trap_reports: list.DynamicArray(reports.Report);
     trap_submissions: list.DynamicArray(reports.Submission);
     trap_submission: u64 = 0;
@@ -331,6 +345,8 @@ pub const Device.open := fn(
     if let .some(wish) := context.environment.variable("NYA_GPU_DEBUG") {
         chosen.validates = chosen.validates or wish == "1";
     }
+    // Only a validation layer or a capture tool reads the names, so SDL is told them where one may.
+    let has_names := chosen.validates or context.environment.variable("ENABLE_VULKAN_RENDERDOC_CAPTURE") is .some(_);
     let mut checks: validation.Validation = .{};
     if chosen.validates {
         checks = validation.begin(memory);
@@ -359,6 +375,7 @@ pub const Device.open := fn(
         raw,
         memory,
         options = chosen,
+        has_names,
         driver = driver_read(raw),
         textures = handle.Pool(TextureEntry).create(.{ memory = .some(memory), name = "gpu textures" }),
         buffers = handle.Pool(BufferEntry).create(.{ memory = .some(memory), name = "gpu buffers" }),
@@ -371,6 +388,7 @@ pub const Device.open := fn(
         screens = list.DynamicArray(*mut screens.Screen).create(memory),
         retired = list.DynamicArray(Retired).create(memory),
         trap_places = list.DynamicArray(reports.Place).create(memory),
+        trap_ready = list.DynamicArray(reports.Place).create(memory),
         trap_reports = list.DynamicArray(reports.Report).create(memory),
         trap_submissions = list.DynamicArray(reports.Submission).create(memory),
         validation = checks,
@@ -678,6 +696,8 @@ pub const Device.purpose_set := fn(device: *mut Device, purpose: Label) -> Label
     return before;
 };
 
+/// Puts the device's numbers in the list, which is for whoever looks at it: once a frame and where the retired are
+/// released, and not at each texture, buffer or upload made or released. `memory_read` has them exact at any time.
 const Device.numbers_show := fn(device: *mut Device) {
     context.live.set(device.object, TEXTURE_BYTES, device.numbers.texture_bytes);
     context.live.set(device.object, BUFFER_BYTES, device.numbers.buffer_bytes);
@@ -729,16 +749,28 @@ pub const Device.retired_release := fn(device: *mut Device) {
 /// SDL's sampler for `options`, one for each distinct options, kept until the device closes. In place of a refused one
 /// it gives another that compares alike, since a picture sampled in another way is better than none. `.none` without a
 /// device, and where there is no other: SDL crashes on a binding without a sampler, so then nothing may be drawn with
-/// it.
+/// it. A refused one is asked of SDL again after `REFUSED_FRAMES` frames, not at every use.
 pub const Device.sampler := fn(device: *mut Device, options: SamplerOptions) -> ?*mut sdl.SDL_GPUSampler {
+    if device.sampler_last < device.samplers.items.count {
+        let latest := &device.samplers[device.sampler_last];
+        if not latest.is_refused and latest.options.is_same(&options) {
+            return latest.raw;
+        }
+    }
     let mut known: ?u64 = .none;
     for index in 0 .. device.samplers.items.count {
         let kept := &device.samplers[index];
         if kept.options.is_same(&options) {
             if not kept.is_refused {
+                device.sampler_last = index;
                 return kept.raw;
             }
             known = .some(index);
+        }
+    }
+    if let .some(index) := known {
+        if device.frames - device.samplers[index].asked_at < tables.REFUSED_FRAMES {
+            return device.sampler_alike(options.compare);
         }
     }
     let address := switch options.address {
@@ -765,7 +797,7 @@ pub const Device.sampler := fn(device: *mut Device, options: SamplerOptions) -> 
         information.compare_op = comparison;
     }
     let table := &mut context.gpu.table;
-    let mut entry: SamplerEntry = .{ options, raw = .none };
+    let mut entry: SamplerEntry = .{ options, raw = .none, asked_at = device.frames };
     switch table.sampler_create(device.raw, &information) {
         case .value(made) { entry.raw = made; }
         case .error(refusal) {
@@ -786,8 +818,13 @@ pub const Device.sampler := fn(device: *mut Device, options: SamplerOptions) -> 
     if not entry.is_refused {
         return entry.raw;
     }
+    return device.sampler_alike(options.compare);
+};
+
+/// A sampler that exists and compares as `compare` does, `.none` where there is none.
+const Device.sampler_alike := fn(device: *Device, compare: ?sdl.SDL_GPUCompareOp) -> ?*mut sdl.SDL_GPUSampler {
     for other in device.samplers.items {
-        if other.raw is .some(_) and compare_is_same(other.options.compare, options.compare) {
+        if other.raw is .some(_) and compare_is_same(other.options.compare, compare) {
             return other.raw;
         }
     }
@@ -885,10 +922,8 @@ pub const Device.texture_fill := fn(
             return .error(refusal);
         }
     };
-    if let .some(gpu) := device.raw and let .some(made) := raw {
-        if let .value(name) := text.c_string(context.temporary, entry.name.text()) {
-            sdl.SDL_SetGPUTextureName(gpu, made, name);
-        }
+    if device.has_names and let .some(gpu) := device.raw and let .some(made) := raw {
+        sdl.SDL_SetGPUTextureName(gpu, made, entry.name.c_text());
     }
     device.texture_put(entry, raw, &options, true);
 };
@@ -924,7 +959,6 @@ const Device.texture_put := fn(
     context.live.set(entry.object, 3, entry.levels);
     context.live.set(entry.object, 4, entry.samples);
     context.live.set(entry.object, 5, entry.version);
-    device.numbers_show();
 };
 
 /// Takes the pixels from behind the handle.
@@ -982,17 +1016,24 @@ pub const Device.texture_from_image := fn(
     let height := tables.number(u32, decoded.h, .image_decode, "an image's height")!;
     let row_bytes := u64.(width) * 4;
     let pitch := tables.number(u64, decoded.pitch, .image_decode, "the bytes of an image's row")!;
-    let .some(source) := meta.cast(u8, decoded.pixels) else {
+    let .some(source) := decoded.pixels else {
         return .error(.{ operation = .image_decode, reason = f"{name} has no pixels" });
     };
-    let rows: Slice(*u8) = .{ start = source, count = pitch * height };
-    let pixels := context.temporary.push_slice(u8, row_bytes * height)!;
-    for row in 0 .. u64.(height) {
-        for index in 0 .. row_bytes {
-            pixels[row * row_bytes + index] = rows[row * pitch + index];
+    // The surface is this function's own copy, so its pixels are changed where they lie: its rows are packed over the
+    // padding that SDL leaves after each, and the alpha is multiplied in, with no copy of the picture.
+    let rows: Slice(*mut u8) = .{ start = source, count = pitch * height };
+    if pitch != row_bytes {
+        for row in 1 .. u64.(height) {
+            storage.move(rows, row * pitch .. row * pitch + row_bytes, row * row_bytes);
         }
     }
-    return device.texture_from_pixels(name, .{ width, height }, pixels, options, site);
+    let pixels := rows[0 .. row_bytes * height];
+    let mut uploaded := options;
+    if options.alpha == .straight {
+        premultiply(pixels);
+        uploaded.alpha = .premultiplied;
+    }
+    return device.texture_from_pixels(name, .{ width, height }, pixels, uploaded, site);
 };
 
 /// The file as RGBA8 rows.
@@ -1082,7 +1123,6 @@ pub const Device.texture_release := fn(device: *mut Device, texture: Texture, si
     device.texture_take(entry);
     context.live.close(entry.object, site);
     device.textures.free(texture, site);
-    device.numbers_show();
 };
 
 // Buffers.
@@ -1105,16 +1145,15 @@ requires options.size > 0
             return .error(refusal);
         }
     };
-    if let .some(gpu) := device.raw and let .some(made) := raw {
-        if let .value(name) := text.c_string(context.temporary, options.name) {
-            sdl.SDL_SetGPUBufferName(gpu, made, name);
-        }
+    let name := Label.of(options.name);
+    if device.has_names and let .some(gpu) := device.raw and let .some(made) := raw {
+        sdl.SDL_SetGPUBufferName(gpu, made, name.c_text());
     }
     let object := context.live.open(&BUFFER, options.name, site);
     context.live.set(object, 0, options.size);
     let entry: BufferEntry = .{
         raw,
-        name = Label.of(options.name),
+        name,
         purpose = device.purpose,
         size = options.size,
         usage = options.usage,
@@ -1124,7 +1163,6 @@ requires options.size > 0
         case .value(made) {
             device.numbers.created += 1;
             device.numbers.buffer_bytes += options.size;
-            device.numbers_show();
             return .value(made);
         }
         case .error(full) {
@@ -1188,7 +1226,6 @@ pub const Device.buffer_release := fn(device: *mut Device, buffer: Buffer, site:
     context.live.close(entry.object, site);
     device.buffers.free(buffer, site);
     device.unframed_add(bytes);
-    device.numbers_show();
 };
 
 // Uploads.
@@ -1300,9 +1337,7 @@ pub const Device.stage := fn(device: *mut Device, bytes: Slice(*u8)) -> Result(S
     if let .some(start) := table.transfer_map(device.raw, staging.raw, starts_over)! {
         let whole: Slice(*mut u8) = .{ start, count = staging.size };
         let into := whole[u64.(offset) .. u64.(offset) + bytes.count];
-        for index in 0 .. bytes.count {
-            into[index] = bytes[index];
-        }
+        storage.copy(into, bytes);
         if let .some(gpu) := device.raw and let .some(raw) := staging.raw {
             sdl.SDL_UnmapGPUTransferBuffer(gpu, raw);
         }
@@ -1358,7 +1393,6 @@ const Copy.add := fn(copy: *mut Copy, bytes: u64) {
     copy.bytes += bytes;
     copy.device.numbers.uploads += 1;
     copy.device.numbers.uploaded_bytes += bytes;
-    context.live.set(copy.device.object, UPLOADED, copy.device.numbers.uploaded_bytes);
 };
 
 /// `pixels` in the texture's format, rows from the top without gaps.
@@ -1530,7 +1564,7 @@ const Device.shader_refuse := fn(device: *mut Device, shaders: *Shaders, pipelin
         shaders,
         key = shaders.key,
         operation = refusal.operation,
-        reason = refusal.reason.copy(device.memory).or("out of memory"),
+        reason = Label.of(refusal.reason),
     };
     let mut is_known := false;
     for earlier in &mut device.shader_refusals {
@@ -1561,7 +1595,7 @@ const Device.shader_refusal_drop := fn(device: *mut Device, shaders: *Shaders) {
 pub const Device.shader_refusal := fn(device: *Device, shaders: *Shaders) -> ?Refused {
     for refusal in &device.shader_refusals {
         if meta.same(refusal.shaders, shaders) and refusal.key == shaders.key {
-            return .some(.{ operation = refusal.operation, reason = refusal.reason });
+            return .some(.{ operation = refusal.operation, reason = refusal.reason.text() });
         }
     }
     return .none;
@@ -1579,9 +1613,7 @@ pub const Device.pipeline_variant := fn(
     shape: *TargetShape,
 ) -> *pipelines.Variant {
     let entry := &mut device.pipelines[pipeline];
-    let variant := entry.variant(device.raw, shape, device.frames);
-    context.live.set(entry.object, 0, entry.variants.count);
-    return variant;
+    return entry.variant(device.raw, shape, device.frames);
 };
 
 /// Counts a draw against the pipeline, in the builds that measure.
@@ -1656,8 +1688,14 @@ pub const Device.compute_pipeline_release := fn(
 };
 
 /// Makes the pipelines whose shader a patch changed anew, R-097. One SDL refuses goes on as it was, and is not asked
-/// again until its shader changes once more.
+/// again until its shader changes once more. Only a new revision of the program can have changed a shader, so the
+/// pipelines are walked once for each.
 pub const Device.shaders_refresh := fn(device: *mut Device) {
+    let revision := hot.revision();
+    if revision == device.shaders_revision {
+        return;
+    }
+    device.shaders_revision = revision;
     for (_, entry) in device.pipelines.walk() {
         if entry.key == entry.shaders.key {
             continue;
@@ -1705,8 +1743,15 @@ pub const Device.screen_open := fn(
     return screens.open(device, view, options, site);
 };
 
-/// The screen of a window, `.none` for one that has none.
+/// The screen of a window, `.none` for one that has none. The window keeps where its screen stands, which `Screen.open`
+/// sets and `Screen.close` clears; one that a window has on another device is found by the list.
 pub const Device.screen_of := fn(device: *Device, view: *window.Window) -> ?*mut screens.Screen {
+    if let .some(kept) := view.screen {
+        let screen := raw.typed(screens.Screen, kept);
+        if meta.same(screen.device, device) {
+            return .some(screen);
+        }
+    }
     for index in 0 .. device.screens.items.count {
         if device.screens[index].view.handle == view.handle {
             return .some(device.screens[index]);

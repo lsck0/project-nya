@@ -17,6 +17,7 @@ const arena := scope "std/arena";
 const audio := scope "engine/audio";
 const convert := scope "std/convert";
 const hash := scope "std/hash";
+const list := scope "std/list";
 const live := scope "std/live";
 const log := scope "std/log";
 const math := scope "std/math";
@@ -36,6 +37,9 @@ pub const IMPACT_VOICES: u64 = 12;
 
 /// Things heard dragging or rolling at once, the loudest kept.
 pub const SLIDES_MAX: u64 = 4;
+
+/// Banks `Surfaces.bank` keeps, each baked once. A material past them is baked on every call.
+const BANKS_MAX: u64 = 32;
 
 /// Two things that close slower than this touch without a sound, in world units a second.
 pub const IMPACT_SPEED_MIN: f32 = 0.6;
@@ -623,6 +627,8 @@ pub const Surfaces := struct {
     slides: Sliding[SLIDES_MAX] = .{};
     /// Blows that found every voice with a louder one, ever.
     dropped: u64 = 0;
+    /// What `bank` has baked, by the surface's name.
+    banks: list.Fixed(Bank, BANKS_MAX) = .{};
     memory: arena.Arena;
     object: live.Object = .{};
 };
@@ -647,8 +653,18 @@ pub const Surfaces.destroy := fn(surfaces: *mut Surfaces) {
     context.live.close(surfaces.object);
 };
 
+/// The bank of `described`, baked on the first call and the same one on every call after, so a level that asks again does
+/// not take another 1 MB of the arena. Surfaces are told apart by their name.
 pub const Surfaces.bank := fn(surfaces: *mut Surfaces, described: *Surface) -> Result(Bank, synth.Error) {
-    return described.bake(&mut surfaces.memory);
+    for baked in surfaces.banks.view() {
+        if baked.name == described.name {
+            return .value(*baked);
+        }
+    }
+    let baked := described.bake(&mut surfaces.memory)!;
+    // With every place taken it is the caller's alone, as it was before banks were kept.
+    _ = surfaces.banks.push(baked);
+    return .value(baked);
 };
 
 /// One contact at `place`, a little off in level and pitch each time.
@@ -794,16 +810,17 @@ pub const Surfaces.update := fn(surfaces: *mut Surfaces, movements: Slice(*Movem
         ringing_count += if context.audio.voice_is_playing(ringing.voice) { 1 } else { 0 };
     }
     let mut is_seen: b8[SLIDES_MAX] = .{};
+    let is_present := surfaces.slides_present(movements);
+    let heard := surfaces.weather.heard();
     for movement in movements {
         let slide := movement.slide();
         let level := math.max(slide.scrape, slide.roll);
-        let .some(index) := surfaces.slide_place(movement.key, level, movements, &is_seen) else {
+        let .some(index) := surfaces.slide_place(movement.key, level, &is_present, &is_seen) else {
             continue;
         };
         is_seen[index] = true;
         let sliding := &mut surfaces.slides[index];
         sliding.level = level;
-        let heard := surfaces.weather.heard();
         let own_ground := movement.ground.or(movement.own);
         let under: *Bank = switch heard.cover {
             case .bare { own_ground }
@@ -828,42 +845,60 @@ pub const Surfaces.update := fn(surfaces: *mut Surfaces, movements: Slice(*Movem
     return heard_count;
 };
 
+/// Which slides hold the key of one of `movements`, found in one pass over them.
+const Surfaces.slides_present := fn(surfaces: *Surfaces, movements: Slice(*Movement)) -> b8[SLIDES_MAX] {
+    let mut is_present: b8[SLIDES_MAX] = .{};
+    for movement in movements {
+        for index in 0 .. SLIDES_MAX {
+            let .some(held) := surfaces.slides[index].key else {
+                continue;
+            };
+            if held == movement.key {
+                is_present[index] = true;
+            }
+        }
+    }
+    return is_present;
+};
+
 /// Its own place, else a free one, else the quietest one's if this is louder.
 const Surfaces.slide_place := fn(
     surfaces: *mut Surfaces,
     key: u64,
     level: f32,
-    movements: Slice(*Movement),
+    is_present: *b8[SLIDES_MAX],
     is_seen: *b8[SLIDES_MAX],
 ) -> ?u64 {
-    let mut spare: ?u64 = .none;
-    let mut quietest: ?u64 = .none;
     for index in 0 .. SLIDES_MAX {
-        let sliding := &surfaces.slides[index];
-        let .some(held) := sliding.key else {
-            spare = .some(index);
+        let .some(held) := surfaces.slides[index].key else {
             continue;
         };
         if held == key {
             return .some(index);
         }
+    }
+    // Something that settles and holds no slide takes none, and no slide is looked at for it.
+    if level < SLIDE_LEVEL_MIN {
+        return .none;
+    }
+    let mut spare: ?u64 = .none;
+    let mut quietest: ?u64 = .none;
+    for index in 0 .. SLIDES_MAX {
+        let sliding := &surfaces.slides[index];
+        if sliding.key is .none {
+            spare = .some(index);
+            continue;
+        }
         if is_seen[index] {
             continue;
         }
-        let mut is_there := false;
-        for movement in movements {
-            is_there = is_there or movement.key == held;
-        }
-        if not is_there {
+        if not is_present[index] {
             spare = .some(index);
         }
         let lowest := if let .some(found) := quietest { surfaces.slides[found].level } else { level };
         if sliding.level < lowest {
             quietest = .some(index);
         }
-    }
-    if level < SLIDE_LEVEL_MIN {
-        return .none;
     }
     let taken := if spare is .some(_) { spare } else { quietest };
     if let .some(index) := taken {

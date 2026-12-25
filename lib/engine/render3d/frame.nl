@@ -12,7 +12,8 @@ const .{ arena, convert, list, map, math, meta, slice } := scope "std";
 const engine_gpu := scope "engine/gpu";
 const light := scope "engine/render3d/light";
 const .{ Material, Shading } := scope "engine/render3d/shading";
-const .{ Blend, Depth, Item, Look, MeshHandle, Program, Run, Scene } := scope "engine/render3d/scene";
+const .{ Passes } := scope "engine/render3d/cull";
+const .{ Blend, Depth, Item, Look, MeshHandle, PASSES_MAX, Program, Run, Scene } := scope "engine/render3d/scene";
 
 /// The vertices of a draw and what moves them.
 pub const Source := enum u8 {
@@ -74,6 +75,9 @@ pub const Step := struct {
     rows: Run = .{ first = 0, count = 1 };
     /// The patch, the pool or the volume.
     number: u32 = 0;
+    /// The rows of the copies where a patch of blades keeps them on the GPU, `RetainedPatch`. `.none` for those of
+    /// `Frame.rows`' own stream.
+    copies: ?engine_gpu.Buffer = .none;
     /// Things of the scene in it.
     items: u32 = 1;
     /// The line that gave the first of them, which `gpu.Frame.draws` shows.
@@ -152,6 +156,8 @@ const Entry := struct {
     part: u32;
     look: u32;
     texture: ?engine_gpu.Texture;
+    /// The passes that draw its item.
+    seen: Passes;
 };
 
 const Entry.is_before := fn(left: *Entry, right: *Entry) -> b8 {
@@ -175,7 +181,28 @@ const Entry.is_before := fn(left: *Entry, right: *Entry) -> b8 {
 
 const Textures := map.Map(engine_gpu.Texture, u32);
 
+/// What the passes take from the items, counted while the entries are made.
+const Totals := struct {
+    /// Items each pass draws.
+    items: u32[PASSES_MAX] = .{ 0, 0, 0, 0 };
+    /// Vertex numbers and rows over all passes, which the lists are given room for.
+    indices: u64 = 0;
+    rows: u64 = 0;
+};
+
+/// The passes an entry list is made for.
+const Span := struct {
+    first: u32;
+    end: u32;
+    is_shadow: b8;
+};
+
 /// Works the frame out. Everything lies in the scene's arena.
+///
+/// 1. The camera's entries and the shadows' entries are made and sorted once each, however many cascades there are.
+/// 2. The lists are given room for all the passes will add.
+/// 3. Each pass takes its own entries from them in order, and its steps are made.
+/// 4. A row of shading is made for each look, the last of which a part's own material may have added.
 @trace("render3d.prepare")
 pub const prepare := fn(scene: *mut Scene) -> Result(Frame, arena.OutOfMemory) {
     let memory := scene.memory;
@@ -188,40 +215,58 @@ pub const prepare := fn(scene: *mut Scene) -> Result(Frame, arena.OutOfMemory) {
         shadings = list.DynamicArray(Shading).create(memory),
         lamps,
     };
-    let mut textures := Textures.create(memory);
+    let mut textures := Textures.create(.{ memory = .some(memory), hashing = .fast });
+    let mut totals: Totals = .{};
+    let camera := frame.entries_make(.{ first = 0, end = 1, is_shadow = false }, &mut textures, &mut totals)!;
+    let cascades := convert.truncate(u32, scene.cascades.count);
+    let mut shadows := list.DynamicArray(Entry).create(memory);
+    if cascades > 0 {
+        shadows = frame.entries_make(.{ first = 1, end = 1 + cascades, is_shadow = true }, &mut textures, &mut totals)!;
+    }
+    frame.passes.reserve(u64.(cascades) + 1)!;
+    frame.indices.reserve(totals.indices)!;
+    frame.rows.reserve(totals.rows)!;
     const NAMES: String[3] = .{ "shadow 0", "shadow 1", "shadow 2" };
     for cascade in 0 .. scene.cascades.count {
         let kind: Kind = .shadow(convert.truncate(u32, cascade));
-        frame.pass_add(NAMES[cascade], kind, convert.truncate(u32, cascade) + 1, &mut textures)!;
+        let number := convert.truncate(u32, cascade) + 1;
+        frame.pass_add(NAMES[cascade], kind, number, &shadows, totals.items[number])!;
     }
-    frame.pass_add("scene", .camera, 0, &mut textures)!;
+    frame.pass_add("scene", .camera, 0, &camera, totals.items[0])!;
     // Last, since a part's own material may have added looks.
     let shading := Shading.create(&scene.around, scene.view.camera.position, &frame.lamps, scene.cascades.view());
+    frame.shadings.reserve(scene.looks.items.count)!;
     for look in &scene.looks {
         frame.shadings.push(shading.with(&look.material))!;
     }
     return .value(frame);
 };
 
-const Frame.pass_add := fn(
+/// The entries of every item that one of the passes in `span` draws, in the order they are drawn in.
+const Frame.entries_make := fn(
     frame: *mut Frame,
-    name: String,
-    kind: Kind,
-    number: u32,
+    span: Span,
     textures: *mut Textures,
-) -> Result(void, arena.OutOfMemory) {
+    totals: *mut Totals,
+) -> Result(list.DynamicArray(Entry), arena.OutOfMemory) {
     let scene := frame.scene;
-    let is_shadow := number > 0;
-    let mut pass: Pass = .{ name, kind, steps = list.DynamicArray(Step).create(scene.memory) };
     let mut entries := list.DynamicArray(Entry).create(scene.memory);
     for order in 0 .. scene.items.items.count {
         let item := &scene.items[order];
-        if item.seen.has(number) {
-            pass.items += 1;
-            frame.entries_add(&mut entries, convert.truncate(u32, order), is_shadow, textures)!;
+        let mut passes_seen: u64 = 0;
+        for pass in span.first .. span.end {
+            if item.seen.has(pass) {
+                totals.items[pass] += 1;
+                passes_seen += 1;
+            }
         }
+        if passes_seen == 0 {
+            continue;
+        }
+        totals.add_runs(item, passes_seen);
+        frame.entries_add(&mut entries, convert.truncate(u32, order), span.is_shadow, textures)!;
     }
-    if not is_shadow and scene.sky is .some(_) {
+    if not span.is_shadow and scene.sky is .some(_) {
         let sky: Entry = .{
             stage = .sky,
             distance = 0.0,
@@ -231,13 +276,47 @@ const Frame.pass_add := fn(
             part = 0,
             look = 0,
             texture = .none,
+            seen = Passes.camera,
         };
         entries.push(sky)!;
     }
     slice.sort_unstable_by(entries[..], Entry.is_before);
+    return .value(entries);
+};
+
+/// What `passes_seen` passes will take from the item's run: its vertex numbers or its rows.
+const Totals.add_runs := fn(totals: *mut Totals, item: *Item, passes_seen: u64) {
+    switch item.body {
+        case .triangles(body) { totals.indices += u64.(body.run.count) * passes_seen; }
+        case .decal(body) { totals.indices += u64.(body.run.count) * passes_seen; }
+        case .copies(body) { totals.rows += u64.(body.run.count) * passes_seen; }
+        case .plants(body) { totals.rows += u64.(body.run.count) * passes_seen; }
+        case .blades(body) { totals.rows += u64.(body.run.count) * passes_seen; }
+        case .skinned(_) { totals.rows += passes_seen; }
+        case _ {}
+    }
+};
+
+/// The steps of one pass, out of `entries` which are in order already: the ones its items are drawn in.
+const Frame.pass_add := fn(
+    frame: *mut Frame,
+    name: String,
+    kind: Kind,
+    number: u32,
+    entries: *list.DynamicArray(Entry),
+    items: u32,
+) -> Result(void, arena.OutOfMemory) {
+    let scene := frame.scene;
+    let is_shadow := number > 0;
+    let mut pass: Pass = .{ name, kind, steps = list.DynamicArray(Step).create(scene.memory), items };
+    let mut previous: ?Entry = .none;
     for position in 0 .. entries.items.count {
-        let previous := if position > 0 { .some(entries[position - 1]) } else { ?Entry.none };
-        frame.step_add(&mut pass, &entries[position], previous, is_shadow)!;
+        let entry := &entries.items[position];
+        if not entry.seen.has(number) {
+            continue;
+        }
+        frame.step_add(&mut pass, entry, previous, is_shadow)!;
+        previous = .some(*entry);
     }
     frame.passes.push(pass)!;
     return .value;
@@ -252,10 +331,10 @@ const Frame.entries_add := fn(
     textures: *mut Textures,
 ) -> Result(void, arena.OutOfMemory) {
     let scene := frame.scene;
-    let item := scene.items[order];
-    let look := scene.looks[item.look];
-    let distance := if item.is_translucent and look.depth == .tested {
-        distance_of(scene, &item)
+    let item := &scene.items[order];
+    let item_look := &scene.looks[item.look];
+    let distance := if item.is_translucent and item_look.depth == .tested {
+        distance_of(scene, item)
     } else {
         0.0
     };
@@ -263,7 +342,7 @@ const Frame.entries_add := fn(
         stage = switch item.body {
             case .decal(_) { .decal }
             case _ {
-                if look.depth == .overlay { .overlay } else if item.is_translucent { .clear } else { .solid }
+                if item_look.depth == .overlay { .overlay } else if item.is_translucent { .clear } else { .solid }
             }
         },
         distance,
@@ -273,9 +352,10 @@ const Frame.entries_add := fn(
         part = 0,
         look = item.look,
         texture = .none,
+        seen = item.seen,
     };
     let keeps_order := entry.stage.keeps_order();
-    let source := u64.(meta.enum_value(source_of(&item)));
+    let source := u64.(meta.enum_value(source_of(item)));
     let mesh := switch item.body {
         case .copies(body) { .some(body.mesh) }
         case .skinned(body) { .some(body.mesh) }
@@ -304,7 +384,8 @@ const Frame.entries_add := fn(
         entry.texture = parts[part].texture;
         entry.look = item.look;
         if let .some(material) := parts[part].material {
-            entry.look = scene.look_row(&look.wearing(material)).or(item.look);
+            // The row may be a new look, which moves the looks, so the look is read again here.
+            entry.look = scene.look_row(&scene.looks[item.look].wearing(material)).or(item.look);
         }
         entry.group = group_of(source, &mut entry, keeps_order, is_shadow, textures)!;
         entries.push(entry)!;
@@ -417,7 +498,7 @@ const Frame.step_add := fn(
         return .value;
     }
     let item := &scene.items[entry.order];
-    let look := scene.looks[entry.look];
+    let look := &scene.looks[entry.look];
     let joins := if let .some(last) := &previous { entry.joins(last, scene) } else { false };
     if joins {
         let step := &mut pass.steps[pass.steps.items.count - 1];
@@ -435,7 +516,7 @@ const Frame.step_add := fn(
         return .value;
     }
     let mut step: Step = .{
-        recipe = recipe_of(item, &look, entry.texture, is_shadow),
+        recipe = recipe_of(item, look, entry.texture, is_shadow),
         look = entry.look,
         texture = entry.texture,
         program = look.program,
@@ -463,6 +544,7 @@ const Frame.step_add := fn(
         case .blades(body) {
             step.mesh = .some(body.mesh);
             step.number = body.patch;
+            step.copies = body.kept;
             step.rows = frame.rows_add(body.run)!;
         }
         case .water(number) {

@@ -1,6 +1,7 @@
 //! Where compute shaders say that they trapped, R-091. Each dispatch of a shader that can trap gets a small buffer of
-//! the device's. It is zeroed before, copied to where the program can read it after, and read once the fence of its
-//! frame came: a trap in it ends the program as one in its own code does.
+//! the device's. Those that wait for a dispatch are zeroed together in one copy pass, each is copied after its
+//! dispatch to where the program can read it, and read once the fence of its frame came: a trap in it ends the program
+//! as one in its own code does.
 scope traps;
 
 const convert := scope "std/convert";
@@ -44,7 +45,8 @@ pub const Submission := struct {
 const REPORT_BYTES: u32 = convert.exact(u32, graphics.TRAP_SIZE);
 const EMPTY: u8[graphics.TRAP_SIZE] = .{};
 
-/// A zeroed place for one dispatch in the screen's open frame. No pass may be open.
+/// A zeroed place for one dispatch in the screen's open frame. No pass may be open. Places wait zeroed, so that the
+/// dispatches of a frame share one copy pass for it.
 pub const open := fn(
     device: *mut Device,
     screen: *mut screens.Screen,
@@ -53,19 +55,43 @@ pub const open := fn(
     read: pipelines.TrapRead,
     site: meta.Location,
 ) -> Result(Place, Error) {
-    let place := if let .some(spare) := device.trap_places.pop() { spare } else { place_create(device)! };
-    if let .error(failure) := zero(device, commands, place) {
-        place_keep(device, place);
-        return .error(failure);
-    }
+    let place := if let .some(ready) := device.trap_ready.pop() { ready } else { place_ready(device, commands)! };
     if let .error(full) := device.trap_reports.push(.{ place, read, pipeline, site, screen }) {
-        place_keep(device, place);
+        // Nothing was written to it, so it is zero still.
+        if device.trap_ready.push(place) is .error(_) {
+            place_release(device, place);
+        }
         return .error(full);
     }
     return .value(place);
 };
 
-const zero := fn(device: *mut Device, commands: ?*mut sdl.SDL_GPUCommandBuffer, place: Place) -> Result(void, Error) {
+/// Zeroes every place that was given back, and one made new where there is none, in one copy pass, and returns one of
+/// them. The others wait in `trap_ready` for the dispatches that follow.
+const place_ready := fn(device: *mut Device, commands: ?*mut sdl.SDL_GPUCommandBuffer) -> Result(Place, Error) {
+    if device.trap_places.items.count == 0 {
+        let made := place_create(device)!;
+        if let .error(full) := device.trap_places.push(made) {
+            place_release(device, made);
+            return .error(full);
+        }
+    }
+    zero_places(device, commands)!;
+    for index in 0 .. device.trap_places.items.count {
+        let place := device.trap_places[index];
+        if device.trap_ready.push(place) is .error(_) {
+            place_release(device, place);
+        }
+    }
+    device.trap_places.clear();
+    let .some(ready) := device.trap_ready.pop() else {
+        return .error(.{ operation = .buffer_create, reason = "no memory to hold a place for traps" });
+    };
+    return .value(ready);
+};
+
+/// Zeroes the places that were given back, all in one copy pass over one upload of zeros.
+const zero_places := fn(device: *mut Device, commands: ?*mut sdl.SDL_GPUCommandBuffer) -> Result(void, Error) {
     let staged := device.stage(EMPTY[..])!;
     let .some(raw) := commands else {
         return;
@@ -74,8 +100,14 @@ const zero := fn(device: *mut Device, commands: ?*mut sdl.SDL_GPUCommandBuffer, 
         return .error(device.refused(tables.refused(.pass_begin)));
     };
     let source: sdl.SDL_GPUTransferBufferLocation = .{ transfer_buffer = staged.transfer, offset = staged.offset };
-    let destination: sdl.SDL_GPUBufferRegion = .{ buffer = place.buffer, offset = 0, size = REPORT_BYTES };
-    sdl.SDL_UploadToGPUBuffer(pass, &source, &destination, false);
+    for index in 0 .. device.trap_places.items.count {
+        let destination: sdl.SDL_GPUBufferRegion = .{
+            buffer = device.trap_places[index].buffer,
+            offset = 0,
+            size = REPORT_BYTES,
+        };
+        sdl.SDL_UploadToGPUBuffer(pass, &source, &destination, false);
+    }
     sdl.SDL_EndGPUCopyPass(pass);
 };
 
@@ -279,4 +311,8 @@ pub const close := fn(device: *mut Device) {
         place_release(device, *place);
     }
     device.trap_places.clear();
+    for place in &device.trap_ready {
+        place_release(device, *place);
+    }
+    device.trap_ready.clear();
 };

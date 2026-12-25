@@ -194,19 +194,48 @@ const unfilter := fn(rows: Slice(*mut u8), row_bytes: u64, pixel_bytes: u64) -> 
         if filter > 4 {
             return .error(.malformed("a row of the PNG names an unknown filter"));
         }
-        for x in 0 .. row_bytes {
-            let left: u8 = if x >= pixel_bytes { rows[start + x - pixel_bytes] } else { 0 };
-            let above: u8 = if y > 0 { rows[start + x - stride] } else { 0 };
-            let corner: u8 = if y > 0 and x >= pixel_bytes { rows[start + x - stride - pixel_bytes] } else { 0 };
-            let guess: u8 = switch filter {
-                case 0 { 0 }
-                case 1 { left }
-                case 2 { above }
-                case 3 { convert.truncate(u8, (u32.(left) + above) / 2) }
-                case _ { paeth(left, above, corner) }
-            };
-            rows[start + x] = rows[start + x] +% guess;
+        // One loop for each filter, so the filter is no question asked of every byte.
+        switch filter {
+            case 0 {}
+            case 1 {
+                for x in pixel_bytes .. row_bytes {
+                    rows[start + x] = rows[start + x] +% rows[start + x - pixel_bytes];
+                }
+            }
+            case 2 {
+                if y > 0 {
+                    for x in 0 .. row_bytes {
+                        rows[start + x] = rows[start + x] +% rows[start + x - stride];
+                    }
+                }
+            }
+            case _ {
+                unfilter_neighbours(rows, start, stride, row_bytes, pixel_bytes, filter, y > 0);
+            }
         }
+    }
+};
+
+/// The filters that read both the left and the above neighbour, the average and Paeth.
+const unfilter_neighbours := fn(
+    rows: Slice(*mut u8),
+    start: u64,
+    stride: u64,
+    row_bytes: u64,
+    pixel_bytes: u64,
+    filter: u8,
+    has_above: b8,
+) {
+    for x in 0 .. row_bytes {
+        let left: u8 = if x >= pixel_bytes { rows[start + x - pixel_bytes] } else { 0 };
+        let above: u8 = if has_above { rows[start + x - stride] } else { 0 };
+        let corner: u8 = if has_above and x >= pixel_bytes { rows[start + x - stride - pixel_bytes] } else { 0 };
+        let guess: u8 = if filter == 3 { convert.truncate(u8, (u32.(left) + above) / 2) } else { paeth(
+            left,
+            above,
+            corner,
+        ) };
+        rows[start + x] = rows[start + x] +% guess;
     }
 };
 
@@ -236,6 +265,20 @@ const row_expand := fn(
     let depth := u64.(form.depth);
     let channels := u64.(form.color.channels());
     let largest := (u32.(1) << form.depth) - 1;
+    // Eight bits a channel is the common case, which needs no unpacking of samples.
+    if depth == 8 and form.color == .rgba {
+        storage.copy(target, row[0 .. target.count]);
+        return;
+    }
+    if depth == 8 and form.color == .rgb and transparency.count < 6 {
+        for x in 0 .. u64.(form.width) {
+            target[x * 4] = row[x * 3];
+            target[x * 4 + 1] = row[x * 3 + 1];
+            target[x * 4 + 2] = row[x * 3 + 2];
+            target[x * 4 + 3] = 255;
+        }
+        return;
+    }
     for x in 0 .. u64.(form.width) {
         let mut samples: u32[4] = .{};
         for channel in 0 .. channels {
@@ -302,11 +345,18 @@ const sample_byte := fn(sample: u32, largest: u32, depth: u8) -> u8 {
 
 const SYMBOLS_MAX: u64 = 288;
 const CODE_BITS_MAX: u64 = 15;
+/// The codes this long and shorter, which nearly every symbol has, are found by one look at the next bits.
+const FAST_BITS: u32 = 9;
+const FAST_SIZE: u64 = 1 << FAST_BITS;
+const FAST_MASK: u32 = (1 << FAST_BITS) - 1;
 
 /// A canonical Huffman code: how many codes each length has, and the symbols in the order of their codes.
 const Code := struct {
     counts: u16[CODE_BITS_MAX + 1] = .{};
     symbols: u16[SYMBOLS_MAX] = .{};
+    /// By the next `FAST_BITS` bits of the stream: the length of the code that begins them in the bits above the symbol,
+    /// 0 for none, a longer code or no code at all.
+    fast: u16[FAST_SIZE] = .{};
 };
 
 const Bits := struct {
@@ -336,7 +386,25 @@ requires count <= 16
     return .value(taken);
 };
 
+/// Holds up to four bytes, as many as the stream has.
+const Bits.refill := fn(bits: *mut Bits) {
+    while bits.held_count <= 24 and bits.position < bits.bytes.count limit none {
+        bits.held |= u32.(bits.bytes[bits.position]) << bits.held_count;
+        bits.position += 1;
+        bits.held_count += 8;
+    }
+};
+
 const Bits.symbol := fn(bits: *mut Bits, code: *Code) -> Result(u64, Error) {
+    bits.refill();
+    let entry := u32.(code.fast[bits.held & FAST_MASK]);
+    let found := entry >> FAST_BITS;
+    if found != 0 and found <= bits.held_count {
+        bits.held >>= found;
+        bits.held_count -= found;
+        return .value(u64.(entry & FAST_MASK));
+    }
+    // A longer code, or a stream that ends within one.
     let mut value: u32 = 0;
     let mut first: u32 = 0;
     let mut start: u32 = 0;
@@ -380,7 +448,47 @@ const Code.create := fn(lengths: Slice(*u8)) -> Result(Code, Error) {
             starts[length] += 1;
         }
     }
+    code.fast_fill(lengths);
     return .value(code);
+};
+
+/// The first code of each length, as canonical codes count up, then every short code into `fast`.
+const Code.fast_fill := fn(code: *mut Code, lengths: Slice(*u8)) {
+    let mut next: u32[CODE_BITS_MAX + 1] = .{};
+    let mut first: u32 = 0;
+    for length in 1 ..= CODE_BITS_MAX {
+        first = (first + u32.(code.counts[length - 1])) << 1;
+        next[length] = first;
+    }
+    for symbol in 0 .. lengths.count {
+        let length := u32.(lengths[symbol]);
+        if length == 0 {
+            continue;
+        }
+        let value := next[length];
+        next[length] += 1;
+        if length > FAST_BITS {
+            continue;
+        }
+        // The stream holds a code from its first bit, which is the lowest.
+        let entry := convert.truncate(u16, (length << FAST_BITS) | convert.truncate(u32, symbol));
+        let step := u64.(1) << length;
+        let mut slot := u64.(bits_reverse(value, length));
+        while slot < FAST_SIZE limit iterations FAST_SIZE {
+            code.fast[slot] = entry;
+            slot += step;
+        }
+    }
+};
+
+const bits_reverse := fn(value: u32, count: u32) -> u32 {
+    let mut reversed: u32 = 0;
+    let mut rest := value;
+    for _ in 0 .. count {
+        reversed = (reversed << 1) | (rest & 1);
+        rest >>= 1;
+    }
+    return reversed;
 };
 
 const LENGTH_BASE: u16[29] = .{
@@ -584,7 +692,8 @@ pub const inflate := fn(source: Slice(*u8), target: Slice(*mut u8)) -> Result(u6
 };
 
 const stored_copy := fn(bits: *mut Bits, target: Slice(*mut u8), start: u64) -> Result(u64, Error) {
-    // The rest of the byte is padding, and `take` never holds a whole byte more.
+    // The rest of the byte is padding, and `refill` may hold whole bytes beyond it, which are the stored bytes' own.
+    bits.position -= u64.(bits.held_count / 8);
     bits.held = 0;
     bits.held_count = 0;
     let at := bits.position;
@@ -635,7 +744,13 @@ const block_inflate := fn(bits: *mut Bits, codes: *Codes, target: Slice(*mut u8)
         if length > target.count - count {
             return .error(.malformed("the PNG holds more rows than its header says"));
         }
-        // Byte by byte, since a run longer than its distance reads what it has just written.
+        // A run that lies wholly behind what it copies is one copy; a longer one reads what it has just written, so it
+        // goes byte by byte.
+        if distance >= length {
+            storage.move(target, count - distance .. count - distance + length, count);
+            count += length;
+            continue;
+        }
         for _ in 0 .. length {
             target[count] = target[count - distance];
             count += 1;
@@ -643,12 +758,22 @@ const block_inflate := fn(bits: *mut Bits, codes: *Codes, target: Slice(*mut u8)
     }
 };
 
+/// Both sums stay under 2^32 for this many bytes, so they are reduced once for all of them.
+const ADLER_RUN: u64 = 5552;
+
 const adler32 := fn(bytes: Slice(*u8)) -> u32 {
     let mut low: u32 = 1;
     let mut high: u32 = 0;
-    for byte in bytes {
-        low = (low + *byte) % 65521;
-        high = (high + low) % 65521;
+    let mut done: u64 = 0;
+    while done < bytes.count limit iterations bytes.count + 1 {
+        let run := math.min(bytes.count - done, ADLER_RUN);
+        for byte in bytes[done .. done + run] {
+            low += *byte;
+            high += low;
+        }
+        low %= 65521;
+        high %= 65521;
+        done += run;
     }
     return (high << 16) | low;
 };

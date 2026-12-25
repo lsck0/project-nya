@@ -102,10 +102,8 @@ pub const Grid.create := fn(memory: *mut arena.Arena, lamps: Slice(*Lamp)) -> Re
 requires lamps.count <= LIGHTS_MAX
 {
     let count := convert.exact(u64, CELLS) * convert.exact(u64, CELLS);
+    // `push_slice` leaves each cell as `Cell` defaults it, which is empty.
     let cells := memory.push_slice(Cell, count)!;
-    for cell in cells {
-        *cell = .{};
-    }
     if lamps.count == 0 {
         return .{ origin = .{ 0, 0 }, cells_per_unit = 1.0, cells, lamps, left_out = 0 };
     }

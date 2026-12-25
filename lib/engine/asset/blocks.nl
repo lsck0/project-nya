@@ -3,7 +3,9 @@
 scope blocks;
 
 const convert := scope "std/convert";
+const job := scope "std/job";
 const math := scope "std/math";
+const meta := scope "std/meta";
 const storage := scope "std/memory";
 
 /// Pixels along each side of a block.
@@ -47,17 +49,44 @@ requires is_fitting(width, height)
 const Colors := f32x3[TEXELS];
 const Indices := u8[TEXELS];
 
-/// `pixels` is RGBA without gaps between its rows.
-pub const encode := fn(format: Format, pixels: Slice(*u8), width: u32, height: u32, out: Slice(*mut u8))
+/// Block rows a worker takes at once: 16 rows of a 4096 wide texture are about 16 thousand blocks.
+const ROWS_GRAIN: u64 = 16;
+
+/// `pixels` is RGBA without gaps between its rows. With `jobs` the block rows are encoded on its workers: every block
+/// has its own bytes of `out`, so the bytes come out the same as without.
+pub const encode := fn(
+    format: Format,
+    pixels: Slice(*u8),
+    width: u32,
+    height: u32,
+    out: Slice(*mut u8),
+    jobs: ?*mut job.Pool = .none,
+)
 requires is_fitting(width, height) and pixels.count == u64.(width) * height * 4
     and out.count == size_bytes(format, width, height)
 {
+    let block_rows := u64.(height / SIDE);
+    let .some(pool) := jobs else {
+        encode_rows(format, pixels, width, out, .{ index = 0, first = 0, end = block_rows });
+        return;
+    };
+    pool.for_chunks(
+        block_rows,
+        fn[format, pixels, width, out](rows) { encode_rows(format, pixels, width, out, rows); },
+        .{ grain = ROWS_GRAIN },
+    );
+};
+
+/// The blocks of the block rows `rows.first` to before `rows.end`, into their own bytes of `out`.
+const encode_rows := fn(format: Format, pixels: Slice(*u8), width: u32, out: Slice(*mut u8), rows: job.Chunk) {
     let stride := u64.(width) * 4;
-    let mut written: u64 = 0;
-    for row in 0 .. u64.(height / SIDE) {
-        for column in 0 .. u64.(width / SIDE) {
-            let mut colors: Colors = .{};
-            let mut alphas: Indices = .{};
+    let columns := u64.(width / SIDE);
+    let mut written := rows.first * columns * format.block_bytes();
+    for row in rows.first .. rows.end {
+        for column in 0 .. columns {
+            // Every texel of both is written before it is read.
+            let mut colors := meta.unwritten(Colors);
+            let mut alphas := meta.unwritten(Indices);
             for texel in 0 .. TEXELS {
                 let at := (row * 4 + texel / 4) * stride + (column * 4 + texel % 4) * 4;
                 colors[texel] = .{ f32.(pixels[at]), f32.(pixels[at + 1]), f32.(pixels[at + 2]) };

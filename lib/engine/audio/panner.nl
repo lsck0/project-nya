@@ -33,6 +33,10 @@ pub const SPEAKERS_MAX: u64 = 8;
 /// Shorter than this a vector has no direction.
 const TINY: f32 = 1e-6;
 
+/// What the gains of a sound swing across the front by, in radians off the centre of equal power, worked out while
+/// compiling.
+const SIDE_SWING: f32 = math.pi / 4 - math.atan(decibels_gain(-SIDE_LEVEL_DB));
+
 /// What two ears get of one sound.
 pub const Ears := struct {
     gain: f32x2 = .{ 1.0, 1.0 };
@@ -56,9 +60,7 @@ pub const ears := fn(angle_off: f32, behind: f32, head: Head = .{}) -> Ears {
 
     // Equal power, so the loudness holds as a sound swings across the front. The swing stops short of an ear, where the
     // two gains are the side level difference apart.
-    let side_ratio := decibels_gain(-SIDE_LEVEL_DB);
-    let swing := math.pi / 4 - math.atan(side_ratio);
-    let angle := math.pi / 4 + lateral * swing;
+    let angle := math.pi / 4 + lateral * SIDE_SWING;
 
     // Woodworth's delay round a spherical head, the same in front and behind. The far ear is the late one.
     let lateral_angle := math.asin(math.min(aside, 1.0));

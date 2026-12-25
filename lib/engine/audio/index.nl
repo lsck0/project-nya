@@ -132,6 +132,8 @@ const Held := struct {
     pcm: synth.Pcm = .{};
     /// The file, for one that is streamed.
     bytes: Slice(*u8) = .{};
+    /// The file's own frames per second, for one that is streamed: a loop's start is counted in them.
+    bytes_rate_hz: u32 = 0;
     /// Voices the mixer still reads it for.
     users: u32 = 0;
     is_removed: b8 = false;
@@ -432,6 +434,9 @@ const State := struct {
     mixing: *mut mixer.Mixer;
     streams: decode.Streams = .{};
     sounds: handle.Pool(Held);
+    /// Sounds removed whose last voice or stream has not let go yet. Only while there are any does `events_take` walk
+    /// the pool for them.
+    sounds_removed_count: u64 = 0;
     /// Music last.
     slots: Slot[mixer.TRACKS_MAX] = .{};
     outstanding: list.Fixed(Outstanding, OUTSTANDING_MAX) = .{};
@@ -659,7 +664,7 @@ pub const Audio.sound_add := fn(
     defer(.error) memory.destroy();
     let mut copied := *pcm;
     copied.values = memory.copy(pcm.values)!;
-    return state.sound_hold(memory, name, copied, .{}, site);
+    return state.sound_hold(memory, name, copied, .{}, 0, site);
 };
 
 /// Room for alignment beside the samples and the name.
@@ -672,38 +677,72 @@ pub const Loading := enum u8 {
     streamed;
 };
 
-/// Holds an encoded sound: OGG, Opus, FLAC, MP3 or WAV.
+/// Holds an encoded sound: OGG, Opus, FLAC, MP3 or WAV. A streamed one keeps its own copy of `bytes`, unless `is_static`:
+/// they are the program's own and stay as they are for the whole run.
 pub const Audio.sound_add_encoded := fn(
     audio: *mut Audio,
     name: String,
     bytes: Slice(*u8),
     loading: Loading = .whole,
+    is_static: b8 = false,
     site: meta.Location = meta.caller(),
 ) -> Result(Sound, Error) {
     let .some(state) := audio.state else {
         return .error(.is_not_running);
     };
-    let room := switch loading { case .whole { decode.WHOLE_BYTES_MAX } case .streamed { bytes.count } };
-    let capacity_bytes := room + name.count + SOUND_SPARE_BYTES;
+    return switch loading {
+        case .whole { state.sound_add_whole(name, bytes, site) }
+        case .streamed { state.sound_add_streamed(name, bytes, is_static, site) }
+    };
+};
+
+/// Decoded in an arena that goes at the end, so that the sound's own arena is as big as its samples and holds no
+/// buffer of the decoding's growth.
+const State.sound_add_whole := fn(
+    state: *mut State,
+    name: String,
+    bytes: Slice(*u8),
+    site: meta.Location,
+) -> Result(Sound, Error) {
+    let mut decoding := arena.Arena.create(
+        .{ name, capacity_bytes = decode.WHOLE_BYTES_MAX + SOUND_SPARE_BYTES },
+        site,
+    )!;
+    defer decoding.destroy();
+    let mut pcm: synth.Pcm = .{};
+    @trace("audio.decode") {
+        let decoded := decode_error(decode.whole(bytes, &mut decoding))!;
+        pcm = .{ values = decoded.values, rate_hz = decoded.rate_hz, channels = decoded.channels };
+    }
+    let capacity_bytes := pcm.values.count * 4 + name.count + SOUND_SPARE_BYTES;
     let mut memory := arena.Arena.create(.{ name, capacity_bytes }, site)!;
     defer(.error) memory.destroy();
-    let mut pcm: synth.Pcm = .{};
-    let mut kept: Slice(*u8) = .{};
-    @trace("audio.decode") {
-        switch loading {
-            case .whole {
-                let decoded := decode_error(decode.whole(bytes, &mut memory))!;
-                pcm = .{ values = decoded.values, rate_hz = decoded.rate_hz, channels = decoded.channels };
-            }
-            case .streamed {
-                // Opened once here, so that a broken file is refused now and not in the middle of a scene.
-                let mut decoder := decode_error(decode.Decoder.open(bytes))!;
-                decoder.close();
-                kept = memory.copy(bytes)!;
-            }
-        }
+    pcm.values = memory.copy(pcm.values)!;
+    return state.sound_hold(memory, name, pcm, .{}, 0, site);
+};
+
+const State.sound_add_streamed := fn(
+    state: *mut State,
+    name: String,
+    bytes: Slice(*u8),
+    is_static: b8,
+    site: meta.Location,
+) -> Result(Sound, Error) {
+    // Opened once here, so that a broken file is refused now and not in the middle of a scene. Its rate is what a
+    // loop's start is counted in, so `source_open` does not open the file for it at every play.
+    let mut decoder := decode_error(decode.Decoder.open(bytes))!;
+    decoder.close();
+    let copied_bytes := if is_static { 0 } else { bytes.count };
+    let mut memory := arena.Arena.create(
+        .{ name, capacity_bytes = copied_bytes + name.count + SOUND_SPARE_BYTES },
+        site,
+    )!;
+    defer(.error) memory.destroy();
+    let mut kept: Slice(*u8) = bytes;
+    if not is_static {
+        kept = memory.copy(bytes)!;
     }
-    return state.sound_hold(memory, name, pcm, kept, site);
+    return state.sound_hold(memory, name, .{}, kept, decoder.rate_hz, site);
 };
 
 /// Frees `memory` once no voice reads samples in it, at the latest with `stop`. The voices that do fade out. For samples
@@ -767,6 +806,7 @@ const State.sound_hold := fn(
     name: String,
     pcm: synth.Pcm,
     bytes: Slice(*u8),
+    bytes_rate_hz: u32,
     site: meta.Location,
 ) -> Result(Sound, Error) {
     let mut own := memory;
@@ -774,7 +814,7 @@ const State.sound_hold := fn(
     let kept := text.from_utf8(words).or("");
     let object := context.live.open(&SOUND, name, site);
     context.live.set(object, SOUND_BYTES, pcm.values.count * 4 + bytes.count);
-    let held: Held = .{ memory = own, name = kept, pcm, bytes, object };
+    let held: Held = .{ memory = own, name = kept, pcm, bytes, bytes_rate_hz, object };
     return switch state.sounds.insert(held, site) {
         case .value(sound) { .value(sound) }
         case .error(_) {
@@ -793,7 +833,11 @@ pub const Audio.sound_remove := fn(audio: *mut Audio, sound: Sound) {
         return;
     }
     let held := state.sounds.get(sound);
+    if held.is_removed {
+        return;
+    }
     held.is_removed = true;
+    state.sounds_removed_count += 1;
     context.live.state_set(held.object, SOUND_REMOVED);
     state.sound_free(sound);
 };
@@ -807,6 +851,7 @@ const State.sound_free := fn(state: *mut State, sound: Sound) {
     context.live.close(held.object);
     let mut memory := held.memory;
     state.sounds.free(sound);
+    state.sounds_removed_count -= 1;
     memory.destroy();
 };
 
@@ -815,6 +860,9 @@ pub const Clip := struct {
     sound: ?Sound = .none;
     pcm: synth.Pcm = .{};
     bytes: Slice(*u8) = .{};
+    /// Whether `bytes` are the program's own, which stay: an embedded file. Else they lie in the loader's staging and
+    /// the sound takes its own copy, in `upload`.
+    is_static: b8 = false;
     name: String = "";
 };
 
@@ -849,7 +897,8 @@ pub const Clip.decode := fn(
     _: ?*Clip.Facts,
 ) -> Result(Clip, asset.Failure) {
     if options.loading is .streamed {
-        return .value(.{ bytes = loading.memory.copy(loading.bytes)!, name = loading.path });
+        // Not copied here: `upload` makes the one copy, from the staging that is still there, unless the bytes stay.
+        return .value(.{ bytes = loading.bytes, is_static = loading.is_static, name = loading.path });
     }
     return switch decode.whole(loading.bytes, loading.staging) {
         case .value(whole) {
@@ -867,11 +916,14 @@ pub const Clip.decode := fn(
 
 /// Hands the samples to the mixer. A program without sound has the clip and never hears it.
 pub const Clip.upload := fn(clip: *mut Clip, _: *mut asset.Uploads) -> Result(void, asset.Failure) {
+    // The bytes lie in the loader's staging, which goes after this, so the clip lets go of them whatever happens.
+    let bytes := clip.bytes;
+    clip.bytes = .{};
     if not context.audio.is_running() {
         return;
     }
-    let added := if clip.bytes.count > 0 {
-        context.audio.sound_add_encoded(clip.name, clip.bytes, .streamed)
+    let added := if bytes.count > 0 {
+        context.audio.sound_add_encoded(clip.name, bytes, .streamed, clip.is_static)
     } else {
         context.audio.sound_add(clip.name, &clip.pcm)
     };
@@ -1166,13 +1218,8 @@ const State.source_open := fn(
         playable.source = .{ values = held.pcm.values, channels = held.pcm.channels, rate_hz = held.pcm.rate_hz };
         return;
     }
-    // A loop's start is in the file's own frames, whose rate the decoder tells.
-    let mut decoder := switch decode.Decoder.open(held.bytes) {
-        case .value(opened) { opened }
-        case .error(failure) { return .error(malformed_of(f"{failure:?}")); }
-    };
-    let loop_frame := if is_loop { .some(frames_in(decoder.rate_hz, options.loop_start)) } else { .none };
-    decoder.close();
+    // A loop's start is in the file's own frames, whose rate `sound_add_streamed` found when it opened the file.
+    let loop_frame := if is_loop { .some(frames_in(held.bytes_rate_hz, options.loop_start)) } else { .none };
     switch state.streams.open(held.bytes, .{ name = held.name, loop_frame }) {
         case .value(opened) {
             playable.stream = .some(opened.index);
@@ -1753,6 +1800,8 @@ requires math.is_finite(seconds) and seconds >= 0.0
 
 /// Lets go of everything the mixer no longer reads.
 const State.events_take := fn(state: *mut State) {
+    // What the mixer lets go of is all that frees an arena a voice read, so they are looked at only after an event.
+    let mut has_let_go := false;
     for _ in 0 .. mixer.COMMANDS_MAX {
         let .some(happened) := state.mixing.events.pop() else {
             break;
@@ -1762,6 +1811,7 @@ const State.events_take := fn(state: *mut State) {
             if started.track != happened.track or started.generation != happened.generation {
                 continue;
             }
+            has_let_go = true;
             _ = state.outstanding.remove_swap(index);
             // Before the sound goes, which takes its name along. The track may play another by now.
             if happened.ending is .not_finite {
@@ -1783,16 +1833,21 @@ const State.events_take := fn(state: *mut State) {
             context.live.close(slot.object);
         }
     }
-    // A stream closes on its own thread, after the last voice has let go of the sound.
-    for (sound, held) in state.sounds.walk() {
-        if held.is_removed {
-            state.sound_free(sound);
+    // A stream closes on its own thread, after the last voice has let go of the sound, so a removed sound is looked at
+    // for as long as there is one.
+    if state.sounds_removed_count > 0 {
+        for (sound, held) in state.sounds.walk() {
+            if held.is_removed {
+                state.sound_free(sound);
+            }
         }
     }
-    for (waiting, memory) in state.releases.walk() {
-        if not state.is_read(memory) {
-            memory.destroy();
-            state.releases.free(waiting);
+    if has_let_go and state.releases.count > 0 {
+        for (waiting, memory) in state.releases.walk() {
+            if not state.is_read(memory) {
+                memory.destroy();
+                state.releases.free(waiting);
+            }
         }
     }
 };
@@ -2098,6 +2153,7 @@ requires pcm.values.count <= 1000000000
     let mut out: u8[] = .create(memory);
     let bytes := convert.exact(u32, pcm.values.count * 4);
     let frame_bytes := pcm.channels * 4;
+    out.reserve(44 + u64.(bytes))!;
     out.append("RIFF".bytes())!;
     little_add(&mut out, 36 + bytes, 4)!;
     out.append("WAVEfmt ".bytes())!;
@@ -2111,10 +2167,18 @@ requires pcm.values.count <= 1000000000
     little_add(&mut out, 32, 2)!;
     out.append("data".bytes())!;
     little_add(&mut out, bytes, 4)!;
-    for value in pcm.values {
-        little_add(&mut out, convert.bits(*value), 4)!;
-    }
+    // Every target is little-endian, R-012, so the samples' own bytes are the file's.
+    out.append(samples_bytes(pcm.values))!;
     return .value(out.items);
+};
+
+/// The bytes of a run of samples.
+const samples_bytes := fn(values: Slice(*f32)) -> Slice(*u8) {
+    if values.count == 0 {
+        return .{};
+    }
+    let first := meta.bytes(&values[0]);
+    return .{ start = first.start, count = first.count * values.count };
 };
 
 const little_add := fn(out: *mut u8[], word: u32, count: u32) -> Result(void, arena.OutOfMemory) {

@@ -22,6 +22,7 @@ const meta := scope "std/meta";
 const panner := scope "engine/audio/panner";
 const propagation := scope "engine/audio/propagation";
 const realtime := scope "engine/audio/realtime";
+const storage := scope "std/memory";
 
 /// 2.7 ms at 48 kHz.
 pub const BLOCK_FRAMES: u64 = 128;
@@ -207,6 +208,9 @@ pub const peak_take := fn(peak: *atomic.Atomic(u32)) -> f32 {
 const TAPS: u64 = 16;
 const PHASES: u64 = 128;
 
+/// Frames of a source that lie before the one a track stands on in what a block reads.
+const TAPS_BEFORE: u64 = TAPS / 2 - 1;
+
 /// A windowed sinc, computed while compiling.
 const KERNEL: f32[(PHASES + 1) * TAPS] = kernel_make();
 
@@ -315,6 +319,10 @@ const Track := struct {
     /// Set while it fades to its end, and what that end is.
     stopping: ?Ending = .none;
     matrix: Matrix = .{};
+    /// What `matrix` eases to over the next block, set where the placement is.
+    matrix_goal: Matrix = .{};
+    /// Whether `matrix` is short of `matrix_goal`. Once it is there, every block mixes with the one `matrix`.
+    is_matrix_moving: b8 = false;
     ears: panner.EarsState = .{};
     filter: Filter = .{};
 };
@@ -345,6 +353,8 @@ pub const Mixer := struct {
     chains: effects.Chain[BUSES];
     bus_gains: f32[BUSES] = .{ 1.0, 1.0, 1.0, 1.0 };
     bus_gain_goals: f32[BUSES] = .{ 1.0, 1.0, 1.0, 1.0 };
+    /// Whether a track added to the bus in this block. One that nothing was added to and no effect rings on is silent.
+    is_bus_filled: b8[BUSES] = .{};
     buses: f32[BLOCK_FRAMES * CHANNELS_MAX][BUSES] = .{};
     /// The part of a source one block reads, straightened out.
     reach: f32[REACH_FRAMES * CHANNELS_MAX] = .{};
@@ -441,12 +451,9 @@ const Mixer.out_fill := fn(mixer: *mut Mixer, out: Slice(*mut f32)) {
             mixer.block_render();
             mixer.held = block_values;
         }
-        let master := &mixer.buses[MASTER];
         let start := block_values - mixer.held;
         let count := math.min(mixer.held, out.count - filled);
-        for index in 0 .. count {
-            out[filled + index] = master[start + index];
-        }
+        storage.copy(out[filled .. filled + count], mixer.buses[MASTER][start .. start + count]);
         filled += count;
         mixer.held -= count;
     }
@@ -456,20 +463,23 @@ const Mixer.block_render := fn(mixer: *mut Mixer) {
     for bus in mixer.buses[..] {
         *bus = .{};
     }
+    mixer.is_bus_filled = .{};
     // A queue's length at the most, so a game that keeps pushing cannot hold the block up.
     for _ in 0 .. SETTINGS_MAX {
-        let .some(change) := mixer.settings.pop() else {
+        let .some(change) := mixer.settings.peek() else {
             break;
         };
         let bus := meta.enum_value(change.bus);
         mixer.bus_gain_goals[bus] = change.gain;
         mixer.chains[bus].settings_take(&change.settings);
+        mixer.settings.consume();
     }
     for _ in 0 .. COMMANDS_MAX {
-        let .some(command) := mixer.commands.pop() else {
+        let .some(command) := mixer.commands.peek() else {
             break;
         };
-        mixer.command_run(&command);
+        mixer.command_run(command);
+        mixer.commands.consume();
     }
     let mut playing: u32 = 0;
     for index in 0 .. TRACKS_MAX {
@@ -485,21 +495,31 @@ const Mixer.block_render := fn(mixer: *mut Mixer) {
     for index in 0 .. BUSES {
         // The master is the last of them, so by its turn it holds the others.
         let samples := mixer.buses[index][0 .. values];
-        if mixer.chains[index].is_active() {
+        let is_ringing := mixer.chains[index].is_active();
+        let gain_goal := mixer.bus_gain_goals[index];
+        if not mixer.is_bus_filled[index] and not is_ringing {
+            // Silence scaled, measured and added is silence.
+            mixer.bus_gains[index] = gain_goal;
+            continue;
+        }
+        if is_ringing {
             mixer.chains[index].render(samples, mixer.channels);
         }
-        let gain_goal := mixer.bus_gain_goals[index];
         let gain_step := (gain_goal - mixer.bus_gains[index]) / convert.exact(f32, BLOCK_FRAMES);
         let mut gain := mixer.bus_gains[index];
         let mut peak: f32 = 0.0;
-        for position in 0 .. values {
-            if position % mixer.channels == 0 {
-                gain += gain_step;
-            }
-            samples[position] *= gain;
-            peak = math.max(peak, math.abs(samples[position]));
-            if index != MASTER {
-                mixer.buses[MASTER][position] += samples[position];
+        if index != MASTER {
+            mixer.is_bus_filled[MASTER] = true;
+        }
+        for frame in 0 .. BLOCK_FRAMES {
+            gain += gain_step;
+            for channel in 0 .. mixer.channels {
+                let position := frame * mixer.channels + channel;
+                samples[position] *= gain;
+                peak = math.max(peak, math.abs(samples[position]));
+                if index != MASTER {
+                    mixer.buses[MASTER][position] += samples[position];
+                }
             }
         }
         mixer.bus_gains[index] = gain_goal;
@@ -523,14 +543,26 @@ const Mixer.command_run := fn(mixer: *mut Mixer, command: *Command) {
             }
             *track = track_create(&start);
             track.matrix = matrix_of(&start.control.placement, start.source.channels, mixer.channels);
+            track.matrix_goal = track.matrix;
         }
         case .control(change) {
             let track := &mut mixer.tracks[change.track];
             if track.is_playing and track.generation == change.generation {
                 track.control = change.control;
+                track.aim(mixer.channels);
             }
         }
     }
+};
+
+/// Sets what the track's matrix eases to over the next block, from the placement it has now. A point heard through two
+/// ears has no matrix: it goes through the ears' own filters.
+const Track.aim := fn(track: *mut Track, channels: u32) {
+    if track.control.placement is .ears(_) and channels == 2 {
+        return;
+    }
+    track.matrix_goal = matrix_of(&track.control.placement, track.source.channels, channels);
+    track.is_matrix_moving = true;
 };
 
 /// Every block, after the starts, so a stop is found however long its start has waited.
@@ -657,6 +689,7 @@ const Mixer.track_render := fn(mixer: *mut Mixer, index: u32) {
     for position in 0 .. samples.count {
         bus[position] += samples[position];
     }
+    mixer.is_bus_filled[meta.enum_value(track.bus)] = true;
     mixer.meters.positions[index].store(track.frame, .relaxed);
 
     if let .some(ending) := track.stopping and track.fade <= 0.0 {
@@ -683,7 +716,20 @@ const Mixer.track_place := fn(mixer: *mut Mixer, track: *mut Track) -> Slice(*mu
         track.ears.render(&ears, convert.round_nearest(f32, mixer.rate_hz), mixer.middle[..], out);
         return out;
     }
-    let goal := matrix_of(&track.control.placement, from, to);
+    if not track.is_matrix_moving {
+        // Where the placement has stood for a block, each loudspeaker gets the same of each channel throughout.
+        for frame in 0 .. BLOCK_FRAMES {
+            for speaker in 0 .. to {
+                let mut sum: f32 = 0.0;
+                for channel in 0 .. from {
+                    sum += mixer.drawn[frame * from + channel] * track.matrix[speaker * panner.SPEAKERS_MAX + channel];
+                }
+                out[frame * to + speaker] = sum;
+            }
+        }
+        return out;
+    }
+    let goal := track.matrix_goal;
     let mut steps: Matrix = .{};
     for index in 0 .. goal.count {
         steps[index] = (goal[index] - track.matrix[index]) / convert.exact(f32, BLOCK_FRAMES);
@@ -700,6 +746,7 @@ const Mixer.track_place := fn(mixer: *mut Mixer, track: *mut Track) -> Slice(*mu
         }
     }
     track.matrix = goal;
+    track.is_matrix_moving = false;
     return out;
 };
 
@@ -712,16 +759,17 @@ const Mixer.track_draw := fn(mixer: *mut Mixer, track: *mut Track) -> b8 {
     let step_fixed := convert.round_nearest(u64, step * convert.exact(f64, FRACTION_ONE));
     let last := track.fraction + step_fixed * (BLOCK_FRAMES - 1);
     let count := (last >> 32) + TAPS;
-    if not mixer.reach_fill(track, count) {
+    if not mixer.stream_is_ready(track, count) {
         return false;
     }
 
     if step_fixed == FRACTION_ONE and track.fraction == 0 {
-        // Sample for sample, so that a sound at the device's own rate comes through exactly.
-        for index in 0 .. BLOCK_FRAMES * from {
-            mixer.drawn[index] = mixer.reach[(TAPS / 2 - 1) * from + index];
-        }
+        // Sample for sample, so that a sound at the device's own rate comes through exactly. It is read into `drawn`
+        // at once, with no `reach` between.
+        track.frames_gather(TAPS_BEFORE, BLOCK_FRAMES, mixer.drawn[..]);
     } else {
+        track.frames_gather(0, count, mixer.reach[..]);
+        let mut weights: f32[TAPS] = .{};
         let mut at := track.fraction;
         for frame in 0 .. BLOCK_FRAMES {
             let first := at >> 32;
@@ -730,11 +778,14 @@ const Mixer.track_draw := fn(mixer: *mut Mixer, track: *mut Track) -> b8 {
             let between := place - convert.exact(f32, phase);
             let near := KERNEL[phase * TAPS .. (phase + 1) * TAPS];
             let far := KERNEL[(phase + 1) * TAPS .. (phase + 2) * TAPS];
+            // The same for every channel, so they are worked out once.
+            for tap in 0 .. TAPS {
+                weights[tap] = near[tap] + (far[tap] - near[tap]) * between;
+            }
             for channel in 0 .. from {
                 let mut sum: f32 = 0.0;
                 for tap in 0 .. TAPS {
-                    let weight := near[tap] + (far[tap] - near[tap]) * between;
-                    sum += mixer.reach[(first + tap) * from + channel] * weight;
+                    sum += mixer.reach[(first + tap) * from + channel] * weights[tap];
                 }
                 mixer.drawn[frame * from + channel] = sum;
             }
@@ -754,36 +805,90 @@ const Mixer.track_draw := fn(mixer: *mut Mixer, track: *mut Track) -> b8 {
     return true;
 };
 
-/// Copies the `count` frames around the track's place into `reach`, a loop's seam closed and silence past an end.
-const Mixer.reach_fill := fn(mixer: *mut Mixer, track: *mut Track, count: u64) -> b8 {
-    let from := track.source.channels;
-    let before := TAPS / 2 - 1;
-    if let .some(stream) := track.source.stream {
-        track.length = stream.end.load(.acquire);
-        let written := stream.written.load(.acquire);
-        let needed := math.min(track.frame + count - before, track.length);
-        if written < needed {
-            if track.has_begun {
-                _ = mixer.meters.underruns.add(1, .relaxed);
-            }
-            return false;
+/// Whether a stream holds what the `count` frames around the track's place need. A source that is no stream always
+/// does. A stream short of it plays nothing, and counts an underrun once it has begun.
+const Mixer.stream_is_ready := fn(mixer: *mut Mixer, track: *mut Track, count: u64) -> b8 {
+    let .some(stream) := track.source.stream else {
+        return true;
+    };
+    track.length = stream.end.load(.acquire);
+    let written := stream.written.load(.acquire);
+    let needed := math.min(track.frame + count - TAPS_BEFORE, track.length);
+    if written < needed {
+        if track.has_begun {
+            _ = mixer.meters.underruns.add(1, .relaxed);
         }
-        track.has_begun = true;
+        return false;
     }
-    for index in 0 .. count {
-        let at := track.frame + index;
-        let found := if at < before { .none } else { track.frame_at(at - before) };
-        // Before the first frame lies silence, or the end of a loop that has come round.
-        let wrapped := if at < before and track.has_looped { track.frame_before(before - at) } else { found };
-        for channel in 0 .. from {
-            mixer.reach[index * from + channel] = if let .some(frame) := wrapped {
-                track.source.value(frame, channel)
-            } else {
-                0.0
-            };
-        }
-    }
+    track.has_begun = true;
     return true;
+};
+
+/// Copies `count` frames into `target`, from the one `first` frames on from the track's place, as they sound: a loop's
+/// seam closed and silence past an end. What the source holds as it is goes in one copy per run, and only the seam and
+/// the ends are read frame by frame.
+const Track.frames_gather := fn(track: *Track, first: u64, count: u64, target: Slice(*mut f32)) {
+    let channels := track.source.channels;
+    let mut done: u64 = 0;
+    while done < count limit iterations count {
+        let at := track.frame + first + done;
+        let plain := track.frames_plain(at, count - done);
+        if plain == 0 {
+            track.frame_gather(at, target[done * channels .. (done + 1) * channels]);
+            done += 1;
+            continue;
+        }
+        track.frames_copy(at - TAPS_BEFORE, plain, target[done * channels .. (done + plain) * channels]);
+        done += plain;
+    }
+};
+
+/// How many frames from `at` the source holds as they sound, at most `frames_max`; none where `at` is before the first
+/// frame, at a loop's seam or at an end.
+const Track.frames_plain := fn(track: *Track, at: u64, frames_max: u64) -> u64 {
+    if at < TAPS_BEFORE {
+        return 0;
+    }
+    let frame := at - TAPS_BEFORE;
+    if frame >= track.length {
+        return 0;
+    }
+    // Behind a loop's start lies its end, once it has been round.
+    if let .some(start) := track.loop_frame {
+        if track.has_looped and frame < start {
+            return 0;
+        }
+    }
+    return math.min(frames_max, track.length - frame);
+};
+
+/// The one frame that sounds at `at`, in `target`.
+const Track.frame_gather := fn(track: *Track, at: u64, target: Slice(*mut f32)) {
+    let found := if at < TAPS_BEFORE { .none } else { track.frame_at(at - TAPS_BEFORE) };
+    // Before the first frame lies silence, or the end of a loop that has come round.
+    let wrapped := if at < TAPS_BEFORE and track.has_looped { track.frame_before(TAPS_BEFORE - at) } else { found };
+    for channel in 0 .. track.source.channels {
+        target[channel] = if let .some(frame) := wrapped {
+            track.source.value(frame, channel)
+        } else {
+            0.0
+        };
+    }
+};
+
+/// Copies `frames` frames of the source from `frame` on, a stream's in as many runs as its ring wraps.
+const Track.frames_copy := fn(track: *Track, frame: u64, frames: u64, target: Slice(*mut f32)) {
+    let channels := track.source.channels;
+    let .some(stream) := track.source.stream else {
+        storage.copy(target, track.source.values[frame * channels .. (frame + frames) * channels]);
+        return;
+    };
+    let mut done: u64 = 0;
+    while done < frames limit iterations frames {
+        let run := stream.run(frame + done, frames - done);
+        storage.copy(target[done * channels .. done * channels + run.count], run);
+        done += run.count / channels;
+    }
 };
 
 /// The source's frame that sounds at `at`, `.none` past its end.

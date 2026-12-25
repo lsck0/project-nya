@@ -8,6 +8,7 @@ const blocks := scope "engine/asset/blocks";
 const .{ Color, WHITE } := scope "std/color";
 const convert := scope "std/convert";
 const gpu := scope "engine/gpu";
+const job := scope "std/job";
 const log := scope "std/log";
 const math := scope "std/math";
 const meta := scope "std/meta";
@@ -365,6 +366,7 @@ pub const prepare := fn(
     options: *TextureOptions,
     has_blocks: b8,
     memory: *mut arena.Arena,
+    jobs: ?*mut job.Pool = .none,
 ) -> Result(Prepared, arena.OutOfMemory) {
     let width := decoded.size.x;
     let height := decoded.size.y;
@@ -378,7 +380,7 @@ pub const prepare := fn(
         return .value(.{ pixels = decoded.pixels, format });
     };
     let packed := memory.push_uninitialized(u8, blocks.size_bytes(kind, width, height))!;
-    blocks.encode(kind, decoded.pixels, width, height, packed);
+    blocks.encode(kind, decoded.pixels, width, height, packed, jobs);
     return .value(.{ pixels = packed, format });
 };
 
@@ -386,12 +388,29 @@ pub const premultiply := fn(pixels: Slice(*mut u8))
 requires pixels.count % 4 == 0
 {
     for pixel in 0 .. pixels.count / 4 {
-        let alpha := u32.(pixels[pixel * 4 + 3]);
-        for channel in u64.(0) .. 3 {
-            let at := pixel * 4 + channel;
-            pixels[at] = convert.truncate(u8, (pixels[at] * alpha + 127) / 255);
+        let at := pixel * 4;
+        let alpha := u32.(pixels[at + 3]);
+        // Opaque colour stays as it is, which most of a texture is.
+        if alpha == 255 {
+            continue;
         }
+        if alpha == 0 {
+            pixels[at] = 0;
+            pixels[at + 1] = 0;
+            pixels[at + 2] = 0;
+            continue;
+        }
+        pixels[at] = channel_scale(pixels[at], alpha);
+        pixels[at + 1] = channel_scale(pixels[at + 1], alpha);
+        pixels[at + 2] = channel_scale(pixels[at + 2], alpha);
     }
+};
+
+/// `channel * alpha / 255` rounded to nearest, without a division: exact for every channel and alpha of a byte, which
+/// `(channel * alpha + 127) / 255` also is.
+const channel_scale := fn(channel: u8, alpha: u32) -> u8 {
+    let scaled := u32.(channel) * alpha + 128;
+    return convert.truncate(u8, (scaled + (scaled >> 8)) >> 8);
 };
 
 const block_format := fn(format: Compression) -> ?blocks.Format {
@@ -434,10 +453,31 @@ pub const decode := fn(
         return .error(refused(loading));
     };
     defer sdl.SDL_DestroySurface(surface);
+    return surface_pack(loading, surface, wanted);
+};
+
+/// The surface's pixels as RGBA, its rows without gaps, in `loading.staging`. SDL_image gives RGBA32 for the PNG and QOI
+/// that most textures are, so those rows are read as they are; another form is converted by SDL first.
+const surface_pack := fn(
+    loading: *mut asset.Loading,
+    surface: *mut sdl.SDL_Surface,
+    wanted: u32x2,
+) -> Result(Decoded, asset.Failure) {
+    if surface.format == sdl.SDL_PIXELFORMAT_RGBA32 {
+        return surface_rows_copy(loading, surface, wanted);
+    }
     let .some(plain) := sdl.SDL_ConvertSurface(surface, sdl.SDL_PIXELFORMAT_RGBA32) else {
         return .error(refused(loading));
     };
     defer sdl.SDL_DestroySurface(plain);
+    return surface_rows_copy(loading, plain, wanted);
+};
+
+const surface_rows_copy := fn(
+    loading: *mut asset.Loading,
+    plain: *mut sdl.SDL_Surface,
+    wanted: u32x2,
+) -> Result(Decoded, asset.Failure) {
     let .some(first) := plain.pixels else {
         return .error(loading.malformed("the image has no pixels"));
     };
@@ -517,7 +557,7 @@ pub const read := fn(
     options: *TextureOptions,
 ) -> Result(Texture, asset.Failure) {
     let mut decoded := decode(loading, content, options)!;
-    let prepared := prepare(&mut decoded, options, loading.has_blocks, loading.staging)!;
+    let prepared := prepare(&mut decoded, options, loading.has_blocks, loading.staging, loading.jobs)!;
     if prepared.format != options.compression {
         log.info(
             "an image stays uncompressed",

@@ -230,9 +230,14 @@ const flash_calmed := fn(canvas: *mut Canvas, coverage: f32) -> f32 {
 const BlurUniform := struct {
     /// From one tap to the next, in the picture's width and height.
     step: f32x2;
+    /// How many samples each tap is spread over, 1 to `BLUR_PARTS_MAX`.
+    parts: f32;
 };
 
-/// Nine taps along one direction, each of four samples, so that a wide one shows no stripes.
+/// Samples a tap is spread over where the taps stand far apart, which is what a bilinear sample covers of the source.
+const BLUR_PARTS_MAX: u32 = 4;
+
+/// Nine taps along one direction, each of up to four samples, so that a wide one shows no stripes.
 @shader(.fragment)
 const blur_fragment := fn(
     input: gpu.FullscreenVarying,
@@ -250,17 +255,29 @@ const blur_fragment := fn(
         0.0540540541,
         0.0162162162,
     };
+    let parts := blur.parts;
     let mut sum: f32x4 = .{ 0.0, 0.0, 0.0, 0.0 };
     for tap in 0 .. 9 {
-        for part in 0 .. 4 {
-            let offset := convert.round_nearest(f32, tap) - 4.0 + (convert.round_nearest(f32, part) - 1.5) * 0.25;
-            sum += picture.sample_level(input.uv + blur.step * offset, 0.0) * (weights[tap] * 0.25);
+        for part in 0 .. BLUR_PARTS_MAX {
+            let part_number := convert.round_nearest(f32, part);
+            if part_number >= parts {
+                break;
+            }
+            let offset := convert.round_nearest(f32, tap) - 4.0 + (part_number + 0.5) / parts - 0.5;
+            sum += picture.sample_level(input.uv + blur.step * offset, 0.0) * (weights[tap] / parts);
         }
     }
     return .{ color = sum };
 };
 
 const BLUR := gpu.shaders(gpu.fullscreen_vertex, blur_fragment);
+
+/// The pixels around a blurred area that the two passes shade beyond it, so that a sample of the blurred picture at the
+/// area's edge finds shaded pixels on both sides.
+const BACKDROP_MARGIN: f32 = 4.0;
+
+/// How far the nine taps reach from a pixel, in the taps' steps.
+const BLUR_REACH: f32 = 4.375;
 
 /// Shows everything drawn before it out of focus in `area`, which is in the target's pixels: frosted glass behind a
 /// panel. `radius` is in pixels. The screen's picture is there from the second frame on that asks for it.
@@ -281,7 +298,7 @@ pub const backdrop_blur := fn(view: *mut window.Window, area: Rect, radius: f32,
         canvas.drop("backdrop_blur", .screen_unread, site);
         return;
     };
-    let blurred := switch backdrop_make(canvas, sharp, radius, site) {
+    let blurred := switch backdrop_make(canvas, sharp, area, radius, site) {
         case .value(texture) { texture }
         case .error(reason) {
             canvas.drop("backdrop_blur", reason, site);
@@ -307,10 +324,40 @@ pub const backdrop_blur := fn(view: *mut window.Window, area: Rect, radius: f32,
     _ = canvas.state_set(before);
 };
 
-/// `sharp` itself is no answer where the blur fails: it is the picture that is drawn into.
+/// `area` grown by `across` to the left and right and by `down` above and below.
+const backdrop_grown := fn(area: Rect, across: f32, down: f32) -> Rect {
+    return .{
+        x = area.x - across,
+        y = area.y - down,
+        width = area.width + across * 2.0,
+        height = area.height + down * 2.0,
+    };
+};
+
+/// Every pixel of the half-size textures that `box`, in the target's pixels, touches.
+const backdrop_pixels := fn(box: Rect) -> gpu.Rect {
+    let left := math.floor(box.x / 2.0);
+    let top := math.floor(box.y / 2.0);
+    return .{
+        x = convert.saturate(s32, left),
+        y = convert.saturate(s32, top),
+        width = convert.saturate(s32, math.ceil((box.x + box.width) / 2.0) - left),
+        height = convert.saturate(s32, math.ceil((box.y + box.height) / 2.0) - top),
+    };
+};
+
+/// The samples each tap is spread over where the taps stand `step` source pixels apart: enough that no gap between
+/// samples is wider than the two pixels a bilinear sample covers.
+const blur_parts := fn(step: f32) -> f32 {
+    return math.min(math.max(math.ceil(step / 2.0), 1.0), convert.round_nearest(f32, BLUR_PARTS_MAX));
+};
+
+/// `sharp` blurred, of which only `area` and what its blur reads is made. `sharp` itself is no answer where the blur
+/// fails: it is the picture that is drawn into.
 const backdrop_make := fn(
     canvas: *mut Canvas,
     sharp: gpu.Texture,
+    area: Rect,
     radius: f32,
     site: meta.Location,
 ) -> Result(gpu.Texture, canvases.Drop) {
@@ -348,14 +395,30 @@ const backdrop_make := fn(
     let targets: gpu.Texture[2] = .{ across, down };
     // The two passes make a wide bell out of a narrow one, whose taps stand this far apart.
     let step := radius / math.sqrt(2.0);
+    // The second pass reads the first's picture this far above and below each pixel of the area.
+    let reach := math.ceil(step * BLUR_REACH) + BACKDROP_MARGIN;
+    let areas: Rect[2] = .{
+        backdrop_grown(area, BACKDROP_MARGIN, reach + BACKDROP_MARGIN),
+        backdrop_grown(area, BACKDROP_MARGIN, BACKDROP_MARGIN),
+    };
+    // The second pass reads the first's half-size picture.
+    let parts: f32[2] = .{ blur_parts(step), blur_parts(step / 2.0) };
     for pass in 0 .. 2 {
         let uniform: BlurUniform = .{
             step = if pass == 0 { .{ step / whole.x, 0.0 } } else { .{ 0.0, step / whole.y } },
+            parts = parts[pass],
         };
         let given := gpu.uniform_of(BLUR, .fragment, 0, &uniform);
         let source: gpu.Binding = .{ texture = sources[pass], sampler = .some(.{}) };
         frame.target_set(.some(&gpu.target_of(targets[pass])), .some(.{ 0.0, 0.0, 0.0, 0.0 }));
-        let .value(outcome) := frame.fullscreen(pipeline, slice.of_one(&source), slice.of_one(&given), site) else {
+        let scissor := backdrop_pixels(areas[pass]);
+        let .value(outcome) := frame.fullscreen_within(
+            pipeline,
+            slice.of_one(&source),
+            slice.of_one(&given),
+            .some(scissor),
+            site,
+        ) else {
             return .error(.out_of_memory);
         };
         if not outcome.is_drawn() {

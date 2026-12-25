@@ -49,6 +49,19 @@ pub const PLUCK_HARMONICS_MAX: u32 = 16;
 const SEMITONES_PER_OCTAVE: f32 = 12.0;
 const SECONDS_PER_MINUTE: f32 = 60.0;
 
+/// A glide that has fallen this far is at its end: no pitch or cutoff of a sound can tell it from there.
+const GLIDE_SETTLED: f32 = 1.0e-10;
+
+/// A bend whose remaining distance is under this share of a pluck's pitch adds nothing to it in `f32`.
+const BEND_SETTLED: f32 = 1.0e-8;
+
+/// Frames a pluck turns its sine and cosine by a rotation before it takes them from the angle again, so that what the
+/// rotation drifts by stays far under what anyone hears.
+const PLUCK_RESEED_FRAMES: u64 = 256;
+
+/// A pluck's harmonic that is quieter than this share of the pluck's whole is no longer worked out.
+const HARMONIC_FLOOR: f32 = 1.0e-5;
+
 /// The drone's partial, a fifth above it.
 const DRONE_FIFTH_RATIO: f32 = 1.5;
 
@@ -414,7 +427,7 @@ pub const Patch.render := fn(
 ) -> Result(Pcm, Error) {
     patch.check(master, path)!;
     let frames := patch.frames(master);
-    let samples := memory.push_slice(f32, frames)!;
+    let samples := patch.samples_push(memory, frames)!;
     switch *patch {
         case .sound(sound) { sound_render(master, &sound, generator, samples); }
         case .bed(bed) {
@@ -422,7 +435,7 @@ pub const Patch.render := fn(
             let mark := scratch.scope_begin();
             defer scratch.scope_end(mark);
             let overrun := frames_in(master.sample_rate_hz, bed.crossfade_s);
-            bed_render(master, &bed, generator, scratch.push_slice(f32, frames + overrun)!, samples);
+            bed_render(master, &bed, generator, scratch.push_uninitialized(f32, frames + overrun)!, samples);
         }
         case .music(music) {
             let mut own := random.create(.{ seed = music.seed, name = "music" });
@@ -430,6 +443,19 @@ pub const Patch.render := fn(
         }
     }
     return .value(.{ values = samples, rate_hz = master.sample_rate_hz, is_loop = not (patch is .sound(_)) });
+};
+
+/// Room for the samples of `patch`. A bed is written whole, so its room is left as it is; a sound and music are added
+/// into, so theirs starts at zero.
+const Patch.samples_push := fn(
+    patch: *Patch,
+    memory: *mut arena.Arena,
+    frames: u64,
+) -> Result(Slice(*mut f32), arena.OutOfMemory) {
+    if patch is .bed(_) {
+        return memory.push_uninitialized(f32, frames);
+    }
+    return memory.push_slice(f32, frames);
 };
 
 /// Exactly how many samples `render` gives.
@@ -737,6 +763,16 @@ const sound_render := fn(master: *Master, sound: *Sound, generator: *mut random.
     let rate_hz := master.sample_rate_hz;
     let rate := convert.round_nearest(f32, rate_hz);
     let high_pole := pole(rate_hz, sound.noise_highpass_hz);
+    // What falls by the same share every frame falls by one multiply, where `exp` of the time would cost a call.
+    let decay_keep := math.exp(-1.0 / (sound.decay_s * rate));
+    let glide_keep := math.exp(-1.0 / (sound.glide_s * rate));
+    let is_tone := sound.tone_gain != 0.0;
+    let is_vibrato := sound.vibrato_semitones != 0.0;
+    let is_partial := sound.partial_gain != 0.0;
+    let is_swept := sound.noise_lowpass_hz.from != sound.noise_lowpass_hz.to;
+    let flat_pole := pole(rate_hz, sound.noise_lowpass_hz.to);
+    // A note is cut where it has fallen by `TAIL_DECAYS` of its decay, as a voice of the music is.
+    let tail_frames := frames_in(rate_hz, sound.attack_s + TAIL_DECAYS * sound.decay_s);
     for note in 0 .. sound.notes {
         let place := convert.round_nearest(f32, note);
         let onset := frames_in(rate_hz, place * sound.note_spacing_s);
@@ -746,22 +782,43 @@ const sound_render := fn(master: *Master, sound: *Sound, generator: *mut random.
         let mut low: f32 = 0.0;
         let mut lower: f32 = 0.0;
         let mut high: f32 = 0.0;
+        let mut glide: f32 = 1.0;
+        let mut fall: f32 = 1.0;
+        let mut is_falling := false;
         // Rounding a last note's onset up may carry it onto the end, where it has nothing left to sound.
-        for index in math.min(onset, samples.count) .. samples.count {
+        let first := math.min(onset, samples.count);
+        let last := first + math.min(tail_frames, samples.count - first);
+        for index in first .. last {
             let seconds := convert.round_nearest(f32, index - onset) / rate;
             let rise := attack(seconds, sound.attack_s);
-            let envelope := rise * math.exp(-math.max(seconds - sound.attack_s, 0.0) / sound.decay_s);
-            let glide := math.exp(-seconds / sound.glide_s);
-            let vibrato := semitones_ratio(sound.vibrato_semitones * wave(sound.vibrato_hz * seconds));
-            let hz := sound.tone_hz.at(glide) * ratio * vibrato;
-            phase = math.fmod(phase + hz / rate, 1.0);
-            partial = math.fmod(partial + hz * sound.partial_ratio / rate, 1.0);
-            let tone := wave(phase) + sound.partial_gain * wave(partial);
-            let low_pole := pole(rate_hz, sound.noise_lowpass_hz.at(glide));
+            if seconds > sound.attack_s {
+                fall = if is_falling {
+                    fall * decay_keep
+                } else {
+                    math.exp(-(seconds - sound.attack_s) / sound.decay_s)
+                };
+                is_falling = true;
+            }
+            let envelope := rise * fall;
+            let mut tone: f32 = 0.0;
+            if is_tone {
+                let mut hz := sound.tone_hz.at(glide) * ratio;
+                if is_vibrato {
+                    hz *= semitones_ratio(sound.vibrato_semitones * wave(sound.vibrato_hz * seconds));
+                }
+                phase = cycle_wrap(phase + hz / rate);
+                tone = wave(phase);
+                if is_partial {
+                    partial = cycle_wrap(partial + hz * sound.partial_ratio / rate);
+                    tone += sound.partial_gain * wave(partial);
+                }
+            }
+            let low_pole := if is_swept { pole(rate_hz, sound.noise_lowpass_hz.at(glide)) } else { flat_pole };
             low += low_pole * (signed(generator) - low);
             lower += low_pole * (low - lower);
             high += high_pole * (lower - high);
             samples[index] += envelope * (sound.tone_gain * tone + sound.noise_gain * (lower - high));
+            glide = if glide > GLIDE_SETTLED { glide * glide_keep } else { 0.0 };
         }
     }
     _ = lowpass(samples, pole(rate_hz, master.sound_lowpass_hz), 0.0);
@@ -787,13 +844,24 @@ const bed_render := fn(
     let mut low: f32 = 0.0;
     let mut lower: f32 = 0.0;
     let mut high: f32 = 0.0;
+    // The place in the loop, which the overrun runs round to its start.
+    let mut loop_frame: u64 = 0;
     for index in 0 .. raw.count {
-        let seconds := convert.round_nearest(f32, index % samples.count) / rate;
+        let seconds := convert.round_nearest(f32, loop_frame) / rate;
         low += low_pole * (signed(generator) - low);
         lower += low_pole * (low - lower);
         high += high_pole * (lower - high);
-        let swell := 1.0 - bed.swell_share * 0.5 * (1.0 + wave(swell_hz * seconds));
-        raw[index] = swell * (lower - high + bed.tone_gain * wave(tone_hz * seconds));
+        let swell := if bed.swell_share != 0.0 {
+            1.0 - bed.swell_share * 0.5 * (1.0 + wave(swell_hz * seconds))
+        } else {
+            1.0
+        };
+        let tone := if bed.tone_gain != 0.0 { bed.tone_gain * wave(tone_hz * seconds) } else { 0.0 };
+        raw[index] = swell * (lower - high + tone);
+        loop_frame += 1;
+        if loop_frame == samples.count {
+            loop_frame = 0;
+        }
     }
     loop_crossfade(raw, samples);
     lowpass_loop(samples, pole(rate_hz, master.sound_lowpass_hz));
@@ -957,22 +1025,46 @@ requires onset < samples.count and tone.decay_s > 0.0
     let rate := convert.round_nearest(f32, rate_hz);
     let longest := math.max(tone.decay_s, tone.partial_decay_s);
     let length := math.min(frames_in(rate_hz, tone.attack_s + TAIL_DECAYS * longest), samples.count);
+    // What falls by the same share every frame falls by one multiply, where `exp` of the time would cost a call.
+    let has_glide := tone.glide_s > 0.0;
+    let has_ring := tone.partial_decay_s > 0.0 and tone.partial_gain != 0.0;
+    let glide_keep := if has_glide { math.exp(-1.0 / (tone.glide_s * rate)) } else { 0.0 };
+    let body_keep := math.exp(-1.0 / (tone.decay_s * rate));
+    let ring_keep := if has_ring { math.exp(-1.0 / (tone.partial_decay_s * rate)) } else { 0.0 };
+    let mut glide: f32 = if has_glide { 1.0 } else { 0.0 };
+    let mut body_fall: f32 = 1.0;
+    let mut ring_fall: f32 = 1.0;
+    let mut is_falling := false;
     let mut phase: f32 = 0.0;
     let mut partial: f32 = 0.0;
+    // Where the loop is written, round to its start at the end.
+    let mut place := onset;
     for index in 0 .. length {
         let seconds := convert.round_nearest(f32, index) / rate;
-        let after := math.max(seconds - tone.attack_s, 0.0);
-        let glide := if tone.glide_s > 0.0 { math.exp(-seconds / tone.glide_s) } else { 0.0 };
+        if seconds > tone.attack_s {
+            if is_falling {
+                body_fall *= body_keep;
+                ring_fall *= ring_keep;
+            } else {
+                let after := seconds - tone.attack_s;
+                body_fall = math.exp(-after / tone.decay_s);
+                ring_fall = if has_ring { math.exp(-after / tone.partial_decay_s) } else { 0.0 };
+                is_falling = true;
+            }
+        }
         let hz := tone.hz + (tone.from_hz - tone.hz) * glide;
-        phase = math.fmod(phase + hz / rate, 1.0);
-        partial = math.fmod(partial + hz * tone.partial_ratio / rate, 1.0);
-        let body := wave(phase) * math.exp(-after / tone.decay_s);
-        let ring := if tone.partial_decay_s > 0.0 {
-            tone.partial_gain * wave(partial) * math.exp(-after / tone.partial_decay_s)
-        } else {
-            0.0
-        };
-        samples[(onset + index) % samples.count] += tone.gain * attack(seconds, tone.attack_s) * (body + ring);
+        phase = cycle_wrap(phase + hz / rate);
+        let body := wave(phase) * body_fall;
+        let mut ring: f32 = 0.0;
+        if has_ring {
+            partial = cycle_wrap(partial + hz * tone.partial_ratio / rate);
+            ring = tone.partial_gain * wave(partial) * ring_fall;
+        }
+        samples[place] += tone.gain * attack(seconds, tone.attack_s) * (body + ring);
+        place = wrap_next(place, samples.count);
+        if has_glide {
+            glide = if glide > GLIDE_SETTLED { glide * glide_keep } else { 0.0 };
+        }
     }
 };
 
@@ -988,13 +1080,23 @@ requires onset < samples.count and hit.decay_s > 0.0
 {
     let rate := convert.round_nearest(f32, rate_hz);
     let length := math.min(frames_in(rate_hz, TAIL_DECAYS * hit.decay_s), samples.count);
+    if hit.gain == 0.0 {
+        for _ in 0 .. length {
+            _ = signed(generator);
+        }
+        return;
+    }
+    let keep := math.exp(-1.0 / (hit.decay_s * rate));
     let low_pole := pole(rate_hz, hit.highpass_hz);
     let mut low: f32 = 0.0;
-    for index in 0 .. length {
+    let mut envelope: f32 = 1.0;
+    let mut place := onset;
+    for _ in 0 .. length {
         let noise := signed(generator);
         low += low_pole * (noise - low);
-        let envelope := math.exp(-(convert.round_nearest(f32, index) / rate) / hit.decay_s);
-        samples[(onset + index) % samples.count] += hit.gain * (noise - low) * envelope;
+        samples[place] += hit.gain * (noise - low) * envelope;
+        envelope *= keep;
+        place = wrap_next(place, samples.count);
     }
 };
 
@@ -1022,24 +1124,61 @@ requires onset < samples.count and pluck.harmonics >= 1 and pluck.harmonics <= P
         total += amplitudes[harmonic];
     }
     let mut phase: f32 = 0.0;
+    // The bend is a share of its start pitch that falls by one multiply a frame. Once what is left of it adds nothing to
+    // the pitch in `f32`, the pitch and so the step of the phase are fixed, and the sine and cosine turn by a rotation.
+    let bend_gap := note.from_hz - note.hz;
+    let bend_keep := math.exp(-1.0 / (pluck.bend_s * rate));
+    let flat_step := note.hz / rate;
+    let turn := flat_step * math.tau;
+    let turn_cosine := math.cos(turn);
+    let turn_sine := math.sin(turn);
+    let mut bend: f32 = 1.0;
+    let mut is_flat := math.abs(bend_gap) * bend <= note.hz * BEND_SETTLED;
+    let mut cosine: f32 = 0.0;
+    let mut sine: f32 = 0.0;
+    let mut turns_left: u64 = 0;
+    // The harmonics worked out. The higher ones die first, and one under the floor of the whole is left out for good.
+    let mut active := pluck.harmonics;
+    let floor := total * HARMONIC_FLOOR;
+    let mut place := onset;
     for index in 0 .. length {
         let seconds := convert.round_nearest(f32, index) / rate;
-        let bend := math.exp(-seconds / pluck.bend_s);
-        phase = math.fmod(phase + (note.hz + (note.from_hz - note.hz) * bend) / rate, 1.0);
+        let was_flat := is_flat;
+        if was_flat {
+            phase = cycle_wrap(phase + flat_step);
+        } else {
+            phase = cycle_wrap(phase + (note.hz + bend_gap * bend) / rate);
+            bend *= bend_keep;
+            is_flat = math.abs(bend_gap) * bend <= note.hz * BEND_SETTLED;
+        }
+        if not was_flat or turns_left == 0 {
+            let angle := phase * math.tau;
+            cosine = math.cos(angle);
+            sine = math.sin(angle);
+            turns_left = PLUCK_RESEED_FRAMES;
+        } else {
+            let turned_cosine := cosine * turn_cosine - sine * turn_sine;
+            sine = sine * turn_cosine + cosine * turn_sine;
+            cosine = turned_cosine;
+            turns_left -= 1;
+        }
         // The harmonics by sin((n + 1) x) = 2 cos(x) sin(n x) - sin((n - 1) x), one sine a frame.
-        let angle := phase * math.tau;
-        let twice := 2.0 * math.cos(angle);
+        let twice := 2.0 * cosine;
         let mut below: f32 = 0.0;
-        let mut current := math.sin(angle);
+        let mut current := sine;
         let mut sum: f32 = 0.0;
-        for harmonic in 0 .. pluck.harmonics {
+        for harmonic in 0 .. active {
             sum += amplitudes[harmonic] * current;
             amplitudes[harmonic] *= keeps[harmonic];
             let above := twice * current - below;
             below = current;
             current = above;
         }
-        samples[(onset + index) % samples.count] += note.gain * attack(seconds, pluck.attack_s) * sum / total;
+        while active > 1 and amplitudes[active - 1] < floor limit iterations PLUCK_HARMONICS_MAX {
+            active -= 1;
+        }
+        samples[place] += note.gain * attack(seconds, pluck.attack_s) * sum / total;
+        place = wrap_next(place, samples.count);
     }
     let pick: NoiseHit = .{
         gain = note.gain * pluck.pick_gain,
@@ -1057,6 +1196,16 @@ const attack := fn(seconds: f32, attack_s: f32) -> f32 {
 /// A sine by its cycles, not its radians.
 const wave := fn(cycles: f32) -> f32 {
     return math.sin(cycles * math.tau);
+};
+
+/// What `cycles` has past its whole ones, which is what `math.fmod(cycles, 1.0)` gives, without a call.
+const cycle_wrap := fn(cycles: f32) -> f32 {
+    return cycles - math.truncate(cycles);
+};
+
+/// The place after `place` in a loop of `count`, which is the start after the end.
+const wrap_next := fn(place: u64, count: u64) -> u64 {
+    return if place + 1 == count { 0 } else { place + 1 };
 };
 
 const signed := fn(generator: *mut random.Generator) -> f32 {

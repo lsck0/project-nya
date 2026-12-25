@@ -9,6 +9,7 @@ const asset := scope "engine/asset";
 const convert := scope "std/convert";
 const gpu := scope "engine/gpu";
 const iter := scope "std/iter";
+const job := scope "std/job";
 const math := scope "std/math";
 const meta := scope "std/meta";
 const storage := scope "std/memory";
@@ -169,13 +170,18 @@ const moved_for := fn(vision: Vision) -> f32x3x3 {
     };
 };
 
+/// Blue slices a worker takes at once: each is `side * side` entries of six `pow` calls.
+const SLICES_GRAIN: u64 = 1;
+
 /// The table drawn `fade` of the way back to no change and then corrected for `vision`. Neither of both returns
-/// `table` itself.
+/// `table` itself. With `jobs` the blue slices are drawn on its workers: each has its own bytes, so the table comes out
+/// the same as without.
 pub const compose := fn(
     table: Table,
     fade: f32,
     vision: Vision,
     memory: *mut arena.Arena,
+    jobs: ?*mut job.Pool = .none,
 ) -> Result(Table, arena.OutOfMemory)
 requires table.side >= 2 and table.side <= SIDE_MAX and fade >= 0.0 and fade <= 1.0
 {
@@ -191,8 +197,38 @@ requires table.side >= 2 and table.side <= SIDE_MAX and fade >= 0.0 and fade <= 
     }
     let side := math.max(table.side, COMPOSED_SIDE_MIN);
     let texels := memory.push_uninitialized(u8, u64.(side) * side * side * 4)!;
-    let mut at: u64 = 0;
-    for blue in 0 .. side {
+    let graded := &table;
+    let .some(pool) := jobs else {
+        compose_slices(graded, fade, correction, side, texels, .{ index = 0, first = 0, end = u64.(side) });
+        return .value(.{ side, texels });
+    };
+    pool.for_chunks(
+        u64.(side),
+        fn[graded, fade, correction, side, texels](slices) { compose_slices(
+            graded,
+            fade,
+            correction,
+            side,
+            texels,
+            slices,
+        ); },
+        .{ grain = SLICES_GRAIN },
+    );
+    return .value(.{ side, texels });
+};
+
+/// The blue slices `slices.first` to before `slices.end` of the composed table, into their own bytes of `texels`.
+const compose_slices := fn(
+    table: *Table,
+    fade: f32,
+    correction: f32x3x3,
+    side: u32,
+    texels: Slice(*mut u8),
+    slices: job.Chunk,
+) {
+    let side_wide := u64.(side);
+    let mut at := slices.first * side_wide * side_wide * 4;
+    for blue in slices.first .. slices.end {
         for green in 0 .. side {
             for red in 0 .. side {
                 let color := f32x3.{
@@ -211,7 +247,6 @@ requires table.side >= 2 and table.side <= SIDE_MAX and fade >= 0.0 and fade <= 
             }
         }
     }
-    return .value(.{ side, texels });
 };
 
 // The curve of sRGB, IEC 61966-2-1: a table holds what the screen is sent, and the matrices act on light.
@@ -326,7 +361,7 @@ pub const Lut.decode := fn(
             case .error(reason) { return .error(loading.malformed(parse_words(reason))); }
         }
     };
-    let composed := compose(table, options.fade, options.vision, loading.memory)!;
+    let composed := compose(table, options.fade, options.vision, loading.memory, loading.jobs)!;
     return .value(.{ table = composed, name = loading.path });
 };
 

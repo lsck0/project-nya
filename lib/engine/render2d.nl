@@ -160,9 +160,13 @@ pub const layer := fn(view: *mut window.Window) -> s32 {
 
 /// Higher ones cover lower ones, whatever the order of the calls.
 pub const layer_set := fn(view: *mut window.Window, wanted: s32) -> s32 {
-    let mut changed := state(view);
-    changed.layer = wanted;
-    let before := state_set(view, changed).layer;
+    let before := if let .some(canvas) := canvas_of(view) {
+        let mut changed := canvas.state;
+        changed.layer = wanted;
+        canvas.state_set(changed).layer
+    } else {
+        State.{}.layer
+    };
     if let .some(written) := canvases.recording() {
         written.call("layer_set");
         written.write(wanted);
@@ -176,9 +180,13 @@ pub const clip := fn(view: *mut window.Window) -> ?Rect {
 
 /// Nothing is drawn outside of it, `.none` for the whole target. In the target's pixels, whatever the camera.
 pub const clip_set := fn(view: *mut window.Window, wanted: ?Rect) -> ?Rect {
-    let mut changed := state(view);
-    changed.clip = wanted;
-    let before := state_set(view, changed).clip;
+    let before := if let .some(canvas) := canvas_of(view) {
+        let mut changed := canvas.state;
+        changed.clip = wanted;
+        canvas.state_set(changed).clip
+    } else {
+        State.{}.clip
+    };
     if let .some(written) := canvases.recording() {
         if let .some(area) := wanted {
             written.call("scissor_begin");
@@ -196,15 +204,25 @@ pub const camera := fn(view: *mut window.Window) -> ?Camera {
 
 /// Positions are the camera's world from here on, `.none` for the target's pixels.
 pub const camera_set := fn(view: *mut window.Window, wanted: ?Camera) -> ?Camera {
-    let mut changed := state(view);
-    changed.camera = wanted;
-    return state_set(view, changed).camera;
+    let before := if let .some(canvas) := canvas_of(view) {
+        let mut changed := canvas.state;
+        changed.camera = wanted;
+        canvas.state_set(changed).camera
+    } else {
+        State.{}.camera
+    };
+    return before;
 };
 
 pub const blend_set := fn(view: *mut window.Window, wanted: Blend) -> Blend {
-    let mut changed := state(view);
-    changed.blend = wanted;
-    return state_set(view, changed).blend;
+    let before := if let .some(canvas) := canvas_of(view) {
+        let mut changed := canvas.state;
+        changed.blend = wanted;
+        canvas.state_set(changed).blend
+    } else {
+        State.{}.blend
+    };
+    return before;
 };
 
 /// The world's point under a pixel of the target, as for the pointer.

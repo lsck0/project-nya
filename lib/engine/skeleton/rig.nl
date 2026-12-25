@@ -36,7 +36,7 @@ const math := scope "std/math";
 const meta := scope "std/meta";
 const serde := scope "std/serde";
 const shown := scope "engine/shown";
-const .{ Palette, Pose, Skeleton, TwoBones, across, bend } := scope "engine/skeleton";
+const .{ Pose, Skeleton, TwoBones, across, bend } := scope "engine/skeleton";
 
 pub const CHAINS_MAX: u32 = 8;
 pub const AIMS_MAX: u32 = 4;
@@ -380,9 +380,10 @@ requires math.is_finite(point.or(.{ 0, 0, 0 }))
     goal_set(&mut aim.goal, point)!;
 };
 
-const goal_point := fn(goal: Goal, models: *Palette) -> ?f32x3 {
+/// Where the goal is, read from `pose` by the bones above it alone, which is cheaper than a matrix for every bone.
+const goal_point := fn(goal: Goal, skeleton: *Skeleton, pose: *Pose) -> ?f32x3 {
     return switch goal {
-        case .bone(bone) { .some(models[bone][3].xyz) }
+        case .bone(bone) { .some(skeleton.position(pose, bone)) }
         case .point(point) { .some(point) }
         case .none { .none }
     };
@@ -404,18 +405,28 @@ requires rig.stamp == skeleton.stamp
         return solved;
     }
     @trace("skeleton.rig") {
-        let mut models: Palette = .{};
-        skeleton.models(pose, &mut models);
-        for chain in rig.chains.view() {
-            if let .some(target) := goal_point(chain.goal, &models) {
-                let pole := models[chain.pole][3].xyz + chain.pole_offset;
-                let is_bent := bend(skeleton, pose, chain.bones, target, pole) is .value;
+        // First, all of them, since the bends change the pose the goals stand in.
+        let mut targets: (?f32x3)[CHAINS_MAX] = .{};
+        let mut poles: f32x3[CHAINS_MAX] = .{};
+        for (index, chain) in rig.chains.view() |> iter.enumerate() {
+            targets[index] = goal_point(chain.goal, skeleton, pose);
+            if targets[index] is .some(_) {
+                poles[index] = skeleton.position(pose, chain.pole) + chain.pole_offset;
+            }
+        }
+        let mut goals: (?f32x3)[AIMS_MAX] = .{};
+        for (index, aim) in rig.aims.view() |> iter.enumerate() {
+            goals[index] = goal_point(aim.goal, skeleton, pose);
+        }
+        for (index, chain) in rig.chains.view() |> iter.enumerate() {
+            if let .some(target) := targets[index] {
+                let is_bent := bend(skeleton, pose, chain.bones, target, poles[index]) is .value;
                 solved.moved += if is_bent { 1 } else { 0 };
                 solved.refused += if is_bent { 0 } else { 1 };
             }
         }
-        for aim in rig.aims.view() {
-            if let .some(goal) := goal_point(aim.goal, &models) {
+        for (index, aim) in rig.aims.view() |> iter.enumerate() {
+            if let .some(goal) := goals[index] {
                 let is_turned := aim_turn(skeleton, aim, goal, pose);
                 solved.moved += if is_turned { 1 } else { 0 };
                 solved.refused += if is_turned { 0 } else { 1 };

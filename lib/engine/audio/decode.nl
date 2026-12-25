@@ -37,8 +37,8 @@ const CHANNELS_MAX: u32 = 8;
 
 /// The longest sound decoded whole: an hour of stereo at 48 kHz.
 const WHOLE_VALUES_MAX: u64 = 345600000;
-/// What `whole` may ask of its arena, whose list doubles as it grows.
-pub const WHOLE_BYTES_MAX: u64 = WHOLE_VALUES_MAX * 4 * 2;
+/// What `whole` may ask of its arena: its list grows in place there and never past `WHOLE_VALUES_MAX`.
+pub const WHOLE_BYTES_MAX: u64 = WHOLE_VALUES_MAX * 4;
 
 pub const Error := union {
     /// The bytes are no sound a decoder knows, in SDL's words.
@@ -119,7 +119,8 @@ pub const Whole := struct {
     rate_hz: u32;
 };
 
-/// Decodes all of `bytes` into `memory`, which holds the samples and nothing else.
+/// Decodes all of `bytes` into `memory`, which holds the samples and nothing else, so that the list grows where it stands
+/// and no earlier, smaller buffer stays behind.
 pub const whole := fn(bytes: Slice(*u8), memory: *mut arena.Arena) -> Result(Whole, Error) {
     let mut decoder := Decoder.open(bytes)!;
     defer decoder.close();
@@ -130,8 +131,13 @@ pub const whole := fn(bytes: Slice(*u8), memory: *mut arena.Arena) -> Result(Who
         if frames == 0 {
             break;
         }
-        if values.items.count + frames * decoder.channels > WHOLE_VALUES_MAX {
+        let needed := values.items.count + frames * decoder.channels;
+        if needed > WHOLE_VALUES_MAX {
             return .error(.too_long);
+        }
+        if needed > values.capacity {
+            // Doubled, but never past the longest sound, so that an arena of `WHOLE_BYTES_MAX` is always enough.
+            values.reserve(math.min(math.max(values.capacity * 2, needed), WHOLE_VALUES_MAX))!;
         }
         values.append(piece[0 .. frames * decoder.channels])!;
     }
@@ -159,6 +165,9 @@ const FAILED: u64 = 2;
 /// Beside its samples, a stream's own record and what an arena keeps between two pushes.
 const STREAM_BYTES: u64 = 4096;
 
+/// The least an arena for a stream holds, which two seconds of stereo at 48 kHz fit in, so a slot's arena is mostly reused.
+const STREAM_BYTES_MIN: u64 = 1 << 20;
+
 const FREE: u32 = 0;
 /// Made by the game, and the filling side's from here on.
 const OPEN: u32 = 1;
@@ -170,6 +179,8 @@ const CLOSING: u32 = 2;
 const Slot := struct {
     state: atomic.Atomic(u32) = .{};
     stream: ?*mut Stream = .none;
+    /// The arena of the stream that was here, reset and kept for the next one. The game's, with `memory_release`.
+    spare: ?arena.Arena = .none;
 };
 
 /// All but `queue`, which the mixer reads, is the filling side's.
@@ -239,6 +250,7 @@ pub const Streams.stop := fn(streams: *mut Streams) {
             slot.close();
         }
         slot.memory_release();
+        slot.spare_destroy();
     }
 };
 
@@ -261,7 +273,7 @@ pub const Streams.open := fn(streams: *mut Streams, bytes: Slice(*u8), options: 
     // `fill` waits for room for a piece, which two seconds at a very low rate are not.
     let frames := math.max(AHEAD_SECONDS * decoder.rate_hz, 2 * PIECE_FRAMES);
     let values := frames * decoder.channels;
-    let mut memory := arena.Arena.create(.{ name = "audio.stream", capacity_bytes = values * 4 + STREAM_BYTES })!;
+    let mut memory := slot.memory_take(values * 4 + STREAM_BYTES)!;
     defer(.error) memory.destroy();
     let samples := memory.push_uninitialized(f32, values)!;
     let stream := memory.push_uninitialized(Stream, 1)!.start;
@@ -353,7 +365,7 @@ const Slot.close := fn(slot: *mut Slot) {
     slot.state.store(FREE, .release);
 };
 
-/// The game's, once the slot is free.
+/// The game's, once the slot is free. The arena is reset and kept for the next stream of the slot.
 const Slot.memory_release := fn(slot: *mut Slot) {
     let .some(stream) := slot.stream else {
         return;
@@ -361,6 +373,30 @@ const Slot.memory_release := fn(slot: *mut Slot) {
     slot.stream = .none;
     // The stream lies in the arena it holds, so the arena is taken out first.
     let mut memory := stream.memory;
+    memory.reset();
+    slot.spare = .some(memory);
+};
+
+/// An arena of `bytes` at least: the slot's spare where it is big enough, else a new one.
+const Slot.memory_take := fn(slot: *mut Slot, bytes: u64) -> Result(arena.Arena, arena.OutOfMemory) {
+    if let .some(spare) := slot.spare {
+        slot.spare = .none;
+        if spare.capacity_bytes >= bytes {
+            return .value(spare);
+        }
+        let mut too_small := spare;
+        too_small.destroy();
+    }
+    return arena.Arena.create(.{ name = "audio.stream", capacity_bytes = math.max(bytes, STREAM_BYTES_MIN) });
+};
+
+/// The game's, when the streams stop for good.
+const Slot.spare_destroy := fn(slot: *mut Slot) {
+    let .some(spare) := slot.spare else {
+        return;
+    };
+    slot.spare = .none;
+    let mut memory := spare;
     memory.destroy();
 };
 

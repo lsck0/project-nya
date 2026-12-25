@@ -111,8 +111,9 @@ pub const Body := union {
     copies: struct { mesh: MeshHandle; run: Run; };
     skinned: struct { mesh: MeshHandle; pose: u32; };
     plants: struct { mesh: MeshHandle; run: Run; };
-    /// Copies again, all of one patch.
-    blades: struct { mesh: MeshHandle; run: Run; patch: u32; };
+    /// Copies again, all of one patch. The rows of a patch that `Renderer.patch_create` uploaded stand in `kept`, and
+    /// `run` counts them from 0.
+    blades: struct { mesh: MeshHandle; run: Run; patch: u32; kept: ?gpu.Buffer; };
     decal: struct { run: Run; texture: gpu.Texture; };
     water: u32;
     volume: u32;
@@ -222,6 +223,7 @@ pub const Scene := struct {
     plants: list.DynamicArray(Plant);
     patches: list.DynamicArray(Patch);
     disturbers: list.DynamicArray(Disturber);
+    disturbed: Disturbed;
     pools: list.DynamicArray(Pool);
     volumes: list.DynamicArray(Volume);
     lamps: list.DynamicArray(Lamp);
@@ -275,6 +277,7 @@ pub const Scene.create := fn(
         plants = list.DynamicArray(Plant).create(memory),
         patches = list.DynamicArray(Patch).create(memory),
         disturbers = list.DynamicArray(Disturber).create(memory),
+        disturbed = Disturbed.none(),
         pools = list.DynamicArray(Pool).create(memory),
         volumes = list.DynamicArray(Volume).create(memory),
         lamps = list.DynamicArray(Lamp).create(memory),
@@ -304,6 +307,115 @@ pub const Scene.create := fn(
     return scene;
 };
 
+/// Where the bodies that bend plants stand, seen from above: the box around them and the largest radius, so a plant far
+/// from every one of them is known to be touched by none without asking each.
+const Disturbed := struct {
+    low: f32x2;
+    high: f32x2;
+    reach: f32;
+};
+
+/// Farther than any place of a scene, so a box that starts there is inside out until a body widens it.
+const WORLD_FAR: f32 = 1.0e30;
+
+/// No body: every sphere is clear of the box.
+const Disturbed.none := fn() -> Disturbed {
+    return .{ low = .{ WORLD_FAR, WORLD_FAR }, high = .{ -WORLD_FAR, -WORLD_FAR }, reach = 0.0 };
+};
+
+/// The bodies that may touch a plant of this sphere: all of them, or none where the sphere is clear of the box around
+/// them.
+const Scene.disturbers_near := fn(scene: *Scene, center: f32x3, radius: f32) -> Slice(*Disturber) {
+    let disturbed := &scene.disturbed;
+    let reach := disturbed.reach + radius;
+    let is_clear := center.x < disturbed.low.x - reach
+        or center.x > disturbed.high.x + reach
+        or center.z < disturbed.low.y - reach
+        or center.z > disturbed.high.y + reach;
+    if is_clear {
+        return .{};
+    }
+    return scene.disturbers[..];
+};
+
+/// How many each list of a scene held at its end, which the renderer keeps so that the next scene is given room at
+/// once and its lists never grow while they fill.
+pub const Sizes := struct {
+    items: u64 = 0;
+    looks: u64 = 0;
+    vertices: u64 = 0;
+    copies: u64 = 0;
+    poses: u64 = 0;
+    bones: u64 = 0;
+    plants: u64 = 0;
+    patches: u64 = 0;
+    disturbers: u64 = 0;
+    pools: u64 = 0;
+    volumes: u64 = 0;
+    lamps: u64 = 0;
+};
+
+pub const Scene.sizes := fn(scene: *Scene) -> Sizes {
+    return .{
+        items = scene.items.items.count,
+        looks = scene.looks.items.count,
+        vertices = scene.vertices.items.count,
+        copies = scene.copies.items.count,
+        poses = scene.poses.items.count,
+        bones = scene.bones.items.count,
+        plants = scene.plants.items.count,
+        patches = scene.patches.items.count,
+        disturbers = scene.disturbers.items.count,
+        pools = scene.pools.items.count,
+        volumes = scene.volumes.items.count,
+        lamps = scene.lamps.items.count,
+    };
+};
+
+/// What the next scene is given room for: the sizes of this one, or where it was smaller than what came before, that
+/// less an eighth, so a size that falls is followed slowly.
+pub const Sizes.merge := fn(kept: Sizes, ended: Sizes) -> Sizes {
+    return .{
+        items = size_kept(kept.items, ended.items),
+        looks = size_kept(kept.looks, ended.looks),
+        vertices = size_kept(kept.vertices, ended.vertices),
+        copies = size_kept(kept.copies, ended.copies),
+        poses = size_kept(kept.poses, ended.poses),
+        bones = size_kept(kept.bones, ended.bones),
+        plants = size_kept(kept.plants, ended.plants),
+        patches = size_kept(kept.patches, ended.patches),
+        disturbers = size_kept(kept.disturbers, ended.disturbers),
+        pools = size_kept(kept.pools, ended.pools),
+        volumes = size_kept(kept.volumes, ended.volumes),
+        lamps = size_kept(kept.lamps, ended.lamps),
+    };
+};
+
+const size_kept := fn(kept: u64, ended: u64) -> u64 {
+    return math.max(ended, kept - kept / 8);
+};
+
+/// Room for `sizes` and an eighth more in each list, in one growth each. A list the arena has no room for stays as it
+/// is and grows as it is filled, where the arena says if it cannot.
+pub const Scene.reserve := fn(scene: *mut Scene, sizes: *Sizes) {
+    _ = scene.items.reserve(size_padded(sizes.items));
+    _ = scene.looks.reserve(size_padded(sizes.looks));
+    _ = scene.vertices.reserve(size_padded(sizes.vertices));
+    _ = scene.copies.reserve(size_padded(sizes.copies));
+    _ = scene.poses.reserve(size_padded(sizes.poses));
+    _ = scene.bones.reserve(size_padded(sizes.bones));
+    _ = scene.plants.reserve(size_padded(sizes.plants));
+    _ = scene.patches.reserve(size_padded(sizes.patches));
+    _ = scene.disturbers.reserve(size_padded(sizes.disturbers));
+    _ = scene.pools.reserve(size_padded(sizes.pools));
+    _ = scene.volumes.reserve(size_padded(sizes.volumes));
+    _ = scene.lamps.reserve(size_padded(sizes.lamps));
+};
+
+const size_padded := fn(count: u64) -> u64 {
+    return count + count / 8;
+};
+
 /// A pass past the last there is room for cannot come, since cascades are as many at most.
 const Scene.frustum_add := fn(scene: *mut Scene, frustum: Frustum) {
     if scene.frustums.push(frustum) is .error(_) {
@@ -319,11 +431,11 @@ pub const Scene.sight := fn(scene: *Scene, sphere: Sphere, casts: b8 = true) -> 
     let mut outside: ?Plane = .none;
     let passes := if casts { scene.frustums.count } else { 1 };
     for pass in 0 .. passes {
-        let refused := scene.frustums[pass].rejecting(sphere.center, sphere.radius);
-        if refused is .none {
+        if scene.frustums[pass].sees(sphere.center, sphere.radius) {
             seen.add(convert.truncate(u32, pass));
         } else if pass == 0 {
-            outside = refused;
+            // Only the camera's plane is told, and only of what it does not see.
+            outside = scene.frustums[pass].rejecting(sphere.center, sphere.radius);
         }
     }
     let mut is_hidden := false;
@@ -625,8 +737,10 @@ pub const Scene.billboards := fn(
     site: meta.Location = meta.caller(),
 ) {
     scene.record("3d_billboards", (convert.truncate(u32, given.count),), &look);
-    for billboard in given {
-        scene.record_values((billboard.center, billboard.size, billboard.rotation, billboard.color));
+    if scene.is_recording() {
+        for billboard in given {
+            scene.record_values((billboard.center, billboard.size, billboard.rotation, billboard.color));
+        }
     }
     let billboards := scene.placed_of(given, "billboard", site);
     let right := scene.view.basis.right;
@@ -706,8 +820,10 @@ pub const Scene.streaks := fn(
 ) {
     let eye := scene.view.camera.position;
     scene.record("3d_streaks", (eye, convert.truncate(u32, given.count)), &look);
-    for streak in given {
-        scene.record_values((streak.from, streak.to, streak.thickness, streak.color));
+    if scene.is_recording() {
+        for streak in given {
+            scene.record_values((streak.from, streak.to, streak.thickness, streak.color));
+        }
     }
     let streaks := scene.placed_of(given, "streak", site);
     let mut first: u64 = 0;
@@ -827,9 +943,11 @@ requires scene.mesh_pool.get(mesh).kind == .solid
 {
     let entry := scene.mesh_pool.get(mesh);
     scene.record("3d_mesh_instances", (entry.name, convert.truncate(u32, given.count)), &look);
-    for copy in given {
-        let placed := &copy.transform;
-        scene.record_values((placed.position, placed.scale, placed.rotation.lanes, copy.tint));
+    if scene.is_recording() {
+        for copy in given {
+            let placed := &copy.transform;
+            scene.record_values((placed.position, placed.scale, placed.rotation.lanes, copy.tint));
+        }
     }
     let copies := scene.placed_of(given, entry.name, site);
     if copies.count == 0 {
@@ -1050,11 +1168,30 @@ requires cell > 0.0
 {
     scene.record("3d_grid", (half, cell, paint.color), &paint.look);
     let extent := convert.exact(f32, half) * cell;
-    for number in 0 ..= half * 2 {
-        let offset := convert.exact(f32, number) * cell - extent;
-        scene.line_add(.{ offset, 0, -extent }, .{ offset, 0, extent }, cell * 0.02, paint, site);
-        scene.line_add(.{ -extent, 0, offset }, .{ extent, 0, offset }, cell * 0.02, paint, site);
+    if not math.is_finite(extent) {
+        scene.lose(1, scene.mesh_pool.get(scene.solids.cube).name, site);
+        return;
     }
+    if extent <= 0.0 {
+        return;
+    }
+    // One item for all the lines, each a square rod of the width `cell * 0.02`, so the grid costs one test of its sphere.
+    let reach := cell * 0.01;
+    let color := paint.color;
+    scene.triangles(
+        .{ center = .{ 0, 0, 0 }, radius = math.length(f32x3.{ extent, reach, extent }) },
+        paint,
+        fn[extent, reach, half, cell, color](out: *mut shape.Vertices) -> shape.Built {
+            for number in 0 ..= half * 2 {
+                let offset := convert.exact(f32, number) * cell - extent;
+                shape.box(out, .{ offset, 0, 0 }, .{ reach, reach, extent }, color)!;
+                shape.box(out, .{ 0, 0, offset }, .{ extent, reach, reach }, color)!;
+            }
+            return .value;
+        },
+        .none,
+        site,
+    );
 };
 
 /// A mesh on a skeleton, `palette` its bones from their rest into the model's space. One of fewer bones than the mesh
@@ -1081,6 +1218,9 @@ requires scene.mesh_pool.get(mesh).kind == .skinned
         return;
     };
     let first := scene.bones.items.count;
+    if not scene.keep(scene.bones.reserve(first + palette.count)) {
+        return;
+    }
     for bone in palette {
         if not scene.keep(scene.bones.push(model * *bone)) {
             scene.bones.truncate(first);
@@ -1102,7 +1242,64 @@ pub const Scene.disturb := fn(scene: *mut Scene, disturber: Disturber, site: met
         scene.lose(1, "disturber", site);
         return;
     }
-    _ = scene.keep(scene.disturbers.push(disturber));
+    if scene.keep(scene.disturbers.push(disturber)) {
+        let disturbed := &mut scene.disturbed;
+        disturbed.low = math.min(disturbed.low, disturber.position.xz);
+        disturbed.high = math.max(disturbed.high, disturber.position.xz);
+        disturbed.reach = math.max(disturbed.reach, disturber.radius);
+    }
+};
+
+/// The blades of a patch of grass that stay as they are, uploaded once: `Renderer.patch_create` makes it and
+/// `Renderer.patch_free` gives it back, and `Scene.grass_patch` draws it.
+pub const RetainedPatch := struct {
+    mesh: MeshHandle;
+    /// A row of `Copy` for each blade.
+    buffer: gpu.Buffer;
+    count: u32;
+    /// The lowest and the highest place of a blade.
+    low: f32x3;
+    high: f32x3;
+    /// Around every blade, before the wind and the bodies that push it.
+    sphere: Sphere;
+};
+
+/// What `Renderer.patch_create` uploads: the blades that have a place as rows, where they lie, and the ones left out.
+pub const PatchRows := struct {
+    rows: Slice(*mut Copy);
+    low: f32x3;
+    high: f32x3;
+    sphere: Sphere;
+};
+
+/// In `memory`, which holds them until they are uploaded. `.none` where no blade has a place.
+pub const patch_rows := fn(
+    memory: *mut arena.Arena,
+    bounds: *Bounds,
+    given: Slice(*Placed),
+) -> Result(?PatchRows, arena.OutOfMemory) {
+    let kept := memory.push_uninitialized(Placed, given.count)!;
+    let mut count: u64 = 0;
+    for blade in given {
+        if blade.is_placed() {
+            kept[count] = *blade;
+            count += 1;
+        }
+    }
+    if count == 0 {
+        return .value(.none);
+    }
+    let blades := kept[0 .. count];
+    let rows := memory.push_uninitialized(Copy, count)!;
+    let mut low := blades[0].transform.position;
+    let mut high := low;
+    for index in 0 .. count {
+        let blade := &blades[index];
+        rows[index] = .{ model = blade.transform.to_matrix(), tint = blade.tint };
+        low = math.min(low, blade.transform.position);
+        high = math.max(high, blade.transform.position);
+    }
+    return .value(.some(.{ rows, low, high, sphere = sphere_around(bounds, blades, 0.0) }));
 };
 
 /// A mesh with its root at y = 0 and in its vertices' alpha how far each gives, 0 at the trunk.
@@ -1126,7 +1323,7 @@ requires scene.mesh_pool.get(mesh).kind == .solid
     if let .some(air) := &scene.air {
         sphere.radius += sway.reach(air.wind);
     }
-    sphere.radius += sway.pushed(scene.disturbers[..], sphere.center, sphere.radius);
+    sphere.radius += sway.pushed(scene.disturbers_near(sphere.center, sphere.radius), sphere.center, sphere.radius);
     let .some(seen) := scene.see(sphere, throws_shade(&paint.look), entry.name, site) else {
         return;
     };
@@ -1134,7 +1331,7 @@ requires scene.mesh_pool.get(mesh).kind == .solid
         wind = air.sample(placed.position);
     }
     let mut plant := Plant.create(&sway, placed.to_matrix(), paint.color, bounds.high.y, wind);
-    plant.disturb(scene.disturbers[..], sphere.center, sphere.radius);
+    plant.disturb(scene.disturbers_near(sphere.center, sphere.radius), sphere.center, sphere.radius);
     let first := convert.truncate(u32, scene.plants.items.count);
     if scene.keep(scene.plants.push(plant)) {
         let clear := lets_through(paint.color, &paint.look);
@@ -1143,7 +1340,8 @@ requires scene.mesh_pool.get(mesh).kind == .solid
     }
 };
 
-/// A patch of blades in one draw, each at its own place in the wind. It casts nothing.
+/// A patch of blades in one draw, each at its own place in the wind. It casts nothing. Blades that stay where they are
+/// are better uploaded once, `Renderer.patch_create`, and drawn by `grass_patch`.
 pub const Scene.grass := fn(
     scene: *mut Scene,
     mesh: MeshHandle,
@@ -1167,16 +1365,68 @@ requires scene.mesh_pool.get(mesh).kind == .solid
         high = math.max(high, blade.transform.position);
     }
     let reach := if let .some(air) := &scene.air { sway.reach(air.wind) } else { 0.0 };
-    let mut sphere := sphere_around(bounds, blades, reach);
-    sphere.radius += sway.pushed(scene.disturbers[..], sphere.center, sphere.radius);
-    let .some(seen) := scene.see(sphere, false, entry.name, site) else {
+    let sphere := sphere_around(bounds, blades, reach);
+    let .some(planted) := scene.blades_plant(mesh, sphere, low, high, &sway, &paint, site) else {
         return;
     };
-    let mut plant := Plant.create(&sway, f32x4x4.identity, paint.color, bounds.high.y, .{ 0, 0, 0 });
-    plant.disturb(scene.disturbers[..], sphere.center, sphere.radius);
+    let .some(run) := scene.rows_add(blades) else {
+        return;
+    };
+    let body: Body = .blades(.{ mesh, run, patch = planted.patch, kept = .none });
+    scene.item_add(body, &paint.look, false, planted.sphere, planted.seen, site);
+};
+
+/// The blades of a `RetainedPatch`, which cost one test of the patch's sphere and one draw, however many there are.
+pub const Scene.grass_patch := fn(
+    scene: *mut Scene,
+    patch: *RetainedPatch,
+    sway: PlantSway = .{},
+    paint: Paint = .{},
+    site: meta.Location = meta.caller(),
+) {
+    let reach := if let .some(air) := &scene.air { sway.reach(air.wind) } else { 0.0 };
+    let mut sphere := patch.sphere;
+    sphere.radius += reach;
+    let .some(planted) := scene.blades_plant(patch.mesh, sphere, patch.low, patch.high, &sway, &paint, site) else {
+        return;
+    };
+    let run: Run = .{ first = 0, count = patch.count };
+    let body: Body = .blades(.{ mesh = patch.mesh, run, patch = planted.patch, kept = .some(patch.buffer) });
+    scene.item_add(body, &paint.look, false, planted.sphere, planted.seen, site);
+};
+
+/// What `blades_plant` made of a patch.
+const Planted := struct {
+    /// The sphere with the bodies that push the blades counted in.
+    sphere: Sphere;
+    seen: Passes;
+    /// Row of `Scene.patches`.
+    patch: u32;
+};
+
+/// What a patch of blades shares: the passes that see it, its plant and the wind over it. `.none` where it is seen by
+/// none or memory was refused.
+const Scene.blades_plant := fn(
+    scene: *mut Scene,
+    mesh: MeshHandle,
+    reached: Sphere,
+    low: f32x3,
+    high: f32x3,
+    sway: *PlantSway,
+    paint: *Paint,
+    site: meta.Location,
+) -> ?Planted {
+    let entry := scene.mesh_pool.get(mesh);
+    let mut sphere := reached;
+    sphere.radius += sway.pushed(scene.disturbers_near(sphere.center, sphere.radius), sphere.center, sphere.radius);
+    let .some(seen) := scene.see(sphere, false, entry.name, site) else {
+        return .none;
+    };
+    let mut plant := Plant.create(sway, f32x4x4.identity, paint.color, entry.bounds.high.y, .{ 0, 0, 0 });
+    plant.disturb(scene.disturbers_near(sphere.center, sphere.radius), sphere.center, sphere.radius);
     let row := convert.truncate(u32, scene.plants.items.count);
     if not scene.keep(scene.plants.push(plant)) {
-        return;
+        return .none;
     }
     let patch := if let .some(air) := &scene.air {
         Patch.create(air, low, high, row)
@@ -1185,12 +1435,9 @@ requires scene.mesh_pool.get(mesh).kind == .solid
     };
     let number := convert.truncate(u32, scene.patches.items.count);
     if not scene.keep(scene.patches.push(patch)) {
-        return;
+        return .none;
     }
-    let .some(run) := scene.rows_add(blades) else {
-        return;
-    };
-    scene.item_add(.blades(.{ mesh, run, patch = number }), &paint.look, false, sphere, seen, site);
+    return .some(.{ sphere, seen, patch = number });
 };
 
 /// Neither casts a shadow nor takes one. It shows the scene behind it, its sky and its depth only where the camera draws
@@ -1327,9 +1574,19 @@ const Scene.record_values := fn(scene: *mut Scene, values: $T) {
     }
 };
 
+/// Whether the device hashes the calls, which nothing is built for otherwise.
+const Scene.is_recording := fn(scene: *Scene) -> b8 {
+    let .some(device) := scene.device else {
+        return false;
+    };
+    return device.record.is_running;
+};
+
 /// A draw, after whatever its look changes against the draw before it.
 const Scene.record := fn(scene: *mut Scene, name: String, values: $T, look: *Look) {
-    if scene.device is .none {
+    if not scene.is_recording() {
+        // The look is still the last one given, for a recording that begins before the next call.
+        scene.recorded = *look;
         return;
     }
     let last := scene.recorded;

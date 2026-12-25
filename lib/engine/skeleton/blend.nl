@@ -316,18 +316,28 @@ requires math.is_finite(seconds)
 pub const Blend.pose := fn(blend: *Blend, skeleton: *Skeleton, alpha: f32 = 1.0) -> Pose {
     let mix := blend.mix(alpha);
     let phase := clock_between(blend.phase_before, blend.phase, 1.0, blend.is_looping, alpha);
-    // One blend after another, each by its part of what stands so far.
-    let mut mixed := skeleton.rest();
+    // One blend after another, each by its part of what stands so far. The first clip is the start, since the share of
+    // the first is all of it, and the rest pose under it would be written over whole.
+    let mut mixed: Pose = .{};
+    let mut sampled: Pose = .{};
     let mut running: f32 = 0.0;
     @trace("skeleton.blend") {
         for share in mix.view() {
             let .some(clip) := skeleton.clip(share.clip) else {
                 continue;
             };
-            let sampled := skeleton.sample(.some(clip), phase * clip.seconds);
+            if running == 0.0 {
+                skeleton.sample_into(.some(clip), phase * clip.seconds, &mut mixed);
+                running = share.weight;
+                continue;
+            }
+            skeleton.sample_into(.some(clip), phase * clip.seconds, &mut sampled);
             running += share.weight;
-            mixed = mixed.blend(&sampled, share.weight / running);
+            mixed.blend_onto(&sampled, share.weight / running);
         }
+    }
+    if running == 0.0 {
+        skeleton.rest_into(&mut mixed);
     }
     return mixed;
 };

@@ -55,17 +55,24 @@ pub const LABEL_BYTES_MAX: u64 = 63;
 /// A name kept by value, for what outlives the words it was made of: a texture's name, a section of the frame. A longer
 /// one is cut at a character.
 pub const Label := struct {
-    words: text.Fixed(LABEL_BYTES_MAX) = .{};
+    /// One byte past what a label may hold, which is the zero that `Label.of` ends it with for C.
+    words: text.Fixed(LABEL_BYTES_MAX + 1) = .{};
 };
 
 pub const Label.of := fn(name: String) -> Label {
     let mut label: Label = .{};
-    label.words.set(name);
+    label.words.set(text.truncate(name, LABEL_BYTES_MAX));
+    label.words.bytes[label.words.count] = 0;
     return label;
 };
 
 pub const Label.text := fn(label: *Label) -> String {
     return label.words.view();
+};
+
+/// The words of a label made by `Label.of`, as C reads them, ended by a zero. They hold until the label is made again.
+pub const Label.c_text := fn(label: *Label) -> *u8 {
+    return &label.words.bytes[0];
 };
 
 /// SDL said no, in its own words. `reason` lies in `context.temporary`.

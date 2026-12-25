@@ -4,6 +4,7 @@ scope shader;
 const cameras := scope "engine/render2d/camera";
 const convert := scope "std/convert";
 const gpu := scope "engine/gpu";
+const math := scope "std/math";
 const meta := scope "std/meta";
 
 /// The most a value for a program's shader may take.
@@ -121,16 +122,22 @@ const built_in_fragment := fn(
     @gpu.sampler(2) third: gpu.Texture2D(f32x4),
     @gpu.sampler(3) fourth: gpu.Texture2D(f32x4),
 ) -> Shaded {
-    // Sampled before any branch, since a level can only be chosen where all four pixels of a block do the same.
-    let samples: f32x4[4] = .{
-        first.sample(input.uv),
-        second.sample(input.uv),
-        third.sample(input.uv),
-        fourth.sample(input.uv),
-    };
-    let texel := samples[(input.kind >> 4) & 3];
+    // Taken before any branch, since a change can only be read where all four pixels of a block do the same. The
+    // level is then chosen by hand, and only the texture the vertex names is read, and only for a kind that reads one.
+    let across := gpu.ddx(input.uv);
+    let down := gpu.ddy(input.uv);
+    let kind := input.kind & 15;
+    let mut texel: f32x4 = .{ 1.0, 1.0, 1.0, 1.0 };
+    if kind != 0 {
+        texel = switch (input.kind >> 4) & 3 {
+            case 0 { first.sample_level(input.uv, texture_level(first.size(), across, down)) }
+            case 1 { second.sample_level(input.uv, texture_level(second.size(), across, down)) }
+            case 2 { third.sample_level(input.uv, texture_level(third.size(), across, down)) }
+            case _ { fourth.sample_level(input.uv, texture_level(fourth.size(), across, down)) }
+        };
+    }
     return .{
-        color = switch input.kind & 15 {
+        color = switch kind {
             case 0 { input.color }
             case 1 { texel * input.color }
             case 2 { input.color * texel.x }
@@ -142,7 +149,24 @@ const built_in_fragment := fn(
     };
 };
 
+/// The level a sample reads at where the picture changes by `across` and `down` to the next pixel: the one the sampler
+/// itself picks, which is 0 where the texture has no smaller ones.
+const texture_level := fn(size: u32x2, across: f32x2, down: f32x2) -> f32 {
+    let texels: f32x2 = .{ convert.round_nearest(f32, size.x), convert.round_nearest(f32, size.y) };
+    let reach_across := across * texels;
+    let reach_down := down * texels;
+    let spread := math.max(math.dot(reach_across, reach_across), math.dot(reach_down, reach_down));
+    return math.max(0.5 * math.log2(math.max(spread, 0.0000001)), 0.0);
+};
+
+/// Colors alone, for a batch with no texture: the pixel needs no sampler.
+@shader(.fragment)
+const built_in_color_fragment := fn(input: BuiltInVarying) -> Shaded {
+    return .{ color = input.color };
+};
+
 pub const BUILT_IN := gpu.shaders(built_in_vertex, built_in_fragment);
+pub const BUILT_IN_COLOR := gpu.shaders(built_in_vertex, built_in_color_fragment);
 
 /// A fragment function of the program's, for `ImageOptions.shader` and its like, with the value it is given.
 pub const Shader := struct {
@@ -187,6 +211,11 @@ requires is_fitting(gpu.shaders(varying_vertex, fragment))
 
 pub const Shader.uniform := fn(own: *Shader) -> gpu.Uniform {
     return .{ slot = 0, bytes = own.value[..own.value_count], type_name = own.value_type };
+};
+
+/// The shader that stands in `held`, by its address, which is good for as long as `held` stands there.
+pub const Shader.address := fn(held: *?Shader) -> ?*Shader {
+    return if let .some(own) := held { .some(own) } else { .none };
 };
 
 pub const Shader.value_is_same := fn(left: *Shader, right: *Shader) -> b8 {

@@ -143,10 +143,11 @@ pub const skinned_sphere := fn(palette: Slice(*f32x4x4), model: f32x4x4, rest: B
     if palette.count == 0 {
         return .none;
     }
-    let mut low := (model * palette[0])[3].xyz;
+    // A bone's origin is the last column of its matrix, and the last column of a product is the model times it.
+    let mut low := (model * palette[0][3]).xyz;
     let mut high := low;
     for bone in palette {
-        let origin := (model * *bone)[3].xyz;
+        let origin := (model * (*bone)[3]).xyz;
         low = math.min(low, origin);
         high = math.max(high, origin);
     }

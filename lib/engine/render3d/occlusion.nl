@@ -190,11 +190,9 @@ const Occlusion.convex := fn(occlusion: *mut Occlusion, submitted: Projected[4])
     if math.abs(plane) <= EPSILON {
         return false;
     }
-    let first := points[0];
-    let middle := points[second];
-    let last := points[second + 1];
+    let covering: Covering = .{ points, first = points[0], middle = points[second], last = points[second + 1], plane };
 
-    let mut low: f32x2 = .{ first.x, first.y };
+    let mut low: f32x2 = .{ covering.first.x, covering.first.y };
     let mut high := low;
     for point in points[..] {
         low = math.min(low, f32x2.{ point.x, point.y });
@@ -207,39 +205,77 @@ const Occlusion.convex := fn(occlusion: *mut Occlusion, submitted: Projected[4])
 
     let mut claimed := false;
     let mut nearest_claim := occlusion.nearest_claim;
+    // The corners of a row of pixels are the corners of the row above or below, so each lattice point is worked out once,
+    // and a row of them is kept while the row of pixels between it and the next is read.
+    let mut above := meta.zero(Row);
+    let mut below := meta.zero(Row);
+    covering.row_fill(&mut above, covered.top, covered.left, covered.right);
     for y in covered.top .. covered.bottom {
+        covering.row_fill(&mut below, y + 1, covered.left, covered.right);
         for x in covered.left .. covered.right {
-            // The pixel's four corners: all inside, or it is not covered whole.
-            let mut farthest: f32 = 0.0;
-            let mut inside := true;
-            for:corners corner in u32.(0) .. 4 {
-                let at_x := convert.exact(f32, x) + (if (corner & 1) != 0 { 1.0 } else { 0.0 });
-                let at_y := convert.exact(f32, y) + (if (corner & 2) != 0 { 1.0 } else { 0.0 });
-                for side in 0 .. 4 {
-                    if edge(points[side], points[(side + 1) % 4], at_x, at_y) < 0.0 {
-                        inside = false;
-                        break corners;
-                    }
-                }
-                let depth := (edge(middle, last, at_x, at_y) * first.depth
-                    + edge(last, first, at_x, at_y) * middle.depth
-                    + edge(first, middle, at_x, at_y) * last.depth) / plane;
-                farthest = if corner == 0 { depth } else { math.max(farthest, depth) };
-            }
-            if not inside {
+            let column := convert.exact(u64, x - covered.left);
+            // All four corners inside, or the pixel is not covered whole.
+            let is_covered := above.is_inside[column] and above.is_inside[column + 1] and below.is_inside[column]
+                and below.is_inside[column + 1];
+            if not is_covered {
                 continue;
             }
+            let farthest := math.max(
+                math.max(math.max(above.depth[column], above.depth[column + 1]), below.depth[column]),
+                below.depth[column + 1],
+            );
             let claim := &mut occlusion.depth[position(x, y, WIDTH)];
             *claim = math.min(*claim, farthest);
             nearest_claim = math.min(nearest_claim, farthest);
             claimed = true;
         }
+        above = below;
     }
     occlusion.nearest_claim = nearest_claim;
     if claimed {
         occlusion.tiles_refit(covered);
     }
     return claimed;
+};
+
+/// A quad with the corners in order and the three that give its plane its depth.
+const Covering := struct {
+    points: Projected[4];
+    first: Projected;
+    middle: Projected;
+    last: Projected;
+    /// Twice the area of the triangle of those three.
+    plane: f32;
+};
+
+/// The corners of the pixels along one line of the picture, from `left` to `right`: whether the quad covers each, and
+/// how deep its plane is there.
+const Row := struct {
+    is_inside: b8[WIDTH + 1];
+    depth: f32[WIDTH + 1];
+};
+
+/// A point is inside where it is on no outer side of any edge.
+const Covering.row_fill := fn(covering: *Covering, row: *mut Row, y: s32, left: s32, right: s32) {
+    let at_y := convert.exact(f32, y);
+    for x in left ..= right {
+        let column := convert.exact(u64, x - left);
+        let at_x := convert.exact(f32, x);
+        row.is_inside[column] = false;
+        for side in 0 .. 4 {
+            if edge(covering.points[side], covering.points[(side + 1) % 4], at_x, at_y) < 0.0 {
+                break;
+            }
+            if side == 3 {
+                row.is_inside[column] = true;
+            }
+        }
+        if row.is_inside[column] {
+            row.depth[column] = (edge(covering.middle, covering.last, at_x, at_y) * covering.first.depth
+                + edge(covering.last, covering.first, at_x, at_y) * covering.middle.depth
+                + edge(covering.first, covering.middle, at_x, at_y) * covering.last.depth) / covering.plane;
+        }
+    }
 };
 
 /// The pixels between two corners, kept `margin` past the picture so what lies outside still reads as outside.

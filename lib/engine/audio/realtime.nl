@@ -17,6 +17,7 @@ scope realtime;
 
 const arena := scope "std/arena";
 const atomic := scope "std/atomic";
+const map := scope "std/map";
 const math := scope "std/math";
 const meta := scope "std/meta";
 const text := scope "std/text";
@@ -34,6 +35,10 @@ const C_ALLOWED: String[_] = .{
     "SDL_PutAudioStreamData",
     // It reads the machine's monotonic clock, which no thread holds.
     "SDL_GetTicksNS",
+    // `memory.copy` of a run of samples: `memcpy` writes the `target` it is given and takes nothing, and `same_address`
+    // is the `memset` that only hands back the pointer it was given, for a count of zero.
+    "memcpy",
+    "same_address",
 };
 
 /// What a module does to a thread that may not stop.
@@ -53,20 +58,46 @@ const BLOCKING: (String, String)[_] = .{
     ("std/entropy", "asks the system for entropy"),
 };
 
+/// A function the check has reached.
+const FunctionRef: type = *meta.Function;
+
+/// Functions by the name they carry. `meta.same` tells the ones that share a name apart.
+const FunctionTable := map.Map(String, FunctionRef[]);
+
+/// What the check has learned of the call graph.
+const Walk := struct {
+    checked: *meta.Program;
+    /// The calls from the tagged function down to the one being judged.
+    path: FunctionRef[];
+    /// Met by the walk of the tagged function being checked.
+    seen: FunctionTable;
+    /// Judged in some walk to reach nothing that may stop, and so for every tagged function after it. A function whose
+    /// walk met one still being judged is not put here: its answer waits on that one.
+    clean: FunctionTable;
+    /// Functions met again before their judging ended.
+    loops_met: u64 = 0;
+};
+
 /// The findings name the calls from the tagged function to the step that may stop it.
 @check
 const real_time_functions := fn(checked: *meta.Program) -> Slice(*meta.Diagnostic) {
     let mut findings: meta.Diagnostic[] = .create(meta.arena());
+    let mut walk: Walk = .{
+        checked,
+        path = .create(meta.arena()),
+        seen = .create(meta.arena()),
+        clean = .create(meta.arena()),
+    };
     for entry in meta.tagged(RealTime) {
         if entry.tag.trusted {
             continue;
         }
         let function := checked.function(entry.target);
-        let mut path: (*meta.Function)[] = .create(meta.arena());
-        let mut seen: (*meta.Function)[] = .create(meta.arena());
-        if let .some(reason) := blocker_find(checked, function, &mut path, &mut seen) {
+        walk.path.clear();
+        walk.seen.clear();
+        if let .some(reason) := blocker_find(&mut walk, function) {
             let mut route := text.Buffer.create(meta.arena());
-            for step in path {
+            for step in walk.path {
                 route.write(f"`{step.name}` calls ").or({});
             }
             let message := f"`{function.name}` runs in real time: {route.view()}{reason}";
@@ -79,22 +110,26 @@ const real_time_functions := fn(checked: *meta.Program) -> Slice(*meta.Diagnosti
     return findings.items;
 };
 
-/// Why `function` may stop, `path` then holding the calls that lead there. One already seen is judged where it was
-/// first met, so recursion ends.
-const blocker_find := fn(
-    checked: *meta.Program,
-    function: *meta.Function,
-    path: *mut (*meta.Function)[],
-    seen: *mut (*meta.Function)[],
-) -> ?String {
-    for known in seen {
-        if meta.same(*known, function) {
-            return .none;
-        }
+/// Why `function` may stop, `walk.path` then holding the calls that lead there. One already seen is judged where it was
+/// first met, so recursion ends. One judged clean stays so for every tagged function after.
+const blocker_find := fn(walk: *mut Walk, function: FunctionRef) -> ?String {
+    if functions_has(&walk.clean, function) {
+        return .none;
     }
-    if seen.push(function) is .error(_) {
-        meta.trap(.out_of_memory, "no memory is left for the call graph");
+    if functions_has(&walk.seen, function) {
+        walk.loops_met += 1;
+        return .none;
     }
+    functions_add(&mut walk.seen, function);
+    let loops_before := walk.loops_met;
+    let verdict := function_judge(walk, function);
+    if verdict is .none and walk.loops_met == loops_before {
+        functions_add(&mut walk.clean, function);
+    }
+    return verdict;
+};
+
+const function_judge := fn(walk: *mut Walk, function: FunctionRef) -> ?String {
     if let .some(vouched) := meta.tag_find(function, RealTime) and vouched.trusted {
         return .none;
     }
@@ -123,21 +158,46 @@ const blocker_find := fn(
         let .some(callee) := expression.callee else {
             continue;
         };
-        if path.push(function) is .error(_) {
+        if walk.path.push(function) is .error(_) {
             meta.trap(.out_of_memory, "no memory is left for the call graph");
         }
-        if let .some(reason) := blocker_find(checked, checked.function(callee), path, seen) {
+        if let .some(reason) := blocker_find(walk, walk.checked.function(callee)) {
             return .some(reason);
         }
-        _ = path.pop();
+        _ = walk.path.pop();
     }
     return .none;
+};
+
+const functions_has := fn(table: *FunctionTable, function: FunctionRef) -> b8 {
+    let .some(group) := table.get_pointer(function.name) else {
+        return false;
+    };
+    for known in group.items {
+        if meta.same(*known, function) {
+            return true;
+        }
+    }
+    return false;
+};
+
+const functions_add := fn(table: *mut FunctionTable, function: FunctionRef) {
+    let empty: FunctionRef[] = .create(meta.arena());
+    let .value(ensured) := table.ensure(function.name, empty) else {
+        meta.trap(.out_of_memory, "no memory is left for the call graph");
+    };
+    if ensured.value.push(function) is .error(_) {
+        meta.trap(.out_of_memory, "no memory is left for the call graph");
+    }
 };
 
 /// A ring from one thread to another. `push` belongs to one of them and `pop` to the other; both return at once.
 @synchronizes
 pub const Queue := struct(T: type) {
+    /// A power of two in count.
     slots: Slice(*mut T);
+    /// `slots.count - 1`: a count of pushes or pops is made a place by `&`, where `%` would divide.
+    mask: u64;
     /// Ever pushed, written by the pushing thread alone. Each count has a cache line of its own, so the two threads do
     /// not take one from each other.
     @align(64)
@@ -150,6 +210,7 @@ pub const Queue := struct(T: type) {
     peak: atomic.Atomic(u64) = .{};
 };
 
+/// Holds `capacity` items at least: the room is rounded up to a power of two.
 pub const Queue.create := fn(
     memory: *mut arena.Arena,
     T: type,
@@ -158,7 +219,11 @@ pub const Queue.create := fn(
 ) -> Result(Queue(T), arena.OutOfMemory)
 requires capacity > 0
 {
-    return Queue(T).{ slots = memory.push_uninitialized(T, capacity, site)! };
+    let mut places: u64 = 1;
+    while places < capacity limit iterations 64 {
+        places = places << 1;
+    }
+    return Queue(T).{ slots = memory.push_uninitialized(T, places, site)!, mask = places - 1 };
 };
 
 /// What the popping thread reads is the item as it stood here, by the release of `pushed` and its acquire in `pop`.
@@ -169,20 +234,36 @@ pub const Queue.push := fn(queue: *Queue($T), item: T) -> Result(void, union { f
         _ = queue.refused.add(1, .relaxed);
         return .error(.full);
     }
-    queue.slots[pushed % queue.slots.count] = item;
+    queue.slots[pushed & queue.mask] = item;
     queue.pushed.store(pushed + 1, .release);
     if waiting + 1 > queue.peak.load(.relaxed) {
         queue.peak.store(waiting + 1, .relaxed);
     }
 };
 
-pub const Queue.pop := fn(queue: *Queue($T)) -> ?T {
+/// The next item where it stands, `.none` where there is none. The pushing thread leaves the slot alone until `consume`,
+/// so the popping thread reads the item once, in place.
+pub const Queue.peek := fn(queue: *Queue($T)) -> ?*T {
     let popped := queue.popped.load(.relaxed);
     if queue.pushed.load(.acquire) == popped {
         return .none;
     }
-    let item := queue.slots[popped % queue.slots.count];
-    queue.popped.store(popped + 1, .release);
+    return .some(&queue.slots[popped & queue.mask]);
+};
+
+/// Gives the slot of the item `peek` showed back to the pushing thread.
+pub const Queue.consume := fn(queue: *Queue($T))
+requires queue.pushed.load(.acquire) != queue.popped.load(.relaxed)
+{
+    queue.popped.store(queue.popped.load(.relaxed) + 1, .release);
+};
+
+pub const Queue.pop := fn(queue: *Queue($T)) -> ?T {
+    let .some(slot) := queue.peek() else {
+        return .none;
+    };
+    let item := *slot;
+    queue.consume();
     return .some(item);
 };
 
@@ -241,8 +322,9 @@ pub const SampleQueue.room := fn(queue: *SampleQueue) -> u64 {
 
 /// The writer's next run without a wrap, at most `frames_max` long. `advance` hands over what was filled of it.
 pub const SampleQueue.next := fn(queue: *SampleQueue, frames_max: u64) -> Slice(*mut f32) {
-    let start := queue.written.load(.relaxed) % queue.capacity();
-    let frames := math.min(math.min(queue.room(), queue.capacity() - start), frames_max);
+    let capacity := queue.capacity();
+    let start := queue.written.load(.relaxed) % capacity;
+    let frames := math.min(math.min(queue.room(), capacity - start), frames_max);
     return queue.values[start * queue.channels .. (start + frames) * queue.channels];
 };
 
@@ -250,6 +332,18 @@ pub const SampleQueue.advance := fn(queue: *SampleQueue, frames: u64)
 requires frames <= queue.room()
 {
     queue.written.store(queue.written.load(.relaxed) + frames, .release);
+};
+
+/// The reader's view of the frames from `frame` on, as far as the ring goes without a wrap and at most `frames_max`:
+/// one division for the run, where `value` divides for every value. The run is not empty. The frames lie between what
+/// the reader released and what was written.
+pub const SampleQueue.run := fn(queue: *SampleQueue, frame: u64, frames_max: u64) -> Slice(*f32)
+requires frames_max > 0
+{
+    let capacity := queue.capacity();
+    let start := frame % capacity;
+    let frames := math.min(frames_max, capacity - start);
+    return queue.values[start * queue.channels .. (start + frames) * queue.channels];
 };
 
 /// The reader's view of one value. The frame lies between what it released and what was written.

@@ -55,5 +55,6 @@ pub const Font.decode := fn(
     if font_kind(loading.bytes) is .none {
         return .error(loading.malformed("the file is no TrueType or OpenType font"));
     }
-    return .value(.{ bytes = loading.memory.copy(loading.bytes)!, name = loading.path });
+    // An embedded font is the executable's own read-only data, which stays: no second, anonymous copy of it.
+    return .value(.{ bytes = loading.bytes_kept()!, name = loading.path });
 };

@@ -20,6 +20,7 @@ const list := scope "std/list";
 const live := scope "std/live";
 const log := scope "std/log";
 const math := scope "std/math";
+const meta := scope "std/meta";
 const shown := scope "engine/shown";
 const .{
     Animator,
@@ -88,15 +89,20 @@ pub const Mask.set_under := fn(mask: *mut Mask, bone: BoneId, weight: f32) -> Re
 
 pub const Mask.weights := fn(mask: *Mask, skeleton: *Skeleton) -> f32[BONES_MAX] {
     let mut weights: f32[BONES_MAX] = .{};
+    mask.weights_into(skeleton, &mut weights);
+    return weights;
+};
+
+/// `weights` written into `out`, for the bones of the skeleton and no others.
+pub const Mask.weights_into := fn(mask: *Mask, skeleton: *Skeleton, out: *mut f32[BONES_MAX]) {
     for (index, bone) in skeleton.bones |> iter.enumerate() {
-        weights[index] = if let .some(parent) := bone.parent { weights[parent] } else { mask.weight };
+        out[index] = if let .some(parent) := bone.parent { out[parent] } else { mask.weight };
         for part in mask.parts.view() {
             if part.bone == bone.id {
-                weights[index] = part.weight;
+                out[index] = part.weight;
             }
         }
     }
-    return weights;
 };
 
 /// `amount` of the way to `onto`, times the mask, bone by bone. A bone the mask leaves out costs nothing.
@@ -107,6 +113,25 @@ pub const Pose.blend_masked := fn(from: *Pose, onto: *Pose, amount: f32, skeleto
         mixed.local[bone] = transform_blend(from.local[bone], onto.local[bone], amount * weights[bone]);
     }
     return mixed;
+};
+
+/// `blend_masked` into `pose` itself. A mask of no parts has one weight for every bone, which needs no table.
+pub const Pose.blend_masked_onto := fn(pose: *mut Pose, onto: *Pose, amount: f32, skeleton: *Skeleton, mask: *Mask) {
+    pose.bone_count = math.min(pose.bone_count, onto.bone_count);
+    // A bone the skeleton lacks has no weight, so it stays as it is.
+    let count := math.min(u64.(pose.bone_count), skeleton.bones.count);
+    if mask.parts.count == 0 {
+        let share := amount * mask.weight;
+        for bone in 0 .. count {
+            pose.local[bone] = transform_blend(pose.local[bone], onto.local[bone], share);
+        }
+        return;
+    }
+    let mut weights := meta.unwritten(f32[BONES_MAX]);
+    mask.weights_into(skeleton, &mut weights);
+    for bone in 0 .. count {
+        pose.local[bone] = transform_blend(pose.local[bone], onto.local[bone], amount * weights[bone]);
+    }
 };
 
 /// A clip over the base, where the mask lets it.
@@ -184,6 +209,9 @@ pub const PlayOptions := struct {
 pub const UpdateOptions := struct {
     /// Of any clips; those of the one playing are reported as the clock passes them.
     marks: Slice(*Mark) = .{};
+    /// Whether `marks` stands in order of `clip`, read as a number. Each update then finds the marks of its clip by a
+    /// search and visits those alone, where otherwise it visits every mark of every clip, once for each character.
+    is_marks_sorted: b8 = false;
     /// The character's own, in every update or in none.
     inertializer: ?*mut Inertializer = .none;
 };
@@ -334,15 +362,11 @@ const Course.stretch := fn(course: *Course, clip: *Clip, index: u32) -> Stretch 
     };
 };
 
-const animator_advance := fn(animator: *mut Animator, skeleton: *Skeleton, seconds: f32) -> Course {
+const animator_advance := fn(animator: *mut Animator, clip: ?*Clip, seconds: f32) -> Course {
     let from := animator.seconds;
     let moved := if animator.is_playing { seconds * animator.speed } else { 0.0 };
-    animator.update(skeleton, seconds);
-    let length: f32 = if let .some(id) := animator.clip and let .some(clip) := skeleton.clip(id) {
-        clip.seconds
-    } else {
-        0.0
-    };
+    animator.update_clip(clip, seconds);
+    let length: f32 = if let .some(found) := clip { found.seconds } else { 0.0 };
     let goes_round := animator.is_looping and length > 0.0 and moved != 0.0;
     // What the clock lacks of the whole way, in clips.
     let missing := if goes_round { math.abs(from + moved - animator.seconds) / length } else { 0.0 };
@@ -362,6 +386,29 @@ const Player.signal := fn(player: *mut Player, signal: Signal) {
 
 const is_later := fn(mark: *Mark, other: *Mark, is_forward: b8) -> b8 {
     return if is_forward { mark.seconds > other.seconds } else { mark.seconds < other.seconds };
+};
+
+/// The marks of `clip` in a table that stands in order of clip, found by two searches.
+const marks_of_clip := fn(marks: Slice(*Mark), clip: ClipId) -> Slice(*Mark) {
+    let first := marks_before(marks, u64.(clip), false);
+    let past := marks_before(marks, u64.(clip), true);
+    return marks[first .. past];
+};
+
+/// How many marks stand before the first whose clip is `wanted` or, with `has_wanted`, past it.
+const marks_before := fn(marks: Slice(*Mark), wanted: u64, has_wanted: b8) -> u64 {
+    let mut low: u64 = 0;
+    let mut high := marks.count;
+    while low < high limit iterations 64 {
+        let middle := low + (high - low) / 2;
+        let clip := u64.(marks[middle].clip);
+        if clip < wanted or (has_wanted and clip == wanted) {
+            low = middle + 1;
+        } else {
+            high = middle;
+        }
+    }
+    return low;
 };
 
 /// Reports what `current` passed, in the order it passed it.
@@ -410,11 +457,16 @@ const root_step := fn(rest: math.Quaternion, from: math.Transform, onto: math.Tr
     };
 };
 
-/// Nothing for a clip or a bone the skeleton lacks.
-const root_travel := fn(skeleton: *Skeleton, id: ?ClipId, root: *Root, course: *Course) -> RootMotion {
+/// Nothing for a clip or a bone the skeleton lacks, which is `.none` here.
+const root_travel := fn(
+    skeleton: *Skeleton,
+    clip: ?*Clip,
+    root_bone: ?u32,
+    root: *Root,
+    course: *Course,
+) -> RootMotion {
     let mut travel: RootMotion = .{};
-    let clip := if let .some(asked) := id { skeleton.clip(asked) } else { .none };
-    if let .some(playing) := clip and let .some(bone) := skeleton.bone(root.bone) {
+    if let .some(playing) := clip and let .some(bone) := root_bone {
         let rest := skeleton.bones[bone].rest.rotation;
         for index in 0 .. course.stretch_count() {
             let stretch := course.stretch(playing, index);
@@ -441,22 +493,42 @@ const Fade.share := fn(fade: *Fade, alpha: f32) -> f32 {
 
 /// The clips and layers together. A tick and a frame both come here, so they cannot disagree.
 const Player.compose := fn(player: *Player, skeleton: *Skeleton, alpha: f32) -> Pose {
-    let mut pose := player.current.pose(skeleton, alpha);
-    if player.fades.count > 0 {
-        let mut mixed := player.fades[0].animator.pose(skeleton, alpha);
-        for index in 1 .. player.fades.count {
-            let next := player.fades[index].animator.pose(skeleton, alpha);
-            mixed = mixed.blend(&next, player.fades[index - 1].share(alpha));
-        }
-        pose = mixed.blend(&pose, player.fades[player.fades.count - 1].share(alpha));
+    let mut pose: Pose = .{};
+    if player.is_fade_shown(alpha) {
+        player.fades_mix(skeleton, alpha, &mut pose);
+    } else {
+        player.current.pose_into(skeleton, alpha, &mut pose);
     }
+    // Only the bones of the skeleton are written, so a pose that is a scratch has no use for the rest.
+    let mut over := meta.unwritten(Pose);
     for slot in &player.layers {
         if let .some(layer) := slot and layer.animator.clip is .some and layer.weight > 0.0 {
-            let over := layer.animator.pose(skeleton, alpha);
-            pose = pose.blend_masked(&over, layer.weight, skeleton, &layer.mask);
+            layer.animator.pose_into(skeleton, alpha, &mut over);
+            pose.blend_masked_onto(&over, layer.weight, skeleton, &layer.mask);
         }
     }
     return pose;
+};
+
+/// Whether a clip on its way out still shows at `alpha`. One that has gone all the way has no share left, and is not
+/// sampled.
+const Player.is_fade_shown := fn(player: *Player, alpha: f32) -> b8 {
+    if player.fades.count == 0 {
+        return false;
+    }
+    return player.fades.count > 1 or player.fades[0].share(alpha) < 1.0;
+};
+
+/// The clips on their way out, each faded to the next and the last to `current`, into `pose`.
+const Player.fades_mix := fn(player: *Player, skeleton: *Skeleton, alpha: f32, pose: *mut Pose) {
+    let mut next := meta.unwritten(Pose);
+    player.fades[0].animator.pose_into(skeleton, alpha, pose);
+    for index in 1 .. player.fades.count {
+        player.fades[index].animator.pose_into(skeleton, alpha, &mut next);
+        pose.blend_onto(&next, player.fades[index - 1].share(alpha));
+    }
+    player.current.pose_into(skeleton, alpha, &mut next);
+    pose.blend_onto(&next, player.fades[player.fades.count - 1].share(alpha));
 };
 
 /// What went to the character goes back to the rest pose, or it would be there twice.
@@ -496,7 +568,7 @@ requires math.is_finite(seconds) and seconds >= 0.0
             // The clip before is gone here and now, which is what this saves.
             player.fades.clear();
         }
-        player.clocks_move(skeleton, seconds, options.marks);
+        player.clocks_move(skeleton, seconds, &options);
         if let .some(inertializer) := options.inertializer {
             player.inertia_move(skeleton, inertializer, change, seconds);
         }
@@ -511,30 +583,35 @@ requires math.is_finite(seconds) and seconds >= 0.0
 
 /// Every clock, also where the skeleton lacks the current clip, as one that was loaded again may: the layers and the fades
 /// go on.
-const Player.clocks_move := fn(player: *mut Player, skeleton: *Skeleton, seconds: f32, marks: Slice(*Mark)) {
+const Player.clocks_move := fn(player: *mut Player, skeleton: *Skeleton, seconds: f32, options: *UpdateOptions) {
     let was_finished := player.current.is_finished;
-    let course := animator_advance(&mut player.current, skeleton, seconds);
-    if let .some(id) := player.current.clip and let .some(clip) := skeleton.clip(id) {
+    // Each clip and the root's bone are found once, for the clock, the marks and the travel.
+    let current_clip := skeleton.clip_asked(player.current.clip);
+    let root_bone: ?u32 = if let .some(root) := &player.root { skeleton.bone(root.bone) } else { .none };
+    let course := animator_advance(&mut player.current, current_clip, seconds);
+    if let .some(clip) := current_clip {
+        let marks := if options.is_marks_sorted { marks_of_clip(options.marks, clip.id) } else { options.marks };
         player.course_report(clip, &course, marks, player.is_fresh);
         player.is_fresh = false;
         if player.current.is_finished and not was_finished {
-            player.signal(.finished(id));
+            player.signal(.finished(clip.id));
         }
     }
     let mut travel: RootMotion = .{};
     // By the curve that mixes the poses.
     let mut share: f32 = 1.0;
     for fade in player.fades.view() {
-        let outgoing := animator_advance(&mut fade.animator, skeleton, seconds);
+        let outgoing_clip := skeleton.clip_asked(fade.animator.clip);
+        let outgoing := animator_advance(&mut fade.animator, outgoing_clip, seconds);
         fade.elapsed_before = fade.elapsed;
         fade.elapsed += seconds;
         if let .some(root) := &player.root {
-            travel = travel.mixed(root_travel(skeleton, fade.animator.clip, root, &outgoing), share);
+            travel = travel.mixed(root_travel(skeleton, outgoing_clip, root_bone, root, &outgoing), share);
         }
         share = fade.share(1.0);
     }
     if let .some(root) := &player.root {
-        travel = travel.mixed(root_travel(skeleton, player.current.clip, root, &course), share);
+        travel = travel.mixed(root_travel(skeleton, current_clip, root_bone, root, &course), share);
         player.root_motion = .{ position = travel.position * root.axes, rotation = travel.rotation };
     }
     for slot in &mut player.layers {
@@ -635,28 +712,6 @@ pub const Player.show := fn(player: *Player, object: live.Object) {
     context.live.state_set(object, state);
 };
 
-/// The product of all rotations above `bone` under `pose`: the frame its own is written in.
-pub const Skeleton.frame := fn(skeleton: *Skeleton, pose: *Pose, bone: u32) -> math.Quaternion {
-    let mut rotation := math.Quaternion.identity;
-    let mut at := skeleton.bones[bone].parent;
-    while let .some(index) := at limit iterations BONES_MAX {
-        rotation = pose.local[index].rotation * rotation;
-        at = skeleton.bones[index].parent;
-    }
-    return rotation.normalize();
-};
-
-/// Where `bone` is in the model's space.
-pub const Skeleton.position := fn(skeleton: *Skeleton, pose: *Pose, bone: u32) -> f32x3 {
-    let mut position := pose.local[bone].position;
-    let mut at := skeleton.bones[bone].parent;
-    while let .some(index) := at limit iterations BONES_MAX {
-        position = pose.local[index].point(position);
-        at = skeleton.bones[index].parent;
-    }
-    return position;
-};
-
 /// Three bones in a row: a shoulder, an elbow and a hand.
 pub const TwoBones := struct {
     root: u32;
@@ -723,12 +778,15 @@ pub const bend := fn(
     let side := if math.length(aside) > EPSILON { math.normalize(aside) } else { across(direction) };
     // Where the joint has to be for the triangle to close.
     let joint := root + direction * (math.cos(angle) * upper) + side * (math.sin(angle) * upper);
-    pose.turn(bones.root, skeleton.frame(pose, bones.root), math.Quaternion.between(mid - root, joint - root));
+    let root_frame := skeleton.frame(pose, bones.root);
+    pose.turn(bones.root, root_frame, math.Quaternion.between(mid - root, joint - root));
     // From where the joint is now.
     let mid_now := skeleton.position(pose, bones.mid);
     let end_now := skeleton.position(pose, bones.end);
     if math.length(target - mid_now) > EPSILON {
         let swing := math.Quaternion.between(end_now - mid_now, target - mid_now);
-        pose.turn(bones.mid, skeleton.frame(pose, bones.mid), swing);
+        // The frame of the middle is the root's with the root's own turn, which the pose holds now.
+        let mid_frame := (root_frame * pose.local[bones.root].rotation).normalize();
+        pose.turn(bones.mid, mid_frame, swing);
     }
 };
