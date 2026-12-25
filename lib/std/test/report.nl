@@ -427,8 +427,15 @@ const Link.log_send := fn(link: *mut Link, logged: *log.Capture) {
     link.line_send("log \"the thread that hangs has the log\"\n");
 };
 
-pub const repro_of := fn(test: String, seed: u64, memory: *mut arena.Arena) -> Result(String, arena.OutOfMemory) {
-    return arena.print(memory, f"nya test -only \"{test}\" -seed 0x{seed:0>16x}")!;
+/// The line that runs `test` alone again, R-338. `line_start` is `nya test` with the path and the words it was run
+/// with.
+pub const repro_of := fn(
+    line_start: String,
+    test: String,
+    seed: u64,
+    memory: *mut arena.Arena,
+) -> Result(String, arena.OutOfMemory) {
+    return arena.print(memory, f"{line_start} -only \"{test}\" -seed 0x{seed:0>16x}")!;
 };
 
 /// The findings of one test, filled while it runs from any of its threads. The lock is of `memory` too, which nothing

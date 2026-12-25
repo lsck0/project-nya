@@ -49,7 +49,8 @@ const RUNNING_TOLD_AFTER := time.seconds(10);
 /// How much is kept of what one test wrote past `std/io`, as C code does, on each of the two streams.
 const RAW_BYTES_MAX: u64 = 1 << 20;
 
-/// What `nya test` passes on, R-009. It has checked the names already, so that a stale one is its usage error.
+/// What `nya test` passes on, R-009: its own flags and what the build program states, `build.Test`. It has checked the
+/// names already, so that a stale one is its usage error.
 #cli.Program.{ name = "nya test" }
 pub const Options := struct {
     only: ?String = .none;
@@ -63,6 +64,9 @@ pub const Options := struct {
     jobs: ?u32 = .none;
     /// How long each test may take, as `90s`, in place of its own `timeout` and of the usual minute.
     timeout: ?time.Duration = .none;
+    /// How a `repro` starts: with the path and the words this run was started with, R-338.
+    #cli.Flag.{ hidden = true }
+    line_start: String = "nya test";
     /// Set in a child: the first test of its lane among the chosen ones, and the lanes there are.
     #cli.Flag.{ hidden = true }
     child_first: ?u32 = .none;
@@ -77,6 +81,7 @@ const Entry := struct {
     seed: u64;
     timeout: time.Duration;
     traps: ?meta.TrapKind;
+    line_start: String;
 };
 
 /// The root of a `test` build, R-248. Leaves with 1 when a test failed, R-337.
@@ -133,6 +138,7 @@ const entries_find := fn(options: *Options, memory: *mut arena.Arena) -> Result(
                     seed = options.seed.or(entry.tag.seed.or(hash.wyhash(symbol.bytes()))),
                     timeout = options.timeout.or(entry.tag.timeout.or(TIMEOUT)),
                     traps,
+                    line_start = options.line_start,
                 },
             )!;
         }
@@ -150,7 +156,7 @@ const Entry.failed := fn(entry: *Entry, findings: *report.Findings, memory: *mut
     told.verdict = .failed;
     told.findings = findings.items.items;
     told.findings_more = findings.count - findings.items.items.count;
-    told.repro = if let .value(line) := report.repro_of(entry.symbol, entry.seed, memory) {
+    told.repro = if let .value(line) := report.repro_of(entry.line_start, entry.symbol, entry.seed, memory) {
         .some(line)
     } else {
         .none
@@ -286,6 +292,7 @@ const child_start := fn(
     arguments.push(context.environment.executable)!;
     flag_add(&mut arguments, "-child-first", f"{first}")!;
     flag_add(&mut arguments, "-child-step", f"{step}")!;
+    flag_add(&mut arguments, "-line_start", options.line_start)!;
     if let .some(only) := options.only {
         flag_add(&mut arguments, "-only", only)!;
     }
@@ -767,7 +774,7 @@ const test_run := fn(
     }
     told.time_ms = (context.clock.elapsed() - started).milliseconds();
     if told.verdict == .failed {
-        told.repro = .some(report.repro_of(entry.symbol, told.seed, memory)!);
+        told.repro = .some(report.repro_of(entry.line_start, entry.symbol, told.seed, memory)!);
     }
     return told;
 };

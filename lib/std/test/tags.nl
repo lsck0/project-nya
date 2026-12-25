@@ -11,7 +11,8 @@ pub const Test := struct {
     cases: u32 = 100;
     /// The hash of the test's stable symbol when left out, R-332.
     seed: ?u64 = .none;
-    /// How long the test may take, all its cases and shrinking together. A minute when left out; `-timeout` goes first.
+    /// How long the test may take, all its cases and shrinking together. A minute when left out; `build.Test`
+    /// goes first.
     timeout: ?time.Duration = .none;
 };
 

@@ -4,7 +4,28 @@
 //! both sides are checked, and the side that cannot run is not in the executable.
 //!
 //! ```nya
+//! const .{ build, cli } := scope "std";
+//! const command_line := scope "std/build/command_line";
+//! const time := scope "std/time";
+//!
+//! const Kind := enum u8 {
+//!     debug;
+//!     nightly;
+//! };
+//!
+//! const Words := struct {
+//!     #cli.Positional
+//!     kind: Kind = .debug;
+//! };
+//!
 //! const main := fn(builder: *mut build.Builder) {
+//!     switch command_line.parse(builder, Words).kind {
+//!         case .debug {}
+//!         case .nightly {
+//!             build.settings(builder, .{ mode = .some(.release) });
+//!             build.fuzz(builder, .{ duration = .some(time.seconds(3600)) });
+//!         }
+//!     }
 //!     let game := build.add_executable(builder, .{ name = "game", root = "src/main.nl" });
 //!     build.grant(builder, "src/game", .{ "std/file" });
 //!     for message in build.messages(builder, game) {
@@ -14,6 +35,9 @@
 //!     }
 //! };
 //! ```
+//!
+//! What a word after the path means, `nya build release`, says the program: `std/build/command_line` reads them into a
+//! struct. `std/build/default` is the program of a project without one.
 scope build;
 
 const arena := scope "std/arena";
@@ -61,6 +85,31 @@ pub const Target := struct {
     /// The features every processor the build runs on has. `cpu.has` asks the one it runs on.
     features: Slice(*cpu.Feature);
 };
+
+/// A target as `-target x86_64-linux` names it.
+pub const Pair := struct {
+    arch: Arch;
+    os: Os;
+};
+
+/// Every pair of R-012.
+pub const TARGETS: Pair[_] = .{
+    .{ arch = .x86_64, os = .linux },
+    .{ arch = .aarch64, os = .linux },
+    .{ arch = .riscv64, os = .linux },
+    .{ arch = .x86_64, os = .none },
+    .{ arch = .aarch64, os = .none },
+    .{ arch = .riscv64, os = .none },
+    .{ arch = .aarch64, os = .android },
+    .{ arch = .x86_64, os = .android },
+    .{ arch = .riscv64, os = .android },
+    .{ arch = .x86_64, os = .windows },
+    .{ arch = .aarch64, os = .windows },
+    .{ arch = .wasm64, os = .web },
+};
+
+/// The target of a pair, with the features every processor of its architecture has.
+@intrinsic("build.target_of") const target_of: fn(pair: Pair) -> Target;
 
 @intrinsic("build.mode") pub const mode: Mode;
 @intrinsic("build.target") pub const target: Target;
@@ -163,6 +212,95 @@ pub const Action := union {
     };
 };
 
+/// What the build program runs for, R-440.
+pub const Command := enum u8 {
+    build;
+    run;
+    watch;
+    /// Every command that builds nothing too, `nya format` and the language server among them, so that all of them read
+    /// the same settings.
+    check;
+    test;
+    fuzz;
+    bench;
+    debug;
+};
+
+pub const Optimization := enum u8 {
+    /// `-O0`.
+    off;
+    /// `-O1`.
+    basic;
+    /// `-O2`.
+    full;
+};
+
+/// How the program is built. A field left out keeps what the mode or the line says.
+pub const Settings := struct {
+    /// Without it the command's own: `.test`, `.fuzz` and `.bench` under those commands and `.debug` under the others.
+    mode: ?Mode = .none;
+    /// Where the line has no `-target`. Without either it is the host's.
+    target: ?Pair = .none;
+    /// In place of the mode's own, R-134.
+    optimization: ?Optimization = .none;
+    /// Whether ThinLTO links the program, in place of the mode's own.
+    link_time: ?b8 = .none;
+};
+
+pub const Warnings := enum u8 {
+    reported;
+    /// `nya check` exits 1 over one. No warning stops a build, R-144.
+    failed;
+};
+
+pub const Check := struct {
+    warnings: Warnings = .reported;
+    /// The pairs `nya check` checks beside the build's own, `build.TARGETS` for every one, unless the line has a
+    /// `-target`. The language server checks the build's own alone, R-081.
+    targets: Slice(*Pair) = .{};
+};
+
+pub const Selection := enum u8 {
+    every;
+    /// Those whose call graph reaches what changed since the last run in this `out/`.
+    affected;
+};
+
+/// How `nya test` runs the tests its line selects, R-009.
+pub const Test := struct {
+    selection: Selection = .every;
+    /// In place of every `cases` and `sim.seeds(n)`.
+    seeds: ?u32 = .none;
+    /// How long each test may take, in place of its own `timeout` and of the usual minute.
+    timeout: ?time.Duration = .none;
+    /// Processes at once, one for each processor when left out.
+    jobs: ?u32 = .none;
+    /// Runs them in the interpreter's reference mode, R-335.
+    is_reference: b8 = false;
+    /// Tests the tests with mutations of the code, R-323.
+    has_mutants: b8 = false;
+} requires seeds != .some(0) and jobs != .some(0) and (timeout is .none or timeout > .some(time.nanoseconds(0)));
+
+/// When `nya fuzz` stops without a finding, R-166. Without a limit it runs until it is interrupted, and on a terminal
+/// alone.
+pub const Fuzz := struct {
+    duration: ?time.Duration = .none;
+    runs: ?u64 = .none;
+} requires (duration is .none or runs is .none);
+
+pub const Watch := struct {
+    /// Reruns the affected tests after each patch.
+    has_tests: b8 = false;
+};
+
+/// The two settings of the formatter, R-004. Its style has none.
+pub const Format := struct {
+    /// How wide a line may be.
+    columns: u32 = 120;
+    /// The files and directories it leaves alone, by their paths in the project.
+    skipped: Slice(*String) = .{};
+} requires columns > 0;
+
 pub const Bench := struct {
     /// The relative rise of a median, past the last one and its spread, at which `nya bench` fails, R-167.
     threshold: f64 = 0.05;
@@ -230,26 +368,50 @@ pub const Plan := struct {
     executables: Options[];
     libraries_optional: String[];
     grants: Grant[];
+    is_all_granted: b8 = false;
     request_grants: RequestGrant[];
     requested: Requested[];
     scopes: AddedScope[];
     diagnostics: meta.Diagnostic[];
     glibc: ?String = .none;
+    settings: Settings = .{};
+    check: Check = .{};
+    test: Test = .{};
+    fuzz: Fuzz = .{};
+    watch: Watch = .{};
+    format: Format = .{};
     bench: ?Bench = .none;
+    /// Set by `words_take`: words nobody read are a usage error.
+    is_line_read: b8 = false;
     /// Set by the first `messages`, which reads the options and the grants.
     is_frozen: b8 = false;
 };
 
 /// What `main` of a `build.nl` takes, R-008.
 pub const Builder := struct {
-    /// Of the program that is built. `build.mode` and `build.target` are those of `build.nl` itself, R-197.
+    command: Command;
+    /// The last segment of the project directory's absolute path.
+    project: String;
+    /// What the line gives the program: all after the command but the path, `nya`'s own flags and what follows `--`.
+    words: Slice(*String);
+    /// Of the program that is built, as `settings` left them. `build.mode` and `build.target` are those of `build.nl`
+    /// itself, R-197.
     mode: Mode;
     target: Target;
+    /// Whether the line has a `-target`, which goes before the one `settings` states.
+    is_target_given: b8;
     plan: *mut Plan;
 };
 
 /// The root of a `build.nl` calls it for `main`'s argument.
-pub const Builder.create := fn(mode_built: Mode, target_built: Target) -> Builder {
+pub const Builder.create := fn(
+    command: Command,
+    project: String,
+    words: Slice(*String),
+    mode_built: Mode,
+    target_built: Target,
+    is_target_given: b8,
+) -> Builder {
     let memory := meta.arena();
     let plan := kept(
         memory.push(
@@ -264,7 +426,7 @@ pub const Builder.create := fn(mode_built: Mode, target_built: Target) -> Builde
             },
         ),
     );
-    return .{ mode = mode_built, target = target_built, plan };
+    return .{ command, project, words, mode = mode_built, target = target_built, is_target_given, plan };
 };
 
 const FROZEN := "options and grants are stated before the first `build.messages`, which reads them, R-260";
@@ -274,6 +436,93 @@ const ROOT_ALONE := "the root `build.nl` alone states this, not a vendored packa
 /// The vendored package whose code called into this scope, by its path under `vendor/`, empty for the project's own.
 /// Read from the call stack and not from an argument, which the package could make up.
 @intrinsic("build.caller_package") const caller_package: fn() -> String;
+
+/// The words of the line, for `std/build/command_line` or a parser of the program's own. Words that no program reads
+/// are a usage error of `nya`, so that none is lost without a word.
+pub const words_take := fn(builder: *mut Builder) -> Slice(*String) {
+    builder.plan.is_line_read = true;
+    return builder.words;
+};
+
+/// Ends the build program over a line it does not understand: a usage error of `nya`, exit 2, R-337.
+@intrinsic("build.usage_fail") pub const usage_fail: fn(message: String) -> noreturn;
+
+/// How the program is built. A second call replaces the fields it states and keeps the others.
+pub const settings := fn(builder: *mut Builder, stated: Settings)
+requires meta.require(not builder.plan.is_frozen, FROZEN) and meta.require(caller_package() == "", ROOT_ALONE)
+{
+    let settings := &mut builder.plan.settings;
+    if let .some(chosen) := stated.mode {
+        settings.mode = .some(chosen);
+        builder.mode = chosen;
+    }
+    if let .some(pair) := stated.target {
+        settings.target = .some(pair);
+    }
+    if stated.optimization is .some(_) {
+        settings.optimization = stated.optimization;
+    }
+    if stated.link_time is .some(_) {
+        settings.link_time = stated.link_time;
+    }
+    if let .some(pair) := stated.target and not builder.is_target_given {
+        builder.target = target_of(pair);
+    }
+};
+
+/// A second call adds to the first: a warning fails the check where one of them says so, and `targets` replaces the
+/// pairs of the first unless it is empty.
+pub const check := fn(builder: *mut Builder, options: Check)
+requires meta.require(not builder.plan.is_frozen, FROZEN) and meta.require(caller_package() == "", ROOT_ALONE)
+{
+    let check := &mut builder.plan.check;
+    if options.warnings == .failed {
+        check.warnings = .failed;
+    }
+    if options.targets.count > 0 {
+        check.targets = stored(options.targets);
+    }
+};
+
+/// A second call adds to the first, so what the line asks for, `nya test affected`, and what the program states stand
+/// together in either order: a number or a duration left out keeps the first one's.
+pub const test := fn(builder: *mut Builder, options: Test)
+requires meta.require(not builder.plan.is_frozen, FROZEN) and meta.require(caller_package() == "", ROOT_ALONE)
+{
+    let test := &mut builder.plan.test;
+    if options.selection == .affected {
+        test.selection = .affected;
+    }
+    if options.seeds is .some(_) {
+        test.seeds = options.seeds;
+    }
+    if options.timeout is .some(_) {
+        test.timeout = options.timeout;
+    }
+    if options.jobs is .some(_) {
+        test.jobs = options.jobs;
+    }
+    test.is_reference = test.is_reference or options.is_reference;
+    test.has_mutants = test.has_mutants or options.has_mutants;
+};
+
+pub const fuzz := fn(builder: *mut Builder, options: Fuzz)
+requires meta.require(not builder.plan.is_frozen, FROZEN) and meta.require(caller_package() == "", ROOT_ALONE)
+{
+    builder.plan.fuzz = options;
+};
+
+pub const watch := fn(builder: *mut Builder, options: Watch)
+requires meta.require(not builder.plan.is_frozen, FROZEN) and meta.require(caller_package() == "", ROOT_ALONE)
+{
+    builder.plan.watch = options;
+};
+
+pub const format := fn(builder: *mut Builder, options: Format)
+requires meta.require(not builder.plan.is_frozen, FROZEN) and meta.require(caller_package() == "", ROOT_ALONE)
+{
+    builder.plan.format = stored(options);
+};
 
 pub const add_executable := fn(builder: *mut Builder, options: Options) -> Executable
 requires meta.require(not builder.plan.is_frozen, FROZEN)
@@ -340,6 +589,14 @@ requires meta.require(not builder.plan.is_frozen, FROZEN) and meta.require(calle
     }
     let names_span := meta.written_span(names);
     _ = kept(builder.plan.grants.push(.{ module = stored(module), names, names_span, site }));
+};
+
+/// Grants the project's own modules, all outside `vendor/`, what a single file is granted: every platform module and
+/// every C library, R-132. A `grant` of a longer path still counts before it.
+pub const grant_all := fn(builder: *mut Builder)
+requires meta.require(not builder.plan.is_frozen, FROZEN) and meta.require(caller_package() == "", ROOT_ALONE)
+{
+    builder.plan.is_all_granted = true;
 };
 
 /// Lets the code of a vendored package ask for `requests`, `build.grant_requests(builder, "github.com/someone/engine",

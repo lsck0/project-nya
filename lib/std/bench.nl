@@ -512,6 +512,9 @@ const Options := struct {
     match: ?String = .none;
     /// What `build.bench(.{ threshold })` states.
     threshold: ?f64 = .none;
+    /// How a `repro` starts: with the path and the words this run was started with, R-338.
+    #cli.Flag.{ hidden = true }
+    line_start: String = "nya bench";
 };
 
 /// The root of a `bench` build, R-248. Leaves with 1 when a benchmark regressed or missed its budget.
@@ -551,20 +554,20 @@ pub const main := fn() -> Result(process.Exit, error.Error) {
                 is_failed = true;
             }
             let threshold := entry.tag.threshold.or(options.threshold.or(THRESHOLD));
-            is_failed = results_tell(symbol, &mut run, threshold)! or is_failed;
+            is_failed = results_tell(symbol, &mut run, threshold, options.line_start)! or is_failed;
         }
     }
     return process.Exit.(if is_failed { 1 } else { 0 });
 };
 
 /// Compares each result with the last run's, stores and prints it; true when one failed.
-const results_tell := fn(symbol: String, run: *mut Run, threshold: f64) -> Result(b8, error.Error) {
+const results_tell := fn(symbol: String, run: *mut Run, threshold: f64, line_start: String) -> Result(b8, error.Error) {
     file.Directory.create(STORE)!;
     let mut is_failed := false;
     let mut first_ns: ?f64 = .none;
     for result in &mut run.results.items {
         result.threshold = threshold;
-        result.repro = arena.print(run.memory, f"nya bench -only \"{symbol}\"")!;
+        result.repro = arena.print(run.memory, f"{line_start} -only \"{symbol}\"")!;
         if result.unit == "ns" and result.best_ns > 0.0 {
             result.against_first = if let .some(first) := first_ns { .some(first / result.best_ns) } else { .none };
             first_ns = .some(first_ns.or(result.best_ns));

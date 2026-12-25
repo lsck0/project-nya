@@ -1183,7 +1183,7 @@ const History.rows_sum := fn(history: *mut History, profiler: *Profiler, sites_e
     }
 };
 
-// The files of `nya run -mode profile`.
+// The files of `nya run profile`.
 
 /// One call path: a site under the path that called it.
 const Node := struct {
