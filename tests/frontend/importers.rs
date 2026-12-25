@@ -1,6 +1,7 @@
 //! `importers.rs` over files alone: which paths are one file, and which file outside a program leads to one of it by
 //! its imports, R-005.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -52,7 +53,7 @@ fn paths_through_links_lead_to_one_file() {
 fn roots_found(platform: &Platform, is_stopped: StopCheck) -> Result<Vec<ImportRoot>, SearchEnd> {
     let asked = RootsAsked {
         projects: Projects::new(platform.files.as_ref(), Path::new("/toolchain")),
-        edited: BTreeSet::from([PathBuf::from(EDITED)]),
+        edited: BTreeSet::from([Cow::Borrowed(Path::new(EDITED))]),
         declaring: BTreeSet::from([PathBuf::from("/project")]),
         home: None,
         folders: Vec::new(),

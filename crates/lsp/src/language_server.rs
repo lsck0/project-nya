@@ -14,6 +14,7 @@
 //! Something a later phase brings, `harness::not_supported`, is one error where the server met it, and a panic one
 //! error naming its crash report, so an open file never ends the session.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, BufRead, Read as _};
 use std::panic::AssertUnwindSafe;
@@ -1479,15 +1480,16 @@ struct Renamed {
 }
 
 /// The files of a rename's program and those of them that it edits, each sorted, and the one that declares the name,
-/// all by `canonical`.
+/// all by `canonical`; `edited` are the paths of those it edits, without links.
 struct RenamedFiles<'renamed, 'files> {
     canonical: &'renamed mut CanonicalFiles<'files>,
     program: &'renamed [CanonicalFile<'renamed>],
     targets: &'renamed [CanonicalFile<'renamed>],
     origin: &'renamed CanonicalFile<'renamed>,
+    edited: BTreeSet<Cow<'renamed, Path>>,
 }
 
-const _: () = assert!(size_of::<RenamedFiles<'static, 'static>>() == 48);
+const _: () = assert!(size_of::<RenamedFiles<'static, 'static>>() == 72);
 
 /// A question about the whole project, asked at one place of an open document.
 struct ProjectSearch {
@@ -1563,11 +1565,15 @@ impl ProjectSearch {
         let own_project = projects.project_above(canonical.directory_of(&own));
         let mut program: Vec<CanonicalFile<'_>> = renamed.program.iter().map(|path| canonical.file(path)).collect();
         let changed = || renamed.changed.iter().filter_map(|path| renamed.program.binary_search(path).ok());
-        let left = changed().find_map(|place| {
-            let stands = canonical.path(&program[place]);
-            project_left(projects, &renamed.program[place], &stands)
-        });
-        if let Some(followed) = left.or_else(|| project_left(projects, &self.path, &canonical.path(&own))) {
+        let mut edited = BTreeSet::new();
+        let mut left = project_left(projects, &self.path, &canonical.path_from(&self.path, &own));
+        for place in changed() {
+            let written = &renamed.program[place];
+            let stands = canonical.path_from(written, &program[place]);
+            left = left.or_else(|| project_left(projects, written, &stands));
+            edited.insert(stands);
+        }
+        if let Some(followed) = left {
             return Err(Stop::Refused(link_message(&followed)));
         }
         let mut targets: Vec<CanonicalFile<'_>> = changed().map(|place| program[place].clone()).collect();
@@ -1584,7 +1590,8 @@ impl ProjectSearch {
         }
         program.sort();
         let origin = canonical.file(&renamed.origin);
-        let known = RenamedFiles { canonical: &mut canonical, program: &program, targets: &targets, origin: &origin };
+        let known =
+            RenamedFiles { canonical: &mut canonical, program: &program, targets: &targets, origin: &origin, edited };
         let importer = match self.importer_outside(shared, renamed, known) {
             Ok(Some(importer)) => importer,
             Ok(None) => return Ok(()),
@@ -1625,7 +1632,7 @@ impl ProjectSearch {
         &self,
         shared: &Arc<Shared>,
         renamed: &Renamed,
-        RenamedFiles { canonical, program, targets, origin }: RenamedFiles<'_, '_>,
+        RenamedFiles { canonical, program, targets, origin, edited }: RenamedFiles<'_, '_>,
     ) -> Result<Option<Importer>, SearchEnd> {
         let files = self.platform.files.as_ref();
         let shipped = &renamed.layout.library;
@@ -1641,7 +1648,7 @@ impl ProjectSearch {
         let folder = |scope: &String| canonical_or_written(files, &library.join(scope));
         let asked = RootsAsked {
             projects: Projects::new(files, &library),
-            edited: targets.iter().map(|target| canonical.path(target)).collect(),
+            edited,
             declaring,
             home: home.map(|home| canonical_or_written(files, Path::new(&home))),
             folders: if is_shipped { shipped.scopes.iter().map(folder).collect() } else { Vec::new() },

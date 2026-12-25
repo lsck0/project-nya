@@ -655,8 +655,9 @@ Language server:
   `b/user.nl` over `b/link`, which leads to `a`, where `b` is in no project around `a` and no link of such a project
   leads to `b`. Nothing at `a` tells of the link, so only a walk over the whole disk would find it. Four more, all from
   `.git/findings-2026-12-25/review-rename-3.md` or its rule:
-  - A linked file is looked into at the link's place alone: where `p/l.nl` leads to `e/u.nl`, which uses the name through
-    `e/back` where it stands, that use is missed, since a link to a file does not make the walk enter its directory.
+  - A linked file is looked into at the link's place alone: where `p/l.nl` leads to `e/u.nl`, which uses the name
+    through `e/back` where it stands, that use is missed, since a link to a file does not make the walk enter its
+    directory.
   - An open document is known by the path it was opened with: its unsaved text is not seen by another path that a link
     makes of it. No file on disk changes its diagnostics.
   - Where `HOME` lies inside the file's own project, `out/` and `vendor/` of that project are not looked into, since the
@@ -667,6 +668,9 @@ Language server:
   `scaling.*` hold. Of about 305 allocator calls that a rename makes for each file of the project, about 259 are the
   load's and salsa's, as for references, and 46 its own: 25 in `scaling.language_server` and 21 in `scaling.harness`.
   Both numbers grow with the files, which AGENTS.md does not allow a stage.
+- `crates/harness` has 4,124 of its 4,000 lines since a directory is listed with what each entry is. About 40 go once
+  `FileSystem` derives `read_dir`, `is_symlink` and `is_special` from `entries` and `entry_kind`, and about 75 once
+  `FailingReads` is a path that `FaultPoints` fails.
 - The checker finds the marks of `std/gpu`, `Texture2D`, `position` and the others of `GPU_MARKS`, by their names,
   `check/shaders.rs`, so a rename of one there would leave the checker behind. No rename in today's `std/gpu.nl` gets
   that far, since forms of a later phase in `std/` refuse it. The refusal is to come with the phase that lifts the last

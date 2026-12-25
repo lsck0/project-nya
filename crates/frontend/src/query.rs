@@ -391,11 +391,8 @@ pub(crate) fn names_at(database: &Database, location: Location) -> impl Iterator
         let stands_there = move |name: &Name| holder.location(name.start, name.end) == location;
         // The names are sorted by where they start, `names_build`.
         let first = recorded.names.partition_point(|name| holder.start + name.start < location.start);
-        let mut read = first..recorded.names.len();
-        std::iter::from_fn(move || {
-            let index = read.find(|&index| stands_there(&recorded.names[index]))?;
-            Some(recorded.names[index])
-        })
+        let read = first..recorded.names.len();
+        read.map(move |index| recorded.names[index]).filter(stands_there)
     })
 }
 

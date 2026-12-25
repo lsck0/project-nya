@@ -531,8 +531,8 @@ signature_constants = 2350
 shaders = 1280
 errors = 1245
 requests = 7000
-references = 20150
-renames = 41360
+references = 20170
+renames = 41350
 
 [scaling.load]
 functions = 36350
@@ -654,7 +654,7 @@ renames = 10
 [scaling.language_server]
 requests = 162060
 references = 38190
-renames = 62860
+renames = 63030
 
 [scaling.assertion]
 functions = 94010

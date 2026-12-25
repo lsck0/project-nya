@@ -454,10 +454,12 @@ impl FaultPoints {
             return Err(error_ended());
         }
         let rates = state.rates;
-        let random = match kind {
-            FaultKind::SpawnError => &mut state.spawns,
-            FaultKind::ListError => &mut state.listings,
-            _ => &mut state.outputs,
+        let random = if kind == FaultKind::SpawnError {
+            &mut state.spawns
+        } else if kind == FaultKind::ListError {
+            &mut state.listings
+        } else {
+            &mut state.outputs
         };
         random.step_next();
         if rates.draw(random, &[kind]).holds(kind) { Err(state.fault_add(kind, at)) } else { Ok(()) }

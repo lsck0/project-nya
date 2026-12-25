@@ -81,6 +81,12 @@ impl<'files> CanonicalFiles<'files> {
         CanonicalFile { directory, name: Cow::Borrowed(path.file_name().unwrap_or_default()) }
     }
 
+    /// The path of the file that `written` leads to, itself where no link stands on it.
+    pub fn path_from<'path>(&self, written: &'path Path, file: &CanonicalFile<'_>) -> Cow<'path, Path> {
+        let is_unlinked = written.parent() == Some(self.directory_of(file)) && written.file_name() == Some(&file.name);
+        if is_unlinked { Cow::Borrowed(written) } else { Cow::Owned(self.path(file)) }
+    }
+
     /// The path of `file` without links.
     pub fn path(&self, file: &CanonicalFile<'_>) -> PathBuf {
         self.directory_of(file).join(&file.name)
@@ -184,7 +190,7 @@ const GIT_DIRECTORY: &str = ".git";
 /// toolchain's.
 pub struct RootsAsked<'asked> {
     pub projects: Projects<'asked>,
-    pub edited: BTreeSet<PathBuf>,
+    pub edited: BTreeSet<Cow<'asked, Path>>,
     pub declaring: BTreeSet<PathBuf>,
     pub home: Option<PathBuf>,
     pub folders: Vec<PathBuf>,
@@ -442,7 +448,7 @@ impl RootWalk<'_, '_> {
 }
 
 /// Whether one of the paths is `top` or lies below it: they stand right behind it in path order.
-fn holds_any(paths: &BTreeSet<PathBuf>, top: &Path) -> bool {
+fn holds_any(paths: &BTreeSet<Cow<'_, Path>>, top: &Path) -> bool {
     let from_top = (Bound::Included(top), Bound::Unbounded);
     paths.range::<Path, _>(from_top).next().is_some_and(|path| path.starts_with(top))
 }
