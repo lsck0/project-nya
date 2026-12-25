@@ -177,19 +177,36 @@ pub(crate) fn panic_catch<Output>(work: impl FnOnce() -> Output) -> Result<Outpu
     let outer = PANIC_LAST.with(|last| last.borrow_mut().take());
     let result = std::panic::catch_unwind(AssertUnwindSafe(work));
     let seen = PANIC_LAST.with(|last| last.replace(outer));
-    result.map_err(|payload| {
-        if let Some(phase) = payload.downcast_ref::<NotSupported>() {
-            return Caught::NotSupported(*phase);
-        }
-        let payload = match payload.downcast::<PanicRecord>() {
-            Ok(record) => return Caught::Panic(*record),
-            Err(payload) => payload,
-        };
-        let message = panic_message_or_phase(payload.as_ref());
-        Caught::Panic(match seen {
-            Some(record) if record.message == message => record,
-            _ => PanicRecord { message, location: None, stacks: trace::open_spans_snapshot() },
-        })
+    result.map_err(|payload| payload_read(payload, seen))
+}
+
+/// `panic_catch` for the few steps around a job, which costs nothing unless they panic. A record that an outer panic
+/// left is then lost.
+pub(crate) fn context_panic_catch<Work>(work: Work) -> Result<(), Caught>
+where
+    Work: FnOnce(),
+{
+    std::panic::catch_unwind(AssertUnwindSafe(work))
+        .map_err(|payload| payload_read(payload, PANIC_LAST.with(|last| last.borrow_mut().take())))
+}
+
+/// What a panic's payload and the record the hook kept last tell of it.
+fn payload_read(payload: Box<dyn Any + Send>, seen: Option<PanicRecord>) -> Caught {
+    if let Some(phase) = payload.downcast_ref::<NotSupported>() {
+        return Caught::NotSupported(*phase);
+    }
+    let payload = match payload.downcast::<PanicRecord>() {
+        Ok(record) => return Caught::Panic(*record),
+        Err(payload) => payload,
+    };
+    let message = panic_message_or_phase(payload.as_ref());
+    // A payload may panic once more as it is dropped, and what that raises is left as it is.
+    if let Err(raised) = std::panic::catch_unwind(AssertUnwindSafe(|| drop(payload))) {
+        std::mem::forget(raised);
+    }
+    Caught::Panic(match seen {
+        Some(record) if record.message == message => record,
+        _ => PanicRecord { message, location: None, stacks: trace::open_spans_snapshot() },
     })
 }
 

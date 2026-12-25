@@ -33,7 +33,7 @@ use std::time::Duration;
 
 use crossbeam_deque::{Injector, Steal, Stealer, Worker};
 
-use crate::crash::{Caught, NotSupported, PanicRecord, panic_catch, panic_message_or_phase};
+use crate::crash::{Caught, NotSupported, PanicRecord, context_panic_catch, panic_catch, panic_message_or_phase};
 use crate::memory::{self, Memory};
 use crate::meter::{Owned, Owner, OwnerGuard, owned_capture, owned_install, owner_enter};
 use crate::sim::{Clock, Random, Seed, SimulatedClock};
@@ -192,20 +192,39 @@ impl Task {
         Self { job, job_context, hook_contexts: hook_contexts_capture(), run }
     }
 
-    /// Runs the job under its context, catching its panic into the run; true when it finished the run.
-    fn execute(self, target: SpawnTarget) -> bool {
+    /// Runs the job under its context, catching into the run its panic and one of its guards, whose drops may refuse
+    /// what the job left behind. `JobEnd` counts it done whatever panics.
+    fn execute(self, target: SpawnTarget) {
         let Task { job, job_context, hook_contexts, run } = self;
-        let job_context_guard = job_context.install();
-        let hook_guards = hook_contexts_install(hook_contexts);
-        let spawner = Spawner { target, run: run.clone() };
-        let result = panic_catch(|| job(&spawner));
-        drop(spawner);
-        drop(hook_guards);
-        drop(job_context_guard);
-        if let Err(caught) = result {
-            run.panic_keep_first(caught);
+        let spawner = Spawner { target, run };
+        let _end = JobEnd { spawner: &spawner };
+        let mut job_ended = Ok(());
+        let context_ended = context_panic_catch(|| {
+            let _context_guard = job_context.install();
+            let _hook_guards = hook_contexts_install(hook_contexts);
+            job_ended = panic_catch(|| job(&spawner));
+        });
+        if let Err(caught) = job_ended.and(context_ended) {
+            spawner.run.panic_keep_first(caught);
         }
-        run.job_finish()
+    }
+}
+
+/// Counts a job done as it drops, by return or by unwinding, since `Run::wait` and a job that waits sleep until the
+/// run's last one is.
+struct JobEnd<'job> {
+    spawner: &'job Spawner,
+}
+
+impl Drop for JobEnd<'_> {
+    fn drop(&mut self) {
+        let Spawner { target, run } = self.spawner;
+        let is_last = run.job_finish();
+        if let SpawnTarget::Pool(pool) = target
+            && is_last
+        {
+            pool.wake_all();
+        }
     }
 }
 
@@ -230,10 +249,11 @@ pub struct Spawner {
 
 impl Spawner {
     pub fn spawn(&self, job: Job) {
-        self.run.pending.fetch_add(1, Ordering::AcqRel);
         let job_context = JobContext::capture();
         let _owner = owner_enter(Owner::Harness);
         let task = Task::new(job, job_context, self.run.clone());
+        // Counted once no hook can panic any more, since nobody would count it done.
+        self.run.pending.fetch_add(1, Ordering::AcqRel);
         match &self.target {
             SpawnTarget::Pool(pool) => pool.push(task),
             SpawnTarget::Local(ready) => lock(ready).tasks.push_back(task),
@@ -247,10 +267,10 @@ impl Spawner {
         if self.run.nested {
             return self.spawn(job);
         }
-        self.run.pending.fetch_add(1, Ordering::AcqRel);
         let job_context = JobContext::capture();
         let _owner = owner_enter(Owner::Harness);
         let task = Task::new(job, job_context, self.run.clone());
+        self.run.pending.fetch_add(1, Ordering::AcqRel);
         match &self.target {
             SpawnTarget::Pool(pool) => {
                 pool.background.push(task);
@@ -444,11 +464,7 @@ impl Pool {
             }
             let task = WORKER.with_borrow(|local| local.as_ref().and_then(|local| self.task_find(&local.deque, waits)));
             match task {
-                Some(task) => {
-                    if task.execute(SpawnTarget::Pool(self.clone())) {
-                        self.wake_all();
-                    }
-                }
+                Some(task) => task.execute(SpawnTarget::Pool(self.clone())),
                 None => self.sleep(seen),
             }
         }

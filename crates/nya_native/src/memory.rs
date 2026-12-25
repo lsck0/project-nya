@@ -579,7 +579,8 @@ pub fn current_replace(memory: Option<&Memory>) -> Option<CurrentGuard> {
 }
 
 /// Restores, when dropped, the memory the thread had before `current_replace`. `guards` counts it and those of the
-/// thread that were there before it.
+/// thread that were there before it. One dropped before a later one restores it as well, for whoever goes on with the
+/// thread, and then panics, and the later one restores nothing.
 pub struct CurrentGuard {
     previous: Option<Memory>,
     guards: u32,
@@ -588,11 +589,14 @@ pub struct CurrentGuard {
 
 impl Drop for CurrentGuard {
     fn drop(&mut self) {
-        // A thread that unwinds already reports its first panic, and a second one here would end the process.
-        let is_last = CURRENT_GUARDS.get() == self.guards;
-        assert!(is_last || std::thread::panicking(), "the memory entered last is left first");
+        let guards = CURRENT_GUARDS.get();
+        if guards < self.guards {
+            return;
+        }
         CURRENT_GUARDS.set(self.guards - 1);
         let _entered = CURRENT.replace(self.previous.take());
+        // A thread that unwinds already reports its first panic, and a second one here would end the process.
+        assert!(guards == self.guards || std::thread::panicking(), "the memory entered last is left first");
     }
 }
 
@@ -1899,9 +1903,12 @@ mod tests {
         let third_entered = current_replace(Some(&first));
         let refused = catch_unwind(AssertUnwindSafe(|| drop(first_entered)));
         assert!(refused.is_err(), "though the thread works for the memory that the guard entered");
+        assert!(current_if_entered().is_none(), "it is put back all the same");
+        let entered = current_replace(Some(&second));
         drop((third_entered, second_entered));
-        // The refused guard put nothing back, and another test may follow on this thread.
-        drop(CURRENT.take());
+        assert!(Arc::ptr_eq(&current().shared, &second.shared), "the later ones restore nothing");
+        drop(entered);
+        assert!(current_if_entered().is_none());
     }
 
     // -------------------------------------------------------------------------------------------------------- scratch

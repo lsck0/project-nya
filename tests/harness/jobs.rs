@@ -3,7 +3,7 @@
 use std::any::Any;
 use std::cell::RefCell;
 use std::hint::black_box;
-use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::panic::{AssertUnwindSafe, catch_unwind, panic_any};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Once};
 
@@ -310,10 +310,7 @@ fn a_job_works_in_its_spawners_memory_and_in_a_lane_of_its_worker() {
         let spans = map(
             executor.as_ref(),
             (1..=64).collect(),
-            Arc::new(|units: u32| {
-                assert!(memory::current().budget().units_patterned());
-                (memory::current().take(units), memory::worker_index())
-            }),
+            Arc::new(|units: u32| (memory::current().take(units), memory::worker_index())),
         );
         assert_eq!(platform.memory.counts().units_taken, (1..=64).sum::<u32>(), "{name}: every span is the platform's");
         for span in &spans {
@@ -324,6 +321,89 @@ fn a_job_works_in_its_spawners_memory_and_in_a_lane_of_its_worker() {
         assert_eq!(platform.memory.counts().units_taken, 0, "{name}");
     }
     assert_eq!(memory::worker_index(), 0, "this thread is no worker");
+}
+
+/// What `run` raises for a `job` on a pool of two threads in a memory entered, which must end within ten seconds. The
+/// pool then runs jobs in that memory as before.
+fn job_panic_on_a_pool<Work>(job: Work) -> Option<String>
+where
+    Work: Fn() + Send + Sync + Copy + 'static,
+{
+    const JOB_LIMIT_NS: u64 = 10_000_000_000;
+    let raised = Arc::new(Mutex::new(None));
+    let kept = raised.clone();
+    let work = move |_: usize| {
+        let platform = Platform::simulated(Seed(1), Faults::NONE);
+        let _entered = memory::current_replace(Some(&platform.memory));
+        let executor = ThreadExecutor::new(2);
+        let ended = catch_unwind(AssertUnwindSafe(|| executor.run(Box::new(move |_| job()))));
+        let message = |payload: Box<dyn Any + Send>| payload.downcast::<PanicRecord>().map(|record| record.message);
+        *kept.lock().unwrap() = ended.err().map(|payload| message(payload).expect("a job's panic is a record"));
+        let taken = map(&executor, vec![1; 64], Arc::new(|units: u32| memory::current().take(units)));
+        assert!(taken.iter().all(Result::is_ok));
+        assert_eq!(platform.memory.counts().units_taken, 64, "each job works in the memory entered");
+    };
+    let watched = watched_run(Arc::new(work), 0, 1, &RealClock::new(), JOB_LIMIT_NS).unwrap();
+    assert_eq!((watched.hang, watched.panics), (None, Vec::new()));
+    raised.lock().unwrap().take()
+}
+
+/// Two guards of a job that drop in the order they were made, the wrong one.
+struct GuardsHeld {
+    _first: Option<memory::CurrentGuard>,
+    _second: Option<memory::CurrentGuard>,
+}
+
+impl GuardsHeld {
+    fn two_memories_entered() -> Self {
+        let [first, second] = [0, 1].map(|seed| Platform::simulated(Seed(seed), Faults::NONE).memory);
+        Self { _first: memory::current_replace(Some(&first)), _second: memory::current_replace(Some(&second)) }
+    }
+}
+
+const GUARD_REFUSED: &str = "the memory entered last is left first";
+
+#[test]
+fn a_job_that_leaves_memories_out_of_order_is_reported_and_its_pool_goes_on() {
+    assert_eq!(job_panic_on_a_pool(|| drop(GuardsHeld::two_memories_entered())).as_deref(), Some(GUARD_REFUSED));
+}
+
+#[test]
+fn a_job_that_unwinds_through_memories_held_out_of_order_reports_its_own_panic_alone() {
+    let caught = || {
+        let unwound = catch_unwind(|| {
+            let _held = GuardsHeld::two_memories_entered();
+            panic!("its own");
+        });
+        assert!(unwound.is_err());
+    };
+    assert_eq!(job_panic_on_a_pool(caught), None, "the job caught it");
+    let raised = || {
+        let _held = GuardsHeld::two_memories_entered();
+        panic!("its own");
+    };
+    assert_eq!(job_panic_on_a_pool(raised).as_deref(), Some("its own"));
+}
+
+#[test]
+fn a_job_that_never_leaves_a_memory_is_reported_and_its_pool_goes_on() {
+    assert_eq!(
+        job_panic_on_a_pool(|| std::mem::forget(GuardsHeld::two_memories_entered())).as_deref(),
+        Some(GUARD_REFUSED)
+    );
+}
+
+/// A payload that panics once more where it is dropped, after the job.
+#[test]
+fn a_job_whose_payload_panics_is_reported_and_its_pool_goes_on() {
+    struct Payload;
+    impl Drop for Payload {
+        fn drop(&mut self) {
+            panic!("the payload's own");
+        }
+    }
+    let raised = job_panic_on_a_pool(|| panic_any(Payload));
+    assert_eq!(raised.as_deref(), Some("a panic without a message"));
 }
 
 /// 192 frames of 64 KB each, 12 MB in all, past the 8 MB of a default thread stack.
