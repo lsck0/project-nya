@@ -38,182 +38,15 @@ namespace {
 
 // ------------------------------------------------------------------------------------------------------------ tables
 
-constexpr uint32_t NONE = UINT32_MAX;
+// The rows `clang.rs` declares, which `build.rs` writes in C++.
+#include "tables.h"
 
-// The tables `clang.rs` mirrors field for field, its const asserts holding each size to the one asserted here.
-struct Text {
-    uint32_t start;
-    uint32_t length;
-};
-
-struct Symbol {
-    Text name;
-    uint32_t file;
-    uint32_t offset;
-    // The expansion location's offset in clang's one address space of all files, which grows in include order.
-    uint32_t order;
-    // Whether the declaration stands under the include root.
-    bool is_bound;
-};
-
-enum TypeKind : uint8_t {
-    TYPE_UNSUPPORTED,
-    TYPE_VOID,
-    TYPE_BOOL,
-    TYPE_CHAR,
-    TYPE_SIGNED_CHAR,
-    TYPE_UNSIGNED_CHAR,
-    TYPE_SHORT,
-    TYPE_UNSIGNED_SHORT,
-    TYPE_INT,
-    TYPE_UNSIGNED_INT,
-    TYPE_LONG,
-    TYPE_UNSIGNED_LONG,
-    TYPE_LONG_LONG,
-    TYPE_UNSIGNED_LONG_LONG,
-    TYPE_INT128,
-    TYPE_UNSIGNED_INT128,
-    TYPE_FLOAT16,
-    TYPE_FLOAT,
-    TYPE_DOUBLE,
-    TYPE_POINTER,
-    TYPE_ARRAY,
-    TYPE_FLEXIBLE_ARRAY,
-    TYPE_VECTOR,
-    TYPE_FUNCTION,
-    TYPE_RECORD,
-    TYPE_ENUM,
-    TYPE_ALIAS,
-};
-
+// `Alias::alignment`: how far its own attribute aligns it from its type.
 enum AliasAlignment : uint32_t { ALIAS_ALIGNED, ALIAS_ALIGNED_LESS, ALIAS_ALIGNED_MORE };
 
-enum TypeFlag : uint8_t {
-    TYPE_CONST = 1,
-    TYPE_VOLATILE = 2,
-    TYPE_VARIADIC = 4,
-    // A function called by another convention than the target's C one.
-    TYPE_FOREIGN_CONVENTION = 8,
-    // A function whose declarations say nothing of its parameters, `int f()`.
-    TYPE_UNPROTOTYPED = 16,
-    // A typedef whose own attribute aligns it less than its type.
-    TYPE_UNDERALIGNED = 32,
-};
-
-struct Type {
-    uint8_t kind;
-    uint8_t flags;
-    uint16_t padding;
-    // The pointee, the element, the result, the row of the record, enum or alias, or an unsupported type's text start.
-    uint32_t first;
-    // A function's first parameter type, an unsupported type's text length.
-    uint32_t second;
-    // An array's or vector's elements, a function's parameters.
-    uint32_t count;
-};
-
-struct Field {
-    Text name;
-    uint64_t offset_bits;
-    uint32_t type;
-    // A bit-field's width, else `NONE`.
-    uint32_t bits;
-    uint64_t size_bytes;
-    // The alignment the field asks for by itself, its own attribute or its typedef's included, and its type's alone.
-    uint32_t align_bytes;
-    uint32_t type_align_bytes;
-};
-
-struct Record {
-    Symbol symbol;
-    uint64_t size_bytes;
-    uint64_t align_bytes;
-    uint32_t fields_start;
-    uint32_t fields_count;
-    bool is_union;
-    bool is_complete;
-    // Whether an attribute or a zero-width bit-field moves a bit-field from where C's rules put it.
-    bool is_irregular;
-    // Whether neither a tag nor a typedef names it.
-    bool is_anonymous;
-    // Whether C passes it by value as its first field.
-    bool is_transparent;
-};
-
-struct Enumerator {
-    Text name;
-    uint64_t value;
-};
-
-struct Enum {
-    Symbol symbol;
-    uint32_t integer;
-    uint32_t enumerators_start;
-    uint32_t enumerators_count;
-    bool is_anonymous;
-};
-
-struct Alias {
-    Symbol symbol;
-    uint32_t type;
-    // How far its own attribute aligns it from its type.
-    uint32_t alignment;
-};
-
-struct Parameter {
-    Text name;
-};
-
-struct Function {
-    Symbol symbol;
-    // The symbol the linker sees, an `asm` label's when the declaration carries one.
-    Text link_name;
-    // A local function's definition under a name a linker sees, empty for any other.
-    Text wrapper;
-    uint32_t type;
-    uint32_t parameters_start;
-    uint32_t parameters_count;
-    bool is_variable;
-    // Whether the header gives the body or the linkage is internal, so no library exports it.
-    bool is_local;
-    // Whether a variable is one C never writes.
-    bool is_constant;
-};
-
-// `MACRO_FORMLESS` is a constant no other kind holds: a pointer, an infinity, a wide string, 128 bits.
-enum MacroKind : uint32_t { MACRO_FUNCTION_LIKE, MACRO_UNEVALUATED, MACRO_INTEGER, MACRO_FLOAT, MACRO_STRING, MACRO_FORMLESS };
-
-struct Macro {
-    Symbol symbol;
-    // The integer's two's complement bits or the `double`'s.
-    uint64_t bits;
-    Text text;
-    uint32_t kind;
-    uint32_t type;
-    // The width of the `INT<n>_C` or `UINT<n>_C` it was written through, 0 for none.
-    uint32_t fixed_bits;
-    uint32_t padding;
-};
-
-struct Finding {
-    Text message;
-    uint32_t file;
-    uint32_t offset;
-};
-
 static_assert(sizeof(Symbol) == 24 && sizeof(Type) == 16 && sizeof(Field) == 40 && sizeof(Record) == 56);
-static_assert(sizeof(Enumerator) == 16 && sizeof(Enum) == 40 && sizeof(Alias) == 32 && sizeof(Parameter) == 8);
+static_assert(sizeof(Enumerator) == 16 && sizeof(Enum) == 40 && sizeof(Alias) == 32);
 static_assert(sizeof(Function) == 56 && sizeof(Macro) == 56 && sizeof(Finding) == 16);
-
-struct Slice {
-    const void *start;
-    size_t count;
-};
-
-struct Tables {
-    Slice text, files, types, type_lists, records, fields, enums, enumerators, aliases, functions, parameters, macros,
-        findings;
-};
 
 struct Header {
     std::string text;
@@ -226,7 +59,7 @@ struct Header {
     std::vector<Enumerator> enumerators;
     std::vector<Alias> aliases;
     std::vector<Function> functions;
-    std::vector<Parameter> parameters;
+    std::vector<Text> parameters;
     std::vector<Macro> macros;
     std::vector<Finding> findings;
 
@@ -248,14 +81,6 @@ struct Header {
 };
 
 // ------------------------------------------------------------------------------------------------------- file system
-
-enum FileKind : uint32_t { FILE_MISSING, FILE_REGULAR, FILE_DIRECTORY };
-
-struct FileAnswer {
-    const char *bytes;
-    size_t length;
-    uint32_t kind;
-};
 
 // The caller's answer for a path, its bytes living until the read ends.
 using FileAsk = void (*)(void *context, const char *path, size_t length, FileAnswer *answer);
@@ -350,7 +175,7 @@ private:
 
 // ---------------------------------------------------------------------------------------------------------- reading
 
-struct Request {
+struct HeaderRequest {
     llvm::StringRef header;
     llvm::StringRef root;
     std::vector<const char *> arguments;
@@ -587,7 +412,7 @@ private:
             Function row{};
             row.symbol = symbol_of(variable->getName(), variable->getLocation());
             row.link_name = link_name_of(*variable, row.symbol.name);
-            row.type = type_read(variable->getType());
+            row.type_id = type_read(variable->getType());
             row.is_variable = true;
             row.is_local = !variable->hasExternalFormalLinkage();
             row.is_constant = variable->getType().isConstant(*context) && !variable->getType().isVolatileQualified();
@@ -607,7 +432,7 @@ private:
         Function row{};
         row.symbol = symbol_of(declaration.getName(), declaration.getLocation());
         row.link_name = link_name_of(function, row.symbol.name);
-        row.type = type_read(function.getType());
+        row.type_id = type_read(function.getType());
         row.parameters_start = static_cast<uint32_t>(header.parameters.size());
         row.parameters_count = function.getNumParams();
         std::vector<llvm::StringRef> names(function.getNumParams());
@@ -618,7 +443,7 @@ private:
                 if (names[index].empty()) names[index] = each->getParamDecl(index)->getName();
             }
         }
-        for (llvm::StringRef name : names) header.parameters.push_back({header.text_add(name)});
+        for (llvm::StringRef name : names) header.parameters.push_back(header.text_add(name));
         row.is_local = !function.hasExternalFormalLinkage() || function.isDefined() || is_inline;
         if (row.is_local && !function.isVariadic()) row.wrapper = header.text_add(wrapper_write(function));
         header.functions.push_back(row);
@@ -650,35 +475,35 @@ private:
     void macro_read(const MacroFound &macro, const clang::VarDecl *variable, uint32_t fixed_bits) {
         Macro row{};
         row.symbol = {header.text_add(macro.name), header.file_find(macro.file), macro.offset, macro.order, true};
-        row.kind = macro.is_function_like ? MACRO_FUNCTION_LIKE : MACRO_UNEVALUATED;
-        row.type = NONE;
+        row.kind = macro.is_function_like ? MacroKind::FunctionLike : MacroKind::Unevaluated;
+        row.type_id = NONE;
         row.fixed_bits = fixed_bits == USE_DEPENDENT ? 0 : fixed_bits;
         const clang::Expr *value = variable && !variable->isInvalidDecl() ? variable->getInit() : nullptr;
         clang::Expr::EvalResult result;
         if (fixed_bits == USE_DEPENDENT || !value || value->containsErrors() || value->isValueDependent()) {
             // Clang does not evaluate it, or gives this place's value and not the program's.
         } else if (const auto *literal = llvm::dyn_cast<clang::StringLiteral>(value->IgnoreParenImpCasts())) {
-            row.kind = MACRO_FORMLESS;
+            row.kind = MacroKind::Formless;
             if (literal->getCharByteWidth() == 1) {
-                row.kind = MACRO_STRING;
+                row.kind = MacroKind::String;
                 row.text = header.text_add(literal->getBytes());
             }
         } else if (value->EvaluateAsRValue(result, *context) && !result.HasSideEffects) {
             // The address of a declaration is the linker's to know, not a constant.
-            if (!result.Val.isLValue() || !result.Val.getLValueBase()) row.kind = MACRO_FORMLESS;
+            if (!result.Val.isLValue() || !result.Val.getLValueBase()) row.kind = MacroKind::Formless;
             if (result.Val.isInt() && result.Val.getInt().getBitWidth() <= 64) {
-                row.kind = MACRO_INTEGER;
+                row.kind = MacroKind::Integer;
                 const auto &value = result.Val.getInt();
                 row.bits = value.isUnsigned() ? value.getZExtValue() : static_cast<uint64_t>(value.getSExtValue());
-                row.type = type_read(variable->getType());
+                row.type_id = type_read(variable->getType());
             } else if (result.Val.isFloat() && result.Val.getFloat().isFinite()) {
                 llvm::APFloat number = result.Val.getFloat();
                 bool is_inexact = false;
                 number.convert(llvm::APFloat::IEEEdouble(), llvm::APFloat::rmNearestTiesToEven, &is_inexact);
                 if (!is_inexact) {
-                    row.kind = MACRO_FLOAT;
+                    row.kind = MacroKind::Float;
                     row.bits = number.bitcastToAPInt().getZExtValue();
-                    row.type = type_read(variable->getType());
+                    row.type_id = type_read(variable->getType());
                 }
             }
         }
@@ -692,7 +517,7 @@ private:
         if (!is_new) return row;
         header.aliases.push_back({symbol_of(declaration.getName(), declaration.getLocation()), NONE, 0});
         uint32_t type = type_read(declaration.getUnderlyingType());
-        header.aliases[row].type = type;
+        header.aliases[row].type_id = type;
         clang::QualType underlying = declaration.getUnderlyingType();
         unsigned align = declaration.getMaxAlignment();
         if (align != 0 && !underlying->isIncompleteType() && !underlying->isFunctionType()) {
@@ -742,7 +567,7 @@ private:
             Field row{};
             row.name = header.text_add(field->getName());
             row.offset_bits = layout.getFieldOffset(field->getFieldIndex());
-            row.type = type_read(field->getType());
+            row.type_id = type_read(field->getType());
             row.bits = field->isBitField() ? field->getBitWidthValue() : NONE;
             is_irregular |= field->isZeroLengthBitField() || field->hasAttr<clang::PackedAttr>() ||
                             (field->isBitField() && field->hasAttr<clang::AlignedAttr>());
@@ -811,26 +636,26 @@ private:
 
     static TypeKind builtin_kind(clang::BuiltinType::Kind kind) {
         switch (kind) {
-        case clang::BuiltinType::Void: return TYPE_VOID;
-        case clang::BuiltinType::Bool: return TYPE_BOOL;
+        case clang::BuiltinType::Void: return TypeKind::Void;
+        case clang::BuiltinType::Bool: return TypeKind::Bool;
         case clang::BuiltinType::Char_S:
-        case clang::BuiltinType::Char_U: return TYPE_CHAR;
-        case clang::BuiltinType::SChar: return TYPE_SIGNED_CHAR;
-        case clang::BuiltinType::UChar: return TYPE_UNSIGNED_CHAR;
-        case clang::BuiltinType::Short: return TYPE_SHORT;
-        case clang::BuiltinType::UShort: return TYPE_UNSIGNED_SHORT;
-        case clang::BuiltinType::Int: return TYPE_INT;
-        case clang::BuiltinType::UInt: return TYPE_UNSIGNED_INT;
-        case clang::BuiltinType::Long: return TYPE_LONG;
-        case clang::BuiltinType::ULong: return TYPE_UNSIGNED_LONG;
-        case clang::BuiltinType::LongLong: return TYPE_LONG_LONG;
-        case clang::BuiltinType::ULongLong: return TYPE_UNSIGNED_LONG_LONG;
-        case clang::BuiltinType::Int128: return TYPE_INT128;
-        case clang::BuiltinType::UInt128: return TYPE_UNSIGNED_INT128;
-        case clang::BuiltinType::Float16: return TYPE_FLOAT16;
-        case clang::BuiltinType::Float: return TYPE_FLOAT;
-        case clang::BuiltinType::Double: return TYPE_DOUBLE;
-        default: return TYPE_UNSUPPORTED;
+        case clang::BuiltinType::Char_U: return TypeKind::Char;
+        case clang::BuiltinType::SChar: return TypeKind::SignedChar;
+        case clang::BuiltinType::UChar: return TypeKind::UnsignedChar;
+        case clang::BuiltinType::Short: return TypeKind::Short;
+        case clang::BuiltinType::UShort: return TypeKind::UnsignedShort;
+        case clang::BuiltinType::Int: return TypeKind::Int;
+        case clang::BuiltinType::UInt: return TypeKind::UnsignedInt;
+        case clang::BuiltinType::Long: return TypeKind::Long;
+        case clang::BuiltinType::ULong: return TypeKind::UnsignedLong;
+        case clang::BuiltinType::LongLong: return TypeKind::LongLong;
+        case clang::BuiltinType::ULongLong: return TypeKind::UnsignedLongLong;
+        case clang::BuiltinType::Int128: return TypeKind::Int128;
+        case clang::BuiltinType::UInt128: return TypeKind::UnsignedInt128;
+        case clang::BuiltinType::Float16: return TypeKind::Float16;
+        case clang::BuiltinType::Float: return TypeKind::Float;
+        case clang::BuiltinType::Double: return TypeKind::Double;
+        default: return TypeKind::Unsupported;
         }
     }
 
@@ -838,36 +663,36 @@ private:
         auto known = type_rows.find(type.getAsOpaquePtr());
         if (known != type_rows.end()) return known->second;
         Type row = type_convert(type);
-        if (type.isConstQualified()) row.flags |= TYPE_CONST;
-        if (type.isVolatileQualified()) row.flags |= TYPE_VOLATILE;
+        if (type.isConstQualified()) row.flags |= Type_CONST;
+        if (type.isVolatileQualified()) row.flags |= Type_VOLATILE;
         return type_add(type, row);
     }
 
     Type type_convert(clang::QualType type) {
         const clang::Type *node = type.getTypePtr();
         if (const auto *alias = llvm::dyn_cast<clang::TypedefType>(node)) {
-            Type row = type_of(TYPE_ALIAS, alias_find(*alias->getDecl()));
-            if (header.aliases[row.first].alignment == ALIAS_ALIGNED_LESS) row.flags |= TYPE_UNDERALIGNED;
+            Type row = type_of(TypeKind::Alias, alias_find(*alias->getDecl()));
+            if (header.aliases[row.first].alignment == ALIAS_ALIGNED_LESS) row.flags |= Type_UNDERALIGNED;
             return row;
         }
         if (const auto *builtin = llvm::dyn_cast<clang::BuiltinType>(node)) {
             auto kind = builtin_kind(builtin->getKind());
-            if (kind != TYPE_UNSUPPORTED) return type_of(kind);
+            if (kind != TypeKind::Unsupported) return type_of(kind);
         } else if (const auto *pointer = llvm::dyn_cast<clang::PointerType>(node)) {
-            return type_of(TYPE_POINTER, type_read(pointer->getPointeeType()));
+            return type_of(TypeKind::Pointer, type_read(pointer->getPointeeType()));
         } else if (const auto *array = llvm::dyn_cast<clang::ConstantArrayType>(node)) {
             if (array->getSize().getActiveBits() <= 32) {
                 auto count = static_cast<uint32_t>(array->getSize().getZExtValue());
-                return type_of(TYPE_ARRAY, type_read(array->getElementType()), 0, count);
+                return type_of(TypeKind::Array, type_read(array->getElementType()), 0, count);
             }
         } else if (const auto *flexible = llvm::dyn_cast<clang::IncompleteArrayType>(node)) {
-            return type_of(TYPE_FLEXIBLE_ARRAY, type_read(flexible->getElementType()));
+            return type_of(TypeKind::FlexibleArray, type_read(flexible->getElementType()));
         } else if (const auto *vector = llvm::dyn_cast<clang::VectorType>(node)) {
-            return type_of(TYPE_VECTOR, type_read(vector->getElementType()), 0, vector->getNumElements());
+            return type_of(TypeKind::Vector, type_read(vector->getElementType()), 0, vector->getNumElements());
         } else if (const auto *record = llvm::dyn_cast<clang::RecordType>(node)) {
-            return type_of(TYPE_RECORD, record_find(*record->getDecl()));
+            return type_of(TypeKind::Record, record_find(*record->getDecl()));
         } else if (const auto *enumeration = llvm::dyn_cast<clang::EnumType>(node)) {
-            return type_of(TYPE_ENUM, enum_find(*enumeration->getDecl()));
+            return type_of(TypeKind::Enum, enum_find(*enumeration->getDecl()));
         } else if (const auto *function = llvm::dyn_cast<clang::FunctionType>(node)) {
             return function_convert(*function);
         } else {
@@ -876,13 +701,13 @@ private:
                 Type row = header.types[type_read(next)];
                 // `size_t` and `ptrdiff_t` as clang itself writes them, `sizeof`'s type among them.
                 if (llvm::isa<clang::PredefinedSugarType>(node)) {
-                    row.kind = next->isSignedIntegerType() ? TYPE_LONG_LONG : TYPE_UNSIGNED_LONG_LONG;
+                    row.kind = next->isSignedIntegerType() ? TypeKind::LongLong : TypeKind::UnsignedLongLong;
                 }
                 return row;
             }
         }
         auto name = header.text_add(type.getAsString());
-        return type_of(TYPE_UNSUPPORTED, name.start, name.length);
+        return type_of(TypeKind::Unsupported, name.start, name.length);
     }
 
     Type function_convert(const clang::FunctionType &function) {
@@ -894,10 +719,10 @@ private:
         }
         auto start = static_cast<uint32_t>(header.type_lists.size());
         header.type_lists.insert(header.type_lists.end(), parameters.begin(), parameters.end());
-        Type row = type_of(TYPE_FUNCTION, result, start, static_cast<uint32_t>(parameters.size()));
-        if (!prototype) row.flags |= TYPE_UNPROTOTYPED;
-        if (prototype && prototype->isVariadic()) row.flags |= TYPE_VARIADIC;
-        if (function.getCallConv() != clang::CC_C) row.flags |= TYPE_FOREIGN_CONVENTION;
+        Type row = type_of(TypeKind::Function, result, start, static_cast<uint32_t>(parameters.size()));
+        if (!prototype) row.flags |= Type_UNPROTOTYPED;
+        if (prototype && prototype->isVariadic()) row.flags |= Type_VARIADIC;
+        if (function.getCallConv() != clang::CC_C) row.flags |= Type_FOREIGN_CONVENTION;
         return row;
     }
 
@@ -929,7 +754,7 @@ private:
 };
 
 // Runs `action` over the main file `main`, clang's errors joining the header's findings.
-bool action_run(const Request &request, Header &header, std::string main, clang::FrontendAction &action) {
+bool action_run(const HeaderRequest &request, Header &header, std::string main, clang::FrontendAction &action) {
     auto files = llvm::makeIntrusiveRefCnt<CallerFileSystem>(request.files, std::move(main));
     Findings findings(header);
     clang::DiagnosticOptions options;
@@ -942,7 +767,7 @@ bool action_run(const Request &request, Header &header, std::string main, clang:
     return compiler.ExecuteAction(action);
 }
 
-void header_read(const Request &request, Header &header) {
+void header_read(const HeaderRequest &request, Header &header) {
     std::string include = "#include \"" + request.header.str() + "\"\n";
     std::vector<MacroFound> found;
     MacrosAction macros(request.root, found);
@@ -985,7 +810,7 @@ void *nya_clang_header_read(
     NyaText header, NyaText root, const char *const *arguments, size_t argument_count, FileAsk ask, void *context,
     Tables *tables
 ) {
-    Request request{
+    HeaderRequest request{
         llvm::StringRef(header.start, header.length),
         llvm::StringRef(root.start, root.length),
         std::vector<const char *>(arguments, arguments + argument_count),

@@ -6,12 +6,11 @@ use std::ffi::{CString, c_char};
 use std::ops::Range;
 
 use crate::NativeError;
+pub use crate::clang::NONE;
 use crate::clang::Slice;
 
 /// The largest type described, far past any C object and small enough that its bits count in a `u64`.
 const C_TYPE_BYTES_MAX: u64 = 1 << 48;
-/// No bit-field.
-pub const NONE: u32 = u32::MAX;
 
 #[repr(u32)]
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
@@ -280,11 +279,11 @@ impl CSignatures {
             signatures_count: self.signatures.len(),
         };
         let mut slices = Slices::default();
-        // SAFETY: `check` held every id and range the shim follows, the tables outlive the call, their rows have the
-        // shim's layout by the asserts of both sides, and the shim keeps no pointer to them.
+        // SAFETY: `check` held every id and range the shim follows, the tables outlive the call, their rows are
+        // the shim's own, declared here and written into its `tables.h`, and the shim keeps no pointer to them.
         let answer = unsafe { nya_c_abi_classify(&request, &mut slices) };
         // SAFETY: the answer owns the tables its slices name until it is freed below, and wrote only values of the
-        // enums above, which mirror its own, and `bool`s.
+        // enums above, which `tables.h` gives it, and `bool`s.
         let (passings, parts, error): (Vec<Passing>, Vec<Part>, Vec<u8>) =
             unsafe { (slices.passings.copy(), slices.parts.copy(), slices.error.copy()) };
         // SAFETY: the answer is the shim's own, freed once.

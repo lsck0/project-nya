@@ -40,72 +40,14 @@ namespace {
 
 // ------------------------------------------------------------------------------------------------------------ tables
 
-constexpr uint32_t NONE = UINT32_MAX;
+// The rows `c_abi.rs` declares, which `build.rs` writes in C++.
+#include "tables.h"
+
 // The widest alignment a record passed by value may have, R-303.
 constexpr uint32_t RECORD_ALIGN_MAX = 16;
 
-// The tables `c_abi.rs` mirrors field for field, its const asserts holding each size to the one asserted here.
-
-enum TypeKind : uint32_t { VOID, BOOL, UNSIGNED, SIGNED, FLOAT, POINTER, VECTOR, RECORD, UNION };
-
-struct Type {
-    uint32_t kind;
-    uint32_t align_bytes;
-    uint64_t size_bytes;
-    uint32_t first;
-    uint32_t count;
-};
-
-struct Field {
-    uint64_t offset_bits;
-    uint32_t type_id;
-    uint32_t count;
-    uint32_t bits;
-    uint32_t align_bytes;
-};
-
-struct Signature {
-    uint32_t result;
-    uint32_t parameters_start;
-    uint32_t parameters_count;
-    uint32_t fixed_count;
-};
-
-enum PassingKind : uint32_t { IGNORE, DIRECT, INDIRECT };
-
-struct Passing {
-    uint32_t kind;
-    uint32_t align_bytes;
-    bool is_by_value;
-    uint32_t parts_start;
-    uint32_t parts_count;
-};
-
-enum PartKind : uint8_t { PART_INTEGER, PART_FLOAT, PART_POINTER };
-enum PartExtension : uint8_t { EXTEND_NONE, EXTEND_ZERO, EXTEND_SIGN };
-
-struct Part {
-    uint64_t offset_bytes;
-    uint32_t bits;
-    uint32_t lanes;
-    uint32_t count;
-    uint8_t kind;
-    uint8_t extension;
-    uint16_t padding;
-};
-
-static_assert(sizeof(Type) == 24 && sizeof(Field) == 24 && sizeof(Signature) == 16);
+static_assert(sizeof(CType) == 24 && sizeof(CField) == 24 && sizeof(CSignature) == 16);
 static_assert(sizeof(Passing) == 20 && sizeof(Part) == 24);
-
-struct Request {
-    const char *triple;
-    const Type *types;
-    size_t types_count;
-    const Field *fields;
-    const uint32_t *parameters;
-    const Signature *signatures;
-    size_t signatures_count;
-};
 
 struct Answer {
     std::vector<Passing> passings;
@@ -190,13 +132,13 @@ public:
 
     bool build() {
         for (size_t index = 0; index < request.types_count; index++) {
-            const Type &type = request.types[index];
+            const CType &type = request.types[index];
             clang::QualType built = type_build(type);
             if (built.isNull()) {
                 if (answer.error.empty()) refuse(index, "clang has no C type of its kind and size on this target");
                 return false;
             }
-            if (type.kind != VOID && !is_laid_out_alike(type, built)) {
+            if (type.kind != CTypeKind::Void && !is_laid_out_alike(type, built)) {
                 refuse(index, "clang gives it another size or alignment");
                 return false;
             }
@@ -212,28 +154,31 @@ private:
         answer.error = "C type " + std::to_string(index) + ": " + reason;
     }
 
-    bool is_laid_out_alike(const Type &type, clang::QualType built) {
+    bool is_laid_out_alike(const CType &type, clang::QualType built) {
         int64_t align = ast.getTypeAlignInChars(built).getQuantity();
         // `aarch64` aligns no vector over 16 bytes, nya by the vector's size. A passing states the alignment clang
         // relies on, and in a record the difference shows in the record's own layout.
-        bool is_aligned = type.kind == VECTOR ? align <= type.align_bytes : align == type.align_bytes;
+        bool is_aligned = type.kind == CTypeKind::Vector ? align <= type.align_bytes : align == type.align_bytes;
         return is_aligned && ast.getTypeSizeInChars(built).getQuantity() == static_cast<int64_t>(type.size_bytes);
     }
 
-    clang::QualType type_build(const Type &type) {
+    clang::QualType type_build(const CType &type) {
         unsigned bits = static_cast<unsigned>(type.size_bytes * 8);
         switch (type.kind) {
-        case VOID: return ast.VoidTy;
-        case BOOL: return ast.BoolTy;
-        case UNSIGNED:
-        case SIGNED: return ast.getIntTypeForBitwidth(bits, type.kind == SIGNED);
-        case FLOAT:
+        case CTypeKind::Void: return ast.VoidTy;
+        case CTypeKind::Bool: return ast.BoolTy;
+        case CTypeKind::Unsigned:
+        case CTypeKind::Signed: return ast.getIntTypeForBitwidth(bits, type.kind == CTypeKind::Signed);
+        case CTypeKind::Float:
             if (bits == 16) return ast.getTargetInfo().hasFloat16Type() ? ast.Float16Ty : clang::QualType();
             return bits == 32 ? ast.FloatTy : bits == 64 ? ast.DoubleTy : clang::QualType();
-        case POINTER: return ast.VoidPtrTy;
-        case VECTOR: return ast.getVectorType(all[type.first], type.count, clang::VectorKind::Generic);
-        default: return record_build(type);
+        case CTypeKind::Pointer: return ast.VoidPtrTy;
+        case CTypeKind::Vector: return ast.getVectorType(all[type.first], type.count, clang::VectorKind::Generic);
+        case CTypeKind::Record:
+        case CTypeKind::Union: return record_build(type);
+        case CTypeKind::Undescribed: return {};
         }
+        return {};
     }
 
     clang::Expr *constant(uint32_t number) {
@@ -246,15 +191,15 @@ private:
         return clang::AlignedAttr::CreateImplicit(ast, true, constant(bytes));
     }
 
-    clang::QualType record_build(const Type &type) {
+    clang::QualType record_build(const CType &type) {
         auto *unit = ast.getTranslationUnitDecl();
         clang::SourceLocation nowhere;
-        auto tag = type.kind == UNION ? clang::TagTypeKind::Union : clang::TagTypeKind::Struct;
+        auto tag = type.kind == CTypeKind::Union ? clang::TagTypeKind::Union : clang::TagTypeKind::Struct;
         auto *record = clang::RecordDecl::Create(ast, tag, unit, nowhere, nowhere, nullptr);
         record->startDefinition();
         unsigned align_natural = 1;
         for (uint32_t index = 0; index < type.count; index++) {
-            const Field &field = request.fields[type.first + index];
+            const CField &field = request.fields[type.first + index];
             clang::QualType field_type = all[field.type_id];
             align_natural = std::max({align_natural, request.types[field.type_id].align_bytes, field.align_bytes});
             if (field.count != 0) {
@@ -296,7 +241,7 @@ private:
 
 // Adds one LLVM value as a part, a scalar, a vector or an array of either scalars, or returns false for any other.
 bool part_add(llvm::Type *type, uint64_t offset, Answer &answer) {
-    Part part{offset, 0, 0, 0, PART_INTEGER, EXTEND_NONE, 0};
+    Part part{offset, 0, 0, 0, PartKind::Integer, PartExtension::None, 0};
     if (auto *array = llvm::dyn_cast<llvm::ArrayType>(type)) {
         part.count = static_cast<uint32_t>(array->getNumElements());
         type = array->getElementType();
@@ -306,13 +251,13 @@ bool part_add(llvm::Type *type, uint64_t offset, Answer &answer) {
         type = vector->getElementType();
     }
     if (type->isPointerTy()) {
-        part.kind = PART_POINTER;
+        part.kind = PartKind::Pointer;
         part.bits = 64;
     } else if (type->isIntegerTy()) {
         // A `_Bool` is an `i1` to clang alone; its value is the byte holding 0 or 1.
         part.bits = std::max(type->getIntegerBitWidth(), 8u);
     } else if (type->isHalfTy() || type->isFloatTy() || type->isDoubleTy()) {
-        part.kind = PART_FLOAT;
+        part.kind = PartKind::Float;
         part.bits = type->getPrimitiveSizeInBits().getFixedValue();
     } else {
         return false;
@@ -346,7 +291,7 @@ bool result_parts_add(llvm::Type *type, uint64_t offset, const llvm::DataLayout 
 const char *passing_add(
     const clang::CodeGen::ABIArgInfo &information, bool is_result, const llvm::DataLayout &data_layout, Answer &answer
 ) {
-    Passing passing{IGNORE, 0, false, static_cast<uint32_t>(answer.parts.size()), 0};
+    Passing passing{PassingKind::Ignore, 0, false, static_cast<uint32_t>(answer.parts.size()), 0};
     auto parts_add = [&](llvm::Type *type, uint64_t offset, bool is_padding_array) {
         auto *structure = llvm::dyn_cast<llvm::StructType>(type);
         if (!structure) return part_add(type, offset, answer);
@@ -373,21 +318,22 @@ const char *passing_add(
         if (is_result ? !result_parts_add(type, offset, data_layout, answer) : !parts_add(type, offset, false)) {
             return "a coerced type";
         }
-        passing.kind = DIRECT;
+        passing.kind = PassingKind::Direct;
         passing.align_bytes = information.isDirect() ? information.getDirectAlign() : 0;
         if (information.isExtend()) {
-            answer.parts.back().extension =
-                information.isSignExt() ? EXTEND_SIGN : information.isZeroExt() ? EXTEND_ZERO : EXTEND_NONE;
+            answer.parts.back().extension = information.isSignExt()   ? PartExtension::Sign
+                                            : information.isZeroExt() ? PartExtension::Zero
+                                                                      : PartExtension::None;
         }
         break;
     }
     case clang::CodeGen::ABIArgInfo::CoerceAndExpand:
         if (!parts_add(information.getCoerceAndExpandType(), 0, true)) return "an expanded type";
-        passing.kind = DIRECT;
+        passing.kind = PassingKind::Direct;
         break;
     case clang::CodeGen::ABIArgInfo::Indirect:
         if (information.getInReg() || information.getIndirectRealign()) return "a forced register or a realigned copy";
-        passing.kind = INDIRECT;
+        passing.kind = PassingKind::Indirect;
         passing.align_bytes = static_cast<uint32_t>(information.getIndirectAlign().getQuantity());
         passing.is_by_value = !is_result && information.getIndirectByVal();
         break;
@@ -408,11 +354,12 @@ void classify(const Request &request, Answer &answer) {
     if (!types.build()) return;
     auto &ast = unit.ast();
     for (size_t index = 0; index < request.signatures_count; index++) {
-        const Signature &signature = request.signatures[index];
+        const CSignature &signature = request.signatures[index];
         std::vector<clang::CanQualType> parameters;
         auto is_over_aligned = [&](uint32_t type_id) {
-            const Type &type = request.types[type_id];
-            return (type.kind == RECORD || type.kind == UNION) && type.align_bytes > RECORD_ALIGN_MAX;
+            const CType &type = request.types[type_id];
+            bool is_record = type.kind == CTypeKind::Record || type.kind == CTypeKind::Union;
+            return is_record && type.align_bytes > RECORD_ALIGN_MAX;
         };
         bool is_refused = is_over_aligned(signature.result);
         for (uint32_t place = 0; place < signature.parameters_count; place++) {
@@ -441,15 +388,6 @@ void classify(const Request &request, Answer &answer) {
         }
     }
 }
-
-struct Slice {
-    const void *start;
-    size_t count;
-};
-
-struct Slices {
-    Slice passings, parts, error;
-};
 
 }  // namespace
 

@@ -10191,3 +10191,9 @@ Requirement ids point to where the rule lives now.
     no bench again reads the files cargo watches instead of touching `docs/TODO.md`, and the checks of the budgets name
     the file they compare with, which is then never rewritten. Rejected: a copy of the tree for that test, which would
     compile every bench a second time.
+
+- 2026-12-25, one declaration for the tables of `nya_native`'s C++ shims, decided by the agent, under the principles of
+  wiring generated from one source and of each fact standing once: `build.rs` writes `tables.h` from the `repr` structs,
+  enums and `u8` and `u32` constants of `clang.rs` and `c_abi.rs`, and both shims include it. The enum of C type kinds
+  had 10 variants in Rust and 9 in C++, which no assert saw. Rejected: an offset assert for each field on both sides,
+  which keeps the second copy it guards.

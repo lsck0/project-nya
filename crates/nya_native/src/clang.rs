@@ -430,8 +430,8 @@ pub fn header_read(header: &str, root: &str, arguments: &[String], ask: &dyn Fn(
             &raw mut tables,
         )
     };
-    // SAFETY: the shim filled each slice with the C twin of the row it is copied as, the sizes asserted on both sides,
-    // every enum's values the shim's own and every `bool` its `bool`, and `handle` still owns them.
+    // SAFETY: the shim filled each slice with the row it is copied as, declared here and written into its
+    // `tables.h` with every enum's values, every `bool` its `bool`, and `handle` still owns them.
     let read = unsafe {
         Header {
             text: tables.text.copy(),

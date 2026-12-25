@@ -48,9 +48,136 @@ mod llvm {
     }
 }
 
+/// The C++ declarations of the tables that cross between Rust and the shims, written from the Rust ones.
+#[cfg(feature = "clang")]
+mod tables {
+    use std::fmt::Write as _;
+    use std::fs;
+    use std::path::Path;
+
+    /// The files that declare the tables, one that names another's after it.
+    pub const DECLARATION_PATHS: [&str; 2] = ["src/clang.rs", "src/c_abi.rs"];
+    const HEADER_NAME: &str = "tables.h";
+    const STRUCT_ATTRIBUTE: &str = "#[repr(C)]";
+    /// The field of a struct Rust only points to, whose rows are the shim's own.
+    const OPAQUE_FIELD: &str = "_private: [u8; 0],";
+
+    /// Writes every `repr` struct and enum and every `u8` and `u32` constant of `DECLARATION_PATHS` to a header in
+    /// `directory`. A type it cannot say in C++ fails the build.
+    pub fn header_write(directory: &Path) -> Result<(), String> {
+        let mut header = String::new();
+        for path in DECLARATION_PATHS {
+            println!("cargo::rerun-if-changed={path}");
+            let text = fs::read_to_string(path).map_err(|error| format!("{path} does not read: {error}"))?;
+            declarations_write(&text, &mut header).map_err(|reason| format!("{path}: {reason}"))?;
+        }
+        let path = directory.join(HEADER_NAME);
+        fs::write(&path, header).map_err(|error| format!("{} does not write: {error}", path.display()))
+    }
+
+    fn declarations_write(text: &str, header: &mut String) -> Result<(), String> {
+        let mut lines = text.lines().filter(|line| !line.trim_start().starts_with("//"));
+        let mut implemented = "";
+        while let Some(line) = lines.next() {
+            if line == STRUCT_ATTRIBUTE {
+                let fields = item_read(&mut lines)?;
+                if fields.rows != [OPAQUE_FIELD] {
+                    struct_write(&fields, header)?;
+                }
+            } else if let Some(width) = line.strip_prefix("#[repr(").and_then(|rest| rest.strip_suffix(")]")) {
+                enum_write(&item_read(&mut lines)?, width, header)?;
+            } else if let Some(name) = line.strip_prefix("impl ").and_then(|rest| rest.strip_suffix(" {")) {
+                implemented = name;
+            } else if let Some(constant) = unscoped(line).strip_prefix("const ") {
+                constant_write(constant, "", header)?;
+            } else if let Some(constant) = unscoped(line.trim_start()).strip_prefix("const ") {
+                constant_write(constant, implemented, header)?;
+            }
+        }
+        Ok(())
+    }
+
+    struct Item<'text> {
+        name: &'text str,
+        rows: Vec<&'text str>,
+    }
+
+    /// The struct or enum after its `repr`: its name and the line of each field or variant.
+    fn item_read<'text, Lines>(lines: &mut Lines) -> Result<Item<'text>, String>
+    where
+        Lines: Iterator<Item = &'text str>,
+    {
+        let declared = lines.find(|line| !line.starts_with('#')).unwrap_or_default();
+        let words: Vec<&str> = unscoped(declared).split(' ').collect();
+        let ["struct" | "enum", name, "{"] = words[..] else {
+            return Err(format!("`{declared}` begins no struct or enum with a `repr`"));
+        };
+        Ok(Item { name, rows: lines.take_while(|line| *line != "}").map(str::trim).collect() })
+    }
+
+    fn unscoped(line: &str) -> &str {
+        line.strip_prefix("pub(crate) ").or(line.strip_prefix("pub ")).unwrap_or(line)
+    }
+
+    fn struct_write(item: &Item<'_>, header: &mut String) -> Result<(), String> {
+        let _ = writeln!(header, "struct {} {{", item.name);
+        for row in &item.rows {
+            let field = unscoped(row).strip_suffix(',').and_then(|field| field.split_once(": "));
+            let (name, rust_type) = field.ok_or_else(|| format!("`{row}` of {} is no field", item.name))?;
+            let _ = writeln!(header, "    {} {name};", cpp_type(rust_type)?);
+        }
+        header.push_str("};\n\n");
+        Ok(())
+    }
+
+    fn enum_write(item: &Item<'_>, width: &str, header: &mut String) -> Result<(), String> {
+        let _ = writeln!(header, "enum class {} : {} {{", item.name, cpp_type(width)?);
+        for row in &item.rows {
+            let _ = writeln!(header, "    {row}");
+        }
+        header.push_str("};\n\n");
+        Ok(())
+    }
+
+    /// Writes `NAME: u32 = 1;`, an `impl`'s own as `<type>_NAME`; a constant of another type is Rust's alone.
+    fn constant_write(constant: &str, implemented: &str, header: &mut String) -> Result<(), String> {
+        let Some((name, (rust_type @ ("u8" | "u32"), value))) =
+            constant.split_once(": ").and_then(|(name, rest)| Some((name, rest.split_once(" = ")?)))
+        else {
+            return Ok(());
+        };
+        let value = if value == "u32::MAX;" { "UINT32_MAX;" } else { value };
+        let separator = if implemented.is_empty() { "" } else { "_" };
+        let _ = writeln!(header, "constexpr {} {implemented}{separator}{name} = {value}", cpp_type(rust_type)?);
+        Ok(())
+    }
+
+    fn cpp_type(rust_type: &str) -> Result<String, String> {
+        if let Some(pointee) = rust_type.strip_prefix("*const ") {
+            return Ok(format!("const {} *", cpp_type(pointee)?));
+        }
+        Ok(match rust_type {
+            "u8" => "uint8_t",
+            "u16" => "uint16_t",
+            "u32" => "uint32_t",
+            "u64" => "uint64_t",
+            "usize" => "size_t",
+            "bool" => "bool",
+            "c_char" => "char",
+            "c_void" => "void",
+            // One of the tables', or C++ reports it.
+            name if name.chars().all(char::is_alphanumeric) => name,
+            _ => return Err(format!("`{rust_type}` has no C++ type here")),
+        }
+        .to_owned())
+    }
+}
+
 #[cfg(feature = "clang")]
 mod clang {
     use std::path::Path;
+
+    use crate::tables;
 
     const SHIM_PATHS: [&str; 2] = ["src/c_abi.cpp", "src/clang.cpp"];
     /// Where a clang of major version 23 keeps its resource headers under its prefix.
@@ -66,6 +193,8 @@ mod clang {
         println!("cargo::rerun-if-env-changed={C_LIBRARY_VARIABLE}");
         let c_library = std::env::var(C_LIBRARY_VARIABLE)
             .map_err(|_| format!("{C_LIBRARY_VARIABLE} unset: enter the devenv, devenv shell"))?;
+        let output = std::env::var("OUT_DIR").map_err(|error| format!("OUT_DIR: {error}"))?;
+        tables::header_write(Path::new(&output))?;
         println!("cargo::rustc-env=NYA_CLANG_HEADERS={}", prefix.join(RESOURCE_HEADERS).display());
         println!("cargo::rustc-env={C_LIBRARY_VARIABLE}={c_library}");
         cc::Build::new()
@@ -75,6 +204,7 @@ mod clang {
             // LLVM's own headers warn under the default set.
             .flag("-isystem")
             .flag(prefix.join("include"))
+            .include(&output)
             // The debug information of clang's headers alone is hundreds of megabytes.
             .debug(false)
             .opt_level(2)
