@@ -3052,5 +3052,5 @@ or none, makes a module pure, R-130.
 
 # Open questions of the compiler
 
-None is open. A new one stands under Questions in `TODO.md` until it is decided, which moves it into Decisions, in
-`PROJECT_SPEC.md`, and into its requirement.
+None is open. The agent decides a new one at once, in its requirement and in Decisions, in `PROJECT_SPEC.md`; only a
+requirement of the designer's that cannot be met waits, under Questions in `TODO.md`.

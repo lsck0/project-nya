@@ -4175,13 +4175,12 @@ const Bullets := meta.soa(Bullet);
       `context.entropy.fill(bytes: Slice(*mut u8))`, getrandom's shape, reached at compile time is an error at the call,
       R-077, as a clock read is.
 - [ ] **R-080** Compile time execution has the target's sizes, layouts and float semantics, not the host's, its float
-      math from `std/math`, never the host's `libm`, R-042, and a step budget per top level evaluation, fixed at 10^9
-      steps. Exceeding it is an error with the call stack. Every memoized result stores the steps and bytes its first
-      evaluation charged, and
-      a hit, in memory, from the cache of R-017 or in a journal replay, R-260, charges them again, so a budget depends
-      only on the program, never on what is cached: a constant fails at the same point cold, warm and in `nya lsp`.
-      A constant is a top level evaluation of its own: one that reads it is charged its value's bytes and none of its
-      steps.
+      math from `std/math`, never the host's `libm`, R-042, and two budgets per top level evaluation, fixed at 10^9
+      steps and 1 GB of memory. Exceeding either is an error with the call stack. Every memoized result stores the steps
+      and bytes its first evaluation charged, and a hit, in memory, from the cache of R-017 or in a journal replay,
+      R-260, charges them again, so a budget depends only on the program, never on what is cached: a constant fails at
+      the same point cold, warm and in `nya lsp`. A constant is a top level evaluation of its own: one that reads it is
+      charged its value's bytes and none of its steps.
 - [ ] **R-081** The language server evaluates compile time code exactly as `nya build` does and never carries out
       `Builder` requests, so a constant has the same value in the editor and in the build. It never clones or fetches,
       so opening a file pulls no code from the network and never prompts for credentials: a repository missing under
@@ -4189,12 +4188,14 @@ const Bullets := meta.soa(Bullet);
       process, `nya` started as a macro host, restarted after a crash, which becomes a diagnostic at the macro's use;
       `nya build` may run them in its own process. A generated test holds the property: for each seed, the diagnostics
       and checked types of every declaration from `nya check` equal those the server reports after replaying a seeded
-      edit sequence. The server checks one active target, the `target` of the first executable that `build.nl` adds, or
-      the host's where that names none, and `nya check +all_targets` checks every target pair of R-012 as a full build
-      would, run in CI and on demand; over a single-file program or a directory without a `build.nl` it skips each pair
-      one file cannot build, `none` among them, R-288, printing each skipped pair and why. Compile time code,
-      interpreted or native, polls salsa's cancellation every 4096 steps, so a heavy constant never blocks the next
-      request, and a cancelled result is never memoized.
+      edit sequence, but for what only the lowering refuses, `N0026`, a `not supported yet` it gives and a body's `let x
+      := 1e-9;`, which shows in `nya check` alone, since `nya lsp` lowers nothing, R-381. The server checks one active
+      target, the `target` of the first executable that `build.nl` adds, or the host's where that names none, and `nya
+      check +all_targets` checks every target pair of R-012 as a full build would, run in CI and on demand; over a
+      single-file program or a directory without a `build.nl` it skips each pair one file cannot build, `none` among
+      them, R-288, printing each skipped pair and why. Compile time code, interpreted or native, polls salsa's
+      cancellation every 4096 steps, so a heavy constant never blocks the next request, and a cancelled result is never
+      memoized.
 - [ ] **R-289** Compile time values have one canonical encoding: a scalar by its bits, every NaN as the canonical quiet
       NaN, R-042, so `-0.0` and `0.0` are different arguments and every NaN is one; a pointer followed, its allocations
       renumbered in depth-first order, so two equal value graphs encode equally whatever their allocation ids; padding
@@ -5434,14 +5435,15 @@ const main := fn() {
       program or a directory without a `build.nl` asking for what only `build.nl` states, R-288, R-440, or a `-only`
       naming no test, R-009; 3 when the environment fails, a missing runner or tool, a tool that dies, a file or an
       output that does not write, an unreachable host or a refused credential; and 4 on an internal error, a compiler
-      crash, with its report under `out/crash/compiler/`. A missing runner is one error diagnostic naming the target and
-      the runner it needs, and exits 3, while `nya build` for that target, which needs no runner, still writes
-      `out/bin/`, R-287. A linker that refused the program's objects, a `@c_import` no library defines, is the program's
-      error and exits 1, and one that failed over anything else exits 3. A program under `nya run` that a signal ended
-      has no code of its own: it is one error diagnostic and exits 1, or 3 when a write of its output had failed, which
-      closes the program's stream. A declared command that has not landed exits 2 with `not supported yet`, Failure
-      modes in `COMPILER_SPEC.md`. These are `nya`'s own outcomes: `nya run` and `nya watch` exit with the program's own
-      code, which for a `std/cli` program is one of R-242's, so a usage error is 2 from `nya` and 64 from a program.
+      crash or memory the machine refuses, with its report under `out/crash/compiler/`. In the language server either
+      ends that check alone. A missing runner is one error diagnostic naming the target and the runner it needs, and
+      exits 3, while `nya build` for that target, which needs no runner, still writes `out/bin/`, R-287. A linker that
+      refused the program's objects, a `@c_import` no library defines, is the program's error and exits 1, and one that
+      failed over anything else exits 3. A program under `nya run` that a signal ended has no code of its own: it is one
+      error diagnostic and exits 1, or 3 when a write of its output had failed, which closes the program's stream. A
+      declared command that has not landed exits 2 with `not supported yet`, Failure modes in `COMPILER_SPEC.md`. These
+      are `nya`'s own outcomes: `nya run` and `nya watch` exit with the program's own code, which for a `std/cli`
+      program is one of R-242's, so a usage error is 2 from `nya` and 64 from a program.
 - [ ] **R-340** `nya query <kind>` answers from the queries the language server uses, warm when a server or `nya watch`
       runs, R-351, in the forms of R-336, every symbol written as its stable symbol, R-025: `type -at
       <file:line:column>`, the checked type, its span and the overload chosen; `definition -at <location>`, through
@@ -5831,7 +5833,7 @@ const cycles_read := fn() -> u64 {
       the developer's SDK in one command, since a binding generated from Valve's headers reproduces their declarations
       and the agreement grants nobody the right to pass those on, section 1.3 reserving every right not granted. How
       `build.nl` states the library's file, and how `nya bind` reads the flat header, which is C++ where R-227 reads C,
-      are open, `TODO.md`, Questions.
+      are open, `TODO.md`, Open work: library, engine and shaders.
 
 - [ ] **R-407** An HTTPS request through the shipped `curl` verifies the server on every target with no setting made. On
       `linux` and `android`, where Mbed TLS knows no system store, the shipped archive looks for the system's
@@ -8183,8 +8185,9 @@ at a project's root the name of a folder of the toolchain's `lib/` or of a bindi
 
 # Open questions
 
-Undecided points that no current work waits for. A question that waits for the designer's answer stands in `TODO.md`,
-Questions. Deciding one moves it into Decisions, in `PROJECT_SPEC.md`, and into its requirement.
+Undecided points that no current work waits for. The agent decides what current work waits for; `TODO.md`, Questions,
+holds only a requirement of the designer's that cannot be met. Deciding one moves it into Decisions, in
+`PROJECT_SPEC.md`, and into its requirement.
 
 - Whether compile time allocation, `meta.arena()`, can fail. Options: never, running out being the memory budget's
   error of R-080; or as at run time, a `Result` compile time code handles.
