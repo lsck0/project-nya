@@ -3,8 +3,8 @@
 //! fastest of a few runs and prints `wall <input> <ns>` per input, and behind it the bytes of an input
 //! whose row is budgeted per byte, which `cargo xtask bench` reports beside the
 //! instruction counts. `parse_corpus` parses one generated corpus through `jobs::map` at 1 and 8 threads, and `-speedup`
-//! prints its fastest run at each as `speedup parse <ns at 1> <ns at 8>`, whose ratio `cargo xtask bench --check` gates
-//! as `speedup_8`, COMPILER_SPEC, Interned ids and arenas.
+//! prints the fastest run at each of that and of the other `SPEEDUPS` as `speedup <input> <ns at 1> <ns at 8>`, whose
+//! ratio `cargo xtask bench --check` gates as `speedup_8`, COMPILER_SPEC, Interned ids and arenas.
 
 mod inputs;
 
@@ -24,7 +24,6 @@ const WALL_FLAG: &str = "-wall";
 const WALL_RUNS: usize = 3;
 const SPEEDUP_FLAG: &str = "-speedup";
 const SPEEDUP_THREADS: usize = 8;
-const SPEEDUP_RUNS: usize = 15;
 const CORPUS_LINES: u64 = 100_000;
 const CORPUS_SEED: Seed = Seed(1);
 
@@ -68,25 +67,76 @@ fn parse_corpus(bencher: Bencher, threads: usize) {
     bencher.counter(ItemsCount::new(CORPUS_LINES)).bench_local(|| corpus_parse(&executor));
 }
 
-/// The corpus's fastest parse of `SPEEDUP_RUNS` at one thread and at `SPEEDUP_THREADS`, after one of each to warm up,
-/// the two taking turns so a drift of the machine's clock meets both.
-fn speedup_print() {
+/// An input whose `speedup_8` a row holds: `prepare` leaves the part that is timed.
+struct Speedup {
+    input: &'static str,
+    runs: usize,
+    prepare: fn(&Arc<ThreadExecutor>) -> inputs::Measured,
+}
+
+/// The checks and both lowerings run on the calling thread alone and take no executor, so their ratio is 1 until each
+/// is handed the one it was prepared with.
+const SPEEDUPS: &[Speedup] = &[
+    Speedup { input: "parse", runs: 15, prepare: parse_prepare },
+    Speedup { input: "check", runs: 5, prepare: bodies_prepare },
+    Speedup { input: "lower_hash", runs: 5, prepare: lower_hash_prepare },
+    Speedup { input: "lower", runs: 5, prepare: lower_prepare },
+];
+
+fn parse_prepare(executor: &Arc<ThreadExecutor>) -> inputs::Measured {
     LazyLock::force(&CORPUS);
+    let executor = Arc::clone(executor);
+    Box::new(move || Box::new(corpus_parse(&executor)))
+}
+
+/// The bodies of the program `benches/board_program.rs` writes.
+fn bodies_prepare(executor: &Arc<ThreadExecutor>) -> inputs::Measured {
+    let loaded = inputs::board_load(executor, inputs::BOARD_FILES);
+    Box::new(move || {
+        inputs::board_check(&loaded);
+        Box::new(loaded)
+    })
+}
+
+fn lower_hash_prepare(executor: &Arc<ThreadExecutor>) -> inputs::Measured {
+    let loaded = inputs::board_load(executor, inputs::BOARD_FILES);
+    inputs::board_check(&loaded);
+    Box::new(move || {
+        inputs::board_hash(&loaded);
+        Box::new(loaded)
+    })
+}
+
+fn lower_prepare(executor: &Arc<ThreadExecutor>) -> inputs::Measured {
+    let loaded = inputs::board_load(executor, inputs::BOARD_FILES);
+    inputs::board_check(&loaded);
+    inputs::board_hash(&loaded);
+    Box::new(move || Box::new((inputs::board_lower(&loaded), loaded)))
+}
+
+/// Each input's fastest of its runs at one thread and at `SPEEDUP_THREADS`, after one of each to warm up, the two
+/// taking turns so a drift of the machine's clock meets both.
+fn speedup_print() {
     let clock = RealClock::new();
-    let executors = [ThreadExecutor::new(1), ThreadExecutor::new(SPEEDUP_THREADS)];
-    let mut fastest = [u64::MAX; 2];
-    for run in 0..=SPEEDUP_RUNS {
-        for (executor, fastest) in executors.iter().zip(&mut fastest) {
-            let start = clock.now_ns();
-            let trees = corpus_parse(executor);
-            let elapsed = clock.now_ns() - start;
-            drop(trees);
-            if run > 0 {
-                *fastest = elapsed.min(*fastest);
+    let executors = [ThreadExecutor::new(1), ThreadExecutor::new(SPEEDUP_THREADS)].map(Arc::new);
+    let mut text = String::new();
+    for speedup in SPEEDUPS {
+        let mut fastest = [u64::MAX; 2];
+        for run in 0..=speedup.runs {
+            for (executor, fastest) in executors.iter().zip(&mut fastest) {
+                let measured = (speedup.prepare)(executor);
+                let start = clock.now_ns();
+                let kept = measured();
+                let elapsed = clock.now_ns() - start;
+                drop(kept);
+                if run > 0 {
+                    *fastest = elapsed.min(*fastest);
+                }
             }
         }
+        text.push_str(&format!("speedup {} {} {}\n", speedup.input, fastest[0], fastest[1]));
     }
-    RealConsole::new().output_write(format!("speedup parse {} {}\n", fastest[0], fastest[1]).as_bytes());
+    RealConsole::new().output_write(text.as_bytes());
 }
 
 /// Each input's fastest run of `WALL_RUNS`, after one to warm up; `open <row> <phase>` for one whose first run reaches

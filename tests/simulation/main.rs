@@ -1,5 +1,7 @@
 //! Seeded whole-compiler scenarios: each stage's schedule test, its output one under seeded schedules and faults.
 
+#[path = "../../benches/board_program.rs"]
+mod board_program;
 #[path = "../session.rs"]
 mod editor;
 mod eio;
@@ -16,9 +18,9 @@ use backend::bind::header_bind;
 use backend::codegen_llvm::{CodegenOptions, Object, TARGETS, modules_generate};
 use backend::codegen_spirv::{Form, shaders_generate};
 use backend::ir::opcode::Opcode;
-use backend::ir::{Class, FunctionBuilder, Module, SymbolKind, Symbols, Type};
+use backend::ir::{Class, FunctionBuilder, Module, SymbolKind, Symbols, Type, module_verify};
 use backend::link::{CONTROL_MAIN, LINKER, Libraries, LinkError, executable_link};
-use backend::lower::spirv_compile;
+use backend::lower::{self, spirv_compile};
 use editor::{
     MAIN_PATH, MAIN_URI, PAST_DECLARATION_SYNTAX, body_edit_executions, check_run, executions_added, lsp_session,
     platform_with, span_count,
@@ -754,6 +756,65 @@ const CHECK_SOURCE: &str = "scope main;\n\nconst io := scope \"std/io\";\nconst 
     let cleared := meta.zero(Pair);\n    sum = (lanes.xy * turned).y + list[cleared.right];\n    return sum;\n};\n\n\
     const main := fn() {\n    const text_same := fn(text: String) -> String {\n        return text;\n    };\n    \
     io.println(text_same(\"hello, world\"));\n};\n";
+
+/// The instructions of each module of the program at `ROOT_PATH`, which the IR verifier accepts, under one seed's
+/// schedule; `None` when a read failed, which leaves nothing to lower.
+fn lower_outcome(platform: &Platform, schedule: Seed) -> Result<Option<Vec<String>>, String> {
+    // A read is a fault point only inside a session.
+    let _session =
+        session_begin(SessionOptions { clock: platform.clock.clone(), fault_probe: None, log_level: Level::Error });
+    let layout =
+        Layout { library: Library::of_scopes(LIBRARY_PATH, &["engine", "std"]), project: PathBuf::from("/project") };
+    let executor = SimulatedExecutor::with_clock(schedule, platform.clock.clone());
+    let mut loaded = loader::load(platform, &executor, layout, Path::new(ROOT_PATH));
+    loaded.database.code_hasher_install(lower::function_hash);
+    let database = &loaded.database;
+    for loaded_file in &loaded.files {
+        let file = loaded_file.file;
+        if !loaded.diagnostics(file).is_empty() || !database.file_check_diagnostics(file).is_empty() {
+            return Ok(None);
+        }
+    }
+    database.functions_lower();
+    let modules = lower::program_lower(&loaded, Path::new(ROOT_PATH), |path| path.display().to_string());
+    let mut lines = Vec::new();
+    for module in &modules {
+        module_verify(module).map_err(|error| format!("the IR breaks a rule under schedule {schedule:?}: {error}"))?;
+        lines.extend(module.items().iter().map(|item| format!("{} {}", module.name, item.line())));
+    }
+    Ok(Some(lines))
+}
+
+/// A program of three files under seeded schedules lowers to one IR, which verifies; under the standard faults it
+/// lowers to the same or, a read having failed, to nothing.
+#[test]
+fn lower_schedules() {
+    let written = |platform: Platform| {
+        let platform = std_write(platform);
+        for (path, text) in board_program::program_files(2) {
+            let path = Path::new("/project").join(path);
+            platform.files.write(&path, text.as_bytes()).expect("the simulated file system writes");
+        }
+        platform
+    };
+    let platform = written(Platform::simulated(Seed(0), Faults::NONE));
+    let reference = lower_outcome(&platform, Seed(0)).expect("the fault-free program lowers");
+    assert!(reference.as_ref().is_some_and(|lines| !lines.is_empty()), "the program checks clean");
+    let test = SeededTest { target: "simulation", name: "lower_schedules", seeds_full: 40 };
+    let mut failed = 0;
+    seeded_run(&test, |seed| {
+        if lower_outcome(&platform, seed)? != reference {
+            return Err(format!("the IR differs under schedule {seed:?}"));
+        }
+        match lower_outcome(&written(Platform::simulated(seed, Faults::STANDARD)), seed)? {
+            None => failed += 1,
+            lowered if lowered != reference => return Err(format!("the IR differs under the faults of {seed:?}")),
+            _ => {}
+        }
+        Ok(())
+    });
+    failed_reads_assert(&test, failed);
+}
 
 /// The checker over `std/` and a program under seeded schedules gives one outcome, the one of the first schedule;
 /// under the standard faults it never crashes, and a file that failed to read gives its one diagnostic and the

@@ -3,6 +3,8 @@
 
 use std::collections::BTreeSet;
 
+use backend::ir::module_verify;
+use backend::lower::{function_hash, module_lower};
 use frontend::interpret::Opcode;
 use fuzz::generate_body::{Ending, program_check, program_random};
 use harness::sim::{Random, Seed, SeededTest, seeded_run};
@@ -11,6 +13,31 @@ use harness::sim::{Random, Seed, SeededTest, seeded_run};
 fn the_interpreter_agrees_with_the_model() {
     let test = SeededTest::new("fuzz", "generate_body::the_interpreter_agrees_with_the_model", 20_000);
     seeded_run(&test, |seed| program_check(&mut Random::from_seed(seed)));
+}
+
+/// Lowering reads its input alone: the module verifies, a second one is the same, and each function's hash is what
+/// `function_hash`, which lowers it apart from the others, gives.
+#[test]
+fn a_program_lowers_to_ir_that_verifies_and_to_the_hash_of_its_twin() {
+    let test = SeededTest::new(
+        "fuzz",
+        "generate_body::a_program_lowers_to_ir_that_verifies_and_to_the_hash_of_its_twin",
+        20_000,
+    );
+    seeded_run(&test, |seed| {
+        let inputs = program_random(&mut Random::from_seed(seed)).inputs();
+        let module = module_lower("generated", &inputs, None);
+        module_verify(&module).map_err(|error| format!("the lowering made invalid IR: {error}"))?;
+        if module_lower("generated", &inputs, None) != module {
+            return Err("one program lowered to two modules".to_owned());
+        }
+        for (input, function) in inputs.iter().zip(&module.functions) {
+            if function_hash(input).hash != function.hash(&module.symbols).0 {
+                return Err(format!("{} has another hash in its module", input.symbol));
+            }
+        }
+        Ok(())
+    });
 }
 
 #[test]

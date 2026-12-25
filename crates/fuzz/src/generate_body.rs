@@ -8,8 +8,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use frontend::check::{
-    Arm, Block, CheckedBody, Db, DeferWhen, Expression, Failure, Local, Pattern, Place, SITE_NONE, Statement, Target,
-    Type, function_input_of,
+    Arm, Block, CheckedBody, Db, DeferWhen, Expression, Failure, FunctionInput, Local, Pattern, Place, SITE_NONE,
+    Statement, Target, Type, function_input_of,
 };
 use frontend::database::{Database, Instance, SourceText};
 use frontend::interpret::{
@@ -442,6 +442,14 @@ pub fn program_random(random: &mut Random) -> Program {
 }
 
 impl Program {
+    /// What each function's lowering reads, its body the rows.
+    pub fn inputs(&self) -> Vec<FunctionInput> {
+        let of = |(&declaration, body): (&Instance, &CheckedBody)| {
+            function_input_of(&self.database, declaration, Arc::new(body.clone())).expect("the body is a function's")
+        };
+        self.declarations.iter().zip(&self.bodies).map(of).collect()
+    }
+
     /// Every function compiled from its rows.
     pub fn compiled(&self) -> Written<'_> {
         let mut written = Written::new(&self.database);

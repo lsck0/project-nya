@@ -446,7 +446,7 @@ benches/                    harness = false benchmarks, one per pipeline stage a
   inputs.rs                 every bench's input as one function, which both bench files, tests/checklist.rs and
                             tests/lsp/ call
   board_program.rs          the generated program the compiler's speed is measured with, 100 files of 841 lines, which
-                            inputs.rs and tests/scaling/axes.rs take files of
+                            inputs.rs, tests/scaling/axes.rs and tests/simulation/ take files of
   hot_reload.rs             benches/hot_reload of R-016: a real nya watch session's rebuild, save to pending and pending
                             to swap, with divan and `-wall`, from P4, the row `[bench.hot_reload]`
   hot_reload_ir.rs          the simulated session under gungraun, the row's instruction-count gate, from P4
@@ -1297,10 +1297,10 @@ Open:
   and the `@lang` and `@intrinsic` marks, R-401, R-247. Untyped integer literals go into the integer scalars through
   `lang.rs`'s native literal mirror, R-310, R-401, held by the `language_item` target against its hand-written oracle in
   `crates/fuzz/src/targets.rs`, run by `tests/frontend/lang.rs`; `T.(x)` covers the integer types that widen into `T`,
-  R-044, and every other integer conversion is a `std/convert` call, R-031. `check.rs`, `lang.rs` and `lower.rs` are the
-  `[stage.check]` row, whose target lowers every success.
-- `ir.rs`, `ir/opcode.rs`, `codegen_llvm.rs`, `link.rs` and `crates/nya_native` are the code generation row, fuzzed by
-  `codegen` over generated IR: one LLVM module per file, one module per job of `jobs::map`, the opcode table its one
+  R-044, and every other integer conversion is a `std/convert` call, R-031. `check.rs` and `lang.rs` are the
+  `[stage.check]` row and `lower.rs` the `[stage.lower]` row, one target serving both, which lowers every success.
+- `codegen_llvm.rs`, `link.rs` and `crates/nya_native` are the code generation row, `ir.rs` and `ir/opcode.rs` the
+  `[stage.ir]` row, both fuzzed by `codegen` over generated IR: one LLVM module per file, one module per job of `jobs::map`, the opcode table its one
   input. Every nya function takes the context pointer first, R-315. Until the `root` item, R-248, lands at P5,
   `codegen_llvm.rs` emits the C `main` symbol itself: it builds the empty context, calls the root file's `main` with it
   and returns 0, marked `// temporary(empty_context): until P5`; `link.rs` calls the system `cc`, the temporary
@@ -1564,6 +1564,10 @@ target_ms = 60
 [bench.hot_reload]              # a bench beside the stages: benches/hot_reload.rs and benches/hot_reload_ir.rs
 bench = "hot_reload::session"            # <file>::<input>, timed by -wall and counted by gungraun at one thread
 instructions = 0
+[scaling]                       # R-378: calls to the allocator, held by tests/scaling/, written by cargo xtask scaling
+calls_fixed_max = 12000         # what no item adds, a bound and no ratchet
+[scaling.check]                 # by who makes them, for 1,000 more items of each axis; a missing number is 0
+functions = 834590
 [component.type_checker]        # Line budgets: one row per row of the table, its paths that table's column
 lines = 24000
 paths = ["crates/frontend/src/check.rs", "crates/frontend/src/lang.rs", "crates/frontend/src/layout.rs",
@@ -10300,3 +10304,10 @@ Requirement ids point to where the rule lives now.
   global allocator is unsafe code, and a job carries the owner of its spawner in its `JobContext`, where a hook of the
   executor would be a second way to do the same. Owners are named in builds with debug assertions alone, so a release
   build spends nothing.
+- 2026-12-25, rows of their own for the lowering and the IR, decided by the agent under the principles of R-378: their
+  cost stood hidden in the `check` and `codegen` rows, whose inputs lower two functions and verify generated modules.
+  `[stage.lower]` and `[stage.ir]` take `lower.rs` and `ir.rs` out of those rows and count over ten files of the
+  generated program the compiler's speed is measured with, `[bench.lower_hash]` counts the lowering that hashes each
+  function, and `[bench.check_program]` the whole `nya check` of its 84,305 lines through `cli::run`. The checks of
+  bodies and both lowerings have a `speedup_8` each, 0 until the reference machine writes it: they run on one thread
+  today, so what it writes first is about 0.9, and it rises with the wave that runs them on all.

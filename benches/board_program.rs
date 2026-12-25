@@ -1,6 +1,6 @@
 //! The program that the speed of the compiler is measured with, COMPILER_SPEC, Benchmarks and budgets: files of
-//! functions that count the solutions of the queens on a board, each over a struct of its own. `benches/inputs.rs` and
-//! `tests/scaling/axes.rs` hold it as a module.
+//! functions that count the solutions of the queens on a board, each over a struct of its own. `benches/inputs.rs`,
+//! `tests/scaling/axes.rs` and `tests/simulation/main.rs` hold it as a module.
 
 /// The functions of one file.
 pub const FILE_FUNCTIONS: u32 = 30;

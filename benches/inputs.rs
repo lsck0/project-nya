@@ -12,7 +12,7 @@ use std::sync::{Arc, LazyLock};
 use backend::bind::header_bind;
 use backend::codegen_llvm::{CodegenOptions, SharingWalk, modules_generate};
 use backend::codegen_spirv::{Form, shaders_generate};
-use backend::ir::Module;
+use backend::ir::{Module, module_verify};
 use backend::link::{Libraries, executable_link};
 use backend::lower;
 use cli::LanguageServer;
@@ -39,6 +39,9 @@ use harness::sim::{Faults, Platform, Random, Seed, SimulatedClock, SimulatedEnvi
 use harness::trace::{SessionOptions, session_begin};
 use lsp_server::{Message, Notification, Request, RequestId};
 use serde_json::{Value, json};
+
+#[path = "board_program.rs"]
+mod board_program;
 
 /// The part of an input a bench counts and times, left by the input's preparation, which it neither counts nor times.
 /// It returns what it kept alive, which the bench drops outside the count and the time.
@@ -120,6 +123,20 @@ pub const INPUTS: &[Input] = &[
         prepare: None,
         items: lines_count(NAMES_ROOT) + lines_count(NAMES_SHAPES) + NAMES_RING,
     },
+    Input {
+        name: "check_program",
+        run: check_program,
+        prepare: Some(check_program_prepare),
+        items: BOARD_FILES as u64 * BOARD_FILE_LINES,
+    },
+    Input {
+        name: "lower_hash",
+        run: lower_hash,
+        prepare: Some(lower_hash_prepare),
+        items: LOWERED_FILES as u64 * BOARD_FILE_LINES,
+    },
+    Input { name: "lower", run: lower, prepare: Some(lower_prepare), items: LOWERED_FILES as u64 * BOARD_FILE_LINES },
+    Input { name: "ir", run: ir, prepare: Some(ir_prepare), items: LOWERED_FILES as u64 * BOARD_FILE_FUNCTIONS },
     Input { name: "check_literal", run: check_literal, prepare: None, items: LITERAL_FIELD_COUNT },
     Input { name: "query", run: query, prepare: None, items: lines_count(HELLO) + STD_LINES },
     Input { name: "names_layers", run: names_layers, prepare: None, items: NAMES_LAYERS * NAMES_LAYER },
@@ -1309,6 +1326,107 @@ fn check_over(core: &[u8]) {
     assert_eq!(modules.len(), 2, "one module for each file with a function");
     black_box(modules);
     black_box(loaded);
+}
+
+// ------------------------------------------------------------------------------------------------------ board program
+
+/// The files of the program the compiler's speed is measured with, `benches/board_program.rs`.
+pub const BOARD_FILES: u32 = 100;
+const BOARD_FILE_LINES: u64 = 841;
+const BOARD_FILE_FUNCTIONS: u64 = board_program::FILE_FUNCTIONS as u64;
+/// The files of it that a count of one stage takes: each costs as much as the next.
+const LOWERED_FILES: u32 = 10;
+
+fn board_platform(file_count: u32) -> Platform {
+    let files: Vec<(String, Vec<u8>)> =
+        board_program::program_files(file_count).into_iter().map(|(path, text)| (path, text.into_bytes())).collect();
+    project_platform(&files)
+}
+
+/// `file_count` files of the program loaded, their bodies not checked.
+pub fn board_load(executor: &ThreadExecutor, file_count: u32) -> frontend::loader::Loaded {
+    let mut loaded = std_written_load(&board_platform(file_count), executor, LOAD_ROOT);
+    loaded.database.code_hasher_install(lower::function_hash);
+    loaded
+}
+
+/// Checks every body of a loaded program, which holds no mistake.
+pub fn board_check(loaded: &frontend::loader::Loaded) {
+    for &file in loaded.database.files() {
+        assert_eq!(loaded.database.file_check_diagnostics(file), [], "the program checks clean");
+    }
+}
+
+/// Lowers each function to hash it, as `nya check` does.
+pub fn board_hash(loaded: &frontend::loader::Loaded) {
+    assert!(black_box(loaded.database.functions_lower()) > 0, "the program's functions lower");
+}
+
+/// Lowers each file into its module, as `nya build` does after it hashed the functions.
+pub fn board_lower(loaded: &frontend::loader::Loaded) -> Vec<Arc<Module>> {
+    lower::program_lower(loaded, Path::new(LOAD_ROOT), |path| path.display().to_string())
+}
+
+/// `nya check` over the whole program on one worker, from its arguments to its exit code.
+fn check_program_prepare() -> Measured {
+    let platform = board_platform(BOARD_FILES);
+    let arguments = ["check", LOAD_ROOT, "-compiler_threads", "1"].map(str::to_owned);
+    Box::new(move || {
+        assert_eq!(cli::run(black_box(&arguments), &platform), 0, "the program checks clean");
+        Box::new(platform)
+    })
+}
+
+pub fn check_program() {
+    drop(check_program_prepare()());
+}
+
+/// The measured part is the first lowering, of a program that checked.
+fn lower_hash_prepare() -> Measured {
+    let loaded = board_load(&ThreadExecutor::new(1), LOWERED_FILES);
+    board_check(&loaded);
+    Box::new(move || {
+        board_hash(&loaded);
+        Box::new(loaded)
+    })
+}
+
+pub fn lower_hash() {
+    drop(lower_hash_prepare()());
+}
+
+/// The measured part is the second lowering, of a program whose functions are hashed.
+fn lower_prepare() -> Measured {
+    let loaded = board_load(&ThreadExecutor::new(1), LOWERED_FILES);
+    board_check(&loaded);
+    board_hash(&loaded);
+    Box::new(move || {
+        let modules = board_lower(&loaded);
+        assert_eq!(modules.len(), LOWERED_FILES as usize + 1, "one module for each file");
+        Box::new((modules, loaded))
+    })
+}
+
+/// Both lowerings, as `tests/checklist.rs` runs the stage.
+pub fn lower() {
+    drop(lower_prepare()());
+}
+
+/// The measured part verifies the program's modules, R-347.
+fn ir_prepare() -> Measured {
+    let loaded = board_load(&ThreadExecutor::new(1), LOWERED_FILES);
+    board_check(&loaded);
+    let modules = board_lower(&loaded);
+    Box::new(move || {
+        for module in &modules {
+            assert_eq!(module_verify(black_box(module)), Ok(()), "the program's IR verifies");
+        }
+        Box::new(modules)
+    })
+}
+
+pub fn ir() {
+    drop(ir_prepare()());
 }
 
 // -------------------------------------------------------------------------------------------------------------- names

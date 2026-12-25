@@ -40,6 +40,7 @@ use std::fmt;
 
 use frontend::lang;
 use frontend::layout::FRAME_BYTES_MAX;
+use harness::log::Level;
 use nya_native::POINTER_BYTES;
 use opcode::{AtomicOperation, MemoryOrdering, Opcode, TrapKind};
 use xxhash_rust::xxh3::Xxh3;
@@ -1559,6 +1560,10 @@ pub fn module_verify(module: &Module) -> Result<(), VerifyError> {
         };
         verifier.function_verify(&mut signatures)?;
     }
+    let instructions: usize = module.functions.iter().map(|function| function.instructions.len()).sum();
+    harness::log!(Level::Debug, "ir.verified", module.functions.len() as u64, instructions as u64);
+    harness::counter!("ir.functions", module.functions.len() as u64);
+    harness::counter!("ir.instructions", instructions as u64);
     Ok(())
 }
 
