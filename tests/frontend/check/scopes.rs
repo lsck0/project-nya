@@ -208,6 +208,52 @@ fn a_cycle_longer_than_the_limit_is_one_error_naming_every_step_from_its_smalles
     }
 }
 
+/// Counts in a row, each computed by a function whose types hold the next, by the place the next stands in.
+const COUNT_FORMS: &[(&str, &str)] = &[
+    ("local", "g{i}(); const g{i} := fn() -> u64 { let a: u8[C{next}] = .{}; return a.count; }"),
+    ("result", "g{i}().count; const g{i} := fn() -> u8[C{next}] { return .{}; }"),
+    (
+        "field",
+        "g{i}(); const S{i} := struct { v: u8[C{next}]; }; \
+        const g{i} := fn() -> u64 { return meta.size_of(S{i}); }",
+    ),
+    (
+        "called",
+        "g{i}(); const g{i} := fn() -> u64 { return h{i}(); }; const h{i} := fn() -> u64 { \
+        let a: u8[C{next}] = .{}; return a.count; }",
+    ),
+];
+
+/// A row of `count` counts whose last is `last`.
+fn counts_row(form: &str, count: usize, last: &str) -> String {
+    let rows = (0..count).map(|index| {
+        let row = form.replace("{i}", &index.to_string()).replace("{next}", &(index + 1).to_string());
+        format!("const C{index}: u64 = {row};\n")
+    });
+    let row: String = rows.collect();
+    format!(
+        "scope main;\n\nconst meta := scope \"std/meta\";\n\n{row}const C{count}: u64 = {last};\n\n\
+        const main := fn() {{\n}};\n"
+    )
+}
+
+/// Counts that functions compute from each other end the compiler at no length of their row, R-070, also where the last
+/// has no value or stands in a circle.
+#[test]
+fn r070_a_row_of_counts_through_functions_takes_no_stack_of_the_compiler() {
+    for (form, row) in COUNT_FORMS {
+        let platform = platform_with_std(Seed(0));
+        for count in [3, 400] {
+            let (_, code, diagnostics) = check_run(&platform, counts_row(row, count, "1").as_bytes());
+            assert_eq!((code, diagnostics.len()), (0, 0), "{form}, {count}: {diagnostics:?}");
+        }
+        for (count, last) in [(400, "C400"), (400, "C398"), (80, "C0"), (400, "1 / 0")] {
+            let (_, code, diagnostics) = check_run(&platform, counts_row(row, count, last).as_bytes());
+            assert_eq!((code, diagnostics.len()), (1, 1), "{form}, {last}: {diagnostics:?}");
+        }
+    }
+}
+
 /// Cycles that share steps: every use through which the smallest step needs itself, then what is left without it.
 #[test]
 fn cycles_that_share_steps_are_each_reported_once() {

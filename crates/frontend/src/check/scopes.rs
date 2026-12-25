@@ -840,6 +840,59 @@ fn runs_past(graph: &NeedsGraph) -> BTreeSet<u32> {
     (0..count).filter(is_past).map(|index| declaration_index(graph.declarations[index])).collect()
 }
 
+/// What the names of a constant lead to, through functions and types too.
+pub(crate) struct ConstantsBelow {
+    /// The constants declared in a scope, each after those its own names lead to, without any that leads back to one in
+    /// evaluation.
+    pub(crate) constants: Vec<Declaration>,
+    /// The first in evaluation that the names lead back to.
+    pub(crate) circular: Option<Declaration>,
+}
+
+const _: () = assert!(size_of::<ConstantsBelow>() == 32);
+
+/// The constants below the last of those `in_evaluation`, each of which is evaluated within the one before it.
+pub(crate) fn constants_below(db: Db<'_>, in_evaluation: &[Declaration]) -> ConstantsBelow {
+    const LAST: u32 = 0;
+    let (last, before) = in_evaluation.split_last().expect("a constant is in evaluation");
+    let graph = NeedsGraph::build(db, vec![*last], Needs::Named);
+    let count = graph.declarations.len();
+    let mut users: Vec<(u32, u32)> = Vec::with_capacity(graph.needs.len());
+    for user in 0..count as u32 {
+        users.extend(graph.needs_of(user).iter().map(|&need| (need, user)));
+    }
+    users.sort_unstable();
+    let mut leads_back = vec![false; count];
+    let mut open: Vec<u32> =
+        (0..count as u32).filter(|&index| in_evaluation.contains(&graph.declarations[index as usize])).collect();
+    while let Some(need) = open.pop() {
+        if !std::mem::replace(&mut leads_back[need as usize], true) {
+            let first = users.partition_point(|&(of, _)| of < need);
+            open.extend(users[first..].iter().take_while(|&&(of, _)| of == need).map(|&(_, user)| user));
+        }
+    }
+    let circular = before.iter().copied().find(|constant| graph.declarations.contains(constant));
+    // Depth first: a declaration is met again below all it leads to, and taken then.
+    let mut constants = Vec::new();
+    let (mut is_met, mut is_taken) = (vec![false; count], leads_back);
+    open.extend(graph.needs_of(LAST));
+    while let Some(&index) = open.last() {
+        let declaration = graph.declarations[index as usize];
+        if !std::mem::replace(&mut is_met[index as usize], true) {
+            open.extend(graph.needs_of(index).iter().filter(|&&need| !is_met[need as usize]));
+            continue;
+        }
+        open.pop();
+        if !std::mem::replace(&mut is_taken[index as usize], true)
+            && declaration.owner(db).is_none()
+            && declaration_kind(db, declaration) == Some(DeclarationKind::Constant)
+        {
+            constants.push(declaration);
+        }
+    }
+    ConstantsBelow { constants, circular }
+}
+
 /// Whether more than `NEEDS_MAX` needs follow each other from the declaration on, as they do without end before a
 /// cycle. The answer depends on the declarations alone, never on the query that asks.
 pub(super) fn needs_run_past(db: Db<'_>, declaration: Declaration, needs: Needs) -> bool {
@@ -957,15 +1010,17 @@ pub(crate) fn instance_cycle_diagnostic(db: Db<'_>, instance: Instance) -> Optio
     };
     let reporting: Vec<u32> = named.iter().copied().filter(is_reporting).collect();
     let around = graph.knot_of_start();
-    let is_another_around = reporting.iter().any(|member| *member != 0 && around.contains(member));
+    // `reporting` is sorted, as `named` is.
+    let reports = |member: u32| reporting.binary_search(&member).is_ok();
+    let is_another_around = around.iter().any(|&member| member != 0 && reports(member));
     // No other declaration knows of an instance with arguments.
     if !instance.arguments(db).is_empty() && is_another_around {
         return None;
     }
-    let is_met = |member: &u32| reporting.contains(member) || is_value_cyclic(db, declared(*member));
+    let is_met = |member: &u32| reports(*member) || is_value_cyclic(db, declared(*member));
     let met: Vec<u32> = around.iter().copied().filter(is_met).collect();
     let is_smallest_of = |members: &[u32]| {
-        let reporters = reporting.iter().copied().filter(|member| members.contains(member));
+        let reporters = members.iter().copied().filter(|&member| reports(member));
         reporters.min_by_key(|&member| stable_key(db, declared(member))) == Some(0)
     };
     let is_function = |member: u32| declaration_kind(db, declared(member)) == Some(DeclarationKind::Function);
@@ -999,7 +1054,7 @@ pub(crate) fn instance_cycle_diagnostic(db: Db<'_>, instance: Instance) -> Optio
     let mut knots = graph.knots(&met);
     knots.retain(|knot| {
         let needs_within = |member: u32| graph.needs_of(member).iter().copied().filter(|need| knot.contains(need));
-        knot.iter().any(|member| reporting.contains(member))
+        knot.iter().any(|&member| reports(member))
             && knot.iter().any(|&member| needs_within(member).any(|need| is_needing(member, need)))
     });
     if let Some(knot) = knots.iter().find(|knot| knot.contains(&0)) {

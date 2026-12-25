@@ -15,13 +15,15 @@
 //!
 //! No evaluation runs inside that of a constant that reads it, so a chain of values of any length uses no thread stack.
 //! A count in the type of a function's local nests one: the function's body needs the count before any of it runs.
+//! Where such counts stand in a row, `counts_below_ask` asks for those further down first, so few of a row nest.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
-use crate::check::{Db, INSTANCE_DEPTH_MAX, declares_body, file_broken, is_constant, program_files};
-use crate::database::{self as queries, Instance, SourceFile, declaration_name, instance_index};
+use crate::check::{Db, INSTANCE_DEPTH_MAX, constants_below, declares_body, file_broken, is_constant, program_files};
+use crate::database::{self as queries, Declaration, Instance, SourceFile, declaration_name, instance_index};
 use crate::interpret::{Cause, Code, ConstantRun, Evaluation, Failure, Functions, Limits, Need, Progress};
 
 /// The constants without a value among those evaluated.
@@ -89,9 +91,58 @@ fn constants_evaluate(db: Db<'_>, bodies: &[Instance]) -> ConstantFailures {
     evaluator.failures
 }
 
+/// How many evaluations of `constant_evaluate` stand in each other before the counts below are asked for in order. One
+/// takes up to 45 KiB of stack in a debug build, where a thread may have 2 MiB.
+const COUNTS_NESTED_MAX: usize = 8;
+/// How many stand in each other before one whose names lead back to another asks for that one. The order leaves out no
+/// others, so only a circle of functions and counts comes this deep.
+const COUNTS_CIRCULAR_MAX: usize = 2 * COUNTS_NESTED_MAX;
+
+thread_local! {
+    /// The constants this thread evaluates in `constant_evaluate`, each within the one before it. They choose the order
+    /// in which counts are asked for and never what one gives.
+    static COUNTS_IN_EVALUATION: RefCell<Vec<Declaration>> = const { RefCell::new(Vec::new()) };
+}
+
+/// A constant's place in `COUNTS_IN_EVALUATION`, which it leaves when dropped, also where a phase's end unwinds.
+struct CountInEvaluation;
+
+impl CountInEvaluation {
+    fn enter(constant: Declaration) -> Self {
+        COUNTS_IN_EVALUATION.with_borrow_mut(|counts| counts.push(constant));
+        Self
+    }
+}
+
+impl Drop for CountInEvaluation {
+    fn drop(&mut self) {
+        COUNTS_IN_EVALUATION.with_borrow_mut(Vec::pop);
+    }
+}
+
+/// Asks for the counts that the names of the last constant in evaluation lead to, each after those it leads to, so that
+/// its evaluation finds their values. A circle is closed through its first constant before it takes the whole stack,
+/// and gives what that constant has.
+fn counts_below_ask(db: Db<'_>) -> Option<Arc<Evaluation>> {
+    let in_evaluation = COUNTS_IN_EVALUATION.with_borrow(Vec::clone);
+    if in_evaluation.is_empty() || !in_evaluation.len().is_multiple_of(COUNTS_NESTED_MAX) {
+        return None;
+    }
+    let below = constants_below(db, &in_evaluation);
+    for constant in below.constants.into_iter().filter(|&constant| declares_body(db, constant)) {
+        queries::constant_count_value(db, Instance::of(db, constant));
+    }
+    let circular = below.circular.filter(|_| in_evaluation.len() >= COUNTS_CIRCULAR_MAX)?;
+    Some(queries::constant_count_value(db, Instance::of(db, circular)))
+}
+
 /// Evaluates one constant and those its evaluation turns out to read. It asks for no body the evaluation does not run,
 /// which may hold the very count that asks.
 pub(crate) fn constant_evaluate(db: Db<'_>, constant: Instance) -> Arc<Evaluation> {
+    let _place = CountInEvaluation::enter(constant.declaration(db));
+    if let Some(circular) = counts_below_ask(db) {
+        return circular;
+    }
     let functions = SuspendingFunctions { db };
     let mut evaluator = ConstantEvaluator::new(&functions);
     evaluator.evaluate_suspending(constant);
