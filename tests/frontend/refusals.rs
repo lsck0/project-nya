@@ -25,10 +25,10 @@ const FRAME_TOO_LARGE: &str = "const framed := fn(value: u64[300000000]) {\n    
 /// A body with an error of the check.
 const WRONG: &str = "const wrong := fn() -> u32 {\n    return true;\n};\n";
 
-struct Ended {
-    code: u8,
-    output: String,
-    error: String,
+pub struct Ended {
+    pub code: u8,
+    pub output: String,
+    pub error: String,
 }
 
 impl Ended {
@@ -39,7 +39,8 @@ impl Ended {
     }
 }
 
-fn nya_run(platform: &Platform, words: &[&str]) -> Ended {
+/// Runs `nya` over `words` in this process.
+pub fn nya_run(platform: &Platform, words: &[&str]) -> Ended {
     let console = Arc::new(SimulatedConsole::new());
     let platform = Platform { console: console.clone(), ..platform.clone() };
     let arguments: Vec<String> = words.iter().map(|word| (*word).to_owned()).collect();

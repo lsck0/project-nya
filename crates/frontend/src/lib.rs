@@ -1,6 +1,7 @@
 //! Source to the checked program and compile time execution.
 
 pub mod check;
+pub mod check_ahead;
 pub mod completion;
 pub mod constant;
 pub mod constant_order;

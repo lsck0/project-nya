@@ -1773,7 +1773,7 @@ fn program_instances_or_phase(db: &dyn salsa::Database, _program: Program) -> Ke
 
 /// The body of an instance the program reaches `depth` calls deep, without the arms that never run, R-197, or the phase
 /// that stops it; one past the depth is R-311's error.
-fn reached_body(db: &dyn salsa::Database, instance: Instance, depth: usize) -> Kept<Arc<CheckedBody>> {
+pub(crate) fn reached_body(db: &dyn salsa::Database, instance: Instance, depth: usize) -> Kept<Arc<CheckedBody>> {
     if depth > check::INSTANCE_DEPTH_MAX {
         return Err("P5");
     }
@@ -1900,6 +1900,8 @@ pub struct Database {
     /// The files that left the program, by path: an input is never freed, so a file that comes back takes its own.
     files_left: Arc<BTreeMap<PathBuf, SourceFile>>,
     outlined: Arc<Mutex<Option<(salsa::Revision, OutlinedReads)>>>,
+    /// The first form of a later phase that a part asked through this handle, `answer_ask`, held in the revision.
+    form_passed: Cell<Option<(salsa::Revision, NotSupported)>>,
 }
 
 /// What the program reads of its outlined files, found once a revision, since each file's check asks it.
@@ -1907,8 +1909,6 @@ pub struct Database {
 struct OutlinedReads {
     names: Option<Arc<NamesFound>>,
     instances: Option<Arc<Vec<(SourceFile, Instance)>>>,
-    /// The first form of a later phase met while the rest was found.
-    form_dropped: Option<Arc<NotSupported>>,
     /// The first form the program reaches, in the order of its files and not in that of the checks.
     form_reached: Option<Arc<Option<NotSupported>>>,
 }
@@ -1922,6 +1922,8 @@ struct NamesFound {
     /// The functions that their constants in error alone reach, the shader entries these take among them.
     functions: Vec<Instance>,
     held: Vec<PlacedDeclaration>,
+    /// The first form of a later phase that the search passed over.
+    form: Option<NotSupported>,
 }
 
 /// What the check of some names of an outlined file found.
@@ -2000,6 +2002,15 @@ impl FromIterator<Diagnostic> for StepFound {
     }
 }
 
+/// The forms of a later phase that the check of one file met.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct FormsMet {
+    /// The first that stopped a step of the check.
+    pub stopped: Option<NotSupported>,
+    /// The first that a step passed over, a part of what the program reads of its outlined files.
+    pub passed: Option<NotSupported>,
+}
+
 /// What runs the steps of a file's check, `Database::file_check_by`.
 pub type CheckRun<'run, Stop> =
     &'run mut dyn FnMut(u32, &mut dyn FnMut(&Database) -> StepFound) -> Result<Option<StepFound>, Stop>;
@@ -2061,8 +2072,13 @@ impl Database {
         shader_compiler: ShaderCompiler,
         storage: salsa::Storage<Self>,
     ) -> Self {
-        let mut database =
-            Self { cache_hits: CacheHits::default(), storage, files_left: Arc::default(), outlined: Arc::default() };
+        let mut database = Self {
+            cache_hits: CacheHits::default(),
+            storage,
+            files_left: Arc::default(),
+            outlined: Arc::default(),
+            form_passed: Cell::new(None),
+        };
         let _program = Program::builder(Vec::new(), Vec::new(), Vec::new(), layout, Vec::new())
             .durability(Durability::HIGH)
             .layout_durability(Durability::NEVER_CHANGE)
@@ -2342,8 +2358,8 @@ impl Database {
         self.instances_found();
     }
 
-    /// Asks one part of what the program reads; `None` where a form of a later phase stops it. The first form is held,
-    /// `form_dropped`.
+    /// Asks one part of what the program reads; `None` where a form of a later phase stops it, which is noted,
+    /// `form_note`.
     fn part_ask<Part>(&self, ask: impl FnOnce() -> Part) -> Option<Part> {
         self.answer_ask(|| Ok(ask()))
     }
@@ -2355,7 +2371,7 @@ impl Database {
         match answer {
             Ok(part) => Some(part),
             Err(form) => {
-                self.outlined_held(|reads| &mut reads.form_dropped, || form);
+                self.form_note(form);
                 None
             }
         }
@@ -2401,14 +2417,26 @@ impl Database {
         })
     }
 
-    /// Finds what the program reads of its outlined files, which the check of each then takes as found. A caller that
-    /// checks them on several threads asks this first, or each thread finds it all again, `outlined_held`.
-    pub fn outlined_reads_find(&self) {
-        self.names_held();
+    /// Finds what the program reads of its outlined files, which the check of each then takes as found, and gives the
+    /// first form of a later phase that it passed over. A caller that checks files on several threads asks this first,
+    /// or each thread finds it all again, `outlined_held`.
+    pub fn outlined_reads_find(&self) -> Option<NotSupported> {
+        self.form_passed_within(|| self.names_held()).1
     }
 
+    /// The names found, with the form that the search passed over noted as passed over by this handle too.
     fn names_held(&self) -> Arc<NamesFound> {
-        self.outlined_held(|reads| &mut reads.names, || self.names_find())
+        let found = self.outlined_held(
+            |reads| &mut reads.names,
+            || {
+                let (found, form) = self.form_passed_within(|| self.names_find());
+                NamesFound { form, ..found }
+            },
+        );
+        if let Some(form) = found.form {
+            self.form_note(form);
+        }
+        found
     }
 
     /// Whether the program reads what stands at `offset` of the file: a declaration of an outlined file whose name it
@@ -2479,7 +2507,7 @@ impl Database {
             }
             mistakes.insert(id, checked.diagnostics);
         }
-        NamesFound { keys, mistakes, functions, held }
+        NamesFound { keys, mistakes, functions, held, form: None }
     }
 
     /// The functions of outlined files that constants in error reach.
@@ -2983,32 +3011,62 @@ impl Database {
     /// diagnostics, every other one gives its own, and the first form met comes beside them. An outlined file, whose
     /// check reads what the whole program does, answers with the program's.
     pub fn file_check(&self, file: SourceFile) -> (Vec<Diagnostic>, Option<NotSupported>) {
+        let (diagnostics, forms) = self.file_check_alone(file);
+        (diagnostics, self.file_form(file, forms))
+    }
+
+    /// `file_check` as if this handle had checked no file before, so that every thread gives the same. The forms met
+    /// say what refuses the program only beside those of the files before, `file_form`.
+    pub fn file_check_alone(&self, file: SourceFile) -> (Vec<Diagnostic>, FormsMet) {
         let mut unsupported = None;
-        let Ok(diagnostics) = self.file_check_by(file, &mut |_, step| match supported(|| step(self)) {
+        let mut step_run = |_, step: &mut dyn FnMut(&Self) -> StepFound| match supported(|| step(self)) {
             Ok(found) => Ok::<_, Infallible>(Some(found)),
             Err(form) => {
                 unsupported = unsupported.or(Some(form));
                 Ok(None)
             }
-        });
-        let form = if is_outlined(self, file) { self.form_reached().or(unsupported) } else { unsupported };
-        (diagnostics, form)
+        };
+        let (Ok(diagnostics), passed) = self.form_passed_within(|| self.file_check_by(file, &mut step_run));
+        (diagnostics, FormsMet { stopped: unsupported, passed })
+    }
+
+    /// The form of a later phase that the check of a file refuses the program with. A caller that checked files on other
+    /// handles asks this one for each, in the order of the files.
+    pub fn file_form(&self, file: SourceFile, met: FormsMet) -> Option<NotSupported> {
+        if let Some(form) = met.passed {
+            self.form_note(form);
+        }
+        if is_outlined(self, file) { self.form_reached().or(met.stopped) } else { met.stopped }
     }
 
     /// The form that refuses the program where a part of its check passed over one: the first in the order the program
     /// is read, so that the order of the checks chooses none.
     fn form_reached(&self) -> Option<NotSupported> {
-        let dropped = self.form_dropped()?;
+        let passed = self.form_passed()?;
         let read = || supported(|| program_read(self, Program::get(self)));
-        *self.outlined_held(|reads| &mut reads.form_reached, || read().err().or(Some(dropped)))
+        *self.outlined_held(|reads| &mut reads.form_reached, || read().err().or(Some(passed)))
     }
 
-    /// The first form that `part_ask` passed over in this revision.
-    fn form_dropped(&self) -> Option<NotSupported> {
-        let revision = salsa::plumbing::current_revision(self);
-        let outlined = self.outlined.lock().unwrap_or_else(PoisonError::into_inner);
-        let (_, reads) = outlined.as_ref().filter(|(held, _)| *held == revision)?;
-        reads.form_dropped.as_deref().copied()
+    /// The first form that this handle passed over in this revision.
+    fn form_passed(&self) -> Option<NotSupported> {
+        let (revision, form) = self.form_passed.get()?;
+        (revision == salsa::plumbing::current_revision(self)).then_some(form)
+    }
+
+    /// Holds the first form that this handle passes over in a revision.
+    fn form_note(&self, form: NotSupported) {
+        if self.form_passed().is_none() {
+            self.form_passed.set(Some((salsa::plumbing::current_revision(self), form)));
+        }
+    }
+
+    /// What `ask` gives and the first form that it passed over, which this handle does not note.
+    fn form_passed_within<Answer>(&self, ask: impl FnOnce() -> Answer) -> (Answer, Option<NotSupported>) {
+        let before = self.form_passed.take();
+        let answer = ask();
+        let within = self.form_passed();
+        self.form_passed.set(before);
+        (answer, within)
     }
 
     /// `file_check` in steps, for a caller that goes on past one that fails: `run` gets the byte a step's failure
@@ -3663,9 +3721,9 @@ mod tests {
                     drop(database.precedence_table());
                 })
             }));
-            let is_dropped = database.form_dropped().is_some();
+            let is_passed = database.form_passed().is_some();
             turns.change_and_wait(|turns| turns.is_ended = true, |_| true);
-            assert!(part.is_ok_and(|part| part.is_none()) && is_dropped, "the form stops the part and leaves no panic");
+            assert!(part.is_ok_and(|part| part.is_none()) && is_passed, "the form stops the part and leaves no panic");
             assert_eq!(asked, 1, "the first ask answers");
         };
         let work = move |(turn, database): (usize, Database)| {
@@ -4260,7 +4318,7 @@ mod tests {
                 // The function of the outlined prelude that the program calls is among them, without arguments.
                 let generic = found.iter().filter(|(_, instance)| !instance.arguments(&database).is_empty());
                 assert_eq!(generic.count(), functions, "every instance is found past the forms");
-                assert!(database.form_dropped().is_some(), "the functions hold a form of a later phase");
+                assert!(database.form_passed().is_some(), "the functions hold a form of a later phase");
             }
             PHASES_RAISED.with(Cell::get) - before
         };

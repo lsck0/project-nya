@@ -22,7 +22,8 @@ use backend::codegen_llvm::{self, CodegenError, CodegenOptions, Object, REPORT_O
 use backend::link::{self, LinkError, executable_link, objects_write};
 use backend::lower;
 
-use frontend::database::{self, Database, DeclarationKind, Instance, SourceFile, SourceText, supported};
+use frontend::check_ahead;
+use frontend::database::{self, Database, DeclarationKind, FormsMet, Instance, SourceFile, SourceText, supported};
 use frontend::diagnostic::{
     Code, Diagnostic, FileId, LineIndex, Position, Severity, SourceView, Span, diagnostic_render, span_json,
 };
@@ -36,9 +37,12 @@ use frontend::project::Projects;
 use frontend::query::names_dump;
 use frontend::syntax::SyntaxTree;
 use fuzz::generate::Corpus;
-use harness::crash::{self, Crash, CrashContext, NotSupported};
+use harness::crash::{self, Crash, CrashContext, NotSupported, PanicRecord};
 use harness::invariant::{Broken, Invariants, Law, LawCheck, MEMORY_LAWS, Sample};
-use harness::jobs::{self, Executor, SimulatedExecutor, THREAD_COUNT_MAX, ThreadExecutor, lock};
+use harness::jobs::{
+    self, Claims, Executor, SimulatedExecutor, THREAD_COUNT_MAX, ThreadExecutor, batch_run, batch_worker_count,
+    lock,
+};
 use harness::log::Level;
 use harness::meter::{Owner, owner_enter};
 use harness::sim::{ArgumentsNotUtf8, Console, Platform, ProcessCommand, ProcessStream, Seed, StreamEnd};
@@ -795,16 +799,11 @@ fn check(
     }
     // A dump asks for more of `std/` than the program reads, and only a mistake in what it reads is its own.
     loaded.database.names_round_begin();
-    let unsupported: Cell<Option<NotSupported>> = Cell::new(None);
-    let checked = |file| {
-        let (diagnostics, form) = loaded.file_check(file);
-        unsupported.set(unsupported.get().or(form));
-        diagnostics
-    };
-    let mut exit_code = program_report(&loaded, checked, output);
+    check_ahead::program_check_ahead(&mut loaded.database, executor);
+    let ProgramChecked { mut exit_code, form } = program_check(&mut loaded, executor, output);
     // A form of a later phase is refused only once no file has an error, R-142, but before `N0021` and `N0026`: the
     // entry and the lowering are asked of a program that checked whole.
-    if let Some(NotSupported(phase)) = unsupported.get().filter(|_| exit_code == EXIT_SUCCESS) {
+    if let Some(NotSupported(phase)) = form.filter(|_| exit_code == EXIT_SUCCESS) {
         harness::not_supported(phase);
     }
     let declarations = loaded.database.check_count();
@@ -1485,43 +1484,93 @@ fn expansions_dump(loaded: &Loaded, root: &Path, output: &Output<'_>) {
     }
 }
 
-/// Writes the diagnostics `read` gives of every file, in path order and each file's in position order, R-380, and
-/// returns the exit code they give. Each file's are written before the next file is read, so a later phase's not
-/// supported yet loses none before it; a file's line index is built once, whichever diagnostics name it, COMPILER_SPEC,
-/// Observability and accessibility.
+/// What the check of every file gave.
+struct ProgramChecked {
+    exit_code: u8,
+    /// The form of a later phase that refuses the program, the first in the order of its files.
+    form: Option<NotSupported>,
+}
+
+/// Checks every file, on all threads where there are several, and writes the diagnostics in path order. A check that
+/// panics on another thread runs again on this one once the files before it are written, and those after it too, so
+/// that the panic ends the run where one thread ends it.
+fn program_check(loaded: &mut Loaded, executor: &dyn Executor, output: &Output<'_>) -> ProgramChecked {
+    let mut checked = ProgramChecked { exit_code: EXIT_SUCCESS, form: None };
+    let files = loaded.database.files().to_vec();
+    let mut written_count = 0;
+    if executor.varies_order() {
+        let reports = files_check(loaded, executor, &output.diagnostic_style());
+        for (&file, report) in files.iter().zip(reports) {
+            let Ok(report) = report else {
+                loaded.database.revision_begin();
+                break;
+            };
+            checked.file_write(loaded, file, &report, output);
+            written_count += 1;
+        }
+    }
+    let mut lines = LineIndices::new();
+    let style = output.diagnostic_style();
+    for &file in &files[written_count..] {
+        let report = FileReport::of_check(loaded, file, &mut lines, &style);
+        checked.file_write(loaded, file, &report, output);
+    }
+    checked
+}
+
+impl ProgramChecked {
+    fn file_write(&mut self, loaded: &Loaded, file: SourceFile, report: &FileReport, output: &Output<'_>) {
+        self.exit_code = self.exit_code.max(output.diagnostics_write(&report.diagnostics));
+        let form = loaded.database.file_form(file, report.met);
+        self.form = self.form.or(form);
+    }
+}
+
+/// The check of one file, for the thread that writes it.
+struct FileReport {
+    diagnostics: DiagnosticText,
+    met: FormsMet,
+}
+
+impl FileReport {
+    fn of_check(loaded: &Loaded, file: SourceFile, lines: &mut LineIndices, style: &DiagnosticStyle) -> Self {
+        let (diagnostics, met) = loaded.file_check_alone(file);
+        Self { diagnostics: file_diagnostics_text(&loaded.database, file, diagnostics, lines, style), met }
+    }
+}
+
+/// `FileReport::of_check` of every file, in path order.
+fn files_check(
+    loaded: &Loaded,
+    executor: &dyn Executor,
+    style: &DiagnosticStyle,
+) -> impl Iterator<Item = Result<FileReport, PanicRecord>> + use<> {
+    let _span = harness::probe!("check.files", loaded.database.files().len() as u64);
+    let count = loaded.database.files().len() as u32;
+    let states = vec![loaded.clone(); batch_worker_count(executor, count, 1)];
+    let style = style.clone();
+    let work = move |loaded: Loaded, claims: &mut Claims<'_, FileReport>| {
+        let mut lines = LineIndices::new();
+        while let Some(range) = claims.next_range() {
+            for index in range {
+                let file = loaded.database.files()[index as usize];
+                claims.item(index, || FileReport::of_check(&loaded, file, &mut lines, &style));
+            }
+        }
+    };
+    batch_run(executor, states, count, 1, work).results()
+}
+
+/// Writes the diagnostics `read` gives of every file, in path order, and returns the exit code they give. Each file's
+/// are written before the next file is read, so a later phase's not supported yet loses none before it.
 fn program_report(loaded: &Loaded, read: impl Fn(SourceFile) -> Vec<Diagnostic>, output: &Output<'_>) -> u8 {
     let database = &loaded.database;
-    let mut lines: BTreeMap<FileId, LineIndex> = BTreeMap::new();
+    let mut lines = LineIndices::new();
+    let style = output.diagnostic_style();
     let mut exit_code = EXIT_SUCCESS;
     for &file in database.files() {
-        let mut diagnostics = read(file);
-        diagnostics.sort_by_key(|diagnostic| diagnostic.primary().map_or(0, |label| label.span.start));
-        let mut named: Vec<SourceFile> = Vec::new();
-        for diagnostic in &mut diagnostics {
-            diagnostic.spans_map(|span| {
-                let shown = database.diagnostic_file(file, span.file);
-                let view = named.iter().position(|&known| known == shown).unwrap_or_else(|| {
-                    named.push(shown);
-                    named.len() - 1
-                });
-                Span::new(FileId(view as u32), span.start, span.end)
-            });
-        }
-        for &shown in &named {
-            let index = || LineIndex::new(database.text(shown).bytes());
-            lines.entry(database::file_id(shown)).or_insert_with(index);
-        }
-        let paths: Vec<Cow<'_, str>> = named.iter().map(|&shown| database.path(shown).to_string_lossy()).collect();
-        let views: Vec<SourceView<'_>> = named
-            .iter()
-            .zip(&paths)
-            .map(|(&shown, path)| SourceView {
-                path,
-                source: database.text(shown).bytes(),
-                lines: &lines[&database::file_id(shown)],
-            })
-            .collect();
-        exit_code = exit_code.max(diagnostics_report(&diagnostics, &views, output));
+        let text = file_diagnostics_text(database, file, read(file), &mut lines, &style);
+        exit_code = exit_code.max(output.diagnostics_write(&text));
     }
     exit_code
 }
@@ -1548,15 +1597,80 @@ fn diagnostic_written(state: &ReportState<'_>) -> bool {
     !state.diagnostics.is_empty()
 }
 
-/// Writes every diagnostic and returns the exit code they give: 1 on an error, R-337.
-fn diagnostics_report(diagnostics: &[Diagnostic], files: &[SourceView<'_>], output: &Output<'_>) -> u8 {
-    let state = ReportState { diagnostics, files };
-    output.invariants.laws_check("cli.report", &state, ReportState::LAWS);
-    for diagnostic in diagnostics {
-        output.diagnostic(diagnostic, files);
+/// The line index of each file that a diagnostic named, built once however many name it, COMPILER_SPEC, Observability
+/// and accessibility.
+type LineIndices = BTreeMap<FileId, LineIndex>;
+
+/// The text of a file's diagnostics, in position order, R-380.
+fn file_diagnostics_text(
+    database: &Database,
+    file: SourceFile,
+    mut diagnostics: Vec<Diagnostic>,
+    lines: &mut LineIndices,
+    style: &DiagnosticStyle,
+) -> DiagnosticText {
+    diagnostics.sort_by_key(|diagnostic| diagnostic.primary().map_or(0, |label| label.span.start));
+    let mut named: Vec<SourceFile> = Vec::new();
+    for diagnostic in &mut diagnostics {
+        diagnostic.spans_map(|span| {
+            let shown = database.diagnostic_file(file, span.file);
+            let view = named.iter().position(|&known| known == shown).unwrap_or_else(|| {
+                named.push(shown);
+                named.len() - 1
+            });
+            Span::new(FileId(view as u32), span.start, span.end)
+        });
     }
-    let failed = diagnostics.iter().any(|diagnostic| diagnostic.severity == Severity::Error);
-    if failed { EXIT_PROGRAM } else { EXIT_SUCCESS }
+    for &shown in &named {
+        let index = || LineIndex::new(database.text(shown).bytes());
+        lines.entry(database::file_id(shown)).or_insert_with(index);
+    }
+    let paths: Vec<Cow<'_, str>> = named.iter().map(|&shown| database.path(shown).to_string_lossy()).collect();
+    let views: Vec<SourceView<'_>> = named
+        .iter()
+        .zip(&paths)
+        .map(|(&shown, path)| SourceView {
+            path,
+            source: database.text(shown).bytes(),
+            lines: &lines[&database::file_id(shown)],
+        })
+        .collect();
+    DiagnosticText::of(&diagnostics, &views, style)
+}
+
+/// Writes every diagnostic and returns the exit code they give.
+fn diagnostics_report(diagnostics: &[Diagnostic], files: &[SourceView<'_>], output: &Output<'_>) -> u8 {
+    output.diagnostics_write(&DiagnosticText::of(diagnostics, files, &output.diagnostic_style()))
+}
+
+/// How a run writes its diagnostics, and the invariants it holds them to first.
+#[derive(Clone)]
+struct DiagnosticStyle {
+    format: Format,
+    is_terminal: bool,
+    invariants: Arc<Invariants>,
+}
+
+/// Diagnostics as the run writes them, with their counts.
+struct DiagnosticText {
+    text: String,
+    errors: u64,
+    warnings: u64,
+}
+
+impl DiagnosticText {
+    fn of(diagnostics: &[Diagnostic], files: &[SourceView<'_>], style: &DiagnosticStyle) -> Self {
+        style.invariants.laws_check("cli.report", &ReportState { diagnostics, files }, ReportState::LAWS);
+        let mut written = Self { text: String::new(), errors: 0, warnings: 0 };
+        for diagnostic in diagnostics {
+            match diagnostic.severity {
+                Severity::Error => written.errors += 1,
+                Severity::Warning => written.warnings += 1,
+            }
+            written.text.push_str(&diagnostic_render(diagnostic, files, style.format, style.is_terminal));
+        }
+        written
+    }
 }
 
 // ----------------------------------------------------------------------------------------------------------- output
@@ -1777,7 +1891,7 @@ impl WatchSession {
 struct Output<'console> {
     format: Format,
     console: &'console dyn Console,
-    invariants: &'console Invariants,
+    invariants: &'console Arc<Invariants>,
     counts: Counts,
     /// Whether the program's last bytes on standard output, and on standard error, ended no line.
     output_line_open: Cell<bool>,
@@ -1799,27 +1913,43 @@ impl<'console> Output<'console> {
     }
 
     fn event(&self, event: &Event) {
-        self.text_write(event.render(self.format));
+        self.text_write(&event.render(self.format));
     }
 
     /// Writes an event's text, on a new line where the program under `nya run` left one open.
-    fn text_write(&self, mut text: String) {
+    fn text_write(&self, text: &str) {
         if text.is_empty() {
             return;
         }
         if self.output_line_open.take() {
-            text.insert(0, '\n');
+            self.console.output_write(b"\n");
         }
         self.console.output_write(text.as_bytes());
     }
 
     /// Writes a diagnostic and counts it.
     fn diagnostic(&self, diagnostic: &Diagnostic, files: &[SourceView<'_>]) {
-        match diagnostic.severity {
-            Severity::Error => self.counts.add("errors", 1),
-            Severity::Warning => self.counts.add("warnings", 1),
+        diagnostics_report(std::slice::from_ref(diagnostic), files, self);
+    }
+
+    fn diagnostic_style(&self) -> DiagnosticStyle {
+        DiagnosticStyle {
+            format: self.format,
+            is_terminal: self.console.output_is_terminal(),
+            invariants: Arc::clone(self.invariants),
         }
-        self.text_write(diagnostic_render(diagnostic, files, self.format, self.console.output_is_terminal()));
+    }
+
+    /// Writes diagnostics, counts them and returns the exit code they give: 1 on an error, R-337.
+    fn diagnostics_write(&self, written: &DiagnosticText) -> u8 {
+        if written.errors > 0 {
+            self.counts.add("errors", written.errors);
+        }
+        if written.warnings > 0 {
+            self.counts.add("warnings", written.warnings);
+        }
+        self.text_write(&written.text);
+        if written.errors > 0 { EXIT_PROGRAM } else { EXIT_SUCCESS }
     }
 
     /// What the program under `nya run` wrote to `stream`: an `output` event under `json`, else its bytes untouched on

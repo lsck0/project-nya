@@ -93,6 +93,7 @@ dump = "expand"
 sources = [
     "crates/frontend/src/check.rs",
     "crates/frontend/src/check/**",
+    "crates/frontend/src/check_ahead.rs",
     "crates/frontend/src/exact.rs",
     "crates/frontend/src/lang.rs",
     "crates/frontend/src/layout.rs",

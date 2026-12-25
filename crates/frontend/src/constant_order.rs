@@ -156,6 +156,45 @@ pub(crate) fn constant_evaluate(db: Db<'_>, constant: Instance) -> Arc<Evaluatio
     }
 }
 
+/// Constants by level: each reads only those of levels before its own, so those of one level may be evaluated on several
+/// threads at once.
+pub(crate) struct ConstantLevels {
+    /// One level's after another's.
+    pub(crate) constants: Vec<Instance>,
+    /// Where each level ends in `constants`.
+    pub(crate) level_ends: Vec<u32>,
+}
+
+/// The constants that `constants` reach, themselves among them. One that is in a circle or reads one that is has no
+/// level, since only the evaluation finds its order.
+pub(crate) fn constants_by_level(db: Db<'_>, constants: &[Instance]) -> ConstantLevels {
+    let search = constants_group(db, constants);
+    let level_count = search.groups.iter().map(|group| group.reached.levels).max().unwrap_or(0);
+    let mut leveled: Vec<LeveledConstant> = Vec::with_capacity(search.constants.len());
+    let mut start = 0;
+    for group in &search.groups {
+        let end = group.constants_end as usize;
+        if !group.reached.has_circle {
+            let level = group.reached.levels;
+            leveled.extend(search.constants[start..end].iter().map(|&constant| LeveledConstant { level, constant }));
+        }
+        start = end;
+    }
+    leveled.sort_by_key(|leveled| leveled.level);
+    let level_ends = (1..=level_count)
+        .map(|level| leveled.partition_point(|leveled| leveled.level <= level) as u32)
+        .collect();
+    ConstantLevels { constants: leveled.into_iter().map(|leveled| leveled.constant).collect(), level_ends }
+}
+
+struct LeveledConstant {
+    /// From 1 for one that reads no other.
+    level: u32,
+    constant: Instance,
+}
+
+const _: () = assert!(size_of::<LeveledConstant>() == 8);
+
 /// Every declaration of a file that has one body, a function's or a constant's.
 fn file_bodies(db: Db<'_>, file: SourceFile) -> Vec<Instance> {
     // What the program reaches of an outlined file, the bodies of the others lead to.
@@ -216,9 +255,26 @@ struct ConstantGroup {
     constants_end: u32,
     /// Whether the body of a constant of it reaches that constant again.
     is_circular: bool,
+    reached: ConstantsReached,
 }
 
-const _: () = assert!(size_of::<ConstantGroup>() == 8);
+const _: () = assert!(size_of::<ConstantGroup>() == 16);
+
+/// The constants that the bodies of a group reach, its own among them.
+#[derive(Clone, Copy, Default)]
+struct ConstantsReached {
+    /// The most of them that read each other one after another.
+    levels: u32,
+    /// Whether one of them is in a circle.
+    has_circle: bool,
+}
+
+impl ConstantsReached {
+    fn add(&mut self, other: Self) {
+        self.levels = self.levels.max(other.levels);
+        self.has_circle |= other.has_circle;
+    }
+}
 
 /// The groups of the constants that bodies reach, each group after those it reaches.
 fn constants_group<'search>(db: Db<'search>, bodies: &[Instance]) -> GroupSearch<'search> {
@@ -257,9 +313,11 @@ struct Visited {
     lowest_number: u32,
     is_grouped: bool,
     names_itself: bool,
+    /// By the callees visited so far, and once it is grouped by its whole group.
+    reached: ConstantsReached,
 }
 
-const _: () = assert!(size_of::<Visited>() == 12);
+const _: () = assert!(size_of::<Visited>() == 20);
 
 /// A body whose callees are being visited.
 struct BodyInVisit {
@@ -294,7 +352,13 @@ impl GroupSearch<'_> {
         #[cfg(test)]
         BODIES_VISITED.with(|visited| visited.set(visited.get() + 1));
         let number = self.numbers.number_add(instance);
-        self.visited.push(Visited { instance, lowest_number: number, is_grouped: false, names_itself: false });
+        self.visited.push(Visited {
+            instance,
+            lowest_number: number,
+            is_grouped: false,
+            names_itself: false,
+            reached: ConstantsReached::default(),
+        });
         self.ungrouped.push(number);
         let caller_depth = self.bodies_in_visit.last().map_or(0, |caller| caller.instance_depth);
         let instance_depth = if instance.arguments(self.db).is_empty() { 0 } else { caller_depth + 1 };
@@ -309,9 +373,13 @@ impl GroupSearch<'_> {
 
     fn callee_visit(&mut self, caller: u32, callee: Instance) {
         let Some(number) = self.numbers.number_find(callee) else { return self.body_visit_begin(callee) };
+        let found = &self.visited[number as usize];
         if number == caller {
             self.visited[number as usize].names_itself = true;
-        } else if !self.visited[number as usize].is_grouped {
+        } else if found.is_grouped {
+            let reached = found.reached;
+            self.visited[caller as usize].reached.add(reached);
+        } else {
             self.lowest_number_lower(caller, number);
         }
     }
@@ -319,10 +387,14 @@ impl GroupSearch<'_> {
     fn body_visit_end(&mut self, number: u32) {
         self.bodies_in_visit.pop();
         let lowest_number = self.visited[number as usize].lowest_number;
+        let caller = self.bodies_in_visit.last().map(|caller| caller.number);
         if lowest_number == number {
-            self.group_complete(number);
-        } else if let Some(caller) = self.bodies_in_visit.last() {
-            self.lowest_number_lower(caller.number, lowest_number);
+            let reached = self.group_complete(number);
+            if let Some(caller) = caller {
+                self.visited[caller as usize].reached.add(reached);
+            }
+        } else if let Some(caller) = caller {
+            self.lowest_number_lower(caller, lowest_number);
         }
     }
 
@@ -331,21 +403,30 @@ impl GroupSearch<'_> {
         visited.lowest_number = visited.lowest_number.min(number);
     }
 
-    /// Groups the first body of a group with every body met after it that has none.
-    fn group_complete(&mut self, first: u32) {
+    /// Groups the first body of a group with every body met after it that has none, and gives what they reach.
+    fn group_complete(&mut self, first: u32) -> ConstantsReached {
         let start = self.ungrouped.partition_point(|&number| number < first);
         let is_circular = self.ungrouped.len() - start > 1 || self.visited[first as usize].names_itself;
         let constants_start = self.constants.len();
-        for number in self.ungrouped.drain(start..) {
-            let member = &mut self.visited[number as usize];
-            member.is_grouped = true;
+        let mut reached = ConstantsReached::default();
+        for &number in &self.ungrouped[start..] {
+            let member = &self.visited[number as usize];
+            reached.add(member.reached);
             if is_constant(self.db, member.instance.declaration(self.db)) {
                 self.constants.push(member.instance);
             }
         }
         if self.constants.len() > constants_start {
-            self.groups.push(ConstantGroup { constants_end: self.constants.len() as u32, is_circular });
+            reached.levels += 1;
+            reached.has_circle |= is_circular;
+            self.groups.push(ConstantGroup { constants_end: self.constants.len() as u32, is_circular, reached });
         }
+        for number in self.ungrouped.drain(start..) {
+            let member = &mut self.visited[number as usize];
+            member.is_grouped = true;
+            member.reached = reached;
+        }
+        reached
     }
 }
 

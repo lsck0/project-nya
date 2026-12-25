@@ -311,6 +311,11 @@ pub trait Executor: Send + Sync {
     /// leaves the work is raised on the caller, the one caught first in time.
     fn ranges_run(&self, run: RangeRun);
     fn thread_count(&self) -> usize;
+    /// Whether work runs in another order than its own, on several threads or by a seed. Work that is done ahead only so
+    /// that several threads share it asks this, since one thread that takes everything in order gains nothing by it.
+    fn varies_order(&self) -> bool {
+        self.thread_count() > 1
+    }
 }
 
 /// What a worker of a batch does: it calls `claim` for the index of its next range until there is none.
@@ -899,6 +904,10 @@ impl Executor for SimulatedExecutor {
 
     fn thread_count(&self) -> usize {
         1
+    }
+
+    fn varies_order(&self) -> bool {
+        true
     }
 }
 

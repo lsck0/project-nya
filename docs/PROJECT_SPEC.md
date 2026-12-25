@@ -210,6 +210,7 @@ crates/
     check/dump.rs           `-compiler_dump check`: a signature, a type's layout, a body's rows
     check/show.rs           a constant's value as the literal that gives it, for the dump
     check/tags.rs           tags: the value behind a `#`, and `meta.tag_find`, which reads one, R-073, R-175
+    check_ahead.rs          what a check reads, asked on all threads before one reads it in order, R-015
     exact.rs                exact literal arithmetic: big integers, rationals, correctly rounded floats, R-262, R-310
     resolve.rs              [P2] two-pass overload and return-type resolution, R-186, R-282
     laws.rs                 the frontend's live invariants: trees, tokens, nodes, names, types and diagnostics

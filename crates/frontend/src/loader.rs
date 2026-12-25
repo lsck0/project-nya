@@ -23,7 +23,7 @@ use harness::meter::{Owner, owner_enter};
 use harness::sim::{DirectoryEntry, EntryKind, FileSystem, Platform};
 
 use crate::database::{
-    CheckRun, Database, EmbedContent, EmbedKey, FileHead, ShaderCompiler, SourceFile, SourceText, supported,
+    CheckRun, Database, EmbedContent, EmbedKey, FileHead, FormsMet, ShaderCompiler, SourceFile, SourceText, supported,
 };
 use crate::diagnostic::{Code, Diagnostic, FileId, Span};
 use crate::laws::FrontendState;
@@ -521,7 +521,9 @@ pub struct RefusedImport {
 const _: () = assert!(size_of::<RefusedImport>() == 160);
 
 /// The loaded program: the database, its files in load order, by round and then by path, and every import that names
-/// no file, in the order of the files and of their imports. `refresh` follows the imports from `roots` again.
+/// no file, in the order of the files and of their imports. `refresh` follows the imports from `roots` again. A
+/// clone is a reader's, as one of the database.
+#[derive(Clone)]
 pub struct Loaded {
     pub database: Database,
     pub files: Vec<LoadedFile>,
@@ -585,11 +587,17 @@ impl Loaded {
     /// A file's diagnostics of the load and the checker's, in position order, beside the first form of a later phase it
     /// holds.
     pub fn file_check(&self, file: SourceFile) -> (Vec<Diagnostic>, Option<NotSupported>) {
+        let (diagnostics, met) = self.file_check_alone(file);
+        (diagnostics, self.database.file_form(file, met))
+    }
+
+    /// `file_check` for a thread that checks some of the files, `Database::file_check_alone`.
+    pub fn file_check_alone(&self, file: SourceFile) -> (Vec<Diagnostic>, FormsMet) {
         let mut diagnostics = self.diagnostics(file);
-        let (checked, form) = self.database.file_check(file);
+        let (checked, met) = self.database.file_check_alone(file);
         diagnostics.extend(checked);
         diagnostics.sort_by_key(|diagnostic| diagnostic.primary().map_or(0, |label| label.span.start));
-        (diagnostics, form)
+        (diagnostics, met)
     }
 
     /// `file_check` in steps, `Database::file_check_by`.
