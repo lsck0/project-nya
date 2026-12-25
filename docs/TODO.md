@@ -81,8 +81,10 @@ review that passes and a gate:
 machine alone, each with its name, and `.git/branch-backup-2026-12-25/` holds a bundle. `git log master..<ref>` says
 what one holds.
 
-- `wip/fix-stack`: its first commit landed. Slot sharing, `b04eb47c0`, is wrong as it stands,
-  `no_path_reads_a_slot_after_another_value_took_it` fails, and it comes last.
+- `wip/fix-stack-2`, over `refactor/lower-local`: slot sharing rebuilt from the blocks' edges, A8, with the lifetimes
+  the lowering writes; the bound on deferred code, `N0051`, A54 and A111; a test for A5. A0, A3, A4, A5, A7 and A31
+  were fixed on `master` already. Left open: the language server's death on long rows of A5 is not measured again, and a
+  temporary whose address is kept past its statement, R-185, is a pointer past its lifetime and shares its slot.
 - `wip/fix-calls`: A22, `converts_into` and `result_span`, wants a test and is taken apart early. A9, A10, A23, A24, A84
   and A85 are written anew over `wip/resolver`. The programs that show them are kept in
   `.git/findings-2026-12-25/fix-calls-programs/`.
@@ -449,8 +451,9 @@ Tests, gates and tools:
 - `DISALLOWED_EXEMPT` in `xtask/src/main.rs` still names `log.rs`. The golden case
   `s24_r014_unreached_function_still_checked` expects `N0142` where the compiler gives `N0008`. No test compares
   `lang.rs` with the specs' table of items.
-- `tests/diagnostics/` has no golden for `N0002`, `N0014`, `N0018`, `N0022` to `N0026`, `N0041` and `N0051`, among others, R-145.
-  `N0002`, `N0014` and `N0022` wait for `golden_render` with `std/`, `N0018` for the overload choice of R-186.
+- `tests/diagnostics/` has no golden for `N0002`, `N0014`, `N0018`, `N0022` to `N0026`, `N0041` and `N0051`, among
+  others, R-145. `N0002`, `N0014` and `N0022` wait for `golden_render` with `std/`, `N0018` for the overload choice of
+  R-186.
 - R-004 and `r007_parse_differential_accepts_alike_on_generated_and_mutated_source` wait for
   `fuzz::model::first_light_case`, which answers "not supported yet: P1a". R-262 waits for the checker's literal rules.
 - P1a's exit has clauses no gate test holds: `first_light` equal to its C twin; `hello` to an object for every target;
