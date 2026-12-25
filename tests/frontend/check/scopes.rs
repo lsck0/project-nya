@@ -187,6 +187,20 @@ fn reversed(source: &str) -> String {
     format!("{head}\n\n{}\n", declarations.join("\n"))
 }
 
+/// Values that name the constant before inside a type, as a constructor's argument or a function type's parameter, and
+/// the errors a long chain of each holds.
+const INNER_FORMS: &[(LinkForm, &[&str])] = &[
+    (("argument", " := u8", |before| format!(" := Slice({before})")), &["N0043", "N0012"]),
+    (("pointer in an argument", " := *u8", |before| format!(" := Slice(*{before})")), &["N0043", "N0012"]),
+    (("parameter", " := u8", |before| format!(" := fn({before}) -> u8")), &["N0043"]),
+];
+
+/// Values that name the constant before as an array's count, which nothing takes from a type until P3.
+const COUNT_LINK_FORMS: &[LinkForm] = &[
+    ("count", ": u64 = 7", |before| format!(" := u8[{before}]")),
+    ("operator in a count", " := 7", |before| format!(" := u8[{before} + 1]")),
+];
+
 /// Written from its end, a chain is asked for by the one link that needs all others, on the stack a compiler's thread has.
 #[test]
 fn a_chain_written_from_its_end_is_too_long_and_never_takes_the_stack() {
@@ -199,7 +213,20 @@ fn a_chain_written_from_its_end_is_too_long_and_never_takes_the_stack() {
         let codes: Vec<&str> = found.iter().map(|(code, _)| code.as_str()).collect();
         assert_eq!(codes, wanted, "{form}: {found:?}");
     };
-    for checked in jobs::map(&ThreadExecutor::new(4), links.chain(heads).collect(), Arc::new(form_check)) {
+    let inner = INNER_FORMS.iter().map(|&(form, wanted)| (form, 20_000, wanted.to_vec()));
+    for checked in jobs::map(&ThreadExecutor::new(4), links.chain(heads).chain(inner).collect(), Arc::new(form_check)) {
+        checked.unwrap_or_else(|panic| panic!("{panic:?}"));
+    }
+}
+
+#[test]
+fn a_chain_of_counts_written_from_its_end_never_takes_the_stack() {
+    let form_check = |(form, first, next): LinkForm| {
+        let source = reversed(&chain(20_000, first, next));
+        let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
+        assert_eq!((code, diagnostics.len()), (2, 0), "{form}: {diagnostics:?}");
+    };
+    for checked in jobs::map(&ThreadExecutor::new(2), COUNT_LINK_FORMS.to_vec(), Arc::new(form_check)) {
         checked.unwrap_or_else(|panic| panic!("{panic:?}"));
     }
 }
@@ -207,9 +234,13 @@ fn a_chain_written_from_its_end_is_too_long_and_never_takes_the_stack() {
 /// The mistakes in a type are each reported, whether a length before them stands on a cycle or needs too much, R-142.
 #[test]
 fn a_type_written_after_a_cycle_or_a_long_chain_keeps_its_own_errors() {
-    let cycle = errors("scope main;\n\nconst A := u8[B][missing];\nconst B := A[0].count;\n");
-    let codes: Vec<&str> = cycle.iter().map(|(code, _)| code.as_str()).collect();
-    assert_eq!(codes, ["N0041", "N0008"], "{cycle:?}");
+    let of_a_constant = "scope main;\n\nconst A := u8[B][missing];\nconst B := A[0].count;\n";
+    let of_a_struct = "scope main;\n\nconst S := struct { s: S; };\nconst A := S[missing];\n";
+    for source in [of_a_constant, of_a_struct] {
+        let cycle = errors(source);
+        let codes: Vec<&str> = cycle.iter().map(|(code, _)| code.as_str()).collect();
+        assert_eq!(codes, ["N0041", "N0008"], "{cycle:?}");
+    }
 
     let past_the_limit = NEEDS_MAX + 1;
     let long = chain(past_the_limit, ": u64 = 1", |before| format!(": u64 = {before}"));

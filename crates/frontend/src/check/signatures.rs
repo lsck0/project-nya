@@ -384,12 +384,24 @@ impl Signature {
     }
 }
 
+/// The signature of a declaration that a type or a count names, `None` for a constant that needs too much to be
+/// computed, which `body_check` says at the first one too far. It is asked before the signature, whose own type and
+/// counts may name the next constant: a row of any length would take the stack.
+fn named_signature(db: Db<'_>, declaration: Declaration) -> Option<Arc<Signature>> {
+    let is_constant = declaration_kind(db, declaration) == Some(DeclarationKind::Constant);
+    if is_constant && queries::needs_too_long(db, declaration) {
+        return None;
+    }
+    Some(queries::declaration_signature(db, declaration))
+}
+
 /// The type a constant names, R-071; `None` for a constant that is a value. One in error has said why.
 pub(super) fn constant_named_type(db: Db<'_>, declaration: Declaration) -> Option<Type> {
     if declaration_kind(db, declaration) != Some(DeclarationKind::Constant) {
         return None;
     }
-    match queries::declaration_signature(db, declaration).kind {
+    let Some(signature) = named_signature(db, declaration) else { return Some(Type::ERROR) };
+    match signature.kind {
         SignatureKind::Type(named) => Some(named),
         SignatureKind::Error => Some(Type::ERROR),
         _ => None,
@@ -520,8 +532,9 @@ impl SignatureReader<'_> {
         }
         let constant = walk.found.declaration().ok_or(NotFolded::HasType)?;
         self.seen.uses(names[names.len() - 1].span, Target::Declaration(constant));
+        let signature = named_signature(self.db, constant).ok_or(NotFolded::ConstantInError)?;
         let written = scalar.map(Type::scalar);
-        match queries::declaration_signature(self.db, constant).kind {
+        match signature.kind {
             SignatureKind::Integer { value, declared } if declared.is_none() || declared == written => {
                 Ok(NamedNumber { number: Number::of_integer(value), is_typed: declared.is_some() })
             }
@@ -609,7 +622,7 @@ impl SignatureReader<'_> {
         if walk.steps.len() < names.len() {
             return None;
         }
-        let declared = match queries::declaration_signature(self.db, walk.found.declaration()?).kind {
+        let declared = match named_signature(self.db, walk.found.declaration()?)?.kind {
             SignatureKind::Integer { declared, .. } => declared?,
             SignatureKind::Constant(written) => written,
             _ => return None,
@@ -1032,7 +1045,8 @@ impl SignatureReader<'_> {
                     return Type::ERROR;
                 };
                 self.seen.uses(span, Target::Declaration(declaration));
-                match queries::declaration_signature(self.db, declaration).kind {
+                let Some(signature) = named_signature(self.db, declaration) else { return Type::ERROR };
+                match signature.kind {
                     SignatureKind::Integer { value, .. } => value,
                     SignatureKind::Error => return Type::ERROR,
                     SignatureKind::Constant(own) if own == Type::scalar(Scalar::U64) => {
@@ -1118,7 +1132,8 @@ impl SignatureReader<'_> {
             self.seen.typed(|| whole, written);
             return written;
         }
-        match queries::declaration_signature(self.db, declaration).kind {
+        let Some(signature) = named_signature(self.db, declaration) else { return Type::ERROR };
+        match signature.kind {
             SignatureKind::Primitive(Primitive::CFunction) => {
                 let [function] = nodes.as_slice() else { return takes(self, 1) };
                 self.c_function_type_read(*function)
@@ -1227,7 +1242,7 @@ impl SignatureReader<'_> {
                         && !constant_is_number(self.db, constant)
                 });
                 if constant.is_some_and(|constant| {
-                    matches!(queries::declaration_signature(self.db, constant).kind, SignatureKind::Error)
+                    named_signature(self.db, constant).is_none_or(|signature| signature.kind == SignatureKind::Error)
                 }) {
                     return None;
                 }
@@ -1340,11 +1355,8 @@ impl SignatureReader<'_> {
         let walk = path_walk(self.db, self.scope, &texts);
         match walk.found {
             Found::Scalar(_) | Found::Lanes(_) => walk.steps.len() == names.len(),
-            // One that needs too much is no type, asked before its signature, whose reading would take the stack.
             Found::Declarations(named) => {
-                walk.steps.len() == names.len()
-                    && !queries::needs_too_long(self.db, named.first())
-                    && is_type_declaration(self.db, named.first())
+                walk.steps.len() == names.len() && is_type_declaration(self.db, named.first())
             }
             _ => false,
         }
