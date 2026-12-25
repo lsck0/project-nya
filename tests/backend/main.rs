@@ -165,8 +165,7 @@ pub fn source_run(name: &str, source: &[u8]) -> ProgramRun {
     source_run_with(name, source, &[])
 }
 
-/// `source_run` with `flags` before the path, so none reaches the program as its argument, `-compiler_dump codegen`
-/// among them.
+/// `source_run` with `flags` after the path, words of the build program and flags of `nya` alike.
 pub fn source_run_with(name: &str, source: &[u8], flags: &[&str]) -> ProgramRun {
     let (platform, console) = platform_real_captured();
     let path = source_write(&platform, name, source);
@@ -184,11 +183,11 @@ pub fn project_run(name: &str, files: &[(&str, &str)], flags: &[&str]) -> Progra
     nya_run(&platform, &console, directory.to_str().expect("the project's path is UTF-8"), flags)
 }
 
-/// `nya run <flags> <path> -format json` on `platform`, whose console is `console`, and the events it reported.
+/// `nya run <path> <flags> -format json` on `platform`, whose console is `console`, and the events it reported.
 fn nya_run(platform: &Platform, console: &SimulatedConsole, path: &str, flags: &[&str]) -> ProgramRun {
-    let mut line = vec!["run"];
+    let mut line = vec!["run", path];
     line.extend_from_slice(flags);
-    line.extend_from_slice(&[path, "-format", "json"]);
+    line.extend_from_slice(&["-format", "json"]);
     let code = cli::run(&arguments(&line), platform);
     let events = console_events(console);
     let stream = |name: &str| -> String {
@@ -218,7 +217,7 @@ pub fn program_run(name: &str, source: &str) -> (u8, String) {
     (run.code, run.stdout)
 }
 
-/// `nya build <path> -mode debug -compiler_dump llvm -format json` with `extra` appended: the exit code and the `llvm`
+/// `nya build <path> debug -compiler_dump llvm -format json` with `extra` appended: the exit code and the `llvm`
 /// dump events, one per LLVM module the codegen stage emits.
 pub fn llvm_dump(
     platform: &Platform,
@@ -226,7 +225,7 @@ pub fn llvm_dump(
     path: &str,
     extra: &[&str],
 ) -> (u8, Vec<serde_json::Value>) {
-    llvm_dump_of(platform, console, &["build", path, "-mode", "debug"], extra)
+    llvm_dump_of(platform, console, &["build", path, "debug"], extra)
 }
 
 /// `nya <command> -compiler_dump llvm -format json`, `command` being the command word, the path and the mode, with
@@ -249,7 +248,7 @@ pub fn llvm_dump_of(
     (code, dumps)
 }
 
-/// Writes `source` as `BUILD_DIRECTORY/<name>/main.nl`, builds it with `nya build -mode <mode>` through `cli::run` on
+/// Writes `source` as `BUILD_DIRECTORY/<name>/main.nl`, builds it with `nya build <mode>` through `cli::run` on
 /// the real platform and returns the executable's path, `<name>/out/bin/main`.
 pub fn program_build(name: &str, source: &[u8], mode: &str) -> PathBuf {
     let platform = Platform::real();
@@ -260,8 +259,8 @@ pub fn program_build(name: &str, source: &[u8], mode: &str) -> PathBuf {
         platform.files.remove_file(&executable).expect("the last executable is removed");
     }
     let path_text = source_path.to_string_lossy().into_owned();
-    let arguments = ["build".to_owned(), path_text, "-mode".to_owned(), mode.to_owned()];
-    assert_eq!(cli::run(&arguments, &platform), 0, "nya build -mode {mode} builds {name}");
+    let arguments = ["build".to_owned(), path_text, mode.to_owned()];
+    assert_eq!(cli::run(&arguments, &platform), 0, "nya build {mode} builds {name}");
     executable
 }
 

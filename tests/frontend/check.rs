@@ -4,7 +4,7 @@
 //! `let`, unions in `switch`, brackets and cycles, number literals, visibility and stable symbols; P1b's: the boolean
 //! operators, R-101, generic instantiation, `Option` and the unions of `std`, arrays, slices, their type shorthands and
 //! `&` on an indexed element, `for` over ranges and slices and the functions attached to a type; P2's: every
-//! independent error once, R-142, `+strict` and `cargo xtask ci` running it, R-144, and each known cascade one
+//! independent error once, R-142, `nya check release` and `cargo xtask ci` running it, R-144, and each known cascade one
 //! diagnostic, R-380; P5's generics, type constructors and `requires` clauses, marks and tags, `unroll for` and the
 //! purity check of `std/check`; P6's: unions, tuples, enums, implicit wraps and packed booleans, checked and built;
 //! patterns, `switch` and its coverage, `if` and `switch` as values, `noreturn`, the discard and `const _`; `Option`,
@@ -1896,11 +1896,11 @@ fn r144_warning_passes_check_fails_strict_and_is_silenced_only_by_its_form() {
     assert_eq!((code, diagnostics.len()), (0, 1), "the warning never stops `nya check`: {diagnostics:?}");
     assert_eq!(diagnostics[0]["severity"], "warning");
     assert_eq!(primary_line_and_text(&diagnostics[0]).0, Some(3), "the warning is at the recursive function");
-    let (_, code, strict) = check_run_with(&platform, RECURSIVE, &["+strict"]);
-    assert_eq!((code, strict.len()), (1, 1), "the warning fails `nya check +strict`: {strict:?}");
-    assert_eq!(strict[0]["severity"], "warning", "`+strict` fails on the warning as it is: {strict:?}");
+    let (_, code, strict) = check_run_with(&platform, RECURSIVE, &["release"]);
+    assert_eq!((code, strict.len()), (1, 1), "the warning fails `nya check release`: {strict:?}");
+    assert_eq!(strict[0]["severity"], "warning", "`nya check release` fails on the warning as it is: {strict:?}");
     let bounded = String::from_utf8_lossy(RECURSIVE).replace("-> u32 {\n    if", "-> u32\nlimit none\n{\n    if");
-    let (_, code, diagnostics) = check_run_with(&platform, bounded.as_bytes(), &["+strict"]);
+    let (_, code, diagnostics) = check_run_with(&platform, bounded.as_bytes(), &["release"]);
     assert_eq!((code, diagnostics.len()), (0, 0), "`limit none`, the form it asks for, silences it: {diagnostics:?}");
 }
 
@@ -1948,16 +1948,16 @@ fn r144_warning_never_stops_a_build_in_any_mode() {
         }
         let console = Arc::new(SimulatedConsole::new());
         let platform = Platform { console: console.clone(), ..Platform::real() };
-        let arguments = ["build", RECURSIVE_BUILD_PATH, "-mode", mode, "-format", "json"].map(str::to_owned);
+        let arguments = ["build", RECURSIVE_BUILD_PATH, mode, "-format", "json"].map(str::to_owned);
         let code = cli::run(&arguments, &platform);
         let diagnostics: Vec<serde_json::Value> = String::from_utf8_lossy(&console.output())
             .lines()
             .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
             .filter(|event| event["event"] == "diagnostic")
             .collect();
-        assert_eq!((code, diagnostics.len()), (0, 1), "`-mode {mode}` builds with the warning: {diagnostics:?}");
-        assert_eq!(diagnostics[0]["severity"], "warning", "`-mode {mode}` reports the warning: {diagnostics:?}");
-        assert!(files.exists(executable), "`-mode {mode}` writes {RECURSIVE_EXECUTABLE_PATH}");
+        assert_eq!((code, diagnostics.len()), (0, 1), "`{mode}` builds with the warning: {diagnostics:?}");
+        assert_eq!(diagnostics[0]["severity"], "warning", "`{mode}` reports the warning: {diagnostics:?}");
+        assert!(files.exists(executable), "`{mode}` writes {RECURSIVE_EXECUTABLE_PATH}");
     }
 }
 
@@ -1983,13 +1983,18 @@ fn ci_methods(source: &str) -> Vec<(String, String)> {
 fn r144_ci_runs_nya_check_strict_over_examples_and_std() {
     let source = RealFileSystem::new().read(Path::new(CI_PATH)).expect("the gate reads");
     let methods = ci_methods(&String::from_utf8_lossy(&source));
-    let strict: Vec<&(String, String)> =
-        methods.iter().filter(|(_, body)| body.lines().any(|line| line.contains("check +strict"))).collect();
+    // The step's code, comments left out, gives `nya` the word `check` and then the word `release`, each its own text.
+    let checks_release = |body: &str| {
+        let code: String = body.lines().filter(|line| !line.trim_start().starts_with("//")).collect();
+        let check = code.find("\"check\"");
+        check.is_some_and(|start| code[start..].contains("\"release\""))
+    };
+    let strict: Vec<&(String, String)> = methods.iter().filter(|(_, body)| checks_release(body)).collect();
     let [(step, body)] = strict.as_slice() else {
-        panic!("one step of the gate runs the built `nya check +strict`: {strict:?}")
+        panic!("one step of the gate runs the built `nya check release`: {strict:?}")
     };
     for sources in ["examples", "lib/std"] {
-        assert!(body.contains(sources), "`{step}` checks `{sources}/` under `+strict`: {body}");
+        assert!(body.contains(sources), "`{step}` checks `{sources}/` as `nya check release` does: {body}");
     }
     let (_, run) = methods.iter().find(|(name, _)| name == "steps_run").expect("the gate runs its steps");
     assert!(run.contains(&format!("self.{step}(")), "`steps_run` runs `{step}`, so a warning fails the gate: {run}");
@@ -9026,7 +9031,7 @@ const main := fn() {
     platform.files.write(Path::new(SOURCE_PATH), source).expect("the simulated file system writes");
     let console = Arc::new(SimulatedConsole::new());
     let session = Platform { console: console.clone(), ..platform };
-    let arguments = ["check", SOURCE_PATH, "+context", "-format", "short"].map(str::to_owned);
+    let arguments = ["query", "context", "-format", "short"].map(str::to_owned);
     assert_eq!(cli::run(&arguments, &session), 0, "the program checks");
     let output = String::from_utf8_lossy(&console.output()).into_owned();
     let line_of = |symbol: &str| {
@@ -9140,16 +9145,11 @@ const main := fn() {
 };
 ";
     let platform = harness::sim::Platform::real();
-    let directory = crate::case_write(&platform, "r197_every_mode", &[("main.nl", source)]);
-    let path = directory.join("main.nl");
+    let files = [("build.nl", crate::ANY_MODE_BUILD), ("src/main.nl", source.as_slice())];
+    let directory = crate::case_write(&platform, "r197_every_mode", &files);
     for mode in ["debug", "dev", "release", "test", "bench", "fuzz", "coverage", "profile"] {
-        let outcome = crate::nya(&platform, &["build", crate::word(&path), "-mode", mode]);
-        assert_eq!(
-            (outcome.code, outcome.error_lines()),
-            (1, vec![7]),
-            "nya build -mode {mode}: {:?}",
-            outcome.errors()
-        );
+        let outcome = crate::nya(&platform, &["build", crate::word(&directory), mode]);
+        assert_eq!((outcome.code, outcome.error_lines()), (1, vec![7]), "nya build {mode}: {:?}", outcome.errors());
     }
 }
 
@@ -14785,9 +14785,9 @@ fn shape_run_files(name: &str, files: &[(&str, &str)], source: &str) -> (u8, Str
     shape_run_arguments(name, files, &[], source)
 }
 
-/// `shape_run` built in the build mode `mode`, `nya run -mode <mode>`.
+/// `shape_run` built in the build mode `mode`, `nya run <mode>`.
 fn shape_run_mode(name: &str, mode: &str, source: &str) -> (u8, String) {
-    shape_run_arguments(name, &[], &["-mode", mode], source)
+    shape_run_arguments(name, &[], &[mode], source)
 }
 
 /// `shape_run_files` with `extra` arguments after the program's path.

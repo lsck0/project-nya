@@ -797,8 +797,7 @@ fn corpus_write(platform: &Platform, directory: &Path) {
     assert!(platform.files.exists(&directory.join(CORPUS_ROOT)), "the corpus has its root {CORPUS_ROOT}");
 }
 
-const DEBUG_BUILD: &[&str] =
-    &["build", CORPUS_ROOT, "-mode", "debug", "-compiler_threads", BUILD_THREADS, "-format", "json"];
+const DEBUG_BUILD: &[&str] = &["build", CORPUS_ROOT, "debug", "-compiler_threads", BUILD_THREADS, "-format", "json"];
 
 /// The debug build of the corpus in `directory`, untraced, and its wall time in milliseconds.
 fn build_timed(platform: &Platform, directory: &Path, what: &str) -> u64 {
@@ -1059,7 +1058,7 @@ fn r014_stage_and_memory_budgets_hold_on_the_cold_build_of_1m_lines() {
     corpus_write(&platform, directory);
     let debug = build_traced(&platform, directory, COLD_TRACE_PATH, "the traced cold debug build");
     build_outputs_remove(&platform, directory);
-    let words = [CORPUS_ROOT, "-mode", "release", "-compiler_threads", BUILD_THREADS, "-format", "json"];
+    let words = [CORPUS_ROOT, "release", "-compiler_threads", BUILD_THREADS, "-format", "json"];
     let words = [&["build"], &words[..], &["-compiler_trace", RELEASE_TRACE_PATH]].concat();
     let (output, _) = nya_spawn(&platform, directory, &words);
     build_succeeded(&output, "the traced cold release build");

@@ -1663,7 +1663,7 @@ fn program_output(console: &SimulatedConsole) -> String {
         .collect()
 }
 
-/// `nya <command>` of `program` under `-mode <mode>`, on `target` or the host. Under `nya watch` a second job saves the
+/// `nya <command>` of `program` under `<mode>`, on `target` or the host. Under `nya watch` a second job saves the
 /// edit of `poll` from 0 to 1 once the program printed `LAZY_OUTPUT`.
 fn lazy_run(command: &str, mode: &str, target: Option<&str>, program: LazyProgram) -> LazyRun {
     let console = Arc::new(SimulatedConsole::new());
@@ -1675,18 +1675,10 @@ fn lazy_run(command: &str, mode: &str, target: Option<&str>, program: LazyProgra
     let watched = command == "watch";
     platform.files.write(&source, &lazy_program(program, watched.then_some(0))).expect("the program writes");
     let trace_path = directory.join("trace.json");
-    let mut words: Vec<String> = [
-        command,
-        &source.to_string_lossy(),
-        "-mode",
-        mode,
-        "-format",
-        "json",
-        "-compiler_trace",
-        &trace_path.to_string_lossy(),
-    ]
-    .map(str::to_owned)
-    .into();
+    let mut words: Vec<String> =
+        [command, &source.to_string_lossy(), mode, "-format", "json", "-compiler_trace", &trace_path.to_string_lossy()]
+            .map(str::to_owned)
+            .into();
     if let Some(target) = target {
         words.extend(["-target".to_owned(), target.to_owned()]);
     }
@@ -1719,7 +1711,7 @@ fn lazy_run(command: &str, mode: &str, target: Option<&str>, program: LazyProgra
     let trace = platform.files.read(&trace_path).expect("the trace is written");
     let trace: serde_json::Value = serde_json::from_slice(&trace).expect("the trace is JSON");
     let functions_generated = chrome_counter_total(&trace, FUNCTIONS_COUNTER)
-        .unwrap_or_else(|| panic!("nya {command} -mode {mode} counted no generated function"));
+        .unwrap_or_else(|| panic!("nya {command} {mode} counted no generated function"));
     let console_text = String::from_utf8_lossy(&console.output()).into_owned();
     LazyRun { code, output: program_output(&console), console: console_text, functions_generated }
 }
@@ -1729,7 +1721,7 @@ fn lazy_runs(command: &str, mode: &str, target: Option<&str>, output: Option<&st
     LAZY_PROGRAMS.map(|program| {
         let run = lazy_run(command, mode, target, program);
         if let Some(output) = output {
-            assert_eq!((run.code, run.output.as_str()), (0, output), "nya {command} -mode {mode} of {program:?}");
+            assert_eq!((run.code, run.output.as_str()), (0, output), "nya {command} {mode} of {program:?}");
         }
         run
     })
@@ -1787,16 +1779,16 @@ fn cross_build_reached_the_link(runs: &[LazyRun; 3], what: &str) {
 fn r014_run_in_debug_and_dev_generates_only_the_functions_that_run() {
     for mode in ["debug", "dev"] {
         let runs = lazy_runs("run", mode, None, Some(LAZY_OUTPUT));
-        lazy_runs_generate_only_what_runs(&runs, &format!("nya run -mode {mode}"));
+        lazy_runs_generate_only_what_runs(&runs, &format!("nya run {mode}"));
     }
     let ahead_of_time = [("build", "debug", ""), ("build", "dev", ""), ("run", "release", LAZY_OUTPUT)];
     for (command, mode, output) in ahead_of_time {
         let runs = lazy_runs(command, mode, None, Some(output));
-        ahead_of_time_generates_what_main_reaches(&runs, &format!("nya {command} -mode {mode}"));
+        ahead_of_time_generates_what_main_reaches(&runs, &format!("nya {command} {mode}"));
     }
     let target = if std::env::consts::ARCH == "aarch64" { "x86_64-linux" } else { "aarch64-linux" };
     for mode in ["debug", "dev", "release"] {
-        let what = format!("nya build -mode {mode} -target {target}");
+        let what = format!("nya build {mode} -target {target}");
         let runs = lazy_runs("build", mode, Some(target), None);
         cross_build_reached_the_link(&runs, &what);
         ahead_of_time_generates_what_main_reaches(&runs, &what);
@@ -1813,7 +1805,7 @@ fn r014_run_in_debug_and_dev_generates_only_the_functions_that_run() {
 fn r014_watch_in_debug_and_dev_generates_only_the_functions_that_run_beside_the_program() {
     for mode in ["debug", "dev"] {
         let runs = lazy_runs("watch", mode, None, Some(WATCHED_OUTPUT));
-        lazy_runs_generate_only_what_runs(&runs, &format!("nya watch -mode {mode}"));
+        lazy_runs_generate_only_what_runs(&runs, &format!("nya watch {mode}"));
     }
 }
 
@@ -1975,7 +1967,7 @@ fn executable_path(main: &Path) -> PathBuf {
     main.with_file_name("out").join("bin").join("main")
 }
 
-/// Runs `nya <command> <main> -mode <mode> <extra>` with its trace on and returns its exit code and trace events.
+/// Runs `nya <command> <main> <mode> <extra>` with its trace on and returns its exit code and trace events.
 fn command_traced(
     platform: &Platform,
     command: &str,
@@ -1986,7 +1978,7 @@ fn command_traced(
     let trace_path = main.with_file_name("trace.json");
     let main_text = main.to_str().expect("the path is UTF-8");
     let trace_text = trace_path.to_str().expect("the path is UTF-8");
-    let line: Vec<String> = [command, main_text, "-mode", mode, "-compiler_trace", trace_text]
+    let line: Vec<String> = [command, main_text, mode, "-compiler_trace", trace_text]
         .iter()
         .chain(extra)
         .map(|word| (*word).to_owned())
@@ -2040,53 +2032,47 @@ fn r002_run_in_debug_and_dev_never_generates_a_file_no_call_reaches() {
         let small = project_write(&platform, "r002_cold_small", &three_files(MAIN_SOURCE, HELPER_SOURCE, COLD_SOURCE));
         let large = project_write(&platform, "r002_cold_large", &three_files(MAIN_SOURCE, HELPER_SOURCE, &cold_large));
         let (code, run_small) = command_generated(&platform, "run", &small, mode);
-        assert_eq!(code, PROGRAM_EXIT_CODE, "nya run -mode {mode} exits with the program's code");
+        assert_eq!(code, PROGRAM_EXIT_CODE, "nya run {mode} exits with the program's code");
         let (code, run_large) = command_generated(&platform, "run", &large, mode);
-        assert_eq!(code, PROGRAM_EXIT_CODE, "nya run -mode {mode} exits with the program's code");
+        assert_eq!(code, PROGRAM_EXIT_CODE, "nya run {mode} exits with the program's code");
         for main in [&small, &large] {
             assert!(
                 !platform.files.exists(&executable_path(main)),
-                "nya run -mode {mode} runs through ORC and writes no executable"
+                "nya run {mode} runs through ORC and writes no executable"
             );
         }
-        assert_ne!(run_small.modules, 0, "nya run -mode {mode} generated the functions its calls reached");
-        assert_eq!(
-            run_large, run_small,
-            "nya run -mode {mode} generated functions of `cold.nl`, which no call reaches"
-        );
+        assert_ne!(run_small.modules, 0, "nya run {mode} generated the functions its calls reached");
+        assert_eq!(run_large, run_small, "nya run {mode} generated functions of `cold.nl`, which no call reaches");
         let small = project_write(&platform, "r002_cold_small", &three_files(MAIN_SOURCE, HELPER_SOURCE, COLD_SOURCE));
         let large = project_write(&platform, "r002_cold_large", &three_files(MAIN_SOURCE, HELPER_SOURCE, &cold_large));
         let (code, build_small) = command_generated(&platform, "build", &small, mode);
-        assert_eq!(code, 0, "nya build -mode {mode}");
+        assert_eq!(code, 0, "nya build {mode}");
         let (code, build_large) = command_generated(&platform, "build", &large, mode);
-        assert_eq!(code, 0, "nya build -mode {mode}");
+        assert_eq!(code, 0, "nya build {mode}");
         for main in [&small, &large] {
-            assert!(platform.files.exists(&executable_path(main)), "nya build -mode {mode} writes the executable");
+            assert!(platform.files.exists(&executable_path(main)), "nya build {mode} writes the executable");
         }
         assert_eq!(
             build_large, build_small,
-            "nya build -mode {mode} generated functions of `cold.nl` that `main` never reaches"
+            "nya build {mode} generated functions of `cold.nl` that `main` never reaches"
         );
-        assert_ne!(build_small.functions, 0, "nya build -mode {mode} generated what `main` reaches");
+        assert_ne!(build_small.functions, 0, "nya build {mode} generated what `main` reaches");
     }
     for mode in MODES_AHEAD_OF_TIME {
         let small = project_write(&platform, "r002_cold_small", &three_files(MAIN_SOURCE, HELPER_SOURCE, COLD_SOURCE));
         let large = project_write(&platform, "r002_cold_large", &three_files(MAIN_SOURCE, HELPER_SOURCE, &cold_large));
         let (code, run_small) = command_generated(&platform, "run", &small, mode);
-        assert_eq!(code, PROGRAM_EXIT_CODE, "nya run -mode {mode} exits with the program's code");
+        assert_eq!(code, PROGRAM_EXIT_CODE, "nya run {mode} exits with the program's code");
         let (code, run_large) = command_generated(&platform, "run", &large, mode);
-        assert_eq!(code, PROGRAM_EXIT_CODE, "nya run -mode {mode} exits with the program's code");
+        assert_eq!(code, PROGRAM_EXIT_CODE, "nya run {mode} exits with the program's code");
         for main in [&small, &large] {
             assert!(
                 platform.files.exists(&executable_path(main)),
-                "nya run -mode {mode} builds the executable ahead of time and runs it"
+                "nya run {mode} builds the executable ahead of time and runs it"
             );
         }
-        assert_eq!(
-            run_large, run_small,
-            "nya run -mode {mode} generated functions of `cold.nl` that `main` never reaches"
-        );
-        assert_ne!(run_small.functions, 0, "nya run -mode {mode} generated what `main` reaches");
+        assert_eq!(run_large, run_small, "nya run {mode} generated functions of `cold.nl` that `main` never reaches");
+        assert_ne!(run_small.functions, 0, "nya run {mode} generated what `main` reaches");
     }
 }
 
@@ -2104,27 +2090,27 @@ fn r069_run_first_call_compiles_the_called_files_functions_in_one_module() {
         let unreached =
             project_write(&platform, "r069_helper_unreached", &three_files(MAIN_SOURCE, &helper_large, COLD_SOURCE));
         let (code, run_called) = command_generated(&platform, "run", &called, mode);
-        assert_eq!(code, PROGRAM_EXIT_CODE, "nya run -mode {mode} exits with the program's code");
+        assert_eq!(code, PROGRAM_EXIT_CODE, "nya run {mode} exits with the program's code");
         let (code, run_uncalled) = command_generated(&platform, "run", &uncalled, mode);
-        assert_eq!(code, PROGRAM_EXIT_CODE, "nya run -mode {mode} exits with the program's code");
+        assert_eq!(code, PROGRAM_EXIT_CODE, "nya run {mode} exits with the program's code");
         for main in [&called, &uncalled] {
             assert!(
                 !platform.files.exists(&executable_path(main)),
-                "nya run -mode {mode} runs through ORC and writes no executable"
+                "nya run {mode} runs through ORC and writes no executable"
             );
         }
         assert_eq!(
             run_called,
             Generated { modules: run_uncalled.modules, functions: run_uncalled.functions + SPARE_FUNCTION_COUNT },
-            "the first call into `helper.nl` under nya run -mode {mode} compiles all its functions that `main` \
+            "the first call into `helper.nl` under nya run {mode} compiles all its functions that `main` \
              reaches, the uncalled spares included, in its one module, while the spares of `cold.nl`, which no call \
              reaches, are never generated"
         );
         let (code, run_unreached) = command_generated(&platform, "run", &unreached, mode);
-        assert_eq!(code, PROGRAM_EXIT_CODE, "nya run -mode {mode} exits with the program's code");
+        assert_eq!(code, PROGRAM_EXIT_CODE, "nya run {mode} exits with the program's code");
         assert_eq!(
             run_unreached, run_uncalled,
-            "the first call into `helper.nl` under nya run -mode {mode} generated spares `main` never reaches"
+            "the first call into `helper.nl` under nya run {mode} generated spares `main` never reaches"
         );
     }
 }
@@ -2145,40 +2131,40 @@ fn r069_debug_and_dev_cache_each_files_module_and_regenerate_only_an_edited_file
         );
         let three = project_write(&platform, "r069_three_files", &three_files(MAIN_SOURCE, HELPER_SOURCE, COLD_SOURCE));
         let (code, cold_three) = command_generated(&platform, "build", &three, mode);
-        assert_eq!(code, 0, "a cold nya build -mode {mode} of three files");
+        assert_eq!(code, 0, "a cold nya build {mode} of three files");
         let (code, cold) = command_generated(&platform, "build", &main, mode);
-        assert_eq!(code, 0, "a cold nya build -mode {mode}");
+        assert_eq!(code, 0, "a cold nya build {mode}");
         assert_eq!(
             cold,
             Generated { modules: cold_three.modules + 1, functions: cold_three.functions + 1 },
-            "a cold nya build -mode {mode} generates one module per file ahead of time: `extra.nl` adds one module \
+            "a cold nya build {mode} generates one module per file ahead of time: `extra.nl` adds one module \
              holding its one function"
         );
         let (code, warm) = command_generated(&platform, "build", &main, mode);
-        assert_eq!(code, 0, "a warm nya build -mode {mode}");
+        assert_eq!(code, 0, "a warm nya build {mode}");
         assert_eq!(
             warm,
             Generated { modules: 0, functions: 0 },
-            "an unchanged nya build -mode {mode} takes every file's object from `out/cache/`, R-017"
+            "an unchanged nya build {mode} takes every file's object from `out/cache/`, R-017"
         );
         assert_eq!(executable_exit_code(&platform, &main), Some(i32::from(PROGRAM_EXIT_CODE)));
         let extra = main.with_file_name("extra.nl");
         platform.files.write(&extra, EXTRA_SOURCE_EDITED.as_bytes()).expect("the edit is written");
         let (code, unreached) = command_generated(&platform, "build", &main, mode);
-        assert_eq!(code, 0, "nya build -mode {mode} after an edit to `extra.nl`");
+        assert_eq!(code, 0, "nya build {mode} after an edit to `extra.nl`");
         assert_eq!(
             unreached,
             Generated { modules: 0, functions: 0 },
-            "a function `main` does not reach regenerates nothing under nya build -mode {mode}"
+            "a function `main` does not reach regenerates nothing under nya build {mode}"
         );
         let main_edited = MAIN_SOURCE_FOUR_FILES.replace("extra.touch();", "extra.touch();\n        extra.touched();");
         platform.files.write(&main, main_edited.as_bytes()).expect("the edit is written");
         let (code, edited) = command_generated(&platform, "build", &main, mode);
-        assert_eq!(code, 0, "nya build -mode {mode} after `main` calls `extra.touched`");
+        assert_eq!(code, 0, "nya build {mode} after `main` calls `extra.touched`");
         assert_eq!(
             edited,
             Generated { modules: 2, functions: 2 + MAIN_MODULE_FUNCTION_COUNT },
-            "nya build -mode {mode} regenerates only `main.nl`'s module and `extra.nl`'s, both its functions, and \
+            "nya build {mode} regenerates only `main.nl`'s module and `extra.nl`'s, both its functions, and \
              takes the other files' objects from `out/cache/`"
         );
         assert_eq!(executable_exit_code(&platform, &main), Some(i32::from(PROGRAM_EXIT_CODE)));
@@ -2191,15 +2177,15 @@ fn r069_orc_generates_on_the_executors_threads_with_no_fastisel_fallback() {
     let threads = WORKER_COUNT.to_string();
     let main = project_write(&platform, "r069_orc_threads", &three_files(MAIN_SOURCE, HELPER_SOURCE, COLD_SOURCE));
     let (code, events) = command_traced(&platform, "run", &main, "debug", &["-compiler_threads", &threads]);
-    assert_eq!(code, PROGRAM_EXIT_CODE, "nya run -mode debug exits with the program's code");
-    assert!(!platform.files.exists(&executable_path(&main)), "nya run -mode debug runs through ORC");
+    assert_eq!(code, PROGRAM_EXIT_CODE, "nya run debug exits with the program's code");
+    assert!(!platform.files.exists(&executable_path(&main)), "nya run debug runs through ORC");
     let caller = events
         .iter()
         .find(|event| event["name"] == "cli.command")
         .map(|event| event["tid"].clone())
         .expect("the command's log event names the thread that called nya");
     let codegen_threads: Vec<&serde_json::Value> = codegen_spans(&events).map(|event| &event["tid"]).collect();
-    assert_ne!(codegen_threads.len(), 0, "nya run -mode debug generated the functions its calls reached");
+    assert_ne!(codegen_threads.len(), 0, "nya run debug generated the functions its calls reached");
     assert!(
         codegen_threads.iter().all(|thread| **thread != caller),
         "every module is generated on a worker of the executor, never on the calling thread: {codegen_threads:?}"
@@ -2229,7 +2215,7 @@ fn r069_orc_reuses_its_workers_target_machine_across_compilations() {
     let platform = Platform::real();
     let main = project_write(&platform, "r069_orc_reuse", &three_files(MAIN_SOURCE, HELPER_SOURCE, COLD_SOURCE));
     let (code, events) = command_traced(&platform, "run", &main, "debug", &["-compiler_threads", "1"]);
-    assert_eq!(code, PROGRAM_EXIT_CODE, "nya run -mode debug exits with the program's code");
+    assert_eq!(code, PROGRAM_EXIT_CODE, "nya run debug exits with the program's code");
     let modules = codegen_spans(&events).count();
     assert!(modules >= 2, "the first calls into `main.nl` and `helper.nl` compile one module each: {modules}");
     assert_eq!(
@@ -2347,8 +2333,26 @@ const main := fn() {
 };
 "#;
 
-/// The modes whose builds hand LLVM the early return: every build mode of R-134, each of which `nya build -mode` takes.
+/// The modes whose builds hand LLVM the early return: every build mode of R-134, each a word of `EARLY_RETURN_BUILD`.
 const EARLY_RETURN_MODES: &[&str] = &["debug", "dev", "release", "test", "bench", "fuzz", "coverage", "profile"];
+
+/// A build program that takes any build mode as its word.
+const EARLY_RETURN_BUILD: &str = r#"scope build;
+
+const .{ build, cli } := scope "std";
+const command_line := scope "std/build/command_line";
+
+const Words := struct {
+    #cli.Positional
+    mode: build.Mode = .debug;
+};
+
+const main := fn(builder: *mut build.Builder) {
+    build.settings(builder, .{ mode = .some(command_line.parse(builder, Words).mode) });
+    build.add_executable(builder, .{ name = "main", root = "src/main.nl" });
+    build.grant_all(builder);
+};
+"#;
 
 /// One basic block of a function's text: its label and its lines, the terminator last.
 struct EarlyReturnBlock<'text> {
@@ -2475,19 +2479,20 @@ fn early_return_reached(successors: &[(String, Vec<String>)], start: &str) -> Ve
 #[test]
 fn r036_backend_keeps_the_proceeding_path_hot_and_the_stopping_path_out_of_line() {
     let platform = Platform::real();
-    let path = std::path::Path::new(super::BUILD_DIRECTORY).join("r036_early_return").join("main.nl");
-    platform.files.write(&path, EARLY_RETURN_PROGRAM.as_bytes()).expect("the program writes");
+    let path = std::path::Path::new(super::BUILD_DIRECTORY).join("r036_early_return");
+    platform.files.write(&path.join("build.nl"), EARLY_RETURN_BUILD.as_bytes()).expect("the build program writes");
+    platform.files.write(&path.join("src/main.nl"), EARLY_RETURN_PROGRAM.as_bytes()).expect("the program writes");
     let path_text = path.to_str().expect("the path is UTF-8");
     for mode in EARLY_RETURN_MODES {
         let (building, console) = platform_real_captured();
-        let (code, dumps) = llvm_dump_of(&building, &console, &["build", path_text, "-mode", mode], &[]);
-        assert_eq!(code, 0, "-mode {mode} builds: {}", String::from_utf8_lossy(&console.output()));
+        let (code, dumps) = llvm_dump_of(&building, &console, &["build", path_text, mode], &[]);
+        assert_eq!(code, 0, "{mode} builds: {}", String::from_utf8_lossy(&console.output()));
         let defining: Vec<&str> = dumps
             .iter()
             .filter_map(|dump| dump["text"].as_str())
             .filter(|text| !early_return_defines(text, "admitted_age").is_empty())
             .collect();
-        assert_eq!(defining.len(), 1, "-mode {mode}: one module defines `admitted_age`");
+        assert_eq!(defining.len(), 1, "{mode}: one module defines `admitted_age`");
         let text = defining[0];
         let blocks = early_return_blocks(text, "admitted_age");
         let successors: Vec<(String, Vec<String>)> =
@@ -2511,7 +2516,7 @@ fn r036_backend_keeps_the_proceeding_path_hot_and_the_stopping_path_out_of_line(
                 next.iter().any(|label| reaches_stop(label)) && next.iter().any(|label| !reaches_stop(label))
             })
             .collect();
-        assert_eq!(choosing.len(), 1, "-mode {mode}: one branch chooses between proceeding and stopping: {text}");
+        assert_eq!(choosing.len(), 1, "{mode}: one branch chooses between proceeding and stopping: {text}");
         let choice = choosing[0];
         let next = early_return_successors(choice);
         let terminator = choice.lines.last().copied().unwrap_or_default();
@@ -2541,7 +2546,7 @@ fn r036_backend_keeps_the_proceeding_path_hot_and_the_stopping_path_out_of_line(
         });
         assert!(
             weighted || outlined,
-            "-mode {mode}: the stop is weighed below the proceed or reached through a cold call: {terminator}\n{text}"
+            "{mode}: the stop is weighed below the proceed or reached through a cold call: {terminator}\n{text}"
         );
         let position =
             |label: &String| blocks.iter().position(|block| block.label == *label).expect("a successor is a block");
@@ -2554,7 +2559,7 @@ fn r036_backend_keeps_the_proceeding_path_hot_and_the_stopping_path_out_of_line(
         let first_stopping = stop_only.iter().map(position).min();
         assert!(
             outlined || first_stopping.is_some_and(|first| first > last_proceeding),
-            "-mode {mode}: the stopping path follows the proceeding one or lies in a cold function: {text}"
+            "{mode}: the stopping path follows the proceeding one or lies in a cold function: {text}"
         );
     }
 }
@@ -2635,13 +2640,13 @@ fn counter_totals(trace: &serde_json::Value) -> BTreeMap<String, u64> {
     totals
 }
 
-/// `nya build <path> -mode debug -compiler_trace <trace>` with `extra` appended: the exit code and the trace's counter
+/// `nya build <path> debug -compiler_trace <trace>` with `extra` appended: the exit code and the trace's counter
 /// totals.
 fn build_counters(name: &str, path: &str, extra: &[&str]) -> (u8, BTreeMap<String, u64>) {
     let (platform, _console) = platform_real_captured();
     let trace_path = Path::new(PROGRAM_DIRECTORY).join(name).join("trace.json");
     let trace_text = trace_path.to_string_lossy().into_owned();
-    let mut line = vec!["build", path, "-mode", "debug", "-compiler_trace", &trace_text];
+    let mut line = vec!["build", path, "debug", "-compiler_trace", &trace_text];
     line.extend_from_slice(extra);
     let code = cli::run(&arguments(&line), &platform);
     let trace = platform.files.read(&trace_path).expect("the trace is written");
@@ -4082,7 +4087,7 @@ fn allocates(called: &str) -> bool {
     })
 }
 
-/// `nya build <program> -mode release -format json` over `source` on the real platform, its console captured; the
+/// `nya build <program> release -format json` over `source` on the real platform, its console captured; the
 /// build must succeed, and every module LLVM's passes left is returned.
 fn optimized_build(name: &str, source: &str) -> Vec<cli::OptimizedModule> {
     let console = Arc::new(SimulatedConsole::new());
@@ -4090,10 +4095,8 @@ fn optimized_build(name: &str, source: &str) -> Vec<cli::OptimizedModule> {
     let path = Path::new(crate::BUILD_DIRECTORY).join(SAME_CODE_DIRECTORY).join(name).join("main.nl");
     platform.files.write(&path, source.as_bytes()).expect("the program writes");
     let path_text = path.to_str().expect("the build directory is UTF-8");
-    let arguments: Vec<String> = ["build", path_text, "-mode", SAME_CODE_MODE, "-format", "json"]
-        .iter()
-        .map(|word| (*word).to_owned())
-        .collect();
+    let arguments: Vec<String> =
+        ["build", path_text, SAME_CODE_MODE, "-format", "json"].iter().map(|word| (*word).to_owned()).collect();
     let (code, modules) = cli::run_keeping_optimized_modules(&arguments, &platform);
     assert_eq!(code, 0, "{name} builds: {}", String::from_utf8_lossy(&console.output()));
     assert!(modules.iter().all(|module| module.level == 2), "a release build runs its passes at level 2");
@@ -4431,7 +4434,8 @@ impl Checks {
     }
 }
 
-/// A nya project's `build.nl`: one executable `main` from `src/main.nl`, its checks set as `checks` says.
+/// A nya project's `build.nl`: one executable `main` from `src/main.nl`, its checks set as `checks` says, the line's
+/// kind read as without one.
 fn build_source(checks: Checks) -> String {
     let setting = match checks {
         Checks::On => "",
@@ -4439,8 +4443,8 @@ fn build_source(checks: Checks) -> String {
         Checks::OffForModule => ", checks_off = .{ \"src/main\" }",
     };
     format!(
-        "scope build;\n\nconst .{{ build }} := scope \"std\";\n\nconst main := fn(builder: *mut build.Builder) {{\n    \
-         build.add_executable(builder, .{{ name = \"main\", root = \"src/main.nl\"{setting} }});\n}};\n"
+        "scope build;\n\nconst .{{ build }} := scope \"std\";\nconst default := scope \"std/build/default\";\n\nconst \
+         main := fn(builder: *mut build.Builder) {{\n    default.line_read(builder);\n    build.add_executable(builder, .{{ name = \"main\", root = \"src/main.nl\"{setting} }});\n}};\n"
     )
 }
 
@@ -4466,11 +4470,11 @@ impl Ran {
     }
 }
 
-/// `nya run <project> -mode <mode> -format json` on the real platform, its console captured.
+/// `nya run <project> <mode> -format json` on the real platform, its console captured.
 fn project_run(name: &str, source: &str, mode: &str, checks: Checks) -> Ran {
     let (platform, console) = platform_real_captured();
     let path = checks_project_write(&platform, name, source, checks);
-    let code = cli::run(&arguments(&["run", &path, "-mode", mode, "-format", "json"]), &platform);
+    let code = cli::run(&arguments(&["run", &path, mode, "-format", "json"]), &platform);
     let events = console_events(&console);
     let stream = |name: &str| -> String {
         events
@@ -4493,15 +4497,15 @@ struct DumpedModule {
     text: String,
 }
 
-/// `nya <command> <path> -mode <mode> -compiler_dump llvm`, which must exit 0 and hand LLVM at least one module:
+/// `nya <command> <path> <mode> -compiler_dump llvm`, which must exit 0 and hand LLVM at least one module:
 /// `build` hands the pass manager a module per file, and `run` in `debug` and `dev` hands ORC its own, COMPILER_SPEC,
 /// R-069.
 fn modules_handed_by(command: &str, path: &str, mode: &str) -> Vec<DumpedModule> {
     let (platform, console) = platform_real_captured();
-    let (code, dumps) = llvm_dump_of(&platform, &console, &[command, path, "-mode", mode], &[]);
+    let (code, dumps) = llvm_dump_of(&platform, &console, &[command, path, mode], &[]);
     let output = String::from_utf8_lossy(&console.output()).into_owned();
-    assert_eq!(code, 0, "nya {command} {path} -mode {mode}: {output}");
-    assert!(!dumps.is_empty(), "nya {command} {path} -mode {mode} handed LLVM no module: {output}");
+    assert_eq!(code, 0, "nya {command} {path} {mode}: {output}");
+    assert!(!dumps.is_empty(), "nya {command} {path} {mode} handed LLVM no module: {output}");
     dumps
         .iter()
         .map(|dump| DumpedModule {
@@ -5132,7 +5136,7 @@ fn r348_modules_handed_to_llvm_carry_no_attribute_outside_the_illegal_list() {
         let mut levels: Vec<u64> = Vec::new();
         for (command, mode_levels) in [("build", MODE_LEVELS), ("run", RUN_MODE_LEVELS)] {
             for (mode, level) in mode_levels {
-                let case = format!("nya {command} {path} -mode {mode}");
+                let case = format!("nya {command} {path} {mode}");
                 for module in modules_handed_by(command, &path, mode) {
                     assert_eq!(module.level, Some(*level), "{case}: the level of `{}`'s module", module.file);
                     undefinedness_refused(&module, &case);
@@ -5149,7 +5153,7 @@ fn r348_modules_handed_to_llvm_carry_no_attribute_outside_the_illegal_list() {
 #[test]
 fn r348_loads_from_c_and_casts_checked_arithmetic_and_addresses_add_no_undefinedness() {
     for (mode, level) in MODE_LEVELS {
-        let case = format!("constructs -mode {mode}");
+        let case = format!("constructs {mode}");
         let modules = modules_of_project(&format!("constructs_{mode}"), CONSTRUCTS_PROGRAM, mode, Checks::On);
         for module in &modules {
             assert_eq!(module.level, Some(*level), "{case}: the level of `{}`'s module", module.file);
@@ -5221,7 +5225,7 @@ const COPIES_BETWEEN_LOCALS_MIN: usize = 2;
 fn r348_a_copy_overlaps_only_as_the_exact_self_copy() {
     for mode in ["debug", "release"] {
         let ran = project_run(&format!("copies_run_{mode}"), COPY_PROGRAM, mode, Checks::On);
-        assert_eq!((ran.exit_code, ran.stdout.as_str(), ran.stderr.as_str()), (0, COPY_OUTPUT, ""), "-mode {mode}");
+        assert_eq!((ran.exit_code, ran.stdout.as_str(), ran.stderr.as_str()), (0, COPY_OUTPUT, ""), "{mode}");
     }
     for (mode, _) in MODE_LEVELS {
         let modules = modules_of_project(&format!("copies_{mode}"), COPY_PROGRAM, mode, Checks::On);
@@ -5233,7 +5237,7 @@ fn r348_a_copy_overlaps_only_as_the_exact_self_copy() {
                 call.arguments
                     .get(index)
                     .and_then(|argument| argument.split_whitespace().last())
-                    .unwrap_or_else(|| panic!("-mode {mode}: a memcpy names two places: {line}"))
+                    .unwrap_or_else(|| panic!("{mode}: a memcpy names two places: {line}"))
             };
             let (destination, source) = (place(0), place(1));
             if function.is_self_copy(destination, source) {
@@ -5242,7 +5246,7 @@ fn r348_a_copy_overlaps_only_as_the_exact_self_copy() {
             }
             assert!(
                 function.is_distinct_copy(destination, source),
-                "-mode {mode}: `main` copies between places that may overlap: {line}"
+                "{mode}: `main` copies between places that may overlap: {line}"
             );
             let locals = function.address_base(function.address_resolved(destination));
             let from = function.address_base(function.address_resolved(source));
@@ -5250,10 +5254,10 @@ fn r348_a_copy_overlaps_only_as_the_exact_self_copy() {
                 copies_between_locals += 1;
             }
         }
-        assert!(self_copies >= 1, "-mode {mode}: `*place = first` is inspected as the exact self-copy");
+        assert!(self_copies >= 1, "{mode}: `*place = first` is inspected as the exact self-copy");
         assert!(
             copies_between_locals >= COPIES_BETWEEN_LOCALS_MIN,
-            "-mode {mode}: `second = first` and `copied = second` are inspected as copies between locals, \
+            "{mode}: `second = first` and `copied = second` are inspected as copies between locals, \
              {copies_between_locals} found"
         );
     }
@@ -5433,11 +5437,11 @@ fn r087_overlapping_writable_arguments_trap_alias_at_the_call() {
         let source = overlap_program(declarations, locals, call);
         for mode in ["debug", "release"] {
             let ran = project_run(&format!("overlap_{name}_{mode}"), &source, mode, Checks::On);
-            assert_eq!(ran.exit_code, STATUS_TRAP, "{name} -mode {mode}: {ran:?}");
-            assert_eq!(ran.stdout, "", "{name} -mode {mode}: the call never returns");
+            assert_eq!(ran.exit_code, STATUS_TRAP, "{name} {mode}: {ran:?}");
+            assert_eq!(ran.stdout, "", "{name} {mode}: the call never returns");
             let line = ran.stderr_first_line();
-            assert!(line.starts_with("trap: alias at "), "{name} -mode {mode}: {line}");
-            assert!(line.contains(&format!("main.nl:{OVERLAP_CALL_LINE}:")), "{name} -mode {mode}: {line}");
+            assert!(line.starts_with("trap: alias at "), "{name} {mode}: {line}");
+            assert!(line.contains(&format!("main.nl:{OVERLAP_CALL_LINE}:")), "{name} {mode}: {line}");
         }
     }
 }
@@ -5448,11 +5452,7 @@ fn r087_disjoint_byte_ranges_and_memory_reached_through_arguments_never_trap() {
         let source = overlap_program(declarations, locals, call);
         for mode in ["debug", "release"] {
             let ran = project_run(&format!("disjoint_{name}_{mode}"), &source, mode, Checks::On);
-            assert_eq!(
-                (ran.exit_code, ran.stdout.as_str(), ran.stderr.as_str()),
-                (0, *expected, ""),
-                "{name} -mode {mode}"
-            );
+            assert_eq!((ran.exit_code, ran.stdout.as_str(), ran.stderr.as_str()), (0, *expected, ""), "{name} {mode}");
         }
     }
 }
@@ -5573,7 +5573,7 @@ fn r087_checked_mut_arguments_get_one_scope_each_in_one_domain_and_calls_none() 
         ("release", Checks::OffForModule, false),
     ];
     for (mode, checks, scoped) in cases {
-        let case = format!("-mode {mode}, checks {checks:?}");
+        let case = format!("{mode}, checks {checks:?}");
         let modules =
             modules_of_project(&format!("alias_scopes_{mode}_{checks:?}"), ALIAS_SCOPES_PROGRAM, mode, checks);
         let (module, parsed) = function_in(&modules, ALIAS_SCOPES_FUNCTION);
@@ -5666,7 +5666,7 @@ fn r087_no_module_puts_an_unaliased_pointer_attribute_on_a_nya_function() {
         for (mode, _) in MODE_LEVELS {
             for module in modules_handed(path, mode) {
                 if let Some((token, line)) = forbidden_token(&module, UNALIASED_ATTRIBUTES) {
-                    panic!("{path} -mode {mode}: the module of `{}` carries `{token}`: {line}", module.file);
+                    panic!("{path} {mode}: the module of `{}` carries `{token}`: {line}", module.file);
                 }
             }
         }
@@ -5891,11 +5891,11 @@ fn r121_a_removed_check_is_gone_never_an_assumption() {
     ] {
         let modules = modules_of_project(&format!("removable_{mode}_{checks:?}"), REMOVABLE_ONLY_PROGRAM, mode, checks);
         let (_, parsed) = function_in(&modules, REMOVABLE_ONLY_FUNCTION);
-        assert!(has_branch(&FunctionText::of(&parsed)), "-mode {mode}, checks {checks:?}: the checks are compiled in");
+        assert!(has_branch(&FunctionText::of(&parsed)), "{mode}, checks {checks:?}: the checks are compiled in");
     }
     for mode in ["dev", "release", "profile"] {
         for checks in CHECKS_OFF {
-            let case = format!("-mode {mode}, checks {checks:?}");
+            let case = format!("{mode}, checks {checks:?}");
             let modules =
                 modules_of_project(&format!("removable_{mode}_{checks:?}"), REMOVABLE_ONLY_PROGRAM, mode, checks);
             for module in &modules {

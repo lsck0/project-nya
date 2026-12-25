@@ -392,14 +392,14 @@ fn key_component_check(name: &str, flags: &[&str], other_flags: &[&str], compone
 #[test]
 fn r017_fresh_process_regenerates_no_unchanged_function() {
     let project = three_file_project("unchanged");
-    let modules = cold_build(&project, "unchanged", &["-mode", "debug"]);
+    let modules = cold_build(&project, "unchanged", &["debug"]);
     assert_eq!(project.run(), "initial\n");
-    let warm = project.build(&["-mode", "debug"]);
+    let warm = project.build(&["debug"]);
     assert_eq!(warm.modules(), Vec::<u64>::new(), "a fresh run over unchanged sources generates no module");
     assert_eq!(project.run(), "initial\n");
     project.cache_remove();
     assert_eq!(
-        project.build(&["-mode", "debug"]).modules(),
+        project.build(&["debug"]).modules(),
         modules,
         "with out/cache/ removed every module is generated again, so the entries on disk are what the warm run skipped"
     );
@@ -409,17 +409,13 @@ fn r017_fresh_process_regenerates_no_unchanged_function() {
 #[test]
 fn r017_file_module_regenerated_only_when_one_of_its_function_hashes_changes() {
     let project = three_file_project("one_module");
-    cold_build(&project, "one_module", &["-mode", "debug"]);
+    cold_build(&project, "one_module", &["debug"]);
     project.write("other.nl", OTHER_SOURCE_EDITED);
-    assert_eq!(
-        project.build(&["-mode", "debug"]).modules(),
-        vec![OTHER_FUNCTIONS],
-        "a body edit regenerates its file's module"
-    );
+    assert_eq!(project.build(&["debug"]).modules(), vec![OTHER_FUNCTIONS], "a body edit regenerates its file's module");
     assert_eq!(project.run(), "edited\n");
     project.write("helpers.nl", HELPERS_SOURCE_SHIFTED);
     assert_eq!(
-        project.build(&["-mode", "debug"]).modules(),
+        project.build(&["debug"]).modules(),
         Vec::<u64>::new(),
         "a constant declared above `twice` moves its id, which its nya IR does not read, so no module regenerates"
     );
@@ -428,16 +424,16 @@ fn r017_file_module_regenerated_only_when_one_of_its_function_hashes_changes() {
 
 #[test]
 fn r017_key_holds_the_mode_and_its_optimization_level() {
-    key_component_check("modes", &["-mode", "debug"], &["-mode", "dev"], "the mode with its optimization level");
+    key_component_check("modes", &["debug"], &["dev"], "the mode with its optimization level");
 }
 
 #[test]
 fn r017_key_holds_the_instrumentation() {
     key_component_check(
         "instrumentation",
-        &["-mode", "debug"],
-        &["-mode", "coverage"],
-        "the instrumentation, line counters in `coverage` at debug's -O0",
+        &["release"],
+        &["profile"],
+        "the instrumentation, the spans of `profile` at release's -O2",
     );
 }
 
@@ -445,8 +441,8 @@ fn r017_key_holds_the_instrumentation() {
 fn r017_key_holds_the_target() {
     key_component_check(
         "targets",
-        &["-mode", "debug", "-target", "x86_64-linux"],
-        &["-mode", "debug", "-target", "aarch64-linux"],
+        &["debug", "-target", "x86_64-linux"],
+        &["debug", "-target", "aarch64-linux"],
         "the target",
     );
 }
@@ -454,41 +450,41 @@ fn r017_key_holds_the_target() {
 #[test]
 fn r017_compile_time_results_keyed_by_arguments_and_inputs() {
     let baseline = Project::new("constants_baseline", &[(MAIN_FILE, &constants_baseline_source())]);
-    let std_evaluations = baseline.build(&["-mode", "debug"]).evaluations();
+    let std_evaluations = baseline.build(&["debug"]).evaluations();
     let project = Project::new("constants", &[(MAIN_FILE, &constants_source(4, 5, 30))]);
     assert_eq!(
-        project.build(&["-mode", "debug"]).evaluations(),
+        project.build(&["debug"]).evaluations(),
         std_evaluations + 4,
         "a cold build evaluates each of BASE, FIRST, SECOND and THIRD once beside what std evaluates"
     );
     assert_eq!(project.run(), "ten thirty\n", "FIRST and SECOND evaluate at their own arguments");
-    let warm = project.build(&["-mode", "debug"]);
+    let warm = project.build(&["debug"]);
     assert_eq!(warm.evaluations(), 0, "a fresh run over unchanged sources runs no compile time code");
     assert_eq!(warm.modules(), Vec::<u64>::new(), "a fresh run regenerates nothing");
     assert_eq!(project.run(), "ten thirty\n", "the cached constants keep apart by their arguments");
     project.cache_remove();
     assert_eq!(
-        project.build(&["-mode", "debug"]).evaluations(),
+        project.build(&["debug"]).evaluations(),
         std_evaluations + 4,
         "with out/cache/ removed every constant is evaluated again, so the entries on disk are what the warm run skipped"
     );
     project.write(MAIN_FILE, &constants_source(4, 5, 40));
     assert_eq!(
-        project.build(&["-mode", "debug"]).evaluations(),
+        project.build(&["debug"]).evaluations(),
         1,
         "an edit to `shift`, the code THIRD ran, misses THIRD's entry alone"
     );
     assert_eq!(project.run(), "ten forty\n");
     project.write(MAIN_FILE, &constants_source(4, 15, 40));
     assert_eq!(
-        project.build(&["-mode", "debug"]).evaluations(),
+        project.build(&["debug"]).evaluations(),
         2,
         "an edit to `pick` misses the entries of FIRST and SECOND, one per argument"
     );
     assert_eq!(project.run(), "twenty forty\n");
     project.write(MAIN_FILE, &constants_source(14, 15, 40));
     assert_eq!(
-        project.build(&["-mode", "debug"]).evaluations(),
+        project.build(&["debug"]).evaluations(),
         3,
         "an edit to BASE's argument misses BASE's entry and those of FIRST and SECOND, which read BASE, and not THIRD's"
     );
@@ -502,7 +498,7 @@ fn r017_cached_constant_charges_its_recorded_steps_and_bytes() {
     for exponent in 0..=ROUNDS_EXPONENT_MAX {
         let rounds = 1u64 << exponent;
         search.write(MAIN_FILE, &burn_source(1, rounds));
-        let (code, diagnostics, _) = search.build_run(&["-mode", "debug"]);
+        let (code, diagnostics, _) = search.build_run(&["debug"]);
         match (code, diagnostics.len()) {
             (0, 0) => {}
             (1, 1) => {
@@ -518,15 +514,15 @@ fn r017_cached_constant_charges_its_recorded_steps_and_bytes() {
     assert!(rounds_failing > 1, "one round of burn passes the step budget");
     let rounds = rounds_failing / 2;
     let project = Project::new("charges", &[(MAIN_FILE, &burn_source(1, rounds))]);
-    project.build(&["-mode", "debug"]);
+    project.build(&["debug"]);
     assert_eq!(project.run(), "burned\n", "burn({rounds}) alone is within the budget and is cached");
     assert_eq!(
-        project.build(&["-mode", "debug"]).evaluations(),
+        project.build(&["debug"]).evaluations(),
         0,
         "a fresh run finds burn({rounds})'s entry in out/cache/ and runs no compile time code"
     );
     project.write(MAIN_FILE, &burn_source(2, rounds));
-    let (code, warm, _) = project.build_run(&["-mode", "debug"]);
+    let (code, warm, _) = project.build_run(&["debug"]);
     assert_eq!(
         (code, warm.len()),
         (1, 1),
@@ -534,7 +530,7 @@ fn r017_cached_constant_charges_its_recorded_steps_and_bytes() {
     );
     assert_eq!(warm[0]["code"], budget_code, "it is the budget's error");
     project.cache_remove();
-    let (code, cold, _) = project.build_run(&["-mode", "debug"]);
+    let (code, cold, _) = project.build_run(&["debug"]);
     assert_eq!(code, 1, "the same constant cold fails its budget too");
     assert_eq!(cold, warm, "a constant fails at the same point cold and warm");
 }
@@ -587,7 +583,7 @@ fn r017_embedded_file_hashed_at_first_read_and_change_warns_stale() {
     let project = Project::on(real.clone(), "embed", &[(MAIN_FILE, EMBED_SOURCE), (EMBEDDED_FILE, EMBEDDED_FIRST)]);
     let files = Arc::new(ChangingFiles { inner: real.files.clone(), read_once: AtomicBool::new(false) });
     let project = Project { platform: Platform { files, ..real }, ..project };
-    let (code, diagnostics, console) = project.build_run(&["-mode", "debug"]);
+    let (code, diagnostics, console) = project.build_run(&["debug"]);
     assert_eq!(code, 0, "a stale embed is a warning, not an error: {}", String::from_utf8_lossy(&console.error()));
     assert_eq!(diagnostics.len(), 1, "one warning for the one changed file: {diagnostics:?}");
     assert_eq!(diagnostics[0]["severity"], "warning", "the stale result is a warning: {diagnostics:?}");
@@ -598,11 +594,11 @@ fn r017_embedded_file_hashed_at_first_read_and_change_warns_stale() {
 #[test]
 fn r016_dev_build_edit_to_inlined_callee_regenerates_its_inliners() {
     let project = three_file_project("inliners");
-    cold_build(&project, "inliners", &["-mode", "dev"]);
+    cold_build(&project, "inliners", &["dev"]);
     assert_eq!(project.run(), "initial\n");
     project.write("helpers.nl", HELPERS_SOURCE_EDITED);
     assert_eq!(
-        project.build(&["-mode", "dev"]).modules(),
+        project.build(&["dev"]).modules(),
         vec![HELPERS_FUNCTIONS, MAIN_FUNCTIONS],
         "dev inlines `twice` into both callers as -O1 does, so their module regenerates beside its own"
     );

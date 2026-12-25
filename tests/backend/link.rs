@@ -756,7 +756,7 @@ fn a_shipped_library_that_does_not_read_is_named() {
     }
 }
 
-/// `nya build -mode release` of `source` as `BUILD_DIRECTORY/<case>/main.nl` through `cli::run`; the executable.
+/// `nya build release` of `source` as `BUILD_DIRECTORY/<case>/main.nl` through `cli::run`; the executable.
 fn release_built(platform: &Platform, case: &str, source: &[u8]) -> Vec<u8> {
     let directory = Path::new(BUILD_DIRECTORY).join(case);
     let path = directory.join("main.nl");
@@ -766,8 +766,8 @@ fn release_built(platform: &Platform, case: &str, source: &[u8]) -> Vec<u8> {
         platform.files.remove_file(&executable).expect("the last executable is removed");
     }
     let path_word = path.to_str().expect("the case path is UTF-8").to_owned();
-    let arguments = ["build".to_owned(), path_word, "-mode".to_owned(), "release".to_owned()];
-    assert_eq!(cli::run(&arguments, platform), 0, "nya build -mode release of {case}");
+    let arguments = ["build".to_owned(), path_word, "release".to_owned()];
+    assert_eq!(cli::run(&arguments, platform), 0, "nya build release of {case}");
     platform.files.read(&executable).expect("the executable is written")
 }
 

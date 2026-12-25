@@ -1122,7 +1122,7 @@ fn modules_written(source: &str, mode: &str) -> Vec<Vec<u8>> {
         assert_eq!(output.code, Some(0), "{mode}: {}", String::from_utf8_lossy(&output.stderr));
         output.stdout
     };
-    run(nya_path(&platform), &["build", &main, "-mode", mode]);
+    run(nya_path(&platform), &["build", &main, mode]);
     let written = run(project.join("out/bin/main").to_string_lossy().into_owned(), &[]);
     // No instruction of the two shaders holds the magic number.
     let starts: Vec<usize> = (0..written.len()).step_by(4).filter(|&at| written[at..].starts_with(&MAGIC)).collect();

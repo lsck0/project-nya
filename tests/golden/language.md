@@ -46,8 +46,8 @@ The format, PROJECT_SPEC, Decisions, 2026-12-22, the golden document:
 - A case whose setup the runner's platform cannot give yet, a simulated remote, submodules, symlinks, a git
   configuration or standard input, fails with `golden: FAIL <case> setup ...` once its phase is reached, never passes.
   What the format does not hold is tested in its requirement's own tests, PROJECT_SPEC, Development: the build's
-  message order across schedules, R-260, the numbering of an error union's tags, R-253, `nya test +affected`, `nya
-  watch +test` and their state across runs, R-009, the restart on `none` and `wasm64-web`, R-207, the exits 141 and
+  message order across schedules, R-260, the numbering of an error union's tags, R-253, `nya test affected`, `nya
+  watch test` and their state across runs, R-009, the restart on `none` and `wasm64-web`, R-207, the exits 141 and
   74 of a failed write and `terminal.color`, R-317, and the language server's `@allocates` marks, R-193.
 
 ## Purpose and principles
@@ -20760,7 +20760,7 @@ diagnostics:
 
 ### nya check notes a type meeting two shapes that default one name
 
-The note states a fact about the program and leaves the exit code 0, under `+strict` too.
+The note states a fact about the program and leaves the exit code 0, under `nya check release` too.
 
 <!-- case: s06_shape_two_defaults_noted_by_check | requires: R-223, R-102, R-337 | phase: P6 | kind: command -->
 ```nya path=main.nl
@@ -20796,7 +20796,7 @@ const main := fn() {
 };
 ```
 ```expected
-command: nya check main.nl +strict
+command: nya check main.nl release
 exit: 0
 diagnostics:
 - note Parcel meets Numbered and Tagged, which both default label
@@ -26893,8 +26893,10 @@ The variable, struct, function and return entries and the `assert` are neither c
 scope build;
 
 const .{ build } := scope "std";
+const default := scope "std/build/default";
 
 const main := fn(builder: *mut build.Builder) {
+    default.line_read(builder);
     build.add_executable(builder, .{ name = "app", root = "src/main.nl", checks = .off });
 };
 ```
@@ -26929,7 +26931,7 @@ const main := fn() {
 };
 ```
 ```expected
-command: nya run -mode release
+command: nya run release
 exit: 0
 stdout:
 | fuel 210
@@ -26946,8 +26948,10 @@ stderr:
 scope build;
 
 const .{ build } := scope "std";
+const default := scope "std/build/default";
 
 const main := fn(builder: *mut build.Builder) {
+    default.line_read(builder);
     build.add_executable(builder, .{ name = "app", root = "src/main.nl", checks = .off });
 };
 ```
@@ -26966,7 +26970,7 @@ const main := fn() {
 };
 ```
 ```expected
-command: nya run -mode debug
+command: nya run debug
 exit: 101
 stdout:
 | start
@@ -27022,8 +27026,10 @@ exit: 0
 scope build;
 
 const .{ build } := scope "std";
+const default := scope "std/build/default";
 
 const main := fn(builder: *mut build.Builder) {
+    default.line_read(builder);
     build.add_executable(builder, .{ name = "app", root = "src/main.nl", checks = .off });
 };
 ```
@@ -27043,7 +27049,7 @@ const main := fn() {
 };
 ```
 ```expected
-command: nya run -mode release
+command: nya run release
 exit: 101
 stdout:
 | raw 11
@@ -27059,8 +27065,10 @@ stderr:
 scope build;
 
 const .{ build } := scope "std";
+const default := scope "std/build/default";
 
 const main := fn(builder: *mut build.Builder) {
+    default.line_read(builder);
     build.add_executable(builder, .{ name = "app", root = "src/main.nl", checks = .off });
 };
 ```
@@ -27079,7 +27087,7 @@ const main := fn() {
 };
 ```
 ```expected
-command: nya run -mode release
+command: nya run release
 exit: 101
 stdout:
 | 250
@@ -27097,8 +27105,10 @@ A clause belongs to the module that declares it, so `src/hot`'s entry is gone an
 scope build;
 
 const .{ build } := scope "std";
+const default := scope "std/build/default";
 
 const main := fn(builder: *mut build.Builder) {
+    default.line_read(builder);
     build.add_executable(builder, .{ name = "app", root = "src/main.nl", checks_off = .{ "src/hot" } });
 };
 ```
@@ -27130,7 +27140,7 @@ const main := fn() {
 };
 ```
 ```expected
-command: nya run -mode release
+command: nya run release
 exit: 101
 stdout:
 | hot 10000
@@ -27147,8 +27157,10 @@ stderr:
 scope build;
 
 const .{ build } := scope "std";
+const default := scope "std/build/default";
 
 const main := fn(builder: *mut build.Builder) {
+    default.line_read(builder);
     build.add_executable(builder, .{ name = "app", root = "src/main.nl", checks = .off });
 };
 ```
@@ -27168,7 +27180,7 @@ const main := fn() {
 };
 ```
 ```expected
-command: nya build -mode release
+command: nya build release
 exit: 1
 diagnostics:
 - error src/main.nl:11:16
@@ -28041,8 +28053,10 @@ diagnostics:
 scope build;
 
 const .{ build } := scope "std";
+const default := scope "std/build/default";
 
 const main := fn(builder: *mut build.Builder) {
+    default.line_read(builder);
     build.add_executable(builder, .{ name = "app", root = "src/main.nl", checks = .off });
 };
 ```
@@ -28062,7 +28076,7 @@ const main := fn() {
 };
 ```
 ```expected
-command: nya run -mode release
+command: nya run release
 exit: 0
 stdout:
 | -5
@@ -34454,7 +34468,7 @@ stderr:
 ```
 
 ### Release build refuses holes
-`nya build -mode release` refuses a program with a hole.
+`nya build release` refuses a program with a hole.
 <!-- case: s11_todo_release_build_refused | requires: R-216 | phase: P7 | kind: command -->
 ```nya path=main.nl
 scope main;
@@ -34473,7 +34487,7 @@ const main := fn() {
 };
 ```
 ```expected
-command: nya build main.nl -mode release
+command: nya build main.nl release
 exit: 1
 stdout:
 stderr:
@@ -34585,7 +34599,7 @@ const main := fn() {
 };
 ```
 ```expected
-command: nya run main.nl -mode release
+command: nya run main.nl release
 exit: 101
 stdout:
 | csv
@@ -47470,7 +47484,7 @@ const main := fn() {
 };
 ```
 ```expected
-command: nya run main.nl -mode debug
+command: nya run main.nl debug
 exit: 101
 stderr:
 | trap: memory at main.nl:16:5
@@ -47767,8 +47781,10 @@ diagnostics:
 scope build;
 
 const .{ build } := scope "std";
+const default := scope "std/build/default";
 
 const main := fn(builder: *mut build.Builder) {
+    default.line_read(builder);
     build.add_executable(builder, .{ name = "game", root = "src/main.nl", checks = .off });
 };
 ```
@@ -47787,7 +47803,7 @@ const main := fn() {
 };
 ```
 ```expected
-command: nya run -mode release
+command: nya run release
 exit: 0
 stdout:
 | assert removed
@@ -59181,7 +59197,7 @@ diagnostics:
 - warning main.nl:16:19
 ```
 
-### @deprecated is an error under nya check +strict
+### @deprecated is an error under nya check release
 
 <!-- case: s16_deprecated_strict_errors | requires: R-233, R-144, R-281 | phase: P7 | kind: command -->
 ```nya path=main.nl
@@ -59199,7 +59215,7 @@ const main := fn() {
 };
 ```
 ```expected
-command: nya check main.nl +strict
+command: nya check main.nl release
 exit: 1
 stdout:
 stderr:
@@ -62827,6 +62843,17 @@ diagnostics:
 ### Checking every target pair
 
 <!-- case: s17_check_all_targets | requires: R-081, R-070, R-209 | phase: P5 | kind: command -->
+```nya path=build.nl
+scope build;
+
+const .{ build } := scope "std";
+
+const main := fn(builder: *mut build.Builder) {
+    build.check(builder, .{ targets = build.TARGETS });
+    build.add_executable(builder, .{ name = "main", root = "main.nl" });
+    build.grant_all(builder);
+};
+```
 ```nya path=main.nl
 scope main;
 
@@ -62839,7 +62866,7 @@ const main := fn() {
 };
 ```
 ```expected
-command: nya check +all_targets main.nl
+command: nya check
 exit: 0
 stdout:
 diagnostics:
@@ -72386,7 +72413,7 @@ const main := fn() -> Result(void, error.Error) {
 };
 ```
 ```expected
-command: nya run main.nl -mode debug
+command: nya run main.nl debug
 exit: 101
 stdout:
 stderr:
@@ -72487,7 +72514,7 @@ const main := fn() -> Result(void, error.Error) {
 };
 ```
 ```expected
-command: nya run main.nl -mode debug
+command: nya run main.nl debug
 exit: 101
 stdout:
 stderr:
@@ -74059,7 +74086,7 @@ scope main;
 const main := fn() {};
 ```
 ```expected
-command: nya check main.nl +strict
+command: nya check main.nl release
 exit: 0
 stdout:
 ```
@@ -74146,7 +74173,7 @@ exit: 2
 stdout:
 ```
 
-### nya run -record writes a recording and runs the program
+### nya debug -record writes a recording and runs the program
 
 <!-- case: s22_r001_run_record | requires: R-001, R-165 | phase: P10 | kind: command -->
 ```nya path=main.nl
@@ -74159,7 +74186,7 @@ const main := fn() {
 };
 ```
 ```expected
-command: nya run main.nl -record out/hello.record
+command: nya debug main.nl -record out/hello.record
 exit: 0
 stdout:
 | hello, world
@@ -74564,6 +74591,17 @@ exit: 0
 ### A fixed base seed
 
 <!-- case: s22_r001_test_seed_flag | requires: R-001, R-009, R-166 | phase: P7 | kind: command -->
+```nya path=build.nl
+scope build;
+
+const .{ build } := scope "std";
+
+const main := fn(builder: *mut build.Builder) {
+    build.test(builder, .{ seeds = .some(10) });
+    build.add_executable(builder, .{ name = "main", root = "main.nl" });
+    build.grant_all(builder);
+};
+```
 ```nya path=main.nl
 scope main;
 
@@ -74576,11 +74614,11 @@ const widening_keeps_value := fn(value: u8) {
 const main := fn() {};
 ```
 ```expected
-command: nya test main.nl -seed 7 -seeds 10
+command: nya test -seed 7
 exit: 0
 ```
 
-### nya test takes -mode as build does
+### nya test takes a kind as build does
 
 <!-- case: s22_r001_test_takes_mode | requires: R-001, R-009, R-134 | phase: P7 | kind: command -->
 ```nya path=main.nl
@@ -74594,13 +74632,24 @@ const truth_holds := fn() {
 const main := fn() {};
 ```
 ```expected
-command: nya test main.nl -mode release
+command: nya test main.nl release
 exit: 0
 ```
 
 ### nya fuzz with a run limit and no finding
 
 <!-- case: s22_r001_fuzz_runs_limit_no_finding | requires: R-001, R-166, R-337 | phase: P7 | kind: command -->
+```nya path=build.nl
+scope build;
+
+const .{ build } := scope "std";
+
+const main := fn(builder: *mut build.Builder) {
+    build.fuzz(builder, .{ runs = .some(1000) });
+    build.add_executable(builder, .{ name = "main", root = "main.nl" });
+    build.grant_all(builder);
+};
+```
 ```nya path=main.nl
 scope main;
 
@@ -74613,13 +74662,24 @@ const widening_keeps_value := fn(value: u8) {
 const main := fn() {};
 ```
 ```expected
-command: nya fuzz main.nl -runs 1000
+command: nya fuzz
 exit: 0
 ```
 
 ### nya fuzz with a duration limit and -only
 
 <!-- case: s22_r001_fuzz_duration_only | requires: R-001, R-025, R-166, R-337 | phase: P7 | kind: command -->
+```nya path=build.nl
+scope build;
+
+const .{ build, time } := scope "std";
+
+const main := fn(builder: *mut build.Builder) {
+    build.fuzz(builder, .{ duration = .some(time.seconds(2)) });
+    build.add_executable(builder, .{ name = "main", root = "main.nl" });
+    build.grant_all(builder);
+};
+```
 ```nya path=main.nl
 scope main;
 
@@ -74632,7 +74692,7 @@ const widening_keeps_value := fn(value: u8) {
 const main := fn() {};
 ```
 ```expected
-command: nya fuzz main.nl -only "main.widening_keeps_value(u8) -> void" -duration 2s
+command: nya fuzz -only "main.widening_keeps_value(u8) -> void"
 exit: 0
 ```
 
@@ -74656,9 +74716,20 @@ command: nya test main.nl -only "main.adds() -> void" -match adds
 exit: 2
 ```
 
-### fuzz takes a duration or a run count, never both
+### A build program states a fuzz duration or a run count, never both
 
 <!-- case: s22_r001_fuzz_duration_and_runs_together | requires: R-001, R-025, R-166, R-337 | phase: P7 | kind: command -->
+```nya path=build.nl
+scope build;
+
+const .{ build, time } := scope "std";
+
+const main := fn(builder: *mut build.Builder) {
+    build.fuzz(builder, .{ duration = .some(time.seconds(2)), runs = .some(10) });
+    build.add_executable(builder, .{ name = "main", root = "main.nl" });
+    build.grant_all(builder);
+};
+```
 ```nya path=main.nl
 scope main;
 
@@ -74671,8 +74742,10 @@ const widening_keeps_value := fn(value: u8) {
 const main := fn() {};
 ```
 ```expected
-command: nya fuzz main.nl -duration 2s -runs 10
-exit: 2
+command: nya fuzz
+exit: 1
+diagnostics:
+- error
 ```
 
 ### A -only naming no test is a usage error
@@ -74710,7 +74783,7 @@ const widening_keeps_value := fn(value: u8) {
 const main := fn() {};
 ```
 ```expected
-command: nya fuzz main.nl -entry widening_keeps_value -runs 10
+command: nya fuzz main.nl -entry widening_keeps_value
 exit: 2
 ```
 
@@ -74923,9 +74996,9 @@ command: nya check main.nl
 exit: 0
 ```
 
-### A warning fails nya check +strict
+### A warning fails nya check release
 
-A recursive function without a `limit` clause warns, and `+strict` fails on it.
+A recursive function without a `limit` clause warns, and `nya check release` fails on it.
 
 <!-- case: s22_r001_check_strict_fails_on_warning | requires: R-001, R-144, R-067, R-054, R-337 | phase: P9 | kind: command -->
 ```nya path=main.nl
@@ -74943,11 +75016,11 @@ const main := fn() {
 };
 ```
 ```expected
-command: nya check main.nl +strict
+command: nya check main.nl release
 exit: 1
 ```
 
-### The warning's own fix passes +strict
+### The warning's own fix passes nya check release
 
 <!-- case: s22_r001_check_strict_with_limit | requires: R-001, R-144, R-067, R-054, R-337 | phase: P9 | kind: command -->
 ```nya path=main.nl
@@ -74967,7 +75040,7 @@ const main := fn() {
 };
 ```
 ```expected
-command: nya check main.nl +strict
+command: nya check main.nl release
 exit: 0
 ```
 
@@ -74992,7 +75065,7 @@ const main := fn() {
 };
 ```
 ```expected
-command: nya run main.nl -mode release
+command: nya run main.nl release
 exit: 0
 stdout:
 | counted
@@ -76097,6 +76170,16 @@ exit: 1
 ### nya fuzz without a limit off a terminal refuses
 
 <!-- case: s22_r337_fuzz_without_limit_refuses | requires: R-337, R-001, R-166 | phase: P7 | kind: command -->
+```nya path=build.nl
+scope build;
+
+const .{ build } := scope "std";
+
+const main := fn(builder: *mut build.Builder) {
+    build.add_executable(builder, .{ name = "main", root = "main.nl" });
+    build.grant_all(builder);
+};
+```
 ```nya path=main.nl
 scope main;
 
@@ -76109,7 +76192,7 @@ const widening_keeps_value := fn(value: u8) {
 const main := fn() {};
 ```
 ```expected
-command: nya fuzz main.nl
+command: nya fuzz
 exit: 2
 ```
 
@@ -76118,6 +76201,17 @@ exit: 2
 The comparison operands lead the fuzzer to the one failing byte well within the limit.
 
 <!-- case: s22_r337_fuzz_finding_exits_1 | requires: R-337, R-001, R-166, R-134 | phase: P7 | kind: command -->
+```nya path=build.nl
+scope build;
+
+const .{ build } := scope "std";
+
+const main := fn(builder: *mut build.Builder) {
+    build.fuzz(builder, .{ runs = .some(100000) });
+    build.add_executable(builder, .{ name = "main", root = "main.nl" });
+    build.grant_all(builder);
+};
+```
 ```nya path=main.nl
 scope main;
 
@@ -76129,7 +76223,7 @@ const never_two_hundred := fn(value: u8) {
 const main := fn() {};
 ```
 ```expected
-command: nya fuzz main.nl -runs 100000
+command: nya fuzz
 exit: 1
 ```
 
@@ -76601,8 +76695,10 @@ scope build;
 const build := scope "std/build";
 const meta := scope "std/meta";
 const text := scope "std/text";
+const default := scope "std/build/default";
 
 const main := fn(builder: *mut build.Builder) {
+    default.line_read(builder);
     let game := build.add_executable(builder, .{ name = "game", root = "src/main.nl" });
     let wanted: build.Subscription = .{ kinds = .{ .file } };
     for message in build.messages(builder, game, wanted) {
@@ -76632,7 +76728,7 @@ scope level_editor;
 pub const open := fn() {};
 ```
 ```expected
-command: nya build -mode release
+command: nya build release
 exit: 1
 ```
 
@@ -76646,8 +76742,10 @@ scope build;
 const build := scope "std/build";
 const meta := scope "std/meta";
 const text := scope "std/text";
+const default := scope "std/build/default";
 
 const main := fn(builder: *mut build.Builder) {
+    default.line_read(builder);
     let game := build.add_executable(builder, .{ name = "game", root = "src/main.nl" });
     let wanted: build.Subscription = .{ kinds = .{ .file } };
     for message in build.messages(builder, game, wanted) {
@@ -76677,7 +76775,7 @@ scope level_editor;
 pub const open := fn() {};
 ```
 ```expected
-command: nya build -mode debug
+command: nya build debug
 exit: 0
 ```
 
@@ -76856,7 +76954,7 @@ const main := fn() {
 };
 ```
 ```expected
-command: nya run main.nl -mode debug
+command: nya run main.nl debug
 exit: 0
 stdout:
 | debug
@@ -76891,7 +76989,7 @@ stdout:
 | debug
 ```
 
-### nya run -mode dev builds in dev
+### nya run dev builds in dev
 
 <!-- case: s22_r134_mode_dev | requires: R-134, R-001, R-002, R-197 | phase: P7 | kind: command -->
 ```nya path=main.nl
@@ -76914,13 +77012,13 @@ const main := fn() {
 };
 ```
 ```expected
-command: nya run main.nl -mode dev
+command: nya run main.nl dev
 exit: 0
 stdout:
 | dev
 ```
 
-### nya run -mode release builds in release
+### nya run release builds in release
 
 <!-- case: s22_r134_mode_release | requires: R-134, R-001, R-002, R-197 | phase: P7 | kind: command -->
 ```nya path=main.nl
@@ -76943,15 +77041,32 @@ const main := fn() {
 };
 ```
 ```expected
-command: nya run main.nl -mode release
+command: nya run main.nl release
 exit: 0
 stdout:
 | release
 ```
 
-### -mode test builds in test
+### A build program that takes the word test builds in test
 
 <!-- case: s22_r134_mode_test | requires: R-134, R-001, R-002, R-197 | phase: P7 | kind: command -->
+```nya path=build.nl
+scope build;
+
+const .{ build, cli } := scope "std";
+const command_line := scope "std/build/command_line";
+
+const Words := struct {
+    #cli.Positional
+    mode: build.Mode = .debug;
+};
+
+const main := fn(builder: *mut build.Builder) {
+    build.settings(builder, .{ mode = .some(command_line.parse(builder, Words).mode) });
+    build.add_executable(builder, .{ name = "main", root = "main.nl" });
+    build.grant_all(builder);
+};
+```
 ```nya path=main.nl
 scope main;
 
@@ -76972,15 +77087,32 @@ const main := fn() {
 };
 ```
 ```expected
-command: nya run main.nl -mode test
+command: nya run test
 exit: 0
 stdout:
 | test
 ```
 
-### -mode bench builds in bench
+### A build program that takes the word bench builds in bench
 
 <!-- case: s22_r134_mode_bench | requires: R-134, R-001, R-002, R-197 | phase: P7 | kind: command -->
+```nya path=build.nl
+scope build;
+
+const .{ build, cli } := scope "std";
+const command_line := scope "std/build/command_line";
+
+const Words := struct {
+    #cli.Positional
+    mode: build.Mode = .debug;
+};
+
+const main := fn(builder: *mut build.Builder) {
+    build.settings(builder, .{ mode = .some(command_line.parse(builder, Words).mode) });
+    build.add_executable(builder, .{ name = "main", root = "main.nl" });
+    build.grant_all(builder);
+};
+```
 ```nya path=main.nl
 scope main;
 
@@ -77001,15 +77133,32 @@ const main := fn() {
 };
 ```
 ```expected
-command: nya run main.nl -mode bench
+command: nya run bench
 exit: 0
 stdout:
 | bench
 ```
 
-### -mode fuzz builds in fuzz
+### A build program that takes the word fuzz builds in fuzz
 
 <!-- case: s22_r134_mode_fuzz | requires: R-134, R-001, R-002, R-197 | phase: P7 | kind: command -->
+```nya path=build.nl
+scope build;
+
+const .{ build, cli } := scope "std";
+const command_line := scope "std/build/command_line";
+
+const Words := struct {
+    #cli.Positional
+    mode: build.Mode = .debug;
+};
+
+const main := fn(builder: *mut build.Builder) {
+    build.settings(builder, .{ mode = .some(command_line.parse(builder, Words).mode) });
+    build.add_executable(builder, .{ name = "main", root = "main.nl" });
+    build.grant_all(builder);
+};
+```
 ```nya path=main.nl
 scope main;
 
@@ -77030,15 +77179,32 @@ const main := fn() {
 };
 ```
 ```expected
-command: nya run main.nl -mode fuzz
+command: nya run fuzz
 exit: 0
 stdout:
 | fuzz
 ```
 
-### -mode coverage builds in coverage
+### A build program that takes the word coverage builds in coverage
 
 <!-- case: s22_r134_mode_coverage | requires: R-134, R-001, R-002, R-197 | phase: P7 | kind: command -->
+```nya path=build.nl
+scope build;
+
+const .{ build, cli } := scope "std";
+const command_line := scope "std/build/command_line";
+
+const Words := struct {
+    #cli.Positional
+    mode: build.Mode = .debug;
+};
+
+const main := fn(builder: *mut build.Builder) {
+    build.settings(builder, .{ mode = .some(command_line.parse(builder, Words).mode) });
+    build.add_executable(builder, .{ name = "main", root = "main.nl" });
+    build.grant_all(builder);
+};
+```
 ```nya path=main.nl
 scope main;
 
@@ -77059,13 +77225,13 @@ const main := fn() {
 };
 ```
 ```expected
-command: nya run main.nl -mode coverage
+command: nya run coverage
 exit: 0
 stdout:
 | coverage
 ```
 
-### -mode profile builds in profile
+### nya run profile builds in profile
 
 <!-- case: s22_r134_mode_profile | requires: R-134, R-001, R-002, R-197, R-259 | phase: P7 | kind: command -->
 ```nya path=main.nl
@@ -77088,7 +77254,7 @@ const main := fn() {
 };
 ```
 ```expected
-command: nya run main.nl -mode profile
+command: nya run main.nl profile
 exit: 0
 stdout:
 | profile
@@ -77107,14 +77273,14 @@ const main := fn() {
 };
 ```
 ```expected
-command: nya run main.nl -mode profile
+command: nya run main.nl profile
 exit: 0
 artifacts:
 | out/profile/main.perfetto-trace
 | out/profile/main.svg
 ```
 
-### An unknown mode is a usage error
+### An unknown kind is a usage error
 
 <!-- case: s22_r134_unknown_mode | requires: R-134, R-001, R-337 | phase: P7 | kind: command -->
 ```nya path=main.nl
@@ -77123,7 +77289,7 @@ scope main;
 const main := fn() {};
 ```
 ```expected
-command: nya run main.nl -mode fastest
+command: nya run main.nl fastest
 exit: 2
 stdout:
 ```
@@ -77158,7 +77324,7 @@ const main := fn() {
 };
 ```
 ```expected
-command: nya run main.nl -mode debug
+command: nya run main.nl debug
 exit: 0
 stdout:
 | 30
@@ -77194,7 +77360,7 @@ const main := fn() {
 };
 ```
 ```expected
-command: nya run main.nl -mode release
+command: nya run main.nl release
 exit: 0
 stdout:
 | 30
@@ -77225,17 +77391,28 @@ const main := fn() {
 };
 ```
 ```expected
-command: nya run main.nl -mode profile
+command: nya run main.nl profile
 exit: 0
 stdout:
 | 0
 ```
 
-### nya check +all_targets on portable code
+### nya check of every target on portable code
 
 `.count` is `u64` on every target, so the program checks for every pair.
 
 <!-- case: s22_r012_check_all_targets_count_is_u64 | requires: R-012, R-001, R-107 | phase: P8 | kind: command -->
+```nya path=build.nl
+scope build;
+
+const .{ build } := scope "std";
+
+const main := fn(builder: *mut build.Builder) {
+    build.check(builder, .{ targets = build.TARGETS });
+    build.add_executable(builder, .{ name = "main", root = "main.nl" });
+    build.grant_all(builder);
+};
+```
 ```nya path=main.nl
 scope main;
 
@@ -77246,7 +77423,7 @@ const main := fn() {
 };
 ```
 ```expected
-command: nya check main.nl +all_targets
+command: nya check
 exit: 0
 ```
 
@@ -77638,7 +77815,7 @@ const main := fn() {
 };
 ```
 ```expected
-command: nya run main.nl -target aarch64-linux -mode release
+command: nya run main.nl release -target aarch64-linux
 exit: 0
 stdout:
 | hello, world
@@ -77737,7 +77914,7 @@ const main := fn() -> Result(process.Exit, union { failed; }) {
 };
 ```
 ```expected
-command: nya run main.nl -target aarch64-linux -mode release
+command: nya run main.nl release -target aarch64-linux
 exit: 5
 stdout:
 ```
@@ -77786,7 +77963,7 @@ artifacts:
 | out/bin/main
 ```
 
-### A surviving mutant fails nya test +mutants
+### A surviving mutant fails nya test mutants
 
 A clause too weak to fail lets a mutant survive, and the run exits 1.
 
@@ -77809,7 +77986,7 @@ const clamp_stays_in_range := fn() {
 const main := fn() {};
 ```
 ```expected
-command: nya test main.nl +mutants -only main
+command: nya test main.nl mutants -only main
 exit: 1
 ```
 
@@ -77826,7 +78003,7 @@ const main := fn() {
 };
 ```
 ```expected
-command: nya build main.nl -mode release
+command: nya build main.nl release
 exit: 0
 artifacts:
 | out/bin/main
@@ -77944,7 +78121,7 @@ diagnostics:
 - error
 ```
 
-### An unbounded while fails nya check +strict
+### An unbounded while fails nya check release
 
 <!-- case: s22_r067_unbounded_while_fails_strict | requires: R-001, R-144, R-067, R-246, R-337 | phase: P5 | kind: command -->
 ```nya path=main.nl
@@ -77958,7 +78135,7 @@ const main := fn() {
 };
 ```
 ```expected
-command: nya check main.nl +strict
+command: nya check main.nl release
 exit: 1
 diagnostics:
 - warning
@@ -79366,7 +79543,7 @@ diagnostics:
 
 ### Bare `while` under `nya check`
 
-`nya check` without `+strict` reports the warning and exits 0.
+`nya check` without a word reports the warning and exits 0.
 
 <!-- case: s23_bare_while_check_exit_zero | requires: R-144, R-067, R-138 | phase: P7 | kind: check -->
 ```nya path=main.nl
@@ -79412,9 +79589,9 @@ diagnostics:
 - warning main.nl:3:27
 ```
 
-### Bare `while` fails `nya check +strict`
+### Bare `while` fails `nya check release`
 
-Under `+strict` the same warning fails the check.
+Under `nya check release` the same warning fails the check.
 
 <!-- case: s23_bare_while_strict_fails | requires: R-144, R-067, R-138, R-337 | phase: P7 | kind: command -->
 ```nya path=main.nl
@@ -79431,7 +79608,7 @@ const main := fn() {
 };
 ```
 ```expected
-command: nya check main.nl +strict
+command: nya check main.nl release
 exit: 1
 stdout:
 stderr:
@@ -79458,7 +79635,7 @@ const main := fn() {
 };
 ```
 ```expected
-command: nya build main.nl -mode release
+command: nya build main.nl release
 exit: 0
 stdout:
 stderr:
@@ -79496,9 +79673,9 @@ stderr:
 diagnostics:
 ```
 
-### Bounded `while` passes `+strict`
+### Bounded `while` passes `nya check release`
 
-With the bound stated, `nya check +strict` exits 0.
+With the bound stated, `nya check release` exits 0.
 
 <!-- case: s23_while_limit_strict_passes | requires: R-144, R-067, R-138 | phase: P7 | kind: command -->
 ```nya path=main.nl
@@ -79515,7 +79692,7 @@ const main := fn() {
 };
 ```
 ```expected
-command: nya check main.nl +strict
+command: nya check main.nl release
 exit: 0
 stdout:
 stderr:
@@ -79849,7 +80026,7 @@ diagnostics:
 
 ### Countdown with the warnings resolved
 
-The stated bound and the replacement call leave nothing to report, so `+strict` passes.
+The stated bound and the replacement call leave nothing to report, so `nya check release` passes.
 
 <!-- case: s23_countdown_strict_clean | requires: R-144, R-067, R-233, R-138 | phase: P7 | kind: command -->
 ```nya path=main.nl
@@ -79876,7 +80053,7 @@ const main := fn() {
 };
 ```
 ```expected
-command: nya check main.nl +strict
+command: nya check main.nl release
 exit: 0
 stdout:
 stderr:
@@ -79982,7 +80159,7 @@ diagnostics:
 ## Speed and hot reload
 
 ### Hello under nya run, generated lazily
-Under `nya run` on the host a debug build generates each function on its first call and prints as an ahead of time build would.
+Under `nya run` on the host a debug build generates a file's functions at the first call into it and prints as an ahead of time build would.
 <!-- case: s24_r014_run_hello_lazy_debug | requires: R-014, R-002 | phase: P4 | kind: run -->
 ```nya path=main.nl
 scope main;
@@ -80001,7 +80178,7 @@ stderr:
 ```
 
 ### Explicit debug mode runs lazily through ORC
-`-mode debug` on the host is the lazy path and gives the same output.
+`nya run debug` on the host is the lazy path and gives the same output.
 <!-- case: s24_r014_run_mode_debug | requires: R-014, R-002 | phase: P4 | kind: command -->
 ```nya path=main.nl
 scope main;
@@ -80017,7 +80194,7 @@ const main := fn() {
 };
 ```
 ```expected
-command: nya run -mode debug main.nl
+command: nya run main.nl debug
 exit: 0
 stdout:
 | debug build
@@ -80025,7 +80202,7 @@ stderr:
 ```
 
 ### Dev mode runs lazily through ORC
-`-mode dev` on the host is also generated per function on first call.
+`nya run dev` on the host also generates a file's functions at the first call into it.
 <!-- case: s24_r014_run_mode_dev | requires: R-014, R-002 | phase: P4 | kind: command -->
 ```nya path=main.nl
 scope main;
@@ -80041,7 +80218,7 @@ const main := fn() {
 };
 ```
 ```expected
-command: nya run -mode dev main.nl
+command: nya run main.nl dev
 exit: 0
 stdout:
 | dev build
@@ -80065,7 +80242,7 @@ const main := fn() {
 };
 ```
 ```expected
-command: nya run -mode release main.nl
+command: nya run main.nl release
 exit: 0
 stdout:
 | release build
@@ -80426,7 +80603,7 @@ const main := fn() {
 };
 ```
 ```expected
-command: nya run -mode release main.nl
+command: nya run main.nl release
 exit: 0
 stdout:
 | largest 9
@@ -80555,7 +80732,7 @@ const main := fn() {
 };
 ```
 ```expected
-command: nya run -mode dev main.nl
+command: nya run main.nl dev
 exit: 0
 stdout:
 | tick
@@ -80707,8 +80884,10 @@ Every build but `nya run` and `nya watch` on the host generates every function a
 scope build;
 
 const build := scope "std/build";
+const default := scope "std/build/default";
 
 const main := fn(builder: *mut build.Builder) {
+    default.line_read(builder);
     build.add_executable(builder, .{ name = "game", root = "src/main.nl" });
     build.grant(builder, "src/main.nl", .{ "std/terminal" });
 };
@@ -80723,7 +80902,7 @@ const main := fn() {
 };
 ```
 ```expected
-command: nya build -mode debug
+command: nya build debug
 exit: 0
 artifacts:
 | out/bin/game
@@ -80747,7 +80926,7 @@ const main := fn() {
 };
 ```
 ```expected
-command: nya run -mode release main.nl
+command: nya run main.nl release
 exit: 0
 stdout:
 | frame
@@ -81166,7 +81345,7 @@ const main := fn() {
 };
 ```
 ```expected
-command: nya run main.nl -mode release
+command: nya run main.nl release
 exit: 0
 stdout:
 | fast
@@ -81196,7 +81375,7 @@ const main := fn() {
 };
 ```
 ```expected
-command: nya run main.nl -mode debug
+command: nya run main.nl debug
 exit: 0
 stdout:
 | checked
@@ -81226,7 +81405,7 @@ const main := fn() {
 };
 ```
 ```expected
-command: nya run main.nl -mode dev
+command: nya run main.nl dev
 exit: 0
 stdout:
 | checked
@@ -82015,7 +82194,7 @@ diagnostics:
 
 ### builder.mode is the mode of the program being built
 
-The message loop reports an error only when the program is built in `release`, so `nya build -mode release` fails with its message.
+The message loop reports an error only when the program is built in `release`, so `nya build release` fails with its message.
 
 <!-- case: s25_builder_mode_is_the_programs | requires: R-197, R-260, R-134 | phase: P7 | kind: command -->
 ```nya path=build.nl
@@ -82023,8 +82202,10 @@ The message loop reports an error only when the program is built in `release`, s
 scope build;
 
 const .{ build, meta, text } := scope "std";
+const default := scope "std/build/default";
 
 const main := fn(builder: *mut build.Builder) {
+    default.line_read(builder);
     let game := build.add_executable(builder, .{ name = "game", root = "src/main.nl" });
     let wanted: build.Subscription = .{ kinds = .{ .file } };
     for message in build.messages(builder, game, wanted) {
@@ -82049,7 +82230,7 @@ const main := fn() {
 };
 ```
 ```expected
-command: nya build -mode release
+command: nya build release
 exit: 1
 diagnostics:
 - error built for release
@@ -85491,11 +85672,22 @@ command: nya test main.nl
 exit: 0
 ```
 
-### The seeds flag overrides every sim.seeds
+### The seeds of the build program override every sim.seeds
 
-Under `-seeds 3`, `sim.seeds(16)` yields 3 seeds, so a test counting 16 fails.
+With 3 seeds stated in `build.nl`, `sim.seeds(16)` yields 3 seeds, so a test counting 16 fails.
 
 <!-- case: s27_sim_seeds_overridden_by_flag | requires: R-264, R-009 | phase: P7 | kind: command -->
+```nya path=build.nl
+scope build;
+
+const .{ build } := scope "std";
+
+const main := fn(builder: *mut build.Builder) {
+    build.test(builder, .{ seeds = .some(3) });
+    build.add_executable(builder, .{ name = "main", root = "main.nl" });
+    build.grant_all(builder);
+};
+```
 ```nya path=main.nl
 scope main;
 
@@ -85513,7 +85705,7 @@ const sixteen_seeds := fn() {
 const main := fn() {};
 ```
 ```expected
-command: nya test main.nl -seeds 3
+command: nya test
 exit: 1
 ```
 
@@ -86090,7 +86282,7 @@ stderr:
 
 ### A suite under the reference interpreter
 
-`nya test +reference` runs the suite under the interpreter's reference mode, and a correct suite passes there too.
+`nya test reference` runs the suite under the interpreter's reference mode, and a correct suite passes there too.
 
 <!-- case: s27_test_under_reference_mode | requires: R-335, R-009 | phase: P10 | kind: command -->
 ```nya path=main.nl
@@ -86113,7 +86305,7 @@ const add_small_numbers := fn() {
 const main := fn() {};
 ```
 ```expected
-command: nya test main.nl +reference
+command: nya test main.nl reference
 exit: 0
 ```
 
@@ -86135,7 +86327,7 @@ const index_past_the_end := fn() {
 const main := fn() {};
 ```
 ```expected
-command: nya test main.nl +reference
+command: nya test main.nl reference
 exit: 1
 ```
 
@@ -86956,9 +87148,20 @@ command: nya test main.nl -entry main.sum_adds
 exit: 2
 ```
 
-### -seed and -seeds fix and override the property budget
+### -seed and the stated seeds fix and override the property budget
 
 <!-- case: s28_test_seed_and_seeds_flags | requires: R-009, R-166 | phase: P7 | kind: command -->
+```nya path=build.nl
+scope build;
+
+const .{ build } := scope "std";
+
+const main := fn(builder: *mut build.Builder) {
+    build.test(builder, .{ seeds = .some(50) });
+    build.add_executable(builder, .{ name = "main", root = "main.nl" });
+    build.grant_all(builder);
+};
+```
 ```nya path=main.nl
 scope main;
 
@@ -86977,7 +87180,7 @@ const larger_is_at_least_both := fn(first: u32, second: u32) {
 };
 ```
 ```expected
-command: nya test main.nl -seed 0x2A -seeds 50
+command: nya test -seed 0x2A
 exit: 0
 ```
 
@@ -88028,6 +88231,17 @@ exit: 1
 ### nya fuzz with a run limit and no finding
 
 <!-- case: s28_fuzz_runs_limit_no_finding | requires: R-166 | phase: P7 | kind: command -->
+```nya path=build.nl
+scope build;
+
+const .{ build } := scope "std";
+
+const main := fn(builder: *mut build.Builder) {
+    build.fuzz(builder, .{ runs = .some(10000) });
+    build.add_executable(builder, .{ name = "main", root = "main.nl" });
+    build.grant_all(builder);
+};
+```
 ```nya path=main.nl
 scope main;
 
@@ -88046,13 +88260,24 @@ const larger_is_at_least_both := fn(first: u32, second: u32) {
 };
 ```
 ```expected
-command: nya fuzz main.nl -only main.larger_is_at_least_both -runs 10000
+command: nya fuzz -only main.larger_is_at_least_both
 exit: 0
 ```
 
 ### nya fuzz stops at a finding
 
 <!-- case: s28_fuzz_finding_exits_one | requires: R-166, R-337 | phase: P7 | kind: command -->
+```nya path=build.nl
+scope build;
+
+const .{ build } := scope "std";
+
+const main := fn(builder: *mut build.Builder) {
+    build.fuzz(builder, .{ runs = .some(100000) });
+    build.add_executable(builder, .{ name = "main", root = "main.nl" });
+    build.grant_all(builder);
+};
+```
 ```nya path=main.nl
 scope main;
 
@@ -88062,7 +88287,7 @@ const value_stays_small := fn(value: u32) {
 };
 ```
 ```expected
-command: nya fuzz main.nl -only main.value_stays_small -runs 100000
+command: nya fuzz -only main.value_stays_small
 exit: 1
 ```
 
@@ -88071,6 +88296,17 @@ exit: 1
 The comparison hooks teach the fuzzer the constant, the P7 gate's planted bug.
 
 <!-- case: s28_fuzz_magic_comparison_found | requires: R-166, R-337 | phase: P7 | kind: command -->
+```nya path=build.nl
+scope build;
+
+const .{ build } := scope "std";
+
+const main := fn(builder: *mut build.Builder) {
+    build.fuzz(builder, .{ runs = .some(10000000) });
+    build.add_executable(builder, .{ name = "main", root = "main.nl" });
+    build.grant_all(builder);
+};
+```
 ```nya path=main.nl
 scope main;
 
@@ -88089,15 +88325,25 @@ const every_header_is_accepted := fn(word: u32) {
 };
 ```
 ```expected
-command: nya fuzz main.nl -only main.every_header_is_accepted -runs 10000000
+command: nya fuzz -only main.every_header_is_accepted
 exit: 1
 ```
 
 ### nya fuzz without a limit off a terminal refuses
 
-The runner is not a terminal, so a fuzz with no limit is a usage error.
+The runner is not a terminal, so a fuzz whose build program states no limit is a usage error.
 
 <!-- case: s28_fuzz_no_limit_off_terminal_refuses | requires: R-166, R-337 | phase: P7 | kind: command -->
+```nya path=build.nl
+scope build;
+
+const .{ build } := scope "std";
+
+const main := fn(builder: *mut build.Builder) {
+    build.add_executable(builder, .{ name = "main", root = "main.nl" });
+    build.grant_all(builder);
+};
+```
 ```nya path=main.nl
 scope main;
 
@@ -88107,7 +88353,7 @@ const value_round_trips := fn(value: u32) {
 };
 ```
 ```expected
-command: nya fuzz main.nl
+command: nya fuzz
 exit: 2
 ```
 
@@ -88123,7 +88369,7 @@ const value_round_trips := fn(value: u32) {
 };
 ```
 ```expected
-command: nya fuzz main.nl -entry main.value_round_trips -runs 100
+command: nya fuzz main.nl -entry main.value_round_trips
 exit: 2
 ```
 
@@ -88388,6 +88634,17 @@ diagnostics:
 `nya fuzz` runs a `testing.contract` test coverage guided like any property test.
 
 <!-- case: s28_fuzz_contract_runs | requires: R-166, R-320 | phase: P7 | kind: command -->
+```nya path=build.nl
+scope build;
+
+const .{ build } := scope "std";
+
+const main := fn(builder: *mut build.Builder) {
+    build.fuzz(builder, .{ runs = .some(10000) });
+    build.add_executable(builder, .{ name = "main", root = "main.nl" });
+    build.grant_all(builder);
+};
+```
 ```nya path=main.nl
 scope main;
 
@@ -88411,7 +88668,7 @@ const clamp_holds := fn() {
 };
 ```
 ```expected
-command: nya fuzz main.nl -only main.clamp_holds -runs 10000
+command: nya fuzz -only main.clamp_holds
 exit: 0
 ```
 
@@ -90484,8 +90741,10 @@ A release build whose `build.nl` turns checks off removes a false `assert` and s
 scope build;
 
 const .{ build } := scope "std";
+const default := scope "std/build/default";
 
 const main := fn(builder: *mut build.Builder) {
+    default.line_read(builder);
     build.add_executable(builder, .{ name = "scores", root = "main.nl", checks = .off });
     build.grant(builder, "main.nl", .{ "std/terminal" });
 };
@@ -90507,7 +90766,7 @@ const main := fn() {
 };
 ```
 ```expected
-command: nya run . -mode release
+command: nya run . release
 exit: 0
 stdout:
 | 6
@@ -90524,8 +90783,10 @@ The same release build with `checks = .off` traps on a value the distinct type's
 scope build;
 
 const .{ build } := scope "std";
+const default := scope "std/build/default";
 
 const main := fn(builder: *mut build.Builder) {
+    default.line_read(builder);
     build.add_executable(builder, .{ name = "scores", root = "main.nl", checks = .off });
     build.grant(builder, "main.nl", .{ "std/terminal" });
 };
@@ -90546,7 +90807,7 @@ const main := fn() {
 };
 ```
 ```expected
-command: nya run . -mode release
+command: nya run . release
 exit: 101
 stdout:
 stderr:

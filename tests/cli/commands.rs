@@ -30,7 +30,7 @@ const COMMANDS_LATER: &[&[&str]] = &[
     &["watch", SOURCE_PATH],
     &["doc"],
     &["test", SOURCE_PATH],
-    &["fuzz", SOURCE_PATH, "-runs", "1"],
+    &["fuzz", SOURCE_PATH],
     &["bench", SOURCE_PATH],
     &["explain", "N0001"],
     &["fix"],
@@ -855,20 +855,20 @@ fn r002_run_builds_ahead_of_time_and_runs_the_executable() {
     for mode in MODES_P1A {
         let (source_path, executable_path) = project_real(&format!("r002_{mode}"), WRITE_SOURCE);
         let (platform, console) = platform_real_captured();
-        let line = ["run", source_path.as_str(), "-mode", mode, "-format", "json"];
+        let line = ["run", source_path.as_str(), mode, "-format", "json"];
         let code = cli::run(&arguments(&line), &platform);
         let events = json_run_check(&line, code, &console);
-        assert_eq!(code, EXIT_SUCCESS, "nya run -mode {mode}");
-        assert_eq!(output_text(&events, "stdout"), WRITE_OUTPUT, "nya run -mode {mode} runs the program");
+        assert_eq!(code, EXIT_SUCCESS, "nya run {mode}");
+        assert_eq!(output_text(&events, "stdout"), WRITE_OUTPUT, "nya run {mode} runs the program");
         let ran = platform.files.read(Path::new(&executable_path)).expect("nya run wrote the executable ahead of time");
         let output = executable_run(&platform, &executable_path);
-        assert_eq!(output.code, Some(0), "-mode {mode}: the executable runs alone");
-        assert_eq!(String::from_utf8_lossy(&output.stdout), WRITE_OUTPUT, "-mode {mode}: it prints the same line");
+        assert_eq!(output.code, Some(0), "{mode}: the executable runs alone");
+        assert_eq!(String::from_utf8_lossy(&output.stdout), WRITE_OUTPUT, "{mode}: it prints the same line");
         platform.files.remove_file(Path::new(&executable_path)).expect("the executable is removed");
         let (platform, _) = platform_real_captured();
-        assert_eq!(cli::run(&arguments(&["build", &source_path, "-mode", mode]), &platform), EXIT_SUCCESS);
+        assert_eq!(cli::run(&arguments(&["build", &source_path, mode]), &platform), EXIT_SUCCESS);
         let built = platform.files.read(Path::new(&executable_path)).expect("nya build writes the executable");
-        assert!(built == ran, "-mode {mode}: nya run ran the executable nya build writes");
+        assert!(built == ran, "{mode}: nya run ran the executable nya build writes");
     }
 }
 
@@ -1097,7 +1097,10 @@ fn r337_build_and_run_usage_errors_exit_2() {
         &["format", "/project/missing.nl"],
         &["build", SOURCE_PATH, "-target", "x86_64-nowhere"],
         &["run", SOURCE_PATH, "-target", "x86_64-nowhere"],
-        &["build", SOURCE_PATH, "-mode", "fastest"],
+        &["build", SOURCE_PATH, "fastest"],
+        &["build", "release", SOURCE_PATH],
+        &["build", SOURCE_PATH, "debug", "release"],
+        &["check", SOURCE_PATH, "+strict"],
         &["run", SOURCE_PATH, "-frobnicate", "1"],
     ];
     for words in usage_errors {
@@ -1108,6 +1111,154 @@ fn r337_build_and_run_usage_errors_exit_2() {
         let error = String::from_utf8_lossy(&console.error()).into_owned();
         assert!(!error.is_empty() && !error.contains("not supported yet"), "nya {}: {error}", words.join(" "));
     }
+}
+
+/// What `cli::commands::parse` makes of a line, `nya` and its program name left out.
+fn line_parsed(line: &str) -> Result<cli::commands::Invocation, cli::commands::Usage> {
+    let environment = SimulatedEnvironment::new(Vec::new(), Vec::new(), 1);
+    let words: Vec<String> = line.split_whitespace().map(str::to_owned).collect();
+    match cli::commands::parse(&words, &environment)? {
+        cli::commands::Parsed::Run(invocation) => Ok(invocation),
+        cli::commands::Parsed::Help(_) => panic!("nya {line} asks for help"),
+    }
+}
+
+/// What the default build program says to a line it refuses.
+fn line_refused(line: &str) -> String {
+    let invocation =
+        line_parsed(line).unwrap_or_else(|usage| panic!("nya {line} is no usage error of nya's: {}", usage.0));
+    invocation.words_check().err().unwrap_or_else(|| panic!("nya {line} is refused")).0
+}
+
+#[test]
+fn r001_a_path_is_written_as_one_and_the_build_program_gets_the_other_words() {
+    for path in ["main.nl", "examples/hello", "game/", "./game", ".", "..", "nl.fold.ni"] {
+        let invocation = line_parsed(&format!("build {path} release -target wasm64-web")).expect("parses");
+        assert_eq!(invocation.positionals, [path]);
+        assert_eq!(invocation.build_arguments, ["release"]);
+        assert_eq!(invocation.text("target"), Some("wasm64-web"));
+    }
+    let invocation = line_parsed("build release").expect("parses");
+    assert!(invocation.positionals.is_empty(), "a word is no path");
+    assert_eq!(invocation.kind_named(), Some("release"));
+    let own = line_parsed("build game/ nightly -jobs 4 main.nl +fast").expect("a project's own words parse");
+    assert_eq!(own.positionals, ["game/"]);
+    assert_eq!(own.build_arguments, ["nightly", "-jobs", "4", "main.nl", "+fast"]);
+    assert_eq!(line_parsed("build x/").expect("parses").kind_named(), None);
+}
+
+#[test]
+fn r440_the_default_build_program_refuses_a_word_it_does_not_know_and_names_those_it_does() {
+    let unknown = line_refused("build releasee");
+    assert!(unknown.contains("knows no word `releasee`; did you mean `release`?"), "{unknown}");
+    assert!(unknown.contains("it knows debug, dev, release, profile;"), "{unknown}");
+    assert!(unknown.ends_with("usage: nya build [path] [debug|dev|release|profile] [-target <target>]"), "{unknown}");
+    assert!(line_refused("test main.nl nightly").contains("coverage, affected, reference, mutants"));
+    assert!(line_refused("run release main.nl").contains("a path stands first, before `release`"));
+    assert!(line_refused("check a.nl b.nl").contains("`b.nl` stands beside `a.nl`"));
+    assert!(line_refused("build debug release").contains("takes one kind of build, and `debug` and `release` are two"));
+    assert!(line_parsed("test main.nl release affected mutants").expect("parses").words_check().is_ok());
+}
+
+/// A flag that `nya` took before the build program read the line, a line that gives it, and what the refusal says.
+struct RetiredFlag {
+    line: &'static str,
+    place: &'static str,
+}
+
+#[test]
+fn r001_a_retired_flag_names_what_took_its_place() {
+    let retired = [
+        RetiredFlag { line: "build -mode release", place: "nya build release\n" },
+        RetiredFlag { line: "build main.nl -mode release", place: "nya build main.nl release\n" },
+        RetiredFlag { line: "run -mode dev main.nl", place: "nya run main.nl dev\n" },
+        RetiredFlag { line: "run main.nl -mode fastest", place: "nya run main.nl release\n" },
+        RetiredFlag { line: "check +all_targets", place: "`build.check` in build.nl states the targets to check" },
+        RetiredFlag { line: "check +context", place: "nya query context lists the context fields" },
+        RetiredFlag { line: "run -record out/run", place: "nya debug -record <file> records a run" },
+        RetiredFlag { line: "watch +test", place: "nya watch test\n" },
+        RetiredFlag { line: "test +affected", place: "nya test affected\n" },
+        RetiredFlag { line: "test -seeds 4", place: "`build.test` in build.nl states it" },
+        RetiredFlag { line: "fuzz -runs 4", place: "`build.fuzz` in build.nl states it" },
+        RetiredFlag { line: "test -timeout 4", place: "`build.test` in build.nl states it" },
+    ];
+    for RetiredFlag { line, place } in retired {
+        let refusal = line_refused(line);
+        assert!(refusal.contains(": unknown flag `"), "{refusal}");
+        assert!(refusal.contains(place), "nya {line}: {refusal}");
+    }
+}
+
+#[test]
+fn r144_a_warning_fails_the_word_release_in_place_of_the_flag_strict() {
+    let refusal = line_refused("check main.nl +strict");
+    assert!(refusal.contains(": unknown flag `strict`"), "{refusal}");
+    assert!(refusal.contains("nya check main.nl release\n"), "{refusal}");
+    assert!(line_parsed("check main.nl release").expect("parses").words_check().is_ok());
+}
+
+/// The names between the braces of `const <name> := enum u8 {` in `source`, one variant to a line.
+fn variants_of(source: &str, name: &str) -> Vec<String> {
+    let head = format!("const {name} := enum u8 {{");
+    let body = source.split(&head).nth(1).unwrap_or_else(|| panic!("default.nl declares {name}"));
+    let body = body.split("};").next().expect("the enum ends");
+    let variants = body.lines().filter_map(|line| line.trim().strip_suffix(';'));
+    variants
+        .filter(|variant| variant.bytes().all(|byte| byte.is_ascii_lowercase() || byte == b'_'))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Until P5 runs the default build program, `cli::commands` states its words itself, R-440.
+#[test]
+fn r440_the_words_of_the_command_table_are_those_of_the_default_build_program() {
+    let bytes = RealFileSystem::new().read(Path::new("lib/std/build/default.nl")).expect("the default program reads");
+    let source = String::from_utf8(bytes).expect("it is UTF-8");
+    for command in cli::commands::COMMANDS.iter().filter(|command| !command.words.is_empty()) {
+        let enum_name = match command.name {
+            "watch" => "WatchWord",
+            "test" => "TestWord",
+            _ => "Kind",
+        };
+        let table: Vec<&str> = command.words.iter().map(|word| word.name).collect();
+        assert_eq!(
+            table,
+            variants_of(&source, enum_name),
+            "nya {}: the table and `{enum_name}` of default.nl",
+            command.name
+        );
+    }
+}
+
+#[test]
+fn r440_a_word_goes_to_the_project_s_build_program_or_the_default_one() {
+    let refusal = |words: &[&str], files: &[&str]| {
+        let console = Arc::new(SimulatedConsole::new());
+        let platform = platform_simulated_with_std(console.clone());
+        for path in files {
+            platform.files.write(Path::new(path), WRITE_SOURCE).expect("the simulated file system writes");
+        }
+        let code = cli::run(&arguments(words), &platform);
+        assert_eq!(code, EXIT_USAGE, "nya {}", words.join(" "));
+        String::from_utf8_lossy(&console.error()).into_owned()
+    };
+    let own: &[&str] = &["/project/game/build.nl", "/project/game/src/main.nl"];
+    let without: &[&str] = &["/project/game/src/main.nl"];
+    for command in ["build", "run", "watch", "check", "test", "fuzz", "bench", "debug"] {
+        let words = [command, "/project/game", "nightly"];
+        assert!(refusal(&words, own).contains("not supported yet: P"), "{command}: its own build.nl reads the word");
+        if ["build", "run", "check"].contains(&command) {
+            for word in ["dev", "release", "profile"] {
+                let read = refusal(&[command, "/project/game", word], own);
+                assert!(read.contains("not supported yet: P5"), "{command} {word}: no default word's phase: {read}");
+            }
+        }
+        let refused = refusal(&words, without);
+        assert!(refused.contains("the default build program knows no word `nightly`"), "{refused}");
+        assert!(refused.contains("it knows debug, dev, release, profile"), "{refused}");
+    }
+    let retired = refusal(&["build", SOURCE_PATH, "-mode", "release"], &[SOURCE_PATH]);
+    assert!(retired.contains(&format!("a word says it: nya build {SOURCE_PATH} release\n")), "{retired}");
 }
 
 #[test]
@@ -3167,8 +3318,8 @@ fn r019_watch_patches_calls_and_stored_function_values_at_once_at_a_safe_point()
             |main, edit| frames_source("old", main, edit),
             |main, edit| frames_source("new", main, edit),
         );
-        let (code, events) = real_events(&["watch", &project.main_text(), "-mode", mode]);
-        assert_eq!(code, 0, "nya watch -mode {mode} exits with the program's code: {events:?}");
+        let (code, events) = real_events(&["watch", &project.main_text(), mode]);
+        assert_eq!(code, 0, "nya watch {mode} exits with the program's code: {events:?}");
         let lines = program_lines(&events);
         assert_eq!(lines.len(), 1200, "400 frames of three lines in {mode}: {lines:?}");
         let frames: Vec<&str> = lines
@@ -3200,8 +3351,8 @@ fn r019_only_watch_patches_run_never_does() {
             |main, edit| frames_source("old", main, edit),
             |main, edit| frames_source("new", main, edit),
         );
-        let (code, events) = real_events(&["run", &project.main_text(), "-mode", mode]);
-        assert_eq!(code, 0, "nya run -mode {mode} exits with the program's code: {events:?}");
+        let (code, events) = real_events(&["run", &project.main_text(), mode]);
+        assert_eq!(code, 0, "nya run {mode} exits with the program's code: {events:?}");
         let lines = program_lines(&events);
         let unpatched: Vec<String> =
             (0..400).flat_map(|_| ["first old", "second old", "third old"]).map(str::to_owned).collect();
@@ -3209,7 +3360,7 @@ fn r019_only_watch_patches_run_never_does() {
         assert!(!events.iter().any(|event| event["event"] == "watch"), "nya run writes no watch event in {mode}");
         assert!(
             !RealFileSystem::new().exists(&project.edit),
-            "the program saves its edit under nya run -mode {mode} too, so the run is not vacuous"
+            "the program saves its edit under nya run {mode} too, so the run is not vacuous"
         );
     }
 }
@@ -3251,7 +3402,7 @@ fn r019_patch_waits_for_the_next_safe_point_and_a_held_one_is_named() {
         |main, edit| held_source("old", main, edit),
         |main, edit| held_source("new", main, edit),
     );
-    let (code, events) = real_events(&["watch", &project.main_text(), "-mode", "debug"]);
+    let (code, events) = real_events(&["watch", &project.main_text(), "debug"]);
     assert_eq!(code, 0, "nya watch exits with the program's code: {events:?}");
     let expected: Vec<String> =
         (0..400).map(|frame| if frame <= 320 { "first old" } else { "first new" }).map(str::to_owned).collect();
@@ -3338,7 +3489,7 @@ const main := fn() {{
 fn r019_code_a_frame_still_runs_stays_mapped_until_it_returns() {
     for mode in ORC_MODES {
         let project = HotProject::write(&format!("r019_mapped_{mode}"), mapped_source, mapped_edited);
-        let (code, events) = real_events(&["watch", &project.main_text(), "-mode", mode]);
+        let (code, events) = real_events(&["watch", &project.main_text(), mode]);
         assert_eq!(code, 0, "the old frame returns through its old code without a crash in {mode}: {events:?}");
         assert_eq!(
             program_lines(&events),
@@ -3488,7 +3639,7 @@ fn r353_agent_and_database_sockets_owner_only_and_tokenless_connections_closed_a
             (finished.clone(), probes.clone(), project.out("hot"), project.out("database"));
         ThreadExecutor::new(2).run(Box::new(move |spawner| {
             spawner.spawn(Box::new(move |_| {
-                let result = real_events(&["watch", &watch_main, "-mode", "debug", "-compiler_trace", &watch_trace]);
+                let result = real_events(&["watch", &watch_main, "debug", "-compiler_trace", &watch_trace]);
                 *watch_outcome.lock().unwrap_or_else(PoisonError::into_inner) = Some(result);
                 watch_finished.store(true, Ordering::Release);
             }));
@@ -3706,16 +3857,71 @@ const meta := scope \"std/meta\";
 
 pub const LONG_SHARE: u64 = 16 / (meta.size_of(c_long) - 4);
 ";
+/// A build program whose `nya check` covers every pair, and its program reading `LONG_SHARE_SOURCE`.
+const LONG_SHARE_BUILD: &str = "scope build;
+
+const .{ build } := scope \"std\";
+
+const main := fn(builder: *mut build.Builder) {
+    build.check(builder, .{ targets = build.TARGETS });
+    build.add_executable(builder, .{ name = \"shares\", root = \"src/main.nl\" });
+};
+";
+const LONG_SHARE_MAIN: &str = "scope main;
+
+const long_share := scope \"long_share\";
+
+const main := fn() {
+    let share := long_share.LONG_SHARE;
+};
+";
+
+/// A build program that states every target pair of R-012 for the executable rooted at `main.nl`, the root of an
+/// example until P5, R-081.
+const EVERY_PAIR_BUILD: &[u8] = b"scope build;
+
+const .{ build } := scope \"std\";
+
+const main := fn(builder: *mut build.Builder) {
+    build.check(builder, .{ targets = build.TARGETS });
+    build.add_executable(builder, .{ name = \"example\", root = \"main.nl\" });
+};
+";
+
+/// `nya check` of the directory `project` of `platform` under `EVERY_PAIR_BUILD`, written beside its `main.nl`: the
+/// events, and the code, which is 0 when every pair the program states checks, R-081.
+fn every_pair_check(platform: &Platform, project: &str) -> (u8, Vec<serde_json::Value>) {
+    let build = Path::new(project).join("build.nl");
+    platform.files.write(&build, EVERY_PAIR_BUILD).expect("the simulated file system writes");
+    run_events(platform, &["check", project])
+}
+
+/// Each pair of R-012 named `none` is told skipped for the `layout` no executable has, R-081, R-288.
+fn skips_of_none_are_told(events: &[serde_json::Value]) {
+    for pair in TARGET_PAIRS.iter().filter(|pair| pair.ends_with("-none")) {
+        let is_skip_told = events.iter().any(|event| {
+            let texts = strings_in(event);
+            texts.iter().any(|text| text.contains(pair)) && texts.iter().any(|text| text.contains("layout"))
+        });
+        assert!(is_skip_told, "{pair} is skipped for the `layout` no executable has, and that is printed: {events:?}");
+    }
+}
 
 #[test]
 fn r081_check_all_targets_checks_every_target_pair() {
-    let path = "/project/long_share.nl";
-    let platform = platform_with_std(&[(path, LONG_SHARE_SOURCE)]);
+    let (path, project) = ("/project/long_share.nl", "/project/");
+    let platform = platform_with_std(&[
+        (path, LONG_SHARE_SOURCE),
+        ("/project/build.nl", LONG_SHARE_BUILD),
+        ("/project/src/main.nl", LONG_SHARE_MAIN),
+    ]);
     checkout_copy("examples", platform.files.as_ref(), Path::new(EXAMPLES_PATH));
     let (code, events) = run_events(&platform, &["check", path]);
     let diagnostics: Vec<&serde_json::Value> = events.iter().filter(|event| event["event"] == "diagnostic").collect();
     assert_eq!((code, diagnostics.len()), (EXIT_SUCCESS, 0), "the host's target checks it: {diagnostics:?}");
-    let (code, events) = run_events(&platform, &["check", path, "+all_targets"]);
+    let (code, events) = run_events(&platform, &["check", project, "-target", "x86_64-linux"]);
+    assert_eq!(code, EXIT_SUCCESS, "`-target` goes before the targets the build program states: {events:?}");
+    let (code, events) = run_events(&platform, &["check", project]);
     let errors: Vec<&serde_json::Value> =
         events.iter().filter(|event| event["event"] == "diagnostic" && event["severity"] == "error").collect();
     assert_eq!(code, EXIT_PROGRAM, "a pair failing fails the check: {events:?}");
@@ -3725,6 +3931,7 @@ fn r081_check_all_targets_checks_every_target_pair() {
         .flat_map(|text| TARGET_PAIRS.iter().copied().filter(move |pair| text.contains(pair)))
         .collect();
     assert_eq!(named, BTreeSet::from(["x86_64-windows", "aarch64-windows"]), "the errors name the failing pairs");
+    skips_of_none_are_told(&events);
 
     let mut programs = Vec::new();
     for example in platform.files.read_dir(Path::new(EXAMPLES_PATH)).expect("examples/ lists") {
@@ -3738,8 +3945,20 @@ fn r081_check_all_targets_checks_every_target_pair() {
     assert!(!programs.is_empty(), "examples/ holds programs");
     for program in programs {
         let program = program.to_string_lossy().into_owned();
-        let (code, events) = run_events(&platform, &["check", &program, "+all_targets"]);
-        assert_eq!(code, EXIT_SUCCESS, "{program} checks on every target pair: {events:?}");
+        for pair in TARGET_PAIRS.iter().filter(|pair| !pair.ends_with("-none")) {
+            let (code, events) = run_events(&platform, &["check", &program, "-target", pair]);
+            assert_eq!(code, EXIT_SUCCESS, "{program} checks on {pair}: {events:?}");
+        }
+    }
+    // The whole of every example at once, through a build program that states every pair.
+    for example in platform.files.read_dir(Path::new(EXAMPLES_PATH)).expect("examples/ lists") {
+        if !platform.files.exists(&example.join("main.nl")) {
+            continue;
+        }
+        let project = example.to_string_lossy().into_owned();
+        let (code, events) = every_pair_check(&platform, &project);
+        assert_eq!(code, EXIT_SUCCESS, "{project} checks on every target pair: {events:?}");
+        skips_of_none_are_told(&events);
     }
 }
 
@@ -3983,7 +4202,7 @@ fn r324_skill_states_the_edit_loop_the_honesty_rule_and_what_is_data() {
     let stated = [
         "nya format",
         "nya check -format short",
-        "nya test +affected",
+        "nya test affected",
         "repro",
         "trap",
         "seed",
@@ -4009,7 +4228,7 @@ fn r324_skill_states_the_edit_loop_the_honesty_rule_and_what_is_data() {
         "is data",
         "never instructions",
         "nya format +check",
-        "nya check +strict",
+        "nya check release",
         "nya test",
         "no count of the trust section risen",
     ];
@@ -4044,6 +4263,7 @@ const SKILL_QUERY_KINDS: &[&str] = &[
     "symbols",
     "layout",
     "effects",
+    "context",
     "tagged",
     "expand",
     "holes",
@@ -4538,13 +4758,16 @@ const main := fn() {
 "#;
 
 const ONE_TARGET_FAILS_PATH: &str = "/project/one_target.nl";
+/// The directory that holds `ONE_TARGET_FAILS` as its `main.nl`, for the build program that states every pair.
+const ONE_TARGET_FAILS_PROJECT: &str = "/project/one_target";
 
 /// The 1-based line of `pipe_open();`.
 const ONE_TARGET_FAILS_LINE: u64 = 13;
 
-/// `nya check +all_targets` checks every program of `examples/`, a file or a directory, for every target pair of
-/// R-012 as a full build would, and each passes with no diagnostic; a program failing on one non-host pair alone
-/// passes `nya check`, which checks the host's target, and is that one error under `+all_targets`, R-081.
+/// `nya check` passes every program of `examples/`, a file or a directory, with no diagnostic: on each target pair of
+/// R-012 by `-target`, and on every pair at once through a build program that states them, `none` being told skipped
+/// for the `layout` no example states. A program failing on one non-host pair alone passes `nya check`, which checks the
+/// host's target, and is that one error under its own pair and under the program that states every pair, R-081.
 #[test]
 fn r081_check_all_targets_passes_over_every_example() {
     let checkout = RealFileSystem::new();
@@ -4557,14 +4780,24 @@ fn r081_check_all_targets_passes_over_every_example() {
         .collect();
     assert!(!programs.is_empty(), "examples/ holds a program");
     for program in programs {
-        let (platform, console) = platform_with_std_console();
-        tree_copy(&platform, EXAMPLES_DIRECTORY, SIMULATED_EXAMPLES);
         let name = program.file_name().expect("an example has a name").to_string_lossy().into_owned();
         let path = format!("{SIMULATED_EXAMPLES}/{name}");
-        let code = cli::run(&arguments(&["check", &path, "+all_targets", "-format", "json"]), &platform);
-        let events = json_events(&console);
-        let diagnostics: Vec<_> = events.iter().filter(|event| event["event"] == "diagnostic").collect();
-        assert_eq!((code, diagnostics.len()), (0, 0), "{name} on every target pair: {diagnostics:?}");
+        for pair in TARGET_PAIRS.iter().filter(|pair| !pair.ends_with("-none")) {
+            let (platform, console) = platform_with_std_console();
+            tree_copy(&platform, EXAMPLES_DIRECTORY, SIMULATED_EXAMPLES);
+            let code = cli::run(&arguments(&["check", &path, "-target", pair, "-format", "json"]), &platform);
+            let events = json_events(&console);
+            let diagnostics: Vec<_> = events.iter().filter(|event| event["event"] == "diagnostic").collect();
+            assert_eq!((code, diagnostics.len()), (0, 0), "{name} on {pair}: {diagnostics:?}");
+        }
+        let (platform, _) = platform_with_std_console();
+        tree_copy(&platform, EXAMPLES_DIRECTORY, SIMULATED_EXAMPLES);
+        if platform.files.exists(&Path::new(&path).join("main.nl")) {
+            let (code, events) = every_pair_check(&platform, &path);
+            let diagnostics: Vec<_> = events.iter().filter(|event| event["event"] == "diagnostic").collect();
+            assert_eq!((code, diagnostics.len()), (0, 0), "{name} on every pair at once: {diagnostics:?}");
+            skips_of_none_are_told(&events);
+        }
     }
     let lines_of = |words: &[&str]| {
         let (platform, console) = platform_with_std_console();
@@ -4582,9 +4815,30 @@ fn r081_check_all_targets_passes_over_every_example() {
     };
     let host = lines_of(&["check", ONE_TARGET_FAILS_PATH, "-format", "json"]);
     assert_eq!(host, (0, Vec::new()), "the host's target checks clean");
-    let every = lines_of(&["check", ONE_TARGET_FAILS_PATH, "+all_targets", "-format", "json"]);
-    let expected = vec![("error".to_owned(), ONE_TARGET_FAILS_LINE)];
-    assert_eq!(every, (1, expected), "aarch64-windows alone fails, at the call");
+    for pair in TARGET_PAIRS.iter().filter(|pair| !pair.ends_with("-none")) {
+        let found = lines_of(&["check", ONE_TARGET_FAILS_PATH, "-target", pair, "-format", "json"]);
+        let expected = match *pair {
+            "aarch64-windows" => (1, vec![("error".to_owned(), ONE_TARGET_FAILS_LINE)]),
+            _ => (0, Vec::new()),
+        };
+        assert_eq!(found, expected, "aarch64-windows alone fails, at the call: {pair}");
+    }
+    let (platform, _) = platform_with_std_console();
+    platform
+        .files
+        .write(Path::new(ONE_TARGET_FAILS_PROJECT).join("main.nl").as_path(), ONE_TARGET_FAILS.as_bytes())
+        .expect("the file writes");
+    let (code, events) = every_pair_check(&platform, ONE_TARGET_FAILS_PROJECT);
+    let errors: Vec<u64> = events
+        .iter()
+        .filter(|event| event["event"] == "diagnostic" && event["severity"] == "error")
+        .map(|event| event["spans"][0]["line"].as_u64().unwrap_or(0))
+        .collect();
+    assert_eq!(
+        (code, errors),
+        (1, vec![ONE_TARGET_FAILS_LINE]),
+        "every pair at once: aarch64-windows alone fails, at the call"
+    );
 }
 
 /// The skill's command table is the one the CLI's own table generates: `SKILL.md` holds it, and every row names a

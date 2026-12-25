@@ -79,8 +79,10 @@ fn r197_build_nl_reads_the_mode_of_the_program_it_builds_as_builder_mode() {
     let build = b"scope build;
 
 const .{ build, meta, text } := scope \"std\";
+const default := scope \"std/build/default\";
 
 const main := fn(builder: *mut build.Builder) {
+    default.line_read(builder);
     let game := build.add_executable(builder, .{ name = \"game\", root = \"src/main.nl\" });
     for message in build.messages(builder, game) {
         switch message {
@@ -97,9 +99,9 @@ const main := fn(builder: *mut build.Builder) {
     let program = b"scope main;\n\nconst main := fn() {};\n";
     let platform = Platform::real();
     let directory = case_write(&platform, "r197_builder_mode", &[("build.nl", build), ("src/main.nl", program)]);
-    let debug = nya(&platform, &["build", word(&directory), "-mode", "debug"]);
+    let debug = nya(&platform, &["build", word(&directory), "debug"]);
     assert_eq!((debug.code, debug.errors()), (0, vec![]), "a debug build reports nothing");
-    let release = nya(&platform, &["build", word(&directory), "-mode", "release"]);
+    let release = nya(&platform, &["build", word(&directory), "release"]);
     let messages: Vec<String> = release.errors().into_iter().map(|(message, _)| message).collect();
     assert_eq!((release.code, messages), (1, vec!["a release build".to_owned()]), "a release build reports once");
 }
@@ -132,9 +134,11 @@ fn r197_a_constant_build_nl_and_the_program_share_is_evaluated_for_each_under_it
     let build = b"scope build;
 
 const .{ build } := scope \"std\";
+const default := scope \"std/build/default\";
 const shared := scope \"shared\";
 
 const main := fn(builder: *mut build.Builder) {
+    default.line_read(builder);
     build.add_executable(builder, .{ name = \"game\", root = \"src/main.nl\" });
     if build.mode == .release {
         build.copy_file(builder, \"data/yes.txt\", \"out/gen/metaprogram_release.txt\");
@@ -182,7 +186,7 @@ const main := fn() {
     let executable = directory.join("out/bin/game");
     let metaprogram = directory.join("out/gen/metaprogram_release.txt");
     let shared_in_build = directory.join("out/gen/shared_release.txt");
-    // Per -mode, what build.nl's own `build.mode` and its view of the shared constant gave, and what the program printed.
+    // Per kind, what build.nl's own `build.mode` and its view of the shared constant gave, and what the program printed.
     let mut runs = Vec::new();
     for (mode, printed) in [("debug", "no\n"), ("release", "yes\n")] {
         for path in [&executable, &metaprogram, &shared_in_build] {
@@ -190,8 +194,8 @@ const main := fn() {
                 platform.files.remove_file(path).expect("the last build's file is removed");
             }
         }
-        let built = nya(&platform, &["build", word(&directory), "-mode", mode]);
-        assert_eq!((built.code, built.errors()), (0, vec![]), "nya build -mode {mode}");
+        let built = nya(&platform, &["build", word(&directory), mode]);
+        assert_eq!((built.code, built.errors()), (0, vec![]), "nya build {mode}");
         let output = platform
             .processes
             .run(&ProcessCommand {
@@ -202,18 +206,15 @@ const main := fn() {
             })
             .expect("the game starts");
         let program_saw = String::from_utf8_lossy(&output.stdout).into_owned();
-        assert_eq!((output.code, program_saw.as_str()), (Some(0), printed), "the program's constant, -mode {mode}");
+        assert_eq!((output.code, program_saw.as_str()), (Some(0), printed), "the program's constant, {mode}");
         let metaprogram_mode = platform.files.read(&metaprogram).expect("build.nl's mode request ran");
         let build_saw = platform.files.read(&shared_in_build).expect("build.nl's constant request ran");
-        assert_eq!(
-            build_saw, metaprogram_mode,
-            "in build.nl the shared constant follows build.nl's own mode, -mode {mode}"
-        );
+        assert_eq!(build_saw, metaprogram_mode, "in build.nl the shared constant follows build.nl's own mode, {mode}");
         runs.push((metaprogram_mode, program_saw.into_bytes()));
     }
     assert_eq!(
         runs[0].0, runs[1].0,
-        "build.nl's own `build.mode` is its run's, never the -mode of the program it builds"
+        "build.nl's own `build.mode` is its run's, never the one of the program it builds"
     );
     assert!(
         runs.iter().any(|(build_saw, program_saw)| build_saw != program_saw),

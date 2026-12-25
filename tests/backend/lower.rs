@@ -585,14 +585,14 @@ fn r121_division_traps_with_its_kind() {
     }
 }
 
-/// What one `nya run -mode <mode>` gave: its exit code and the program's standard output and standard error.
+/// What one `nya run <mode>` gave: its exit code and the program's standard output and standard error.
 struct ModeRun {
     code: u8,
     stdout: String,
     stderr: String,
 }
 
-/// Writes `source` as `BUILD_DIRECTORY/lower/<name>/main.nl` and runs it with `nya run -mode <mode> -format json`; the
+/// Writes `source` as `BUILD_DIRECTORY/lower/<name>/main.nl` and runs it with `nya run <mode> -format json`; the
 /// program's `out/`, `profile`'s traces and the crash reports of its trap among them, sits beside it under `target/`,
 /// as hello's does beside `examples/hello/main.nl`.
 fn mode_run(name: &str, source: &str, mode: &str) -> ModeRun {
@@ -600,7 +600,7 @@ fn mode_run(name: &str, source: &str, mode: &str) -> ModeRun {
     let platform = Platform { console: console.clone(), ..crate::process::platform_limited() };
     let path = format!("{BUILD_DIRECTORY}/lower/{name}/main.nl");
     platform.files.write(Path::new(&path), source.as_bytes()).expect("the program writes");
-    let arguments = ["run", path.as_str(), "-mode", mode, "-format", "json"].map(str::to_owned);
+    let arguments = ["run", path.as_str(), mode, "-format", "json"].map(str::to_owned);
     let code = cli::run(&arguments, &platform);
     let events: Vec<serde_json::Value> = String::from_utf8(console.output())
         .expect("json lines are UTF-8")
@@ -618,15 +618,14 @@ fn mode_run(name: &str, source: &str, mode: &str) -> ModeRun {
     ModeRun { code, stdout: stream("stdout"), stderr: stream("stderr") }
 }
 
-/// Writes `source` to `BUILD_DIRECTORY/lower/<name>/main.nl` and builds it with `nya build -mode <mode>
+/// Writes `source` to `BUILD_DIRECTORY/lower/<name>/main.nl` and builds it with `nya build <mode>
 /// -compiler_dump llvm -format json`: the exit code and the `text` of each `llvm` dump event, one per LLVM module.
 fn llvm_texts(name: &str, source: &str, mode: &str) -> (u8, Vec<String>) {
     let console = Arc::new(SimulatedConsole::new());
     let platform = Platform { console: console.clone(), ..crate::process::platform_limited() };
     let path = format!("{BUILD_DIRECTORY}/lower/{name}/main.nl");
     platform.files.write(Path::new(&path), source.as_bytes()).expect("the program writes");
-    let arguments =
-        ["build", path.as_str(), "-mode", mode, "-compiler_dump", "llvm", "-format", "json"].map(str::to_owned);
+    let arguments = ["build", path.as_str(), mode, "-compiler_dump", "llvm", "-format", "json"].map(str::to_owned);
     let code = cli::run(&arguments, &platform);
     let output = String::from_utf8_lossy(&console.output()).into_owned();
     let texts = output
@@ -1595,7 +1594,6 @@ fn r347_verifier_runs_after_every_lowering_in_the_compilers_debug_build() {
     let arguments = [
         "build",
         source_path.to_str().expect("a UTF-8 path"),
-        "-mode",
         "debug",
         "-compiler_trace",
         trace_path.to_str().expect("a UTF-8 path"),
@@ -2389,7 +2387,7 @@ fn r042_wasm64_web_emits_no_relaxed_simd() {
         let directory = format!("{BUILD_DIRECTORY}/lower/web_floats_{mode}");
         let path = format!("{directory}/main.nl");
         platform.files.write(Path::new(&path), WEB_FLOATS.as_bytes()).expect("the program writes");
-        let arguments = ["build", path.as_str(), "-mode", mode, "-target", "wasm64-web"].map(str::to_owned);
+        let arguments = ["build", path.as_str(), mode, "-target", "wasm64-web"].map(str::to_owned);
         assert_eq!(cli::run(&arguments, &platform), 0, "float vectors build for wasm64-web in {mode}");
         let modules = wasm_modules(&platform, Path::new(&directory));
         assert_eq!(modules.len(), 1, "one WebAssembly module under {directory} in {mode}");
@@ -3161,8 +3159,10 @@ const CHECKS_OFF_BUILD: &str = "//! build.nl
 scope build;
 
 const .{ build } := scope \"std\";
+const default := scope \"std/build/default\";
 
 const main := fn(builder: *mut build.Builder) {
+    default.line_read(builder);
     build.add_executable(builder, .{ name = \"indexing\", root = \"src/main.nl\", checks = .off });
 };
 ";
@@ -3193,7 +3193,7 @@ fn r277_the_index_check_survives_checks_off() {
     let run = project_run(
         "r277_the_index_check_survives_checks_off",
         &[("build.nl", CHECKS_OFF_BUILD), ("src/main.nl", CHECKS_OFF_MAIN)],
-        &["-mode", "release"],
+        &["release"],
     );
     assert_trap_after(&run, "inside\n", BOUNDS_TRAP);
 }
@@ -4201,8 +4201,10 @@ fn r240_checks_off_removes_clauses_but_not_a_distinct_predicate() {
             r#"scope build;
 
 const .{ build } := scope "std";
+const default := scope "std/build/default";
 
 const main := fn(builder: *mut build.Builder) {
+    default.line_read(builder);
     build.add_executable(builder, .{ name = "variable", root = "src/variable.nl", checks = .off });
     build.add_executable(builder, .{ name = "score", root = "src/score.nl", checks = .off });
     build.add_executable(builder, .{ name = "modules", root = "src/modules.nl", checks_off = .{ "src/hot" } });
@@ -4271,7 +4273,7 @@ pub const overfill := fn(amount: s32) {
         ),
     ];
     let project = project_write(&platform, "r240_checks_off", &files);
-    let (code, events) = nya(&["build", &project, "-mode", "release"]);
+    let (code, events) = nya(&["build", &project, "release"]);
     assert_eq!(code, 0, "the release build passes: {events:?}");
     let variable = project_executable_run(&platform, &project, "variable");
     assert_eq!(
@@ -4297,7 +4299,7 @@ pub const overfill := fn(amount: s32) {
         "the root's clause traps: {:?}",
         String::from_utf8_lossy(&modules.stderr)
     );
-    let (code, events) = nya(&["build", &project, "-mode", "debug"]);
+    let (code, events) = nya(&["build", &project, "debug"]);
     assert_eq!(code, 0, "the debug build passes: {events:?}");
     let variable = project_executable_run(&platform, &project, "variable");
     assert_eq!(variable.code, Some(i32::from(EXIT_TRAP)), "a debug build ignores `checks = .off`");
@@ -4330,8 +4332,10 @@ const main := fn() {
             r#"scope build;
 
 const .{ build } := scope "std";
+const default := scope "std/build/default";
 
 const main := fn(builder: *mut build.Builder) {
+    default.line_read(builder);
     build.add_executable(builder, .{ name = "parameters", root = "src/main.nl", checks = .off });
 };
 "#,
@@ -4343,7 +4347,7 @@ const main := fn(builder: *mut build.Builder) {
         ),
     ];
     let project = project_write(&platform, "r240_parameter_clauses", &files);
-    let (code, events) = nya(&["build", &project, "-mode", "release"]);
+    let (code, events) = nya(&["build", &project, "release"]);
     let mut lines: Vec<(Option<&str>, Option<u64>)> = events
         .iter()
         .filter(|event| event["event"] == "diagnostic")

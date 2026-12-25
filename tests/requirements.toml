@@ -15,6 +15,8 @@
 
 [R-001]
 tests = [
+    { test = "tests/cli/commands.rs::r001_a_path_is_written_as_one_and_the_build_program_gets_the_other_words", phase = "P1a" },
+    { test = "tests/cli/commands.rs::r001_a_retired_flag_names_what_took_its_place", phase = "P1a" },
     { test = "tests/cli/commands.rs::r001_one_executable_carries_the_p1a_commands", phase = "P1a" },
     { test = "tests/cli/commands.rs::r001_develop_corpus_writes_the_line_count_in_core_programs_that_check", phase = "P1a" },
     { test = "tests/cli/commands.rs::r001_update_takes_a_package_path_never_a_file", phase = "P5" },
@@ -912,6 +914,7 @@ tests = [
 
 [R-144]
 tests = [
+    { test = "tests/cli/commands.rs::r144_a_warning_fails_the_word_release_in_place_of_the_flag_strict", phase = "P2" },
     { test = "tests/frontend/check.rs::r144_warning_passes_check_fails_strict_and_is_silenced_only_by_its_form", phase = "P2" },
     { test = "tests/frontend/check.rs::r144_warning_never_stops_a_build_in_any_mode", phase = "P2" },
     { test = "tests/frontend/check.rs::r144_ci_runs_nya_check_strict_over_examples_and_std", phase = "P2" },
@@ -2198,4 +2201,11 @@ tests = [
     { test = "tests/lsp/projects.rs::r442_an_unknown_name_outside_any_project_is_not_looked_for_in_the_projects_below", phase = "P2" },
     { test = "tests/lsp/projects.rs::r442_the_command_line_takes_the_same_project", phase = "P2" },
     { test = "tests/lsp/projects.rs::r442_references_do_not_depend_on_what_is_open", phase = "P2" },
+]
+
+[R-440]
+tests = [
+    { test = "tests/cli/commands.rs::r440_the_default_build_program_refuses_a_word_it_does_not_know_and_names_those_it_does", phase = "P5" },
+    { test = "tests/cli/commands.rs::r440_the_words_of_the_command_table_are_those_of_the_default_build_program", phase = "P5" },
+    { test = "tests/cli/commands.rs::r440_a_word_goes_to_the_project_s_build_program_or_the_default_one", phase = "P5" },
 ]

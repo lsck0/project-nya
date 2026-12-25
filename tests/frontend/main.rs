@@ -132,6 +132,24 @@ pub fn case_write(platform: &Platform, case: &str, files: &[(&str, &[u8])]) -> P
     directory
 }
 
+/// A build program that takes any build mode as its word, `nya build <directory> coverage`.
+pub const ANY_MODE_BUILD: &[u8] = b"scope build;
+
+const .{ build, cli } := scope \"std\";
+const command_line := scope \"std/build/command_line\";
+
+const Words := struct {
+    #cli.Positional
+    mode: build.Mode = .debug;
+};
+
+const main := fn(builder: *mut build.Builder) {
+    build.settings(builder, .{ mode = .some(command_line.parse(builder, Words).mode) });
+    build.add_executable(builder, .{ name = \"main\", root = \"src/main.nl\" });
+    build.grant_all(builder);
+};
+";
+
 /// A path as the UTF-8 word a command line takes.
 pub fn word(path: &Path) -> &str {
     path.to_str().expect("a case path is UTF-8")

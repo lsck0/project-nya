@@ -1,4 +1,4 @@
-//! `crates/backend/src/hot.rs`, R-016: one edit under `nya watch -mode dev` on the real platform, saved once the
+//! `crates/backend/src/hot.rs`, R-016: one edit under `nya watch dev` on the real platform, saved once the
 //! program has called every function it calls, against a baseline session started from the edited source. Both start
 //! alike, compiling on first call what runs, R-014, all of it before the program prints `started`, so the edited
 //! session's spans that begin before its revision's hand-off, less the baseline's, are what the edit re-executed; the
@@ -159,7 +159,7 @@ fn files_remove(files: &dyn FileSystem, directory: &Path) {
     }
 }
 
-/// `nya watch -mode dev` over `source` under `SESSIONS_DIRECTORY/<name>`; with `edited`, a second job saves it over
+/// `nya watch dev` over `source` under `SESSIONS_DIRECTORY/<name>`; with `edited`, a second job saves it over
 /// the source once the program printed `started`. The session ends when the program does, `nya watch` exiting with
 /// the program's own code, R-337, so 0 once `main` returns.
 fn session_run(name: &str, source: &str, edited: Option<String>) -> SessionEnd {
@@ -173,7 +173,6 @@ fn session_run(name: &str, source: &str, edited: Option<String>) -> SessionEnd {
     let arguments = vec![
         "watch".to_owned(),
         source_path.display().to_string(),
-        "-mode".to_owned(),
         "dev".to_owned(),
         "-format".to_owned(),
         "json".to_owned(),

@@ -141,7 +141,7 @@ fn data_symbols(name: &str) -> Vec<String> {
 fn two_files_run(name: &str, main: &str, other: &str, mode: &str) -> ProgramRun {
     let path = Path::new(PROGRAM_DIRECTORY).join(name).join("other.nl");
     Platform::real().files.write(&path, other.as_bytes()).expect("the second file writes");
-    source_run_with(name, main.as_bytes(), &["-mode", mode])
+    source_run_with(name, main.as_bytes(), &[mode])
 }
 
 /// `release` copies the small functions of the other file, whose blocks of data, one behind another, have indices that
