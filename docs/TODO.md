@@ -574,6 +574,9 @@ Lowering, code generation and linking:
   test, and R-057's text with its Decisions entry.
 - An import that clang refuses and whose symbol no other import shares is silent in `nya check`.
 - `shared_import_read` and `c_signature_lower` allocate for each import that shares its symbol, R-378.
+- `shader_generate` writes the readable text of every shader, which only tests read: `rspirv`'s `disassemble` takes
+  1,010,068,405 of the 1,452,333,780 instructions of the `shader` row. The module it is made from allocates a `Vec` for
+  each instruction, R-378.
 - The `tag` trap of R-329 for a closed enum that comes from C, P6: a result and a field are read by
   `FunctionBuilder::load_validated` over the ranges of `EnumSignature`. Left: an enum read out of a
   union and an array of `b8`, both refused as not supported; and a `b8` or a closed enum behind a plain pointer, which

@@ -1,4 +1,4 @@
-//! Seeds, the generator, the simulated platform's faults and the seed picking of `crates/harness/src/sim.rs`.
+//! Seeds, their draws, the simulated platform's faults and the seed picking of `crates/harness/src/sim.rs`.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -9,7 +9,7 @@ use harness::sim::{
     Clock, Console, DIRECTORY_DEPTH_MAX, Faults, FileSystem, GATE_INPUT_FACTOR, GATE_SEED_FACTOR, Platform,
     ProcessCommand, Random, RealEnvironment, RealFileSystem, SIMULATED_CURRENT_DIRECTORY, Seed, SeededTest,
     SimulatedConsole, SimulatedEnvironment, SimulatedFileSystem, ci_budget, ci_full, ci_gate, directory_copy,
-    directory_files, files_remove, seeded_run, seeded_run_parallel, seeds_pick, splitmix64_next, wall_time_clause_runs,
+    directory_files, draw_hash, files_remove, seeded_run, seeded_run_parallel, seeds_pick, wall_time_clause_runs,
 };
 use harness::trace::{SessionOptions, session_begin};
 
@@ -41,23 +41,67 @@ fn fault_reads(seed: Seed, faults: Faults) -> (Vec<ReadOutcome>, u64) {
     (outcomes, files.clock().now_ns())
 }
 
+/// The published outputs of splitmix64 from the state 1234567, by Vigna's `splitmix64.c`.
 #[test]
-fn random_xoshiro256_star_star_matches_reference_vectors() {
-    let mut random = Random::from_state([1, 2, 3, 4]);
-    let outputs: Vec<u64> = (0..4).map(|_| random.next_u64()).collect();
-    assert_eq!(outputs, [11_520, 0, 1_509_978_240, 1_215_971_899_390_074_240]);
+fn draw_hash_of_step_0_matches_the_reference_vectors_of_splitmix64() {
+    let expected = [
+        6_457_827_717_110_365_317,
+        3_203_168_211_198_807_973,
+        9_817_491_932_198_370_423,
+        4_593_380_528_125_082_431,
+        16_408_922_859_458_223_821,
+    ];
+    assert_eq!([0, 1, 2, 3, 4].map(|draw| draw_hash(Seed(1_234_567), 0, draw)), expected);
+}
+
+/// Computed apart from this code, in Python over whole integers, from the definition: the output function of splitmix64
+/// over the seed, xored with the mixed step, plus the draw's share.
+#[test]
+fn draw_hash_of_later_steps_matches_reference_vectors() {
+    let expected = [0x4aec_0230_0ed3_0946, 0x9fc2_96a2_996d_8d93, 0xe91f_7c92_ad60_b297];
+    assert_eq!([0, 1, 2].map(|draw| draw_hash(Seed(1_234_567), 1, draw)), expected);
+    assert_eq!(draw_hash(Seed(0), 2, 0), 0x46b7_3e79_f0c3_7c00);
+    assert_eq!(draw_hash(Seed(u64::MAX), u64::MAX, u64::MAX), 0xe67d_5604_028e_83b9);
 }
 
 #[test]
-fn random_from_seed_seeds_through_splitmix64() {
-    let mut state = 0;
-    let words = [0; 4].map(|_| splitmix64_next(&mut state));
-    assert_eq!(words[0], 0xe220_a839_7b1d_cdaf, "splitmix64's first output from 0");
-    let mut expected = Random::from_state(words);
-    let mut from_seed = Random::from_seed(Seed(0));
-    for _ in 0..16 {
-        assert_eq!(from_seed.next_u64(), expected.next_u64());
+fn random_draws_the_hash_of_its_seed_step_and_draw() {
+    let mut random = Random::from_seed(Seed(9));
+    for step in 0..4 {
+        for draw in 0..8 {
+            assert_eq!(random.next_u64(), draw_hash(Seed(9), step, draw), "step {step}, draw {draw}");
+        }
+        random.step_next();
     }
+}
+
+/// What a stateful generator cannot give: a step that draws more leaves the steps after it as they were.
+#[test]
+fn random_draw_added_to_a_step_leaves_the_next_step_as_it_was() {
+    let next_step = |draws_before: usize| {
+        let mut random = Random::from_seed(Seed(4));
+        for _ in 0..draws_before {
+            random.next_u64();
+        }
+        random.step_next();
+        [random.next_u64(), random.next_u64()]
+    };
+    assert_eq!(next_step(3), next_step(5));
+}
+
+/// Neighbouring seeds, steps and draws, as every test uses them, share no draw.
+#[test]
+fn draw_hash_of_neighbours_differs() {
+    let mut draws = Vec::new();
+    for seed in 0..32 {
+        for step in 0..32 {
+            draws.extend((0..32).map(|draw| draw_hash(Seed(seed), step, draw)));
+        }
+    }
+    let count = draws.len();
+    draws.sort_unstable();
+    draws.dedup();
+    assert_eq!(draws.len(), count);
 }
 
 #[test]

@@ -11,8 +11,8 @@ use std::sync::{Arc, LazyLock};
 
 use backend::bind::header_bind;
 use backend::codegen_llvm::{CodegenOptions, SharingWalk, modules_generate};
-use backend::codegen_spirv::{Form, shaders_generate};
-use backend::ir::{Module, module_verify};
+use backend::codegen_spirv::{Form, Shader, shaders_generate};
+use backend::ir::{IrFunction, Module, module_verify};
 use backend::link::{Libraries, executable_link};
 use backend::lower;
 use cli::LanguageServer;
@@ -457,11 +457,45 @@ pub fn mutate() {
 
 // ------------------------------------------------------------------------------------------------------------ codegen
 
+/// A corpus that holds the IR instructions asked for and not those its seed happens to give.
+struct IrCorpus {
+    seed: Seed,
+    rows: usize,
+    unit_size_max: u32,
+}
+
+impl IrCorpus {
+    /// Draws units until `rows` is full. A unit past the rows left is dropped and halves the size of the next, so the
+    /// smallest units fill what the large ones leave.
+    fn units_draw<Unit, Draw, Functions>(&self, mut unit_draw: Draw, unit_functions: Functions) -> Vec<Unit>
+    where
+        Draw: FnMut(&mut Random, usize, u32) -> Unit,
+        Functions: Fn(&Unit) -> &[IrFunction],
+    {
+        let mut random = Random::from_seed(self.seed);
+        let mut units = Vec::new();
+        let mut rows_left = self.rows;
+        let mut unit_size = self.unit_size_max;
+        while unit_size > 0 {
+            let unit = unit_draw(&mut random, units.len(), unit_size);
+            random.step_next();
+            let unit_rows: usize = unit_functions(&unit).iter().map(|function| function.instructions.len()).sum();
+            if unit_rows > rows_left {
+                unit_size /= 2;
+                continue;
+            }
+            rows_left -= unit_rows;
+            units.push(unit);
+        }
+        units
+    }
+}
+
 const CODEGEN_SEED: Seed = Seed(0x636f_6465);
-const CODEGEN_MODULES: u64 = 8;
-const CODEGEN_MODULE_FUNCTIONS: u64 = 16;
+const CODEGEN_ROWS: usize = 5_472;
+const CODEGEN_MODULE_FUNCTIONS: u32 = 16;
 /// Hello's two functions and the generated modules'.
-const CODEGEN_FUNCTION_COUNT: u64 = 2 + CODEGEN_MODULES * CODEGEN_MODULE_FUNCTIONS;
+const CODEGEN_FUNCTION_COUNT: u64 = 2 + 126;
 const CODEGEN_OBJECT_DIRECTORY: &str = "/bench/out/objects";
 const CODEGEN_EXECUTABLE_PATH: &str = "/bench/out/bin/main";
 
@@ -469,11 +503,10 @@ const CODEGEN_EXECUTABLE_PATH: &str = "/bench/out/bin/main";
 /// platform, whose `Processes` refuses `cc`, so the count holds the objects written and never a linker's run. The
 /// input is IR built without the frontend, so the count measures codegen alone.
 pub fn codegen() {
-    let mut random = Random::from_seed(CODEGEN_SEED);
     let mut modules = vec![Arc::new(hello_module())];
-    for index in 0..CODEGEN_MODULES {
-        modules.push(Arc::new(module_random(&mut random, &format!("generated{index}"), CODEGEN_MODULE_FUNCTIONS)));
-    }
+    modules.extend(codegen_modules(CODEGEN_ROWS).into_iter().map(Arc::new));
+    let functions: usize = modules.iter().map(|module| module.functions.len()).sum();
+    assert_eq!(functions as u64, CODEGEN_FUNCTION_COUNT, "the functions the bench counts");
     let options = CodegenOptions::host();
     let platform = Platform::simulated(CODEGEN_SEED, Faults::NONE);
     let executor = ThreadExecutor::new(1);
@@ -491,25 +524,32 @@ pub fn codegen() {
     black_box(linked.is_err());
 }
 
-const CODEGEN_SHARING_MODULES: u64 = 32;
-const CODEGEN_SHARING_FUNCTION_COUNT: u64 = CODEGEN_SHARING_MODULES * CODEGEN_MODULE_FUNCTIONS;
+/// Generated modules of `rows` instructions together.
+fn codegen_modules(rows: usize) -> Vec<Module> {
+    IrCorpus { seed: CODEGEN_SEED, rows, unit_size_max: CODEGEN_MODULE_FUNCTIONS }.units_draw(
+        |random, index, functions| module_random(random, &format!("generated{index}"), u64::from(functions)),
+        |module| &module.functions,
+    )
+}
 
-/// `count` generated modules, each split into two files whose halves call each other.
-fn codegen_halves(count: u64) -> Vec<Arc<Module>> {
-    let mut random = Random::from_seed(CODEGEN_SEED);
-    let mut files = Vec::new();
-    for index in 0..count {
-        let module = module_random(&mut random, &format!("generated{index}"), CODEGEN_MODULE_FUNCTIONS);
-        files.extend(module_halves(&module));
-    }
-    files
+const CODEGEN_SHARING_ROWS: usize = 21_567;
+const CODEGEN_SHARING_FUNCTION_COUNT: u64 = 497;
+/// The modules `codegen_sharing` generates as `release` does beside the walk.
+const CODEGEN_RELEASE_MODULES: usize = 2;
+
+/// Each module split into two files whose halves call each other.
+fn codegen_halves(modules: &[Module]) -> Vec<Arc<Module>> {
+    modules.iter().flat_map(module_halves).collect()
 }
 
 /// Builds and verifies the files outside the count, leaving the walk that finds what they share in `release`, without
 /// LLVM, whose `-O2` would hide it.
 fn codegen_sharing_prepare() -> Measured {
     let options = CodegenOptions::release();
-    let walk = SharingWalk::new(codegen_halves(CODEGEN_SHARING_MODULES), &options).expect("the generated IR verifies");
+    let files = codegen_halves(&codegen_modules(CODEGEN_SHARING_ROWS));
+    let functions: usize = files.iter().map(|file| file.functions.len()).sum();
+    assert_eq!(functions as u64, CODEGEN_SHARING_FUNCTION_COUNT, "the functions the bench counts");
+    let walk = SharingWalk::new(files, &options).expect("the generated IR verifies");
     Box::new(move || {
         let copies = walk.copies(&ThreadExecutor::new(1), &options);
         assert!(black_box(copies).is_ok_and(|copies| copies > 0), "the files share functions");
@@ -520,24 +560,32 @@ fn codegen_sharing_prepare() -> Measured {
 /// The walk, then two of the modules generated as `release` does.
 pub fn codegen_sharing() {
     drop(codegen_sharing_prepare()());
-    let objects = modules_generate(&ThreadExecutor::new(1), codegen_halves(2), &CodegenOptions::release());
+    let files = codegen_halves(&codegen_modules(CODEGEN_SHARING_ROWS)[..CODEGEN_RELEASE_MODULES]);
+    let objects = modules_generate(&ThreadExecutor::new(1), files, &CodegenOptions::release());
     assert!(black_box(objects).iter().all(Result::is_ok), "the generated modules generate");
 }
 
 // ------------------------------------------------------------------------------------------------------------- shader
 
 const SHADER_SEED: Seed = Seed(0x7368_6164);
-const SHADER_COUNT: u64 = 16;
+const SHADER_ROWS: usize = 109_420;
+const SHADER_COUNT: u64 = 28;
+
+/// Generated compute entries of `SHADER_ROWS` instructions together, every second one with traps.
+fn shaders_random() -> Vec<Shader> {
+    IrCorpus { seed: SHADER_SEED, rows: SHADER_ROWS, unit_size_max: DEPTH_MAX }.units_draw(
+        |random, index, depth| shader_random(random, "generated", index % 2 == 1, depth),
+        |shader| &shader.module.functions,
+    )
+}
 
 /// The two shaders of `examples/image/image.nl` and a seeded corpus of generated compute entries, half of them with
 /// traps, through `shaders_generate`. The input is IR built without the frontend, so the count measures the SPIR-V
 /// back end and the generator alone.
 pub fn shader() {
-    let mut random = Random::from_seed(SHADER_SEED);
     let mut shaders = vec![Arc::new(image_vertex()), Arc::new(image_fragment())];
-    for index in 0..SHADER_COUNT {
-        shaders.push(Arc::new(shader_random(&mut random, "generated", index % 2 == 1, DEPTH_MAX)));
-    }
+    shaders.extend(shaders_random().into_iter().map(Arc::new));
+    assert_eq!(shaders.len() as u64, 2 + SHADER_COUNT, "the shaders the bench counts");
     for result in shaders_generate(&ThreadExecutor::new(1), black_box(shaders), Form::Combined) {
         black_box(result.unwrap_or_else(|error| panic!("the shader input compiles: {error}")));
     }

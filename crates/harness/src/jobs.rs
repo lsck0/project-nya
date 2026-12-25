@@ -571,7 +571,9 @@ impl Executor for SimulatedExecutor {
     fn run(&self, root: Job) {
         run_local(root, |count| {
             self.clock.advance(SIMULATED_JOB_NS);
-            lock(&self.random).below(count as u64) as usize
+            let mut random = lock(&self.random);
+            random.step_next();
+            random.below(count as u64) as usize
         });
     }
 

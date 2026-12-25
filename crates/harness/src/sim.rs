@@ -45,50 +45,62 @@ impl Seed {
     /// The seed of one independent stream of this run, so that the file system's faults and the entropy draw from
     /// different sequences of one seed.
     pub fn stream(self, stream: u64) -> Seed {
-        let mut state = self.0 ^ stream.wrapping_mul(SPLITMIX64_INCREMENT);
-        Seed(splitmix64_next(&mut state))
+        Seed(bits_mix((self.0 ^ stream.wrapping_mul(COUNTER_SPREAD)).wrapping_add(COUNTER_SPREAD)))
     }
 }
 
-const SPLITMIX64_INCREMENT: u64 = 0x9e37_79b9_7f4a_7c15;
+/// 2^64 over the golden ratio, odd: a counter times it sets every bit apart, the increment of splitmix64.
+const COUNTER_SPREAD: u64 = 0x9e37_79b9_7f4a_7c15;
 
-/// One step of splitmix64, the generator that seeds xoshiro256** from a single `u64`.
-pub fn splitmix64_next(state: &mut u64) -> u64 {
-    *state = state.wrapping_add(SPLITMIX64_INCREMENT);
-    let mut mixed = *state;
-    mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    mixed ^ (mixed >> 31)
+/// The output function of splitmix64, a bijection that turns neighbouring numbers into unrelated ones.
+const fn bits_mix(bits: u64) -> u64 {
+    let bits = (bits ^ (bits >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    let bits = (bits ^ (bits >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    bits ^ (bits >> 31)
 }
 
-/// xoshiro256**, seeded through splitmix64.
+const fn step_key(seed: Seed, step: u64) -> u64 {
+    seed.0 ^ bits_mix(step.wrapping_mul(COUNTER_SPREAD))
+}
+
+const fn key_draw_hash(key: u64, draw: u64) -> u64 {
+    bits_mix(key.wrapping_add(draw.wrapping_add(1).wrapping_mul(COUNTER_SPREAD)))
+}
+
+/// Draw `draw` of step `step` under `seed`: every random number of a run is one of these, so a draw added at the end of
+/// a step leaves the draws of every other step as they were. The draws of step 0 are the outputs of splitmix64 from the
+/// state `seed`, whose reference vectors hold it.
+pub const fn draw_hash(seed: Seed, step: u64, draw: u64) -> u64 {
+    key_draw_hash(step_key(seed, step), draw)
+}
+
+/// Where a run stands in the draws of its seed: `draw_hash` of the seed, the step and the count of draws in it. Nothing
+/// a draw returned is carried into the next one. `key` is `step_key` of the seed and the step.
 #[derive(Clone, Debug)]
 pub struct Random {
-    state: [u64; 4],
+    seed: Seed,
+    step: u64,
+    key: u64,
+    draws: u64,
 }
 
 impl Random {
-    pub fn from_seed(seed: Seed) -> Self {
-        let mut splitmix = seed.0;
-        Self::from_state(std::array::from_fn(|_| splitmix64_next(&mut splitmix)))
+    /// The first draw of step 0.
+    pub const fn from_seed(seed: Seed) -> Self {
+        Self { seed, step: 0, key: step_key(seed, 0), draws: 0 }
     }
 
-    /// The generator at a raw state, for the reference vectors; the state is not all zero.
-    pub fn from_state(state: [u64; 4]) -> Self {
-        assert!(state != [0; 4], "xoshiro256** has no all-zero state");
-        Self { state }
+    /// Goes to the first draw of the next step: a read, a scheduled job, a mutated input.
+    pub fn step_next(&mut self) {
+        self.step += 1;
+        self.key = step_key(self.seed, self.step);
+        self.draws = 0;
     }
 
     pub fn next_u64(&mut self) -> u64 {
-        let result = self.state[1].wrapping_mul(5).rotate_left(7).wrapping_mul(9);
-        let shifted = self.state[1] << 17;
-        self.state[2] ^= self.state[0];
-        self.state[3] ^= self.state[1];
-        self.state[1] ^= self.state[2];
-        self.state[0] ^= self.state[3];
-        self.state[2] ^= shifted;
-        self.state[3] = self.state[3].rotate_left(45);
-        result
+        let draw = key_draw_hash(self.key, self.draws);
+        self.draws += 1;
+        draw
     }
 
     /// A draw in `0..bound`, without modulo bias; `bound` is at least 1.
@@ -1258,8 +1270,9 @@ impl FileSystem for SimulatedFileSystem {
         if !crate::trace::session_is_active() {
             return state.files.get(&state.path_follow(path)?).cloned().ok_or_else(|| error_not_found(path));
         }
-        // Each fault draws at every rate, 0 too, so the rates leave the sequence of draws as it is.
+        // Each fault draws at every rate, 0 too, so the rates leave the later draws of the read as they are.
         let faults = self.faults;
+        state.random.step_next();
         if state.random.happens(faults.file_missing_per_mille) {
             return Err(error_not_found(path));
         }
@@ -1528,6 +1541,7 @@ impl SimulatedConsole {
 impl Console for SimulatedConsole {
     fn output_write(&self, bytes: &[u8]) {
         let mut state = lock(&self.state);
+        state.random.step_next();
         if state.random.happens(self.output_error_per_mille) {
             state.output_error.get_or_insert_with(|| io::Error::from_raw_os_error(OUTPUT_ERROR_CODE).to_string());
             return;
@@ -1621,6 +1635,7 @@ impl SimulatedEntropy {
 impl Entropy for SimulatedEntropy {
     fn fill(&self, bytes: &mut [u8]) {
         let mut random = lock(&self.random);
+        random.step_next();
         for chunk in bytes.chunks_mut(8) {
             let draw = random.next_u64().to_le_bytes();
             chunk.copy_from_slice(&draw[..chunk.len()]);
@@ -2175,32 +2190,6 @@ mod tests {
         assert_eq!(short.to_string(), "/b.nl: short read, 4 of 9 bytes");
         assert_eq!(files.read(Path::new("/c.nl")).expect("another path reads"), b"scope x;\n");
         assert!(files.exists(Path::new("/a.nl")), "a failing path still exists");
-    }
-
-    #[test]
-    fn splitmix64_matches_reference_vectors() {
-        let mut state = 1_234_567;
-        let outputs: Vec<u64> = (0..5).map(|_| splitmix64_next(&mut state)).collect();
-        assert_eq!(
-            outputs,
-            [
-                6_457_827_717_110_365_317,
-                3_203_168_211_198_807_973,
-                9_817_491_932_198_370_423,
-                4_593_380_528_125_082_431,
-                16_408_922_859_458_223_821
-            ]
-        );
-    }
-
-    #[test]
-    fn xoshiro256_star_star_matches_reference_vectors() {
-        let mut random = Random::from_state([1, 2, 3, 4]);
-        let outputs: Vec<u64> = (0..6).map(|_| random.next_u64()).collect();
-        assert_eq!(
-            outputs,
-            [11_520, 0, 1_509_978_240, 1_215_971_899_390_074_240, 1_216_172_134_540_287_360, 607_988_272_756_665_600]
-        );
     }
 
     #[test]

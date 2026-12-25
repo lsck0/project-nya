@@ -1034,6 +1034,6 @@ fn the_reducer_shrinks_a_generated_program_to_the_smallest_with_a_loop() {
     let text = String::from_utf8_lossy(&reduction.program).into_owned();
     assert!(has_loop(&reduction.program), "{text}");
     assert!(reduction.program.len() < program.source.len(), "{text} is smaller");
-    let pinned = "scope generated_1;\n\nconst Reading2 := struct {\n    sensor_3: u8;\n};\n\nconst Reading4 := struct {\n    sensor_5: u8;\n};\n\nconst main := fn() {\n    loop limit iterations 1 {\n        switch b8.(false) {\n            case true {\n                break;\n            }\n            case false {}\n        }\n    }\n};\n";
+    let pinned = "scope generated_1;\n\nconst Reading2 := struct {\n    sensor_3: u8;\n};\n\nconst main := fn() {\n    let total_5: u8 = 0;\n    loop limit iterations 1 {\n        switch b8.(false) {\n            case true {\n                break;\n            }\n            case false {}\n        }\n    }\n};\n\nconst compute_4 := fn() {};\n\n@c_import const write: fn(descriptor: s32, bytes: *u8, count: u64) -> s64;\n";
     assert_eq!(text, pinned);
 }

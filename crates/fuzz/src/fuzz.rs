@@ -191,6 +191,7 @@ impl<'corpus> Mutator<'corpus> {
     /// Makes the next input in `self.input`: a corpus entry, mutated.
     fn input_next(&mut self) {
         self.input.clear();
+        self.random.step_next();
         if let Some(entry) = self.entry_draw() {
             let length = entry.len().min(INPUT_BYTES_MAX);
             self.input.extend_from_slice(&entry[..length]);

@@ -46,7 +46,7 @@ impl GenerateOptions {
 
 // ------------------------------------------------------------------------------------------------------------ choices
 
-/// Where choices come from: a seeded generator, or a recorded sequence replayed.
+/// Where choices come from: seeded draws, or a recorded sequence replayed.
 enum ChoiceSource<'replay> {
     Drawn(Random),
     Replayed(&'replay [u32]),
@@ -2463,7 +2463,7 @@ const CORPUS_ROOT_LINES: u64 = 5;
 /// The lines a unit adds to the root file, its import and the call of its `main`.
 const CORPUS_UNIT_ROOT_LINES: u64 = 2;
 /// The programs drawn at one size for the first unit.
-const CORPUS_CORE_DRAWS: u32 = 32;
+const CORPUS_CORE_DRAWS: u32 = 64;
 
 fn options_halve(options: &mut GenerateOptions) {
     options.functions_max /= 2;
@@ -2513,6 +2513,7 @@ impl Corpus {
     /// The next unit, `None` once none fits. The first is `unit_core`'s where that finds one. A program past the
     /// lines left halves the bounds of the next, and one that is `main` alone and still does not fit ends the units.
     fn unit_next(&mut self) -> Option<CorpusFile> {
+        self.seeds.step_next();
         if self.units == 0
             && let Some(unit) = self.unit_core()
         {

@@ -331,7 +331,7 @@ sources = [
 ]
 bench = "compile_frontend::codegen"
 gate = "compile_frontend::codegen"
-instructions = 183924500
+instructions = 186814488
 fuzz = "codegen"
 tests = { unit = "crates/backend/src/codegen_llvm.rs", property = "tests/backend/codegen_llvm.rs::codegen_random_ir_never_panics", simulation = "tests/simulation/main.rs::codegen_schedules" }
 probes = ["codegen", "link", "objects_write"]
@@ -352,7 +352,7 @@ dump = "codegen"
 sources = ["crates/backend/src/codegen_llvm/sharing.rs"]
 bench = "compile_frontend::codegen_sharing"
 gate = "compile_frontend::codegen_sharing"
-instructions = 1895006
+instructions = 1855829
 fuzz = "codegen"
 tests = { unit = "crates/backend/src/codegen_llvm/sharing.rs", property = "tests/backend/codegen_llvm.rs::codegen_random_ir_never_panics", simulation = "tests/simulation/main.rs::codegen_schedules" }
 probes = ["codegen.share"]
@@ -400,7 +400,7 @@ speedup_8 = 0
 
 [bench.shader]
 bench = "compile_frontend::shader"
-instructions = 1317187797
+instructions = 1461297496
 # Types in wide, deep layers, beside the `names` row, whose input holds one cycle.
 [bench.names_layers]
 bench = "compile_frontend::names_layers"

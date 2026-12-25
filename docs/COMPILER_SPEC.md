@@ -2172,6 +2172,13 @@ only in `sim.rs`.
 | terminal         | `Console`                | stdout, stderr              | captured buffers compared by the test         |
 | entropy          | `Entropy`                | `getrandom` of the OS       | drawn from the seed                           |
 
+Every random number is `draw_hash(seed, step, draw)` of `sim.rs`: the output function of splitmix64 over the seed, xored
+with the mixed step, plus the draw's share of a fixed odd constant, so step 0 gives splitmix64's own outputs and its
+published vectors hold the hash. A step is one read, one scheduled job, one mutated input, and draws count from 0 in
+each, so a draw added at the end of a step leaves every other step's draws, and the seeds that failed before, as they
+were. `Random` carries the seed, the step and the count of draws and nothing a draw returned. Each source draws from a
+stream of its own, `Seed::stream`.
+
 Faults are injected at probe points: every query entry and exit, every file read, every job start.
 
 | fault                 | injected as                     | expected outcome                                |

@@ -13,7 +13,7 @@ use frontend::diagnostic::{Code, Diagnostic, FileId, Severity, Span};
 use frontend::expand::{Expanded, Use};
 use frontend::loader::Loaded;
 use frontend::syntax::{self, NodeIndex, NodeKind, SyntaxTree, TokenIndex, TokenKind};
-use harness::sim::splitmix64_next;
+use harness::sim::{Seed, draw_hash};
 
 use crate::targets::{CHECK_PATH, input_load};
 
@@ -253,10 +253,9 @@ impl Evaluator<'_> {
         if self.calls.len() == CALLS_MAX {
             return Err(Stop::Enough);
         }
-        let mut state = self.seed ^ (self.calls.len() as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        let call = self.calls.len() as u64;
         self.calls.push(format!("{name}{arguments:?}"));
-        let mut draw = || Value::Integer((splitmix64_next(&mut state) % 5) as i64);
-        let [first, second] = [draw(), draw()];
+        let [first, second] = [0, 1].map(|draw| Value::Integer((draw_hash(Seed(self.seed), call, draw) % 5) as i64));
         let option = |value: Value| if value == Value::Integer(0) { Value::None } else { Value::Some(Box::new(value)) };
         Ok(match name.as_bytes().first() {
             Some(b'b') => Value::Boolean(first < Value::Integer(3)),
@@ -960,8 +959,9 @@ pub(crate) fn expand_loaded_compare(loaded: &Loaded, source: &[u8]) -> Result<Ex
     Ok(ExpandCounts { uses, runs, else_ends, forms, unread })
 }
 
-/// How often `expand_compare` runs each body.
-const RUNS: u64 = 8;
+/// How often `expand_compare` runs each body, once for each seed from 0: `expand_marks_an_else_that_goes_on` needs an
+/// answer of chance 1/5 and one of 2/5 in one run, which seed 18 gives first.
+const RUNS: u64 = 24;
 
 /// What `expand_compare` covered: the uses it expanded, the runs it compared, the leading words of the forms those ran,
 /// how many of them ended behind an `else` that a path may not leave through, and what ended a body the evaluator does
