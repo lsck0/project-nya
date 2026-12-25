@@ -773,6 +773,9 @@ refactor's wave 5 ends.
 - From the last review of the crash fixes, `.git/findings-2026-12-25/review-crash-stack-6.md`: before P6 lets a tuple of
   types be a constant's value, the circle `const X := (Node, u8);` with `const Node := struct { v: u8; next: X; };` has
   to be N0041 again. Now it is "not supported yet", and no test holds it.
+- `r081_nya_check_equals_the_replayed_session_for_every_seed` never ends, on 781596a97 too, so `ci full` stands still
+  there: the client's `settle`, `tests/simulation/session.rs`, waits until every open document is published again after
+  an edit, and the server is idle with some of them not sent. To find: whether it leaves out those that did not change.
 - The row of the driver bench stands 7 instructions below its bound: 51,331 of 51,338, the budget of 46,671 and a tenth.
   The next step that touches parsing the command fails it, so it wants a look first.
 - `examples/hello_engine` does not compile yet, since `engine/` waits for later phases.
