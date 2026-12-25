@@ -9843,6 +9843,21 @@ Requirement ids point to where the rule lives now.
   hot loop asserts in release, and code shaped for a prover at the cost of speed. What the compiler generates for a
   user's program keeps its checks, R-121.
 
+- 2026-12-25, a finished compiler first, decided by the designer, by voice: "you're gonna focus on the speed and safety
+  of the compiler. Because of course, like crashes like that are unacceptable and they need to be fixed. This is what
+  fuzzing is for" and "I generally do not care about anything right now apart from getting a compiler done and ready".
+  The agent decides what is open; the designer reviews the finished compiler. A crash of the compiler is fixed before
+  any other work. Decided by the agent under it, in the principles of R-015, R-337 and R-378:
+  - The opcode table gains rows for a scalar constant and for an address, before the columns of the whole program's IR
+    are laid out, so those are sized once. Rejected: adding them later, which would lay the columns out twice.
+  - The language server may publish an open file's own errors first and those that need the whole program after them,
+    both for one version. Rejected: one publish that waits for the whole program, which breaks the 50 ms of R-312.
+  - A panic unwinds, so the language server ends one check and answers the next request, and the crash file is written.
+    Rejected: `panic = "abort"`, which ends the server with the editor's session.
+  - Recursion stays where its depth is bounded and a test holds the bound; a depth the input decides is a loop over a
+    stack of its own. Rejected: no recursion at all, which costs readability where nothing can overflow.
+  - `cc` is found through `PATH` until P8 brings our own linking. Rejected: a pinned path, which no other machine has.
+
 - 2026-12-25, the documents follow the skills, decided by the designer, by voice: "update all documentations, agent
   files, and whatnot. To make it follow the instructions in the skills more." and "focus on fixing all mismatches to the
   skills." File system structure, How a module moves, Decisions; LANGUAGE_SPEC, Principles, What success looks like,
