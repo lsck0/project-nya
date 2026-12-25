@@ -16,8 +16,8 @@ What stands on `master`:
   the first `nya lsp`, and the Neovim plugin. `nya build` and `nya run` link the shipped archives of SDL and raylib on
   `x86_64` Linux.
 - The checker, the lowering and code generation for the core, templates, generics in instances, shapes, tags, `Result`,
-  `!` and `?`, nested patterns, enums, tuples, vectors, constants and the vertex and fragment entries of a shader. What
-  is missing reports `not supported yet: P<n>` or stands under Open work.
+  `!` and `?`, nested patterns, enums, tuples, vectors, constants, the vertex and fragment entries of a shader and
+  `gpu.spirv`. What is missing reports `not supported yet: P<n>` or stands under Open work.
 - `lib/` with `std/`, `engine/` and `bindings/`. Only `core.nl`, `io.nl` and `meta.nl` are the trunk's own; most of the
   other files have never been checked whole or run.
 
@@ -58,17 +58,16 @@ is used yet.
 2. The crashes: `wip/fix-crashes`, then `04bca04b7` alone from `wip/fix-stack`, a chain of 7,000 operands that ends the
    compiler, never compiled.
 3. The two parts of `wip/fix-calls` that touch no overload choice, A11 and A22 of the audit.
-4. `wip/triangle-frontend-enums`, then the last three commits of `wip/prelude-by-need`.
-5. `wip/project-root`, then `wip/rename` on top of it, then `wip/build-words`, then `wip/sdl-scope`.
-6. `wip/resolver`, then the rest of `wip/fix-calls` written anew over it.
-7. The refactor's branches: `refactor/foundation`, which holds the commits of `refactor/harness-log` and
+4. `wip/project-root`, then `wip/rename` on top of it, then `wip/build-words`, then `wip/sdl-scope`.
+5. `wip/resolver`, then the rest of `wip/fix-calls` written anew over it.
+6. The refactor's branches: `refactor/foundation`, which holds the commits of `refactor/harness-log` and
    `refactor/gates` and takes their place, and `refactor/memory`, then `batch_run`, then `refactor/net`, the `-local`
    lanes and `refactor/llvm-arena-trial`. The waves below are the order, but the threads of wave 2 do not wait for
    `memory.rs`, since their state needs no scratch before wave 4.
-8. The refactor's next waves, its lane of the type checker once every branch that touches the checker has landed.
-9. The report of the speedup to the designer, measured on a quiet machine, allocations and threads apart.
-10. The trial of TPDE for `debug` on Linux, R-294.
-11. The rest of Open work, then the next unticked item of the phase. Library work stays parked.
+7. The refactor's next waves, its lane of the type checker once every branch that touches the checker has landed.
+8. The report of the speedup to the designer, measured on a quiet machine, allocations and threads apart.
+9. The trial of TPDE for `debug` on Linux, R-294.
+10. The rest of Open work, then the next unticked item of the phase. Library work stays parked.
 
 ### Open branches
 
@@ -87,8 +86,6 @@ Only open compiler work stays a branch. Hashes and counts were read on 2026-12-2
 | `wip/crashes`                 | 450a51a71 |     7 | being written    | the crashes of the audit, begun                 |
 | `wip/fix-stack`               | 04bca04b7 |     2 | two parts        | below                                           |
 | `wip/fix-calls`               | 20b0c8f6a |     1 | to write anew    | below                                           |
-| `wip/triangle-frontend-enums` | 04a618d11 |     7 | reviewed         | the suites, after `land/next`                   |
-| `wip/prelude-by-need`         | 618b66e13 |     5 | reviewed         | over the budgets of `check` and `editor`        |
 | `wip/project-root`            | b5c221ffe |     9 | review again     | rewritten since it was refused, below           |
 | `wip/rename`                  | 72b9ecd06 |     4 | fix, review      | after `wip/project-root`                        |
 | `wip/build-words`             | 011cffc01 |     3 | second review    | suites, clippy, below                           |
