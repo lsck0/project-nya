@@ -691,6 +691,8 @@ renames = 9000
 cpu_hours = 2
 
 [gate.P0.tests]
+"tests/simulation/main.rs::r015_body_checks_give_one_output_under_100_schedule_seeds" = "3841f4f081b05d10d849d2e7bdf7386d"
+"tests/determinism.rs::r015_body_checks_run_in_parallel_with_one_output_at_each_thread_count" = "9b67c1bf66c6759709faf643da2bc748"
 "tests/scaling/main.rs::r378_calls_do_not_grow_in_the_harness" = "11a3ec6144fc7209c56db9463721d92f"
 "tests/scaling/main.rs::r378_calls_do_not_grow_in_the_driver_and_the_server" = "14c29e6c08dd2a4ff96bd8d1164f6f34"
 "tests/scaling/main.rs::r378_calls_do_not_grow_in_syntax" = "c790ce9ec065229fee8c197bf19c074d"
@@ -1013,7 +1015,6 @@ rename_candidate_rate = 0.0
 "tests/simulation/session.rs::r381_lsp_sessions_equal_a_fresh_database_and_body_edits_run_only_their_queries" = "bbc00c92b03932900ecb35ed040e5fe0"
 "tests/simulation/session.rs::r081_nya_check_equals_the_replayed_session_for_every_seed" = "8bd4cc3e19bba930b68f51e4f007fc61"
 "tests/simulation/main.rs::r381_10k_session_seeds_keep_the_firewall_and_equal_a_fresh_database" = "1cf0479d364a3620b28568f91bc6fc8a"
-"tests/simulation/main.rs::r015_body_checks_give_one_output_under_100_schedule_seeds" = "3841f4f081b05d10d849d2e7bdf7386d"
 "tests/simulation/main.rs::r014_frontend_over_1m_lines_under_1s_and_body_check_under_0_7s_on_one_core" = "e1fb4cf0808ef689ffa8470401bfd10e"
 "tests/simulation/main.rs::r003_salsa_readers_on_clones_under_shuttle" = "be3009c962926ff48d3f769218e5ea15"
 "tests/simulation/eio.rs::r380_failed_reads_are_one_diagnostic_per_path_with_the_os_error" = "408c2a97dfe9d293cdf8b0ac8ca9958b"
@@ -1145,7 +1146,6 @@ rename_candidate_rate = 0.0
 "tests/diagnostics.rs::r145_every_code_has_golden" = "6f10ef644a053fd6fb0abaf73ebd218a"
 "tests/diagnostics.rs::r141_golden_diagnostics_carry_spans_edits_and_source" = "3a458bf9bc7210a3f5731f889ce73d9c"
 "tests/determinism.rs::r198_cycle_diagnostic_identical_under_100_schedule_seeds" = "7f9966ca5d5c369c19c0afd37645f2a2"
-"tests/determinism.rs::r015_body_checks_run_in_parallel_with_one_output_at_each_thread_count" = "9b67c1bf66c6759709faf643da2bc748"
 "tests/cli/queries.rs::r351_query_without_a_server_runs_cold_and_says_so" = "ff6fb346ca12d7252d915fe2f715b4a7"
 "tests/cli/queries.rs::r340_query_type_names_the_checked_type_span_and_chosen_overload" = "30ebc179e53ba87278ef3ded6f81f1d9"
 "tests/cli/queries.rs::r340_query_symbols_lists_stable_symbols_matching_a_pattern" = "bec48e872cfbe876509b83e08a646740"

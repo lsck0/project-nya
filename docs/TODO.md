@@ -62,7 +62,7 @@ and the audit pass of the library. Next, each after a review that passes and a g
 
 1. `skills/simulation`, then `refactor/memory2`, which stands on it.
 2. The crash fixes, `wip/crashes2` and `land/crash-stack`, as one stack, then `land/glob-test`, tests alone.
-3. `refactor/threads`, then `fix/language-server-allocations` with rename, then `skills/style-debt`.
+3. `fix/language-server-allocations` with rename, then `skills/style-debt`.
 4. The parked branches with open work: `net`, `lower-local`, `llvm-arena-trial`, `build-words`, then `resolver` with
    what is left of `fix-calls` written anew over it, and `fix-stack` last.
 5. The refactor's next waves, its lane of the type checker once every branch that touches the checker has landed.
@@ -82,10 +82,6 @@ branch goes once it has landed or the designer dropped it. `git log master..<bra
 - `wip/crashes2` and `land/crash-stack`: long rows and circles of declarations, instances that grow, and clauses that
   nest. Refused for a false N0041 by the order of declarations, a stack overflow through nested evaluators, exponential
   and square time, and the `names` bench 15 % over its budget. They land together.
-- `refactor/threads`: bodies, constants and files are checked on all threads. No wall time was measured on a quiet
-  machine, and its bounds on calls for each worker want a reviewer's word.
-- `land/rename`, which was `fix/language-server-allocations`: rename and references over a project, R-005, R-442. A
-  rename is refused at each link to a file it edits, after a third review.
 - `skills/style-debt`: the places that the third stack added to `benches/style.toml`. It wants a rebase and a review.
 
 The branches from here on stand under `refs/parked/1225/`, each with its name:
@@ -188,11 +184,21 @@ Wave 1, local fixes, side by side:
 
 Wave 2, threads, in this order:
 
-- [ ] `batch_run`, with the bound for the calls that do not grow.
+- [x] `batch_run`, with the bound for the calls that do not grow. Open of it:
+  - `salsa_calls_per_handle_max` lets one salsa call per item pass that only several threads make: the axes hold 200 and
+    400 items, the bound 588 calls. Either the growth from n to 2n is held at several threads, or the axes grow. That
+    bound and `check_calls_per_worker_max` are measured maxima with a margin, so chance can fail them.
 - [ ] Borrowed answers, and cache hits counted for each handle. Measure.
-- [ ] The run ahead over declarations, instances, constants and names, with the serial walk before the first report.
-- [ ] The reports of the files in parallel, with the serial fold of a file's declarations.
-- [ ] Lowering in ranges, and beside it one lowering job for each file.
+- [ ] The run ahead over declarations, instances, constants and names, with the serial walk before the first report. It
+  stands but for the names used of outlined files, step 1 of Checking on all threads, which one thread still finds.
+- [x] The reports of the files in parallel, with the serial fold of a file's declarations. Open of it: the test that
+  they overlap compares the times of a trace and tries 20 times, where Gates of memory and threads asks for a meeting
+  point, and the constants of a level are not in its list.
+- [ ] Lowering in ranges, and beside it one lowering job for each file. The ranges of a check stand, those of a build do
+  not.
+- [ ] What the threads cost in memory, measured 2026-12-25 at 32 threads against one thread before them: 513 for 487 MB
+  over 73,000 lines, 406 for 225 MB over 10,000 constants, 111 for 87 MB for an empty program.
+- [ ] Still on one thread: `phase_awaited` in `nya fix`, `import_candidates`, and `declarations_held` of the walk.
 - [ ] Measure: after wave 2. It says whether threads wait at the signatures, and gives the first real speedup of checks
   at 8 threads.
 
@@ -242,9 +248,6 @@ Open points that later work must settle:
 
 - R-015's gate test `r015_only_the_link_waits_on_the_whole_program`, P4, does not fit a list of ten waits. It needs
   another content, holding the list of Parallelism, and another name.
-- The two gate tests of R-015 on body checks are listed for P2 in `tests/requirements.toml`, though the work moved to P0
-  on 2026-12-25. The change that lands the checks on all threads moves them to P0 and R-015's part into the requirements
-  column of P0's row with them, since `cargo xtask trace` asks a P0 test of each requirement named there.
 - The machine code cache of P4 needs each function's hash in a build. Either the one lowering gives it, or
   `function_code` is asked, which would lower twice; R-017 and R-381 are to say which.
 - Salsa's exit criterion first fuses `body_check` into `function_code` for `nya build`, but a build no longer asks
@@ -284,6 +287,7 @@ this file:
 - `.git/findings-2026-12-25/refactor-order.md`, the seven reports merged into the waves: 104 steps.
 - `.git/findings-2026-12-25/review-project-root.md`: 6 findings.
 - `.git/findings-2026-12-25/review-batch-and-log.md`: 4 findings, B1, B2, S1 and S2.
+- `.git/findings-2026-12-25/review-threads.md`: B1 is fixed, T3 and T4 done, and T1, T2, T5 and T6 stand under Wave 2.
 - `.git/findings-2026-12-25/review-codegen-and-constants.md`: 1 finding, K1.
 - `.git/findings-2026-12-25/review-simulation-2.md`: 8 findings, 7 fixed; the fifth is the entry after this list.
 - `.git/findings-2026-12-25/branches.md`: the verdicts on 35 old branches.

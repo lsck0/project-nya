@@ -111,8 +111,8 @@ tests = [
 tests = [
     { test = "tests/determinism.rs::r015_files_parse_and_functions_generate_code_in_parallel", phase = "P1a" },
     { test = "tests/determinism.rs::r015_parallel_build_byte_identical_across_threads_and_schedules", phase = "P1a" },
-    { test = "tests/determinism.rs::r015_body_checks_run_in_parallel_with_one_output_at_each_thread_count", phase = "P2" },
-    { test = "tests/simulation/main.rs::r015_body_checks_give_one_output_under_100_schedule_seeds", phase = "P2" },
+    { test = "tests/determinism.rs::r015_body_checks_run_in_parallel_with_one_output_at_each_thread_count", phase = "P0" },
+    { test = "tests/simulation/main.rs::r015_body_checks_give_one_output_under_100_schedule_seeds", phase = "P0" },
     { test = "tests/simulation/main.rs::r015_only_the_link_waits_on_the_whole_program", phase = "P4" },
     { test = "tests/frontend/schedule.rs::r015_scheduler_gives_one_output_and_asks_one_set_over_100_schedule_seeds_at_1_and_8_threads", phase = "P4" },
     { test = "tests/harness/jobs.rs::r015_shuttle_explores_the_pool_and_replays_a_failing_schedule_from_its_seed", phase = "P4" },
