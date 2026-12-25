@@ -1,6 +1,7 @@
 //! Names of files, types and blocks as one scope each: what a body's names find first, cycles and chains of
 //! declarations, and names or symbols declared twice.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -276,11 +277,12 @@ fn a_cycle_beside_a_form_of_a_later_phase_is_one_error_that_names_its_steps() {
     }
 }
 
-/// The search for needs reads what a generic holds from its syntax: its signature asks for that search again.
+/// The search for needs reads what a generic holds from its syntax: its signature asks for that search again. The type
+/// holds itself where the constant names it by value, and not where that names a pointer to it, R-198.
 #[test]
 fn a_generic_type_that_a_constant_leads_back_to_is_a_cycle_and_no_internal_error() {
-    let message = "`L` needs itself to be computed: `L` needs `Row`, `Row` needs `L`";
-    for constant in ["Slice(*Row(u8))", "*Row(u8)", "Row(u8)[2]"] {
+    let message = "`Row` needs itself to be computed: `Row` needs `L`, `L` needs `Row`";
+    for (constant, wanted) in [("Slice(*Row(u8))", vec![]), ("*Row(u8)", vec![]), ("Row(u8)[2]", vec![message])] {
         for later_phase in ["", " id: Holder(u8);"] {
             let source = format!(
                 "scope main;\nconst L := {constant};\nconst Row := struct(X: type) {{ h: L;{later_phase} }};\n\
@@ -288,7 +290,7 @@ fn a_generic_type_that_a_constant_leads_back_to_is_a_cycle_and_no_internal_error
             );
             let (_, _, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
             let messages: Vec<&serde_json::Value> = diagnostics.iter().map(|found| &found["message"]).collect();
-            assert_eq!(messages, [message], "{constant}{later_phase}");
+            assert_eq!(messages, wanted, "{constant}{later_phase}");
         }
     }
 }
@@ -351,6 +353,19 @@ fn a_count_from_the_size_of_a_pointer_to_its_own_type_is_no_circle() {
     let within = "scope main;\n\nconst meta := scope \"std/meta\";\nconst S := struct { v: u8[d]; };\n\
         const same := fn(value: u64) -> u64 {\n    return value;\n};\nconst d := same(meta.size_of(S));\n";
     assert_eq!(errors(within), [("N0041".to_owned(), 4)]);
+    // Which layouts a function with a body needs of the types it is given is known once it runs.
+    for (body, wanted) in [("meta.size_of(*T)", 0), ("3", 0), ("meta.size_of(T)", 1)] {
+        for constant in ["const d :=", "const d: u64 ="] {
+            let source = format!(
+                "scope main;\n\nconst meta := scope \"std/meta\";\nconst S := struct {{ v: u8[d]; }};\n\
+                 const asked := fn(T: type) -> u64 {{ return {body}; }};\n{constant} asked(S);\n"
+            );
+            for source in [reversed(&source), source] {
+                let codes: BTreeSet<String> = errors(&source).into_iter().map(|(code, _)| code).collect();
+                assert_eq!(codes, ["N0041".to_owned()][..wanted].iter().cloned().collect(), "{constant} {body}");
+            }
+        }
+    }
     // No link needs the one before, so the row has no length.
     let row = chain(2_000, ": u64 = 1", |before| {
         format!(" := meta.size_of(*S{before}); const S{before} := struct {{ held: u8[{before}]; }}")
@@ -358,6 +373,89 @@ fn a_count_from_the_size_of_a_pointer_to_its_own_type_is_no_circle() {
     for source in [reversed(&row), row] {
         let source = source.replace("scope main;\n", "scope main;\nconst meta := scope \"std/meta\";\n");
         assert_eq!(errors(&source), []);
+    }
+}
+
+/// A constant whose value is a type is a name for it, so what stands behind `*`, in a slice, in a function's type or in
+/// an argument that a generic holds no value of needs no layout under that name either, R-198. By value it is the type,
+/// and a count is needed wherever it stands.
+#[test]
+fn a_constant_that_names_a_type_is_needed_as_the_type_is() {
+    const BEHIND: &[&str] =
+        &["*X", "?*X", "*X[2]", "X[]", "(*X, u8)", "*(X, u8)", "Box(X)", "fn(value: *X) -> u8", "fn(value: X) -> u8"];
+    const BY_VALUE: &[&str] = &["X", "?X", "X[2]", "(X, u8)", "Keep(X)"];
+    const STRUCT: &str = "const Node := struct { value: u8; next: {}; };";
+    const UNION: &str = "const Node := union { none; next: {}; };";
+    const GENERIC: &str = "const Node := struct(T: type) { value: T; next: {}; };";
+    const GENERIC_UNION: &str = "const Node := union(T: type) { leaf: T; next: {}; };";
+    let holds_node = [
+        ("const X := Node(u8);", &[GENERIC, GENERIC_UNION]),
+        ("const X := Node[2];", &[STRUCT, UNION]),
+        ("const X := ?Node;", &[STRUCT, UNION]),
+        ("const X := Keep(Node);", &[STRUCT, UNION]),
+        ("const X := Y[2];\nconst Y := ?Node;", &[STRUCT, UNION]),
+    ];
+    let holds_none = [
+        ("const X := *Node;", &[STRUCT, UNION]),
+        ("const X := ?*Node(u8);", &[GENERIC, GENERIC_UNION]),
+        ("const X := Box(Node);", &[STRUCT, UNION]),
+        ("const X := *Y;\nconst Y := Node[2];", &[STRUCT, UNION]),
+    ];
+    let around = "const meta := scope \"std/meta\";\nconst Box := struct(T: type) { start: ?*T; count: u64; };\n\
+                  const Keep := struct(T: type) { value: T; };";
+    let codes_of = |declarations: &str| -> [Vec<String>; 2] {
+        let source = format!("scope main;\n\n{declarations}\n{around}\n");
+        [errors(&source), errors(&reversed(&source))].map(|found| found.into_iter().map(|(code, _)| code).collect())
+    };
+    let accepted: [Vec<String>; 2] = Default::default();
+    let refused = [vec!["N0041".to_owned()], vec!["N0041".to_owned()]];
+    for (constant, nodes) in holds_node {
+        for node in nodes {
+            for written in BEHIND {
+                assert_eq!(codes_of(&format!("{constant}\n{}", node.replace("{}", written))), accepted, "{written}");
+            }
+            for written in BY_VALUE {
+                assert_eq!(codes_of(&format!("{constant}\n{}", node.replace("{}", written))), refused, "{written}");
+            }
+        }
+    }
+    for (constant, nodes) in holds_none {
+        for (node, written) in nodes.iter().flat_map(|node| BEHIND.iter().chain(BY_VALUE).map(move |held| (node, held)))
+        {
+            assert_eq!(codes_of(&format!("{constant}\n{}", node.replace("{}", written))), accepted, "{written}");
+        }
+    }
+    // A count behind the pointer, in the type itself and in the constant that names it.
+    for (constant, written) in [("const X := Node[2];", "*u8[d]"), ("const X := Node[d];", "?*X")] {
+        for (size, wanted) in [("Node", &refused), ("X", &refused), ("*X", &accepted), ("Box(X)", &accepted)] {
+            let is_own = constant.contains("[d]") && size != "Node";
+            let declarations =
+                format!("{constant}\n{}\nconst d := meta.size_of({size});", STRUCT.replace("{}", written));
+            // The count of `X` is the size of what names it, whatever stands before.
+            let wanted = if is_own { &refused } else { wanted };
+            // `X` and `Node` may each be the start of a circle through `d`.
+            let codes = codes_of(&declarations).map(|mut codes| {
+                codes.dedup();
+                codes
+            });
+            assert_eq!(&codes, wanted, "{declarations}");
+        }
+    }
+    assert_eq!(codes_of("const X := *Y;\nconst Y := *X;"), refused);
+}
+
+/// The same where the constant and the type stand in two files.
+#[test]
+fn a_constant_that_names_a_type_of_another_file_is_needed_as_the_type_is() {
+    for (written, wanted) in [("?*parts.List", vec![]), ("parts.List[2]", vec!["N0041"])] {
+        let main = format!(
+            "scope main;\n\nconst parts := scope \"parts\";\n\
+             pub const Node := struct(T: type) {{ value: T; next: {written}; }};\n"
+        );
+        let parts = "scope parts;\n\nconst main := scope \"main\";\npub const List := main.Node(u8);\n";
+        let (_, found) = project_check(&[("main.nl", &main), ("parts.nl", parts)]);
+        let codes: Vec<&str> = found.iter().filter_map(|error| error["code"].as_str()).collect();
+        assert_eq!(codes, wanted, "{written}");
     }
 }
 

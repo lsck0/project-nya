@@ -13,8 +13,8 @@ use std::sync::Arc;
 use super::clauses::evaluated_nodes;
 use super::enums::enum_name_taken;
 use super::names::{
-    Named, OwnMembers, PathName, Scope, first_names, import_split, member_name, member_owner, path_names, path_read,
-    scope_bound, target_walk, type_members, written_walk,
+    Named, OwnMembers, PathName, Scope, first_names, import_split, member_name, member_owner, name_find, path_names,
+    path_read, scope_bound, target_walk, type_members, written_walk,
 };
 use super::operators::attached_named;
 use super::signatures::{names_function_type, string_value};
@@ -474,11 +474,58 @@ impl Scope {
         type_parameter_names(view).any(|parameter| parameter == name) || self.is_function_parameter(db, name)
     }
 
-    /// Whether a path names a declared type, by an alias of it too.
-    fn names_type(self, db: Db<'_>, view: &View<'_>, written: NodeIndex) -> bool {
-        let path = path_names(view, written).filter(|path| !self.is_parameter_name(db, view, path[0].text));
-        let named = path.and_then(|path| written_walk(db, self, &path).found.declaration());
-        named.and_then(|named| declaration_kind(db, named)) == Some(DeclarationKind::Type)
+    /// What a path names, by an alias of it too.
+    fn declaration_named(self, db: Db<'_>, view: &View<'_>, written: NodeIndex) -> Option<Declaration> {
+        if view.kind(written) == NodeKind::Identifier {
+            let name = Some(view.token_text(written)).filter(|name| !self.is_parameter_name(db, view, name))?;
+            return name_find(db, self, name).declaration();
+        }
+        let path = path_names(view, written).filter(|path| !self.is_parameter_name(db, view, path[0].text))?;
+        written_walk(db, self, &path).found.declaration()
+    }
+
+    /// Whether a constant's value is a type: one that starts from a type's name or that of another constant.
+    fn is_type_value(self, db: Db<'_>, view: &View<'_>, value: NodeIndex) -> bool {
+        let head = type_head(view, value).and_then(|head| self.declaration_named(db, view, head));
+        head.is_some_and(|head| declaration_kind(db, head) != Some(DeclarationKind::Function))
+    }
+
+    /// The paths of a constant's value that name something in a type no value of which is needed, as `S` in
+    /// `meta.size_of(*S)`: a pointer's layout needs no pointee layout, R-198, and what else asks for one does so as the
+    /// value is checked. All of a value that is a type itself, `*S`, are such: what holds the constant needs the layout.
+    fn paths_pointed_to(self, db: Db<'_>, view: &View<'_>, value: NodeIndex) -> Vec<NodeIndex> {
+        let mut not_held = Vec::from_iter(Some(value).filter(|&value| self.is_type_value(db, view, value)));
+        let nodes = (0..row_number(view.tree.kinds.len())).map(NodeIndex);
+        for call in nodes.filter(|&node| view.kind(node) == NodeKind::Call) {
+            let callee = view.slot(call, 0).and_then(|callee| self.declaration_named(db, view, callee));
+            let callee = callee.filter(|&callee| declaration_kind(db, callee) == Some(DeclarationKind::Function));
+            let Some(syntax) = callee.and_then(|callee| queries::signature_syntax(db, callee)) else { continue };
+            let arguments_of = |call| view.slot(call, 1).map(|list| view.children(list)).unwrap_or_default();
+            if primitive_marked(&View::new(&syntax)).is_none() {
+                // One with a body needs the layouts that this asks for, which its evaluation finds.
+                not_held.extend(arguments_of(call));
+                continue;
+            }
+            let mut held = arguments_of(call);
+            while let Some(written) = held.pop() {
+                let parts = types_held(db, self, view, written).unwrap_or_default();
+                let is_instance = view.kind(written) == NodeKind::Call;
+                let named = if is_instance { arguments_of(written) } else { view.children(written) };
+                not_held.extend(named.into_iter().filter(|part| !parts.contains(part)));
+                held.extend(parts);
+            }
+        }
+        let kind_called = |call| declaration_kind(db, self.declaration_named(db, view, view.slot(call, 0)?)?);
+        let mut pointed_to = Vec::new();
+        while let Some(written) = not_held.pop() {
+            if self.declaration_named(db, view, written).is_some() {
+                pointed_to.push(written);
+            } else if view.kind(written) != NodeKind::Call || kind_called(written) == Some(DeclarationKind::Type) {
+                // The call of a function within another is one of its own.
+                not_held.extend(view.children(written));
+            }
+        }
+        pointed_to
     }
 }
 
@@ -618,7 +665,8 @@ impl HeldSearch {
             let fields = generic_value(&view).into_iter().flat_map(|value| fields_written(&view, value));
             let written = fields.filter_map(|field| view.slot(field, 1));
             self.open.extend(written.map(|written| HeldPart { generic, written }));
-            if is_storage(&view) {
+            // The one generic type that holds an argument and writes no members.
+            if primitive_marked(&view) == Some(Primitive::Storage) {
                 self.found.held.insert(HeldParameter { generic, parameter: STORAGE_ELEMENT });
             }
         }
@@ -666,12 +714,11 @@ impl HeldSearch {
 /// The parameter of `meta.storage(T, count)` whose values it is room for, R-277.
 const STORAGE_ELEMENT: u32 = 0;
 
-/// Whether the declaration is `meta.storage`, the one generic type that holds an argument and writes no members.
-fn is_storage(view: &View<'_>) -> bool {
-    marks(view).iter().filter(|mark| mark.name == "intrinsic").any(|mark| {
-        let name = mark.arguments.first().and_then(|&argument| string_value(view, argument));
-        name.and_then(|name| Primitive::parse(&name)) == Some(Primitive::Storage)
-    })
+/// The primitive that a declaration stands for, one without a body or members of its own.
+fn primitive_marked(view: &View<'_>) -> Option<Primitive> {
+    let marks = marks(view);
+    let mark = marks.iter().find(|mark| mark.name == "intrinsic")?;
+    Primitive::parse(&string_value(view, *mark.arguments.first()?)?)
 }
 
 /// The declarations a constant's value or a type's layout needs, in source order, each once: the names of an alias's
@@ -708,10 +755,12 @@ fn declaration_uses(db: Db<'_>, declaration: Declaration) -> Vec<Use> {
         // A member of a constant is one of its type's, whose fields' types are read with it.
         let found = steps.iter().rposition(Option::is_some).filter(|&index| index < last);
         if let Some((index, constant)) = found.and_then(|index| Some((index, steps[index]?))) {
-            declared_types_held(db, constant).into_iter().for_each(|held| use_add(held, span_of(index)));
+            types_held_by(db, constant, 1).into_iter().for_each(|held| use_add(held, span_of(index)));
         }
     };
     let mut path = Vec::new();
+    // Which of `paths` name what is held by value or stand in a value that is read.
+    let mut held_places = 0..0;
     let value = view.slot(node, 2);
     let paths: Vec<NodeIndex> = match entry.kind {
         DeclarationKind::Alias => {
@@ -735,20 +784,14 @@ fn declaration_uses(db: Db<'_>, declaration: Declaration) -> Vec<Use> {
                         literal_signatures_add(&view, value, &mut written_types);
                     }
                     value_paths = signature_paths(&view, value, has_type);
-                    if !has_type {
-                        let pointed_to = types_pointed_to(db, scope, &view);
-                        value_paths.retain(|written| !pointed_to.contains(written));
-                    }
                 }
                 None => {}
             }
-            if written_types.is_empty() {
-                value_paths
-            } else {
-                let mut paths = constants_in_types(db, &view, scope, written_types, &mut path);
-                paths.append(&mut value_paths);
-                paths
-            }
+            let type_paths = constants_in_types(db, &view, scope, written_types, &mut path);
+            let first = type_paths.len();
+            value_paths.splice(0..0, type_paths);
+            held_places = first..if has_type { first } else { value_paths.len() };
+            value_paths
         }
         DeclarationKind::Type => {
             let base = value.filter(|&value| view.kind(value) == NodeKind::Distinct);
@@ -770,6 +813,7 @@ fn declaration_uses(db: Db<'_>, declaration: Declaration) -> Vec<Use> {
                     None => paths.push(written),
                 }
             }
+            held_places = 0..paths.len();
             paths.append(&mut constants_in_types(db, &view, scope, counted, &mut path));
             paths
         }
@@ -779,92 +823,70 @@ fn declaration_uses(db: Db<'_>, declaration: Declaration) -> Vec<Use> {
         }
         DeclarationKind::Import | DeclarationKind::Tag => Vec::new(),
     };
-    for written in paths {
-        if path_read(&view, written, &mut path) && !scope.is_parameter_name(db, &view, path[0].text) {
-            steps_add(&written_walk(db, scope, &path).steps, path.len() - 1, &|index| path[index].span);
+    let pointed_to = LazyCell::new(|| value.map_or(Vec::new(), |value| scope.paths_pointed_to(db, &view, value)));
+    for (place, written) in paths.into_iter().enumerate() {
+        if !path_read(&view, written, &mut path) || scope.is_parameter_name(db, &view, path[0].text) {
+            continue;
         }
+        let walk = written_walk(db, scope, &path);
+        let named = walk.found.declaration().filter(|_| held_places.contains(&place));
+        let is_type = named.is_some_and(|named| declaration_kind(db, named) == Some(DeclarationKind::Type));
+        if !is_type || entry.kind != DeclarationKind::Constant || !pointed_to.contains(&written) {
+            steps_add(&walk.steps, path.len() - 1, &|index| path[index].span);
+        }
+        let held = named.into_iter().flat_map(|named| types_held_by(db, named, 2));
+        let held = held.filter(|_| !pointed_to.contains(&written));
+        held.for_each(|held| steps_add(&[Some(held)], 0, &|_| path[path.len() - 1].span));
     }
     uses
 }
 
-/// The paths in the calls of a constant's copy that name a type where the function is given no value of it, as `S` in
-/// `meta.size_of(*S)`: a pointer's layout needs no pointee layout, R-198, and what else asks for one does so as the
-/// value is checked. A value that is a type itself, `*S`, needs all it names.
-fn types_pointed_to(db: Db<'_>, scope: Scope, view: &View<'_>) -> Vec<NodeIndex> {
-    let mut pointed_to = Vec::new();
-    let is_written_out = |argument: NodeIndex| {
-        let kind = view.kind(argument);
-        matches!(kind, NodeKind::Chain | NodeKind::Index | NodeKind::Tuple | NodeKind::Paren | NodeKind::Call)
-    };
-    for call in (0..row_number(view.tree.kinds.len())).map(NodeIndex) {
-        let arguments =
-            Some(call).filter(|&call| view.kind(call) == NodeKind::Call).and_then(|call| view.slot(call, 1));
-        // Most calls are given names and numbers alone.
-        let Some(arguments) = arguments.filter(|&list| view.tree.children(list).any(is_written_out)) else { continue };
-        let callee = view.slot(call, 0).and_then(|callee| path_names(view, callee));
-        let callee = callee.and_then(|path| written_walk(db, scope, &path).found.declaration());
-        if callee.and_then(|callee| declaration_kind(db, callee)) != Some(DeclarationKind::Function) {
-            continue;
-        }
-        let (mut held, mut not_held) = (view.children(arguments), Vec::new());
-        // The call of a function within another is one of its own.
-        let is_function_call = |node: NodeIndex| {
-            let callee = view.slot(node, 0).filter(|_| view.kind(node) == NodeKind::Call);
-            callee.is_some_and(|callee| !scope.names_type(db, view, callee))
+/// The path that a type written out of others starts from: `S` of `?*S[4]` and of `S(u8)`.
+pub(super) fn type_head(view: &View<'_>, written: NodeIndex) -> Option<NodeIndex> {
+    let is_prefix = |operator: NodeIndex| view.token_text(operator).bytes().all(|symbol| b"?*".contains(&symbol));
+    let mut head = written;
+    while !matches!(view.kind(head), NodeKind::Identifier | NodeKind::Member) {
+        let mut children = view.tree.children(head);
+        head = if view.kind(head) == NodeKind::Chain {
+            children.next_back().filter(|_| children.all(is_prefix))?
+        } else {
+            let kinds = [NodeKind::Paren, NodeKind::Index, NodeKind::Call, NodeKind::Mut];
+            view.slot(head, 0).filter(|_| kinds.contains(&view.kind(head)))?
         };
-        held.retain(|&argument| !is_function_call(argument));
-        while let Some(written) = held.pop() {
-            let parts = types_held(db, scope, view, written).unwrap_or_default();
-            not_held.extend(types_named(view, written).into_iter().filter(|named| !parts.contains(named)));
-            held.extend(parts);
-        }
-        while let Some(written) = not_held.pop() {
-            if scope.names_type(db, view, written) {
-                pointed_to.push(written);
-            } else if !is_function_call(written) {
-                not_held.extend(view.children(written));
+    }
+    Some(head)
+}
+
+/// The types that a constant's type holds by value, itself among them, where that is written in the slot `written_in`: 1
+/// for its declared type, 2 for the value of one that is a type, `const Pair := S[2];`. A constant that stands for one
+/// of them is followed by its value.
+fn types_held_by(db: Db<'_>, constant: Declaration, mut written_in: usize) -> Vec<Declaration> {
+    let (mut held, mut known, mut level) = (Vec::new(), BTreeSet::new(), Vec::new());
+    let mut first = Some(constant).filter(|&first| declaration_kind(db, first) == Some(DeclarationKind::Constant));
+    // A longer row is an error of its own, `N0043`.
+    for _ in 0..NEEDS_MAX {
+        for constant in first.take().into_iter().chain(std::mem::take(&mut level)) {
+            let syntax = queries::signature_syntax(db, constant).filter(|syntax| syntax.fault == SyntaxFault::None);
+            let Some(syntax) = syntax else { continue };
+            let (view, scope) = (View::new(&syntax), Scope::of(db, constant));
+            let node = view.declaration().filter(|&node| written_in == 1 || view.slot(node, 1).is_none());
+            let written = node.and_then(|node| view.slot(node, written_in));
+            let mut open =
+                Vec::from_iter(written.filter(|&value| written_in == 1 || scope.is_type_value(db, &view, value)));
+            while let Some(written) = open.pop() {
+                if let Some(parts) = types_held(db, scope, &view, written) {
+                    open.extend(parts);
+                    continue;
+                }
+                let Some(named) = scope.declaration_named(db, &view, written) else { continue };
+                match declaration_kind(db, named) {
+                    Some(DeclarationKind::Type) => held.push(named),
+                    Some(DeclarationKind::Constant) if known.insert(declaration_index(named)) => level.push(named),
+                    _ => {}
+                }
             }
         }
-    }
-    pointed_to
-}
-
-/// The types that a written type stands around, held by value or not: what `*` and `?` stand before, the elements of an
-/// array and the arguments of an instance.
-fn types_named(view: &View<'_>, written: NodeIndex) -> Vec<NodeIndex> {
-    let kind = view.kind(written);
-    if kind == NodeKind::Index {
-        return view.slot(written, 0).into_iter().collect();
-    }
-    if kind == NodeKind::Call {
-        return view.slot(written, 1).map(|list| view.children(list)).unwrap_or_default();
-    }
-    let children = if kind == NodeKind::Chain { view.children(written) } else { Vec::new() };
-    let is_of_types = |&operator: &NodeIndex| view.token_text(operator).bytes().all(|symbol| b"?*".contains(&symbol));
-    let pointee = children.split_last().filter(|(_, operators)| operators.iter().all(is_of_types));
-    pointee.map(|(&pointee, _)| pointee).into_iter().collect()
-}
-
-/// The types that a constant's declared type holds by value, itself among them.
-fn declared_types_held(db: Db<'_>, constant: Declaration) -> Vec<Declaration> {
-    if declaration_kind(db, constant) != Some(DeclarationKind::Constant) {
-        return Vec::new();
-    }
-    let syntax = queries::signature_syntax(db, constant).filter(|syntax| syntax.fault == SyntaxFault::None);
-    let Some(syntax) = syntax else { return Vec::new() };
-    let view = View::new(&syntax);
-    let scope = Scope::of(db, constant);
-    let mut open: Vec<NodeIndex> = view.declaration().and_then(|node| view.slot(node, 1)).into_iter().collect();
-    let (mut held, mut path) = (Vec::new(), Vec::new());
-    while let Some(written) = open.pop() {
-        if let Some(parts) = types_held(db, scope, &view, written) {
-            open.extend(parts);
-            continue;
-        }
-        if path_read(&view, written, &mut path) && !scope.is_parameter_name(db, &view, path[0].text) {
-            let named = written_walk(db, scope, &path).found.declaration();
-            held.extend(named.filter(|&named| declaration_kind(db, named) == Some(DeclarationKind::Type)));
-        }
+        written_in = 2;
     }
     held
 }

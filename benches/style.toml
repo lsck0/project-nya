@@ -126,7 +126,7 @@
 "crates/frontend/src/check/shapes.rs" = 5
 "crates/frontend/src/check/shifts.rs" = 4
 "crates/frontend/src/check/show.rs" = 1
-"crates/frontend/src/check/signatures.rs" = 27
+"crates/frontend/src/check/signatures.rs" = 26
 "crates/frontend/src/check/types.rs" = 10
 "crates/frontend/src/check/union_conversions.rs" = 1
 "crates/frontend/src/check/values.rs" = 3

@@ -18,7 +18,7 @@ use super::names::{
     Bound, Found, PathName, Scope, Walk, attached_type, attachment_unseen, local_named, local_type_error, path_names,
     path_seen, path_texts, path_walk, target_walk,
 };
-use super::scopes::{constants_in_types, import_scope};
+use super::scopes::{constants_in_types, import_scope, type_head};
 use super::shaders::{FunctionMarks, GpuMark, ShaderMark, ShaderSignature, ShaderStage};
 use super::union_conversions::implicit_variants;
 use super::{
@@ -1406,26 +1406,7 @@ impl SignatureReader<'_> {
 
     /// Whether a constant's value is written as a type is: `*u8`, `u64[4]`, `Slice(*T)` or a name that finds one.
     fn is_type_written(&self, constant: Declaration, value: NodeIndex) -> bool {
-        let view = &self.view;
-        let mut written = value;
-        loop {
-            let part = match view.kind(written) {
-                NodeKind::Identifier | NodeKind::Member => return self.is_type_named(constant, written),
-                NodeKind::Paren | NodeKind::Index | NodeKind::Call | NodeKind::Mut => view.slot(written, 0),
-                NodeKind::Chain => {
-                    let children = view.children(written);
-                    let Some((&operand, operators)) = children.split_last() else { return false };
-                    let is_prefix = |&operator: &NodeIndex| {
-                        view.kind(operator) == NodeKind::Operator
-                            && view.token_text(operator).bytes().all(|symbol| matches!(symbol, b'*' | b'?'))
-                    };
-                    operators.iter().all(is_prefix).then_some(operand)
-                }
-                _ => None,
-            };
-            let Some(part) = part else { return false };
-            written = part;
-        }
+        type_head(&self.view, value).is_some_and(|path| self.is_type_named(constant, path))
     }
 
     /// Whether a path in a constant's value finds a type or a compile time parameter around the constant.

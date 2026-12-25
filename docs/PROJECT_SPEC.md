@@ -10813,6 +10813,15 @@ Requirement ids point to where the rule lives now.
   arguments of a function are read as a type's fields are: what stands behind `*`, in a type without a size or in an
   argument that a generic type holds no value of is no need. Rejected: to need no type at all, since a row of 2,000
   constants that each take the size of a type of the one before then nests until the stack ends, where it is `N0043`.
+- 2026-12-25, a constant whose value is a type is needed as the type is, decided by the agent under R-198. `const List
+  := Node(u8);` beside `next: ?*List` in `Node` was refused, since a type needed every constant that its members name,
+  and one that names a type needed all that it is written over. Now such a constant needs what it takes to know which
+  type it is: the counts and the other constants in it, wherever they stand. What holds it by value needs the types that
+  it holds by value, found through the constants. So a pointer, a slice, a function's type and an argument that a
+  generic holds no value of ask for no layout under either name, and `const A := *B;` beside `const B := *A;` stays an
+  error. A constant without a declared type also needs no layout of a type that it gives to a function with a body:
+  whether that asks for it is known once the function runs, as with a declared type. Rejected: to follow the constants
+  to their counts from each type that names them, since a row of constants would then have no length and no `N0043`.
 - 2026-12-25, the line budgets of the type checker and the queries, decided by the agent under the principles of R-378,
   whose Line budgets let the refactor raise a row as counted. `component.type_checker` rises from 24,000 to 24,448
   lines: the checks on all threads, `check_ahead.rs` and `check_lowered.rs`, are most of it, and the errors of long
