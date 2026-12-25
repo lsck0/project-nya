@@ -68,10 +68,23 @@ pub const SpanId.format := fn(id: *SpanId, out: *mut io.Writer, options: text.Op
     hexadecimal_write(out, id.bytes[..])!;
 };
 
-const hexadecimal_write := fn(out: *mut io.Writer, bytes: Slice(*u8)) -> Result(void, error.Error) {
-    for byte in bytes {
-        out.write(f"{*byte:0>2x}")!;
+/// The most bytes `hexadecimal_write` takes, the 16 of a trace id.
+const HEXADECIMAL_BYTES_MAX: u64 = 16;
+
+/// Two lowercase digits for each byte, written in one piece.
+const hexadecimal_write := fn(out: *mut io.Writer, bytes: Slice(*u8)) -> Result(void, error.Error)
+requires bytes.count <= HEXADECIMAL_BYTES_MAX
+{
+    let mut digits: u8[HEXADECIMAL_BYTES_MAX * 2] = .{};
+    for index in 0 .. bytes.count {
+        digits[index * 2] = hexadecimal_digit(bytes[index] >> 4);
+        digits[index * 2 + 1] = hexadecimal_digit(bytes[index] & 0xF);
     }
+    out.write(String.{ start = &digits[0], count = bytes.count * 2 })!;
+};
+
+const hexadecimal_digit := fn(value: u8) -> u8 {
+    return if value < 10 { '0' + value } else { 'a' - 10 + value };
 };
 
 /// One span of a trace that may have begun on another machine, the `traceparent` header of W3C Trace Context.
@@ -214,6 +227,10 @@ const WRITING: u32 = 2;
 const CAPTURE_EVENTS: u64 = 0;
 const CAPTURE_DROPPED: u64 = 1;
 
+/// How often, in events, the list in `context.live` hears of the count: one event in this many says it, and
+/// `capture_stop` says the last.
+const EVENTS_PUBLISHED_EACH: u64 = 256;
+
 const CAPTURE: live.Kind = .{
     name = "trace capture",
     numbers = .{ .{ name = "events" }, .{ name = "dropped" } },
@@ -224,14 +241,19 @@ const CAPTURE: live.Kind = .{
 @synchronizes
 pub const Capture := struct {
     state: atomic.Atomic(u32) = .{};
-    /// How many threads are putting in an event right now.
+    /// How many threads without a track of their own are putting in an event right now. A thread with one says so in
+    /// the track, `profile.Profiler.is_appending`.
     appending: atomic.Atomic(u64) = .{};
     memory: ?arena.Arena = .none;
     events: Slice(*mut Event) = .{};
-    /// Counts on past the room there is, so what is over was dropped.
+    /// Counts on past the room there is, so what is over was dropped. Every thread adds to it, so it has a line to
+    /// itself, and `words_count` another.
+    @align(64)
     events_count: atomic.Atomic(u64) = .{};
     words: Slice(*mut u8) = .{};
+    @align(64)
     words_count: atomic.Atomic(u64) = .{};
+    @align(64)
     words_dropped_count: atomic.Atomic(u64) = .{};
     opened: ?file.File = .none;
     /// 0 where only `capture_stop` ends it.
@@ -343,12 +365,14 @@ const stopped := fn() -> Result(Captured, CaptureError) {
     }
     context.live.state_set(capture.object, 1);
     // Whoever saw it recording is done after a few stores.
-    while capture.appending.load(.sequential) > 0 limit none {
+    while capture.appending.load(.sequential) > 0 or profiler.is_appending() limit none {
         thread.yield();
     }
     let made := capture.events_count.load(.relaxed);
     let kept := math.min(made, capture.events.count);
     let dropped := made - kept + capture.words_dropped_count.load(.relaxed);
+    context.live.set(capture.object, CAPTURE_EVENTS, kept);
+    context.live.set(capture.object, CAPTURE_DROPPED, dropped);
     let written := capture.write(profiler, kept, dropped);
     if let .error(failure) := written {
         log.error("the trace cannot be written", .{ failure });
@@ -378,15 +402,21 @@ pub const Capture.frame_end := fn(capture: *Capture) {
     }
 };
 
-/// Puts in one event. `std/profile` calls it for each span of each thread.
+/// Puts in one event. `std/profile` calls it for each span of each thread, with the flag of the thread's track as
+/// `appending`, which no other thread writes. A thread without a track has none, and counts in the capture's.
 @trace(false)
-pub const Capture.add := fn(capture: *Capture, event: Event, words: String = "") {
+pub const Capture.add := fn(
+    capture: *Capture,
+    event: Event,
+    words: String = "",
+    appending: ?*atomic.Atomic(u32) = .none,
+) {
     if capture.state.load(.relaxed) != RECORDING {
         return;
     }
-    // Counted before the second look, so that `capture_stop` either is seen here or waits for this event.
-    capture.appending.add(1, .sequential);
-    defer capture.appending.subtract(1, .release);
+    // Said before the second look, so that `capture_stop` either is seen here or waits for this event.
+    capture.append_begin(appending);
+    defer capture.append_end(appending);
     if capture.state.load(.sequential) != RECORDING {
         return;
     }
@@ -396,7 +426,6 @@ pub const Capture.add := fn(capture: *Capture, event: Event, words: String = "")
         let offset := capture.words_count.add(kept.count, .relaxed);
         if offset + kept.count > capture.words.count {
             capture.words_dropped_count.add(1, .relaxed);
-            context.live.add(capture.object, CAPTURE_DROPPED);
             return;
         }
         memory.copy(capture.words[offset .. offset + kept.count], kept.bytes());
@@ -409,9 +438,25 @@ pub const Capture.add := fn(capture: *Capture, event: Event, words: String = "")
     let index := capture.events_count.add(1, .relaxed);
     if index < capture.events.count {
         capture.events[index] = made;
-        context.live.set(capture.object, CAPTURE_EVENTS, index + 1);
+        if index % EVENTS_PUBLISHED_EACH == 0 {
+            context.live.set(capture.object, CAPTURE_EVENTS, index + 1);
+        }
+    }
+};
+
+const Capture.append_begin := fn(capture: *Capture, appending: ?*atomic.Atomic(u32)) {
+    if let .some(own) := appending {
+        own.store(1, .sequential);
     } else {
-        context.live.add(capture.object, CAPTURE_DROPPED);
+        capture.appending.add(1, .sequential);
+    }
+};
+
+const Capture.append_end := fn(capture: *Capture, appending: ?*atomic.Atomic(u32)) {
+    if let .some(own) := appending {
+        own.store(0, .release);
+    } else {
+        capture.appending.subtract(1, .release);
     }
 };
 
@@ -513,6 +558,7 @@ const Capture.write := fn(
     let mut output: Output = .{ opened, buffer = text.Buffer.create(room) };
     let process := context.environment.process_id;
     let scale := profiler.scale();
+    let mut names := Names.create(room, profiler);
 
     output.write(f"{{\"displayTimeUnit\":\"ns\",\"otherData\":{{\"dropped_events\":{dropped}}},\"traceEvents\":[\n")!;
     let program := log.JsonText.{ words = context.environment.program };
@@ -531,7 +577,7 @@ const Capture.write := fn(
     for event in capture.events[..kept] {
         let mark := context.temporary.scope_begin();
         defer context.temporary.scope_end(mark);
-        output.write(f",\n{Shown.{ event, capture, profiler, scale, process }}")!;
+        output.write(f",\n{Shown.{ event, capture, profiler, names = &mut names, scale, process }}")!;
     }
     output.write("\n]}\n")!;
     output.flush()!;
@@ -540,11 +586,57 @@ const Capture.write := fn(
 /// What stands for all threads past the last track.
 const TRACKLESS: u64 = profile.THREADS_MAX;
 
+/// The names of sites and features as JSON text, each made once while a trace is written, so that no event escapes a
+/// name again. Where the arena has no room for them they are made again at every event.
+const Names := struct {
+    memory: *mut arena.Arena;
+    sites: Slice(*mut String);
+    features: Slice(*mut String);
+};
+
+const Names.create := fn(memory: *mut arena.Arena, profiler: *profile.Profiler) -> Names {
+    return .{
+        memory,
+        sites = memory.push_slice(String, profiler.sites_max + 1).or(.{}),
+        features = memory.push_slice(String, profile.FEATURES_MAX).or(.{}),
+    };
+};
+
+const Names.site := fn(names: *Names, profiler: *profile.Profiler, site: u32) -> String {
+    let place := math.min(u64.(site), profiler.sites_max);
+    if place < names.sites.count and names.sites[place].count > 0 {
+        return names.sites[place];
+    }
+    return names.keep(names.sites, place, profiler.name_of_site(site));
+};
+
+const Names.feature := fn(names: *Names, profiler: *profile.Profiler, feature: u32) -> String {
+    let place: u64 = feature;
+    if place < names.features.count and names.features[place].count > 0 {
+        return names.features[place];
+    }
+    return names.keep(names.features, place, profiler.name_of_feature(feature));
+};
+
+/// The name as JSON text, which stays in the arena at `place` of `kept` when there is room.
+const Names.keep := fn(names: *Names, kept: Slice(*mut String), place: u64, words: String) -> String {
+    let json := f"{log.JsonText.{ words }}";
+    if place >= kept.count {
+        return json;
+    }
+    let .value(stored) := arena.print(names.memory, json) else {
+        return json;
+    };
+    kept[place] = stored;
+    return stored;
+};
+
 /// An event as the line of Chrome's trace format that says it.
 const Shown := struct {
     event: *Event;
     capture: *Capture;
     profiler: *profile.Profiler;
+    names: *Names;
     scale: profile.Scale;
     process: u32;
 };
@@ -564,9 +656,9 @@ const Shown.format := fn(shown: *Shown, out: *mut io.Writer, options: text.Optio
     out.write(f"{{\"pid\":{shown.process},\"tid\":{track},\"ts\":{at / 1000}.{at % 1000:0>3},")!;
     switch event.kind {
         case .span_begin {
-            let feature := shown.profiler.name_of_feature(convert.truncate(u32, event.arguments[0]));
-            let name := log.JsonText.{ words = shown.profiler.name_of_site(event.name) };
-            out.write(f"\"ph\":\"B\",\"name\":{name},\"cat\":{log.JsonText.{ words = feature }}}}")!;
+            let feature := shown.names.feature(shown.profiler, convert.truncate(u32, event.arguments[0]));
+            let name := shown.names.site(shown.profiler, event.name);
+            out.write(f"\"ph\":\"B\",\"name\":{name},\"cat\":{feature}}}")!;
         }
         case .span_end { out.write(f"\"ph\":\"E\",\"args\":{{\"allocated_bytes\":{event.arguments[0]}}}}}")!; }
         case .log {

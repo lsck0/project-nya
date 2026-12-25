@@ -24,9 +24,11 @@ const build := scope "std/build";
 const convert := scope "std/convert";
 const error := scope "std/error";
 const file := scope "std/file";
+const invariants := scope "std/test/invariant";
 const io := scope "std/io";
 const linux := scope "std/os/linux/crash";
 const linux_thread := scope "std/os/linux/thread";
+const list := scope "std/list";
 const log := scope "std/log";
 const math := scope "std/math";
 const meta := scope "std/meta";
@@ -35,6 +37,7 @@ const process := scope "std/process";
 const random := scope "std/random";
 const rate := scope "std/time/rate";
 const raw := scope "std/os/raw";
+const slice := scope "std/slice";
 const terminal := scope "std/terminal";
 const text := scope "std/text";
 const thread := scope "std/thread";
@@ -51,6 +54,16 @@ const STACKS_BYTES_MAX: u64 = 67108864;
 
 /// How many reports wait on the disk. A program that starts removes the oldest above that.
 const REPORTS_MAX: u64 = 32;
+
+/// How many reports that the user allowed to be sent wait on the disk, oldest removed first. A program that never calls
+/// `reports_send` would keep them all, each up to 64 MiB of stacks, and list them at every start.
+const APPROVED_MAX: u64 = 128;
+
+/// What `report_read` reads at most of a report before it gives up looking for `MEMORY`: its sections and a header.
+const REPORT_TEXT_BYTES_MAX: u64 = 13 * SECTION_BYTES_MAX;
+
+/// How much of a report `report_read` takes from the disk at a time.
+const REPORT_CHUNK_BYTES: u64 = 65536;
 
 /// How many threads that trapped beside the first one a report tells of.
 const SECONDS_MAX: u64 = 8;
@@ -367,22 +380,32 @@ const prepare_all := fn() {
     }
 };
 
-/// Removes the oldest reports nobody allowed to be sent, so that a program that crashes at every start fills no disk.
+/// Removes the oldest reports, so that a program that crashes at every start fills no disk: those nobody allowed to be
+/// sent above `REPORTS_MAX`, and those allowed above `APPROVED_MAX`, which a program that never sends would pile up.
 const reports_prune := fn() -> Result(void, error.Error) {
     let mark := context.temporary.scope_begin();
     defer context.temporary.scope_end(mark);
     let paths := reports(context.temporary)!;
     let mut left: u64 = 0;
+    let mut approved: u64 = 0;
     for path in paths {
-        left += if text.ends_with(*path, APPROVED) { 0 } else { 1 };
+        if text.ends_with(*path, APPROVED) {
+            approved += 1;
+        } else {
+            left += 1;
+        }
     }
     for path in paths {
-        if left <= REPORTS_MAX {
-            break;
+        let is_approved := text.ends_with(*path, APPROVED);
+        let is_over := if is_approved { approved > APPROVED_MAX } else { left > REPORTS_MAX };
+        if not is_over {
+            continue;
         }
-        if not text.ends_with(*path, APPROVED) {
-            file.remove(*path)!;
-            log.info("an old crash report is removed", .{ path = *path });
+        file.remove(*path)!;
+        log.info("an old crash report is removed", .{ path = *path });
+        if is_approved {
+            approved -= 1;
+        } else {
             left -= 1;
         }
     }
@@ -1003,6 +1026,10 @@ const errors_write := fn(_: *mut State, _: *meta.Trap, out: *mut io.Writer) -> R
 };
 
 const notes_write := fn(_: *mut State, _: *meta.Trap, out: *mut io.Writer) -> Result(void, error.Error) {
+    // The invariant a trap left broken, R-135: its line comes from here, no check writes a note for it.
+    if let .some(broken) := invariants.broken_find() {
+        out.write(f"  invariant: {invariants.failure_text(broken)}\n")!;
+    }
     for entry in context.live.notes {
         if entry.text().count > 0 {
             out.write(f"  {entry.name()}: {entry.text()}\n")!;
@@ -1306,24 +1333,41 @@ pub const reports := fn(memory: *mut arena.Arena) -> Result(Slice(*String), erro
         let name := entry!;
         if text.ends_with(name, EXTENSION) {
             // Their names begin alike and go on with the date, so the order of the letters is that of time.
-            let mut place := paths.items.count;
-            let path := arena.print(memory, f"{directory}/{name}")!;
-            while place > 0 and path < paths.items[place - 1] limit none {
-                place -= 1;
-            }
-            paths.insert(place, path)!;
+            _ = paths.push(arena.print(memory, f"{directory}/{name}")!)!;
         }
     }
+    slice.sort_unstable_by(paths.items, fn(left, right) *left < *right);
     return paths.items;
 };
 
-/// The part of a report a person reads, without the stacks behind it.
+/// The part of a report a person reads, without the stacks behind it: read in chunks up to the line `MEMORY`, so the
+/// stacks, which may be most of 64 MiB, are never read or decoded.
 pub const report_read := fn(path: String, memory: *mut arena.Arena) -> Result(String, error.Error) {
-    let bytes := file.read_all(path, memory)!;
-    let whole := text.from_utf8_lossy(bytes, memory)!;
-    // A capture that was ended early wrote no stacks, and what it did write is all the more wanted.
-    let (words, _) := text.cut(whole, f"\n{MEMORY_LINE}").or((whole, ""));
-    return words;
+    let mut opened := file.File.open(path)!;
+    defer opened.close();
+    let mark := context.temporary.scope_begin();
+    defer context.temporary.scope_end(mark);
+    let chunk := context.temporary.push_uninitialized(u8, REPORT_CHUNK_BYTES)!;
+    let marker := f"\n{MEMORY_LINE}";
+    let mut head := list.DynamicArray(u8).create(memory);
+    let mut searched: u64 = 0;
+    // A capture that was ended early wrote no stacks, and what it did write is all the more wanted. Each turn takes a
+    // byte or ends, and `head` is bounded, so the loop ends.
+    while head.items.count < REPORT_TEXT_BYTES_MAX limit none {
+        let count := opened.read(chunk)!;
+        if count == 0 {
+            break;
+        }
+        head.append(chunk[..count])!;
+        // The line may begin in the chunk before.
+        let from := if searched >= marker.count { searched - (marker.count - 1) } else { 0 };
+        let bytes := head.items;
+        if let .some(at) := text.find(bytes[from..], marker.bytes()) {
+            return text.from_utf8_lossy(bytes[..from + at], memory)!;
+        }
+        searched = head.items.count;
+    }
+    return text.from_utf8_lossy(head.items, memory)!;
 };
 
 /// Says that the user lets this report be sent, and returns the name it has from now on.

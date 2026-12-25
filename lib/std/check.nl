@@ -13,10 +13,12 @@
 scope check;
 
 const build := scope "std/build";
+const convert := scope "std/convert";
 const flags := scope "std/flags";
 const hash := scope "std/hash";
 const iter := scope "std/iter";
 const list := scope "std/list";
+const map := scope "std/map";
 const math := scope "std/math";
 const meta := scope "std/meta";
 const paths := scope "std/path";
@@ -71,10 +73,11 @@ const Findings := struct {
     /// What no entry silences, trust counts among it.
     settled: meta.Diagnostic[];
     house: Finding[];
+    files: Files;
 };
 
 const Findings.create := fn(rule: String) -> Findings {
-    return .{ rule, settled = .create(meta.arena()), house = .create(meta.arena()) };
+    return .{ rule, settled = .create(meta.arena()), house = .create(meta.arena()), files = Files.create() };
 };
 
 /// Memory that runs out while compiling ends the build by itself, `out_of_memory`, R-121.
@@ -98,33 +101,69 @@ const Findings.warn := fn(
     message: String,
     options: meta.DiagnosticOptions = .{},
 ) {
-    if is_own(span.file) {
+    if findings.files.is_own(span.file) {
         let diagnostic := meta.Diagnostic.warning(span, message, options);
         push(&mut findings.house, .{ diagnostic, span, place, name });
     }
 };
 
-const is_own := fn(file: String) -> b8 {
-    return not text.starts_with(file, "vendor/") and meta.files() |> iter.any(fn[file](known) *known == file);
+/// The files of the project, listed on the first question about one: asking is then a lookup, where `meta.files()` is
+/// a scan of every file of the program, the library's among them.
+const Files := struct {
+    project: map.Map(String, b8);
+    is_listed: b8 = false;
+};
+
+const Files.create := fn() -> Files {
+    return .{ project = map.Map(String, b8).create(.{ memory = .some(meta.arena()), hashing = .fast }) };
+};
+
+/// One pass over the files of the program.
+const Files.list := fn(files: *mut Files) {
+    if files.is_listed {
+        return;
+    }
+    for known in meta.files() {
+        _ = files.project.get_or_put(*known, true);
+    }
+    files.is_listed = true;
+};
+
+const Files.is_own := fn(files: *mut Files, file: String) -> b8 {
+    if text.starts_with(file, "vendor/") {
+        return false;
+    }
+    files.list();
+    return files.project.contains(file);
+};
+
+/// Whether a grant is asked for a file: the project's and its vendored packages', not the library's or a binding's.
+const Files.is_held := fn(files: *mut Files, file: String) -> b8 {
+    return files.is_own(file) or (text.starts_with(file, "vendor/") and not text.ends_with(file, ".ni"));
 };
 
 /// The functions of the project's own files, for a check whose findings stand there alone.
-const own_functions := fn(checked: *meta.Program) -> Slice(*(*meta.Function)) {
+const own_functions := fn(checked: *meta.Program, files: *mut Files) -> Slice(*(*meta.Function)) {
     let mut own: (*meta.Function)[] = .create(meta.arena());
     for function in checked.functions {
-        if is_own(function.span.file) {
+        if files.is_own(function.span.file) {
             push(&mut own, function);
         }
     }
     return own.items;
 };
 
+/// Zeroed room for `count` values of `T`. A check that runs out of memory ends the build, as `push` does.
+const zeroed := fn(T: type, count: u64) -> Slice(*mut T) {
+    let .value(room) := meta.arena().push_slice(T, count) else {
+        meta.trap(.out_of_memory, "no memory is left for the tables of a check");
+    };
+    return room;
+};
+
 /// What is left once the allowlist is asked.
 const Findings.finish := fn(findings: *mut Findings) -> Slice(*meta.Diagnostic) {
-    let mut is_silent: b8[] = .create(meta.arena());
-    for _ in 0 .. findings.house.items.count {
-        push(&mut is_silent, false);
-    }
+    let is_silent := zeroed(b8, findings.house.items.count);
     for stated in meta.tagged(Allowlist) {
         for entry in stated.tag.entries {
             if entry.rule != findings.rule {
@@ -134,8 +173,8 @@ const Findings.finish := fn(findings: *mut Findings) -> Slice(*meta.Diagnostic) 
             for index in 0 .. findings.house.items.count {
                 let found := &findings.house.items[index];
                 let is_meant := found.place == entry.place and found.name == entry.name;
-                if is_meant and not is_silent.items[index] and count < entry.count {
-                    is_silent.items[index] = true;
+                if is_meant and not is_silent[index] and count < entry.count {
+                    is_silent[index] = true;
                     count += 1;
                     findings.add(meta.Diagnostic.trust(found.span, .allowlisted_checks));
                 }
@@ -148,7 +187,7 @@ const Findings.finish := fn(findings: *mut Findings) -> Slice(*meta.Diagnostic) 
         }
     }
     for index in 0 .. findings.house.items.count {
-        if not is_silent.items[index] {
+        if not is_silent[index] {
             push(&mut findings.settled, findings.house.items[index].diagnostic);
         }
     }
@@ -170,6 +209,141 @@ const alone := fn(item: $T) -> Slice(*T) {
 /// The one edit of a finding whose fix is certain, R-141.
 const fix := fn(span: meta.Span, written: String) -> meta.DiagnosticOptions {
     return .{ edits = alone(meta.Edit.of(.{ span, text = written, applicability = .certain })) };
+};
+
+// What the checks over the call graph remember. A function has no number to index by, and no address may key a table,
+// R-165, so an entry is filed under the hash of its name and scope, and `meta.same` picks it among the few that share
+// it.
+
+const ENTRY_NONE: u64 = u64.maximum;
+
+const FunctionEntry := struct(V: type) {
+    function: *meta.Function;
+    value: V;
+    /// The next entry filed under the same hash.
+    next: u64;
+};
+
+/// A value for each function a check meets.
+const FunctionTable := struct(V: type) {
+    heads: map.Map(u64, u64);
+    entries: FunctionEntry(V)[];
+};
+
+const FunctionTable.create := fn() -> FunctionTable($V) {
+    let memory := meta.arena();
+    let heads := map.Map(u64, u64).create(.{ memory = .some(memory), hashing = .fast });
+    return .{ heads, entries = .create(memory) };
+};
+
+const function_key := fn(name: String, place: String) -> u64 {
+    return hash.of_seeded(name, hash.of(place));
+};
+
+/// Where the entry of `function` stands, made with `default` where it has none.
+const FunctionTable.position := fn(table: *mut FunctionTable($V), function: *meta.Function, default: V) -> u64 {
+    let key := function_key(function.name, function.module.path);
+    let head := table.heads.get(key).or(ENTRY_NONE);
+    let mut position := head;
+    while position != ENTRY_NONE limit none {
+        let entry := &table.entries.items[position];
+        if meta.same(entry.function, function) {
+            return position;
+        }
+        position = entry.next;
+    }
+    let made := table.entries.items.count;
+    push(&mut table.entries, .{ function, value = default, next = head });
+    if table.heads.put(key, made) is .error(_) {
+        meta.trap(.out_of_memory, "no memory is left for the functions of a check");
+    }
+    return made;
+};
+
+const FunctionTable.entry_value := fn(table: *mut FunctionTable($V), position: u64) -> *mut V {
+    return &mut table.entries.items[position].value;
+};
+
+const FunctionTable.entry_function := fn(table: *FunctionTable($V), position: u64) -> *meta.Function {
+    return table.entries.items[position].function;
+};
+
+/// What a search over the calls found from a function, which the next search starts from.
+const Verdict := enum {
+    unknown;
+    /// Nothing that the calls reach has what the search looks for.
+    clean;
+    found;
+};
+
+const Known := struct {
+    /// The search that last met the function.
+    search: u32 = 0;
+    /// Whether the calls from here reach nothing that is looked for, as a search that reached the function meets it.
+    inside: Verdict = .unknown;
+    /// The same where the search began at the function, which some searches judge more strictly than what it reaches.
+    started: Verdict = .unknown;
+    /// What a search that began here found.
+    answer: String = "";
+};
+
+/// The searches over the calls from one function after another, each meeting every function once, and what they have
+/// learnt: a search that finds nothing has seen that none of what it met reaches anything, whichever it began from.
+const Memo := struct {
+    known: FunctionTable(Known);
+    search: u32 = 0;
+    /// What the search at hand met, for it to mark them clean when it finds nothing.
+    met: u64[];
+    /// The calls from the function that began the search to the function it is in.
+    route: (*meta.Function)[];
+};
+
+const Memo.create := fn() -> Memo {
+    return .{ known = FunctionTable(Known).create(), met = .create(meta.arena()), route = .create(meta.arena()) };
+};
+
+const Memo.begin := fn(memo: *mut Memo) {
+    memo.search += 1;
+    memo.met.clear();
+    memo.route.clear();
+};
+
+/// Whether the search has to look into `function`: it has not met it yet, and no search found it clean. The function
+/// the search begins at is looked into though it is clean for a call that reaches it, where `is_start`.
+const Memo.enters := fn(memo: *mut Memo, function: *meta.Function, is_start: b8) -> b8 {
+    let position := memo.known.position(function, .{});
+    let known := memo.known.entry_value(position);
+    if (known.inside == .clean and not is_start) or known.search == memo.search {
+        return false;
+    }
+    known.search = memo.search;
+    push(&mut memo.met, position);
+    return true;
+};
+
+/// Ends a search that found nothing.
+const Memo.met_clean := fn(memo: *mut Memo) {
+    for position in memo.met.items {
+        memo.known.entry_value(*position).inside = .clean;
+    }
+};
+
+/// What the searches that began at `function` found: asked before, the answer is the same, since a search begins with
+/// nothing met.
+const Memo.start_read := fn(memo: *mut Memo, function: *meta.Function) -> Known {
+    let position := memo.known.position(function, .{});
+    return *memo.known.entry_value(position);
+};
+
+const Memo.start_settle := fn(memo: *mut Memo, function: *meta.Function, found: ?String) {
+    let position := memo.known.position(function, .{});
+    let known := memo.known.entry_value(position);
+    let .some(answer) := found else {
+        known.started = .clean;
+        return;
+    };
+    known.started = .found;
+    known.answer = answer;
 };
 
 /// R-228: what stands under a directory `internal` is for the directory that holds it.
@@ -391,7 +565,7 @@ const name_shapes := fn(checked: *meta.Program) -> Slice(*meta.Diagnostic) {
     let mut findings := Findings.create("name_shapes");
     for module in checked.scopes {
         // A `.ni` holds the names of a C header.
-        if not is_own(module.span.file) or text.ends_with(module.span.file, ".ni") {
+        if not findings.files.is_own(module.span.file) or text.ends_with(module.span.file, ".ni") {
             continue;
         }
         for declared in module.declarations {
@@ -537,7 +711,8 @@ const name_shaped := fn(name: String, shape: NameShape) -> String {
 @check
 const limits_stated := fn(checked: *meta.Program) -> Slice(*meta.Diagnostic) {
     let mut findings := Findings.create("limits_stated");
-    for function in own_functions(checked) {
+    let mut recursion := Recursion.create();
+    for function in own_functions(checked, &mut findings.files) {
         let place := function.module.path;
         for written in meta.written(function) {
             let is_loop := text.starts_with(written.form, "while") or text.starts_with(written.form, "loop");
@@ -547,7 +722,7 @@ const limits_stated := fn(checked: *meta.Program) -> Slice(*meta.Diagnostic) {
                 findings.warn(place, function.name, written.sign_span, message);
             }
         }
-        if not function.has_depth_limit and reaches(function, function) {
+        if not function.has_depth_limit and recursion.is_recursive(function) {
             let message := f"`{function.name}` calls itself and says not how deep; write `limit depth N`";
             findings.warn(place, function.name, function.name_span, message);
         }
@@ -555,37 +730,123 @@ const limits_stated := fn(checked: *meta.Program) -> Slice(*meta.Diagnostic) {
     return findings.finish();
 };
 
-/// Whether calls lead from `start` to `wanted`, none of them through a function that says how deep it may call itself.
-const reaches := fn(start: *meta.Function, wanted: *meta.Function) -> b8 {
-    let mut reached: (*meta.Function)[] = .create(meta.arena());
-    let mut index: u64 = 0;
-    let mut current := start;
-    loop limit none {
-        for callee in current.callees {
-            if meta.same(callee, wanted) {
-                return true;
-            }
-            if not callee.has_depth_limit and not holds(reached.items, callee) {
-                push(&mut reached, callee);
-            }
+/// Which functions call themselves, found for all that a walk reaches at once: one does where it stands in a cycle of
+/// calls that goes through no function that says how deep it may call itself. The walk is Tarjan's, over the calls
+/// that each function lists.
+const Recursion := struct {
+    nodes: FunctionTable(Walked);
+    /// The functions of the walk at hand, the last the one it is in.
+    walking: u64[];
+    /// The functions whose cycle is not closed yet.
+    open: u64[];
+    count: u32 = 0;
+};
+
+const Walked := struct {
+    /// The order the walk met it in, from 1; 0 for a function not met yet.
+    order: u32 = 0;
+    /// The earliest order that a call from here or from below leads back to.
+    low: u32 = 0;
+    /// How many of its calls the walk has followed.
+    calls_followed: u64 = 0;
+    is_open: b8 = false;
+    is_recursive: b8 = false;
+};
+
+const Recursion.create := fn() -> Recursion {
+    return .{ nodes = FunctionTable(Walked).create(), walking = .create(meta.arena()), open = .create(meta.arena()) };
+};
+
+/// The walk from the first function asked covers all below it, so asking for each of those is a lookup.
+const Recursion.is_recursive := fn(recursion: *mut Recursion, function: *meta.Function) -> b8 {
+    let root := recursion.nodes.position(function, .{});
+    if recursion.nodes.entry_value(root).order == 0 {
+        recursion.walk_calls(root);
+    }
+    return recursion.nodes.entry_value(root).is_recursive;
+};
+
+/// `limit none`: each function is met once, and each call followed once.
+const Recursion.walk_calls := fn(recursion: *mut Recursion, root: u64) {
+    recursion.meet(root);
+    while recursion.walking.items.count > 0 limit none {
+        let top := recursion.walking.items[recursion.walking.items.count - 1];
+        let function := recursion.nodes.entry_function(top);
+        let walked := recursion.nodes.entry_value(top);
+        if walked.calls_followed == function.callees.count {
+            recursion.close(top);
+            continue;
         }
-        if index == reached.items.count {
-            return false;
-        }
-        current = reached.items[index];
-        index += 1;
+        let callee := &function.callees[walked.calls_followed];
+        walked.calls_followed += 1;
+        recursion.follow(top, callee);
     }
 };
 
-const holds := fn(functions: Slice(*(*meta.Function)), wanted: *meta.Function) -> b8 {
-    return functions |> iter.any(fn[wanted](known) meta.same(*known, wanted));
+const Recursion.meet := fn(recursion: *mut Recursion, position: u64) {
+    recursion.count += 1;
+    let walked := recursion.nodes.entry_value(position);
+    walked.order = recursion.count;
+    walked.low = recursion.count;
+    walked.is_open = true;
+    push(&mut recursion.walking, position);
+    push(&mut recursion.open, position);
+};
+
+/// A call to a function that says how deep it may go is no part of a cycle.
+const Recursion.follow := fn(recursion: *mut Recursion, caller: u64, callee: *meta.Function) {
+    if callee.has_depth_limit {
+        return;
+    }
+    let target := recursion.nodes.position(callee, .{});
+    if target == caller {
+        recursion.nodes.entry_value(caller).is_recursive = true;
+    }
+    let reached := *recursion.nodes.entry_value(target);
+    if reached.order == 0 {
+        recursion.meet(target);
+        return;
+    }
+    if reached.is_open {
+        let calling := recursion.nodes.entry_value(caller);
+        calling.low = math.min(calling.low, reached.order);
+    }
+};
+
+/// The function has no call left to follow: its cycle is closed where nothing below it leads above it.
+const Recursion.close := fn(recursion: *mut Recursion, position: u64) {
+    _ = recursion.walking.pop();
+    let closed := *recursion.nodes.entry_value(position);
+    if closed.low == closed.order {
+        recursion.close_cycle(position);
+    }
+    if recursion.walking.items.count == 0 {
+        return;
+    }
+    let parent := recursion.nodes.entry_value(recursion.walking.items[recursion.walking.items.count - 1]);
+    parent.low = math.min(parent.low, closed.low);
+};
+
+/// Every function opened since `head` stands in one cycle with it: a function alone is one only where it calls itself.
+const Recursion.close_cycle := fn(recursion: *mut Recursion, head: u64) {
+    let mut start := recursion.open.items.count - 1;
+    while recursion.open.items[start] != head limit none {
+        start -= 1;
+    }
+    let is_cycle := start + 1 < recursion.open.items.count;
+    for index in start .. recursion.open.items.count {
+        let member := recursion.nodes.entry_value(recursion.open.items[index]);
+        member.is_open = false;
+        member.is_recursive = member.is_recursive or is_cycle;
+    }
+    recursion.open.truncate(start);
 };
 
 /// R-034: `x.or(default)` makes its default before it is called, so a call there runs even when nobody needs it.
 @check
 const or_defaults := fn(checked: *meta.Program) -> Slice(*meta.Diagnostic) {
     let mut findings := Findings.create("or_defaults");
-    for function in own_functions(checked) {
+    for function in own_functions(checked, &mut findings.files) {
         for written in meta.written(function) {
             if not runs(written, "std/core", "Option.or") and not runs(written, "std/core", "Result.or") {
                 continue;
@@ -614,7 +875,7 @@ const runs := fn(written: *meta.Written, place: String, name: String) -> b8 {
 @check
 const or_rewrites := fn(checked: *meta.Program) -> Slice(*meta.Diagnostic) {
     let mut findings := Findings.create("or_rewrites");
-    for function in own_functions(checked) {
+    for function in own_functions(checked, &mut findings.files) {
         for written in meta.written(function) {
             if written.form != "if let _ := _ {_} else _" {
                 continue;
@@ -679,7 +940,7 @@ const chained := fn(written: *meta.Written) -> String {
 @check
 const wraps_written := fn(checked: *meta.Program) -> Slice(*meta.Diagnostic) {
     let mut findings := Findings.create("wraps_written");
-    for function in own_functions(checked) {
+    for function in own_functions(checked, &mut findings.files) {
         for written in meta.written(function) {
             let .some(expected) := written.expected else {
                 continue;
@@ -720,6 +981,7 @@ const wraps_alone := fn(payload: *meta.Written, expected: type) -> b8 {
 @check
 const batch_forms := fn(checked: *meta.Program) -> Slice(*meta.Diagnostic) {
     let mut findings := Findings.create("batch_forms");
+    let named := FunctionsNamed.create(checked);
     for batch in checked.functions {
         let .some(name) := text.strip_prefix(batch.name, "Slice.") else {
             continue;
@@ -729,8 +991,12 @@ const batch_forms := fn(checked: *meta.Program) -> Slice(*meta.Diagnostic) {
             continue;
         }
         let Element := meta.element_of(taken[0].type);
-        for one in checked.functions {
-            if one.module.path != batch.module.path or one.name != f"{type_name(Element)}.{name}" {
+        let wanted := f"{type_name(Element)}.{name}";
+        let mut position := named.first_position(batch.module.path, wanted);
+        while position != ENTRY_NONE limit none {
+            let one := named.entries.items[position].function;
+            position = named.entries.items[position].next;
+            if one.module.path != batch.module.path or one.name != wanted {
                 continue;
             }
             if not (one.callees |> iter.any(fn[batch](callee) meta.same(callee, batch))) {
@@ -740,6 +1006,52 @@ const batch_forms := fn(checked: *meta.Program) -> Slice(*meta.Diagnostic) {
         }
     }
     return findings.finish();
+};
+
+/// The functions of the program by the scope and name they stand under, each name's side by side in the order of
+/// `checked.functions`.
+const FunctionsNamed := struct {
+    /// Where the functions under a hash of scope and name begin and end.
+    chains: map.Map(u64, Chain);
+    entries: NamedEntry[];
+};
+
+const Chain := struct {
+    head: u64;
+    last: u64;
+};
+
+const NamedEntry := struct {
+    function: *meta.Function;
+    /// The next function under the same hash.
+    next: u64;
+};
+
+const FunctionsNamed.create := fn(checked: *meta.Program) -> FunctionsNamed {
+    let memory := meta.arena();
+    let mut named: FunctionsNamed = .{
+        chains = map.Map(u64, Chain).create(.{ memory = .some(memory), hashing = .fast }),
+        entries = .create(memory),
+    };
+    for function in checked.functions {
+        let made := named.entries.items.count;
+        push(&mut named.entries, .{ function, next = ENTRY_NONE });
+        let key := function_key(function.name, function.module.path);
+        let chain := named.chains.get_or_put(key, .{ head = made, last = made });
+        if chain.last != made {
+            named.entries.items[chain.last].next = made;
+            chain.last = made;
+        }
+    }
+    return named;
+};
+
+/// The first function filed under `place` and `name`, or `ENTRY_NONE`, where others that share the hash may follow.
+const FunctionsNamed.first_position := fn(named: *FunctionsNamed, place: String, name: String) -> u64 {
+    let .some(chain) := named.chains.get(function_key(name, place)) else {
+        return ENTRY_NONE;
+    };
+    return chain.head;
 };
 
 /// The name of a type without its scope.
@@ -752,9 +1064,14 @@ const type_name := fn(T: type) -> String {
 @check
 const allocations := fn(checked: *meta.Program) -> Slice(*meta.Diagnostic) {
     let mut findings := Findings.create("allocations");
+    let forbidden := build.allocations_forbidden(checked);
+    if forbidden.count == 0 {
+        return findings.finish();
+    }
+    let mut is_forbidden := map.Map(String, b8).create(.{ memory = .some(meta.arena()), hashing = .fast });
     for function in checked.functions {
         let place := function.module.path;
-        if not (build.allocations_forbidden(checked) |> iter.any(fn[place](path) covers(*path, place))) {
+        if not forbids_allocation(forbidden, &mut is_forbidden, place) {
             continue;
         }
         for written in meta.written(function) {
@@ -765,6 +1082,16 @@ const allocations := fn(checked: *meta.Program) -> Slice(*meta.Diagnostic) {
         }
     }
     return findings.finish();
+};
+
+/// Whether the scope at `place` forbids allocation. Its functions share the answer, which is asked once for the scope.
+const forbids_allocation := fn(forbidden: Slice(*String), known: *mut map.Map(String, b8), place: String) -> b8 {
+    if let .some(answer) := known.get(place) {
+        return answer;
+    }
+    let answer := forbidden |> iter.any(fn[place](path) covers(*path, place));
+    _ = known.get_or_put(place, answer);
+    return answer;
 };
 
 const allocates := fn(written: *meta.Written) -> b8 {
@@ -799,7 +1126,7 @@ const flags_switches := fn(checked: *meta.Program) -> Slice(*meta.Diagnostic) {
 @check
 const operands_repeated := fn(checked: *meta.Program) -> Slice(*meta.Diagnostic) {
     let mut findings := Findings.create("operands_repeated");
-    for function in own_functions(checked) {
+    for function in own_functions(checked, &mut findings.files) {
         let splices := meta.splices(function);
         for second in 0 .. splices.count {
             for first in 0 .. second {
@@ -841,7 +1168,7 @@ const are_exclusive := fn(left: *meta.Splice, right: *meta.Splice) -> b8 {
 @check
 const implicit_costs := fn(checked: *meta.Program) -> Slice(*meta.Diagnostic) {
     let mut findings := Findings.create("implicit_costs");
-    for function in own_functions(checked) {
+    for function in own_functions(checked, &mut findings.files) {
         let is_widen := function.name == "widen" and function.module.path == "std/core";
         if is_widen or not is_marked(function.marks, "implicit") {
             continue;
@@ -930,24 +1257,25 @@ const OVERLOADS_MAX: u64 = 16;
 @check
 const overload_counts := fn(checked: *meta.Program) -> Slice(*meta.Diagnostic) {
     let mut findings := Findings.create("overload_counts");
+    let mut counts := map.Map(String, u64).create(.{ memory = .some(meta.arena()), hashing = .fast });
     for module in checked.scopes {
         let declared := module.declarations;
+        counts.clear();
+        for index in 0 .. declared.count {
+            let count := counts.get_or_put(declared[index].name, 0);
+            *count += 1;
+        }
         for index in 0 .. declared.count {
             let name := declared[index].name;
-            let mut count: u64 = 1;
-            for other in 0 .. declared.count {
-                if other != index and declared[other].name == name {
-                    // The first one speaks for the set.
-                    count = if other < index { 0 } else { count + 1 };
-                    if count == 0 {
-                        break;
-                    }
-                }
-            }
-            if count > OVERLOADS_MAX {
-                let message := f"`{name}` has {count} overloads, over {OVERLOADS_MAX}";
+            let .some(count) := counts.get_pointer(name) else {
+                continue;
+            };
+            // The first one speaks for the set.
+            if *count > OVERLOADS_MAX {
+                let message := f"`{name}` has {*count} overloads, over {OVERLOADS_MAX}";
                 findings.warn(module.path, name, declared[index].name_span, message);
             }
+            *count = 0;
         }
     }
     return findings.finish();
@@ -962,14 +1290,14 @@ const Piece := struct {
     all: Slice(*meta.Written);
 };
 
-const pieces_of := fn(checked: *meta.Program) -> Slice(*Piece) {
+const pieces_of := fn(checked: *meta.Program, files: *mut Files) -> Slice(*Piece) {
     let mut pieces: Piece[] = .create(meta.arena());
     for module in checked.scopes {
-        if is_own(module.span.file) {
+        if files.is_own(module.span.file) {
             push(&mut pieces, .{ place = module.path, name = module.name, all = meta.written(*module) });
         }
     }
-    for function in own_functions(checked) {
+    for function in own_functions(checked, files) {
         push(&mut pieces, .{ place = function.module.path, name = function.name, all = meta.written(function) });
     }
     return pieces.items;
@@ -979,7 +1307,7 @@ const pieces_of := fn(checked: *meta.Program) -> Slice(*Piece) {
 @check
 const arrays_spelled := fn(checked: *meta.Program) -> Slice(*meta.Diagnostic) {
     let mut findings := Findings.create("arrays_spelled");
-    for piece in pieces_of(checked) {
+    for piece in pieces_of(checked, &mut findings.files) {
         if piece.place == "std/core" {
             continue;
         }
@@ -1017,7 +1345,7 @@ const part_spelled := fn(held: *meta.Written) -> String {
 @check
 const comparisons_spelled := fn(checked: *meta.Program) -> Slice(*meta.Diagnostic) {
     let mut findings := Findings.create("comparisons_spelled");
-    for piece in pieces_of(checked) {
+    for piece in pieces_of(checked, &mut findings.files) {
         for written in piece.all {
             if (written.form != "_ is _" and written.form != "_ == _") or not is_variant(written.operands[1]) {
                 continue;
@@ -1053,7 +1381,7 @@ const is_variant := fn(written: *meta.Written) -> b8 {
 @check
 const labels_spelled := fn(checked: *meta.Program) -> Slice(*meta.Diagnostic) {
     let mut findings := Findings.create("labels_spelled");
-    for piece in pieces_of(checked) {
+    for piece in pieces_of(checked, &mut findings.files) {
         for written in piece.all {
             if not text.starts_with(written.form, "for:_ _ in _") {
                 continue;
@@ -1105,7 +1433,7 @@ const label_rename := fn(edits: *mut meta.Edit[], part: *meta.Written, label: St
 @check
 const types_repeated := fn(checked: *meta.Program) -> Slice(*meta.Diagnostic) {
     let mut findings := Findings.create("types_repeated");
-    for piece in pieces_of(checked) {
+    for piece in pieces_of(checked, &mut findings.files) {
         for written in piece.all {
             let .some(type_span) := written.type_span else {
                 continue;
@@ -1141,7 +1469,7 @@ const types_repeated := fn(checked: *meta.Program) -> Slice(*meta.Diagnostic) {
 @check
 const loops_borrowing := fn(checked: *meta.Program) -> Slice(*meta.Diagnostic) {
     let mut findings := Findings.create("loops_borrowing");
-    for piece in pieces_of(checked) {
+    for piece in pieces_of(checked, &mut findings.files) {
         for written in piece.all {
             if not text.starts_with(written.form, "for") {
                 continue;
@@ -1221,7 +1549,7 @@ const layers := fn(checked: *meta.Program) -> Slice(*meta.Diagnostic) {
     for stated in meta.tagged(Layers) {
         let order := stated.tag.order;
         for module in checked.scopes {
-            if is_own(module.span.file) and layer_of(order, module.path) is .none {
+            if findings.files.is_own(module.span.file) and layer_of(order, module.path) is .none {
                 let message := f"`{module.path}` lies in none of the layers";
                 findings.warn(module.path, module.name, module.name_span, message);
             }
@@ -1270,10 +1598,12 @@ const grants := fn(checked: *meta.Program) -> Slice(*meta.Diagnostic) {
     let .some(given) := build.grants(checked) else {
         return findings.finish();
     };
-    let mut effectful: String[] = .create(meta.arena());
+    let mut walk := ImportWalk.create();
+    let mut memo := Memo.create();
+    let grouped := ScopeFunctions.create(checked);
     for module in checked.scopes {
         let place := module.path;
-        if not is_held(module.span.file) {
+        if not findings.files.is_held(module.span.file) {
             continue;
         }
         let grant := grant_of(given, place);
@@ -1296,12 +1626,9 @@ const grants := fn(checked: *meta.Program) -> Slice(*meta.Diagnostic) {
                 }
             }
         }
-        for function in checked.functions {
-            if function.module.path != place {
-                continue;
-            }
+        for function in grouped.functions_in(place) {
             for expression in meta.body(function).expressions {
-                let reached := effect_of(checked, expression, is_pure(grant));
+                let reached := effect_of(checked, &mut memo, expression, is_pure(grant));
                 has_effect = has_effect or reached is .some(_);
                 if let .some(table) := reached and not is_table_granted(grant, table) {
                     let message := refusal(place, platform_of(table));
@@ -1318,28 +1645,23 @@ const grants := fn(checked: *meta.Program) -> Slice(*meta.Diagnostic) {
             }
         }
         if has_effect {
-            push(&mut effectful, place);
+            walk.effectful_add(place);
         }
     }
     for edge in meta.imports(checked) {
         let source := edge.source;
         let grant := grant_of(given, source.path);
         // A platform module itself was judged with the imports above.
-        let is_judged := build.is_platform(edge.target.path) or not is_followed(edge.target);
-        if is_judged or not is_pure(grant) or not is_held(source.span.file) {
+        let is_judged := build.is_platform(edge.target.path) or not is_followed(&mut findings.files, edge.target);
+        if is_judged or not is_pure(grant) or not findings.files.is_held(source.span.file) {
             continue;
         }
-        if let .some(reached) := effectful_find(edge.target, effectful.items) {
+        if let .some(reached) := walk.effect_find(&mut findings.files, edge.target) {
             let message := f"`{source.path}` is pure, and this import leads to `{reached}`, which is not";
             findings.add(meta.Diagnostic.error(edge.location, message, noted(grant)));
         }
     }
     return findings.finish();
-};
-
-/// Whether a grant is asked for a file: the project's and its vendored packages', not the library's or a binding's.
-const is_held := fn(file: String) -> b8 {
-    return is_own(file) or (text.starts_with(file, "vendor/") and not text.ends_with(file, ".ni"));
 };
 
 /// The grant with the longest path over `place`.
@@ -1435,7 +1757,7 @@ const library_options := fn(grant: ?*build.Grant, library: String) -> meta.Diagn
 
 /// The effect table an expression reaches: the one it reads, or one that the function of `std` it calls does,
 /// `is_strict` for a pure module. In another one only `std/io` counts, which hides the terminal behind `print_line`.
-const effect_of := fn(checked: *meta.Program, expression: *meta.Expression, is_strict: b8) -> ?String {
+const effect_of := fn(checked: *meta.Program, memo: *mut Memo, expression: *meta.Expression, is_strict: b8) -> ?String {
     if let .some(field) := expression.context_field {
         return if platform_of(field) == "" { .none } else { .some(field) };
     }
@@ -1444,24 +1766,41 @@ const effect_of := fn(checked: *meta.Program, expression: *meta.Expression, is_s
     if not text.starts_with(place, "std/") or not (is_strict or place == "std/io") {
         return .none;
     }
-    let mut seen: (*meta.Function)[] = .create(meta.arena());
-    return table_find(checked.function(callee), &mut seen);
+    return table_ask(memo, checked.function(callee));
+};
+
+/// The first effect table that the calls from `function` reach. The search from one function is made once, and what a
+/// search that finds none has met is clean for the next.
+const table_ask := fn(memo: *mut Memo, function: *meta.Function) -> ?String {
+    let known := memo.start_read(function);
+    if known.started == .clean {
+        return .none;
+    }
+    if known.started == .found {
+        return .some(known.answer);
+    }
+    memo.begin();
+    let found := table_find(memo, function);
+    if found is .none {
+        memo.met_clean();
+    }
+    memo.start_settle(function, found);
+    return found;
 };
 
 /// Without `threads`: a lock or a parallel walk inside of the library changes no result.
-const table_find := fn(function: *meta.Function, seen: *mut (*meta.Function)[]) -> ?String {
+const table_find := fn(memo: *mut Memo, function: *meta.Function) -> ?String {
     let place := function.module.path;
-    if holds(seen.items, function) or INSTRUMENTS |> iter.any(fn[place](known) *known == place) {
+    if INSTRUMENTS |> iter.any(fn[place](known) *known == place) or not memo.enters(function, false) {
         return .none;
     }
-    push(seen, function);
     for expression in meta.body(function).expressions {
         if let .some(field) := expression.context_field and platform_of(field) != "" and field != "threads" {
             return .some(field);
         }
     }
     for callee in function.callees {
-        if let .some(table) := table_find(callee, seen) {
+        if let .some(table) := table_find(memo, callee) {
             return .some(table);
         }
     }
@@ -1475,33 +1814,132 @@ const library_of := fn(checked: *meta.Program, expression: *meta.Expression) -> 
 };
 
 /// Whether the imports of a scope are followed: not those of `std`, since what is called of it is judged at the call.
-const is_followed := fn(module: meta.Scope) -> b8 {
-    return is_held(module.span.file) or text.starts_with(module.path, "engine/");
+const is_followed := fn(files: *mut Files, module: meta.Scope) -> b8 {
+    return files.is_held(module.span.file) or text.starts_with(module.path, "engine/");
+};
+
+/// The walks over imports that look for a scope with an effect, and what they have found.
+const ImportWalk := struct {
+    /// The scopes that reach an effect table or a platform module themselves.
+    effectful: map.Map(String, b8);
+    /// The walk that last met each scope.
+    met: map.Map(String, u32);
+    search: u32 = 0;
+    /// The scopes of the walk at hand, in the order it met them.
+    queue: meta.Scope[];
+    /// What the walk from a scope found: a walk begins with nothing met, so it finds the same when asked again.
+    found: map.Map(String, ?String);
+};
+
+const ImportWalk.create := fn() -> ImportWalk {
+    let memory := meta.arena();
+    let options: map.MapOptions = .{ memory = .some(memory), hashing = .fast };
+    return .{
+        effectful = map.Map(String, b8).create(options),
+        met = map.Map(String, u32).create(options),
+        queue = .create(memory),
+        found = map.Map(String, ?String).create(options),
+    };
+};
+
+const ImportWalk.effectful_add := fn(walk: *mut ImportWalk, place: String) {
+    _ = walk.effectful.get_or_put(place, true);
+};
+
+const ImportWalk.is_met := fn(walk: *ImportWalk, place: String) -> b8 {
+    let .some(last) := walk.met.get(place) else {
+        return false;
+    };
+    return last == walk.search;
+};
+
+const ImportWalk.met_add := fn(walk: *mut ImportWalk, place: String) {
+    let last := walk.met.get_or_put(place, 0);
+    *last = walk.search;
 };
 
 /// The first scope with an effect or platform module that imports lead to from `start`, itself among them.
-const effectful_find := fn(start: meta.Scope, effectful: Slice(*String)) -> ?String {
-    let mut reached: meta.Scope[] = .create(meta.arena());
-    push(&mut reached, start);
+const ImportWalk.effect_find := fn(walk: *mut ImportWalk, files: *mut Files, start: meta.Scope) -> ?String {
+    if let .some(known) := walk.found.get(start.path) {
+        return known;
+    }
+    let found := walk.import_search(files, start);
+    _ = walk.found.get_or_put(start.path, found);
+    return found;
+};
+
+const ImportWalk.import_search := fn(walk: *mut ImportWalk, files: *mut Files, start: meta.Scope) -> ?String {
+    walk.search += 1;
+    walk.queue.clear();
+    walk.met_add(start.path);
+    push(&mut walk.queue, start);
     let mut index: u64 = 0;
-    while index < reached.items.count limit none {
-        let module := reached.items[index];
+    while index < walk.queue.items.count limit none {
+        let module := walk.queue.items[index];
         index += 1;
-        if effectful |> iter.any(fn[module](place) *place == module.path) {
+        if walk.effectful.contains(module.path) {
             return .some(module.path);
         }
         for edge in meta.imports(module) {
             let path := edge.target.path;
-            let is_new := not (reached.items |> iter.any(fn[path](known) known.path == path));
             if build.is_platform(path) {
                 return .some(path);
             }
-            if is_new and is_followed(edge.target) {
-                push(&mut reached, edge.target);
+            if not walk.is_met(path) and is_followed(files, edge.target) {
+                walk.met_add(path);
+                push(&mut walk.queue, edge.target);
             }
         }
     }
     return .none;
+};
+
+/// The functions of each scope of the program, found in one pass: those of one scope lie side by side in one run.
+const ScopeFunctions := struct {
+    run: Slice(*mut (*meta.Function));
+    /// The functions of the scope numbered `n` that stands first under its path are `run[starts[n] .. starts[n + 1]]`.
+    starts: Slice(*mut u64);
+    /// The number of the scope that stands first under each path.
+    numbers: map.Map(String, u64);
+};
+
+const ScopeFunctions.create := fn(checked: *meta.Program) -> ScopeFunctions {
+    let memory := meta.arena();
+    let count := checked.scopes.count;
+    let mut numbers := map.Map(String, u64).create(.{ memory = .some(memory), hashing = .fast });
+    for number in 0 .. count {
+        _ = numbers.get_or_put(checked.scopes[number].path, number);
+    }
+    // Counting sort: functions per scope, where each run begins, then every function to its place.
+    let starts := zeroed(u64, count + 1);
+    for function in checked.functions {
+        let .some(first) := numbers.get(function.module.path) else {
+            continue;
+        };
+        starts[first + 1] += 1;
+    }
+    for number in 0 .. count {
+        starts[number + 1] += starts[number];
+    }
+    let .value(run) := memory.push_uninitialized((*meta.Function), starts[count]) else {
+        meta.trap(.out_of_memory, "no memory is left for the functions of a check");
+    };
+    let filled := zeroed(u64, count);
+    for function in checked.functions {
+        let .some(first) := numbers.get(function.module.path) else {
+            continue;
+        };
+        run[starts[first] + filled[first]] = function;
+        filled[first] += 1;
+    }
+    return .{ run, starts, numbers };
+};
+
+const ScopeFunctions.functions_in := fn(grouped: *ScopeFunctions, place: String) -> Slice(*(*meta.Function)) {
+    let .some(first) := grouped.numbers.get(place) else {
+        return .{};
+    };
+    return grouped.run[grouped.starts[first] .. grouped.starts[first + 1]];
 };
 
 /// R-240, errors: a clause and an `assert` only ask, so leaving them out changes nothing else. Of the project's own
@@ -1509,32 +1947,31 @@ const effectful_find := fn(start: meta.Scope, effectful: Slice(*String)) -> ?Str
 @check
 const clauses_pure := fn(checked: *meta.Program) -> Slice(*meta.Diagnostic) {
     let mut findings := Findings.create("clauses_pure");
+    let mut memo := Memo.create();
     for module in checked.scopes {
-        if not is_own(module.span.file) {
+        if not findings.files.is_own(module.span.file) {
             continue;
         }
         for declared in module.declarations {
             for entry in meta.clause(*declared) {
-                entry_judge(&mut findings, checked, *entry);
+                entry_judge(&mut findings, checked, &mut memo, *entry);
             }
         }
     }
-    for function in own_functions(checked) {
+    for function in own_functions(checked, &mut findings.files) {
         for written in meta.written(function) {
             if written.form == "assert _;" and let .some(condition) := written.operands[0].expression {
-                entry_judge(&mut findings, checked, condition);
+                entry_judge(&mut findings, checked, &mut memo, condition);
             }
         }
     }
     return findings.finish();
 };
 
-const entry_judge := fn(findings: *mut Findings, checked: *meta.Program, entry: meta.Expression) {
+const entry_judge := fn(findings: *mut Findings, checked: *meta.Program, memo: *mut Memo, entry: meta.Expression) {
     for call in entry.calls {
-        let mut path: (*meta.Function)[] = .create(meta.arena());
-        let mut seen: (*meta.Function)[] = .create(meta.arena());
         let reason := if let .some(callee) := call.callee {
-            impurity_find(checked, checked.function(callee), &mut path, &mut seen)
+            impurity_ask(checked, memo, checked.function(callee))
         } else {
             .some("which function that is, only the run knows")
         };
@@ -1555,21 +1992,20 @@ pub const Pure := struct {
 @check
 const pure_functions := fn(checked: *meta.Program) -> Slice(*meta.Diagnostic) {
     let mut findings := Findings.create("pure_functions");
+    let mut memo := Memo.create();
     for entry in meta.tagged(Pure) {
         if entry.tag.trusted {
             findings.add(meta.Diagnostic.trust(entry.target.span, .trusted_pure));
             continue;
         }
-        if not is_own(entry.target.span.file) {
+        if not findings.files.is_own(entry.target.span.file) {
             // Nobody can mend a library they only use.
             continue;
         }
         let function := checked.function(entry.target);
-        let mut path: (*meta.Function)[] = .create(meta.arena());
-        let mut seen: (*meta.Function)[] = .create(meta.arena());
-        if let .some(reason) := impurity_find(checked, function, &mut path, &mut seen) {
+        if let .some(reason) := impurity_judge(checked, &mut memo, function) {
             let mut route := text.Buffer.create(meta.arena());
-            for step in path {
+            for step in memo.route.items {
                 route.write(f"`{step.name}` calls ").or({});
             }
             let message := f"`{function.name}` is `#pure`: {route.view()}{reason}";
@@ -1579,20 +2015,39 @@ const pure_functions := fn(checked: *meta.Program) -> Slice(*meta.Diagnostic) {
     return findings.finish();
 };
 
-/// Why `function` is not pure, `path` then holding the calls that lead there. One already seen is judged where it was
-/// first met, so recursion ends.
-const impurity_find := fn(
-    checked: *meta.Program,
-    function: *meta.Function,
-    path: *mut (*meta.Function)[],
-    seen: *mut (*meta.Function)[],
-) -> ?String {
-    for known in seen {
-        if meta.same(*known, function) {
-            return .none;
-        }
+/// Why a search from `function` finds it impure, asked once for each function: the answer to a function asked again
+/// is the same. Where `memo.route` is wanted, `impurity_judge` is the one to ask.
+const impurity_ask := fn(checked: *meta.Program, memo: *mut Memo, function: *meta.Function) -> ?String {
+    let known := memo.start_read(function);
+    if known.started == .clean {
+        return .none;
     }
-    push(seen, function);
+    if known.started == .found {
+        return .some(known.answer);
+    }
+    let reason := impurity_judge(checked, memo, function);
+    memo.start_settle(function, reason);
+    return reason;
+};
+
+/// A search from `function`, `memo.route` then holding the calls that lead to what it found. Where it finds nothing,
+/// everything it met is pure from here on: any search that meets one skips it. A function judged from its own start
+/// is judged more strictly than one a call reaches, so that holds for a function met by a call alone.
+const impurity_judge := fn(checked: *meta.Program, memo: *mut Memo, function: *meta.Function) -> ?String {
+    memo.begin();
+    let reason := impurity_find(checked, memo, function);
+    if reason is .none {
+        memo.met_clean();
+    }
+    return reason;
+};
+
+/// Why `function` is not pure, `memo.route` then holding the calls that lead there. One already met is judged where it
+/// was first met, so recursion ends.
+const impurity_find := fn(checked: *meta.Program, memo: *mut Memo, function: *meta.Function) -> ?String {
+    if not memo.enters(function, memo.route.items.count == 0) {
+        return .none;
+    }
     if let .some(stated) := meta.tag_find(function, Pure) and stated.trusted {
         return .none;
     }
@@ -1604,7 +2059,7 @@ const impurity_find := fn(
     if function.has_effect and not is_trap {
         return .some(f"`{function.name}`, an intrinsic with an effect");
     }
-    if path.items.count == 0 {
+    if memo.route.items.count == 0 {
         // Only the tagged function itself: a callee may write what its caller made.
         for parameter in function.signature.parameters {
             if is_writing(parameter.type) {
@@ -1612,7 +2067,7 @@ const impurity_find := fn(
             }
         }
     }
-    let is_first := path.items.count == 0;
+    let is_first := memo.route.items.count == 0;
     for place in meta.body(function).stores {
         if not may_write(place.origin, is_first) {
             return .some(f"`{function.name}` writes to `{meta.source(*place)}`, which is not its own");
@@ -1637,11 +2092,11 @@ const impurity_find := fn(
                 return .some(f"`{function.name}` hands `{callee.name}` a `*mut` to what is not its own");
             }
         }
-        push(path, function);
-        if let .some(reason) := impurity_find(checked, checked.function(callee), path, seen) {
+        push(&mut memo.route, function);
+        if let .some(reason) := impurity_find(checked, memo, checked.function(callee)) {
             return .some(reason);
         }
-        _ = path.pop();
+        _ = memo.route.pop();
     }
     return .none;
 };

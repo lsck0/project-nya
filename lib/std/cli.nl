@@ -1371,8 +1371,11 @@ const environment_read := fn(reading: *mut Reading) {
                 continue;
             }
             if let .some(value) := environment_value(parameter.environment) {
-                let split := text.fields(value) |> iter.collect(context.allocator);
-                let words := if parameter.count == 1 { one_word(value) } else { kept(split) };
+                let words := if parameter.count == 1 {
+                    one_word(value)
+                } else {
+                    kept(text.fields(value) |> iter.collect(context.allocator))
+                };
                 use_push(reading, .{ parameter, words, argument = .none });
             }
         }
@@ -1931,9 +1934,11 @@ requires F == b8
 const word_value := fn(F: type, reading: *Reading, use: *Assignment, word: String) -> Result(F, union { usage: Usage; })
 requires meta.kind(F) is .enum
 {
-    for value in meta.values(F) {
-        if enum_name(*value) == word {
-            return .value(*value);
+    const NAMES := choices_describe(F);
+    let values := meta.values(F);
+    for index in 0 .. NAMES.count {
+        if NAMES[index].name == word {
+            return .value(values[index]);
         }
     }
     let .value(value) := F.parse(word) else {
@@ -2096,9 +2101,11 @@ pub const closest := fn(word: String, candidates: Slice(*String)) -> ?String {
     return nearest;
 };
 
-/// Levenshtein's distance in bytes, over one row of its table.
+/// Levenshtein's distance in bytes, over one row of its table, which the arena takes back.
 const edit_distance := fn(left: String, right: String) -> u64 {
-    let row := kept(context.temporary.push_slice(u64, right.count + 1));
+    let mark := context.temporary.scope_begin();
+    defer context.temporary.scope_end(mark);
+    let row := kept(context.temporary.push_uninitialized(u64, right.count + 1));
     for (index, cell) in row |> iter.enumerate() {
         *cell = index;
     }
@@ -2409,13 +2416,12 @@ const roff_escaped := fn(part: String) -> String {
         }
         append(&mut out, if text.starts_with(written, ".") or text.starts_with(written, "'") { "\\&" } else { "" });
         for character in written {
-            let escaped := switch character {
-                case '\\' { "\\e" }
-                case '-' { "\\-" }
-                case '"' { "\\(dq" }
-                case _ { f"{character}" }
-            };
-            append(&mut out, escaped);
+            switch character {
+                case '\\' { append(&mut out, "\\e"); }
+                case '-' { append(&mut out, "\\-"); }
+                case '"' { append(&mut out, "\\(dq"); }
+                case _ { append_character(&mut out, character); }
+            }
         }
     }
     return out.view();
@@ -2685,6 +2691,9 @@ const Quoting := enum {
 const quoted := fn(word: String, quoting: Quoting) -> String {
     let mark := if quoting == .nushell { "\"" } else { "'" };
     let mut out := text.Buffer.create(context.temporary);
+    if out.reserve(word.count + 3) is .error(_) {
+        memory_full();
+    }
     append(&mut out, if quoting == .escaped { "$" } else { "" });
     append(&mut out, mark);
     for character in word {
@@ -2699,7 +2708,7 @@ const quoted := fn(word: String, quoting: Quoting) -> String {
             append(&mut out, f"{character.value():0>4x}");
             continue;
         }
-        append(&mut out, f"{character}");
+        append_character(&mut out, character);
     }
     append(&mut out, mark);
     return out.view();
@@ -2707,12 +2716,15 @@ const quoted := fn(word: String, quoting: Quoting) -> String {
 
 const identifier_make := fn(word: String) -> String {
     let mut out := text.Buffer.create(context.temporary);
+    if out.reserve(word.count) is .error(_) {
+        memory_full();
+    }
     for character in word {
-        let part := switch character {
-            case 'a' ..= 'z', 'A' ..= 'Z', '0' ..= '9' { f"{character}" }
-            case _ { "_" }
+        let part: char = switch character {
+            case 'a' ..= 'z', 'A' ..= 'Z', '0' ..= '9' { character }
+            case _ { '_' }
         };
-        append(&mut out, part);
+        append_character(&mut out, part);
     }
     return out.view();
 };
@@ -2754,6 +2766,12 @@ const joined := fn(parts: Slice(*String), separator: String) -> String {
 
 const append := fn(out: *mut text.Buffer, part: String) {
     if out.write(part) is .error(_) {
+        memory_full();
+    }
+};
+
+const append_character := fn(out: *mut text.Buffer, character: char) {
+    if out.write(character) is .error(_) {
         memory_full();
     }
 };

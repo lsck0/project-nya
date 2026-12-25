@@ -7,7 +7,6 @@ const commands := scope "std/console/command";
 const list := scope "std/list";
 const serde := scope "std/serde";
 const shell := scope "std/console/shell";
-const text := scope "std/text";
 
 pub const Tool := struct {
     name: String;
@@ -27,14 +26,13 @@ pub const tools := fn(
         if command.hidden or not console.allows(caller, .command(command)) {
             continue;
         }
-        let mut schema := text.Buffer.create(memory);
-        commands.schema_write(command.position, &mut schema)!;
+        let schema := console.schema(command.position)!;
         found.push(
             .{
                 name = command.name,
                 description = command.documentation,
                 effect = command.effect,
-                schema = .{ text = schema.view() },
+                schema = .{ text = schema },
             },
         )!;
     }

@@ -15,6 +15,7 @@ const math := scope "std/math";
 const meta := scope "std/meta";
 const names := scope "std/console/name";
 const shell := scope "std/console/shell";
+const storage := scope "std/memory";
 const text := scope "std/text";
 
 pub const LINES_MAX: u64 = 256;
@@ -66,10 +67,13 @@ const Typed.set := fn(typed: *mut Typed, words: String) {
 /// What does not fit is left out, a whole character at a time.
 const Typed.append := fn(typed: *mut Typed, words: String) {
     let kept := text.truncate(words, line.LINE_BYTES_MAX - typed.count);
-    for (target, byte) in typed.bytes[typed.count..][..kept.count] |> iter.zip(kept.bytes()) {
-        *target = *byte;
-    }
+    storage.copy(typed.bytes[typed.count..][..kept.count], kept.bytes());
     typed.count += kept.count;
+};
+
+/// The bytes of one character, as the text they spell.
+const encoded_words := fn(encoded: *text.Encoded) -> String {
+    return .{ start = &encoded.bytes[0], count = encoded.count };
 };
 
 pub const Prompt := struct {
@@ -121,23 +125,37 @@ pub const Prompt.line := fn(prompt: *Prompt) -> String {
     return prompt.typed.words();
 };
 
-/// Puts characters in at the cursor, without those that control a terminal.
+/// Puts characters in at the cursor, without those that control a terminal. What stood after the cursor is moved once,
+/// inside the line, by as much as goes in.
 pub const Prompt.insert := fn(prompt: *mut Prompt, words: String) {
-    let rest := text.get(prompt.line(), prompt.cursor .. prompt.typed.count).or("");
-    let .value(after) := arena.print(context.temporary, rest) else {
-        return;
-    };
+    let rest := if prompt.cursor < prompt.typed.count { prompt.typed.count - prompt.cursor } else { 0 };
+    let mut added: u64 = 0;
+    for character in words {
+        if let .some(encoded) := character_taken(character, prompt.cursor + added, rest) {
+            added += encoded.count;
+        }
+    }
+    if rest > 0 {
+        storage.move(prompt.typed.bytes[..], prompt.cursor .. prompt.cursor + rest, prompt.cursor + added);
+    }
     prompt.typed.count = prompt.cursor;
     for character in words {
-        // Whole or not at all, so that what stood after the cursor still fits.
-        let encoded := f"{character}";
-        let room := line.LINE_BYTES_MAX - prompt.typed.count - after.count;
-        if not text.is_control(character.value()) and encoded.count <= room {
-            prompt.typed.append(encoded);
+        if let .some(encoded) := character_taken(character, prompt.typed.count, rest) {
+            prompt.typed.append(encoded_words(&encoded));
         }
     }
     prompt.cursor = prompt.typed.count;
-    prompt.typed.append(after);
+    prompt.typed.count += rest;
+};
+
+/// The character as bytes, where it goes in whole or not at all, so that what stood after the cursor still fits.
+const character_taken := fn(character: char, written: u64, rest: u64) -> ?text.Encoded {
+    if text.is_control(character.value()) {
+        return .none;
+    }
+    let encoded := text.encode(character);
+    let room := line.LINE_BYTES_MAX - written - rest;
+    return if encoded.count <= room { .some(encoded) } else { .none };
 };
 
 pub const Prompt.set := fn(prompt: *mut Prompt, words: String) {
@@ -199,10 +217,10 @@ pub const Prompt.previous := fn(prompt: *mut Prompt) {
         return;
     }
     if prompt.back == 0 {
-        prompt.draft = prompt.typed;
+        prompt.draft.set(prompt.typed.words());
     }
     prompt.back += 1;
-    prompt.typed = prompt.recalled[prompt.recalled.count - prompt.back];
+    prompt.typed.set(prompt.recalled[prompt.recalled.count - prompt.back].words());
     prompt.end();
 };
 
@@ -211,7 +229,11 @@ pub const Prompt.next := fn(prompt: *mut Prompt) {
         return;
     }
     prompt.back -= 1;
-    prompt.typed = if prompt.back == 0 { prompt.draft } else { prompt.recalled[prompt.recalled.count - prompt.back] };
+    if prompt.back == 0 {
+        prompt.typed.set(prompt.draft.words());
+    } else {
+        prompt.typed.set(prompt.recalled[prompt.recalled.count - prompt.back].words());
+    }
     prompt.end();
 };
 
@@ -318,9 +340,9 @@ pub const Prompt.tick := fn(prompt: *mut Prompt) {
         prompt.console.release(ticket);
         _ = prompt.waited.remove(index);
     }
-    while let .some(notice) := prompt.console.notice_read(
+    while let .some(notice) := prompt.console.notice_take(
         &prompt.caller,
-        prompt.notice_next,
+        &mut prompt.notice_next,
     ) limit iterations shell.NOTICES_MAX {
         prompt.show(.notice, notice.words());
         prompt.notice_next = notice.sequence + 1;
@@ -335,21 +357,19 @@ pub const Prompt.show := fn(prompt: *mut Prompt, kind: LineKind, words: String) 
         if text.is_control(character.value()) {
             continue;
         }
-        let encoded := f"{character}";
+        let encoded := text.encode(character);
         if shown.count + encoded.count + CUT_MARK.count > shell.NOTICE_BYTES_MAX {
             shown.append(CUT_MARK);
             break;
         }
-        shown.append(encoded);
+        shown.append(encoded_words(&encoded));
     }
     _ = prompt.lines.push_overwriting(shown);
     context.live.set(prompt.object, 0, prompt.lines.count);
 };
 
 const Line.append := fn(shown: *mut Line, words: String) {
-    for (target, byte) in shown.bytes[shown.count..][..words.count] |> iter.zip(words.bytes()) {
-        *target = *byte;
-    }
+    storage.copy(shown.bytes[shown.count..][..words.count], words.bytes());
     shown.count += words.count;
 };
 

@@ -28,6 +28,7 @@ const live := scope "std/live";
 const log := scope "std/log";
 const math := scope "std/math";
 const meta := scope "std/meta";
+const storage := scope "std/memory";
 const text := scope "std/text";
 const thread := scope "std/thread";
 const time := scope "std/time";
@@ -118,6 +119,11 @@ const Track := struct {
     depth: atomic.Atomic(u64) = .{};
     recent: Slice(*mut trace.Event) = .{};
     recent_count: atomic.Atomic(u64) = .{};
+    /// 1 while the thread puts an event into the running capture, which `trace.capture_stop` waits for. Only that
+    /// thread writes it, so the capture's own counter is not shared by every thread.
+    appending: atomic.Atomic(u32) = .{};
+    /// One more than the highest row this thread has used, so that a reader of all rows stops there.
+    rows_used: atomic.Atomic(u64) = .{};
 };
 
 const Feature := struct {
@@ -147,12 +153,16 @@ const Name.view := fn(name: *Name) -> String {
 /// The last frames of every row, summed over the threads.
 const History := struct {
     memory: arena.Arena;
-    /// `FRAMES_MAX` for each row.
+    rows_count: u64;
+    /// `FRAMES_MAX` frames, the rows of one frame together: row `index` in frame `at` is `own[at * rows_count + index]`.
     own: Slice(*mut u64);
     calls: Slice(*mut u64);
     /// What the rows stood at when the last frame ended.
     own_before: Slice(*mut u64);
     calls_before: Slice(*mut u64);
+    /// What the rows stand at now, summed over the threads while a frame ends.
+    own_now: Slice(*mut u64);
+    calls_now: Slice(*mut u64);
     frames_count: u64 = 0;
 };
 
@@ -177,6 +187,9 @@ pub const Profiler := struct {
     source: Source;
     sites_max: u64;
     tracks: Slice(*mut Track);
+    /// Each site that ran on any thread, at its index, so that its name is one load away. Written with a release store
+    /// by the thread that first ran it, and the same site is always the one in a place.
+    sites: Slice(*mut atomic.Atomic(?*Site));
     threads_dropped_count: atomic.Atomic(u64) = .{};
     /// Of threads that may not take a track, and those deeper than `DEPTH_MAX`.
     spans_dropped_count: atomic.Atomic(u64) = .{};
@@ -220,6 +233,7 @@ requires options.sites_max > 0
         source = options.source,
         sites_max = options.sites_max,
         tracks = memory.push_slice(Track, THREADS_MAX)!,
+        sites = memory.push_slice(atomic.Atomic(?*Site), options.sites_max + 1)!,
         elapsed_start = context.clock.elapsed(),
         object = context.live.open(&PROFILER, "profiler", site),
     };
@@ -248,6 +262,39 @@ pub const Profiler.destroy := fn(profiler: *mut Profiler, site: meta.Location = 
     }
     profiler.history = .none;
     context.profiling = .{};
+};
+
+/// Counts anew, as a profiler just made does: every row, open span and recent span of every thread, the sites and the
+/// frames. The threads keep their tracks and the memory of them, and the features keep their names, so that a test that
+/// runs many cases, each from nothing, does not take a thread's 400 KiB again for each.
+@trace(false)
+pub const Profiler.reset := fn(profiler: *mut Profiler) {
+    profiler.lock.acquire();
+    defer profiler.lock.release();
+    for track in &mut profiler.tracks {
+        if track.rows.count == 0 {
+            continue;
+        }
+        storage.fill(track.rows[..math.max(FEATURES_MAX, track.rows_used.load(.relaxed))], .{});
+        track.depth.store(0, .relaxed);
+        track.recent_count.store(0, .relaxed);
+        track.rows_used.store(0, .relaxed);
+    }
+    for site in 0 .. profiler.sites_count.load(.relaxed) {
+        profiler.sites[site].store(.none, .relaxed);
+    }
+    profiler.sites_count.store(0, .relaxed);
+    profiler.threads_dropped_count.store(0, .relaxed);
+    profiler.spans_dropped_count.store(0, .relaxed);
+    if let .some(history) := &mut profiler.history {
+        history.memory.destroy();
+    }
+    profiler.history = .none;
+    profiler.ticks_start = profiler.now();
+    profiler.elapsed_start = context.clock.elapsed();
+    context.live.set(profiler.object, SITES, 0);
+    context.live.set(profiler.object, UNTRACKED, 0);
+    context.live.set(profiler.object, SPANS_DROPPED, 0);
 };
 
 /// The ticks now. They mean something only against each other, and become time through `scale`.
@@ -337,6 +384,8 @@ pub const Profiler.begin := fn(profiler: *mut Profiler, site: *Site) {
             let row := &mut track.rows[index];
             if row.site.load(.relaxed) is .none {
                 row.site.store(.some(site), .release);
+                profiler.sites[profiler.site_place(site.index)].store(.some(site), .release);
+                track.rows_used.store(math.max(track.rows_used.load(.relaxed), index + 1), .release);
                 profiler.sites_grow(site.index);
             }
             row.open_count += 1;
@@ -352,7 +401,7 @@ pub const Profiler.begin := fn(profiler: *mut Profiler, site: *Site) {
                 thread = convert.exact(u8, local.track_index),
             };
             track.recent_add(event);
-            profiler.capture.add(event);
+            profiler.capture.add(event, "", .some(&track.appending));
         }
     } else {
         profiler.span_drop();
@@ -438,7 +487,7 @@ pub const Profiler.end := fn(profiler: *mut Profiler) {
         thread = convert.exact(u8, local.track_index),
     };
     track.recent_add(event);
-    profiler.capture.add(event);
+    profiler.capture.add(event, "", .some(&track.appending));
 };
 
 const raise := fn(cell: *atomic.Atomic(u64), amount: u64) {
@@ -471,7 +520,22 @@ const bytes_of := fn(local: *$L) -> u64 {
 };
 
 const Profiler.row_index := fn(profiler: *Profiler, site: u32) -> u64 {
-    return FEATURES_MAX + math.min(u64.(site), profiler.sites_max);
+    return FEATURES_MAX + profiler.site_place(site);
+};
+
+/// The place of a site in `sites`, and the row of it after the features. Sites past `sites_max` share the last.
+const Profiler.site_place := fn(profiler: *Profiler, site: u32) -> u64 {
+    return math.min(u64.(site), profiler.sites_max);
+};
+
+/// Whether a thread is putting an event into the running capture, which `trace.capture_stop` waits to end.
+pub const Profiler.is_appending := fn(profiler: *Profiler) -> b8 {
+    for track in profiler.tracks {
+        if track.appending.load(.sequential) != 0 {
+            return true;
+        }
+    }
+    return false;
 };
 
 const Profiler.sites_grow := fn(profiler: *Profiler, site: u32) {
@@ -819,12 +883,13 @@ const Profiler.frames_read := fn(profiler: *Profiler, index: u64, scale: *Scale,
     let mut most: u64 = 0;
     let mut calls: u64 = 0;
     for at in 0 .. kept {
-        let own := history.own[index * FRAMES_MAX + at];
+        let own := history.own[at * history.rows_count + index];
         sum += own;
         most = math.max(most, own);
-        calls += history.calls[index * FRAMES_MAX + at];
+        calls += history.calls[at * history.rows_count + index];
     }
-    span.frame_last_ns = scale.length(history.own[index * FRAMES_MAX + (history.frames_count - 1) % FRAMES_MAX]);
+    let last := (history.frames_count - 1) % FRAMES_MAX;
+    span.frame_last_ns = scale.length(history.own[last * history.rows_count + index]);
     span.frame_mean_ns = scale.length(sum / kept);
     span.frame_most_ns = scale.length(most);
     span.frame_calls = convert.round_nearest(f64, calls) / convert.round_nearest(f64, kept);
@@ -832,15 +897,10 @@ const Profiler.frames_read := fn(profiler: *Profiler, index: u64, scale: *Scale,
 
 /// "" for a site that never ran.
 pub const Profiler.name_of_site := fn(profiler: *Profiler, site: u32) -> String {
-    let index := profiler.row_index(site);
-    for track in profiler.tracks {
-        if track.was_used.load(.acquire) and track.rows.count > 0 {
-            if let .some(found) := track.rows[index].site.load(.acquire) {
-                return found.name;
-            }
-        }
-    }
-    return "";
+    let .some(found) := profiler.sites[profiler.site_place(site)].load(.acquire) else {
+        return "";
+    };
+    return found.name;
 };
 
 pub const Profiler.name_of_feature := fn(profiler: *Profiler, feature_index: u32) -> String {
@@ -1079,34 +1139,48 @@ const Profiler.history_begin := fn(profiler: *mut Profiler) {
 };
 
 const History.create := fn(rows_count: u64) -> Result(History, arena.OutOfMemory) {
-    let capacity_bytes := rows_count * 8 * (2 * FRAMES_MAX + 2) + 4096;
+    let capacity_bytes := rows_count * 8 * (2 * FRAMES_MAX + 4) + 4096;
     let mut memory := arena.Arena.create(.{ name = "profiler frames", capacity_bytes })!;
     // The arena was made for exactly this, so none of these fails.
     let own := memory.push_slice(u64, rows_count * FRAMES_MAX)!;
     let calls := memory.push_slice(u64, rows_count * FRAMES_MAX)!;
     let own_before := memory.push_slice(u64, rows_count)!;
     let calls_before := memory.push_slice(u64, rows_count)!;
-    return .{ memory, own, calls, own_before, calls_before };
+    let own_now := memory.push_slice(u64, rows_count)!;
+    let calls_now := memory.push_slice(u64, rows_count)!;
+    return .{ memory, rows_count, own, calls, own_before, calls_before, own_now, calls_now };
 };
 
+/// 1. `rows_sum` adds up every row over the threads, one thread's rows after the other.
+/// 2. The frame's numbers are what the sums gained since the last frame, kept together in the frame's place.
 const History.frame_add := fn(history: *mut History, profiler: *Profiler) {
     let at := history.frames_count % FRAMES_MAX;
     let sites_end := FEATURES_MAX + profiler.sites_count.load(.acquire);
+    history.rows_sum(profiler, sites_end);
+    let frame_start := at * history.rows_count;
     for index in 0 .. sites_end {
-        let mut own: u64 = 0;
-        let mut calls: u64 = 0;
-        for track in profiler.tracks {
-            if track.was_used.load(.acquire) and track.rows.count > 0 {
-                own += track.rows[index].own.load(.relaxed);
-                calls += track.rows[index].calls.load(.relaxed);
-            }
-        }
-        history.own[index * FRAMES_MAX + at] = own - history.own_before[index];
-        history.calls[index * FRAMES_MAX + at] = calls - history.calls_before[index];
-        history.own_before[index] = own;
-        history.calls_before[index] = calls;
+        history.own[frame_start + index] = history.own_now[index] - history.own_before[index];
+        history.calls[frame_start + index] = history.calls_now[index] - history.calls_before[index];
+        history.own_before[index] = history.own_now[index];
+        history.calls_before[index] = history.calls_now[index];
     }
     history.frames_count += 1;
+};
+
+/// Each thread's rows are read in order and only as far as that thread has used them, a row being a cache line.
+const History.rows_sum := fn(history: *mut History, profiler: *Profiler, sites_end: u64) {
+    storage.fill(history.own_now[..sites_end], 0);
+    storage.fill(history.calls_now[..sites_end], 0);
+    for track in profiler.tracks {
+        if not track.was_used.load(.acquire) or track.rows.count == 0 {
+            continue;
+        }
+        let rows_end := math.min(sites_end, math.max(FEATURES_MAX, track.rows_used.load(.acquire)));
+        for index in 0 .. rows_end {
+            history.own_now[index] += track.rows[index].own.load(.relaxed);
+            history.calls_now[index] += track.rows[index].calls.load(.relaxed);
+        }
+    }
 };
 
 // The files of `nya run -mode profile`.
@@ -1114,6 +1188,8 @@ const History.frame_add := fn(history: *mut History, profiler: *Profiler) {
 /// One call path: a site under the path that called it.
 const Node := struct {
     site: u32 = 0;
+    /// The node of the call it was made from, 0 for the first.
+    parent: u32 = 0;
     child: u32 = 0;
     sibling: u32 = 0;
     total: u64 = 0;
@@ -1213,15 +1289,22 @@ const Escaped := struct {
 
 const Escaped.format := fn(shown: *Escaped, out: *mut io.Writer, options: text.Options) -> Result(void, error.Error) {
     _ = options;
-    for letter in shown.words {
-        switch letter {
-            case '<' { out.write("&lt;")!; }
-            case '>' { out.write("&gt;")!; }
-            case '&' { out.write("&amp;")!; }
-            case '"' { out.write("&quot;")!; }
-            case _ { out.write(f"{letter}")!; }
-        }
+    // The runs between the characters that change are written whole. Those are ASCII, so a run is whole characters.
+    let bytes := shown.words.bytes();
+    let mut start: u64 = 0;
+    for index in 0 .. bytes.count {
+        let escaped := switch bytes[index] {
+            case '<' { "&lt;" }
+            case '>' { "&gt;" }
+            case '&' { "&amp;" }
+            case '"' { "&quot;" }
+            case _ { continue; }
+        };
+        out.write(bytes[start .. index])!;
+        out.write(escaped)!;
+        start = index + 1;
     }
+    out.write(bytes[start .. bytes.count])!;
 };
 
 /// Replays the events into call paths and returns how many there are. The first is all threads together. A span still
@@ -1235,6 +1318,8 @@ const paths_build := fn(
     let current := memory.push_slice(u32, threads_count)!;
     let open := memory.push_slice(Replayed, threads_count * DEPTH_MAX)!;
     let depths := memory.push_slice(u64, threads_count)!;
+    // Half full at most, so that a search ends.
+    let places := memory.push_slice(u32, nodes.count * 2)!;
     let mut nodes_count: u64 = 1;
     for event in events {
         let at := u64.(event.thread);
@@ -1243,7 +1328,7 @@ const paths_build := fn(
             depths[at] = depth + 1;
             if depth < DEPTH_MAX {
                 open[at * DEPTH_MAX + depth] = .{ started = event.ticks, outer = current[at] };
-                current[at] = path_find(nodes, &mut nodes_count, current[at], event.name);
+                current[at] = path_find(nodes, places, &mut nodes_count, current[at], event.name);
             }
         } else if event.kind == .span_end and depths[at] > 0 {
             let depth := depths[at] - 1;
@@ -1262,20 +1347,29 @@ const paths_build := fn(
     return nodes_count;
 };
 
-/// The path of `site` under `parent`, made if it is new.
-const path_find := fn(nodes: Slice(*mut Node), nodes_count: *mut u64, parent: u32, site: u32) -> u32 {
-    let mut next := nodes[parent].child;
-    while next != 0 limit iterations nodes.count {
-        if nodes[next].site == site {
-            return next;
+/// The path of `site` under `parent`, made if it is new. `places` holds the node of each path, found by its parent and
+/// its site, so that a caller with many callees costs one search and not one for each of them.
+const path_find := fn(
+    nodes: Slice(*mut Node),
+    places: Slice(*mut u32),
+    nodes_count: *mut u64,
+    parent: u32,
+    site: u32,
+) -> u32 {
+    let mut place := (u64.(parent) *% 0x9E3779B1 +% u64.(site) *% 0x85EBCA6B) % places.count;
+    while places[place] != 0 limit iterations places.count {
+        let found := places[place];
+        if nodes[found].parent == parent and nodes[found].site == site {
+            return found;
         }
-        next = nodes[next].sibling;
+        place = (place + 1) % places.count;
     }
     // The last node stands for all paths there is no room for, and is drawn nowhere.
     let index := convert.exact(u32, math.min(*nodes_count, nodes.count - 1));
     if *nodes_count < nodes.count - 1 {
-        nodes[index] = .{ site, sibling = nodes[parent].child };
+        nodes[index] = .{ site, parent, sibling = nodes[parent].child };
         nodes[parent].child = index;
+        places[place] = index;
         *nodes_count += 1;
     }
     return index;

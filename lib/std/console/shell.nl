@@ -29,6 +29,7 @@ const math := scope "std/math";
 const meta := scope "std/meta";
 const names := scope "std/console/name";
 const process := scope "std/process";
+const serde := scope "std/serde";
 const share := scope "std/share";
 const storage := scope "std/memory";
 const text := scope "std/text";
@@ -143,6 +144,8 @@ const State := struct {
     texts: variables.Texts = .{};
     notices: Slice(*mut Notice);
     notices_count: u64 = 0;
+    /// The JSON Schema of each command's arguments, by its position, written when first asked for.
+    schemas: Slice(*mut ?String);
     /// Made with the first recording, and emptied when one begins.
     recorded_memory: ?arena.Arena = .none;
     recorded: Recorded = .{};
@@ -173,6 +176,10 @@ const Lane := struct {
     scripts: Slice(*mut Script) = .{};
     scripts_shares: share.Shares = .{ key = (0, 0), entries = .{} };
     scripts_started: u64 = 0;
+    /// How many of `runs`, `scripts` and `bindings` are taken, so that a tick with none takes no look at the places.
+    runs_taken: u64 = 0;
+    scripts_taken: u64 = 0;
+    bindings_taken: u64 = 0;
     bindings: Slice(*mut Binding) = .{};
     followed: list.Fixed(Followed, FOLLOWED_MAX) = .{};
     followed_shares: share.Shares = .{ key = (0, 0), entries = .{} };
@@ -538,6 +545,7 @@ requires options.runs_max > 0 and options.runs_max <= RUNS_MAX
             held = options.memory.push_slice(Slice(*mut u8), variables.INFORMATION.count)!,
         },
         notices = options.memory.push_slice(Notice, NOTICES_MAX)!,
+        schemas = options.memory.push_slice(?String, commands.INFORMATION.count)!,
     };
     state.object = context.live.open(&CONSOLE, options.name, site);
     context.live.capacity_set(state.object, meta.enum_value(Number.runs), options.runs_max);
@@ -576,9 +584,6 @@ const lane_create := fn(options: *Options, number: u64) -> Result(Lane, CreateEr
             memory = arena.Arena.create(.{ name = "console script", capacity_bytes = options.script_bytes_max })!,
         };
         scripts_made += 1;
-    }
-    for binding in bindings {
-        *binding = .{};
     }
     return .value(
         .{
@@ -624,6 +629,9 @@ requires console.state.depth == 0
     // No recording stands any more.
     state.texts.close();
     lane_destroy(&mut state.lanes[LIVE], site);
+    if state.lanes[REPLAY].memory is .some(_) {
+        lane_destroy(&mut state.lanes[REPLAY], site);
+    }
     context.live.close(state.object, site);
     if let .some(memory) := &mut state.recorded_memory {
         memory.destroy(site);
@@ -645,9 +653,14 @@ const lane_clear := fn(state: *mut State, lane: *mut Lane, why: String) {
     for binding in lane.bindings {
         binding.is_taken = false;
     }
+    lane.bindings_taken = 0;
+    for held in lane.followed.view() {
+        lane.followed_shares.remove(held.audience);
+    }
     lane.cooldowns.clear();
     lane.followed.clear();
     lane.submitted = 0;
+    lane.scripts_started = 0;
 };
 
 const lane_of := fn(state: *mut State) -> *mut Lane {
@@ -701,6 +714,20 @@ pub const Console.tick_number := fn(console: Console) -> u64 {
     return console.state.tick;
 };
 
+/// The JSON Schema of the arguments of the command at `position`. It depends on the command's type alone, so it is
+/// written once, into the memory of the console, and every listing of the tools after that reads it.
+pub const Console.schema := fn(console: Console, position: u64) -> Result(String, serde.Error) {
+    let state := console.state;
+    let kept := &mut state.schemas[position];
+    if let .some(written) := *kept {
+        return .value(written);
+    }
+    let mut schema := text.Buffer.create(state.options.memory);
+    commands.schema_write(position, &mut schema)!;
+    *kept = .some(schema.view());
+    return .value(schema.view());
+};
+
 // Who may do what.
 
 /// Whether `caller` may run or see it. Every way a console tells something asks this and nothing else.
@@ -733,6 +760,11 @@ const forbids := fn(console: Console, caller: *calls.Caller, subject: *Subject) 
             }
         }
     }
+    return program_forbids(console, caller, subject);
+};
+
+/// What the program's own `permits` says, the last word on every subject.
+const program_forbids := fn(console: Console, caller: *calls.Caller, subject: *Subject) -> ?String {
     if let .some(permits) := console.state.options.permits and not permits(caller, subject) {
         return .some("program");
     }
@@ -984,6 +1016,9 @@ const take := fn(
     let who := caller.copy(memory)!;
     let is_secret := command.takes_secret(&given);
     lane.submitted += 1;
+    if not run.is_taken {
+        lane.runs_taken += 1;
+    }
     run.is_taken = true;
     run.is_replayed = false;
     run.is_orphan = false;
@@ -1038,11 +1073,15 @@ const place_free := fn(state: *mut State, lane: *mut Lane, holder: u64) -> Resul
     return .value(place);
 };
 
-/// Only among those the caller may run, so a refusal tells nobody what else there is.
+/// Only among those the caller may run, so a refusal tells nobody what else there is. A tick that has refused as many
+/// as are logged makes no hint, so a flood of misspelt names costs no more than the first few.
 const nearest := fn(console: Console, caller: *calls.Caller, name: String) -> ?String {
-    if name.count > names.NAME_BYTES_MAX {
+    if name.count > names.NAME_BYTES_MAX or console.state.refusals >= REFUSALS_LOGGED_MAX {
         return .none;
     }
+    // The names stand in the program, so the one found outlives the list that was made to look for it.
+    let mark := context.temporary.scope_begin();
+    defer context.temporary.scope_end(mark);
     let mut known: list.DynamicArray(String) = .create(context.temporary);
     for command in commands.INFORMATION {
         let is_shown := not command.hidden and console.allows(caller, .command(command));
@@ -1080,15 +1119,17 @@ requires console.state.depth == 0
         state.phase = .asking;
         if is_replaying(state) {
             replay_feed(console, number, true);
-        } else {
+        } else if lane.bindings_taken > 0 {
             for binding in lane.bindings {
                 binding_ask(console, binding);
             }
         }
         state.phase = .between;
-        for index in 0 .. SCRIPTS_MAX {
-            if lane.scripts[index].is_taken {
-                script_step(console, lane, index);
+        if lane.scripts_taken > 0 {
+            for index in 0 .. SCRIPTS_MAX {
+                if lane.scripts[index].is_taken {
+                    script_step(console, lane, index);
+                }
             }
         }
         followed_look(console);
@@ -1110,6 +1151,9 @@ requires console.state.depth == 0
 /// replay may hold them in other places.
 const run_after := fn(lane: *mut Lane, sequence: u64, stage: ?Stage) -> ?*mut Run {
     let mut next: ?*mut Run = .none;
+    if lane.runs_taken == 0 {
+        return next;
+    }
     for run in lane.runs {
         let is_it := run.is_taken and run.sequence > sequence and (stage is .none or stage == .some(run.stage));
         let is_sooner := if let .some(best) := next { run.sequence < best.sequence } else { true };
@@ -1217,7 +1261,9 @@ const finish := fn(state: *mut State, lane: *mut Lane, run: *mut Run, status: St
         cooldowns_end(lane, command, &run.caller, run.started);
     }
     outcome_keep(state, lane, run);
-    let is_hidden := run.is_secret or variables.names_private(&run.given);
+    // What hides the arguments is only asked where something shows them: a failure, or a log that is read.
+    let is_shown := not (status is .done) or log.is_enabled(.info);
+    let is_hidden := is_shown and (run.is_secret or variables.names_private(&run.given));
     let reason := if status is .done {
         ""
     } else if is_hidden {
@@ -1392,6 +1438,9 @@ const run_free := fn(state: *mut State, lane: *mut Lane, run: *mut Run) {
     context.live.close(run.object);
     context.live.subtract(state.object, meta.enum_value(Number.runs));
     lane.runs_shares.remove(run.holder);
+    if run.is_taken {
+        lane.runs_taken -= 1;
+    }
     run.is_taken = false;
     run.is_replayed = false;
     run.generation += 1;
@@ -1474,15 +1523,34 @@ const say := fn(state: *mut State, lane: *Lane, audience: u64, words: String) {
 
 /// The first notice for `caller` from `sequence` on. A reader keeps the sequence after it.
 pub const Console.notice_read := fn(console: Console, caller: *calls.Caller, sequence: u64) -> ?*Notice {
+    let mut cursor := sequence;
+    return console.notice_take(caller, &mut cursor);
+};
+
+/// The first notice for `caller` from `*sequence` on, with `*sequence` left at it. Where none is, it is left after the
+/// notices of other audiences, which are none of this caller's, and at the first one the program refused, so that a
+/// reader that asks again is offered it again. The caller's holder is made once, and a notice of another audience is
+/// passed over without asking the program.
+pub const Console.notice_take := fn(console: Console, caller: *calls.Caller, sequence: *mut u64) -> ?*Notice {
     let state := console.state;
     let made := state.notices_count;
     let oldest := if made > NOTICES_MAX { made - NOTICES_MAX } else { 0 };
-    for wanted in math.max(sequence, oldest) .. made {
+    let holder := console.holder(caller);
+    let mut refused_first := made;
+    for wanted in math.max(*sequence, oldest) .. made {
         let notice := &state.notices[wanted % NOTICES_MAX];
-        if console.allows(caller, .notice(notice)) {
-            return .some(notice);
+        if notice.audience != holder {
+            continue;
         }
+        let subject: Subject = .notice(notice);
+        if program_forbids(console, caller, &subject) is .some(_) {
+            refused_first = math.min(refused_first, wanted);
+            continue;
+        }
+        *sequence = wanted;
+        return .some(notice);
     }
+    *sequence = math.max(*sequence, refused_first);
     return .none;
 };
 
@@ -1593,7 +1661,7 @@ const followed_end := fn(state: *mut State, lane: *mut Lane, audience: u64) -> u
 
 const followed_remove := fn(state: *mut State, lane: *mut Lane, index: u64) {
     lane.followed_shares.remove(lane.followed[index].audience);
-    _ = lane.followed.remove(index);
+    lane.followed.remove_range(index .. index + 1);
     followed_count(state, lane);
 };
 
@@ -1722,6 +1790,9 @@ const script_begin := fn(
     lane.scripts_started += 1;
     script.sequence = lane.scripts_started;
     script.holder = holder;
+    if not script.is_taken {
+        lane.scripts_taken += 1;
+    }
     script.is_taken = true;
     lane.scripts_shares.add(holder);
     return .value(found.items.count);
@@ -1729,6 +1800,9 @@ const script_begin := fn(
 
 const script_end := fn(lane: *mut Lane, script: *mut Script) {
     lane.scripts_shares.remove(script.holder);
+    if script.is_taken {
+        lane.scripts_taken -= 1;
+    }
     script.is_taken = false;
     script.ticket = .none;
 };
@@ -1867,14 +1941,16 @@ const binding_put := fn(
     binding.line_count = text_keep(binding.line[..], bound);
     binding.options = options;
     binding.was_true = false;
+    if not binding.is_taken {
+        lane.bindings_taken += 1;
+    }
     binding.is_taken = true;
     bindings_count(state, lane);
 };
 
 const bindings_count := fn(state: *mut State, lane: *Lane) {
     if lane.first == LIVE {
-        let count := lane.bindings |> iter.filter(fn(held) held.is_taken) |> iter.count();
-        context.live.set(state.object, meta.enum_value(Number.bindings), count);
+        context.live.set(state.object, meta.enum_value(Number.bindings), lane.bindings_taken);
     }
 };
 
@@ -1894,6 +1970,7 @@ pub const Console.unbind := fn(console: Console, name: String) -> b8 {
     };
     entry_keep(state, .unbound(name));
     lane.bindings[place].is_taken = false;
+    lane.bindings_taken -= 1;
     bindings_count(state, lane);
     return true;
 };
@@ -2128,8 +2205,11 @@ pub const Console.replay_start := fn(console: Console, recording: Recording) -> 
     if state.depth > 0 and let .some(name) := under_way(state) {
         return .error(.busy(arena.print(context.temporary, name)!));
     }
-    let made := lane_create(&state.options, REPLAY).map_error(fn(_) ReplayError.out_of_memory)!;
-    state.lanes[REPLAY] = made;
+    // The lane of a replay is made with the first, and stands until the console closes: a replay empties it.
+    if state.lanes[REPLAY].memory is .none {
+        let made := lane_create(&state.options, REPLAY).map_error(fn(_) ReplayError.out_of_memory)!;
+        state.lanes[REPLAY] = made;
+    }
     let lane := &mut state.lanes[REPLAY];
     lane.runs_shares.key = recording.key;
     // The places are new, and a ticket of an earlier replay is still to find nothing.
@@ -2183,7 +2263,6 @@ pub const Console.replay_stop := fn(console: Console, site: meta.Location = meta
     // What is dropped now is no part of the recording, so nothing compares it.
     state.replayed_next.has_differed = true;
     lane_clear(state, &mut state.lanes[REPLAY], "the replay stopped");
-    lane_destroy(&mut state.lanes[REPLAY], site);
     state.replayed = .{};
     state.replayed_next = .{};
     state.current = LIVE;

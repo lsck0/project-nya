@@ -464,6 +464,16 @@ pub const Findings.total := fn(findings: *Findings) -> u64 {
     return count;
 };
 
+/// Whether `PRINTED_MAX` are kept, so that another is only counted and nobody need make its text.
+pub const Findings.is_full := fn(findings: *Findings) -> b8 {
+    return findings.total() >= PRINTED_MAX;
+};
+
+/// Counts a finding that is not kept, one past `is_full`.
+pub const Findings.skip := fn(findings: *mut Findings) {
+    guarded(&findings.lock, fn[findings]() { findings.count += 1; });
+};
+
 /// The same findings in `memory`, for whoever outlives the case.
 pub const Findings.copied := fn(
     findings: *mut Findings,
@@ -551,6 +561,11 @@ const Findings.keep_at := fn(
     sites: Slice(*meta.Location),
     seed: u64,
 ) -> Result(void, arena.OutOfMemory) {
+    if findings.items.items.count >= PRINTED_MAX {
+        // `keep` would drop what is made here, so none of it is made.
+        findings.count += 1;
+        return;
+    }
     let stacks := findings.memory.push_uninitialized(Slice(*String), sites.count)!;
     for index in 0 .. sites.count {
         let site := sites[index];
@@ -636,11 +651,12 @@ pub const Report.observe := fn(
     }
     report.objects = objects.items;
 
+    // The slots of metrics are by the hash of their names, so the named ones are not the first.
     let mut metrics: String[] = .create(memory);
-    let mut index: u64 = 0;
-    while let .some(metric) := context.live.metric_read(index) limit iterations live.METRICS_MAX {
-        metrics.push(arena.print(memory, f"{metric}")!)!;
-        index += 1;
+    for index in 0 .. context.live.metrics.count {
+        if let .some(metric) := context.live.metric_read(index) {
+            metrics.push(arena.print(memory, f"{metric}")!)!;
+        }
     }
     report.metrics = metrics.items;
 

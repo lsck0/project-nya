@@ -14,6 +14,7 @@ const meta := scope "std/meta";
 const names := scope "std/console/name";
 const serde := scope "std/serde";
 const shell := scope "std/console/shell";
+const slice := scope "std/slice";
 const text := scope "std/text";
 const time := scope "std/time";
 
@@ -296,8 +297,34 @@ const COMMANDS := meta.tagged(Command);
 
 pub const INFORMATION: Slice(*Information) = informations();
 
+/// A name that a command answers to: its own, or an alias.
+const Named := struct {
+    name: String;
+    position: u64;
+};
+
+/// Every name and alias, in the order of the names, those of one name in the order of the commands: `find` is a binary
+/// search over them, where it was a scan of every command.
+const NAMED: Slice(*Named) = named_sorted();
+
 pub const find := fn(name: String) -> ?*Information {
-    return INFORMATION |> iter.find(fn[name](information) information.is_named(name));
+    let first := slice.partition_point(NAMED, fn[name](known) known.name.compare(&name) is .less);
+    if first == NAMED.count or NAMED[first].name != name {
+        return .none;
+    }
+    return .some(&INFORMATION[NAMED[first].position]);
+};
+
+const named_sorted := fn() -> Slice(*Named) {
+    let mut found := list.DynamicArray(Named).create(meta.arena());
+    for command in INFORMATION {
+        names.push(&mut found, .{ name = command.name, position = command.position });
+        for alias in command.aliases {
+            names.push(&mut found, .{ name = *alias, position = command.position });
+        }
+    }
+    slice.sort_by(found.items, fn(left, right) left.name.compare(&right.name) is .less);
+    return found.items;
 };
 
 const informations := fn() -> Slice(*Information) {

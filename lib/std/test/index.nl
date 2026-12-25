@@ -61,7 +61,11 @@ pub const check := fn(condition: meta.Expression, $detail: meta.Code = quote { "
     if condition.operator == .none {
         return quote {
             if not $condition {
-                check_failed($source, "", $detail);
+                if properties.is_findings_full() {
+                    properties.finding_skip();
+                } else {
+                    check_failed($source, "", $detail);
+                }
             }
         };
     }
@@ -74,8 +78,12 @@ pub const check := fn(condition: meta.Expression, $detail: meta.Code = quote { "
         let left_value := $left;
         let right_value := $right;
         if not $compared(left_value, right_value) {
-            let sides := f"{$left_source} is {left_value:?} and {$right_source} is {right_value:?}";
-            check_failed($source, sides, $detail);
+            if properties.is_findings_full() {
+                properties.finding_skip();
+            } else {
+                let sides := f"{$left_source} is {left_value:?} and {$right_source} is {right_value:?}";
+                check_failed($source, sides, $detail);
+            }
         }
     };
 };
@@ -94,6 +102,10 @@ pub const failures_count := fn() -> u64 {
 
 /// Fails the running test with a message, and goes on.
 pub const fail := fn(message: String, site: meta.Location = meta.caller()) {
+    if properties.is_findings_full() {
+        properties.finding_skip();
+        return;
+    }
     log.error("the test failed", .{ message });
     properties.finding_add(.check, message, site);
 };

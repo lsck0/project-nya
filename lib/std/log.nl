@@ -25,6 +25,7 @@ const convert := scope "std/convert";
 const crash := scope "std/crash";
 const errors := scope "std/error";
 const file := scope "std/file";
+const hash := scope "std/hash";
 const io := scope "std/io";
 const live := scope "std/live";
 const math := scope "std/math";
@@ -105,6 +106,26 @@ pub const Record := struct {
     tag: String;
     /// The request or job it belongs to, here or on another machine.
     parent: ?tracing.Parent;
+    /// The fields as text, each with a space before it, rendered once by `record_write` for every exporter that shows
+    /// text. Empty where nobody did, as in a record made by hand: `Record.fields_view` then renders them.
+    fields_text: String = "";
+};
+
+/// The fields as ` name=value` each. The rendering that `record_write` made, else a new one in `context.temporary`.
+const Record.fields_view := fn(record: *Record) -> String {
+    if record.fields_text.count > 0 or record.fields.count == 0 {
+        return record.fields_text;
+    }
+    return fields_render(record.fields);
+};
+
+/// What there is no memory for is missing from the text.
+const fields_render := fn(fields: Slice(*Field)) -> String {
+    let mut rendered := text.Buffer.create(context.temporary);
+    for field in fields {
+        _ = rendered.write(f" {*field}");
+    }
+    return rendered.view();
 };
 
 // The calls. Each is a macro, so what the level drops costs one load and one comparison. A library that logs what its
@@ -197,7 +218,7 @@ requires meta.fields(F).count <= FIELDS_MAX
             list[used] = .{ name = field.name, value = value_of(&meta.field_get(fields, field)) };
             used += 1;
         }
-        let record: Record = .{
+        let mut record: Record = .{
             level,
             message,
             fields = list[..used],
@@ -210,14 +231,14 @@ requires meta.fields(F).count <= FIELDS_MAX
             tag = context.log.tag(),
             parent = context.tracing.parent,
         };
+        // Once for the ring, the trace and every exporter.
+        record.fields_text = fields_render(record.fields);
         context.log.keep(&record);
         if tracing.is_capturing() {
             let mut line := text.Buffer.create(context.temporary);
             // What there is no memory for is missing from the trace alone.
             _ = line.write(message);
-            for field in record.fields {
-                _ = line.write(f" {*field}");
-            }
+            _ = line.write(record.fields_text);
             tracing.log_add(meta.enum_value(level), line.view(), message.count);
         }
         // What an exporter does may log in turn, and would do so for ever.
@@ -370,18 +391,14 @@ const Line.fill := fn(line: *mut Line, record: *Record) {
     line.count = 0;
     line.is_cut = false;
     line.append(record.message);
-    for field in record.fields {
-        line.append(f" {*field}");
-    }
+    line.append(record.fields_view());
 };
 
 const Line.append := fn(line: *mut Line, part: String) {
     let kept := text.truncate(part, RING_BYTES_MAX - line.count).bytes();
     line.is_cut = line.is_cut or kept.count < part.count;
-    for byte in kept {
-        line.bytes[line.count] = *byte;
-        line.count += 1;
-    }
+    storage.copy(line.bytes[line.count .. line.count + kept.count], kept);
+    line.count += kept.count;
 };
 
 /// The thread's last records, the oldest first. Those of another thread only while it stands still.
@@ -432,6 +449,23 @@ pub const Levels := struct {
     level: Level = .info;
     filters: Filter[FILTERS_MAX] = .{};
     filters_count: u64 = 0;
+    /// One more at every `set`, so that a level kept in `cells` is known to be old. From 1, since an empty cell holds 0.
+    epoch: atomic.Atomic(u32) = .{ value = 1 };
+    /// What `level_of` found for the paths it was asked, by the hash of the path.
+    cells: LevelCell[LEVEL_CELLS] = .{};
+};
+
+/// How many paths `level_of` remembers the level of, which are the source files that log between `lowest` and `highest`.
+const LEVEL_CELLS: u64 = 128;
+
+/// One path's level as of one epoch, read without a lock. The version is odd while a writer, which holds
+/// `Levels.lock`, changes the cell, and a reader that finds it odd or changed asks again under the lock.
+const LevelCell := struct {
+    version: atomic.Atomic(u32) = .{};
+    /// `hash.of` of the path, which a path of another name does not share in any run that matters.
+    hash: atomic.Atomic(u64) = .{};
+    /// The epoch in the upper bits and the level's number in the lowest eight.
+    found: atomic.Atomic(u64) = .{};
 };
 
 const Filter := struct {
@@ -512,6 +546,7 @@ pub const Levels.set := fn(levels: *Levels, source: String) -> Result(void, Leve
             levels.filters_count = filters_count;
             levels.lowest.store(lowest, .relaxed);
             levels.highest.store(highest, .relaxed);
+            _ = levels.epoch.add(1, .release);
         },
     );
 };
@@ -534,9 +569,51 @@ pub const Levels.format := fn(
     }
 };
 
-/// The level a source file logs from.
+/// The level a source file logs from. What `set` last said is kept for each path, so that asking again takes no lock and
+/// matches no filter.
 pub const Levels.level_of := fn(levels: *Levels, path: String) -> Level {
-    return locked(&levels.lock, fn[levels, path]() levels.level_find(path));
+    let epoch := levels.epoch.load(.acquire);
+    if let .some(kept) := levels.cell_read(path, epoch) {
+        return kept;
+    }
+    return locked(&levels.lock, fn[levels, path]() levels.level_remember(path));
+};
+
+const Levels.cell_read := fn(levels: *Levels, path: String, epoch: u32) -> ?Level {
+    let hash := hash.of(path);
+    let cell := &levels.cells[hash % LEVEL_CELLS];
+    let before := cell.version.load(.acquire);
+    let kept_hash := cell.hash.load(.acquire);
+    let found := cell.found.load(.acquire);
+    let after := cell.version.load(.acquire);
+    if before % 2 == 1 or before != after {
+        return .none;
+    }
+    if kept_hash != hash or (found >> 8) != u64.(epoch) {
+        return .none;
+    }
+    return .some(level_numbered(found & 0xFF));
+};
+
+/// The lock is held: finds the level and keeps it in the path's cell.
+const Levels.level_remember := fn(levels: *Levels, path: String) -> Level {
+    let level := levels.level_find(path);
+    let hash := hash.of(path);
+    let cell := &levels.cells[hash % LEVEL_CELLS];
+    _ = cell.version.add(1, .acquire_release);
+    cell.hash.store(hash, .relaxed);
+    cell.found.store((u64.(levels.epoch.load(.relaxed)) << 8) | meta.enum_value(level), .relaxed);
+    _ = cell.version.add(1, .release);
+    return level;
+};
+
+const level_numbered := fn(number: u64) -> Level {
+    unroll for variant in meta.variants(Level) {
+        if meta.enum_value(variant.value) == number {
+            return variant.value;
+        }
+    }
+    return .error;
 };
 
 /// The lock is held.
@@ -744,10 +821,8 @@ const console_write := fn(logger: *mut Logger, record: *Record) {
             console.held_dropped_count += 1;
             context.live.add(console.object, DROPPED);
         } else {
-            for byte in line.bytes() {
-                console.held[console.held_count] = *byte;
-                console.held_count += 1;
-            }
+            storage.copy(console.held[console.held_count .. console.held_count + line.count], line.bytes());
+            console.held_count += line.count;
         }
     }
     console.lock.release();
@@ -791,9 +866,7 @@ const Shown.format := fn(shown: *Shown, out: *mut io.Writer, options: text.Optio
         out.write("] ")!;
     }
     text.plain_write(out, record.message, false)!;
-    for field in record.fields {
-        out.write(f" {*field}")!;
-    }
+    out.write(record.fields_view())!;
     out.write(f"  {dim}{record.site.file}:{record.site.line}")!;
     if settings.is_verbose {
         out.write(f" {record.function}")!;
@@ -819,9 +892,7 @@ pub const Record.format := fn(
     _ = options;
     out.write(f"{record.level} ")!;
     text.plain_write(out, record.message, false)!;
-    for field in record.fields {
-        out.write(f" {*field}")!;
-    }
+    out.write(record.fields_view())!;
     out.write(f" ({record.site.file}:{record.site.line})")!;
 };
 
@@ -962,20 +1033,31 @@ pub const FilesOptions := struct {
 
 const FILE_BUFFER_BYTES: u64 = 8192;
 
+/// How long a day's file that could not be opened is left alone, its records being dropped meanwhile.
+const FILE_RETRY_WAIT: time.Duration = time.seconds(1);
+
 /// Writes records into a directory, readable by the user alone.
 @synchronizes
 pub const Files := struct {
     options: FilesOptions;
     own_logger: Logger;
     object: live.Object = .{};
+    /// Guards the buffer and the day. A record is written to the buffer under it, and the buffer is written to the file
+    /// without it: whoever flushes takes `write_lock` before it lets go of this one, so the file keeps the order.
     lock: thread.Lock = .{};
-    /// `.none` while the day's file could not be opened; the next record tries again.
+    /// Guards `opened` and `writing`, and is taken only after `lock`, never before.
+    write_lock: thread.Lock = .{};
+    /// `.none` while the day's file could not be opened; the next record after `retry_after` tries again.
     opened: ?file.File = .none;
     day: time.Date = .{};
     buffer: u8[FILE_BUFFER_BYTES] = .{};
     buffer_count: u64 = 0;
     /// When the oldest record in the buffer was made, by the time since the start.
     buffer_since: time.Duration = .{};
+    /// What is on its way to the file: a full buffer, and the record that came with it.
+    writing: u8[FILE_BUFFER_BYTES * 2] = .{};
+    /// The time since the start before which a file that could not be opened is not tried again.
+    retry_after: time.Duration = .{};
 };
 
 /// Sets up the exporter in place and opens today's file. It wraps `context.logger`.
@@ -996,9 +1078,11 @@ pub const Files.open := fn(
             inner = .some(wrapped),
         },
         lock = thread.Lock.create("log files"),
+        write_lock = thread.Lock.create("log files write"),
         object = context.live.open(&EXPORTER, options.directory, site),
     };
     if let .error(failure) := files.day_open(context.clock.now().utc().date) {
+        files.write_lock.destroy();
         files.lock.destroy();
         context.live.close(files.object, site);
         return .error(failure);
@@ -1014,14 +1098,17 @@ pub const Files.close := fn(files: *mut Files, site: meta.Location = meta.caller
     exporting(
         fn[files]() {
             files.lock.acquire();
+            files.write_lock.acquire();
             files.write_out();
             if let .some(opened) := &mut files.opened {
                 opened.close();
             }
             files.opened = .none;
+            files.write_lock.release();
             files.lock.release();
         },
     );
+    files.write_lock.destroy();
     files.lock.destroy();
 };
 
@@ -1116,49 +1203,123 @@ const files_write := fn(logger: *mut Logger, record: *Record) {
     if not lock_taken(&files.lock, "a record to the log files") {
         return;
     }
-    defer files.lock.release();
+    let sent_count := files.line_keep(record, line);
+    files.lock.release();
+    if sent_count > 0 {
+        files.bytes_write(files.writing[..sent_count]);
+        files.write_lock.release();
+    }
+};
+
+/// Puts the record's line into the buffer, with `lock` held. Returns how many bytes of `writing` are to go to the file
+/// now, 0 for none: then the caller writes them without `lock`, and lets go of `write_lock` after them.
+const Files.line_keep := fn(files: *Files, record: *Record, line: String) -> u64 {
     let mut day := record.at.utc().date;
     // Two threads around midnight would change files at every record. More than a day back is a clock that was wrong.
     if files.day.days() - day.days() == 1 {
         day = files.day;
     }
+    context.live.add(files.object, RECORDS);
+    if files.opened is .none and record.elapsed < files.retry_after {
+        // The last try failed a moment ago, and trying at every record would only fail again.
+        context.live.add(files.object, DROPPED);
+        return 0;
+    }
     if files.opened is .none or day != files.day {
-        files.write_out();
-        if let .error(failure) := files.day_open(day) {
-            context.live.failed(files.object, f"{failure}");
+        if not files.day_change(day, record.elapsed) {
+            context.live.add(files.object, DROPPED);
+            return 0;
         }
     }
-    context.live.add(files.object, RECORDS);
-    if files.buffer_count + line.count > FILE_BUFFER_BYTES {
-        files.write_out();
-    }
+    let is_full := files.buffer_count + line.count > FILE_BUFFER_BYTES;
     if line.count > FILE_BUFFER_BYTES {
-        files.bytes_write(line.bytes());
-        return;
+        files.long_line_write(line);
+        return 0;
     }
+    let is_level_due := meta.enum_value(record.level) >= meta.enum_value(files.options.flushed_from);
+    // A full buffer starts again, so it is not overdue.
+    let is_overdue := not is_full and files.buffer_count > 0
+        and record.elapsed - files.buffer_since >= files.options.held_most;
+    if not (is_full or is_overdue or is_level_due) {
+        files.buffer_append(record, line);
+        return 0;
+    }
+    if not lock_taken(&files.write_lock, "a record to the log files") {
+        // The file cannot be written, so the line waits for the next flush, and is lost where the buffer is full.
+        if is_full {
+            context.live.add(files.object, DROPPED);
+        } else {
+            files.buffer_append(record, line);
+        }
+        return 0;
+    }
+    let mut sent_count: u64 = 0;
+    if is_full {
+        storage.copy(files.writing[0 .. files.buffer_count], files.buffer[..files.buffer_count]);
+        sent_count = files.buffer_count;
+        files.buffer_count = 0;
+    }
+    files.buffer_append(record, line);
+    if is_overdue or is_level_due {
+        storage.copy(files.writing[sent_count .. sent_count + files.buffer_count], files.buffer[..files.buffer_count]);
+        sent_count += files.buffer_count;
+        files.buffer_count = 0;
+    }
+    if sent_count == 0 {
+        files.write_lock.release();
+    }
+    return sent_count;
+};
+
+const Files.buffer_append := fn(files: *Files, record: *Record, line: String) {
     if files.buffer_count == 0 {
         files.buffer_since = record.elapsed;
     }
-    for byte in line.bytes() {
-        files.buffer[files.buffer_count] = *byte;
-        files.buffer_count += 1;
+    storage.copy(files.buffer[files.buffer_count .. files.buffer_count + line.count], line.bytes());
+    files.buffer_count += line.count;
+};
+
+/// With `lock` held: a line too long for the buffer goes to the file after what the buffer holds.
+const Files.long_line_write := fn(files: *Files, line: String) {
+    if not lock_taken(&files.write_lock, "a record to the log files") {
+        context.live.add(files.object, DROPPED);
+        return;
     }
-    let is_overdue := record.elapsed - files.buffer_since >= files.options.held_most;
-    if is_overdue or meta.enum_value(record.level) >= meta.enum_value(files.options.flushed_from) {
-        files.write_out();
+    files.write_out();
+    files.bytes_write(line.bytes());
+    files.write_lock.release();
+};
+
+/// With `lock` held: writes what the buffer holds into the file of the day before, and opens the new one. Says whether
+/// a file is open.
+const Files.day_change := fn(files: *Files, day: time.Date, elapsed: time.Duration) -> b8 {
+    if not lock_taken(&files.write_lock, "a record to the log files") {
+        return false;
     }
+    defer files.write_lock.release();
+    files.write_out();
+    if let .error(failure) := files.day_open(day) {
+        context.live.failed(files.object, f"{failure}");
+        files.retry_after = elapsed.add_saturate(FILE_RETRY_WAIT);
+        return false;
+    }
+    return true;
 };
 
 const files_flush := fn(logger: *mut Logger) {
     let files := owner(Files, logger);
     defer flush_on(logger);
     if lock_taken(&files.lock, "the last lines of the log files") {
-        // `flush` said so too, but anyone may call this.
-        exporting(fn[files]() files.write_out());
+        if lock_taken(&files.write_lock, "the last lines of the log files") {
+            // `flush` said so too, but anyone may call this.
+            exporting(fn[files]() files.write_out());
+            files.write_lock.release();
+        }
         files.lock.release();
     }
 };
 
+/// Writes the buffer to the file, with both locks held.
 const Files.write_out := fn(files: *Files) {
     let buffer_count := files.buffer_count;
     files.buffer_count = 0;
@@ -1278,7 +1439,11 @@ pub const History.read := fn(history: *History, sequence: u64) -> ?HistoryEntry 
     );
 };
 
-/// Keeps every record whole, for a test to look at. It wraps nothing, so nothing is printed.
+/// How many records a `Capture` keeps. Later ones are counted in `dropped_count`.
+pub const CAPTURE_RECORDS_MAX: u64 = 65536;
+
+/// Keeps every record whole, for a test to look at, the first `CAPTURE_RECORDS_MAX` of them. It wraps nothing, so
+/// nothing is printed.
 @synchronizes
 pub const Capture := struct {
     own_logger: Logger;
@@ -1286,7 +1451,7 @@ pub const Capture := struct {
     /// Its own, since any thread may log while the caller pushes into the arena it gave.
     memory: *mut arena.Arena;
     records: Record[];
-    /// Records there was no memory for.
+    /// Records there was no memory or room for.
     dropped_count: u64 = 0;
 };
 
@@ -1312,13 +1477,27 @@ pub const Capture.logger := fn(capture: *mut Capture) -> *mut Logger {
     return &mut capture.own_logger;
 };
 
+/// Drops every record, as in a capture just made, and keeps the memory it has. A test that runs many cases makes one
+/// capture and empties it between them. What `captured` gave out before is gone.
+pub const Capture.reset := fn(capture: *mut Capture) {
+    locked(
+        &capture.lock,
+        fn[capture]() {
+            capture.memory.reset();
+            capture.records = .create(capture.memory);
+            capture.dropped_count = 0;
+        },
+    );
+};
+
 const capture_write := fn(logger: *mut Logger, record: *Record) {
     let capture := owner(Capture, logger);
     defer pass_on(logger, record);
     locked(
         &capture.lock,
         fn[capture, record]() {
-            if capture.keep(record) is .error {
+            // A check that fails in a loop logs for ever, and the first records tell all there is to tell.
+            if capture.records.items.count >= CAPTURE_RECORDS_MAX or capture.keep(record) is .error {
                 capture.dropped_count += 1;
             }
         },
@@ -1338,6 +1517,8 @@ const Capture.keep := fn(capture: *Capture, record: *Record) -> Result(void, are
     kept.thread_name = record.thread_name.copy(memory)!;
     kept.tag = record.tag.copy(memory)!;
     kept.fields = fields;
+    // Its text lives in the logging thread's temporary memory, and `Record.format` renders the fields again.
+    kept.fields_text = "";
     capture.records.push(kept)!;
 };
 
@@ -1423,29 +1604,48 @@ pub const OtlpOptions := struct {
     state: meta.Any;
 };
 
-/// The records of one request, with the commas between them.
+/// The request as it is sent: the head that `OtlpHead` writes, the records of one request with the commas between them,
+/// and the tail. The head stands once at the start of `room` and the tail is written after the last record, so the body
+/// is a slice of `room` and is never copied.
 const Batch := struct {
     room: Slice(*mut u8);
+    /// The bytes of the head, which the records follow.
+    head_count: u64 = 0;
     bytes_count: u64 = 0;
     records_count: u64 = 0;
 };
 
+const OTLP_TAIL := "]}]}]}";
+
+/// The least time between two requests that an error causes, so that a storm of errors waits for a slow collector once
+/// a second instead of once for each error.
+const OTLP_ERROR_NANOSECONDS: u64 = 1000000000;
+
 const Batch.fits := fn(batch: *Batch, shown: String) -> b8 {
-    return batch.records_count < OTLP_RECORDS_MAX and batch.bytes_count + shown.count + 1 <= batch.room.count;
+    let used := batch.head_count + batch.bytes_count + shown.count + 1 + OTLP_TAIL.count;
+    return batch.records_count < OTLP_RECORDS_MAX and used <= batch.room.count;
 };
 
 const Batch.add := fn(batch: *mut Batch, shown: String) {
     if batch.records_count > 0 {
-        batch.room[batch.bytes_count] = ',';
+        batch.room[batch.head_count + batch.bytes_count] = ',';
         batch.bytes_count += 1;
     }
-    storage.copy(batch.room[batch.bytes_count .. batch.bytes_count + shown.count], shown.bytes());
+    let start := batch.head_count + batch.bytes_count;
+    storage.copy(batch.room[start .. start + shown.count], shown.bytes());
     batch.bytes_count += shown.count;
     batch.records_count += 1;
 };
 
-/// Sends records to an OpenTelemetry collector as OTLP's JSON, many at a time: when a request is full, at an error and
-/// at a `flush`. The thread that fills a request sends it, while the others fill the next.
+/// The whole request, closed with its tail. The batch is full when `fits` says so, which leaves room for the tail.
+const Batch.body := fn(batch: *mut Batch, ending: Slice(*u8)) -> String {
+    let start := batch.head_count + batch.bytes_count;
+    storage.copy(batch.room[start .. start + ending.count], ending);
+    return .{ start = batch.room.start, count = start + ending.count };
+};
+
+/// Sends records to an OpenTelemetry collector as OTLP's JSON, many at a time: when a request is full, at an error, at
+/// most once a second, and at a `flush`. The thread that fills a request sends it, while the others fill the next.
 @synchronizes
 pub const Otlp := struct {
     options: OtlpOptions;
@@ -1457,6 +1657,8 @@ pub const Otlp := struct {
     filling: u64 = 0;
     /// One more than the system's id of the thread that sends, 0 while none does. Set with the lock held.
     sender: atomic.Atomic(u64) = .{};
+    /// One more than the time since the start of the last request an error caused, in nanoseconds, 0 for none.
+    error_sent_at: atomic.Atomic(u64) = .{};
 };
 
 /// Sets up the exporter in place, with room for two requests, which is all it ever takes. It wraps `context.logger`.
@@ -1469,6 +1671,15 @@ pub const Otlp.open := fn(
     let wrapped := context.logger;
     let first := room.push_uninitialized(u8, OTLP_BYTES_MAX, site)!;
     let second := room.push_uninitialized(u8, OTLP_BYTES_MAX, site)!;
+    let mark := context.temporary.scope_begin();
+    defer context.temporary.scope_end(mark);
+    let head := f"{OtlpHead.{ service = options.service }}";
+    if head.count + OTLP_TAIL.count >= OTLP_BYTES_MAX {
+        // A service name that leaves no room for a record.
+        return .error(.out_of_memory);
+    }
+    storage.copy(first[..head.count], head.bytes());
+    storage.copy(second[..head.count], head.bytes());
     *otlp = .{
         options,
         own_logger = .{
@@ -1480,7 +1691,7 @@ pub const Otlp.open := fn(
         },
         lock = thread.Lock.create("log otlp"),
         object = context.live.open(&EXPORTER, "otlp", site),
-        batches = .{ .{ room = first }, .{ room = second } },
+        batches = .{ .{ room = first, head_count = head.count }, .{ room = second, head_count = head.count } },
     };
 };
 
@@ -1521,9 +1732,20 @@ const otlp_write := fn(logger: *mut Logger, record: *Record) {
     if let .some(ready) := full {
         otlp.batch_send(ready);
     }
-    if record.level == .error {
+    if record.level == .error and otlp.is_error_send_due(record.elapsed) {
         otlp.send_now();
     }
+};
+
+/// Whether an error may cause a request now, which it may once a second.
+const Otlp.is_error_send_due := fn(otlp: *Otlp, elapsed: time.Duration) -> b8 {
+    let now := convert.truncate(u64, elapsed.nanoseconds());
+    let last := otlp.error_sent_at.load(.relaxed);
+    if last != 0 and now < last - 1 + OTLP_ERROR_NANOSECONDS {
+        return false;
+    }
+    otlp.error_sent_at.store(now + 1, .relaxed);
+    return true;
 };
 
 const otlp_flush := fn(logger: *mut Logger) {
@@ -1594,8 +1816,10 @@ const Otlp.send_all := fn(otlp: *Otlp) {
 /// Without the lock, since it waits for the network. A batch the collector does not take is dropped, so one that is
 /// down costs no memory.
 const Otlp.batch_send := fn(otlp: *Otlp, batch: *mut Batch) {
-    let records: String = .{ start = batch.room.start, count = batch.bytes_count };
-    let body := f"{OtlpBody.{ service = otlp.options.service, records }}";
+    // What `send` and a failure format stays out of the caller's temporary memory.
+    let mark := context.temporary.scope_begin();
+    defer context.temporary.scope_end(mark);
+    let body := batch.body(OTLP_TAIL);
     let mut sent: Result(void, errors.Error) = .value();
     with context.thread.is_looking = false {
         sent = otlp.options.send(otlp.options.state, body);
@@ -1612,18 +1836,16 @@ const Otlp.batch_send := fn(otlp: *Otlp, batch: *mut Batch) {
     otlp.sender.store(0, .release);
 };
 
-const OtlpBody := struct {
+/// The start of a request, up to where its records come.
+const OtlpHead := struct {
     service: String;
-    records: String;
 };
 
-const OtlpBody.format := fn(body: *OtlpBody, out: *mut io.Writer, options: text.Options) -> Result(void, errors.Error) {
+const OtlpHead.format := fn(head: *OtlpHead, out: *mut io.Writer, options: text.Options) -> Result(void, errors.Error) {
     _ = options;
     out.write("{\"resourceLogs\":[{\"resource\":{\"attributes\":[")!;
-    otlp_attribute_write(out, "service.name", .text(body.service))!;
+    otlp_attribute_write(out, "service.name", .text(head.service))!;
     out.write("]},\"scopeLogs\":[{\"scope\":{\"name\":\"std/log\"},\"logRecords\":[")!;
-    out.write(body.records)!;
-    out.write("]}]}]}")!;
 };
 
 const OtlpRecord := struct {

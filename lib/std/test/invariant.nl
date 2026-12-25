@@ -12,7 +12,6 @@ scope invariant;
 
 const arena := scope "std/arena";
 const build := scope "std/build";
-const crash := scope "std/crash";
 const hash := scope "std/hash";
 const list := scope "std/list";
 const live := scope "std/live";
@@ -96,12 +95,17 @@ pub const Statistics := struct {
     total: time.Duration = .{};
 };
 
+/// How many quiet points of a debug or dev build pass between two checks of a watched value, unless `watch` says
+/// otherwise: a check of a container reads all of it.
+pub const WATCH_EVERY: u32 = 60;
+
 /// A value checked by its own `verify` as long as it is watched.
 const Subject := struct {
     value: meta.Any;
     verify: fn(value: meta.Any) -> ?String;
     object: live.Object;
     statistics: Statistics;
+    every: u32;
 };
 
 const WATCHED: live.Kind = .{ name = "watched value", numbers = .{ .{ name = "checks" } } };
@@ -120,10 +124,16 @@ pub const State := struct {
     is_over_budget_logged: b8 = false;
 };
 
-/// Checks `value` with its own `verify`, as the containers of `std` have, at every quiet point of this thread, until
-/// `unwatch`. The value stays where it is meanwhile. It stands in `context.live`, so one never given back is a leak.
-pub const watch := fn(value: *$T, name: String = "", site: meta.Location = meta.caller()) -> live.Object
-requires context.invariants.subjects.count < SUBJECTS_MAX
+/// Checks `value` with its own `verify`, as the containers of `std` have, at every `every`th quiet point of a debug or dev
+/// build of this thread, until `unwatch`. A simulation and the fuzzer check it each time. The value stays where it is
+/// meanwhile. It stands in `context.live`, so one never given back is a leak.
+pub const watch := fn(
+    value: *$T,
+    name: String = "",
+    every: u32 = WATCH_EVERY,
+    site: meta.Location = meta.caller(),
+) -> live.Object
+requires every > 0 and context.invariants.subjects.count < SUBJECTS_MAX
 {
     let object := context.live.open(&WATCHED, if name == "" { meta.type_info(T).name } else { name }, site);
     let pushed := context.invariants.subjects.push(
@@ -140,6 +150,7 @@ requires context.invariants.subjects.count < SUBJECTS_MAX
             },
             object,
             statistics = .{ name = f"{meta.type_info(T).name}.verify", site, demand = .always },
+            every,
         },
     );
     assert pushed is .value(_);
@@ -181,10 +192,14 @@ pub const quiet_point := fn() {
     run(.{ sample_percent = SAMPLE_PERCENT, is_paced = true });
 };
 
-/// Checks every invariant and every watched value once. One that does not hold traps, which fails the test, the
-/// simulated run or the program, and stands in the crash report as the note `invariant`.
+/// Checks every invariant and every watched value once, a watched value only at its `every`th quiet point where the
+/// run is paced. One that does not hold traps, which fails the test, the simulated run or the program, and stands in
+/// the crash report by `broken_find` and `failure_text`.
 @trace("testing.invariants")
 pub const run := fn(options: RunOptions = .{}) {
+    // What a check formats, a failure message among it, is not kept past the sweep.
+    let mark := context.temporary.scope_begin();
+    defer context.temporary.scope_end(mark);
     let state := &mut context.invariants;
     state.tick = options.tick.or(state.tick + 1);
     state.sample_percent = options.sample_percent;
@@ -210,6 +225,9 @@ pub const run := fn(options: RunOptions = .{}) {
         index += 1;
     }
     for subject in &mut state.subjects {
+        if options.is_paced and state.tick % subject.every != 0 {
+            continue;
+        }
         let check_started := began(&mut subject.statistics);
         if let .some(broken) := subject.verify(subject.value) {
             let made := subject.statistics.site;
@@ -218,7 +236,6 @@ pub const run := fn(options: RunOptions = .{}) {
         held(&mut subject.statistics, check_started);
         context.live.add(subject.object, 0);
     }
-    crash.note("invariant", "");
 
     let took := context.clock.elapsed() - started;
     state.sweeps += 1;
@@ -232,7 +249,9 @@ pub const run := fn(options: RunOptions = .{}) {
 };
 
 /// Counts the check as broken until `held` takes it back, since a trap comes back to neither: whoever reads the
-/// statistics after one finds it as it is. The note says the rest to a crash report.
+/// statistics after one finds it as it is, and a crash report finds it by `broken_find` and says the rest with
+/// `failure_text`, formatted only then.
+@trace(false)
 const began := fn(statistics: *mut Statistics) -> time.Duration {
     let state := &mut context.invariants;
     let now := context.clock.elapsed();
@@ -242,10 +261,10 @@ const began := fn(statistics: *mut Statistics) -> time.Duration {
     if statistics.first_broken is .none {
         statistics.first_broken = .some(.{ tick = state.tick, elapsed = now });
     }
-    crash.note("invariant", f"{failure_text(statistics)}");
     return now;
 };
 
+@trace(false)
 const held := fn(statistics: *mut Statistics, started: time.Duration) {
     let now := context.clock.elapsed();
     let took := now - started;

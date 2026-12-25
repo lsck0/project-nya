@@ -60,6 +60,26 @@ pub const Running := struct {
     source: ?*mut draw.Source = .none;
     /// Where the files a test keeps go, named after it.
     symbol: String = "";
+    /// The run that tells of the case: its inputs are written out and a contract logs its arguments. The others, which
+    /// are nearly all of them, skip that, as only the report shows it.
+    is_rendering: b8 = false;
+};
+
+/// Whether the running test keeps as many findings as it prints, so that a check that fails once more only counts.
+@trace(false)
+pub const is_findings_full := fn() -> b8 {
+    let .some(findings) := context.test.findings else {
+        return false;
+    };
+    return findings.is_full();
+};
+
+/// Counts a finding of the running test that `is_findings_full` says nobody prints.
+@trace(false)
+pub const finding_skip := fn() {
+    if let .some(findings) := context.test.findings {
+        findings.skip();
+    }
 };
 
 /// Adds a finding to the running test from any of its threads that was given its context.
@@ -69,6 +89,10 @@ pub const finding_add := fn(kind: report.FindingKind, message: String, site: met
         // Outside of a test there is nobody to tell, so a check is an assert.
         meta.trap(.assert, message);
     };
+    if findings.is_full() {
+        findings.skip();
+        return;
+    }
     if let .some(link) := running.link {
         link.found(message);
     }
@@ -93,6 +117,9 @@ const Attempt := struct {
 /// The memory every case of a test uses in turn, each from empty. Threads of the test find, log and print at the same
 /// moment, so each of the three has an arena of its own, which only its own lock lets anybody push into; the runner's
 /// thread alone pushes into the test's `memory`, and copies there what is to stay.
+///
+/// What a case would make anew is made once and emptied between cases: the capture of its log, which the case's `with`
+/// gives to the context, and the profiler, whose threads keep their memory.
 const Room := struct {
     allocator: arena.Arena;
     temporary: arena.Arena;
@@ -100,9 +127,11 @@ const Room := struct {
     logging: arena.Arena;
     printing: arena.Arena;
     findings: report.Findings;
+    captured: *mut log.Capture;
+    profiler: profile.Profiler;
 };
 
-const Room.create := fn(room: *mut Room) -> Result(void, error.Error) {
+const Room.create := fn(room: *mut Room, memory: *mut arena.Arena) -> Result(void, error.Error) {
     let budget_bytes_per_reset: ?u64 = .some(TEMPORARY_BUDGET_BYTES);
     room.allocator = arena.Arena.create(.{ name = "case", capacity_bytes = CASE_BYTES_MAX })!;
     defer(.error) room.allocator.destroy();
@@ -115,10 +144,14 @@ const Room.create := fn(room: *mut Room) -> Result(void, error.Error) {
     room.logging = arena.Arena.create(.{ name = "case log", capacity_bytes = CASE_BYTES_MAX })!;
     defer(.error) room.logging.destroy();
     room.printing = arena.Arena.create(.{ name = "case output", capacity_bytes = CASE_BYTES_MAX })!;
+    defer(.error) room.printing.destroy();
+    room.captured = log.Capture.create(&mut room.logging)!;
+    room.profiler = profile.Profiler.create(memory)!;
     room.findings = report.Findings.create(&mut room.finding);
 };
 
 const Room.destroy := fn(room: *mut Room) {
+    room.profiler.destroy();
     room.allocator.destroy();
     room.temporary.destroy();
     room.finding.destroy();
@@ -136,7 +169,7 @@ pub const run := fn(
     memory: *mut arena.Arena,
 ) -> Result(void, error.Error) {
     let mut room := meta.unwritten(Room);
-    room.create()!;
+    room.create(memory)!;
     defer room.destroy();
 
     let has_parameters := meta.parameters(target).count > 0;
@@ -171,7 +204,7 @@ pub const run := fn(
         } else {
             draw.Source.from_seed(seed, memory)
         };
-        let attempt := attempt_run(target, plan, seed, &mut source, &mut room, memory)!;
+        let attempt := attempt_run(target, plan, seed, &mut source, &mut room, memory, false)!;
         output_write(told, plan, &attempt);
         told.memory_peak_bytes = math.max(told.memory_peak_bytes, attempt.memory_peak_bytes);
         if let .some(clause) := attempt.rejected_by {
@@ -256,12 +289,14 @@ const attempt_run := fn(
     source: *mut draw.Source,
     room: *mut Room,
     memory: *mut arena.Arena,
+    is_rendering: b8,
 ) -> Result(Attempt, error.Error) {
     room.allocator.reset();
     room.temporary.reset();
     room.findings.reset();
-    room.logging.reset();
+    room.captured.reset();
     room.printing.reset();
+    room.profiler.reset();
 
     let mut attempt := Attempt.{
         choices = .{},
@@ -274,13 +309,11 @@ const attempt_run := fn(
         memory_peak_bytes = 0,
     };
     let mut terminal := sim.terminal(.{ memory = .some(&mut room.printing), is_lined = true });
-    let mut captured := log.Capture.create(&mut room.logging)!;
+    let captured := room.captured;
     plan.link.log_set(.some(captured));
     defer plan.link.log_set(.none);
-    let mut profiler := profile.Profiler.create(memory)!;
-    defer profiler.destroy();
     // What the case starts logs and traces here, too.
-    let mut defaults: contexts.Defaults = .{ logger = captured.logger(), profiler = &mut profiler };
+    let mut defaults: contexts.Defaults = .{ logger = captured.logger(), profiler = &mut room.profiler };
     let before := report.Before.{
         opened_count = context.live.opened_count,
         double_release_count = context.live.double_release_count,
@@ -300,11 +333,12 @@ const attempt_run := fn(
                                     seed,
                                     source = .some(source),
                                     symbol = target.symbol,
+                                    is_rendering,
                                 } {
                                     with context.invariants = .{} {
                                         with context.hash_key = hash.KEY_FIXED {
                                             let findings := &mut room.findings;
-                                            case_run(target, source, findings, &mut attempt, memory)!;
+                                            case_run(target, source, findings, &mut attempt, memory, is_rendering)!;
                                             case_end(plan, &before, seed, findings, &mut attempt, memory)!;
                                             // What stands behind the last line ending. A frame the trap left may
                                             // have the stream, so its lock is not waited for.
@@ -333,6 +367,7 @@ const case_run := fn(
     findings: *mut report.Findings,
     attempt: *mut Attempt,
     memory: *mut arena.Arena,
+    is_rendering: b8,
 ) -> Result(void, error.Error) {
     let .some(arguments) := arguments_draw(target, source) else {
         return;
@@ -341,8 +376,11 @@ const case_run := fn(
         source.reject(meta.source(clause));
         return;
     }
-    // Read before the call, which may write through a pointer it is given.
-    attempt.inputs = arguments_text(target, &arguments, memory)!;
+    // Read before the call, which may write through a pointer it is given. Only the run that tells of the case reads
+    // them, since the others are not reported.
+    if is_rendering {
+        attempt.inputs = arguments_text(target, &arguments, memory)!;
+    }
 
     let mut returned: ?error.Error = .none;
     attempt.trap = bounded(
@@ -549,7 +587,7 @@ const Shrinker.is_kept := fn(
     let mark := memory.scope_begin();
     defer memory.scope_end(mark);
     let mut source := shrinker.source_of(shrinker.candidate.items, memory);
-    let attempt := attempt_run(target, plan, seed, &mut source, room, memory)!;
+    let attempt := attempt_run(target, plan, seed, &mut source, room, memory, false)!;
     if attempt.findings.count == 0 or identity_of(&attempt) != shrinker.identity {
         return false;
     }
@@ -635,14 +673,20 @@ const failure_tell := fn(
     if first.choices.count > 0 and not is_wanted {
         shrinker.run(target, plan, told.seed, room, memory)!;
         let mut source := shrinker.source_of(shrinker.best.items, memory);
-        last = attempt_run(target, plan, told.seed, &mut source, room, memory)!;
+        last = attempt_run(target, plan, told.seed, &mut source, room, memory, true)!;
         if last.findings.count == 0 {
             // The same choices passed this time: the test depends on something its seed does not fix.
             last = *first;
+            let mut again := shrinker.source_of(first.choices, memory);
+            last.inputs = attempt_run(target, plan, told.seed, &mut again, room, memory, true)!.inputs;
             let message := "the same choices passed when run again; the test reads something its seed does not fix, \
                 such as an address, the wall clock or a race";
             last.findings.add(.check, message, .{}, told.seed)!;
         }
+    } else if first.choices.count > 0 {
+        // A run writes no inputs out, so the case that is told of is run once more for them.
+        let mut again := shrinker.source_of(first.choices, memory);
+        last.inputs = attempt_run(target, plan, told.seed, &mut again, room, memory, true)!.inputs;
     }
     if let .some(observed) := last.observed {
         told.logs = observed.logs;
@@ -730,7 +774,9 @@ pub const contract := fn($function: meta.Declaration, cases: u32, site: meta.Loc
         let .some(arguments) := drawn else {
             unreachable("a draw without a value names its clause");
         };
-        log.info("contract", .{ function = function.symbol, arguments });
+        if running.is_rendering {
+            log.info("contract", .{ function = function.symbol, arguments });
+        }
         _ = function(..arguments);
     }
     if rejected > cases / 2 {

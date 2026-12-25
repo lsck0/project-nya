@@ -26,6 +26,7 @@ const file := scope "std/file";
 const hash := scope "std/hash";
 const io := scope "std/io";
 const log := scope "std/log";
+const map := scope "std/map";
 const math := scope "std/math";
 const meta := scope "std/meta";
 const process := scope "std/process";
@@ -348,6 +349,9 @@ const median_of := fn(
     samples: Slice(*Sample),
     $read: fn(counters: *cpu.Counters) -> u64,
 ) -> Result(?f64, arena.OutOfMemory) {
+    // The counts are dead once the median is read, and the result is a value.
+    let mark := run.memory.scope_begin();
+    defer run.memory.scope_end(mark);
     let counts := run.memory.push_uninitialized(u64, samples.count)!;
     for index in 0 .. samples.count {
         let .some(counted) := samples[index].counted else {
@@ -365,6 +369,9 @@ const median_of := fn(
 
 const summarized := fn(run: *mut Run, samples: Slice(*Sample)) -> Result(Measurement, arena.OutOfMemory) {
     let rounds := run.memory.push_uninitialized(f64, samples.count)!;
+    // The sorted copy is dead once the result is made; `rounds` stands before the mark since the result keeps it.
+    let mark := run.memory.scope_begin();
+    defer run.memory.scope_end(mark);
     let sorted := run.memory.push_uninitialized(f64, samples.count)!;
     let mut counted_share: ?f64 = .none;
     for index in 0 .. samples.count {
@@ -417,14 +424,21 @@ const allocations_measure := fn(
     if not allocation.IS_TRACKED {
         return;
     }
-    let rows_before := run.memory.push_uninitialized(allocation.Tally, allocation.ROWS_MAX)!;
-    let rows_after := run.memory.push_uninitialized(allocation.Tally, allocation.ROWS_MAX)!;
+    // Both tables and the index over the first are dead once the sites are printed, which `run.memory` keeps.
+    let mark := context.temporary.scope_begin();
+    defer context.temporary.scope_end(mark);
+    let rows_before := context.temporary.push_uninitialized(allocation.Tally, allocation.ROWS_MAX)!;
+    let rows_after := context.temporary.push_uninitialized(allocation.Tally, allocation.ROWS_MAX)!;
     let before := context.allocations.sites(rows_before, .total_bytes);
     // What this round reports is dropped again, since a build that counts no allocations has no such round.
     let results_kept := run.results.items.count;
     round_run(run, body, results_kept);
     run.results.truncate(results_kept);
     let after := context.allocations.sites(rows_after, .total_bytes);
+    let mut before_first := map.Map(u64, u64).create(.{ memory = .some(context.temporary), hashing = .fast });
+    for position in 0 .. before.count {
+        _ = before_first.get_or_put(tally_key(&before[position]), position);
+    }
     let iterations := convert.round_nearest(f64, run.batch);
     let mut sites: Site[] = .create(run.memory);
     let mut count: f64 = 0.0;
@@ -432,12 +446,9 @@ const allocations_measure := fn(
     for row in after {
         let mut grown_count := row.total_count;
         let mut grown_bytes := row.total_bytes;
-        for old in before {
-            if old.site == row.site and old.owner == row.owner and old.name == row.name {
-                grown_count -= old.total_count;
-                grown_bytes -= old.total_bytes;
-                break;
-            }
+        if let .some(old) := tally_before(&before_first, before, row) {
+            grown_count -= old.total_count;
+            grown_bytes -= old.total_bytes;
         }
         if grown_count == 0 {
             continue;
@@ -457,6 +468,37 @@ const allocations_measure := fn(
     result.allocations = .some(count);
     result.allocated_bytes = .some(bytes);
     result.allocation_sites = sites.items;
+};
+
+/// Where a row files in the index, from its site and owner. Rows of one site that differ by name share a key, which
+/// `tally_before` tells apart.
+const tally_key := fn(row: *allocation.Tally) -> u64 {
+    return hash.of_seeded(row.site, meta.enum_value(row.owner));
+};
+
+const tally_is_same := fn(left: *allocation.Tally, right: *allocation.Tally) -> b8 {
+    return left.site == right.site and left.owner == right.owner and left.name == right.name;
+};
+
+/// The first of `before` that counts what `row` counts. `first` holds the first row of each key, so only a row that
+/// shares its key with another is searched for.
+const tally_before := fn(
+    first: *map.Map(u64, u64),
+    before: Slice(*allocation.Tally),
+    row: *allocation.Tally,
+) -> ?*allocation.Tally {
+    let .some(position) := first.get(tally_key(row)) else {
+        return .none;
+    };
+    if tally_is_same(&before[position], row) {
+        return .some(&before[position]);
+    }
+    for old in before {
+        if tally_is_same(old, row) {
+            return .some(old);
+        }
+    }
+    return .none;
 };
 
 // The runner.

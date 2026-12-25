@@ -38,6 +38,7 @@ const log := scope "std/log";
 const math := scope "std/math";
 const meta := scope "std/meta";
 const secret := scope "std/crypto/secret";
+const slice := scope "std/slice";
 const thread := scope "std/thread";
 const time := scope "std/time";
 const error := scope "std/error";
@@ -57,6 +58,9 @@ const FRAMES_MAX: u64 = 128;
 /// How long a thread stays at its safe point for the others while a patch waits, an eighth of a frame at 60 a second.
 /// Without it two loops that never idle would never stand still together.
 const STAY_NANOSECONDS: u64 = 2000000;
+
+/// How many safe points of a worker pass between two reads of the clock for `ThreadState.since`, while no patch waits.
+const POINTS_PER_CLOCK: u64 = 64;
 
 /// After this a patch that waits is reported as held, with the threads that hold it, R-352.
 const HELD_NANOSECONDS: u64 = 1000000000;
@@ -255,13 +259,15 @@ const now := fn() -> u64 {
     return convert.exact(u64, context.clock.elapsed().nanoseconds());
 };
 
-/// An agent over the program's two tables, with nobody in it.
-pub const Agent.create := fn(
+/// Sets up an agent over the program's two tables in place, with nobody in it. It is too large to return by value.
+pub const Agent.open := fn(
+    agent: *mut Agent,
     calls: Slice(*mut atomic.Atomic(u64)),
     data: Slice(*mut atomic.Atomic(u64)),
     site: meta.Location = meta.caller(),
-) -> Agent {
-    return .{ calls, data, object = context.live.open(&AGENT, "", site) };
+) {
+    let object := context.live.open(&AGENT, "", site);
+    *agent = .{ calls, data, object };
 };
 
 /// No thread may be in it any more.
@@ -331,11 +337,17 @@ pub const safe_point := fn() {
 @trace(false)
 pub const worker_point := fn() {
     if IS_PATCHED and let .some(agent) := context.hot.agent and let .some(member) := context.hot.member {
+        let is_pending := agent.pending.load(.acquire) != 0;
         if live.IS_MEASURING {
-            member.points.add(1, .relaxed);
-            member.reached.store(now(), .relaxed);
+            // Only this thread writes `points`, so no read-modify-write. The clock is read once in `POINTS_PER_CLOCK`
+            // points, and at every one while a patch waits, which is when `since` is looked at.
+            let points := member.points.load(.relaxed);
+            member.points.store(points + 1, .relaxed);
+            if is_pending or points % POINTS_PER_CLOCK == 0 {
+                member.reached.store(now(), .relaxed);
+            }
         }
-        if agent.pending.load(.acquire) != 0 {
+        if is_pending {
             agent.stand(member);
         }
     }
@@ -361,6 +373,11 @@ pub const revision := fn() -> u32 {
 
 const Member.halt := fn(member: *mut Member) {
     member.frames_count = thread.stack_read(member.frames[..]);
+    member.halt_kept();
+};
+
+/// Stands still where `halt` last read the frames, for a thread whose stack below the call is the same as then.
+const Member.halt_kept := fn(member: *mut Member) {
     member.mode.store(STILL, .sequential);
 };
 
@@ -371,8 +388,10 @@ const Agent.arrive := fn(agent: *Agent) {
 
 /// Stands still for as long as the caller likes, with nothing left to tell.
 const Agent.rest := fn(agent: *mut Agent, member: *mut Member) {
+    // The stack is read once: each turn of the loop stands at the same place, `leave` and `tell` having returned.
+    member.frames_count = thread.stack_read(member.frames[..]);
     loop limit none {
-        member.halt();
+        member.halt_kept();
         // It may be the last one a patch waits for. It looks behind its own store, and `offer` at the modes behind its
         // own, so one of the two sees the other.
         if agent.pending.load(.sequential) == 0 {
@@ -508,10 +527,20 @@ const Agent.swap := fn(agent: *mut Agent, number: u32, waited: time.Duration) ->
 
 /// Under the guard.
 const Agent.waiting_clear := fn(agent: *mut Agent) {
+    agent.places_clear();
     agent.patches.clear();
     agent.callers.clear();
-    agent.places = .{};
     agent.pending.store(0, .sequential);
+};
+
+/// Empties the places of the patches kept, newest first so that each is still found through the ones before it. The table
+/// of 16 KiB is not written over.
+const Agent.places_clear := fn(agent: *mut Agent) {
+    let mut position := agent.patches.count;
+    while position > 0 limit iterations PATCHES_MAX {
+        position -= 1;
+        agent.places[agent.place_of(&agent.patches[position])] = 0;
+    }
 };
 
 /// The first function whose old code a thread would return into and whose callee's signature changes, with the thread.
@@ -519,7 +548,7 @@ const Agent.caller_find := fn(agent: *Agent) -> ?(String, u32) {
     if agent.callers.count == 0 {
         return .none;
     }
-    if let .some(index) := agent.stranger_find() {
+    if let .some(index) := agent.stranger_find(context.live) {
         return .some(("", index));
     }
     for member in &agent.members {
@@ -530,29 +559,47 @@ const Agent.caller_find := fn(agent: *Agent) -> ?(String, u32) {
             return .some(("", member.index));
         }
         for frame in member.frames[..member.frames_count] {
-            for caller in agent.callers[..] {
-                if *frame > caller.start and *frame <= caller.end {
-                    return .some((caller.symbol, member.index));
-                }
+            if let .some(caller) := agent.caller_containing(*frame) {
+                return .some((caller.symbol, member.index));
             }
         }
     }
     return .none;
 };
 
+/// The caller whose old code the return address `frame` lies in. `callers` is sorted by `start` and the code of two
+/// functions does not overlap, so the ends are sorted too and one binary search finds the only one that can hold it.
+const Agent.caller_containing := fn(agent: *Agent, frame: u64) -> ?*Caller {
+    let callers := agent.callers[..];
+    let position := slice.partition_point(callers, fn[frame](caller) caller.end < frame);
+    if position == callers.count {
+        return .none;
+    }
+    let caller := &callers[position];
+    return if frame > caller.start { .some(caller) } else { .none };
+};
+
 /// A thread but the link's that lives and never called `thread_begin`, so it may stand in anything. One that
 /// `std/thread` did not start and that never waited, as one of a C library, is not listed and not found.
-const Agent.stranger_find := fn(agent: *Agent) -> ?u32 {
-    for listed in context.live.walk(.{ kind = .some("thread") }) {
-        let mut is_known := listed.object == agent.link or listed.state_name() == "finished";
-        for member in &agent.members {
-            is_known = is_known or (member.mode.load(.sequential) != FREE and member.object == listed.object);
-        }
-        if not is_known {
-            return .some(listed.object.index);
+const Agent.stranger_find := fn(agent: *Agent, registry: *live.Registry) -> ?u32 {
+    let found := registry.find(
+        .{ kind = .some("thread") },
+        fn[agent](object, state_name) agent.is_stranger(object, state_name),
+    );
+    return if let .some(object) := found { .some(object.index) } else { .none };
+};
+
+/// Whether a listed thread is neither the link, nor finished, nor a member. It runs under the registry's lock.
+const Agent.is_stranger := fn(agent: *Agent, object: live.Object, state_name: String) -> b8 {
+    if object == agent.link or state_name == "finished" {
+        return false;
+    }
+    for member in &agent.members {
+        if member.mode.load(.sequential) != FREE and member.object == object {
+            return false;
         }
     }
-    return .none;
+    return true;
 };
 
 // The other side.
@@ -648,6 +695,7 @@ const Agent.join := fn(agent: *mut Agent, offered: Revision) -> ?OfferError {
     for caller in offered.callers {
         _ = agent.callers.push(*caller);
     }
+    slice.sort_by(agent.callers[..], fn(left, right) left.start < right.start);
     return .none;
 };
 

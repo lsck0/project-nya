@@ -164,6 +164,9 @@ pub const Output := struct {
     screen: ?*mut State = .none;
     /// Whether it holds back what is printed now, so that nobody takes the lock after a crash gave the terminal back.
     is_held: atomic.Atomic(b8) = .{};
+    /// Which streams the screen holds back, bit 0 for standard output and bit 1 for standard error: those that were
+    /// terminals when it opened, which cannot change meanwhile, so no print asks the system.
+    held_streams: atomic.Atomic(u32) = .{};
     held_lock: thread.SpinLock = .{};
     /// What was printed and not yet sent.
     streams: io.Streams = .{};
@@ -224,10 +227,27 @@ const Output.locked := fn(output: *mut Output, $body: fn() -> $R) -> R {
     }
 };
 
+const Output.is_stream_held := fn(output: *Output, stream: Stream) -> b8 {
+    let bit: u32 = if stream == .output { 1 } else { 2 };
+    return (output.held_streams.load(.acquire) & bit) != 0;
+};
+
+/// The streams of `output` that are terminals, as `Output.held_streams` has them.
+const held_streams_of := fn(output: *mut Output) -> u32 {
+    let mut streams: u32 = 0;
+    if output.is_terminal(.output) {
+        streams |= 1;
+    }
+    if output.is_terminal(.error_output) {
+        streams |= 2;
+    }
+    return streams;
+};
+
 /// Writes all of `bytes`, which is what `std/io` and the log print through. While a screen is open on the terminal the
 /// stream goes to, they are held and written when it closes.
 pub const Output.print := fn(output: *mut Output, stream: Stream, bytes: Slice(*u8)) -> Result(void, Failure) {
-    if output.is_held.load(.acquire) and output.is_terminal(stream) {
+    if output.is_held.load(.acquire) and output.is_stream_held(stream) {
         let is_kept := output.locked(
             fn[output, stream, bytes]() {
                 return if let .some(state) := output.screen { state.hold(stream, bytes) } else { false };
@@ -987,6 +1007,15 @@ const State := struct {
     /// Of the images on the screen.
     image_first: u32 = 1;
     image_next: u32 = 1;
+    /// The id of the image each slot of `image_draw` has drawn, 0 for none.
+    image_slots: u32[IMAGE_SLOTS_MAX] = .{};
+
+    /// `Output.held_streams` for as long as the screen holds back what is printed.
+    held_streams: u32 = 0;
+
+    /// The nearest palette index of the colours drawn lately, so that a pen that changes between a few colours searches
+    /// for each once.
+    color_memo: ColorMemo[COLOR_MEMO_COUNT] = .{};
 
     /// What others printed: for each time its stream in one byte, its length in three, and its bytes.
     held: Slice(*mut u8);
@@ -1036,6 +1065,7 @@ pub const Terminal.open := fn(
         capabilities = probe(options, is_terminal),
         input = context.input,
         output = context.output,
+        held_streams = if options.is_detached { 0 } else { held_streams_of(context.output) },
         object = context.live.open(&TERMINAL, "terminal", site),
         back,
         front,
@@ -1088,10 +1118,12 @@ const State.enter := fn(state: *mut State) {
     state.write_count = 0;
     state.is_front_valid = false;
     state.image_first = state.image_next;
+    state.image_slots = .{};
     state.held_count.store(0, .release);
     state.is_restored.store(false, .release);
     // Before the first escape, so nothing another thread prints can land on the screen.
     if state.saved is .some(_) {
+        state.output.held_streams.store(state.held_streams, .release);
         state.output.is_held.store(true, .release);
     }
     state.push(if state.options.is_alternate_screen { "\x1B[?1049h" } else { "" });
@@ -1199,16 +1231,32 @@ const State.restore := fn(state: *mut State) {
     }
     // Past `state.write`, which another thread may be filling. What fails has nobody to tell.
     _ = write_all(state.output, .output, RESTORE.bytes());
-    for id in state.image_first .. state.image_next {
-        let mut room: u8[IMAGE_REMOVE_BYTES_MAX] = .{};
-        _ = write_all(state.output, .output, image_remove_text(id, &mut room));
-    }
+    state.images_restore();
     let last := if state.options.is_alternate_screen { RESTORE_SCREEN } else { RESTORE_LINE };
     _ = write_all(state.output, .output, last.bytes());
     if let .some(saved) := &state.saved {
         state.input.raw_end(saved);
         state.output.is_held.store(false, .release);
         state.held_print(state.held_count.exchange(HELD_GIVEN, .acquire_release));
+    }
+};
+
+/// Takes the images off in a few writes, the commands of a batch of images together, since a program that drew a
+/// changing picture may have thousands and the terminal is being given back.
+const State.images_restore := fn(state: *mut State) {
+    let mut batch: u8[IMAGE_REMOVE_BATCH_BYTES] = .{};
+    let mut batch_count: u64 = 0;
+    for id in state.image_first .. state.image_next {
+        let mut room: u8[IMAGE_REMOVE_BYTES_MAX] = .{};
+        storage.copy(batch[batch_count .. batch_count + IMAGE_REMOVE_BYTES_MAX], image_remove_text(id, &mut room));
+        batch_count += IMAGE_REMOVE_BYTES_MAX;
+        if batch_count == IMAGE_REMOVE_BATCH_BYTES {
+            _ = write_all(state.output, .output, batch[..batch_count]);
+            batch_count = 0;
+        }
+    }
+    if batch_count > 0 {
+        _ = write_all(state.output, .output, batch[..batch_count]);
     }
 };
 
@@ -1389,8 +1437,13 @@ const State.flush := fn(state: *mut State) {
 };
 
 const State.push := fn(state: *mut State, part: String) {
-    let mut rest := part.bytes();
-    while rest.count > 0 limit iterations part.count {
+    state.push_bytes(part.bytes());
+};
+
+/// The bytes are valid UTF-8 whole, since the caller made them so.
+const State.push_bytes := fn(state: *mut State, bytes: Slice(*u8)) {
+    let mut rest := bytes;
+    while rest.count > 0 limit iterations bytes.count {
         if state.write_count == WRITE_BYTES_MAX {
             state.flush();
         }
@@ -1403,7 +1456,7 @@ const State.push := fn(state: *mut State, part: String) {
 
 const State.push := fn(state: *mut State, character: char) {
     let encoded := text.encode(character);
-    state.push(text.from_utf8(encoded.bytes[..encoded.count]).or(" "));
+    state.push_bytes(encoded.bytes[..encoded.count]);
 };
 
 /// By hand, since it runs for every cell.
@@ -1419,7 +1472,7 @@ const State.push := fn(state: *mut State, number: u64) {
             break;
         }
     }
-    state.push(text.from_utf8(digits[first..]).or(""));
+    state.push_bytes(digits[first..]);
 };
 
 const State.push_move := fn(state: *mut State, column: u64, row: u64) {
@@ -1440,11 +1493,34 @@ const digit_count := fn(number: u64) -> u64 {
     return count;
 };
 
+const COLOR_MEMO_COUNT: u64 = 64;
+
+/// A colour that was asked for, with its index, `key` holding the three bytes and a bit above them to tell it from empty.
+const ColorMemo := struct {
+    key: u32 = 0;
+    index: u32 = 0;
+};
+
+const COLOR_MEMO_KEY_SET: u32 = 1 << 24;
+
+/// The nearest of the sixteen, or of the 256, as the terminal has colours, found once for the colours it is asked about.
+const State.color_index := fn(state: *mut State, wanted: Color) -> u32 {
+    let key: u32 = (u32.(wanted.red) << 16) | (u32.(wanted.green) << 8) | u32.(wanted.blue) | COLOR_MEMO_KEY_SET;
+    let place := (u64.(wanted.red) * 3 + u64.(wanted.green) * 5 + u64.(wanted.blue) * 7) % COLOR_MEMO_COUNT;
+    let kept := &mut state.color_memo[place];
+    if kept.key == key {
+        return kept.index;
+    }
+    let index := if state.capabilities.color_depth == .sixteen { sixteen_index(wanted) } else { palette_index(wanted) };
+    *kept = .{ key, index };
+    return index;
+};
+
 const State.push_color := fn(state: *mut State, wanted: Color, is_ink: b8) {
     switch state.capabilities.color_depth {
         case .none {}
         case .sixteen {
-            let index := sixteen_index(wanted);
+            let index := state.color_index(wanted);
             // 30 and 40 on for the dim eight, 90 and 100 on for the bright.
             let first: u32 = if index < 8 { 30 } else { 82 };
             state.push("\x1B[");
@@ -1453,7 +1529,7 @@ const State.push_color := fn(state: *mut State, wanted: Color, is_ink: b8) {
         }
         case .palette {
             state.push(if is_ink { "\x1B[38;5;" } else { "\x1B[48;5;" });
-            state.push(palette_index(wanted));
+            state.push(state.color_index(wanted));
             state.push("m");
         }
         case .full {
@@ -2176,8 +2252,13 @@ pub const ImageError := union {
     out_of_memory;
 };
 
+/// How many slots `image_draw` has.
+pub const IMAGE_SLOTS_MAX: u64 = 64;
+
 /// Draws an image, 4 bytes a pixel, red, green, blue and alpha, with its top left at a cell. It lies over the grid,
-/// whose cells stay as they are.
+/// whose cells stay as they are. Each draw is a new image that stays until `images_clear`, unless it names a `slot`
+/// from 1 to `IMAGE_SLOTS_MAX`: it then replaces what the last draw into that slot showed, so a picture that changes
+/// every frame takes one place in the terminal and not a new one each time.
 pub const Terminal.image_draw := fn(
     screen: *Terminal,
     column: u64,
@@ -2185,8 +2266,9 @@ pub const Terminal.image_draw := fn(
     pixels: Slice(*u8),
     width: u64,
     height: u64,
+    slot: u64 = 0,
 ) -> Result(void, ImageError)
-requires width > 0 and height > 0 and pixels.count == width * height * 4
+requires width > 0 and height > 0 and pixels.count == width * height * 4 and slot <= IMAGE_SLOTS_MAX
 {
     let state := screen.open_state();
     if not state.capabilities.has_images {
@@ -2196,8 +2278,7 @@ requires width > 0 and height > 0 and pixels.count == width * height * 4
         return .error(.too_large(width * height));
     }
     @trace("terminal.image") {
-        let id := state.image_next;
-        state.image_next += 1;
+        let id := state.image_id(slot);
         context.live.set(state.object, NUMBER_IMAGES, state.image_next - state.image_first);
         state.push_move(column, row);
         let mut position: u64 = 0;
@@ -2224,6 +2305,20 @@ requires width > 0 and height > 0 and pixels.count == width * height * 4
     }
 };
 
+/// The id a draw puts its image under: the one its slot has drawn before, which the terminal then replaces, else a new
+/// one.
+const State.image_id := fn(state: *mut State, slot: u64) -> u32 {
+    if slot > 0 and state.image_slots[slot - 1] != 0 {
+        return state.image_slots[slot - 1];
+    }
+    let id := state.image_next;
+    state.image_next += 1;
+    if slot > 0 {
+        state.image_slots[slot - 1] = id;
+    }
+    return id;
+};
+
 /// Takes the images of this screen away. The next frame draws the cells under them.
 pub const Terminal.images_clear := fn(screen: *Terminal) {
     let state := screen.open_state();
@@ -2235,6 +2330,9 @@ pub const Terminal.images_clear := fn(screen: *Terminal) {
 
 const IMAGE_REMOVE := "\x1B_Ga=d,d=I,q=2,i=0000000000;\x1B\\";
 const IMAGE_REMOVE_BYTES_MAX: u64 = IMAGE_REMOVE.count;
+/// How many images a restore takes off in one write.
+const IMAGE_REMOVE_BATCH: u64 = 64;
+const IMAGE_REMOVE_BATCH_BYTES: u64 = IMAGE_REMOVE_BYTES_MAX * IMAGE_REMOVE_BATCH;
 /// Where its number ends, which the zeros before it do not change.
 const IMAGE_REMOVE_NUMBER_END: u64 = IMAGE_REMOVE.count - 3;
 
@@ -2256,9 +2354,10 @@ const State.images_remove := fn(state: *mut State) -> b8 {
     }
     for id in state.image_first .. state.image_next {
         let mut room: u8[IMAGE_REMOVE_BYTES_MAX] = .{};
-        state.push(text.from_utf8(image_remove_text(id, &mut room)).or(""));
+        state.push_bytes(image_remove_text(id, &mut room));
     }
     state.image_first = state.image_next;
+    state.image_slots = .{};
     context.live.set(state.object, NUMBER_IMAGES, 0);
     return true;
 };

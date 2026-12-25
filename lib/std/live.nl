@@ -266,7 +266,7 @@ pub const Metric := struct {
     records: u64 = 0;
     /// A count's total.
     total: u64 = 0;
-    /// The rest only of a gauge or a histogram.
+    /// The rest only of a gauge or a histogram. `last` is the value recorded last.
     sum: f64 = 0.0;
     last: f64 = 0.0;
     least: f64 = 0.0;
@@ -326,8 +326,10 @@ pub const MetricSlot := struct {
     is_named: atomic.Atomic(b8) = .{};
     name: String = "";
     kind: MetricKind = .count;
-    last: atomic.Atomic(u64) = .{};
     unusable: atomic.Atomic(u64) = .{};
+    /// The bits of the `f64` recorded last. Written only when they differ, so that a gauge that repeats its value
+    /// moves no cache line between threads.
+    last: atomic.Atomic(u64) = .{};
     shards: Shard[SHARDS] = .{};
 };
 
@@ -369,7 +371,8 @@ pub const Registry := struct {
     stacks: Slice(*mut Stacks) = .{};
     /// One more than the index of the first slot closed again, 0 for none.
     free_first: u32 = 0;
-    used_count: u32 = 0;
+    /// Written under the lock, with a release store after the slot it counts is set; a capture reads it without the lock.
+    used_count: atomic.Atomic(u32) = .{};
     live_count: u32 = 0;
     opened_count: u64 = 0;
     /// What `opened_count` was when `main` began. What is older belongs to the program as a whole.
@@ -393,14 +396,19 @@ pub const Registry.create := fn(
 ) -> Result(Registry, arena.OutOfMemory)
 requires objects_max <= OBJECTS_MAX
 {
+    // A slot is set to its defaults when `slot_take` first hands it out, so that opening a registry does not write the
+    // memory of every slot it may ever hold. A stack is written whole before anything reads it.
     return .{
-        slots = memory.push_slice(Slot, objects_max)!,
-        stacks = memory.push_slice(Stacks, if HAS_STACKS { objects_max } else { 0 })!,
+        slots = memory.push_uninitialized(Slot, objects_max)!,
+        stacks = memory.push_uninitialized(Stacks, if HAS_STACKS { objects_max } else { 0 })!,
         metrics = memory.push_slice(MetricSlot, metrics_max)!,
     };
 };
 
-/// The place of one object.
+/// The place of one object. What threads move while the object stands, `claims` to `peaks`, comes first and the rest
+/// is written at `open` and by the owner only, and each slot starts on a cache line of its own, so two objects that
+/// different threads move share none.
+@align(64)
 pub const Slot := struct {
     /// The generation in the upper half, and in the lower how many threads are writing here: one word, so that a thread
     /// claims the slot and learns whose it is at once. The generation is odd while an object stands here, so a handle
@@ -409,6 +417,9 @@ pub const Slot := struct {
     /// How many threads are in the kind's `sample` for what stands here.
     samplers: atomic.Atomic(u32) = .{};
     free_next: u32 = 0;
+    state: atomic.Atomic(u64) = .{};
+    values: atomic.Atomic(u64)[NUMBERS_MAX] = .{};
+    peaks: atomic.Atomic(u64)[NUMBERS_MAX] = .{};
     kind: ?*Kind = .none;
     name_bytes: u8[NAME_BYTES_MAX] = .{};
     name_count: u64 = 0;
@@ -416,11 +427,8 @@ pub const Slot := struct {
     thread: u32 = 0;
     opened: time.Duration = .{};
     sequence: u64 = 0;
-    values: atomic.Atomic(u64)[NUMBERS_MAX] = .{};
-    peaks: atomic.Atomic(u64)[NUMBERS_MAX] = .{};
     capacities: atomic.Atomic(u64)[NUMBERS_MAX] = .{};
     key: u64 = 0;
-    state: atomic.Atomic(u64) = .{};
     /// An `Object` in one word, 0 for none.
     links: atomic.Atomic(u64)[LINKS_MAX] = .{};
     texts: TextSlot[TEXTS_MAX] = .{};
@@ -611,7 +619,8 @@ const Registry.open_at := fn(
     slot.thread = context.thread.index;
     slot.opened = opened;
     slot.sequence = sequence;
-    for number in 0 .. NUMBERS_MAX {
+    // Only what the kind has is ever read, so only that is cleared.
+    for number in 0 .. kind.numbers.count {
         slot.values[number].store(0, .relaxed);
         slot.peaks[number].store(0, .relaxed);
         slot.capacities[number].store(0, .relaxed);
@@ -621,10 +630,10 @@ const Registry.open_at := fn(
         registry.stacks[place].made = *made;
     }
     slot.state.store(0, .relaxed);
-    for link in 0 .. LINKS_MAX {
+    for link in 0 .. kind.links.count {
         slot.links[link].store(0, .relaxed);
     }
-    for index in 0 .. TEXTS_MAX {
+    for index in 0 .. kind.texts.count {
         slot.texts[index].store("");
     }
     slot.failure_count = 0;
@@ -650,9 +659,11 @@ const Registry.slot_take := fn(registry: *Registry) -> ?u32 {
         before = place;
         place = slot.free_next;
     }
-    if registry.used_count < registry.slots.count {
-        registry.used_count += 1;
-        return .some(registry.used_count - 1);
+    let used := registry.used_count.load(.relaxed);
+    if used < registry.slots.count {
+        registry.slots[used] = .{};
+        registry.used_count.store(used + 1, .release);
+        return .some(used);
     }
     return .none;
 };
@@ -973,7 +984,7 @@ const Slot.peak_raise := fn(slot: *Slot, number: u64, value: u64) {
 pub const Registry.peak_reset := fn(registry: *Registry) {
     registry.locked(
         fn[registry]() {
-            for index in 0 .. registry.used_count {
+            for index in 0 .. registry.used_count.load(.acquire) {
                 let slot := &registry.slots[index];
                 for number in 0 .. NUMBERS_MAX {
                     slot.peaks[number].store(slot.values[number].load(.relaxed), .relaxed);
@@ -1132,11 +1143,58 @@ pub const Walk.next := fn(walk: *mut Walk) -> ?Resource {
     }
 };
 
+/// The first open object of `options.kind` for which `is_wanted` holds, given the object and the name of its state. It
+/// reads no whole `Resource` and takes the lock once for all slots, so a caller that only looks for one object, as a
+/// swap does while every thread stands still, pays for no copy. `is_wanted` runs under the lock: it may call neither
+/// this module nor anything that takes a lock. `options.is_captured` takes no lock.
+pub const Registry.find := fn(
+    registry: *Registry,
+    options: WalkOptions,
+    $is_wanted: fn(object: Object, state_name: String) -> b8,
+) -> ?Object {
+    if options.is_captured {
+        return registry.slot_find(options, is_wanted);
+    }
+    with context.thread.is_looking = true {
+        registry.enter();
+        defer registry.leave();
+        return registry.slot_find(options, is_wanted);
+    }
+};
+
+/// The lock is held, or this is a capture.
+const Registry.slot_find := fn(
+    registry: *Registry,
+    options: WalkOptions,
+    $is_wanted: fn(object: Object, state_name: String) -> b8,
+) -> ?Object {
+    for index in 0 .. registry.used_count.load(.acquire) {
+        let slot := &registry.slots[index];
+        let .some(kind) := slot.kind else {
+            continue;
+        };
+        let generation := slot.generation();
+        if generation % 2 == 0 {
+            continue;
+        }
+        if slot.sequence < options.since or options.kind.or(kind.name) != kind.name {
+            continue;
+        }
+        let state := slot.state.load(.relaxed);
+        let state_name := if state < kind.states.count { kind.states[state] } else { "" };
+        let object: Object = .{ index, generation };
+        if is_wanted(object, state_name) {
+            return .some(object);
+        }
+    }
+    return .none;
+};
+
 /// Under the lock, or in a capture without.
 const Walk.slot_next := fn(walk: *mut Walk) -> ?Resource {
     let options := walk.options;
     let registry := walk.registry;
-    while walk.index < registry.used_count {
+    while walk.index < registry.used_count.load(.acquire) {
         let index := walk.index;
         walk.index += 1;
         let slot := &registry.slots[index];
@@ -1173,7 +1231,10 @@ pub const Registry.metric_record := fn(registry: *Registry, $name: String, $kind
     if kind == .count {
         _ = shard.total.add(amount, .relaxed);
     } else {
-        slot.last.store(convert.bits(value), .relaxed);
+        let bits := convert.bits(value);
+        if slot.last.load(.relaxed) != bits {
+            slot.last.store(bits, .relaxed);
+        }
         let bucket := &shard.buckets[bucket_of(value)];
         _ = bucket.add(1, .relaxed);
         float_change(&shard.sum, value, .add);
@@ -1212,6 +1273,10 @@ const float_change := fn(cell: *atomic.Atomic(u64), value: f64, change: FloatCha
             case .lower { if found == 0 { value } else { math.min(before, value) } }
             case .raise { if found == 0 { value } else { math.max(before, value) } }
         };
+        // A minimum or maximum that does not move writes nothing, so the line stays shared with the other readers.
+        if change != .add and found != 0 and after == before {
+            return;
+        }
         let stored := if after == 0.0 { -0.0 } else { after };
         switch cell.compare_exchange_weak(found, convert.bits(stored), .relaxed) {
             case .value(_) { return; }
@@ -1263,12 +1328,8 @@ pub const Registry.metric_read := fn(registry: *Registry, index: u64) -> ?Metric
     if not slot.is_named.load(.acquire) {
         return .none;
     }
-    let mut metric: Metric = .{
-        name = slot.name,
-        kind = slot.kind,
-        last = convert.from_bits(f64, slot.last.load(.relaxed)),
-        unusable = slot.unusable.load(.relaxed),
-    };
+    let mut metric: Metric = .{ name = slot.name, kind = slot.kind, unusable = slot.unusable.load(.relaxed) };
+    metric.last = convert.from_bits(f64, slot.last.load(.relaxed));
     for shard in slot.shards {
         let records := shard.records.load(.acquire);
         if records == 0 {

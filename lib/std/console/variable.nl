@@ -92,17 +92,58 @@ pub const Information := struct {
     is_fixed: b8;
     is_secret: b8;
     site: meta.Location;
+    /// Its variable's place among the tagged functions: the values of one variable stand side by side in `INFORMATION`.
+    root: u64 = 0;
 };
 
 /// Every value of every variable, a struct's fields in its place.
 pub const INFORMATION: Slice(*Information) = informations();
 
+/// Where the values of each variable stand in `INFORMATION`.
+const Leaves := struct {
+    /// The variable's own name.
+    name: String;
+    first: u64;
+    count: u64;
+};
+
+const ROOTS: Slice(*Leaves) = roots_leaves();
+
+/// The names of the values that only the owner sees.
+const PRIVATE_NAMES: Slice(*String) = names_private_listed();
+
 pub const find := fn(name: String) -> ?*Information {
     return INFORMATION |> iter.find(fn[name](information) information.name == name);
 };
 
+const roots_leaves := fn() -> Slice(*Leaves) {
+    let mut found := list.DynamicArray(Leaves).create(meta.arena());
+    unroll for entry in VARIABLES {
+        names.push(&mut found, .{ name = name_of(entry), first = 0, count = 0 });
+    }
+    for index in 0 .. INFORMATION.count {
+        let leaves := &mut found.items[INFORMATION[index].root];
+        if leaves.count == 0 {
+            leaves.first = index;
+        }
+        leaves.count += 1;
+    }
+    return found.items;
+};
+
+const names_private_listed := fn() -> Slice(*String) {
+    let mut found := list.DynamicArray(String).create(meta.arena());
+    for information in INFORMATION {
+        if not commands.Role.operator.covers(information.role) {
+            names.push(&mut found, information.name);
+        }
+    }
+    return found.items;
+};
+
 const informations := fn() -> Slice(*Information) {
     let mut found := list.DynamicArray(Information).create(meta.arena());
+    let mut roots: u64 = 0;
     unroll for entry in VARIABLES {
         let root: Information = .{
             name = name_of(entry),
@@ -114,8 +155,10 @@ const informations := fn() -> Slice(*Information) {
             is_fixed = entry.tag.is_fixed or not (meta.kind(meta.result(entry.target)) is .pointer),
             is_secret = false,
             site = entry.target.location,
+            root = roots,
         };
         describe(HeldBy(entry.target), root, 0, &mut found);
+        roots += 1;
     }
     return found.items;
 };
@@ -193,15 +236,12 @@ pub const is_secret_name := fn(name: String) -> b8 {
 
 /// Whether the arguments name a variable that only the owner sees. An operator reads the log, so they do not stand there.
 pub const names_private := fn(given: *commands.Given) -> b8 {
-    for information in INFORMATION {
-        if commands.Role.operator.covers(information.role) {
-            continue;
-        }
+    for private in PRIVATE_NAMES {
         let is_named := switch *given {
             case .words(words) {
-                words |> iter.any(fn[information](word) text.contains(*word, information.name))
+                words |> iter.any(fn[private](word) text.contains(*word, *private))
             }
-            case .json(written) { text.contains(written, information.name) }
+            case .json(written) { text.contains(written, *private) }
         };
         if is_named {
             return true;
@@ -241,12 +281,19 @@ pub const SetError.format := fn(failure: *SetError, out: *mut io.Writer, _: text
 /// tells the two apart.
 pub const is_readable := fn(console: shell.Console, caller: *calls.Caller, name: String) -> b8 {
     let mut found := false;
-    for information in INFORMATION {
-        if path_in(information.name, name) is .some(_) {
-            if not console.allows(caller, .variable(information)) {
-                return false;
+    for root in ROOTS {
+        // A value under `name` stands in a variable that `name` stands in, or that stands in `name`, and in no other.
+        if path_in(name, root.name) is .none and path_in(root.name, name) is .none {
+            continue;
+        }
+        for index in root.first .. root.first + root.count {
+            let information := &INFORMATION[index];
+            if path_in(information.name, name) is .some(_) {
+                if not console.allows(caller, .variable(information)) {
+                    return false;
+                }
+                found = true;
             }
-            found = true;
         }
     }
     return found;
@@ -400,7 +447,8 @@ requires not (meta.kind(meta.result(target)) is .pointer)
     return false;
 };
 
-const has_text := fn(value: *$T, start: *u8) -> b8 {
+/// Read through pointers, so that no part is copied on the way.
+const has_text := fn(value: *mut $T, start: *u8) -> b8 {
     if T == String {
         if value.count == 0 {
             return false;
@@ -409,12 +457,11 @@ const has_text := fn(value: *$T, start: *u8) -> b8 {
     } else if meta.generic(T) == Option {
         return if let .some(held) := value { has_text(held, start) } else { false };
     } else if meta.kind(T) is .distinct {
-        let base := meta.part_types(T)[0].(*value);
-        return has_text(&base, start);
+        let mut base := meta.part_types(T)[0].(*value);
+        return has_text(&mut base, start);
     } else if names.is_record(T) {
         unroll for field in meta.fields(T) {
-            let held := meta.field_get(*value, field);
-            if has_text(&held, start) {
+            if has_text(meta.field_pointer(value, field), start) {
                 return true;
             }
         }
