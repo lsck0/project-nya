@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use harness::crash::{Crash, CrashContext, CrashesReported, catch, catch_once, hook_install, panic_resume};
-use harness::invariant::Invariants;
+use harness::invariant::{Invariants, Law, LawCheck};
 use harness::jobs::{Executor, SimulatedExecutor, ThreadExecutor, map};
 use harness::log::Level;
 use harness::sim::{
@@ -240,6 +240,24 @@ fn a_panic_met_again_has_one_report() {
     assert_eq!(crash("one"), first);
     let second = crash("two");
     assert_ne!(second.1, first.1);
+    assert_eq!(files.files.lock().unwrap().len(), 2);
+}
+
+/// A law that stays broken says another quiet point each time and is one crash; at another place it is another.
+#[test]
+fn a_law_that_stays_broken_has_one_report_for_each_place() {
+    hook_install();
+    let (platform, files) = platform_with_memory_files();
+    let reported = CrashesReported::default();
+    let laws = [Law { name: "count.zero", check: LawCheck::Always(|_: &u32, _, broken| broken.item(String::new)) }];
+    let check = |place| {
+        let work = AssertUnwindSafe(|| platform.invariants.laws_check(place, &1, &laws));
+        catch_once(&context(), &platform, &reported, work).expect_err("the law is broken")
+    };
+    let messages: Vec<String> = (0..20).map(|_| format!("{:?}", check("test.point"))).collect();
+    assert_ne!(messages[0], messages[1], "each panic names its own quiet point");
+    assert_eq!(files.files.lock().unwrap().len(), 1);
+    check("test.other");
     assert_eq!(files.files.lock().unwrap().len(), 2);
 }
 

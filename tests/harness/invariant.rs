@@ -36,7 +36,7 @@ fn a_broken_law_reports_its_name_place_point_seed_and_items() {
     (items[3], items[40]) = (-1, -2);
     assert_eq!(
         broken_message(&Invariants::new(Seed(7), 1), &items, 1),
-        Err("the invariant items.positive is broken at test.point, quiet point 0 of seed 7, by 2: item 3 is -1; \
+        Err("the invariant items.positive is broken at test.point\nquiet point 0 of seed 7, by 2: item 3 is -1; \
              item 40 is -2"
             .to_owned())
     );

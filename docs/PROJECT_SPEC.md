@@ -10404,8 +10404,8 @@ Requirement ids point to where the rule lives now.
     lines again for each input), and hexadecimal in a table (no tool reads it, and `cargo xtask fuzz <target> <input>`
     takes a file).
   - A kept seed keeps its meaning while the draws before the fault stand, which the hash of seed, step and draw gives,
-    and a test whose generator changed gives its row up with a reason. The rows are the constant table `KEPT_SEEDS`,
-    none yet. Rejected: a file of them beside the tests, which needs a reader and its errors.
+    and a test whose generator changed gives its row up with a reason. The rows are the constant table `KEPT_SEEDS`.
+    Rejected: a file of them beside the tests, which needs a reader and its errors.
 - 2026-12-25, a source file outlasts a crash, decided by the agent under the skills' "Every boundary the simulator owns
   may lie" and "no acknowledged write is lost." COMPILER_SPEC, Deterministic simulation with seeds and faults. Replaces
   the entry of 2026-12-23 on `nya fix` where it says that nothing is synced.
@@ -10435,7 +10435,10 @@ Requirement ids point to where the rule lives now.
     never reached. Rejected: `invariant!(condition)` as assertions are written (it holds one place, never the whole
     state, and what is asserted at one place is `assert!`'s already).
   - A broken law panics in every build. The language server reports it and goes on, as after any panic of a message.
-    Rejected: logging alone in a release build (the crash report is what brings the finding back).
+    Rejected: logging alone in a release build (the crash report is what brings the finding back). A law that stays
+    broken is one crash for each place that reads it: the first line of its message names both, the quiet point stands
+    in the second, and `catch_once` knows a panic by the first line. Every session a test or a fuzz target runs asks for
+    the reports, since the answers of a server that goes on tell nothing of a broken law.
   - The laws of a revision ask the edited file's queries first, so of the calls to the allocator an edit makes one moves
     from `scaling.load` to `scaling.salsa`: 38,000 and 47,000 for 1,000 requests are 37,000 and 48,000, their sum the
     same. Rejected: reading the laws only once the diagnostics are asked for (a broken revision would answer first).

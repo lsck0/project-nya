@@ -21,6 +21,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use fuzz::checkout::std_write;
+use fuzz::session::crash_report;
 use harness::jobs::{Executor, Spawner, ThreadExecutor};
 use harness::log::Level;
 use harness::sim::{
@@ -914,6 +915,7 @@ fn live_session<Answer: Send + 'static>(
         live.notify("exit", Value::Null);
         *client_answer.lock().expect("the answer's lock") = Some(result);
     }));
+    assert_eq!(crash_report(platform), None, "the server crashed");
     let code = exit_code.lock().expect("the exit code's lock").take();
     assert_eq!(code, Some(0), "the server exits 0 after shutdown and exit, R-337");
     answer.lock().expect("the answer's lock").take().expect("the client ran to its end")
@@ -2632,6 +2634,7 @@ impl RootedSession {
                 Message::Request(_) => {}
             }
         }
+        assert_eq!(crash_report(platform), None, "the server crashed");
         assert_eq!(exit_code, EXIT_SUCCESS, "the server exits 0 after shutdown and exit, R-337");
         Transcript { responses, notifications }
     }

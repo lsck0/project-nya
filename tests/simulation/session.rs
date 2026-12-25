@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use fuzz::checkout::std_write;
-use harness::crash::CRASH_DIRECTORY;
+use fuzz::session::crash_report;
 use harness::jobs::{Executor, ThreadExecutor};
 use harness::log::Level;
 use harness::sim::{
@@ -411,15 +411,13 @@ where
     Script: FnOnce(&mut Client) -> Result<T, String> + Send + 'static,
 {
     let (server, client) = Connection::memory();
-    let crashes = platform.environment.current_directory().unwrap_or_default().join(CRASH_DIRECTORY);
-    let files = platform.files.clone();
-    let platform = platform.clone();
+    let server_platform = platform.clone();
     let exit: Arc<Mutex<Option<u8>>> = Arc::new(Mutex::new(None));
     let outcome: Arc<Mutex<Option<Result<T, String>>>> = Arc::new(Mutex::new(None));
     let (exit_written, outcome_written) = (Arc::clone(&exit), Arc::clone(&outcome));
     ThreadExecutor::new(SERVER_THREADS).run(Box::new(move |spawner| {
         spawner.spawn(Box::new(move |_| {
-            let code = cli::language_server(server, &platform);
+            let code = cli::language_server(server, &server_platform);
             *lock(&exit_written) = Some(code);
         }));
         let mut client = Client::new(client);
@@ -428,10 +426,8 @@ where
         *lock(&outcome_written) = Some(result);
     }));
     let value = lock(&outcome).take().ok_or("the client's job never finished")??;
-    // The server goes on after a crash, a broken live invariant among them, and only its report tells of it.
-    if let Some(report) = files.read_dir(&crashes).ok().and_then(|reports| reports.into_iter().next()) {
-        let text = files.read(&report).map_err(|error| error.to_string())?;
-        return Err(format!("the server crashed: {}", String::from_utf8_lossy(&text)));
+    if let Some(report) = crash_report(platform) {
+        return Err(format!("the server crashed: {report}"));
     }
     match lock(&exit).take() {
         Some(EXIT_SUCCESS) => Ok(value),

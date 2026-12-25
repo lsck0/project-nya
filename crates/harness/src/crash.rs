@@ -201,7 +201,8 @@ where
     result
 }
 
-/// The crashes a long session reported: each message and place, with its report.
+/// The crashes a long session reported: each message's first line and place, with its report. What follows that line
+/// tells one time from the next, as the values of a failed `assert_eq!` and the quiet point of a broken law.
 #[derive(Default)]
 pub struct CrashesReported(Mutex<BTreeMap<(String, Option<String>), PathBuf>>);
 
@@ -224,13 +225,14 @@ where
         Err(Caught::NotSupported(NotSupported(phase))) => return Err(Crash::NotSupported(phase)),
         Err(Caught::Panic(record)) => record,
     };
-    let place = (record.message.clone(), record.location.clone());
+    let place = (record.message.lines().next().unwrap_or_default().to_owned(), record.location.clone());
     let mut reported = lock(&reported.0);
     if let Some(report) = reported.get(&place) {
         return Err(Crash::Internal { message: record.message, report: report.clone() });
     }
+    let panicked = record.message.clone();
     let (message, report) = report_write(context, platform, record);
-    if message == place.0 {
+    if message == panicked {
         reported.insert(place, report.clone());
     }
     Err(Crash::Internal { message, report })

@@ -85,7 +85,8 @@ impl Invariants {
     }
 
     /// Holds `state` to `laws` at the quiet point `place`, never inside a change of the state. A law broken by an item
-    /// of its sample is read again over every item, so the report names those outside the sample too.
+    /// of its sample is read again over every item, so the report names those outside the sample too. The panic's first
+    /// line names the law and the place alone, by which `crash::catch_once` knows a law that stays broken.
     #[track_caller]
     pub fn laws_check<State>(&self, place: &'static str, state: &State, laws: &[Law<State>]) {
         let point = self.points.fetch_add(1, Ordering::Relaxed);
@@ -108,7 +109,7 @@ impl Invariants {
             check(state, &Sample { offset: 0, share: 1 }, &mut every);
             crate::log!(Level::Error, "invariant.broken", text = law.name);
             panic!(
-                "the invariant {} is broken at {place}, quiet point {point} of seed {}, by {}: {}",
+                "the invariant {} is broken at {place}\nquiet point {point} of seed {}, by {}: {}",
                 law.name,
                 self.seed.0,
                 every.count,
