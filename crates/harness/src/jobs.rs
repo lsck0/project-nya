@@ -1078,7 +1078,11 @@ where
 /// Runs `work` on a thread with a worker's stack and waits for it: a process's first thread has the stack the system
 /// gives it, 8 MB, and runs jobs like the workers. A panic of `work` goes on in the caller, and where the system
 /// refuses the thread the caller runs `work` itself.
-pub fn deep_stack_run<Answer: Send>(work: impl Fn() -> Answer + Sync) -> Answer {
+pub fn deep_stack_run<Answer, Work>(work: Work) -> Answer
+where
+    Answer: Send,
+    Work: Fn() -> Answer + Sync,
+{
     std::thread::scope(|scope| {
         let builder = std::thread::Builder::new().name("nya-main".to_owned()).stack_size(WORKER_STACK_BYTES);
         let Ok(running) = builder.spawn_scoped(scope, &work) else { return work() };

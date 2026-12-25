@@ -476,7 +476,7 @@ struct NameLedger {
 }
 
 /// The file a note holds by its index.
-fn file_of_index(index: u32) -> SourceFile {
+pub(crate) fn file_of_index(index: u32) -> SourceFile {
     salsa::plumbing::FromId::from_id(salsa::Id::from_index(index))
 }
 
@@ -515,22 +515,10 @@ fn answer_or_phase<Answer>(owner: Owner, build: impl FnOnce() -> Answer) -> Kept
     supported(build).map_err(|NotSupported(phase)| phase)
 }
 
-thread_local! {
-    /// Whether `answer_or_raise` raised a phase on this thread since `kept_form_watch` last looked.
-    static KEPT_FORM_RAISED: Cell<bool> = const { Cell::new(false) };
-}
-
-/// What `work` gives, and whether it asked a query that a form had stopped, which `work` then names and does not hold.
-pub(crate) fn kept_form_watch<Answer>(work: impl FnOnce() -> Answer) -> (Answer, bool) {
-    KEPT_FORM_RAISED.set(false);
-    let answer = work();
-    (answer, KEPT_FORM_RAISED.get())
-}
-
 /// The answer a query kept, or its phase raised on the thread that asks.
 fn answer_or_raise<Answer>(kept: Kept<Answer>) -> Answer {
     kept.unwrap_or_else(|phase| {
-        KEPT_FORM_RAISED.set(true);
+        check::kept_form_raised();
         #[cfg(test)]
         tests::PHASES_RAISED.with(|raised| raised.set(raised.get() + 1));
         harness::not_supported(phase)
@@ -1966,9 +1954,10 @@ struct OutlinedReads {
 
 /// The names a program reads of its outlined files, the first form of a later phase that the search passed over, and
 /// what `Database::declarations_held` gives.
-struct NamesFound {
+pub(crate) struct NamesFound {
     /// By file and key.
-    keys: BTreeSet<(u32, u64)>,
+    pub keys: BTreeSet<(u32, u64)>,
+    /// Their mistakes, by the file that declares them.
     mistakes: BTreeMap<u32, Vec<Diagnostic>>,
     functions: Vec<Instance>,
     held: Vec<PlacedDeclaration>,
@@ -2333,34 +2322,6 @@ impl Database {
         instances
     }
 
-    /// `instances_read`, whatever forms of a later phase the program holds, and what the program names of the files
-    /// that it reads in outline.
-    pub(crate) fn instances_known(&self) -> Vec<Instance> {
-        let whole = self.files().iter().filter(|&&file| !is_outlined(self, file));
-        let declared = whole.flat_map(|&file| self.declarations(file));
-        let mut instances: Vec<Instance> = declared.map(|declaration| Instance::of(self, declaration)).collect();
-        instances.extend(self.instances_found().reached.iter().map(|&(_, instance)| instance));
-        for &(id, key) in &self.names_held().keys {
-            let file = file_of_index(id);
-            let outline = self.file_outline(file);
-            let named = outline.iter().flat_map(|outline| outline.named(key));
-            instances.extend(named.map(|entry| Instance::of(self, outline_declaration(self, file, entry))));
-        }
-        instances
-    }
-
-    /// The phase that brings the first form which stops the check of an instance's signature or body, or which its body
-    /// waits for.
-    pub(crate) fn instance_phase(&self, instance: Instance) -> Option<&'static str> {
-        if let Err(phase) = self.declaration_signature_or_phase(instance.declaration(self)) {
-            return Some(phase);
-        }
-        match self.instance_check_or_phase(instance) {
-            Ok(body) => body.waits_for,
-            Err(phase) => Some(phase),
-        }
-    }
-
     /// Panics when a program no diagnostic reports holds a body that did not check, which a declaration in error
     /// elsewhere or a value that waits for a later phase would explain and nothing here does.
     pub fn bodies_clean_assert(&self) {
@@ -2478,7 +2439,7 @@ impl Database {
     }
 
     /// `program_instances`, past the bodies that hold a form of a later phase.
-    fn instances_found(&self) -> Arc<check::ProgramInstances> {
+    pub(crate) fn instances_found(&self) -> Arc<check::ProgramInstances> {
         self.answer_ask(|| self.program_instances_or_phase()).unwrap_or_else(|| {
             self.outlined_held(
                 |reads| &mut reads.instances,
@@ -2498,7 +2459,7 @@ impl Database {
     }
 
     /// The names found, with the form that the search passed over noted as passed over by this handle too.
-    fn names_held(&self) -> Arc<NamesFound> {
+    pub(crate) fn names_held(&self) -> Arc<NamesFound> {
         let found = self.outlined_held(
             |reads| &mut reads.names,
             || {

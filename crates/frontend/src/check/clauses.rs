@@ -559,7 +559,7 @@ struct NestedEntry;
 
 impl NestedEntry {
     /// `None` where no more may nest.
-    fn enter() -> Option<Self> {
+    fn nest() -> Option<Self> {
         let count = ENTRIES_NESTED.get();
         (count < ENTRIES_NESTED_MAX).then(|| {
             ENTRIES_NESTED.set(count + 1);
@@ -587,7 +587,7 @@ pub(super) fn entry_failure(db: Db<'_>, constant: Declaration, arguments: &[Type
             false => format!(", which is asked over a type in which more than {INSTANCE_DEPTH_MAX} types nest"),
         });
     }
-    let Some(_nested) = NestedEntry::enter() else {
+    let Some(_nested) = NestedEntry::nest() else {
         return Some(entry_nested_too_deep());
     };
     let instance = Instance::new(db, constant, arguments.to_vec());

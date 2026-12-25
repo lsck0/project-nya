@@ -215,10 +215,10 @@ pub(crate) fn deep_type_within(db: Db<'_>, written: Type) -> Option<Type> {
         if !met.insert(part.index()) || type_layout(db, part).kind != LayoutKind::TooLarge {
             continue;
         }
-        match part.key(db) {
-            TypeKey::Named(_) => {}
-            TypeKey::Storage { element, .. } => open.push(*element),
-            _ => open.extend(parts_of(&members_of(db, part)).into_iter().rev().flatten()),
+        if let TypeKey::Storage { element, .. } = *part.key(db) {
+            open.push(element);
+        } else if !matches!(part.key(db), TypeKey::Named(_)) {
+            open.extend(parts_of(&members_of(db, part)).into_iter().rev().flatten());
         }
     }
     None

@@ -877,7 +877,8 @@ fn assert_later_phase(name: &str, phase: &str, added: &str, source: &str) {
     let output = platform.processes.run(&command).expect("nya runs");
     let error = String::from_utf8_lossy(&output.stderr).into_owned();
     let refused = format!("nya check: not supported yet: {phase}, `");
-    assert!(output.code == Some(2) && error.starts_with(&refused), "{name}: {error}");
+    assert_eq!(output.code, Some(2), "{name}: {error}");
+    assert!(error.starts_with(&refused), "{name}: {error}");
     let place = error.split_once("` at ").and_then(|(_, place)| place.split_once(".nl:"));
     assert!(place.is_some(), "{name}: {error}");
 }

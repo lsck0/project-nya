@@ -55,57 +55,52 @@ pub(super) fn nesting_weight(nesting: usize) -> u64 {
 
 // -------------------------------------------------------------------------------------------------- growing types
 
-/// How a type holds the instances that a search for ever larger arguments follows.
+/// How a type holds the instances that a search for ever larger arguments follows: by value, or also behind a pointer.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[repr(u8)]
 pub(crate) enum HeldBy {
     Value,
-    /// By value or behind a pointer.
-    Any,
+    ValueOrPointer,
 }
 const _: () = assert!(size_of::<HeldBy>() == 1);
 
-/// A type that needs itself over an ever larger argument, by the member that grows it.
+/// A type that needs itself over an ever larger argument. Its member number `member`, in the order written, holds
+/// `held`, whose argument number `argument` is `grown` there, written over the type's own parameters. It grows from the
+/// parameter number `parameter`, which is each of `parameter_each_round` in turn.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) struct GrowingType {
     declaration: Declaration,
-    /// Which of its members, in the order written, holds `held` over the grown argument.
     member: u32,
     held: Declaration,
-    /// Which argument of `held` grows, and what it is there, written over the parameters of `declaration`.
     argument: u32,
     grown: Type,
-    /// Which parameter of `declaration` it grows from, at first and after each of the next times around.
     parameter: u32,
-    shown: Vec<Type>,
+    parameter_each_round: Vec<Type>,
 }
 
-/// The types of the program that grow their own arguments.
+/// The types of the program that grow their own arguments, by their `declaration_index`. Of those that grow one another
+/// `reported` holds the one with the smallest stable key.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub(crate) struct GrowingTypes {
-    /// Of the types that grow one another the one with the smallest stable key, by its `declaration_index`.
     reported: BTreeMap<u32, GrowingType>,
-    /// The `declaration_index` of each.
     growing: BTreeSet<u32>,
 }
 
-/// An instance over a parameter that a member of a type holds.
+/// An instance over a parameter that a member of a type holds, `holder` in `ParameterGraph::types`.
 struct HeldInstance {
-    /// Which of `ParameterGraph::types` holds it.
     holder: u32,
     member: u32,
     instance: Type,
 }
 const _: () = assert!(size_of::<HeldInstance>() == 12);
 
-/// How an argument of a held instance follows from a parameter of its holder. Both parameters are numbered through all
-/// types, `ParameterGraph::parameter_starts`.
+/// How an argument of an instance, `held` in `ParameterGraph::held`, follows from a parameter of its holder. Both
+/// parameters are numbered through all types, `ParameterGraph::parameter_starts`. The step grows where the argument is
+/// written over the parameter and is not the parameter itself.
 struct ParameterStep {
-    /// Which of `ParameterGraph::held`.
     held: u32,
     from: u32,
     to: u32,
-    /// The argument is written over the parameter and is not the parameter itself.
     grows: bool,
 }
 const _: () = assert!(size_of::<ParameterStep>() == 16);
@@ -117,18 +112,16 @@ struct TypeNumber {
 }
 const _: () = assert!(size_of::<TypeNumber>() == 8);
 
-/// The parameters of generic types and how the instances that their members hold carry them on.
+/// The parameters of generic types and how the instances that their members hold carry them on. `numbers` is sorted, and
+/// `steps` by the parameter each starts from. The parameters of type `i` are the numbers
+/// `parameter_starts[i]..parameter_starts[i + 1]`. The first `held_with_steps` of `held` have their steps.
 #[derive(Default)]
 struct ParameterGraph {
     types: Vec<Declaration>,
-    /// Which of `types` each is, by its `declaration_index`.
     numbers: Vec<TypeNumber>,
-    /// The parameters of type `i` are the numbers `parameter_starts[i]..parameter_starts[i + 1]`.
     parameter_starts: Vec<u32>,
     held: Vec<HeldInstance>,
-    /// How many of `held` have their steps.
     held_with_steps: usize,
-    /// By the parameter each starts from.
     steps: Vec<ParameterStep>,
 }
 
@@ -168,6 +161,11 @@ pub(crate) fn growing_types_build(db: Db<'_>, program: Program, held_by: HeldBy)
 /// The knot of a parameter that does not lead back to itself.
 const KNOT_NONE: u32 = u32::MAX;
 
+/// A place in one of the lists of a `ParameterGraph`.
+fn number_of(place: usize) -> u32 {
+    u32::try_from(place).expect("the parameters of a program's types and their steps fit in `u32`")
+}
+
 impl ParameterGraph {
     /// The graph of the generic types of the files read whole and of all that their members hold.
     fn of_program(db: Db<'_>, program: Program, held_by: HeldBy) -> Self {
@@ -182,15 +180,15 @@ impl ParameterGraph {
         graph.numbers.sort_unstable_by_key(|numbered| numbered.declaration_index);
         let mut parts = Vec::new();
         let mut holder = 0;
-        while let Some(&declaration) = graph.types.get(holder) {
+        while let Some(&declaration) = graph.types.get(holder as usize) {
             members_visit(db, declaration, |member, written| {
                 let mut held_add = |part: Type| {
                     if matches!(part.key(db), TypeKey::Instance { .. }) && part.is_generic(db) {
-                        graph.held.push(HeldInstance { holder: holder as u32, member, instance: part });
+                        graph.held.push(HeldInstance { holder, member, instance: part });
                     }
                 };
                 match held_by {
-                    HeldBy::Any => written.parts_visit(db, &mut held_add),
+                    HeldBy::ValueOrPointer => written.parts_visit(db, &mut held_add),
                     HeldBy::Value => {
                         parts_by_value(db, written, &mut parts);
                         parts.iter().copied().for_each(held_add);
@@ -207,13 +205,13 @@ impl ParameterGraph {
 
     /// Lists a type with its parameters, the last of `numbers`; `None` for one that has none.
     fn type_list(&mut self, db: Db<'_>, declaration: Declaration) -> Option<u32> {
-        let count = queries::type_parameters(db, declaration).parameters.len() as u32;
+        let count = queries::type_parameters(db, declaration).parameters.len();
         if count == 0 {
             return None;
         }
-        let number = self.types.len() as u32;
+        let number = number_of(self.types.len());
         self.types.push(declaration);
-        self.parameter_starts.push(self.parameter_starts[number as usize] + count);
+        self.parameter_starts.push(self.parameter_starts[number as usize] + number_of(count));
         self.numbers.push(TypeNumber { declaration_index: declaration_index(declaration), number });
         Some(number)
     }
@@ -243,7 +241,12 @@ impl ParameterGraph {
                 let steps = &mut self.steps;
                 argument.parts_visit(db, &mut |part| {
                     let TypeKey::Parameter(index) = *part.key(db) else { return };
-                    steps.push(ParameterStep { held: held as u32, from: from_start + index, to, grows: !is_parameter });
+                    steps.push(ParameterStep {
+                        held: number_of(held),
+                        from: from_start + index,
+                        to,
+                        grows: !is_parameter,
+                    });
                 });
             }
         }
@@ -256,7 +259,7 @@ impl ParameterGraph {
         let mut graph = Graph { needs: Vec::with_capacity(self.steps.len()), starts: vec![0] };
         for parameter in 0..count {
             graph.needs.extend(self.steps_from(parameter).iter().map(|step| step.to));
-            graph.starts.push(graph.needs.len() as u32);
+            graph.starts.push(number_of(graph.needs.len()));
         }
         let mut knots = vec![KNOT_NONE; count as usize];
         let parameters: Vec<u32> = (0..count).collect();
@@ -282,7 +285,7 @@ impl ParameterGraph {
     fn growing_type(&self, db: Db<'_>, step: &ParameterStep) -> GrowingType {
         let HeldInstance { holder, member, instance } = self.held[step.held as usize];
         let (held, arguments) = instance.as_declared(db).expect("a held instance is one of a declared type");
-        let to_start = self.parameter_starts[self.number_of(step.to)];
+        let to_start = self.parameter_starts[self.type_with_parameter(step.to)];
         let argument = step.to - to_start;
         GrowingType {
             declaration: self.types[holder as usize],
@@ -291,12 +294,12 @@ impl ParameterGraph {
             argument,
             grown: arguments.types(db).nth(argument as usize).expect("a step leads to an argument"),
             parameter: step.from - self.parameter_starts[holder as usize],
-            shown: self.arguments_around(db, step),
+            parameter_each_round: self.arguments_around(db, step),
         }
     }
 
     /// Which of `types` a parameter is of.
-    fn number_of(&self, parameter: u32) -> usize {
+    fn type_with_parameter(&self, parameter: u32) -> usize {
         self.parameter_starts.partition_point(|&start| start <= parameter) - 1
     }
 
@@ -356,19 +359,19 @@ impl ParameterGraph {
 
 /// Gives `visit` the type of each of a struct's fields or of a union's variants that carries something, with which member
 /// in the order written it is.
-fn members_visit(db: Db<'_>, declaration: Declaration, mut visit: impl FnMut(u32, Type)) {
-    match &queries::declaration_signature(db, declaration).kind {
-        SignatureKind::Struct(fields) => {
-            (0..).zip(fields).for_each(|(member, field)| visit(member, field.field_type));
-        }
-        SignatureKind::Union(variants) => {
-            for (member, variant) in (0..).zip(variants) {
-                if let Some(payload) = variant.payload {
-                    visit(member, payload);
-                }
+fn members_visit<Visit>(db: Db<'_>, declaration: Declaration, mut visit: Visit)
+where
+    Visit: FnMut(u32, Type),
+{
+    let signature = queries::declaration_signature(db, declaration);
+    if let SignatureKind::Struct(fields) = &signature.kind {
+        (0..).zip(fields).for_each(|(member, field)| visit(member, field.field_type));
+    } else if let SignatureKind::Union(variants) = &signature.kind {
+        for (member, variant) in (0..).zip(variants) {
+            if let Some(payload) = variant.payload {
+                visit(member, payload);
             }
         }
-        _ => {}
     }
 }
 
@@ -428,7 +431,12 @@ pub(super) fn growing_type_diagnostic(db: Db<'_>, declaration: Declaration, held
     let written = held_name_find(db, growing)?;
     let behind = if held_by == HeldBy::Value { "behind a pointer and " } else { "" };
     let name = declaration_name(db, declaration);
-    let message = endless_message(db, declaration, growing.parameter as usize, &growing.shown);
+    let endless = EndlessArgument {
+        declaration,
+        index: growing.parameter as usize,
+        each_round: growing.parameter_each_round.clone(),
+    };
+    let message = endless.message(db);
     let error = Diagnostic::error(Code::InstancesTooDeep, message)
         .with_primary(written.name, format!("the argument grows to `{}` here", written.argument))
         .with_help(format!("hold `{name}` {behind}over the same argument at each level"));
@@ -486,7 +494,6 @@ fn held_name_find(db: Db<'_>, growing: &GrowingType) -> Option<WrittenInstance> 
 struct Growth {
     before: usize,
     after: usize,
-    argument: usize,
 }
 
 /// The last growth of a function that grew the same way before, which what stands after it only follows. One that grew
@@ -495,8 +502,8 @@ fn growth_find(db: Db<'_>, calls: &[Instance]) -> Option<Growth> {
     let grown_from = |after: usize| {
         let is_same = |call: &Instance| call.declaration(db) == calls[after].declaration(db);
         let before = calls[..after].iter().rposition(is_same)?;
-        let argument = grown_argument_find(db, calls[before], calls[after])?;
-        Some(Growth { before, after, argument })
+        grown_argument_find(db, calls[before], calls[after])?;
+        Some(Growth { before, after })
     };
     (0..calls.len()).rev().find_map(|after| {
         let growth = grown_from(after)?;
@@ -531,7 +538,11 @@ pub(crate) fn deep_calls_diagnostic(db: Db<'_>, deep: &DeepCalls) -> Option<(Dec
     let called = calls[caller + 1];
     let (message, help) = match growth {
         Some(growth) => {
-            (growing_message(db, calls, called, growth), "pass an argument of the same type at each call".to_owned())
+            // Of the function it calls where that one grows, else of the one that was found to grow.
+            let grown = endless_argument_find(db, calls, called.declaration(db))
+                .or_else(|| endless_argument_find(db, &calls[..=growth.after], calls[growth.after].declaration(db)));
+            let grown = grown.expect("the calls of a growth grow an argument");
+            (grown.message(db), "pass an argument of the same type at each call".to_owned())
         }
         None => refused_message(db, called, deep.refusal),
     };
@@ -541,23 +552,13 @@ pub(crate) fn deep_calls_diagnostic(db: Db<'_>, deep: &DeepCalls) -> Option<(Dec
     Some((calls[caller].declaration(db), error))
 }
 
-/// The message of a function that a row calls over an argument that grows each time: `called` where it is one of the
-/// row's, else the one that was found to grow.
-fn growing_message(db: Db<'_>, calls: &[Instance], called: Instance, growth: Growth) -> String {
-    let of_declaration = |declaration: Declaration| -> Vec<Instance> {
-        calls.iter().copied().filter(|call| call.declaration(db) == declaration).collect()
-    };
-    let of_called = of_declaration(called.declaration(db));
-    let argument_of = |row: &[Instance]| match row {
-        [.., before, last] => grown_argument_find(db, *before, *last),
-        _ => None,
-    };
-    let (row, argument) = match argument_of(&of_called) {
-        Some(argument) => (of_called, argument),
-        None => (of_declaration(calls[growth.after].declaration(db)), growth.argument),
-    };
-    let shown: Vec<Type> = row.iter().take(ARGUMENTS_SHOWN).map(|call| call.arguments(db)[argument]).collect();
-    endless_message(db, row[0].declaration(db), argument, &shown)
+/// What the last call of `declaration` in a row grew over the call of it before.
+fn endless_argument_find(db: Db<'_>, calls: &[Instance], declaration: Declaration) -> Option<EndlessArgument> {
+    let own: Vec<Instance> = calls.iter().copied().filter(|call| call.declaration(db) == declaration).collect();
+    let [.., before, last] = own[..] else { return None };
+    let index = grown_argument_find(db, before, last)?;
+    let each_round = own.iter().take(ARGUMENTS_SHOWN).map(|call| call.arguments(db)[index]).collect();
+    Some(EndlessArgument { declaration, index, each_round })
 }
 
 /// The message and the help of a row in which no function grows.
@@ -591,9 +592,9 @@ fn grown_argument_find(db: Db<'_>, caller: Instance, called: Instance) -> Option
 /// The first name of the call of `called` in the caller's copy, the caller's own name where it uses it otherwise.
 fn call_span(db: Db<'_>, caller: Instance, called: Instance) -> Option<Span> {
     let body = queries::body_check(db, caller);
-    let is_call = |expression: &Expression| match *expression {
-        Expression::Call { callee, .. } => body.callees[callee as usize] == called,
-        _ => false,
+    let is_call = |expression: &Expression| {
+        let Expression::Call { callee, .. } = *expression else { return false };
+        body.callees[callee as usize] == called
     };
     let declaration = caller.declaration(db);
     let Some(row) = body.expressions.iter().position(is_call) else { return declaration_name_span(db, declaration) };
@@ -627,24 +628,32 @@ where
 /// How many of an endless row of arguments a message shows.
 const ARGUMENTS_SHOWN: usize = 3;
 
-/// `declaration` over its argument `index`, which is `shown` at first and each time after.
-fn endless_message(db: Db<'_>, declaration: Declaration, index: usize, shown: &[Type]) -> String {
-    let signature = queries::declaration_signature(db, declaration);
-    let parameter = name_text(db, signature.parameters[index].name);
-    let named = |written: &Type| {
-        let text = type_name_shown(db, *written, NESTED_NAMES_SHOWN);
-        format!("`{}`", declared_parameters_named(db, text, declaration))
-    };
-    let arguments: Vec<String> = shown.iter().map(named).collect();
-    let is_elided = arguments.windows(2).any(|pair| pair[0] == pair[1]);
-    let grown = match is_elided || arguments.len() < 2 {
-        // They differ only where a message no longer writes them out.
-        true => format!("is {}, and one type deeper each time", arguments[0]),
-        false => format!("is {}, and so on", arguments.join(", then ")),
-    };
-    format!(
-        "`{}` instantiates itself without end, and instances nest at most {INSTANCE_DEPTH_MAX} deep: its argument \
-         `{parameter}` {grown}",
-        declaration_name(db, declaration)
-    )
+/// The argument number `index` of a declaration that instantiates itself without end, at first and each time after.
+struct EndlessArgument {
+    declaration: Declaration,
+    index: usize,
+    each_round: Vec<Type>,
+}
+
+impl EndlessArgument {
+    fn message(&self, db: Db<'_>) -> String {
+        let signature = queries::declaration_signature(db, self.declaration);
+        let parameter = name_text(db, signature.parameters[self.index].name);
+        let named = |written: &Type| {
+            let text = type_name_shown(db, *written, NESTED_NAMES_SHOWN);
+            format!("`{}`", declared_parameters_named(db, text, self.declaration))
+        };
+        let arguments: Vec<String> = self.each_round.iter().map(named).collect();
+        let is_elided = arguments.windows(2).any(|pair| pair[0] == pair[1]);
+        let grown = match is_elided || arguments.len() < 2 {
+            // They differ only where a message no longer writes them out.
+            true => format!("is {}, and one type deeper each time", arguments[0]),
+            false => format!("is {}, and so on", arguments.join(", then ")),
+        };
+        format!(
+            "`{}` instantiates itself without end, and instances nest at most {INSTANCE_DEPTH_MAX} deep: its argument \
+             `{parameter}` {grown}",
+            declaration_name(db, self.declaration)
+        )
+    }
 }

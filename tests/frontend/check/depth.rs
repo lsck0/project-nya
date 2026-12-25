@@ -68,13 +68,12 @@ fn endless_calls_are_one_error_at_the_call_that_grows() {
     }
 }
 
-/// What a check of a program came to.
+/// What a check of a program came to: each error's code with the text its primary label marks, and as `work` how many
+/// queries ran, instances were met, bodies were searched for constants and steps lead from one type's parameter to
+/// another's, which is what a check that grows with its instances spends its time on.
 struct Checked {
-    /// Each error's code with the text its primary label marks.
     errors: Vec<(String, String)>,
     messages: Vec<String>,
-    /// How many queries ran, instances were met, bodies were searched for constants and steps lead from one type's
-    /// parameter to another's: what a check that grows with its instances spends its time on.
     work: u64,
 }
 

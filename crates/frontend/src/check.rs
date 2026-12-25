@@ -51,6 +51,7 @@ mod early_return;
 mod embed;
 mod enums;
 mod folding;
+mod forms;
 mod function_values;
 mod generics;
 mod input;
@@ -81,6 +82,8 @@ pub(crate) use depth::{GrowingTypes, HeldBy, arguments_nest_past, deep_calls_dia
 pub(crate) use dump::declaration_item;
 pub use enums::{EnumSignature, EnumValue};
 pub(crate) use enums::{enum_value_names_build, has_enum_value};
+pub use forms::form_find;
+pub(crate) use forms::kept_form_raised;
 pub use generics::{CompileTimeKind, CompileTimeParameter, ProgramInstances, TypeParameters};
 pub(crate) use generics::{
     INSTANCE_DEPTH_MAX, Members, constants_instances_build, declared_parameters_named, members_of,
@@ -445,7 +448,7 @@ impl<'syntax> View<'syntax> {
         let tokens = &self.tree.tokens;
         let is_written =
             |token: TokenIndex| self.expanded.is_none_or(|expanded| expanded.origins[token.0 as usize].expansion == 0);
-        let mut after = (self.tree.last_token(node).0 + 1..tokens.kinds.len() as u32).map(TokenIndex);
+        let mut after = (self.tree.last_token(node).0 + 1..tokens.count()).map(TokenIndex);
         let next = after.find(|&token| !tokens.kind(token).is_trivia() && is_written(token))?;
         Some(self.place(next).start)
     }
@@ -562,7 +565,7 @@ pub(crate) fn is_brought_by_name(db: Db<'_>, declaration: Declaration) -> bool {
 fn token_span_from(db: Db<'_>, declaration: Declaration, start: u32) -> Option<Span> {
     let syntax = queries::declaration_syntax(db, declaration)?;
     let tokens = &syntax.tree.tokens;
-    let mut ranges = (0..tokens.kinds.len() as u32).map(|index| tokens.range(TokenIndex(index)));
+    let mut ranges = (0..tokens.count()).map(|index| tokens.range(TokenIndex(index)));
     let range = ranges.find(|range| range.start == start)?;
     Some(Span::new(FileId(0), start, range.end))
 }
@@ -1154,7 +1157,7 @@ fn type_body_build(db: Db<'_>, instance: Instance) -> CheckedBody {
     }
     let mut found = literals::defaults_check(db, declaration);
     found.diagnostics.extend(c_interop::c_sizes_check(db, declaration));
-    found.diagnostics.extend(depth::growing_type_diagnostic(db, declaration, HeldBy::Any));
+    found.diagnostics.extend(depth::growing_type_diagnostic(db, declaration, HeldBy::ValueOrPointer));
     found
 }
 

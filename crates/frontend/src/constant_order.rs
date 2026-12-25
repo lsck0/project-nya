@@ -22,7 +22,9 @@ use std::cmp::Ordering;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use crate::check::{CheckedBody, CountsGraph, CountsRead, Db, declares_body, file_broken, is_constant, program_files};
+use crate::check::{
+    CheckedBody, CountsGraph, CountsRead, Db, ProgramInstances, declares_body, file_broken, is_constant, program_files,
+};
 use crate::database::{
     self as queries, Declaration, Instance, SourceFile, declaration_index, declaration_name, instance_index,
 };
@@ -86,7 +88,7 @@ fn file_constants(db: Db<'_>, file: SourceFile) -> Vec<Instance> {
 /// R-311, the constants that reach none with arguments.
 fn constants_evaluate(db: Db<'_>, bodies: &[Instance]) -> ConstantFailures {
     let mut search = constants_group(db, bodies, Instances::Followed);
-    if search.is_endless {
+    if search.is_program_endless {
         search = constants_group(db, bodies, Instances::PassedBy);
     }
     let functions = SuspendingFunctions { db, counts_first: false, instances: search.instances };
@@ -188,7 +190,7 @@ pub(crate) struct ConstantLevels {
 /// level, since only the evaluation finds its order, and none has one where the program's instances have no end, R-311.
 pub(crate) fn constants_by_level(db: Db<'_>, constants: &[Instance]) -> ConstantLevels {
     let search = constants_group(db, constants, Instances::Followed);
-    if search.is_endless {
+    if search.is_program_endless {
         return ConstantLevels { constants: Vec::new(), level_ends: Vec::new() };
     }
     let mut leveled: Vec<LeveledConstant> = Vec::with_capacity(search.constants.len());
@@ -231,7 +233,7 @@ fn file_bodies(db: Db<'_>, file: SourceFile) -> Vec<Instance> {
 // ----------------------------------------------------------------------------------------------------------- the order
 
 /// The instances met, numbered from 0 in the order they were met.
-#[derive(Default)]
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub(crate) struct InstanceNumbers {
     pub(crate) count: u32,
     /// For each page of `NUMBERS_PER_PAGE` instance indices, where its numbers start in `numbers`, or `NUMBER_NONE`.
@@ -309,35 +311,35 @@ const SEARCH_ITEMS: usize = 1024;
 /// A search from fewer bodies than this, those of one file, reaches so little that it takes its room as it needs it.
 const SEARCH_BODIES_FEW: usize = 32;
 
-/// What the search and the evaluation do with the instances that have arguments.
+/// What the search and the evaluation do with the instances that have arguments. Those of a program without end are
+/// passed by, and no constant that reaches one is evaluated.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u8)]
 enum Instances {
     Followed,
-    /// The program's have no end, so no constant that reaches one is evaluated.
     PassedBy,
 }
 const _: () = assert!(size_of::<Instances>() == 1);
 
-/// The groups of the constants that bodies reach, each group after those it reaches, unless the search `is_endless`.
+/// The groups of the constants that bodies reach, each group after those it reaches, unless the program's instances have no end.
 fn constants_group<'search>(db: Db<'search>, bodies: &[Instance], instances: Instances) -> GroupSearch<'search> {
     let room = if bodies.len() < SEARCH_BODIES_FEW { 0 } else { bodies.len().max(SEARCH_ITEMS) };
     let mut search = GroupSearch {
         db,
         instances,
-        is_endless: false,
+        is_program_endless: false,
         numbers: InstanceNumbers::with_room(room),
         visited: Vec::with_capacity(room),
         ungrouped: Vec::with_capacity(room),
         bodies_in_visit: Vec::with_capacity(room),
-        instance_count: 0,
-        reached: None,
+        visited_with_arguments: 0,
+        program_instances: None,
         groups: Vec::with_capacity(room),
         constants: Vec::with_capacity(room),
     };
     for &body in bodies {
         search.reachable_visit(body);
-        if search.is_endless {
+        if search.is_program_endless {
             break;
         }
     }
@@ -345,22 +347,21 @@ fn constants_group<'search>(db: Db<'search>, bodies: &[Instance], instances: Ins
     search
 }
 
-/// Tarjan's search for the strongly connected parts of the graph of bodies and what they name, its recursion a stack.
+/// Tarjan's search for the strongly connected parts of the graph of bodies and what they name, its recursion a stack. It
+/// ends early where the program's instances have no end. Once it visited `INSTANCES_ALONE_MAX` of them it asks for all,
+/// `program_instances`.
 struct GroupSearch<'search> {
     db: Db<'search>,
     instances: Instances,
-    /// Whether it ended early, since the program's instances have no end.
-    is_endless: bool,
+    is_program_endless: bool,
     /// The number of each body visited, its place in `visited`.
     numbers: InstanceNumbers,
     visited: Vec<Visited>,
     /// The bodies visited whose group is not known yet, in the order they were met.
     ungrouped: Vec<u32>,
     bodies_in_visit: Vec<BodyInVisit>,
-    /// How many instances with arguments were visited.
-    instance_count: usize,
-    /// The instances of the program, once `INSTANCES_ALONE_MAX` were visited.
-    reached: Option<InstanceNumbers>,
+    visited_with_arguments: usize,
+    program_instances: Option<Arc<ProgramInstances>>,
     groups: Vec<ConstantGroup>,
     /// The constants of the groups, one group's after another's.
     constants: Vec<Instance>,
@@ -398,7 +399,7 @@ impl GroupSearch<'_> {
             return;
         }
         self.body_visit_begin(root);
-        while !self.is_endless
+        while !self.is_program_endless
             && let Some(body_in_visit) = self.bodies_in_visit.last_mut()
         {
             let number = body_in_visit.number;
@@ -423,15 +424,11 @@ impl GroupSearch<'_> {
             reached: ConstantsReached::default(),
         });
         self.ungrouped.push(number);
-        self.instance_count += usize::from(!instance.arguments(self.db).is_empty());
-        if self.instance_count > INSTANCES_ALONE_MAX && self.reached.is_none() {
+        self.visited_with_arguments += usize::from(!instance.arguments(self.db).is_empty());
+        if self.visited_with_arguments > INSTANCES_ALONE_MAX && self.program_instances.is_none() {
             let instances = queries::program_instances(self.db);
-            self.is_endless = instances.deep.is_some();
-            let mut reached = InstanceNumbers::default();
-            for &(_, instance) in &instances.reached {
-                reached.number_add(instance);
-            }
-            self.reached = Some(reached);
+            self.is_program_endless = instances.deep.is_some();
+            self.program_instances = Some(instances);
         }
         let body = queries::body_check(self.db, instance);
         self.bodies_in_visit.push(BodyInVisit { body, next_callee: 0, number });
@@ -462,8 +459,8 @@ impl GroupSearch<'_> {
         if callee.arguments(self.db).is_empty() {
             return true;
         }
-        let is_of_program = |reached: &InstanceNumbers| reached.number_find(callee).is_some();
-        self.instances == Instances::Followed && self.reached.as_ref().is_none_or(is_of_program)
+        let is_of_program = |program: &Arc<ProgramInstances>| program.numbers.number_find(callee).is_some();
+        self.instances == Instances::Followed && self.program_instances.as_ref().is_none_or(is_of_program)
     }
 
     fn body_visit_end(&mut self, number: u32) {

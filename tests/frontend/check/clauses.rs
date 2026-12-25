@@ -267,7 +267,8 @@ const main := fn() {
     let messages: Vec<&str> = diagnostics.iter().filter_map(|found| found["message"].as_str()).collect();
     assert_eq!((code, messages.len()), (1, 1), "{messages:?}");
     let reason = "which needs itself over ever larger types, and instances nest at most 64 deep";
-    assert!(messages[0].ends_with(reason) && messages[0].len() < 200, "{messages:?}");
+    assert!(messages[0].ends_with(reason), "{messages:?}");
+    assert!(messages[0].len() < 200, "{messages:?}");
 }
 
 /// `most` calls what only `most` allows, so neither has an answer: an error, and no endless check.

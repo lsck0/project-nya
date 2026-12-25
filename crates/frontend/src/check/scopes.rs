@@ -1589,9 +1589,8 @@ pub(super) fn stable_key(db: Db<'_>, declaration: Declaration) -> StableKey<'_> 
     }
 }
 
-/// What needs what, each by its number.
+/// What needs what, each by its number: the needs of number `i` are `needs[starts[i]..starts[i + 1]]`.
 pub(super) struct Graph {
-    /// The needs of number `i` are `needs[starts[i]..starts[i + 1]]`.
     pub(super) needs: Vec<u32>,
     pub(super) starts: Vec<u32>,
 }

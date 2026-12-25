@@ -280,7 +280,6 @@ pub enum Code {
     /// Code a `@shader` entry reaches that no shader may hold, once for an entry and a construct, by the path to the
     /// first function that holds it, R-091.
     ShaderInvalid = 49,
-    /// Instances of generic declarations nested deeper than 64, once per endless instantiation, R-311.
     InstancesTooDeep = 50,
 }
 

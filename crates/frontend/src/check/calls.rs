@@ -145,13 +145,13 @@ struct CallArguments {
     values: Vec<FoldRef>,
 }
 
-/// Why a candidate does not take a call's arguments.
+/// Why a candidate does not take a call's arguments. `Unbound` is the index of a compile time parameter that stands in
+/// the result alone, where the place wants no type.
 enum Misfit {
     Count,
     /// An argument that its parameter does not take, by its index.
     Argument(usize),
     Requirement(Missed),
-    /// A compile time parameter that stands in the result alone, by its index, where the place wants no type.
     Unbound(usize),
 }
 
@@ -653,10 +653,10 @@ impl BodyChecker<'_> {
             }
         }
         let is_of_result_alone = |&index: &usize| {
-            let parameter = Type::parameter(self.db, index as u32);
-            let is_named_by = |kind: CompileTimeKind| match kind {
-                CompileTimeKind::Function(taken) => taken.names(self.db, parameter),
-                _ => false,
+            let parameter = Type::parameter(self.db, u32::try_from(index).expect("a function has few parameters"));
+            let is_named_by = |kind: CompileTimeKind| {
+                let CompileTimeKind::Function(taken) = kind else { return false };
+                taken.names(self.db, parameter)
             };
             !function.parameters.iter().any(|written| written.names(self.db, parameter))
                 && !signature.parameters.iter().any(|declared| is_named_by(declared.kind))

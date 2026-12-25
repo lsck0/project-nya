@@ -22,6 +22,7 @@ use backend::codegen_llvm::{self, CodegenError, CodegenOptions, Object, REPORT_O
 use backend::link::{self, LinkError, executable_link, objects_write};
 use backend::lower;
 
+use frontend::check::form_find;
 use frontend::check_ahead;
 use frontend::database::{self, Database, DeclarationKind, FormsMet, Instance, SourceFile, SourceText, supported};
 use frontend::diagnostic::{
@@ -34,7 +35,7 @@ use frontend::interpret::{self, LargePermit};
 use frontend::laws::{FrontendState, LawRead, labels_check};
 use frontend::loader::{self, Layout, Library, Loaded};
 use frontend::project::Projects;
-use frontend::query::{form_find, names_dump};
+use frontend::query::names_dump;
 use frontend::syntax::SyntaxTree;
 use fuzz::generate::Corpus;
 use harness::crash::{self, Crash, CrashContext, NotSupported, PanicRecord};
@@ -799,12 +800,16 @@ fn check(
     }
     // A dump asks for more of `std/` than the program reads, and only a mistake in what it reads is its own.
     loaded.database.names_round_begin();
+    let form_refuse = |database: &Database, form: NotSupported| {
+        output.error(&format!("nya {name}: {}", form_refused_message(database, form)));
+        (EXIT_USAGE, None)
+    };
     check_ahead::program_check_ahead(&mut loaded.database, executor);
     let ProgramChecked { mut exit_code, form, declarations } = program_check(&mut loaded, executor, output);
     // A form of a later phase is refused only once no file has an error, R-142, but before `N0021` and `N0026`: the
     // entry and the lowering are asked of a program that checked whole.
     if let Some(form) = form.filter(|_| exit_code == EXIT_SUCCESS) {
-        return (form_refuse(&loaded, name, form, output), None);
+        return form_refuse(&loaded.database, form);
     }
     loaded.database.check_count(declarations);
     harness::log!(Level::Debug, "check.program", declarations, output.counts.of("errors"));
@@ -812,7 +817,7 @@ fn check(
     if exit_code == EXIT_SUCCESS {
         let lowered = match crash::not_supported_catch(|| loaded.database.functions_lower(executor)) {
             Ok(lowered) => lowered,
-            Err(form) => return (form_refuse(&loaded, name, form, output), None),
+            Err(form) => return form_refuse(&loaded.database, form),
         };
         waits_for = lowered.waits_for;
         let instances = loaded.database.program_instances();
@@ -850,7 +855,7 @@ fn check(
     }
     if exit_code == EXIT_SUCCESS {
         if let Some(phase) = waits_for {
-            return (form_refuse(&loaded, name, NotSupported(phase), output), None);
+            return form_refuse(&loaded.database, NotSupported(phase));
         }
         if dump == Some("codegen") {
             // `nya check` has no executable, so it shows every function, and a build what its executable holds, R-014.
@@ -894,10 +899,9 @@ fn c_imports_check(database: &Database, target: &codegen_llvm::Target, output: &
 /// The most characters of a refused form that its message shows.
 const FORM_SHOWN_MAX: usize = 60;
 
-/// Refuses a program that has no error for a form of a later phase, with the form's text and its place, COMPILER_SPEC,
+/// What refuses a program that has no error for a form of a later phase: the form's text and its place, COMPILER_SPEC,
 /// Failure modes; by its phase alone where no declaration holds it.
-fn form_refuse(loaded: &Loaded, name: &str, NotSupported(phase): NotSupported, output: &Output<'_>) -> u8 {
-    let database = &loaded.database;
+fn form_refused_message(database: &Database, NotSupported(phase): NotSupported) -> String {
     let Some(form) = form_find(database, phase) else { harness::not_supported(phase) };
     let source = database.text(form.file).bytes();
     let text = String::from_utf8_lossy(&source[form.start as usize..form.end as usize]);
@@ -908,9 +912,7 @@ fn form_refuse(loaded: &Loaded, name: &str, NotSupported(phase): NotSupported, o
     }
     let place = LineIndex::new(source).position(form.start);
     let path = database.path(form.file).display();
-    output
-        .error(&format!("nya {name}: not supported yet: {phase}, `{shown}` at {path}:{}:{}", place.line, place.column));
-    EXIT_USAGE
+    format!("not supported yet: {phase}, `{shown}` at {path}:{}:{}", place.line, place.column)
 }
 
 /// Writes diagnostics whose spans index `files`.

@@ -288,12 +288,13 @@ pub(super) fn type_operator(db: Db<'_>, name: &str, arguments: &[Type]) -> Optio
     })
 }
 
-/// The instances a program reaches past the declarations of the files it reads whole.
+/// The instances a program reaches past the declarations of the files it reads whole, in the order met, each with the
+/// file of the function that reaches it first, and `numbers` to look one up. A program without end, R-311, has none and
+/// instead one row of calls to an instance that may not be, whatever else grows.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct ProgramInstances {
-    /// Each with the file of the function that reaches it first, in the order met; none where the program has no end.
     pub reached: Vec<(SourceFile, Instance)>,
-    /// The calls that lead to an instance that may not be, R-311: the program's one such error, whatever else grows.
+    pub(crate) numbers: InstanceNumbers,
     pub deep: Option<DeepCalls>,
 }
 
@@ -304,12 +305,11 @@ pub struct DeepCalls {
     pub(super) refusal: Refusal,
 }
 
-/// Why an instance may not be.
+/// Why an instance may not be: it nests deeper than `INSTANCE_DEPTH_MAX`, or it and those before it weigh more than
+/// `WEIGHT_MAX`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Refusal {
-    /// It nests deeper than `INSTANCE_DEPTH_MAX`.
     Depth,
-    /// The instances before it and it weigh more than `WEIGHT_MAX`.
     Weight,
 }
 
@@ -350,21 +350,21 @@ where
     Starts: Iterator<Item = Declaration>,
     BodyOf: Fn(Instance) -> Option<Arc<CheckedBody>>,
 {
-    if let Ok(reached) = InstancesWalk::new(db, &body_of).run(starts()) {
-        return ProgramInstances { reached, deep: None };
+    let mut walk = InstancesWalk::new(db, &body_of);
+    if walk.run(starts()).is_ok() {
+        return ProgramInstances { reached: walk.reached, numbers: walk.known, deep: None };
     }
     let mut ordered: Vec<Declaration> = starts().collect();
     ordered.sort_by_cached_key(|&declaration| stable_key(db, declaration));
     let deep = InstancesWalk::new(db, &body_of).run(ordered.into_iter()).err();
-    ProgramInstances { reached: Vec::new(), deep }
+    ProgramInstances { deep, ..ProgramInstances::default() }
 }
 
-/// An instance whose callees a walk over the program's instances looks at.
+/// An instance whose callees a walk over the program's instances looks at. `caller` is the walked instance that calls
+/// it, `CALLER_NONE` for a declaration the walk starts from.
 struct WalkedInstance {
     instance: Instance,
-    /// The file of the declaration that the walk came from.
-    file: SourceFile,
-    /// Which walked instance calls it, `CALLER_NONE` for a declaration the walk starts from.
+    start_file: SourceFile,
     caller: u32,
 }
 
@@ -373,15 +373,14 @@ const _: () = assert!(size_of::<WalkedInstance>() == 16);
 const CALLER_NONE: u32 = u32::MAX;
 
 /// A walk over the instances that bodies name, depth first, so that an argument that grows passes the bound after as
-/// many steps as it nests, whatever other ways it grows in.
+/// many steps as it nests, whatever other ways it grows in. `walked` is what the declaration it is at leads to, itself
+/// first, and `open` the bodies of walked instances whose callees are looked at next, the last first.
 struct InstancesWalk<'walk, BodyOf> {
     db: Db<'walk>,
     body_of: &'walk BodyOf,
     known: InstanceNumbers,
     reached: Vec<(SourceFile, Instance)>,
-    /// What the declaration that the walk is at leads to, itself first.
     walked: Vec<WalkedInstance>,
-    /// The bodies whose callees are looked at next, the last first, each of a walked instance.
     open: Vec<(u32, Arc<CheckedBody>)>,
     weight: u64,
 }
@@ -402,12 +401,12 @@ where
         }
     }
 
-    /// The instances with arguments and the functions of outlined files that the declarations lead to, or the first row
-    /// of calls to an instance that may not be.
-    fn run(mut self, starts: impl Iterator<Item = Declaration>) -> Result<Vec<(SourceFile, Instance)>, DeepCalls> {
+    /// Finds the instances with arguments and the functions of outlined files that the declarations lead to, or the first
+    /// row of calls to an instance that may not be.
+    fn run(&mut self, starts: impl Iterator<Item = Declaration>) -> Result<(), DeepCalls> {
         let walked = self.starts_walk(starts);
         harness::counter!("check.instances_met", u64::from(self.known.count));
-        walked.map(|()| self.reached)
+        walked
     }
 
     fn starts_walk(&mut self, starts: impl Iterator<Item = Declaration>) -> Result<(), DeepCalls> {
@@ -415,7 +414,7 @@ where
             self.walked.clear();
             let start = WalkedInstance {
                 instance: Instance::of(self.db, start),
-                file: start.file(self.db),
+                start_file: start.file(self.db),
                 caller: CALLER_NONE,
             };
             self.body_open(start);
@@ -429,7 +428,7 @@ where
     }
 
     fn body_open(&mut self, walked: WalkedInstance) {
-        let index = self.walked.len() as u32;
+        let index = u32::try_from(self.walked.len()).expect("the instances of a program fit in `u32`");
         self.open.extend((self.body_of)(walked.instance).map(|body| (index, body)));
         self.walked.push(walked);
     }
@@ -444,20 +443,20 @@ where
         {
             return Ok(());
         }
-        self.known.number_add(callee);
         let nesting = arguments_nesting(self.db, arguments);
-        self.weight += nesting_weight(nesting);
         if nesting > INSTANCE_DEPTH_MAX {
             let calls = self.calls_to(caller, callee);
             let is_reported = is_row_reported(self.db, &calls);
             return if is_reported { Ok(()) } else { Err(DeepCalls { calls, refusal: Refusal::Depth }) };
         }
+        self.known.number_add(callee);
+        self.weight += nesting_weight(nesting);
         if self.weight > WEIGHT_MAX {
             return Err(DeepCalls { calls: self.calls_to(caller, callee), refusal: Refusal::Weight });
         }
-        let file = self.walked[caller as usize].file;
-        self.reached.push((if arguments.is_empty() { own_file } else { file }, callee));
-        self.body_open(WalkedInstance { instance: callee, file, caller });
+        let start_file = self.walked[caller as usize].start_file;
+        self.reached.push((if arguments.is_empty() { own_file } else { start_file }, callee));
+        self.body_open(WalkedInstance { instance: callee, start_file, caller });
         Ok(())
     }
 

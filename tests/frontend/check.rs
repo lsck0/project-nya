@@ -27,6 +27,7 @@ mod early_return;
 mod embed;
 mod enums;
 mod folding;
+mod forms;
 mod function_values;
 mod generics;
 mod indexing;
@@ -17179,7 +17180,9 @@ fn command_error_text(platform: &Platform, command: &str, path: &Path) -> (u8, S
     if !errors.starts_with(&format!("nya {command}: not supported yet: P")) {
         return (code, errors);
     }
-    let named = errors.split_once(", `").filter(|(_, form)| form.contains("` at /") && form.contains(".nl:"));
+    let named = errors
+        .split_once(", `")
+        .filter(|(_, form)| form.contains("` at /") && [".nl:", ".ni:"].iter().any(|end| form.contains(end)));
     let (refused, _) = named.unwrap_or_else(|| panic!("a form of a later phase has its text and its place: {errors}"));
     (code, format!("{refused}\n"))
 }

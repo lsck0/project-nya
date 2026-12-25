@@ -474,8 +474,7 @@ pub(super) struct SignatureReader<'reader> {
     type_arguments: Vec<TypeArgument>,
     /// Whether a `$T` declares a parameter, as in a function's parameter types.
     declares: bool,
-    /// Whether the function read is a type, `fn(value: u8)`, and declares nothing.
-    in_function_type: bool,
+    reads_function_type: bool,
     /// The copy's operator chains as trees; none where only a type without them is read.
     pub(super) folded: Option<&'reader FoldedChains>,
     /// The `@gpu` marks of the function read last.
@@ -504,7 +503,7 @@ impl<'reader> SignatureReader<'reader> {
             type_arguments: Vec::new(),
             declares: false,
             folded: None,
-            in_function_type: false,
+            reads_function_type: false,
             marks: FunctionMarks::default(),
         }
     }
@@ -994,7 +993,7 @@ impl SignatureReader<'_> {
     /// The error of a `$T` that stands in no parameter's and in no result's type, R-084.
     fn parameter_misplaced_refuse(&mut self, node: NodeIndex, name: &str) -> Type {
         // The parameter of a function type that a value has would be bound at each call of the value.
-        if self.in_function_type {
+        if self.reads_function_type {
             harness::not_supported("P5");
         }
         let message =
@@ -1151,7 +1150,12 @@ impl SignatureReader<'_> {
             arguments.push(match parameter.kind {
                 CompileTimeKind::Value => self.value_read(node),
                 _ if is_value_literal(self.view.kind(node)) => {
-                    self.type_argument_refuse(name, parameters, parameter.name, node)
+                    let message = self.type_wanted_message(name, parameter.name, node);
+                    let error = Diagnostic::error(Code::KindWrong, message)
+                        .with_primary(self.view.span(node), "a type goes here")
+                        .with_help(constructor_declared(self.db, name, parameters));
+                    self.diagnostics.push(error);
+                    Type::ERROR
                 }
                 _ => self.type_read(node),
             });
@@ -1159,26 +1163,10 @@ impl SignatureReader<'_> {
         (!arguments.contains(&Type::ERROR)).then_some(arguments)
     }
 
-    /// The error of a value given for the type parameter `parameter` of the constructor `name`, `Stack(4, u32)`.
-    fn type_argument_refuse(
-        &mut self,
-        name: &str,
-        parameters: &[CompileTimeParameter],
-        parameter: NameId,
-        node: NodeIndex,
-    ) -> Type {
-        let declared = |parameter: &CompileTimeParameter| {
-            let kind = if parameter.kind == CompileTimeKind::Value { "u64" } else { "type" };
-            format!("{}: {kind}", name_text(self.db, parameter.name))
-        };
-        let taken: Vec<String> = parameters.iter().map(declared).collect();
-        let (parameter, given) = (name_text(self.db, parameter), self.view.text(node));
-        let error =
-            Diagnostic::error(Code::KindWrong, format!("`{name}` takes a type for `{parameter}`, found `{given}`"))
-                .with_primary(self.view.span(node), "a type goes here")
-                .with_help(format!("`{name}` is declared over `({})`, in this order", taken.join(", ")));
-        self.diagnostics.push(error);
-        Type::ERROR
+    /// The message of a value given where the constructor `name` takes a type, `Stack(4, u32)`.
+    fn type_wanted_message(&self, name: &str, parameter: NameId, given: NodeIndex) -> String {
+        let (parameter, given) = (name_text(self.db, parameter), self.view.text(given));
+        format!("`{name}` takes a type for `{parameter}`, found `{given}`")
     }
 
     /// `Slice(*T)` and `meta.storage(T, count)`: a type constructor over its arguments, R-051.
@@ -1610,7 +1598,7 @@ impl SignatureReader<'_> {
         if let Some(limit) = self.view.slot(function, 4) {
             self.form_refuse(limit, "P5");
         }
-        let in_function_type_around = std::mem::replace(&mut self.in_function_type, is_type);
+        let reads_function_type_around = std::mem::replace(&mut self.reads_function_type, is_type);
         // A `$T` in the type of a function's parameter is declared by that function, `$step: fn(item: T) -> $U`.
         let declares_around = self.declares;
         let mut names = Vec::new();
@@ -1671,7 +1659,7 @@ impl SignatureReader<'_> {
             None => self.void_type(function),
         };
         self.declares = declares_around;
-        self.in_function_type = in_function_type_around;
+        self.reads_function_type = reads_function_type_around;
         match self.view.slot(function, 3) {
             Some(requires) if is_generic && let Some(declaration) = self.declaration => {
                 self.requirements = requirements_read(
@@ -2909,4 +2897,14 @@ fn constant_is_number(db: Db<'_>, constant: Declaration) -> bool {
     let view = View::new(&syntax);
     let value = view.declaration().and_then(|node| view.slot(node, 2));
     value.is_some_and(|value| view.kind(value) == NodeKind::Number)
+}
+
+/// The parameters that a type constructor is declared over, as a help.
+fn constructor_declared(db: Db<'_>, name: &str, parameters: &[CompileTimeParameter]) -> String {
+    let declared = |parameter: &CompileTimeParameter| {
+        let kind = if parameter.kind == CompileTimeKind::Value { "u64" } else { "type" };
+        format!("{}: {kind}", name_text(db, parameter.name))
+    };
+    let taken: Vec<String> = parameters.iter().map(declared).collect();
+    format!("`{name}` is declared over `({})`, in this order", taken.join(", "))
 }

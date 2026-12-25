@@ -206,6 +206,7 @@ crates/
     check/generics.rs       compile time parameters and the instances of generics
     check/depth.rs          instances that nest too deep: types and calls that instantiate themselves without end, R-311
     check/clauses.rs        `requires` clauses: what the entries ask, and those evaluated for each instance, R-082
+    check/forms.rs          where a program holds the form of a later phase that refuses it
     check/shapes.rs         shapes: whether a type has the fields, functions and constants one asks for, R-223
     check/input.rs          the lowering's input: shapes, layouts and conversions
     check/dump.rs           `-compiler_dump check`: a signature, a type's layout, a body's rows
