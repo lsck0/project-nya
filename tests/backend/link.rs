@@ -718,6 +718,24 @@ fn notices_stand_only_beside_an_executable_that_links_a_library() {
 }
 
 #[test]
+fn libraries_that_take_each_other_too_deep_are_an_error() {
+    let platform = Platform::simulated(Seed(0), Faults::NONE);
+    let directory = Path::new(ARCHIVES).join(archives_target().archives_directory);
+    for depth in 1..=65 {
+        let library = directory.join(format!("l{depth}"));
+        let link = if depth == 65 { String::new() } else { format!("archive l{}\n", depth + 1) };
+        platform.files.write(&library.join("link"), link.as_bytes()).expect("the simulated file system writes");
+        platform.files.write(&library.join("licences.txt"), b"").expect("the simulated file system writes");
+    }
+    let read = |name: &str| libraries_read(&platform, archives_target(), Path::new(ARCHIVES), &names(&[name]));
+    assert!(read("l2").is_ok(), "64 libraries nest");
+    match read("l1") {
+        Err(LinkError::Library { name, message }) => assert!(name == "l65" && message.contains("`l64`"), "{message}"),
+        other => panic!("65 nested libraries gave {other:?}"),
+    }
+}
+
+#[test]
 fn a_shipped_library_that_does_not_read_is_named() {
     let platform = archives_simulated();
     let read = |name: &str| libraries_read(&platform, archives_target(), Path::new(ARCHIVES), &names(&[name]));

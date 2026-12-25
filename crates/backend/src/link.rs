@@ -34,6 +34,8 @@ pub const ARCHIVES_VARIABLE: &str = "NYA_ARCHIVES";
 /// What an archive's `link` file calls a shipped library and one of the platform's.
 const LINK_ARCHIVE: &str = "archive";
 const LINK_SYSTEM: &str = "system";
+/// How deep the shipped libraries take from each other; the toolchain ships fewer.
+const LIBRARY_DEPTH_MAX: usize = 64;
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum LinkError {
@@ -156,10 +158,39 @@ struct LibraryWalk<'platform> {
     finished: Vec<ShippedLibrary>,
 }
 
+/// A library whose own files are read, while those it takes something from are visited.
+struct OpenLibrary {
+    name: String,
+    library: ShippedLibrary,
+    dependencies: std::vec::IntoIter<String>,
+}
+
+const _: () = assert!(size_of::<OpenLibrary>() == 128);
+
 impl LibraryWalk<'_> {
+    /// Finishes `name` after every library it takes something from, at any depth.
     fn library_visit(&mut self, name: &str) -> Result<(), LinkError> {
+        let mut open: Vec<OpenLibrary> = self.library_open(name)?.into_iter().collect();
+        while let Some(last) = open.last_mut() {
+            if let Some(dependency) = last.dependencies.next() {
+                let dependent = last.name.clone();
+                let Some(opened) = self.library_open(&dependency)? else { continue };
+                if open.len() == LIBRARY_DEPTH_MAX {
+                    let message = format!("`{dependent}` takes it, more than {LIBRARY_DEPTH_MAX} libraries deep");
+                    return Err(LinkError::Library { name: dependency, message });
+                }
+                open.push(opened);
+            } else if let Some(done) = open.pop() {
+                self.finished.push(done.library);
+            }
+        }
+        Ok(())
+    }
+
+    /// Reads the library's own files, or gives `None` for one visited before.
+    fn library_open(&mut self, name: &str) -> Result<Option<OpenLibrary>, LinkError> {
         if !self.visited.insert(name.to_owned()) {
-            return Ok(());
+            return Ok(None);
         }
         let directory = self.directory.join(name);
         let failure = |message: String| LinkError::Library { name: name.to_owned(), message };
@@ -170,16 +201,17 @@ impl LibraryWalk<'_> {
         let link = String::from_utf8(read("link")?).map_err(|_| failure("its `link` file is not UTF-8".to_owned()))?;
         let notices = read("licences.txt")?;
         let archive = path_text(&directory.join(format!("lib{name}.a")))?;
+        let mut dependencies = Vec::new();
         let mut system = Vec::new();
         for line in link.lines() {
             match line.split_once(' ') {
-                Some((LINK_ARCHIVE, other)) => self.library_visit(other)?,
+                Some((LINK_ARCHIVE, other)) => dependencies.push(other.to_owned()),
                 Some((LINK_SYSTEM, other)) => system.push(other.to_owned()),
                 _ => return Err(failure(format!("its `link` file holds the line `{line}`"))),
             }
         }
-        self.finished.push(ShippedLibrary { archive, system, notices });
-        Ok(())
+        let library = ShippedLibrary { archive, system, notices };
+        Ok(Some(OpenLibrary { name: name.to_owned(), library, dependencies: dependencies.into_iter() }))
     }
 }
 
