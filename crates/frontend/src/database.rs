@@ -4221,11 +4221,23 @@ mod tests {
         }
     }
 
+    /// `body` without the `query_run` around its `answer_or_phase`, which reads a table and asks no query.
+    fn circle_step_removed(body: &str) -> String {
+        let step = body.split_once("    Subject::").and_then(|(traced, step)| {
+            let (subject, run) = step.split_once(").query_run(db, ")?;
+            let (cyclic, kept) = run.split_once(", || {\n    ")?;
+            let is_plain = !subject.contains("db") && !cyclic.contains('(');
+            is_plain.then_some(format!("{traced}{}", kept.strip_suffix("\n    })")?))
+        });
+        step.unwrap_or_else(|| body.to_owned())
+    }
+
     /// Whether a query, given from its attribute on, answers with what it kept and does nothing outside
     /// `answer_or_phase` but trace.
     fn query_keeps_its_phase(query: &str) -> bool {
         let (signature, body) = query.split_once(" {\n").expect("a query has a body");
         let body = body.split("\n}").next().unwrap_or_default();
+        let body = &circle_step_removed(body);
         let Some((traced, kept)) = body.split_once("    answer_or_phase(") else { return false };
         // A probe reads at most the program's list of files, an input.
         let only_traces = traced.lines().all(|line| {
@@ -4266,8 +4278,11 @@ mod tests {
                                  let _span = harness::probe!(\"needs\", other(db));\n    answer_or_phase(|| true)\n}\n";
         let asks_after =
             "]\nfn needs(db: &dyn Db) -> Kept<bool> {\n    answer_or_phase(|| true).and_then(|_| other(db))\n}\n";
+        let reads_in_its_step = "]\nfn needs(db: &dyn Db) -> Kept<bool> {\n    \
+                                 Subject::Body(1).query_run(db, cyclic, || {\n        let read = file(db);\n        \
+                                 answer_or_phase(|| read)\n    })\n}\n";
         assert!(!query_keeps_its_phase(passes), "a query that only passes a phase on is refused");
-        for asks in [reads_first, asks_in_its_probe, asks_after] {
+        for asks in [reads_first, asks_in_its_probe, asks_after, reads_in_its_step] {
             assert!(!query_keeps_its_phase(asks), "so is one that asks another outside `answer_or_phase`: {asks}");
         }
     }
