@@ -6,9 +6,17 @@ designer_days: 0
 
 ## Now
 
-The designer's request of 2026-12-25, word for word: "good. now in a single workspace, FIX ALL.", every finding of the
-performance and memory audit of `lib/std` and `lib/engine`, landed on `master` as ten commits. What it left to the
-compiler stands under Open work: compiler, and the rest waits with the library.
+The designer's request of 2026-12-25, word for word: "check the TODO and finish and land on master ALL PARKED
+UNFINISHED WORK. The order in docs/TODO.md: Parked compiler branches, in this order: networking refactor, faster
+lowering (39% fewer instructions in that stage), LLVM memory trial, build words, new overload resolver with the call
+fixes, stack fixes." That is item 1 of Order of work: `net`, `lower-local`, `llvm-arena-trial`, `build-words`,
+`resolver` with the rest of `fix-calls` written anew over it, and `fix-stack`, each finished, reviewed, gated and landed
+in that order. The gate for this landing, the designer's words: "do only fast ci". Each branch lands on `cargo xtask ci
+fast` and a fresh review; `ci full` is not run for it.
+
+The request before it, word for word: "good. now in a single workspace, FIX ALL.", every finding of the performance and
+memory audit of `lib/std` and `lib/engine`, landed on `master` as ten commits. What it left to the compiler stands under
+Open work: compiler, and the rest waits with the library.
 
 Phase P0, started 2026-12-22, timebox 28 days. Week 1 to week 4 of the first four weeks are on `master`, and parts of
 P1a, P1b, P2, P3, P5, P6, P8 and P10 landed ahead of their phases. Git and PROJECT_SPEC, Decisions, hold what each
