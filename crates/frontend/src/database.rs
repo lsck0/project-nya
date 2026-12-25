@@ -1732,6 +1732,14 @@ fn items_read(db: &dyn salsa::Database, file: SourceFile, outline: &Outline) {
     }
 }
 
+/// Folds the chains of a declaration of a file read whole, which its file's report does whether or not a body gets to
+/// them: one of a generic function that nothing calls waits for a mistake of `std/` all the same.
+fn chains_ask(db: &dyn salsa::Database, placed: PlacedDeclaration) {
+    if placed.has_chains && !check::file_broken(db, placed.declaration.file(db)) {
+        expression_fold(db, placed.declaration);
+    }
+}
+
 /// Asks all a check of the program reads: the files read whole, what the language items name and the functions reached.
 #[salsa::tracked(returns(copy))]
 fn program_read_or_phase(db: &dyn salsa::Database, program: Program) -> Kept<()> {
@@ -1744,6 +1752,7 @@ fn program_read_or_phase(db: &dyn salsa::Database, program: Program) -> Kept<()>
             }
             scope_diagnostics(db, file);
             for placed in declarations_placed(db, file) {
+                chains_ask(db, placed);
                 let signature = declaration_signature(db, placed.declaration);
                 check::clause_diagnostics(db, &signature);
                 if !placed.is_bodiless || signature.is_cyclic {
@@ -2342,7 +2351,9 @@ impl Database {
                 continue;
             }
             self.part_ask(|| scope_diagnostics(self, file).len());
-            for declaration in self.declarations(file) {
+            for placed in self.declarations_placed(file) {
+                let declaration = placed.declaration;
+                self.part_ask(|| chains_ask(self, placed));
                 self.answer_ask(|| self.declaration_signature_or_phase(declaration));
                 self.part_ask(|| self.clause_diagnostics(declaration));
                 self.answer_ask(|| self.instance_check_or_phase(Instance::of(self, declaration)));

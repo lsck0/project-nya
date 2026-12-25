@@ -207,3 +207,27 @@ fn bodies_reports_and_lowerings_run_on_several_threads_at_once() {
     }
     panic!("no two threads were inside {missing:?} at once in {TRIES} runs");
 }
+
+/// No call reaches the generic function, so only the report of its file folds its chain, which waits for a mistake of
+/// `std/`: that is said in whichever order the program is asked.
+#[test]
+fn a_mistake_of_std_that_only_the_chain_of_an_unreached_function_reads_is_said_in_every_order() {
+    let platform = platform_with_std(Seed(0));
+    let path = Path::new(crate::check::STD_PATH).join("io.nl");
+    let mut text = String::from_utf8(platform.files.read(&path).expect("std/io reads")).expect("std/io is UTF-8");
+    text.push_str(
+        "\npub const Held := struct {\n    word: u64;\n};\n\npub const Held.(_ in _) := fn(value: u64, held: Held) -> b8 \
+         {\n    return value == held.word;\n};\n",
+    );
+    platform.files.write(&path, text.as_bytes()).expect("the file writes");
+    let main = "scope main;\n\nconst io := scope \"std/io\";\n\nconst unreached := fn(held: $T) {\n    \
+                let given := 1 + 2 in held;\n};\nconst main := fn() {};\n";
+    platform.files.write(Path::new(crate::SOURCE_PATH), main.as_bytes()).expect("the file writes");
+    let run =
+        |flags: &[&str]| nya_run(&platform, &[&["check", crate::SOURCE_PATH, "-format", "short"], flags].concat());
+    let expected = run(&["-compiler_threads", "1"]);
+    assert_eq!(expected.output.matches("error[N0024]").count(), 1, "{}{}", expected.output, expected.error);
+    for seed in SEEDS {
+        assert_eq!(said(&run(&["-compiler_seed", seed])), said(&expected), "seed {seed}");
+    }
+}
