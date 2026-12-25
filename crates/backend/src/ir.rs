@@ -1508,11 +1508,8 @@ impl FunctionBuilder {
         if self.labels.is_empty() {
             return self.function;
         }
-        for block in 0..self.function.blocks.len() {
-            let Block { instructions_start, instruction_count, .. } = self.function.blocks[block];
-            // Edges stand in terminators alone, a block's last instruction.
-            let Some(before) = instruction_count.checked_sub(1) else { continue };
-            let index = (instructions_start + before) as usize;
+        // An edge stands in a terminator, yet an instruction may follow one in its block, as `bits_make` appends.
+        for index in 0..self.function.instructions.len() {
             let Instruction { opcode, operands: [first, second], .. } = self.function.instructions[index];
             let record = second as usize;
             match opcode {
@@ -3760,6 +3757,23 @@ mod tests {
         assert_eq!(constant.byte(8), Some(5));
         assert_eq!(constant.byte(16), None);
         assert_eq!(module_verify(&module_of(function, symbols)), Ok(()));
+    }
+
+    /// An instruction after a terminator, which `bits_make` appends, leaves the jump before it in the block's middle: its
+    /// label is still written as the block's index.
+    #[test]
+    fn finish_resolves_a_label_in_a_jump_that_an_instruction_follows() {
+        let mut symbols = Symbols::default();
+        let symbol = symbols.add(SymbolKind::Function, b"unit.f");
+        let mut builder = FunctionBuilder::new(symbol, &[], Type::VOID);
+        let target = builder.label();
+        builder.jump(target.block(), &[]);
+        builder.local(Type::class(Class::U64));
+        let begun = builder.label_begin(target, &[]);
+        builder.return_value(None);
+        let function = builder.finish();
+        assert_eq!(function.instructions[0].opcode, Opcode::Jump);
+        assert_eq!(function.instructions[0].operands[0], begun);
     }
 
     /// The verdict on a module whose symbols are a function, a block of data, the block under test and one more
