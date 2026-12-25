@@ -3303,7 +3303,10 @@ impl IrFunction {
         // Each layout being numbered and its next field: the layouts its fields hold come first.
         let mut open: Vec<(u32, u32)> = Vec::new();
         let mut reach = |value_type: Type| {
-            open.extend(value_type.as_layout().map(|index| (index, 0)));
+            // Most types are a scalar's or a layout numbered before.
+            let is_new = |index: &u32| used.numbers.get(*index as usize) == Some(&u32::MAX);
+            let Some(index) = value_type.as_layout().filter(is_new) else { return };
+            open.push((index, 0));
             while let Some((index, next)) = open.last().copied() {
                 let layout = self.layouts.get(index as usize);
                 let Some(layout) = layout.filter(|_| used.numbers[index as usize] == u32::MAX) else {
