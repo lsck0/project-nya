@@ -317,6 +317,8 @@ fn checkout_root() -> Result<PathBuf, Failures> {
 
 // ----------------------------------------------------------------------------------------------------------------- run
 
+/// `clauses_skipped` and `scaling_said` hold the `ci: skip <test> wall time` and `ci: scaling` lines printed, each
+/// once.
 struct Ci {
     root: PathBuf,
     cargo: PathBuf,
@@ -331,9 +333,7 @@ struct Ci {
     failing: Vec<String>,
     /// The slow tests that run beside the steps after they began, until `tests_beside_await`.
     beside: Vec<BesideRun>,
-    /// The `ci: skip <test> wall time` lines printed, each once.
     clauses_skipped: BTreeSet<String>,
-    /// The `ci: scaling` lines printed, each once.
     scaling_said: BTreeSet<String>,
     /// The machine's, `None`, or a test's own.
     queue: Option<Queue>,
