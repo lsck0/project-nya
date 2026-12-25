@@ -44,9 +44,9 @@ const TARGETS_PATH: &str = "crates/fuzz/src/targets.rs";
 const WRAPPERS_PATH: &str = "fuzz/fuzz_targets";
 const SEED_CORPUS_PATHS: &[&str] = &["examples", "lib/std"];
 const SOURCE_EXTENSION: &str = "nl";
-/// The targets that read only the first bytes of an input, a generator's seed and shape: a source file is one more
-/// random seed to them, at the cost of a run, so none of `SEED_CORPUS_PATHS` is read for them.
-const SEED_READING_TARGETS: &[&str] = &["bind", "codegen", "shader"];
+/// The targets that read an input as a generator's seed and shape, or `memory`'s as a list of steps: a source file is
+/// one more random input to them, at the cost of a run, so none of `SEED_CORPUS_PATHS` is read for them.
+const SEED_READING_TARGETS: &[&str] = &["bind", "codegen", "memory", "shader"];
 /// The target that runs whole editor sessions, each loading what its document reaches: a file of `std/` reaches 189 of
 /// them in the median, past `INPUT_SECONDS_LIMIT` under the sanitizer, so it starts from the examples alone.
 const SESSION_TARGET: &str = "language_server";
