@@ -85,6 +85,14 @@ pub const Request.create := fn(
     return .value(.{ method, path = path_decode(memory, target)!, target });
 };
 
+/// The request of a connection between two requests: `GET /`, its texts literals, so that nothing is made in an arena.
+pub const Request.blank := fn() -> Request {
+    let .value(target) := url.parse_target("/") else {
+        unreachable("`/` is a target");
+    };
+    return .{ method = .get, path = "/", target };
+};
+
 const path_decode := fn(
     memory: *mut arena.Arena,
     target: url.Target,
@@ -280,12 +288,24 @@ pub const Request.form_fields := fn(
     request: *Request,
     memory: *mut arena.Arena,
 ) -> Result(Slice(*FormField), FormError) {
-    if request.media_type.or(.other) != .form {
+    let source := form_source(request)!;
+    let count := count_check(source)!;
+    return fields_parse(memory, source, count);
+};
+
+/// The body of a form as text.
+const form_source := fn(request: *Request) -> Result(String, FormError) {
+    if request.media_type != .some(.form) {
         return .error(.not_a_form);
     }
     let .value(source) := text.from_utf8(request.body) else {
         return .error(.malformed(.{ offset = 0, expected = "a form in ASCII" }));
     };
+    return .value(source);
+};
+
+/// How many fields the form has, an error where they are more than `FORM_FIELDS_MAX`.
+const count_check := fn(source: String) -> Result(u64, FormError) {
     let mut count: u64 = 0;
     for pair in url.query_pairs(source) {
         if count == FORM_FIELDS_MAX {
@@ -293,7 +313,7 @@ pub const Request.form_fields := fn(
         }
         count += 1;
     }
-    return fields_parse(memory, source, count);
+    return .value(count);
 };
 
 /// The first `count_max` pairs of a form's body or of a query, decoded. What follows them is not looked at.
@@ -333,14 +353,41 @@ const field_decode := fn(memory: *mut arena.Arena, source: String, offset: u64) 
     };
 };
 
-/// The decoded field of a form, the first where there are several, `.none` without one.
+/// The decoded field of a form, the first where there are several, `.none` without one. A form is checked whole, as
+/// `form_fields` checks it, but nothing of it stays in `memory` but the field that is returned: the names and values
+/// that are compared are decoded in a scope that ends with the search, so k calls make no k copies of the form.
 pub const Request.form := fn(request: *Request, memory: *mut arena.Arena, name: String) -> Result(?String, FormError) {
-    for field in request.form_fields(memory)! {
-        if field.name == name {
-            return .value(.some(field.value));
+    let source := form_source(request)!;
+    if let .error(failure) := count_check(source) {
+        return .error(failure);
+    }
+    let .some(found) := form_find(memory, source, name)! else {
+        return .value(.none);
+    };
+    return .value(.some(field_decode(memory, found.value, found.offset)!));
+};
+
+/// Where the value of a field stands in the form, undecoded.
+const RawField := struct {
+    value: String;
+    offset: u64;
+};
+
+/// Decodes every field in a scope of `memory`, which is how a malformed one is found wherever it stands, and gives back
+/// the first called `name`.
+const form_find := fn(memory: *mut arena.Arena, source: String, name: String) -> Result(?RawField, FormError) {
+    let mark := memory.scope_begin();
+    defer memory.scope_end(mark);
+    let mut found: ?RawField = .none;
+    for pair in url.query_pairs(source) {
+        let decoded := field_decode(memory, pair.name, pair.offset)!;
+        let value_offset := pair.offset + pair.name.count + 1;
+        _ = field_decode(memory, pair.value, value_offset)!;
+        if found is .none and decoded == name {
+            found = .some(.{ value = pair.value, offset = value_offset });
         }
     }
-    return .value(.none);
+    return .value(found);
 };
 
 /// The body as a `T` by its `Content-Type`: JSON, `.nc` or a form. A field missing, unknown, given twice or of another
@@ -477,9 +524,11 @@ requires F == b8
 const field_parse := fn(F: type, value: String) -> ?F
 requires meta.kind(F) is .enum
 {
-    for one in meta.values(F) {
+    // The names are made while compiling, one constant for each value: a field that is read formats nothing.
+    unroll for one in meta.values(F) {
         // `{:?}` writes it as code does, `.name`.
-        if f"{*one:?}"[1..] == value {
+        const NAME := f"{*one:?}"[1..];
+        if NAME == value {
             return .some(*one);
         }
     }
@@ -607,22 +656,27 @@ pub const RequestParser.parse := fn(
     parser: *mut RequestParser,
     bytes: Slice(*u8),
 ) -> Result(?ParsedRequest, ParseError) {
-    let .some(head) := parser.head_parse(bytes)! else {
+    let .some(_) := parser.head_parse(bytes)! else {
         return .value(.none);
     };
-    let mut request := *head;
+    // The head stands in `parser.request`, and the body is written to it there: no copy of the request is made for it.
     @trace("http.parse_body") {
         let .some(body) := parser.kept(parser.body_parse(bytes))! else {
             return .value(.none);
         };
+        let .some(request) := &mut parser.request else {
+            unreachable("`head_parse` kept the head");
+        };
         request.body = body;
-    }
-    // An empty body is no document whatever it says it is, but an empty form is what a page with a lone button sends.
-    if request.body.count == 0 and request.media_type.or(.other) != .form {
-        request.media_type = .none;
+        // An empty body is no document whatever it says it is, but an empty form is what a page with a lone button sends.
+        if request.body.count == 0 and request.media_type.or(.other) != .form {
+            request.media_type = .none;
+        }
     }
     parser.stage = .done;
-    parser.request = .some(request);
+    let .some(request) := parser.request else {
+        unreachable("`head_parse` kept the head");
+    };
     log.count("http.requests_parsed", 1);
     return .value(.some(.{ request, consumed = parser.position }));
 };

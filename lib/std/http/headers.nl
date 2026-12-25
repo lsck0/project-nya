@@ -277,6 +277,32 @@ pub const Headers.only := fn(headers: *Headers, name: String) -> Headers {
     return kept;
 };
 
+/// Takes out every header not called `name`, in place: no second set of headers is made.
+pub const Headers.keep_only := fn(headers: *mut Headers, name: String) {
+    let mut kept: u64 = 0;
+    for index in 0 .. headers.used {
+        if text.equal_ignore_ascii_case(headers.entries[index].name, name) {
+            headers.entries[kept] = headers.entries[index];
+            kept += 1;
+        }
+    }
+    headers.used = kept;
+};
+
+/// Takes out every header held as a secret, in place, and says how many.
+pub const Headers.remove_secrets := fn(headers: *mut Headers) -> u64 {
+    let mut kept: u64 = 0;
+    for index in 0 .. headers.used {
+        if headers.entries[index].value is .open(_) {
+            headers.entries[kept] = headers.entries[index];
+            kept += 1;
+        }
+    }
+    let removed := headers.used - kept;
+    headers.used = kept;
+    return removed;
+};
+
 pub const header_check := fn(name: String, value: String) -> Result(void, HeaderError) {
     if let .some(offset) := token_unexpected(name.bytes()) {
         return .error(.name_malformed(offset));

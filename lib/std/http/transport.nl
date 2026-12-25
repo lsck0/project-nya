@@ -144,6 +144,8 @@ const Sink := struct {
     memory: *mut arena.Arena;
     body: text.Buffer;
     body_bytes_max: u64;
+    /// The answer to a HEAD has the length of a body it does not send.
+    is_head: b8;
     reply_headers: headers.Headers = .{};
     heads: u64 = 0;
     head_bytes: u64 = 0;
@@ -208,6 +210,7 @@ const header_receive := fn(data: *u8, size: u64, count: u64, sink: *mut Sink) ->
     };
     // A line that is no header is dropped, since what it says cannot be told.
     let is_kept := if let .value(header) := wire.header_read(sink.memory, kept, 0) {
+        Sink.length_reserve(sink, &header);
         sink.reply_headers.push(header) is .value(_)
     } else {
         false
@@ -216,6 +219,19 @@ const header_receive := fn(data: *u8, size: u64, count: u64, sink: *mut Sink) ->
         sink.headers_dropped += 1;
     }
     return bytes.count;
+};
+
+/// A `Content-Length` within the bound makes the room for the body once, so it does not grow with every 16 KiB curl
+/// hands over. A length that is wrong costs nothing: the writes still stop at what arrives, and a refusal here only
+/// leaves the body to grow as it would have.
+const Sink.length_reserve := fn(sink: *mut Sink, header: *headers.Header) {
+    if sink.is_head or not text.equal_ignore_ascii_case(header.name, "content-length") {
+        return;
+    }
+    let .some(length) := wire.digits_parse(header.reveal(), 10, sink.body_bytes_max) else {
+        return;
+    };
+    _ = sink.body.reserve(length);
 };
 
 /// Opens the socket for one address of the name, and none for an address that is not public. It is judged here, before
@@ -257,7 +273,12 @@ const curl_transfer := fn(
         let mark := scratch.scope_begin();
         defer scratch.scope_end(mark);
 
-        let mut sink: Sink = .{ memory, body = text.Buffer.create(memory), body_bytes_max = wanted.body_bytes_max };
+        let mut sink: Sink = .{
+            memory,
+            body = text.Buffer.create(memory),
+            body_bytes_max = wanted.body_bytes_max,
+            is_head = wanted.method == .head,
+        };
         // A literal is judged before any socket is opened, a name by the address it leads to.
         if wanted.destination == .public and not literal_is_public(wanted.target) {
             return .error(.destination_refused);

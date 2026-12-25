@@ -186,8 +186,18 @@ pub const Router.find := fn(
     parts: *mut String[route.PARTS_MAX],
 ) -> Found {
     let entries := table.entries;
+    // Split once, not once for each route that is tried. A path with more segments than a route may have fits none.
+    let mut words: String[route.SEGMENTS_MAX] = .{};
+    let mut word_count: u64 = 0;
+    for word in text.split(path[1..], '/') {
+        if word_count == route.SEGMENTS_MAX {
+            return .none;
+        }
+        words[word_count] = word;
+        word_count += 1;
+    }
     for (start, first) in entries |> iter.enumerate() {
-        if not first.information.matches(path, parts) {
+        if not first.information.matches_words(words[0 .. word_count], parts) {
             continue;
         }
         let mut end := start + 1;
@@ -266,18 +276,18 @@ pub const Router.admit := fn(table: *Router, exchange: *mut http.Exchange) -> ?h
         and exchange.attach(Admitted.{ entry }) is .value(_);
     if not is_attached {
         let failure := error.create(.out_of_memory, "no memory to route a request");
-        return .some(finished(exchange.failed(failure), policy, exchange));
+        return .some(finished(exchange.failed(failure), .some(information), exchange));
     }
     if let .some(reason) := cross_origin.write_problem(policy, exchange) {
         let detail := "a request from another site may not change anything here";
-        return .some(finished(route.refused(exchange, .forbidden, detail, reason), policy, exchange));
+        return .some(finished(route.refused(exchange, .forbidden, detail, reason), .some(information), exchange));
     }
 
     let refused := @trace("http.admit") { (entry.call)(entry.position, .admit, exchange) };
     return switch refused {
         case .some(status) {
             answer_check(information, status, exchange);
-            .some(finished(status, policy, exchange))
+            .some(finished(status, .some(information), exchange))
         }
         case .none { .none }
     };
@@ -294,7 +304,7 @@ pub const Router.handle := fn(_: *Router, exchange: *mut http.Exchange) -> http.
         unreachable("every route answers once it is handled");
     };
     answer_check(&entry.information, status, exchange);
-    return finished(status, entry.information.cross_origin, exchange);
+    return finished(status, .some(&entry.information), exchange);
 };
 
 /// Ends a request `admit` let pass and `handle` will never see, since its body did not come. The answer is the caller's.
@@ -309,14 +319,19 @@ const Router.preflight := fn(table: *Router, exchange: *mut http.Exchange) -> ht
     let asked := http.Method.parse(exchange.request.header("Access-Control-Request-Method").or(""));
     let mut parts: String[route.PARTS_MAX] = .{};
     let .value(method) := asked else {
-        return cross_origin.preflight(.none, .none, exchange);
+        return cross_origin.preflight(.none, .{}, .none, exchange);
     };
     return switch table.find(method, exchange.request.path, &mut parts) {
         case .entry(entry) {
             exchange.route = entry.information.path;
-            cross_origin.preflight(entry.information.cross_origin, .some(method), exchange)
+            cross_origin.preflight(
+                entry.information.cross_origin,
+                entry.information.cross_origin_text,
+                .some(method),
+                exchange,
+            )
         }
-        case .other_methods(_), .none { cross_origin.preflight(.none, .some(method), exchange) }
+        case .other_methods(_), .none { cross_origin.preflight(.none, .{}, .some(method), exchange) }
     };
 };
 
@@ -352,12 +367,9 @@ const answer_check := fn(information: *route.Information, status: http.Status, e
 };
 
 /// What every answer goes through last: a refusal says something, unless it is one kept from before, a 503 says when to
-/// come back, and another site's page can read even a refusal it is allowed to see.
-const finished := fn(
-    status: http.Status,
-    policy: ?cross_origin.CrossOrigin,
-    exchange: *mut http.Exchange,
-) -> http.Status {
+/// come back, and another site's page can read even a refusal it is allowed to see. `routed` is the route that answers,
+/// `.none` where no route does and no policy applies.
+const finished := fn(status: http.Status, routed: ?*route.Information, exchange: *mut http.Exchange) -> http.Status {
     let mut answered := status;
     let is_silent := status.code() >= 400 and exchange.response.body.count == 0;
     if is_silent and not route.is_given_instead(exchange, status) {
@@ -366,6 +378,8 @@ const finished := fn(
     if answered == .service_unavailable and exchange.response.headers.count_of("Retry-After") == 0 {
         route.retry_after_put(exchange, time.seconds(1));
     }
-    cross_origin.apply(policy, exchange);
+    if let .some(information) := routed {
+        cross_origin.apply(information.cross_origin, information.cross_origin_text, exchange);
+    }
     return answered;
 };

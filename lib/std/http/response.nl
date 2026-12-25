@@ -287,11 +287,15 @@ requires (options.upgrade is .none or options.status == .switching_protocols or 
     let mut out := text.Buffer.create(memory);
     out.reserve(1024)!;
     // The space stands there even before no reason.
-    out.write(f"HTTP/1.1 {status.code()} ")!;
+    out.write("HTTP/1.1 ")!;
+    number_write(&mut out, status.code(), 10, 1)!;
+    out.write(" ")!;
     out.write(status.reason())!;
     out.write("\r\n")!;
     if status.has_body() {
-        field_write(&mut out, "Content-Length", f"{response.body.count}")!;
+        out.write("Content-Length: ")!;
+        number_write(&mut out, response.body.count, 10, 1)!;
+        out.write("\r\n")!;
     }
     if let .some(media_type) := response.media_type and media_type != .other {
         field_write(&mut out, "Content-Type", media_type.header())!;
@@ -305,13 +309,18 @@ requires (options.upgrade is .none or options.status == .switching_protocols or 
     }
     field_write(&mut out, "Date", options.date.http_date())!;
     if let .some(id) := options.id {
-        field_write(&mut out, "X-Request-Id", f"{id}")!;
+        out.write("X-Request-Id: ")!;
+        number_write(&mut out, id.value, 16, 16)!;
+        out.write("\r\n")!;
     }
     for header in SECURITY_HEADERS {
         // A browser takes a 304's headers over the page it kept, whose own policy this would replace.
         let is_kept_page := status == .not_modified and header.field == .content_security_policy;
-        let is_own := response.headers.count_of(header.name) > 0;
-        if options.security.is_written(header.field) and not is_kept_page and not is_own {
+        // The handler's headers are searched only for a header that would be written.
+        if not options.security.is_written(header.field) or is_kept_page {
+            continue;
+        }
+        if response.headers.count_of(header.name) == 0 {
             field_write(&mut out, header.name, header.value)!;
         }
     }
@@ -320,6 +329,25 @@ requires (options.upgrade is .none or options.status == .switching_protocols or 
     }
     out.write("\r\n")!;
     return .value(out.view());
+};
+
+const DIGITS: String = "0123456789abcdef";
+
+/// `value` in `radix`, at least `width` digits, as `f"{value:0>{width}x}"` writes it but with no string made: the digits
+/// are found from the last, then written from the first.
+const number_write := fn(out: *mut text.Buffer, value: u64, radix: u64, width: u64) -> Result(void, arena.OutOfMemory) {
+    let mut places: u64[20] = .{};
+    let mut count: u64 = 0;
+    let mut rest := value;
+    while rest > 0 or count < width limit iterations 20 {
+        places[count] = rest % radix;
+        rest /= radix;
+        count += 1;
+    }
+    while count > 0 limit iterations 20 {
+        count -= 1;
+        out.write(DIGITS[places[count] .. places[count] + 1])!;
+    }
 };
 
 const field_write := fn(out: *mut text.Buffer, name: String, value: String) -> Result(void, arena.OutOfMemory) {

@@ -81,6 +81,7 @@ const route := scope "std/http/route";
 const router := scope "std/http/router";
 const share := scope "std/http/share";
 const signal := scope "std/platform/signal";
+const sockets := scope "std/http/sockets";
 const text := scope "std/text";
 const thread := scope "std/thread";
 const time := scope "std/time";
@@ -89,6 +90,12 @@ pub const WORKERS_MAX: u32 = 64;
 
 /// What a connection has room for behind the longest head, so that a small body needs no buffer of its own.
 const BODY_START_BYTES: u64 = 4096;
+
+/// The largest body that is copied behind the head of its answer, `Shared.answer_join`.
+const ANSWER_JOIN_BYTES_MAX: u64 = 16384;
+
+/// The bytes one read of a connection that is being closed takes, and throws away.
+const LINGER_READ_BYTES: u64 = 4096;
 
 /// So long after it last read a part, a client that does not read its answer may lose its place to another.
 const WRITE_PATIENCE: time.Duration = time.seconds(5);
@@ -287,6 +294,8 @@ const Connection := struct {
     phase: Phase = .idle;
     /// When the phase began.
     since: time.Duration;
+    /// The clock before which `Shared.time_check` finds nothing to do for this phase, zero where it has to look.
+    due: time.Duration = .{};
     /// When the client last took a part of the answer, or sent `PROGRESS_BYTES` more of its request.
     progressed: time.Duration = .{};
     /// What came since then.
@@ -360,6 +369,15 @@ const Shared := struct {
     address_internal: ?net.Address;
     signals: ?signal.Watch;
     connections: Slice(*mut ?*mut Connection);
+    /// The places of `connections` that are free.
+    connection_places: sockets.Places;
+    /// The arenas of connections that ended, emptied for the next ones: a connection costs no system call for its memory.
+    kept_arenas: sockets.ArenaPool;
+    memory_arenas: sockets.ArenaPool;
+    /// How many connections have a request in `receive` that nothing read yet, which `Shared.more_set` keeps, and how
+    /// many are in the phase `.held`, which `Shared.phase_set` keeps: neither is counted by a turn.
+    more_count: u64 = 0;
+    held_count: u64 = 0;
     clients: share.Clients;
     /// The bytes all `body_memory` hold.
     body_bytes: u64 = 0;
@@ -418,6 +436,9 @@ requires options.connections_max > 0 and options.connections_per_client_max > 0 
     // Whatever was opened is closed again where a later step fails.
     let shared := memory.push(Shared, site)!;
     let connections := memory.push_slice(?*mut Connection, options.connections_max, site)!;
+    let connection_places := sockets.Places.create(memory, connections.count)!;
+    let kept_arenas := sockets.ArenaPool.create(memory, connections.count)!;
+    let memory_arenas := sockets.ArenaPool.create(memory, connections.count)!;
     let clients := share.Clients.create(memory, options.connections_max, site)!;
     let body_shares := share.Shares.create(memory, options.connections_max, site)!;
     let lingers := memory.push_slice(?Linger, options.refusals_max, site)!;
@@ -486,6 +507,9 @@ requires options.connections_max > 0 and options.connections_per_client_max > 0 
         address_internal,
         signals = opening.signals,
         connections,
+        connection_places,
+        kept_arenas,
+        memory_arenas,
         clients,
         body_shares,
         lingers,
@@ -578,13 +602,14 @@ pub const Server.step := fn(running: Server, timeout: ?time.Duration = .none) ->
         for event in shared.events[..count] {
             shared.event_take(event);
         }
+        let now := context.clock.elapsed();
         for slot in shared.connections {
             if let .some(connection) := *slot {
-                shared.connection_turn(connection);
+                shared.connection_turn(connection, now);
             }
         }
         for (index, slot) in shared.lingers |> iter.enumerate() {
-            if let .some(lingering) := *slot and context.clock.elapsed() >= lingering.until {
+            if let .some(lingering) := *slot and now >= lingering.until {
                 shared.linger_end(index);
             }
         }
@@ -600,14 +625,16 @@ pub const Server.step := fn(running: Server, timeout: ?time.Duration = .none) ->
 /// How long nothing has to be looked at but what an event brings. Signals and time bounds are, every `SWEEP`.
 const Shared.wait_time := fn(shared: *mut Shared, timeout: ?time.Duration) -> time.Duration {
     let mut longest := math.min(timeout.or(SWEEP), SWEEP);
-    let now := context.clock.elapsed();
-    for slot in shared.connections {
-        if let .some(connection) := *slot {
-            if connection.has_more {
-                return .{};
-            }
-            if connection.phase == .held and let .some(exchange) := &connection.exchange {
-                longest = math.min(longest, exchange.release_at.or(now) - now);
+    if shared.more_count > 0 {
+        return .{};
+    }
+    if shared.held_count > 0 {
+        let now := context.clock.elapsed();
+        for slot in shared.connections {
+            if let .some(connection) := *slot {
+                if connection.phase == .held and let .some(exchange) := &connection.exchange {
+                    longest = math.min(longest, exchange.release_at.or(now) - now);
+                }
             }
         }
     }
@@ -704,18 +731,13 @@ const Shared.connection_take := fn(shared: *mut Shared, stream: net.Stream, peer
         shared.connection_refuse(stream, "the client holds all the connections it may");
         return;
     }
-    let mut free: ?u64 = .none;
-    for (position, slot) in shared.connections |> iter.enumerate() {
-        if *slot is .none {
-            free = .some(position);
-            break;
-        }
+    let mut free := shared.connection_places.next();
+    if free is .none and shared.connection_evict(holder, .idle) is .some(_) {
+        // The place it gave up is the one that was freed last.
+        free = shared.connection_places.next();
     }
-    if free is .none {
-        free = shared.connection_evict(holder, .idle);
-    }
-    if free is .none {
-        free = shared.connection_evict(holder, .waiting);
+    if free is .none and shared.connection_evict(holder, .waiting) is .some(_) {
+        free = shared.connection_places.next();
     }
     let .some(index) := free else {
         shared.connection_refuse(stream, "every connection is in use, and none gives way to this client");
@@ -836,12 +858,17 @@ const Shared.connection_open := fn(
 ) -> Result(void, error.Error) {
     let bytes_max := shared.options.exchange_bytes_max;
     let kept_bytes := shared.head_receive_bytes() + meta.size_of(Connection) + 65536;
-    let mut kept := arena.Arena.create(.{ name = "http connection", capacity_bytes = kept_bytes })!;
-    let mut memory := switch arena.Arena.create(.{ name = "http exchange", capacity_bytes = bytes_max }) {
-        case .value(made) { made }
-        case .error(failure) {
-            kept.destroy();
-            return .error(failure);
+    let mut kept := if let .some(spare) := shared.kept_arenas.take() { spare } else {
+        arena.Arena.create(.{ name = "http connection", capacity_bytes = kept_bytes })!
+    };
+    let spare_memory := shared.memory_arenas.take();
+    let mut memory := if let .some(spare) := spare_memory { spare } else {
+        switch arena.Arena.create(.{ name = "http exchange", capacity_bytes = bytes_max }) {
+            case .value(made) { made }
+            case .error(failure) {
+                kept.destroy();
+                return .error(failure);
+            }
         }
     };
     let made := connection_make(shared, index, &mut kept, &mut memory, stream, peer, is_internal);
@@ -870,6 +897,7 @@ const Shared.connection_open := fn(
     connection.holder = holder;
     connection.is_from_proxy = is_from_proxy;
     shared.connections[index] = .some(connection);
+    shared.connection_places.take();
     shared.clients.add(holder);
     context.live.add(shared.object, CONNECTIONS);
 };
@@ -918,12 +946,33 @@ const Shared.connection_key := fn(shared: *mut Shared, index: u64) -> u64 {
 
 // Reading a request.
 
-const Connection.phase_set := fn(connection: *mut Connection, phase: Phase) {
+const Shared.phase_set := fn(shared: *mut Shared, connection: *mut Connection, phase: Phase) {
+    if connection.phase == .held {
+        shared.held_count -= 1;
+    }
+    if phase == .held {
+        shared.held_count += 1;
+    }
     connection.phase = phase;
     connection.since = context.clock.elapsed();
     connection.progressed = connection.since;
     connection.arrived = 0;
+    // What a phase waits for is looked at again by the next turn.
+    connection.due = .{};
     context.live.state_set(connection.object, meta.enum_value(phase));
+};
+
+/// Keeps the count of the connections that have a request waiting in their buffer.
+const Shared.more_set := fn(shared: *mut Shared, connection: *mut Connection, has_more: b8) {
+    if connection.has_more == has_more {
+        return;
+    }
+    connection.has_more = has_more;
+    if has_more {
+        shared.more_count += 1;
+    } else {
+        shared.more_count -= 1;
+    }
 };
 
 /// Watches for what the phase waits for. While a handler runs that is nothing, so a client's next requests wait in the
@@ -977,7 +1026,7 @@ const Shared.connection_event := fn(shared: *mut Shared, connection: *mut Connec
                 shared.body_hold(connection, count);
             }
             context.live.add(connection.object, RECEIVED_BYTES, count);
-            connection.has_more = true;
+            shared.more_set(connection, true);
         }
         case .value(.none) {}
         case .error(failure) { shared.connection_lost(connection, f"{failure}"); }
@@ -985,11 +1034,11 @@ const Shared.connection_event := fn(shared: *mut Shared, connection: *mut Connec
 };
 
 /// Whatever is due on one connection. At most one request, so one that sends many at once waits its turn for each.
-const Shared.connection_turn := fn(shared: *mut Shared, connection: *mut Connection) {
+const Shared.connection_turn := fn(shared: *mut Shared, connection: *mut Connection, now: time.Duration) {
     // Each step may end the connection, and its memory with it.
     let index := connection.index;
     if connection.has_more and connection.is_reading() {
-        connection.has_more = false;
+        shared.more_set(connection, false);
         shared.request_read(connection);
         if shared.connections[index] is .none {
             return;
@@ -1005,34 +1054,46 @@ const Shared.connection_turn := fn(shared: *mut Shared, connection: *mut Connect
         shared.request_stepped(connection);
     }
     if shared.connections[index] is .some(_) {
-        shared.time_check(connection);
+        shared.time_check(connection, now);
     }
 };
 
-const Shared.time_check := fn(shared: *mut Shared, connection: *mut Connection) {
+/// What a connection's phase has to meet in its time, with `now` read once for the whole turn. A phase whose bound is
+/// not reached is not looked at again before `connection.due`.
+const Shared.time_check := fn(shared: *mut Shared, connection: *mut Connection, now: time.Duration) {
+    if shared.draining is .none and now <= connection.due {
+        return;
+    }
     let times := &shared.options.times;
-    let now := context.clock.elapsed();
     let spent := now - connection.since;
     switch connection.phase {
         case .idle {
             if shared.draining is .some(_) or spent > times.idle {
                 shared.connection_close(connection, false);
+                return;
             }
+            connection.due = connection.since + times.idle;
         }
         case .head {
             if spent > times.head {
                 shared.request_refuse(connection, .request_timeout, "the head did not come in time");
+                return;
             }
+            connection.due = connection.since + times.head;
         }
         case .body {
             if spent > times.body {
                 shared.request_refuse(connection, .request_timeout, "the body did not come in time");
+                return;
             }
+            connection.due = connection.since + times.body;
         }
         case .handling {
             if spent > times.handler {
                 shared.handler_overtime(connection);
+                return;
             }
+            connection.due = connection.since + times.handler;
         }
         case .held {
             if connection.exchange.map(fn[now](exchange) exchange.release_at.or(now) <= now).or(true) {
@@ -1042,7 +1103,9 @@ const Shared.time_check := fn(shared: *mut Shared, connection: *mut Connection) 
         case .writing {
             if spent > times.write {
                 shared.connection_lost(connection, "the client did not read the answer in time");
+                return;
             }
+            connection.due = connection.since + times.write;
         }
         case .abandoned {}
     }
@@ -1053,7 +1116,7 @@ const Shared.request_read := fn(shared: *mut Shared, connection: *mut Connection
         return;
     }
     if connection.phase == .idle {
-        connection.phase_set(.head);
+        shared.phase_set(connection, .head);
         connection.begun = connection.since;
     }
     let bytes := connection.receive[0 .. connection.received];
@@ -1069,7 +1132,7 @@ const Shared.request_read := fn(shared: *mut Shared, connection: *mut Connection
     if is_first {
         connection.is_head_taken = true;
         connection.request = *head;
-        connection.phase_set(.body);
+        shared.phase_set(connection, .body);
         if not shared.head_take(connection) {
             return;
         }
@@ -1139,7 +1202,7 @@ const Shared.head_take := fn(shared: *mut Shared, connection: *mut Connection) -
 
 /// Waits for the body of a request that was let in.
 const Shared.body_await := fn(shared: *mut Shared, connection: *mut Connection) {
-    connection.phase_set(.body);
+    shared.phase_set(connection, .body);
     if connection.parser.awaits_continue() and let .some(stream) := connection.stream {
         // Nothing was sent since the last answer was read, so there is room for these few bytes, or the client is gone.
         if not is_sent_whole(stream, http.CONTINUE) {
@@ -1354,7 +1417,8 @@ const Shared.exchange_begin := fn(shared: *mut Shared, connection: *mut Connecti
         exchange.subject = before.subject;
         exchange.trace = before.trace;
         // A renewed session's among them.
-        exchange.response.headers = before.response.headers.only("set-cookie");
+        exchange.response.headers = before.response.headers;
+        exchange.response.headers.keep_only("set-cookie");
     }
     connection.exchange = .some(exchange);
 };
@@ -1369,12 +1433,13 @@ const Shared.request_step := fn(shared: *mut Shared, connection: *mut Connection
         let .some(exchange) := &mut connection.exchange else {
             return;
         };
-        if exchange.attach(shared.options.services) is .error(_) {
+        let .value(services) := exchange.attach(shared.options.services) else {
             shared.request_refuse(connection, .service_unavailable, "no memory to answer it");
             return;
-        }
+        };
+        exchange.services = .some(services);
     }
-    connection.phase_set(.handling);
+    shared.phase_set(connection, .handling);
     connection.is_overtime_logged = false;
     if let .some(queue) := shared.queue {
         connection.worker.store(WORKERS_MAX, .relaxed);
@@ -1416,6 +1481,7 @@ const Shared.request_run := fn(shared: *mut Shared, connection: *mut Connection)
             }
         }
     }
+
     connection.handled = context.clock.elapsed();
 };
 
@@ -1511,7 +1577,7 @@ const Shared.handler_overtime := fn(shared: *mut Shared, connection: *mut Connec
         shared.linger_begin(stream, is_told);
         connection.stream = .none;
     }
-    connection.phase_set(.abandoned);
+    shared.phase_set(connection, .abandoned);
 };
 
 /// Refuses what is not handled any more, or never was. The client reads the status and nothing else, the log says why.
@@ -1525,7 +1591,7 @@ const Shared.request_refuse := fn(
     log.count("http.requests_refused_by_server", 1);
     shared.admission_end(connection, status);
     // What came is not read any more.
-    connection.has_more = false;
+    shared.more_set(connection, false);
     connection.reason = reason.copy(&mut connection.memory).or("refused, with no memory left to say why");
     connection.keeps_alive = false;
     connection.consumed = connection.received;
@@ -1592,16 +1658,35 @@ const Shared.answer_send := fn(shared: *mut Shared, connection: *mut Connection)
         }
     };
     connection.answer_bytes = connection.head_rest.count + connection.body_rest.count;
+    shared.answer_join(connection);
     if exchange.release_at.map(fn(release) release > context.clock.elapsed()).or(false) {
-        connection.phase_set(.held);
+        shared.phase_set(connection, .held);
         shared.connection_watch(connection);
         return;
     }
     shared.write_begin(connection);
 };
 
+/// A small body is copied behind its head, so that the answer leaves in one `send` and one segment, where the stream has
+/// no delay: two sends would put a head of a few hundred bytes on the wire alone. A body past `ANSWER_JOIN_BYTES_MAX`
+/// costs more to copy than the second send does, and a full arena leaves the two sends as they were.
+const Shared.answer_join := fn(shared: *mut Shared, connection: *mut Connection) {
+    let body := connection.body_rest;
+    if body.count == 0 or body.count > ANSWER_JOIN_BYTES_MAX {
+        return;
+    }
+    let head := connection.head_rest;
+    let .value(whole) := connection.memory.push_uninitialized(u8, head.count + body.count) else {
+        return;
+    };
+    memories.copy(whole[0 .. head.count], head);
+    memories.copy(whole[head.count..], body);
+    connection.head_rest = whole;
+    connection.body_rest = .{};
+};
+
 const Shared.write_begin := fn(shared: *mut Shared, connection: *mut Connection) {
-    connection.phase_set(.writing);
+    shared.phase_set(connection, .writing);
     shared.connection_write(connection);
 };
 
@@ -1662,14 +1747,10 @@ const Shared.request_end := fn(shared: *mut Shared, connection: *mut Connection)
     connection.memory.reset();
     connection.parser = http.RequestParser.create(&mut connection.memory, shared.options.limits);
     // The last one's texts went with the memory.
-    let .value(blank) := http.Request.create(&mut connection.memory, .get, "/") else {
-        shared.connection_close(connection, true);
-        return;
-    };
-    connection.request = blank;
+    connection.request = http.Request.blank();
     context.live.rename(connection.object, f"{connection.peer}");
-    connection.phase_set(.idle);
-    connection.has_more = connection.received > 0;
+    shared.phase_set(connection, .idle);
+    shared.more_set(connection, connection.received > 0);
     shared.connection_watch(connection);
 };
 
@@ -1793,21 +1874,25 @@ const Shared.connection_close := fn(shared: *mut Shared, connection: *mut Connec
     if connection.job.load(.acquire) == JOB_NONE {
         shared.connection_free(connection);
     } else if connection.phase != .abandoned {
-        connection.phase_set(.abandoned);
+        shared.phase_set(connection, .abandoned);
     }
 };
 
 const Shared.connection_free := fn(shared: *mut Shared, connection: *mut Connection) {
     shared.admission_end(connection, .request_timeout);
     shared.connections[connection.index] = .none;
+    shared.connection_places.give(connection.index);
+    shared.more_set(connection, false);
+    if connection.phase == .held {
+        shared.held_count -= 1;
+    }
     shared.body_free(connection);
     shared.clients.remove(connection.holder);
     context.live.subtract(shared.object, CONNECTIONS);
     context.live.close(connection.object);
-    connection.memory.destroy();
-    // The connection itself stands in this one, so it is taken out first.
-    let mut kept := connection.kept;
-    kept.destroy();
+    // The connection itself stands in `kept`, so that is given back last, and `memory` before it.
+    shared.memory_arenas.give(connection.memory);
+    shared.kept_arenas.give(connection.kept);
 };
 
 /// Closes `stream`, at once or after its client had the time to read the answer. Where all the places to wait are taken,
@@ -1847,8 +1932,14 @@ const Shared.linger_read := fn(shared: *mut Shared, index: u64) {
     let .some(lingering) := shared.lingers[index] else {
         return;
     };
-    let mut unread: u8[4096] = .{};
-    if lingering.stream.receive(unread[..]) is .error(_) {
+    // What is read is thrown away, so it is not made zero first.
+    let mark := context.temporary.scope_begin();
+    defer context.temporary.scope_end(mark);
+    let .value(unread) := context.temporary.push_uninitialized(u8, LINGER_READ_BYTES) else {
+        shared.linger_end(index);
+        return;
+    };
+    if lingering.stream.receive(unread) is .error(_) {
         shared.linger_end(index);
     }
 };
@@ -1957,6 +2048,8 @@ pub const Server.close := fn(
         if let .some(queue) := shared.queue {
             queue.destroy();
         }
+        shared.kept_arenas.destroy();
+        shared.memory_arenas.destroy();
         // A handler that still runs wakes the server through it.
         shared.waker.close(site);
     }

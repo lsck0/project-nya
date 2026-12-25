@@ -16,15 +16,16 @@
 //! which no such move changes, and the timestamp is judged as whole seconds, whatever number it became.
 scope webhook;
 
+const arena := scope "std/arena";
 const convert := scope "std/convert";
 const encoding := scope "std/encoding";
 const error := scope "std/error";
 const hash := scope "std/crypto/hash";
 const http := scope "std/http";
-const iter := scope "std/iter";
 const list := scope "std/list";
 const live := scope "std/live";
 const log := scope "std/log";
+const map := scope "std/map";
 const memories := scope "std/memory";
 const meta := scope "std/meta";
 const route := scope "std/http/route";
@@ -200,12 +201,9 @@ pub const verify := fn(
         }
     };
 
-    let is_id_signed := sender.proof is .hmac_sha256(_);
-    let head := if is_id_signed { f"{id}{stamp}" } else { stamp };
-    let message := context.temporary.push_uninitialized(u8, head.count + body.count)!;
-    memories.copy(message[0 .. head.count], head.bytes());
-    memories.copy(message[head.count..], body);
-    if not proves(&sender.proof, message, received) {
+    // What the sender signed is the id where it signs one, the timestamp and the body, which are hashed in these pieces.
+    let told := if sender.proof is .hmac_sha256(_) { id } else { "" };
+    if not proves(&sender.proof, .{ id = told, stamp, body }, received)! {
         return .error(.forged);
     }
 
@@ -217,21 +215,42 @@ pub const verify := fn(
         return .error(.out_of_time);
     }
     let sent := time.EPOCH + time.seconds(second);
-    let told := if is_id_signed { id } else { "" };
     let delivery := Delivery.{ sender = sender.name, id = told, sent };
-    return .value(.{ delivery, keys = DeliveryKeys.of(sender.name, told, message) });
+    return .value(.{ delivery, keys = DeliveryKeys.of(sender.name, .{ id = told, stamp, body }) });
 };
 
-const proves := fn(proof: *Proof, message: Slice(*u8), received: Slice(*u8)) -> b8 {
+/// What a sender signs, in its pieces: no copy of them side by side is made for a scheme that hashes them in turn.
+const Signed := struct {
+    id: String;
+    stamp: String;
+    body: Slice(*u8);
+};
+
+const proves := fn(proof: *Proof, signed: Signed, received: Slice(*u8)) -> Result(b8, Refusal) {
     return switch *proof {
-        case .hmac_sha256(key) { key.bytes.count >= 16 and hash.hmac_sha256(key, message).is(received) }
-        case .ed25519(key) {
-            let mut signed: signature.Signature = .{ bytes = .{} };
-            if received.count != signature.SIGNATURE_BYTES {
-                return false;
+        case .hmac_sha256(key) {
+            if key.bytes.count < 16 {
+                return .value(false);
             }
-            memories.copy(signed.bytes[..], received);
-            key.verify(message, &signed) is .value(_)
+            let mut running := hash.Hmac.create(key);
+            running.write(signed.id.bytes());
+            running.write(signed.stamp.bytes());
+            running.write(signed.body);
+            .value(running.finish().is(received))
+        }
+        case .ed25519(key) {
+            let mut signature_read: signature.Signature = .{ bytes = .{} };
+            if received.count != signature.SIGNATURE_BYTES {
+                return .value(false);
+            }
+            memories.copy(signature_read.bytes[..], received);
+            // The one scheme that takes the message whole.
+            let head_count := signed.id.count + signed.stamp.count;
+            let message := context.temporary.push_uninitialized(u8, head_count + signed.body.count)!;
+            memories.copy(message[0 .. signed.id.count], signed.id.bytes());
+            memories.copy(message[signed.id.count .. head_count], signed.stamp.bytes());
+            memories.copy(message[head_count..], signed.body);
+            .value(key.verify(message, &signature_read) is .value(_))
         }
     };
 };
@@ -271,17 +290,18 @@ pub const DeliveryKeys := struct {
     id: ?hash.Digest(hash.SHA256_BYTES);
 };
 
-const DeliveryKeys.of := fn(sender: String, id: String, message: Slice(*u8)) -> DeliveryKeys {
+const DeliveryKeys.of := fn(sender: String, signed: Signed) -> DeliveryKeys {
     let mut running := hash.Sha256.create();
     running.write(f"message\n{sender.count}\n{sender}\n".bytes());
-    running.write(message);
-    let id_key := if id == "" { .none } else { .some(hash.sha256(f"id\n{sender.count}\n{sender}\n{id}".bytes())) };
+    running.write(signed.id.bytes());
+    running.write(signed.stamp.bytes());
+    running.write(signed.body);
+    let id_key := if signed.id == "" {
+        .none
+    } else {
+        .some(hash.sha256(f"id\n{sender.count}\n{sender}\n{signed.id}".bytes()))
+    };
     return .{ message = running.finish(), id = id_key };
-};
-
-const DeliveryKeys.meets := fn(left: *DeliveryKeys, right: *DeliveryKeys) -> b8 {
-    let is_same_id := left.id is .some(_) and left.id == right.id;
-    return left.message == right.message or is_same_id;
 };
 
 /// Where deliveries are remembered past a restart, for `DeliveryStoreOptions.durable`.
@@ -313,19 +333,96 @@ const Seen := struct {
     expires: time.Instant;
 };
 
+const Digest := hash.Digest(hash.SHA256_BYTES);
+
+/// How seldom the whole table is walked for deliveries whose time is over. One that is over and not yet let go is
+/// never taken for a delivery that came: `Table.find_current` lets it go when it meets it.
+const SWEEP_EVERY: time.Duration = time.seconds(1);
+
 const Table := struct {
+    /// Without gaps: a delivery let go gives its place to the last one.
     seen: Seen[];
     shares: share.Shares;
+    /// Where each delivery stands in `seen`, by what was signed and by its id.
+    by_message: map.Map(Digest, u64);
+    by_id: map.Map(Digest, u64);
+    sweep_after: time.Instant = time.EPOCH;
 };
 
-/// Lets go of what `is_kept` does not keep.
-const Table.retain := fn(table: *mut Table, $is_kept: fn(known: *Seen) -> b8) {
-    for known in table.seen.items {
-        if not is_kept(known) {
-            table.shares.remove(known.holder);
+/// Where the delivery stands in `seen`: the one with the same signed bytes, else the one with the same id.
+const Table.find := fn(table: *Table, keys: *DeliveryKeys) -> ?u64 {
+    if let .some(position) := table.by_message.get(keys.message) {
+        return .some(position);
+    }
+    let id := keys.id?;
+    return table.by_id.get(id);
+};
+
+/// Like `find`, but a delivery whose time is over is let go and not found. Two deliveries at most can meet the keys, one
+/// by each of them, so two looks end it.
+const Table.find_current := fn(table: *mut Table, keys: *DeliveryKeys, now: time.Instant) -> ?u64 {
+    for _ in 0 .. 2 {
+        let position := table.find(keys)?;
+        let known := &table.seen.items[position];
+        if known.is_running or known.expires >= now {
+            return .some(position);
+        }
+        table.remove(position);
+    }
+    return .none;
+};
+
+/// Files a delivery under both its keys. On failure the table is as it was.
+const Table.add := fn(table: *mut Table, known: Seen) -> Result(void, arena.OutOfMemory) {
+    let position := table.seen.items.count;
+    _ = table.seen.push(known)!;
+    if let .error(failure) := table.by_message.put(known.keys.message, position) {
+        table.seen.truncate(position);
+        return .error(failure);
+    }
+    if let .some(id) := known.keys.id {
+        if let .error(failure) := table.by_id.put(id, position) {
+            _ = table.by_message.remove(known.keys.message);
+            table.seen.truncate(position);
+            return .error(failure);
         }
     }
-    table.seen.retain(is_kept);
+    table.shares.add(known.holder);
+};
+
+/// Lets go of the delivery at `position`; the last one takes its place.
+const Table.remove := fn(table: *mut Table, position: u64) {
+    let known := table.seen.remove_swap(position);
+    _ = table.by_message.remove(known.keys.message);
+    if let .some(id) := known.keys.id {
+        _ = table.by_id.remove(id);
+    }
+    table.shares.remove(known.holder);
+    if position == table.seen.items.count {
+        return;
+    }
+    let moved := &table.seen.items[position];
+    if let .some(place) := table.by_message.get_pointer(moved.keys.message) {
+        *place = position;
+    }
+    if let .some(id) := moved.keys.id and let .some(place) := table.by_id.get_pointer(id) {
+        *place = position;
+    }
+};
+
+/// Lets go of every delivery that is over and not running. The last is looked at first, since it is the one that takes
+/// the place of what is let go.
+const Table.expire := fn(table: *mut Table, now: time.Instant) {
+    table.sweep_after = now + SWEEP_EVERY;
+    let count := table.seen.items.count;
+    let mut position := count;
+    while position > 0 limit iterations count {
+        position -= 1;
+        let known := &table.seen.items[position];
+        if not known.is_running and known.expires < now {
+            table.remove(position);
+        }
+    }
 };
 
 const Shared := struct {
@@ -360,7 +457,17 @@ requires options.deliveries_max > 0
     seen.reserve(options.deliveries_max, site)!;
     let shared := context.allocator.push(Shared, site)!;
     let shares := share.Shares.create(context.allocator, options.deliveries_max, site)!;
-    let table := thread.Mutex.create(Table, .{ seen, shares }, .{ name = "http delivery store" }, site)!;
+    // All at once too, so that filing a delivery does not grow them.
+    let mut by_message := map.Map(Digest, u64).create(context.allocator, site);
+    by_message.reserve(options.deliveries_max, site)!;
+    let mut by_id := map.Map(Digest, u64).create(context.allocator, site);
+    by_id.reserve(options.deliveries_max, site)!;
+    let table := thread.Mutex.create(
+        Table,
+        .{ seen, shares, by_message, by_id },
+        .{ name = "http delivery store" },
+        site,
+    )!;
     *shared = .{ options, table };
     let object := context.live.open(&STORE, options.name, site);
     context.live.capacity_set(object, HELD, options.deliveries_max);
@@ -395,10 +502,11 @@ const DeliveryStore.claim := fn(
     let mut is_evicting := false;
     store.shared.table.locked(
         fn[sender, keys, expires, now, deliveries_max, mut claimed, mut held, mut is_evicting](table) {
-            table.retain(fn[now](known) known.is_running or known.expires >= now);
-            let before := table.seen.items |> iter.find(fn[keys](known) known.keys.meets(&keys));
-            if let .some(known) := before {
-                claimed = if known.is_running { .running } else { .seen };
+            if now > table.sweep_after or table.seen.items.count >= deliveries_max {
+                table.expire(now);
+            }
+            if let .some(position) := table.find_current(&keys, now) {
+                claimed = if table.seen.items[position].is_running { .running } else { .seen };
                 held = table.seen.items.count;
                 return;
             }
@@ -416,16 +524,13 @@ const DeliveryStore.claim := fn(
                     },
                 );
                 if let .some(index) := given_up {
-                    let message := table.seen.items[index].keys.message;
-                    table.retain(fn[message](known) known.keys.message != message);
+                    table.remove(index);
                     is_evicting = true;
                 }
             }
             let is_full := table.seen.items.count >= deliveries_max;
-            if is_full or table.seen.push(.{ keys, holder, is_running = true, expires }) is .error(_) {
+            if is_full or table.add(.{ keys, holder, is_running = true, expires }) is .error(_) {
                 claimed = .full;
-            } else {
-                table.shares.add(holder);
             }
             held = table.seen.items.count;
         },
@@ -464,10 +569,8 @@ const DeliveryStore.claim := fn(
 const DeliveryStore.settle := fn(store: DeliveryStore, keys: DeliveryKeys) {
     store.shared.table.locked(
         fn[keys](table) {
-            for known in table.seen.items {
-                if known.keys.message == keys.message {
-                    known.is_running = false;
-                }
+            if let .some(position) := table.by_message.get(keys.message) {
+                table.seen.items[position].is_running = false;
             }
         },
     );
@@ -491,7 +594,9 @@ const DeliveryStore.keep := fn(
 const DeliveryStore.drop := fn(store: DeliveryStore, keys: DeliveryKeys) {
     store.shared.table.locked(
         fn[keys](table) {
-            table.retain(fn[keys](known) known.keys.message != keys.message);
+            if let .some(position) := table.by_message.get(keys.message) {
+                table.remove(position);
+            }
         },
     );
 };

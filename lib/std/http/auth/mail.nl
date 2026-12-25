@@ -25,6 +25,7 @@ const live := scope "std/live";
 const log := scope "std/log";
 const meta := scope "std/meta";
 const people := scope "std/accounts/base";
+const storage := scope "std/memory";
 const text := scope "std/text";
 const .{ secret } := scope "std/text";
 const thread := scope "std/thread";
@@ -92,9 +93,7 @@ const Short.of := fn($CAPACITY: u64, source: String) -> ?Short(CAPACITY) {
         return .none;
     }
     let mut short: Short(CAPACITY) = .{ count = source.count };
-    for index in 0 .. source.count {
-        short.bytes[index] = source.bytes()[index];
-    }
+    storage.copy(short.bytes[0 .. source.count], source.bytes());
     return .some(short);
 };
 

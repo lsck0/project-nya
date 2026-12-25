@@ -74,6 +74,7 @@ const net := scope "std/net";
 const routes := scope "std/http/route";
 const secrets := scope "std/crypto/secret";
 const share := scope "std/http/share";
+const slice := scope "std/slice";
 const text := scope "std/text";
 const thread := scope "std/thread";
 const time := scope "std/time";
@@ -84,12 +85,16 @@ pub const TOPIC_BYTES_MAX: u64 = 64;
 
 /// `m `, a number and a space.
 const ENVELOPE_BYTES_MAX: u64 = 23;
+const DECIMAL_DIGITS: String = "0123456789";
 
 const TOKEN_BYTES: u64 = 16;
 const TOKEN_DIGITS: u64 = TOKEN_BYTES * 2;
 
 /// How long a peer that was told goodbye has to say it back.
 const CLOSE_WAIT: time.Duration = time.seconds(5);
+
+/// How seldom the streams are looked at for one whose client did not come back.
+const STREAMS_SWEEP: time.Duration = time.seconds(1);
 
 /// How many disconnects are remembered, for the upgrades that were under way when they came.
 const DEPARTURES_MAX: u64 = 1024;
@@ -398,7 +403,92 @@ const Shared := struct {
     departed: u64 = 0;
     watcher: ?*net.Watcher = .none;
     key_first: u64 = 0;
+    /// How many sockets are open, kept by `adopt` and `remove` so that no turn counts them.
+    open_count: u64 = 0;
+    /// How many sockets hold messages that wait for their next turn, which `Socket.more_set` keeps.
+    more_count: u64 = 0;
+    /// The places of `sockets` and of `streams` that are free.
+    socket_places: Places;
+    stream_places: Places;
+    socket_arenas: ArenaPool;
+    stream_arenas: ArenaPool;
+    /// When the streams were last looked at for one whose client did not come back.
+    streams_swept: time.Duration = .{};
 };
+
+/// A stack of the free places of a table, the lowest on top at first, so that taking one is no search.
+pub const Places := struct {
+    free: Slice(*mut u64);
+    count: u64 = 0;
+};
+
+pub const Places.create := fn(memory: *mut arena.Arena, places_count: u64) -> Result(Places, arena.OutOfMemory) {
+    let free := memory.push_slice(u64, places_count)!;
+    for index in 0 .. places_count {
+        free[index] = places_count - 1 - index;
+    }
+    return .value(.{ free, count = places_count });
+};
+
+/// The free place that `take` gives next, `.none` where all are taken.
+pub const Places.next := fn(places: *Places) -> ?u64 {
+    if places.count == 0 {
+        return .none;
+    }
+    return .some(places.free[places.count - 1]);
+};
+
+pub const Places.take := fn(places: *mut Places)
+requires places.count > 0
+{
+    places.count -= 1;
+};
+
+pub const Places.give := fn(places: *mut Places, index: u64)
+requires places.count < places.free.count
+{
+    places.free[places.count] = index;
+    places.count += 1;
+};
+
+/// The arenas of the sockets or of the streams that ended, emptied and kept for the next ones: the reservation, the
+/// system calls and the first touch of its pages are paid once per place and not once per connection.
+pub const ArenaPool := struct {
+    spare: Slice(*mut arena.Arena);
+    count: u64 = 0;
+};
+
+pub const ArenaPool.create := fn(memory: *mut arena.Arena, places_count: u64) -> Result(ArenaPool, arena.OutOfMemory) {
+    return .value(.{ spare = memory.push_uninitialized(arena.Arena, places_count)! });
+};
+
+/// The arena of an ended connection, `.none` where none waits.
+pub const ArenaPool.take := fn(pool: *mut ArenaPool) -> ?arena.Arena {
+    if pool.count == 0 {
+        return .none;
+    }
+    pool.count -= 1;
+    return .some(pool.spare[pool.count]);
+};
+
+/// Empties the arena of an ended connection and keeps it. There are never more than places, since an arena comes from
+/// a place that was free.
+pub const ArenaPool.give := fn(pool: *mut ArenaPool, ended: arena.Arena)
+requires pool.count < pool.spare.count
+{
+    let mut emptied := ended;
+    emptied.reset();
+    pool.spare[pool.count] = emptied;
+    pool.count += 1;
+};
+
+pub const ArenaPool.destroy := fn(pool: *mut ArenaPool) {
+    while pool.count > 0 limit iterations pool.spare.count {
+        pool.count -= 1;
+        pool.spare[pool.count].destroy();
+    }
+};
+
 
 /// Ends a wait of the server from any thread.
 pub const Waker := struct {
@@ -423,6 +513,10 @@ requires options.sockets_max > 0 and options.per_account_max > 0 and options.per
     let shared := memory.push(Shared, site)!;
     let sockets := memory.push_slice(?*mut Socket, options.sockets_max, site)!;
     let streams := memory.push_slice(?*mut Stream, options.sockets_max * 2, site)!;
+    let socket_places := Places.create(memory, sockets.count)!;
+    let stream_places := Places.create(memory, streams.count)!;
+    let socket_arenas := ArenaPool.create(memory, sockets.count)!;
+    let stream_arenas := ArenaPool.create(memory, streams.count)!;
     let socket_shares := share.Clients.create(memory, sockets.count, site)!;
     let stream_shares := share.Clients.create(memory, streams.count, site)!;
     let ring := memory.push_slice(Departure, DEPARTURES_MAX, site)!;
@@ -464,6 +558,10 @@ requires options.sockets_max > 0 and options.per_account_max > 0 and options.per
         stream_shares,
         drained,
         departures,
+        socket_places,
+        stream_places,
+        socket_arenas,
+        stream_arenas,
     };
     return .value(.{ shared });
 };
@@ -486,6 +584,8 @@ pub const Hub.close := fn(hub: Hub, site: meta.Location = meta.caller()) {
             hub.stream_free(stream);
         }
     }
+    shared.socket_arenas.destroy();
+    shared.stream_arenas.destroy();
     shared.outbox.locked(
         fn[site](outbox) {
             outbox.memories[0].destroy(site);
@@ -599,7 +699,9 @@ pub const Hub.sessions_max := fn(hub: Hub) -> u64 {
     return hub.shared.sockets.count + hub.shared.streams.count;
 };
 
-/// The sessions that have a websocket or a waiting stream, each once, from any thread.
+/// The sessions that have a websocket or a waiting stream, each once, in ascending order, from any thread. The lock is
+/// held for one copy of the places; the order and the repeats are dealt with after it, so a connect or a disconnect on the
+/// server's thread never waits for more than that.
 pub const Hub.sessions_held := fn(hub: Hub, out: Slice(*mut s64)) -> Slice(*s64)
 requires out.count >= hub.sessions_max()
 {
@@ -607,15 +709,22 @@ requires out.count >= hub.sessions_max()
     hub.shared.held.locked(
         fn[out, mut count](held) {
             for place in *held {
-                if let .some(session) := *place
-                    and not (out[0 .. count] |> iter.any(fn[session](known) *known == session)) {
-                        out[count] = session;
-                        count += 1;
-                    }
+                if let .some(session) := *place {
+                    out[count] = session;
+                    count += 1;
+                }
             }
         },
     );
-    return out[0 .. count];
+    slice.sort_unstable(out[0 .. count]);
+    let mut kept: u64 = 0;
+    for index in 0 .. count {
+        if kept == 0 or out[kept - 1] != out[index] {
+            out[kept] = out[index];
+            kept += 1;
+        }
+    }
+    return out[0 .. kept];
 };
 
 const Hub.held_set := fn(hub: Hub, place: u64, session: ?s64) {
@@ -679,10 +788,10 @@ const Hub.orders_run := fn(hub: Hub) {
     let mut departed: u64 = 0;
     shared.outbox.locked(
         fn[shared, mut finished, mut departed](outbox) {
-            for order in outbox.orders.items {
-                _ = shared.drained.push(*order);
-            }
-            outbox.orders.clear();
+            // The orders change hands as they stand: the server's empty array takes their place, nothing is copied.
+            let taken := outbox.orders;
+            outbox.orders = shared.drained;
+            shared.drained = taken;
             finished = outbox.current;
             outbox.current = 1 - outbox.current;
             departed = outbox.departed - shared.departed;
@@ -834,17 +943,27 @@ const Topics.at := fn(topics: *Topics, index: u64) -> String {
     return name;
 };
 
+/// Where `topic` stands among them, compared by its bytes: what `push` kept is whole text, so no check of it is made.
+const Topics.index_of := fn(topics: *Topics, topic: String) -> ?u64 {
+    let wanted: Slice(*u8) = topic.bytes();
+    for index in 0 .. topics.count {
+        if topics.lengths[index] != topic.count {
+            continue;
+        }
+        let start := index * TOPIC_BYTES_MAX;
+        if text.starts_with(topics.storage[start .. start + topic.count], wanted) {
+            return .some(index);
+        }
+    }
+    return .none;
+};
+
 /// Whether `topic` is among them, and true for `.none`, which asks for none.
 const Topics.has := fn(topics: *Topics, topic: ?String) -> b8 {
     let .some(wanted) := topic else {
         return true;
     };
-    for index in 0 .. topics.count {
-        if topics.at(index) == wanted {
-            return true;
-        }
-    }
-    return false;
+    return topics.index_of(wanted) is .some(_);
 };
 
 const Topics.push := fn(topics: *mut Topics, name: String)
@@ -906,6 +1025,9 @@ pub const Socket := struct {
     opened: time.Duration;
     heard: time.Duration;
     is_pinged: b8 = false;
+    /// The clock at which a time bound of the socket next falls, as `Socket.due_find` has it; the turn of a socket that has
+    /// nothing else to do waits for it. Zero makes the next turn find it again.
+    due: time.Duration = .{};
     closing_since: ?time.Duration = .none;
     is_watched_for_writing: b8 = true;
     /// The connection is gone and the listener's last calls run.
@@ -948,8 +1070,28 @@ pub const Socket.send_text := fn(socket: *mut Socket, words: String) -> Result(v
     return socket.send(.text(words));
 };
 
+/// `m <number> <words>`, written into the frame: the envelope is made on the stack, no string is made of the two.
 const Socket.numbered_send := fn(socket: *mut Socket, number: u64, words: String) -> Result(void, websocket.SendError) {
-    return socket.protocol.send_text(f"m {number} {words}");
+    let digits := DECIMAL_DIGITS.bytes();
+    let mut envelope: u8[ENVELOPE_BYTES_MAX] = .{};
+    let mut place := ENVELOPE_BYTES_MAX - 1;
+    envelope[place] = ' ';
+    let mut rest := number;
+    // A `u64` has at most 20 digits, and the envelope holds 20 and the two bytes before them.
+    loop limit iterations 20 {
+        place -= 1;
+        envelope[place] = digits[rest % 10];
+        rest /= 10;
+        if rest == 0 {
+            break;
+        }
+    }
+    envelope[place - 1] = ' ';
+    envelope[place - 2] = 'm';
+    let .value(prefix) := text.from_utf8(envelope[(place - 2)..]) else {
+        unreachable("digits and spaces are text");
+    };
+    return socket.protocol.send_text_prefixed(prefix, words);
 };
 
 /// Says goodbye after what is queued. `Listener.close` comes when it is over.
@@ -988,14 +1130,12 @@ pub const Socket.subscribe := fn(socket: *mut Socket, topic: String) -> Result(v
 };
 
 pub const Socket.unsubscribe := fn(socket: *mut Socket, topic: String) {
-    for index in 0 .. socket.topics.count {
-        if socket.topics.at(index) == topic {
-            socket.topics.remove(index);
-            context.live.set(socket.object, TOPICS, socket.topics.count);
-            socket.presence_tell(topic, false);
-            return;
-        }
-    }
+    let .some(index) := socket.topics.index_of(topic) else {
+        return;
+    };
+    socket.topics.remove(index);
+    context.live.set(socket.object, TOPICS, socket.topics.count);
+    socket.presence_tell(topic, false);
 };
 
 /// `Hub.publish` at once and to this socket's route, itself included where it is on the topic. How many took it.
@@ -1070,7 +1210,7 @@ pub const Hub.sockets_max := fn(hub: Hub) -> u64 {
 };
 
 pub const Hub.count := fn(hub: Hub) -> u64 {
-    return hub.shared.sockets |> iter.filter(fn(slot) *slot is .some(_)) |> iter.count();
+    return hub.shared.open_count;
 };
 
 pub const HubRefusal := struct {
@@ -1166,21 +1306,17 @@ pub const Hub.adopt := fn(
     let .some(wanted) := exchange.attached(Upgrade) else {
         return .error(error.create(.upgrade_missing, "a 101 that no `http.upgrade` answered"));
     };
-    let mut free: ?u64 = .none;
-    for (position, slot) in shared.sockets |> iter.enumerate() {
-        if *slot is .none {
-            free = .some(position);
-            break;
-        }
-    }
-    let .some(index) := free else {
+    let .some(index) := shared.socket_places.next() else {
         return .error(error.create(.sockets_full, "no place for a websocket that was granted one"));
     };
     let frame_bytes := options.limits.frame_bytes_max();
     // The protocol keeps twice the queue's bound.
     let queue_bytes := options.limits.queue_bytes_max * 2;
     let capacity_bytes := options.limits.message_bytes_max + queue_bytes + frame_bytes + 65536;
-    let mut memory := arena.Arena.create(.{ name = "http websocket", capacity_bytes }, wanted.site)!;
+    let bounds: arena.Options = .{ name = "http websocket", capacity_bytes };
+    let mut memory := if let .some(spare) := shared.socket_arenas.take() { spare } else {
+        arena.Arena.create(bounds, wanted.site)!
+    };
     let made := socket_create(hub, index, &mut memory, stream, exchange, wanted, head);
     let socket := switch made {
         case .value(socket) { socket }
@@ -1199,9 +1335,11 @@ pub const Hub.adopt := fn(
         }
     }
     shared.sockets[index] = .some(socket);
+    shared.socket_places.take();
+    shared.open_count += 1;
     hub.held_set(index, socket.session);
     shared.socket_shares.add(socket.holder);
-    context.live.set(shared.object, HUB_SOCKETS, hub.count());
+    context.live.set(shared.object, HUB_SOCKETS, shared.open_count);
     log.count("http.websockets_opened", 1);
     log.info("websocket opened", .{ request = socket.id, route = socket.route, subject = socket.subject });
     if not socket.is_resumable {
@@ -1272,6 +1410,7 @@ pub const Hub.ready := fn(hub: Hub, index: u64, ready: net.Ready) {
                 socket.receive_end += count;
                 socket.heard = context.clock.elapsed();
                 socket.is_pinged = false;
+                socket.due = .{};
                 context.live.add(socket.object, RECEIVED_BYTES, count);
             }
             case .value(.none) {}
@@ -1284,13 +1423,18 @@ pub const Hub.ready := fn(hub: Hub, index: u64, ready: net.Ready) {
     socket.messages_take();
 };
 
-/// Everything that is due: orders of other threads, messages still held, what is queued, pings, goodbyes and ends.
+/// Everything that is due: orders of other threads, messages still held, what is queued, pings, goodbyes and ends. A
+/// socket that holds nothing, queues nothing and is not yet due is passed over without a look at its clock or its
+/// counters; the streams are looked at once in `STREAMS_SWEEP`, since what they wait for is counted in `resume_window`.
 pub const Hub.turn := fn(hub: Hub, is_draining: b8) {
     let shared := hub.shared;
     hub.orders_run();
     let now := context.clock.elapsed();
     for slot in shared.sockets {
         if let .some(socket) := *slot {
+            if not is_draining and socket.is_idle(now) {
+                continue;
+            }
             if socket.has_more {
                 socket.messages_take();
             }
@@ -1302,6 +1446,10 @@ pub const Hub.turn := fn(hub: Hub, is_draining: b8) {
             }
         }
     }
+    if now - shared.streams_swept < STREAMS_SWEEP {
+        return;
+    }
+    shared.streams_swept = now;
     for slot in shared.streams {
         if let .some(stream) := *slot and stream.is_expired(shared.options.resume_window, now) {
             hub.stream_free(stream);
@@ -1311,12 +1459,36 @@ pub const Hub.turn := fn(hub: Hub, is_draining: b8) {
 
 /// Whether a socket holds messages that wait for its next turn.
 pub const Hub.has_more := fn(hub: Hub) -> b8 {
-    for slot in hub.shared.sockets {
-        if let .some(socket) := *slot and socket.has_more {
-            return true;
-        }
+    return hub.shared.more_count > 0;
+};
+
+/// Whether `Socket.turn` would change nothing: nothing is held or queued, no goodbye is under way, the interest in
+/// writing is already off, no acknowledgement is owed and no time bound has passed.
+const Socket.is_idle := fn(socket: *Socket, now: time.Duration) -> b8 {
+    if socket.has_more or socket.is_watched_for_writing or socket.head.count > 0 {
+        return false;
     }
-    return false;
+    if socket.protocol.pending().count > 0 or socket.protocol.is_close_sent or socket.protocol.is_closed() {
+        return false;
+    }
+    if let .some(stream) := socket.resumed and stream.received > socket.acknowledged {
+        return false;
+    }
+    return now <= socket.due;
+};
+
+/// Keeps the hub's count of the sockets that hold messages.
+const Socket.more_set := fn(socket: *mut Socket, has_more: b8) {
+    if socket.has_more == has_more {
+        return;
+    }
+    socket.has_more = has_more;
+    let shared := socket.hub.shared;
+    if has_more {
+        shared.more_count += 1;
+    } else {
+        shared.more_count -= 1;
+    }
 };
 
 /// Sends what is queued and says why the connection is over, `.none` where it goes on.
@@ -1353,10 +1525,27 @@ const Socket.turn := fn(socket: *mut Socket, now: time.Duration) -> ?(websocket.
             return .some((.abnormal, f"{failure}"));
         }
     }
+    socket.due = socket.due_find();
     return .none;
 };
 
+/// When the next time bound of the socket falls: the ping, the silence and the wait for an answer to the goodbye.
+const Socket.due_find := fn(socket: *Socket) -> time.Duration {
+    let options := &socket.hub.shared.options;
+    let mut due := socket.heard + options.silence_max;
+    if not socket.is_pinged and socket.heard + options.ping_after < due {
+        due = socket.heard + options.ping_after;
+    }
+    if let .some(since) := socket.closing_since and since + CLOSE_WAIT < due {
+        due = since + CLOSE_WAIT;
+    }
+    return due;
+};
+
 const Socket.flush := fn(socket: *mut Socket) -> Result(void, net.Error) {
+    if socket.head.count == 0 and socket.protocol.pending().count == 0 {
+        return .value(.{});
+    }
     while socket.head.count > 0 limit none {
         let .some(count) := socket.stream.send(socket.head)! else {
             return .value(.{});
@@ -1388,7 +1577,7 @@ const Socket.receive_pack := fn(socket: *mut Socket) {
 /// theirs.
 const Socket.messages_take := fn(socket: *mut Socket) {
     let mut turns := socket.hub.shared.options.messages_per_turn;
-    socket.has_more = true;
+    socket.more_set(true);
     while turns > 0 and socket.has_more limit none {
         turns -= 1;
         let received := socket.protocol.receive(socket.receive[socket.receive_start .. socket.receive_end]);
@@ -1402,8 +1591,8 @@ const Socket.messages_take := fn(socket: *mut Socket) {
                 context.live.add(socket.object, RECEIVED);
                 socket.message_take(message);
             }
-            case .some(.closed(_)) { socket.has_more = false; }
-            case .none { socket.has_more = received.consumed > 0 and socket.receive_end > 0; }
+            case .some(.closed(_)) { socket.more_set(false); }
+            case .none { socket.more_set(received.consumed > 0 and socket.receive_end > 0); }
         }
     }
 };
@@ -1429,6 +1618,7 @@ const Socket.message_take := fn(socket: *mut Socket, message: websocket.Message)
 const Hub.remove := fn(hub: Hub, socket: *mut Socket, code: websocket.CloseCode, reason: String) {
     let shared := hub.shared;
     socket.is_gone = true;
+    socket.more_set(false);
     if let .some(stream) := socket.resumed {
         stream.detach(socket, context.clock.elapsed());
     }
@@ -1451,28 +1641,35 @@ const Hub.remove := fn(hub: Hub, socket: *mut Socket, code: websocket.CloseCode,
         },
     );
     shared.sockets[socket.index] = .none;
+    shared.socket_places.give(socket.index);
+    shared.open_count -= 1;
     hub.held_set(socket.index, .none);
     shared.socket_shares.remove(socket.holder);
-    context.live.set(shared.object, HUB_SOCKETS, hub.count());
+    context.live.set(shared.object, HUB_SOCKETS, shared.open_count);
     if let .some(watcher) := shared.watcher {
         watcher.unwatch(socket.stream.socket);
     }
     socket.stream.close();
     context.live.close(socket.object);
     // The socket itself stands in its memory, so that is taken out first.
-    let mut memory := socket.memory;
-    memory.destroy();
+    shared.socket_arenas.give(socket.memory);
 };
 
 // Resumable streams.
 
 /// The messages a client may still ask for, the oldest first.
 const Replay := struct {
-    /// Room for `replay_bytes_max`.
+    /// Room for twice `bytes_max`: the oldest message leaves by `bytes_start` moving on, and what is kept moves back to
+    /// the start once, when the end is reached, not for each message that comes.
     bytes: Slice(*mut u8);
+    bytes_max: u64;
+    /// Where the oldest message begins, and how many bytes all that are kept make.
+    bytes_start: u64 = 0;
     used: u64 = 0;
-    /// Room for `replay_messages_max`.
+    /// Room for twice `messages_max`, laid out the same way.
     lengths: Slice(*mut u64);
+    messages_max: u64;
+    lengths_start: u64 = 0;
     count: u64 = 0;
     /// The number of the oldest that is kept.
     first: u64 = 1;
@@ -1480,19 +1677,36 @@ const Replay := struct {
     sent: u64 = 0;
 };
 
-/// Lets go of the `count` oldest at once, since a move for each would cost the square of what a client left waiting.
+/// The lengths of the messages that are kept, the oldest first.
+const Replay.lengths_kept := fn(replay: *Replay) -> Slice(*u64) {
+    return replay.lengths[replay.lengths_start .. replay.lengths_start + replay.count];
+};
+
+/// Lets go of the `count` oldest at once. Nothing moves: the start of what is kept does.
 const Replay.drop_first := fn(replay: *mut Replay, count: u64)
 requires count <= replay.count
 {
     let mut bytes: u64 = 0;
-    for length in replay.lengths[0 .. count] {
+    for length in replay.lengths[replay.lengths_start .. replay.lengths_start + count] {
         bytes += *length;
     }
-    memories.move(replay.lengths, count .. replay.count, 0);
-    memories.move(replay.bytes, bytes .. replay.used, 0);
+    replay.lengths_start += count;
+    replay.bytes_start += bytes;
     replay.count -= count;
     replay.used -= bytes;
     replay.first += count;
+    if replay.count == 0 {
+        replay.lengths_start = 0;
+        replay.bytes_start = 0;
+    }
+};
+
+/// Moves what is kept back to the start of both arrays, for when one of them has no room at its end.
+const Replay.pack := fn(replay: *mut Replay) {
+    memories.move(replay.lengths, replay.lengths_start .. replay.lengths_start + replay.count, 0);
+    memories.move(replay.bytes, replay.bytes_start .. replay.bytes_start + replay.used, 0);
+    replay.lengths_start = 0;
+    replay.bytes_start = 0;
 };
 
 /// Lets go all up to `number`, which the client has.
@@ -1506,11 +1720,11 @@ const Replay.trim := fn(replay: *mut Replay, number: u64) {
 /// client that missed it begins anew and does not miss it unseen.
 const Replay.append := fn(replay: *mut Replay, words: String) -> u64 {
     replay.sent += 1;
-    let fits := words.count <= replay.bytes.count;
-    let mut dropped: u64 = if replay.count == replay.lengths.count { 1 } else { 0 };
+    let fits := words.count <= replay.bytes_max;
+    let mut dropped: u64 = if replay.count == replay.messages_max { 1 } else { 0 };
     let mut left := replay.used;
-    for (index, length) in replay.lengths[0 .. replay.count] |> iter.enumerate() {
-        if index >= dropped and left + words.count <= replay.bytes.count {
+    for (index, length) in replay.lengths_kept() |> iter.enumerate() {
+        if index >= dropped and left + words.count <= replay.bytes_max {
             break;
         }
         left -= *length;
@@ -1521,9 +1735,15 @@ const Replay.append := fn(replay: *mut Replay, words: String) -> u64 {
         replay.first = replay.sent + 1;
         return replay.sent;
     }
-    replay.lengths[replay.count] = words.count;
+    let has_length_room := replay.lengths_start + replay.count < replay.lengths.count;
+    let has_byte_room := replay.bytes_start + replay.used + words.count <= replay.bytes.count;
+    if not (has_length_room and has_byte_room) {
+        replay.pack();
+    }
+    replay.lengths[replay.lengths_start + replay.count] = words.count;
     replay.count += 1;
-    memories.copy(replay.bytes[replay.used .. replay.used + words.count], words.bytes());
+    let end := replay.bytes_start + replay.used;
+    memories.copy(replay.bytes[end .. end + words.count], words.bytes());
     replay.used += words.count;
     return replay.sent;
 };
@@ -1570,11 +1790,11 @@ const Hub.stream_free := fn(hub: Hub, stream: *mut Stream) {
         socket.resumed = .none;
     }
     hub.shared.streams[stream.index] = .none;
+    hub.shared.stream_places.give(stream.index);
     hub.held_set(hub.shared.sockets.count + stream.index, .none);
     hub.shared.stream_shares.remove(stream.holder);
     context.live.subtract(hub.shared.object, HUB_STREAMS);
-    let mut memory := stream.memory;
-    memory.destroy();
+    hub.shared.stream_arenas.give(stream.memory);
 };
 
 /// The waiting stream that gives way for one more of `holder`, as `share.Reason` has it, or the oldest of `holder`
@@ -1620,12 +1840,7 @@ const Hub.stream_share_make := fn(hub: Hub, socket: *mut Socket) -> b8 {
 };
 
 const Hub.stream_place := fn(hub: Hub) -> ?u64 {
-    for (index, slot) in hub.shared.streams |> iter.enumerate() {
-        if *slot is .none {
-            return .some(index);
-        }
-    }
-    return .none;
+    return hub.shared.stream_places.next();
 };
 
 /// The client is told to come back, and finds the stream it asked for as it was.
@@ -1658,8 +1873,10 @@ const Hub.stream_create := fn(hub: Hub, socket: *mut Socket) -> Result(?*mut Str
     let mut drawn: u8[TOKEN_BYTES] = .{};
     secrets.entropy_fill(drawn[..])!;
     let options := &shared.options;
-    let capacity_bytes := options.replay_bytes_max + 131072;
-    let mut memory := arena.Arena.create(.{ name = "http websocket stream", capacity_bytes })!;
+    let capacity_bytes := options.replay_bytes_max * 2 + 131072;
+    let mut memory := if let .some(spare) := shared.stream_arenas.take() { spare } else {
+        arena.Arena.create(.{ name = "http websocket stream", capacity_bytes })!
+    };
     let made := stream_make(options, &mut memory, index, holder, socket, drawn[..]);
     secrets.wipe(drawn[..]);
     let stream := switch made {
@@ -1670,6 +1887,7 @@ const Hub.stream_create := fn(hub: Hub, socket: *mut Socket) -> Result(?*mut Str
         }
     };
     shared.streams[index] = .some(stream);
+    shared.stream_places.take();
     hub.held_set(shared.sockets.count + index, stream.session);
     shared.stream_shares.add(holder);
     context.live.add(shared.object, HUB_STREAMS);
@@ -1689,8 +1907,8 @@ const stream_make := fn(
     let route_kept := socket.route.copy(memory)!;
     let subject := socket.subject.copy(memory)!;
     let token := encoding.hex_encode(memory, drawn)!;
-    let bytes := memory.push_uninitialized(u8, options.replay_bytes_max)!;
-    let lengths := memory.push_slice(u64, options.replay_messages_max)!;
+    let bytes := memory.push_uninitialized(u8, options.replay_bytes_max * 2)!;
+    let lengths := memory.push_slice(u64, options.replay_messages_max * 2)!;
     let topics := Topics.create(memory, options.topics_per_socket_max)!;
     let stream := memory.push(Stream)!;
     *stream = .{
@@ -1704,7 +1922,7 @@ const stream_make := fn(
         token = .{ text = token },
         socket = .some(socket),
         topics,
-        replay = .{ bytes, lengths },
+        replay = .{ bytes, lengths, bytes_max = options.replay_bytes_max, messages_max = options.replay_messages_max },
     };
     return .value(stream);
 };
@@ -1857,8 +2075,8 @@ const Socket.stream_resume := fn(socket: *mut Socket, asked: String) {
 
 const Socket.catch_up := fn(socket: *mut Socket, stream: *mut Stream) {
     let mut is_sent := socket.protocol.send_text(f"r {stream.token.reveal()} {stream.received}") is .value(_);
-    let mut start: u64 = 0;
-    for (index, length) in stream.replay.lengths[0 .. stream.replay.count] |> iter.enumerate() {
+    let mut start := stream.replay.bytes_start;
+    for (index, length) in stream.replay.lengths_kept() |> iter.enumerate() {
         let .value(words) := text.from_utf8(stream.replay.bytes[start .. start + *length]) else {
             unreachable("a text was kept");
         };

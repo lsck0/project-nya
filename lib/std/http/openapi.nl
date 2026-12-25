@@ -7,7 +7,9 @@
 //! ```
 //!
 //! They answer at `/openapi.json` and `/docs` to anyone who asks. A program that wants them read by few leaves this router
-//! out and answers `document` or `page` from a route of its own, below whatever requirement it likes.
+//! out and answers a `const` of `document` or `page` from a route of its own, below whatever requirement it likes. Both
+//! are for compile time: they write into `meta.arena()`, which a call at run time never gives back, and they make the
+//! whole document anew at each call.
 scope openapi;
 
 const encoding := scope "std/encoding";
@@ -15,8 +17,8 @@ const hashes := scope "std/crypto/hash";
 const html := scope "std/html";
 const .{ css } := scope "std/html";
 const http := scope "std/http";
-const iter := scope "std/iter";
 const list := scope "std/list";
+const map := scope "std/map";
 const meta := scope "std/meta";
 const route := scope "std/http/route";
 const router := scope "std/http/router";
@@ -26,6 +28,9 @@ const static := scope "std/http/static";
 const text := scope "std/text";
 const url := scope "std/url";
 const validate := scope "std/validate";
+
+/// What every status from 400 on answers with.
+const PROBLEM := schema.of(http.Problem);
 
 /// The first version whose paths have `query`.
 const VERSION := "3.2.0";
@@ -78,9 +83,10 @@ pub const document := fn(described: router.Router, options: OpenApiOptions) -> S
 
     out.key("tags");
     out.open('[');
-    for name in router_names(described) {
+    let routers := groups_by(described, router_of);
+    for group in routers {
         out.open('{');
-        out.field_text("name", *name);
+        out.field_text("name", group.key);
         out.close('}');
     }
     out.close(']');
@@ -109,35 +115,79 @@ pub const document := fn(described: router.Router, options: OpenApiOptions) -> S
     return out.text.view();
 };
 
-/// The routers in the order their first route stands.
-const router_names := fn(described: router.Router) -> Slice(*String) {
-    let mut names := list.DynamicArray(String).create(meta.arena());
-    for entry in described.entries {
-        if not (names.items |> iter.any(fn[entry](known) *known == entry.router)) {
-            push(&mut names, entry.router);
-        }
-    }
-    return names.items;
+/// Some of the entries of a router: the same text, as the router's name or the path, stands for all of them.
+const Group := struct {
+    key: String;
+    /// The positions of the entries in the router, in the order they stand.
+    entries: Slice(*u64);
 };
 
-/// One object a path. The entries of one path stand side by side, and two of one form whose parts are called otherwise
-/// are two paths here.
-const paths_write := fn(out: *mut Json, described: router.Router) {
-    let mut written := list.DynamicArray(String).create(meta.arena());
-    out.open('{');
-    for entry in described.entries {
-        let path := entry.information.path;
-        if written.items |> iter.any(fn[path](known) *known == path) {
-            continue;
+const router_of := fn(entry: *router.Entry) -> String {
+    return entry.router;
+};
+
+const path_of := fn(entry: *router.Entry) -> String {
+    return entry.information.path;
+};
+
+/// The entries sorted into groups by `key_of`, in one pass over them: the groups in the order their first entry stands,
+/// and in each the entries in the order they stand. Two of one form whose parts are called otherwise are two paths.
+const groups_by := fn(described: router.Router, $key_of: fn(entry: *router.Entry) -> String) -> Slice(*Group) {
+    let entries := described.entries;
+    let mut numbers := map.Map(String, u64).create(meta.arena());
+    let mut keys := list.DynamicArray(String).create(meta.arena());
+    let mut sizes := list.DynamicArray(u64).create(meta.arena());
+    let mut group_numbers := list.DynamicArray(u64).create(meta.arena());
+    for entry in entries {
+        let key := key_of(entry);
+        let number := *numbers.get_or_put(key, keys.items.count);
+        if number == keys.items.count {
+            push(&mut keys, key);
+            push(&mut sizes, 0);
         }
-        push(&mut written, path);
-        out.key(path);
+        sizes.items[number] += 1;
+        push(&mut group_numbers, number);
+    }
+    // Each group's entries follow those of the groups before it, in the one array `order`.
+    let mut starts := list.DynamicArray(u64).create(meta.arena());
+    let mut total: u64 = 0;
+    for size in sizes.items {
+        push(&mut starts, total);
+        total += *size;
+    }
+    let mut order := zeros(entries.count);
+    let mut placed := zeros(keys.items.count);
+    for position in 0 .. entries.count {
+        let number := group_numbers.items[position];
+        order.items[starts.items[number] + placed.items[number]] = position;
+        placed.items[number] += 1;
+    }
+    let mut groups := list.DynamicArray(Group).create(meta.arena());
+    for number in 0 .. keys.items.count {
+        let start := starts.items[number];
+        push(&mut groups, .{ key = keys.items[number], entries = order.items[start .. start + sizes.items[number]] });
+    }
+    return groups.items;
+};
+
+const zeros := fn(count: u64) -> list.DynamicArray(u64) {
+    let mut values := list.DynamicArray(u64).create(meta.arena());
+    for _ in 0 .. count {
+        push(&mut values, 0);
+    }
+    return values;
+};
+
+/// One object a path. The entries of one path stand side by side.
+const paths_write := fn(out: *mut Json, described: router.Router) {
+    out.open('{');
+    for group in groups_by(described, path_of) {
+        out.key(group.key);
         out.open('{');
-        for other in described.entries {
-            if other.information.path == path {
-                out.key(f"{other.information.method}"[1..]);
-                operation_write(out, other);
-            }
+        for position in group.entries {
+            let entry := &described.entries[*position];
+            out.key(f"{entry.information.method}"[1..]);
+            operation_write(out, entry);
         }
         out.close('}');
     }
@@ -201,7 +251,7 @@ const operation_write := fn(out: *mut Json, entry: *router.Entry) {
         out.field_text("description", status.reason());
         if status.has_body() {
             if status.code() >= 400 {
-                content_write(out, schema.of(http.Problem), "application/json");
+                content_write(out, PROBLEM, "application/json");
             } else if let .some(response) := information.response {
                 content_write(out, response, "application/json");
             }
@@ -450,49 +500,59 @@ const lengths_write := fn(out: *mut Json, stated: validate.Field, unit: String) 
 /// Every type with a name that a route's body or answer holds, however deep, each once.
 const named_schemas := fn(described: router.Router) -> Slice(**schema.Schema) {
     let mut found := list.DynamicArray(*schema.Schema).create(meta.arena());
-    named_add(&mut found, schema.of(http.Problem));
+    let mut seen := map.Map(String, b8).create(meta.arena());
+    named_add(&mut found, &mut seen, PROBLEM);
     for entry in described.entries {
         if let .some(request) := entry.information.request {
-            named_add(&mut found, request);
+            named_add(&mut found, &mut seen, request);
         }
         if let .some(response) := entry.information.response {
-            named_add(&mut found, response);
+            named_add(&mut found, &mut seen, response);
         }
         for parameter in entry.information.query_parameters {
-            named_add(&mut found, parameter.schema);
+            named_add(&mut found, &mut seen, parameter.schema);
         }
         for parameter in entry.information.path_parameters {
-            named_add(&mut found, parameter.schema);
+            named_add(&mut found, &mut seen, parameter.schema);
         }
     }
     return found.items;
 };
 
-const named_add := fn(found: *mut (*schema.Schema)[], described: *schema.Schema)
+/// Whether `name` was in `seen` already. It is there from now on.
+const is_seen_already := fn(seen: *mut map.Map(String, b8), name: String) -> b8 {
+    let place := seen.get_or_put(name, false);
+    let was_seen := *place;
+    *place = true;
+    return was_seen;
+};
+
+/// Adds `described` and what it holds to `found`. `seen` has the symbols that were visited, so each type is once.
+const named_add := fn(found: *mut (*schema.Schema)[], seen: *mut map.Map(String, b8), described: *schema.Schema)
 limit depth schema.DEPTH_MAX + 1
 {
     let symbol := symbol_of(described);
-    if symbol != "" and found.items |> iter.any(fn[symbol](known) symbol_of(*known) == symbol) {
+    if symbol != "" and is_seen_already(seen, symbol) {
         return;
     }
     switch *described {
         case .record(record) {
             push(found, described);
             for property in record.properties {
-                named_add(found, property.schema);
+                named_add(found, seen, property.schema);
             }
         }
         case .alternative(alternative) {
             push(found, described);
             for variant in alternative.variants {
                 if let .some(inner) := variant.schema {
-                    named_add(found, inner);
+                    named_add(found, seen, inner);
                 }
             }
         }
-        case .list(items) { named_add(found, items.item); }
-        case .nullable(inner) { named_add(found, inner); }
-        case .dictionary(value) { named_add(found, value); }
+        case .list(items) { named_add(found, seen, items.item); }
+        case .nullable(inner) { named_add(found, seen, inner); }
+        case .dictionary(value) { named_add(found, seen, value); }
         // The type a reference names stands further out and was added there.
         case _ {}
     }
@@ -500,10 +560,10 @@ limit depth schema.DEPTH_MAX + 1
 
 const credentials_of := fn(described: router.Router) -> Slice(*route.Credential) {
     let mut found := list.DynamicArray(route.Credential).create(meta.arena());
+    let mut seen := map.Map(String, b8).create(meta.arena());
     for entry in described.entries {
         for credential in entry.information.credentials {
-            let name := credential_name(*credential);
-            if not (found.items |> iter.any(fn[name](known) credential_name(*known) == name)) {
+            if not is_seen_already(&mut seen, credential_name(*credential)) {
                 push(&mut found, *credential);
             }
         }
@@ -623,9 +683,9 @@ requires url.parse_target(options.document_path) is .value(_)
         unreachable("the path was parsed before the call");
     };
     let sections := html.each(
-        router_names(described),
-        fn[described](name: *String) -> html.Safe {
-            return section(described, *name);
+        groups_by(described, router_of),
+        fn[described](group: *Group) -> html.Safe {
+            return section(described, group);
         },
     );
     let whole := html"<!doctype html><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{options.title}</title><style>{STYLE}</style><h1>{options.title} {options.version}</h1><p>{options.description}</p><p>For a program: <a href=\"{document_target}\"><code>{options.document_path}</code></a></p>{sections}";
@@ -639,14 +699,14 @@ const kept := fn(source: String) -> String {
     };
 };
 
-const section := fn(described: router.Router, name: String) -> html.Safe {
+const section := fn(described: router.Router, group: *Group) -> html.Safe {
     let rows := html.each(
-        described.entries,
-        fn[name](entry: *router.Entry) -> html.Safe {
-            return if entry.router == name { row(&entry.information) } else { html"" };
+        group.entries,
+        fn[described](position: *u64) -> html.Safe {
+            return row(&described.entries[*position].information);
         },
     );
-    return html"<h2>{name}</h2><table><tr><th>route<th>who may<th>answers<th>what it does</tr>{rows}</table>";
+    return html"<h2>{group.key}</h2><table><tr><th>route<th>who may<th>answers<th>what it does</tr>{rows}</table>";
 };
 
 const row := fn(information: *route.Information) -> html.Safe {

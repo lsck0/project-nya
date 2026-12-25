@@ -249,6 +249,13 @@ const Kept := struct {
     key: Digest = .{ bytes = .{} };
     content: Digest = .{ bytes = .{} };
     since: time.Instant = time.EPOCH;
+    /// The next place of the same holder, newest first.
+    holder_next: ?u64 = .none;
+    /// The answered places in the order they were kept: the one kept just before this, and the one just after.
+    older: ?u64 = .none;
+    newer: ?u64 = .none;
+    /// The next free place.
+    free_next: ?u64 = .none;
     status: http.Status = .ok;
     media_type: ?http.MediaType = .none;
     is_whole: b8 = true;
@@ -258,19 +265,212 @@ const Kept := struct {
     body_count: u64 = 0;
 };
 
+/// Maps a hash code to a place of the table, by open addressing over twice as many slots as places, so a search ends soon.
+/// The table's lock guards it.
+const Index := struct {
+    /// The place that stands in a slot, `.none` where it is free.
+    slots: Slice(*mut ?u64);
+};
+
+/// The place stored under `code` that `is_match` accepts.
+const Index.find := fn(index: *Index, code: u64, $is_match: fn(place: u64) -> b8) -> ?u64 {
+    let count := index.slots.count;
+    let mut slot := code % count;
+    while let .some(place) := index.slots[slot] limit iterations count {
+        if is_match(place) {
+            return .some(place);
+        }
+        slot = (slot + 1) % count;
+    }
+    return .none;
+};
+
+/// The slot where exactly `place` stands.
+const Index.slot_find := fn(index: *Index, code: u64, place: u64) -> ?u64 {
+    let count := index.slots.count;
+    let mut slot := code % count;
+    while let .some(stored) := index.slots[slot] limit iterations count {
+        if stored == place {
+            return .some(slot);
+        }
+        slot = (slot + 1) % count;
+    }
+    return .none;
+};
+
+const Index.insert := fn(index: *mut Index, code: u64, place: u64) {
+    let count := index.slots.count;
+    let mut slot := code % count;
+    while index.slots[slot] is .some(_) limit iterations count {
+        slot = (slot + 1) % count;
+    }
+    index.slots[slot] = .some(place);
+};
+
+/// Puts `after` where `before` stood, which has the same hash.
+const Index.replace := fn(index: *mut Index, code: u64, before: u64, after: u64) {
+    let .some(slot) := index.slot_find(code, before) else {
+        return;
+    };
+    index.slots[slot] = .some(after);
+};
+
+/// Takes `place` out. `code_of` tells the code of any other place stored, so that those behind it move up and a search
+/// still finds them without a gap.
+const Index.remove := fn(index: *mut Index, code: u64, place: u64, $code_of: fn(place: u64) -> u64) {
+    let count := index.slots.count;
+    let .some(first) := index.slot_find(code, place) else {
+        return;
+    };
+    let mut hole := first;
+    index.slots[hole] = .none;
+    let mut next := (hole + 1) % count;
+    while let .some(moved) := index.slots[next] limit iterations count {
+        let home := code_of(moved) % count;
+        let distance_now := (next + count - home) % count;
+        let distance_hole := (next + count - hole) % count;
+        if distance_now >= distance_hole {
+            index.slots[hole] = index.slots[next];
+            index.slots[next] = .none;
+            hole = next;
+        }
+        next = (next + 1) % count;
+    }
+};
+
+/// The places of one table, found by key, by holder, by age and by being free, none of them by a scan of all.
 const Table := struct {
     places: Slice(*mut Kept);
     shares: share.Shares;
+    /// Key to place.
+    keys: Index;
+    /// Holder to the newest of its places, the others following by `Kept.holder_next`.
+    holders: Index;
     held: u64 = 0;
+    /// The free places, one after the other by `Kept.free_next`.
+    free_first: ?u64 = .none;
+    /// The answered places by the time they were kept: the oldest expires first.
+    answered_oldest: ?u64 = .none;
+    answered_newest: ?u64 = .none;
     eviction_notice: share.Notice = .{};
+};
+
+/// The first eight bytes of a digest, which are as good a hash as all of them.
+const key_hash := fn(key: *Digest) -> u64 {
+    let mut word: u64 = 0;
+    memories.copy(meta.bytes_mut(&mut word), key.bytes[0 .. 8]);
+    return word;
+};
+
+const Table.place_find := fn(table: *Table, key: *Digest) -> ?u64 {
+    let places := table.places;
+    return table.keys.find(key_hash(key), fn[places, key](place) places[place].key == *key);
+};
+
+const Table.holder_find := fn(table: *Table, holder: u64) -> ?u64 {
+    let places := table.places;
+    return table.holders.find(holder, fn[places, holder](place) places[place].holder == holder);
+};
+
+/// Makes a place found by its key and by its holder.
+const Table.place_link := fn(table: *mut Table, index: u64) {
+    let kept := &mut table.places[index];
+    table.keys.insert(key_hash(&kept.key), index);
+    let head := table.holder_find(kept.holder);
+    kept.holder_next = head;
+    let .some(before) := head else {
+        table.holders.insert(kept.holder, index);
+        return;
+    };
+    table.holders.replace(kept.holder, before, index);
+};
+
+const Table.place_unlink := fn(table: *mut Table, index: u64) {
+    let places := table.places;
+    let kept := &places[index];
+    table.keys.remove(key_hash(&kept.key), index, fn[places](place) key_hash(&places[place].key));
+    let .some(head) := table.holder_find(kept.holder) else {
+        return;
+    };
+    if head == index {
+        let .some(following) := kept.holder_next else {
+            table.holders.remove(kept.holder, index, fn[places](place) places[place].holder);
+            return;
+        };
+        table.holders.replace(kept.holder, index, following);
+        return;
+    }
+    let mut before := head;
+    while let .some(following) := places[before].holder_next limit iterations places.count {
+        if following == index {
+            places[before].holder_next = kept.holder_next;
+            return;
+        }
+        before = following;
+    }
+};
+
+const Table.answered_append := fn(table: *mut Table, index: u64) {
+    let kept := &mut table.places[index];
+    kept.older = table.answered_newest;
+    kept.newer = .none;
+    if let .some(newest) := table.answered_newest {
+        table.places[newest].newer = .some(index);
+    } else {
+        table.answered_oldest = .some(index);
+    }
+    table.answered_newest = .some(index);
+};
+
+const Table.answered_unlink := fn(table: *mut Table, index: u64) {
+    let kept := &mut table.places[index];
+    if let .some(older) := kept.older {
+        table.places[older].newer = kept.newer;
+    } else {
+        table.answered_oldest = kept.newer;
+    }
+    if let .some(newer) := kept.newer {
+        table.places[newer].older = kept.older;
+    } else {
+        table.answered_newest = kept.older;
+    }
+    kept.older = .none;
+    kept.newer = .none;
+};
+
+const Table.free_take := fn(table: *mut Table) -> ?u64 {
+    let .some(index) := table.free_first else {
+        return .none;
+    };
+    table.free_first = table.places[index].free_next;
+    return .some(index);
+};
+
+/// Lets go of the answers kept for `keep`. What still runs stays however long it takes, or a retry would run beside it.
+const Table.answers_expire := fn(table: *mut Table, now: time.Instant, keep: time.Duration) {
+    while let .some(index) := table.answered_oldest limit iterations table.places.count {
+        if now - table.places[index].since < keep {
+            return;
+        }
+        table.release(index);
+    }
 };
 
 const Table.release := fn(table: *mut Table, index: u64) {
     let kept := &mut table.places[index];
+    if kept.state == .empty {
+        return;
+    }
+    if kept.state == .answered {
+        table.answered_unlink(index);
+    }
+    table.place_unlink(index);
     table.shares.remove(kept.holder);
     table.held -= 1;
     kept.state = .empty;
     kept.generation += 1;
+    kept.free_next = table.free_first;
+    table.free_first = .some(index);
 };
 
 /// What is kept of an answer. No other header is, and no cookie above all: the first answer set it, and who sends the key
@@ -371,11 +571,15 @@ requires options.keys_max > 0 and options.keys_per_caller > 0 and options.body_b
         places[index] = .{
             body = bodies[index * options.body_bytes_max .. (index + 1) * options.body_bytes_max],
             location = locations[index * LOCATION_BYTES_MAX .. (index + 1) * LOCATION_BYTES_MAX],
+            free_next = if index + 1 < places.count { .some(index + 1) } else { .none },
         };
     }
     let shares := share.Shares.create(memory, options.keys_max, site)!;
+    let keys: Index = .{ slots = memory.push_slice(?u64, options.keys_max * 2, site)! };
+    let holders: Index = .{ slots = memory.push_slice(?u64, options.keys_max * 2, site)! };
     let shared := memory.push(Shared, site)!;
-    let table := thread.Mutex.create(Table, .{ places, shares }, .{ name = "http once store" }, site)!;
+    let first: Table = .{ places, shares, keys, holders, free_first = .some(0) };
+    let table := thread.Mutex.create(Table, first, .{ name = "http once store" }, site)!;
     *shared = .{ options, table };
     let object := context.live.open(&STORE, options.name, site);
     context.live.capacity_set(object, KEYS, options.keys_max);
@@ -439,6 +643,47 @@ const Store.claim := fn(store: Store, request: *Fingerprint, asked: *Asked, now:
     return claimed;
 };
 
+/// What the oldest place of a holder is, and which of its answers goes first.
+const Own := struct {
+    oldest: time.Instant;
+    answered: ?u64;
+};
+
+const Table.own_find := fn(table: *Table, holder: u64, now: time.Instant) -> Own {
+    let places := table.places;
+    let mut own: Own = .{ oldest = now, answered = .none };
+    let mut cursor := table.holder_find(holder);
+    while let .some(index) := cursor limit iterations places.count {
+        let kept := &places[index];
+        if kept.since < own.oldest {
+            own.oldest = kept.since;
+        }
+        let is_older := own.answered.map(fn[places, kept](known) kept.since < places[known].since).or(true);
+        if kept.state == .answered and is_older {
+            own.answered = .some(index);
+        }
+        cursor = kept.holder_next;
+    }
+    return own;
+};
+
+/// When to come back to a table where every place is a request that still runs or an answer that has to stay.
+const Table.full_wait := fn(table: *Table, now: time.Instant, keep: time.Duration) -> time.Duration {
+    let mut oldest := now;
+    let mut is_any_running := false;
+    for index in 0 .. table.places.count {
+        let kept := &table.places[index];
+        if kept.state == .empty {
+            continue;
+        }
+        is_any_running = is_any_running or kept.state == .running;
+        if kept.since < oldest {
+            oldest = kept.since;
+        }
+    }
+    return if is_any_running { time.seconds(1) } else { oldest + keep - now };
+};
+
 const Table.claim := fn(
     table: *mut Table,
     request: *Fingerprint,
@@ -447,63 +692,38 @@ const Table.claim := fn(
     now: time.Instant,
     evicted: *mut ?Evicted,
 ) -> Claimed {
-    let holder := table.shares.holder_of(request.caller.bytes[..]);
-    let mut free: ?u64 = .none;
-    let mut own_oldest := now;
-    let mut own_answered: ?u64 = .none;
-    let mut oldest := now;
-    let mut is_any_running := false;
-    for index in 0 .. table.places.count {
+    table.answers_expire(now, options.keep);
+    if let .some(index) := table.place_find(&request.key) {
         let kept := &table.places[index];
-        // What still runs stays however long it takes, or a retry would run beside it.
-        if kept.state == .answered and now - kept.since >= options.keep {
-            table.release(index);
+        if kept.state == .running {
+            return .running;
         }
-        if kept.state == .empty {
-            free = .some(free.or(index));
-            continue;
+        if kept.content != request.content {
+            return .other_request;
         }
-        if kept.key == request.key {
-            if kept.state == .running {
-                return .running;
-            }
-            if kept.content != request.content {
-                return .other_request;
-            }
-            return .answered(.{ index, generation = kept.generation });
-        }
-        is_any_running = is_any_running or kept.state == .running;
-        if kept.since < oldest {
-            oldest = kept.since;
-        }
-        if kept.holder == holder {
-            if kept.since < own_oldest {
-                own_oldest = kept.since;
-            }
-            let is_older := own_answered.map(fn[table, kept](known) kept.since < table.places[known].since).or(true);
-            if kept.state == .answered and is_older {
-                own_answered = .some(index);
-            }
-        }
+        return .answered(.{ index, generation = kept.generation });
     }
 
+    let holder := table.shares.holder_of(request.caller.bytes[..]);
     if table.shares.count(holder) >= options.keys_per_caller {
+        let own := table.own_find(holder, now);
         // The durable store answers for a key that is let go here, so only what still runs holds a place.
-        let .some(index) := own_answered else {
-            return .caller_full(own_oldest + options.keep - now);
+        let .some(index) := own.answered else {
+            return .caller_full(own.oldest + options.keep - now);
         };
         if options.durable is .none {
-            return .caller_full(own_oldest + options.keep - now);
+            return .caller_full(own.oldest + options.keep - now);
         }
         table.release(index);
-        free = .some(index);
     }
+    let mut free := table.free_take();
     if free is .none {
-        free = table.shares.given_up(
-            table.places.count,
+        let places := table.places;
+        let given_up := table.shares.given_up(
+            places.count,
             holder,
-            fn[table, options](index) {
-                let kept := &table.places[index];
+            fn[places, options](index) {
+                let kept := &places[index];
                 let has_to_stay := kept.asked.is_required and options.durable is .none;
                 return if kept.state == .answered and not has_to_stay {
                     .some(share.Held.{ holder = kept.holder, since = (kept.since - time.EPOCH).nanoseconds() })
@@ -512,14 +732,14 @@ const Table.claim := fn(
                 };
             },
         );
-        if let .some(index) := free {
-            *evicted = .some(.{ asked = table.places[index].asked, unsaid = table.eviction_notice.take() });
+        if let .some(index) := given_up {
+            *evicted = .some(.{ asked = places[index].asked, unsaid = table.eviction_notice.take() });
             table.release(index);
+            free = table.free_take();
         }
     }
     let .some(index) := free else {
-        // Every place is a request that still runs or an answer that has to stay.
-        return .full(if is_any_running { time.seconds(1) } else { oldest + options.keep - now });
+        return .full(table.full_wait(now, options.keep));
     };
     let kept := &mut table.places[index];
     kept.state = .running;
@@ -528,6 +748,7 @@ const Table.claim := fn(
     kept.key = request.key;
     kept.content = request.content;
     kept.since = now;
+    table.place_link(index);
     table.shares.add(holder);
     table.held += 1;
     return .fresh(.{ index, generation = kept.generation });
@@ -727,8 +948,12 @@ const Store.keep := fn(store: Store, claim: *Claim, answer: Answer, now: time.In
             if kept.generation != claim.generation {
                 return;
             }
+            if kept.state == .answered {
+                table.answered_unlink(claim.place);
+            }
             kept.state = .answered;
             kept.since = now;
+            table.answered_append(claim.place);
             kept.status = answer.status;
             kept.media_type = answer.media_type;
             // A durable store may hold more than this one was made for.

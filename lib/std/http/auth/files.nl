@@ -102,26 +102,36 @@ pub const Files.put := fn(
     }
     let account := people.key_of(owner);
     let safe := name_safe(name, memory)!;
+    let size := bytes.count;
+    // The bytes go in inside the transaction, under the writer lock: a `sweep` or the `forget` of another account that
+    // shares the bytes cannot take them before the row names them.
     return opened.connection.transaction(
-        fn[opened, account, safe, bytes]() -> Result(Kept, error.Error) {
-            let counted := opened.store.first(
-                context.temporary,
-                sql"select coalesce(sum(size), 0) as size from account_files where account = {account}",
-            )!;
-            let own := orm.where(StoredFile, .account, .equal, account);
-            if opened.store.account_files.count(own)! >= account_files_max {
-                return .value(.full);
-            }
-            let used := if let .some(row) := counted { convert.exact(u64, row.size) } else { 0 };
-            if used + bytes.count > account_bytes_max {
+        fn[opened, owner, account, safe, bytes, size]() -> Result(Kept, error.Error) {
+            if not opened.has_room(owner, size)! {
                 return .value(.full);
             }
             let blob := opened.bytes.put(bytes)!;
-            let mut row := StoredFile.{ id = .{}, account, blob = f"{blob}", name = safe, size = bytes.count };
+            let mut row := StoredFile.{ id = .{}, account, blob = f"{blob}", name = safe, size };
             opened.store.account_files.insert(&mut row)!;
             return .value(.file(row));
         },
     )!;
+};
+
+/// Whether the account may take `size` more bytes and one more file: one query for both counts.
+const Files.has_room := fn(opened: *Files, owner: callers.AccountId, size: u64) -> Result(b8, error.Error) {
+    let account := people.key_of(owner);
+    let counted := opened.store.first(
+        context.temporary,
+        sql"select count(*) as files, coalesce(sum(size), 0) as size from account_files where account = {account}",
+    )!;
+    let .some(row) := counted else {
+        return .value(true);
+    };
+    if convert.exact(u64, row.files) >= account_files_max {
+        return .value(false);
+    }
+    return .value(convert.exact(u64, row.size) + size <= account_bytes_max);
 };
 
 /// `.none` for a file of another account as for one that is not there.
@@ -170,19 +180,20 @@ const Files.row_delete := fn(opened: *Files, row: *StoredFile) -> Result(void, e
     }
 };
 
-/// Deletes every file of an account that is about to go, `Options.is_deleting` of `std/accounts`, in its transaction.
+/// Deletes every file of an account that is about to go, `Options.is_deleting` of `std/accounts`, in its transaction: one
+/// query for the bytes only this account names, one delete of the rows, and one delete for each of those bytes.
 pub const Files.forget := fn(opened: *Files, owner: callers.AccountId) -> Result(void, error.Error) {
-    let own := orm.where(StoredFile, .account, .equal, people.key_of(owner)).order_by(.id).take(LISTED_MAX);
+    let account := people.key_of(owner);
     opened.connection.transaction(
-        fn[opened, own]() -> Result(void, error.Error) {
-            loop limit none {
-                let rows := opened.store.account_files.select(context.temporary, own)!;
-                if rows.count == 0 {
-                    return;
-                }
-                for row in rows {
-                    opened.row_delete(row)!;
-                }
+        fn[opened, account]() -> Result(void, error.Error) {
+            // Before the rows go, which tell what another account names too.
+            let own_bytes := opened.store.all(
+                context.temporary,
+                sql"select distinct a.blob as blob from account_files a where a.account = {account} and not exists (select 1 from account_files b where b.blob = a.blob and b.account <> {account})",
+            )!;
+            _ = opened.store.account_files.delete_where(orm.where(StoredFile, .account, .equal, account))!;
+            for row in own_bytes {
+                _ = opened.bytes.delete(db.BlobId.parse(row.blob)!)!;
             }
         },
     )!;
@@ -315,15 +326,32 @@ const file_get := fn(exchange: *mut Exchange, caller: auth.Caller, id: s64) -> R
     let .some(row) := opened.find(answers.account_of(&caller)!, orm.Id(StoredFile).(id), exchange.memory)! else {
         return exchange.problem(.not_found, MISSING);
     };
+    let etag := arena.print(exchange.memory, f"\"{row.blob}\"")!;
+    // Decided from the size the row holds, so a range past the end reads no byte of the file.
+    let asked := exchange.request.range(row.size, etag);
+    if asked is .unsatisfiable {
+        return exchange.range_refuse(row.size);
+    }
     let response := &mut exchange.response;
     response.header_set("Cache-Control", "private, no-store")!;
     response.header_set("X-Content-Type-Options", "nosniff")!;
     // The name holds no quote and no control character, `name_safe`.
     let offered := arena.print(exchange.memory, f"attachment; filename=\"{row.name}\"")!;
     response.header_set("Content-Disposition", offered)!;
-    let bytes := opened.bytes.get(exchange.memory, db.BlobId.parse(row.blob)!)!;
+    let blob_id := db.BlobId.parse(row.blob)!;
     // The type its sender claimed was not kept: a browser only saves it, and trusts nobody's word.
-    return exchange.ranged(bytes, .bytes, arena.print(exchange.memory, f"\"{row.blob}\"")!);
+    switch asked {
+        case .partial(range) {
+            // Only the bytes of the range leave the database.
+            let window := opened.bytes.read(exchange.memory, blob_id, range.offset, range.size)!;
+            return exchange.partial(window, range, row.size, .bytes);
+        }
+        case .whole {
+            let bytes := opened.bytes.get(exchange.memory, blob_id)!;
+            return exchange.ranged(bytes, .bytes, etag);
+        }
+        case .unsatisfiable { unreachable("the range was decided above") }
+    }
 };
 
 #http.Route.{ method = .delete, path = "/api/files/{id}", statuses = .{ .no_content, .not_found } }

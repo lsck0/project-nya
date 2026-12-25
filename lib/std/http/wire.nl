@@ -7,6 +7,7 @@ const error := scope "std/error";
 const headers := scope "std/http/headers";
 const io := scope "std/io";
 const math := scope "std/math";
+const memories := scope "std/memory";
 const message := scope "std/http/message";
 const text := scope "std/text";
 
@@ -348,9 +349,7 @@ pub const Chunks.join := fn(
         let digits_end := text.find(line, ";".bytes()).or(line.count);
         let size := digits_parse(message.ascii(line[..digits_end]), 16, chunks.body_bytes).or(0);
         let data := bytes[line_end + LINE_END.count .. line_end + LINE_END.count + size];
-        for index in 0 .. size {
-            body[written + index] = data[index];
-        }
+        memories.copy(body[written .. written + size], data);
         written += size;
         from = line_end + 2 * LINE_END.count + size;
     }

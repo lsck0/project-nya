@@ -405,7 +405,7 @@ const tries_run := fn(
         context.live.state_set(object, SENDING);
         context.live.add(object, TRIES, 1);
         tried += 1;
-        let answer := hops_follow(call, first, object, memory);
+        let mut answer := hops_follow(call, first, object, memory);
 
         if let .some(breaker) := call.breaker {
             // A 4xx is the word of a service that is up.
@@ -417,14 +417,16 @@ const tries_run := fn(
             limiter_teach(limiter, key, found, told);
         }
         if tried > call.retries or not is_worth_retrying(call, &answer) {
-            return switch answer {
-                case .value(found) {
-                    let mut finished := found;
-                    finished.tries = tried;
-                    .value(finished)
+            switch &mut answer {
+                case .value(found) { found.tries = tried; }
+                case .error(failure) {
+                    // A refusal may name bytes of the answer, so those stay. No other failure holds any.
+                    if not (*failure is .malformed(_)) {
+                        memory.scope_end(mark);
+                    }
                 }
-                case .error(failure) { .error(failure) }
-            };
+            }
+            return answer;
         }
 
         // The limiter waits as long as a 429 said, so only without one is it waited here.
@@ -531,9 +533,11 @@ const hops_follow := fn(
     memory: *mut arena.Arena,
 ) -> Result(Answer, CallError) {
     let started := context.clock.elapsed();
-    let mut hop := *first;
+    // The first request is read where it stands. A redirect makes the one copy that it changes.
+    let mut redirected: ?Hop = .none;
     let mut redirects: u32 = 0;
     loop limit iterations u64.(call.redirects_max) + 1 {
+        let hop := if let .some(moved) := &redirected { moved } else { first };
         // The timeout is for the way as a whole, or each redirect would begin it anew.
         let rest := call.timeout - (context.clock.elapsed() - started);
         if rest <= time.Duration.{} {
@@ -584,7 +588,12 @@ const hops_follow := fn(
         }
         redirects += 1;
         context.live.add(object, REDIRECTS, 1);
-        redirect_take(&mut hop, reply.status, reference, memory)!;
+        if redirected is .none {
+            redirected = .some(*first);
+        }
+        if let .some(moved) := &mut redirected {
+            redirect_take(moved, reply.status, reference, memory)!;
+        }
     }
     unreachable("the last hop returns");
 };
@@ -629,7 +638,7 @@ const redirect_take := fn(
             log.warn("http redirect refused", .{ from, to, reason = "it takes the body to another origin" });
             return .error(.redirect_refused);
         }
-        let removed := secrets_remove(&mut hop.headers);
+        let removed := hop.headers.remove_secrets();
         log.debug("http redirect left its origin", .{ from, to, credentials_removed = removed });
     }
     hop.target = target;
@@ -637,20 +646,6 @@ const redirect_take := fn(
 };
 
 const BODY_HEADERS: String[4] = .{ "content-type", "content-encoding", "content-language", "content-location" };
-
-/// Takes out every header held as a secret, by its name or by the caller's word, and says how many.
-const secrets_remove := fn(held: *mut headers.Headers) -> u64 {
-    let mut open: headers.Headers = .{};
-    for header in *held {
-        if header.value is .open(_) {
-            // It came out of as many.
-            _ = open.push(*header);
-        }
-    }
-    let removed := held.count() - open.count();
-    *held = open;
-    return removed;
-};
 
 // Answers.
 

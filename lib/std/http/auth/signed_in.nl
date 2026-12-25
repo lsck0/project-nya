@@ -1,6 +1,7 @@
 //! The requirement that a route is called by someone known, and the credentials a request carries.
 scope signed_in;
 
+const arena := scope "std/arena";
 const callers := scope "std/accounts/caller";
 const credentials := scope "std/accounts/credential";
 const error := scope "std/error";
@@ -239,13 +240,19 @@ pub const credential_of := fn(request: *http.Request) -> Credential {
     };
 };
 
-/// A verifier of tokens alone: no account, no table. `secrets` outlives the server.
-pub const token_verifier := fn(secrets: *seal.Secrets) -> Verifier {
-    return .{ state = meta.any(secrets), check = token_check };
+/// A verifier of tokens alone: no account, no table. `secrets` and `memory` outlive the server: the signer that checks
+/// every token, with the headers of both secrets made once, stands in `memory`.
+pub const token_verifier := fn(
+    secrets: *seal.Secrets,
+    memory: *mut arena.Arena,
+) -> Result(Verifier, arena.OutOfMemory) {
+    let signer := memory.push(token.Signer)!;
+    *signer = token.Signer.create(secrets, memory)!;
+    return .{ state = meta.any(signer), check = token_check };
 };
 
 const token_check := fn(state: meta.Any, exchange: *mut http.Exchange) -> Result(Verdict, error.Error) {
-    let .some(secrets) := meta.cast(seal.Secrets, state) else {
+    let .some(signer) := meta.cast(token.Signer, state) else {
         unreachable("`token_verifier` sets the state");
     };
     let sent := switch credential_of(exchange.request) {
@@ -257,7 +264,7 @@ const token_check := fn(state: meta.Any, exchange: *mut http.Exchange) -> Result
             return .value(.refused("the credential is malformed"));
         }
     };
-    return switch token.caller(secrets, sent.reveal(), exchange.now, exchange.memory) {
+    return switch signer.caller(sent.reveal(), exchange.now, exchange.memory) {
         case .value(known) { .value(.caller(known)) }
         case .error(.expired) { .value(.refused("the token expired")) }
         case .error(.not_yet_valid) { .value(.refused("the token is not valid yet")) }

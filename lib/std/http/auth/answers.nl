@@ -196,12 +196,12 @@ pub const settle := fn(
         http.path_is_local(step.landing) and not text.contains(step.landing, "#");
     let path := if is_usable { step.landing } else { step.otherwise };
     let first := if text.contains(path, "?") { "&" } else { "?" };
-    let mut names := "";
+    let mut names := text.Buffer.create(exchange.memory);
     for (index, field) in exchange.fields |> iter.enumerate() {
-        let before := if index == 0 { "&fields=" } else { "," };
-        names = arena.print(exchange.memory, f"{names}{before}{field.field}")!;
+        names.write(if index == 0 { "&fields=" } else { "," })!;
+        names.write(field.field)!;
     }
-    let target := f"{path}{first}account={step.name}&status={status.code()}{names}";
+    let target := f"{path}{first}account={step.name}&status={status.code()}{names.view()}";
     return exchange.redirect(arena.print(exchange.memory, target)!);
 };
 

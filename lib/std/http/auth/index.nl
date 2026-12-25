@@ -16,7 +16,7 @@
 //!
 //! A `Caller` is made by a check and by nothing else, so a handler that takes one cannot be reached without it.
 //!
-//! This much needs no account and no table: `context.auth.verifier = .some(auth.token_verifier(&secrets))` knows
+//! This much needs no account and no table: `context.auth.verifier = .some(auth.token_verifier(&secrets, memory)!)` knows
 //! callers by a signed token alone. Accounts are `std/accounts`, and these scopes put them on routes, each by itself:
 //! `std/http/auth/routes`, `passkeys`, `mail_routes`, `provider_routes`, `admin_routes` and `files`. A signed statement
 //! of what a site serves is `std/http/auth/attestation`. What their tests have to show is listed at `std/accounts`.

@@ -129,17 +129,17 @@ pub const Needs.meet := fn(
         // Everywhere.
         places.push(.none)!;
     }
-
+    let required := needs.all();
     let mut held := rules.Set.all;
     let mut why: ?rules.Explanation = .none;
     let memory := exchange.memory;
     let resources := places[..];
     let answered := @trace("permission.ask") {
         asked.ask(
-            fn[needs, subject, resources, memory, mut held, mut why](permissions) {
+            fn[needs, required, subject, resources, memory, mut held, mut why](permissions) {
                 for place in resources {
                     held = held & permissions.resolve(subject, *place);
-                    if why is .none and not needs.is_met(held) {
+                    if why is .none and not needs.is_met(required, held) {
                         // Under one lock with the answer, so it explains this one and no later one.
                         why = switch permissions.explain(subject, *place, memory) {
                             case .value(explained) { .some(explained) }
@@ -158,8 +158,8 @@ pub const Needs.meet := fn(
         return .error(failure);
     }
 
-    if not needs.is_met(held) {
-        let missing := needs.all().without(held);
+    let missing := required.without(held);
+    if not needs.is_met(required, held) {
         let reason := if let .some(explained) := &why {
             f"{subject} lacks {missing}: {explained}"
         } else {
@@ -169,7 +169,7 @@ pub const Needs.meet := fn(
     }
     let first := resources[0];
     log.count("http.permission.granted", 1);
-    return .value(.given(.{ subject, resource = first, held, is_own_only = not needs.all().without(held).is_empty() }));
+    return .value(.given(.{ subject, resource = first, held, is_own_only = not missing.is_empty() }));
 };
 
 /// Leaves the answer as it is.
@@ -195,8 +195,8 @@ const Needs.all := fn(needs: *Needs) -> rules.Set {
     return rules.Set.of(needs.also) | rules.Set.of(slice_of(&needs.permission));
 };
 
-const Needs.is_met := fn(needs: *Needs, held: rules.Set) -> b8 {
-    if needs.all().without(held).is_empty() {
+const Needs.is_met := fn(needs: *Needs, required: rules.Set, held: rules.Set) -> b8 {
+    if required.without(held).is_empty() {
         return true;
     }
     return if let .some(own) := needs.or_own {

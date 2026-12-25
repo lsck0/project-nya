@@ -340,6 +340,8 @@ pub const Information := struct {
     response: ?*schema.Schema;
     /// The route's own policy, or its router's. `.none` lets no other site read an answer.
     cross_origin: ?cross_origin.CrossOrigin;
+    /// The lists of that policy as its headers write them, joined once here.
+    cross_origin_text: cross_origin.CrossOriginText;
     span: meta.Span;
 };
 
@@ -414,6 +416,7 @@ pub const describe := fn(entry: *meta.Tagged(Route), policy: ?cross_origin.Cross
         body_bytes_max = route.body_bytes_max,
         response = schema_or_none(route.response),
         cross_origin = own_policy,
+        cross_origin_text = if let .some(stated) := &own_policy { stated.text() } else { .{} },
         span = entry.target.span,
     };
 };
@@ -439,6 +442,7 @@ pub const information_of := fn(path: String, statuses: Slice(*http.Status), docu
         body_bytes_max = .none,
         response = .none,
         cross_origin = .none,
+        cross_origin_text = .{},
         span = meta.type_span(Information),
     };
 };
@@ -573,21 +577,45 @@ pub const Information.matches := fn(information: *Information, path: String, par
         let .some(word) := words.next() else {
             return false;
         };
-        switch *segment {
-            case .fixed(expected) {
-                if word != expected {
-                    return false;
-                }
-            }
-            case .part(part) {
-                if word == "" {
-                    return false;
-                }
-                parts[part.index] = word;
-            }
+        if not segment_meets(segment, word, parts) {
+            return false;
         }
     }
     return words.next() is .none;
+};
+
+/// `matches` for a path that was split once, which is how the router asks it of every route in turn: a route with
+/// another number of segments is passed over at once.
+pub const Information.matches_words := fn(
+    information: *Information,
+    words: Slice(*String),
+    parts: *mut String[PARTS_MAX],
+) -> b8 {
+    if information.segments.count != words.count {
+        return false;
+    }
+    for index in 0 .. words.count {
+        if not segment_meets(&information.segments[index], words[index], parts) {
+            return false;
+        }
+    }
+    return true;
+};
+
+/// Whether `word` is what the segment takes, a part's value written to `parts`.
+const segment_meets := fn(segment: *Segment, word: String, parts: *mut String[PARTS_MAX]) -> b8 {
+    switch *segment {
+        case .fixed(expected) {
+            return word == expected;
+        }
+        case .part(part) {
+            if word == "" {
+                return false;
+            }
+            parts[part.index] = word;
+            return true;
+        }
+    }
 };
 
 /// Whether two patterns answer the very same paths: the same form, whatever their parts are called.
@@ -708,7 +736,8 @@ requires index == meta.tags(target).count
         if let .some(kept) := &routing.instead {
             routing.is_handled = true;
             // With the cookies the requirements set, a renewed session's above all.
-            let cookies := exchange.response.headers.only("set-cookie");
+            let mut cookies := exchange.response.headers;
+            cookies.keep_only("set-cookie");
             exchange.response = kept.response;
             exchange.response.headers.remove("set-cookie");
             for header in &cookies {
@@ -1026,9 +1055,11 @@ requires F == String
 const value_read := fn(F: type, source: String) -> Result(F, Unreadable)
 requires meta.kind(F) is .enum
 {
-    for value in meta.values(F) {
-        if f"{*value:?}"[1..] == source {
-            return .value(*value);
+    // The names are made while compiling, one constant for each value.
+    unroll for one in meta.values(F) {
+        const NAME := f"{*one:?}"[1..];
+        if NAME == source {
+            return .value(*one);
         }
     }
     return .error(.unreadable);

@@ -256,6 +256,11 @@ pub const Clients.given_up := fn(
     newcomer: Holder,
     $used: fn(index: u64) -> ?Used,
 ) -> ?GivenUp {
+    let wanting := Newcomer.{
+        holder = newcomer,
+        count = clients.count(newcomer),
+        network_count = clients.networks.count(newcomer.network),
+    };
     let mut chosen: ?GivenUp = .none;
     let mut chosen_count: u64 = 0;
     let mut chosen_since: s64 = 0;
@@ -263,7 +268,7 @@ pub const Clients.given_up := fn(
         let .some(known) := used(index) else {
             continue;
         };
-        let .some((reason, count)) := clients.reason_of(newcomer, &known) else {
+        let .some((reason, count)) := clients.reason_of(&wanting, &known) else {
             continue;
         };
         let is_chosen := switch chosen {
@@ -287,27 +292,35 @@ pub const Clients.given_up := fn(
     return chosen;
 };
 
+/// What is asked of the table by whom: the newcomer and how much of it the newcomer and its network already have, counted
+/// once for all the entries that are weighed.
+const Newcomer := struct {
+    holder: Holder;
+    count: u64;
+    network_count: u64;
+};
+
 /// Why `used` may go to `newcomer`, and what ranks it among those that go for the same reason, the highest first.
-const Clients.reason_of := fn(clients: *Clients, newcomer: Holder, used: *Used) -> ?(Reason, u64) {
+const Clients.reason_of := fn(clients: *Clients, newcomer: *Newcomer, used: *Used) -> ?(Reason, u64) {
     let holder := used.holder;
     let count := clients.count(holder);
-    let has_more := count > clients.count(newcomer) + 1;
+    let has_more := count > newcomer.count + 1;
     if not holder.is_account {
         let network_count := clients.networks.count(holder.network);
         if has_more {
             return .some((.client_has_more, count));
         }
-        if network_count > clients.networks.count(newcomer.network) + 1 {
+        if network_count > newcomer.network_count + 1 {
             return .some((.network_has_more, network_count));
         }
-        if newcomer.is_account {
+        if newcomer.holder.is_account {
             return .some((.stranger, 0));
         }
     }
     if used.is_stalled {
         return .some((.stalled, if holder.is_account { 0 } else { 1 }));
     }
-    return if holder.is_account and newcomer.is_account and has_more {
+    return if holder.is_account and newcomer.holder.is_account and has_more {
         .some((.account_has_more, count))
     } else {
         .none

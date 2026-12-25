@@ -96,8 +96,39 @@ const CrossOrigin.grants := fn(policy: *CrossOrigin, method: http.Method) -> b8 
     return policy.methods |> iter.any(fn[method](named) *named == method);
 };
 
-/// Puts the headers on an answer that lets the asking site read it, a refusal's too.
-pub const apply := fn(policy: ?CrossOrigin, exchange: *mut http.Exchange) {
+/// What a policy writes as lists in its headers, joined once for a route. `apply` and `preflight` write these on every
+/// answer, so the join is not made again for each of them.
+pub const CrossOriginText := struct {
+    exposes: String = "";
+    headers: String = "";
+    methods: String = "";
+};
+
+/// Compile time: the lists of `policy` as the headers write them, in the compiler's memory.
+pub const CrossOrigin.text := fn(policy: *CrossOrigin) -> CrossOriginText {
+    let mut names := list.DynamicArray(String).create(meta.arena());
+    for granted in policy.methods {
+        if names.push(granted.name()) is .error(_) {
+            meta.trap(.out_of_memory, "no memory to describe the routes");
+        }
+    }
+    return .{
+        exposes = joined_once(policy.exposes),
+        headers = joined_once(policy.headers),
+        methods = joined_once(names.items),
+    };
+};
+
+const joined_once := fn(names: Slice(*String)) -> String {
+    return switch text.join(meta.arena(), names, ", ") {
+        case .value(joined) { joined }
+        case .error(_) { meta.trap(.out_of_memory, "no memory to describe the routes") }
+    };
+};
+
+/// Puts the headers on an answer that lets the asking site read it, a refusal's too. `lists` is `policy.text()`, made
+/// once for the route.
+pub const apply := fn(policy: ?CrossOrigin, lists: CrossOriginText, exchange: *mut http.Exchange) {
     let .some(stated) := policy else {
         return;
     };
@@ -112,7 +143,7 @@ pub const apply := fn(policy: ?CrossOrigin, exchange: *mut http.Exchange) {
         header_add(exchange, "Access-Control-Allow-Credentials", "true");
     }
     if stated.exposes.count > 0 {
-        header_add(exchange, "Access-Control-Expose-Headers", joined(exchange, stated.exposes));
+        header_add(exchange, "Access-Control-Expose-Headers", lists.exposes);
     }
 };
 
@@ -123,8 +154,13 @@ pub const is_preflight := fn(request: *http.Request) -> b8 {
 };
 
 /// Answers that question for the route it is about, `.none` where there is none. A browser reads an answer without the
-/// headers as the refusal it is.
-pub const preflight := fn(policy: ?CrossOrigin, method: ?http.Method, exchange: *mut http.Exchange) -> http.Status {
+/// headers as the refusal it is. `lists` is `policy.text()`, made once for the route.
+pub const preflight := fn(
+    policy: ?CrossOrigin,
+    lists: CrossOriginText,
+    method: ?http.Method,
+    exchange: *mut http.Exchange,
+) -> http.Status {
     exchange.response.reset();
     let .some(stated) := policy else {
         return .no_content;
@@ -143,15 +179,9 @@ pub const preflight := fn(policy: ?CrossOrigin, method: ?http.Method, exchange: 
     if stated.credentials {
         header_add(exchange, "Access-Control-Allow-Credentials", "true");
     }
-    let mut names := list.Fixed(String, meta.values(http.Method).count).{};
-    for granted in stated.methods {
-        if names.push(granted.name()) is .error(_) {
-            break;
-        }
-    }
-    header_add(exchange, "Access-Control-Allow-Methods", joined(exchange, names.view()));
+    header_add(exchange, "Access-Control-Allow-Methods", lists.methods);
     if stated.headers.count > 0 {
-        header_add(exchange, "Access-Control-Allow-Headers", joined(exchange, stated.headers));
+        header_add(exchange, "Access-Control-Allow-Headers", lists.headers);
     }
     if let .some(age) := stated.age_max {
         header_add(exchange, "Access-Control-Max-Age", f"{age.nanoseconds() / 1000000000}");
@@ -230,10 +260,6 @@ pub const last_of := fn(list_text: String) -> String {
             case .none { list_text }
         },
     );
-};
-
-const joined := fn(exchange: *http.Exchange, names: Slice(*String)) -> String {
-    return text.join(context.temporary, names, ", ").or("");
 };
 
 /// One header more. Without a place for it the answer is right and only no other site can read it.

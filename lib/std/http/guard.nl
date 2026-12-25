@@ -45,6 +45,9 @@ pub const Services := struct {
 };
 
 const services_of := fn(exchange: *http.Exchange) -> Services {
+    if let .some(services) := exchange.services {
+        return *services;
+    }
     return switch exchange.attached(Services) {
         case .some(services) { *services }
         case .none { .{} }
@@ -175,6 +178,9 @@ const THROTTLER: live.Kind = .{
 @synchronizes
 pub const Throttler := struct {
     windows: thread.Mutex(Windows);
+    /// The shares of `windows` seen from outside its lock, for `holder_of`, which reads the key that is never changed
+    /// after `create`: the digests are made before the lock is taken.
+    holders: share.Shares;
     object: live.Object;
 };
 
@@ -183,7 +189,7 @@ pub const Throttler.create := fn(name: String, site: meta.Location = meta.caller
     let windows := thread.Mutex.create(Windows, .{ shares }, .{ name = "http throttler" }, site)!;
     let object := context.live.open(&THROTTLER, name, site);
     context.live.capacity_set(object, THROTTLER_KEYS, THROTTLE_KEYS_MAX);
-    return .value(.{ windows, object });
+    return .value(.{ windows, holders = shares, object });
 };
 
 #resource.Release
@@ -231,19 +237,21 @@ pub const Throttler.take := fn(
 ) -> ?time.Duration {
     let second := (now - time.EPOCH).nanoseconds() / 1000000000;
     let minute := second / THROTTLE_SECONDS;
+    // Both hashed before the lock: inside it only the table is probed and counted.
+    let digest := throttler.holders.holder_of(key.bytes());
+    let holder := throttler.holders.holder_of(caller.bytes());
     let mut is_refused := false;
     let mut is_new := false;
     let mut is_evicting := false;
     throttler.windows.locked(
-        fn[key, caller, per_minute, minute, mut is_refused, mut is_new, mut is_evicting](held) {
-            let digest := held.shares.holder_of(key.bytes());
+        fn[digest, holder, per_minute, minute, mut is_refused, mut is_new, mut is_evicting](held) {
             let chosen := held.place_of(digest, minute);
             let window := &mut held.windows[chosen];
             if window.digest != digest {
                 is_new = window.digest == 0;
                 is_evicting = window.digest != 0 and window.minute == minute;
                 held.shares.remove(window.holder);
-                *window = .{ digest, holder = held.shares.holder_of(caller.bytes()), minute };
+                *window = .{ digest, holder, minute };
                 held.shares.add(window.holder);
             } else if window.minute != minute {
                 window.minute = minute;

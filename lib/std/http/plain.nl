@@ -23,8 +23,10 @@ const time := scope "std/time";
 const transport := scope "std/http/transport";
 const wire := scope "std/http/wire";
 
-/// How often a lookup is asked whether it is done.
+/// How soon a lookup is first asked whether it is done, and the longest it waits between two questions: the pause doubles
+/// each time, so a quick answer is met quickly and a slow one is not asked for a thousand times.
 const LOOKUP_PAUSE: time.Duration = time.milliseconds(1);
+const LOOKUP_PAUSE_MAX: time.Duration = time.milliseconds(20);
 const ADDRESSES_MAX := net.LOOKUP_HOSTS_MAX;
 /// How long one address has to itself before the next is tried beside it, RFC 8305's connection attempt delay.
 const ATTEMPT_PAUSE: time.Duration = time.milliseconds(250);
@@ -149,12 +151,14 @@ const Exchange.look_up := fn(
 ) -> Result(u64, TransferError) {
     let mut lookup := net.Lookup.start(host, port).map_error(connect_failure)!;
     defer lookup.close();
+    let mut pause := LOOKUP_PAUSE;
     loop limit none {
         if let .some(count) := lookup.poll_all(found).map_error(connect_failure)! {
             return if count > 0 { .value(count) } else { .error(.unresolved) };
         }
         let rest := exchange.rest()!;
-        context.clock.sleep(if rest < LOOKUP_PAUSE { rest } else { LOOKUP_PAUSE });
+        context.clock.sleep(if rest < pause { rest } else { pause });
+        pause = if pause + pause < LOOKUP_PAUSE_MAX { pause + pause } else { LOOKUP_PAUSE_MAX };
     }
 };
 
@@ -353,14 +357,24 @@ const Received.room := fn(
         if received.count >= bytes_max {
             return .error(.too_large);
         }
-        let wanted := math.min(math.max(received.count * 2, RECEIVE_BYTES_MIN), bytes_max);
-        let grown := memory.push_uninitialized(u8, wanted)!;
-        for index in 0 .. received.count {
-            grown[index] = received.storage[index];
-        }
-        received.storage = grown;
+        received.reserve(memory, math.max(received.count * 2, RECEIVE_BYTES_MIN), bytes_max)!;
     }
     return .value(received.storage[received.count..]);
+};
+
+/// Makes room for `total` bytes, no more than `bytes_max`, in one growth. The storage is extended where it stands when it
+/// is the last thing the arena gave, and else moved once.
+const Received.reserve := fn(
+    received: *mut Received,
+    memory: *mut arena.Arena,
+    total: u64,
+    bytes_max: u64,
+) -> Result(void, TransferError) {
+    let wanted := math.min(total, bytes_max);
+    if wanted <= received.storage.count {
+        return;
+    }
+    received.storage = memory.grow(received.storage, received.count, wanted)!;
 };
 
 /// Sends the request and reads the answer, both at once: a server may answer, and stop reading, before it has the body.
@@ -420,7 +434,24 @@ const Exchange.talk := fn(exchange: *mut Exchange, stream: *net.Stream) -> Resul
         if has_ended {
             return .error(.cut_short);
         }
+        // Once the head says how long the body is, the room is made in fewer and larger steps than doublings, but never
+        // for more than the bytes that came and one growth step: a server that only claims a length costs no more.
+        if let .some(total) := parser.reply_bytes_known() {
+            let step := math.max(received.count * 2, RECEIVE_BYTES_MIN);
+            received.reserve(exchange.memory, math.min(total, received.count + step), received_max)!;
+        }
     }
+};
+
+/// The bytes the whole answer takes, head and body, where the head says how long the body is.
+const ReplyParser.reply_bytes_known := fn(parser: *ReplyParser) -> ?u64 {
+    if parser.reply is .none {
+        return .none;
+    }
+    let .length(length) := parser.framing else {
+        return .none;
+    };
+    return .some(parser.start + length);
 };
 
 const ReplyFraming := union {

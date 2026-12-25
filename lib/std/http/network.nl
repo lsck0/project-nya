@@ -84,8 +84,21 @@ pub const Network.contains := fn(network: *Network, host: net.Host) -> b8 {
     return network.contains_bytes(bytes_of(host));
 };
 
+/// Whether the first `prefix_bits` bits of `bytes` are the network's: the whole bytes first, the first that differs ends
+/// it, and then the bits of the byte that is only partly in the prefix. The network's own bits past it are 0, `parse`.
 const Network.contains_bytes := fn(network: *Network, bytes: u8[16]) -> b8 {
-    return masked(bytes, network.prefix_bits) == network.bytes;
+    let bytes_whole := network.prefix_bits / 8;
+    for index in 0 .. bytes_whole {
+        if bytes[index] != network.bytes[index] {
+            return false;
+        }
+    }
+    let bits := network.prefix_bits % 8;
+    if bits == 0 {
+        return true;
+    }
+    let low_bits: u8 = 0xFF >> bits;
+    return (bytes[bytes_whole] & ~low_bits) == network.bytes[bytes_whole];
 };
 
 pub const Network.format := fn(network: *Network, out: *mut io.Writer, _: text.Options) -> Result(void, error.Error) {

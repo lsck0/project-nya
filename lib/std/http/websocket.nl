@@ -285,7 +285,20 @@ const unmask := fn(target: Slice(*mut u8), payload: Slice(*u8), mask: ?u8[4]) {
         memories.copy(target, payload);
         return;
     };
-    for index in 0 .. payload.count {
+    // The key written twice makes a word that meets eight bytes of payload at a time: each word starts at a multiple of
+    // eight bytes into the payload, where the key begins again.
+    let key_twice: u8[8] = .{ key[0], key[1], key[2], key[3], key[0], key[1], key[2], key[3] };
+    let mut key_word: u64 = 0;
+    memories.copy(meta.bytes_mut(&mut key_word)[0 .. 8], key_twice[..]);
+    let mut done: u64 = 0;
+    while payload.count - done >= 8 limit none {
+        let mut word: u64 = 0;
+        memories.copy(meta.bytes_mut(&mut word)[0 .. 8], payload[done .. done + 8]);
+        word ^= key_word;
+        memories.copy(target[done .. done + 8], meta.bytes(&word)[0 .. 8]);
+        done += 8;
+    }
+    for index in done .. payload.count {
         target[index] = payload[index] ^ key[index % 4];
     }
 };
@@ -401,6 +414,15 @@ pub const Protocol.send_text := fn(protocol: *mut Protocol, words: String) -> Re
     return protocol.send(.text(words));
 };
 
+/// `prefix` and `words` as one text message, written into the frame one after the other: no string is made of the two.
+pub const Protocol.send_text_prefixed := fn(
+    protocol: *mut Protocol,
+    prefix: String,
+    words: String,
+) -> Result(void, SendError) {
+    return protocol.data_parts_write(.text, prefix.bytes(), words.bytes());
+};
+
 /// Asks the peer for a pong, which a quiet connection does to find out whether anyone is there.
 pub const Protocol.ping := fn(protocol: *mut Protocol) {
     if not protocol.is_close_sent and protocol.queue_room() >= CONTROL_FRAME_BYTES * 2 {
@@ -434,16 +456,27 @@ const Protocol.data_write := fn(
     opcode: Opcode,
     payload: Slice(*u8),
 ) -> Result(void, SendError) {
+    return protocol.data_parts_write(opcode, .{}, payload);
+};
+
+/// The payload is `prefix` and then `payload`.
+const Protocol.data_parts_write := fn(
+    protocol: *mut Protocol,
+    opcode: Opcode,
+    prefix: Slice(*u8),
+    payload: Slice(*u8),
+) -> Result(void, SendError) {
     if protocol.is_close_sent or protocol.is_closed() {
         return .error(.closed);
     }
-    if payload.count > protocol.limits.message_bytes_max {
+    let bytes := prefix.count + payload.count;
+    if bytes > protocol.limits.message_bytes_max {
         return .error(.too_long);
     }
-    if protocol.queue_room() < HEADER_BYTES_MAX + payload.count + QUEUE_RESERVE_BYTES {
+    if protocol.queue_room() < HEADER_BYTES_MAX + bytes + QUEUE_RESERVE_BYTES {
         return .error(.full);
     }
-    protocol.frame_write(opcode, payload);
+    protocol.frame_parts_write(opcode, prefix, payload);
 };
 
 const Protocol.queue_room := fn(protocol: *Protocol) -> u64 {
@@ -452,23 +485,34 @@ const Protocol.queue_room := fn(protocol: *Protocol) -> u64 {
 
 /// Writes one whole frame, for which the caller found the room.
 const Protocol.frame_write := fn(protocol: *mut Protocol, opcode: Opcode, payload: Slice(*u8)) {
-    if protocol.queue.count - protocol.queue_end < HEADER_BYTES_MAX + payload.count {
+    protocol.frame_parts_write(opcode, .{}, payload);
+};
+
+/// The same for a payload that is two pieces, the second masked as the continuation of the first.
+const Protocol.frame_parts_write := fn(
+    protocol: *mut Protocol,
+    opcode: Opcode,
+    prefix: Slice(*u8),
+    payload: Slice(*u8),
+) {
+    let bytes := prefix.count + payload.count;
+    if protocol.queue.count - protocol.queue_end < HEADER_BYTES_MAX + bytes {
         memories.move(protocol.queue, protocol.queue_start .. protocol.queue_end, 0);
         protocol.queue_end -= protocol.queue_start;
         protocol.queue_start = 0;
     }
     let is_masked := protocol.role == .client;
     let mask_bit: u8 = if is_masked { 0x80 } else { 0 };
-    let length_bytes: u64 = if payload.count < 126 { 0 } else if payload.count < 65536 { 2 } else { 8 };
+    let length_bytes: u64 = if bytes < 126 { 0 } else if bytes < 65536 { 2 } else { 8 };
     let short: u8 = switch length_bytes {
-        case 0 { convert.exact(u8, payload.count) }
+        case 0 { convert.exact(u8, bytes) }
         case 2 { 126 }
         case _ { 127 }
     };
     protocol.byte_write(0x80 | meta.enum_value(opcode));
     protocol.byte_write(mask_bit | short);
     for index in 0 .. length_bytes {
-        protocol.byte_write(convert.truncate(u8, payload.count >> (length_bytes - 1 - index) * 8));
+        protocol.byte_write(convert.truncate(u8, bytes >> (length_bytes - 1 - index) * 8));
     }
 
     let mut mask: ?u8[4] = .none;
@@ -484,8 +528,18 @@ const Protocol.frame_write := fn(protocol: *mut Protocol, opcode: Opcode, payloa
         mask = .some(key);
     }
     let start := protocol.queue_end;
-    unmask(protocol.queue[start .. start + payload.count], payload, mask);
-    protocol.queue_end += payload.count;
+    unmask(protocol.queue[start .. start + prefix.count], prefix, mask);
+    unmask(protocol.queue[start + prefix.count .. start + bytes], payload, mask_shift(mask, prefix.count));
+    protocol.queue_end += bytes;
+};
+
+/// The key as it meets a byte that stands `bytes` into the payload: its first byte is the one that byte meets.
+const mask_shift := fn(mask: ?u8[4], bytes: u64) -> ?u8[4] {
+    let .some(key) := mask else {
+        return .none;
+    };
+    let shift := bytes % 4;
+    return .some(.{ key[shift], key[(shift + 1) % 4], key[(shift + 2) % 4], key[(shift + 3) % 4] });
 };
 
 const Protocol.byte_write := fn(protocol: *mut Protocol, byte: u8) {

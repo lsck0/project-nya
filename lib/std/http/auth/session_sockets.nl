@@ -2,9 +2,9 @@
 //! upgrade a session or its access token asks for, so a program does nothing.
 //!
 //! One thread looks at the sessions behind what is open. It hears of each commit of this process that touches a session
-//! or an account, whichever way one ended, and looks at once. What another process on the same database ended, and what
-//! expired, it finds when it looks at all of them, every `CHECK_EVERY`. A session is not used by a socket that stays
-//! open: without requests it expires as ever, and its sockets with it.
+//! or an account, whichever way one ended, and looks at once at each session that holds a websocket. What another
+//! process on the same database ended, and what expired, it finds when it looks at all of them, every `CHECK_EVERY`. A
+//! session is not used by a socket that stays open: without requests it expires as ever, and its sockets with it.
 //!
 //! A new password or second factor keeps the caller's session and gives it another token. What the session opened until
 //! then ends too, `REPLACED_AFTER` later, since a copy of the old cookie may have opened it. The owner's page connects
@@ -28,6 +28,7 @@ const log := scope "std/log";
 const meta := scope "std/meta";
 const people := scope "std/accounts/base";
 const session := scope "std/accounts/session";
+const slice := scope "std/slice";
 const thread := scope "std/thread";
 const time := scope "std/time";
 
@@ -231,9 +232,7 @@ const Watch.rounds := fn(running: *mut Watch, confirmed: *mut time.Duration) -> 
         if is_due or now - *confirmed >= CHECK_EVERY {
             let held := running.hub.sessions_held(running.sessions);
             context.live.set(running.object, HELD, held.count);
-            for one in held {
-                _ = running.session_check(&accounts, *one)!;
-            }
+            running.sessions_check(&accounts, held)!;
             *confirmed = now;
             is_due = false;
         }
@@ -241,6 +240,8 @@ const Watch.rounds := fn(running: *mut Watch, confirmed: *mut time.Duration) -> 
         // Those that wait before all are looked at, since a sweep deletes thousands of rows.
         let mut taken: u64 = 0;
         let mut over: u64 = 0;
+        // The sessions that hold a websocket, taken when the first change needs them, as many as this has.
+        let mut held_count: ?u64 = .none;
         while let .some(notice) := next limit none {
             switch notice {
                 case .missed(_) { is_due = true; }
@@ -248,10 +249,11 @@ const Watch.rounds := fn(running: *mut Watch, confirmed: *mut time.Duration) -> 
                 case .change(change) {
                     let is_session := change.table() == "account_sessions";
                     if is_session and change.operation == .update and over < OVER_PER_ROUND {
-                        // Whether or not it has a websocket: one that is being opened is refused by it.
-                        if running.session_check(&accounts, change.rowid)! {
-                            over += 1;
-                        }
+                        // Only a session with a websocket has anything to end.
+                        if running.is_held(&mut held_count, change.rowid)
+                            and running.session_check(&accounts, change.rowid)! {
+                                over += 1;
+                            }
                     } else if change.operation != .insert and (is_session or change.table() == "accounts") {
                         is_due = true;
                     }
@@ -282,6 +284,21 @@ const Watch.replaced_run := fn(running: *mut Watch) {
     );
 };
 
+/// Whether the hub holds a websocket of the session. The sessions it holds are taken once, when this is first asked in a
+/// round, and kept in `sessions` in order: one that opens a websocket meanwhile is looked at by the opener, and by the
+/// look at all sessions every `CHECK_EVERY`.
+const Watch.is_held := fn(running: *mut Watch, held_count: *mut ?u64, id: s64) -> b8 {
+    if *held_count is .none {
+        let held := running.hub.sessions_held(running.sessions);
+        slice.sort_unstable(running.sessions[0 .. held.count]);
+        *held_count = .some(held.count);
+    }
+    let .some(count) := *held_count else {
+        return false;
+    };
+    return slice.search(running.sessions[0 .. count], id) is .value(_);
+};
+
 /// Has the hub end what the session opened, where it is over, and says whether it is.
 const Watch.session_check := fn(running: *mut Watch, accounts: *people.Accounts, id: s64) -> Result(b8, error.Error) {
     let mark := context.temporary.scope_begin();
@@ -289,6 +306,33 @@ const Watch.session_check := fn(running: *mut Watch, accounts: *people.Accounts,
     let .some(why) := session.over(accounts, callers.SessionId.(id), context.temporary)! else {
         return false;
     };
+    running.session_end(id, why);
+    return true;
+};
+
+/// As `session_check` for each of `held`, which name each session once: two statements for every 500 of them.
+const Watch.sessions_check := fn(
+    running: *mut Watch,
+    accounts: *people.Accounts,
+    held: Slice(*s64),
+) -> Result(void, error.Error) {
+    let mark := context.temporary.scope_begin();
+    defer context.temporary.scope_end(mark);
+    let ids := context.temporary.push_uninitialized(callers.SessionId, held.count)!;
+    let reasons := context.temporary.push_uninitialized(?session.Reason, held.count)!;
+    for index in 0 .. held.count {
+        ids[index] = callers.SessionId.(held[index]);
+    }
+    session.over_many(accounts, ids, reasons, context.temporary)!;
+    for index in 0 .. held.count {
+        if let .some(why) := reasons[index] {
+            running.session_end(held[index], why);
+        }
+    }
+};
+
+/// Has the hub end what the session opened, which is over for `why`.
+const Watch.session_end := fn(running: *mut Watch, id: s64, why: session.Reason) {
     context.live.add(running.object, OVER);
     running.hub.session_disconnect(
         id,
@@ -300,5 +344,4 @@ const Watch.session_check := fn(running: *mut Watch, accounts: *people.Accounts,
             case .malformed, .reused { unreachable("a row is no token") }
         },
     );
-    return true;
 };

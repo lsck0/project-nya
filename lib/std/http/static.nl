@@ -69,6 +69,10 @@ pub const Served := struct {
     path: String;
     /// 16 hexadecimal digits of the content's hash.
     digest: String;
+    /// The strong tags of its codings, made once while compiling: `"<digest>"` and `"<digest>-gzip"`.
+    etag_identity: String;
+    etag_gzip: String;
+    etag_brotli: String;
     bytes: Slice(*u8);
     gzip: Slice(*u8);
     brotli: Slice(*u8);
@@ -203,6 +207,9 @@ const served_of := fn(options: StaticOptions) -> Slice(*Served) {
             },
             path = given.path,
             digest,
+            etag_identity = f"\"{digest}\"",
+            etag_gzip = f"\"{digest}-{http.Encoding.gzip.name()}\"",
+            etag_brotli = f"\"{digest}-{http.Encoding.brotli.name()}\"",
             bytes = given.bytes,
             gzip = if given.gzip.count < given.bytes.count { given.gzip } else { .{} },
             brotli = if given.brotli.count < given.bytes.count { given.brotli } else { .{} },
@@ -276,10 +283,10 @@ const serve := fn(served: *Served, is_immutable: b8, page_policy: String, exchan
         case .brotli { served.brotli }
         case _ { served.bytes }
     };
-    let etag := if encoding == .identity {
-        f"\"{served.digest}\""
-    } else {
-        f"\"{served.digest}-{encoding.name()}\""
+    let etag := switch encoding {
+        case .gzip { served.etag_gzip }
+        case .brotli { served.etag_brotli }
+        case _ { served.etag_identity }
     };
 
     let mut status: http.Status = .not_modified;

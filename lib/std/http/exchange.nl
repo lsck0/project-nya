@@ -16,6 +16,7 @@ scope exchange;
 const arena := scope "std/arena";
 const convert := scope "std/convert";
 const error := scope "std/error";
+const guard := scope "std/http/guard";
 const html := scope "std/html";
 const io := scope "std/io";
 const live := scope "std/live";
@@ -73,8 +74,13 @@ pub const Exchange := struct {
     /// The server holds the answer back until this time of `context.clock.elapsed()`.
     release_at: ?time.Duration = .none;
     fields: Slice(*message.ProblemField) = .{};
+    /// The room of `PROBLEM_FIELDS_MAX` fields that `field_note` takes at its first call, `fields` its first part.
+    fields_room: Slice(*mut message.ProblemField) = .{};
     refusal: ?Refusal = .none;
     attachments: ?*mut Attachment = .none;
+    /// What `Services` was attached, which the server sets where it attaches them, so that no call of `guard` walks the
+    /// attachments for it. `.none` where a test attached its own, which `attached` then finds.
+    services: ?*mut guard.Services = .none;
 };
 
 /// The answer `refuse` noted.
@@ -236,11 +242,11 @@ pub const Exchange.field_note := fn(exchange: *mut Exchange, field: String, mess
         return;
     }
     // Without memory the field goes unnamed and the refusal stands.
-    let .value(grown) := exchange.memory.push_uninitialized(message.ProblemField, exchange.fields.count + 1) else {
-        return;
-    };
-    for index in 0 .. exchange.fields.count {
-        grown[index] = exchange.fields[index];
+    if exchange.fields_room.count == 0 {
+        let .value(room) := exchange.memory.push_uninitialized(message.ProblemField, PROBLEM_FIELDS_MAX) else {
+            return;
+        };
+        exchange.fields_room = room;
     }
     let .value(kept_field) := message.kept(exchange.memory, field, PROBLEM_DETAIL_BYTES_MAX) else {
         return;
@@ -248,8 +254,8 @@ pub const Exchange.field_note := fn(exchange: *mut Exchange, field: String, mess
     let .value(kept_message) := message.kept(exchange.memory, message_text, PROBLEM_DETAIL_BYTES_MAX) else {
         return;
     };
-    grown[exchange.fields.count] = .{ field = kept_field, message = kept_message };
-    exchange.fields = grown;
+    exchange.fields_room[exchange.fields.count] = .{ field = kept_field, message = kept_message };
+    exchange.fields = exchange.fields_room[0 .. exchange.fields.count + 1];
 };
 
 /// Notes `field` as wrong and answers 422 with every field noted so far.
@@ -267,9 +273,10 @@ pub const Exchange.invalid := fn(exchange: *mut Exchange, field: String, message
 /// Empties the answer for what takes its place. The cookies stay: what the browser was told to keep or to forget holds
 /// for the next answer too.
 pub const Exchange.restart := fn(exchange: *mut Exchange) {
-    let cookies := exchange.response.headers.only("set-cookie");
-    exchange.response.reset();
-    exchange.response.headers = cookies;
+    let response := &mut exchange.response;
+    response.headers.keep_only("set-cookie");
+    response.media_type = .none;
+    response.body = .{};
 };
 
 /// Answers `status` with a problem, as a page where the client is a browser and as JSON otherwise. `detail` is for the
@@ -386,20 +393,60 @@ const Exchange.ranged_write := fn(
             .ok
         }
         case .partial(range) {
-            let end := range.offset + range.size;
-            exchange.response.view(content[range.offset .. end], media_type)!;
-            exchange.response.header_set("Content-Range", f"bytes {range.offset}-{end - 1}/{content.count}")!;
-            .partial_content
+            exchange.partial_write(
+                content[range.offset .. range.offset + range.size],
+                range,
+                content.count,
+                media_type,
+            )!
         }
-        case .unsatisfiable {
-            // The problem empties the answer, so the headers follow it.
-            let refused := exchange.problem(.range_not_satisfiable, "the range starts past the end");
-            exchange.response.header_set("Content-Range", f"bytes */{content.count}")!;
-            refused
-        }
+        case .unsatisfiable { exchange.range_refuse(content.count)! }
     };
     exchange.response.header_set("Accept-Ranges", "bytes")!;
     return .value(status);
+};
+
+/// 206 for `range` of a content of `size` bytes, for a handler that read only `window`, the bytes of the range, once
+/// `request.range(size, etag)` said `.partial(range)`. `window` has to stay until the answer is sent.
+pub const Exchange.partial := fn(
+    exchange: *mut Exchange,
+    window: Slice(*u8),
+    range: requests.ByteRange,
+    size: u64,
+    media_type: message.MediaType,
+) -> message.Status
+requires window.count == range.size and range.offset + range.size <= size
+{
+    let status := switch exchange.partial_write(window, range, size, media_type) {
+        case .value(status) { status }
+        case .error(failure) { return exchange.failed(failure); }
+    };
+    if let .error(failure) := exchange.response.header_set("Accept-Ranges", "bytes") {
+        return exchange.failed(failure);
+    }
+    return status;
+};
+
+const Exchange.partial_write := fn(
+    exchange: *mut Exchange,
+    window: Slice(*u8),
+    range: requests.ByteRange,
+    size: u64,
+    media_type: message.MediaType,
+) -> Result(message.Status, error.Error) {
+    exchange.response.view(window, media_type)!;
+    let end := range.offset + range.size;
+    exchange.response.header_set("Content-Range", f"bytes {range.offset}-{end - 1}/{size}")!;
+    return .value(.partial_content);
+};
+
+/// 416 for a range that starts past the end of `size` bytes. For a handler that knows the size before it has the bytes.
+pub const Exchange.range_refuse := fn(exchange: *mut Exchange, size: u64) -> Result(message.Status, error.Error) {
+    // The problem empties the answer, so the headers follow it.
+    let refused := exchange.problem(.range_not_satisfiable, "the range starts past the end");
+    exchange.response.header_set("Content-Range", f"bytes */{size}")!;
+    exchange.response.header_set("Accept-Ranges", "bytes")!;
+    return .value(refused);
 };
 
 /// Holds the answer until `floor` and a random part of `jitter` after the request began, so how long it took tells
