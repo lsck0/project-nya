@@ -1066,6 +1066,11 @@ pub(crate) fn function_duplicated(db: Db<'_>, declaration: Declaration) -> Optio
             let (_, member) = name.rsplit_once('.')?;
             let owner = member_owner(db, declaration)?;
             let members = type_members(db, owner, member, &|alias| Some(queries::alias_target(db, alias))).ok()?;
+            // One that another scope attaches is no member, and `names_diagnostics` says so where it takes a name.
+            let is_member = |&position: &u32| members.table.ordered(position as usize).declaration == declaration;
+            if !members.positions.iter().any(is_member) {
+                return None;
+            }
             Named::listed(members.table, &members.positions, false)
         }
         _ => match declaration.owner(db) {

@@ -447,6 +447,8 @@ fn r222_an_attachment_under_a_name_the_declaring_scope_attaches_is_an_error() {
         const main := fn() {\n    const P.NAME := fn(self: *P, by: s32) -> s32 { return 2; };\n};\n";
     assert_eq!(errors(&body.replace("NAME", "g")), [("N0030".to_owned(), 5)]);
     assert_eq!(errors(&body.replace("NAME", "free")), []);
+    let equal = body.replace("NAME", "g").replace(", by: s32", "");
+    assert_eq!(errors(&equal), [("N0030".to_owned(), 5)], "one of equal parameters duplicates none of its own scope");
 
     let fillers: String = (0..6).map(|index| format!("pub const A{index} := struct {{ v: u8; }};\n")).collect();
     let other = format!(
