@@ -5,8 +5,11 @@
 //! where each call of its stack stands. `cycle_diagnostic` reports constants that need themselves, R-198, from the
 //! reads around their cycle.
 
+use std::fmt::Write as _;
+use std::ops::Range;
+
 use super::{Budget, CallSite, Cause, Failure, Limits, Need};
-use crate::database::{Database, Declaration, Instance, SourceFile, declaration_name, file_id, name_text};
+use crate::database::{Database, DeclarationSyntax, Instance, SourceFile, declaration_name, file_id, name_text};
 use crate::diagnostic::{Code, Diagnostic, FileId, Span};
 use crate::lang::TrapKind;
 
@@ -79,19 +82,25 @@ pub fn failure_diagnostic(
             continue;
         }
         let action = if index == 0 { "stops here" } else { "calls here" };
-        let times = if call.count > 1 { format!(" {} times", call.count) } else { String::new() };
-        let label = format!("`{}` {action}{times}", instance_name(database, call.instance));
+        let mut label = format!("`{}` {action}", instance_name(database, call.instance));
+        if call.count > 1 {
+            let _ = write!(label, " {} times", call.count);
+        }
         let place = call_place(database, call);
         diagnostic = if place.file == file {
             diagnostic.with_secondary(place.span, label)
         } else {
-            diagnostic.with_note(format!("{label}, in {}", database.path(place.file).display()))
+            let _ = write!(label, ", in {}", database.path(place.file).display());
+            diagnostic.with_note(label)
         };
     }
     Some(FileDiagnostic { file, diagnostic })
 }
 
 fn failure_report(database: &Database, evaluated: Instance, failure: &Failure) -> Option<Report> {
+    if let Cause::Broken(_) | Cause::Awaits(_) | Cause::NeedsItself | Cause::Unevaluated(_) = failure.cause {
+        return None;
+    }
     let callers = callers_text(database, evaluated, &failure.calls);
     let report = match failure.cause {
         Cause::Trap(kind) => {
@@ -157,13 +166,18 @@ fn failure_report(database: &Database, evaluated: Instance, failure: &Failure) -
 
 /// The `!` or `?` of a constant's value that met a failure, R-036: the one trap of its kind that stands at such a token,
 /// `BodyChecker::build_failing_arm`.
-fn failed_operator(database: &Database, kind: TrapKind, calls: &[CallSite]) -> Option<String> {
+fn failed_operator(database: &Database, kind: TrapKind, calls: &[CallSite]) -> Option<&'static str> {
     if kind != TrapKind::Assert {
         return None;
     }
     let innermost = calls.first()?;
-    let token = token_text(database, innermost.instance.declaration(database), innermost.site)?;
-    matches!(token.as_str(), "!" | "?").then_some(token)
+    let declaration = innermost.instance.declaration(database);
+    let syntax = database.declaration_syntax(declaration)?;
+    match &syntax.source[token_range(&syntax, innermost.site)?] {
+        b"!" => Some("!"),
+        b"?" => Some("?"),
+        _ => None,
+    }
 }
 
 /// The names of the call stack, innermost first and each once, or the evaluated declaration's where no frame ran.
@@ -178,26 +192,44 @@ fn callers_text(database: &Database, evaluated: Instance, calls: &[CallSite]) ->
     if names.is_empty() {
         names.push(instance_name(database, evaluated));
     }
-    let quoted: Vec<String> = names.iter().map(|name| format!("`{name}`")).collect();
-    quoted.join(", called by ")
+    let mut text = String::new();
+    for name in names {
+        let separator = if text.is_empty() { "" } else { ", called by " };
+        text.extend([separator, "`", name, "`"]);
+    }
+    text
 }
 
 /// The error of constants that need themselves, R-198, from the reads around their cycle: its primary span is the first
 /// constant's read of the next one, wherever a function the evaluation called makes it, and each other constant's read
 /// is a secondary one.
 pub fn cycle_diagnostic(database: &Database, needs: &[Need]) -> Option<FileDiagnostic> {
-    let need_texts: Vec<String> = needs.iter().map(|need| need_text(database, need)).collect();
-    let first = constant_text(database, needs.first()?.constant);
-    let message = format!("{first} needs itself to be computed: {}", need_texts.join(", "));
+    let mut message = String::new();
+    constant_write(database, needs.first()?.constant, &mut message);
+    message.push_str(" needs itself to be computed: ");
+    // What each constant needs is a part of the message and its read's label.
+    let mut need_ranges: Vec<Range<usize>> = Vec::with_capacity(needs.len());
+    for need in needs {
+        if !need_ranges.is_empty() {
+            message.push_str(", ");
+        }
+        let start = message.len();
+        constant_write(database, need.constant, &mut message);
+        message.push_str(" needs ");
+        constant_write(database, need.needed, &mut message);
+        need_ranges.push(start..message.len());
+    }
+    let mut labels = Vec::with_capacity(needs.len());
+    for need_range in need_ranges {
+        labels.push(format!("{} here", &message[need_range]));
+    }
     let mut diagnostic = Diagnostic::error(Code::NeedsItself, message);
     let mut primary_file = None;
-    for (need, need_text) in needs.iter().zip(&need_texts) {
+    for (need, mut label) in needs.iter().zip(labels) {
         let read = need.calls[program_call_innermost(database, &need.calls).expect("a read stands in a call")];
-        let label = if need.calls.len() == 1 {
-            format!("{need_text} here")
-        } else {
-            format!("{need_text} here, in `{}`", instance_name(database, read.instance))
-        };
+        if need.calls.len() > 1 {
+            label.extend([", in `", instance_name(database, read.instance), "`"]);
+        }
         let Place { file, span } = call_place(database, &read);
         diagnostic = match primary_file {
             None => diagnostic.with_primary(span, label),
@@ -209,19 +241,12 @@ pub fn cycle_diagnostic(database: &Database, needs: &[Need]) -> Option<FileDiagn
     primary_file.map(|file| FileDiagnostic { file, diagnostic })
 }
 
-fn need_text(database: &Database, need: &Need) -> String {
-    let constant = constant_text(database, need.constant);
-    let needed = constant_text(database, need.needed);
-    format!("{constant} needs {needed}")
-}
-
-/// A constant's name, and that of the function it stands in, which tells it from one of another function.
-fn constant_text(database: &Database, constant: Instance) -> String {
+/// Writes a constant's name, and that of the function it stands in, which tells it from one of another function.
+fn constant_write(database: &Database, constant: Instance, text: &mut String) {
     let declaration = constant.declaration(database);
-    let name = declaration_name(database, declaration);
-    match declaration.owner(database) {
-        Some(owner) => format!("`{name}` in `{}`", declaration_name(database, owner)),
-        None => format!("`{name}`"),
+    text.extend(["`", declaration_name(database, declaration), "`"]);
+    if let Some(owner) = declaration.owner(database) {
+        text.extend([" in `", declaration_name(database, owner), "`"]);
     }
 }
 
@@ -242,16 +267,18 @@ fn program_call_innermost(database: &Database, calls: &[CallSite]) -> Option<usi
 fn call_place(database: &Database, call: &CallSite) -> Place {
     let declaration = call.instance.declaration(database);
     let start = database.declaration_start(declaration).unwrap_or(0) + call.site;
-    let length = token_text(database, declaration, call.site).map_or(0, |token| token.len() as u32);
+    let syntax = database.declaration_syntax(declaration);
+    let token = syntax.and_then(|syntax| token_range(&syntax, call.site));
+    let length = token.map_or(0, |token| token.len() as u32);
     Place { file: declaration.file(database), span: Span::new(FileId(0), start, start + length) }
 }
 
 /// The token at a byte of a declaration's copy, without the space behind it.
-fn token_text(database: &Database, declaration: Declaration, site: u32) -> Option<String> {
-    let syntax = database.declaration_syntax(declaration)?;
+fn token_range(syntax: &DeclarationSyntax, site: u32) -> Option<Range<usize>> {
     let token_starts = &syntax.tree.tokens.starts;
     let next_token = token_starts.partition_point(|&start| start <= site).max(1);
     let &end = token_starts.get(next_token)?;
-    let text = syntax.source.get(site as usize..end as usize)?;
-    String::from_utf8(text.trim_ascii_end().to_vec()).ok()
+    let start = site as usize;
+    let text = std::str::from_utf8(syntax.source.get(start..end as usize)?).ok()?;
+    Some(start..start + text.trim_ascii_end().len())
 }
