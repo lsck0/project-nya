@@ -472,3 +472,26 @@ fn r442_a_walk_enters_no_link_and_no_other_project() {
     let named = [LOOSE, "projects/sibling.nl", "projects/src/main.nl", "projects/unasked.nl"].map(path);
     assert_eq!(below.into_iter().collect::<BTreeSet<PathBuf>>(), BTreeSet::from(named), "a directory a user names");
 }
+
+/// A revision ends with every open document published at its version, COMPILER_SPEC, LSP and the tool surface, also
+/// one whose program the edit left as it was: a client, and a session test, see by it that the revision is settled.
+#[test]
+fn r081_an_edit_publishes_every_open_document_again_whatever_its_program() {
+    let platform = home();
+    let (edited, beside) = (LOOSE, "projects/sibling.nl");
+    let before = text(edited);
+    let after = format!("{before}\n");
+    let mut script = Script::new();
+    script.open(&uri(edited), 1, &before);
+    script.open(&uri(beside), 1, &text(beside));
+    script.edit(&uri(edited), 2, &before, &after);
+    let transcript = run(script, &platform);
+    let versions = |name: &str| -> Vec<Option<i64>> {
+        let published = transcript.publishes().filter(|params| params["uri"] == uri(name).as_str());
+        published.map(|params| params["version"].as_i64()).collect()
+    };
+    assert_eq!(versions(edited).last(), Some(&Some(2)), "the edited document at its new version");
+    let beside_versions = versions(beside);
+    assert!(beside_versions.len() >= 2, "the other document, which stands alone, again: {beside_versions:?}");
+    assert!(beside_versions.iter().all(|version| *version == Some(1)), "at its own version: {beside_versions:?}");
+}

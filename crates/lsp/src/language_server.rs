@@ -787,7 +787,11 @@ impl LanguageServer {
                 }
                 self.shared.public_names.files_changed(&changed);
                 let updated = self.programs_update(&changed);
-                self.checks_start(&updated)
+                if matches!(method.as_str(), "textDocument/didOpen" | "textDocument/didChange") {
+                    self.checks_start_revision(&updated)
+                } else {
+                    self.checks_start(&updated)
+                }
             }
             Err((_, message)) => {
                 harness::log!(Level::Warn, "lsp.notification_refused", text = &format!("{method}: {message}"));
@@ -1006,6 +1010,17 @@ impl LanguageServer {
     /// `OutlinedChecks` found what they share. A file two programs hold is the first one's. What the client shows of a
     /// file no program holds any more is cleared.
     fn checks_start(&mut self, updated: &BTreeSet<PathBuf>) -> Vec<Job> {
+        self.checks_start_over(updated, |_, _| false)
+    }
+
+    /// `checks_start` for a document's opening or change, which ends with every open document published at its
+    /// version, whether its program changed or not, so a client sees the revision settled.
+    fn checks_start_revision(&mut self, updated: &BTreeSet<PathBuf>) -> Vec<Job> {
+        self.checks_start_over(updated, |server, path| server.documents.contains_key(path))
+    }
+
+    /// The checks of `checks_start`, those of the files `is_rechecked` names also where their program did not change.
+    fn checks_start_over(&mut self, updated: &BTreeSet<PathBuf>, is_rechecked: fn(&Self, &Path) -> bool) -> Vec<Job> {
         self.generation += 1;
         let shared = self.shared.clone();
         let mut checked = lock(&shared.checked);
@@ -1025,6 +1040,7 @@ impl LanguageServer {
                 if let Some(file) = &earlier
                     && file.root == *root
                     && !updated.contains(root)
+                    && !is_rechecked(self, &path)
                 {
                     checked.extend(earlier.map(|file| (path, file)));
                     continue;
@@ -3414,7 +3430,9 @@ mod tests {
         steps.step(open(ENEMY, ENEMY_WRONG));
         assert_eq!(steps.roots(), ["/project/game/enemy.nl", "/project/main.nl"]);
         let shown = steps.step(replace(ENEMY, 2, "scope enemy;\n"));
-        assert!(shown.iter().all(|(uri, ..)| uri == ENEMY), "{shown:?}");
+        let importer = (MAIN.to_owned(), Some(1), Vec::new());
+        assert!(shown.contains(&importer), "the importer is published again, its checks memoized: {shown:?}");
+        assert!(shown.iter().all(|(uri, ..)| uri == ENEMY || uri == MAIN), "{shown:?}");
     }
 
     #[test]
@@ -3522,19 +3540,22 @@ mod tests {
         let alone = "file:///project/alone.nl";
         run(server.handle(open(alone, "scope alone;\n")));
         let failed = run(server.handle(open(MAIN, IMPORTER)));
-        assert_eq!(failed, [(MAIN.to_owned(), Some(1), vec!["not supported yet: P5".to_owned()])]);
+        let unsupported_main = (MAIN.to_owned(), Some(1), vec!["not supported yet: P5".to_owned()]);
+        assert_eq!(failed, [unsupported_main, (alone.to_owned(), Some(1), Vec::new())], "every open document again");
 
         platform.files.write(Path::new("/project/other.nl"), b"scope other;\n").expect("the file writes");
         let saved = run(server.handle(notify("textDocument/didSave", json!({ "textDocument": { "uri": MAIN } }))));
         assert!(saved.contains(&(MAIN.to_owned(), Some(1), Vec::new())), "the save loads it again: {saved:?}");
         let edited = run(server.handle(replace(MAIN, 2, IMPORTER)));
-        assert_eq!(edited, [(MAIN.to_owned(), Some(2), Vec::new())], "the other program is not checked again");
+        let alone_again = (alone.to_owned(), Some(1), Vec::new());
+        assert_eq!(edited, [alone_again, (MAIN.to_owned(), Some(2), Vec::new())], "the other program only published");
 
         run(server.handle(replace(MAIN, 3, "scope main;\n\nconst git := scope \"example.com/one\";\n")));
         let queued = server.handle(replace(MAIN, 4, "scope main;\n\nconst git := scope \"example.com/one\";\n"));
         let close = notify("textDocument/didClose", json!({ "textDocument": { "uri": MAIN } }));
         assert_eq!(run(server.handle(close)), [(MAIN.to_owned(), None, Vec::new())], "the closed file is cleared");
-        assert_eq!(run(queued), [], "its queued check publishes no more");
+        let alone_again = (alone.to_owned(), Some(1), Vec::new());
+        assert_eq!(run(queued), [alone_again], "its queued check publishes no more, the open document's does");
 
         run(server.handle(open(MAIN, IMPORTER)));
         let spelled = "file:///project/%6Fther.nl";
