@@ -1695,6 +1695,7 @@ mod llvm {
         /// Copies `size` bytes from one place to another, the two equal or apart, both at `align`, by `llvm.memcpy`,
         /// which FastISel selects, R-294, but on `wasm64`, where it selects no intrinsic.
         pub fn memory_copy(&mut self, to: ValueId, from: ValueId, size: u64, align: u32) -> Result<(), NativeError> {
+            assert!(align.is_power_of_two(), "LLVM takes powers of two as alignments, and not {align}");
             let (to, from) = (self.pointer(to)?, self.pointer(from)?);
             let size = self.context.i64_type().const_int(size, false);
             let is_volatile = self.context.bool_type().const_zero();
