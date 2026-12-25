@@ -1,3 +1,5 @@
+use std::cell::Cell;
+use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use harness::invariant::{Broken, Invariants, Law, LawCheck, Sample};
@@ -10,11 +12,11 @@ const ITEM_COUNT: usize = 100;
 const SHARE: u64 = 8;
 
 fn items_positive(items: &Items, sample: &Sample, broken: &mut Broken) {
-    for index in sample.take(0..items.len()) {
-        if items[index] < 0 {
-            broken.item(|| format!("item {index} is {}", items[index]));
+    sample.each(items, |index, item| {
+        if *item < 0 {
+            broken.item(|| format!("item {index} is {item}"));
         }
-    }
+    });
 }
 
 const POSITIVE: &[Law<Items>] = &[Law { name: "items.positive", check: LawCheck::Always(items_positive) }];
@@ -69,19 +71,37 @@ fn samples_reach_every_item_and_replay_from_the_seed() {
     }
 }
 
+/// What the calls of a law's reader count, over a slice and over a map: one of each share, so no item outside the
+/// sample costs its read.
 #[test]
-fn a_sample_reads_its_share_of_the_items() {
-    fn items_count(count: &std::cell::Cell<usize>, sample: &Sample, _: &mut Broken) {
-        count.set(count.get() + sample.take(0..ITEM_COUNT).count());
+fn a_sample_reads_its_share_of_the_items_and_no_other() {
+    struct Counted {
+        slice: [u8; ITEM_COUNT],
+        map: BTreeMap<usize, u8>,
+        reads: [Cell<usize>; 2],
     }
-    let read = std::cell::Cell::new(0);
+    fn items_count(counted: &Counted, sample: &Sample, _: &mut Broken) {
+        let count = |reads: &Cell<usize>| reads.set(reads.get() + 1);
+        sample.each(&counted.slice, |_, _| count(&counted.reads[0]));
+        sample.each(&counted.map, |index, (&key, _)| {
+            assert_eq!(index, key, "the index is the item's own");
+            count(&counted.reads[1]);
+        });
+    }
+    let counted = Counted {
+        slice: [0; ITEM_COUNT],
+        map: (0..ITEM_COUNT).map(|key| (key, 0)).collect(),
+        reads: [Cell::new(0), Cell::new(0)],
+    };
     let laws = [Law { name: "items.counted", check: LawCheck::Always(items_count) }];
     let invariants = Invariants::new(Seed(3), SHARE);
     for _ in 0..SHARE {
-        invariants.laws_check("test.point", &read, &laws);
+        invariants.laws_check("test.point", &counted, &laws);
     }
     let least = SHARE as usize * (ITEM_COUNT / SHARE as usize);
-    assert!((least..=least + SHARE as usize).contains(&read.get()), "{} items read", read.get());
+    for reads in &counted.reads {
+        assert!((least..=least + SHARE as usize).contains(&reads.get()), "{} items read", reads.get());
+    }
 }
 
 #[test]

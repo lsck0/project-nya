@@ -65,12 +65,15 @@ impl Sample {
     /// Every item.
     pub const WHOLE: Self = Self { offset: 0, share: 1 };
 
-    /// Those it takes of `items`.
-    pub fn take<Items>(&self, items: Items) -> impl Iterator<Item = Items::Item> + use<Items>
+    /// Runs `read` on each item it takes of `items` and that item's index, and on no other: `Copy` admits a slice or a
+    /// map as it stands and no iterator, whose own steps would run for the items it passes over too.
+    pub fn each<Items, Read>(&self, items: Items, mut read: Read)
     where
-        Items: Iterator,
+        Items: IntoIterator + Copy,
+        Read: FnMut(usize, Items::Item),
     {
-        items.skip(self.offset as usize).step_by(self.share as usize)
+        let taken = items.into_iter().enumerate().skip(self.offset as usize).step_by(self.share as usize);
+        taken.for_each(|(index, item)| read(index, item));
     }
 }
 

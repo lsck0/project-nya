@@ -1403,23 +1403,23 @@ fn requests_answered(state: &ServerState<'_>, _: &Sample, broken: &mut Broken) {
 }
 
 fn documents_held(state: &ServerState<'_>, sample: &Sample, broken: &mut Broken) {
-    for path in sample.take(state.server.documents.keys()) {
+    sample.each(&state.server.documents, |_, (path, _)| {
         if !state.server.programs.values().any(|program| program.holds(path)) {
             broken.item(|| path.display().to_string());
         }
-    }
+    });
 }
 
 /// Each file the server gives diagnostics of belongs to a program it holds, and no check is of a later revision.
 fn checks_current(state: &ServerState<'_>, sample: &Sample, broken: &mut Broken) {
-    for (path, file) in sample.take(lock(&state.server.shared.checked).iter()) {
+    sample.each(&*lock(&state.server.shared.checked), |_, (path, file)| {
         if !state.server.programs.contains_key(&file.root) || file.generation > state.server.generation {
             broken.item(|| {
                 let (path, root) = (path.display(), file.root.display());
                 format!("{path} of {root} at {} of {}", file.generation, state.server.generation)
             });
         }
-    }
+    });
 }
 
 fn document_open(state: &ServerState<'_>) -> bool {

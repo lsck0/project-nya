@@ -55,7 +55,7 @@ where
     LengthOf: Fn(FileId) -> Option<usize>,
 {
     let LawRead { shown, sample, broken } = read;
-    for diagnostic in sample.take(diagnostics.iter()) {
+    sample.each(diagnostics, |_, diagnostic| {
         for (index, label) in diagnostic.labels.iter().enumerate() {
             let (span, length) = (label.span, length_of(label.span.file));
             if length.is_some_and(|length| span.start <= span.end && span.end as usize <= length) {
@@ -66,7 +66,7 @@ where
                 format!("{shown}: label {index} of {} at {}..{} of {length}", diagnostic.code, span.start, span.end)
             });
         }
-    }
+    });
 }
 
 /// An eviction leaves `Database::trees_cap` at most, and the files read since add one each. A check reads the trees it
@@ -93,11 +93,11 @@ fn tokens_check(starts: &[u32], length: usize, read: LawRead<'_>) {
     if starts.first() != Some(&0) || starts.last().map(|&end| end as usize) != Some(length) {
         broken.item(|| format!("{shown}: tokens from {:?} to {:?} of {length}", starts.first(), starts.last()));
     }
-    for token in sample.take(0..starts.len().saturating_sub(1)) {
-        if starts[token] > starts[token + 1] {
+    sample.each(starts, |token, start| {
+        if starts.get(token + 1).is_some_and(|end| start > end) {
             broken.item(|| format!("{shown}: token {token} ends before it starts"));
         }
-    }
+    });
 }
 
 fn nodes_inside(state: &FrontendState<'_>, sample: &Sample, broken: &mut Broken) {
@@ -111,45 +111,43 @@ fn nodes_inside(state: &FrontendState<'_>, sample: &Sample, broken: &mut Broken)
 fn nodes_check(tree: &SyntaxTree, read: LawRead<'_>) {
     let LawRead { shown, sample, broken } = read;
     let tokens = tree.tokens.count();
-    for index in sample.take(0..tree.kinds.len()) {
-        let (main, last) = (tree.main_token[index], tree.last_token[index]);
+    sample.each(&tree.main_token, |index, &main| {
+        let last = tree.last_token[index];
         if main >= tokens || last >= tokens {
             broken.item(|| format!("{shown}: node {index} at tokens {main} and {last} of {tokens}"));
         }
-    }
+    });
 }
 
 fn names_below(state: &FrontendState<'_>, sample: &Sample, broken: &mut Broken) {
     let count = database::name_interner(state.database).name_count();
     for file in state.files_whole() {
         let summary = database::file_summary(state.database, file);
-        let names = summary.declarations.iter().map(|declaration| declaration.name(state.database).0);
-        ids_check(names, count, LawRead { shown: &state.shown(file), sample, broken });
+        let mut read = LawRead { shown: &state.shown(file), sample, broken };
+        sample.each(&summary.declarations, |_, declaration| {
+            id_check(declaration.name(state.database).0, count, &mut read);
+        });
     }
 }
 
-/// Every id a table holds is below the `count` of the pool it indexes.
-fn ids_check<Ids>(ids: Ids, count: u64, read: LawRead<'_>)
-where
-    Ids: Iterator<Item = u32>,
-{
-    let LawRead { shown, sample, broken } = read;
-    for id in sample.take(ids).filter(|&id| u64::from(id) >= count) {
-        broken.item(|| format!("{shown}: the id {id} of {count}"));
+/// An id a table holds is below the `count` of the pool it indexes.
+fn id_check(id: u32, count: u64, read: &mut LawRead<'_>) {
+    if u64::from(id) >= count {
+        let shown = read.shown;
+        read.broken.item(|| format!("{shown}: the id {id} of {count}"));
     }
 }
 
 fn types_below(state: &FrontendState<'_>, sample: &Sample, broken: &mut Broken) {
     let count = database::type_pool(state.database).type_count();
-    for &(file, instance) in sample.take(state.instances.iter()) {
+    sample.each(state.instances, |_, &(file, instance)| {
         let body = database::body_check(state.database, instance);
         let held = body.types.iter().chain(&body.converted).chain(&body.place_types).chain(&body.pattern_types);
-        ids_check(
-            held.map(|held| held.index()),
-            count,
-            LawRead { shown: &state.shown(file), sample: &Sample::WHOLE, broken },
-        );
-    }
+        let mut read = LawRead { shown: &state.shown(file), sample, broken };
+        for held in held {
+            id_check(held.index(), count, &mut read);
+        }
+    });
 }
 
 fn diagnostics_inside(state: &FrontendState<'_>, sample: &Sample, broken: &mut Broken) {
@@ -203,7 +201,13 @@ mod tests {
             change(&mut changed, tokens);
             move |broken: &mut Broken| nodes_check(&changed, read_whole(broken))
         };
-        let ids_of = |ids: [u32; 3]| move |broken: &mut Broken| ids_check(ids.into_iter(), 3, read_whole(broken));
+        let ids_of = |ids: [u32; 3]| {
+            move |broken: &mut Broken| {
+                for id in ids {
+                    id_check(id, 3, &mut read_whole(broken));
+                }
+            }
+        };
         let labels_of = |start, end, length: Option<usize>| {
             move |broken: &mut Broken| {
                 labels_check(&[diagnostic(start, end)], |_| length, read_whole(broken));
