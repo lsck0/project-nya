@@ -204,7 +204,7 @@
 "crates/backend/src/lower.rs" = 4
 "crates/backend/src/lower/control.rs" = 1
 "crates/backend/src/lower/program.rs" = 2
-"crates/backend/src/lower/vectors.rs" = 2
+"crates/backend/src/lower/vectors.rs" = 1
 "crates/backend/src/trap_report.rs" = 1
 "crates/cli/src/commands.rs" = 2
 "crates/cli/src/lib.rs" = 2
@@ -298,7 +298,7 @@
 "crates/backend/src/codegen_spirv/body.rs" = 10
 "crates/backend/src/codegen_spirv/regions.rs" = 11
 "crates/backend/src/codegen_spirv/words.rs" = 3
-"crates/backend/src/ir.rs" = 34
+"crates/backend/src/ir.rs" = 32
 "crates/backend/src/ir/opcode.rs" = 3
 "crates/backend/src/link.rs" = 7
 "crates/backend/src/lower.rs" = 17
@@ -435,7 +435,7 @@
 "crates/backend/src/codegen_spirv/number.rs" = 2
 "crates/backend/src/codegen_spirv/regions.rs" = 7
 "crates/backend/src/codegen_spirv/words.rs" = 19
-"crates/backend/src/ir.rs" = 74
+"crates/backend/src/ir.rs" = 73
 "crates/backend/src/ir/opcode.rs" = 4
 "crates/backend/src/lower.rs" = 2
 "crates/backend/src/lower/calls.rs" = 2

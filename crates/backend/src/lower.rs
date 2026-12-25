@@ -64,20 +64,18 @@ pub fn class_of(scalar: Scalar) -> Class {
     }
 }
 
-/// A module's symbols, each kind and bytes added once.
+/// A module's symbols, each kind and bytes added once. Its slots are open addressing over the symbols added, a power of
+/// two of them, and never iterated: a symbol's index is its place in the order of first use.
 #[derive(Default)]
 pub struct SymbolTable {
     pub symbols: Symbols,
-    /// Open addressing over the symbols added, a power of two of slots, and never iterated: a symbol's index is its
-    /// place in the order of first use.
     slots: Vec<SymbolSlot>,
 }
 
-/// A slot of `SymbolTable`, empty while `after_symbol` is 0.
+/// A slot of `SymbolTable`, empty while `after_symbol`, the symbol's index and one, is 0.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 struct SymbolSlot {
     hash: u32,
-    /// The symbol's index and one.
     after_symbol: u32,
 }
 const _: () = assert!(size_of::<SymbolSlot>() == 8);
@@ -182,12 +180,11 @@ pub fn functions_sites_place(module: &mut Module, position: impl Fn(usize, u32) 
     }
 }
 
-/// The files the trap sites of a program stand in, each read once however many sites it has.
+/// The files the trap sites of a program stand in, each read once however many sites it has: `path_shown` is what a trap
+/// names a file by, and `files` those read so far, by `file_id`.
 struct SiteFiles<'loaded, PathShown> {
     database: &'loaded Database,
-    /// What a trap names a file by.
     path_shown: PathShown,
-    /// Those read so far, by `file_id`.
     files: BTreeMap<FileId, SiteFile>,
 }
 
@@ -196,7 +193,10 @@ struct SiteFile {
     lines: LineIndex,
 }
 
-impl<'loaded, PathShown: Fn(&Path) -> String> SiteFiles<'loaded, PathShown> {
+impl<'loaded, PathShown> SiteFiles<'loaded, PathShown>
+where
+    PathShown: Fn(&Path) -> String,
+{
     fn new(database: &'loaded Database, path_shown: PathShown) -> Self {
         Self { database, path_shown, files: BTreeMap::new() }
     }

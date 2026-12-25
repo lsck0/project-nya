@@ -30,7 +30,10 @@ impl LaneValues {
 }
 
 impl FromIterator<Value> for LaneValues {
-    fn from_iter<Values: IntoIterator<Item = Value>>(values: Values) -> Self {
+    fn from_iter<Values>(values: Values) -> Self
+    where
+        Values: IntoIterator<Item = Value>,
+    {
         let mut lanes = Self { values: [Value::NONE; LANES_MAX], count: 0 };
         for value in values {
             assert!(lanes.count < LANES_MAX, "a vector holds at most {LANES_MAX} lanes");
@@ -113,7 +116,10 @@ impl Lowerer<'_, '_> {
     }
 
     /// The lanes `chosen` of the vector at a place, in that order.
-    fn lanes_load(&mut self, lanes: Lanes, vector: Value, chosen: impl Iterator<Item = u32>) -> LaneValues {
+    fn lanes_load<Chosen>(&mut self, lanes: Lanes, vector: Value, chosen: Chosen) -> LaneValues
+    where
+        Chosen: Iterator<Item = u32>,
+    {
         chosen
             .map(|lane| {
                 let place = self.lane_place(lanes, vector, lane);

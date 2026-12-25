@@ -136,11 +136,23 @@ impl Class {
     }
 
     pub fn is_integer(self) -> bool {
-        (Self::U8 as u8..=Self::S128 as u8).contains(&(self as u8))
+        matches!(
+            self,
+            Self::U8
+                | Self::U16
+                | Self::U32
+                | Self::U64
+                | Self::U128
+                | Self::S8
+                | Self::S16
+                | Self::S32
+                | Self::S64
+                | Self::S128
+        )
     }
 
     pub fn is_float(self) -> bool {
-        (Self::F16 as u8..=Self::F64 as u8).contains(&(self as u8))
+        matches!(self, Self::F16 | Self::F32 | Self::F64)
     }
 
     /// A float with arithmetic, R-199.
@@ -630,9 +642,6 @@ pub struct Module {
 }
 
 const _: () = assert!(size_of::<Class>() == 1);
-// `Class::is_integer` and `is_float` compare with the ends of their ranges.
-const _: () = assert!(Class::S128 as usize - Class::U8 as usize + 1 == Class::INTEGERS.len());
-const _: () = assert!(Class::F64 as usize - Class::F16 as usize + 1 == Class::FLOATS.len());
 const _: () = assert!(size_of::<Type>() == 4);
 const _: () = assert!(size_of::<Value>() == 4);
 const _: () = assert!(size_of::<Layout>() == 24);
@@ -1259,7 +1268,7 @@ impl FunctionBuilder {
         let start = self.function.extra.len();
         self.function.extra.extend([byte_count, 0]);
         self.function.extra.resize(start + 2 + byte_count.div_ceil(4) as usize, 0);
-        self.instruction_push(Opcode::Const, type_word, [start as u32, Value::NONE.0])
+        self.instruction_push(Opcode::Const, type_word, [word_index(start), Value::NONE.0])
     }
 
     /// A `const` of a scalar class, from the low bytes of `value`.
@@ -1474,15 +1483,13 @@ impl FunctionBuilder {
         self.switch_over(scrutinee, (default, &[]), cases.iter().map(|&(value, block)| (value, block, &[][..])));
     }
 
-    fn switch_over<'arguments>(
-        &mut self,
-        scrutinee: Value,
-        default: (u32, &[Value]),
-        cases: impl ExactSizeIterator<Item = (u128, u32, &'arguments [Value])> + Clone,
-    ) {
+    fn switch_over<'arguments, Cases>(&mut self, scrutinee: Value, default: (u32, &[Value]), cases: Cases)
+    where
+        Cases: ExactSizeIterator<Item = (u128, u32, &'arguments [Value])> + Clone,
+    {
         let default_list = self.edge_list(default.1);
         // The cases' lists stand one behind the other, so each starts where the one before ends.
-        let mut list = self.function.extra.len() as u32;
+        let mut list = word_index(self.function.extra.len());
         for (_, _, arguments) in cases.clone() {
             self.edge_list(arguments);
         }
@@ -1491,7 +1498,7 @@ impl FunctionBuilder {
         for (value, block, arguments) in cases {
             self.function.extra.extend(words_of_value(value));
             self.function.extra.extend([block, list]);
-            list += 1 + arguments.len() as u32;
+            list += 1 + word_index(arguments.len());
         }
         self.instruction_push(Opcode::Switch, Type::VOID, [scrutinee.0, record]);
     }
@@ -1824,10 +1831,15 @@ impl Neighbours {
     }
 }
 
-/// Which blocks each block dominates, as ranges of a numbering of the dominator tree.
+/// A count or position in a function's rows as the 32 bit index the IR holds.
+fn word_index(count: usize) -> u32 {
+    u32::try_from(count).expect("a function's words are indexed by 32 bits")
+}
+
+/// Which blocks each block dominates, as ranges of a numbering of the dominator tree. A row holds a block's own number
+/// and the end of the numbers of what it dominates, the empty `UNREACHED` for a block no edge reaches; a function of
+/// one block has no rows.
 struct Dominators {
-    /// Each block's own number and the end of the numbers of what it dominates, the empty `UNREACHED` for a block no
-    /// edge reaches; no rows for a function of one block.
     ranges: Vec<[u32; 2]>,
 }
 
@@ -1874,51 +1886,51 @@ impl Dominators {
     }
 }
 
-/// What the iteration over reverse postorder of Cooper, Harvey and Kennedy gives.
+/// What the iteration over reverse postorder of Cooper, Harvey and Kennedy gives: each block's immediate dominator, the
+/// entry its own and `u32::MAX` for a block no edge reaches, and each block's position in reverse postorder.
 struct ImmediateDominators {
-    /// Each block's immediate dominator, the entry its own and `u32::MAX` for a block no edge reaches.
     immediate: Vec<u32>,
-    /// Each block's position in reverse postorder.
     order: Vec<u32>,
 }
 
-/// Each block's immediate dominator, by the iteration over reverse postorder of Cooper, Harvey and Kennedy.
 fn immediate_dominators(postorder: &[u32], predecessors: &Neighbours) -> ImmediateDominators {
     let count = predecessors.starts.len() - 1;
     let mut order = vec![u32::MAX; count];
     for (position, &block) in postorder.iter().rev().enumerate() {
-        order[block as usize] = position as u32;
+        order[block as usize] = word_index(position);
     }
-    let mut immediate = vec![u32::MAX; count];
-    immediate[0] = 0;
+    let mut found = ImmediateDominators { immediate: vec![u32::MAX; count], order };
+    found.immediate[0] = 0;
     let mut changed = true;
     while changed {
         changed = false;
         for &block in postorder.iter().rev().filter(|&&block| block != 0) {
             let placed = predecessors.neighbours(block).iter().copied();
-            let placed = placed.filter(|&before| immediate[before as usize] != u32::MAX);
-            let nearest = placed.reduce(|left, right| nearest_common(&order, &immediate, left, right));
+            let placed = placed.filter(|&before| found.immediate[before as usize] != u32::MAX);
+            let nearest = placed.reduce(|left, right| found.nearest_common(left, right));
             if let Some(nearest) = nearest
-                && immediate[block as usize] != nearest
+                && found.immediate[block as usize] != nearest
             {
-                immediate[block as usize] = nearest;
+                found.immediate[block as usize] = nearest;
                 changed = true;
             }
         }
     }
-    ImmediateDominators { immediate, order }
+    found
 }
 
-/// The nearest block dominating both.
-fn nearest_common(order: &[u32], immediate: &[u32], mut left: u32, mut right: u32) -> u32 {
-    while left != right {
-        if order[left as usize] > order[right as usize] {
-            left = immediate[left as usize];
-        } else {
-            right = immediate[right as usize];
+impl ImmediateDominators {
+    /// The nearest block dominating both.
+    fn nearest_common(&self, mut left: u32, mut right: u32) -> u32 {
+        while left != right {
+            if self.order[left as usize] > self.order[right as usize] {
+                left = self.immediate[left as usize];
+            } else {
+                right = self.immediate[right as usize];
+            }
         }
+        left
     }
-    left
 }
 
 impl<'module> FunctionVerifier<'module> {
@@ -3870,14 +3882,14 @@ mod tests {
     fn dominates_equals_the_walk_of_every_path() {
         let mut random = Random::from_seed(Seed(1));
         for _ in 0..500 {
-            let count = 2 + random.below(9) as u32;
+            let count = 2 + u32::try_from(random.below(9)).expect("a few blocks");
             let mut builder = FunctionBuilder::new(SymbolIndex(0), &[], Type::VOID);
             let mut edges = Vec::new();
             for block in 0..count {
                 if block > 0 {
                     builder.block_begin(&[]);
                 }
-                let [then, otherwise] = [0; 2].map(|_| random.below(count.into()) as u32);
+                let [then, otherwise] = [0; 2].map(|_| u32::try_from(random.below(count.into())).expect("a block"));
                 match random.below(5) {
                     0 => builder.return_value(None),
                     1 => {
@@ -3886,7 +3898,7 @@ mod tests {
                     }
                     2 => {
                         let scrutinee = builder.integer(Class::U32, 1);
-                        let case = random.below(count.into()) as u32;
+                        let case = u32::try_from(random.below(count.into())).expect("a block");
                         builder.switch_without_arguments(scrutinee, then, &[(1, otherwise), (2, case)]);
                         edges.extend([[block, then], [block, otherwise], [block, case]]);
                     }

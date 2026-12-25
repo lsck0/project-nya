@@ -297,7 +297,9 @@ impl Lowerer<'_, '_> {
         };
         // A shader reaches a struct's bytes by its fields alone, so none of its slots is filled by words.
         if size <= ZERO_CONSTANT_BYTES_MAX || self.arithmetic == Arithmetic::Wrapping {
-            return self.builder.constant_zero(self.ir_type(shape), size as u32);
+            return self
+                .builder
+                .constant_zero(self.ir_type(shape), u32::try_from(size).expect("a zero constant's bytes fit 32 bits"));
         }
         let word = match align {
             1 => Scalar::U8,
