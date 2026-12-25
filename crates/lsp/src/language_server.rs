@@ -29,11 +29,11 @@ use frontend::database::{
 use frontend::diagnostic::{self, Applicability, Code, Diagnostic, FileId, Severity};
 use frontend::editor::HintKinds;
 use frontend::format::tree_format;
-use frontend::laws::{FrontendState, LawRead, labels_check};
 use frontend::importers::{
     CanonicalFile, CanonicalFiles, ImportRoot, Importer, ImporterSearch, RootsAsked, SearchEnd, StopCheck,
     canonical_or_written, file_named_twice, import_roots, importer_find,
 };
+use frontend::laws::{FrontendState, LawRead, labels_check};
 use frontend::loader::{self, ImportPath, Layout, Library, Loaded};
 use frontend::project::{BUILD_FILE, FilePlace, Projects, SourcesUnread, is_project_mark};
 use frontend::syntax::{NodeIndex, NodeKind, SyntaxTree, parse};
@@ -3660,7 +3660,11 @@ mod tests {
         *lock(&files.at_read) = Some(Box::new(move || act(&shared)));
         executor.run(Box::new(move |spawner| jobs.into_iter().for_each(|job| spawner.spawn(job))));
         assert!(lock(&files.at_read).is_none(), "the job reads the file that is not open");
-        assert!(lock(&server.shared.requests).is_empty(), "an ended request is forgotten");
+        watched.invariants.laws_check(
+            "test.answered",
+            &ServerState { server: &server, is_idle: true },
+            ServerState::LAWS,
+        );
         response(&client.receiver.try_iter().collect::<Vec<_>>(), 1)
     }
 

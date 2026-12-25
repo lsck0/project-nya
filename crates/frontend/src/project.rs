@@ -165,7 +165,7 @@ fn is_library_folder(library: &Path, directory: &Path) -> bool {
 fn has_build_file(files: &dyn FileSystem, directory: &mut PathBuf) -> bool {
     directory.push(BUILD_FILE);
     // A document never saved is a file too, though the disk has none there to list.
-    let is_file = files.exists(directory) && files.read_dir(directory).is_err();
+    let is_file = files.exists(directory) && files.read_dir(directory).is_err_and(|error| loader::is_absent(&error));
     directory.pop();
     is_file
 }

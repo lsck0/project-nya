@@ -707,7 +707,7 @@ impl Loaded {
                 let held = database.file(path);
                 held.is_some_and(|file| matches!(database.text(file), SourceText::Read(_)))
                     && platform.files.exists(path)
-                    && platform.files.read_dir(path).is_err()
+                    && platform.files.read_dir(path).is_err_and(|error| is_absent(&error))
             };
             let (held, unread): (BTreeMap<_, _>, BTreeMap<_, _>) =
                 pending.into_iter().partition(|(path, _)| is_held(path));

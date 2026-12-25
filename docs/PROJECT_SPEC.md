@@ -10585,3 +10585,11 @@ Requirement ids point to where the rule lives now.
   still waits. Rejected: a walk of a linked directory with the project's own root (its imports do not resolve from
   there, so it refuses what is no use and misses what is one); a walk over the disk for links that lead here from
   elsewhere (docs/TODO.md holds what that leaves).
+- 2026-12-25, a listing fails by seed, decided by the agent, under the entry of 2026-12-25 on a source file that outlasts
+  a crash: "Every fault is a rate of one table and none a wrapper of its own." COMPILER_SPEC, Deterministic simulation
+  with seeds and faults. `ListError` is `EIO` at the listing of a directory that stands there, drawn from a stream of
+  its own, so each seed keeps the reads it had. The window of faults of the simulated session has it, and asks for
+  references and a rename, which list the disk at each request, so the live invariants of the server hold over both and
+  the answers after the window are a fresh database's. A directory that does not list is no file: one named `build.nl`
+  makes no project then either. Rejected: a listing that fails at a probe of its own beside the table, and a draw where
+  no directory stands, whose answer the file system knows without a read.

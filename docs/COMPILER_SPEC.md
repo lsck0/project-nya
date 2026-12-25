@@ -2188,8 +2188,8 @@ each, so a draw added at the end of a step leaves every other step's draws, and 
 were. `Random` carries the seed, the step and the count of draws and nothing a draw returned. Each source draws from a
 stream of its own, `Seed::stream`.
 
-Faults are injected at probe points: every query entry and exit, every read, listing and change of a file, every write to
-standard output, every spawn, every job start. Those of the simulated platform are rates of one table, `Faults` of
+Faults are injected at probe points: every query entry and exit, every read, listing and change of a file, every write
+to standard output, every spawn, every job start. Those of the simulated platform are rates of one table, `Faults` of
 `sim.rs`, drawn by its one `FaultPoints`, `Platform::faults`. Each kind that fires is kept in order with the path it hit
 and logged as `fault.fired`, so a failing seed's log tells its faults. A test opens a window of faults with `rates_set`
 and closes it so too, ends the process at a chosen change with `end_schedule`, and starts the next over what is left

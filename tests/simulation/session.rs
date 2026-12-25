@@ -38,6 +38,7 @@ const WINDOW_FAULTS: Faults = Faults::NONE
     .with(FaultKind::ReadError, 100)
     .with(FaultKind::ReadShort, 100)
     .with(FaultKind::FileMissing, 100)
+    .with(FaultKind::ListError, 100)
     .with(FaultKind::ClockJump, 20);
 /// LSP's `FileChangeType` of a changed file.
 const FILE_CHANGED: u8 = 2;
@@ -133,6 +134,8 @@ const REQUEST_TARGETS: &[(usize, &str)] = &[
     (1, "Box"),
 ];
 const REQUEST_METHODS: &[&str] = &["textDocument/hover", "textDocument/definition"];
+/// The requests that load every file that may import the asked one, R-005: they read and list the disk themselves.
+const PROJECT_METHODS: &[&str] = &["textDocument/references", "textDocument/rename"];
 
 /// The project as the session holds it: each declaration's chosen alternative and the blank lines above it.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -695,8 +698,11 @@ fn settled(client: &mut Client, state: &ProjectState) -> Result<Settled, String>
     let mut answers = Vec::new();
     for (_, needle) in REQUEST_TARGETS.iter().filter(|(file, _)| *file == 0) {
         let Some(position) = position(&text, needle) else { continue };
-        for method in REQUEST_METHODS {
-            let params = json!({ "textDocument": { "uri": uri(0) }, "position": position });
+        for method in REQUEST_METHODS.iter().chain(PROJECT_METHODS) {
+            let params = json!({
+                "textDocument": { "uri": uri(0) }, "position": position,
+                "context": { "includeDeclaration": true }, "newName": "renamed_by_the_session",
+            });
             answers.push(client.request(method, params)?);
         }
     }

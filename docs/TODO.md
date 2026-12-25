@@ -84,8 +84,8 @@ branch goes once it has landed or the designer dropped it. `git log master..<bra
   and square time, and the `names` bench 15 % over its budget. They land together.
 - `refactor/threads`: bodies, constants and files are checked on all threads. No wall time was measured on a quiet
   machine, and its bounds on calls for each worker want a reviewer's word.
-- `land/rename`, once `fix/language-server-allocations`: rename and references over a project, R-005, R-442. The two uses
-  that a rename left behind are found, and it stands on the simulation. A second review reads it.
+- `land/rename`, which was `fix/language-server-allocations`: rename and references over a project, R-005, R-442. The
+  two uses that a rename left behind are found, and it stands on the simulation. A second review reads it.
 - `skills/style-debt`: the places that the third stack added to `benches/style.toml`. It wants a rebase and a review.
 
 The branches from here on stand under `refs/parked/1225/`, each with its name:
