@@ -1602,7 +1602,11 @@ impl BodyChecker<'_> {
         }
         let checked = self.value_check(node, expected);
         self.seen_at(node).typed(|| self.view.span(node), self.type_of(checked));
-        self.value_place(checked, self.view.span(node), expected)
+        self.path_ended |= self.type_of(checked).is_never(self.db);
+        if let Some(expected) = expected {
+            self.coerce(checked, node, expected);
+        }
+        checked
     }
 
     /// The type a template's parameter declares for the operand spliced in place at the node, so that what is wrong with
@@ -1678,7 +1682,10 @@ impl BodyChecker<'_> {
     /// A value of `expected` where it is wanted, the one place an implicit conversion is chosen; the error type, a
     /// matching type and `noreturn`, which gives no value to convert, pass silently.
     fn coerce(&mut self, checked: u32, node: NodeIndex, expected: Type) {
-        self.coerce_at(checked, self.view.span(node), expected);
+        // Most values have the type already, and only an error or a wrap asks where one stands.
+        if self.type_of(checked) != expected {
+            self.coerce_at(checked, self.view.span(node), expected);
+        }
     }
 
     fn coerce_at(&mut self, checked: u32, span: Span, expected: Type) {

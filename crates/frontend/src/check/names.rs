@@ -1129,7 +1129,7 @@ impl<'checker> BodyChecker<'checker> {
     /// Where what the checker finds of a node is recorded: nowhere for one a template wrote, whose use alone stands in
     /// the file.
     pub(super) fn seen_at(&self, node: NodeIndex) -> Seen<'checker> {
-        if self.view.is_written(node) { self.seen } else { Seen::NOTHING }
+        if self.seen.is_recording() && self.view.is_written(node) { self.seen } else { Seen::NOTHING }
     }
 
     /// The name the user wrote for a local, `None` for one of a template's.
