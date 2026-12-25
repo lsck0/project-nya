@@ -597,14 +597,14 @@ references = 12000
 renames = 12000
 
 [scaling.names]
-functions = 14010
+functions = 13010
 files = 27190
-instances = 14010
+instances = 8010
 held_types = 124510
 captures = 1010
-signature_constants = 20010
-nested_counts = 31010
-held_generics = 124295
+signature_constants = 18010
+nested_counts = 25010
+held_generics = 121300
 shaders = 1040
 errors = 1010
 requests = 60000
