@@ -608,6 +608,16 @@ fn r222_an_attachment_under_a_name_the_declaring_scope_attaches_is_an_error() {
         const main := fn() {\n    const P.NAME := fn(self: *P, by: s32) -> s32 { return 2; };\n};\n";
     assert_eq!(errors(&body.replace("NAME", "g")), [("N0030".to_owned(), 5)]);
     assert_eq!(errors(&body.replace("NAME", "free")), []);
+    let again = "    const P.free := fn(own: *P, by: s32) -> s32 { return by; };\n};\n";
+    let twice = body.replace("NAME", "free").replace("\n};\n", &format!("\n{again}"));
+    assert_eq!(errors(&twice), [("N0030".to_owned(), 6)], "two of one body that are equal, R-186");
+    let alias =
+        twice.replace("P.free := fn(own", "Q.free := fn(own").replace("const main", "const Q := P;\nconst main");
+    assert_eq!(errors(&alias), [("N0030".to_owned(), 7)], "by the type's alias");
+    assert_eq!(errors(&twice.replace("own: *P, by: s32", "own: *P, by: u8").replace("return by", "return 1")), []);
+    let nested =
+        twice.replace("    const P.free := fn(own", "    { const P.free := fn(own").replace("};\n};\n", "}; }\n};\n");
+    assert_eq!(errors(&nested), [], "in a block of its own");
     let equal = body.replace("NAME", "g").replace(", by: s32", "");
     assert_eq!(errors(&equal), [("N0030".to_owned(), 5)], "one of equal parameters duplicates none of its own scope");
 
@@ -624,4 +634,8 @@ fn r222_an_attachment_under_a_name_the_declaring_scope_attaches_is_an_error() {
         let codes: Vec<&str> = diagnostics.iter().filter_map(|diagnostic| diagnostic["code"].as_str()).collect();
         assert_eq!(codes, vec!["N0030"; count], "{name}: {diagnostics:?}");
     }
+    let thrice = "const P.NAME := fn(self: *P, by: s32) -> s32 { return by; };\n".replace("NAME", "thrice");
+    let source = main.replace("NAME", "thrice").replace(&thrice, &thrice.repeat(2));
+    let (_, diagnostics) = project_check(&[("main.nl", source.as_str()), ("other.nl", other.as_str())]);
+    assert_eq!(codes_and_lines(&diagnostics), [("N0030".to_owned(), 5)], "two of one file that are equal, R-186");
 }

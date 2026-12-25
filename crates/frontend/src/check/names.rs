@@ -518,6 +518,23 @@ pub(super) fn type_members(
     Ok(OwnMembers { table, positions })
 }
 
+/// The functions that the scope of `attached`, another than its type `owner`'s, attaches to that type under its name, in
+/// source order, whichever alias of the type each declares.
+fn foreign_attachments(db: Db<'_>, attached: Declaration, owner: Declaration) -> OwnMembers {
+    let table = declaration_table(db, attached);
+    let name = declaration_name(db, attached).rsplit_once('.').map_or("", |(_, member)| member);
+    let body = attached.owner(db).map(|function| queries::body_declarations(db, function));
+    let block_of = |position: u32| body.as_ref().map(|body| body.entry_blocks[table.order[position as usize] as usize]);
+    let named = table.members_named(name);
+    let own = named.iter().find(|&&position| table.ordered(position as usize).declaration == attached);
+    let block = own.and_then(|&position| block_of(position));
+    let is_attached = |&position: &u32| {
+        block_of(position) == block && member_owner(db, table.ordered(position as usize).declaration) == Some(owner)
+    };
+    let positions = named.iter().copied().filter(is_attached).collect();
+    OwnMembers { table, positions }
+}
+
 /// The type a member's declaration names, `None` for no member and for one whose holder is no type.
 pub(super) fn member_owner(db: Db<'_>, member: Declaration) -> Option<Declaration> {
     let (holder, _) = declaration_name(db, member).rsplit_once('.')?;
@@ -1068,10 +1085,14 @@ pub(crate) fn function_duplicated(db: Db<'_>, declaration: Declaration) -> Optio
             let members = type_members(db, owner, member, &|alias| Some(queries::alias_target(db, alias))).ok()?;
             // One that another scope attaches is no member, and `names_diagnostics` says so where it takes a name.
             let is_member = |&position: &u32| members.table.ordered(position as usize).declaration == declaration;
-            if !members.positions.iter().any(is_member) {
+            if members.positions.iter().any(is_member) {
+                Named::listed(members.table, &members.positions, false)
+            } else if members.positions.is_empty() {
+                let foreign = foreign_attachments(db, declaration, owner);
+                Named::listed(foreign.table, &foreign.positions, false)
+            } else {
                 return None;
             }
-            Named::listed(members.table, &members.positions, false)
         }
         _ => match declaration.owner(db) {
             Some(_) => Scope::of(db, declaration).constants_find(db, name),
