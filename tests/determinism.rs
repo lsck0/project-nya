@@ -788,13 +788,140 @@ fn build_outputs_remove(platform: &Platform, directory: &Path) {
 /// Writes the 1M-line corpus into an emptied `directory` with `nya develop corpus`, run there, after the command line
 /// in `command.txt`, whose write creates the directory `nya` runs in.
 fn corpus_write(platform: &Platform, directory: &Path) {
+    corpus_write_lines(platform, directory, CORPUS_LINES);
+}
+
+/// `corpus_write` for a corpus of `lines` lines.
+fn corpus_write_lines(platform: &Platform, directory: &Path, lines: &str) {
     files_remove(platform.files.as_ref(), directory).expect("the last run's files are removed");
-    let words = ["develop", "corpus", "-lines", CORPUS_LINES, "-seed", CORPUS_SEED, "-format", "json"];
+    let words = ["develop", "corpus", "-lines", lines, "-seed", CORPUS_SEED, "-format", "json"];
     let command = format!("nya {}\n", words.join(" "));
     platform.files.write(&directory.join("command.txt"), command.as_bytes()).expect("the command line writes");
     let (output, _) = nya_spawn(platform, directory, &words);
     build_succeeded(&output, "nya develop corpus");
     assert!(platform.files.exists(&directory.join(CORPUS_ROOT)), "the corpus has its root {CORPUS_ROOT}");
+}
+
+/// The generated corpus the arena test builds, and where.
+const ARENA_CORPUS_LINES: &str = "40000";
+/// Where a build of the corpus writes, beside its root file.
+const ARENA_OUTPUT_DIRECTORY: &str = "out/corpus/out";
+const ARENA_BUILD_DIRECTORY: &str = "target/determinism/r378_llvm_arena";
+/// The words of `NYA_LLVM_ARENA` of each build of the arena test: LLVM on the system's allocator; on its arena; on its
+/// arena with each closed slice unreadable; and with the teardown of LLVM left out as well.
+const ARENA_WORDS: [&str; 4] = ["off", "stats", "protect stats", "protect forget stats"];
+
+/// One build of the arena test: the corpus in `directory`, in `mode`, under the `NYA_LLVM_ARENA` words `words`.
+struct ArenaBuild<'a> {
+    directory: &'a Path,
+    mode: &'a str,
+    words: &'a str,
+}
+
+/// What one build of the arena test left: its executable, what it printed to standard error, and its trace.
+struct ArenaBuilt {
+    executable: Vec<u8>,
+    stderr: String,
+    trace: serde_json::Value,
+}
+
+/// Where the trace of an arena build is written, in the directory it runs in, outside what a build removes.
+const ARENA_TRACE_PATH: &str = "out/arena_trace.json";
+
+fn arena_build(platform: &Platform, build: &ArenaBuild) -> ArenaBuilt {
+    let ArenaBuild { directory, mode, words } = build;
+    files_remove(platform.files.as_ref(), &directory.join(ARENA_OUTPUT_DIRECTORY)).expect("the last build is removed");
+    let command = ProcessCommand {
+        program: nya_binary(platform),
+        arguments: arguments(&[
+            "build",
+            CORPUS_ROOT,
+            mode,
+            "-compiler_threads",
+            BUILD_THREADS,
+            "-format",
+            "json",
+            "-compiler_trace",
+            ARENA_TRACE_PATH,
+        ]),
+        directory: Some(directory.to_path_buf()),
+        environment: vec![("NYA_LLVM_ARENA".to_owned(), (*words).to_owned())],
+    };
+    let output = platform.processes.run(&process::core_limited(&command)).expect("nya starts");
+    build_succeeded(&output, &format!("the {mode} build under NYA_LLVM_ARENA={words:?}"));
+    let executable = directory.join(ARENA_OUTPUT_DIRECTORY).join("bin/main");
+    let executable = platform.files.read(&executable).expect("the build wrote its executable");
+    let trace = platform.files.read(&directory.join(ARENA_TRACE_PATH)).expect("the build's trace is written");
+    let trace = serde_json::from_slice(&trace).expect("the trace is JSON");
+    ArenaBuilt { executable, stderr: String::from_utf8_lossy(&output.stderr).into_owned(), trace }
+}
+
+/// What a counter of the arena reads in the line `nya` prints at its end under `stats`.
+fn arena_counter(stderr: &str, name: &str) -> Option<u64> {
+    let line = stderr.lines().find(|line| line.starts_with("llvm arena:"))?;
+    let mut words = line.split_whitespace();
+    words.find(|word| *word == name)?;
+    words.next()?.parse().ok()
+}
+
+/// The names of the counters in the line `nya` prints under `stats`, which `llvm_arena.cpp` makes from its one list.
+fn arena_counter_names(stderr: &str) -> Vec<&str> {
+    let line = stderr.lines().find(|line| line.starts_with("llvm arena:")).unwrap_or_default();
+    line.split_whitespace().skip(2).step_by(2).collect()
+}
+
+/// A build of a generated corpus gives one executable byte for byte whether LLVM runs on the system's allocator, on its
+/// arena, with each closed slice unreadable, or with LLVM's teardown left out as well, in `debug` and `release`; the
+/// arena ran, which its counters say, with no part short of a slice and no block freed after its part.
+#[test]
+fn r378_build_is_byte_equal_with_llvm_arena_on_off_protected_and_without_teardown() {
+    let platform = Platform::real();
+    let directory = Path::new(ARENA_BUILD_DIRECTORY);
+    corpus_write_lines(&platform, directory, ARENA_CORPUS_LINES);
+    for mode in ["debug", "release"] {
+        let reference = arena_build(&platform, &ArenaBuild { directory, mode, words: ARENA_WORDS[0] });
+        assert_eq!(
+            arena_counter(&reference.stderr, "parts"),
+            None,
+            "the {mode} build with the arena off printed counters"
+        );
+        assert_eq!(
+            chrome_counter_total(&reference.trace, "arena.parts"),
+            Some(0),
+            "the arena off counted parts in the trace"
+        );
+        for words in &ARENA_WORDS[1..] {
+            let built = arena_build(&platform, &ArenaBuild { directory, mode, words });
+            assert!(built.executable == reference.executable, "the {mode} executable differs under {words:?}");
+            let stderr = &built.stderr;
+            let counter =
+                |name: &str| arena_counter(stderr, name).unwrap_or_else(|| panic!("{words:?}: no {name}\n{stderr}"));
+            assert!(counter("parts") > 0, "the {mode} build under {words:?} ran no part on the arena");
+            assert!(counter("images") > 0, "the {mode} build under {words:?} kept no machine image");
+            // A thread-local object made inside a part would keep a block of its slice past the reset, which the door of
+            // thread-local destructors counts: LLVM makes none while a part runs, and that is held here.
+            for gate in ["no_slice", "spilled_calls", "foreign_frees", "foreign_reallocs", "thread_exits"] {
+                assert_eq!(counter(gate), 0, "the {mode} build under {words:?} counted {gate}");
+            }
+            // The same counters are in the trace, `nya`'s own record of a run, and equal to what the process printed under
+            // each name, whichever names it printed.
+            let names = arena_counter_names(stderr);
+            assert!(names.len() > 1, "{words:?}: no counters in the line stats printed\n{stderr}");
+            for name in names {
+                let traced = chrome_counter_total(&built.trace, &format!("arena.{name}"));
+                assert_eq!(
+                    traced,
+                    Some(counter(name)),
+                    "the {mode} trace under {words:?} holds arena.{name} unlike stats"
+                );
+            }
+            for name in ["no_slice", "spilled_calls", "foreign_frees", "foreign_reallocs", "refused"] {
+                let traced = chrome_counter_total(&built.trace, &format!("arena.{name}")).unwrap_or(0);
+                assert_eq!(traced, 0, "the {mode} trace under {words:?} holds arena.{name}");
+            }
+        }
+    }
+    files_remove(platform.files.as_ref(), directory).expect("the test's files are removed");
 }
 
 const DEBUG_BUILD: &[&str] = &["build", CORPUS_ROOT, "debug", "-compiler_threads", BUILD_THREADS, "-format", "json"];

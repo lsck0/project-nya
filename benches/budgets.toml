@@ -254,10 +254,10 @@ tests = ["tests/harness/intern.rs", "tests/simulation/main.rs::type_pool_schedul
 # `memory_owned` its owned columns.
 [stage.memory]
 infrastructure = true
-sources = ["crates/nya_native/src/memory.rs", "crates/nya_native/src/llvm_arena.rs"]
+sources = ["crates/nya_native/src/memory.rs", "crates/nya_native/src/llvm_arena.rs", "crates/nya_native/src/llvm_arena.cpp", "crates/nya_native/arena_counts.rs"]
 bench = "compile_frontend::memory_append"
 instructions = 2329246
-tests = ["crates/nya_native/src/memory.rs", "crates/nya_native/src/llvm_arena.rs", "tests/backend/memory.rs", "tests/fuzz/targets.rs::memory_target_holds_over_mutated_steps"]
+tests = ["crates/nya_native/src/memory.rs", "crates/nya_native/src/llvm_arena.rs", "tests/backend/memory.rs", "tests/backend/llvm_arena.rs", "tests/fuzz/targets.rs::memory_target_holds_over_mutated_steps"]
 
 [bench.memory_push]
 bench = "compile_frontend::memory_push"
@@ -389,13 +389,27 @@ instructions = 186814488
 fuzz = "codegen"
 tests = { unit = "crates/backend/src/codegen_llvm.rs", property = "tests/backend/codegen_llvm.rs::codegen_random_ir_never_panics", simulation = "tests/simulation/main.rs::codegen_schedules" }
 probes = ["codegen", "link", "objects_write"]
-log = ["codegen.module", "link.failed"]
+log = ["codegen.module", "link.failed", "codegen.arena"]
 counters = [
     "codegen.functions",
     "codegen.bytes",
     "link.objects",
     "link.bytes",
     "codegen.target_machines",
+    "arena.parts",
+    "arena.slices",
+    "arena.no_slice",
+    "arena.spilled_calls",
+    "arena.spilled_bytes",
+    "arena.foreign_frees",
+    "arena.foreign_reallocs",
+    "arena.peak_pages",
+    "arena.images",
+    "arena.image_bytes",
+    "arena.guards",
+    "arena.once_calls",
+    "arena.thread_exits",
+    "arena.refused",
     "codegen.target_machines_reused",
     "codegen.fastisel_fallbacks",
     "codegen.fastisel_fallbacks_apart",
@@ -732,6 +746,7 @@ cpu_hours = 2
 
 [gate.P0.tests]
 "tests/backend/llvm_arena.rs::a_binary_that_does_not_name_the_arena_does_not_have_it" = "f64b74b264a40743cb86738024eb8234"
+"tests/determinism.rs::r378_build_is_byte_equal_with_llvm_arena_on_off_protected_and_without_teardown" = "5db5f4530399b86ee1446423ac0921ad"
 "tests/simulation/main.rs::r015_body_checks_give_one_output_under_100_schedule_seeds" = "3841f4f081b05d10d849d2e7bdf7386d"
 "tests/determinism.rs::r015_body_checks_run_in_parallel_with_one_output_at_each_thread_count" = "9b67c1bf66c6759709faf643da2bc748"
 "tests/scaling/main.rs::r378_calls_do_not_grow_in_the_harness" = "11a3ec6144fc7209c56db9463721d92f"

@@ -2048,6 +2048,8 @@ tests = [
     { test = "tests/scaling/main.rs::r378_calls_do_not_grow_in_lower", phase = "P0" },
     { test = "tests/scaling/main.rs::r378_calls_do_not_grow_in_codegen", phase = "P0" },
     { test = "tests/scaling/main.rs::r378_calls_do_not_grow_in_the_driver_and_the_server", phase = "P0" },
+    { test = "tests/determinism.rs::r378_build_is_byte_equal_with_llvm_arena_on_off_protected_and_without_teardown", phase = "P0" },
+    { test = "tests/backend/llvm_arena.rs::a_binary_that_does_not_name_the_arena_does_not_have_it", phase = "P0" },
 ]
 
 [R-380]
