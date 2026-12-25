@@ -469,7 +469,14 @@ impl<'checker> BodyChecker<'checker> {
         if is_boolean(target) && self.view.kind(self.unwrapped(value)) == NodeKind::Boolean {
             return self.expression_check(value, Some(target));
         }
-        let checked = self.expression_check(value, None);
+        let checked = match self.waiting_check(value, None) {
+            // The one result of a value that waits that the target converts from is what it takes, R-282.
+            Operand::Use(waiting) => {
+                let source = self.conversion_source(waiting, target);
+                self.use_decide(waiting, source)
+            }
+            operand => self.operand_place(operand, None),
+        };
         let source = self.type_of(checked);
         if target.is_error() || source.is_error() {
             return self.error_expression();
@@ -526,6 +533,17 @@ impl<'checker> BodyChecker<'checker> {
                 self.error_expression()
             }
         }
+    }
+
+    /// The one type that a value which waits may have and `target` converts from, `None` for none or several.
+    fn conversion_source(&self, waiting: u32, target: Type) -> Option<Type> {
+        let converts = |&source: &Type| {
+            operators_find(self.db, "", target, source).0.count > 0
+                || self.operand_reads(source).any(|read| operators_find(self.db, "", target, read).0.count > 0)
+        };
+        let results = self.uses[waiting as usize].results();
+        let mut taken = results.into_iter().filter(converts);
+        taken.next().filter(|_| taken.next().is_none())
     }
 
     /// A value between a distinct type and its base, R-044, whose bytes are the same. Into the distinct type it converts
@@ -782,11 +800,17 @@ impl<'checker> BodyChecker<'checker> {
                 }
                 (None, Some(operand)) => self.prefix_check(node, operand, FoldRef::operator(index)),
                 (Some(operand), None) => {
-                    let start = self.body.expressions.len() as u32;
-                    let checked = self.operand_value(operand, None);
-                    let mut receiver = self.operand_receiver(checked, node.left, node.operator);
-                    receiver.reached = [start, self.body.expressions.len() as u32];
-                    Operand::Checked(self.postfix_operator_call(receiver, node.operator))
+                    let operand = self.operand_reach(operand);
+                    match self.postfix_symbol_operand(operand, node.left, symbol, node.operator) {
+                        Some(chosen) => chosen,
+                        None => {
+                            let start = self.body.expressions.len() as u32;
+                            let checked = self.operand_value(operand, None);
+                            let mut receiver = self.operand_receiver(checked, node.left, node.operator);
+                            receiver.reached = [start, self.body.expressions.len() as u32];
+                            Operand::Checked(self.postfix_operator_call(receiver, node.operator))
+                        }
+                    }
                 }
                 (None, None) => panic!("a folded operator without operands is `..`, a range"),
             }));
@@ -962,7 +986,7 @@ impl<'checker> BodyChecker<'checker> {
         let is_untyped = self.is_untyped_operand(left) && self.is_untyped_operand(right);
         // Beside a literal, an operator that waits for a type is the one to say that nothing gives it one.
         let right_first = takes_type(left) && (!takes_type(right) || matches!(right, Operand::Open(_)));
-        let [left, right] = self.waiting_operands_decide([left, right]);
+        let [left, right] = self.waiting_operands_decide([left, right], symbol);
         let (left, right) = if right_first && !is_shift(symbol) {
             let right = self.operand_value(right, None);
             let left = self.operand_value(left, Some(self.type_of(right)));
@@ -981,19 +1005,21 @@ impl<'checker> BodyChecker<'checker> {
 
     /// The operands, one that waits chosen by the other where the language's own operator takes only one of its types
     /// beside it, R-282.
-    fn waiting_operands_decide(&mut self, operands: [Operand; 2]) -> [Operand; 2] {
+    fn waiting_operands_decide(&mut self, operands: [Operand; 2], symbol: &str) -> [Operand; 2] {
         let [left, right] = operands;
         match (left, right) {
             (Operand::Use(_), Operand::Use(_)) => operands,
-            (Operand::Use(waiting), beside) => [self.waiting_operand_decide(waiting, beside), right],
-            (beside, Operand::Use(waiting)) => [left, self.waiting_operand_decide(waiting, beside)],
+            (Operand::Use(waiting), beside) => [self.waiting_operand_decide(waiting, beside, symbol, 0), right],
+            (beside, Operand::Use(waiting)) => [left, self.waiting_operand_decide(waiting, beside, symbol, 1)],
             _ => operands,
         }
     }
 
-    fn waiting_operand_decide(&mut self, waiting: u32, beside: Operand) -> Operand {
+    /// The operand at `position` that waits, decided where the language's own operator takes one of its types beside
+    /// `beside`, R-282.
+    fn waiting_operand_decide(&mut self, waiting: u32, beside: Operand, symbol: &str, position: usize) -> Operand {
         let mut results = self.uses[waiting as usize].results();
-        results.retain(|&written| self.is_taken_beside(written, beside));
+        results.retain(|&written| self.is_taken_beside(written, beside, symbol, position));
         match results[..] {
             [wanted] => Operand::Checked(self.use_decide(waiting, Some(wanted))),
             _ => Operand::Use(waiting),
@@ -1002,7 +1028,16 @@ impl<'checker> BodyChecker<'checker> {
 
     /// Whether the language's own operators take a value of a type beside an operand: the lanes or the lane of a vector
     /// or a matrix, R-045, and the enum of a value or of the `.name` it has, R-110.
-    fn is_taken_beside(&self, written: Type, beside: Operand) -> bool {
+    fn is_taken_beside(&self, written: Type, beside: Operand, symbol: &str, position: usize) -> bool {
+        // A vector's shift takes any scalar or lanes that count, `shift_takes` says which, R-045, R-116.
+        if let Operand::Checked(value) = beside
+            && is_shift(symbol)
+            && self.lanes_read(self.type_of(value)).is_some()
+        {
+            let [value, count] =
+                if position == 0 { [written, self.type_of(value)] } else { [self.type_of(value), written] };
+            return self.shift_takes(symbol, value, count);
+        }
         let own_enum = self.enum_of_value(written);
         let beside = match beside {
             Operand::Checked(value) => self.type_of(value),

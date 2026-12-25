@@ -58,6 +58,11 @@ impl BodyChecker<'_> {
     }
 
     /// `None` for any type but a `Branch`.
+    /// Whether a type is a `Branch`.
+    pub(super) fn is_branch(&self, result_type: Type) -> bool {
+        self.branch_types(result_type).is_some()
+    }
+
     fn branch_types(&self, result_type: Type) -> Option<BranchTypes> {
         let (declaration, arguments) = result_type.as_declared(self.db)?;
         if queries::language_item(self.db, "branch") != Some(declaration) {

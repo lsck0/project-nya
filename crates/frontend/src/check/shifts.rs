@@ -80,7 +80,7 @@ impl BodyChecker<'_> {
     ) -> Option<Operand> {
         let is_open = |operand: Operand| matches!(operand, Operand::Open(_));
         let waits = if is_shift(symbol) {
-            self.awaits_type(left) && !self.is_shift_attached(symbol, right)
+            self.awaits_type(left) && !self.is_shift_attached(symbol, right, operator)
         } else {
             ONE_TYPE_OPERATORS.contains(&symbol)
                 && (is_open(left) || is_open(right))
@@ -205,6 +205,12 @@ impl BodyChecker<'_> {
         self.body.converted[value as usize] = value_read;
         self.body.converted[count as usize] = count_read;
         self.lanes_intrinsic(intrinsic, &operands, value_read, self.view.start(operator))
+    }
+
+    /// Whether `std/core` has a shift of `symbol` over a value of one type by a count of the other, over lanes too.
+    pub(super) fn shift_takes(&self, symbol: &str, value: Type, count: Type) -> bool {
+        let Some((value_read, declaration)) = self.shift_find(symbol, value) else { return false };
+        self.count_find(count, value_read, declaration).is_some()
     }
 
     /// The type a shifted value stands as and the shift declared for it or for its lanes.

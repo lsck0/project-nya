@@ -26,7 +26,7 @@ const FREE: &str = "main.(_ <+> _)(u32, main.Price) -> main.Price";
 const SCALE: &str = "main.Price.scale(main.Price, u32) -> main.Price";
 
 /// A database of the scopes that `source`, the project's one file, reaches.
-fn database_of(source: &str) -> Database {
+pub(super) fn database_of(source: &str) -> Database {
     let platform = platform_with_std(Seed(0));
     platform.files.write(Path::new(SOURCE_PATH), source.as_bytes()).expect("the simulated file system writes");
     let layout =
@@ -35,7 +35,7 @@ fn database_of(source: &str) -> Database {
 }
 
 /// The body of the function `name` and the symbols of the functions it calls, in the order it names them.
-fn body_named(database: &Database, name: &str) -> (Arc<CheckedBody>, Vec<String>) {
+pub(super) fn body_named(database: &Database, name: &str) -> (Arc<CheckedBody>, Vec<String>) {
     let file = database.file(Path::new(SOURCE_PATH)).expect("the file is held");
     let summary = database.file_summary(file);
     let declaration = summary.declarations.iter().find(|&&found| database.declaration_key(found).name == name);
@@ -47,7 +47,8 @@ fn body_named(database: &Database, name: &str) -> (Arc<CheckedBody>, Vec<String>
 /// `body_named` of `f`, which checks clean.
 fn body_of(source: &str) -> (Arc<CheckedBody>, Vec<String>) {
     let (body, callees) = body_named(&database_of(source), "f");
-    assert!(body.diagnostics.is_empty() && body.is_clean(), "{source}\n{:?}", body.diagnostics);
+    assert!(body.diagnostics.is_empty(), "{source}\n{:?}", body.diagnostics);
+    assert!(body.is_clean(), "{source}");
     (body, callees)
 }
 
@@ -57,7 +58,7 @@ fn priced(parameters: &str, statements: &str) -> String {
 }
 
 /// An error: its code, the source under its primary span and under each other one.
-struct Located {
+pub(super) struct Located {
     code: String,
     primary: String,
     others: Vec<String>,
@@ -65,7 +66,7 @@ struct Located {
 }
 
 /// The errors of a program.
-fn errors_of(source: &str) -> Vec<Located> {
+pub(super) fn errors_of(source: &str) -> Vec<Located> {
     let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
     assert_eq!(code == 0, diagnostics.is_empty(), "{source}\n{diagnostics:?}");
     let located = |diagnostic: &serde_json::Value| {
@@ -94,7 +95,7 @@ fn error_of(source: &str) -> Located {
 
 /// The code and the primary source of each error of `declarations` beside a struct `A` and a function of `parameters`
 /// and `statements`.
-fn located(declarations: &str, parameters: &str, statements: &str) -> Vec<(String, String)> {
+pub(super) fn located(declarations: &str, parameters: &str, statements: &str) -> Vec<(String, String)> {
     errors_of(&beside_struct(declarations, parameters, statements))
         .into_iter()
         .map(|error| (error.code, error.primary))
@@ -108,7 +109,7 @@ fn beside_struct(declarations: &str, parameters: &str, statements: &str) -> Stri
     )
 }
 
-fn one(code: &str, primary: &str) -> Vec<(String, String)> {
+pub(super) fn one(code: &str, primary: &str) -> Vec<(String, String)> {
     vec![(code.to_owned(), primary.to_owned())]
 }
 
@@ -232,7 +233,7 @@ fn formed(statements: &str) -> String {
 fn a_declared_prefix_and_postfix_symbol_resolve() {
     let (_, callees) = body_of(&formed("    \"hello world\"!;\n    let cost := -price;\n    let share := price%%;\n"));
     let prefix = "main.Price.(-_)(main.Price) -> main.Price";
-    assert_eq!(callees, ["main.(_!)(std.core.String) -> void", prefix, "main.Price.(_%%)(*main.Price) -> u32"]);
+    assert_eq!(callees, ["main.(_!)(language.core.String) -> void", prefix, "main.Price.(_%%)(*main.Price) -> u32"]);
 }
 
 #[test]
@@ -240,7 +241,7 @@ fn a_declared_leading_word_resolves_by_its_operands() {
     let source = "    shout \"hello world\";\n    shout price;\n    let raised := raise price by small;\n";
     let (_, callees) = body_of(&formed(source));
     let forms = [
-        "main.(shout _)(std.core.String) -> void",
+        "main.(shout _)(language.core.String) -> void",
         "main.(shout _)(main.Price) -> void",
         "main.Price.(raise _ by _)(main.Price, u32) -> main.Price",
     ];

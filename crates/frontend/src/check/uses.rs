@@ -21,8 +21,8 @@ use std::collections::BTreeMap;
 use super::calls::{Candidate, CandidateMisfit, Receiver};
 use super::integers::Operand;
 use super::operators::operator_shown;
-use super::{BodyChecker, Db, FunctionSignature, Owner, Place, Type, declaration_name_span, prelude};
-use crate::database::{Declaration, Instance};
+use super::{BodyChecker, Db, FunctionSignature, Owner, Place, SignatureKind, Type, declaration_name_span, prelude};
+use crate::database::{Declaration, Instance, name_text};
 use crate::diagnostic::{Applicability, Code, Diagnostic, Span};
 use crate::lang::Scalar;
 use crate::precedence::FoldRef;
@@ -291,6 +291,15 @@ impl BodyChecker<'_> {
         };
         if checked.writing && fits.iter().any(writes) {
             fits.retain(writes);
+        }
+        // An index that nothing writes through takes the reading overload of a pair, R-278, whatever else tells them apart.
+        let reads = |fit: &Fit| !writes(fit);
+        let is_index = checked.form == UseForm::Method
+            && checked.candidates.first().is_some_and(|first| {
+                matches!(&first.signature.kind, SignatureKind::Attached(attached) if name_text(self.db, attached.name) == "_[_]")
+            });
+        if !checked.writing && is_index && fits.iter().any(reads) {
+            fits.retain(reads);
         }
         let is_exact = |fit: &Fit| fit.passing == Passing::Exact;
         if fits.iter().any(is_exact) {

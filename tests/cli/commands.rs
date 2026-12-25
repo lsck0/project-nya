@@ -4505,7 +4505,8 @@ fn r116_wrapping_operators_and_unsigned_division_compute_at_run_time() {
 }
 
 /// Operators of words and symbols, and what the operands of overloaded calls print before the call they feed, R-326:
-/// `pick(small("first"))` waits for its literal's type while the operand after it is known.
+/// `pick(pick(one, told("first")), told("second"))` is chosen by the types of its operands, and each prints before
+/// the call it feeds.
 const OPERATORS_DECLARED: &str = r#"scope main;
 
 const io := scope "std/io";
@@ -4547,7 +4548,8 @@ const main := fn() {
     "hello again"!;
     shout ~~"prefix";
     ("left" <+> "right")!;
-    let both: u8 = pick(pick(1, told("first", 2)), told("second", 3)) + told("third", 4);
+    let one: u8 = 1;
+    let both: u8 = pick(pick(one, told("first", 2)), told("second", 3)) + told("third", 4);
 };
 "#;
 
@@ -4556,6 +4558,35 @@ fn a_program_runs_the_operators_it_declares_and_its_operands_in_written_order() 
     let (_, result) = run_program("declared_operators", OPERATORS_DECLARED);
     let lines = "hello world\nhello again\nprefix\nright\nfirst\npick u8\nsecond\npick u8\nthird\n";
     assert_eq!((result.code, result.stdout.as_str()), (0, lines), "{}", result.stderr);
+}
+
+/// R-271: a free operator that a template's quote writes is the template's scope's, never the caller's, whether or not
+/// the caller declares one of its own.
+#[test]
+fn r271_a_quote_takes_the_free_operator_of_its_template_and_never_the_callers() {
+    const PROJECT: &str = "target/cli/r271_quote_operator";
+    let template = "scope a;\n\nconst meta := scope \"std/meta\";\n\npub const P := struct {\n    x: u32;\n};\n\n\
+        @precedence(.add) const (_ <+> _) := fn(left: P, right: P) -> u32 {\n    return 1;\n};\n\n\
+        pub const (twice _) := fn($left: meta.Code) -> meta.Code {\n    return quote { $left <+> $left };\n};\n";
+    let caller = |own: &str| {
+        format!(
+            "scope main;\n\nconst io := scope \"std/io\";\nconst .{{ P }} := scope \"a\";\nconst a := scope \"a\";\n\n{own}\
+             const f := fn(p: P) -> u32 {{\n    return twice p;\n}};\n\nconst main := fn() {{\n    let p: P = .{{ x = 1 }};\n    \
+             if f(p) == 1 {{\n        io.println(\"template\");\n    }}\n}};\n"
+        )
+    };
+    let own = "@precedence(.add) const (_ <+> _) := fn(left: P, right: P) -> u32 {\n    return 2;\n};\n\n";
+    for (caller_source, name) in [(caller(own), "with"), (caller(""), "without")] {
+        let main = format!("{PROJECT}_{name}/main.nl");
+        let files = [
+            (format!("{PROJECT}_{name}/build.nl"), "scope build;\n"),
+            (main.clone(), caller_source.as_str()),
+            (format!("{PROJECT}_{name}/a.nl"), template),
+        ];
+        let files = files.each_ref().map(|(path, text)| (path.as_str(), *text));
+        let result = run_files(&main, &files);
+        assert_eq!((result.code, result.stdout.as_str()), (0, "template\n"), "{name}: {}", result.stderr);
+    }
 }
 
 #[test]

@@ -14,7 +14,11 @@ fn a_form_of_a_later_phase_is_refused_with_its_text_and_its_place() {
     for (source, form, place) in [
         ("const f := fn(values: u8[]) {};\n", "`u8[]`", "3:23"),
         ("const Kind := union u8 { first; };\n", "`union u8 { first; }`", "3:15"),
-        ("const f := fn(a: u8, b: s32) {\n    let sum := a + 1;\n    let c := a == b;\n};\n", "`a == b`", "5:14"),
+        (
+            "const Shape := union { circle: u8; point; };\nconst f := fn() {\n    let sum := 1 + 1;\n    let s := Shape.circle(1);\n};\n",
+            "`Shape.circle(1)`",
+            "6:14",
+        ),
         (
             "const same := fn(left: $T, right: T) -> b8 {\n    return left == right;\n};\n\
              const P := struct { x: u8; };\nconst f := fn(p: P) {\n    same(p, p);\n};\n",

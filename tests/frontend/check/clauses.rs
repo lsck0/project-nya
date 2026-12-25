@@ -676,7 +676,7 @@ const applied := fn($step: fn(item: u32) -> u32) -> u32 {{ return step(1); }};
 }
 
 /// An overload whose clause fails is no candidate, R-186, so one that takes the argument by a conversion is tried next:
-/// the choice P2 brings, and no error of the overload left out.
+/// the choice R-282 makes, and no error of the overload left out.
 #[test]
 fn an_overload_whose_clause_fails_leaves_the_call_to_one_that_converts() {
     let check = |clause: &str, statement: &str| {
@@ -703,7 +703,7 @@ const main := fn() {{
     };
     let nothing = Vec::<String>::new;
     for statement in ["let found := widened(small);", "let found := read(&mut rock);"] {
-        assert_eq!(check("1 > 2", statement), (2, nothing()), "{statement}");
+        assert_eq!(check("1 > 2", statement), (0, nothing()), "{statement}");
         assert_eq!(check("2 > 1", statement), (0, nothing()), "{statement}");
     }
     let refused = "`apart` requires `1 > 2`, which is false here".to_owned();

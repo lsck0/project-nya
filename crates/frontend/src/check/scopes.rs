@@ -321,7 +321,11 @@ pub(super) fn names_diagnostics(
         // table's of the scope that declares the type, which may be another than `names`.
         let mut attached = positions.iter().map(|&member| table.ordered(member as usize));
         let is_attached_there = attached.clone().any(|member| member.declaration == entry.declaration);
-        let Some(first) = attached.find(|member| !member.faulty) else { continue };
+        // Another scope sees the `pub` members alone, R-222; a body of the type's own scope sees them all.
+        let is_own_scope = is_attached_there || entry.declaration.file(db) == owner.file(db);
+        let Some(first) = attached.find(|member| !member.faulty && (is_own_scope || member.public)) else {
+            continue;
+        };
         if first.declaration == entry.declaration {
             continue;
         }

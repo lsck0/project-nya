@@ -65,7 +65,8 @@ fn a_form_no_use_reaches_is_refused_where_it_is_declared() {
         let diagnostics = project_check(&[(MAIN, &main)]).1;
         assert_eq!(codes_and_lines(&diagnostics), [("N0015".to_owned(), 3)], "{name}");
         let text = diagnostics[0].to_string();
-        assert!(text.contains("leading word") && text.contains(form), "{name} names the forms that work: {text}");
+        assert!(text.contains("leading word"), "{name} names the forms that work: {text}");
+        assert!(text.contains(form), "{name} names the forms that work: {text}");
     }
     for name in ["(plus _ to _)", "(combine _ with _)"] {
         assert_eq!(declared(&format!("const {name} := fn(left: u8, right: u8) -> u8 {{\n    return left;\n}};\n")), []);

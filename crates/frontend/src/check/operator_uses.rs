@@ -11,12 +11,13 @@
 //! `form_operand` takes a form of words, `raise price by 3`, the same way, and `named_operator_call` a call of a free
 //! operator by its name, `(_ + _)(a, b)`, whose arguments pass as any call's do.
 
-use super::calls::{Candidate, Receiver};
+use super::calls::{Candidate, Receiver, is_postfix_operator};
 use super::integers::Operand;
-use super::operators::{attached_find, operator_form, operator_key, operator_name_key};
+use super::operators::{attached_beside_core, operator_form, operator_key, operator_name_key};
 use super::shifts::is_shift;
 use super::uses::{Argument, CallSite, GivenTypes, Use, UseForm, is_integer};
-use super::{BodyChecker, Owner, Type, name_lost, prelude};
+use super::{BodyChecker, Owner, Type, name_lost};
+use crate::database::SourceFile;
 use crate::diagnostic::Code;
 use crate::lang::Scalar;
 use crate::precedence::FoldRef;
@@ -86,6 +87,22 @@ impl BodyChecker<'_> {
         )
     }
 
+    /// `operand symbol` as an operand where the operand has no type yet, `None` for one that has: `postfix_operator_call`
+    /// takes that one, and an operator whose result is a `Branch` too, whose value its `switch` takes apart, R-215.
+    pub(super) fn postfix_symbol_operand(
+        &mut self,
+        operand: Operand,
+        side: FoldRef,
+        symbol: &str,
+        operator: NodeIndex,
+    ) -> Option<Operand> {
+        if matches!(operand, Operand::Checked(_)) {
+            return None;
+        }
+        let name = operator_name_key(&format!("(_ {symbol})"));
+        self.operator_use(&name, UseForm::Operator, &[OperandRead { operand, side }], operator)
+    }
+
     /// An operator over operands already reached, `None` where the choice is not one of here or nothing is declared
     /// under the name.
     fn operator_use(
@@ -95,10 +112,18 @@ impl BodyChecker<'_> {
         operands: &[OperandRead],
         operator: NodeIndex,
     ) -> Option<Operand> {
-        if !self.is_choice_open(name, operands) {
+        if !self.is_choice_open(name, operands, operator) {
             return None;
         }
         let checked = self.operands_use(name, form, operands, operator);
+        // A `Branch` is taken apart by the `switch` that `postfix_operator_call` builds, which a use that waits lacks.
+        let yields_branch = |candidate: &Candidate| {
+            let function = candidate.signature.function();
+            function.is_some_and(|function| self.is_branch(function.result))
+        };
+        if is_postfix_operator(name) && checked.candidates.iter().any(yields_branch) {
+            return None;
+        }
         if self.is_argument_in_error(&checked) {
             return Some(Operand::Checked(self.error_expression()));
         }
@@ -144,7 +169,7 @@ impl BodyChecker<'_> {
         Use {
             form,
             name: name.to_owned(),
-            candidates: self.operator_candidates(name, &arguments, &nodes),
+            candidates: self.operator_candidates(name, &arguments, &nodes, operator),
             types: Vec::new(),
             nodes,
             arguments,
@@ -222,7 +247,7 @@ impl BodyChecker<'_> {
         let checked = Use {
             form: UseForm::Call,
             name: name.to_owned(),
-            candidates: self.operator_candidates(name, &arguments, operands),
+            candidates: self.operator_candidates(name, &arguments, operands, callee),
             types: Vec::new(),
             nodes: operands.to_vec(),
             arguments,
@@ -264,8 +289,9 @@ impl BodyChecker<'_> {
     }
 
     /// Whether the operands' types leave the choice open to more than the operators of `std/core` over one scalar type.
-    fn is_choice_open(&mut self, name: &str, operands: &[OperandRead]) -> bool {
+    fn is_choice_open(&mut self, name: &str, operands: &[OperandRead], operator: NodeIndex) -> bool {
         let mut scalars: Vec<Type> = Vec::with_capacity(operands.len());
+        let mut distincts: Vec<Type> = Vec::new();
         let mut is_open = false;
         let symbol = name.trim_matches('_');
         let is_core = CORE_SYMBOLS.contains(&symbol);
@@ -288,6 +314,11 @@ impl BodyChecker<'_> {
             }
             match self.scalar_read(written) {
                 Some(scalar) => scalars.push(scalar),
+                // A distinct number type has its base's operators, R-033, unless a program declares its own.
+                None if is_core && written.distinct_base(self.db).and_then(|base| base.as_scalar()).is_some() => {
+                    scalars.push(written.distinct_base(self.db).unwrap_or(written));
+                    distincts.push(written);
+                }
                 None => is_open = true,
             }
         }
@@ -299,33 +330,43 @@ impl BodyChecker<'_> {
         }
         let shifts_integer =
             matches!(operands[0].operand, Operand::Checked(_)) && scalars.first().copied().is_some_and(is_integer);
-        let owned = scalars.into_iter().filter_map(|scalar| Owner::of(self.db, scalar));
+        let owned = scalars.into_iter().chain(distincts).filter_map(|scalar| Owner::of(self.db, scalar));
         let mut owners: Vec<Owner> = owned.chain([Owner::Free]).collect();
         // The number that a shift moves may become any integer, and so may one it moves another value by, R-116, R-192.
         if is_shift(symbol) && !shifts_integer {
             owners.extend(Scalar::INTEGERS.iter().copied().map(Owner::Scalar));
         }
-        owners.into_iter().any(|owner| self.is_attached_beside_core(owner, name))
+        owners.into_iter().any(|owner| self.is_attached_beside_core(owner, name, operator))
     }
 
     /// Whether an operator is the language's own over a vector or a matrix, R-045: beside another one or a scalar that it
     /// takes, and beside an operand that takes its type from the vector.
     fn is_of_lanes(&self, symbol: &str, operands: &[OperandRead]) -> bool {
-        let checked = operands.iter().filter_map(|read| match read.operand {
+        let type_of = |read: &OperandRead| match read.operand {
             Operand::Checked(value) => Some(self.type_of(value)),
             _ => None,
-        });
-        let types: Vec<Type> = checked.collect();
+        };
+        let types: Vec<Option<Type>> = operands.iter().map(type_of).collect();
         match types[..] {
-            [left, right] => self.lanes_take(symbol, [left, right]),
-            [operand] => self.lanes_read(operand).is_some(),
+            [Some(left), Some(right)] => self.lanes_take(symbol, [left, right]),
+            // The operand that has no type yet, a number, takes the vector's lane type, or any unsigned count of a shift.
+            [Some(vector), None] => {
+                let Some((_, lanes)) = self.lanes_read(vector) else { return false };
+                let beside = Type::scalar(if is_shift(symbol) { Scalar::U32 } else { lanes.lane });
+                self.lanes_take(symbol, [vector, beside])
+            }
+            [None, Some(vector)] => {
+                let Some((_, lanes)) = self.lanes_read(vector) else { return false };
+                is_shift(symbol) || self.lanes_take(symbol, [Type::scalar(lanes.lane), vector])
+            }
+            [Some(operand)] => self.lanes_read(operand).is_some(),
             _ => false,
         }
     }
 
     /// Whether a shift of an untyped number may be one that a program declares: one of any integer, a free one, or one
     /// attached to the type of its count.
-    pub(super) fn is_shift_attached(&mut self, symbol: &str, count: Operand) -> bool {
+    pub(super) fn is_shift_attached(&mut self, symbol: &str, count: Operand, operator: NodeIndex) -> bool {
         let name = operator_key(symbol);
         let mut owners: Vec<Owner> = Scalar::INTEGERS.iter().copied().map(Owner::Scalar).collect();
         owners.push(Owner::Free);
@@ -334,20 +375,22 @@ impl BodyChecker<'_> {
             let base = written.pointee(self.db).map_or(written, |(pointee, _)| pointee);
             owners.extend(Owner::of(self.db, base));
         }
-        owners.into_iter().any(|owner| self.is_attached_beside_core(owner, &name))
+        owners.into_iter().any(|owner| self.is_attached_beside_core(owner, &name, operator))
     }
 
-    /// Whether something other than `std/core` attaches an operator of the name to an owner, which the body asks once
-    /// for each of both.
-    fn is_attached_beside_core(&mut self, owner: Owner, name: &str) -> bool {
+    /// Whether something other than `language/core` attaches an operator of the name to an owner, which the body asks
+    /// once for each of both; a free operator that a template's quote writes is asked of the template's scope, R-271.
+    fn is_attached_beside_core(&mut self, owner: Owner, name: &str, operator: NodeIndex) -> bool {
+        let around = if owner == Owner::Free { self.scope_at(operator).file } else { self.scope.file };
+        let is_cached = around == self.scope.file;
         let known = self.operators_attached.get(name).into_iter().flatten().find(|asked| asked.owner == owner);
-        if let Some(known) = known {
+        if let Some(known) = known.filter(|_| is_cached) {
             return known.is_attached;
         }
-        let core = prelude(self.db);
-        let found = attached_find(self.db, self.scope.file, owner, name);
-        let is_attached = found.iter().any(|found| Some(found.declaration.file(self.db)) != core);
-        self.operators_attached.entry(name.to_owned()).or_default().push(OwnerAsked { owner, is_attached });
+        let is_attached = attached_beside_core(self.db, around, owner, name);
+        if is_cached {
+            self.operators_attached.entry(name.to_owned()).or_default().push(OwnerAsked { owner, is_attached });
+        }
         is_attached
     }
 
@@ -372,17 +415,24 @@ impl BodyChecker<'_> {
 
     /// The operators a use finds, R-192: those attached to the type of each operand, or to what it points to, and the
     /// free ones. An untyped number brings those of its class, `class_types`.
-    pub(super) fn operator_candidates(&self, name: &str, arguments: &[Argument], nodes: &[FoldRef]) -> Vec<Candidate> {
+    pub(super) fn operator_candidates(
+        &self,
+        name: &str,
+        arguments: &[Argument],
+        nodes: &[FoldRef],
+        operator: NodeIndex,
+    ) -> Vec<Candidate> {
         let types_of = |(&argument, &node): (&Argument, &FoldRef)| match argument {
             Argument::Untyped | Argument::Open(_) => self.class_types(argument, node),
             argument => self.types_given(argument, node),
         };
         let given: Vec<Vec<Type>> = arguments.iter().zip(nodes).map(types_of).collect();
-        self.operators_over(name, &given)
+        self.operators_over(name, &given, self.scope_at(operator).file)
     }
 
-    /// The operators of a name that the types which each operand may have bring, and the free ones.
-    pub(super) fn operators_over(&self, name: &str, given: &[Vec<Type>]) -> Vec<Candidate> {
+    /// The operators of a name that the types which each operand may have bring, and the free ones of the scope
+    /// `free_in`, the one that wrote the operator.
+    pub(super) fn operators_over(&self, name: &str, given: &[Vec<Type>], free_in: SourceFile) -> Vec<Candidate> {
         let mut owners = vec![Owner::Free];
         for &written in given.iter().flatten() {
             let base = written.pointee(self.db).map_or(written, |(pointee, _)| pointee);
@@ -391,7 +441,8 @@ impl BodyChecker<'_> {
         }
         let mut candidates: Vec<Candidate> = Vec::new();
         for owner in owners {
-            for candidate in self.attached_candidates(owner, name) {
+            let around = if owner == Owner::Free { free_in } else { self.scope.file };
+            for candidate in self.attached_candidates_around(around, owner, name) {
                 if !candidates.iter().any(|known| known.declaration == candidate.declaration) {
                     candidates.push(candidate);
                 }

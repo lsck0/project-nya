@@ -1123,9 +1123,9 @@ fn check_schedules() {
 
 const USES_PATHS: [&str; 2] = [ROOT_PATH, "/project/money.nl"];
 const USES_SOURCES: [&str; 2] = [
-    "scope main;\n\nconst money := scope \"money\";\n\n\
+    "scope main;\n\nconst money := scope \"money\";\nconst .{ Price } := scope \"money\";\n\n\
     const (_ * _) := fn(count: u32, price: money.Price) -> money.Price {\n    return price * count;\n};\n\n\
-    const money.Price.half := fn(price: money.Price) -> u8 {\n    return 1;\n};\n\n\
+    const Price.half := fn(price: Price) -> u8 {\n    return 1;\n};\n\n\
     const pick := fn(value: u16) -> u8 {\n    return 1;\n};\n\n\
     const pick := fn(value: b8) -> u64 {\n    return 2;\n};\n\n\
     const f := fn(price: money.Price, small: u8, wide: u32) -> u64 {\n    \

@@ -74,7 +74,10 @@ impl BodyChecker<'_> {
         let parameters =
             wanted.as_function(self.db).map(|(parameters, _)| parameters.to_vec(self.db)).unwrap_or_default();
         let given: Vec<Vec<Type>> = parameters.into_iter().map(|parameter| vec![parameter]).collect();
-        self.operators_over(&name, &given).into_iter().map(|candidate| candidate.declaration).collect()
+        self.operators_over(&name, &given, self.scope_at(node).file)
+            .into_iter()
+            .map(|candidate| candidate.declaration)
+            .collect()
     }
 
     fn functions_of_identifier(&self, node: NodeIndex) -> Option<Vec<Declaration>> {

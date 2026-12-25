@@ -21,7 +21,7 @@ use super::operators::{
     attached_find, attached_in, is_operator_name, operator_key, operator_shown, struct_fields_named,
 };
 use super::patterns::variant_index;
-use super::places::is_malformed_number;
+use super::places::{Indexed, is_malformed_number};
 use super::signatures::{constant_named_type, is_type_declaration, names_function_type};
 use super::union_conversions::wrap_plans_find;
 use super::uses::{Argument, CallSite, Fit, GivenTypes, Passing, Use, UseForm};
@@ -32,7 +32,7 @@ use super::{
     prelude_broken,
 };
 use crate::database::{
-    self as queries, Declaration, DeclarationKind, Instance, declaration_name, instance_index, name_text,
+    self as queries, Declaration, DeclarationKind, Instance, SourceFile, declaration_name, instance_index, name_text,
 };
 use crate::diagnostic::{Code, Diagnostic, Label, Span};
 use crate::lang::Scalar;
@@ -41,7 +41,7 @@ use crate::query::Target;
 use crate::syntax::{NodeIndex, NodeKind};
 
 /// Whether a name is one of an operator behind its operand, `_!`, and not an index's.
-fn is_postfix_operator(name: &str) -> bool {
+pub(super) fn is_postfix_operator(name: &str) -> bool {
     let symbol = name.strip_prefix('_').unwrap_or_default();
     !symbol.is_empty() && !symbol.contains(['[', '_']) && !symbol.starts_with(|first: char| first.is_alphanumeric())
 }
@@ -194,6 +194,17 @@ impl BodyChecker<'_> {
         Callees::Unknown
     }
 
+    /// What `receiver.name` names: a field's value, or the functions attached to the receiver's type.
+    fn receiver_callees(&mut self, receiver: Receiver, callee: NodeIndex, name: &str) -> Callees {
+        if self.receiver_type(receiver).is_error() || is_malformed_number(name) {
+            return Callees::Unknown;
+        }
+        if let Some(field) = self.field_value(callee, receiver.place) {
+            return self.callee_with_value(field, callee);
+        }
+        Callees::Method(receiver)
+    }
+
     /// What a callee names, `name` or `scope.name`, or the value it is.
     pub(super) fn callees_find(&mut self, callee: NodeIndex) -> Callees {
         let (found, name, span) = match self.view.kind(callee) {
@@ -230,6 +241,20 @@ impl BodyChecker<'_> {
                     }
                     Some(found) => (found, name, span),
                     None if self.object_failed(callee) => return Callees::Unknown,
+                    None if self.view.kind(object) == NodeKind::Index => {
+                        let start = self.body.expressions.len() as u32;
+                        let writing = self.receivers_written.contains(&object);
+                        let place = match self.index_operand(object, writing) {
+                            Indexed::Waiting(waiting) if !self.waiting_candidates(waiting, name).is_empty() => {
+                                return Callees::WaitingMethod { waiting, object };
+                            }
+                            Indexed::Waiting(waiting) => self.indexed_place(Indexed::Waiting(waiting)),
+                            Indexed::Place(place) => place,
+                        };
+                        let reached = [start, self.body.expressions.len() as u32];
+                        let receiver = Receiver { place, node: object, reached, writing };
+                        return self.receiver_callees(receiver, callee, name);
+                    }
                     None => {
                         let start = self.body.expressions.len() as u32;
                         let receiver = match self.object_operand(object) {
@@ -251,13 +276,7 @@ impl BodyChecker<'_> {
                             }
                             None => self.receiver_reach(object, false),
                         };
-                        if self.receiver_type(receiver).is_error() || is_malformed_number(name) {
-                            return Callees::Unknown;
-                        }
-                        if let Some(field) = self.field_value(callee, receiver.place) {
-                            return self.callee_with_value(field, callee);
-                        }
-                        return Callees::Method(receiver);
+                        return self.receiver_callees(receiver, callee, name);
                     }
                 }
             }
@@ -355,7 +374,13 @@ impl BodyChecker<'_> {
     /// The functions attached to a type under a name that a call here finds. One with an error of its own that hides
     /// which type it is attached to is among them, so a call of it says nothing more.
     pub(super) fn attached_candidates(&self, owner: Owner, name: &str) -> Vec<Candidate> {
-        let found = attached_find(self.db, self.scope.file, owner, name).into_iter();
+        self.attached_candidates_around(self.scope.file, owner, name)
+    }
+
+    /// `attached_candidates` of a use whose scope is the file `around`: a free operator that a template's quote writes
+    /// is found where the template stands, R-271.
+    pub(super) fn attached_candidates_around(&self, around: SourceFile, owner: Owner, name: &str) -> Vec<Candidate> {
+        let found = attached_find(self.db, around, owner, name).into_iter();
         let mut candidates = self.candidates_of(found.map(|attached| attached.declaration));
         // A shape's requirement is called through a type that meets it alone.
         candidates.retain(|candidate| {
@@ -370,16 +395,18 @@ impl BodyChecker<'_> {
         let mut candidates: Vec<Candidate> = Vec::new();
         for declaration in declarations {
             let signature = queries::declaration_signature(self.db, declaration);
-            let told = |signature: &Signature| {
-                let function = signature.function()?;
-                let types = signature.type_arguments.clone();
-                Some((types, function.parameters.clone(), function.result, signature.requirements.clone()))
+            // What tells two apart is compared in place, never copied out for each pair.
+            let is_same = |earlier: &Signature| {
+                let (Some(own), Some(other)) = (signature.function(), earlier.function()) else { return false };
+                earlier.type_arguments == signature.type_arguments
+                    && other.parameters == own.parameters
+                    && other.result == own.result
+                    && earlier.requirements == signature.requirements
             };
-            let own = told(&signature);
             let is_other = |earlier: &Candidate| {
-                earlier.declaration.file(self.db) != declaration.file(self.db) || told(&earlier.signature) != own
+                earlier.declaration.file(self.db) != declaration.file(self.db) || !is_same(&earlier.signature)
             };
-            if own.is_none() || candidates.iter().all(is_other) {
+            if signature.function().is_none() || candidates.iter().all(is_other) {
                 candidates.push(Candidate { declaration, signature });
             }
         }
@@ -522,7 +549,7 @@ impl BodyChecker<'_> {
     }
 
     /// `attached_call`, whose value may wait for its place.
-    fn attached_operand(
+    pub(super) fn attached_operand(
         &mut self,
         name: &str,
         receiver: Receiver,
@@ -556,15 +583,31 @@ impl BodyChecker<'_> {
         self.candidates_call(candidates, Some(receiver), arguments, expected, site)
     }
 
+    /// A call of what each type that a waiting receiver may have has attached under `name`, whose receiver waits with it,
+    /// R-282.
+    pub(super) fn waiting_receiver_call(
+        &mut self,
+        waiting: u32,
+        object: NodeIndex,
+        name: &str,
+        arguments: &[FoldRef],
+        writing: bool,
+        site: CallSite,
+    ) -> Operand {
+        let candidates = self.waiting_candidates(waiting, name);
+        let receiver = ReceiverTaken { argument: Argument::Use(waiting), node: object, writing, operator: None };
+        self.candidates_call(candidates, Some(receiver), arguments, None, site)
+    }
+
     /// The object of a member where it is a call or an operator, which may wait itself; `None` for any other, a place.
-    fn object_operand(&mut self, object: NodeIndex) -> Option<Operand> {
+    pub(super) fn object_operand(&mut self, object: NodeIndex) -> Option<Operand> {
         let node = self.node_named(object.into())?;
         let may_wait = matches!(self.view.kind(node), NodeKind::Call | NodeKind::Chain);
         may_wait.then(|| self.waiting_check(object, None))
     }
 
     /// The functions that each type a waiting receiver may have has attached under a name, R-282.
-    fn waiting_candidates(&self, waiting: u32, name: &str) -> Vec<Candidate> {
+    pub(super) fn waiting_candidates(&self, waiting: u32, name: &str) -> Vec<Candidate> {
         let mut candidates: Vec<Candidate> = Vec::new();
         for given in self.uses[waiting as usize].results() {
             for candidate in self.method_candidates(self.pointee_or_self(given), name) {
@@ -577,7 +620,7 @@ impl BodyChecker<'_> {
     }
 
     /// Whether no type that a waiting receiver may have has a function or a field of a name, so that no choice of it helps.
-    fn is_attached_to_none(&self, types: &[Type], name: &str) -> bool {
+    pub(super) fn is_attached_to_none(&self, types: &[Type], name: &str) -> bool {
         types.iter().all(|&written| {
             let base = self.pointee_or_self(written);
             let has_field = match base.as_declared(self.db) {
@@ -590,7 +633,7 @@ impl BodyChecker<'_> {
 
     /// The error of a call or an operator that nothing is attached for, over the types that its receiver may have; silent
     /// where a syntax error may have lost it.
-    fn attached_missing_report(&mut self, name: &str, types: &[Type], span: Span) {
+    pub(super) fn attached_missing_report(&mut self, name: &str, types: &[Type], span: Span) {
         if types.iter().any(|&written| self.attached_lost(written, name)) {
             return;
         }
@@ -768,14 +811,15 @@ impl BodyChecker<'_> {
         // The shape `Unsigned` alone does not make a count one of the shifts of `std/core`, R-116.
         let is_core_shift = checked.form == UseForm::Shift
             && signature.function().is_some_and(|shift| matches!(shift.implementation, Implementation::Intrinsic(_)));
-        if is_core_shift && position == 1 && !types.iter().all(|&count| self.is_shift_count(count)) {
-            return Vec::new();
-        }
         let parameters = signature.function().map_or(&[][..], |function| &function.parameters);
         let widens = self.operand_widens(checked.form, given, parameters, position);
         let mut bindings: Vec<Binding> = Vec::new();
         for binding in &before {
             for &written in types {
+                // A type that is no count is one the count that waits does not have, and the others are tried, R-282.
+                if is_core_shift && position == 1 && !self.is_shift_count(written) {
+                    continue;
+                }
                 let mut bound = binding.bound.clone();
                 let passing = if checked.form.is_place(position) {
                     self.place_bind(checked, position, parameter, widens, written, &mut bound)
@@ -1368,6 +1412,13 @@ impl BodyChecker<'_> {
         if misfits.iter().any(is_unknown) || self.overload_lost(checked.site.named, first) {
             return;
         }
+        // The one overload that takes the arguments but fails its clause is what the use meant, R-186.
+        let required =
+            misfits.iter().filter(|missed| matches!(missed.misfit, Misfit::Requirement(_))).collect::<Vec<_>>();
+        if let [only] = required.as_slice() {
+            self.misfit_report(checked, given, &only.misfit);
+            return;
+        }
         if let ([_], [misfit]) = (checked.candidates.as_slice(), misfits)
             && (!checked.form.is_operator() || matches!(misfit.misfit, Misfit::Requirement(_)))
         {
@@ -1394,10 +1445,13 @@ impl BodyChecker<'_> {
     }
 
     /// Whether this file attaches a function of a candidate's name to its type too, which no use reaches, R-222: a use
-    /// that it was meant for has its error.
+    /// that it was meant for has its error. That holds where the candidate stands in the scope of its type, whose
+    /// functions win and whose name the attachment of this file repeats, which is `N0030`; a candidate of a third scope
+    /// is beside the file's own, and a use that neither takes is the error of its own.
     fn hides_attachment(&self, candidate: &Candidate) -> bool {
         let file = self.scope.file;
-        if candidate.declaration.file(self.db) == file {
+        let candidate_file = candidate.declaration.file(self.db);
+        if candidate_file == file {
             return false;
         }
         let name = match &candidate.signature.kind {
@@ -1406,7 +1460,12 @@ impl BodyChecker<'_> {
             _ => return false,
         };
         let owner = candidate.owner(self.db).filter(|&owner| owner != Owner::Free);
-        owner.is_some_and(|owner| !attached_in(self.db, &[file], owner, &name).is_empty())
+        let is_of_owners_scope = |owner| match owner {
+            Owner::Free => false,
+            Owner::Scalar(_) => Some(candidate_file) == prelude(self.db),
+            Owner::Declared(declared) => declared.file(self.db) == candidate_file,
+        };
+        owner.is_some_and(|owner| is_of_owners_scope(owner) && !attached_in(self.db, &[file], owner, &name).is_empty())
     }
 
     /// The error of a use that no function takes, with those that a program declares.

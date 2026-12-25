@@ -3283,12 +3283,11 @@ impl Database {
     }
 
     /// The error of a declaration that duplicates one above it, R-186, at the later name and naming the earlier. It is
-    /// the file's, not the declaration's, whose own result says nothing of its neighbours. So is that of an attached
-    /// function which a field or its type's own scope hides, R-185, R-222.
+    /// the file's, whose own result says nothing of its neighbours; so is a hidden attachment's, R-185, R-222.
     pub fn duplicate_diagnostic(&self, declaration: Declaration) -> Option<Diagnostic> {
         let Some(earlier) = check::function_duplicated(self, declaration) else {
             let unreached = check::attachment_unreached(self, declaration)?;
-            return Some(self.diagnostic_moved(&unreached, self.declaration_start(declaration)?));
+            return self.declaration_start(declaration).map(|at| self.diagnostic_moved(&unreached, at));
         };
         let own = check::declaration_name_span(self, declaration)?;
         let own = Span::new(FileId(0), own.start, own.end);

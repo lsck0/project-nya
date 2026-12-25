@@ -1162,7 +1162,7 @@ fn the_generator_draws_shifts_and_never_folds_one() {
             .iter()
             .filter_map(|node| match node {
                 OverloadNode::Call { name, arguments } if name == "(_ << _)" || name == "(_ >> _)" => Some(arguments),
-                _ => None,
+                OverloadNode::Call { .. } | OverloadNode::Local { .. } | OverloadNode::Literal { .. } => None,
             })
             .collect();
         for arguments in &shifts {
@@ -1188,7 +1188,7 @@ fn folds(set: &OverloadSet) -> bool {
     let is_literal = |&argument: &u32| matches!(set.nodes[argument as usize], OverloadNode::Literal { .. });
     match &set.nodes[set.root as usize] {
         OverloadNode::Call { name, arguments } => name == "(_ << _)" && arguments.iter().all(is_literal),
-        _ => false,
+        OverloadNode::Local { .. } | OverloadNode::Literal { .. } => false,
     }
 }
 
@@ -1228,5 +1228,6 @@ fn the_two_overload_resolvers_agree_on_choices_and_named_candidates() {
             Err(disagreement) => panic!("case {case}: {disagreement}"),
         }
     }
-    assert!(solutions > CASES / 10 && solutions < CASES, "{solutions} solutions");
+    assert!(solutions > CASES / 10, "{solutions} solutions");
+    assert!(solutions < CASES, "{solutions} solutions");
 }

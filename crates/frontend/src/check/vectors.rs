@@ -121,15 +121,14 @@ impl BodyChecker<'_> {
     /// Whether the language's operator takes two operands, of which one has lanes.
     pub(super) fn lanes_take(&self, symbol: &str, types: [Type; 2]) -> bool {
         if is_shift(symbol) {
-            // Any count of a scalar or of lanes, which `shifts.rs` judges.
+            // The shift `std/core` declares for the lane type, which `shifts.rs` judges.
             let [value, count] = types;
-            let is_count = self.scalar_read(count).is_some() || self.lanes_read(count).is_some();
-            return self.lanes_read(value).is_some() && is_count;
+            return self.lanes_read(value).is_some() && self.shift_takes(symbol, value, count);
         }
         let Some((_, lanes)) = types.iter().find_map(|&written| self.lanes_read(written)) else { return false };
         let scalar = Type::scalar(lanes.lane);
         let [left, right] = types.map(|written| self.lanes_operand_read(written, scalar));
-        lanes_operation(symbol, left, right, scalar).is_some()
+        lanes_operation(symbol, left, right, scalar).is_some() && self.lane_intrinsic(symbol, scalar).is_some()
     }
 
     /// An operand of type `written` beside lanes of `scalar`, a pointer to a vector, a matrix or the scalar read,

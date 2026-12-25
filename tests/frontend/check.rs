@@ -36,6 +36,7 @@ mod input;
 mod integers;
 mod literals;
 mod names;
+mod operator_uses;
 mod operators;
 mod patterns;
 mod places;

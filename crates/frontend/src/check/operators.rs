@@ -382,6 +382,10 @@ pub(crate) fn attachment_unreached(db: Db<'_>, declaration: Declaration) -> Opti
             format!("`{}` has a field `{name}`, which every use of the name means", declaration_name(db, owner));
         return Some(Diagnostic::error(Code::NameTaken, message).with_primary(own_name()?, "a field's name"));
     }
+    // A member of a type, `P.g`, has its error from `member_diagnostics`, at its declaration, once.
+    if matches!(owner, Owner::Declared(_)) && declaration_name(db, declaration).contains('.') {
+        return None;
+    }
     let around: SourceFile = declaration.file(db);
     let declaring = match owner {
         Owner::Free => None,
@@ -405,6 +409,12 @@ pub(super) fn struct_fields_named(db: Db<'_>, declared: Declaration, name: &str)
 /// The name under which `Attachments` hold the operator of a symbol, `_+_` of `+`, `_ in _` of `in` and `-_` of a
 /// prefix one.
 pub(super) fn operator_key(symbol: &str) -> String {
+    // The symbols of `language/core` and of most programs are one run of these bytes, which `operator_name_key` leaves
+    // between its two holes as they are.
+    let is_plain = |byte: u8| b"+-*/%&|^~<>=!?@#$.:".contains(&byte);
+    if !symbol.is_empty() && symbol.bytes().all(is_plain) {
+        return format!("_{symbol}_");
+    }
     if symbol.ends_with('_') { symbol.to_owned() } else { operator_name_key(&format!("(_ {symbol} _)")) }
 }
 
@@ -474,6 +484,25 @@ pub(super) fn attached_in(db: Db<'_>, files: &[SourceFile], owner: Owner, name: 
     let named = outlined.iter().copied().filter(|attached| files.contains(&attached.declaration.file(db)));
     found.extend(named.filter(|&attached| is_owners(&written, attached)));
     found
+}
+
+/// Whether a file other than `language/core` attaches `owner.name`, which `around` sees: `attached_find` of it without the
+/// prelude's own, which most uses have only. What the files that `around` reads attach under the name is looked at
+/// first, since nothing there ends it, and only a name found there is asked again whole.
+pub(super) fn attached_beside_core(db: Db<'_>, around: SourceFile, owner: Owner, name: &str) -> bool {
+    let core = prelude(db);
+    let mut files = vec![around];
+    files.extend(&imported_files(db, around).files);
+    // A type of a body has its members in the body, which no file's attachments hold.
+    let is_local = matches!(owner, Owner::Declared(declared) if declared.owner(db).is_some());
+    if let Owner::Declared(declared) = owner {
+        files.push(declared.file(db));
+    }
+    files.retain(|&file| Some(file) != core);
+    if !is_local && attached_in(db, &files, owner, name).is_empty() {
+        return false;
+    }
+    attached_find(db, around, owner, name).iter().any(|found| Some(found.declaration.file(db)) != core)
 }
 
 /// A function `owner.name` that any file attaches to a declared type.

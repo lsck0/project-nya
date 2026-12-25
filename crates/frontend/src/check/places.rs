@@ -6,6 +6,7 @@ use super::generics::{Members, members_of, parameter_field};
 use super::integers::Operand;
 use super::names::{Found, type_constant_seen};
 use super::operators::operators_find;
+use super::uses::CallSite;
 use super::{Block, BodyChecker, Expression, FieldSignature, Place, SITE_NONE, Statement, Type, scope_path};
 use crate::database::{self as queries, name_text};
 use crate::diagnostic::{Applicability, Code, Diagnostic, Span};
@@ -13,6 +14,12 @@ use crate::lang::Scalar;
 use crate::precedence::{FoldNode, FoldRef, Folded, is_declared};
 use crate::query::Target;
 use crate::syntax::{Fixity, NodeIndex, NodeKind, number_fault};
+
+/// What an index chose: the place it names, or the use that chooses it once its place is used.
+pub(super) enum Indexed {
+    Place(u32),
+    Waiting(u32),
+}
 
 /// `=` and R-116's compound assignments, whose list is fixed: any other symbol ending in `=` is an operator.
 const ASSIGNMENTS: &[&str] = &["=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>="];
@@ -230,29 +237,89 @@ impl BodyChecker<'_> {
 
     /// `object[index]`, R-278: the place the pointer `(_[_])` returns points to, or the value it returns.
     fn index_place(&mut self, node: NodeIndex, writing: bool) -> u32 {
-        match self.index_parts(node, writing) {
-            Some((receiver, arguments)) => self.index_reached(node, receiver, &arguments, writing),
-            None => self.error_place(),
+        let indexed = self.index_operand(node, writing);
+        self.indexed_place(indexed)
+    }
+
+    /// The place that an index names, a use that still waits decided where nothing tells more.
+    pub(super) fn indexed_place(&mut self, indexed: Indexed) -> u32 {
+        match indexed {
+            Indexed::Place(place) => place,
+            Indexed::Waiting(waiting) => self.index_called(Operand::Use(waiting)),
         }
     }
 
-    /// The indexed object as a receiver, and the index.
-    fn index_parts(&mut self, node: NodeIndex, writing: bool) -> Option<(Receiver, Vec<FoldRef>)> {
+    /// `index_place`, whose choice may wait for what its place is used for, R-282, as a call's does.
+    pub(super) fn index_operand(&mut self, node: NodeIndex, writing: bool) -> Indexed {
+        let Some((object, arguments)) = self.index_pieces(node) else { return Indexed::Place(self.error_place()) };
+        let start = self.body.expressions.len() as u32;
+        // A call or a chain that waits is the receiver that waits, as before a method, R-282.
+        let receiver = match self.object_operand(object) {
+            None => self.receiver_reach(object, writing),
+            Some(Operand::Use(waiting)) if !self.waiting_candidates(waiting, "_[_]").is_empty() => {
+                let site = CallSite { named: object, span: self.view.token_span(node), trap: self.index_site(node) };
+                let called = self.waiting_receiver_call(waiting, object, "_[_]", &arguments, writing, site);
+                return self.index_result(called);
+            }
+            Some(Operand::Use(waiting)) if self.is_attached_to_none(&self.uses[waiting as usize].results(), "_[_]") => {
+                let span = self.view.token_span(node);
+                self.attached_missing_report("_[_]", &self.uses[waiting as usize].results(), span);
+                return Indexed::Place(self.error_place());
+            }
+            Some(operand) => {
+                let value = self.operand_place(operand, None);
+                let place = self.place_of(value);
+                Receiver { place, node: object, reached: [start, self.body.expressions.len() as u32], writing }
+            }
+        };
+        self.index_reached(node, receiver, &arguments, writing)
+    }
+
+    /// The indexed object and the index.
+    fn index_pieces(&mut self, node: NodeIndex) -> Option<(NodeIndex, Vec<FoldRef>)> {
         let object = self.view.slot(node, 0)?;
         let arguments = self.view.slot(node, 1).map(|list| self.view.children(list)).unwrap_or_default();
         if arguments.len() != 1 {
             harness::not_supported("P5");
         }
-        let receiver = self.receiver_reach(object, writing);
-        Some((receiver, arguments.into_iter().map(FoldRef::syntax).collect()))
+        Some((object, arguments.into_iter().map(FoldRef::syntax).collect()))
     }
 
-    fn index_reached(&mut self, node: NodeIndex, receiver: Receiver, index: &[FoldRef], writing: bool) -> u32 {
+    /// The indexed object as a receiver, and the index.
+    fn index_parts(&mut self, node: NodeIndex, writing: bool) -> Option<(Receiver, Vec<FoldRef>)> {
+        let (object, arguments) = self.index_pieces(node)?;
+        Some((self.receiver_reach(object, writing), arguments))
+    }
+
+    fn index_reached(&mut self, node: NodeIndex, receiver: Receiver, index: &[FoldRef], writing: bool) -> Indexed {
         if let ([index], Some((_, lanes))) = (index, self.lanes_read(self.body.place_types[receiver.place as usize])) {
-            return self.lane_index(node, receiver.place, lanes, *index).unwrap_or_else(|| self.error_place());
+            return Indexed::Place(
+                self.lane_index(node, receiver.place, lanes, *index).unwrap_or_else(|| self.error_place()),
+            );
         }
         let (span, trap) = (self.view.token_span(node), self.index_site(node));
-        let checked = self.attached_call("_[_]", receiver, index, writing, span, trap);
+        let called = self.attached_operand(
+            "_[_]",
+            receiver,
+            index,
+            writing,
+            None,
+            CallSite { named: receiver.node, span, trap },
+        );
+        self.index_result(called)
+    }
+
+    /// The place that the pointer an index chose points to, or the use that is to choose it.
+    fn index_result(&mut self, called: Operand) -> Indexed {
+        match called {
+            Operand::Use(waiting) => Indexed::Waiting(waiting),
+            called => Indexed::Place(self.index_called(called)),
+        }
+    }
+
+    /// The place that the pointer an index chose points to.
+    fn index_called(&mut self, called: Operand) -> u32 {
+        let checked = self.operand_place(called, None);
         let place = self.place_of(checked);
         self.place_through(place)
     }
@@ -290,7 +357,8 @@ impl BodyChecker<'_> {
                     let checked = self.index_assign(index, receiver, arguments, assigned.right, symbol);
                     return Some(Statement::Expression(checked));
                 }
-                let place = self.index_reached(index, receiver, &arguments, true);
+                let indexed = self.index_reached(index, receiver, &arguments, true);
+                let place = self.indexed_place(indexed);
                 self.place_value(place)
             }
             None => match named {

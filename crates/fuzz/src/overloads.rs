@@ -301,13 +301,13 @@ enum ArgumentKind<'a> {
 
 impl<'a> Argument<'a> {
     /// A value in a temporary, R-185: no `mut` place, one type.
-    fn temporary(base: Base<'a>) -> Argument<'a> {
+    fn held_in_temporary(base: Base<'a>) -> Argument<'a> {
         Argument { kind: ArgumentKind::Known(Type::value(base)), mutable_place: false, several: false, widened: false }
     }
 
     /// An operand that joining widened, R-031.
     fn widened(base: Base<'a>) -> Argument<'a> {
-        Argument { widened: true, ..Argument::temporary(base) }
+        Argument { widened: true, ..Argument::held_in_temporary(base) }
     }
 
     fn known(&self) -> Option<Type<'a>> {
@@ -490,7 +490,8 @@ impl<'a> Oracle<'a> {
             if let ArgumentKind::Literal(value) = right.kind
                 && shifted.is_integer()
             {
-                return (shifted.holds(value) && all_fit(&[left, Argument::temporary(shifted)])).then_some(false);
+                return (shifted.holds(value) && all_fit(&[left, Argument::held_in_temporary(shifted)]))
+                    .then_some(false);
             }
             return all_fit(arguments).then_some(false);
         }

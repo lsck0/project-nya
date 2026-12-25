@@ -312,7 +312,7 @@
 "crates/cli/src/lib.rs" = 22
 "crates/cli/src/queries.rs" = 6
 "crates/frontend/src/check.rs" = 95
-"crates/frontend/src/check/calls.rs" = 10
+"crates/frontend/src/check/calls.rs" = 8
 "crates/frontend/src/check/clauses.rs" = 6
 "crates/frontend/src/check/control.rs" = 7
 "crates/frontend/src/check/coverage.rs" = 21
@@ -369,7 +369,7 @@
 "crates/fuzz/src/grammar.rs" = 13
 "crates/fuzz/src/kept.rs" = 1
 "crates/fuzz/src/model.rs" = 5
-"crates/fuzz/src/oracle.rs" = 59
+"crates/fuzz/src/oracle.rs" = 53
 "crates/fuzz/src/port.rs" = 3
 "crates/fuzz/src/reduce.rs" = 7
 "crates/fuzz/src/targets.rs" = 36
