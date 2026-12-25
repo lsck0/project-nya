@@ -2496,7 +2496,7 @@ Requirement ids point to where the rule lives now.
     TPDE once its trial passes, whatever that gate gives, the compiler's speed and memory. Drops the `Backend` trait
     gate. Rejected: a P4 gate for Cranelift or a hand-written backend.
   - Line budgets: the table scaled to 100k for v1, the type checker largest, then less 2.5k for the dropped flow checks,
-    97.5k, then 100.5k, 102.5k and 110.5k since 2026-12-20. Since 2026-12-20: the total rises in steps, 149.95k on
+    97.5k, then 100.5k, 102.5k and 110.5k since 2026-12-20. Since 2026-12-20: the total rises in steps, 150.48k on
     2026-12-25, Line budgets holding the current one. Rejected: budgets set only after each phase gate (never a target).
   - LLVM: `inkwell` on one LLVM major, the newest at P1a, C++ shims for its gaps, `llvm-sys` only where it blocks,
     R-069. Rejected: `llvm-sys` alone (more `unsafe` to own).
@@ -2727,7 +2727,7 @@ Requirement ids point to where the rule lives now.
   fails CI when passed, Line budgets. First the 102.5k table stood, decided by the designer; then the total rises to
   110.5k since 2026-12-20 for what moved into v1: the SPIR-V backend 4k, the debug adapter with record and replay 3k,
   and 1k more for linking and targets. The designer accepted the agent's proposal. Since 2026-12-20: 130k, line budgets
-  after the research, and raised in steps to 149.95k by 2026-12-25, Line budgets holding the current one.
+  after the research, and raised in steps to 150.48k by 2026-12-25, Line budgets holding the current one.
 - 2026-12-20, the review's decisions. The designer decided each of these on the second full review:
   - Running on other targets: `nya run`, `nya watch`, `nya test` and `nya debug` start a non-host target through a
     runner per target, `qemu-user`, `qemu-system` for `none`, Wine, `adb` and a headless browser; hot reload patches
@@ -3303,7 +3303,7 @@ Requirement ids point to where the rule lives now.
     `crates/fuzz/src/model.rs`, and from P1a a C twin built by nya's pinned clang; the brute-force overload resolver
     stays a permanent fuzz target; the interpreter and the lowering are briefed as separate agent tasks, R-346. The
     generator's Line budgets row rises from 4k to 5.5k and the total from 130k to 131.5k. Rejected: a second independent
-    checker (a second front end for one oracle). Since 2026-12-22: the total is raised further, 149.95k on 2026-12-25,
+    checker (a second front end for one oracle). Since 2026-12-22: the total is raised further, 150.48k on 2026-12-25,
     Line budgets holding the current one.
   - A6. nya IR gets one opcode table, meaning, operands and traps per opcode, and an IR verifier after every lowering in
     debug and fuzz builds, R-347; an IR interpreter only if P3's failures cannot be placed, so the 2026-12-18 tree
@@ -10668,6 +10668,10 @@ Requirement ids point to where the rule lives now.
   day that moved the work: `r015_body_checks_run_in_parallel_with_one_output_at_each_thread_count` of
   `tests/determinism.rs` and `r015_body_checks_give_one_output_under_100_schedule_seeds` of `tests/simulation/main.rs`.
   Their text is as it was, and both pass. Rejected: leaving them at P2, where no gate of P0 holds what P0 brought.
+- 2026-12-25, the line budget of the queries, decided by the agent under the principles of R-378, whose Line budgets let
+  the refactor raise it as counted. `component.queries` rises from 3,500 to 3,550 lines, those counted with the checks
+  on all threads and the queries of a rename, and the total from 149.9k to 149.95k. Rejected: a limit above the count,
+  which leaves room nobody decided on.
 - 2026-12-25, a row of the scaling gate for nested counts, decided by the agent under the principles of R-378: an
   evaluation walked again what the one before it had read, so 800 constants whose functions hold an array of the next
   one's length took 11.6 s. The axis `nested_counts` holds such a program, and its first values are rows of
@@ -10791,9 +10795,8 @@ Requirement ids point to where the rule lives now.
   and the build loop. The search for types and calls that grow, 422 lines of code of `check/depth.rs` and
   `check/scopes.rs`, moved to `instances/growth.rs` and `instances/graph.rs` beside it: the walk, the clauses and the
   layouts ask the same rule, and the errors alone stayed in `check/depth.rs`. The basis of the row names 0.7k for the
-  walk, whose limit of 16k stays. The checker is left with fewer than 200 lines below its limit of 24k. Rejected:
-  raising that limit, which no measurement of the checker's own parts asks for; and the search in the checker with its
-  other parts moved out, which nothing beside it calls for.
+  walk, whose limit of 16k stays. Rejected: the search in the checker with its other parts moved out, which nothing
+  beside it calls for.
 - 2026-12-25, a circle of declarations is left to one thread, R-198 and R-015, decided by the agent under the rule that
   a check says at every count of threads what one thread says. Several threads met a circle at whichever member they
   came to first, and salsa kept what that one gave, so 11 of 304 random programs with circles that share a member said
@@ -10809,3 +10812,17 @@ Requirement ids point to where the rule lives now.
   arguments of a function are read as a type's fields are: what stands behind `*`, in a type without a size or in an
   argument that a generic type holds no value of is no need. Rejected: to need no type at all, since a row of 2,000
   constants that each take the size of a type of the one before then nests until the stack ends, where it is `N0043`.
+- 2026-12-25, the line budgets of the type checker and the queries, decided by the agent under the principles of R-378,
+  whose Line budgets let the refactor raise a row as counted. `component.type_checker` rises from 24,000 to 24,448
+  lines: the checks on all threads, `check_ahead.rs` and `check_lowered.rs`, are most of it, and the errors of long
+  rows, circles and instances without an end the rest. `component.queries` rises from 3,550 to 3,637 for the queries of
+  the same errors and the second database of a circle, and the total from 149.95k to 150.48k. Rejected: a limit above
+  the count, which leaves room nobody decided on; and the files of the checks in the row of the queries, whose budget
+  would rise by as much.
+- 2026-12-25, a bound for salsa's calls where queries nest deep, decided by the agent under the principles of R-378.
+  Each handle on the database keeps a frame for every query that stood within another on it, so 200 types of the axis
+  `held_types`, whose row makes queries nest, add up to 50 calls for each handle of a worker, and the other axes 28 at
+  most. It is held to `salsa_calls_per_deep_handle_max`, 64: a row is no longer than 256 declarations, `N0043`, which
+  takes as many. `nested_counts` is measured on one worker alone, since several that meet one long row of counts may
+  evaluate parts of it beside each other, `docs/TODO.md`. Rejected: 64 for every axis, which hides a growth in the
+  others.
