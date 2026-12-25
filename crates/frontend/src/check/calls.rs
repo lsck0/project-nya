@@ -90,6 +90,15 @@ impl Candidate {
     }
 }
 
+/// Whether two signatures are functions that no call tells apart.
+fn is_one_choice(left: &Signature, right: &Signature) -> bool {
+    let (Some(left_function), Some(right_function)) = (left.function(), right.function()) else { return false };
+    left_function.parameters == right_function.parameters
+        && left_function.result == right_function.result
+        && left.type_arguments == right.type_arguments
+        && left.requirements == right.requirements
+}
+
 /// A call's arguments with the value of each that is checked before the choice, `None` for an untyped one.
 #[derive(Clone, Copy)]
 struct Given<'given> {
@@ -318,13 +327,7 @@ impl BodyChecker<'_> {
         let mut candidates: Vec<Candidate> = Vec::new();
         for declaration in declarations {
             let signature = queries::declaration_signature(self.db, declaration);
-            let told = |signature: &Signature| {
-                let function = signature.function()?;
-                let types = signature.type_arguments.clone();
-                Some((types, function.parameters.clone(), function.result, signature.requirements.clone()))
-            };
-            let own = told(&signature);
-            if own.is_none() || !candidates.iter().any(|earlier| told(&earlier.signature) == own) {
+            if !candidates.iter().any(|earlier| is_one_choice(&earlier.signature, &signature)) {
                 candidates.push(Candidate { declaration, signature });
             }
         }
@@ -1102,14 +1105,14 @@ impl BodyChecker<'_> {
         if let Some(enumeration) = self.enum_of_from_value(callee) {
             return self.enum_from_integer_check(callee, &enumeration, arguments);
         }
-        let operands: Vec<FoldRef> = arguments.iter().copied().map(FoldRef::syntax).collect();
+        let operands = || arguments.iter().copied().map(FoldRef::syntax).collect::<Vec<FoldRef>>();
         let functions = match self.callees_find(callee) {
             Callees::Functions(functions) => functions,
             Callees::Method(receiver) => {
                 let (name, span) = self.member_name(callee);
                 // A `mut` place picks the writing one of a pair, R-194.
                 let writing = self.is_writable(receiver.place);
-                return self.attached_call(name, receiver, &operands, writing, span, span.start);
+                return self.attached_call(name, receiver, &operands(), writing, span, span.start);
             }
             Callees::Value(value) => return self.function_value_call(value, callee, arguments, node),
             Callees::Known(known) => return self.known_function_call(known, callee, arguments, node),
@@ -1124,29 +1127,26 @@ impl BodyChecker<'_> {
             self.seen_at(callee).uses(site.span, Target::Declaration(*declaration));
             return self.primitive_call(primitive, arguments, node, site.span);
         }
-        let mut signatures: Vec<(Declaration, FunctionSignature)> = Vec::with_capacity(candidates.len());
-        for candidate in &candidates {
-            let Some(function) = candidate.signature.function() else {
-                // A macro still called here is a constant of the body, the prelude's, or one whose error is given.
-                if queries::is_macro(self.db, candidate.declaration) && !self.view.is_incomplete() {
-                    self.value_waits("P5");
-                }
-                return self.arguments_alone(arguments, true);
-            };
-            signatures.push((candidate.declaration, function.clone()));
+        if let Some(candidate) = candidates.iter().find(|candidate| candidate.signature.function().is_none()) {
+            // A macro still called here is a constant of the body, the prelude's, or one whose error is given.
+            if queries::is_macro(self.db, candidate.declaration) && !self.view.is_incomplete() {
+                self.value_waits("P5");
+            }
+            return self.arguments_alone(arguments, true);
         }
         let reported = self.body.diagnostics.len();
         let is_generic = candidates.iter().any(|candidate| !candidate.signature.parameters.is_empty());
         // A function's name waits outside the choice among several, R-313.
-        let names_function = candidates.len() > 1 && self.argument_naming_function(&operands).is_some();
-        let called = match signatures.as_slice() {
-            _ if is_generic || names_function => self.candidates_call(&candidates, None, &operands, expected, site),
-            [(declaration, function)] => self.function_call(*declaration, function, arguments, site),
-            _ => self.overload_call(&signatures, arguments, callee, site.trap),
+        let names_function = candidates.len() > 1 && self.argument_naming_function(&operands()).is_some();
+        let called = match candidates.as_slice() {
+            _ if is_generic || names_function => self.candidates_call(&candidates, None, &operands(), expected, site),
+            [only] => self.function_call(only, arguments, site),
+            _ => self.overload_call(&candidates, arguments, callee, site.trap),
         };
         // A call of `noreturn` ends the path whatever its arguments are, so a wrong one misses no `return`, R-380. With
         // no overload chosen, one of `noreturn` may have been meant.
-        let mut never = signatures.iter().map(|(_, function)| function.result.is_never(self.db));
+        let functions = candidates.iter().filter_map(|candidate| candidate.signature.function());
+        let mut never = functions.map(|function| function.result.is_never(self.db));
         let ends = if self.type_of(called).is_error() { never.any(|never| never) } else { never.all(|never| never) };
         if ends && self.body.diagnostics.len() > reported {
             self.path_refused();
@@ -1185,13 +1185,9 @@ impl BodyChecker<'_> {
     }
 
     /// A call of the one function its callee names, each argument checked into its parameter's type.
-    fn function_call(
-        &mut self,
-        declaration: Declaration,
-        function: &FunctionSignature,
-        arguments: &[NodeIndex],
-        site: CallSite,
-    ) -> u32 {
+    fn function_call(&mut self, candidate: &Candidate, arguments: &[NodeIndex], site: CallSite) -> u32 {
+        let declaration = candidate.declaration;
+        let Some(function) = candidate.signature.function() else { return self.error_expression() };
         self.seen_at(site.named).uses(site.span, Target::Declaration(declaration));
         if self.seen.is_recording() {
             // A call being written may lack arguments still, and is then checked without its parameters' types.
@@ -1474,7 +1470,7 @@ impl BodyChecker<'_> {
     /// take the chosen parameters' types after it.
     pub(super) fn overload_call(
         &mut self,
-        signatures: &[(Declaration, FunctionSignature)],
+        candidates: &[Candidate],
         arguments: &[NodeIndex],
         callee: NodeIndex,
         site: u32,
@@ -1499,22 +1495,22 @@ impl BodyChecker<'_> {
             }
             return self.error_expression();
         }
-        let mut fitting: Vec<&(Declaration, FunctionSignature)> = signatures
+        let mut fitting: Vec<&Candidate> = candidates
             .iter()
-            .filter(|(_, function)| self.values_pass(function, &values, arguments) == Some(Passing::Exact))
+            .filter(|candidate| self.values_pass(candidate, &values, arguments) == Some(Passing::Exact))
             .collect();
         // One whose clause fails is no candidate, R-186, and the error where no other could take the arguments: none by
         // a conversion and none that a syntax error lost.
         let mut refused = None;
-        fitting.retain(|(declaration, _)| {
-            let missed = self.clause_missed(Instance::of(self.db, *declaration));
+        fitting.retain(|candidate| {
+            let missed = self.clause_missed(Instance::of(self.db, candidate.declaration));
             let is_met = missed.is_none();
-            refused = refused.take().or(missed.map(|missed| (*declaration, missed)));
+            refused = refused.take().or(missed.map(|missed| (candidate.declaration, missed)));
             is_met
         });
         let another_converts = || {
-            signatures.iter().any(|(_, function)| {
-                self.values_pass(function, &values, arguments).is_some_and(|passing| passing != Passing::Exact)
+            candidates.iter().any(|candidate| {
+                self.values_pass(candidate, &values, arguments).is_some_and(|passing| passing != Passing::Exact)
             })
         };
         if let Some((declaration, missed)) = refused
@@ -1527,8 +1523,9 @@ impl BodyChecker<'_> {
         }
         let (chosen, more) = (fitting.first().copied(), fitting.len().saturating_sub(1));
         match (chosen, more) {
-            (Some((declaration, function)), 0) => {
-                self.seen_at(callee).uses(self.callee_span(callee), Target::Declaration(*declaration));
+            (Some(candidate), 0) => {
+                let Some(function) = candidate.signature.function() else { return self.error_expression() };
+                self.seen_at(callee).uses(self.callee_span(callee), Target::Declaration(candidate.declaration));
                 let checked: Vec<u32> = arguments
                     .iter()
                     .zip(&values)
@@ -1538,15 +1535,15 @@ impl BodyChecker<'_> {
                         None => self.literal_check(argument, Some(parameter)),
                     })
                     .collect();
-                self.call_push(Instance::of(self.db, *declaration), function, checked, site)
+                self.call_push(Instance::of(self.db, candidate.declaration), function, checked, site)
             }
-            (None, _) if signatures.first().is_some_and(|(found, _)| self.overload_lost(callee, *found)) => {
+            (None, _) if candidates.first().is_some_and(|first| self.overload_lost(callee, first.declaration)) => {
                 self.path_ended = true;
                 self.error_expression()
             }
             // A candidate that takes the arguments once a value converts into its parameter is R-282's choice, P2's.
             (None, _)
-                if signatures.iter().any(|(_, function)| self.values_pass(function, &values, arguments).is_some()) =>
+                if candidates.iter().any(|candidate| self.values_pass(candidate, &values, arguments).is_some()) =>
             {
                 harness::not_supported("P2")
             }
@@ -1568,12 +1565,8 @@ impl BodyChecker<'_> {
 
     /// How the values of a call pass to a function that is not generic, `None` where one does not or a literal does not
     /// fit its parameter.
-    fn values_pass(
-        &self,
-        function: &FunctionSignature,
-        values: &[Option<u32>],
-        arguments: &[NodeIndex],
-    ) -> Option<Passing> {
+    fn values_pass(&self, candidate: &Candidate, values: &[Option<u32>], arguments: &[NodeIndex]) -> Option<Passing> {
+        let function = candidate.signature.function()?;
         if function.parameters.len() != arguments.len() {
             return None;
         }

@@ -22,9 +22,10 @@ const ITEMS: &[Item] = &[
     Item { name: "a literal operand", program_of: |count| statements("total = total + 1;", count), calls_max: 14 },
     Item { name: "a shift", program_of: |count| statements("total = total << 1;", count), calls_max: 34 },
     Item { name: "an enum value", program_of: enum_values, calls_max: 71 },
-    Item { name: "a call by name", program_of: calls_by_name, calls_max: 18 },
-    Item { name: "a call of an overload", program_of: calls_of_overload, calls_max: 31 },
-    Item { name: "a method call", program_of: calls_of_method, calls_max: 28 },
+    Item { name: "a call by name", program_of: calls_by_name, calls_max: 13 },
+    Item { name: "a call of an overload", program_of: calls_of_overload, calls_max: 18 },
+    Item { name: "an overload of a called name", program_of: overloads, calls_max: 484 },
+    Item { name: "a method call", program_of: calls_of_method, calls_max: 27 },
 ];
 
 /// The items a row's smaller program holds.
@@ -92,6 +93,18 @@ fn calls_of_overload(count: u32) -> String {
     }
     source.push_str("\nconst last := fn() -> u32 {\n    let mut total: u32 = 0;\n");
     (0..count).for_each(|_| source.push_str("    total = next(total);\n"));
+    source.push_str("    return total;\n};\n");
+    source
+}
+
+/// Overloads of one name, the first of them called 100 times.
+fn overloads(count: u32) -> String {
+    let mut source = "scope main;\n\nconst main := fn() {};\n".to_owned();
+    for index in 0..count {
+        source.push_str(&format!("\nconst Row{index} := struct {{\n    size: u32;\n}};\n\nconst sized := fn(row: Row{index}) -> u32 {{\n    return row.size;\n}};\n"));
+    }
+    source.push_str("\nconst last := fn(row: Row0) -> u32 {\n    let mut total: u32 = 0;\n");
+    (0..100).for_each(|_| source.push_str("    total = sized(row);\n"));
     source.push_str("    return total;\n};\n");
     source
 }
