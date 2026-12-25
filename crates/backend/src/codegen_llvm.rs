@@ -873,9 +873,7 @@ struct PartWriter<'part, 'writer, 'context> {
     architecture: Architecture,
     optimization: Optimization,
     /// Each declared function by its symbol's bytes, so one name is declared once.
-    functions: BTreeMap<&'part [u8], FunctionId>,
-    /// Those of them declared for their address alone, whose type nothing told.
-    functions_untyped: BTreeSet<&'part [u8]>,
+    functions: BTreeMap<&'part [u8], DeclaredFunction>,
     /// Each string literal's global by its bytes, so equal literals share one copy.
     texts: BTreeMap<&'part [u8], GlobalId>,
     /// Each block of data's global by its hash, since a copied function's module has indices of its own.
@@ -889,6 +887,21 @@ struct PartWriter<'part, 'writer, 'context> {
     /// The bytes of the constant being written, or its lanes.
     constant_bytes: Vec<u8>,
     constant_lanes: Vec<u128>,
+    /// The signature of the function being declared or called where no declaration tells it, and the values a call
+    /// passes.
+    signature: LlvmSignature,
+    passed: Vec<ValueId>,
+    /// Those of the function written last, empty, for the next one's.
+    values: FunctionValues,
+}
+
+/// A nya function the LLVM module declares.
+#[derive(Clone, Copy)]
+struct DeclaredFunction {
+    function: FunctionId,
+    /// Whether it was declared for its address, with no call to tell its type: a module can hold the address of a
+    /// function that only a function it copies calls.
+    is_untyped: bool,
 }
 
 impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
@@ -908,7 +921,6 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
             architecture: options.target.architecture()?,
             optimization: options.optimization,
             functions: BTreeMap::new(),
-            functions_untyped: BTreeSet::new(),
             texts: BTreeMap::new(),
             data: BTreeMap::new(),
             multiply_adds: BTreeMap::new(),
@@ -916,6 +928,9 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
             relocations: Vec::new(),
             constant_bytes: Vec::new(),
             constant_lanes: Vec::new(),
+            signature: LlvmSignature::default(),
+            passed: Vec::new(),
+            values: FunctionValues::default(),
         })
     }
 
@@ -985,26 +1000,39 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         self.module.functions.get(index as usize).ok_or_else(|| invalid("a function index out of range"))
     }
 
-    /// A nya function's LLVM parameters, the context pointer first, R-315, and the result address of an aggregate
-    /// result after it, and its LLVM result. A closure's environment is none of them, R-053.
-    fn definition_signature(function: &IrFunction) -> LlvmSignature {
+    /// Declares a function that this module defines, by its LLVM parameters: the context pointer first, R-315, the
+    /// result address of an aggregate result after it, and a closure's environment last, R-053.
+    fn definition_declare(&mut self, function: &IrFunction) -> Result<FunctionId, NativeError> {
+        let mut signature = std::mem::take(&mut self.signature);
         let environment_count = usize::from(function.takes_environment);
         let passed = function.parameters().iter().skip(environment_count);
-        convention_signature(function.result, passed.map(|parameter| Type(*parameter)))
-    }
-
-    /// Declares a function that this module defines.
-    fn definition_declare(&mut self, function: &IrFunction) -> Result<FunctionId, NativeError> {
-        let mut signature = Self::definition_signature(function);
+        signature.fill(function.result, passed.map(|parameter| Type(*parameter)));
         let has_parameter = function.takes_environment && self.has_environment_register();
         if has_parameter {
             signature.parameters.push(ValueType::Pointer);
         }
         let declared = self.nya_function_declare(function.symbol, &signature)?;
+        self.signature = signature;
         if has_parameter {
             self.writer.function_takes_environment(declared)?;
         }
         Ok(declared)
+    }
+
+    /// The function `functions_declare` declared for a definition the module writes.
+    fn definition_declared(&self, function: &IrFunction) -> Result<FunctionId, NativeError> {
+        let declared = self.function_declared(function.symbol)?;
+        let declared = declared.ok_or_else(|| invalid("a function written before it is declared"))?;
+        Ok(declared.function)
+    }
+
+    fn function_declared(&self, symbol: SymbolIndex) -> Result<Option<DeclaredFunction>, NativeError> {
+        Ok(self.functions.get(self.symbol_name(symbol)?).copied())
+    }
+
+    fn symbol_name(&self, symbol: SymbolIndex) -> Result<&'part [u8], NativeError> {
+        let entry = self.module.symbols.get(symbol).ok_or_else(|| invalid("a symbol out of range"))?;
+        Ok(self.module.symbols.symbol_bytes(entry))
     }
 
     /// Whether a call through a function value passes the environment beside its arguments, where a function that reads
@@ -1019,17 +1047,16 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         symbol: SymbolIndex,
         signature: &LlvmSignature,
     ) -> Result<FunctionId, NativeError> {
-        let entry = self.module.symbols.get(symbol).ok_or_else(|| invalid("a symbol out of range"))?;
-        let name = self.module.symbols.symbol_bytes(entry);
-        if let Some(function) = self.functions.get(name) {
-            return Ok(*function);
+        let name = self.symbol_name(symbol)?;
+        if let Some(declared) = self.functions.get(name) {
+            return Ok(declared.function);
         }
         let text = std::str::from_utf8(name).map_err(|_| invalid("a function symbol that is not UTF-8"))?;
         let function = self.writer.function_declare(text, &signature.parameters, signature.result)?;
         if name == YIELD_SYMBOL.as_bytes() {
             self.writer.function_opaque(function)?;
         }
-        self.functions.insert(name, function);
+        self.functions.insert(name, DeclaredFunction { function, is_untyped: false });
         Ok(function)
     }
 
@@ -1039,19 +1066,20 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         let mut function = self.function_blocks_create(index, source)?;
         for (block_index, block) in source.blocks.iter().enumerate() {
             if block_index > 0 {
-                self.writer.block_begin(function.blocks[block_index])?;
+                self.writer.block_begin(function.values.blocks[block_index])?;
             }
             for index in block.instructions_start..block.instructions_start + block.instruction_count {
                 let instruction = &source.instructions[index as usize];
                 let Some(value) = self.instruction_write(&function, index, instruction)? else {
-                    function.instructions.push(None);
+                    function.values.instructions.push(None);
                     continue;
                 };
                 let value_type = source.value_type(Value(index));
                 let value_type = value_type.ok_or_else(|| invalid("an instruction value without an IR type"))?;
-                function.instructions.push(Some(Operand { value, value_type }));
+                function.values.instructions.push(Some(Operand { value, value_type }));
             }
         }
+        self.values = function.values;
         Ok(())
     }
 
@@ -1062,49 +1090,48 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         index: u32,
         source: &'part IrFunction,
     ) -> Result<LlvmFunction<'part>, NativeError> {
-        let declared = self.definition_declare(source)?;
+        let declared = self.definition_declared(source)?;
         self.writer.function_body_begin(declared)?;
         let environment = if source.takes_environment { Some(self.environment_read(source)?) } else { None };
-        let hidden_count = hidden_parameters(source.result).len() as u32;
+        let hidden_count = hidden_parameter_count(source.result);
         let context_pointer = self.writer.parameter(0)?;
         let result_address = if is_returned_by_address(source.result) { Some(self.writer.parameter(1)?) } else { None };
-        let mut function = LlvmFunction {
-            index,
-            source,
-            context_pointer,
-            result_address,
-            blocks: vec![BlockId(0)],
-            argument_starts: Vec::with_capacity(source.blocks.len()),
-            arguments: Vec::with_capacity(source.parameters().len()),
-            instructions: Vec::with_capacity(source.instructions.len()),
-            passed_without_copy: source.aggregates_passed_without_copy(),
-        };
-        function.argument_starts.push(0);
-        function.arguments.extend(environment.map(|value| BlockArgument { value, slot: None }));
-        let passed = source.parameters().iter().skip(function.arguments.len());
+        let mut values = std::mem::take(&mut self.values);
+        values.restart(source);
+        values.arguments.extend(environment.map(|value| BlockArgument { value, slot: None }));
+        let passed = source.parameters().iter().skip(values.arguments.len());
         for (position, parameter_type) in (hidden_count..).zip(passed) {
             let parameter = self.writer.parameter(position)?;
             let value = self.value_narrow_from_convention(parameter, Type(*parameter_type))?;
-            function.arguments.push(BlockArgument { value, slot: None });
+            values.arguments.push(BlockArgument { value, slot: None });
         }
         for block in source.blocks.iter().skip(1) {
             let llvm_block = self.writer.block_create()?;
-            function.blocks.push(llvm_block);
-            function.argument_starts.push(function.arguments.len() as u32);
+            values.blocks.push(llvm_block);
+            values.argument_starts.push(values.arguments.len() as u32);
             for word in block.arguments_start..block.arguments_start + block.argument_count {
                 let argument_type = Type(source.extra[word as usize]);
                 let (slot, value) = self.writer.block_argument(llvm_block, value_type(argument_type))?;
-                function.arguments.push(BlockArgument { value, slot: Some(slot) });
+                values.arguments.push(BlockArgument { value, slot: Some(slot) });
             }
         }
-        Ok(function)
+        let passed_without_copy = source.aggregates_passed_without_copy();
+        let path = self.source_path(source);
+        Ok(LlvmFunction { index, source, path, context_pointer, result_address, values, passed_without_copy })
+    }
+
+    /// The path of the file the function's source is in, empty where it names none.
+    fn source_path(&self, source: &IrFunction) -> &'part [u8] {
+        let symbols = &self.module.symbols;
+        source.path.and_then(|path| symbols.get(path)).map_or(&[][..], |entry| symbols.symbol_bytes(entry))
     }
 
     /// The environment of the closure `function`, whose body was just begun. It is read before every other instruction,
     /// since the next call through a function value writes the word of `wasm64` again.
     fn environment_read(&mut self, function: &IrFunction) -> Result<ValueId, NativeError> {
         if self.has_environment_register() {
-            return self.writer.parameter(Self::definition_signature(function).parameters.len() as u32);
+            let passed_count = function.parameters().len() as u32 - 1;
+            return self.writer.parameter(hidden_parameter_count(function.result) + passed_count);
         }
         let word = self.writer.thread_pointer(ENVIRONMENT_SYMBOL);
         self.writer.load(ValueType::Pointer, word, POINTER_BYTES)
@@ -1117,7 +1144,7 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         index: u32,
         instruction: &Instruction,
     ) -> Result<Option<ValueId>, NativeError> {
-        let trap_place = &self.trap_place(function.source, index, instruction);
+        let trap_place = &function.trap_place(index, instruction);
         match instruction.opcode {
             Opcode::Const => self.constant_write(function, instruction).map(Some),
             Opcode::Add => {
@@ -1211,13 +1238,6 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
             Opcode::Switch => self.switch_write(function, instruction).map(no_value),
             Opcode::Return => self.return_write(function, instruction).map(no_value),
         }
-    }
-
-    /// Where the instruction stands, as the report of its trap names it.
-    fn trap_place(&self, source: &'part IrFunction, index: u32, instruction: &Instruction) -> TrapPlace<'part> {
-        let symbols = &self.module.symbols;
-        let path = source.path.and_then(|path| symbols.get(path)).map_or(&[][..], |entry| symbols.symbol_bytes(entry));
-        TrapPlace { path, site: if instruction.has_site() { source.site(index) } else { None } }
     }
 
     fn constant_write(
@@ -1375,8 +1395,8 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         if name == YIELD_SYMBOL.as_bytes() {
             return self.yield_function();
         }
-        if let Some(function) = self.functions.get(name) {
-            return Ok(*function);
+        if let Some(declared) = self.functions.get(name) {
+            return Ok(declared.function);
         }
         if let Some(definition) = self.ordered.definition(name) {
             return self.definition_declare(definition);
@@ -1384,15 +1404,9 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         if let Some(signature) = self.import_signature(&self.ordered.import_signatures, name)? {
             return self.nya_function_declare(symbol, signature);
         }
-        self.functions_untyped.insert(name);
-        self.nya_function_declare(symbol, &convention_signature(Type::VOID, std::iter::empty()))
-    }
-
-    /// Whether the function was declared for its address, with no call to tell its type: a module can hold the address
-    /// of a function that only a function it copies calls.
-    fn is_untyped(&self, symbol: SymbolIndex) -> bool {
-        let entry = self.module.symbols.get(symbol);
-        entry.is_some_and(|entry| self.functions_untyped.contains(self.module.symbols.symbol_bytes(entry)))
+        let function = self.nya_function_declare(symbol, &convention_signature(Type::VOID, std::iter::empty()))?;
+        self.functions.insert(name, DeclaredFunction { function, is_untyped: true });
+        Ok(function)
     }
 
     /// The signature the file module gives the function `name`, `None` where it has no call and no C definition. On
@@ -1417,17 +1431,16 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         symbol: SymbolIndex,
         prototype: Option<&CPrototype>,
     ) -> Result<FunctionId, NativeError> {
-        let entry = self.module.symbols.get(symbol).ok_or_else(|| invalid("a symbol out of range"))?;
-        let name = self.module.symbols.symbol_bytes(entry);
-        if let Some(function) = self.functions.get(name) {
-            return Ok(*function);
+        let name = self.symbol_name(symbol)?;
+        if let Some(declared) = self.functions.get(name) {
+            return Ok(declared.function);
         }
         let text = std::str::from_utf8(name).map_err(|_| invalid("a C symbol that is not UTF-8"))?;
         let function = match prototype {
             Some(prototype) => self.writer.function_declare_c(text, prototype)?,
             None => self.writer.function_declare(text, &[], None)?,
         };
-        self.functions.insert(name, function);
+        self.functions.insert(name, DeclaredFunction { function, is_untyped: false });
         Ok(function)
     }
 
@@ -2011,16 +2024,29 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         let result_slot =
             if is_returned_by_address(result) { Some(self.stack_slot_add(function, result)?) } else { None };
 
-        let mut passed = vec![function.context_pointer];
+        let mut passed = std::mem::take(&mut self.passed);
+        passed.clear();
+        passed.push(function.context_pointer);
         passed.extend(result_slot);
         for argument in arguments {
             passed.push(self.call_argument_value(function, *argument)?);
         }
-        let signature = Self::call_signature(function, result, arguments)?;
         let returned = match environment {
-            Some(environment) => self.closure_call(function.value(callee)?, environment, signature, passed)?,
-            None => self.direct_call(SymbolIndex(callee), &signature, &passed)?,
+            Some(environment) => {
+                let signature = self.call_signature(function, result, arguments)?;
+                self.closure_call(function.value(callee)?, environment, signature, &mut passed)?
+            }
+            None => {
+                let declared = self.callee_declared(function, SymbolIndex(callee), result, arguments)?;
+                if declared.is_untyped {
+                    let signature = self.call_signature(function, result, arguments)?;
+                    self.untyped_call(declared.function, signature, &passed)?
+                } else {
+                    self.writer.call(declared.function, &passed)?
+                }
+            }
         };
+        self.passed = passed;
 
         if let Some(slot) = result_slot {
             let is_vector = result.as_vector().is_some();
@@ -2043,32 +2069,50 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         self.aggregate_copy_to_slot(passed.value, layout)
     }
 
-    /// The LLVM parameters and result of a call of `result` passing `arguments`.
+    /// The LLVM parameters and result of a call of `result` passing `arguments`, in `self.signature`, which its user
+    /// gives back.
     fn call_signature(
+        &mut self,
         function: &LlvmFunction<'_>,
         result: Type,
         arguments: &[u32],
     ) -> Result<LlvmSignature, NativeError> {
-        let mut types = Vec::with_capacity(arguments.len());
+        let mut signature = std::mem::take(&mut self.signature);
+        signature.fill(result, std::iter::empty());
         for argument in arguments {
-            types.push(function.operand(*argument)?.value_type);
+            signature.parameters.push(convention_type(function.operand(*argument)?.value_type));
         }
-        Ok(convention_signature(result, types.into_iter()))
+        Ok(signature)
     }
 
-    /// A call of the nya function `symbol`, through its address where its declaration tells no type.
-    fn direct_call(
+    /// The nya function `symbol`, declared as its first call types it where nothing declared it before.
+    fn callee_declared(
         &mut self,
+        function: &LlvmFunction<'_>,
         symbol: SymbolIndex,
-        signature: &LlvmSignature,
+        result: Type,
+        arguments: &[u32],
+    ) -> Result<DeclaredFunction, NativeError> {
+        if let Some(declared) = self.function_declared(symbol)? {
+            return Ok(declared);
+        }
+        let signature = self.call_signature(function, result, arguments)?;
+        let function = self.nya_function_declare(symbol, &signature)?;
+        self.signature = signature;
+        Ok(DeclaredFunction { function, is_untyped: false })
+    }
+
+    /// A call of a function whose declaration tells no type, through its address.
+    fn untyped_call(
+        &mut self,
+        function: FunctionId,
+        signature: LlvmSignature,
         passed: &[ValueId],
     ) -> Result<Option<ValueId>, NativeError> {
-        let declared = self.nya_function_declare(symbol, signature)?;
-        if !self.is_untyped(symbol) {
-            return self.writer.call(declared, passed);
-        }
-        let address = self.writer.address(Address::Function(declared))?;
-        self.writer.call_value(address, &signature.parameters, signature.result, passed, false)
+        let address = self.writer.address(Address::Function(function))?;
+        let returned = self.writer.call_value(address, &signature.parameters, signature.result, passed, false)?;
+        self.signature = signature;
+        Ok(returned)
     }
 
     /// A call of the code at `code`, a closure's or any function's, with `environment` where a closure reads it.
@@ -2077,7 +2121,7 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         code: ValueId,
         environment: ValueId,
         mut signature: LlvmSignature,
-        mut arguments: Vec<ValueId>,
+        arguments: &mut Vec<ValueId>,
     ) -> Result<Option<ValueId>, NativeError> {
         let has_register = self.has_environment_register();
         if has_register {
@@ -2087,7 +2131,10 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
             let word = self.writer.thread_pointer(ENVIRONMENT_SYMBOL);
             self.writer.store(environment, word, POINTER_BYTES)?;
         }
-        self.writer.call_value(code, &signature.parameters, signature.result, &arguments, has_register)
+        let returned =
+            self.writer.call_value(code, &signature.parameters, signature.result, arguments, has_register)?;
+        self.signature = signature;
+        Ok(returned)
     }
 
     /// The address of a stack slot of its own for a value of `value_type`.
@@ -2130,7 +2177,9 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
     ) -> Result<(), NativeError> {
         let [callee, list] = instruction.operands;
         let arguments = function.list_required(list)?;
-        let mut passed = vec![function.context_pointer];
+        let mut passed = std::mem::take(&mut self.passed);
+        passed.clear();
+        passed.push(function.context_pointer);
         passed.extend(function.result_address);
         let mut writes = Vec::new();
         for (position, argument_word) in arguments.iter().enumerate() {
@@ -2140,7 +2189,7 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
                 continue;
             };
             let parameter =
-                function.arguments.get(position).ok_or_else(|| invalid("a tail call unlike its caller"))?.value;
+                function.values.arguments.get(position).ok_or_else(|| invalid("a tail call unlike its caller"))?.value;
             passed.push(parameter);
             if argument.value == parameter {
                 continue;
@@ -2153,10 +2202,11 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         for write in writes {
             self.memory_copy(write.parameter, write.from, write.layout.size, write.layout.align)?;
         }
-        let signature = Self::call_signature(function, instruction.type_word, arguments)?;
-        let declared = self.nya_function_declare(SymbolIndex(callee), &signature)?;
-        let callee = self.writer.address(Address::Function(declared))?;
-        self.writer.tail_call(callee, &passed)
+        let declared = self.callee_declared(function, SymbolIndex(callee), instruction.type_word, arguments)?;
+        let callee = self.writer.address(Address::Function(declared.function))?;
+        self.writer.tail_call(callee, &passed)?;
+        self.passed = passed;
+        Ok(())
     }
 
     fn yield_write(&mut self, function: &LlvmFunction<'part>, instruction: &Instruction) -> Result<(), NativeError> {
@@ -2169,13 +2219,13 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
 
     /// The function `yield` calls, by nya's convention, one LLVM can neither remove, repeat nor see through, R-350.
     fn yield_function(&mut self) -> Result<FunctionId, NativeError> {
-        if let Some(function) = self.functions.get(YIELD_SYMBOL.as_bytes()) {
-            return Ok(*function);
+        if let Some(declared) = self.functions.get(YIELD_SYMBOL.as_bytes()) {
+            return Ok(declared.function);
         }
         let parameters = [ValueType::Pointer, ValueType::Integer(Class::U32.bits())];
         let function = self.writer.function_declare(YIELD_SYMBOL, &parameters, None)?;
         self.writer.function_opaque(function)?;
-        self.functions.insert(YIELD_SYMBOL.as_bytes(), function);
+        self.functions.insert(YIELD_SYMBOL.as_bytes(), DeclaredFunction { function, is_untyped: false });
         Ok(function)
     }
 
@@ -2221,7 +2271,7 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         let edges = function.edges_required(instruction)?;
         let [edge] = edges.as_slice() else { return Err(invalid("a jump without its one edge")) };
         self.edge_arguments_add(function, *edge)?;
-        self.writer.jump(function.blocks[edge.block as usize])
+        self.writer.jump(function.values.blocks[edge.block as usize])
     }
 
     /// Adds an edge's arguments to the phis of the block it enters, as coming from the LLVM block being written.
@@ -2329,7 +2379,11 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         let mut blocks = Vec::with_capacity(edges.len());
         for edge in edges {
             let is_direct = edge.arguments.is_empty();
-            blocks.push(if is_direct { function.blocks[edge.block as usize] } else { self.writer.block_create()? });
+            blocks.push(if is_direct {
+                function.values.blocks[edge.block as usize]
+            } else {
+                self.writer.block_create()?
+            });
         }
         Ok(blocks)
     }
@@ -2347,7 +2401,7 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
             }
             self.writer.block_begin(*block)?;
             self.edge_arguments_add(function, *edge)?;
-            self.writer.jump(function.blocks[edge.block as usize])?;
+            self.writer.jump(function.values.blocks[edge.block as usize])?;
         }
         Ok(())
     }
@@ -2389,7 +2443,7 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
     /// and returns 0.
     fn c_main_write(&mut self, entry: &IrFunction) -> Result<(), NativeError> {
         // temporary(empty_context): until P5
-        let root = self.nya_function_declare(entry.symbol, &Self::definition_signature(entry))?;
+        let root = self.definition_declared(entry)?;
         let main = self.writer.function_declare("main", &[], Some(ValueType::Integer(32)))?;
         self.writer.function_body_begin(main)?;
         let context = self.writer.stack_slot(0, 8)?;
@@ -2401,16 +2455,26 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
 
 // ------------------------------------------------------------------------------------ the function being written
 
-/// The LLVM side of the nya function being written: its blocks and the value of each argument and instruction so far.
+/// The LLVM side of the nya function being written.
 struct LlvmFunction<'module> {
     /// The nya function's place in its module.
     index: u32,
     /// The nya function it is written from.
     source: &'module IrFunction,
+    /// The path of its file, as the report of a trap names it.
+    path: &'module [u8],
     /// The context pointer every nya function takes first, R-315.
     context_pointer: ValueId,
     /// Where the function writes a result its caller passes the address for.
     result_address: Option<ValueId>,
+    values: FunctionValues,
+    /// The instructions `IrFunction::aggregates_passed_without_copy` gives.
+    passed_without_copy: Vec<u32>,
+}
+
+/// The blocks of the function being written and the value of each argument and instruction so far.
+#[derive(Default)]
+struct FunctionValues {
     blocks: Vec<BlockId>,
     /// Each block's first position in `arguments`.
     argument_starts: Vec<u32>,
@@ -2418,16 +2482,33 @@ struct LlvmFunction<'module> {
     arguments: Vec<BlockArgument>,
     /// Each instruction written so far, `None` for one that gives no value.
     instructions: Vec<Option<Operand>>,
-    /// The instructions `IrFunction::aggregates_passed_without_copy` gives.
-    passed_without_copy: Vec<u32>,
+}
+
+impl FunctionValues {
+    /// Those of `source` with nothing written but its entry block.
+    fn restart(&mut self, source: &IrFunction) {
+        self.blocks.clear();
+        self.blocks.push(BlockId(0));
+        self.argument_starts.clear();
+        self.argument_starts.push(0);
+        self.arguments.clear();
+        self.instructions.clear();
+        self.instructions.reserve(source.instructions.len());
+    }
 }
 
 /// The lookups a row makes in its function. Each one fails only on IR the verifier refuses, and says so.
 impl<'module> LlvmFunction<'module> {
+    /// Where the instruction stands, as the report of its trap names it.
+    fn trap_place(&self, index: u32, instruction: &Instruction) -> TrapPlace<'module> {
+        let site = if instruction.has_site() { self.source.site(index) } else { None };
+        TrapPlace { path: self.path, site }
+    }
+
     fn operand(&self, operand: u32) -> Result<Operand, NativeError> {
         let found = match Value(operand).as_argument() {
             Some(argument) => self.argument(argument),
-            None => self.instructions.get(operand as usize).copied().flatten(),
+            None => self.values.instructions.get(operand as usize).copied().flatten(),
         };
         found.ok_or_else(|| invalid("an operand without a value"))
     }
@@ -2453,8 +2534,8 @@ impl<'module> LlvmFunction<'module> {
     fn argument(&self, argument: u32) -> Option<Operand> {
         let block = self.source.argument_block(argument)? as usize;
         let position = argument - self.source.blocks[block].arguments_start;
-        let index = self.argument_starts.get(block)? + position;
-        let value = self.arguments.get(index as usize)?.value;
+        let index = self.values.argument_starts.get(block)? + position;
+        let value = self.values.arguments.get(index as usize)?.value;
         let value_type = Type(*self.source.extra.get(argument as usize)?);
         Some(Operand { value, value_type })
     }
@@ -2466,9 +2547,9 @@ impl<'module> LlvmFunction<'module> {
 
     /// Where the edges into `block` pass its arguments.
     fn block_arguments(&self, block: u32) -> &[BlockArgument] {
-        let start = self.argument_starts.get(block as usize).map_or(0, |start| *start as usize);
+        let start = self.values.argument_starts.get(block as usize).map_or(0, |start| *start as usize);
         let count = self.source.blocks.get(block as usize).map_or(0, |block| block.argument_count as usize);
-        self.arguments.get(start..start + count).unwrap_or_default()
+        self.values.arguments.get(start..start + count).unwrap_or_default()
     }
 
     fn constant_required(&self, instruction: &Instruction) -> Result<Constant<'module>, NativeError> {
@@ -2621,28 +2702,33 @@ fn value_type(value_type: Type) -> ValueType {
 }
 
 /// A function's LLVM parameters and result.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Default)]
 struct LlvmSignature {
     parameters: Vec<ValueType>,
     result: Option<ValueType>,
 }
 
-/// The LLVM parameters and result nya's calling convention gives a function returning `result` and taking `parameters`:
-/// the hidden parameters first, R-315, and an 8- or 16-bit class as `i32`. A `call_c` passes no hidden parameter.
-fn convention_signature(result: Type, parameters: impl Iterator<Item = Type>) -> LlvmSignature {
-    let mut types = hidden_parameters(result);
-    types.extend(parameters.map(convention_type));
-    LlvmSignature { parameters: types, result: direct_result_type(result, convention_type) }
+impl LlvmSignature {
+    /// Makes it the one nya's calling convention gives a function returning `result` and taking `parameters`: the
+    /// hidden parameters first, R-315, and an 8- or 16-bit class as `i32`. A `call_c` passes no hidden parameter.
+    fn fill(&mut self, result: Type, parameters: impl Iterator<Item = Type>) {
+        self.parameters.clear();
+        self.parameters.resize(hidden_parameter_count(result) as usize, ValueType::Pointer);
+        self.parameters.extend(parameters.map(convention_type));
+        self.result = direct_result_type(result, convention_type);
+    }
 }
 
-/// A nya function's LLVM parameters before its own: the context pointer, R-315, then, for an aggregate or a vector
-/// result, the address it is written to.
-fn hidden_parameters(result: Type) -> Vec<ValueType> {
-    let mut parameters = vec![ValueType::Pointer];
-    if is_returned_by_address(result) {
-        parameters.push(ValueType::Pointer);
-    }
-    parameters
+fn convention_signature(result: Type, parameters: impl Iterator<Item = Type>) -> LlvmSignature {
+    let mut signature = LlvmSignature::default();
+    signature.fill(result, parameters);
+    signature
+}
+
+/// How many LLVM parameters a nya function has before its own: the context pointer, R-315, then, for an aggregate or a
+/// vector result, the address it is written to.
+fn hidden_parameter_count(result: Type) -> u32 {
+    1 + u32::from(is_returned_by_address(result))
 }
 
 /// The LLVM result of a call returning `result`, `result_type` its type when it is a scalar: none for `void` and for

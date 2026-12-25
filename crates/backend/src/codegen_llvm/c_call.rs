@@ -245,7 +245,7 @@ impl<'part> PartWriter<'part, '_, '_> {
         let signature = signature.ok_or_else(|| invalid("a function C calls that clang did not classify"))?;
         let result = CValue::new(function, function.result, &signature, signature.result);
         let wrapper = self.c_function_declare(c_symbol, Some(signature.prototype))?;
-        let nya_function = self.nya_function_declare(function.symbol, &Self::definition_signature(function))?;
+        let nya_function = self.definition_declared(function)?;
 
         self.writer.function_body_begin(wrapper)?;
         // temporary(empty_context): until P5
