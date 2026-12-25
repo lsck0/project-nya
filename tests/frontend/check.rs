@@ -12,6 +12,7 @@
 //! the induced members; indexing, `walk` and `next`, `std/iter`; the literals of R-219 and the prelude of R-258; the
 //! helpers the other parts share, `nya run`'s among them.
 
+mod allocations;
 mod calls;
 mod captures;
 mod clauses;

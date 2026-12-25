@@ -18,6 +18,7 @@ mod lines;
 mod link;
 mod lower;
 mod macro_native;
+mod meter;
 #[path = "../process.rs"]
 mod process;
 mod trap_report;

@@ -6,6 +6,7 @@
 pub mod c_abi;
 #[cfg(feature = "clang")]
 pub mod clang;
+pub mod meter;
 
 #[cfg(feature = "llvm")]
 pub use llvm::*;

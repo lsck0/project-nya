@@ -36,6 +36,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use harness::sim::{Platform, Seed, SimulatedConsole};
+use nya_native::meter::CountingAllocator;
+
+#[global_allocator]
+static ALLOCATOR: CountingAllocator<std::alloc::System> = CountingAllocator(std::alloc::System);
 
 /// Where the parts that build on the real platform write their programs, one directory per case.
 pub const CASE_ROOT: &str = "target/frontend_cases";

@@ -1,0 +1,120 @@
+//! What one item more of a program adds to the allocator calls of `nya check`, R-378, held to a row that only falls.
+//! `calls_added` checks a program of n, 2n, n and 2n items on the calling thread, the first pair paying what a process
+//! pays once, and gives the second pair's growth per item. The counts are a debug build's, its asserts' among them.
+
+use harness::sim::Seed;
+use nya_native::meter::{MeterRun, Owner};
+
+use super::super::check::{check_run, platform_with_std};
+
+/// A program that grows by one kind of item.
+struct Item {
+    name: &'static str,
+    program_of: fn(count: u32) -> String,
+    /// The most allocator calls an item more may add.
+    calls_max: u64,
+}
+
+const ITEMS: &[Item] = &[
+    Item { name: "a local read", program_of: |count| statements("total = total;", count), calls_max: 8 },
+    Item { name: "a field read", program_of: |count| statements("total = row.size;", count), calls_max: 20 },
+    Item { name: "an operator", program_of: |count| statements("total = total + total;", count), calls_max: 22 },
+    Item { name: "a literal operand", program_of: |count| statements("total = total + 1;", count), calls_max: 20 },
+    Item { name: "a shift", program_of: |count| statements("total = total << 1;", count), calls_max: 54 },
+    Item { name: "an enum value", program_of: enum_values, calls_max: 72 },
+    Item { name: "a call by name", program_of: calls_by_name, calls_max: 22 },
+    Item { name: "a call of an overload", program_of: calls_of_overload, calls_max: 35 },
+    Item { name: "a method call", program_of: calls_of_method, calls_max: 38 },
+];
+
+/// The items a row's smaller program holds.
+const ITEM_COUNT: u32 = 50;
+
+/// The allocator calls of checking `source`, which has no error.
+fn check_calls(source: &str) -> u64 {
+    let platform = platform_with_std(Seed(0));
+    let run = MeterRun::begin();
+    let (_, code, diagnostics) = check_run(&platform, source.as_bytes());
+    let counts = run.counts();
+    drop(run);
+    assert_eq!((code, diagnostics.len()), (0, 0), "the program checks clean: {diagnostics:?}");
+    Owner::ALL.iter().map(|&owner| counts.of(owner)).sum()
+}
+
+/// The calls each of `count` more items adds to a program of `count` items, rounded up.
+fn calls_added(program_of: fn(u32) -> String, count: u32) -> u64 {
+    let (small, large) = (program_of(count), program_of(2 * count));
+    for warming in [&small, &large] {
+        check_calls(warming);
+    }
+    let (few, many) = (check_calls(&small), check_calls(&large));
+    let added = many.checked_sub(few).expect("twice the items make no fewer calls");
+    added.div_ceil(u64::from(count))
+}
+
+/// A function over a local `row` and a `total` that repeats one statement.
+fn statements(statement: &str, count: u32) -> String {
+    let mut source = "scope main;\n\nconst Row := struct {\n    size: u32;\n};\n\n\
+                      const sum := fn(row: Row) -> u32 {\n    let mut total: u32 = 0;\n"
+        .to_owned();
+    for _ in 0..count {
+        source.push_str(&format!("    {statement}\n"));
+    }
+    source.push_str("    return total;\n};\n");
+    source
+}
+
+/// An enum whose every value a function names once.
+fn enum_values(count: u32) -> String {
+    let mut source = "scope main;\n\nconst Shade := enum {\n".to_owned();
+    (0..count).for_each(|index| source.push_str(&format!("    shade_{index} = {index};\n")));
+    source.push_str("};\n\nconst last := fn() -> Shade {\n    let mut shade := Shade.shade_0;\n");
+    (0..count).for_each(|index| source.push_str(&format!("    shade = Shade.shade_{index};\n")));
+    source.push_str("    return shade;\n};\n");
+    source
+}
+
+/// Calls of one function by its name.
+fn calls_by_name(count: u32) -> String {
+    let mut source = "scope main;\n\nconst next := fn(value: u32) -> u32 {\n    return value;\n};\n\n\
+                      const last := fn() -> u32 {\n    let mut total: u32 = 0;\n"
+        .to_owned();
+    (0..count).for_each(|_| source.push_str("    total = next(total);\n"));
+    source.push_str("    return total;\n};\n");
+    source
+}
+
+/// Calls of a name with three overloads.
+fn calls_of_overload(count: u32) -> String {
+    let mut source = "scope main;\n".to_owned();
+    for given in ["u32", "u64", "u16"] {
+        source.push_str(&format!("\nconst next := fn(value: {given}) -> {given} {{\n    return value;\n}};\n"));
+    }
+    source.push_str("\nconst last := fn() -> u32 {\n    let mut total: u32 = 0;\n");
+    (0..count).for_each(|_| source.push_str("    total = next(total);\n"));
+    source.push_str("    return total;\n};\n");
+    source
+}
+
+/// Calls of a function attached to a type.
+fn calls_of_method(count: u32) -> String {
+    let mut source = "scope main;\n\nconst Row := struct {\n    size: u32;\n};\n\n\
+                      const Row.sized := fn(self: Row, more: u32) -> u32 {\n    return self.size;\n};\n\n\
+                      const last := fn(row: Row) -> u32 {\n    let mut total: u32 = 0;\n"
+        .to_owned();
+    (0..count).for_each(|_| source.push_str("    total = row.sized(total);\n"));
+    source.push_str("    return total;\n};\n");
+    source
+}
+
+#[test]
+fn an_item_more_adds_no_more_calls_than_its_row() {
+    let mut over = Vec::new();
+    for item in ITEMS {
+        let calls = calls_added(item.program_of, ITEM_COUNT);
+        if calls > item.calls_max {
+            over.push(format!("{} adds {calls} calls, over {}", item.name, item.calls_max));
+        }
+    }
+    assert!(over.is_empty(), "{over:#?}");
+}
