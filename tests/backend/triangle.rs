@@ -1,4 +1,4 @@
-//! `examples/triangle/main.nl`: its two shaders draw the triangle on a device without a window, and the binding of SDL
+//! `examples/hello_sdl/main.nl`: its two shaders draw the triangle on a device without a window, and the binding of SDL
 //! it draws through says what SDL's headers say. `tests/shipped/` builds and runs the program itself.
 
 use std::collections::BTreeSet;
@@ -15,7 +15,7 @@ use crate::BUILD_DIRECTORY;
 use crate::codegen_spirv::body::{draw_run, readers_take};
 use crate::lower::shader::{declaration_lower, program_load};
 
-const EXAMPLE_PATH: &str = "examples/triangle/main.nl";
+const EXAMPLE_PATH: &str = "examples/hello_sdl/main.nl";
 const HEADERS: &str = "#include <SDL3/SDL.h>\n#include <stddef.h>\n";
 const SDL_INCLUDE: &str = "vendor/sdl/include";
 /// What `lib/bindings/sdl.ni` declares, its enums and its records that C names.
@@ -50,9 +50,9 @@ fn the_triangles_shaders_draw_it_on_a_device() {
     for inside in [top, right, left, pixel(9, 8)] {
         assert_eq!(inside[3], 255, "{inside:?} is opaque");
     }
-    assert!(top[0] > 200 && top[1] < 150, "the top corner is pink: {top:?}");
-    assert!(right[2] > 200 && right[0] < 150, "the right corner is blue: {right:?}");
-    assert!(left[0] > 200 && left[1] > 200 && left[2] < 150, "the left corner is yellow: {left:?}");
+    assert!(top[0] > 150 && top[1] < 100 && top[2] < 100, "the top corner is red: {top:?}");
+    assert!(right[2] > 150 && right[0] < 100 && right[1] < 100, "the right corner is blue: {right:?}");
+    assert!(left[1] > 150 && left[0] < 100 && left[2] < 100, "the left corner is green: {left:?}");
 }
 
 /// Has clang check what `assertions` says of SDL's headers.

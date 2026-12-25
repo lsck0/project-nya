@@ -12,7 +12,7 @@ const sdl := scope "sdl";
 const text := scope "std/text";
 
 /// Read when the program is compiled, so the executable needs no file beside it. The path starts at this file.
-const ICON_BYTES := file.embed("../../assets/icons/nyangine.png");
+const ICON_BYTES := file.embed("../../assets/icons/nya.png");
 
 // ------------------------------------------------------------------------------------------------------------ shaders
 

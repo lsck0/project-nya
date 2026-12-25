@@ -1,7 +1,7 @@
 //! The shipped C libraries, R-403 and R-404: each program of this directory, `<name>.nl`, is built with `$NYA_BIN` and
 //! run, and prints what `<name>.expected` holds. A library whose archive `cargo xtask archives` has not built fails its
-//! program, never skips it. The examples that open a window are built and started too: `examples/hello_sdl` and
-//! `examples/triangle` on SDL's offscreen driver, `examples/hello_raylib` only to its clean end without a display.
+//! program, never skips it. The examples that open a window are built and started too: `examples/hello_sdl` on
+//! SDL's offscreen driver, `examples/hello_raylib` only to its clean end without a display.
 //! Spawning `nya` makes the target full tier.
 
 use std::path::{Path, PathBuf};
@@ -9,10 +9,9 @@ use std::path::{Path, PathBuf};
 use harness::sim::{Platform, ProcessCommand, ProcessOutput};
 
 const PROGRAMS_DIRECTORY: &str = "tests/shipped";
-const TRIANGLE_PATH: &str = "examples/triangle/main.nl";
 const WINDOW_DIRECTORY: &str = "tests/shipped/window";
 
-/// How long `hello_sdl` and the triangle draw until they are told to quit.
+/// How long `hello_sdl` draws until it is told to quit.
 const DRAWING_SECONDS: &str = "2";
 
 fn run(platform: &Platform, program: PathBuf, arguments: &[&str]) -> ProcessOutput {
@@ -167,7 +166,7 @@ fn a_window_opens_through_the_binding_of_sdl() {
 /// its shaders draw is not read back here.
 #[test]
 fn r093_hello_sdl_draws_its_shaders_until_it_is_told_to_quit() {
-    const ICON: &str = "assets/icons/nyangine.png";
+    const ICON: &str = "assets/icons/nya.png";
     let platform = Platform::real();
     let executable = example_build(&platform, "hello_sdl", ICON);
     assert!(asset_is_inside(&platform, &executable, ICON), "the icon's bytes are in the executable");
@@ -214,25 +213,4 @@ fn r403_a_library_only_a_function_main_never_reaches_calls_costs_nothing() {
         let notices = executable.with_file_name("main.licenses.txt");
         assert_eq!(platform.files.exists(&notices), is_linked, "{name}: the notices");
     }
-}
-
-/// `examples/triangle` drawing as `hello_sdl` does, until the interrupt. What its shaders draw is
-/// `tests/backend/triangle.rs`'s.
-#[test]
-fn the_triangle_example_draws_without_an_error_until_it_is_told_to_quit() {
-    let platform = Platform::real();
-    let source = platform.files.read(Path::new(TRIANGLE_PATH)).expect("the example reads");
-    let executable = program_build(&platform, "triangle", Path::new("target/shipped/triangle"), &source);
-    let environment = environment_of(&[
-        ("SDL_VIDEO_DRIVER", "offscreen"),
-        ("SDL_VULKAN_LIBRARY", &variable(&platform, "NYA_VULKAN_LOADER")),
-        ("VK_DRIVER_FILES", &variable(&platform, "NYA_VULKAN_DRIVER")),
-        ("VK_LAYER_PATH", &variable(&platform, "NYA_VULKAN_LAYERS")),
-        ("VK_INSTANCE_LAYERS", "VK_LAYER_KHRONOS_validation"),
-    ]);
-    let program = executable.to_string_lossy();
-    let arguments = ["--preserve-status", "--signal=INT", "--kill-after=60", DRAWING_SECONDS, &program];
-    let ran = run_with(&platform, PathBuf::from("timeout"), &arguments, environment);
-    let said = format!("{}{}", String::from_utf8_lossy(&ran.stdout), String::from_utf8_lossy(&ran.stderr));
-    assert_eq!((ran.code, said.as_str()), (Some(0), ""), "it ends well, and prints nothing, which one that fails does");
 }

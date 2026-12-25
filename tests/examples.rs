@@ -1,6 +1,6 @@
 //! The examples' golden tests over the CLI, PROJECT_SPEC, Week 4: until P5 an example directory's root is its
 //! `main.nl` and its expected output `main.expected`; `nya run` of every `examples/*/main.nl` prints exactly it, but
-//! for those of `WAITING` and `OPENING_A_WINDOW`, each of which a gate test starts, and `DRAWING_EXAMPLE`;
+//! for those of `WAITING` and `OPENING_A_WINDOW`, each of which a gate test starts, and `ENGINE_EXAMPLE`;
 //! `nya format +check` leaves `std/` and `examples/` as written, R-004, and `nya check` names an error's
 //! `file:line:column`.
 
@@ -44,9 +44,8 @@ const OPENING_A_WINDOW: &[GatedExample] = &[
     },
 ];
 
-/// The example that draws in a window in every phase, which no gate test holds: `tests/shipped/main.rs` runs it on an
-/// offscreen driver.
-const DRAWING_EXAMPLE: &str = "triangle";
+/// The example over `engine/`, which no phase before P12 compiles: until then it is formatted and nothing more.
+const ENGINE_EXAMPLE: &str = "hello_engine";
 
 /// Embeds one of the repository's assets from beside `assets/` and writes its bytes.
 const EMBEDDING_PROGRAM: &str = r#"scope main;
@@ -180,7 +179,7 @@ fn every_example_prints_its_expected_output() {
 
     let mut run_elsewhere: Vec<&str> =
         [WAITING, OPENING_A_WINDOW].concat().iter().map(|example| example.name).collect();
-    run_elsewhere.push(DRAWING_EXAMPLE);
+    run_elsewhere.push(ENGINE_EXAMPLE);
     let is_run_elsewhere = |root: &PathBuf| run_elsewhere.contains(&example_name(root));
     let (skipped, roots): (Vec<PathBuf>, Vec<PathBuf>) = example_roots().into_iter().partition(is_run_elsewhere);
     assert!(!roots.is_empty(), "examples/ holds an example");

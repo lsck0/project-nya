@@ -715,9 +715,9 @@ These wait by the designer's order of 2026-12-25, "ignore the library so far. We
   `lib/std/meta.nl` whole at P7; `lib/std/io.nl` at P9, with `eprint` and `eprintln` at P8, R-317. A part that imports
   `std/text` or `std/math` comes once those files check, since every program loads the prelude.
 - `examples/hello_cli/` waits for `std/cli`, P5 and P7; `hello_raylib/` for `std/process`, P7; `hello_sdl/` for
-  `io.eprintln`, P8, and a `main` that returns `process.Exit`, P10. It then takes the place of `examples/triangle/` in
-  `tests/shipped/main.rs` and `tests/backend/triangle.rs`, whose corner colours change to red, blue and green. All need
-  a `build.nl`, P5, one at the root too, which would stop `nya run examples/hello/main.nl` until it runs.
+  `io.eprintln`, P8, and a `main` that returns `process.Exit`, P10; `hello_engine/` for `engine/app`, whose files the
+  compiler of 2026-12-25 meets with 655 errors. All need a `build.nl`, P5, one at the root too, which would stop
+  `nya run examples/hello/main.nl` until it runs.
 - `tests/shipped/raylib.nl` over the binding in place of its own imports. No test draws a frame of raylib: it wants a
   headless display in the devenv. No one has seen the triangle in a window.
 - nyangine's `Aldrich.ttf` and `iconoir.svg` stay out of `assets/` until a licence is found for each.

@@ -1893,7 +1893,7 @@ rename_candidate_rate = 0.0
 "tests/frontend/cache.rs::r017_key_holds_the_target" = "eddfb6d852dabae2f1bec171a02ccb1b"
 
 [gate.P10.tests]
-"tests/shipped/main.rs::r093_hello_sdl_draws_its_shaders_until_it_is_told_to_quit" = "da3de68e2f2bc2d8fc1325d4e11c8a57"
+"tests/shipped/main.rs::r093_hello_sdl_draws_its_shaders_until_it_is_told_to_quit" = "f5e97c7b3970d90e7b873dadacff0531"
 "tests/shaders.rs::r097_pipeline_failing_validation_keeps_the_old_one_and_prints_the_diagnostic" = "aa267e697e1f669438390225e21f3126"
 "tests/shaders.rs::r097_changed_shader_hands_the_program_its_new_spirv_and_translations" = "edbc7909233f55cfec37496484857fb6"
 "tests/shaders.rs::r090_a_compute_entrys_arithmetic_on_a_device_is_its_cpu_runs_within_the_bounds" = "c8aaaf739eb06ec1c29adc7737a12cf5"

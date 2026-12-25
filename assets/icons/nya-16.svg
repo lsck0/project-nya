@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
-  <!-- nyangine.svg redrawn on whole pixels, for 16 pixels alone, where its eyes would blur -->
+  <!-- nya.svg redrawn on whole pixels, for 16 pixels alone, where its eyes would blur -->
   <rect width="16" height="16" rx="3" fill="#f4f4f0"/>
   <path fill="#17171c" d="M1 2L4 4H8L11 2V11H12L14 9L15 10L12.5 13H6V11H9V6H3V10L4 11H5V13H3L1 11Z"/>
   <path fill="#17171c" d="M4 7H5V9H4ZM7 7H8V9H7Z"/>

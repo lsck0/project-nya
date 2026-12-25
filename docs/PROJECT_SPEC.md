@@ -338,9 +338,9 @@ assets/                     fonts, logos and icons that the examples and the pro
                             and the prebuilt C libraries, so an asset that std or the engine embeds stands in its
                             scope's own folder of `lib/`, R-105, `lib/engine/render2d/fonts/` for one
   fonts/                    IBM Plex Mono and Inter, in the files the engine has too
-  logos/                    nyangine.svg, the logo, at the top of README.md; nya.txt, the banner of hello_cli
-  icons/                    nyangine.svg, the logo's cat on a tile; the png and the ico for Windows drawn from it, and
-                            nyangine-16.svg for the ico's smallest size
+  logos/                    nya.svg, the logo, at the top of README.md; nya.txt, the banner of hello_cli
+  icons/                    nya.svg, the logo's cat on a tile; the png and the ico for Windows drawn from it, and
+                            nya-16.svg for the ico's smallest size
 games/
   gnyame/                   [P12] the game written anew in nya, a directory with build.nl, its tests ported beside it
 editors/                    editor support
@@ -370,7 +370,7 @@ vendor/                     the headers, stubs and libraries nya ships to every 
   ufbx/ lua/ luajit/ monocypher/ lz4/   [P8] and these
 tests/
   harness/ frontend/ backend/ lsp/ documentation/ cli/ fuzz/   one <part>.rs per source file of that crate, and main.rs
-  backend/triangle.rs       the shaders of examples/triangle drawn on lavapipe, and its SDL declarations and those of
+  backend/triangle.rs       the shaders of examples/hello_sdl on lavapipe, and its SDL declarations and those of
                             SDL's binding against the headers, by clang
   backend/ir/rows.rs        every row that computes a value, run natively and compared with the exact result
   backend/ir/stream.rs      the bytes the IR hash reads, decoded back into their one function, and the dump's text
@@ -475,7 +475,7 @@ examples/                   programs that exercise the language: one file, or a 
   hello_cli/main.expected
   hello_raylib/main.nl      a window with a line of text in an embedded font, over `scope "raylib"`
   hello_sdl/main.nl         a window with a rainbow triangle over `scope "sdl"`, shaders in nya, an embedded icon
-  triangle/main.nl          a window with a triangle through SDL's GPU API, both shaders in the same file
+  hello_engine/main.nl      a window with a word in it over `scope "engine/app"`, which compiles with the engine, P12
   first_light/              the P1a gate in core forms, rewritten with `if` and `for` for P1b: about 300 lines
     main.nl main.c          [P1a] the program, its expected output main.expected beside it, and its C twin
   algebraic/                [P6] the P6 gate: the part of overview.nl that P6's features cover
@@ -10492,3 +10492,11 @@ Requirement ids point to where the rule lives now.
   most of them, four bytes that stood empty in a `Column` and eight more in an `OwnedColumn`; the counter of growths
   that copied rows is gone, which nothing asked for. Rejected: the growths of each column by its name (a name to pass at
   each place that makes one, for a number the gate needs only once it has failed).
+- 2026-12-25, the examples and the names of the pictures, by the designer: "both hello SDL and triangle are the same
+  example. Make a hello that just says hello world in the console. Make a CLI hello that does the same, similar, but
+  like a simple minimal CLI. Hello world Raylib opens the window, draws hello world. Hello world SDL draws a rainbow
+  triangle. And then hello world engine also draws a word or something". `examples/triangle/` goes, and
+  `tests/backend/triangle.rs` draws the shaders of `hello_sdl`; `examples/hello_engine/` comes, which no phase before
+  P12 compiles. "Rename them": the logo and the icons under `assets/` are named `nya` in place of `nyangine`. Reverses
+  the frozen text of the gate test `r093_hello_sdl_draws_its_shaders_until_it_is_told_to_quit`, which names the icon.
+  Rejected: nothing.
