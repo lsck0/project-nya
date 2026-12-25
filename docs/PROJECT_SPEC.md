@@ -9815,10 +9815,10 @@ Requirement ids point to where the rule lives now.
   - 5. A spike comes before the arena. If it fails, LLVM stops at `mimalloc`, through that crate's `override` feature,
     and becomes an exemption by name. Reason: the arena rests on no pointer of LLVM's surviving a reset, which only a
     trial can show.
-  - 6. The line budget of `nya_native`, 3,720 and full, rises once by about 700 for the memory system, 80 for the
-    counting allocator and 250 for LLVM's arena, the last only after its spike has passed. That of the harness, 4,000,
-    rises as counted. Miri joins the devenv for the tests of `memory.rs`. Reason: a mistake in `memory.rs` is a mistake
-    everywhere. The rows change with the code that needs them.
+  - 6. The line budget of `nya_native`, 3,720 and full, since the approval below 4,900, rises once by about 700 for the
+    memory system, 80 for the counting allocator and 250 for LLVM's arena, the last only after its spike has passed.
+    That of the harness, 4,000, rises as counted. Miri joins the devenv for the tests of `memory.rs`. Reason: a mistake
+    in `memory.rs` is a mistake everywhere. The rows change with the code that needs them.
   - 7. Exempt from the rule by name are salsa, the entries of a directory listing, the arguments of child processes, the
     messages the language server receives, and clang, which a build with C imports calls once in process and `nya bind`
     once for each header; from P8 also lld, a process of its own until then. Each has a counted row that may only fall.
@@ -10028,12 +10028,21 @@ Requirement ids point to where the rule lives now.
   - Memory the machine refuses is exit 4, R-337, as COMPILER_SPEC, Failure modes, has it. Rejected: exit 3, "when the
     environment fails": the crash report says how much was asked for.
   - One evaluation has 1 GB beside its 10^9 steps, R-080, which stood in the memory table alone.
-  - P2's row names what P2 cannot reach, by D-01, the designer's answer of 2026-12-24 that lets the agent move a late
-    clause to its phase: of R-140 a `source` other than `compiler` and of R-141 the copying call for a container go to
-    P5; of R-141 the shape attachment and the missing `case`, and of R-272 that generated code never warns, go to P6.
-    Rejected: an earlier shape or union, which would move the features.
+  - P2's row names what P2 cannot reach, by the designer's answer of 2026-12-24 that lets the agent move a late clause
+    to its phase: of R-140 a `source` other than `compiler` and of R-141 the copying call for a container go to P5; of
+    R-141 the shape attachment and the missing `case`, and of R-272 that generated code never warns, go to P6. Rejected:
+    an earlier shape or union, which would move the features.
   - `limit depth` counts per thread at P5, R-067, with the rest of the clause; the per-process counters of `limit calls`
     stay later. A pointer in a requirement to a question in `TODO.md` that is answered is gone, and one in an older
     entry is followed by a `Since` clause with the answer.
   - The exception of a `@link_sized` type in R-084 is gated at P9, with R-041, which brings such a type. Rejected:
     `@link_sized` at P5, which would move the feature.
+
+- 2026-12-25, downloads and one line budget, approved by the designer. `crates/nya_native` may hold 4,900 lines in place
+  of 3,720, COMPILER_SPEC, Line budgets: the shims of ORC, lld and TPDE, and within them the rises of the refactor's
+  point 6. `[component.nya_native]` of `benches/budgets.toml` follows in the change that first needs it. Three
+  downloads, each into the devenv or `vendor/` with its hash:
+  - Miri, 3 MB from static.rust-lang.org, into the fuzzing nightly of 2026-12-19, for the tests of `memory.rs`.
+  - The sources of TPDE, for the trial of R-294.
+  - The C headers of `aarch64` and `riscv64` Linux with glibc's runtime, for the archives of raylib and SDL, R-404.
+  - No other download is approved. A new one asks the designer first, by its name, source and size.
