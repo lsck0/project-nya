@@ -79,7 +79,9 @@ through `tests/fuzz/grammar.rs`. Unit tests of private items stay in a `#[cfg(te
 `tests/<dir>/main.rs` the target `<dir>`, whose test `<function>` in `tests/<dir>/<part>.rs` is `<part>::<function>`; a
 listed test's id `tests/<dir>/<part>.rs::<function>` runs as `cargo test --test <dir> -- --exact <part>::<function>`.
 Cargo manifests, `lib.rs` and `main.rs` crate roots, lock files, `.gitignore`, `.rustfmt.toml`, `build.rs` and
-`fuzz/fuzz_targets/<target>.rs`, one per row of Fuzzing once its body lands, need no row.
+`fuzz/fuzz_targets/<target>.rs`, one per row of Fuzzing once its body lands, need no row. A row whose description starts
+with `[P<n>]` waits for that phase, and the mark goes when its file lands; every other row of the repository's tree has a
+file. `cargo xtask structure` compares the trees with the files git tracks, both ways.
 
 ## The toolchain repository
 
@@ -100,10 +102,9 @@ docs/
     src/standard-library/   part two, a chapter a task; symbols stay with nya doc, R-006
     src/engine/             part three, a chapter a file, around one game
     src/compiler/           part four, a chapter a file, from one line down to what LLVM makes of it
-  overview_page.py          writes the overview page from examples/overview.nl and the template beside it, both
-  overview_page.template.html  brought with overview.nl before P6
-notes/                      dated research notes written here, one directory per <date>-<topic>
-skills/nya/SKILL.md         the shipped skill for agents writing nya, its command table generated from the CLI's
+  overview_page.py          [P6] writes the overview page from examples/overview.nl and the template beside it
+  overview_page.template.html  [P6] the template, brought with overview.nl
+skills/nya/SKILL.md         [P5] the shipped skill for agents writing nya, its command table generated from the CLI's
                             command table
 AGENTS.md                   commands, each week's passing command, the seed replay rule, the pointer to this layout,
                             gotchas
@@ -129,6 +130,7 @@ xtask/                      every project command, cargo xtask <command>, outsid
   src/failed_tests.rs       why a test of the gate failed: its panic, and its whole output in a file under target/
   src/counts.rs             the instruction counts of cargo xtask bench: counted side by side and kept under target/
   src/archives.rs           the shipped C archives from vendor/<name>/SOURCE, built, hashed and compared, R-404
+  src/layout.rs             the tracked files against the trees of this section, both ways
   src/lines.rs              the line counter against the budgets of Line budgets, R-378's sources globs
   src/parent.rs             red on the parent: the parent's worktree under target/, vacuous tests and regressions
   src/queue.rs              the slots of cargo xtask ci: how many runs of a user work at once on a machine
@@ -152,13 +154,13 @@ crates/
     jobs.rs                 the Executor trait, ThreadExecutor and SimulatedExecutor from week 1, jobs::map
   frontend/src/             source to the checked program and compile time execution
     loader.rs               reading files, the import graph, fetching git imports, R-021, R-024, R-286, R-291
-    checkout.rs             writing a fetched tree, `.gitmodules` and the gitlink, refusing unsafe paths, R-292
+    checkout.rs             [P5] writing a fetched tree, `.gitmodules` and the gitlink, refusing unsafe paths, R-292
     syntax.rs               tokens and the flat lossless tree, R-004, R-007
     outline.rs              the declarations of a file of `lib/std/` by name, kind and place, without a tree
     precedence.rs           the group table read from literals, the fold of flat chains, shape families, R-269, R-270
     expand.rs               templates and macro expansion, hygiene, origins, interned expansions, R-268, R-271 to R-274
     summary.rs              a file's declarations and signatures, and a declaration's own copy of its syntax
-    interface.rs            .ni interfaces of C and binary libraries, R-086, R-227
+    interface.rs            [P5] .ni interfaces of C and binary libraries, R-086, R-227
     check.rs                types, shapes, exhaustiveness and initialization: the program, the rows of a checked body
     check/types.rs          a type as its id in the pool, its canonical key, its names
     check/signatures.rs     what a declaration's signature reads as, types written in source
@@ -195,7 +197,7 @@ crates/
     check/show.rs           a constant's value as the literal that gives it, for the dump
     check/tags.rs           tags: the value behind a `#`, and `meta.tag_find`, which reads one, R-073, R-175
     exact.rs                exact literal arithmetic: big integers, rationals, correctly rounded floats, R-262, R-310
-    resolve.rs              two-pass overload and return-type resolution, R-186, R-282
+    resolve.rs              [P2] two-pass overload and return-type resolution, R-186, R-282
     lang.rs                 language items: the `@lang` table, its checks and native implementations, R-401
     layout.rs               type layouts and niches, R-232, R-239, R-254
     constant.rs             constant values and their serialization into read-only data, R-070
@@ -208,16 +210,16 @@ crates/
     interpret/memory.rs     the arena: allocations, registers and frames, and values in canonical form, R-289
     interpret/interning.rs  the walk that interns a constant's value, R-290
     interpret/report.rs     the diagnostics of a failed evaluation and of constants that need themselves
-    meta.rs                 reflection, constructed types and the meta primitives, R-160, R-243
-    build_loop.rs           build.nl and its message loop, R-260
+    meta.rs                 [P5] reflection, constructed types and the meta primitives, R-160, R-243
+    build_loop.rs           [P5] build.nl and its message loop, R-260
     diagnostic.rs           diagnostics and the own renderer over a per-file line index, R-140
     database.rs             salsa inputs and queries
     query.rs                the answers of nya query and the server alike: what a name means, its type, uses, R-340
     completion.rs           what may stand at a place, the call around it, an unknown name's scopes, R-438, R-439
     editor.rs               what an editor shows over them: a declaration described, inlay hints, a type and a name as
                             a file writes them with the import they need, R-437 to R-439
-    schedule.rs             the project-owned scheduler: the edited files' queries, a changed summary's dependants
-    cache.rs                out/cache/: raw-array files, mapped, xxh3-checked, written by rename, R-017
+    schedule.rs             [P4] the project-owned scheduler: the edited files' queries, a changed summary's dependants
+    cache.rs                [P4] out/cache/: raw-array files, mapped, xxh3-checked, written by rename, R-017
     format.rs               nya format, R-004
   backend/src/              nya IR to machine code
     ir.rs                   nya IR and the IR verifier run in debug and fuzz builds, R-347
@@ -235,11 +237,11 @@ crates/
                             units, R-069
     codegen_llvm/c_call.rs  values crossing to and from C, and the function C calls around an exported one, R-058
     codegen_llvm/number.rs  the conversions of R-042 and the fused multiply-add of a target without one
-    codegen_llvm/sharing.rs what a build's modules share: the small functions each copies and each function's linkage,
+    codegen_llvm/sharing.rs  what a build's modules share: the small functions each copies and each function's linkage,
                             R-069
     codegen_llvm/wasm.rs    copies and checked arithmetic without the intrinsics `wasm64`'s FastISel lacks, R-294
     trap_report.rs          the trap report until P7: each trap's record, the default handler's own object, R-121
-    debug_info.rs           DWARF and CodeView through DIBuilder, R-162
+    debug_info.rs           [P10] DWARF and CodeView through DIBuilder, R-162
     codegen_spirv.rs        @shader entries to SPIR-V through rspirv, their bindings and pipelines, R-090 to R-096
     codegen_spirv/regions.rs  the tree of a function's regions and what each branch leaves
     codegen_spirv/words.rs  the module's types, constants, names and decorations
@@ -248,11 +250,12 @@ crates/
     c_import.rs             @c_import, C signatures classified through clang, R-057, R-303
     bind.rs                 nya bind, C headers to .ni, R-227, R-304
     link.rs                 lld for ELF, COFF and wasm, the none layout's linker script, R-011, R-181, R-285
-    package.rs              each target's out/bin/ form: the web page and its loader, the signed apk, R-288
-    asm.rs                  asm blocks, @naked functions and @section placement, R-180, R-181, R-241
-    hot.rs                  hot reload, compiler side: revisions, the owner-only socket and its token, R-018
-    debug_adapter.rs        nya debug: the Debug Adapter Protocol over the agent, record and replay, R-163, R-165
-    macro_native.rs         user macro bodies to native code through ORC, the MacroCompiler the driver injects, R-274
+    package.rs              [P8] each target's out/bin/ form: the web page and its loader, the signed apk, R-288
+    asm.rs                  [P8] asm blocks, @naked functions and @section placement, R-180, R-181, R-241
+    hot.rs                  [P4] hot reload, compiler side: revisions, the owner-only socket and its token, R-018
+    debug_adapter.rs        [P10] nya debug: the Debug Adapter Protocol over the agent, record and replay, R-163, R-165
+    macro_native.rs         [P5] user macro bodies to native code through ORC, the MacroCompiler the driver injects,
+                            R-274
   lsp/src/language_server.rs  the LSP, R-005, R-312
   lsp/src/answers.rs          hover, definition and references over `frontend::query`, R-005, R-351
   lsp/src/completion.rs       completion, signature help and the imports of an unknown name, R-438, R-439
@@ -260,7 +263,7 @@ crates/
   lsp/src/hints.rs            inlay hints and the client's setting for them, R-437
   lsp/src/document.rs         an open document: its text and line index, positions in the negotiated encoding, file
                               URIs, and the overlay a load reads open documents through, R-005
-  documentation/src/documentation.rs   nya doc, R-006
+  documentation/src/documentation.rs  [P2] nya doc, R-006
   cli/src/
     lib.rs                  `cli::run`, the library `nya`, `nya-sim` and the tests call, Source layout, and
                             `cli::language_server`, `nya lsp`'s entry over an `lsp_server::Connection`, R-005
@@ -269,8 +272,8 @@ crates/
     fix_command.rs          nya fix: rounds of certain edits over files held in memory, all written or none, R-141
     format_command.rs       nya format's files: the walk, in place, +check and standard input, R-004
     queries.rs              the query table behind nya query, nya eval, nya doc and nya mcp, R-340, R-351
-    runner.rs               the runner per target: qemu-user, qemu-system, Wine, adb, a headless browser, R-287
-    bin/nya-sim.rs          the simulation driver, behind the `simulation` feature
+    runner.rs               [P8] the runner per target: qemu-user, qemu-system, Wine, adb, a headless browser, R-287
+    bin/nya-sim.rs          [P0] the simulation driver, behind the `simulation` feature
   nya/src/main.rs           the nya CLI, R-001, a package of its own that nothing depends on: its build.rs records the
                             commit and the state of the tree, R-010, so a commit or an edit links this alone again
   fuzz/
@@ -323,37 +326,54 @@ assets/                     fonts, logos and icons that the examples and the pro
   icons/                    nyangine.svg, the logo's cat on a tile; the png and the ico for Windows drawn from it, and
                             nyangine-16.svg for the ico's smallest size
 games/
-  gnyame/                   the game written anew in nya, a directory with build.nl, its tests ported beside it
+  gnyame/                   [P12] the game written anew in nya, a directory with build.nl, its tests ported beside it
 editors/                    editor support
   tree-sitter-nya/          the grammar, R-007
+    grammar.js              the rules
+    tree-sitter.json        the package's names for `tree-sitter generate` and `test`
     test/corpus/            the `tree-sitter test` corpus, one file per family of constructs
     test/highlight/         `tree-sitter test`'s highlight assertions over the one query of R-402
-  nvim/                     the Neovim plugin with all language support, loaded from the checkout, R-402
+  nvim/                     the Neovim plugin with all language support, loaded from the checkout, R-402; its
+                            parser/nya.so, written by `:Nya parser`, is ignored
     queries/nya/            the grammar's highlight, injection, fold and text object queries, the one copy, R-402
     plugin/nya.lua          loads the plugin once from the runtime path
     lua/nya/                the filetype, `:Nya parser` and the `:Nya` commands with the quickfix list, init.lua;
                             `nya lsp` and format on save, lsp.lua; the text objects, textobjects.lua
-    parser/                 nya.so, written by `:Nya parser`, ignored
     test/                   the headless test, run.lua, with its stand-in language server and fixtures
 vendor/                     the headers, stubs and libraries nya ships to every host, R-011, R-013
   <name>/SOURCE             each set's upstream version and licence, checked by the tests, R-302
-  musl/ mingw-w64/          C headers for static linux and for windows
-  glibc/                    glibc's headers and the symbol database stubs are written from, for dynamic linux, R-011
-  bionic/                   bionic's headers and the NDK's library stubs of the pinned API level, for android, R-300
-  compiler-rt/              the builtins' source, compiled per target by the embedded clang, R-305
-  box2d/ box3d/ curl/ mbedtls/ sdl/ sdl_image/ sdl_mixer/ sdl_ttf/ sqlcipher/ sqlean/ sqlite_vec/ ufbx/ lua/ luajit/
-  raylib/ monocypher/ libtomcrypt/ libtommath/ lz4/   the shipped C libraries' pinned sources, with what their own
-                            build would generate, R-403, R-404
+  musl/ mingw-w64/          [P8] C headers for static linux and for windows
+  glibc/                    [P8] glibc's headers and the symbol database stubs are written from, for dynamic linux,
+                            R-011
+  bionic/                   [P8] bionic's headers and the NDK's library stubs of the pinned API level, for android,
+                            R-300
+  compiler-rt/              [P8] the builtins' source, compiled per target by the embedded clang, R-305
+  libtomcrypt/ libtommath/ raylib/ sdl/ sqlcipher/ sqlean/ sqlite_vec/   the shipped C libraries' pinned sources, with
+                            what their own build would generate, R-403, R-404
+  box2d/ box3d/ curl/ mbedtls/ sdl_image/ sdl_mixer/ sdl_ttf/   [P8] those still to come
+  ufbx/ lua/ luajit/ monocypher/ lz4/   [P8] and these
 tests/
   harness/ frontend/ backend/ lsp/ documentation/ cli/ fuzz/   one <part>.rs per source file of that crate, and main.rs
   backend/ir/rows.rs        every row that computes a value, run natively and compared with the exact result
   backend/ir/stream.rs      the bytes the IR hash reads, decoded back into their one function, and the dump's text
+  backend/lower/constants.rs  constants in read-only data and what they point into, natively, R-070, R-113
+  backend/lower/defer.rs    every way out of a block with a `defer`, natively, R-056
+  backend/lower/enums.rs    generated enums beside their C twins, R-037
+  backend/lower/indexing.rs  arrays, slices and ranges through std/core, and the `bounds` trap, R-277
+  backend/lower/operands.rs  a template's eager operand beside the same code by hand, R-268
+  backend/lower/twins.rs    floats and vectors beside their C twins, R-042, R-045
+  backend/lower/values.rs   `meta.zero`, `meta.default`, `.{}` and `meta.bytes`, natively, R-117, R-331
+  frontend/check/constants.rs  constants whose value a body gives, R-070
+  frontend/check/indexing.rs  arrays, slices and ranges, and the errors of each
+  frontend/interpret/constants.rs  what those constants evaluate to, and what an edit evaluates again, R-381
+  frontend/interpret/values.rs  vectors, matrices and `defer` from source, read as bytes, R-045, R-056
+  fuzz/shifts.rs            the shifts in the interpreter over the edge-value corpus, R-116
   backend/codegen_spirv/run.c  runs a shader through SDL's GPU API without a window, on lavapipe, R-406
   device.rs                 builds run.c and runs it on lavapipe, included by backend/ and shaders.rs, no target
   frontend/std_sources.rs   std's sources lexed, their items, operators, conversions and groups held to the specs
   cli/executable.rs         the part of crates/nya/src/main.rs: the nya executable through NYA_BIN, the full tier
   determinism.rs            one seed, one event sequence
-  determinism/cycle.expected  R-198's cycle diagnostic, rendered human, blessed by NYA_BLESS=1 as diagnostics/ are
+  determinism/cycle.expected  [P1a] R-198's cycle diagnostic, rendered human, blessed by NYA_BLESS=1 as diagnostics/ are
   editors.rs                the Neovim plugin through `nvim --headless` over the checkout, R-402
   incremental.rs            the query-counter invariant of R-381
   session.rs                the editor sessions of R-003's, R-381's, R-071's, R-175's and R-370's tests, included by
@@ -372,7 +392,7 @@ tests/
   semantics/                one fixture per illegal behaviour, run under the interpreter's reference mode
   examples.rs               every program in examples/ builds and gives its expected output; a row there
                             names the listed gate test of one that waits for its phase or opens a window
-  regressions/              reduced failures, <seed>.nl with its expected output <seed>.expected
+  regressions/              [P1a] reduced failures, <seed>.nl with its expected output <seed>.expected
   shipped/                  programs over the shipped C libraries, <name>.nl and what it prints, <name>.expected, built
                             and run through NYA_BIN, one per shipped library and target, R-403, R-404, and the
                             examples that open a window, the full tier
@@ -380,15 +400,18 @@ tests/
     main.rs eio.rs          the target with each stage's schedule test, and failing reads, R-380
     session.rs              simulated editor sessions against a fresh database and `nya check`, R-081, R-381
     hot.rs                  the simulated `nya watch` session suite, a fixture per rule of R-018 and R-352
-  oracle/build.nl           runs the C nyangine's tests and headless gnyame in their own repository, compares seeds
-  oracle/pins.nc            the C nyangine commit each ported file was ported from, built in a worktree, R-191; written
-                            by whoever ports the file, one plain literal an entry, since the Rust harness reads it too
-  oracle/seeds.ns           gnyame's simulation seeds plus the generated ones the oracle compares
-  targets.rs                every example per target through its runner, the cross-target differential, R-012, R-287
+  oracle/build.nl           [P3] runs the C nyangine's tests and headless gnyame in their own repository, compares seeds
+  oracle/pins.nc            [P3] the C nyangine commit each ported file was ported from, built in a worktree, R-191;
+                            written by whoever ports the file, one plain literal an entry, since the Rust harness reads
+                            it too
+  oracle/seeds.ns           [P3] gnyame's simulation seeds plus the generated ones the oracle compares
+  targets.rs                [P8] every example per target through its runner, the cross-target differential, R-012,
+                            R-287
   shaders.rs                every example shader through spirv-val, naga, SPIRV-Cross and SDL's GPU API, R-406, CPU
                             against GPU, and a trapping compute shader whose error buffer, read back through SDL,
                             holds the kind, site and lane, R-091, R-121, R-094, R-095
-  c_abi/                    seeded signatures called from nya into clang-built C and back, per target, R-057, R-303,
+  c_abi/                    seeded signatures called from nya into clang-built C and back, per target: scalar.rs, R-057,
+                            aggregate.rs, R-303,
                             classifier.rs, clang's classification of generated signatures against the declarations it
                             writes itself, and c_call.rs, generated IR calling C and called by it
   bind/                     nya bind over the headers of every shipped library, every offset checked by clang and the
@@ -413,19 +436,21 @@ benches/                    harness = false benchmarks, one per pipeline stage a
                             R-014's ceilings, 1.5 for `release` and 2 for `debug`, that of `debug`
                             reported alone until TPDE's trial, R-294, has an answer
 
-  compile_twins.rs          the build of each pair of runtime_release/ by nya and by clang, R-014's ceiling, from the
-                            refactor of R-378 on
+  compile_twins.rs          [P0] the build of each pair of runtime_release/ by nya and by clang, R-014's ceiling, from
+                            the refactor of R-378 on
   runtime_release/          one directory per pair, main.nl and main.c alike line by line, files/ with a second file
 examples/                   programs that exercise the language: one file, or a directory with build.nl from P5
   hello/main.nl             the first golden program, which prints one line, and main.expected its output
+  hello/main.expected
   hello_cli/main.nl         a flag read by std/cli and an embedded banner, with main.expected
+  hello_cli/main.expected
   hello_raylib/main.nl      a window with a line of text in an embedded font, over `scope "raylib"`
   hello_sdl/main.nl         a window with a rainbow triangle over `scope "sdl"`, shaders in nya, an embedded icon
   first_light/              the P1a gate in core forms, rewritten with `if` and `for` for P1b: about 300 lines
-    main.nl main.c          the program, its expected output main.expected beside it, and its C twin
-  algebraic/                the P6 gate: the part of overview.nl that P6's features cover
-  overview.nl               the whole language in one program, type checked from P10, shaders included; brought from
-                            the design repository with the overview page's generator before P6
+    main.nl main.c          [P1a] the program, its expected output main.expected beside it, and its C twin
+  algebraic/                [P6] the P6 gate: the part of overview.nl that P6's features cover
+  overview.nl               [P6] the whole language in one program, type checked from P10, shaders included; brought
+                            from the design repository with the overview page's generator before P6
 ```
 
 ## A nya project
@@ -1453,6 +1478,8 @@ The gate also holds the project to the designer's skills, by commands that build
   phase, the summary ASCII, in lower case and without a closing period. No body follows but a trailer `Refs: ` or `Spec:
   `, no tool signs it, and a merge fails. `cargo xtask commits --message <file>` judges a message before it is
   committed.
+- `cargo xtask structure` compares the files git tracks with the trees of File system structure: a file without a row
+  fails, and so do a landed row without a file and a row still marked `[P<n>]` whose file is there.
 
 The reference machine is the development desktop: AMD Ryzen 9 9950X3D, 16 cores and 32 threads, 64 GB, Linux as
 installed, idle, no other session's `fence` job running. P0's gate takes 2 CPU hours; for each of P1a to P4 they are
@@ -10104,3 +10131,6 @@ Requirement ids point to where the rule lives now.
   rule that no run checks being one that drifts:
   - Only unlanded commits are judged for their form. Rejected: the whole history, whose first commits no change can
     reword without a push by force.
+  - The layout is the tree people read, with a mark `[P<n>]` on each row that waits for its phase. Rejected: a second
+    list of paths for the check, which would drift from the tree; and a warning in place of a failure. The row `notes/`
+    goes, since no file ever stood there.

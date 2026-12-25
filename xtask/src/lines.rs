@@ -223,7 +223,7 @@ fn component_holding_path(components: &[Component], path: &str) -> Result<usize,
     }
 }
 
-fn glob_matches(glob: &str, path: &str) -> bool {
+pub fn glob_matches(glob: &str, path: &str) -> bool {
     fn segments_match(glob: &[&str], path: &[&str]) -> bool {
         match glob.split_first() {
             None => path.is_empty(),

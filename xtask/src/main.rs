@@ -12,7 +12,7 @@
 //! - `bench_run` measures the rows of `benches/budgets.toml`: `benches_build`, `BenchRun::rows_time` for the wall
 //!   times, `BenchRun::rows_count` for the instructions, `BenchRun::row_judge` for each row against its budget. Under
 //!   `--check` it writes the budgets that change, `budgets_text_set`.
-//! - `structure_run` holds every file to the layout: `test_mirror_check`, `disallowed_allow_check`,
+//! - `structure_run` holds every file to the layout: `layout::layout_check`, `test_mirror_check`, `disallowed_allow_check`,
 //!   `llvm_names_check`, `manifest_check`.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -36,6 +36,7 @@ mod commits;
 mod counts;
 mod failed_tests;
 mod fuzz_smoke;
+mod layout;
 mod lines;
 mod parent;
 mod queue;
@@ -1032,7 +1033,7 @@ fn structure_run(arguments: &[String]) -> Result<(), Failures> {
     arguments_end("structure", arguments)?;
     let mut files = Vec::new();
     files_collect(Path::new("."), &mut files).map_err(|error| Failures::one("structure", ".", error))?;
-    let mut failures = Failures::default();
+    let mut failures = layout::layout_check(Path::new("."))?;
     for file in &files {
         let path = file.strip_prefix(".").unwrap_or(file).to_string_lossy().replace('\\', "/");
         if path.ends_with(".rs") {
