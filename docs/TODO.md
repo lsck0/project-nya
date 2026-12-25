@@ -782,6 +782,10 @@ refactor's wave 5 ends.
   output". R-168, at P7, already compiles a block fenced `nya` and runs it as a test. New is the expected output: how a
   comment writes it, as a block fenced `output` below the example for instance, enters R-168 with a Decisions entry
   before P7's gate tests are written. `nya test` then compares what the example prints and shows the difference.
+  The designer again: "compiling examples is already part of ci, but small inline examples in doc strings are an
+  overlook". Today nothing reads the 303 blocks fenced `nya` in 268 files of `lib/`, so one that no longer parses or
+  checks goes unseen until P7. First step, before P7: `cargo xtask ci` parses each block as the body of a function in
+  its declaration's scope, and checks it once its file checks whole.
 - `examples/hello_engine` does not compile yet, since `engine/` waits for later phases.
 
 ### Open work: library, engine and shaders, waiting
