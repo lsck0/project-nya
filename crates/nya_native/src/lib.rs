@@ -87,7 +87,7 @@ mod llvm {
     //! atomic exchange of a pointer, a compare exchange that is weak or whose failure ordering is stronger than its
     //! success's, an array type of more than 2^32 elements, and a global's metadata node of one operand. What `inkwell`
     //! copies into memory of its own at every call goes to `llvm_sys` too, from buffers a module's writer keeps: calls,
-    //! addresses, the values of block arguments, function and struct types, assembly.
+    //! addresses, the values of block arguments, function and struct types, assembly and names.
     //!
     //! A module is written inside `object_emit`'s closure, which owns the LLVM context for its run, so one module per
     //! job of `jobs::map` costs one context and nothing is shared between threads.
@@ -117,10 +117,12 @@ mod llvm {
         LLVMTailCallKind, PhiValue, PointerValue, StructValue, UnnamedAddress,
     };
     use inkwell::{AddressSpace, AtomicOrdering, FloatPredicate, GlobalVisibility, IntPredicate, OptimizationLevel};
+    use llvm_sys::comdat::{LLVMGetOrInsertComdat, LLVMSetComdat};
     use llvm_sys::core::{
-        LLVMAddIncoming, LLVMBuildCall2, LLVMBuildGEP2, LLVMConstGEP2, LLVMContextSetDiagnosticHandler,
-        LLVMContextSetDiscardValueNames, LLVMDisposeMessage, LLVMFunctionType, LLVMGetDiagInfoDescription,
-        LLVMGetDiagInfoSeverity, LLVMGetInlineAsm, LLVMGlobalSetMetadata, LLVMMDNodeInContext2,
+        LLVMAddFunction, LLVMAddGlobal, LLVMAddIncoming, LLVMBuildCall2, LLVMBuildGEP2, LLVMConstGEP2,
+        LLVMContextSetDiagnosticHandler, LLVMContextSetDiscardValueNames, LLVMDisposeMessage, LLVMFunctionType,
+        LLVMGetDiagInfoDescription, LLVMGetDiagInfoSeverity, LLVMGetInlineAsm, LLVMGetNamedFunction,
+        LLVMGetNamedGlobal, LLVMGlobalSetMetadata, LLVMMDNodeInContext2, LLVMSetSection, LLVMSetValueName2,
         LLVMStructTypeInContext, LLVMValueAsMetadata,
     };
     use llvm_sys::prelude::{LLVMDiagnosticInfoRef, LLVMTypeRef, LLVMValueRef};
@@ -810,6 +812,7 @@ mod llvm {
             block_addresses: Vec::new(),
             call_arguments: Vec::new(),
             member_types: Vec::new(),
+            name: Vec::new(),
             current: None,
         };
         write(&mut writer)?;
@@ -921,6 +924,8 @@ mod llvm {
         call_arguments: Vec<LLVMValueRef>,
         /// The parameters of the function type or the members of the struct type being made, kept as `call_arguments`.
         member_types: Vec<LLVMTypeRef>,
+        /// The last name `name_for_c` gave.
+        name: Vec<u8>,
         current: Option<Current<'context>>,
     }
 
@@ -1088,13 +1093,13 @@ mod llvm {
             result: Option<ValueType>,
         ) -> Result<FunctionId, NativeError> {
             let function_type = self.function_type(parameters, result)?;
-            Ok(self.function_push(name, function_type))
+            self.function_push(name, function_type)
         }
 
         /// Declares a C function as `function_declare` does a nya one.
         pub fn function_declare_c(&mut self, name: &str, prototype: &CPrototype) -> Result<FunctionId, NativeError> {
             let function_type = self.function_type_c(prototype)?;
-            let declared = self.function_push(name, function_type);
+            let declared = self.function_push(name, function_type)?;
             let function = self.function(declared)?;
             for placed in self.c_attributes(prototype, prototype.declared()) {
                 function.add_attribute(placed.location, placed.attribute);
@@ -1161,13 +1166,32 @@ mod llvm {
             self.context.create_type_attribute(kind, self.bytes_type(size).into())
         }
 
-        fn function_push(&mut self, name: &str, function_type: FunctionType<'context>) -> FunctionId {
-            let function = self.module.get_function(name).unwrap_or_else(|| {
-                let function = self.module.add_function(name, function_type, Some(Linkage::External));
-                function.add_attribute(AttributeLoc::Function, self.context.create_string_attribute("no-builtins", ""));
-                function
-            });
-            FunctionId(entry_push(&mut self.functions, function))
+        fn function_push(
+            &mut self,
+            name: &str,
+            function_type: FunctionType<'context>,
+        ) -> Result<FunctionId, NativeError> {
+            let name = self.name_for_c(name);
+            let module = self.module.as_mut_ptr();
+            // SAFETY: the module is live and `name` stands until the next one; a function of the name is the module's.
+            let declared = unsafe { FunctionValue::new(LLVMGetNamedFunction(module, name)) };
+            if let Some(function) = declared {
+                return Ok(FunctionId(entry_push(&mut self.functions, function)));
+            }
+            // SAFETY: as above, and the type is the live context's.
+            let added = unsafe { FunctionValue::new(LLVMAddFunction(module, name, function_type.as_type_ref())) };
+            let function = added.ok_or_else(|| NativeError::new("LLVM added no function"))?;
+            function.add_attribute(AttributeLoc::Function, self.context.create_string_attribute("no-builtins", ""));
+            Ok(FunctionId(entry_push(&mut self.functions, function)))
+        }
+
+        /// `name` with the zero byte after it that LLVM's C interface reads to, in memory every name of the module
+        /// shares, so it stands until the next one.
+        fn name_for_c(&mut self, name: &str) -> *const c_char {
+            self.name.clear();
+            self.name.extend_from_slice(name.as_bytes());
+            self.name.push(0);
+            self.name.as_ptr().cast::<c_char>()
         }
 
         /// Keeps a function about to be defined to this module, so every module may hold its own copy.
@@ -1260,10 +1284,13 @@ mod llvm {
         /// its contents; no other library sees it.
         pub fn global_share(&mut self, global: GlobalId, name: &str) -> Result<(), NativeError> {
             let global = self.global(global)?;
-            global.set_name(name);
+            // SAFETY: the global is the live module's, and LLVM copies the bytes of `name` before the call returns.
+            unsafe { LLVMSetValueName2(global.as_value_ref(), name.as_ptr().cast::<c_char>(), name.len()) };
             global.set_linkage(Linkage::LinkOnceODR);
             global.set_visibility(GlobalVisibility::Hidden);
-            global.set_comdat(self.module.get_or_insert_comdat(name));
+            let name = self.name_for_c(name);
+            // SAFETY: the module is live, the global its own, and `name` stands until the next one.
+            unsafe { LLVMSetComdat(global.as_value_ref(), LLVMGetOrInsertComdat(self.module.as_mut_ptr(), name)) };
             Ok(())
         }
 
@@ -1276,7 +1303,9 @@ mod llvm {
             kept_with: Option<FunctionId>,
         ) -> Result<(), NativeError> {
             let global = self.global(global)?;
-            global.set_section(Some(section));
+            let section = self.name_for_c(section);
+            // SAFETY: the global is the live module's, and LLVM copies the section's name before the call returns.
+            unsafe { LLVMSetSection(global.as_value_ref(), section) };
             if let Some(function) = kept_with {
                 let function = self.function(function)?.as_value_ref();
                 // SAFETY: the global and the function are the live module's and the node the live context's, whose one
@@ -1293,10 +1322,16 @@ mod llvm {
         /// Declares data another object or library may define, `name`; its address is null where nothing does. Where it
         /// `is_hidden`, only the output itself may, as the linker does a section's bounds.
         pub fn global_declare_weak(&mut self, name: &str, is_hidden: bool) -> GlobalId {
-            let global = self.module.add_global(self.context.i8_type(), None, name);
+            let global = self.global_add(self.context.i8_type().as_type_ref(), name);
             global.set_linkage(Linkage::ExternalWeak);
             global.set_visibility(if is_hidden { GlobalVisibility::Hidden } else { GlobalVisibility::Default });
             GlobalId(entry_push(&mut self.globals, global))
+        }
+
+        fn global_add(&mut self, global_type: LLVMTypeRef, name: &str) -> GlobalValue<'context> {
+            let name = self.name_for_c(name);
+            // SAFETY: the module is live, the type its context's, and `name` stands until the next one.
+            unsafe { GlobalValue::new(LLVMAddGlobal(self.module.as_mut_ptr(), global_type, name)) }
         }
 
         /// A global of `size` bytes, zero when the program starts, that the module's code alone reads and writes.
@@ -1311,14 +1346,20 @@ mod llvm {
 
         /// The address of the pointer each thread has under `name`, null at its start, one for the whole program.
         pub fn thread_pointer(&mut self, name: &str) -> ValueId {
-            let word = self.module.get_global(name).unwrap_or_else(|| {
-                let pointer = self.context.ptr_type(AddressSpace::default());
-                let word = self.module.add_global(pointer, None, name);
-                word.set_initializer(&pointer.const_null());
-                word.set_linkage(Linkage::LinkOnceODR);
-                word.set_thread_local(true);
-                word
-            });
+            let name_for_c = self.name_for_c(name);
+            // SAFETY: the module is live and `name_for_c` stands until the next name; a global of the name is the
+            // module's, and null is none.
+            let declared = unsafe { LLVMGetNamedGlobal(self.module.as_mut_ptr(), name_for_c) };
+            if !declared.is_null() {
+                // SAFETY: `declared` is a global of the live module.
+                let word = unsafe { PointerValue::new(declared) };
+                return self.value_push(word.into());
+            }
+            let pointer = self.context.ptr_type(AddressSpace::default());
+            let word = self.global_add(pointer.as_type_ref(), name);
+            word.set_initializer(&pointer.const_null());
+            word.set_linkage(Linkage::LinkOnceODR);
+            word.set_thread_local(true);
             self.value_push(word.as_pointer_value().into())
         }
 
@@ -1329,7 +1370,12 @@ mod llvm {
             let global = function.as_global_value();
             global.set_linkage(Linkage::WeakODR);
             global.set_visibility(GlobalVisibility::Hidden);
-            global.set_comdat(self.module.get_or_insert_comdat(&function.get_name().to_string_lossy()));
+            // SAFETY: the module is live, the function its own, and LLVM reads the function's name, which ends in a zero
+            // byte, before the call returns.
+            unsafe {
+                let comdat = LLVMGetOrInsertComdat(self.module.as_mut_ptr(), function.get_name().as_ptr());
+                LLVMSetComdat(global.as_value_ref(), comdat);
+            }
             Ok(())
         }
 
@@ -1339,7 +1385,7 @@ mod llvm {
             for (name, value) in [("disable-tail-calls", "true"), ("frame-pointer", "all")] {
                 function.add_attribute(AttributeLoc::Function, self.context.create_string_attribute(name, value));
             }
-            let entry = self.context.append_basic_block(function, "entry");
+            let entry = self.context.append_basic_block(function, "entry\0");
             self.builder.position_at_end(entry);
             self.values.clear();
             self.blocks.clear();
@@ -1355,7 +1401,7 @@ mod llvm {
 
         /// A new block after the body's others; instructions still go where they went.
         pub fn block_create(&mut self) -> Result<BlockId, NativeError> {
-            let block = self.context.append_basic_block(self.current()?.function, "block");
+            let block = self.context.append_basic_block(self.current()?.function, "block\0");
             Ok(BlockId(entry_push(&mut self.blocks, block)))
         }
 
