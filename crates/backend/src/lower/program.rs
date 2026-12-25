@@ -1,17 +1,16 @@
 //! A checked program's modules: which functions each file's module holds, the entry among them, and where their trap
 //! sites stand.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 
 use frontend::check::Implementation;
 use frontend::database::{Database, Declaration, DeclarationKind, Instance, SourceFile, instance_index, name_text};
-use frontend::diagnostic::LineIndex;
 use frontend::loader::{self, Layout, Loaded};
 use harness::meter::{Owner, owner_enter};
 
-use super::{functions_sites_place, module_lower};
+use super::{SiteFiles, module_lower};
 use crate::ir::Module;
 
 /// The function the root file's module enters, until the `root` item lands at P5.
@@ -66,12 +65,12 @@ pub fn modules_lower(
     let _owner = owner_enter(Owner::Lower);
     let database = &loaded.database;
     let entry_declaration = entry_declaration(loaded, root);
-    let mut lines: BTreeMap<&Path, LineIndex> = BTreeMap::new();
+    let mut site_files = SiteFiles::new(database, path_shown);
     let mut modules = Vec::new();
     for loaded_file in &loaded.files {
         let file = loaded_file.file;
         let mut inputs = Vec::new();
-        let mut origins: Vec<(&Path, u32)> = Vec::new();
+        let mut declarations = Vec::new();
         let mut entry = None;
         for instance in file_instances(database, file, reached) {
             if database.instance_code(instance).is_none() {
@@ -84,21 +83,14 @@ pub fn modules_lower(
                 entry = Some(inputs.len() as u32);
             }
             inputs.push(input);
-            let start = database.declaration_start(declaration).expect("a lowered declaration stands in its file");
-            let origin = declaration.file(database);
-            lines.entry(database.path(origin)).or_insert_with(|| LineIndex::new(database.text(origin).bytes()));
-            origins.push((database.path(origin), start));
+            declarations.push(declaration);
         }
         if inputs.is_empty() {
             continue;
         }
         let name = module_name(database.layout(), database.path(file));
         let mut module = module_lower(&name, &inputs, entry);
-        functions_sites_place(&mut module, |function, offset| {
-            let (path, start) = origins[function];
-            let position = lines[path].position(start + offset);
-            (path_shown(path), position.line, position.column)
-        });
+        site_files.sites_place(&mut module, &declarations);
         modules.push(Arc::new(module));
     }
     modules

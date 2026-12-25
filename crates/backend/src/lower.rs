@@ -11,10 +11,12 @@
 //! whose item has not landed reports not supported yet.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 
 use frontend::check::{Conversion, Expression, FunctionInput, Shape};
 use frontend::constant::{ConstantData, DataTarget};
-use frontend::database::FunctionCode;
+use frontend::database::{Database, Declaration, FunctionCode, SourceFile, file_id};
+use frontend::diagnostic::{FileId, LineIndex};
 use frontend::lang::{self, Scalar};
 use harness::log::Level;
 use harness::meter::{Owner, owner_enter};
@@ -177,6 +179,51 @@ pub fn functions_sites_place(module: &mut Module, position: impl Fn(usize, u32) 
             let (_, line, column) = position(index, offset);
             (line, column)
         });
+    }
+}
+
+/// The files the trap sites of a program stand in, each read once however many sites it has.
+struct SiteFiles<'loaded, PathShown> {
+    database: &'loaded Database,
+    /// What a trap names a file by.
+    path_shown: PathShown,
+    /// Those read so far, by `file_id`.
+    files: BTreeMap<FileId, SiteFile>,
+}
+
+struct SiteFile {
+    path: String,
+    lines: LineIndex,
+}
+
+impl<'loaded, PathShown: Fn(&Path) -> String> SiteFiles<'loaded, PathShown> {
+    fn new(database: &'loaded Database, path_shown: PathShown) -> Self {
+        Self { database, path_shown, files: BTreeMap::new() }
+    }
+
+    /// `module_sites_place` of a module whose functions come from several files, as a generic instance does:
+    /// `declarations` holds the one each function was lowered from.
+    fn sites_place(&mut self, module: &mut Module, declarations: &[Declaration]) {
+        for (function, &declaration) in module.functions.iter_mut().zip(declarations) {
+            if function.sites.is_empty() {
+                continue;
+            }
+            let start = self.database.declaration_start(declaration);
+            let start = start.expect("a lowered declaration stands in its file");
+            let file = self.file(declaration.file(self.database));
+            let path = module.symbols.add(SymbolKind::Text, file.path.as_bytes());
+            function.sites_place(path, |offset| {
+                let position = file.lines.position(start + offset);
+                (position.line, position.column)
+            });
+        }
+    }
+
+    fn file(&mut self, file: SourceFile) -> &SiteFile {
+        self.files.entry(file_id(file)).or_insert_with(|| SiteFile {
+            path: (self.path_shown)(self.database.path(file)),
+            lines: LineIndex::new(self.database.text(file).bytes()),
+        })
     }
 }
 
