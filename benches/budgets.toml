@@ -610,7 +610,7 @@ nested_counts = 12010
 held_generics = 121300
 shaders = 1040
 errors = 1010
-requests = 60000
+requests = 59000
 references = 45000
 renames = 45000
 

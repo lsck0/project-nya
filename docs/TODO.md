@@ -57,34 +57,21 @@ approved, three downloads and 5,400 lines for `crates/nya_native`, stands in PRO
 
 ### Order of work
 
-Three stacks are on `master`, with the refactor's foundation, the crash fixes that were ready, `refactor/codegen-local`
-and the audit pass of the library. Next, each after a review that passes and a gate:
+Every branch that was open on 2026-12-25 is on `master`, and the designer ordered a stop there. Next, each after a
+review that passes and a gate:
 
-1. `skills/simulation`, then `refactor/memory2`, which stands on it.
-2. The crash fixes, `land/crash-join`, as one stack, then `land/glob-test`, tests alone.
-3. `fix/language-server-allocations` with rename, then `skills/style-debt`.
-4. The parked branches with open work: `net`, `lower-local`, `llvm-arena-trial`, `build-words`, then `resolver` with
+1. The parked branches with open work: `net`, `lower-local`, `llvm-arena-trial`, `build-words`, then `resolver` with
    what is left of `fix-calls` written anew over it, and `fix-stack` last.
-5. The refactor's next waves, its lane of the type checker once every branch that touches the checker has landed.
-6. The report of the speedup to the designer, measured on a quiet machine, allocations and threads apart.
-7. The trial of TPDE for `debug` on Linux, R-294.
-8. The rest of Open work, then the next unticked item of the phase. Library work stays parked.
+2. The refactor's next waves, its lane of the type checker once every branch that touches the checker has landed.
+3. The report of the speedup to the designer, measured on a quiet machine, allocations and threads apart.
+4. The trial of TPDE for `debug` on Linux, R-294.
+5. The rest of Open work, then the next unticked item of the phase. Library work stays parked.
 
 ### Open branches
 
-Only open compiler work stays a branch, on this machine alone; `.git/branch-backup-2026-12-25/` holds a bundle. A
-branch goes once it has landed or the designer dropped it. `git log master..<branch>` says what one holds.
-
-- `skills/simulation`: seeds by counter and hash, seeded faults, live invariants and synced writes of `nya format` and
-  `nya fix`. Its gate passed; a second review reads it.
-- `refactor/memory2`, landing as `land/memory`: the memory system of the refactor. Its repairs are under review, and it
-  is rebased onto the simulation.
-- `wip/crashes2` and `land/crash-stack`, now `land/crash-join`: long rows and circles of declarations, instances that
-  grow, and clauses that nest. Refused five times, the last `.git/findings-2026-12-25/review-crash-stack-3.md`, and
-  answered in PROJECT_SPEC, Decisions, 2026-12-25. It wants a review of the last commits and the gate.
-- `skills/style-debt`: the places that the third stack added to `benches/style.toml`. It wants a rebase and a review.
-
-The branches from here on stand under `refs/parked/1225/`, each with its name:
+`master` is the only branch, here and on `origin`. Unfinished compiler work is kept under `refs/parked/1225/`, on this
+machine alone, each with its name, and `.git/branch-backup-2026-12-25/` holds a bundle. `git log master..<ref>` says
+what one holds.
 
 - `wip/fix-stack`: its first commit landed. Slot sharing, `b04eb47c0`, is wrong as it stands,
   `no_path_reads_a_slot_after_another_value_took_it` fails, and it comes last.
@@ -102,12 +89,9 @@ The branches from here on stand under `refs/parked/1225/`, each with its name:
 - `refactor/llvm-arena-trial`: its output is byte-equal and it saves 1 to 3%. It lands with the teardown kept; that the
   output stays equal without it is still to be proven.
 
-Parked: a branch whose content landed, was replaced or waits for a later phase is no branch but a ref under
-`refs/parked/<old name>`, kept local. `git for-each-ref refs/parked` lists them, and
-`.git/findings-2026-12-25/branches.md` holds the verdict on each. `wip/p2-resolver` still stands as a branch and joins
-them. On `origin` eight old branches are left beside `master`, to delete once their parked refs are confirmed:
-`wip/p2-resolver`, `wip/p5-char-t33`, `wip/p5-format-land`, `wip/p5-format-scalars`, `wip/std-prelude-2`,
-`wip/triangle-sdl`, `wip/triangle-spirv` and `wip/triangle-std-by-need`. What is worth taking:
+A branch whose content landed, was replaced or waits for a later phase is a ref under `refs/parked/<old name>`, kept
+local. `git for-each-ref refs/parked` lists them, and `.git/findings-2026-12-25/branches.md` holds the verdict on each.
+What is worth taking:
 
 - First after the refactor: `wip/prelude-char` 810f15f00, `char`, R-108; then `wip/prelude-scalars`, its commit
   b131aafaf; then the four commits of `wip/prelude-format`, once files of `std/` load by need, R-258.
@@ -144,7 +128,7 @@ code generation, and driver.
 
 Wave 0, ground, in this order:
 
-- [ ] Land the open branches.
+- [x] Land the open branches.
 - [ ] Each lane finds its findings again, since lines have moved.
 - [x] The decisions entry and the specs.
 - [ ] Two rows take the square of their length in time: a struct of n fields whose types each hold a count,
@@ -774,6 +758,26 @@ refactor's wave 5 ends.
 - R-188's trap on a pointer into a list's buffer that is kept across its growth does not exist yet. The old block is
   poisoned where growth copies, and `Snapshot` skips it. Once the interpreter runs `std`.
 - `io.println`'s one write for each line uses a form the lowering takes from P5.
+- Two inputs take more than 10 s in the fuzz build, so `cargo xtask fuzz-smoke` ends their targets with a timeout:
+  `examples/hello_cli` in `language_server` and `lib/std/text/bidi_table.nl` in `query`. A release `nya check` of either
+  takes about 50 ms. The other 24 targets are clean.
+- From the review of the threads, `.git/findings-2026-12-25/review-threads-permit.md`: no test holds the permit for
+  large constants in the lowering, `check_lowered.rs`; one `catch_unwind` stands around the whole list of
+  `check_ahead.rs`, so one crash leaves the constants after it unasked; and the `one_large_*` tests fail under
+  `cargo test --release`, whose meter counts nothing.
+- From the review of the style rows, `.git/findings-2026-12-25/review-style-debt.md`: comments wider than 120 columns in
+  `outline.rs` and `summary.rs`, and `ShaderError::Refused::function` in `codegen_spirv.rs` no longer says that it is an
+  index of `Shader::module`.
+- From the review of the prelude's move, `.git/findings-2026-12-25/review-language.md`: `effect_of` in `std/check.nl`
+  tells the library by `std/` alone, so it passes over effects reached through the prelude, R-130; the labels of two
+  errors about marks in `check/signatures.rs` name `std/` alone; and an import of `language/core` is refused as
+  unreadable where a folder of `lib/` does not list.
+- From the last review of the crash fixes, `.git/findings-2026-12-25/review-crash-stack-6.md`: before P6 lets a tuple of
+  types be a constant's value, the circle `const X := (Node, u8);` with `const Node := struct { v: u8; next: X; };` has
+  to be N0041 again. Now it is "not supported yet", and no test holds it.
+- The row of the driver bench stands 7 instructions below its bound: 51,331 of 51,338, the budget of 46,671 and a tenth.
+  The next step that touches parsing the command fails it, so it wants a look first.
+- `examples/hello_engine` does not compile yet, since `engine/` waits for later phases.
 
 ### Open work: library, engine and shaders, waiting
 
@@ -1019,6 +1023,6 @@ None is open.
 
 ## Last stop
 
-2026-12-25. Three stacks of branches landed on `master` one after another: the arenas' order and the logo, then the
-documents under the rules of the skills, then the third stack, first item of Order of work. With it the first wave of
-the refactor stands on `master`, checked for one thread. The work goes on with the fourth stack.
+2026-12-25. The designer's order: "stop working. Get everything on master and then stop working." The memory system, the
+threads of a check, rename, the style rows, the crash fixes and the move of the prelude to `lib/language/core.nl` are on
+`master`, no branch is left, and no agent runs. The next session starts at Order of work.
