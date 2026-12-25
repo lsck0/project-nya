@@ -18,7 +18,9 @@ use backend::codegen_spirv::{Form, shader_generate};
 use backend::ir::{Module, VerifyError};
 use frontend::check::{CheckedBody, FunctionInput, Implementation, InputMissing, SignatureKind};
 use frontend::constant::{ConstantData, DataTarget, EMPTY_ADDRESS};
-use frontend::database::{Database, Declaration, DeclarationKind, DeclarationSyntax, Instance, SourceFile, SourceText};
+use frontend::database::{
+    Database, Declaration, DeclarationEntry, DeclarationKind, DeclarationSyntax, Instance, SourceFile, SourceText,
+};
 use frontend::diagnostic::{
     Applicability, Code, Diagnostic, Edit, FileId, LineIndex, NoteKind, Severity, SourceView, Span, diagnostic_json,
     render_human, render_json, render_short, render_terminal,
@@ -27,13 +29,14 @@ use frontend::exact::Number;
 use frontend::interpret::{Object, Pointer, Value};
 use frontend::lang::{self, Integer, LiteralError, Scalar};
 use frontend::loader::{self, Layout, Library};
+use frontend::outline::OutlineEntry;
 use frontend::precedence::FoldedChains;
 use frontend::query;
 use harness::crash::{NotSupported, not_supported};
 use harness::jobs::{self, SimulatedExecutor, ThreadExecutor};
 use harness::sim::{Faults, Platform, Random, Seed};
 
-use crate::checkout::std_reached;
+use crate::checkout::{SHADER_COMPILER, std_reached};
 use crate::kept::kept_run;
 use crate::oracle::{Associates, ChainError, ChainRole, ChainToken, GroupGraph, OperatorGroup, precedence_climb};
 
@@ -209,7 +212,7 @@ fn database_fresh(text: &[u8]) -> (Database, SourceFile) {
 fn database_fresh_at(path: &str, text: &[u8]) -> (Database, SourceFile) {
     let layout =
         Layout { library: Library::of_scopes("/toolchain", &["engine", "std"]), project: PathBuf::from("/project") };
-    let mut database = Database::new(layout, 1);
+    let mut database = Database::new(layout, 1, SHADER_COMPILER);
     let edit = database.apply_edit(&[PathBuf::from(path)], vec![SourceText::read(text.to_vec())]);
     (database, edit.added[0])
 }
@@ -292,17 +295,16 @@ pub fn outline(bytes: &[u8]) {
     assert_eq!(outlined.file_head(file), whole.file_head(whole_file), "the scope name and the imports");
     let (named, summary) = (outlined.file_summary(file), whole.file_summary(whole_file));
     // The names a pattern binds of an import with arguments are P5's: the tree gives one declaration without a name.
-    if summary
-        .entries
-        .iter()
-        .any(|entry| entry.kind == DeclarationKind::Import && summary.text_of(entry.name).is_empty())
-    {
-        return;
-    }
-    assert_eq!(outline.entries.len(), summary.entries.len(), "as many declarations");
-    for (index, entry) in outline.entries.iter().enumerate() {
-        let (declaration, copied) = (named.declarations[index], summary.declarations[index]);
-        let read = &summary.entries[index];
+    let is_nameless_import =
+        |read: &DeclarationEntry| read.kind == DeclarationKind::Import && summary.text_of(read.name).is_empty();
+    let is_awaited = |entry: &OutlineEntry| entry.kind == DeclarationKind::Import && entry.in_pattern;
+    let read = (0..summary.entries.len()).filter(|&index| !is_nameless_import(&summary.entries[index]));
+    let outlined_entries = (0..outline.entries.len()).filter(|&index| !is_awaited(&outline.entries[index]));
+    assert_eq!(outlined_entries.clone().count(), read.clone().count(), "as many declarations");
+    for (index, read_index) in outlined_entries.zip(read) {
+        let entry = &outline.entries[index];
+        let (declaration, copied) = (named.declarations[read_index], summary.declarations[read_index]);
+        let read = &summary.entries[read_index];
         assert_eq!((entry.kind, entry.public, entry.span[0]), (read.kind, read.public, read.start), "{entry:?}");
         let key = outlined.declaration_key(declaration);
         assert_eq!((key.signature, key.ordinal), (u128::from(entry.key), entry.ordinal), "{entry:?}");
@@ -757,7 +759,7 @@ pub(crate) fn input_load(bytes: &[u8]) -> loader::Loaded {
         library: Library::of_scopes(CHECK_LIBRARY_PATH, &["engine", "std"]),
         project: PathBuf::from("/project"),
     };
-    loader::load(&platform, &SimulatedExecutor::new(Seed(0)), layout, Path::new(CHECK_PATH))
+    loader::load(&platform, &SimulatedExecutor::new(Seed(0)), layout, Path::new(CHECK_PATH), SHADER_COMPILER)
 }
 
 /// What one `check` input reached: the declarations of its file, none when the file did not parse, those of them whose
@@ -843,7 +845,7 @@ fn loaded_check(
         return CheckReach::default();
     }
     let declarations = database.declarations(file);
-    let mut reported = !loaded.import_diagnostics.is_empty();
+    let mut reported = !loaded.imports_reported().is_empty();
     for file in [Some(file), beside].into_iter().flatten() {
         match supported_run(|| database.file_check_diagnostics(file)) {
             Some(diagnostics) => {
@@ -1793,7 +1795,7 @@ fn fold_database(core: &str, library: &str, main: SourceText) -> Database {
         library: Library::of_scopes(CHECK_LIBRARY_PATH, &["engine", "std"]),
         project: PathBuf::from("/project"),
     };
-    let mut database = Database::new(layout, 1);
+    let mut database = Database::new(layout, 1, SHADER_COMPILER);
     let std_path = Path::new(CHECK_STD_PATH);
     let paths = [std_path.join("core.nl"), std_path.join("meta.nl"), "/project/ops.nl".into(), CHECK_PATH.into()];
     let [core, meta, library] = [core, "scope meta;\n", library].map(|text| SourceText::read(text.as_bytes().to_vec()));

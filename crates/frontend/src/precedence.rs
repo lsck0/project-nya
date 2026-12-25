@@ -4,7 +4,8 @@
 //!
 //! 1. `file_precedence_build` reads, once per file, the groups its literals declare, how they relate, and the operators
 //!    it declares with their groups.
-//! 2. `precedence_table_build` joins every file's into one `PrecedenceTable`:
+//! 2. `precedence_table_build` joins every file's into one `PrecedenceTable`, the program's own files last, so that a
+//!    mistake between one of them and `std/` stands at the program's declaration:
 //!    1. `TableBuilder::groups_join` collects the groups.
 //!    2. `TableBuilder::relations_join` orders each group beside each other one.
 //!    3. `TableBuilder::symbols_join` gives each operator symbol its one group.
@@ -14,6 +15,8 @@
 //! 4. `chains_fold` folds each chain of the copy by that part: `items_read` reads its operands and operators,
 //!    `ChainFolder::items_fold` builds the tree, and `ChainFolder::stop_report` words the one error of a chain that
 //!    does not fold.
+//! 5. `table_mistakes_note` notes the table's mistakes in files read by their outline as read, once a chain does not
+//!    fold because of one, so that it is reported.
 //!
 //! Every position here is in the declaration's copy, R-381; `Database::file_fold_diagnostics` moves them to the file.
 
@@ -141,15 +144,18 @@ pub struct Problem {
     pub message: String,
     /// The other declaration the error is about.
     pub other: Option<Place>,
+    /// The one operator the error is about, by its `symbol_key`: only chains with it wait for it. `None` for an error
+    /// that may leave any two groups without an order.
+    operator: Option<u64>,
 }
-const _: () = assert!(size_of::<Problem>() == 72);
+const _: () = assert!(size_of::<Problem>() == 88);
 
 /// What a file declares of precedence, position-free, so a body edit leaves it equal and the table unread.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct FilePrecedence {
-    /// The file did not read, a declaration of an outlined file did not parse, or a syntax error in it could have lost an operator, a group or an import,
-    /// `NamesLost::precedence`; it declares nothing here and what it would declare is not missed aloud, R-380. A
-    /// mistake inside one body leaves the file whole here, whatever the body declares.
+    /// The file did not read, a declaration of an outlined file did not parse, or a syntax error in it could have lost
+    /// an operator, a group or an import, `NamesLost::precedence`; it declares nothing here and what it would declare
+    /// is not missed aloud, R-380. A mistake inside one body leaves the file whole here, whatever the body declares.
     broken: bool,
     /// Whether it is read by its outline, whose imports in error the program may never read.
     outlined: bool,
@@ -428,6 +434,7 @@ impl FilePrecedence {
             label: "not read",
             message: message.to_owned(),
             other: None,
+            operator: None,
         });
         self.partial |= nameless;
     }
@@ -767,7 +774,20 @@ pub struct PrecedenceTable {
     incomplete: bool,
     text: String,
     problems: Vec<Problem>,
+    /// The declarations of files read by their outline that a mistake above stands in, or whose failed import a group
+    /// was looked for behind: reported where the program reads them, or where a chain waits for them.
+    outlined_mistakes: Vec<OutlinedMistake>,
 }
+
+/// A declaration of a file read by its outline that holds a mistake, by its key.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct OutlinedMistake {
+    file: SourceFile,
+    key: u64,
+    /// `Problem::operator`.
+    operator: Option<u64>,
+}
+const _: () = assert!(size_of::<OutlinedMistake>() == 32);
 
 /// The transitive closure of a relation over `count` groups, one bit per pair, a row per group.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
@@ -977,6 +997,9 @@ enum Imported {
 /// An operator symbol in one fixity: its first declaration, and the group its declarations give it so far.
 struct JoinedSymbol {
     first: OperatorDeclaration,
+    /// Where the error of a symbol without a group stands: its first declaration in a file read whole, else its first.
+    blamed: Place,
+    is_blamed_outlined: bool,
     group: Option<GroupId>,
 }
 
@@ -1009,7 +1032,7 @@ struct TableBuilder<'files> {
 
 impl<'files> TableBuilder<'files> {
     fn problem(&mut self, place: Place, label: &'static str, message: String, other: Option<Place>) {
-        self.table.problems.push(Problem { place, label, message, other });
+        self.table.problems.push(Problem { place, label, message, other, operator: None });
     }
 
     /// The group a name means in `file`; `None` after the diagnostic, or without one where a failed file or import has
@@ -1338,8 +1361,21 @@ impl<'files> TableBuilder<'files> {
             self.problem(name.place, "a group for it", message, Some(first_place));
             return;
         }
+        let problems_before = self.table.problems.len();
         let group = self.operator_group(file, head);
-        let joined = self.symbols.entry(key).or_insert(JoinedSymbol { first: *head, group: None });
+        let operator = symbol_key(symbol.as_bytes(), 0..symbol.len(), head.fixity);
+        self.table.problems[problems_before..].iter_mut().for_each(|problem| problem.operator = operator);
+        let is_outlined = self.files[file].outlined;
+        let joined = self.symbols.entry(key).or_insert(JoinedSymbol {
+            first: *head,
+            blamed: head.place,
+            is_blamed_outlined: is_outlined,
+            group: None,
+        });
+        if joined.is_blamed_outlined && !is_outlined {
+            joined.blamed = head.place;
+            joined.is_blamed_outlined = false;
+        }
         let Some(declared) = group.filter(|group| group.index().is_some()) else {
             joined.group = joined.group.or(group);
             return;
@@ -1357,7 +1393,8 @@ impl<'files> TableBuilder<'files> {
             self.table.group_name(declared),
             self.table.group_name(named.group)
         );
-        self.problem(head.place, "a second group", message, Some(first_place));
+        let (place, label) = (head.place, "a second group");
+        self.table.problems.push(Problem { place, label, message, other: Some(first_place), operator });
     }
 
     /// The group a declaration gives its operator, `None` where it gives none.
@@ -1377,7 +1414,7 @@ impl<'files> TableBuilder<'files> {
     }
 
     /// Fills the table's symbols, the language's own first, which no declaration changes. An infix symbol none of
-    /// whose declarations names a group is an error at the first, unless a failed file may hold the one that does.
+    /// whose declarations names a group is an error at one of them, unless a failed file may hold the one that does.
     fn symbols_write(&mut self) {
         let mut entries: Vec<SymbolEntry<'_>> = Vec::new();
         for &symbol in ASSIGNMENTS {
@@ -1400,7 +1437,9 @@ impl<'files> TableBuilder<'files> {
             let is_infix = fixity == Fixity::Infix;
             if joined.group.is_none() && is_infix && !self.table.incomplete && !ASSIGNMENTS.contains(&symbol) {
                 let message = format!("the infix operator `{symbol}` joins no precedence group: `@precedence(.add)`");
-                self.problem(joined.first.place, "names no group", message, None);
+                let operator = symbol_key(symbol.as_bytes(), 0..symbol.len(), fixity);
+                let (place, label) = (joined.blamed, "names no group");
+                self.table.problems.push(Problem { place, label, message, other: None, operator });
             }
             let ungrouped = if is_infix || self.table.incomplete { GroupId::UNKNOWN } else { GroupId::TIGHTEST };
             entries.push(SymbolEntry { symbol, fixity, group: joined.group.unwrap_or(ungrouped) });
@@ -1440,14 +1479,43 @@ impl Edge {
     }
 }
 
-/// `precedence_table`'s body: the prelude's groups first, then every file's in path order.
+/// The imports of a file that name nothing and that one of its groups or operators is looked up behind.
+fn imports_missed<'read>(
+    read: &'read FilePrecedence,
+    targets: &'read [Option<Imported>],
+) -> impl Iterator<Item = &'read ImportBinding> {
+    let failed = read.imports.iter().zip(targets).enumerate().filter(|(_, (_, target))| target.is_none());
+    let is_named = |import: &ImportBinding| {
+        let of_operators = read.operators_declared.iter().filter_map(|head| match head.group {
+            DeclaredGroup::Named(group) => Some(group),
+            DeclaredGroup::Unmarked | DeclaredGroup::Malformed => None,
+        });
+        let mut groups = read.relations.iter().map(|relation| relation.target).chain(of_operators);
+        groups.any(|group| read.range_text(group.qualifier) == read.range_text(import.name))
+    };
+    let missed =
+        failed.filter(move |(index, (import, _))| read.literal_import == Some(*index as u32) || is_named(import));
+    missed.map(|(_, (import, _))| import)
+}
+
+/// The rank of a file in the table: the prelude, whose groups every file sees, the other files read by their outline,
+/// then the files read whole, in path order each. Of two declarations that do not agree the later is in error, which so
+/// is one of the program's own where one of them is.
+fn file_rank(is_prelude: bool, read: &FilePrecedence) -> u8 {
+    if is_prelude {
+        return 0;
+    }
+    if read.outlined { 1 } else { 2 }
+}
+
+/// `precedence_table`'s body: every file's groups and operators, joined in the order of `file_rank`.
 pub(crate) fn precedence_table_build(db: Db<'_>) -> PrecedenceTable {
     let program = Program::get(db);
     let prelude = check::prelude(db);
     let reads = queries::program_precedence(db);
-    let (core, others): (Vec<_>, Vec<_>) =
-        program.files(db).iter().copied().zip(reads).partition(|&(file, _)| Some(file) == prelude);
-    let (order, files): (Vec<SourceFile>, Vec<Arc<FilePrecedence>>) = core.into_iter().chain(others).unzip();
+    let mut ranked: Vec<(SourceFile, Arc<FilePrecedence>)> = program.files(db).iter().copied().zip(reads).collect();
+    ranked.sort_by_key(|(file, read)| file_rank(Some(*file) == prelude, read));
+    let (order, files): (Vec<SourceFile>, Vec<Arc<FilePrecedence>>) = ranked.into_iter().unzip();
     for (&file, read) in order.iter().zip(&files) {
         for &key in &read.unparsed {
             queries::name_note(db, file, key);
@@ -1464,11 +1532,24 @@ pub(crate) fn precedence_table_build(db: Db<'_>) -> PrecedenceTable {
     };
     let mut imported: Vec<Vec<Option<Imported>>> = Vec::with_capacity(files.len());
     let mut partial: Vec<bool> = Vec::with_capacity(files.len());
-    for read in &files {
+    let mut outlined_mistakes: Vec<OutlinedMistake> = Vec::new();
+    for (&file, read) in order.iter().zip(&files) {
         let targets: Vec<Option<Imported>> =
             read.imports.iter().map(|import| import_find(read.range_text(import.path))).collect();
         let literal_import_fails = read.literal_import.is_some_and(|import| targets[import as usize].is_none());
         partial.push(read.partial || literal_import_fails);
+        if read.outlined {
+            let missed = imports_missed(read, &targets);
+            let keys = missed.map(|import| outline::name_key([read.range_text(import.name).as_bytes()]));
+            outlined_mistakes.extend(keys.map(|key| OutlinedMistake { file, key, operator: None }));
+            // The checker reports a malformed mark with its declaration.
+            for head in read.operators_declared.iter().filter(|head| head.group == DeclaredGroup::Malformed) {
+                let symbol = read.range_text(head.symbol);
+                let operator = symbol_key(symbol.as_bytes(), 0..symbol.len(), head.fixity);
+                let key = head.place.declaration.signature(db) as u64;
+                outlined_mistakes.push(OutlinedMistake { file, key, operator });
+            }
+        }
         imported.push(targets);
     }
     let whole = files.iter().zip(&imported).filter(|(read, _)| !read.outlined);
@@ -1493,7 +1574,17 @@ pub(crate) fn precedence_table_build(db: Db<'_>) -> PrecedenceTable {
     builder.groups_join();
     builder.relations_join();
     builder.symbols_join();
-    let table = builder.table;
+    let mut table = builder.table;
+    let is_outlined = |file: SourceFile| queries::file_outline(db, file).is_some();
+    for problem in &table.problems {
+        let declaration = problem.place.declaration;
+        let file = declaration.file(db);
+        if is_outlined(file) {
+            let key = declaration.signature(db) as u64;
+            outlined_mistakes.push(OutlinedMistake { file, key, operator: problem.operator });
+        }
+    }
+    table.outlined_mistakes = outlined_mistakes;
     harness::counter!("fold.groups", table.groups.len() as u64);
     table
 }
@@ -1577,6 +1668,8 @@ pub struct FoldedChains {
     pub entries: Vec<FoldedChain>,
     /// At most one per chain and per entry, positioned in the copy.
     pub diagnostics: Vec<Diagnostic>,
+    /// A chain did not fold for a mistake of the table, which has the error, `table_mistakes_note`.
+    pub awaits_table: bool,
 }
 
 impl FoldedChains {
@@ -1699,8 +1792,10 @@ const _: () = assert!(size_of::<OpenOperator>() == 12);
 /// Why a chain does not fold.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum FoldStop {
-    /// Another diagnostic says why: the parser's, a failed import's or a group literal's.
+    /// Another diagnostic says why: the parser's.
     Reported,
+    /// The table does not know how two operators stand, for a mistake or a failed import that has its own diagnostic.
+    Unordered,
     Undeclared(NodeIndex),
     /// A second operator of a group that does not chain.
     NoChain(NodeIndex),
@@ -1792,7 +1887,26 @@ pub(crate) fn copy_chains_fold(db: Db<'_>, syntax: &DeclarationSyntax) -> Folded
     }
     let part = operators_named(syntax).and_then(|operators| queries::precedence_part(db, Program::get(db), operators));
     let table = part.unwrap_or_else(|| queries::precedence_table(db));
-    chains_fold(syntax, &table)
+    let folded = chains_fold(syntax, &table);
+    table_mistakes_note(db, syntax, &folded);
+    folded
+}
+
+/// Notes the table's mistakes in files read by their outline as read, where a chain of the copy did not fold for one:
+/// the chain has no error of its own, so what it waits for must be reported. Of the mistakes about one operator only
+/// those of the copy's.
+pub(crate) fn table_mistakes_note(db: Db<'_>, syntax: &DeclarationSyntax, folded: &FoldedChains) {
+    if !folded.awaits_table {
+        return;
+    }
+    let operators = operators_named(syntax);
+    let is_awaited = |mistake: &&OutlinedMistake| match (mistake.operator, &operators) {
+        (Some(operator), Some(named)) => named.contains(&operator),
+        _ => true,
+    };
+    for mistake in queries::precedence_table(db).outlined_mistakes.iter().filter(is_awaited) {
+        queries::name_note(db, mistake.file, mistake.key);
+    }
 }
 
 /// The operators of a copy, each once as `symbol_key` writes it, sorted; `None` where one is too long for a key.
@@ -1843,6 +1957,7 @@ pub fn chains_fold(syntax: &DeclarationSyntax, table: &PrecedenceTable) -> Folde
             nodes: Vec::with_capacity(operator_count),
             entries: Vec::new(),
             diagnostics: Vec::new(),
+            awaits_table: false,
         },
     };
     let of_kind = |wanted: NodeKind| {
@@ -1988,7 +2103,7 @@ impl<'fold> ChainFolder<'fold> {
             Order::SameNone => Err(FoldStop::NoChain(next.operator)),
             Order::Tighter => Err(FoldStop::Exposed { unary: next, tighter: beside, folded }),
             Order::Unrelated => Err(FoldStop::Unrelated { open: beside, next, folded }),
-            Order::Unknown => Err(FoldStop::Reported),
+            Order::Unknown => Err(FoldStop::Unordered),
         }
     }
 
@@ -1999,7 +2114,7 @@ impl<'fold> ChainFolder<'fold> {
             Order::SameNone => Err(FoldStop::NoChain(next.operator)),
             Order::Looser => Err(FoldStop::Exposed { unary: postfix, tighter: next, folded }),
             Order::Unrelated => Err(FoldStop::Unrelated { open: postfix, next, folded }),
-            Order::Unknown => Err(FoldStop::Reported),
+            Order::Unknown => Err(FoldStop::Unordered),
         }
     }
 
@@ -2011,7 +2126,7 @@ impl<'fold> ChainFolder<'fold> {
                 Order::Tighter | Order::SameLeft | Order::Unrelated => {}
                 Order::Looser | Order::SameRight => break,
                 Order::SameNone => return Err(FoldStop::NoChain(next.operator)),
-                Order::Unknown => return Err(FoldStop::Reported),
+                Order::Unknown => return Err(FoldStop::Unordered),
             }
             self.open_operators.pop();
             operand = self.open_operator_close(open, operand);
@@ -2044,6 +2159,10 @@ impl<'fold> ChainFolder<'fold> {
         let position = |node: NodeIndex| items.iter().position(|item| item.node == node).unwrap_or(0);
         let diagnostic = match stop {
             FoldStop::Reported => return,
+            FoldStop::Unordered => {
+                self.folded.awaits_table = true;
+                return;
+            }
             FoldStop::Undeclared(operator) => self.error_undeclared(chain, items, position(operator)),
             FoldStop::NoChain(operator) => self.error_no_chain(operator),
             FoldStop::Unrelated { open, next, folded } => {
@@ -2236,7 +2355,7 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use super::*;
-    use crate::database::{Database, SourceText};
+    use crate::database::{Database, SourceText, shaders_refused};
     use crate::loader::{Layout, Library};
 
     const MAIN: &str = "/project/main.nl";
@@ -2309,7 +2428,7 @@ mod tests {
             library: Library::of_scopes("/toolchain", &["engine", "std"]),
             project: PathBuf::from("/project"),
         };
-        let mut database = Database::new(layout, 1);
+        let mut database = Database::new(layout, 1, shaders_refused);
         let mut paths = vec![PathBuf::from(CORE), PathBuf::from("/toolchain/std/meta.nl")];
         let mut texts = vec![core.to_owned(), "scope meta;\n".to_owned()];
         for (path, text) in files {

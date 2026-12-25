@@ -574,7 +574,8 @@ fn std_mistakes() -> BTreeMap<String, String> {
     let layout =
         Layout { library: Library::of_scopes(LIBRARY_PATH, &["engine", "std"]), project: PathBuf::from("/project") };
     let roots: Vec<PathBuf> = std_sources().map(|(path, _)| Path::new(STD_PATH).join(path)).collect();
-    let loaded = loader::load_roots(&platform, &SimulatedExecutor::new(Seed(0)), layout, &roots);
+    let loaded =
+        loader::load_roots(&platform, &SimulatedExecutor::new(Seed(0)), layout, &roots, backend::lower::spirv_compile);
     let database = &loaded.database;
     assert_eq!(database.files().len(), roots.len(), "every file of std/ is one of the program's");
     let mut mistakes = BTreeMap::new();

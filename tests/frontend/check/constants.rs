@@ -359,7 +359,8 @@ fn a_cycle_through_a_type_reports_the_same_whatever_is_asked_first() {
                 library: Library::of_scopes(LIBRARY_PATH, &["engine", "std"]),
                 project: PathBuf::from("/project"),
             };
-            let loaded = load(&platform, &SimulatedExecutor::new(Seed(0)), layout, &main);
+            let loaded =
+                load(&platform, &SimulatedExecutor::new(Seed(0)), layout, &main, backend::lower::spirv_compile);
             let file = loaded.database.file(&main).expect("main.nl is loaded");
             let declared = loaded.database.declarations_placed(file);
             if let Some((index, is_body)) = asked {
@@ -397,7 +398,7 @@ fn a_cycle_through_a_type_reports_the_same_after_each_edit() {
     platform.files.write(&main, cyclic.as_bytes()).expect("a write");
     let layout =
         Layout { library: Library::of_scopes(LIBRARY_PATH, &["engine", "std"]), project: PathBuf::from("/project") };
-    let mut loaded = load(&platform, &SimulatedExecutor::new(Seed(0)), layout, &main);
+    let mut loaded = load(&platform, &SimulatedExecutor::new(Seed(0)), layout, &main, backend::lower::spirv_compile);
     let messages = |loaded: &Loaded| {
         let file = loaded.database.file(&main).expect("main.nl is loaded");
         let (diagnostics, _) = loaded.file_check(file);

@@ -21,7 +21,7 @@ use harness::jobs::{Executor, map};
 use harness::log::Level;
 use harness::sim::{FileSystem, Platform};
 
-use crate::database::{CheckRun, Database, EmbedContent, EmbedKey, FileHead, SourceFile, SourceText};
+use crate::database::{CheckRun, Database, EmbedContent, EmbedKey, FileHead, ShaderCompiler, SourceFile, SourceText};
 use crate::diagnostic::{Code, Diagnostic, FileId, Span};
 
 /// The variable that names the toolchain's `lib/` for tests, over both other places.
@@ -210,7 +210,8 @@ pub fn project_root(files: &dyn FileSystem, file: &Path, current: &Path) -> (Pat
 /// Why an import names no file.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum ImportProblem {
-    /// A path with an empty, `.` or `..` segment, a zero byte or of one dotted name, which names nothing from the project root.
+    /// A path with an empty, `.` or `..` segment, a zero byte or of one dotted name, which names nothing from the
+    /// project root.
     NotAPath,
     /// The file the path names does not exist.
     Missing(PathBuf),
@@ -480,32 +481,68 @@ pub struct LoadedFile {
 
 const _: () = assert!(size_of::<LoadedFile>() == 12);
 
-/// The loaded program: the database, its files in load order, by round and then by path, and each import that names
-/// no file as a diagnostic in its importing file, once per path. `refresh` follows the imports from `roots` again.
+/// An import whose path names no file, and its error in the importing file.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct RefusedImport {
+    pub file: SourceFile,
+    /// The path as written: every import of it is refused, and one of them reports it, `Loaded::imports_reported`.
+    pub text: String,
+    pub diagnostic: Diagnostic,
+}
+
+const _: () = assert!(size_of::<RefusedImport>() == 160);
+
+/// The loaded program: the database, its files in load order, by round and then by path, and every import that names
+/// no file, in the order of the files and of their imports. `refresh` follows the imports from `roots` again.
 pub struct Loaded {
     pub database: Database,
     pub files: Vec<LoadedFile>,
-    pub import_diagnostics: Vec<(SourceFile, Diagnostic)>,
+    pub imports_refused: Vec<RefusedImport>,
     pub roots: Vec<PathBuf>,
 }
 
 impl Loaded {
     /// The program of `roots` before its first `refresh`: it holds nothing. `threads` is `Database::new`'s.
-    pub fn new(layout: Layout, threads: usize, roots: &[PathBuf]) -> Self {
-        let mut database = Database::new(layout, threads);
+    pub fn new(layout: Layout, threads: usize, roots: &[PathBuf], shader_compiler: ShaderCompiler) -> Self {
+        let mut database = Database::new(layout, threads, shader_compiler);
         database.roots_set(roots.to_vec());
-        Self { database, files: Vec::new(), import_diagnostics: Vec::new(), roots: roots.to_vec() }
+        Self { database, files: Vec::new(), imports_refused: Vec::new(), roots: roots.to_vec() }
     }
 
-    /// The diagnostics of a file's imports that name no file; of an import in a file of `std/` that is read by name,
-    /// where the program reads the declaration it stands in.
+    /// The refused imports that are errors of the program, one for each path: the first in a file that is read whole,
+    /// else the first that stands in a declaration of `std/` the program reads. So no import that nothing reads
+    /// takes the error from one that is read, whichever the load met first.
+    pub fn imports_reported(&self) -> Vec<&RefusedImport> {
+        let mut reported = self.imports_reported_whole();
+        let mut known: BTreeSet<&str> = reported.iter().map(|import| import.text.as_str()).collect();
+        for import in self.imports_refused.iter().filter(|import| self.database.is_outlined(import.file)) {
+            if known.contains(import.text.as_str()) {
+                continue;
+            }
+            let start = import.diagnostic.primary().map_or(0, |label| label.span.start);
+            if self.database.is_read_at(import.file, start) {
+                known.insert(&import.text);
+                reported.push(import);
+            }
+        }
+        reported
+    }
+
+    /// Those of `imports_reported` in files that are read whole, which ask nothing of what the program reads of `std/`.
+    fn imports_reported_whole(&self) -> Vec<&RefusedImport> {
+        let mut known: BTreeSet<&str> = BTreeSet::new();
+        let whole = self.imports_refused.iter().filter(|import| !self.database.is_outlined(import.file));
+        whole.filter(|import| known.insert(&import.text)).collect()
+    }
+
+    /// The errors of `imports_reported` that stand in a file.
     pub fn imports_unresolved(&self, file: SourceFile) -> Vec<Diagnostic> {
-        let of_file = self.import_diagnostics.iter().filter(|(importer, _)| *importer == file);
-        let is_read = |diagnostic: &&Diagnostic| {
-            let start = diagnostic.primary().map_or(0, |label| label.span.start);
-            self.database.is_read_at(file, start)
+        let reported = match self.database.is_outlined(file) {
+            true => self.imports_reported(),
+            false => self.imports_reported_whole(),
         };
-        of_file.map(|(_, diagnostic)| diagnostic).filter(is_read).cloned().collect()
+        let of_file = reported.into_iter().filter(|import| import.file == file);
+        of_file.map(|import| import.diagnostic.clone()).collect()
     }
 
     /// A file's diagnostics, its own and its imports', in position order.
@@ -606,26 +643,30 @@ impl Loaded {
     /// that does not exist loads nothing, nor one that vanishes before its read, unless a file imports it, which reads
     /// it again as any import, or it is a root, whose failed read is its own; a name it would declare is the checker's
     /// to miss. An import whose file's read finds nothing names the directory that stands there, whose files the next
-    /// round reads, and without one is a diagnostic, `N0007`; any other failed read is the file's own diagnostic,
-    /// carrying its OS error, R-380. A job that crashed ends the load once its round's other jobs finished, through the
-    /// crash funnel, which keeps the job's own panic.
+    /// round reads, and without one each import of it is refused, `N0007`; any other failed read is the file's own
+    /// diagnostic, carrying its OS error, R-380. A job that crashed ends the load once its round's other jobs finished,
+    /// through the crash funnel, which keeps the job's own panic.
     pub fn refresh(&mut self, platform: &Platform, executor: &dyn Executor) {
         let _span = harness::probe!("load");
         let database = &mut self.database;
         let prelude = database.layout().library.std_file(crate::check::PRELUDE_FILE);
         let mut files: Vec<LoadedFile> = Vec::new();
         let mut directories: BTreeMap<PathBuf, Vec<PathBuf>> = BTreeMap::new();
-        let mut import_diagnostics = Vec::new();
+        // Why each path that names no file does not, by the path as written.
+        let mut problems: BTreeMap<String, ImportProblem> = BTreeMap::new();
         let mut known: BTreeSet<PathBuf> = self.roots.iter().cloned().collect();
-        let mut refused: BTreeSet<String> = BTreeSet::new();
         let mut pending: BTreeMap<PathBuf, Option<Importer>> =
             self.roots.iter().map(|root| (root.clone(), None)).collect();
         if platform.files.exists(&prelude) && known.insert(prelude.clone()) {
             pending.insert(prelude.clone(), None);
         }
+        // `std` and `std/index` name one file and, where none stands there, two directories: the later of two such
+        // imports waits for the read of the file.
+        let mut waiting: Vec<Importer> = Vec::new();
+        let mut absent: BTreeSet<PathBuf> = BTreeSet::new();
         let mut calling_files: Vec<EmbeddingFile> = Vec::new();
         let mut round: u32 = 0;
-        while !pending.is_empty() {
+        while !pending.is_empty() || !waiting.is_empty() {
             let _round = harness::probe!("load.round", u64::from(round));
             harness::log!(Level::Debug, "load.round", u64::from(round), pending.len() as u64);
             // A file held with its text is asked for no more than whether a file still stands at its path.
@@ -651,18 +692,9 @@ impl Loaded {
                         harness::log!(Level::Debug, "load.prelude_missing", text = &path.to_string_lossy());
                         known.remove(&path);
                     }
-                    (Err(error), Some((file, import, text, directory))) if is_absent(&error) => {
-                        let problem = match directory_list(platform.files.as_ref(), &directory) {
-                            Ok(listed) => {
-                                directories.extend(listed.directories);
-                                let added = listed.files.into_iter().filter(|path| known.insert(path.clone()));
-                                next.extend(added.map(|path| (path, None)));
-                                continue;
-                            }
-                            Err((_, error)) if is_absent(&error) => ImportProblem::Missing(path),
-                            Err((unread, error)) => ImportProblem::Unreadable(unread, error.to_string()),
-                        };
-                        import_diagnostics.push((file, import_diagnostic(&problem, &text, import)));
+                    (Err(error), Some(importer)) if is_absent(&error) => {
+                        absent.insert(path);
+                        waiting.push(importer);
                     }
                     (read, _) => {
                         paths.push(path);
@@ -670,6 +702,25 @@ impl Loaded {
                             Ok(bytes) => SourceText::read(bytes),
                             Err(error) => SourceText::Failed(error.to_string()),
                         });
+                    }
+                }
+            }
+            // An import whose file is absent names the directory that stands there.
+            for Importer { text, file, directory } in waiting.drain(..) {
+                if !absent.contains(&file) {
+                    continue;
+                }
+                match directory_list(platform.files.as_ref(), &directory) {
+                    Ok(listed) => {
+                        directories.extend(listed.directories);
+                        let added = listed.files.into_iter().filter(|path| known.insert(path.clone()));
+                        next.extend(added.map(|path| (path, None)));
+                    }
+                    Err((_, error)) if is_absent(&error) => {
+                        problems.insert(text, ImportProblem::Missing(file));
+                    }
+                    Err((unread, error)) => {
+                        problems.insert(text, ImportProblem::Unreadable(unread, error.to_string()));
                     }
                 }
             }
@@ -685,7 +736,7 @@ impl Loaded {
                 if !head.embeds.is_empty() {
                     calling_files.push(EmbeddingFile { file, paths: head.embeds });
                 }
-                for (text, span) in &head.imports {
+                for (text, _) in &head.imports {
                     let resolved = import_resolve(database.layout(), text).and_then(|path| {
                         shipped_check(platform.files.as_ref(), &path)?;
                         Ok((binding_find(platform.files.as_ref(), &path)?, path))
@@ -697,14 +748,21 @@ impl Loaded {
                             }
                         }
                         Ok((None, path)) => {
+                            let is_index = path.file.file_name().is_some_and(|name| name == INDEX_FILE);
+                            let names_new_directory = is_index && known.insert(path.directory.clone());
+                            let importer = || Importer {
+                                text: text.clone(),
+                                file: path.file.clone(),
+                                directory: path.directory.clone(),
+                            };
                             if known.insert(path.file.clone()) {
-                                next.insert(path.file, Some((file, *span, text.clone(), path.directory)));
+                                next.insert(path.file.clone(), Some(importer()));
+                            } else if names_new_directory {
+                                waiting.push(importer());
                             }
                         }
                         Err(problem) => {
-                            if refused.insert(text.clone()) {
-                                import_diagnostics.push((file, import_diagnostic(&problem, text, *span)));
-                            }
+                            problems.insert(text.clone(), problem);
                         }
                     }
                 }
@@ -719,14 +777,41 @@ impl Loaded {
         harness::counter!("load.cache_hits", database.cache_hits());
         harness::counter!("load.trees_peak", peak.trees);
         harness::counter!("load.tree_bytes_peak", peak.bytes);
+        self.imports_refused = imports_refused(database, &files, &problems);
         self.files = files;
-        self.import_diagnostics = import_diagnostics;
     }
 }
 
-/// The first import that named a pending file: its importing file, the bytes of its string, its text and the directory
-/// it names when the file does not exist.
-type Importer = (SourceFile, [u32; 2], String, PathBuf);
+/// Every import of a path that `problems` holds.
+fn imports_refused(
+    database: &Database,
+    files: &[LoadedFile],
+    problems: &BTreeMap<String, ImportProblem>,
+) -> Vec<RefusedImport> {
+    let mut refused = Vec::new();
+    // Nearly every load refuses none, and looks at no file again.
+    if problems.is_empty() {
+        return refused;
+    }
+    for loaded in files {
+        for (text, span) in database.file_head(loaded.file).imports {
+            let Some(problem) = problems.get(&text) else { continue };
+            let diagnostic = import_diagnostic(problem, &text, span);
+            refused.push(RefusedImport { file: loaded.file, text, diagnostic });
+        }
+    }
+    refused
+}
+
+/// The first import that named a pending file: its path as written, the file, and the directory it names when that does
+/// not exist.
+struct Importer {
+    text: String,
+    file: PathBuf,
+    directory: PathBuf,
+}
+
+const _: () = assert!(size_of::<Importer>() == 72);
 
 /// The directories no walk enters, R-228's layout: what `nya` generates and the dependencies' own checkouts.
 const DIRECTORIES_SKIPPED: &[&str] = &["out", VENDOR_DIRECTORY];
@@ -842,14 +927,26 @@ pub fn project_sources(files: &dyn FileSystem, directory: &Path) -> Result<Vec<P
 }
 
 /// Loads the program of one root file, `load_roots` with that file alone.
-pub fn load(platform: &Platform, executor: &dyn Executor, layout: Layout, root: &Path) -> Loaded {
-    load_roots(platform, executor, layout, &[root.to_path_buf()])
+pub fn load(
+    platform: &Platform,
+    executor: &dyn Executor,
+    layout: Layout,
+    root: &Path,
+    shader_compiler: ShaderCompiler,
+) -> Loaded {
+    load_roots(platform, executor, layout, &[root.to_path_buf()], shader_compiler)
 }
 
 /// Loads the program of `roots`, which no import names, and the prelude, `std/core.nl`, R-258, by `Loaded::refresh`
 /// from nothing.
-pub fn load_roots(platform: &Platform, executor: &dyn Executor, layout: Layout, roots: &[PathBuf]) -> Loaded {
-    let mut loaded = Loaded::new(layout, executor.thread_count(), roots);
+pub fn load_roots(
+    platform: &Platform,
+    executor: &dyn Executor,
+    layout: Layout,
+    roots: &[PathBuf],
+    shader_compiler: ShaderCompiler,
+) -> Loaded {
+    let mut loaded = Loaded::new(layout, executor.thread_count(), roots, shader_compiler);
     loaded.refresh(platform, executor);
     loaded
 }

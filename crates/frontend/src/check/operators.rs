@@ -589,7 +589,7 @@ mod tests {
             library: Library::of_scopes("/toolchain", &["engine", "std"]),
             project: PathBuf::from("/project"),
         };
-        let loaded = load(&platform, &SimulatedExecutor::new(Seed(0)), layout, core);
+        let loaded = load(&platform, &SimulatedExecutor::new(Seed(0)), layout, core, crate::database::shaders_refused);
         let core = loaded.files[0].file;
         assert!(!queries::is_outlined(&loaded.database, core), "the command names the file, so it is read whole");
         let operators = queries::file_operators(&loaded.database, core);

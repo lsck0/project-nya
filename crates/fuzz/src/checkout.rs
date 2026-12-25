@@ -1,16 +1,22 @@
 //! The checkout's `std/` for the tests, the benches and the fuzz targets, read from the disk once a process. The
 //! library holds files that wait for later phases, so what is loaded of it is what a program reaches: a platform gets
 //! every file, as a toolchain ships them, and its loader reads the reached ones; a database built by hand, a counted
-//! bench and a fuzz input get `std_reached` alone.
+//! bench and a fuzz input get `std_reached` alone. Beside it `SHADER_COMPILER`, what their databases are made with.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use frontend::check::PRELUDE_FILE;
-use frontend::database::{Database, SourceText};
+use frontend::database::{Database, ShaderCompiler, SourceText};
 use frontend::loader::{Layout, Library, SOURCE_EXTENSION, STD_DIRECTORY, import_files, import_resolve};
 use harness::sim::{FileSystem, RealFileSystem, directory_files};
+
+/// What the shaders of a fuzzed or generated program compile with, R-093: the back end, where the build links it.
+#[cfg(feature = "backend")]
+pub const SHADER_COMPILER: ShaderCompiler = backend::lower::spirv_compile;
+#[cfg(not(feature = "backend"))]
+pub const SHADER_COMPILER: ShaderCompiler = frontend::database::shaders_refused;
 
 /// The checkout's `lib/` on the disk.
 fn library_root() -> PathBuf {
@@ -78,7 +84,7 @@ fn std_imported(source: &[u8]) -> Vec<&'static Path> {
     let layout =
         Layout { library: Library::of_scopes(library_root(), &[STD_DIRECTORY]), project: PathBuf::from("/project") };
     let path = layout.project.join("main.nl");
-    let mut database = Database::new(layout.clone(), 1);
+    let mut database = Database::new(layout.clone(), 1, SHADER_COMPILER);
     database.apply_edit(std::slice::from_ref(&path), vec![SourceText::read(source.to_vec())]);
     let summary = database.file_summary(database.file(&path).expect("the edit added the file"));
     let paths = summary.imports.iter().filter_map(|import| import_resolve(&layout, summary.import_path(import)).ok());

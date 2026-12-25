@@ -64,8 +64,8 @@ pub struct Outline {
     /// The operators whose heads say what a symbol folds as, whatever their owner: the first of each symbol and each one
     /// under another mark than the one before it. One without a mark says nothing more after another of its symbol.
     pub heads: Vec<u32>,
-    /// The attached declarations without a value, nor a mark that says what runs in its place, each of which may make its
-    /// owner a shape, R-223.
+    /// The attached declarations without a value, nor a mark that says what runs in its place, each of which may make
+    /// its owner a shape, R-223.
     pub required: Vec<u32>,
     /// The constants that call `precedence_groups`.
     pub groups: Vec<u32>,
@@ -234,8 +234,8 @@ fn ends_with_word(text: &[u8], word: &[u8]) -> bool {
 }
 
 /// The outline of a file, `None` for one the pass does not know, which its tree then says all about: a text that is not
-/// UTF-8, a file without a scope line, a top level item that is no `const`, a pattern over a value, a bracket too many or
-/// too few.
+/// UTF-8, a file without a scope line, a top level item that is no `const`, a pattern over a value, a bracket too many
+/// or too few.
 pub fn outline_read(source: &[u8]) -> Option<Outline> {
     if source.len() > SOURCE_LENGTH_MAX || std::str::from_utf8(source).is_err() {
         return None;
@@ -736,8 +736,8 @@ impl<'source> Pass<'source> {
         Some(kind)
     }
 
-    /// `Some` where the value from `start` to its `;` before `end` is `scope "path"`, or that with arguments, R-218, and
-    /// no more; a member of either is another name. The position is left at `end`.
+    /// `Some` where the value from `start` to its `;` before `end` is `scope "path"`, or that with arguments, R-218,
+    /// and no more; a member of either is another name. The position is left at `end`.
     fn import_check(&mut self, [start, end]: [usize; 2]) -> Option<()> {
         // The first import behind `start`; its arguments may hold others.
         let path = *self.outline.imports.iter().rev().take_while(|import| import[0] as usize > start).last()?;

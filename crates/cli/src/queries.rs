@@ -7,9 +7,9 @@
 
 use std::path::{Path, PathBuf};
 
-use backend::codegen_llvm;
+use backend::{codegen_llvm, lower};
 use frontend::database::{Database, SourceFile};
-use frontend::diagnostic::{Event, LineIndex};
+use frontend::diagnostic::{Diagnostic, Event, LineIndex};
 use frontend::loader::{self, Layout, Loaded};
 use frontend::query::{self, Answer};
 use harness::jobs::Executor;
@@ -18,10 +18,7 @@ use harness::sim::Platform;
 use serde_json::Map;
 
 use crate::commands::Invocation;
-use crate::{
-    EXIT_ENVIRONMENT, EXIT_SUCCESS, EXIT_USAGE, Output, Target, libraries_shipped, library, program_report,
-    shader_compiler,
-};
+use crate::{EXIT_ENVIRONMENT, EXIT_SUCCESS, EXIT_USAGE, Output, Target, libraries_shipped, library, program_report};
 
 /// How a query is asked and answered; `Err` names what an argument that means nothing named.
 #[derive(Clone, Copy)]
@@ -133,6 +130,8 @@ pub(crate) fn query(
         return usage(format!("`{kind}` is no query; the queries are {}", names.join(", ")));
     };
     let at = invocation.text("at");
+    // Imports of a path that names two files, asked of a whole program only.
+    let mut ambiguous = Vec::new();
     let (loaded, answer) = match (row.ask, at, arguments) {
         (Ask::Later(phase), _, _) => harness::not_supported(phase),
         (Ask::Place(ask), Some(at), []) => {
@@ -163,15 +162,14 @@ pub(crate) fn query(
                 Ok(found) => found,
                 Err(exit_code) => return exit_code,
             };
-            let mut loaded = program_load(platform, executor, project, &roots);
-            let ambiguous = loaded.imports_ambiguous(platform.files.as_ref());
+            let loaded = program_load(platform, executor, project, &roots);
+            ambiguous = loaded.imports_ambiguous(platform.files.as_ref());
             let answer = ambiguous.is_empty().then(|| ask(&loaded.database, argument));
-            loaded.import_diagnostics.extend(ambiguous);
             match answer.transpose() {
                 Ok(answer) => (loaded, answer),
                 // The missing symbol may stand in a broken file or behind an import, whose diagnostics then say so.
                 Err(message) => {
-                    let exit_code = files_report(&loaded, output);
+                    let exit_code = files_report(&loaded, &ambiguous, output);
                     if exit_code == EXIT_SUCCESS {
                         return usage(message);
                     }
@@ -184,7 +182,7 @@ pub(crate) fn query(
     };
     output.counts.name(&["errors", "answers"]);
     output.counts.database_set("cold");
-    let exit_code = files_report(&loaded, output);
+    let exit_code = files_report(&loaded, &ambiguous, output);
     let mut answers = 0;
     if let Some(answer) = answer {
         answers = answer.lines.len() as u64;
@@ -198,9 +196,8 @@ pub(crate) fn query(
 /// The program of `roots`, on a database of its own: no server publishes one before R-351's sockets.
 fn program_load(platform: &Platform, executor: &dyn Executor, project: PathBuf, roots: &[PathBuf]) -> Loaded {
     let layout = Layout { library: library(platform), project };
-    let mut loaded = loader::load_roots(platform, executor, layout, roots);
+    let mut loaded = loader::load_roots(platform, executor, layout, roots, lower::spirv_compile);
     loaded.database.libraries_install(libraries_shipped(platform, codegen_llvm::Target::host()));
-    loaded.database.shader_compiler_install(shader_compiler(None));
     loaded
 }
 
@@ -222,12 +219,14 @@ fn sources_find(platform: &Platform, output: &Output<'_>) -> Result<(PathBuf, Ve
     Ok((current, sources))
 }
 
-/// Reports each file that did not read or parse, each import in error and each of `import_diagnostics`, in path order,
-/// and returns the exit code they give.
-fn files_report(loaded: &Loaded, output: &Output<'_>) -> u8 {
+/// Reports each file that did not read or parse, each import in error and each of `ambiguous`, in path order, and
+/// returns the exit code they give.
+fn files_report(loaded: &Loaded, ambiguous: &[(SourceFile, Diagnostic)], output: &Output<'_>) -> u8 {
     let read = |file| {
         let mut diagnostics = query::unanswered(&loaded.database, file).to_vec();
         diagnostics.extend(loaded.imports_unresolved(file));
+        let of_file = ambiguous.iter().filter(|(importer, _)| *importer == file);
+        diagnostics.extend(of_file.map(|(_, diagnostic)| diagnostic.clone()));
         diagnostics.extend(query::import_errors(&loaded.database, file));
         diagnostics
     };

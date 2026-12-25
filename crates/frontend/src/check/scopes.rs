@@ -30,7 +30,7 @@ use crate::database::{
 };
 use crate::diagnostic::{Code, Diagnostic, FileId, Span};
 use crate::interpret::Cause;
-use crate::lang;
+use crate::lang::{self, Primitive};
 use crate::loader::{self, INDEX_FILE};
 use crate::syntax::{NodeIndex, NodeKind, SyntaxTree};
 
@@ -533,6 +533,32 @@ fn clause_names(db: Db<'_>, function: Declaration) -> Vec<Declaration> {
     names_within(db, function, &view, nodes).into_iter().map(|(named, _)| named).collect()
 }
 
+/// The `@shader` entries whose SPIR-V a declaration takes by what it writes, for one that has no checked body.
+pub(super) fn spirv_entries_taken(db: Db<'_>, declaration: Declaration) -> Vec<Instance> {
+    let named = spirv_entries_named(db, declaration).into_iter().map(|(entry, _)| entry);
+    let is_entry = |&entry: &Declaration| queries::declaration_signature(db, entry).shader.is_some();
+    named.filter(is_entry).map(|entry| Instance::of(db, entry)).collect()
+}
+
+/// The functions whose SPIR-V a declaration takes, `gpu.spirv(entry)`, itself among them, R-093: its check needs
+/// theirs.
+fn spirv_entries_named(db: Db<'_>, declaration: Declaration) -> Vec<Use> {
+    let Some(syntax) = queries::declaration_syntax(db, declaration) else { return Vec::new() };
+    let view = View::new(&syntax);
+    let scope = Scope::of(db, declaration);
+    let calls_spirv = |call: NodeIndex| {
+        let path = view.slot(call, 0).and_then(|callee| path_names(&view, callee));
+        let callee = path.and_then(|path| path_walk(db, scope, &path_texts(&path)).found.declaration());
+        let signature = callee.and_then(|callee| queries::declaration_signature_or_phase(db, callee).ok());
+        signature.is_some_and(|signature| signature.kind == SignatureKind::Primitive(Primitive::Spirv))
+    };
+    let nodes = (0..syntax.tree.kinds.len() as u32).map(NodeIndex);
+    let calls = nodes.filter(|&node| view.kind(node) == NodeKind::Call && calls_spirv(node));
+    let arguments = calls.filter_map(|call| view.slot(call, 1)).flat_map(|list| view.children(list));
+    let named = arguments.flat_map(|argument| declarations_found(db, &view, scope, argument));
+    named.filter(|&(named, _)| declaration_kind(db, named) == Some(DeclarationKind::Function)).collect()
+}
+
 /// Every declaration of the program that the nodes of a declaration's copy name, the last node first, each once.
 fn names_within(db: Db<'_>, declaration: Declaration, view: &View<'_>, mut open: Vec<NodeIndex>) -> Vec<Use> {
     let scope = Scope::of(db, declaration);
@@ -875,7 +901,8 @@ pub(crate) type Cycles = BTreeMap<u32, Vec<Vec<Step>>>;
 ///    signature, its body or its value did. Where the names lead back through such declarations alone, the smallest of
 ///    them by its stable key whose signature or body is cyclic reports the shortest way. Functions that call each other
 ///    need nothing of each other to be checked, so a way through functions alone is none, unless one of its uses stands
-///    in a `requires` that a call evaluates, R-084.
+///    in a `requires` that a call evaluates, R-084, or takes a shader's SPIR-V, R-093, for which every function the
+///    shader calls is checked.
 /// 2. Any other leaves it to such a cycle in `around`. Where there is none, a name on the way met no cycle, as a
 ///    function that only passes a call on, and the smallest cyclic one of `around` reports the shortest way.
 /// 3. Where no name leads back, as through an operator, it leaves the report to a cyclic one its names lead to, and
@@ -923,12 +950,26 @@ pub(crate) fn instance_cycle_diagnostic(db: Db<'_>, instance: Instance) -> Optio
         reporters.min_by_key(|&member| stable_key(db, declared(member))) == Some(0)
     };
     let is_function = |member: u32| declaration_kind(db, declared(member)) == Some(DeclarationKind::Function);
-    let functions = around.iter().copied().filter(|&member| is_function(member));
-    let named_in_clause: BTreeMap<u32, Vec<Declaration>> =
-        functions.map(|member| (member, clause_names(db, declared(member)))).collect();
-    // A constant and a type need what they name, a function only what its clause does.
+    let mut named_by_functions: BTreeMap<u32, Vec<Declaration>> = BTreeMap::new();
+    let mut compiled: Vec<u32> = Vec::new();
+    for member in around.iter().copied().filter(|&member| is_function(member)) {
+        let entries: Vec<Declaration> =
+            spirv_entries_named(db, declared(member)).into_iter().map(|(entry, _)| entry).collect();
+        compiled.extend(around.iter().copied().filter(|&other| entries.contains(&declared(other))));
+        named_by_functions.insert(member, clause_names(db, declared(member)).into_iter().chain(entries).collect());
+    }
+    // The SPIR-V of an entry needs the bodies of all that it calls.
+    let mut looked = 0;
+    while let Some(&member) = compiled.get(looked) {
+        named_by_functions.remove(&member);
+        let called = graph.needs_of(member).iter().copied().filter(|&need| is_function(need) && around.contains(&need));
+        let new: Vec<u32> = called.filter(|need| !compiled.contains(need)).collect();
+        compiled.extend(new);
+        looked += 1;
+    }
+    // A constant and a type need what they name, a function only what its clause does and the shaders it takes.
     let is_needing =
-        |member: u32, need: u32| named_in_clause.get(&member).is_none_or(|names| names.contains(&declared(need)));
+        |member: u32, need: u32| named_by_functions.get(&member).is_none_or(|names| names.contains(&declared(need)));
     let cycle_through = |members: &[u32]| {
         let way = graph.way_back_through(0, members, is_needing)?;
         let mut steps: Vec<Step> = way.into_iter().map(|(member, place)| (declared(member), place)).collect();
@@ -955,7 +996,15 @@ pub(crate) fn instance_cycle_diagnostic(db: Db<'_>, instance: Instance) -> Optio
     if leads_to_another {
         return None;
     }
-    let message = format!("{} needs itself to be computed", step_text(db, declaration));
+    let name = step_text(db, declaration);
+    let own_spirv = spirv_entries_named(db, declaration).into_iter().find(|&(entry, _)| entry == declaration);
+    if let Some((_, span)) = own_spirv {
+        let need = format!("{name} needs {name}");
+        let message = format!("{name} needs itself to be computed: {need}");
+        let span = Span { file: FileId(0), ..span };
+        return Some(Diagnostic::error(Code::NeedsItself, message).with_primary(span, format!("{need} here")));
+    }
+    let message = format!("{name} needs itself to be computed");
     let (span, label) = match is_tag(db, declaration) {
         true => (tag_span(db, declaration)?, "its value needs itself"),
         false => (declaration_name_span(db, declaration)?, "its type or its body needs its own value"),

@@ -18,6 +18,7 @@ use backend::codegen_spirv::{Form, shaders_generate};
 use backend::ir::opcode::Opcode;
 use backend::ir::{Class, FunctionBuilder, Module, SymbolKind, Symbols, Type};
 use backend::link::{CONTROL_MAIN, LINKER, Libraries, LinkError, executable_link};
+use backend::lower::spirv_compile;
 use editor::{
     MAIN_PATH, MAIN_URI, PAST_DECLARATION_SYNTAX, body_edit_executions, check_run, executions_added, lsp_session,
     platform_with, span_count,
@@ -484,7 +485,7 @@ fn load_outcome(platform: &Platform, schedule: Seed) -> Result<Vec<String>, Stri
         session_begin(SessionOptions { clock: platform.clock.clone(), fault_probe: None, log_level: Level::Error });
     let executor = SimulatedExecutor::with_clock(schedule, platform.clock.clone());
     let loaded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        loader::load(platform, &executor, layout, Path::new(ROOT_PATH))
+        loader::load(platform, &executor, layout, Path::new(ROOT_PATH), spirv_compile)
     }));
     session.end();
     let loaded = loaded.map_err(|_| format!("the load crashed under schedule {schedule:?}"))?;
@@ -712,7 +713,7 @@ fn check_outcome(platform: &Platform, schedule: Seed) -> Result<Vec<String>, Str
         session_begin(SessionOptions { clock: platform.clock.clone(), fault_probe: None, log_level: Level::Error });
     let executor = SimulatedExecutor::with_clock(schedule, platform.clock.clone());
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let loaded = loader::load(platform, &executor, layout, Path::new(ROOT_PATH));
+        let loaded = loader::load(platform, &executor, layout, Path::new(ROOT_PATH), spirv_compile);
         let database = &loaded.database;
         let mut lines = Vec::new();
         for loaded_file in &loaded.files {
@@ -823,7 +824,7 @@ fn expand_outcome(platform: &Platform, schedule: Seed) -> Vec<String> {
     let session =
         session_begin(SessionOptions { clock: platform.clock.clone(), fault_probe: None, log_level: Level::Error });
     let executor = SimulatedExecutor::with_clock(schedule, platform.clock.clone());
-    let loaded = loader::load(platform, &executor, layout, Path::new(ROOT_PATH));
+    let loaded = loader::load(platform, &executor, layout, Path::new(ROOT_PATH), spirv_compile);
     let database = &loaded.database;
     let declarations: Vec<_> = EXPAND_SOURCES
         .iter()
@@ -893,7 +894,7 @@ fn fold_outcome(platform: &Platform, schedule: Seed) -> Result<Vec<String>, Stri
         Layout { library: Library::of_scopes(LIBRARY_PATH, &["engine", "std"]), project: PathBuf::from("/project") };
     let executor = SimulatedExecutor::new(schedule);
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let loaded = loader::load(platform, &executor, layout, Path::new(ROOT_PATH));
+        let loaded = loader::load(platform, &executor, layout, Path::new(ROOT_PATH), spirv_compile);
         let database = &loaded.database;
         let mut lines = Vec::new();
         for loaded_file in &loaded.files {
@@ -954,7 +955,7 @@ fn names_outcome(platform: &Platform, schedule: Seed) -> Result<(Vec<String>, Ve
         session_begin(SessionOptions { clock: platform.clock.clone(), fault_probe: None, log_level: Level::Error });
     let executor = SimulatedExecutor::new(schedule);
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let loaded = loader::load(platform, &executor, layout, Path::new(ROOT_PATH));
+        let loaded = loader::load(platform, &executor, layout, Path::new(ROOT_PATH), spirv_compile);
         // Every declaration asked from the executor's jobs first, in the schedule's order, over one shared database.
         let jobs: Vec<_> = loaded
             .database
@@ -1149,7 +1150,7 @@ fn interpret_outcome(platform: &Platform, schedule: Seed) -> Result<Vec<Option<N
         Layout { library: Library::of_scopes(LIBRARY_PATH, &["engine", "std"]), project: PathBuf::from("/project") };
     let executor = SimulatedExecutor::new(schedule);
     let loaded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        loader::load(platform, &executor, layout, Path::new(ROOT_PATH))
+        loader::load(platform, &executor, layout, Path::new(ROOT_PATH), spirv_compile)
     }))
     .map_err(|_| format!("the load crashed under schedule {schedule:?}"))?;
     // A salsa handle moves to its job behind a lock, as it is `Send` and not `Sync`.

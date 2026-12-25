@@ -15,6 +15,7 @@ mod session;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use backend::lower::spirv_compile;
 use frontend::database::{Database, FunctionCode, SourceText};
 use frontend::loader::{self, Layout, Library, Loaded};
 use harness::jobs::SimulatedExecutor;
@@ -186,7 +187,8 @@ fn files_load(files: &[(&str, &str)]) -> Loaded {
     }
     let layout =
         Layout { library: Library::of_scopes("/toolchain", &["engine", "std"]), project: PathBuf::from("/project") };
-    let mut loaded = loader::load(&platform, &SimulatedExecutor::new(Seed(0)), layout, Path::new(MAIN_PATH));
+    let mut loaded =
+        loader::load(&platform, &SimulatedExecutor::new(Seed(0)), layout, Path::new(MAIN_PATH), spirv_compile);
     assert_eq!(loaded.files.len(), files.len(), "every file loads");
     loaded.database.precedence_hold();
     loaded
@@ -503,7 +505,7 @@ pub const Metre.(_): fn(count: u32) -> Metre;
 fn conversion_database(shapes: &str, lone: &str) -> Database {
     let layout =
         Layout { library: Library::of_scopes("/toolchain", &["engine", "std"]), project: PathBuf::from("/project") };
-    let mut database = Database::new(layout, 1);
+    let mut database = Database::new(layout, 1, spirv_compile);
     let files = [(MAIN_PATH, CONVERSION_MAIN), (SHAPES_PATH, shapes), (LONE_PATH, lone)];
     let paths = files.map(|(path, _)| PathBuf::from(path));
     let texts = files.map(|(_, text)| SourceText::read(text.as_bytes().to_vec()));
@@ -583,7 +585,7 @@ fn a_file_that_leaves_and_comes_back_checks_only_what_names_its_items_and_operat
     let layout =
         Layout { library: Library::of_scopes("/toolchain", &["engine", "std"]), project: PathBuf::from("/project") };
     let executor = SimulatedExecutor::new(Seed(0));
-    let mut loaded = loader::load(&platform, &executor, layout, Path::new(MAIN_PATH));
+    let mut loaded = loader::load(&platform, &executor, layout, Path::new(MAIN_PATH), spirv_compile);
     let main_check = |loaded: &Loaded| {
         let main = loaded.database.file(Path::new(MAIN_PATH)).expect("main.nl is loaded");
         assert_eq!(loaded.file_check(main).0, [], "main.nl is clean");
@@ -617,7 +619,7 @@ fn a_syntax_error_in_one_signature_expands_no_other_declaration() {
     };
     let layout =
         Layout { library: Library::of_scopes("/toolchain", &["engine", "std"]), project: PathBuf::from("/project") };
-    let mut database = Database::new(layout, 1);
+    let mut database = Database::new(layout, 1, spirv_compile);
     let files = [
         (MAIN_PATH, source("count: u32")),
         (CORE_PATH, include_str!("../lib/std/core.nl").to_owned()),
@@ -706,7 +708,7 @@ fn a_directory_s_edit_executes_what_names_that_directory_alone() {
     let layout =
         Layout { library: Library::of_scopes("/toolchain", &["engine", "std"]), project: PathBuf::from("/project") };
     let executor = SimulatedExecutor::new(Seed(0));
-    let mut loaded = loader::load(&platform, &executor, layout, Path::new(MAIN_PATH));
+    let mut loaded = loader::load(&platform, &executor, layout, Path::new(MAIN_PATH), spirv_compile);
     let check = |loaded: &Loaded| {
         let files = loaded.database.files();
         files.iter().flat_map(|&file| loaded.file_check(file).0).map(|error| error.message).collect::<Vec<_>>()
@@ -769,7 +771,8 @@ fn tag_executions(from: &str, to: &str) -> [usize; 4] {
     let platform = platform_with(Seed(0), &[(MAIN_PATH, TAGGED)]);
     let layout =
         Layout { library: Library::of_scopes(LIBRARY_PATH, &["engine", "std"]), project: PathBuf::from("/project") };
-    let mut loaded = loader::load(&platform, &SimulatedExecutor::new(Seed(0)), layout, Path::new(MAIN_PATH));
+    let mut loaded =
+        loader::load(&platform, &SimulatedExecutor::new(Seed(0)), layout, Path::new(MAIN_PATH), spirv_compile);
     let main = loaded.files[0].file;
     let ask = |database: &Database| {
         for declaration in database.declarations(main) {

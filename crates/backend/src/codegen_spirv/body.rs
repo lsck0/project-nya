@@ -12,8 +12,8 @@ use rspirv::spirv::{
 use super::regions::{NODE_NONE, RegionKind, Target, Tree};
 use super::words::{Shape, Words, id, literal};
 use super::{
-    Binding, Builtin, Form, Mark, Shader, ShaderError, ShaderSite, Slots, Stage, TRAP_BUFFER_WORDS, TexelFormat,
-    Texture, WRITTEN_BUFFERS_MAX, entry_function,
+    Binding, Builtin, Form, Mark, Shader, ShaderError, ShaderSite, Slots, Stage, StructName, TRAP_BUFFER_WORDS,
+    TexelFormat, Texture, WRITTEN_BUFFERS_MAX, entry_function,
 };
 use crate::ir::opcode::{Opcode, TrapKind};
 use crate::ir::{Block, CLEANUP_NONE, Class, Edge, Instruction, IrFunction, SymbolIndex, Type, Value};
@@ -127,6 +127,26 @@ struct StageVariable {
 }
 
 const _: () = assert!(size_of::<StageVariable>() == 8);
+
+/// A scalar or vector of a stage's input or output, before its variable stands.
+struct StagePart {
+    shape: u32,
+    mark: Mark,
+    /// How an error names it.
+    path: String,
+    variable_name: String,
+}
+
+const _: () = assert!(size_of::<StagePart>() == 64);
+
+/// A field that holds bytes, by the name the program gives it, `None` for one of a type it does not name.
+struct NamedMember {
+    name: Option<String>,
+    value_type: Type,
+    offset: u64,
+}
+
+const _: () = assert!(size_of::<NamedMember>() == 40);
 
 /// The function being written.
 struct Body<'shader> {
@@ -259,6 +279,7 @@ impl<'shader> Emitter<'shader> {
             } else {
                 self.path.iter().map(|(function, _)| name(*function)).collect()
             },
+            function: self.path.last().map_or(self.shader.entry, |(function, _)| *function),
             instruction,
             offset: last.and_then(|(function, at)| function.site(at)).map(|site| site.offset),
             rule,
@@ -504,8 +525,8 @@ impl<'shader> Emitter<'shader> {
         let index = self.resources.len() as u32;
         let (variable, sampler, kind, place) = match binding {
             Binding::Uniform { value, .. } => {
+                self.uniform_check(*value, name)?;
                 let shape = self.shape_here(*value)?;
-                self.uniform_check(shape, name)?;
                 let block = self.words.block_type(shape, false, Decoration::Block, false)?;
                 let variable = self.resource_variable(StorageClass::Uniform, block, name, at);
                 let zero = self.words.unsigned(0);
@@ -555,32 +576,66 @@ impl<'shader> Emitter<'shader> {
         Ok(place)
     }
 
-    /// Vulkan 1.0 lays a uniform out by std140, whose arrays step by 16 bytes and whose structs are aligned to 16.
-    fn uniform_check(&self, shape: u32, name: &str) -> Rule<()> {
-        match &self.words.shapes[shape as usize] {
-            Shape::Lanes(..) => Ok(()),
-            Shape::Array { element, stride, .. } => {
-                if stride % 16 != 0 {
-                    return Err(format!(
-                        "`{name}` holds an array or matrix whose elements stand {stride} bytes apart, and a uniform's \
-                         stand a multiple of 16 apart: make them `f32x4[n]`, `u32x4[n]` or `s32x4[n]`"
-                    ));
-                }
-                self.uniform_check(*element, name)
+    /// Holds what stands at `path`, a uniform or a field of one, to the rules of its memory. Vulkan 1.0 lays a uniform
+    /// out by std140, whose arrays step by 16 bytes and whose structs are aligned to 16.
+    fn uniform_check(&mut self, value_type: Type, path: &str) -> Rule<()> {
+        let shape = self.shape_here(value_type)?;
+        let (class, stride) = match self.words.shapes[shape as usize] {
+            Shape::Lanes(class, _) => (Some(class), None),
+            Shape::Array { stride, .. } => (None, Some(stride)),
+            Shape::Struct { .. } => (None, None),
+        };
+        if let Some(class) = class {
+            if class.is_boolean() || class.bits() < 32 {
+                return Err(format!(
+                    "`{path}` is a `{}`, and a buffer holds none: read a `u32`, whose bytes `gpu.ubyte4_norm_unpack` \
+                     gives",
+                    class.name()
+                ));
             }
-            Shape::Struct { fields, .. } => {
-                for (offset, field) in fields {
-                    if !matches!(self.words.shapes[*field as usize], Shape::Lanes(..)) && offset % 16 != 0 {
-                        return Err(format!(
-                            "`{name}` holds an aggregate at byte {offset}, and a uniform's stand at a multiple of 16: \
-                             mark its struct `@gpu.layout(.std140)`"
-                        ));
-                    }
-                    self.uniform_check(*field, name)?;
-                }
-                Ok(())
+            return Ok(());
+        }
+        if let Some(stride) = stride.filter(|stride| stride % 16 != 0) {
+            return Err(format!(
+                "`{path}` holds an array or matrix whose elements stand {stride} bytes apart, and a uniform's stand a \
+                 multiple of 16 apart: make them `f32x4[n]`, `u32x4[n]` or `s32x4[n]`"
+            ));
+        }
+        for member in self.members_named(value_type)? {
+            // An element has its array's name, and so have the items of a `T[n]`, whose field no program writes.
+            let member_shape = self.shape_here(member.value_type)?;
+            let is_items = matches!(self.words.shapes[member_shape as usize], Shape::Array { .. });
+            let member_path = match member.name {
+                Some(name) if stride.is_none() && !is_items => format!("{path}.{name}"),
+                _ => path.to_owned(),
+            };
+            let offset = member.offset;
+            if stride.is_none() && member.value_type.as_lanes().is_none() && offset % 16 != 0 {
+                return Err(format!(
+                    "`{member_path}` stands at byte {offset}, and a uniform's struct or array at a multiple of 16: mark \
+                     its struct `@gpu.layout(.std140)`"
+                ));
+            }
+            self.uniform_check(member.value_type, &member_path)?;
+        }
+        Ok(())
+    }
+
+    /// The fields of an aggregate of the function being written that hold bytes, in order, as the program names them.
+    fn members_named(&self, value_type: Type) -> Rule<Vec<NamedMember>> {
+        let function = self.body.function;
+        let layout = function.layout(value_type).ok_or("a type names no layout of its function")?;
+        let is_named = |name: &&StructName| name.function == self.body.index && name.value_type == value_type;
+        let names = self.shader.names.iter().find(is_named).map_or(&[][..], |name| name.fields.as_slice());
+        let mut members = Vec::with_capacity(layout.field_count as usize);
+        for index in 0..layout.field_count {
+            let field = function.field(layout, index).ok_or("a layout's field lies outside `extra`")?;
+            if !field.field_type.is_void() {
+                let name = names.get(index as usize).cloned();
+                members.push(NamedMember { name, value_type: field.field_type, offset: field.offset });
             }
         }
+        Ok(members)
     }
 
     fn builtin_variable(&mut self, storage: StorageClass, builtin: BuiltIn, type_id: u32, name: &str) -> u32 {
@@ -603,38 +658,52 @@ impl<'shader> Emitter<'shader> {
     /// The variables of a stage's input or output, one for each scalar or vector of the shape in order.
     fn stage_variables(
         &mut self,
-        shape: u32,
+        value_type: Type,
         marks: &[Mark],
         name: &str,
         storage: StorageClass,
     ) -> Rule<Vec<StageVariable>> {
-        let mut parts: Vec<(u32, Mark, String)> = Vec::new();
+        let is_output = storage == StorageClass::Output;
         let mark = |index: usize| marks.get(index).copied().unwrap_or(Mark::Location);
+        let mut parts: Vec<StagePart> = Vec::new();
+        let shape = self.shape_here(value_type)?;
         match self.words.shapes[shape as usize].clone() {
             Shape::Struct { fields, .. } => {
-                let names = self.words.names.get(&shape).map(|(_, fields)| fields.clone()).unwrap_or_default();
-                for (index, (_, field)) in fields.iter().enumerate() {
-                    let field_name = names.get(index).map_or_else(|| index.to_string(), Clone::clone);
-                    parts.push((*field, mark(index), format!("{name}_{field_name}")));
+                let members = self.members_named(value_type)?;
+                for (index, ((_, field), member)) in fields.iter().zip(members).enumerate() {
+                    let field_name = member.name.unwrap_or_else(|| index.to_string());
+                    parts.push(StagePart {
+                        shape: *field,
+                        mark: mark(index),
+                        path: match is_output {
+                            true => format!("`{field_name}` of the result"),
+                            false => format!("`{name}.{field_name}`"),
+                        },
+                        variable_name: format!("{name}_{field_name}"),
+                    });
                 }
             }
-            _ => parts.push((shape, mark(0), name.to_owned())),
+            _ => parts.push(StagePart {
+                shape,
+                mark: mark(0),
+                path: if is_output { "the result".to_owned() } else { format!("`{name}`") },
+                variable_name: name.to_owned(),
+            }),
         }
         let stage = self.shader.stage;
-        let is_output = storage == StorageClass::Output;
         let mut location = 0;
         let mut variables = Vec::new();
-        for (part, mark, name) in parts {
-            let Shape::Lanes(class, lanes) = self.words.shapes[part as usize] else {
-                return Err(format!("`{name}` holds an aggregate, and a stage gives and takes scalars and vectors"));
+        for StagePart { shape, mark, path, variable_name: name } in parts {
+            let Shape::Lanes(class, lanes) = self.words.shapes[shape as usize] else {
+                return Err(format!("{path} holds an aggregate, and a stage gives and takes scalars and vectors"));
             };
             if class.is_boolean() || class.bits() == 64 {
-                return Err(format!("`{name}` is of `{}`, which no stage gives or takes", class.name()));
+                return Err(format!("{path} is of `{}`, which no stage gives or takes", class.name()));
             }
             let type_id = self.words.lanes_type(class, lanes)?;
             let is_position = mark == Mark::Position;
             if is_position && (class, lanes) != (Class::F32, 4) {
-                return Err(format!("`{name}` is a position and no `f32x4`"));
+                return Err(format!("{path} is a position and no `f32x4`"));
             }
             let variable = match (mark, stage, is_output) {
                 (Mark::Position, Stage::Vertex, true) => {
@@ -662,7 +731,7 @@ impl<'shader> Emitter<'shader> {
                     self.interface.push(variable);
                     variable
                 }
-                _ => return Err(format!("`{name}` has no place in this stage")),
+                _ => return Err(format!("{path} has no place in this stage")),
             };
             variables.push(StageVariable { variable, type_id });
         }
@@ -685,8 +754,7 @@ impl<'shader> Emitter<'shader> {
             if shader.stage == Stage::Compute {
                 return Err("a compute entry gives no result".to_owned());
             }
-            let shape = self.shape_here(function.result)?;
-            self.outputs = self.stage_variables(shape, &shader.result, "out", StorageClass::Output)?;
+            self.outputs = self.stage_variables(function.result, &shader.result, "out", StorageClass::Output)?;
         }
         let start = self.words.id_new();
         self.label_begin(start);
@@ -696,7 +764,7 @@ impl<'shader> Emitter<'shader> {
             match &parameter.binding {
                 Binding::Input(marks) => {
                     let shape = self.shape_here(value_type)?;
-                    let inputs = self.stage_variables(shape, marks, &parameter.name, StorageClass::Input)?;
+                    let inputs = self.stage_variables(value_type, marks, &parameter.name, StorageClass::Input)?;
                     let mut parts = Vec::with_capacity(inputs.len());
                     for StageVariable { variable, type_id } in inputs {
                         parts.push(self.op_ids(Op::Load, type_id, &[variable]));

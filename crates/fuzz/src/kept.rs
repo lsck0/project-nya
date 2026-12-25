@@ -24,7 +24,7 @@ use harness::sim::{
     Environment, FUZZ_INPUTS_VARIABLE, Faults, FileSystem, Platform, RealEnvironment, RealFileSystem, Seed,
 };
 
-use crate::checkout::{std_sources, std_write};
+use crate::checkout::{SHADER_COMPILER, std_sources, std_write};
 use crate::targets::{
     CHECK_LIBRARY_PATH, CHECK_PARTS, CHECK_PATH, CHECK_STD_PATH, not_supported_unwinds, supported_run,
 };
@@ -48,7 +48,8 @@ pub fn target_start(target: &'static str, run: impl Fn(&[u8])) {
 }
 
 /// Runs a target over a program that imports every file of `std/` and calls a generic function. The kept program then
-/// holds what else the first input to reach `std/` would pay for: the outlines and the declarations every program reads.
+/// holds what else the first input to reach `std/` would pay for: the outlines and the declarations every program
+/// reads.
 pub fn std_run(run: impl Fn(&[u8])) {
     let imports = std_sources().enumerate().map(|(index, (path, _))| {
         format!("const file_{index} := scope \"std/{}\";\n", path.with_extension("").display())
@@ -120,7 +121,7 @@ impl Program {
             library: Library::of_scopes(CHECK_LIBRARY_PATH, &["engine", "std"]),
             project: PathBuf::from("/project"),
         };
-        let loaded = Loaded::new(layout, 1, &[PathBuf::from(CHECK_PATH)]);
+        let loaded = Loaded::new(layout, 1, &[PathBuf::from(CHECK_PATH)], SHADER_COMPILER);
         Self { target, platform, loaded, directory: None, input_count: 0 }
     }
 

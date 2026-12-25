@@ -4372,7 +4372,7 @@ fn database_with(source: &[u8]) -> Database {
     texts.push(SourceText::read(source.to_vec()));
     let layout =
         Layout { library: Library::of_scopes("/toolchain", &["engine", "std"]), project: PathBuf::from("/project") };
-    let mut database = Database::new(layout, 1);
+    let mut database = Database::new(layout, 1, backend::lower::spirv_compile);
     database.code_hasher_install(function_hash);
     database.apply_edit(&paths, texts);
     database

@@ -17,8 +17,11 @@
 //! Its SPIR-V, `shader_code_build`, which `spirv_check` makes the value of `gpu.spirv`:
 //!
 //! 1. `shader_input_build` gives what the back end lowers, the entry and all it reaches.
-//! 2. `ShaderPlaces::of` finds where those functions stand in their files, for a build whose shaders name their lines.
-//! 3. The `ShaderCompiler` that the driver installed gives the bytes, or the rule that the shader breaks.
+//! 2. The `ShaderCompiler` of the database gives the bytes, or the rule that the shader breaks.
+//! 3. `refusal_diagnostic` writes that rule's error at the entry, to which `spirv_check` adds its call. Each body that
+//!    calls holds the error, and `Database::file_check_by` reports it once, R-142.
+//!
+//! `ShaderPlaces::of` finds where a shader's functions stand in their files, for a module that names its lines.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -768,26 +771,42 @@ impl<'graph> EntryCallGraph<'graph> {
     /// The error of a rule broken in the function at `index`: at the entry's name, the calls secondary, the call path
     /// a note, R-091.
     fn violation_diagnostic(&self, index: usize, violation: &Violation) -> Diagnostic {
-        let mut function = &self.functions[index];
-        let mut path = vec![violation.construct.as_str(), self.function_name(function)];
-        let mut calls: Vec<Span> = Vec::new();
-        while let Some(call) = function.called_at {
-            function = &self.functions[call.caller];
-            path.push(self.function_name(function));
-            let copy = queries::declaration_file_id(function.instance.declaration(self.db));
-            calls.push(Span::new(copy, call.offset, call.offset + 1));
-        }
-        path.reverse();
         let entry_name = declaration_name(self.db, self.entry);
         let message = format!("the shader `{entry_name}` reaches {}, which no shader may use", violation.rule);
+        let mut path = self.path_to(index);
+        path.push(&violation.construct);
+        self.diagnostic_at_entry(index, message).with_note(path.join(" -> "))
+    }
+
+    /// An error at the entry's name with each call on the way to the function at `index` beside it.
+    fn diagnostic_at_entry(&self, index: usize, message: String) -> Diagnostic {
         let mut diagnostic = Diagnostic::error(Code::ShaderInvalid, message);
         if let Some(span) = declaration_name_span(self.db, self.entry) {
             diagnostic = diagnostic.with_primary(span, "this entry");
         }
+        let mut calls: Vec<Span> = Vec::new();
+        let mut function = &self.functions[index];
+        while let Some(call) = function.called_at {
+            function = &self.functions[call.caller];
+            let copy = queries::declaration_file_id(function.instance.declaration(self.db));
+            calls.push(Span::new(copy, call.offset, call.offset + 1));
+        }
         for call in calls.into_iter().rev() {
             diagnostic = diagnostic.with_secondary(call, "called here");
         }
-        diagnostic.with_note(path.join(" -> "))
+        diagnostic
+    }
+
+    /// The names of the functions from the entry to the one at `index`.
+    fn path_to(&self, index: usize) -> Vec<&str> {
+        let mut function = &self.functions[index];
+        let mut path = vec![self.function_name(function)];
+        while let Some(call) = function.called_at {
+            function = &self.functions[call.caller];
+            path.push(self.function_name(function));
+        }
+        path.reverse();
+        path
     }
 
     fn function_name(&self, function: &ReachedFunction) -> &'graph str {
@@ -960,14 +979,18 @@ const _: () = assert!(size_of::<FunctionPlace>() == 40);
 
 impl ShaderPlaces {
     pub(crate) fn of(db: Db<'_>, input: &ShaderInput) -> Self {
-        let mut lines_known: Vec<(SourceFile, Arc<LineIndex>)> = Vec::new();
+        struct FileLines {
+            file: SourceFile,
+            lines: Arc<LineIndex>,
+        }
+        let mut files_read: Vec<FileLines> = Vec::new();
         let functions = input.functions.iter().map(|function| {
             let declaration = function.instance.declaration(db);
             let file = declaration.file(db);
-            let known = lines_known.iter().find(|(known, _)| *known == file).map(|(_, lines)| Arc::clone(lines));
+            let known = files_read.iter().find(|read| read.file == file).map(|read| Arc::clone(&read.lines));
             let lines = known.unwrap_or_else(|| {
                 let lines = Arc::new(LineIndex::new(file.text(db).bytes()));
-                lines_known.push((file, Arc::clone(&lines)));
+                files_read.push(FileLines { file, lines: Arc::clone(&lines) });
                 lines
             });
             let start = queries::declaration_start(db, declaration).expect("a checked function stands in its file");
@@ -996,18 +1019,19 @@ fn path_from_project(db: Db<'_>, file: SourceFile) -> String {
 /// A rule the back end holds an entry to and that it breaks.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct ShaderRefusal {
-    /// The functions from the entry to the one that breaks the rule.
-    pub path: Vec<String>,
+    /// The function that breaks the rule, by its index in `ShaderInput::functions`.
+    pub function: u32,
     pub rule: String,
 }
 
-const _: () = assert!(size_of::<ShaderRefusal>() == 48);
+const _: () = assert!(size_of::<ShaderRefusal>() == 32);
 
 /// What compiling an entry gave.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) enum ShaderCode {
     Spirv(Arc<[u8]>),
-    Refused(Arc<ShaderRefusal>),
+    /// The rule of the back end that the entry breaks, as the error at its name.
+    Refused(Arc<Diagnostic>),
     /// The entry or what it calls has errors, reported where they stand.
     Broken,
 }
@@ -1017,36 +1041,45 @@ const _: () = assert!(size_of::<ShaderCode>() == 24);
 /// `shader_code`'s body: the entry through the back end.
 pub(crate) fn shader_code_build(db: Db<'_>, compiler: ShaderCompiler, entry: Declaration) -> ShaderCode {
     let Some(input) = shader_input_build(db, entry) else { return ShaderCode::Broken };
-    let places = compiler.has_lines.then(|| ShaderPlaces::of(db, &input));
-    match (compiler.compile)(input, places.as_ref()) {
+    let functions: Vec<Instance> = input.functions.iter().map(|function| function.instance).collect();
+    match compiler(input) {
         Ok(bytes) => ShaderCode::Spirv(bytes.into()),
-        Err(refusal) => ShaderCode::Refused(Arc::new(refusal)),
+        Err(refusal) => {
+            let breaking = functions[refusal.function as usize];
+            ShaderCode::Refused(Arc::new(refusal_diagnostic(db, entry, breaking, &refusal.rule)))
+        }
     }
+}
+
+/// The error of a rule of the back end that a function the entry reaches breaks, at the entry's name, R-091.
+fn refusal_diagnostic(db: Db<'_>, entry: Declaration, breaking: Instance, rule: &str) -> Diagnostic {
+    let graph = EntryCallGraph::collect(db, entry);
+    let index = graph.functions.iter().position(|reached| reached.instance == breaking).unwrap_or(0);
+    let message = format!("the shader `{}` does not compile: {rule}", declaration_name(db, entry));
+    let diagnostic = graph.diagnostic_at_entry(index, message);
+    if index == 0 { diagnostic } else { diagnostic.with_note(graph.path_to(index).join(" -> ")) }
 }
 
 impl BodyChecker<'_> {
     /// `gpu.spirv(entry)`, R-093: the entry's SPIR-V as a compile time `Slice(*u8)`.
     pub(super) fn spirv_check(&mut self, argument: NodeIndex) -> u32 {
         let Some(entry) = self.shader_entry_named(argument) else { return self.error_expression() };
-        let refusal = match queries::shader_code(self.db, entry) {
+        let instance = Instance::of(self.db, entry);
+        if !self.body.shader_entries.contains(&instance) {
+            self.body.shader_entries.push(instance);
+        }
+        match queries::shader_code(self.db, entry) {
             ShaderCode::Spirv(bytes) => {
                 let name = declaration_name(self.db, entry);
-                return self.constant_bytes_push(&bytes, name, argument);
+                self.constant_bytes_push(&bytes, name, argument)
             }
-            ShaderCode::Refused(refusal) => refusal,
-            ShaderCode::Broken => return self.error_expression(),
-        };
-        let message = format!("the shader `{}` does not compile: {}", refusal.path[0], refusal.rule);
-        let mut error =
-            Diagnostic::error(Code::ShaderInvalid, message).with_primary(self.view.span(argument), "compiled here");
-        if let Some(span) = declaration_name_span(self.db, entry) {
-            error = error.with_secondary(span, "this entry");
+            ShaderCode::Refused(error) => {
+                let call = self.view.span(argument);
+                self.body.diagnostics.push(Diagnostic::clone(&error).with_secondary(call, "its SPIR-V is taken here"));
+                self.error_expression()
+            }
+            ShaderCode::Broken => self.error_expression(),
         }
-        if refusal.path.len() > 1 {
-            error = error.with_note(refusal.path.join(" -> "));
-        }
-        self.body.diagnostics.push(error);
-        self.error_expression()
     }
 
     /// The `@shader` entry an argument names, `None` once a mistake is reported.

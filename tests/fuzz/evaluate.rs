@@ -13,6 +13,7 @@ fn run(body: &str) -> Run {
     let mut database = Database::new(
         Layout { library: Library::of_scopes("/", &["engine", "std"]), project: PathBuf::from("/project") },
         1,
+        backend::lower::spirv_compile,
     );
     let source = format!("scope main;\n\nconst main := fn() {{ {body} }};\n");
     let edit = database.apply_edit(&[PathBuf::from("/project/main.nl")], vec![SourceText::read(source.into_bytes())]);

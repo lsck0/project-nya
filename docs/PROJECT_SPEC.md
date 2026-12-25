@@ -9794,20 +9794,27 @@ Requirement ids point to where the rule lives now.
   a mistake in the precedence table and a language item outside `std/core` are reported where the program reads them, as
   any other mistake in `std/` is, which reverses the clause of the entry of 2026-12-23 that has every program report its
   imports, its groups' constants and its operators. A failed import of a file read by its outline hides no error of a
-  chain, since nothing else would say so. `every_file_of_std_checks_clean_whole_or_is_named_in_the_to_do_list` holds
-  what no program names. Left for a change of its own: a file loaded only once a name of it is reached, which the entry
-  of 2026-12-25 on what a program loads decides. Until then each file costs its first line, since a directory's scope is
+  chain, since nothing else would say so. No mistake of the program's own files is lost to what `std/` holds: every
+  import of a path that names nothing is kept, and the path is reported once, at the first import that the program
+  reads, its own files before `std/`; the table joins the files read by their outline before the program's own, so of
+  two declarations that do not agree the program's is the one in error; and a chain that does not fold for a mistake in
+  `std/` has that mistake reported. `every_file_of_std_checks_clean_whole_or_is_named_in_the_to_do_list` holds what no
+  program names. Left for a change of its own: a file loaded only once a name of it is reached, which the entry of
+  2026-12-25 on what a program loads decides. Until then each file costs its first line, since a directory's scope is
   made of its files' stated names, R-021, and the bytes of its outline. COMPILER_SPEC, Salsa.
 - 2026-12-24, how `gpu.spirv` gives its bytes, decided by the agent under the principles of R-093, R-017 and R-140. The
-  check of the body that calls it asks `shader_code(entry)`, which runs the back end's `spirv_compile`, installed by the
-  driver as `FunctionHash` is, so an edit of the entry or of what it calls changes the constant through the queries. The
-  bytes start at a multiple of four, since Vulkan reads them as words. In every mode but `release` the module names its
-  files by their paths from the project, or from `lib/` for the toolchain's, not as the command line wrote them: the
-  constant is then the same wherever the build ran. `nya check` and `nya lsp` compile as `debug` does. A rule that the
-  back end alone holds is one error at the call, the entry a secondary span and the calls to the function that breaks it
-  a note. An entry that needs its own module has none, R-198. The bytes of `file.embed` and `gpu.spirv` are a row of
-  their own, `Expression::Bytes`, lowered to a block of data in a constant and in a function alike, since a string
-  literal's text is UTF-8, R-106. Rejected: the bytes made by the lowering, since a constant's count may be a type's.
+  check of the body that calls it asks `shader_code(entry)`, which runs the back end's `spirv_compile`, an argument of
+  the database's constructor, so that no driver forgets it, and an edit of the entry or of what it calls changes the
+  constant through the queries. The bytes start at a multiple of four, since Vulkan reads them as words. They are the
+  same in every mode and wherever the build ran, and name no line of the source: a line is an absolute place, which
+  R-381 keeps out of a query's answer; `docs/TODO.md`, Open work, says how each function will name its own. A rule that
+  the back end alone holds is one error at the entry's name, R-091, which names the parameter and the field, the call a
+  secondary span and the calls to the function that breaks it a note; however many bodies take the entry's SPIR-V, the
+  first file with one reports it, R-142. The entry and what it calls are functions the program reaches, so a mistake in
+  one of `std/` is reported there. An entry that needs its own module has none, and entries that need each other's name
+  each step, R-198. The bytes of `file.embed` and `gpu.spirv` are a row of their own, `Expression::Bytes`, lowered to a
+  block of data in a constant and in a function alike, since a string literal's text is UTF-8, R-106. Rejected: the
+  bytes made by the lowering, since a constant's count may be a type's.
 - 2026-12-25, the compiler's memory and threads, twelve answers for the refactor of R-378, decided by the designer over
   the design the agent wrote and the eleven recommendations in it: "Yes, I approve all of that. No, go land the branches
   and start with that." COMPILER_SPEC holds the design: The memory system, What the queries keep, Parallelism, One

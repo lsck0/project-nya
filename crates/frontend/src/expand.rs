@@ -3853,7 +3853,7 @@ mod tests {
     use harness::crash::NotSupported;
 
     use super::*;
-    use crate::database::{Database, SourceText};
+    use crate::database::{Database, SourceText, shaders_refused};
     use crate::loader::{Layout, Library};
     use crate::query::Target;
 
@@ -3864,6 +3864,7 @@ mod tests {
         let mut database = Database::new(
             Layout { library: Library::of_scopes("/", &["engine", "std"]), project: PathBuf::from("/project") },
             1,
+            shaders_refused,
         );
         let paths = [PathBuf::from("/project/main.nl"), PathBuf::from("/std/core.nl")];
         let source = format!("scope main;\n\nconst main := fn() {{\n{body}\n}};\n");
@@ -4364,6 +4365,7 @@ mod tests {
         let mut database = Database::new(
             Layout { library: Library::of_scopes("/", &["engine", "std"]), project: PathBuf::from("/project") },
             1,
+            shaders_refused,
         );
         let mut files = vec![(PathBuf::from("/project/main.nl"), format!("{HEAD}{main}"))];
         files.extend(others.iter().map(|(path, text)| (PathBuf::from(path), (*text).to_owned())));

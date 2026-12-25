@@ -5,7 +5,8 @@
 //! 2. `functions_sites_place` names the file, line and column of each check, R-121, in a build that names lines.
 //! 3. `parameters_of`, `stage_mark` and `struct_names` restate the marks and names in the backend's terms.
 //!
-//! `spirv_compile` goes on from there to the bytes of `gpu.spirv`, R-093, for the front end's `ShaderCompiler`.
+//! `spirv_compile` goes on from there to the bytes of `gpu.spirv`, R-093, as the front end's `ShaderCompiler`. They
+//! name no line, whose number an edit above the entry would change, R-381: a question in `docs/TODO.md`.
 
 use std::sync::Arc;
 
@@ -21,11 +22,11 @@ use crate::codegen_spirv::{
 use crate::ir::{Module, Type};
 
 /// The SPIR-V of an entry that checked, in the bytes SDL takes, or the rule that it breaks.
-pub fn spirv_compile(input: ShaderInput, places: Option<&ShaderPlaces>) -> Result<Vec<u8>, ShaderRefusal> {
-    let shader = shader_lower(input, places);
+pub fn spirv_compile(input: ShaderInput) -> Result<Vec<u8>, ShaderRefusal> {
+    let shader = shader_lower(input, None);
     match shader_generate(&shader, Form::Combined) {
         Ok(code) => Ok(code.bytes()),
-        Err(ShaderError::Refused { path, rule, .. }) => Err(ShaderRefusal { path, rule }),
+        Err(ShaderError::Refused { function, rule, .. }) => Err(ShaderRefusal { function, rule }),
         // The IR is the compiler's own, so the crash funnel reports it.
         Err(error) => panic!("{error}"),
     }

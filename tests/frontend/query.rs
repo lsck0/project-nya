@@ -66,7 +66,13 @@ pub fn program(files: &[(&str, &str)]) -> Loaded {
     }
     let layout =
         Layout { library: Library::of_scopes("/toolchain", &["engine", "std"]), project: PathBuf::from("/project") };
-    loader::load(&platform, &SimulatedExecutor::new(Seed(0)), layout, Path::new(files[0].0))
+    loader::load(
+        &platform,
+        &SimulatedExecutor::new(Seed(0)),
+        layout,
+        Path::new(files[0].0),
+        backend::lower::spirv_compile,
+    )
 }
 
 fn shapes_program() -> Loaded {

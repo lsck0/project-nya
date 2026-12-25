@@ -13,6 +13,8 @@ use lsp::language_server::{Settings, serve};
 use lsp_server::{Connection, Message, Notification, Request, Response};
 use serde_json::{Value, json};
 
+use crate::checkout::SHADER_COMPILER;
+
 /// Where a session's platform holds the checkout's `std/`.
 pub const SESSION_STD_PATH: &str = "/toolchain/std";
 /// The `lib/` it stands in.
@@ -122,7 +124,7 @@ impl Script {
         let settings = Settings {
             library_checkout: PathBuf::from(SESSION_LIBRARY_PATH),
             libraries: BTreeSet::new(),
-            shader_compiler: None,
+            shader_compiler: SHADER_COMPILER,
             context: CrashContext {
                 compiler_version: String::new(),
                 command: vec!["lsp".to_owned()],

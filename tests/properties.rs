@@ -11,6 +11,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
+use backend::lower::spirv_compile;
 use frontend::database::{Database, SourceText};
 use frontend::diagnostic::{Applicability, Code, Diagnostic, FileId};
 use frontend::editor::{HintKinds, HintShown, hints};
@@ -932,7 +933,7 @@ fn load_declarations_position_free() {
             library: Library::of_scopes("/toolchain", &["engine", "std"]),
             project: PathBuf::from("/project"),
         };
-        let mut database = Database::new(layout, 1);
+        let mut database = Database::new(layout, 1, spirv_compile);
         let added =
             database.apply_edit(std::slice::from_ref(&path), vec![SourceText::read(input.as_bytes().to_vec())]).added;
         let copies = |database: &Database| {
@@ -999,6 +1000,7 @@ fn check_reports_each_cycle_of_constants_once() {
                 project: PathBuf::from("/project"),
             },
             1,
+            spirv_compile,
         )
     };
     let sources = |texts: &[String]| texts.iter().map(|text| SourceText::read(text.clone().into_bytes())).collect();
@@ -1090,7 +1092,7 @@ fn check_reports_the_cycles_that_share_types() {
             library: Library::of_scopes("/toolchain", &["engine", "std"]),
             project: PathBuf::from("/project"),
         };
-        let mut database = Database::new(layout, 1);
+        let mut database = Database::new(layout, 1, spirv_compile);
         database.apply_edit(&path, vec![SourceText::read(text.as_bytes().to_vec())]);
         database
     };
@@ -1216,7 +1218,7 @@ fn check_places_are_written_through_mut_alone() {
             library: Library::of_scopes("/toolchain", &["engine", "std"]),
             project: PathBuf::from("/project"),
         };
-        let mut database = Database::new(layout, 1);
+        let mut database = Database::new(layout, 1, spirv_compile);
         let mut paths = std_paths.clone();
         let mut texts = std_texts.clone();
         paths.push(PathBuf::from("/project/main.nl"));
@@ -1395,7 +1397,7 @@ fn check_literals_take_their_type_or_one_error() {
             library: Library::of_scopes("/toolchain", &["engine", "std"]),
             project: PathBuf::from("/project"),
         };
-        let mut database = Database::new(layout, 1);
+        let mut database = Database::new(layout, 1, spirv_compile);
         let mut paths = std_paths.clone();
         let mut texts = std_texts.clone();
         paths.push(PathBuf::from("/project/main.nl"));
@@ -1424,7 +1426,7 @@ fn chain_folded(std: &(Vec<PathBuf>, Vec<SourceText>), chain: &str) -> Result<Op
     let main = PathBuf::from("/project/main.nl");
     let layout =
         Layout { library: Library::of_scopes("/toolchain", &["engine", "std"]), project: PathBuf::from("/project") };
-    let mut database = Database::new(layout, 1);
+    let mut database = Database::new(layout, 1, spirv_compile);
     let paths = [std.0.as_slice(), std::slice::from_ref(&main)].concat();
     let texts = [std.1.as_slice(), &[SourceText::read(source.into_bytes())]].concat();
     database.apply_edit(&paths, texts);
@@ -1483,7 +1485,7 @@ fn fold_keeps_operands_in_order_and_refolds_to_itself() {
 fn database_with(source: &str) -> Database {
     let layout =
         Layout { library: Library::of_scopes(LIBRARY_PATH, &["engine", "std"]), project: PathBuf::from("/project") };
-    let mut database = Database::new(layout, 1);
+    let mut database = Database::new(layout, 1, spirv_compile);
     let (mut paths, mut texts) = std_texts();
     paths.push(PathBuf::from(SOURCE_PATH));
     texts.push(SourceText::read(source.as_bytes().to_vec()));
@@ -1586,7 +1588,7 @@ fn command_over(platform: &Platform, command: &str, source: &[u8]) -> (u8, Vec<u
 fn certain_edit_in_text(source: &[u8]) -> bool {
     let layout =
         Layout { library: Library::of_scopes(LIBRARY_PATH, &["engine", "std"]), project: PathBuf::from("/project") };
-    let mut database = Database::new(layout, 1);
+    let mut database = Database::new(layout, 1, spirv_compile);
     database.apply_edit(&[PathBuf::from(SOURCE_PATH)], vec![SourceText::read(source.to_vec())]);
     let diagnostics = database.file_diagnostics(database.files()[0]);
     diagnostics.iter().flat_map(|diagnostic| &diagnostic.edits).any(|edit| edit.applicability == Applicability::Certain)

@@ -14,7 +14,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use backend::codegen_llvm;
+use backend::{codegen_llvm, lower};
 use frontend::database::{Database, SourceText};
 use frontend::diagnostic::{Applicability, Code, Diagnostic, Edit, FileId, LineIndex, Severity, SourceView, Span};
 use frontend::loader::{self, FileKind, Layout, Loaded, SOURCE_EXTENSION, VENDOR_DIRECTORY, file_kind};
@@ -24,9 +24,7 @@ use harness::log::Level;
 use harness::sim::{FileSystem, Platform, ReplaceError, Replacement, files_replace};
 
 use crate::commands::Invocation;
-use crate::{
-    EXIT_ENVIRONMENT, EXIT_USAGE, Output, Target, libraries_shipped, library, program_report, shader_compiler,
-};
+use crate::{EXIT_ENVIRONMENT, EXIT_USAGE, Output, Target, libraries_shipped, library, program_report};
 
 /// The rounds, dropped ones too, after which edits that still make new ones are a fault of the compiler's: touching
 /// edits halve each round, and one fix reveals the next a few times, not without end.
@@ -208,9 +206,8 @@ impl Round {
     /// Checks every file of the program, and stops where `nya check` refuses it: at a form a later phase brings, once
     /// nothing else is wrong.
     fn program_check(platform: &Platform, executor: &dyn Executor, layout: &Layout, root: &Path) -> Self {
-        let mut loaded = loader::load(platform, executor, layout.clone(), root);
+        let mut loaded = loader::load(platform, executor, layout.clone(), root, lower::spirv_compile);
         loaded.database.libraries_install(libraries_shipped(platform, codegen_llvm::Target::host()));
-        loaded.database.shader_compiler_install(shader_compiler(None));
         let mut awaited = None;
         let mut diagnostics = Vec::new();
         for &file in loaded.database.files() {
@@ -236,7 +233,7 @@ impl Round {
         edited: &[&Path],
         phase: &'static str,
     ) -> Self {
-        let mut database = Database::new(layout.clone(), executor.thread_count());
+        let mut database = Database::new(layout.clone(), executor.thread_count(), lower::spirv_compile);
         let mut paths = vec![root.to_path_buf()];
         paths.extend(edited.iter().map(|path| path.to_path_buf()));
         let text_read = |path: &PathBuf| match platform.files.read(path) {
@@ -246,7 +243,7 @@ impl Round {
         let texts = paths.iter().map(text_read).collect();
         database.apply_edit(&paths, texts);
         let diagnostics = database.files().iter().map(|&file| database.file_diagnostics(file).to_vec()).collect();
-        let loaded = Loaded { database, files: Vec::new(), import_diagnostics: Vec::new(), roots: paths };
+        let loaded = Loaded { database, files: Vec::new(), imports_refused: Vec::new(), roots: paths };
         Self { loaded, diagnostics, stopped: Some(phase) }
     }
 

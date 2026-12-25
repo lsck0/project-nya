@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use backend::lower::spirv_compile;
 use frontend::database::{Database, EmbedContent, EmbedKey, Instance};
 use frontend::diagnostic::{Code, Diagnostic};
 use frontend::loader::{Layout, Library, Loaded, load};
@@ -57,7 +58,8 @@ fn an_embedded_file_is_an_input_of_its_constant() {
     }
     let layout =
         Layout { library: Library::of_scopes(LIBRARY_PATH, &["engine", "std"]), project: PathBuf::from("/project") };
-    let mut loaded = load(&platform, &SimulatedExecutor::new(Seed(1)), layout, Path::new("/project/main.nl"));
+    let mut loaded =
+        load(&platform, &SimulatedExecutor::new(Seed(1)), layout, Path::new("/project/main.nl"), spirv_compile);
     let reported = |loaded: &Loaded| -> Vec<Diagnostic> {
         loaded.files.iter().flat_map(|held| loaded.file_check(held.file).0).collect()
     };
@@ -95,7 +97,8 @@ fn an_embed_in_a_quote_is_relative_to_its_template() {
     }
     let layout =
         Layout { library: Library::of_scopes(LIBRARY_PATH, &["engine", "std"]), project: PathBuf::from("/project") };
-    let loaded = load(&platform, &SimulatedExecutor::new(Seed(1)), layout, Path::new("/project/main.nl"));
+    let loaded =
+        load(&platform, &SimulatedExecutor::new(Seed(1)), layout, Path::new("/project/main.nl"), spirv_compile);
     assert_eq!(loaded.file_check(loaded.files[0].file).0, []);
     assert_eq!(bytes_of_constant(&loaded.database, "/project/main.nl", "OWN"), b"beside the use");
     assert_eq!(bytes_of_constant(&loaded.database, "/project/main.nl", "LOGO"), b"beside the template");
@@ -121,7 +124,8 @@ fn a_file_of_the_engine_embeds_its_own() {
     }
     let layout =
         Layout { library: Library::of_scopes(LIBRARY_PATH, &["engine", "std"]), project: PathBuf::from("/project") };
-    let loaded = load(&platform, &SimulatedExecutor::new(Seed(1)), layout, Path::new("/project/main.nl"));
+    let loaded =
+        load(&platform, &SimulatedExecutor::new(Seed(1)), layout, Path::new("/project/main.nl"), spirv_compile);
     let window_path = window_path.to_str().expect("the path is text");
     assert_eq!(bytes_of_constant(&loaded.database, window_path, "ICON"), b"an icon");
     let found = loaded.file_check(loaded.files[0].file).0;
@@ -145,7 +149,8 @@ fn an_outlined_file_of_std_embeds_its_own() {
     }
     let layout =
         Layout { library: Library::of_scopes(LIBRARY_PATH, &["engine", "std"]), project: PathBuf::from("/project") };
-    let loaded = load(&platform, &SimulatedExecutor::new(Seed(1)), layout, Path::new("/project/main.nl"));
+    let loaded =
+        load(&platform, &SimulatedExecutor::new(Seed(1)), layout, Path::new("/project/main.nl"), spirv_compile);
     let database = &loaded.database;
     let file = database.files().iter().find(|&&file| database.path(file) == reload_path).expect("the file loads");
     assert!(database.is_outlined(*file), "the file is read by its outline");
@@ -192,7 +197,8 @@ fn a_file_outside_the_caller_s_repository_is_not_embedded() {
             library: Library::of_scopes(LIBRARY_PATH, &["engine", "std"]),
             project: PathBuf::from("/project"),
         };
-        let loaded = load(&platform, &SimulatedExecutor::new(Seed(1)), layout, Path::new("/project/main.nl"));
+        let loaded =
+            load(&platform, &SimulatedExecutor::new(Seed(1)), layout, Path::new("/project/main.nl"), spirv_compile);
         let found = loaded.file_check(loaded.files[0].file).0;
         let [diagnostic] = found.as_slice() else { panic!("{path} is one error: {found:?}") };
         assert_eq!(diagnostic.code, code, "{path}");

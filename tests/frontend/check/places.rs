@@ -237,7 +237,8 @@ fn a_place_form_takes_a_value_that_never_comes() {
         let layout =
             Layout { library: Library::of_scopes(LIBRARY_PATH, &["engine", "std"]), project: "/project".into() };
         let executor = ThreadExecutor::new(1);
-        let database = load(&platform, &executor, layout, Path::new(SOURCE_PATH)).database;
+        let database =
+            load(&platform, &executor, layout, Path::new(SOURCE_PATH), backend::lower::spirv_compile).database;
         let root = database.files().iter().copied().find(|&file| database.path(file) == Path::new(SOURCE_PATH));
         let declarations = database.declarations(root.expect("the root is loaded"));
         let lowered = declarations
@@ -301,7 +302,9 @@ fn a_storage_adds_the_layouts_its_element_holds_before_its_own() {
     let (_, code, diagnostics) = check_run(&platform, source.as_bytes());
     assert_eq!((code, diagnostics.len()), (0, 0), "{diagnostics:?}");
     let layout = Layout { library: Library::of_scopes(LIBRARY_PATH, &["engine", "std"]), project: "/project".into() };
-    let database = load(&platform, &ThreadExecutor::new(1), layout, Path::new(SOURCE_PATH)).database;
+    let database =
+        load(&platform, &ThreadExecutor::new(1), layout, Path::new(SOURCE_PATH), backend::lower::spirv_compile)
+            .database;
     let root = database.files().iter().copied().find(|&file| database.path(file) == Path::new(SOURCE_PATH));
     let declarations = database.declarations(root.expect("the root is loaded"));
     let found = declarations.into_iter().find(|&found| database.declaration_key(found).name == "f");

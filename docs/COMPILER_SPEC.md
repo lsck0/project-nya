@@ -610,14 +610,14 @@ with fat LTO against 1.90 s with thin, and fat is kept. Cranelift for the compil
 Salsa inputs are `SourceFile { path, text }`, `SourceDirectory { path, held }` for R-021, `EmbeddedFile { key, content
 }` for R-105, the calling directory and the path as written with the bytes or why there are none, and the singleton
 `Program`: the files, directories and embedded files, the layout and the roots. Beside them stand singletons for the
-precedence held, the names noted, the shipped libraries, the installed lowering, the name interner, the type pool and
-the trees kept. `BuildOptions` joins with `build.nl`, P5. A text's durability is high for `std`, medium for `vendor/`
-and low for project files, and high for the file set, which an edit of a text never writes and a lookup in `std` reads,
-so a query whose texts are all `std`'s is verified in O(1) after a project edit. What is never written again, every
-path, the layout, the name interner and the type pool, is of `NEVER_CHANGE` durability, whose reads salsa does not
-record. A query over the whole program still visits each `std` memo once. rust-analyzer paid 300 ms per edit before it
-had durability. Such a query takes the one `Program` as its key, never no argument, for which salsa would build an
-interner per query and database.
+precedence held, the names noted, the shipped libraries, the installed lowering, the shader compiler of the back end,
+the name interner, the type pool and the trees kept. `BuildOptions` joins with `build.nl`, P5. A text's durability is
+high for `std`, medium for `vendor/` and low for project files, and high for the file set, which an edit of a text never
+writes and a lookup in `std` reads, so a query whose texts are all `std`'s is verified in O(1) after a project edit.
+What is never written again, every path, the layout, the name interner and the type pool, is of `NEVER_CHANGE`
+durability, whose reads salsa does not record. A query over the whole program still visits each `std` memo once.
+rust-analyzer paid 300 ms per edit before it had durability. Such a query takes the one `Program` as its key, never no
+argument, for which salsa would build an interner per query and database.
 
 There are no textual includes: each file, `.ni` included, parses once. Signatures are explicit and inference stays
 inside a body, so a body checks on its own once the signatures it calls are known, and recursion needs no fixed point.
@@ -1891,8 +1891,10 @@ may be left, whose merge block tests it.
 - Half floats, R-092. An `f16` lane is read from a vertex attribute as an `f32`, which is what SPIR-V without the
   `Float16` capability gives, and any row that computes in `f16` is refused.
 - Lines, R-378. In `debug` and `dev` each instruction with a site has an `OpLine` naming its file, line and column, so a
-  frame debugger names the nya line; `release` writes none. `-compiler_dump spirv` prints the module as disassembly,
-  one `dump` event a line carrying `shader`, the entry, `index` and `text`.
+  frame debugger names the nya line; `release` writes none. The bytes of `gpu.spirv` have none in any mode, since they
+  are a query's answer, R-381, until each function's module part names a source of its own, `docs/TODO.md`, Open work.
+  `-compiler_dump spirv` prints the module as disassembly, one `dump` event a line carrying `shader`, the entry, `index`
+  and `text`.
 - Forms. `Form::Combined` is what SDL binds and `gpu.spirv` gives; `Form::Separate`, a texture beside its sampler, is
   what naga translates. In it an exit's test is a selection of its own, since naga 31.0.1 takes a `switch` case that
   ends in a branch leaving on both sides for one that falls through, and a dead division by a constant zero divides by

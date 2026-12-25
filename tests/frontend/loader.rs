@@ -16,9 +16,12 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use backend::lower::spirv_compile;
 use frontend::database::SourceText;
 use frontend::diagnostic::Code;
-use frontend::loader::{LIBRARY_VARIABLE, Layout, Library, Loaded, library_directory, load, project_root};
+use frontend::loader::{
+    LIBRARY_VARIABLE, Layout, Library, Loaded, RefusedImport, library_directory, load, project_root,
+};
 use harness::jobs::{Executor, SimulatedExecutor, ThreadExecutor};
 use harness::log::Level;
 use harness::sim::{
@@ -2170,6 +2173,7 @@ fn the_library_is_the_variable_then_beside_the_executable_then_the_checkout() {
         &SimulatedExecutor::new(Seed(9)),
         Layout { library: Library::of_scopes(library, &["std"]), project },
         &root,
+        spirv_compile,
     );
     assert_eq!(loaded.files.len(), 1, "the prelude given as the root loads once");
 }
@@ -2205,6 +2209,7 @@ fn a_std_file_reached_through_dots_loads_once() {
             &SimulatedExecutor::new(Seed(12)),
             Layout { library: Library::of_scopes(library, &["std"]), project },
             &root,
+            spirv_compile,
         );
         assert_eq!(loaded.files.len(), 1, "{named} under NYA_LIB={variable:?} loads once");
     }
@@ -2268,7 +2273,7 @@ fn a_bare_root_named_back_by_an_import_loads_once() {
     ]);
     let (project, root) = project_root(platform.files.as_ref(), Path::new("main.nl"), Path::new("/current"));
     let layout = Layout { library: Library::of_scopes("/toolchain", &["engine", "std"]), project };
-    let loaded = load(&platform, &SimulatedExecutor::new(Seed(4)), layout, &root);
+    let loaded = load(&platform, &SimulatedExecutor::new(Seed(4)), layout, &root, spirv_compile);
     assert_eq!(loaded.files.len(), 2, "the cycle back to the root names the root's own path");
     let diagnostics: Vec<Code> = loaded
         .database
@@ -2294,7 +2299,7 @@ fn a_held_program_loads_added_files_in_batches_and_parses_each_once() {
     let platform = platform(&borrowed);
     let executor = ThreadExecutor::new(3);
     let threads = executor.thread_count() as u64;
-    let mut loaded = load(&platform, &executor, layout(), Path::new("/project/main.nl"));
+    let mut loaded = load(&platform, &executor, layout(), Path::new("/project/main.nl"), spirv_compile);
     loaded.database.precedence_hold();
     let edited = SourceText::read(format!("scope main;\n{imports}").into_bytes());
     loaded.database.apply_edit(&[PathBuf::from("/project/main.nl")], vec![edited]);
@@ -2326,7 +2331,7 @@ fn a_load_holds_at_most_the_lru_and_one_batch_of_trees() {
         let threads = executor.thread_count() as u64;
         let session =
             session_begin(SessionOptions { clock: platform.clock.clone(), fault_probe: None, log_level: Level::Error });
-        let loaded = load(&platform, executor.as_ref(), layout(), Path::new("/project/main.nl"));
+        let loaded = load(&platform, executor.as_ref(), layout(), Path::new("/project/main.nl"), spirv_compile);
         let trace = session.end();
         assert_eq!(loaded.files.len(), 11);
         let held = loaded.database.trees_held();
@@ -2369,19 +2374,20 @@ fn load_follows_imports_to_a_fixpoint_once_each() {
             "scope io;\npub const gone := scope \"std/gone\";\nconst again := scope \"std/gone\";\n",
         ),
     ]);
-    let loaded = load(&platform, &SimulatedExecutor::new(Seed(5)), layout(), Path::new("/project/main.nl"));
+    let loaded =
+        load(&platform, &SimulatedExecutor::new(Seed(5)), layout(), Path::new("/project/main.nl"), spirv_compile);
     let order: Vec<(&Path, u32)> =
         loaded.files.iter().map(|loaded_file| (loaded.database.path(loaded_file.file), loaded_file.round)).collect();
     assert_eq!(
         order,
         [(Path::new("/project/main.nl"), 0), (Path::new("/project/a.nl"), 1), (Path::new("/toolchain/std/io.nl"), 1)]
     );
-    assert_eq!(loaded.import_diagnostics.len(), 1, "a missing path is reported once");
-    let (importer, diagnostic) = &loaded.import_diagnostics[0];
-    assert_eq!(loaded.database.path(*importer), Path::new("/toolchain/std/io.nl"));
-    assert_eq!(diagnostic.code, Code::ImportUnresolved);
-    assert!(diagnostic.message.contains("/toolchain/std/gone.nl"), "{}", diagnostic.message);
-    assert_eq!(loaded.diagnostics(*importer).len(), 1);
+    assert_eq!(loaded.imports_refused.len(), 2, "each import of a missing path is refused");
+    let [reported] = loaded.imports_reported()[..] else { panic!("a missing path is reported once") };
+    assert_eq!(loaded.database.path(reported.file), Path::new("/toolchain/std/io.nl"));
+    assert_eq!(reported.diagnostic.code, Code::ImportUnresolved);
+    assert!(reported.diagnostic.message.contains("/toolchain/std/gone.nl"), "{}", reported.diagnostic.message);
+    assert_eq!(loaded.diagnostics(reported.file).len(), 1);
 }
 
 /// A program followed again over the database it has equals a fresh load, whatever its files named before, and reads
@@ -2409,14 +2415,14 @@ fn a_program_followed_again_equals_a_fresh_load() {
         (files.collect::<Vec<_>>(), held, diagnostics.collect::<Vec<_>>())
     };
     let platform = platform(&files);
-    let mut followed = load(&platform, &executor, layout(), main);
+    let mut followed = load(&platform, &executor, layout(), main, spirv_compile);
     let held = followed.database.file(main);
     for imports in [&["a"][..], &["c", "a"], &["c"], &["gone", "a/../b"], &[], &["b", "c"], &["a"]] {
         let text = source(imports);
         platform.files.write(main, text.as_bytes()).expect("the simulated file system writes");
         followed.database.apply_edit(&[main.to_path_buf()], vec![SourceText::read(text.into_bytes())]);
         followed.refresh(&platform, &executor);
-        assert_eq!(shown(&followed), shown(&load(&platform, &executor, layout(), main)), "{imports:?}");
+        assert_eq!(shown(&followed), shown(&load(&platform, &executor, layout(), main, spirv_compile)), "{imports:?}");
         assert_eq!(followed.database.file(main), held, "a file keeps its input");
     }
     platform.files.write(Path::new("/project/b.nl"), b"scope b;\n").expect("the simulated file system writes");
@@ -2431,7 +2437,8 @@ fn a_root_that_does_not_read_is_its_one_diagnostic() {
     let platform = platform_faulted(&[("/project/main.nl", "scope main;\nconst a := scope \"a\";\n")], faults);
     let session =
         session_begin(SessionOptions { clock: platform.clock.clone(), fault_probe: None, log_level: Level::Error });
-    let loaded = load(&platform, &SimulatedExecutor::new(Seed(1)), layout(), Path::new("/project/main.nl"));
+    let loaded =
+        load(&platform, &SimulatedExecutor::new(Seed(1)), layout(), Path::new("/project/main.nl"), spirv_compile);
     session.end();
     assert_eq!(loaded.files.len(), 1, "a file that did not read imports nothing");
     let root = loaded.files[0].file;
@@ -2496,7 +2503,8 @@ const b := scope \"b\";
     ]);
     let refusing = Refusing { files: simulated.files.clone(), refused: PathBuf::from("/project/a.nl") };
     let platform = Platform { files: Arc::new(refusing), ..simulated };
-    let loaded = load(&platform, &SimulatedExecutor::new(Seed(7)), layout(), Path::new("/project/main.nl"));
+    let loaded =
+        load(&platform, &SimulatedExecutor::new(Seed(7)), layout(), Path::new("/project/main.nl"), spirv_compile);
     let refused = loaded.database.file(Path::new("/project/a.nl")).expect("a file that exists is loaded");
     let diagnostics = loaded.diagnostics(refused);
     assert_eq!(diagnostics.len(), 1);
@@ -2555,7 +2563,7 @@ fn a_prelude_that_vanished_is_missed_where_it_is_imported() {
         let path = PathBuf::from(CORE);
         let files = Vanishing { files: simulated.files.clone(), path, vanished: AtomicUsize::new(0), times };
         let platform = Platform { files: Arc::new(files), ..simulated };
-        load(&platform, &SimulatedExecutor::new(Seed(10)), layout(), Path::new("/project/main.nl"))
+        load(&platform, &SimulatedExecutor::new(Seed(10)), layout(), Path::new("/project/main.nl"), spirv_compile)
     };
     let gone = load_after(2);
     let diagnostics = gone.diagnostics(gone.files[0].file);
@@ -2563,7 +2571,7 @@ fn a_prelude_that_vanished_is_missed_where_it_is_imported() {
     assert_eq!(codes, [Code::ImportUnresolved], "the import that names the vanished prelude is its one report, R-380");
     let back = load_after(1);
     assert_eq!(back.files.len(), 2, "a prelude back by the import's read loads");
-    assert!(back.import_diagnostics.is_empty());
+    assert!(back.imports_refused.is_empty());
 }
 
 #[test]
@@ -2577,7 +2585,7 @@ fn a_prelude_that_vanished_as_the_root_is_a_failed_read() {
         library: Library::of_scopes("/toolchain", &["engine", "std"]),
         project: PathBuf::from("/toolchain/std"),
     };
-    let loaded = load(&platform, &SimulatedExecutor::new(Seed(11)), layout, Path::new(CORE));
+    let loaded = load(&platform, &SimulatedExecutor::new(Seed(11)), layout, Path::new(CORE), spirv_compile);
     assert_eq!(loaded.files.len(), 1, "the root stays in the program");
     let codes: Vec<Code> = loaded.diagnostics(loaded.files[0].file).iter().map(|diagnostic| diagnostic.code).collect();
     assert_eq!(codes, [Code::ReadFailed], "one diagnostic, R-380");
@@ -2594,8 +2602,9 @@ fn a_directory_s_scope_loads_its_index_or_its_files() {
         ("/project/game/.hidden/inner.nl", "scope inner;\n"),
         ("/project/game/notes.txt", "none"),
     ]);
-    let loaded = load(&platform, &SimulatedExecutor::new(Seed(8)), layout(), Path::new("/project/main.nl"));
-    assert!(loaded.import_diagnostics.is_empty(), "{:?}", loaded.import_diagnostics);
+    let loaded =
+        load(&platform, &SimulatedExecutor::new(Seed(8)), layout(), Path::new("/project/main.nl"), spirv_compile);
+    assert!(loaded.imports_refused.is_empty(), "{:?}", loaded.imports_refused);
     let mut paths: Vec<String> =
         loaded.files.iter().map(|file| loaded.database.path(file.file).to_string_lossy().into_owned()).collect();
     paths.sort();
@@ -2683,8 +2692,11 @@ fn a_path_through_a_file_is_an_error_at_its_import() {
         platform(&[("/project/main.nl", "scope main;\nconst g := scope \"a/b\";\n"), ("/project/a", "text")]);
     let files = Arc::new(LinkedFiles { inner: platform.files.clone(), links: Vec::new() });
     let platform = Platform { files, ..platform };
-    let loaded = load(&platform, &SimulatedExecutor::new(Seed(8)), layout(), Path::new("/project/main.nl"));
-    let [(_, diagnostic)] = loaded.import_diagnostics.as_slice() else { panic!("{:?}", loaded.import_diagnostics) };
+    let loaded =
+        load(&platform, &SimulatedExecutor::new(Seed(8)), layout(), Path::new("/project/main.nl"), spirv_compile);
+    let [RefusedImport { diagnostic, .. }] = &loaded.imports_refused[..] else {
+        panic!("{:?}", loaded.imports_refused)
+    };
     assert_eq!(diagnostic.code, Code::ImportUnresolved);
     assert_eq!(loaded.files.len(), 1, "no file of the path is loaded");
 }
@@ -2700,8 +2712,11 @@ fn a_directory_that_does_not_list_is_one_error_with_its_cause() {
         let failing = vec![(PathBuf::from(unread), ReadFailure::Error)];
         let files = Arc::new(FailingReads { inner: platform.files.clone(), failing });
         let platform = Platform { files, ..platform };
-        let loaded = load(&platform, &SimulatedExecutor::new(Seed(8)), layout(), Path::new("/project/main.nl"));
-        let [(_, diagnostic)] = loaded.import_diagnostics.as_slice() else { panic!("{:?}", loaded.import_diagnostics) };
+        let loaded =
+            load(&platform, &SimulatedExecutor::new(Seed(8)), layout(), Path::new("/project/main.nl"), spirv_compile);
+        let [RefusedImport { diagnostic, .. }] = &loaded.imports_refused[..] else {
+            panic!("{:?}", loaded.imports_refused)
+        };
         assert_eq!(diagnostic.message, "`game` names a directory that does not read");
         assert!(format!("{:?}", diagnostic.notes).contains(&format!("`{unread}`: ")), "{:?}", diagnostic.notes);
     }
@@ -2723,14 +2738,19 @@ fn a_library_that_does_not_list_is_an_error_at_each_import_but_stds() {
         let platform = Platform { files, ..platform };
         let library = Library::listed(platform.files.as_ref(), PathBuf::from(root));
         let layout = Layout { library: library.clone(), project: PathBuf::from("/project") };
-        (library, load(&platform, &SimulatedExecutor::new(Seed(8)), layout, Path::new("/project/main.nl")))
+        (
+            library,
+            load(&platform, &SimulatedExecutor::new(Seed(8)), layout, Path::new("/project/main.nl"), spirv_compile),
+        )
     };
     let (library, loaded) = listed(None, "/toolchain");
     assert_eq!(library, Library::of_scopes("/toolchain", &["engine", "std"]));
-    assert!(loaded.import_diagnostics.is_empty(), "{:?}", loaded.import_diagnostics);
+    assert!(loaded.imports_refused.is_empty(), "{:?}", loaded.imports_refused);
     for unread in ["/toolchain", "/toolchain/engine"] {
         let (_, loaded) = listed(Some(unread), "/toolchain");
-        let [(_, diagnostic)] = loaded.import_diagnostics.as_slice() else { panic!("{:?}", loaded.import_diagnostics) };
+        let [RefusedImport { diagnostic, .. }] = &loaded.imports_refused[..] else {
+            panic!("{:?}", loaded.imports_refused)
+        };
         assert_eq!(diagnostic.message, "`engine/window` names a directory that does not read");
         assert!(format!("{:?}", diagnostic.notes).contains(&format!("`{unread}`: ")), "{:?}", diagnostic.notes);
     }
@@ -2747,7 +2767,7 @@ fn a_crashed_job_resumes_its_panic_after_the_round() {
         log_level: Level::Error,
     });
     let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        load(&platform, &SimulatedExecutor::new(Seed(2)), layout(), Path::new("/project/main.nl"))
+        load(&platform, &SimulatedExecutor::new(Seed(2)), layout(), Path::new("/project/main.nl"), spirv_compile)
     }));
     session.end();
     let payload = crashed.err().expect("the fault at file_summary ends the load");
@@ -2769,7 +2789,13 @@ fn every_schedule_loads_the_same_files_in_the_same_order() {
     let borrowed: Vec<(&str, &str)> = files.iter().map(|(path, text)| (path.as_str(), text.as_str())).collect();
     let platform = platform(&borrowed);
     let order = |seed: u64| -> Vec<(PathBuf, u32)> {
-        let loaded = load(&platform, &SimulatedExecutor::new(Seed(seed)), layout(), Path::new("/project/part_0.nl"));
+        let loaded = load(
+            &platform,
+            &SimulatedExecutor::new(Seed(seed)),
+            layout(),
+            Path::new("/project/part_0.nl"),
+            spirv_compile,
+        );
         loaded
             .files
             .iter()
@@ -2846,7 +2872,7 @@ fn a_refreshed_program_is_the_one_a_fresh_load_gives() {
         let mut random = Random::from_seed(seed);
         let platform = platform(&[("/project/main.nl", REFRESH_MAIN)]);
         let root = Path::new("/project/main.nl");
-        let mut loaded = load(&platform, &SimulatedExecutor::new(seed), layout(), root);
+        let mut loaded = load(&platform, &SimulatedExecutor::new(seed), layout(), root, spirv_compile);
         for step in 0..12 {
             for _ in 0..=random.below(2) {
                 let (path, scope) = REFRESH_PATHS[random.below(REFRESH_PATHS.len() as u64) as usize];
@@ -2866,7 +2892,7 @@ fn a_refreshed_program_is_the_one_a_fresh_load_gives() {
             let files = Arc::new(FailingReads { inner: platform.files.clone(), failing });
             loaded.refresh(&Platform { files, ..platform.clone() }, &SimulatedExecutor::new(seed));
             loaded.refresh(&platform, &SimulatedExecutor::new(Seed(seed.0 ^ step)));
-            let fresh = load(&platform, &SimulatedExecutor::new(seed), layout(), root);
+            let fresh = load(&platform, &SimulatedExecutor::new(seed), layout(), root, spirv_compile);
             let (refreshed, fresh) = (loaded_describe(&loaded), loaded_describe(&fresh));
             sizes.insert(loaded.files.len());
             if refreshed != fresh {
@@ -2887,11 +2913,11 @@ fn a_refresh_drops_a_file_whose_path_became_a_directory() {
     ]);
     let executor = SimulatedExecutor::new(Seed(8));
     let root = Path::new("/project/main.nl");
-    let mut loaded = load(&platform, &executor, layout(), root);
+    let mut loaded = load(&platform, &executor, layout(), root, spirv_compile);
     platform.files.remove_file(Path::new("/project/held.nl")).expect("the file is removed");
     platform.files.write(Path::new("/project/held.nl/inner.nl"), b"scope inner;\n").expect("a file inside it");
     loaded.refresh(&platform, &executor);
-    let fresh = load(&platform, &executor, layout(), root);
+    let fresh = load(&platform, &executor, layout(), root, spirv_compile);
     assert_eq!(loaded_describe(&loaded), loaded_describe(&fresh));
 }
 
@@ -2905,7 +2931,7 @@ fn a_refresh_keeps_an_edited_text_and_reads_again_what_failed() {
     let faulted =
         Platform { files: Arc::new(FailingReads { inner: platform.files.clone(), failing }), ..platform.clone() };
     let executor = SimulatedExecutor::new(Seed(8));
-    let mut loaded = load(&faulted, &executor, layout(), Path::new("/project/main.nl"));
+    let mut loaded = load(&faulted, &executor, layout(), Path::new("/project/main.nl"), spirv_compile);
     let [main, world] = loaded.files.as_slice() else { panic!("{:?}", loaded.files) };
     let (main, world) = (main.file, world.file);
     assert!(matches!(loaded.database.text(world), SourceText::Failed(_)));

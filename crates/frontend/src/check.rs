@@ -906,6 +906,8 @@ pub struct CheckedBody {
     pub targets: Vec<Target>,
     pub locals: Vec<Local>,
     pub callees: Vec<Instance>,
+    /// The `@shader` entries whose SPIR-V the body takes, R-093: it calls none, and reads what they reach.
+    pub shader_entries: Vec<Instance>,
     /// The bodies of the constants that the lists standing for a slice are, R-280, each a callee of this body.
     pub list_constants: Vec<Arc<CheckedBody>>,
     pub integers: Vec<u128>,
@@ -1229,6 +1231,10 @@ fn body_read<'read>(db: Db<'read>, instance: Instance, signature: &Signature, se
             return constant_body_build(db, declaration, seen);
         }
         return CheckedBody::clone(&queries::constant_body(db, declaration));
+    }
+    // A constant in error has no type and so no body; the entries it takes are read by the program all the same.
+    if signature.kind == SignatureKind::Error && declaration_kind(db, declaration) == Some(DeclarationKind::Constant) {
+        return CheckedBody { shader_entries: scopes::spirv_entries_taken(db, declaration), ..CheckedBody::default() };
     }
     let Some(function) = generics::instance_function(db, instance) else { return CheckedBody::default() };
     if function.implementation != Implementation::Body {

@@ -1949,7 +1949,13 @@ fn develop_corpus_writes_files_that_parse_and_load_from_the_root_in_exactly_the_
             project: project.clone(),
         };
         let executor = harness::jobs::SimulatedExecutor::new(Seed(1));
-        let loaded = frontend::loader::load(&platform, &executor, layout, &project.join("main.nl"));
+        let loaded = frontend::loader::load(
+            &platform,
+            &executor,
+            layout,
+            &project.join("main.nl"),
+            backend::lower::spirv_compile,
+        );
         let reached = |path: &Path| loaded.files.iter().any(|file| loaded.database.path(file.file) == path);
         for (path, _) in &files {
             assert!(reached(path), "-lines {lines}: main.nl reaches {}", path.display());

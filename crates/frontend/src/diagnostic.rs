@@ -501,6 +501,11 @@ impl Diagnostic {
         self.labels.iter().find(|label| label.primary)
     }
 
+    /// Whether both say the same of the same place, whatever other places each names, R-142.
+    pub(crate) fn is_same_mistake(&self, other: &Self) -> bool {
+        self.code == other.code && self.message == other.message && self.primary() == other.primary()
+    }
+
     /// The message as a reader sees it: a vendored package's behind its path and capped.
     fn message_shown(&self) -> Cow<'_, str> {
         let Origin::Package(path) = &self.origin else { return Cow::Borrowed(&self.message) };

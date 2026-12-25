@@ -296,6 +296,8 @@ pub enum ShaderError {
     Refused {
         /// The functions from the entry to the one that breaks the rule.
         path: Vec<String>,
+        /// The index of that one in `Shader::module`.
+        function: u32,
         /// The instruction that breaks it.
         instruction: Option<(u32, Opcode)>,
         /// Its site's offset in its function's declaration, R-121.
@@ -308,7 +310,13 @@ pub enum ShaderError {
 
 impl ShaderError {
     fn entry(shader: &Shader, rule: impl Into<String>) -> Self {
-        Self::Refused { path: vec![shader.name.clone()], instruction: None, offset: None, rule: rule.into() }
+        Self::Refused {
+            path: vec![shader.name.clone()],
+            function: shader.entry,
+            instruction: None,
+            offset: None,
+            rule: rule.into(),
+        }
     }
 }
 

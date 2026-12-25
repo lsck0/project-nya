@@ -4,10 +4,10 @@
 
 use std::path::{Path, PathBuf};
 
-use backend::codegen_spirv::{Binding, Mark, RegionKind, Shader, Stage};
+use backend::codegen_spirv::{self, Binding, Mark, RegionKind, Shader, Stage, shader_generate};
 use backend::ir::SymbolKind;
 use backend::lower::{function_hash, program_lower, shader_lower, spirv_compile};
-use frontend::database::{Instance, ShaderCompiler, SourceText};
+use frontend::database::{Instance, SourceText};
 use frontend::loader::{self, Layout, Library};
 use fuzz::checkout::std_write;
 use fuzz::generate_shader::image_fragment;
@@ -24,9 +24,9 @@ fn program_load(source: &str) -> loader::Loaded {
     std_write(platform.files.as_ref(), Path::new("/toolchain/std"));
     platform.files.write(Path::new(ROOT_PATH), source.as_bytes()).expect("the simulated file system writes");
     let layout = Layout { library: Library::of_scopes("/toolchain", &["std"]), project: PathBuf::from("/project") };
-    let mut loaded = loader::load(&platform, &SimulatedExecutor::new(Seed(0)), layout, Path::new(ROOT_PATH));
+    let mut loaded =
+        loader::load(&platform, &SimulatedExecutor::new(Seed(0)), layout, Path::new(ROOT_PATH), spirv_compile);
     loaded.database.code_hasher_install(function_hash);
-    loaded.database.shader_compiler_install(ShaderCompiler { compile: spirv_compile, has_lines: false });
     loaded
 }
 
@@ -323,6 +323,7 @@ fn module_constant(program: &loader::Loaded) -> Vec<u8> {
 }
 
 /// R-093: the constant follows an edit of the entry and of what it calls, in the database that held the old one.
+/// A line above them changes nothing, R-381, whatever the mode: every one compiles by `spirv_compile`.
 #[test]
 fn an_edited_entry_changes_the_constant_of_its_spirv() {
     let written = format!("{}\nconst MODULE := gpu.spirv(entry);\n", helper_program("    return value + 2;\n"));
@@ -366,8 +367,8 @@ fn a_module_stands_at_a_multiple_of_four() {
     assert_eq!(blocks_count, 1, "the constant and the function share one block");
 }
 
-/// A build that names lines names a file by its path from the project, R-094, so the bytes hold no directory of the
-/// machine; `release` names none.
+/// A module that names lines names a file by its path from the project, R-094, so the bytes hold no directory of the
+/// machine. The one `gpu.spirv` gives names none, or a line above the entry would change it, R-381.
 #[test]
 fn a_module_names_its_file_from_the_project_or_not_at_all() {
     let program = program_load(&helper_program("    return 9 / value;\n"));
@@ -378,8 +379,9 @@ fn a_module_names_its_file_from_the_project_or_not_at_all() {
     let input = database.shader_input(entry.expect("the program declares it")).expect("the entry checks");
     let places = database.shader_places(&input);
     let holds = |module: &[u8], text: &[u8]| module.windows(text.len()).any(|bytes| bytes == text);
-    let with_lines = spirv_compile(input.clone(), Some(&places)).expect("the entry compiles");
+    let with_lines = shader_lower(input.clone(), Some(&places));
+    let with_lines = shader_generate(&with_lines, codegen_spirv::Form::Combined).expect("the entry compiles").bytes();
     assert!(holds(&with_lines, b"main.nl") && !holds(&with_lines, b"project"));
-    let without = spirv_compile(input, None).expect("the entry compiles");
-    assert!(!holds(&without, b"main.nl"));
+    let taken = spirv_compile(input).expect("the entry compiles");
+    assert!(!holds(&taken, b"main.nl"));
 }

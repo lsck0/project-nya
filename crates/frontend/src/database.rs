@@ -344,19 +344,18 @@ struct CodeHasher {
     hash: Option<FunctionHash>,
 }
 
-/// The back end's compiler of `@shader` entries, R-093, which the driver installs as it does `FunctionHash`.
-#[derive(Clone, Copy)]
-pub struct ShaderCompiler {
-    /// The SPIR-V of an entry, which names its lines when it is given the places.
-    pub compile: fn(ShaderInput, Option<&check::ShaderPlaces>) -> Result<Vec<u8>, check::ShaderRefusal>,
-    /// Whether a shader names its files and lines for a frame debugger, in every mode but `release`.
-    pub has_lines: bool,
+/// The back end's compiler of `@shader` entries, R-093: the SPIR-V of an entry or the rule it breaks. A database is
+/// made with it, since a body that calls `gpu.spirv` checks through it.
+pub type ShaderCompiler = fn(ShaderInput) -> Result<Vec<u8>, check::ShaderRefusal>;
+
+/// The `ShaderCompiler` of a program that no back end is linked to: it refuses every entry.
+pub fn shaders_refused(_input: ShaderInput) -> Result<Vec<u8>, check::ShaderRefusal> {
+    Err(check::ShaderRefusal { function: 0, rule: "no back end is linked that writes SPIR-V".to_owned() })
 }
-const _: () = assert!(size_of::<ShaderCompiler>() == 16);
 
 #[salsa::input(singleton)]
 struct InstalledShaderCompiler {
-    compiler: Option<ShaderCompiler>,
+    compiler: ShaderCompiler,
 }
 
 /// The C libraries the toolchain ships for the target, R-403, which the driver installs, since they lie on disk and a
@@ -682,7 +681,8 @@ fn outline_named_or_phase(db: &dyn salsa::Database, file: SourceFile, key: u64) 
                 aliases.find(|(_, alias)| !entry.in_pattern || alias.start(&syntax.tree) == place)
             };
             let alias = if entry.kind == DeclarationKind::Alias { alias() } else { None };
-            let (binding, target) = alias.map_or((0, String::new()), |(binding, alias)| (binding as u32, alias.target));
+            let binding = alias.as_ref().map_or(0, |(binding, _)| *binding as u32);
+            let target = alias.map_or(String::new(), |(_, alias)| alias.target);
             let expands = || {
                 let syntax = declaration_syntax(db, declaration)?;
                 let node = declaration_node(&syntax.tree, SyntaxTree::ROOT)?;
@@ -1343,7 +1343,9 @@ fn expression_fold_or_phase(db: &dyn salsa::Database, declaration: Declaration) 
     let _span = harness::probe!("expression_fold");
     answer_or_phase(|| {
         let Some(syntax) = declaration_syntax(db, declaration) else { return Arc::default() };
-        Arc::new(precedence::chains_fold(&syntax, &precedence_table(db)))
+        let folded = precedence::chains_fold(&syntax, &precedence_table(db));
+        precedence::table_mistakes_note(db, &syntax, &folded);
+        Arc::new(folded)
     })
 }
 
@@ -1414,8 +1416,7 @@ fn shader_code_or_phase(db: &dyn salsa::Database, entry: Declaration) -> Kept<ch
     let _span = harness::probe!("shader_code");
     answer_or_phase(|| {
         let compiler = InstalledShaderCompiler::get(db).compiler(db);
-        let compiler = compiler.expect("the driver installs the shader compiler before a body is checked");
-        check::shader_code_build(db, compiler, entry)
+        check::shader_code_build(db, *compiler, entry)
     })
 }
 
@@ -2066,12 +2067,17 @@ pub fn supported<Answer>(work: impl FnOnce() -> Answer) -> Result<Answer, NotSup
 
 impl Database {
     /// An empty program over `layout`; `file_parse` keeps the trees of `threads` files, one per thread.
-    pub fn new(layout: Layout, threads: usize) -> Self {
-        Self::with_events(layout, threads, Box::new(query_event))
+    pub fn new(layout: Layout, threads: usize, shader_compiler: ShaderCompiler) -> Self {
+        Self::with_events(layout, threads, shader_compiler, Box::new(query_event))
     }
 
     /// `new` over `events` as salsa's event hook.
-    fn with_events(layout: Layout, threads: usize, events: Box<dyn Fn(salsa::Event) + Send + Sync>) -> Self {
+    fn with_events(
+        layout: Layout,
+        threads: usize,
+        shader_compiler: ShaderCompiler,
+        events: Box<dyn Fn(salsa::Event) + Send + Sync>,
+    ) -> Self {
         let storage = salsa::Storage::new(Some(events));
         let mut database =
             Self { storage, cache_hits: Arc::default(), files_left: Arc::default(), outlined: Arc::default() };
@@ -2088,7 +2094,8 @@ impl Database {
             .noted_durability(Durability::NEVER_CHANGE)
             .new(&database);
         let _hasher = CodeHasher::builder(None).durability(Durability::HIGH).new(&database);
-        let _shaders = InstalledShaderCompiler::builder(None).durability(Durability::HIGH).new(&database);
+        let _shaders =
+            InstalledShaderCompiler::builder(shader_compiler).durability(Durability::NEVER_CHANGE).new(&database);
         let _precedence = PrecedenceHeld::builder(None).durability(Durability::HIGH).new(&database);
         let _libraries = ShippedLibraries::builder(BTreeSet::new()).durability(Durability::HIGH).new(&database);
         file_parse_or_phase::set_lru_capacity(&mut database, threads.max(1));
@@ -2107,12 +2114,6 @@ impl Database {
     /// Installs the lowering whose hash `function_code` answers, once, before any query asks it.
     pub fn code_hasher_install(&mut self, hash: FunctionHash) {
         CodeHasher::get(self).set_hash(self).with_durability(Durability::HIGH).to(Some(hash));
-    }
-
-    /// Installs what compiles the `@shader` entries that `gpu.spirv` names, once, before any body is checked.
-    pub fn shader_compiler_install(&mut self, compiler: ShaderCompiler) {
-        let installed = InstalledShaderCompiler::get(self);
-        installed.set_compiler(self).with_durability(Durability::HIGH).to(Some(compiler));
     }
 
     /// Installs the names of the C libraries the toolchain ships for the target, once, before any query asks them.
@@ -2426,9 +2427,10 @@ impl Database {
     /// looked up, and anything of another file.
     pub(crate) fn is_read_at(&self, file: SourceFile, offset: u32) -> bool {
         let Some(outline) = self.file_outline(file) else { return true };
-        let found = self.names_found(file);
-        let around = outline.entries.iter().filter(|entry| (entry.span[0]..entry.span[1]).contains(&offset));
-        around.into_iter().any(|entry| found.contains(&entry.key))
+        let found = self.names_held();
+        let id = salsa::plumbing::AsId::as_id(&file).index();
+        let mut around = outline.entries.iter().filter(|entry| (entry.span[0]..entry.span[1]).contains(&offset));
+        around.any(|entry| found.keys.contains(&(id, entry.key)))
     }
 
     /// The keys of the names found in an outlined file.
@@ -2520,7 +2522,8 @@ impl Database {
                 }
                 match self.answer_ask(|| self.declaration_signature_or_phase(declaration)) {
                     Some(signature) => {
-                        diagnostics.extend(self.diagnostics_move(declaration, signature.diagnostics.iter()));
+                        let found = self.signature_diagnostics(declaration, &signature);
+                        diagnostics.extend(self.diagnostics_move(declaration, found.iter()));
                         let clause = self.part_ask(|| check::clause_diagnostics(self, &signature));
                         // A cycle, R-198, and a field's wrong default, R-049; a function's body is
                         // `outlined_functions`' part.
@@ -2624,13 +2627,62 @@ impl Database {
     }
 
     /// The diagnostics of an instance's body in its copy, and that of the cycle it is on, R-198. No query finds the
-    /// cycle, since that asks for the bodies on it, which would close one more.
+    /// cycle, since that asks for the bodies on it, which would close one more. A shader that breaks a rule of the back
+    /// end is an error in every body that takes its SPIR-V, and is reported by the first file with one, R-142.
     fn body_diagnostics(&self, instance: Instance, body: &CheckedBody) -> Vec<Diagnostic> {
         let mut diagnostics = body.diagnostics.clone();
         if body.is_cyclic {
             diagnostics.extend(self.asked(|database| check::instance_cycle_diagnostic(database, instance)));
         }
+        self.refusals_reported_drop(instance, body, &mut diagnostics);
         diagnostics
+    }
+
+    /// The diagnostics of a declaration's signature, an untyped constant's of its value among them, in its copy and
+    /// without the refused shaders that another file reports.
+    fn signature_diagnostics(&self, declaration: Declaration, signature: &Signature) -> Vec<Diagnostic> {
+        let mut diagnostics = signature.diagnostics.clone();
+        if diagnostics.iter().any(|diagnostic| diagnostic.code == Code::ShaderInvalid) {
+            let instance = Instance::of(self, declaration);
+            self.refusals_reported_drop(instance, &self.instance_check(instance), &mut diagnostics);
+        }
+        diagnostics
+    }
+
+    /// Drops the refused shaders whose SPIR-V the instance takes and that an earlier file reports.
+    fn refusals_reported_drop(&self, instance: Instance, body: &CheckedBody, diagnostics: &mut Vec<Diagnostic>) {
+        let file = instance.declaration(self).file(self);
+        for &entry in &body.shader_entries {
+            let code = self.asked(|database| shader_code(database, entry.declaration(database)));
+            let check::ShaderCode::Refused(error) = code else { continue };
+            if self.spirv_taken_first(entry).is_some_and(|first| first != file) {
+                diagnostics.retain(|diagnostic| !diagnostic.is_same_mistake(&error));
+            }
+        }
+    }
+
+    /// The first file with a body that takes the SPIR-V of an entry and reports its own errors: of the files read whole
+    /// in path order, else of the functions the program reaches.
+    fn spirv_taken_first(&self, entry: Instance) -> Option<SourceFile> {
+        let takes = |instance: Instance| {
+            let body = self.answer_ask(|| self.instance_check_or_phase(instance));
+            body.is_some_and(|body| body.shader_entries.contains(&entry))
+        };
+        for &file in Program::get(self).files(self) {
+            if is_outlined(self, file) || check::file_broken(self, file) {
+                continue;
+            }
+            if self.declarations(file).into_iter().any(|declaration| takes(Instance::of(self, declaration))) {
+                return Some(file);
+            }
+        }
+        let file_of = |instance: Instance| instance.declaration(self).file(self);
+        // A mistake in a `std` instance with arguments is reported nowhere, `instance_diagnostics`.
+        let reports =
+            |instance: Instance| instance.arguments(self).is_empty() || !check::file_is_std(self, file_of(instance));
+        let found = self.instances_found();
+        let reached = found.iter().map(|&(_, instance)| instance);
+        reached.filter(|&instance| reports(instance)).find(|&instance| takes(instance)).map(file_of)
     }
 
     /// Where the functions of a shader stand in their files.
@@ -2862,6 +2914,11 @@ impl Database {
                     let found = database.diagnostics_move(instance.declaration(database), found.iter());
                     StepFound { diagnostics: found, waits_for: body.waits_for }
                 })?;
+                step_run(start, &mut |database| {
+                    let declaration = instance.declaration(database);
+                    let found = database.entry_diagnostics(declaration);
+                    database.diagnostics_move(declaration, found.iter()).into_iter().collect()
+                })?;
             }
         }
         for &PlacedDeclaration { declaration, start, is_bodiless, .. } in &declarations {
@@ -2869,7 +2926,8 @@ impl Database {
             step_run(start, &mut |database| {
                 let signature = database.declaration_signature(declaration);
                 is_cyclic = signature.is_cyclic;
-                signature.diagnostics.iter().map(|found| database.diagnostic_moved(found, start)).collect()
+                let found = database.signature_diagnostics(declaration, &signature);
+                found.iter().map(|found| database.diagnostic_moved(found, start)).collect()
             })?;
             step_run(start, &mut |database| {
                 let clause = database.clause_diagnostics(declaration);
@@ -2915,13 +2973,14 @@ impl Database {
         diagnostics.sort_by_key(|diagnostic| diagnostic.primary().map_or(0, |label| label.span.start));
         // Each name a scope pattern binds reads the statement's own parts, and the chains of a function in a body stand in
         // its own copy and in that of the function around it, and a body shares the errors of its expansion with its
-        // clause: one mistake is one error, R-142.
+        // clause, and two bodies that take the SPIR-V of one refused shader share its error: one mistake is one error,
+        // R-142.
         let mut distinct: Vec<Diagnostic> = Vec::with_capacity(diagnostics.len());
         for diagnostic in diagnostics {
             let start = diagnostic.primary().map(|label| label.span.start);
             let mut beside =
                 distinct.iter().rev().take_while(|other| other.primary().map(|label| label.span.start) == start);
-            if !beside.any(|other| *other == diagnostic) {
+            if !beside.any(|other| other.is_same_mistake(&diagnostic)) {
                 distinct.push(diagnostic);
             }
         }
@@ -3368,6 +3427,7 @@ mod tests {
         Database::new(
             Layout { library: Library::of_scopes("/", &["engine", "std"]), project: PathBuf::from("/project") },
             1,
+            shaders_refused,
         )
     }
 
@@ -3446,7 +3506,8 @@ mod tests {
         let events = turns.clone();
         let layout =
             Layout { library: Library::of_scopes("/", &["engine", "std"]), project: PathBuf::from("/project") };
-        let mut database = Database::with_events(layout, 8, Box::new(move |event| events.event_meet(&event)));
+        let mut database =
+            Database::with_events(layout, 8, shaders_refused, Box::new(move |event| events.event_meet(&event)));
         let groups = "scope main;\n\nconst .{ meta } := value;\nconst GROUPS := meta.precedence_groups(.{});\n";
         database.apply_edit(&[MAIN, "/std/core.nl"].map(PathBuf::from), vec![read(groups), read(OPERATORS_CORE)]);
 
@@ -3666,7 +3727,7 @@ mod tests {
                 log.lock().expect("no test thread panicked").push(database_key);
             }
         };
-        let mut database = Database::with_events(layout, 8, Box::new(events));
+        let mut database = Database::with_events(layout, 8, shaders_refused, Box::new(events));
         database.roots_set(roots.iter().map(PathBuf::from).collect());
         let (paths, texts): (Vec<PathBuf>, Vec<SourceText>) =
             files.iter().map(|(path, text)| (PathBuf::from(path), read(text))).unzip();
@@ -3795,7 +3856,7 @@ mod tests {
         };
         let layout =
             Layout { library: Library::of_scopes("/", &["engine", "std"]), project: PathBuf::from("/project") };
-        let mut database = Database::with_events(layout, 8, Box::new(events));
+        let mut database = Database::with_events(layout, 8, shaders_refused, Box::new(events));
         database.roots_set(vec![PathBuf::from("/std/core.nl")]);
         database.apply_edit(&[MAIN, "/std/core.nl"].map(PathBuf::from), vec![read(USER), read(&core)]);
         ask(&database);

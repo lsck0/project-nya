@@ -4,8 +4,9 @@
 
 use std::path::{Path, PathBuf};
 
+use backend::lower::spirv_compile;
 use frontend::database::{DeclarationKind, SourceText};
-use frontend::diagnostic::Code;
+use frontend::diagnostic::{Code, Diagnostic, FileId};
 use frontend::loader::{self, Layout, Library, Loaded};
 use frontend::outline::{OutlineEntry, outline_read};
 use fuzz::checkout::std_sources;
@@ -256,7 +257,7 @@ fn a_cycle_that_names_std_is_one_error() {
 pub(super) fn program_load(platform: &Platform) -> Loaded {
     let layout =
         Layout { library: Library::of_scopes(LIBRARY_PATH, &["engine", "std"]), project: PathBuf::from("/project") };
-    loader::load(platform, &SimulatedExecutor::new(Seed(0)), layout, Path::new(MAIN_PATH))
+    loader::load(platform, &SimulatedExecutor::new(Seed(0)), layout, Path::new(MAIN_PATH), spirv_compile)
 }
 
 /// The answer after an edit is that of a database built from the same files, COMPILER_SPEC, Live invariants: a
@@ -438,7 +439,7 @@ fn the_outline_of_each_std_file_declares_what_its_tree_does() {
     let layout =
         Layout { library: Library::of_scopes(LIBRARY_PATH, &["engine", "std"]), project: PathBuf::from("/project") };
     let roots: Vec<PathBuf> = std_sources().map(|(path, _)| Path::new(STD_PATH).join(path)).collect();
-    let loaded = loader::load_roots(&platform, &SimulatedExecutor::new(Seed(0)), layout, &roots);
+    let loaded = loader::load_roots(&platform, &SimulatedExecutor::new(Seed(0)), layout, &roots, spirv_compile);
     for &file in loaded.database.files() {
         let path = loaded.database.path(file).display();
         let bytes = loaded.database.text(file).bytes();
@@ -602,7 +603,7 @@ fn outlines(events: &[serde_json::Value]) -> usize {
 fn files_outlined(platform: &Platform, path: &str) -> usize {
     let layout =
         Layout { library: Library::of_scopes(LIBRARY_PATH, &["engine", "std"]), project: PathBuf::from("/project") };
-    let loaded = loader::load(platform, &SimulatedExecutor::new(Seed(0)), layout, Path::new(path));
+    let loaded = loader::load(platform, &SimulatedExecutor::new(Seed(0)), layout, Path::new(path), spirv_compile);
     loaded.database.files().iter().filter(|&&file| loaded.database.is_outlined(file)).count()
 }
 
@@ -669,5 +670,289 @@ fn an_edit_that_breaks_a_name_of_std_no_longer_read_reports_nothing() {
         let files = loaded.database.files();
         let found: usize = files.iter().map(|&file| loaded.database.file_check_diagnostics(file).len()).sum();
         assert_eq!(found, errors, "{path} edited to {text}");
+    }
+}
+
+/// The program's own files, each a path and a text.
+type ProjectFiles<'files> = &'files [(&'files str, &'files str)];
+
+/// `nya check` of the first file, beside the others and one more file of `std/`: the exit code and the diagnostics.
+fn check_beside_std(own: ProjectFiles<'_>, std_name: &str, std_text: &str) -> (u8, Vec<serde_json::Value>) {
+    let platform = platform_with_std(Seed(0));
+    let std_path = format!("{STD_PATH}/{std_name}.nl");
+    for (path, text) in own.iter().copied().chain([(std_path.as_str(), std_text)]) {
+        platform.files.write(Path::new(path), text.as_bytes()).expect("the simulated file system writes");
+    }
+    check_existing(&platform, own[0].0)
+}
+
+/// The files and lines the diagnostics stand at.
+fn places_of(diagnostics: &[serde_json::Value]) -> Vec<(String, u64)> {
+    diagnostics.iter().map(primary_place).collect()
+}
+
+/// A path that names nothing is an error of each import that the program reads, whichever was loaded first: here the
+/// import in `std/` that nothing reads is one round before the program's own.
+#[test]
+fn a_missing_path_of_the_program_is_reported_whatever_std_imports() {
+    let shaped = "scope zshaped;\n\nconst gone := scope \"std/absent\";\npub const used := fn() { };\n";
+    let main = "scope main;\n\nconst shaped := scope \"std/zshaped\";\nconst a := scope \"a\";\n\n\
+                const main := fn() {\n    shaped.used();\n    a.run();\n};\n";
+    let a = "scope a;\n\nconst b := scope \"b\";\n\npub const run := fn() {\n    b.run();\n};\n";
+    let importing =
+        "scope b;\n\nconst gone := scope \"std/absent\";\n\npub const run := fn() {\n    gone.call();\n};\n";
+    let clean = "scope b;\n\npub const run := fn() { };\n";
+    let files = |b| [(MAIN_PATH, main), ("/project/a.nl", a), ("/project/b.nl", b)];
+    let (code, diagnostics) = check_beside_std(&files(importing), "zshaped", shaped);
+    assert_eq!((code, places_of(&diagnostics)), (1, vec![("/project/b.nl".to_owned(), 3)]), "{diagnostics:?}");
+    let (code, diagnostics) = check_beside_std(&files(clean), "zshaped", shaped);
+    assert_eq!((code, diagnostics.len()), (0, 0), "the program reads no import of `gone`: {diagnostics:?}");
+}
+
+/// An operator that a file of `std/` puts into one group and the program into another is the program's mistake,
+/// wherever the project stands beside `lib/`.
+#[test]
+fn an_operator_of_the_program_that_std_groups_otherwise_is_reported_at_the_program_s() {
+    let head = "scope zjoined;\n\npub const used := fn() { };\npub const Box := struct { count: u32; };\n";
+    let body = "pub const Box.(_ <+> _) := fn(left: Box, right: Box) -> Box {\n    return left;\n};\n";
+    let own = "const Mask := struct { bits: u32; };\nMARK const Mask.(_ <+> _) := fn(left: Mask, right: Mask) -> Mask {\n    \
+               return left;\n};\n";
+    let main = format!(
+        "scope main;\n\nconst joined := scope \"std/zjoined\";\n\n{own}const main := fn() {{\n    joined.used();\n}};\n"
+    );
+    for (of_std, of_program) in [
+        ("@precedence(.multiply) ", "@precedence(.add)"),
+        ("", ""),
+        ("@precedence(.multiply) ", "@precedence(.absent)"),
+    ] {
+        let main = main.replace("MARK", of_program);
+        for project in ["/aa", "/project", "/zz"] {
+            let path = format!("{project}/main.nl");
+            let files = [(path.as_str(), main.as_str())];
+            let (code, diagnostics) = check_beside_std(&files, "zjoined", &format!("{head}{of_std}{body}"));
+            let line = line_of(main.as_bytes(), "const Mask.(");
+            let found = (code, places_of(&diagnostics));
+            assert_eq!(found, (1, vec![(path.clone(), line)]), "{of_program} beside {of_std}: {diagnostics:?}");
+        }
+    }
+}
+
+/// A chain of the program over an operator that a file of `std/` alone declares, and declares wrong, has no error of
+/// its own: that of the declaration is reported, and nothing of an operator the chain does not name.
+#[test]
+fn an_operator_of_std_in_error_is_reported_where_a_chain_of_the_program_names_it() {
+    let body = "fn(left: Box, right: Box) -> Box {\n    return left;\n};\n";
+    let main = "scope main;\n\nconst joined := scope \"std/zjoined\";\n\nconst main := fn() {\n    let one: u32 = 1;\n    \
+                let two := one <%> one <%> one;\n    joined.used();\n};\n";
+    for mark in ["", "@precedence(.absent) ", "@precedence(absent.group) ", "@precedence(4) "] {
+        let joined = format!(
+            "scope zjoined;\n\nconst absent := scope \"std/absent\";\npub const used := fn() {{ }};\npub const Box := \
+             struct {{ count: u32; }};\npub const Box.(_ <+> _) := {body}{mark}pub const Box.(_ <%> _) := {body}"
+        );
+        let (code, diagnostics) = check_beside_std(&[(MAIN_PATH, main)], "zjoined", &joined);
+        let place = if mark.contains("absent.") { "scope \"std/absent\"" } else { "Box.(_ <%> _)" };
+        let there = vec![(format!("{STD_PATH}/zjoined.nl"), line_of(joined.as_bytes(), place))];
+        assert_eq!((code, places_of(&diagnostics)), (1, there), "{mark}: {diagnostics:?}");
+    }
+}
+
+/// A group of the program that closes a cycle through the groups of `std/` is the program's mistake.
+#[test]
+fn a_group_of_the_program_that_closes_a_cycle_through_std_is_reported_at_the_program_s() {
+    let ordered = "scope zordered;\n\nconst meta := scope \"std/meta\";\n\npub const used := fn() { };\n\
+                   pub const GROUPS := meta.precedence_groups(.{\n    .loose = .{ associativity = .left },\n    \
+                   .tight = .{ higher_than = .{ .loose }, associativity = .left },\n});\n";
+    let main = "scope main;\n\nconst meta := scope \"std/meta\";\nconst ordered := scope \"std/zordered\";\n\n\
+                const GROUPS := meta.precedence_groups(.{\n    .between = .{ higher_than = .{ ordered.tight }, \
+                lower_than = .{ ordered.loose } },\n});\n\nconst main := fn() {\n    ordered.used();\n};\n";
+    for project in ["/aa", "/project", "/zz"] {
+        let path = format!("{project}/main.nl");
+        let (code, mut diagnostics) = check_beside_std(&[(path.as_str(), main)], "zordered", ordered);
+        // No program declares groups yet: the call itself is an error too.
+        diagnostics.retain(|diagnostic| diagnostic["code"] == Code::PrecedenceInvalid.to_string());
+        let line = line_of(main.as_bytes(), ".between");
+        assert_eq!((code, places_of(&diagnostics)), (1, vec![(path.clone(), line)]), "{diagnostics:?}");
+    }
+}
+
+/// An entry of `std/` that `gpu.spirv` takes is a declaration the program reads, and so is what the entry calls.
+#[test]
+fn a_mistake_in_a_shader_entry_of_std_is_reported_where_a_program_takes_its_spirv() {
+    let entry = "scope zentries;\n\nconst gpu := scope \"std/gpu\";\n\nconst shifted := fn(vertex: u32) -> f32 {\n    \
+                 return if vertex > 1 { 1 } else { 0 };\n};\n\n@shader(.vertex)\npub const entry := \
+                 fn(@gpu.vertex_index vertex: u32) -> @gpu.position f32x4 {\n    return .{ shifted(vertex), 0, 0, 1 };\n};\n";
+    let main = |used: &str| {
+        format!(
+            "scope main;\n\nconst gpu := scope \"std/gpu\";\nconst entries := scope \"std/zentries\";\n\n{used}\n\n\
+             const main := fn() {{ }};\n"
+        )
+    };
+    let taken = main("const MODULE := gpu.spirv(entries.entry);");
+    for (from, to) in [
+        ("shifted(vertex), 0", "shifted(missing), 0"),
+        ("{ 1 } else { 0 }", "{ absent } else { 0 }"),
+        ("return if vertex > 1 { 1 } else { 0 };", "return shifted(vertex);"),
+        ("vertex: u32) -> f32 {", "vertex: Absent) -> f32 {"),
+        ("-> @gpu.position f32x4", "-> @gpu.position f32x3"),
+    ] {
+        let mistaken = entry.replace(from, to);
+        assert_ne!(mistaken, entry);
+        let (code, diagnostics) = check_beside_std(&[(MAIN_PATH, &taken)], "zentries", &mistaken);
+        let is_there = places_of(&diagnostics).iter().all(|(file, _)| file.ends_with("zentries.nl"));
+        assert!(code == 1 && !diagnostics.is_empty() && is_there, "{to}: {diagnostics:?}");
+        let (code, diagnostics) = check_beside_std(&[(MAIN_PATH, &main(""))], "zentries", &mistaken);
+        assert_eq!((code, diagnostics.len()), (0, 0), "{to} is not read: {diagnostics:?}");
+    }
+    let (code, diagnostics) = check_beside_std(&[(MAIN_PATH, &taken)], "zentries", entry);
+    assert_eq!((code, diagnostics.len()), (0, 0), "{diagnostics:?}");
+}
+
+/// The program of `OWN_MISTAKES`, one file each of what a program declares.
+const OWN_FILES: [(&str, &str); 3] = [
+    (
+        MAIN_PATH,
+        "scope main;
+
+const io := scope \"std/io\";
+const zheld := scope \"std/zheld\";
+const shapes := scope \"shapes\";
+
+const main := fn() {
+    zheld.used();
+    io.println(\"hello\");
+    shapes.run();
+};
+",
+    ),
+    (
+        "/project/shapes.nl",
+        "scope shapes;
+
+const gpu := scope \"std/gpu\";
+const deep := scope \"deep\";
+
+const LIMIT: u32 = 4;
+const Mask := struct { bits: u32 = 4; };
+const cleared := fn(mask: Mask) -> u32 {
+    return mask.bits;
+};
+@shader(.vertex)
+const entry := fn(@gpu.vertex_index vertex: u32) -> @gpu.position f32x4 {
+    return if vertex > 2 { .{ 0, 0, 0, 1 } } else { .{ 1, 0, 0, 1 } };
+};
+const MODULE := gpu.spirv(entry);
+
+pub const run := fn() {
+    let mask: Mask = .{};
+    let joined := cleared(mask) + mask.bits * LIMIT;
+    deep.run();
+};
+",
+    ),
+    // Loaded a round after what `std/` holds beside `used`.
+    (
+        "/project/deep.nl",
+        "scope deep;
+
+const text := scope \"std/io\";
+
+pub const run := fn() {
+    text.println(\"deep\");
+};
+",
+    ),
+];
+
+/// Heads of an operator beside the function they replace, in a group that is none and in none.
+const GROUPED_ABSENTLY: &str =
+    "@precedence(.absent) const Mask.(_ <+> _) := fn(mask: Mask, other: Mask) -> u32 { return 1; };
+const cleared := fn(mask: Mask) -> u32 {";
+const UNGROUPED: &str = "const Mask.(_ <-> _) := fn(mask: Mask, other: Mask) -> u32 { return 1; };
+const cleared := fn(mask: Mask) -> u32 {";
+
+/// A mistake in each kind of declaration: what it replaces, by what, and the text of the line that reports it.
+const OWN_MISTAKES: &[[&str; 3]] = &[
+    ["const io := scope \"std/io\";", "const io := scope \"std/absent\";", "std/absent"],
+    ["const shapes := scope \"shapes\";", "const shapes := scope \"absent\";", "\"absent\""],
+    ["const text := scope \"std/io\";", "const text := scope \"std/absent\";", "std/absent"],
+    ["io.println(", "io.absent(", "io.absent"],
+    ["const LIMIT: u32 = 4", "const LIMIT: u32 = true", "u32 = true"],
+    ["bits: u32 = 4", "bits: Absent = 4", "Absent"],
+    ["const cleared := fn(mask: Mask) -> u32 {", GROUPED_ABSENTLY, ".absent"],
+    ["const cleared := fn(mask: Mask) -> u32 {", UNGROUPED, "<->"],
+    ["    return mask.bits;", "    return missing;", "missing"],
+    ["vertex > 2", "vertex > true", "vertex > true"],
+    ["-> @gpu.position f32x4", "-> f32x4", "const entry"],
+    ["gpu.spirv(entry)", "gpu.spirv(run)", "gpu.spirv(run)"],
+    ["mask.bits * LIMIT", "mask.bits * missing", "missing"],
+    ["mask.bits * LIMIT", "mask.bits <%> LIMIT", "<%>"],
+];
+
+/// What a file of `std/` that the program imports may hold beside `used`, which the program names: nothing, or the same
+/// names, paths, operators and groups, with mistakes of their own.
+const HELD_BY_STD: &[&str] = &[
+    "",
+    "const absent := scope \"std/absent\";\nconst also := scope \"absent\";\n",
+    "const io := scope \"std/absent\";\npub const broken := fn(text: Absent) {\n    io.call(missing);\n};\n",
+    "pub const Box := struct { of: u32; };\n@precedence(.multiply) pub const Box.(_ <+> _) := fn(left: Box, right: Box) -> \
+     Box {\n    return left;\n};\n",
+    "pub const Box := struct { of: u32; };\npub const Box.(_ <-> _) := fn(left: Box, right: Box) -> Box {\n    return \
+     left;\n};\n",
+    "const absent := scope \"std/absent\";\npub const Box := struct { of: u32; };\n@precedence(absent.group) pub const \
+     Box.(_ <+> _) := fn(left: Box, right: Box) -> Box {\n    return left;\n};\n",
+    "const meta := scope \"std/meta\";\npub const GROUPS := meta.precedence_groups(.{\n    .between = .{ \
+     higher_than = .{ .absent } },\n    .between = .{ higher_than = .{ .add } },\n    .wrong = 4,\n});\n",
+    "const gpu := scope \"std/gpu\";\n@shader(.vertex)\npub const entry := fn() -> @gpu.position f32x4 {\n    return \
+     missing;\n};\npub const MODULE := gpu.spirv(entry);\n",
+];
+
+/// Whatever `std/` holds, a mistake in any declaration of the program's own files is reported there, and no program is
+/// refused for a body in error that nothing reports.
+#[test]
+fn a_mistake_in_a_file_of_the_program_is_reported_whatever_std_holds() {
+    for held in HELD_BY_STD {
+        let std_text = format!("scope zheld;\n\npub const used := fn() {{ }};\n{held}");
+        let checked = |files: ProjectFiles<'_>| {
+            let platform = platform_with_std(Seed(0));
+            let std_path = format!("{STD_PATH}/zheld.nl");
+            for (path, text) in files.iter().copied().chain([(std_path.as_str(), std_text.as_str())]) {
+                platform.files.write(Path::new(path), text.as_bytes()).expect("the simulated file system writes");
+            }
+            let loaded = program_load(&platform);
+            let mut waits_for = None;
+            let places: Vec<(PathBuf, Diagnostic)> = loaded
+                .database
+                .files()
+                .iter()
+                .flat_map(|&file| {
+                    let (found, form) = loaded.file_check(file);
+                    waits_for = waits_for.or(form);
+                    let place = |one: &Diagnostic| {
+                        let own = one.primary().map_or(FileId(0), |label| label.span.file);
+                        loaded.database.path(loaded.database.diagnostic_file(file, own)).to_path_buf()
+                    };
+                    found.into_iter().map(|one| (place(&one), one)).collect::<Vec<_>>()
+                })
+                .collect();
+            // An operator outside the prelude waits for its phase, which refuses the program with a message of its own.
+            if places.is_empty() && waits_for.is_none() {
+                loaded.database.bodies_clean_assert();
+            }
+            places
+        };
+        checked(&OWN_FILES);
+        for [from, to, place] in OWN_MISTAKES {
+            let index = OWN_FILES.iter().position(|(_, text)| text.contains(from)).expect("a file holds it");
+            let mistaken = OWN_FILES[index].1.replacen(from, to, 1);
+            let mut files = OWN_FILES;
+            files[index].1 = &mistaken;
+            let found = checked(&files);
+            let is_there = |(path, diagnostic): &(PathBuf, Diagnostic)| {
+                let start = diagnostic.primary().map_or(0, |label| label.span.start as usize);
+                let line = mistaken.bytes().take(start).filter(|&byte| byte == b'\n').count();
+                path == Path::new(files[index].0) && mistaken.lines().nth(line).is_some_and(|text| text.contains(place))
+            };
+            assert!(found.iter().any(is_there), "`{to}` beside `{held}`: {found:#?}");
+        }
     }
 }

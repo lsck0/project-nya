@@ -686,15 +686,15 @@ These wait by the designer's order of 2026-12-25, "ignore the library so far. We
   kin, whose clauses name `Float` and `Vector`, which the prelude does not declare yet; a `$entry: meta.Function`
   parameter passed on, P5; compute entries; `gpu.shader_info`, `gpu.pipeline` and `gpu.wgsl`; R-091's registry callback;
   atomics, barriers, `@gpu.local_invocation` and `@gpu.shared`. `tests/shaders.rs`, R-406, draws the shaders of
-  `examples/`. A uniform over 4,096 bytes, R-406, which `codegen_spirv.rs` alone refuses, is an error at the call of
-  `gpu.spirv` and not at the parameter. No device has run `gpu.trap_read`, a shader's arithmetic against Vulkan's
-  bounds, or `math.log1p`.
+  `examples/`. No device has run `gpu.trap_read`, a shader's arithmetic against Vulkan's bounds, or `math.log1p`.
 - Recommended, open until this work starts, and then stated in the specs with an entry: the names of `std/gpu` stay,
   `gpu.Texture3D`, `gpu.TrapSite` and `gpu.DISCARDED` among them; a second module, `gpu.spirv_traps(entry)`, counts
   dropped pixels, R-091; a `*T` to a local is allowed in a shader and `*mut T` is not; a binding says `is_loaded`,
-  R-096; the SPIR-V of each function carries its own source and lines; `build.link_optional` takes a `path`, R-233; `nya
-  bind +cpp` reads Steam's flat header, R-227. SDL for Windows is built without the Windows Runtime's gamepads, since
-  the check for symbols defined twice stays as it is by the designer's order.
+  R-096; the SPIR-V of each function names a source of its own, its text embedded with `OpSource` and its lines counted
+  from its first, since an absolute line in the bytes of `gpu.spirv` would change them with a comment above the entry,
+  R-381, and today they name none; `build.link_optional` takes a `path`, R-233; `nya bind +cpp` reads Steam's flat
+  header, R-227. SDL for Windows is built without the Windows Runtime's gamepads, since the check for symbols defined
+  twice stays as it is by the designer's order.
 - `lib/std/sim/process.nl`, `Program.run`: a child program that leaves does not close its files, so its locks stay.
 - `lib/std/sim/schedule.nl`, `Schedule.threads_end`: a visitor that lost its host to the power and had no turn yet is
   told `.exited` where a second visitor's exit follows. It needs a value, set once, that says why the visit ended.

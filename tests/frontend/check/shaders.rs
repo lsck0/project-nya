@@ -443,6 +443,77 @@ fn what_has_no_spirv_is_one_error() {
     }
 }
 
+/// The lines of an entry with a rule the back end alone holds, R-406, each a helper's or a parameter's.
+const REFUSED_BY_THE_BACK_END: &[[&str; 3]] = &[
+    [
+        "const Big := struct { cells: Camera[300]; };",
+        "fn(@gpu.uniform(0) big: *Big) -> @gpu.position f32x4 {\n    return .{ 0, 0, 0, 1 };\n};",
+        "`big` takes 4800 bytes",
+    ],
+    [
+        "const Tight := struct { weights: f32[4]; };",
+        "fn(@gpu.uniform(0) tight: *Tight) -> @gpu.position f32x4 {\n    return .{ 0, 0, 0, 1 };\n};",
+        "`tight.weights` holds an array",
+    ],
+    [
+        "const Inner := struct { place: f32x2; };\nconst Outer := struct { first: f32; inner: Inner; };",
+        "fn(@gpu.uniform(0) outer: *Outer) -> @gpu.position f32x4 {\n    return .{ 0, 0, 0, 1 };\n};",
+        "`outer.inner` stands at byte 8",
+    ],
+    [
+        "const Small := struct { level: u8; };",
+        "fn(@gpu.uniform(0) small: *Small) -> @gpu.position f32x4 {\n    return .{ 0, 0, 0, 1 };\n};",
+        "`small.level` is a `u8`",
+    ],
+];
+
+/// R-091: what the back end refuses is an error at the entry's name, which names the parameter and the field, the call
+/// of `gpu.spirv` beside it, and however many calls there are it is one, R-142.
+#[test]
+fn a_rule_the_back_end_holds_is_one_error_at_the_entry() {
+    let platform = platform_with_std(Seed(0));
+    for [types, entry, error] in REFUSED_BY_THE_BACK_END {
+        let entry = format!("{types}\n@shader(.vertex)\nconst other := {entry}\n");
+        for calls in [
+            "const MODULE := gpu.spirv(other);",
+            "const MODULE := gpu.spirv(other);\nconst AGAIN := gpu.spirv(other);",
+            "const module_of := fn() -> Slice(*u8) {\n    let first := gpu.spirv(other);\n    return gpu.spirv(other);\n};",
+        ] {
+            let errors = errors_of(&platform, &format!("{entry}{calls}"));
+            assert_eq!(errors.len(), 1, "{entry}{calls}: {errors:#?}");
+            assert!(errors[0].contains(error), "{entry}: {errors:#?}");
+            assert!(errors[0].contains(" at other | other"), "the entry's name is the primary place: {errors:#?}");
+        }
+    }
+}
+
+/// The same where another file of the program takes the SPIR-V too.
+#[test]
+fn a_rule_the_back_end_holds_is_one_error_whichever_files_take_the_spirv() {
+    let [types, entry, _] = REFUSED_BY_THE_BACK_END[0];
+    let shared = format!(
+        "scope shared;\n\nconst gpu := scope \"std/gpu\";\n\nconst Camera := struct {{ offset: f32x4; }};\n\
+                          {types}\n@shader(.vertex)\npub const other := {entry}\n"
+    );
+    let taking = |name: &str, imports: &str| {
+        format!(
+            "scope {name};\n\nconst gpu := scope \"std/gpu\";\nconst shared := scope \"shared\";\n{imports}\n\
+             pub const MODULE := gpu.spirv(shared.other);\n"
+        )
+    };
+    for shared in [shared.clone(), format!("{shared}pub const OWN := gpu.spirv(other);\n")] {
+        let platform = platform_with_std(Seed(0));
+        let beside = [("/project/shared.nl", &shared), ("/project/a.nl", &taking("a", ""))];
+        for (path, text) in beside {
+            platform.files.write(Path::new(path), text.as_bytes()).expect("the simulated file system writes");
+        }
+        let main = taking("main", "const a := scope \"a\";\nconst COUNT := a.MODULE.count;\n");
+        let (_, code, diagnostics) = check_run(&platform, main.as_bytes());
+        assert_eq!((code, diagnostics.len()), (1, 1), "{diagnostics:#?}");
+        assert!(diagnostics[0].to_string().contains("shared.nl"), "{diagnostics:#?}");
+    }
+}
+
 /// An entry with an error is told of it, and the constant of its SPIR-V says nothing more.
 #[test]
 fn an_entry_in_error_is_reported_where_it_stands_alone() {
@@ -473,5 +544,29 @@ fn an_entry_that_needs_its_own_spirv_is_an_error() {
             assert!(!errors.is_empty(), "{program}");
             assert!(errors.iter().any(|error| error.contains("needs itself")), "{program}: {errors:#?}");
         }
+    }
+}
+
+/// R-198: a cycle of entries that take each other's SPIR-V names each step, a helper on the way among them.
+#[test]
+fn entries_that_need_each_other_s_spirv_name_each_step() {
+    let platform = platform_with_std(Seed(0));
+    let entry = |name: &str, body: &str| {
+        format!("@shader(.vertex)\nconst {name} := fn() -> @gpu.position f32x4 {{\n    {body}\n}};\n")
+    };
+    let held = |taken: &str| format!("let held := gpu.spirv({taken});\n    return .{{ 0, 0, 0, 1 }};");
+    let one = entry("one", &held("two"));
+    let two = entry("two", &held("one"));
+    let calling = entry("two", "return .{ helper(), 0, 0, 1 };");
+    let helper = "const helper := fn() -> f32 {\n    let held := gpu.spirv(one);\n    return 1;\n};\n";
+    for (program, steps) in [
+        (format!("{one}{two}"), &["`one` needs `two`", "`two` needs `one`"][..]),
+        (format!("{two}{one}"), &["`one` needs `two`", "`two` needs `one`"]),
+        (format!("{one}{calling}{helper}"), &["`one` needs `two`", "`two` needs `helper`", "`helper` needs `one`"]),
+        (entry("one", &held("one")), &["`one` needs `one`"]),
+    ] {
+        let errors = errors_of(&platform, &program);
+        assert_eq!(errors.len(), 1, "{program}: {errors:#?}");
+        assert!(steps.iter().all(|step| errors[0].contains(step)), "{program}: {errors:#?}");
     }
 }

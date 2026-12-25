@@ -21,12 +21,12 @@ fn loaded_files(source: &str) -> (Vec<PathBuf>, Vec<Code>) {
     platform.files.write(Path::new(ROOT_PATH), source.as_bytes()).expect("the simulated file system writes");
     let layout =
         Layout { library: Library::of_scopes(LIBRARY_PATH, &["engine", "std"]), project: PathBuf::from("/project") };
-    let loaded = load(&platform, &ThreadExecutor::new(1), layout, Path::new(ROOT_PATH));
+    let loaded = load(&platform, &ThreadExecutor::new(1), layout, Path::new(ROOT_PATH), backend::lower::spirv_compile);
     let paths = loaded.files.iter().map(|loaded_file| loaded.database.path(loaded_file.file));
     let mut paths: Vec<PathBuf> =
         paths.filter_map(|path| path.strip_prefix(STD_PATH).ok().map(Path::to_path_buf)).collect();
     paths.sort();
-    (paths, loaded.import_diagnostics.iter().map(|(_, diagnostic)| diagnostic.code).collect())
+    (paths, loaded.imports_reported().iter().map(|import| import.diagnostic.code).collect())
 }
 
 #[test]

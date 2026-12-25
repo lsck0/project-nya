@@ -48,7 +48,13 @@ fn program_load(files: &[(&str, &str)]) -> Loaded {
     std_write(platform.files.as_ref(), Path::new("/toolchain/std"));
     let layout =
         Layout { library: Library::of_scopes("/toolchain", &["engine", "std"]), project: PathBuf::from("/project") };
-    let mut loaded = loader::load(&platform, &SimulatedExecutor::new(Seed(0)), layout, Path::new(ROOT_PATH));
+    let mut loaded = loader::load(
+        &platform,
+        &SimulatedExecutor::new(Seed(0)),
+        layout,
+        Path::new(ROOT_PATH),
+        backend::lower::spirv_compile,
+    );
     loaded.database.code_hasher_install(function_hash);
     loaded
 }

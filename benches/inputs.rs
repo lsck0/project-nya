@@ -894,7 +894,13 @@ pub fn load() {
         project: "/project".into(),
     };
     let executor = ThreadExecutor::new(1);
-    let loaded = frontend::loader::load(&platform, &executor, layout, black_box(std::path::Path::new(LOAD_ROOT)));
+    let loaded = frontend::loader::load(
+        &platform,
+        &executor,
+        layout,
+        black_box(std::path::Path::new(LOAD_ROOT)),
+        lower::spirv_compile,
+    );
     assert_eq!(loaded.files.len(), files.len(), "the load reaches both files");
     black_box(loaded);
 }
@@ -909,7 +915,7 @@ fn chains_database() -> Database {
         library: frontend::loader::Library::of_scopes(LOAD_LIBRARY, &["engine", "std"]),
         project: "/project".into(),
     };
-    let mut database = Database::new(layout, 1);
+    let mut database = Database::new(layout, 1, lower::spirv_compile);
     let files = [(LOAD_ROOT, &CHAINS[..]), ("/toolchain/std/core.nl", STD_CORE), ("/toolchain/std/meta.nl", STD_META)];
     database.apply_edit(
         &files.map(|(path, _)| path.into()),
@@ -975,7 +981,8 @@ fn forms_prepare(program: &'static [u8]) -> Measured {
         library: frontend::loader::Library::of_scopes(LOAD_LIBRARY, &["engine", "std"]),
         project: "/project".into(),
     };
-    let loaded = frontend::loader::load(&platform, &ThreadExecutor::new(1), layout, Path::new(LOAD_ROOT));
+    let loaded =
+        frontend::loader::load(&platform, &ThreadExecutor::new(1), layout, Path::new(LOAD_ROOT), lower::spirv_compile);
     Box::new(move || {
         let database = &loaded.database;
         let Some(file) = database.file(Path::new(LOAD_ROOT)) else { panic!("the load holds its root") };
@@ -1063,7 +1070,7 @@ fn std_written_load(platform: &Platform, executor: &ThreadExecutor, root: &str) 
         library: frontend::loader::Library::of_scopes(LOAD_LIBRARY, &["engine", "std"]),
         project: "/project".into(),
     };
-    frontend::loader::load(platform, executor, layout, black_box(Path::new(root)))
+    frontend::loader::load(platform, executor, layout, black_box(Path::new(root)), lower::spirv_compile)
 }
 
 /// The simulated platform with hello as `/project/main.nl` over the checkout's `std/`.
@@ -1151,7 +1158,8 @@ const sum := fn(pair: Pair, scale: u64) -> u64 {
         project: "/project".into(),
     };
     let executor = ThreadExecutor::new(1);
-    let loaded = frontend::loader::load(&platform, &executor, layout, black_box(Path::new(LOAD_ROOT)));
+    let loaded =
+        frontend::loader::load(&platform, &executor, layout, black_box(Path::new(LOAD_ROOT)), lower::spirv_compile);
     let database = &loaded.database;
     let Some(main) = database.file(Path::new(LOAD_ROOT)) else { panic!("hello is loaded") };
     let text = String::from_utf8_lossy(&source);
@@ -1220,7 +1228,7 @@ fn outline_prepare() -> Measured {
         library: frontend::loader::Library::of_scopes(LOAD_LIBRARY, &["engine", "std"]),
         project: "/project".into(),
     };
-    let mut database = Database::new(layout, 1);
+    let mut database = Database::new(layout, 1, lower::spirv_compile);
     let added =
         database.apply_edit(&["/toolchain/std/core.nl".into()], vec![SourceText::read(STD_CORE.to_vec())]).added;
     Box::new(move || {
@@ -1554,7 +1562,8 @@ fn constants_prepare() -> Measured {
         library: frontend::loader::Library::of_scopes(LOAD_LIBRARY, &["engine", "std"]),
         project: "/project".into(),
     };
-    let mut loaded = frontend::loader::load(&platform, &ThreadExecutor::new(1), layout, Path::new(LOAD_ROOT));
+    let mut loaded =
+        frontend::loader::load(&platform, &ThreadExecutor::new(1), layout, Path::new(LOAD_ROOT), lower::spirv_compile);
     loaded.database.code_hasher_install(lower::function_hash);
     for &file in loaded.database.files() {
         for declaration in loaded.database.declarations(file) {

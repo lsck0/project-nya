@@ -133,6 +133,7 @@ fn database() -> Database {
     Database::new(
         Layout { library: Library::of_scopes("/", &["engine", "std"]), project: PathBuf::from("/project") },
         1,
+        backend::lower::spirv_compile,
     )
 }
 
@@ -243,6 +244,7 @@ pub fn database_of(source: &str) -> Database {
     let mut database = Database::new(
         Layout { library: Library::of_scopes("/", &["engine", "std"]), project: PathBuf::from("/project") },
         1,
+        backend::lower::spirv_compile,
     );
     database.apply_edit(&[PathBuf::from("/project/main.nl")], vec![SourceText::read(source.as_bytes().to_vec())]);
     database

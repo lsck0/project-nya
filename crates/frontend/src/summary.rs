@@ -1747,7 +1747,7 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
-    use crate::database::{Database, name_intern};
+    use crate::database::{Database, name_intern, shaders_refused};
     use crate::loader::{Layout, Library};
 
     #[test]
@@ -1757,7 +1757,7 @@ mod tests {
         let mut table = DeclarationTable::default();
         let layout =
             Layout { library: Library::of_scopes("/", &["engine", "std"]), project: PathBuf::from("/project") };
-        let database = Database::new(layout, 1);
+        let database = Database::new(layout, 1, shaders_refused);
         let file = SourceFile::new(&database, PathBuf::from("/project/main.nl"), SourceText::read(Vec::new()));
         for (ordinal, name) in sorted.iter().enumerate() {
             let name_id = name_intern(&database, name);

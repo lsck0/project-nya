@@ -155,9 +155,8 @@ pub struct Settings {
     pub library_checkout: PathBuf,
     /// The C libraries the toolchain ships for the host, R-403, for `Database::libraries_install`.
     pub libraries: BTreeSet<String>,
-    /// What compiles the shaders that `gpu.spirv` names, R-093, for `Database::shader_compiler_install`; a client that
-    /// opens none needs none.
-    pub shader_compiler: Option<ShaderCompiler>,
+    /// What compiles the shaders that `gpu.spirv` names, R-093.
+    pub shader_compiler: ShaderCompiler,
     /// What a crash report records.
     pub context: CrashContext,
     /// `nya version`'s commit, the server's version in its answer to `initialize`.
@@ -256,7 +255,7 @@ struct Checked {
 struct Shared {
     platform: Platform,
     libraries: BTreeSet<String>,
-    shader_compiler: Option<ShaderCompiler>,
+    shader_compiler: ShaderCompiler,
     context: CrashContext,
     /// Every check of a text that makes the compiler panic meets the panic: one report, not one a keystroke.
     crashes: CrashesReported,
@@ -1526,7 +1525,7 @@ impl Program {
             None => Reader::Loaded(Loaded {
                 database: self.loaded.database.clone(),
                 files: Vec::new(),
-                import_diagnostics: self.loaded.import_diagnostics.clone(),
+                imports_refused: self.loaded.imports_refused.clone(),
                 roots: Vec::new(),
             }),
             Some(failed) => Reader::Failed(failed.clone()),
@@ -1536,11 +1535,8 @@ impl Program {
 
 /// The program of `roots` before its first load, which knows the C libraries the toolchain ships and compiles shaders.
 fn loaded_empty(shared: &Shared, layout: Layout, executor: &dyn Executor, roots: &[PathBuf]) -> Loaded {
-    let mut loaded = Loaded::new(layout, executor.thread_count(), roots);
+    let mut loaded = Loaded::new(layout, executor.thread_count(), roots, shared.shader_compiler);
     loaded.database.libraries_install(shared.libraries.clone());
-    if let Some(compiler) = shared.shader_compiler {
-        loaded.database.shader_compiler_install(compiler);
-    }
     loaded
 }
 
@@ -1567,8 +1563,8 @@ fn imports_move(loaded: &mut Loaded, file: SourceFile, before: &FileHead) -> boo
     if !before_paths.eq(after.imports.iter().map(|(path, _)| path)) || before.embeds != after.embeds {
         return false;
     }
-    let mut diagnostics = loaded.import_diagnostics.iter_mut().filter(|(importer, _)| *importer == file);
-    for label in diagnostics.by_ref().flat_map(|(_, diagnostic)| &mut diagnostic.labels) {
+    let refused = loaded.imports_refused.iter_mut().filter(|import| import.file == file);
+    for label in refused.flat_map(|import| &mut import.diagnostic.labels) {
         let moved = before.imports.iter().position(|(_, span)| *span == [label.span.start, label.span.end]);
         if let Some(index) = moved {
             [label.span.start, label.span.end] = after.imports[index].1;
@@ -2049,6 +2045,8 @@ mod tests {
     use harness::sim::{FailingReads, Faults, ReadFailure, RealFileSystem, Seed, directory_files};
     use harness::trace::{EventKind, SessionOptions, session_begin};
 
+    use frontend::database::shaders_refused;
+
     use super::*;
 
     const MAIN: &str = "file:///project/main.nl";
@@ -2073,7 +2071,7 @@ mod tests {
         Settings {
             library_checkout: PathBuf::from("/toolchain"),
             libraries: BTreeSet::new(),
-            shader_compiler: None,
+            shader_compiler: shaders_refused,
             context,
             version: "test".to_owned(),
         }
@@ -2257,7 +2255,7 @@ mod tests {
         let root = PathBuf::from("/project/main.nl");
         platform.files.write(&root, main.as_bytes()).expect("the file writes");
         let program = Program::load(&server.shared, &platform, executor.as_ref(), &unread, &root);
-        assert_eq!(program.loaded.import_diagnostics.len(), 1, "what `engine` names is not known");
+        assert_eq!(program.loaded.imports_refused.len(), 1, "what `engine` names is not known");
         server.programs.insert(root, program);
         server.library = unread;
         let mut shown = Vec::new();
@@ -3098,7 +3096,7 @@ mod tests {
             project: PathBuf::from("/project"),
         };
         let main = Path::new("/project/main.nl");
-        let loaded = loader::load(&platform, &SimulatedExecutor::new(Seed(0)), layout, main);
+        let loaded = loader::load(&platform, &SimulatedExecutor::new(Seed(0)), layout, main, shaders_refused);
         let mut checked = Reported::new();
         for held in &loaded.files {
             let (diagnostics, _) = loaded.file_check(held.file);
