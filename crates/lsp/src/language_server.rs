@@ -2150,6 +2150,7 @@ fn imports_move(loaded: &mut Loaded, file: SourceFile, before: &FileHead) -> boo
 }
 
 /// A job's view of a program.
+#[expect(clippy::large_enum_variant, reason = "a job holds one, and a box would be a call to the allocator each")]
 enum Reader {
     Loaded(Loaded),
     /// The program failed to load: its root's text alone.
