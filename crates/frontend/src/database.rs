@@ -1968,6 +1968,8 @@ struct NamesFound {
     keys: BTreeSet<(u32, u64)>,
     /// Their mistakes, by the file that declares them.
     mistakes: BTreeMap<u32, Vec<Diagnostic>>,
+    /// The functions that their constants in error alone reach, the shader entries these take among them.
+    functions: Vec<Instance>,
 }
 
 /// What the check of some names of an outlined file found.
@@ -2446,6 +2448,8 @@ impl Database {
         let _span = harness::probe!("names_find");
         self.program_ask();
         let mut keys: BTreeSet<(u32, u64)> = BTreeSet::new();
+        let mut in_error: Vec<Declaration> = Vec::new();
+        let mut functions: Vec<Instance> = Vec::new();
         loop {
             let noted = names_noted(self).keys.clone();
             if noted.len() == keys.len() {
@@ -2458,11 +2462,16 @@ impl Database {
                     let declaration = outline_declaration(self, file, entry);
                     let signature = self.answer_ask(|| self.declaration_signature_or_phase(declaration));
                     let Some(signature) = signature else { continue };
+                    if entry.kind == DeclarationKind::Constant && signature.kind == SignatureKind::Error {
+                        in_error.push(declaration);
+                    }
                     // It alone reads what a field's default names.
                     self.part_ask(|| check::constant_or_type_diagnostics(self, declaration, &signature));
                     self.part_ask(|| check::clause_diagnostics(self, &signature));
                 }
             }
+            // The bodies found here may read more names, which the next round checks.
+            functions = self.constants_functions(&in_error);
             keys = noted;
         }
         let mut mistakes: BTreeMap<u32, Vec<Diagnostic>> = BTreeMap::new();
@@ -2476,7 +2485,14 @@ impl Database {
             }
             mistakes.insert(id, checked.diagnostics);
         }
-        NamesFound { keys, mistakes }
+        NamesFound { keys, mistakes, functions }
+    }
+
+    /// The functions of outlined files that constants in error reach.
+    fn constants_functions(&self, constants: &[Declaration]) -> Vec<Instance> {
+        let body_of = |instance, depth| self.answer_ask(|| reached_body(self, instance, depth));
+        let reached = check::constants_instances_build(self, constants, body_of);
+        reached.into_iter().map(|(_, instance)| instance).collect()
     }
 
     /// Begins a round of notes, after which only what the program reads from here on is known as read: every query that
@@ -2502,10 +2518,16 @@ impl Database {
     /// with arguments is the compiler's own, since its `requires` let the call in.
     fn outlined_functions(&self, file: SourceFile) -> Vec<Instance> {
         let reached = self.instances_found();
-        let reached = reached.iter().map(|&(_, instance)| instance);
-        reached
-            .filter(|instance| instance.declaration(self).file(self) == file && instance.arguments(self).is_empty())
-            .collect()
+        let names = self.names_held();
+        let is_own =
+            |instance: &Instance| instance.declaration(self).file(self) == file && instance.arguments(self).is_empty();
+        let mut functions: Vec<Instance> = reached.iter().map(|&(_, instance)| instance).filter(is_own).collect();
+        for &instance in names.functions.iter().filter(|&instance| is_own(instance)) {
+            if !functions.contains(&instance) {
+                functions.push(instance);
+            }
+        }
+        functions
     }
 
     /// Checks names of one outlined file, by file and key: their signatures and clauses and the constants and types
@@ -2655,10 +2677,30 @@ impl Database {
         for &entry in &body.shader_entries {
             let code = self.asked(|database| shader_code(database, entry.declaration(database)));
             let check::ShaderCode::Refused(error) = code else { continue };
-            if self.spirv_taken_first(entry).is_some_and(|first| first != file) {
+            if self.refusal_reporter(entry).is_some_and(|reporter| reporter != file) {
                 diagnostics.retain(|diagnostic| !diagnostic.is_same_mistake(&error));
             }
         }
+    }
+
+    /// The file that reports a refused shader: the first with a body that takes its SPIR-V and reports its own errors,
+    /// else that of an entry of an outlined file, `refusal_diagnostic`; `None` leaves it to whoever takes it.
+    fn refusal_reporter(&self, entry: Instance) -> Option<SourceFile> {
+        let entry_file = entry.declaration(self).file(self);
+        self.spirv_taken_first(entry).or_else(|| is_outlined(self, entry_file).then_some(entry_file))
+    }
+
+    /// The refusal of an entry of an outlined file whose SPIR-V no body takes that reports its own errors, as an
+    /// instance of `std/` with arguments does not, `instance_diagnostics`.
+    fn refusal_diagnostic(&self, entry: Instance) -> Option<Diagnostic> {
+        let declaration = entry.declaration(self);
+        let signature = self.declaration_signature(declaration);
+        if signature.shader.is_none() || !signature.diagnostics.is_empty() {
+            return None;
+        }
+        let code = self.asked(|database| shader_code(database, declaration));
+        let check::ShaderCode::Refused(error) = code else { return None };
+        self.spirv_taken_first(entry).is_none().then(|| Diagnostic::clone(&error))
     }
 
     /// The first file with a body that takes the SPIR-V of an entry and reports its own errors: of the files read whole
@@ -2917,7 +2959,8 @@ impl Database {
                 step_run(start, &mut |database| {
                     let declaration = instance.declaration(database);
                     let found = database.entry_diagnostics(declaration);
-                    database.diagnostics_move(declaration, found.iter()).into_iter().collect()
+                    let refusal = database.refusal_diagnostic(instance);
+                    database.diagnostics_move(declaration, found.iter().chain(&refusal)).into_iter().collect()
                 })?;
             }
         }

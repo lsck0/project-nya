@@ -805,7 +805,46 @@ fn a_mistake_in_a_shader_entry_of_std_is_reported_where_a_program_takes_its_spir
     }
     let (code, diagnostics) = check_beside_std(&[(MAIN_PATH, &taken)], "zentries", entry);
     assert_eq!((code, diagnostics.len()), (0, 0), "{diagnostics:?}");
+    // Taken within `std/`, by a body that reports its mistakes, by one that does not, and by both: `REFUSED_ENTRY`
+    // breaks a rule of the back end alone, `MISTAKEN_ENTRY` one of the check.
+    for entry in [REFUSED_ENTRY, MISTAKEN_ENTRY] {
+        for (taking, used) in [
+            ("pub const generic_of := fn(value: $T) -> Slice(*u8) { return gpu.spirv(entry); };", "generic_of(true)"),
+            ("pub const plain_of := fn() -> Slice(*u8) { return gpu.spirv(entry); };", "plain_of()"),
+            ("pub const HELD := gpu.spirv(entry);", "HELD"),
+            ("const HELD := gpu.spirv(entry);\npub const COUNT := HELD.count;", "COUNT"),
+            (
+                "pub const HELD := gpu.spirv(entry);\n\
+                 pub const generic_of := fn(value: $T) -> Slice(*u8) { return HELD; };",
+                "generic_of(true)",
+            ),
+            (
+                "const plain_of := fn() -> Slice(*u8) { return gpu.spirv(entry); };\n\
+                 pub const generic_of := fn(value: $T) -> Slice(*u8) {\n    \
+                 let plain := plain_of();\n    return gpu.spirv(entry);\n};",
+                "generic_of(true)",
+            ),
+        ] {
+            let std = format!("scope zentries;\n\nconst gpu := scope \"std/gpu\";\n\n{entry}\n{taking}\n");
+            let main = format!(
+                "scope main;\n\nconst entries := scope \"std/zentries\";\n\n\
+                 const main := fn() {{\n    let bytes := entries.{used};\n}};\n"
+            );
+            let (code, diagnostics) = check_beside_std(&[(MAIN_PATH, &main)], "zentries", &std);
+            let is_there = places_of(&diagnostics).iter().all(|(file, _)| file.ends_with("zentries.nl"));
+            assert!(code == 1 && diagnostics.len() == 1 && is_there, "{entry}{taking}: {code} {diagnostics:#?}");
+        }
+    }
 }
+
+/// An entry of `std/` that only the back end refuses, its vector behind a pointer in a uniform.
+const REFUSED_ENTRY: &str = "const Far := struct { at: *f32x4; };\n@shader(.vertex)\n\
+                             pub const entry := fn(@gpu.uniform(0) far: *Far) -> @gpu.position f32x4 {\n    \
+                             return .{ 0, 0, 0, 1 };\n};";
+
+/// An entry of `std/` whose body has a mistake.
+const MISTAKEN_ENTRY: &str = "@shader(.vertex)\npub const entry := fn() -> @gpu.position f32x4 {\n    \
+                              return .{ missing, 0, 0, 1 };\n};";
 
 /// The program of `OWN_MISTAKES`, one file each of what a program declares.
 const OWN_FILES: [(&str, &str); 3] = [

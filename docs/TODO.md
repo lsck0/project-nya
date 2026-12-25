@@ -531,6 +531,15 @@ Parser, names and constants:
 
 Types, calls and generics:
 
+- Open fault, an entry of the program that only the back end refuses passes `nya check` when nothing takes its SPIR-V,
+  against the rule that every declaration of the program is checked. The input, which has to be an error at `refused`
+  and exits 0: `const gpu := scope "std/gpu"; const Far := struct { at: *f32x4; }; @shader(.vertex) const refused :=
+  fn(@gpu.uniform(0) far: *Far) -> @gpu.position f32x4 { return .{ 0, 0, 0, 1 }; }; const main := fn() { };`. With
+  `const MODULE := gpu.spirv(refused);` beside it the error is reported.
+- Open fault, a mistake in a constant of a function's body in `std/` is reported by none, so a program that reaches the
+  function ends in an internal error, exit 4. The input, `std/zheld.nl`: `pub const used := fn() -> u32 { const X :=
+  missing; return X; };`, in a program that calls `zheld.used()`. The same holds of a shader entry in error whose
+  SPIR-V such a constant takes. A file of `std/` checked whole reports the mistake.
 - A generic body is checked in its instances alone, not once at its definition against what its `requires` grants,
   R-084, three gate tests `r084_...`. So an arm that is dead in every instance is not reported, R-046.
 - `requires`, R-084, R-222, R-240, reported as P5 or wrong today: a field or variant of a type constructor typed

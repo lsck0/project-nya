@@ -291,8 +291,7 @@ pub(crate) fn program_instances_build(
     db: Db<'_>,
     body_of: impl Fn(Instance, usize) -> Option<Arc<CheckedBody>>,
 ) -> Vec<(SourceFile, Instance)> {
-    let mut known: BTreeSet<u32> = BTreeSet::new();
-    let mut found = Vec::new();
+    let mut reached = InstancesReached::default();
     for &file in program_files(db) {
         if queries::is_outlined(db, file) || file_broken(db, file) {
             continue;
@@ -303,23 +302,58 @@ pub(crate) fn program_instances_build(
             let kind = super::declaration_kind(db, declaration);
             matches!(kind, Some(DeclarationKind::Function | DeclarationKind::Constant | DeclarationKind::Alias))
         });
-        let mut waiting: Vec<(Arc<CheckedBody>, usize)> = Vec::new();
         for declaration in with_body {
-            waiting.extend(body_of(Instance::of(db, declaration), 0).map(|body| (body, 0)));
-            while let Some((body, depth)) = waiting.pop() {
-                for &callee in body.callees.iter().chain(&body.shader_entries) {
-                    let declared_in = callee.declaration(db).file(db);
-                    let generic = !callee.arguments(db).is_empty();
-                    if !(generic || queries::is_outlined(db, declared_in)) || !known.insert(instance_index(callee)) {
-                        continue;
-                    }
-                    found.push((if generic { file } else { declared_in }, callee));
-                    waiting.extend(body_of(callee, depth + 1).map(|body| (body, depth + 1)));
+            reached.walk_from(db, file, Instance::of(db, declaration), &body_of);
+        }
+    }
+    reached.found
+}
+
+/// What `program_instances_build` finds from constants alone. A body that names a constant in error holds no callee
+/// for it, so the entries whose SPIR-V such a constant of an outlined file takes are found from the constant.
+pub(crate) fn constants_instances_build(
+    db: Db<'_>,
+    constants: &[Declaration],
+    body_of: impl Fn(Instance, usize) -> Option<Arc<CheckedBody>>,
+) -> Vec<(SourceFile, Instance)> {
+    let mut reached = InstancesReached::default();
+    for &constant in constants {
+        reached.walk_from(db, constant.file(db), Instance::of(db, constant), &body_of);
+    }
+    reached.found
+}
+
+/// The instances a walk over bodies has reached.
+#[derive(Default)]
+struct InstancesReached {
+    known: BTreeSet<u32>,
+    /// Each with the file that reports it, in the order they were reached.
+    found: Vec<(SourceFile, Instance)>,
+}
+
+impl InstancesReached {
+    /// Adds what the body of `start`, which stands in `file`, reaches.
+    fn walk_from(
+        &mut self,
+        db: Db<'_>,
+        file: SourceFile,
+        start: Instance,
+        body_of: &impl Fn(Instance, usize) -> Option<Arc<CheckedBody>>,
+    ) {
+        let mut waiting: Vec<(Arc<CheckedBody>, usize)> = Vec::new();
+        waiting.extend(body_of(start, 0).map(|body| (body, 0)));
+        while let Some((body, depth)) = waiting.pop() {
+            for &callee in body.callees.iter().chain(&body.shader_entries) {
+                let declared_in = callee.declaration(db).file(db);
+                let generic = !callee.arguments(db).is_empty();
+                if !(generic || queries::is_outlined(db, declared_in)) || !self.known.insert(instance_index(callee)) {
+                    continue;
                 }
+                self.found.push((if generic { file } else { declared_in }, callee));
+                waiting.extend(body_of(callee, depth + 1).map(|body| (body, depth + 1)));
             }
         }
     }
-    found
 }
 
 /// Whether a constant stands within a function with a compile time parameter of that name, or is attached to a type

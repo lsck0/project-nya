@@ -77,7 +77,8 @@ pub(crate) use dump::declaration_item;
 pub use enums::{EnumSignature, EnumValue};
 pub use generics::{CompileTimeKind, CompileTimeParameter, TypeParameters};
 pub(crate) use generics::{
-    INSTANCE_DEPTH_MAX, Members, declared_parameters_named, members_of, program_instances_build, type_parameters_build,
+    INSTANCE_DEPTH_MAX, Members, constants_instances_build, declared_parameters_named, members_of,
+    program_instances_build, type_parameters_build,
 };
 pub use input::{
     AggregateLayout, CalleeInput, Conversion, FunctionInput, InputMissing, ParameterRole, ShaderFunction, ShaderInput,

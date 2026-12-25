@@ -1892,7 +1892,7 @@ may be left, whose merge block tests it.
   `Float16` capability gives, and any row that computes in `f16` is refused.
 - Lines, R-378. In `debug` and `dev` each instruction with a site has an `OpLine` naming its file, line and column, so a
   frame debugger names the nya line; `release` writes none. The bytes of `gpu.spirv` have none in any mode, since they
-  are a query's answer, R-381, until each function's module part names a source of its own, `docs/TODO.md`, Open work.
+  are a query's answer, R-381, until each function names a source of its own in the module, `docs/TODO.md`, Open work.
   `-compiler_dump spirv` prints the module as disassembly, one `dump` event a line carrying `shader`, the entry, `index`
   and `text`.
 - Forms. `Form::Combined` is what SDL binds and `gpu.spirv` gives; `Form::Separate`, a texture beside its sampler, is
