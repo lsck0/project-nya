@@ -670,26 +670,26 @@ held_generics = 8000
 shaders = 9000
 
 [scaling.lower]
-functions = 271755
-files = 63770
-instances = 231320
-held_types = 5270
-captures = 63560
-signature_constants = 125545
-nested_counts = 99890
-held_generics = 4035
-shaders = 56000
+functions = 112270
+files = 49430
+instances = 149695
+held_types = 1220
+captures = 27230
+signature_constants = 81235
+nested_counts = 64720
+held_generics = 10
+shaders = 43000
 
 [scaling.codegen]
-functions = 52815
-files = 52460
-instances = 64035
+functions = 32815
+files = 49460
+instances = 45035
 held_types = 10
-captures = 6425
-signature_constants = 7370
-nested_counts = 19925
+captures = 3425
+signature_constants = 4370
+nested_counts = 18925
 held_generics = 5
-shaders = 1671000
+shaders = 1668000
 
 [scaling.link]
 functions = 20
