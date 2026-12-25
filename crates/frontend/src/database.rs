@@ -1017,16 +1017,16 @@ fn alias_target_or_phase(db: &dyn salsa::Database, declaration: Declaration) -> 
 }
 
 /// The declarations a constant's value or a type's layout needs, in source order, each once, R-198.
-#[salsa::tracked(returns(clone))]
-fn declaration_needs_or_phase(db: &dyn salsa::Database, declaration: Declaration) -> Kept<Arc<Vec<Declaration>>> {
+#[salsa::tracked(returns(ref))]
+fn declaration_needs_or_phase(db: &dyn salsa::Database, declaration: Declaration) -> Kept<Vec<Declaration>> {
     let _span = harness::probe!("declaration_needs");
-    answer_or_phase(Owner::Names, || Arc::new(check::declaration_needs_build(db, declaration)))
+    answer_or_phase(Owner::Names, || check::declaration_needs_build(db, declaration))
 }
 
 /// `declaration_needs` for one that others may need: none for a declaration that a form of a later phase stops, which
 /// its own check reports. Raised here, one such form would end every search for a long row or a cycle in the program.
-pub(crate) fn declaration_needs(db: &dyn salsa::Database, declaration: Declaration) -> Arc<Vec<Declaration>> {
-    salsa_ask(|| declaration_needs_or_phase(db, declaration)).unwrap_or_default()
+pub(crate) fn declaration_needs(db: &dyn salsa::Database, declaration: Declaration) -> &[Declaration] {
+    salsa_ask(|| declaration_needs_or_phase(db, declaration)).as_deref().unwrap_or_default()
 }
 
 /// The names of a declared enum's values, sorted, from its syntax alone: a search of what the declarations need meets
@@ -1066,8 +1066,12 @@ fn needs_past_or_phase(db: &dyn salsa::Database, program: Program, needs: Needs)
 /// nothing may compute it. A query that asks another declaration's twin asks this first, and so never nests deeper.
 /// Most need nothing, which takes no query of its own.
 pub(crate) fn needs_too_long(db: &dyn salsa::Database, declaration: Declaration) -> bool {
-    let is_too_long = || answer_or_raise(salsa_ask(|| needs_too_long_or_phase(db, declaration)));
-    !declaration_needs(db, declaration).is_empty() && is_too_long()
+    !declaration_needs(db, declaration).is_empty() && need_too_long(db, declaration)
+}
+
+/// `needs_too_long` for a need of one that is, which mostly has needs itself and so is not asked for them first.
+pub(crate) fn need_too_long(db: &dyn salsa::Database, need: Declaration) -> bool {
+    answer_or_raise(salsa_ask(|| needs_too_long_or_phase(db, need)))
 }
 
 #[salsa::tracked(returns(copy))]

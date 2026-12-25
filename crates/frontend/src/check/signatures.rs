@@ -2165,8 +2165,8 @@ pub(super) fn signature_copy_read<'read>(
     // Asked only where the declared type names a constant, whose count may wait for a phase before the row is an error,
     // and of no name alone, which `named_signature` asks it of.
     let is_type_too_long = declared_type.is_some_and(|written| {
-        declaration_kind(db, declaration) == Some(DeclarationKind::Constant)
-            && queries::path_root(reader.view.tree, written).is_none()
+        queries::path_root(reader.view.tree, written).is_none()
+            && declaration_kind(db, declaration) == Some(DeclarationKind::Constant)
             && !constants_in_types(db, &reader.view, reader.scope, vec![written], &mut Vec::new()).is_empty()
             && queries::needs_too_long(db, declaration)
     });

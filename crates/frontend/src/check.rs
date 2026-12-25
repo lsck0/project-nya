@@ -1297,8 +1297,12 @@ fn constant_or_type_check(db: Db<'_>, instance: Instance, signature: &Signature)
             Some(DeclarationKind::Alias | DeclarationKind::Constant | DeclarationKind::Type)
         );
     if is_computed && queries::needs_too_long(db, declaration) {
+        let diagnostics = scopes::needs_diagnostics(db, declaration);
         // One that only reads a constant on a cycle has no value either, and its body says nothing of it.
-        return Some(CheckedBody::refused(scopes::needs_diagnostics(db, declaration)));
+        return Some(match diagnostics.is_empty() {
+            true => CheckedBody { types: vec![Type::ERROR], ..CheckedBody::default() },
+            false => CheckedBody::refused(diagnostics),
+        });
     }
     let has_type_in_error =
         |function: &FunctionSignature| function.parameters.iter().chain([&function.result]).any(|held| held.is_error());

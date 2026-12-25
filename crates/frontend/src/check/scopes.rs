@@ -3,6 +3,7 @@
 //! too many others in a row, R-198, and two declarations of one symbol, R-025. Each problem is one diagnostic naming
 //! every declaration it is about.
 
+use std::borrow::Cow;
 use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ops::Range;
@@ -687,8 +688,10 @@ fn declaration_uses(db: Db<'_>, declaration: Declaration) -> Vec<Use> {
             Vec::new()
         }
         DeclarationKind::Constant => {
-            let has_type = view.slot(node, 1).is_some();
-            let mut written_types: Vec<NodeIndex> = view.slot(node, 1).into_iter().collect();
+            let declared_type = view.slot(node, 1);
+            let has_type = declared_type.is_some();
+            let names_other = |&written: &NodeIndex| !lang::is_type_name(view.text(written));
+            let mut written_types: Vec<NodeIndex> = declared_type.filter(names_other).into_iter().collect();
             let mut value_paths = Vec::new();
             match value {
                 Some(value) if view.kind(value) == NodeKind::Function => written_types.push(value),
@@ -701,9 +704,13 @@ fn declaration_uses(db: Db<'_>, declaration: Declaration) -> Vec<Use> {
                 }
                 None => {}
             }
-            let mut paths = constants_in_types(db, &view, scope, written_types, &mut path);
-            paths.append(&mut value_paths);
-            paths
+            if written_types.is_empty() {
+                value_paths
+            } else {
+                let mut paths = constants_in_types(db, &view, scope, written_types, &mut path);
+                paths.append(&mut value_paths);
+                paths
+            }
         }
         DeclarationKind::Type => {
             let base = value.filter(|&value| view.kind(value) == NodeKind::Distinct);
@@ -1008,7 +1015,9 @@ pub(super) fn constants_in_types<'syntax>(
             open.extend(view.tree.children(node).rev());
             continue;
         }
-        if scope.is_parameter_name(db, view, path[0].text) {
+        // Most types are one of the language's, whose name finds no declaration, R-210.
+        let is_of_language = path.len() == 1 && lang::is_type_name(path[0].text);
+        if is_of_language || scope.is_parameter_name(db, view, path[0].text) {
             continue;
         }
         let named = written_walk(db, scope, path).found.declaration();
@@ -1051,17 +1060,16 @@ const _: () = assert!(size_of::<Needs>() == 1);
 pub(super) const NEEDS_NEAR: usize = 16;
 const NEEDS_NEAR_MET: usize = 256;
 
-fn needs_of(db: Db<'_>, declaration: Declaration, needs: Needs) -> Arc<Vec<Declaration>> {
+fn needs_of(db: Db<'_>, declaration: Declaration, needs: Needs) -> Cow<'_, [Declaration]> {
+    let steps_of = |uses: Vec<Use>| Cow::Owned(uses.into_iter().map(|(step, _)| step).collect());
     match needs {
-        Needs::All => queries::declaration_needs(db, declaration),
+        Needs::All => Cow::Borrowed(queries::declaration_needs(db, declaration)),
         Needs::FirstNames if declaration_kind(db, declaration) == Some(DeclarationKind::Alias) => {
-            Arc::new(first_names(db, declaration))
+            Cow::Owned(first_names(db, declaration))
         }
-        Needs::FirstNames => Arc::default(),
-        Needs::Named => Arc::new(declaration_names(db, declaration).into_iter().map(|(step, _)| step).collect()),
-        Needs::NamedAndTags => {
-            Arc::new(declaration_names_and_tags(db, declaration).into_iter().map(|(step, _)| step).collect())
-        }
+        Needs::FirstNames => Cow::default(),
+        Needs::Named => steps_of(declaration_names(db, declaration)),
+        Needs::NamedAndTags => steps_of(declaration_names_and_tags(db, declaration)),
     }
 }
 
@@ -1136,9 +1144,6 @@ pub(super) fn needs_run_past(db: Db<'_>, declaration: Declaration, needs: Needs)
 
 /// Whether every run of needs from the declaration on ends within `NEEDS_NEAR` steps and `NEEDS_NEAR_MET` declarations.
 fn needs_end_near(db: Db<'_>, declaration: Declaration, needs: Needs) -> bool {
-    if needs_of(db, declaration, needs).is_empty() {
-        return true;
-    }
     // Every level met so far, one after the other, each declaration once in its level; the last starts at `level_start`.
     let (mut met, mut level_start) = (vec![declaration], 0);
     for _ in 0..NEEDS_NEAR {
@@ -1181,15 +1186,11 @@ pub(super) fn needs_diagnostics(db: Db<'_>, declaration: Declaration) -> Vec<Dia
     let mut diagnostics: Vec<Diagnostic> = reported.collect();
     // A function is computed whatever it needs, and what its signature needs is in error itself.
     let is_function = |step: Declaration| declaration_kind(db, step) == Some(DeclarationKind::Function);
-    let is_step_too_far = |&step: &Declaration| {
-        let is_too_long = |&need: &Declaration| queries::needs_too_long(db, need);
-        match is_function(step) {
-            true => queries::declaration_needs(db, step).iter().any(is_too_long),
-            false => is_too_long(&step),
-        }
-    };
+    let is_too_long = |&need: &Declaration| queries::need_too_long(db, need);
+    let needs_too_long = |step: Declaration| queries::declaration_needs(db, step).iter().any(is_too_long);
+    let is_step_too_far = |step: &Declaration| is_too_long(step) && (needs_too_long(*step) || !is_function(*step));
     let is_first =
-        !is_function(declaration) && !queries::declaration_needs(db, declaration).iter().any(is_step_too_far);
+        !queries::declaration_needs(db, declaration).iter().any(is_step_too_far) && !is_function(declaration);
     if is_first && let Some(span) = declaration_name_span(db, declaration) {
         let name = declaration_name(db, declaration);
         let message = format!("`{name}` needs more than {NEEDS_MAX} declarations in a row to be computed");
@@ -1570,12 +1571,12 @@ fn cycles_of(db: Db<'_>, graph: &NeedsGraph) -> Cycles {
 
 /// Whether a step is a constant that needs the next in the type it declares, `const list: u8[count] = .{};`.
 fn needs_by_declared_type(db: Db<'_>, (constant, place): Step) -> bool {
-    if declaration_kind(db, constant) != Some(DeclarationKind::Constant) {
-        return false;
-    }
     let Some(syntax) = queries::signature_syntax(db, constant) else { return false };
     let view = View::new(&syntax);
     let Some(written) = view.declaration().and_then(|node| view.slot(node, 1)) else { return false };
+    if lang::is_type_name(view.text(written)) || declaration_kind(db, constant) != Some(DeclarationKind::Constant) {
+        return false;
+    }
     let place = declaration_uses(db, constant).get(place as usize).map(|&(_, span)| span);
     place.is_some_and(|place| view.span(written).start <= place.start && place.end <= view.span(written).end)
 }
