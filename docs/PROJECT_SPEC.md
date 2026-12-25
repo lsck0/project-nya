@@ -10582,6 +10582,8 @@ Requirement ids point to where the rule lives now.
   refuse every rename. `HOME` and the project count by where they stand, not by the path they are written with. A field
   of a type in `std/core`, public or not, is refused, since a public function may hand the type out, and so is what a
   file that `std/core` imports has in public. The searches look between batches whether the client still waits.
+  A link to one of nya's files has the walk enter the directory that file stands in too, since it and the files beside
+  it may reach an edited file through a link there; a link to any other file does not, since nothing imports it.
   Rejected: following every link to every place its file has, since a rename in part is worse than one refused; and a
   walk over the disk for links that lead here from elsewhere (docs/TODO.md holds what that leaves).
 - 2026-12-25, a listing fails by seed, decided by the agent, under the entry of 2026-12-25 on a source file that

@@ -598,6 +598,21 @@ fn a_rename_is_refused_while_a_link_in_the_project_leads_to_a_file_that_uses_the
     assert_eq!(renamed_beside(&edited, &[], MAIN_TWICE), refused);
 }
 
+/// A linked file has its imports where it stands too, and the files beside it theirs, whether or not it uses the name.
+#[test]
+fn a_rename_is_refused_while_a_linked_file_stands_beside_a_link_back_to_the_project() {
+    let user = MAIN.replace("\"shapes\"", "\"back/shapes\"");
+    for linked in ["user.nl", "bare.nl"] {
+        let platform = script_platform(&[("shapes.nl", SHAPES)]);
+        let files = [("build.nl", "scope build;\n"), ("user.nl", user.as_str()), ("bare.nl", "scope bare;\n")];
+        files.iter().for_each(|(name, text)| file_write(&platform, &format!("/elsewhere/{name}"), text));
+        let target = format!("/elsewhere/{linked}");
+        let platform = linking(platform, &[("/project/linked.nl", &target), ("/elsewhere/back", "/project")]);
+        let refused = Err(refusal_by_link("/elsewhere/back", "/project"));
+        assert_eq!(renamed_beside(&platform, &[], [SHAPES_URI, SHAPES, "twice := fn"]), refused, "{linked}");
+    }
+}
+
 /// The imports of a file in a linked directory resolve from where that stands, so only a link back leads from there to
 /// the project. The walk through links in a circle ends.
 #[test]

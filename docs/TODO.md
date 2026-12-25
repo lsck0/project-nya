@@ -653,17 +653,18 @@ Language server:
   name but a local, a use in a file that is not read, R-005.
 - A rename misses one importer without a word: a file that reaches the renamed one through a symbolic link of its own,
   `b/user.nl` over `b/link`, which leads to `a`, where `b` is in no project around `a` and no link of such a project
-  leads to `b`. Nothing at `a` tells of the link, so only a walk over the whole disk would find it. Four more, all from
-  `.git/findings-2026-12-25/review-rename-3.md` or its rule:
-  - A linked file is looked into at the link's place alone: where `p/l.nl` leads to `e/u.nl`, which uses the name
-    through `e/back` where it stands, that use is missed, since a link to a file does not make the walk enter its
-    directory.
+  leads to `b`. Nothing at `a` tells of the link, so only a walk over the whole disk would find it. More of what a
+  rename passes over or refuses, all from `.git/findings-2026-12-25/review-rename-3.md` and `review-rename-4.md`:
   - An open document is known by the path it was opened with: its unsaved text is not seen by another path that a link
     makes of it. No file on disk changes its diagnostics.
   - Where `HOME` lies inside the file's own project, `out/` and `vendor/` of that project are not looked into, since the
     search ends at `HOME`.
-  - Outside a project a link to a directory is looked at but not walked, and a document opened through a link in no
+  - Outside a project a link is looked at but its directory not walked, and a document opened through a link in no
     project is searched for where it stands alone, so a user beside the link is missed.
+  - A link directly in a directory above the project, `~/code` to `~/data` around `~/data/p`, refuses every rename in
+    `~/data/p`, as R-005 says.
+  - An npm workspace that links its own root into `node_modules/` refuses every rename, by the same rule.
+  - A link to `/usr` is accepted and takes 4.4 s in a debug build, one to `/run` 1.3 s.
 - References and a rename load the whole project again for each request, which the rows `references` and `renames` of
   `scaling.*` hold. Of about 305 allocator calls that a rename makes for each file of the project, about 259 are the
   load's and salsa's, as for references, and 46 its own: 25 in `scaling.language_server` and 21 in `scaling.harness`.

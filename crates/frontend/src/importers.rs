@@ -396,8 +396,9 @@ impl RootWalk<'_, '_> {
         }
     }
 
-    /// Adds the source file that a link leads to, under the link's own path, or gives the directory it leads to. No
-    /// rename follows a link to an edited file or to a directory that holds one, so the search ends there.
+    /// Adds the source file that a link leads to, under the link's own path, and gives the directory it stands in, or the
+    /// one the link leads to. No rename follows a link to an edited file or to a directory that holds one, so the search
+    /// ends there.
     fn link_add(&mut self, link: PathBuf, place: WalkedPlace) -> Result<Option<LinkFollowed>, SearchEnd> {
         let files = self.asked.projects.files;
         let target = match files.canonicalize(&link) {
@@ -412,7 +413,12 @@ impl RootWalk<'_, '_> {
             return Err(SearchEnd::Linked(LinkFollowed { link, target }));
         }
         match files.entry_kind(&target) {
-            Some(EntryKind::File) => self.file_add(link, place),
+            Some(EntryKind::File) => {
+                self.file_add(link.clone(), place);
+                // Where it stands, it and the files beside it may reach an edited file through a link there.
+                let directory = target.parent().filter(|_| is_of_nya(&link)).map(Path::to_path_buf);
+                return Ok(directory.map(|target| LinkFollowed { link, target }));
+            }
             Some(EntryKind::Directory) => return Ok(Some(LinkFollowed { link, target })),
             Some(EntryKind::Symlink | EntryKind::Special) | None => {}
         }
