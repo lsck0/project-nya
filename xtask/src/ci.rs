@@ -31,6 +31,7 @@ use std::time::{Duration, Instant};
 use crate::change::{
     GIT_REPOSITORY_VARIABLES, PARENT_NONE, Parent, REMOTE_MISSING_LINE, parent_commit, text_names_word,
 };
+use crate::failed_tests::{FailedTest, failed_tests_read, output_keep, reason_lines};
 use crate::queue::{POLL, Queue, Ticket};
 use crate::trace::{
     Mode, TestFunction, TestTarget, line_print, listed_function, manifest_names, table_row_cells, target_is_full,
@@ -133,6 +134,8 @@ const TARGET_RUNNER: &str = concat!(
     r#"target.'cfg(all())'.runner = ["sh", "-c", "#,
     r#"'''printf '\nci: ran %s %s\n' "$CARGO_PKG_NAME" "${0##*/}"; exec "$0" "$@"''']"#,
 );
+/// What stands before `<package> <executable>` in the line of `TARGET_RUNNER`.
+pub const TARGET_LINE: &str = "ci: ran ";
 /// The package of the `[[test]]` targets.
 const TESTS_PACKAGE: &str = "nya-tests";
 /// How many of a command's last lines a failure shows, and how many characters of each.
@@ -413,10 +416,13 @@ struct TestRun<'a> {
     skipped: &'a [GateTest],
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 enum Verdict {
     Passed,
-    Failed,
+    Failed {
+        /// What the test printed, empty where it did not build.
+        output: String,
+    },
     /// It ran past the limit of an open test, so whether it passes is unknown.
     Stopped,
     /// Its run exits 0 without running it: it does not exist or is ignored.
@@ -839,19 +845,17 @@ impl Ci {
         let outcome = self.cargo_outcome(&unlisted_arguments(run));
         self.skipped_wall_time_print(&outcome.stdout);
         let started = targets_started(&outcome.stdout);
-        let mut failures = Failures::default();
-        if !outcome.succeeded() {
-            for result in outcome.stdout.lines().filter_map(result_line_parse) {
-                if !result.passed {
-                    failures.push(run.step, result.name, "failed");
-                }
-            }
+        let failed = if outcome.succeeded() { Vec::new() } else { failed_tests_read(&outcome.stdout) };
+        for test in &failed {
+            self.fail(run.step, &test.name, "failed");
+            self.failed_test_explain(run.step, test);
         }
+        let mut failures = Failures::default();
         // Without one no target was built, which is one failure and not one for each.
         if !started.is_empty() {
             targets_unfinished_push(run, &started, &mut failures);
         }
-        if failures.lines.is_empty() && (started.is_empty() || !outcome.succeeded()) {
+        if failed.is_empty() && failures.lines.is_empty() && (started.is_empty() || !outcome.succeeded()) {
             let command = [&["cargo test"], release_flags(run.release)].concat().join(" ");
             self.fail_with_stderr(run.step, "workspace", format!("{command} failed to build or run"), &outcome.stderr);
         }
@@ -876,7 +880,7 @@ impl Ci {
         let build = self.cargo_outcome(&[test.as_slice(), &["--no-run"]].concat());
         if !build.succeeded() {
             self.stderr_print(&format!("test {target}"), &build.stderr);
-            return vec![Verdict::Failed; listed.len()];
+            return vec![Verdict::Failed { output: String::new() }; listed.len()];
         }
         let (stoppable, others): (Vec<&GateTest>, Vec<&GateTest>) =
             listed.iter().partition(|test| self.test_may_be_stopped(test, current));
@@ -891,7 +895,7 @@ impl Ci {
         let mut verdicts = Vec::new();
         for listed in listed {
             let name = &listed.function.name;
-            let verdict = settled.get(name).copied();
+            let verdict = settled.remove(name);
             verdicts.push(verdict.unwrap_or_else(|| self.test_run_alone(&test, name)));
         }
         verdicts
@@ -938,11 +942,13 @@ impl Ci {
                 results.entry(result.name).or_default().push(result.passed);
             }
         }
+        let mut outputs: BTreeMap<String, String> =
+            failed_tests_read(&outcome.stdout).into_iter().map(|test| (test.name, test.output)).collect();
         let mut verdicts = BTreeMap::new();
         for (name, passes) in results {
-            if let [passed] = passes[..] {
-                verdicts.insert(name.to_owned(), if passed { Verdict::Passed } else { Verdict::Failed });
-            }
+            let [passed] = passes[..] else { continue };
+            let output = outputs.remove(name).unwrap_or_default();
+            verdicts.insert(name.to_owned(), if passed { Verdict::Passed } else { Verdict::Failed { output } });
         }
         ProcessVerdicts { succeeded: outcome.succeeded(), verdicts }
     }
@@ -1004,15 +1010,31 @@ impl Ci {
                 self.print(&format!("ci: open {}, stopped after {} s", test.id, self.open_limit.as_secs()));
             }
             Verdict::Missing => self.fail(step, &test.id, "is listed but does not exist"),
-            Verdict::Failed => {
+            Verdict::Failed { output } => {
                 self.failing.push(test.id.clone());
                 if phase_index(&test.phase) >= Some(current) {
-                    self.print(&format!("ci: open {}", test.id));
-                } else {
-                    self.fail(step, &test.id, format!("fails, and {} has passed", test.phase));
+                    return self.print(&format!("ci: open {}", test.id));
                 }
+                self.fail(step, &test.id, format!("fails, and {} has passed", test.phase));
+                let TestFunction { target, name } = test.function.clone();
+                self.failed_test_explain(step, &FailedTest { target, name, output });
             }
         }
+    }
+
+    /// Prints why a failed test failed and the file that holds all it printed, as lines that count as no failure.
+    fn failed_test_explain(&mut self, step: &str, test: &FailedTest) {
+        if test.output.is_empty() {
+            return;
+        }
+        let mut lines = reason_lines(test, STDERR_LINES_MAX - 1).join("\n");
+        let kept = match output_keep(&self.root, step, test) {
+            Ok(path) => format!("the whole output is in {path}"),
+            Err(error) => format!("the whole output cannot be kept: {error}"),
+        };
+        lines.push('\n');
+        lines.push_str(&kept);
+        self.stderr_print(step, &lines);
     }
 
     /// A marked test that passes is not open. `fast` fails it, since a pass within the limit needs no mark; `full`,
@@ -1310,7 +1332,7 @@ fn todo_header(text: &str) -> BTreeMap<String, String> {
 /// The verdict of a test that ran alone, to its end or to the limit of a hanging one.
 fn alone_verdict(outcome: &Outcome) -> Verdict {
     if !outcome.succeeded() {
-        return Verdict::Failed;
+        return Verdict::Failed { output: format!("{}{}", outcome.stdout, outcome.stderr) };
     }
     if outcome.stdout.contains("1 passed") { Verdict::Passed } else { Verdict::Missing }
 }
@@ -1474,7 +1496,7 @@ struct StartedTarget<'a> {
 fn targets_started(stdout: &str) -> Vec<StartedTarget<'_>> {
     let mut targets: Vec<StartedTarget> = Vec::new();
     for line in stdout.lines() {
-        if let Some((package, executable)) = line.strip_prefix("ci: ran ").and_then(|rest| rest.split_once(' ')) {
+        if let Some((package, executable)) = line.strip_prefix(TARGET_LINE).and_then(|rest| rest.split_once(' ')) {
             // Cargo ends the name of the executable with `-<hash>`.
             let name = executable.rsplit_once('-').map_or(executable, |(name, _hash)| name);
             targets.push(StartedTarget { package, name, ended: false });
@@ -1500,13 +1522,13 @@ fn targets_unfinished_push(run: &TestRun, started: &[StartedTarget], failures: &
 }
 
 #[derive(Debug, PartialEq, Eq)]
-struct TestResult<'a> {
-    name: &'a str,
-    passed: bool,
+pub struct TestResult<'a> {
+    pub name: &'a str,
+    pub passed: bool,
 }
 
 /// libtest's `test <name> ... ok` or `... FAILED`.
-fn result_line_parse(line: &str) -> Option<TestResult<'_>> {
+pub fn result_line_parse(line: &str) -> Option<TestResult<'_>> {
     let (name, result) = line.strip_prefix("test ")?.split_once(" ... ")?;
     let name = name.strip_suffix(" - should panic").unwrap_or(name);
     match result {
@@ -1986,8 +2008,13 @@ mod tests {
         let early = |name: &str| {
             format!("ci: FAIL test nya-tests {name} ended without results, so some of its unlisted tests did not run")
         };
+        let printed = run(true, &["a_fails", "b_dies", "c_leaves", "d_fails", "e_passes"]);
+        let (said, failures): (Vec<String>, Vec<String>) =
+            printed.into_iter().partition(|line| line.starts_with("ci: stderr test: "));
+        assert!(said.iter().any(|line| line.ends_with(" panicked at tests/a_fails.rs:2:16:")), "{said:?}");
+        assert!(said.iter().any(|line| line.ends_with(" panicked at tests/d_fails.rs:2:17:")), "{said:?}");
         assert_eq!(
-            run(true, &["a_fails", "b_dies", "c_leaves", "d_fails", "e_passes"]),
+            failures,
             [
                 "ci: FAIL test a_first failed".to_owned(),
                 "ci: FAIL test d_fourth failed".to_owned(),
@@ -2037,6 +2064,66 @@ mod tests {
             assert!(failed == 0 || ci.printed[0] == format!("ci: FAIL {step} {failure}"), "{:?}", ci.printed);
             let failures = ci.printed.iter().filter(|line| line.starts_with("ci: FAIL ")).count();
             assert_eq!(ci.failures, failures, "{step}");
+        }
+    }
+
+    /// The reason of a failure stands behind it, in at most twelve lines that count as none, and the last names the file
+    /// that holds the whole output. A backtrace is left to that file, and an open test says nothing.
+    #[test]
+    fn a_failed_test_tells_its_panic_and_keeps_its_output() {
+        let block = |name: &str| {
+            format!(
+                "echo '---- {name} stdout ----'; echo 'printed before'; echo; \
+                 echo \"thread '{name}' (7) panicked at tests/t.rs:3:9:\"; \
+                 i=0; while [ $i -lt 40 ]; do i=$((i+1)); echo \"message $i\"; done; echo 'stack backtrace:'; echo '   0: main'"
+            )
+        };
+        let output = |name: &str| {
+            let block = block(name);
+            format!(
+                "echo 'test {name} ... FAILED'; echo; echo 'failures:'; echo; {block}; echo; echo 'failures:'; \
+                 echo '    {name}'; echo; echo 'test result: FAILED. 0 passed'; exit 101"
+            )
+        };
+        let body = format!(
+            "case \"$*\" in\n*--no-run) ;;\n*'--exact old') {} ;;\n*'--exact open') {} ;;\n\
+             *'--exact dies') echo 'running 1 test'; echo 'it ran out of stack' >&2; exit 101 ;;\n\
+             *) echo 'ci: ran nya-tests t-0'; {} ;;\nesac",
+            output("old"),
+            output("open"),
+            output("module::unlisted")
+        );
+        let (_scratch, mut ci) = stand_in("ci-reason", Mode::Fast, &body, "");
+        let listed = [gate_test("old", "P0"), gate_test("open", "P3"), gate_test("dies", "P0")];
+        listed_run(&mut ci, &listed, &plan(&["t"]));
+
+        let told = |name: &str, file: &str| {
+            let mut told = vec![format!("ci: stderr test: thread '{name}' (7) panicked at tests/t.rs:3:9:")];
+            told.extend((1..=10).map(|line| format!("ci: stderr test: message {line}")));
+            told.push(format!("ci: stderr test: the whole output is in {file}"));
+            told
+        };
+        let unlisted_file = "target/ci-failed/test-t-module-unlisted.txt";
+        let old_file = "target/ci-failed/test-t-old.txt";
+        let expected = [
+            vec!["ci: FAIL test module::unlisted failed".to_owned()],
+            told("module::unlisted", unlisted_file),
+            vec!["ci: FAIL test tests/t.rs::old fails, and P0 has passed".to_owned()],
+            told("old", old_file),
+            vec![
+                "ci: open tests/t.rs::open".to_owned(),
+                "ci: FAIL test tests/t.rs::dies fails, and P0 has passed".to_owned(),
+                "ci: stderr test: running 1 test".to_owned(),
+                "ci: stderr test: it ran out of stack".to_owned(),
+                "ci: stderr test: the whole output is in target/ci-failed/test-t-dies.txt".to_owned(),
+            ],
+        ];
+        assert_eq!(ci.printed, expected.concat());
+        assert_eq!(ci.failures, 3);
+        for file in [unlisted_file, old_file] {
+            let kept = ci.file_read(file).unwrap_or_default();
+            assert!(kept.contains("printed before") && kept.contains("message 40"), "{kept}");
+            assert!(kept.contains("   0: main"), "{kept}");
         }
     }
 

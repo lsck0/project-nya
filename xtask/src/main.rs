@@ -33,6 +33,7 @@ mod archives;
 mod change;
 mod ci;
 mod counts;
+mod failed_tests;
 mod fuzz_smoke;
 mod lines;
 mod parent;

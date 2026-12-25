@@ -125,6 +125,7 @@ xtask/                      every project command, cargo xtask <command>, outsid
                             finished feature and each gate
   src/change.rs             the change the gate judges: its parent commit, its dated decisions, the budgets it loosens
   src/compiler_cache.rs     the devenv's `compiler-cache`, which every worktree shares and devenv.nix compiles
+  src/failed_tests.rs       why a test of the gate failed: its panic, and its whole output in a file under target/
   src/counts.rs             the instruction counts of cargo xtask bench: counted side by side and kept under target/
   src/archives.rs           the shipped C archives from vendor/<name>/SOURCE, built, hashed and compared, R-404
   src/lines.rs              the line counter against the budgets of Line budgets, R-378's sources globs
@@ -1368,16 +1369,18 @@ instructions, which measured nothing; and a budget the bench step writes is a li
 FAIL <step> <path or test> <message>`, but that of building xtask itself, which is cargo's own error; behind the failure
 of a cargo that named no finding stand the last twelve lines it wrote to standard error, each `ci: stderr <step>:
 <line>`, which count as no failure, and for a listed target that does not build they stand before its tests' lines, `ci:
-open` ones too; and the last lines print the timebox's days remaining from `TODO.md`, `ci: took <s>` with each part of
-the run that took a second or more, the longest first, and `ci: PASS` or `ci: FAIL <count>`; the exit code is 0 only on
-`PASS`. No hosted runner runs it: every check runs locally, from the reference machine. A few runs work at once on a
-machine, one for every ten of its cores and at least one, over every checkout of the user, since runs that share the
-cores each take as long as all of them; the others wait in the order they came. A run's ticket is a file under
-`XDG_RUNTIME_DIR` which it holds locked from its first step that builds to its end, so the kernel frees it however the
-run ends, a kill among them. A run that waits prints one line, `ci: waiting until <n> earlier runs end, this machine
-works on <slots> at once`; no step's limit, no wall-time clause and no part of `ci: took` counts the wait. The
-compiler's builds that a killed run left behind are not counted, and neither is a build outside the gate. A waiting run
-is a `fence` job like any other, so a `full` run that starts beside it skips its wall-time clauses.
+open` ones too; behind a failed test that is not open stand at most twelve such lines, the place and message of its
+panic and the file under `target/ci-failed/` that holds all it printed; and the last lines print the timebox's days
+remaining from `TODO.md`, `ci: took <s>` with each part of the run that took a second or more, the longest first, and
+`ci: PASS` or `ci: FAIL <count>`; the exit code is 0 only on `PASS`. No hosted runner runs it: every check runs locally,
+from the reference machine. A few runs work at once on a machine, one for every ten of its cores and at least one, over
+every checkout of the user, since runs that share the cores each take as long as all of them; the others wait in the
+order they came. A run's ticket is a file under `XDG_RUNTIME_DIR` which it holds locked from its first step that builds
+to its end, so the kernel frees it however the run ends, a kill among them. A run that waits prints one line, `ci:
+waiting until <n> earlier runs end, this machine works on <slots> at once`; no step's limit, no wall-time clause and no
+part of `ci: took` counts the wait. The compiler's builds that a killed run left behind are not counted, and neither is
+a build outside the gate. A waiting run is a `fence` job like any other, so a `full` run that starts beside it skips its
+wall-time clauses.
 
 A gate's run is the `cargo xtask ci full` run made while `TODO.md`'s header holds `gate: <phase>` naming its current
 phase, which the agent writes when it runs the phase's exit gate and which a new phase leaves stale, so no mode or
