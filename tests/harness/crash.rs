@@ -137,7 +137,7 @@ fn platform_with_memory_files() -> (Platform, Arc<MemoryFiles>) {
         processes: Arc::new(Unreached),
         sockets: Arc::new(Unreached),
         agent: Arc::new(Unreached),
-        git: Arc::new(UnreachableGitRemote::new()),
+        git: Arc::new(UnreachableGitRemote {}),
     };
     (platform, files)
 }

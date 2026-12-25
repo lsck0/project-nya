@@ -324,8 +324,12 @@ impl FileSystem for Overlay {
         self.inner.rename(from, to)
     }
 
-    fn sync(&self, path: &Path) -> io::Result<()> {
-        self.inner.sync(path)
+    fn write_synced(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        self.inner.write_synced(path, bytes)
+    }
+
+    fn directory_sync(&self, directory: &Path) -> io::Result<()> {
+        self.inner.directory_sync(directory)
     }
 
     fn mode(&self, path: &Path) -> io::Result<u32> {

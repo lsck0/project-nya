@@ -873,7 +873,7 @@ fn native_run(case: &Case, nya: &Path) -> Observed {
         directory: Some(directory.clone()),
         environment: vec![("NYA_LIB".to_owned(), library.display().to_string())],
     };
-    match RealProcesses::new().run(&process::core_limited(&command)) {
+    match (RealProcesses {}).run(&process::core_limited(&command)) {
         Ok(output) => {
             observed.exit = output.code.and_then(|code| u8::try_from(code).ok());
             events_read(&output.stdout, &directory.display().to_string(), &mut observed);

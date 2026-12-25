@@ -1746,7 +1746,7 @@ impl Processes for HostProcesses {
             directory: command.directory.clone(),
             environment: command.environment.clone(),
         };
-        let child = RealProcesses::new().spawn(&real)?;
+        let child = RealProcesses {}.spawn(&real)?;
         Ok(Box::new(KillingChild {
             child,
             kill_at: self.kill_at,

@@ -1,7 +1,7 @@
 //! `nya format`, R-004, R-001: every file its paths name, and every source file under a directory among them, formatted
 //! in place or, under `+check`, compared; no path is the current directory, and `-` alone formats standard input to
 //! standard output. Each file is one job, which reads, parses, formats and replaces it in one step, so a run that fails
-//! leaves every file as it was or formatted whole. A file with syntax errors is left as it is and its diagnostics name
+//! leaves every file as it was or formatted whole; the directories are synced once, when every job is done. A file with syntax errors is left as it is and its diagnostics name
 //! it, exit 1, COMPILER_SPEC, Failure modes; its imports are never read.
 
 use std::io;
@@ -15,7 +15,7 @@ use frontend::syntax::parse;
 use harness::crash::panic_resume;
 use harness::jobs::{Executor, map};
 use harness::log::Level;
-use harness::sim::{Console, FileSystem, Platform, ProcessStream};
+use harness::sim::{Console, FileSystem, Platform, ProcessStream, directories_sync};
 use serde_json::Map;
 
 use crate::commands::Invocation;
@@ -44,10 +44,11 @@ enum Formatted {
     Refused(Refusal),
 }
 
-/// A job's result with the source it read, kept only for `-compiler_dump`.
+/// A job's result with the source it read, kept only for `-compiler_dump`, and where the file it replaced stands.
 struct FileReport {
     formatted: Formatted,
     source: Option<Vec<u8>>,
+    replaced: Option<PathBuf>,
 }
 
 pub(crate) fn format(invocation: &Invocation, platform: &Platform, executor: &dyn Executor, output: &Output<'_>) -> u8 {
@@ -75,7 +76,13 @@ pub(crate) fn format(invocation: &Invocation, platform: &Platform, executor: &dy
     let jobs: Vec<(PathBuf, PathBuf)> = paths.into_iter().zip(shown.iter().cloned()).collect();
     let work =
         Arc::new(move |(path, shown): (PathBuf, PathBuf)| file_format(files.as_ref(), &path, &shown, check, keep));
-    for (report, shown) in map(executor, jobs, work).into_iter().zip(&shown) {
+    let reports = map(executor, jobs, work);
+    let replaced = reports.iter().flatten().filter_map(|report| report.replaced.as_ref());
+    if let Err(failed) = directories_sync(platform.files.as_ref(), replaced) {
+        output.error(&format!("nya format: `{}` was not synced to the disk: {}", failed.path.display(), failed.error));
+        exit_code = EXIT_ENVIRONMENT;
+    }
+    for (report, shown) in reports.into_iter().zip(&shown) {
         // A crashed job resumes its panic with its record once every other file is done, as the loader's do.
         let report = report.unwrap_or_else(|record| panic_resume(record));
         if let (Some(stage), Some(source)) = (dump, &report.source) {
@@ -142,16 +149,20 @@ fn file_format(files: &dyn FileSystem, path: &Path, shown: &Path, check: bool, k
         Err(error) => {
             let diagnostics = vec![Diagnostic::read_failed(FileId(0), &shown.to_string_lossy(), &error)];
             let formatted = Formatted::Erroneous { source: Vec::new(), diagnostics, exit_code: EXIT_PROGRAM };
-            return FileReport { formatted, source: None };
+            return FileReport { formatted, source: None, replaced: None };
         }
     };
     let kept = keep.then(|| source.clone());
+    let mut replaced = None;
     let formatted = match source_format(source, &file_stem(shown)) {
         Ok((source, text)) => {
             let difference = difference_find(&source, &text);
             match difference {
                 Some(_) if !check => match files.replace(path, &text) {
-                    Ok(()) => Formatted::Done(difference),
+                    Ok(stands) => {
+                        replaced = Some(stands);
+                        Formatted::Done(difference)
+                    }
                     Err(error) => {
                         let diagnostics = vec![Diagnostic::write_failed(FileId(0), &shown.to_string_lossy(), &error)];
                         Formatted::Erroneous { source, diagnostics, exit_code: EXIT_ENVIRONMENT }
@@ -162,7 +173,7 @@ fn file_format(files: &dyn FileSystem, path: &Path, shown: &Path, check: bool, k
         }
         Err(formatted) => formatted,
     };
-    FileReport { formatted, source: kept }
+    FileReport { formatted, source: kept, replaced }
 }
 
 /// The source beside its formatted form, or why it is left as it is.

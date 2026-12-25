@@ -63,7 +63,8 @@ pub(crate) fn fix(
     let Settled { round, originals, held } = rounds_settle(platform, executor, &layout, root);
     let (replacements, edits) = replacements_find(originals, &held);
     harness::counter!("fix.edits", edits);
-    if let Err(failed) = files_replace(platform.files.as_ref(), &replacements) {
+    let replacements = Arc::new(replacements);
+    if let Err(failed) = files_replace(&platform.files, executor, &replacements) {
         write_failure_report(&failed, &replacements, output);
         return EXIT_ENVIRONMENT;
     }

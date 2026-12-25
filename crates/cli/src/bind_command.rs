@@ -87,9 +87,9 @@ fn interfaces_write(binding: &Binding, directory: &Path, platform: &Platform, ou
         let bytes = interface.text.as_bytes();
         // `replace` is for a file that exists.
         let written = if platform.files.exists(&path) {
-            platform.files.replace(&path, bytes)
+            platform.files.replace(&path, bytes).map(drop)
         } else {
-            platform.files.write(&path, bytes)
+            platform.files.write_synced(&path, bytes)
         };
         if let Err(error) = written {
             output.error(&format!("nya bind: `{}` was not written: {error}", path.display()));
@@ -113,6 +113,10 @@ fn interfaces_write(binding: &Binding, directory: &Path, platform: &Platform, ou
             output.error(&format!("nya bind: `{}`, of an earlier bind, was not removed: {error}", path.display()));
             return EXIT_ENVIRONMENT;
         }
+    }
+    if let Err(error) = platform.files.directory_sync(directory) {
+        output.error(&format!("nya bind: `{}` was not synced to the disk: {error}", directory.display()));
+        return EXIT_ENVIRONMENT;
     }
     EXIT_SUCCESS
 }

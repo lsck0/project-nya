@@ -20,7 +20,7 @@
 )]
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fmt;
 use std::io::{self, IsTerminal, Read, Write};
@@ -34,7 +34,7 @@ use std::time::Instant;
 
 use crate::crash::{PanicRecord, panic_resume};
 use crate::invariant::{BUILD_ITEM_SHARE, Invariants};
-use crate::jobs::{ThreadExecutor, lock, map};
+use crate::jobs::{Executor, ThreadExecutor, lock, map};
 use crate::log::Level;
 use crate::meter::{Exemption, Owner, exempt_enter, owner_enter};
 use crate::trace::{SessionsWatched, sessions_watch, traces_chrome_json};
@@ -315,14 +315,14 @@ impl FaultPoints {
         lock(&self.state).scheduled_end = Some(end);
     }
 
-    pub fn is_ended(&self) -> bool {
-        lock(&self.state).is_ended
-    }
-
     fn may_lose_power(&self) -> bool {
         let state = lock(&self.state);
         state.rates.per_mille[FaultKind::PowerLoss as usize] > 0
             || state.scheduled_end.is_some_and(|end| end.power_loss)
+    }
+
+    pub fn is_ended(&self) -> bool {
+        lock(&self.state).is_ended
     }
 
     /// Starts the process again over what the last one left, on a disk with room.
@@ -517,21 +517,27 @@ pub trait FileSystem: Send + Sync {
     /// Moves the file at `from` to `to` in one step, replacing a file at `to` and creating `to`'s parent directories,
     /// so a reader of `to` meets the old file or the new one whole, never a part of either.
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()>;
-    /// Returns once the file at `path` and its name would outlast a power loss, the file and its directory synced to the
-    /// disk; a file system without a disk has nothing to sync.
-    fn sync(&self, _path: &Path) -> io::Result<()> {
+    /// `write`, and returns once the bytes would outlast a power loss; a file system without a disk has nothing to sync.
+    fn write_synced(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        self.write(path, bytes)
+    }
+    /// Returns once the names in `directory` would outlast a power loss, as after a rename. One that cannot be synced, its
+    /// listing forbidden or its file system without the operation, is logged and no error.
+    fn directory_sync(&self, _directory: &Path) -> io::Result<()> {
         Ok(())
     }
     /// Gives the existing file at `path` the contents `bytes` in one step, so a failed or cut write, a process that ends
     /// and a power loss leave the file as it was or hold the new contents whole, and a reader meets one of the two: a
-    /// hidden file beside it, synced and renamed onto it. A missing file is a `NotFound` error and is not created.
-    fn replace(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+    /// hidden file beside it, synced and renamed onto it. A missing file is a `NotFound` error and is not created. Gives
+    /// the path the file stands at, links followed, whose directory a run syncs once when its files are all replaced:
+    /// until then a power loss may bring the old contents back.
+    fn replace(&self, path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
         let staged = self.replace_stage(path, bytes)?;
         let replaced = self.rename(&staged.beside, &staged.path);
         if replaced.is_err() {
             let _absent = self.remove_file(&staged.beside);
         }
-        replaced.and_then(|()| self.sync(&staged.path))
+        replaced.map(|()| staged.path)
     }
     /// `replace`'s first half: writes and syncs the hidden file, which a rename onto the staged path then puts in place,
     /// and leaves none behind when it fails. A file system without an entropy source counts its digits up from the hash of
@@ -547,7 +553,7 @@ pub trait FileSystem: Send + Sync {
         if !self.exists(path) {
             return Err(error_not_found(path));
         }
-        if let Err(error) = self.write(&beside, bytes).and_then(|()| self.sync(&beside)) {
+        if let Err(error) = self.write_synced(&beside, bytes) {
             let _absent = self.remove_file(&beside);
             return Err(error);
         }
@@ -630,18 +636,28 @@ pub struct ReplaceError {
     pub unrestored: Vec<Staged>,
 }
 
+impl ReplaceError {
+    fn new(path: &Path, error: io::Error) -> Self {
+        Self { path: path.to_path_buf(), error, unrestored: Vec::new() }
+    }
+}
+
 /// Replaces every file or none: all new contents and all old ones stand beside their files before the first rename, and
 /// a file whose rename fails is undone, with those before it, by renames alone. A file that no longer holds its old
 /// contents right before its rename was saved by someone else, which fails the run and leaves the save. No failed read,
 /// write or rename loses contents: old ones that are not seen back in place, their rename failing, the file saved since
 /// or not reading, stay beside it. A process that ends, or loses its power, between two of the renames leaves the files
-/// before it replaced, each whole, and all old contents beside them: every hidden file is synced before the first rename
-/// and every file after the last, before any old contents go.
-pub fn files_replace(files: &dyn FileSystem, replacements: &[Replacement]) -> Result<(), ReplaceError> {
-    let old = files_stage(files, replacements, |replacement| &replacement.before)?;
-    let new = files_stage(files, replacements, |replacement| &replacement.after)
-        .inspect_err(|_| staged_discard(files, &old))?;
-    let Err(failure) = staged_rename(files, replacements, &new).and_then(|()| renamed_sync(files, &new)) else {
+/// before it replaced, each whole, and all old contents beside them, the one way back to a program of one version. So
+/// the hidden names of the old contents are on the disk before the first rename and the renames before any old contents
+/// go: each directory is synced twice.
+pub fn files_replace(
+    files: &Arc<dyn FileSystem>,
+    executor: &dyn Executor,
+    replacements: &Arc<Vec<Replacement>>,
+) -> Result<(), ReplaceError> {
+    let [old, new] = files_stage(files, executor, replacements)?;
+    let files = files.as_ref();
+    let Err(failure) = staged_rename(files, replacements, &new) else {
         staged_discard(files, &old);
         return Ok(());
     };
@@ -649,32 +665,37 @@ pub fn files_replace(files: &dyn FileSystem, replacements: &[Replacement]) -> Re
     staged_discard(files, &new);
     staged_discard(files, &old[failure.renames_tried..]);
     let mut unrestored = Vec::new();
-    for (old, replacement) in old.into_iter().take(failure.renames_tried).zip(replacements) {
+    for (old, replacement) in old.into_iter().take(failure.renames_tried).zip(replacements.iter()) {
         if !file_restore(files, &old, replacement) {
             unrestored.push(old);
         }
     }
-    let path = replacements[failure.index].path.clone();
-    Err(ReplaceError { path, error: failure.error, unrestored })
+    Err(ReplaceError { unrestored, ..failure.error })
 }
 
-/// Stages what `contents` gives for each replacement beside its file, in order, or nothing when one fails.
+/// Stages the old contents and the new ones of each replacement beside its file, or nothing when one fails. Each file is
+/// a job of its own, since most of the time is the wait for the disk.
 fn files_stage(
-    files: &dyn FileSystem,
-    replacements: &[Replacement],
-    contents: impl Fn(&Replacement) -> &[u8],
-) -> Result<Vec<Staged>, ReplaceError> {
-    let mut staged = Vec::with_capacity(replacements.len());
-    for replacement in replacements {
-        match files.replace_stage(&replacement.path, contents(replacement)) {
-            Ok(next) => staged.push(next),
-            Err(error) => {
-                staged_discard(files, &staged);
-                return Err(ReplaceError { path: replacement.path.clone(), error, unrestored: Vec::new() });
-            }
-        }
-    }
-    Ok(staged)
+    files: &Arc<dyn FileSystem>,
+    executor: &dyn Executor,
+    replacements: &Arc<Vec<Replacement>>,
+) -> Result<[Vec<Staged>; 2], ReplaceError> {
+    let (job_files, job_replacements) = (files.clone(), replacements.clone());
+    let work = move |index: usize| {
+        let Replacement { path, before, after } = &job_replacements[index];
+        let stage = |bytes| job_files.replace_stage(path, bytes).map_err(|error| ReplaceError::new(path, error));
+        let old = stage(before)?;
+        let new = stage(after).inspect_err(|_| staged_discard(job_files.as_ref(), std::slice::from_ref(&old)))?;
+        Ok((old, new))
+    };
+    let results = map(executor, (0..replacements.len()).collect(), Arc::new(work)).into_iter();
+    let (staged, failed): (Vec<_>, Vec<_>) =
+        results.map(|result| result.unwrap_or_else(|record| panic_resume(record))).partition(Result::is_ok);
+    let (old, new): (Vec<Staged>, Vec<Staged>) = staged.into_iter().flatten().unzip();
+    let Some(error) = failed.into_iter().find_map(Result::err) else { return Ok([old, new]) };
+    staged_discard(files.as_ref(), &old);
+    staged_discard(files.as_ref(), &new);
+    Err(error)
 }
 
 fn staged_discard(files: &dyn FileSystem, staged: &[Staged]) {
@@ -683,50 +704,49 @@ fn staged_discard(files: &dyn FileSystem, staged: &[Staged]) {
     }
 }
 
-/// Why `staged_rename` stopped: the replacement that failed, its error and the renames tried until then, its own among
-/// them when that is what failed.
+/// Why `staged_rename` stopped, and the renames tried until then, the failed one among them.
 struct RenameFailure {
     renames_tried: usize,
-    index: usize,
-    error: io::Error,
+    error: ReplaceError,
 }
 
-/// Renames each new file into place. Every file is compared before the first rename, so an early save needs no undo,
-/// and again before its own.
+/// Renames each new file into place, its directory synced before the first rename, for the hidden names of the old
+/// contents beside it, and after the last. Every file is compared before the first rename, so an early save needs no
+/// undo, and again before its own. A directory that does not sync undoes them all, since the old
+/// contents beside the files are the only ones the disk is known to hold.
 fn staged_rename(files: &dyn FileSystem, replacements: &[Replacement], new: &[Staged]) -> Result<(), RenameFailure> {
-    for (index, replacement) in replacements.iter().enumerate() {
-        if let Err(error) = unchanged_check(files, replacement) {
-            return Err(RenameFailure { renames_tried: 0, index, error });
-        }
+    let failure = |renames_tried, error| RenameFailure { renames_tried, error };
+    directories_sync(files, new.iter().map(|next| &next.path)).map_err(|error| failure(0, error))?;
+    for replacement in replacements {
+        unchanged_check(files, replacement).map_err(|error| failure(0, error))?;
     }
-    for (index, next) in new.iter().enumerate() {
-        if let Err(error) = unchanged_check(files, &replacements[index]) {
-            return Err(RenameFailure { renames_tried: index, index, error });
-        }
-        if let Err(error) = files.rename(&next.beside, &next.path) {
-            return Err(RenameFailure { renames_tried: index + 1, index, error });
-        }
+    for (index, (next, replacement)) in new.iter().zip(replacements).enumerate() {
+        unchanged_check(files, replacement).map_err(|error| failure(index, error))?;
+        let renamed = files.rename(&next.beside, &next.path);
+        renamed.map_err(|error| failure(index + 1, ReplaceError::new(&replacement.path, error)))?;
     }
-    Ok(())
+    directories_sync(files, new.iter().map(|next| &next.path)).map_err(|error| failure(new.len(), error))
 }
 
-/// Syncs each file once all are in place. One that does not sync undoes them all, since the old contents beside them are
-/// the only ones the disk is known to hold.
-fn renamed_sync(files: &dyn FileSystem, new: &[Staged]) -> Result<(), RenameFailure> {
-    for (index, next) in new.iter().enumerate() {
-        if let Err(error) = files.sync(&next.path) {
-            return Err(RenameFailure { renames_tried: new.len(), index, error });
-        }
+/// Syncs the directory of each of `paths`, each directory once.
+pub fn directories_sync<'paths, Paths>(files: &dyn FileSystem, paths: Paths) -> Result<(), ReplaceError>
+where
+    Paths: Iterator<Item = &'paths PathBuf>,
+{
+    let directories: BTreeSet<&Path> = paths.filter_map(|path| path.parent()).collect();
+    for directory in directories {
+        files.directory_sync(directory).map_err(|error| ReplaceError::new(directory, error))?;
     }
     Ok(())
 }
 
 /// An error when the file no longer holds the contents the replacement was made from.
-fn unchanged_check(files: &dyn FileSystem, replacement: &Replacement) -> io::Result<()> {
-    if files.read(&replacement.path)? != replacement.before {
-        return Err(io::Error::other("it changed during the run"));
+fn unchanged_check(files: &dyn FileSystem, replacement: &Replacement) -> Result<(), ReplaceError> {
+    match files.read(&replacement.path) {
+        Ok(read) if read == replacement.before => Ok(()),
+        Ok(_) => Err(ReplaceError::new(&replacement.path, io::Error::other("it changed during the run"))),
+        Err(error) => Err(ReplaceError::new(&replacement.path, error)),
     }
-    Ok(())
 }
 
 /// Gives a file whose rename was tried its old contents back and returns whether they are seen in place. A rename that
@@ -1027,6 +1047,11 @@ fn directory_entry_next(listed: &mut std::fs::ReadDir) -> Option<io::Result<Path
     Some(listed.next()?.map(|entry| entry.path()))
 }
 
+/// Syncs a file through the handle that wrote it: Windows syncs through none that was opened for reading.
+fn file_sync(file: &std::fs::File) -> io::Result<()> {
+    file.sync_all().inspect(|()| crate::counter!("files.synced", 1))
+}
+
 impl FileSystem for RealFileSystem {
     fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
         let bytes = std::fs::read(path)?;
@@ -1060,23 +1085,35 @@ impl FileSystem for RealFileSystem {
         with_parent_directory(to, || std::fs::rename(from, to))
     }
 
-    fn sync(&self, path: &Path) -> io::Result<()> {
-        std::fs::File::open(path)?.sync_all()?;
+    fn write_synced(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        with_parent_directory(path, || {
+            let mut file = std::fs::File::create(path)?;
+            file.write_all(bytes)?;
+            file_sync(&file)
+        })
+    }
+
+    fn directory_sync(&self, directory: &Path) -> io::Result<()> {
         // Only Unix opens a directory as a file; elsewhere the file system's own journal keeps the names.
-        #[cfg(unix)]
-        {
-            let directory = path.parent().filter(|directory| !directory.as_os_str().is_empty());
-            std::fs::File::open(directory.unwrap_or(Path::new(".")))?.sync_all()?;
+        if !cfg!(unix) {
+            return Ok(());
         }
+        let Err(error) = std::fs::File::open(directory).and_then(|directory| directory.sync_all()) else {
+            crate::counter!("files.directories_synced", 1);
+            return Ok(());
+        };
+        // Of what fsync(2) names, these are a disk's failure; any other says that this directory cannot be synced.
+        let is_disk_full = matches!(error.kind(), io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded);
+        if is_disk_full || error.raw_os_error() == Some(READ_ERROR_CODE) {
+            return Err(error);
+        }
+        crate::log!(Level::Warn, "files.directory_not_synced", text = &format!("{}: {error}", directory.display()));
         Ok(())
     }
 
     #[cfg(unix)]
     fn symlink(&self, target: &Path, link: &Path) -> io::Result<()> {
-        if let Some(parent) = link.parent().filter(|parent| !parent.as_os_str().is_empty()) {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::os::unix::fs::symlink(target, link)
+        with_parent_directory(link, || std::os::unix::fs::symlink(target, link))
     }
 
     /// Follows a symbolic link to the file it names, keeps the file's permissions and refuses a read-only one; the
@@ -1098,8 +1135,9 @@ impl FileSystem for RealFileSystem {
             }
         };
         let written = file.write_all(bytes).and_then(|()| file.set_permissions(permissions));
+        let written = written.and_then(|()| file_sync(&file));
         drop(file);
-        if let Err(error) = written.and_then(|()| self.sync(&beside)) {
+        if let Err(error) = written {
             let _absent = std::fs::remove_file(&beside);
             return Err(error);
         }
@@ -1248,14 +1286,7 @@ impl Entropy for RealEntropy {
 }
 
 /// `std::process::Command`.
-#[derive(Default)]
 pub struct RealProcesses {}
-
-impl RealProcesses {
-    pub fn new() -> Self {
-        Self {}
-    }
-}
 
 /// The most bytes of a process's stream passed on at once, a pipe's capacity on Linux.
 const STREAM_READ_BYTES: usize = 64 * 1024;
@@ -1370,14 +1401,7 @@ impl GitRemote for RealGitRemote {
 }
 
 /// Local sockets of the host: Unix sockets, named pipes on Windows.
-#[derive(Default)]
 pub struct RealLocalSocket {}
-
-impl RealLocalSocket {
-    pub fn new() -> Self {
-        Self {}
-    }
-}
 
 impl LocalSocket for RealLocalSocket {
     fn connect(&self, _path: &Path) -> io::Result<Box<dyn LocalStream>> {
@@ -1427,10 +1451,10 @@ struct SimulatedFile {
 
 /// The files by name. `names_unsynced` holds each name whose directory was not synced since it changed, with the file the
 /// disk still has under it, noted only where the power may go.
+#[derive(Default)]
 struct SimulatedFiles {
     files: BTreeMap<PathBuf, SimulatedFile>,
     names_unsynced: BTreeMap<PathBuf, Option<SimulatedFile>>,
-    faults: Arc<FaultPoints>,
     /// Each symbolic link and the path it names, relative to the link's directory unless it is absolute.
     links: BTreeMap<PathBuf, PathBuf>,
 }
@@ -1441,11 +1465,10 @@ const LINKS_FOLLOWED_MAX: u32 = 40;
 impl SimulatedFiles {
     /// Puts `file` under the name `path`, or nothing, and returns what stood there. A test's own arrangement, outside
     /// every session, is on the disk at once.
-    fn name_set(&mut self, path: PathBuf, file: Option<SimulatedFile>) -> Option<SimulatedFile> {
-        let is_synced = !crate::trace::session_is_active();
-        if is_synced {
+    fn name_set(&mut self, faults: &FaultPoints, path: PathBuf, file: Option<SimulatedFile>) -> Option<SimulatedFile> {
+        if !crate::trace::session_is_active() {
             self.names_unsynced.remove(&path);
-        } else if self.faults.may_lose_power() && !self.names_unsynced.contains_key(&path) {
+        } else if faults.may_lose_power() && !self.names_unsynced.contains_key(&path) {
             self.names_unsynced.insert(path.clone(), self.files.get(&path).cloned());
         }
         match file {
@@ -1546,18 +1569,24 @@ impl SimulatedFileSystem {
     }
 
     pub fn with_fault_points(faults: Arc<FaultPoints>) -> Self {
-        let state = SimulatedFiles {
-            files: BTreeMap::new(),
-            names_unsynced: BTreeMap::new(),
-            faults: faults.clone(),
-            links: BTreeMap::new(),
-        };
-        Self { state: Mutex::new(state), faults }
+        Self { state: Mutex::default(), faults }
     }
 
     /// The virtual clock its slow reads and clock jumps advance, which `Platform::simulated` shares as the platform's.
     pub fn clock(&self) -> Arc<SimulatedClock> {
         self.faults.clock.clone()
+    }
+
+    /// Syncs the entry at `path` by `sync`, which its place is given to.
+    fn sync(&self, path: &Path, sync: impl FnOnce(&mut SimulatedFiles, &Path)) -> io::Result<()> {
+        let _owner = owner_enter(Owner::Harness);
+        let mut state = lock(&self.state);
+        let place = state.path_follow(path)?;
+        let fate = self.faults.change_draw(Change::Sync, path);
+        if fate.length.is_some() {
+            sync(&mut state, &place);
+        }
+        Self::change_end(&mut state, fate)
     }
 
     /// Ends a change of the files: the power goes when its fate says so, and its caller is told the error.
@@ -1670,7 +1699,7 @@ impl FileSystem for SimulatedFileSystem {
             match state.files.get_mut(&place) {
                 // The name stays the same file's, whose old bytes are gone from the disk too.
                 Some(file) => *file = written,
-                None => drop(state.name_set(place, Some(written))),
+                None => drop(state.name_set(&self.faults, place, Some(written))),
             }
         }
         Self::change_end(&mut state, fate)
@@ -1690,29 +1719,24 @@ impl FileSystem for SimulatedFileSystem {
         let fate = self.faults.change_draw(Change::Rename, to);
         if fate.length.is_some() {
             if let Some(link) = state.links.remove(&source) {
-                state.name_set(target.clone(), None);
+                state.name_set(&self.faults, target.clone(), None);
                 state.links.insert(target, link);
             } else {
-                let file = state.name_set(source, None);
+                let file = state.name_set(&self.faults, source, None);
                 state.links.remove(&target);
-                state.name_set(target, file);
+                state.name_set(&self.faults, target, file);
             }
         }
         Self::change_end(&mut state, fate)
     }
 
-    fn sync(&self, path: &Path) -> io::Result<()> {
-        let mut state = lock(&self.state);
-        let place = state.path_follow(path)?;
-        if !state.files.contains_key(&place) {
-            return Err(error_not_found(path));
-        }
-        let fate = self.faults.change_draw(Change::Sync, path);
-        if fate.length.is_some() {
-            state.files.get_mut(&place).into_iter().for_each(|file| file.is_synced = true);
-            state.names_unsynced.retain(|name, _| name.parent() != place.parent());
-        }
-        Self::change_end(&mut state, fate)
+    fn write_synced(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        self.write(path, bytes)?;
+        self.sync(path, |state, place| state.files.get_mut(place).into_iter().for_each(|file| file.is_synced = true))
+    }
+
+    fn directory_sync(&self, directory: &Path) -> io::Result<()> {
+        self.sync(directory, |state, place| state.names_unsynced.retain(|name, _| name.parent() != Some(place)))
     }
 
     fn read_dir(&self, path: &Path) -> io::Result<Vec<PathBuf>> {
@@ -1760,7 +1784,7 @@ impl FileSystem for SimulatedFileSystem {
         }
         let fate = self.faults.change_draw(Change::Remove, path);
         if fate.length.is_some() && state.links.remove(&entry).is_none() {
-            state.name_set(entry, None);
+            state.name_set(&self.faults, entry, None);
         }
         Self::change_end(&mut state, fate)
     }
@@ -1852,10 +1876,6 @@ impl FileSystem for FailingReads {
         self.inner.rename(from, to)
     }
 
-    fn replace(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
-        self.inner.replace(path, bytes)
-    }
-
     fn replace_stage(&self, path: &Path, bytes: &[u8]) -> io::Result<Staged> {
         self.inner.replace_stage(path, bytes)
     }
@@ -1868,8 +1888,12 @@ impl FileSystem for FailingReads {
         self.inner.is_symlink(path)
     }
 
-    fn sync(&self, path: &Path) -> io::Result<()> {
-        self.inner.sync(path)
+    fn write_synced(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        self.inner.write_synced(path, bytes)
+    }
+
+    fn directory_sync(&self, directory: &Path) -> io::Result<()> {
+        self.inner.directory_sync(directory)
     }
 }
 
@@ -1894,17 +1918,13 @@ pub struct SimulatedConsole {
 
 impl Default for SimulatedConsole {
     fn default() -> Self {
-        Self::with_faults(Seed(0), Faults::NONE)
+        Self::with_fault_points(Arc::new(FaultPoints::new(Seed(0), Faults::NONE)))
     }
 }
 
 impl SimulatedConsole {
     pub fn new() -> Self {
         Self::default()
-    }
-
-    pub fn with_faults(seed: Seed, faults: Faults) -> Self {
-        Self::with_fault_points(Arc::new(FaultPoints::new(seed, faults)))
     }
 
     pub fn with_fault_points(faults: Arc<FaultPoints>) -> Self {
@@ -2239,14 +2259,7 @@ impl GitRemote for SimulatedGitRemote {
 }
 
 /// The remote of a platform with no network: every host refuses to connect.
-#[derive(Default)]
 pub struct UnreachableGitRemote {}
-
-impl UnreachableGitRemote {
-    pub fn new() -> Self {
-        Self {}
-    }
-}
 
 impl GitRemote for UnreachableGitRemote {
     fn location(&self, url: &str) -> io::Result<String> {
@@ -2313,8 +2326,8 @@ impl Platform {
             environment: Arc::new(RealEnvironment::new()),
             console: Arc::new(RealConsole::new()),
             entropy: Arc::new(entropy),
-            processes: Arc::new(RealProcesses::new()),
-            sockets: Arc::new(RealLocalSocket::new()),
+            processes: Arc::new(RealProcesses {}),
+            sockets: Arc::new(RealLocalSocket {}),
             agent: Arc::new(RealAgentLink {}),
             git: Arc::new(RealGitRemote {}),
         }
@@ -2337,7 +2350,7 @@ impl Platform {
             processes: Arc::new(SimulatedProcesses::new(faults.clone())),
             sockets: Arc::new(SimulatedLocalSocket {}),
             agent: Arc::new(SimulatedProgram::new(Vec::new())),
-            git: Arc::new(UnreachableGitRemote::new()),
+            git: Arc::new(UnreachableGitRemote {}),
             faults,
         }
     }
@@ -2647,7 +2660,7 @@ fn tested_build_line() -> String {
         directory: Some(checkout_root()),
         environment: Vec::new(),
     };
-    let described = RealProcesses::new().run(&command).ok().filter(|output| output.code == Some(0));
+    let described = RealProcesses {}.run(&command).ok().filter(|output| output.code == Some(0));
     let commit =
         described.map_or_else(|| "unknown".to_owned(), |output| String::from_utf8_lossy(&output.stdout).into());
     let mode = if cfg!(debug_assertions) { "debug" } else { "release" };

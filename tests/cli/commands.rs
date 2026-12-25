@@ -10,10 +10,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 use fuzz::checkout::std_write;
 use harness::jobs::{Executor, SIMULATED_JOB_NS, THREAD_COUNT_MAX, ThreadExecutor};
 use harness::sim::{
-    Clock, Console, Environment, FaultKind, Faults, FileSystem, LocalSocket, LocalStream, Platform, ProcessCommand,
-    ProcessOutput, ProcessStream, Processes, Random, RealClock, RealEnvironment, RealFileSystem, RealLocalSocket,
-    SIMULATED_CURRENT_DIRECTORY, Seed, SeededTest, SimulatedConsole, SimulatedEnvironment, StreamReceiver,
-    directory_copy, files_remove, seeds_pick,
+    Clock, Console, Environment, FaultKind, FaultPoints, Faults, FileSystem, LocalSocket, LocalStream, Platform,
+    ProcessCommand, ProcessOutput, ProcessStream, Processes, Random, RealClock, RealEnvironment, RealFileSystem,
+    RealLocalSocket, SIMULATED_CURRENT_DIRECTORY, Seed, SeededTest, SimulatedConsole, SimulatedEnvironment,
+    StreamReceiver, directory_copy, files_remove, seeds_pick,
 };
 
 const SOURCE_PATH: &str = "/project/main.nl";
@@ -1699,7 +1699,7 @@ fn an_import_of_a_symbol_c_cannot_define_exits_1_from_check_build_and_run() {
 /// `per_mille`, drawn from `seed`.
 fn run_with_output_faults(line: &[&str], source: &[u8], seed: u64, per_mille: u16) -> (u8, Arc<SimulatedConsole>) {
     let faults = Faults::NONE.with(FaultKind::OutputError, per_mille);
-    let console = Arc::new(SimulatedConsole::with_faults(Seed(seed), faults));
+    let console = Arc::new(SimulatedConsole::with_fault_points(Arc::new(FaultPoints::new(Seed(seed), faults))));
     let platform = platform_simulated_with_std(console.clone());
     platform.files.write(Path::new(SOURCE_PATH), source).expect("the simulated file system writes");
     (cli::run(&arguments(line), &platform), console)
@@ -1939,7 +1939,10 @@ fn line_run(seed: Seed) -> (Vec<String>, u8, Arc<SimulatedConsole>, Option<i32>)
         true => (Scripted::Exit(0), program),
         false => (linker, program),
     };
-    let console = Arc::new(SimulatedConsole::with_faults(seed.stream(LINE_CONSOLE_STREAM), Faults::STANDARD));
+    let console = Arc::new(SimulatedConsole::with_fault_points(Arc::new(FaultPoints::new(
+        seed.stream(LINE_CONSOLE_STREAM),
+        Faults::STANDARD,
+    ))));
     let with_std = platform_simulated_with_std(console.clone());
     let faulted = Platform {
         console: console.clone(),
@@ -3436,7 +3439,7 @@ fn owner_only_socket_check(directory: &Path, finished: &AtomicBool) -> Vec<u8> {
         .expect("the other is the token file");
     let token = files.read(&token_path).expect("the token reads");
     assert!(!token.is_empty(), "the token is not empty");
-    let sockets = RealLocalSocket::new();
+    let sockets = RealLocalSocket {};
     let mut silent = sockets.connect(&socket).expect("the socket accepts a connection");
     silent.write_close().expect("the writing side closes");
     assert!(closed_by_peer(silent.as_mut()), "a connection presenting no token is closed");

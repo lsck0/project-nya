@@ -5,7 +5,7 @@ use std::io;
 use std::path::Path;
 use std::sync::Arc;
 
-use harness::sim::{Console, Faults, Platform, ProcessCommand, Seed, SimulatedConsole};
+use harness::sim::{Console, FaultKind, Faults, Platform, ProcessCommand, Seed, SimulatedConsole};
 
 /// Two spaces of indentation, which the formatter writes as four.
 const UNFORMATTED: &str = "scope main;\n\nconst main := fn() {\n  let value: u32 = 1;\n};\n";
@@ -105,6 +105,23 @@ fn format_leaves_a_file_with_syntax_errors_and_formats_the_others() {
     assert!(run.stdout.contains("broken.nl:4:"), "the diagnostic names the file: {}", run.stdout);
     assert_eq!(text_of(&platform, "broken.nl"), BROKEN);
     assert_eq!(text_of(&platform, "main.nl"), FORMATTED);
+}
+
+/// A disk that fails to sync a directory once its files are renamed may yet lose the new names, so the run says so.
+#[test]
+fn format_whose_directory_does_not_sync_ends_with_the_environments_code() {
+    let mut directories_failed = 0;
+    for seed in 0..40 {
+        let faults = Faults::NONE.with(FaultKind::SyncError, 500);
+        let platform = Platform::simulated(Seed(seed), faults);
+        platform.files.write(Path::new("/project/main.nl"), UNFORMATTED.as_bytes()).expect("the file writes");
+        let run = nya(&platform, &["format"], "");
+        let has_failed = platform.faults.fired().iter().any(|fault| fault.at == Path::new("/project"));
+        let is_told = run.stderr.contains("nya format: `/project` was not synced to the disk");
+        assert_eq!((is_told, run.code == 3 && is_told), (has_failed, has_failed), "seed {seed}: {}", run.stderr);
+        directories_failed += usize::from(has_failed);
+    }
+    assert!(directories_failed > 0, "no seed failed the directory's sync");
 }
 
 #[test]

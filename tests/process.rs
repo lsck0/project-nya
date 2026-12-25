@@ -48,15 +48,15 @@ struct LimitedProcesses {}
 
 impl Processes for LimitedProcesses {
     fn run(&self, command: &ProcessCommand) -> io::Result<ProcessOutput> {
-        RealProcesses::new().run(&core_limited(command))
+        RealProcesses {}.run(&core_limited(command))
     }
 
     fn run_streamed(&self, command: &ProcessCommand, receive: &mut StreamReceiver<'_>) -> io::Result<Option<i32>> {
-        RealProcesses::new().run_streamed(&core_limited(command), receive)
+        RealProcesses {}.run_streamed(&core_limited(command), receive)
     }
 
     fn spawn(&self, command: &ProcessCommand) -> io::Result<Box<dyn Child>> {
-        RealProcesses::new().spawn(&core_limited(command))
+        RealProcesses {}.spawn(&core_limited(command))
     }
 }
 

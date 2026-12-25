@@ -4,18 +4,21 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use harness::jobs::ThreadExecutor;
 use harness::log::Level;
 use harness::sim::{
     Clock, Console, DIRECTORY_DEPTH_MAX, DISK_FULL_CODE, Entropy, FaultKind, Faults, FileSystem, GATE_INPUT_FACTOR,
     GATE_SEED_FACTOR, KEPT_SEEDS, KeptSeed, Platform, ProcessCommand, ProcessOutput, Random, RealEnvironment,
-    RealFileSystem, SIMULATED_CURRENT_DIRECTORY, ScheduledEnd, Seed, SeededTest, SimulatedClock, SimulatedConsole,
-    SimulatedEntropy, SimulatedEnvironment, SimulatedFileSystem, SimulatedProcesses, ci_budget, ci_full, ci_gate,
-    directory_copy, directory_files, draw_hash, files_remove, seeded_run, seeded_run_parallel, seeds_order, seeds_pick,
-    wall_time_clause_runs,
+    RealFileSystem, Replacement, SIMULATED_CURRENT_DIRECTORY, ScheduledEnd, Seed, SeededTest, SimulatedClock,
+    SimulatedConsole, SimulatedEntropy, SimulatedEnvironment, SimulatedFileSystem, SimulatedProcesses, ci_budget,
+    ci_full, ci_gate, directories_sync, directory_copy, directory_files, draw_hash, files_remove, files_replace,
+    seeded_run, seeded_run_parallel, seeds_order, seeds_pick, wall_time_clause_runs,
 };
-use harness::trace::{SessionOptions, session_begin};
+use harness::trace::{SessionOptions, chrome_counter_total, session_begin};
 
 const FAULT_FILE_PATH: &str = "/project/main.nl";
+/// `FAULT_FILE_PATH`'s.
+const FAULT_DIRECTORY: &str = "/project";
 const FAULT_FILE: &[u8] = b"scope main;\nconst main := fn() {};\n";
 const FAULT_READ_COUNT: usize = 1000;
 
@@ -208,7 +211,8 @@ fn every_operation_run(platform: &Platform) {
     let (path, moved) = (Path::new(FAULT_FILE_PATH), Path::new(MOVED_PATH));
     let _read = platform.files.read(path);
     let _written = platform.files.write(path, FAULT_FILE);
-    let _synced = platform.files.sync(path);
+    let _synced = platform.files.write_synced(path, FAULT_FILE);
+    let _name_synced = platform.files.directory_sync(Path::new(FAULT_DIRECTORY));
     let _renamed = platform.files.rename(path, moved);
     platform.console.output_write(b"output");
     let _ran = platform.processes.run(&ProcessCommand {
@@ -223,11 +227,12 @@ fn every_operation_run(platform: &Platform) {
 /// so a draw added to an operation leaves every later operation as it was.
 #[test]
 fn each_operation_draws_its_fault_at_the_next_step() {
+    type Operation = fn(&Platform, &Path);
     const OPERATIONS: u64 = 64;
     const STREAMS: u64 = 8;
     const STEP_DRAWS: u64 = 16;
     let path = Path::new(FAULT_FILE_PATH);
-    let operations: [(FaultKind, fn(&Platform, &Path)); 4] = [
+    let operations: [(FaultKind, Operation); 4] = [
         (FaultKind::ReadError, |platform, path| drop(platform.files.read(path))),
         (FaultKind::WriteError, |platform, path| drop(platform.files.write(path, FAULT_FILE))),
         // A console that lost its output draws no more, so each write has its own.
@@ -315,7 +320,7 @@ fn fault_rate_of_one_kind_leaves_when_the_others_fire() {
                 if platform.files.write(Path::new(FAULT_FILE_PATH), FAULT_FILE).is_err() {
                     torn.push(index);
                 }
-                platform.files.sync(Path::new(FAULT_FILE_PATH)).expect("a sync that lies reports success");
+                platform.files.directory_sync(Path::new(FAULT_DIRECTORY)).expect("a sync that lies reports success");
             }
         });
         torn
@@ -333,12 +338,15 @@ fn power_loss_keeps_what_was_synced_and_may_cut_what_was_not() {
     let mut lengths_seen = Vec::new();
     for seed in 0..60 {
         let platform = platform_faulted(Seed(seed), Faults::NONE);
-        platform.faults.end_schedule(ScheduledEnd { change: 3, power_loss: true });
+        platform.faults.end_schedule(ScheduledEnd { change: 4, power_loss: true });
         session_logged(&platform, || {
-            platform.files.write(synced, FAULT_FILE).expect("no fault is drawn");
-            platform.files.sync(synced).expect("no fault is drawn");
+            platform.files.write_synced(synced, FAULT_FILE).expect("no fault is drawn");
+            platform.files.directory_sync(Path::new("/project/synced")).expect("no fault is drawn");
             platform.files.write(unsynced, FAULT_FILE).expect("no fault is drawn");
-            assert!(platform.files.sync(Path::new(FAULT_FILE_PATH)).is_err(), "the power goes at the fourth change");
+            assert!(
+                platform.files.write(Path::new(FAULT_FILE_PATH), b"").is_err(),
+                "the power goes at the fifth change"
+            );
         });
         assert_eq!(platform.files.read(synced).expect("the synced file stays"), FAULT_FILE, "seed {seed}");
         let left = platform.files.read(unsynced).ok();
@@ -363,10 +371,10 @@ fn sync_that_lies_leaves_the_file_to_the_power_loss() {
     let lost = (0..60).filter(|&seed| {
         let platform = platform_faulted(Seed(seed), faults);
         let path = Path::new(MOVED_PATH);
-        platform.faults.end_schedule(ScheduledEnd { change: 2, power_loss: true });
+        platform.faults.end_schedule(ScheduledEnd { change: 3, power_loss: true });
         session_logged(&platform, || {
-            platform.files.write(path, FAULT_FILE).expect("no fault is drawn");
-            platform.files.sync(path).expect("the sync reports success");
+            platform.files.write_synced(path, FAULT_FILE).expect("the sync reports success");
+            platform.files.directory_sync(Path::new(FAULT_DIRECTORY)).expect("the sync reports success");
             assert!(platform.files.write(Path::new(FAULT_FILE_PATH), b"").is_err());
         });
         platform.files.read(path).ok().as_deref() != Some(FAULT_FILE)
@@ -625,6 +633,68 @@ fn file_systems_replace_a_file_and_leave_nothing_beside_it() {
     }
 }
 
+/// What the real file system syncs, by the counters it adds up: each file once, through the handle that wrote it, and a
+/// directory only when asked, once for all its files. One that no sync reaches, as `/proc` or one that does not list, is
+/// logged and refuses nothing.
+#[cfg(unix)]
+#[test]
+fn real_file_system_syncs_each_file_and_each_directory_once() {
+    const FILES: usize = 6;
+    let root = &Path::new(env!("CARGO_TARGET_TMPDIR")).join("syncs_counted");
+    let files: Arc<dyn FileSystem> = Arc::new(RealFileSystem::new());
+    let paths: Vec<PathBuf> = (0..FILES).map(|index| root.join(format!("{}/{index}.nl", index % 2))).collect();
+    for path in &paths {
+        files.write(path, b"old").expect("the file writes");
+    }
+    // What `work` syncs, files and directories, and how often it logs a directory it cannot.
+    let synced = |work: &dyn Fn()| {
+        let clock = Arc::new(SimulatedClock::new());
+        let session = session_begin(SessionOptions { clock, fault_probe: None, log_level: Level::Warn });
+        work();
+        let trace = session.end();
+        let json = serde_json::from_str(&trace.chrome_json("test", Seed(0))).expect("the trace is JSON");
+        let total = |counter| chrome_counter_total(&json, counter).unwrap_or(0) as usize;
+        let logged = trace.log_lines(usize::MAX);
+        let refused = logged.iter().filter(|line| line.contains("files.directory_not_synced")).count();
+        [total("files.synced"), total("files.directories_synced"), refused]
+    };
+    let replaced = synced(&|| {
+        for path in &paths {
+            files.replace(path, b"new").expect("the file is replaced");
+        }
+    });
+    assert_eq!(replaced, [FILES, 0, 0]);
+    assert_eq!(synced(&|| directories_sync(files.as_ref(), paths.iter()).expect("both directories sync")), [0, 2, 0]);
+    let replacements: Vec<_> = paths
+        .iter()
+        .map(|path| Replacement { path: path.clone(), before: b"new".to_vec(), after: b"later".to_vec() })
+        .collect();
+    let replacements = Arc::new(replacements);
+    let all_replaced =
+        synced(&|| files_replace(&files, &ThreadExecutor::new(2), &replacements).expect("every file is replaced"));
+    assert_eq!(all_replaced, [2 * FILES, 4, 0], "the old texts are synced too, their names before the first rename");
+    let mode_set = |mode: &str| {
+        let changed = Platform::real().processes.run(&ProcessCommand {
+            program: PathBuf::from("chmod"),
+            arguments: vec![mode.into(), root.join("0").to_string_lossy().into_owned()],
+            directory: None,
+            environment: Vec::new(),
+        });
+        assert_eq!(changed.map(|output| output.code).ok(), Some(Some(0)), "the directory is the test's");
+    };
+    mode_set("300");
+    let written = synced(&|| {
+        files.replace(&paths[0], b"last").expect("a directory that does not list takes a new text");
+        directories_sync(files.as_ref(), paths[..1].iter()).expect("nor is its sync an error");
+    });
+    mode_set("700");
+    let is_listed_by_root = written == [1, 1, 0];
+    assert!(is_listed_by_root || written == [1, 0, 1], "{written:?}");
+    assert_eq!(files.read(&paths[0]).ok(), Some(b"last".to_vec()));
+    assert_eq!(synced(&|| files.directory_sync(Path::new("/proc")).expect("a refused sync is no error")), [0, 0, 1]);
+    files_remove(files.as_ref(), root).expect("the files are removed");
+}
+
 /// A kept old text stands beside its file until someone takes it, so each staged file gets a name that no file has, for
 /// one file staged again and for a file of the same directory alike.
 #[test]
@@ -672,7 +742,7 @@ fn file_systems_replace_the_longest_file_name_and_refuse_a_longer_one() {
                 files.remove_file(&long),
                 files.rename(&longest, &long),
                 files.rename(&long, &longest),
-                files.replace(&long, b"new"),
+                files.replace(&long, b"new").map(drop),
                 files.canonicalize(&long).map(|_| ()),
             ];
             for (index, refusal) in refusals.into_iter().enumerate() {

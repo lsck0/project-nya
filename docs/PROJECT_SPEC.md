@@ -6989,7 +6989,7 @@ Requirement ids point to where the rule lives now.
     someone saved after its rename or whose rename back fails is named with the path of its old text, which stays beside
     it, so no failed read, write or rename loses a text. A rename that reports an error may have taken effect, so what
     stands at its path decides whether it is undone. Nothing is synced to the disk, so a power loss may lose what the
-    system had not written yet. Replaced on 2026-12-25: each text is synced before its rename and each directory after.
+    system had not written yet. Replaced on 2026-12-25: the texts are synced, and the directories twice.
   - The diagnostics left are reported over the fixed text, exit 1 with an error among them, else 0, the summary
     counting `changed` files and the `edits` that changed them.
   Rejected: applying the first of two overlapping edits and dropping the other (the second may still be needed),
@@ -10409,11 +10409,22 @@ Requirement ids point to where the rule lives now.
 - 2026-12-25, a source file outlasts a crash, decided by the agent under the skills' "Every boundary the simulator owns
   may lie" and "no acknowledged write is lost." COMPILER_SPEC, Deterministic simulation with seeds and faults. Replaces
   the entry of 2026-12-23 on `nya fix` where it says that nothing is synced.
-  - `nya format` and `nya fix` sync each new text before the rename that puts it in place, and the file's directory
-    after it. Without the first sync the name can reach the disk before the bytes, which left an empty source file in
-    the simulation. One fault stays out of reach: a disk that says it synced and did not, before the power goes.
-    Rejected: `sync_all` over the file system (it waits for every other program's writes), and a sync of the directory
-    before the rename as well (nothing depends on the hidden name).
+  - `nya format` syncs each new text before the rename that puts it in place, and each directory once at the end of the
+    run. Without the first sync the name can reach the disk before the bytes, which left an empty source file in the
+    simulation. Until the second a power loss may bring an old text back, whole, which the next run formats again. One
+    fault stays out of reach: a disk that says it synced and did not, before the power goes.
+  - `nya fix` changes all files of a program or none, so a power loss among its renames leaves a program of two
+    versions, and the old texts beside the files are the one way back. Their hidden names must therefore be on the disk
+    before the first rename, and the renames before any old text goes: each directory is synced twice in a run, however
+    many files it holds. Its texts are staged as one job each, since a serial loop waits for the disk once per file.
+  - A file is synced through the handle that wrote it, as Windows asks. A directory that cannot be synced, because it
+    does not list or its file system refuses, is logged and is no error, since the new texts stand; a disk that fails
+    or is full is one, exit 3.
+  - The cost over 1,000 files in 20 directories, `btrfs`, debug builds, the median of five runs: `nya format` 0.50 s
+    without a sync, 0.21 s at the least, 1.48 s with a directory synced after each rename, 0.57 s now. `nya fix`, which
+    writes twice the texts, 0.52 s, 26.7 s and 1.34 s; staged one after the other, the texts took it 11 s.
+  - Rejected: `sync_all` over the file system (it waits for every other program's writes), and a sync of the directory
+    after each rename (it says nothing more than the one at the end and takes most of the time).
   - Every fault is a rate of one table and none a wrapper of its own, so they appear in one history and replay from one
     seed. The faults of allocation join with `Memory`, R-378, which gives them their seam. Rejected: failing the global
     allocator (a `Vec` that cannot grow aborts and leaves nothing to test).

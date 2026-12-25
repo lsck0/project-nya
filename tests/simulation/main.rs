@@ -761,8 +761,12 @@ fn format_command_ended_at_every_change_leaves_whole_files() {
         let changes =
             EndedCommand { platform_build: &platform_build, run: &run, files_check: &files_check, finish: &finish }
                 .every_change_end()?;
-        // A write, its sync, a rename and its sync for each file.
-        if changes != 4 * FORMAT_FILES.len() as u64 { Err(format!("the run makes {changes} changes")) } else { Ok(()) }
+        // A write, its sync and a rename for each file, then one sync of their directory.
+        if changes != 3 * FORMAT_FILES.len() as u64 + 1 {
+            Err(format!("the run makes {changes} changes"))
+        } else {
+            Ok(())
+        }
     });
 }
 
@@ -1282,8 +1286,9 @@ fn fix_command_ended_at_every_change_leaves_whole_files() {
         let changes =
             EndedCommand { platform_build: &platform_build, run: &run, files_check: &files_check, finish: &finish }
                 .every_change_end()?;
-        // For each file both texts written and synced, a rename and its sync, and the old text removed.
-        if changes != 7 * FIX_FILES.len() as u64 { Err(format!("the run makes {changes} changes")) } else { Ok(()) }
+        // For each file both texts written and synced, a rename and the old text removed; their directory is synced
+        // before the first rename and after the last.
+        if changes != 6 * FIX_FILES.len() as u64 + 2 { Err(format!("the run makes {changes} changes")) } else { Ok(()) }
     });
 }
 
