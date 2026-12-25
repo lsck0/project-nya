@@ -56,6 +56,8 @@ const WRONG: &str = "const wrong := fn() -> u32 {\n    return true;\n};\n";
 const CIRCLE: &str = "const FIRST: u64 = SECOND + 1;\nconst SECOND: u64 = FIRST;\nconst reads := fn() -> u64 {\n    return SECOND;\n};\n";
 const FAILS: &str = "const zero := fn() -> u64 {\n    return 0;\n};\nconst DIVIDED: u64 = 1 / zero();\nconst READS: u64 = DIVIDED + 1;\n";
 const ENDLESS: &str = "const grow := fn(value: $T) {\n    grow(&value);\n};\nconst grows := fn() {\n    let one: u64 = 1;\n    grow(one);\n};\n";
+/// Each level of instances has twice those of the one before, and none is the last.
+const DOUBLING: &str = "const doubles := fn(value: $T) {\n    doubles(&value);\n    doubles((value, value));\n};\nconst starts := fn() {\n    let one: u64 = 1;\n    doubles(one);\n};\n";
 const WAITS_FOR_P3: &str = "const letters := fn() {\n    let letter := 'a';\n};\n";
 const WAITS_FOR_P6: &str = "const Point := struct {\n    x: u32;\n};\nconst equals := fn(a: Point, b: Point) -> b8 {\n    return a == b;\n};\n";
 const WRONG_INSTANCE: &str = "const other := fn(value: $T) -> u32 {\n    return value;\n};\nconst others := fn() {\n    let one: b8 = true;\n    let given := other(one);\n};\n";
@@ -70,6 +72,7 @@ const PROGRAMS: &[&[&str]] = &[
     &[WAITS_FOR_P3, WRONG, WAITS_FOR_P6],
     &["", "", ENDLESS],
     &["", ENDLESS, WRONG],
+    &["", DOUBLING],
     &["", "", BROKEN, WRONG],
 ];
 
@@ -99,6 +102,88 @@ fn a_check_on_several_threads_says_what_one_thread_says() {
     }
 }
 
+/// Two circles that share `S7`, more than eight evaluations below the way into them: which one is met first follows
+/// from what is known by then.
+const CIRCLES: &str = "\
+    scope main;\n\
+    \n\
+    const meta := scope \"std/meta\";\n\
+    const E1 := enum u32 { a = B1; };\n\
+    const B1: u32 = g1();\n\
+    const g1 := fn() -> u32 { let s: u64 = z2(); return 1; };\n\
+    const S2 := struct { v: E2; };\n\
+    const E2 := enum u32 { a = B2; };\n\
+    const B2: u32 = g2();\n\
+    const g2 := fn() -> u32 { let s: ?S3 = .none; return 1; };\n\
+    const S3 := struct { v: u8[N3]; };\n\
+    const N3: u64 = g3();\n\
+    const O3 := struct { v: u8; };\n\
+    const O3.go3 := fn(self: O3) -> ?S4 { return .none; };\n\
+    const g3 := fn() -> u64 { let o: O3 = .{ v = 1 }; let q := o.go3(); return 1; };\n\
+    const S4 := struct { v: u8[N4]; };\n\
+    const N4 := B4 + 1;\n\
+    const B4: u64 = g4();\n\
+    const g4 := fn() -> u64 { let s: ?S5 = .none; return 1; };\n\
+    const S5 := struct { v: E5; };\n\
+    const E5 := enum u32 { a = B5; };\n\
+    const B5: u32 = g5();\n\
+    const g5 := fn() -> u32 { if true { let s: ?S6 = .none; } return 1; };\n\
+    const S6 := struct { v: u8[M6]; };\n\
+    const M6 := N6;\n\
+    const N6: u64 = g6();\n\
+    const g6 := fn() -> u64 { return w6(); };\n\
+    const w6 := fn() -> u64 { if true { if true { if true { let s: ?(S7, u8) = .none; } } } return 1; };\n\
+    const S7 := struct { v: u8[N7]; };\n\
+    const N7: u64 = g7();\n\
+    const O7 := struct { v: u8; };\n\
+    const O7.go7 := fn(self: O7) -> ?S8 { return .none; };\n\
+    const g7 := fn() -> u64 { let o: O7 = .{ v = 1 }; let q := o.go7(); let zz: ?S4 = .none; return 1; };\n\
+    const S8 := struct { v: u8[N8]; };\n\
+    const N8: u64 = h8(true);\n\
+    const h8 := fn(v: $T) -> u64 requires k8(T) { let zz: u64 = meta.size_of(S7); return 1; };\n\
+    const k8 := fn(T: type) -> b8 { let s: u64 = z9(); return true; };\n\
+    const z2 := fn() -> u64 { return meta.size_of(S2); };\n\
+    const S9 := struct { v: ?u8; };\n\
+    const z9 := fn() -> u64 { return meta.size_of(S9); };\n\
+    const main := fn() { let s: ?S2 = .none; };\n";
+
+#[test]
+fn a_circle_that_another_one_shares_is_reported_alike_on_every_count_of_threads() {
+    let main = program_write("threads_circles", &[("main.nl".to_owned(), CIRCLES.to_owned())]);
+    let run = |flags: &[&str]| nya_run(&Platform::real(), &[&["check", &main, "-format", "short"], flags].concat());
+    let expected = run(&["-compiler_threads", "1"]);
+    assert_eq!(expected.output.matches("error[N0041]").count(), 1, "{}{}", expected.output, expected.error);
+    for threads in THREADS {
+        assert_eq!(said(&run(&["-compiler_threads", threads])), said(&expected), "{threads} threads");
+    }
+    for seed in SEEDS {
+        assert_eq!(said(&run(&["-compiler_seed", seed])), said(&expected), "seed {seed}");
+    }
+}
+
+/// After a circle the program is checked in a second database, which has to hold all that the load gave the first: a
+/// directory's scope, an embedded file, an import that names nothing and the files of each round.
+#[test]
+fn a_program_with_a_circle_keeps_its_directories_embedded_files_and_refused_imports() {
+    let main = format!(
+        "scope main;\n\nconst file := scope \"std/file\";\nconst parts := scope \"parts\";\n\
+         const lost := scope \"lost\";\nconst TEXT := file.embed(\"text.txt\");\n{CIRCLE}\
+         const main := fn() {{\n    let wrong: b8 = parts.wing.WINGS;\n    let text: b8 = TEXT[0];\n}};\n"
+    );
+    let wing = format!("scope wing;\n\npub const WINGS: u64 = 2;\n{WRONG}");
+    let files = [("main.nl", main), ("parts/wing.nl", wing), ("text.txt", "four".to_owned())];
+    let main = program_write("threads_reload", &files.map(|(name, text)| (name.to_owned(), text)));
+    let run =
+        |threads: &str| nya_run(&Platform::real(), &["check", &main, "-format", "short", "-compiler_threads", threads]);
+    let expected = run("1");
+    for (code, count) in [("N0041", 1), ("N0007", 1), ("N0009", 3)] {
+        assert_eq!(expected.output.matches(code).count(), count, "{code}: {}{}", expected.output, expected.error);
+    }
+    for threads in THREADS {
+        assert_eq!(said(&run(threads)), said(&expected), "{threads} threads");
+    }
+}
+
 /// The simulated executor asks ahead too, in the order that its seed draws, and never gives the one-thread order.
 #[test]
 fn a_check_under_every_seed_says_what_one_thread_says() {
@@ -124,7 +209,11 @@ fn a_check_under_every_seed_says_what_one_thread_says() {
                 lines(&expected.output.replace(directory, "/project/")),
                 "seed {seed}: {extras:?}"
             );
-            assert_eq!(lines(&ended.error), lines(&expected.error), "seed {seed}: {extras:?}");
+            assert_eq!(
+                lines(&ended.error),
+                lines(&expected.error.replace(directory, "/project/")),
+                "seed {seed}: {extras:?}"
+            );
         }
     }
 }

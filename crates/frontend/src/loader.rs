@@ -559,6 +559,30 @@ impl Loaded {
         Self { database, files: Vec::new(), imports_refused: Vec::new(), roots: roots.into(), import_later: None }
     }
 
+    /// The same program in a database that nothing was asked of: its files are added round by round, as the load added
+    /// them, and none is read again.
+    pub fn unasked(&self) -> Self {
+        let asked = &self.database;
+        let mut database = asked.emptied();
+        for round in self.files.chunk_by(|left, right| left.round == right.round) {
+            let paths: Vec<PathBuf> = round.iter().map(|loaded| asked.path(loaded.file).to_path_buf()).collect();
+            database.apply_edit(&paths, round.iter().map(|loaded| asked.text(loaded.file).clone()).collect());
+        }
+        let file_of = |file: SourceFile| database.file(asked.path(file)).expect("each file of the program was added");
+        let files: Vec<LoadedFile> =
+            self.files.iter().map(|loaded| LoadedFile { file: file_of(loaded.file), ..*loaded }).collect();
+        let imports_refused =
+            self.imports_refused.iter().map(|import| RefusedImport { file: file_of(import.file), ..import.clone() });
+        let imports_refused = imports_refused.collect();
+        let import_later = self.import_later.map(|LaterForm { phase, place }| {
+            let place = Location { file: file_of(place.file), ..place };
+            LaterForm { phase, place }
+        });
+        database.program_set(files.iter().map(|loaded| loaded.file).collect(), asked.directories_listed());
+        database.embeds_apply(asked.embeds());
+        Self { database, files, imports_refused, roots: self.roots.clone(), import_later }
+    }
+
     /// The refused imports that are errors of the program, one for each path: the first in a file that is read whole,
     /// else the first that stands in a declaration of `std/` the program reads. So no import that nothing reads
     /// takes the error from one that is read, whichever the load met first.

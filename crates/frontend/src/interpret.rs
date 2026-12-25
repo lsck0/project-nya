@@ -28,12 +28,12 @@ mod scalar;
 
 pub use bytecode::{Bytecode, Instruction, Opcode, bytecode_build};
 pub(crate) use entries::{
-    Asking, BodyAsks, EntryAnswer, NestedEvaluation, Subject, body_asks_set, count_foresee, entry_begin, entry_end,
-    is_circular, is_foreseeing,
+    Asking, BodyAsks, EntryAnswer, NestedEvaluation, Subject, body_asks_set, circle_give_up, count_foresee,
+    entry_begin, entry_end, is_circle_given_up, is_circular, is_foreseeing,
 };
 pub use entries::{EntryRefusal, EntryTable};
 pub use interning::value_intern;
-use memory::{Arena, FRAME_COST, Frame, REGISTER_COST, Register};
+use memory::{Arena, FRAME_COST, Frame, REGISTER_COST, Register, is_beside_others};
 pub use memory::{Class, EvaluationGivenUp, LargePermit, Object, PermitScope, Pointer, Value};
 pub use report::{FileDiagnostic, cycle_diagnostic, failure_diagnostic};
 use scalar::{integer_operate, lane_index, operate};

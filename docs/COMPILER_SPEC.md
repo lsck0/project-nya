@@ -914,7 +914,8 @@ A check runs in these steps, and its output, diagnostics and their order are tho
 
 1. Ahead. One run over the declarations asks scope diagnostics, signature, clauses and body. Then the instances run in
    waves, each wave those the one before found, sorted; then the constants by level; then the rounds of the names used
-   of outlined files.
+   of outlined files. The waves end at the depth of 64, or once 4,096 instances have arguments in which more than 8
+   types nest: each wave may hold twice those before it, and the walk alone tells whether they end.
 2. The answers only fill salsa. Nothing is reported, and no form of a later phase is noted.
 3. The walk. Every worker's clone is dropped, and one thread calls `outlined_reads_find`, which asks the program and the
    names used of outlined files in their order and finds the answers ready. It runs before the first file is printed.
@@ -931,6 +932,11 @@ A check runs in these steps, and its output, diagnostics and their order are tho
    crash of the step before, and evaluated on one thread, The memory system: a constant given up by its level before the
    walk, one of a body by the walk or the report, one of a report as the rest is reported one file after the other. The
    lowering starts over on one thread.
+8. A circle. Which errors declarations that need one another give follows from where the circle is met first, and that
+   from what is known by then, R-198. So a query that meets one ahead or in a report beside others is given up, and
+   salsa keeps no answer of it. The program then gets a second database with the inputs of the first,
+   `Loaded::unasked`, which reads no file again, and one thread checks every file in it, in order, and writes from the
+   first file on that no report was written for.
 
 Running ahead changes speed alone: an answer the walk never asks for is reported nowhere.
 

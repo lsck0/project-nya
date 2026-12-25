@@ -980,6 +980,11 @@ const SHARED_BYTES_MAX: u64 = 64 << 20;
 /// What an evaluation that is given up unwinds with. It is no crash and prints nothing.
 pub struct EvaluationGivenUp;
 
+/// Whether other threads may ask queries beside this one.
+pub(super) fn is_beside_others() -> bool {
+    THREAD_PERMIT.with_borrow(|thread| thread.permit.is_some())
+}
+
 /// The permit that the workers of one batch share.
 #[derive(Clone, Default)]
 pub struct LargePermit(Arc<AtomicBool>);

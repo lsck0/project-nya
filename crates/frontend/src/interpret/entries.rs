@@ -21,10 +21,11 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
+use std::panic::resume_unwind;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use super::{Code, ConstantRun, Functions, Limits, Progress};
+use super::{Code, ConstantRun, Functions, Limits, Progress, is_beside_others};
 use crate::check::{self, CheckedBody, Db, is_clause_circular, is_clause_entry, is_constant, is_signature_of_scalars};
 use crate::database::{self as queries, Declaration, Instance, Kept, declaration_index, instance_index};
 use crate::instances::{
@@ -89,11 +90,31 @@ struct EntriesKept {
 }
 
 /// What the entries of a database came to, and whether any circle is among them, which each query of a signature, a
-/// layout, a body or a value asks first.
+/// layout, a body or a value asks first. `is_circle_given_up` never becomes false again, `circle_give_up`.
 #[derive(Default)]
 pub struct EntryTable {
     kept: Mutex<EntriesKept>,
     has_circles: AtomicBool,
+    is_circle_given_up: AtomicBool,
+}
+
+/// What a query unwinds with that is given up at a circle. It is no crash and prints nothing.
+struct CircleGivenUp;
+
+/// Gives up the query that met a circle of declarations, R-198, while other threads ask beside it. Which errors a circle
+/// gives follows from where it is met first and from what is known by then, so one thread meets it, in the program's
+/// order and in a database that knows nothing yet, `Loaded::unasked`.
+pub(crate) fn circle_give_up(db: &dyn salsa::Database) {
+    if is_beside_others() {
+        queries::entry_table(db).is_circle_given_up.store(true, Ordering::Relaxed);
+        harness::counter!("interpret.given_up", 1);
+        resume_unwind(Box::new(CircleGivenUp));
+    }
+}
+
+/// Whether `circle_give_up` gave up a query of this database or of one of its clones.
+pub(crate) fn is_circle_given_up(db: &dyn salsa::Database) -> bool {
+    queries::entry_table(db).is_circle_given_up.load(Ordering::Relaxed)
 }
 
 impl EntriesKept {
@@ -124,6 +145,9 @@ fn known_find(db: Db<'_>, entry: Instance) -> Option<KnownEntry> {
 }
 
 fn known_keep(db: Db<'_>, entry: Instance, known: KnownEntry) {
+    if known.refusal.is_some() {
+        circle_give_up(db);
+    }
     harness::counter!("interpret.entries_evaluated", 1);
     harness::counter!("interpret.entries_refused", u64::from(known.refusal.is_some()));
     let is_counted = usize::from(!entry.arguments(db).is_empty());
@@ -835,6 +859,7 @@ impl<'run> EntryEvaluator<'run> {
         }
         if is_in_evaluation(Subject::Value(needed)) {
             if !self.possible_drop(Subject::Value(needed)) {
+                circle_give_up(self.db);
                 // The constant's own error, R-198.
                 self.needed_give(needed, Code::Broken);
             }
@@ -924,6 +949,7 @@ fn circular_keep<Members>(db: Db<'_>, members: Members)
 where
     Members: Iterator<Item = SubjectKey>,
 {
+    circle_give_up(db);
     table_with(db, |table| table.circular.extend(members));
     queries::entry_table(db).has_circles.store(true, Ordering::Relaxed);
 }

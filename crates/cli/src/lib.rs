@@ -804,7 +804,6 @@ fn check(
         output.error(&format!("nya {name}: {}", form_refused_message(database, form)));
         (EXIT_USAGE, None)
     };
-    check_ahead::program_check_ahead(&mut loaded.database, executor);
     let ProgramChecked { mut exit_code, form, declarations } = program_check(&mut loaded, executor, output);
     // A form of a later phase is refused only once no file has an error, R-142, but before `N0021` and `N0026`: the
     // entry and the lowering are asked of a program that checked whole.
@@ -1527,11 +1526,14 @@ struct ProgramChecked {
 
 /// Checks every file, on all threads where there are several, and writes the diagnostics in path order. A check that
 /// panics on another thread, or gives up an evaluation, `LargePermit`, runs again on this one once the files before it
-/// are written, and those after it too, so that a panic ends the run where one thread ends it.
+/// are written, and those after it too, so that a panic ends the run where one thread ends it. Where a check meets a
+/// circle of declarations this thread begins again with the first file and a database that knows nothing, since what
+/// is known decides what a circle is reported as, and writes from the file on that is not written yet.
 fn program_check(loaded: &mut Loaded, executor: &dyn Executor, output: &Output<'_>) -> ProgramChecked {
     let mut checked = ProgramChecked { exit_code: EXIT_SUCCESS, form: None, declarations: 0 };
     let mut written_count = 0;
-    if executor.varies_order() {
+    check_ahead::program_check_ahead(&mut loaded.database, executor);
+    if executor.varies_order() && !loaded.database.is_circle_given_up() {
         for report in files_check(loaded, executor, &output.diagnostic_style()) {
             let Ok(report) = report else {
                 loaded.database.revision_begin();
@@ -1541,9 +1543,17 @@ fn program_check(loaded: &mut Loaded, executor: &dyn Executor, output: &Output<'
             written_count += 1;
         }
     }
+    let mut checked_count = written_count;
+    if loaded.database.is_circle_given_up() {
+        *loaded = loaded.unasked();
+        checked_count = 0;
+    }
     let mut diagnostics = DiagnosticsRender::new(&loaded.database, output.diagnostic_style());
-    for &file in &loaded.database.files()[written_count..] {
-        checked.report_write(loaded, &FileReport::new(loaded, file, &mut diagnostics), output);
+    for (index, &file) in loaded.database.files().iter().enumerate().skip(checked_count) {
+        let report = FileReport::new(loaded, file, &mut diagnostics);
+        if index >= written_count {
+            checked.report_write(loaded, &report, output);
+        }
     }
     checked
 }

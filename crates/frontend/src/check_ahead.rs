@@ -5,7 +5,8 @@
 //! 1. `files_ask` asks each file for its scope and lists the declarations to check.
 //! 2. `declarations_ask` asks each declaration for its signature, its clause and its body, and collects the instances
 //!    that the bodies call.
-//! 3. `instances_ask` asks each of those for its body, wave after wave, until a wave calls none that is new.
+//! 3. `instances_ask` asks each of those for its body, wave after wave, until a wave calls none that is new or so many
+//!    nest deep in their arguments that they may have no end.
 //! 4. `constants_ask` asks the constants met for their values, level after level, each constant after those it reads.
 //!    `given_up_ask` asks this thread alone for those given up, since one evaluation at most may be large at a time.
 //! 5. The walk: `Database::outlined_reads_find` reads the whole program on this thread, in the order of its files, and
@@ -13,7 +14,9 @@
 //! 6. A walk that passed over a form of a later phase, a call too deep among them, runs again with the names it noted
 //!    forgotten and nothing asked ahead, since the steps above may have read what the walk did not reach.
 //!
-//! Whatever stops a question ahead is dropped: the walk or the report of a file meets it again, at its place.
+//! Whatever stops a question ahead is dropped: the walk or the report of a file meets it again, at its place. One that
+//! meets a circle of declarations ends all of this after step 4, `Database::is_circle_given_up`: the caller checks the
+//! program in a database that knows nothing of it.
 
 use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
@@ -28,6 +31,7 @@ use crate::constant_order::{ConstantLevels, constants_by_level};
 use crate::database::{
     self as queries, Database, Instance, SourceFile, instance_index, panic_is_echo, salsa_ask, supported,
 };
+use crate::instances::ARGUMENTS_GROWN_MAX;
 use crate::interpret::{EvaluationGivenUp, LargePermit};
 use crate::summary::{DeclarationKind, FilePart, declarations_visit};
 
@@ -40,6 +44,9 @@ const RANGE_FILES: u32 = 1;
 
 /// The constants a worker claims at once: evaluating one takes from a microsecond to the whole of a build.
 const RANGE_CONSTANTS: u32 = 1;
+
+/// How deep types nest in the arguments of an instance that no program without end is suspected for.
+const NESTED_FEW: usize = 8;
 
 /// The items each list of a worker has room for before it grows: most programs name fewer to one thread.
 const WORKER_LIST_ITEMS: usize = 1024;
@@ -56,7 +63,7 @@ struct DeclarationAhead {
 const _: () = assert!(size_of::<DeclarationAhead>() == 8);
 
 /// Asks all that a check of the program reads. Without an executor that varies the order there is nothing to gain, and
-/// the walk is left to the first report that needs it.
+/// the walk is left to the first report that needs it. A database whose query met a circle is of no more use.
 pub fn program_check_ahead(database: &mut Database, executor: &dyn Executor) {
     if !executor.varies_order() {
         return;
@@ -64,6 +71,9 @@ pub fn program_check_ahead(database: &mut Database, executor: &dyn Executor) {
     let _owner = owner_enter(Owner::Check);
     let _span = harness::probe!("check_ahead", database.files().len() as u64);
     let Unanswered { has_crashed, given_up } = AskedAhead::new(database, executor).program_ask();
+    if database.is_circle_given_up() {
+        return;
+    }
     if has_crashed || !given_up.is_empty() {
         // A query that crashed gives its later askers only an echo until the next revision.
         database.revision_begin();
@@ -160,9 +170,11 @@ impl<'run> AskedAhead<'run> {
         let declaration_count = declarations.len() as u64;
         let mut wave = self.declarations_ask(declarations);
         let mut depth = 1;
-        while !wave.is_empty() && depth <= INSTANCE_DEPTH_MAX {
+        let mut nested_count = 0;
+        while !wave.is_empty() && depth <= INSTANCE_DEPTH_MAX && nested_count <= ARGUMENTS_GROWN_MAX {
             wave = self.instances_ask(wave);
             depth += 1;
+            nested_count += wave.iter().filter(|&&instance| nests_past_few(self.database, instance)).count();
         }
         self.constants_ask();
         harness::log!(Level::Debug, "check_ahead", declaration_count, self.known.len() as u64);
@@ -223,6 +235,7 @@ impl<'run> AskedAhead<'run> {
         let mut constants = std::mem::take(&mut self.constants);
         instances_dedup(&mut constants);
         let _span = harness::probe!("check_ahead.constants", constants.len() as u64);
+        let _permit = self.permit.thread_enter();
         let searched = catch_unwind(AssertUnwindSafe(|| supported(|| constants_by_level(self.database, &constants))));
         let Ok(levels) = searched else {
             self.unanswered.has_crashed = true;
@@ -281,6 +294,12 @@ impl<'run> AskedAhead<'run> {
         };
         self.unanswered.has_crashed |= !batch_run(self.executor, items, work).panics().is_empty();
     }
+}
+
+/// Whether an instance may be one of those that grow without end, R-311: each wave of them may hold twice those of the
+/// one before, and the walk alone finds where they end.
+fn nests_past_few(database: &Database, instance: Instance) -> bool {
+    instance.arguments(database).iter().any(|argument| argument.nests_past(database, NESTED_FEW))
 }
 
 fn constant_ask(database: &Database, constant: Instance) {

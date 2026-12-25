@@ -1225,10 +1225,11 @@ fn signature_cyclic() -> Signature {
 }
 
 fn declaration_signature_cyclic(
-    _db: &dyn salsa::Database,
+    db: &dyn salsa::Database,
     _id: salsa::Id,
     _declaration: Declaration,
 ) -> Kept<Arc<Signature>> {
+    interpret::circle_give_up(db);
     Ok(Arc::new(signature_cyclic()))
 }
 
@@ -1291,7 +1292,8 @@ fn declaration_layout_or_phase(db: &dyn salsa::Database, instance: Instance) -> 
     })
 }
 
-fn declaration_layout_cyclic(_db: &dyn salsa::Database, _id: salsa::Id, _instance: Instance) -> Kept<Arc<TypeLayout>> {
+fn declaration_layout_cyclic(db: &dyn salsa::Database, _id: salsa::Id, _instance: Instance) -> Kept<Arc<TypeLayout>> {
+    interpret::circle_give_up(db);
     Ok(Arc::new(TypeLayout::cyclic()))
 }
 
@@ -1505,7 +1507,8 @@ fn check_cyclic() -> CheckedBody {
     CheckedBody { is_cyclic: true, ..CheckedBody::refused(Vec::new()) }
 }
 
-fn body_check_cyclic(_db: &dyn salsa::Database, _id: salsa::Id, _instance: Instance) -> Kept<Arc<CheckedBody>> {
+fn body_check_cyclic(db: &dyn salsa::Database, _id: salsa::Id, _instance: Instance) -> Kept<Arc<CheckedBody>> {
+    interpret::circle_give_up(db);
     Ok(Arc::new(check_cyclic()))
 }
 
@@ -1529,7 +1532,8 @@ fn constant_body_or_phase(db: &dyn salsa::Database, constant: Declaration) -> Ke
     })
 }
 
-fn constant_body_cyclic(_db: &dyn salsa::Database, _id: salsa::Id, _constant: Declaration) -> Kept<Arc<CheckedBody>> {
+fn constant_body_cyclic(db: &dyn salsa::Database, _id: salsa::Id, _constant: Declaration) -> Kept<Arc<CheckedBody>> {
+    interpret::circle_give_up(db);
     Ok(Arc::new(CheckedBody::refused(Vec::new())))
 }
 
@@ -1682,7 +1686,8 @@ fn constant_count_value_or_phase(db: &dyn salsa::Database, instance: Instance) -
     answer_or_phase(Owner::Constants, || constant_order::constant_evaluate(db, instance))
 }
 
-fn constant_value_cyclic(_db: &dyn salsa::Database, _id: salsa::Id, _instance: Instance) -> Kept<Arc<Evaluation>> {
+fn constant_value_cyclic(db: &dyn salsa::Database, _id: salsa::Id, _instance: Instance) -> Kept<Arc<Evaluation>> {
+    interpret::circle_give_up(db);
     Ok(Arc::new(constant_order::evaluation_cyclic()))
 }
 
@@ -2172,6 +2177,37 @@ impl Database {
         let _libraries = ShippedLibraries::builder(BTreeSet::new()).durability(Durability::HIGH).new(&database);
         file_parse_or_phase::set_lru_capacity(&mut database, trees_cap);
         database
+    }
+
+    /// A database without a file, set up as this one is.
+    pub(crate) fn emptied(&self) -> Self {
+        let threads = self.trees_cap() as usize;
+        let mut database =
+            Self::new(self.layout().clone(), threads, *InstalledShaderCompiler::get(self).compiler(self));
+        database.roots_set(Program::get(self).roots(self).clone());
+        if let Some(hash) = CodeHasher::get(self).hash(self) {
+            database.code_hasher_install(*hash);
+        }
+        database.libraries_install(libraries_shipped(self).clone());
+        database
+    }
+
+    /// The directories of the program, each with the paths it holds.
+    pub(crate) fn directories_listed(&self) -> BTreeMap<PathBuf, Vec<PathBuf>> {
+        let path_of = |held: &ScopeTarget| match held {
+            ScopeTarget::File(file) => file.path(self).clone(),
+            ScopeTarget::Directory(directory) => directory.path(self).clone(),
+        };
+        let listed = |directory: &SourceDirectory| {
+            (directory.path(self).clone(), directory.held(self).iter().map(path_of).collect())
+        };
+        self.directories().iter().map(listed).collect()
+    }
+
+    /// What each path of `file.embed` holds.
+    pub(crate) fn embeds(&self) -> BTreeMap<EmbedKey, EmbedContent> {
+        let embedded = Program::get(self).embedded(self).iter();
+        embedded.map(|file| (file.key(self).clone(), file.content(self).clone())).collect()
     }
 
     pub fn layout(&self) -> &Layout {
@@ -3492,6 +3528,11 @@ impl Database {
     /// cause; it stops every other handle's queries as a write does. The memos of what stands are verified and kept.
     pub fn revision_begin(&mut self) {
         salsa::Database::synthetic_write(self, Durability::LOW);
+    }
+
+    /// Whether a query met a circle of declarations while several threads asked, and was given up.
+    pub fn is_circle_given_up(&self) -> bool {
+        interpret::is_circle_given_up(self)
     }
 
     /// Stops every other handle's queries and waits until those handles are dropped, as a write does.
