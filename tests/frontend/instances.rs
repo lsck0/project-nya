@@ -1,6 +1,9 @@
 //! `crates/frontend/src/instances.rs`: which instances a program may have, R-311, and what else is reported beside those
 //! it may not.
 
+mod graph;
+mod growth;
+
 use super::check::depth::{checked, program, row_of_calls};
 
 /// The most work a check of a program takes whose instances double until they are refused.

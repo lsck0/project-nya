@@ -28,8 +28,8 @@ use salsa::{Durability, Setter as _};
 use serde_json::{Map, Value};
 
 use crate::check::{
-    self, Attached, Attachments, CheckedBody, Cycles, Found, FunctionInput, GrowingTypes, HeldBy, LanguageItems,
-    MacroNames, Needs, Operators, ShaderInput, Signature, SignatureKind, Type, TypeKey, TypeParameters,
+    self, Attached, Attachments, CheckedBody, Cycles, Found, FunctionInput, LanguageItems, MacroNames, Needs,
+    Operators, ShaderInput, Signature, SignatureKind, Type, TypeKey, TypeParameters,
 };
 use crate::constant::ConstantData;
 use crate::constant_order::{self, ConstantFailures};
@@ -38,7 +38,7 @@ use crate::expand::{
     self, Expanded, Expansion, Fault, Template, TemplateCopy, TemplateCycle, TemplateCycles, TemplateNeeds,
     TemplateTable,
 };
-use crate::instances::{self, ProgramInstances};
+use crate::instances::{self, GrowingTypes, HeldBy, ProgramInstances};
 use crate::interpret::{self, BodyAsks, Bytecode, ConstantRun, EntryTable, Evaluation, Functions, Limits};
 use crate::lang;
 use crate::layout::{self, TypeLayout};
@@ -1045,7 +1045,7 @@ fn needs_too_long_or_phase(db: &dyn salsa::Database, declaration: Declaration) -
 #[salsa::tracked(returns(clone))]
 fn growing_types_or_phase(db: &dyn salsa::Database, program: Program, held_by: HeldBy) -> Kept<Arc<GrowingTypes>> {
     let _span = harness::probe!("growing_types");
-    answer_or_phase(Owner::Check, || Arc::new(check::growing_types_build(db, program, held_by)))
+    answer_or_phase(Owner::Check, || Arc::new(instances::growing_types_build(db, program, held_by)))
 }
 
 /// The cycles of the constants, aliases and types of the files read whole, R-198, found by one search over all of them;
@@ -1589,7 +1589,7 @@ fn function_bytecode_cyclic(_db: &dyn salsa::Database, _id: salsa::Id, _instance
 
 fn function_bytecode_build(db: &dyn salsa::Database, instance: Instance) -> interpret::Code {
     // The walk over the program's instances reports it, so that no evaluation goes on over ever larger types.
-    if check::arguments_nest_past(db, instance.arguments(db)) {
+    if instances::arguments_nest_past(db, instance.arguments(db)) {
         return interpret::Code::Broken;
     }
     let signature = declaration_signature(db, instance.declaration(db));

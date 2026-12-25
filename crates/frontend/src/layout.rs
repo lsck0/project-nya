@@ -446,11 +446,12 @@ pub(crate) fn type_passes_size_max(db: Db<'_>, written: Type) -> bool {
         if !met.insert(part.index()) || type_layout_among(db, part, &mut within).kind != LayoutKind::TooLarge {
             continue;
         }
-        match part.key(db) {
-            TypeKey::Tuple(_) | TypeKey::Union(_) => open.extend(parts_of(&members_of(db, part)).into_iter().flatten()),
-            TypeKey::Storage { element, .. } => open.push(*element),
-            _ if is_too_deep(db, part) || instance_passes_size_max(db, part) => {}
-            _ => return false,
+        if let TypeKey::Storage { element, .. } = *part.key(db) {
+            open.push(element);
+        } else if matches!(part.key(db), TypeKey::Tuple(_) | TypeKey::Union(_)) {
+            open.extend(parts_of(&members_of(db, part)).into_iter().flatten());
+        } else if !is_too_deep(db, part) && !instance_passes_size_max(db, part) {
+            return false;
         }
     }
     true

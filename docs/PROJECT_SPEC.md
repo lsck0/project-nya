@@ -204,7 +204,7 @@ crates/
     check/shaders.rs        `@shader` entries, the `@gpu` marks and what the code an entry reaches may hold, R-091;
                             `gpu.spirv`, R-093
     check/generics.rs       compile time parameters and the instances of generics
-    check/depth.rs          instances that nest too deep: types and calls that instantiate themselves without end, R-311
+    check/depth.rs          the errors of types and calls that instantiate themselves without end or too deep, R-311
     check/clauses.rs        `requires` clauses: what the entries ask, and those evaluated for each instance, R-082
     check/forms.rs          where a program holds the form of a later phase that refuses it
     check/shapes.rs         shapes: whether a type has the fields, functions and constants one asks for, R-223
@@ -221,6 +221,8 @@ crates/
     layout.rs               type layouts and niches, R-232, R-239, R-254
     constant.rs             constant values and their serialization into read-only data, R-070
     instances.rs            the instances of generics that a program reaches, and where they have no end, R-051, R-311
+    instances/graph.rs      a graph of numbers and the sets of them that all lead to each other
+    instances/growth.rs     which types and calls instantiate over ever larger arguments, R-311
     constant_order.rs       the order the program's constants are evaluated in and their cycles, R-070, R-198
     interpret.rs            the compile time interpreter, a register bytecode from CheckedBody over a heap frame
                             stack, tiering up to ORC -O0, and its reference mode, every illegal behaviour checked,

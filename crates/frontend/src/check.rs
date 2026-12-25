@@ -30,6 +30,7 @@ use crate::database::{
 };
 use crate::diagnostic::{Code, Diagnostic, FileId, Span};
 use crate::expand::{self, Expanded, Expansion};
+use crate::instances::HeldBy;
 use crate::interpret::EntryRefusal;
 use crate::lang::{self, Intrinsic, Scalar, TrapKind};
 use crate::layout::{self, LayoutKind};
@@ -79,10 +80,7 @@ mod vectors;
 pub use clauses::Requirement;
 pub(crate) use clauses::clause_diagnostics;
 pub(crate) use dead_arms::live_body_build;
-pub(crate) use depth::{
-    ARGUMENTS_GROWN_MAX, ARGUMENTS_NESTED_MAX, GrowingTypes, HeldBy, arguments_index, arguments_nest_past,
-    declarations_growing, deep_calls_diagnostic, growing_types_build, is_row_reported, is_written_over,
-};
+pub(crate) use depth::{deep_calls_diagnostic, is_row_reported};
 pub(crate) use dump::declaration_item;
 pub use enums::{EnumSignature, EnumValue};
 pub(crate) use enums::{enum_value_names_build, has_enum_value};
@@ -108,11 +106,11 @@ pub(crate) use operators::{
 };
 pub(crate) use patterns::variant_order_build;
 pub(crate) use scopes::{
-    CountsGraph, CountsRead, Cycles, GenericsHeld, Graph, Needs, cycles_build, declaration_needs_build,
-    directory_diagnostics, directory_scopes_build, generics_held_build, import_scope, import_scope_find,
-    imported_files, instance_cycle_diagnostic, is_clause_circular, is_name_of_every_file, name_diagnostics,
-    names_told_apart, needs_past_build, needs_too_long_build, outlined_cycles_build, scope_diagnostics_build,
-    scope_path_diagnostics, scope_paths_build, stable_key,
+    CountsGraph, CountsRead, Cycles, GenericsHeld, Needs, cycles_build, declaration_needs_build, directory_diagnostics,
+    directory_scopes_build, generics_held_build, held_parameters, import_scope, import_scope_find, imported_files,
+    instance_cycle_diagnostic, is_clause_circular, is_name_of_every_file, name_diagnostics, names_told_apart,
+    needs_past_build, needs_too_long_build, outlined_cycles_build, scope_diagnostics_build, scope_path_diagnostics,
+    scope_paths_build, stable_key,
 };
 pub use shaders::{
     SampledTexture, ShaderMark, ShaderPlace, ShaderPlaces, ShaderRefusal, ShaderSignature, ShaderStage, texture_of,

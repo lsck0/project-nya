@@ -114,7 +114,7 @@ impl TypeList {
     }
 
     /// As `Type::index`: equal lists have one.
-    pub(super) fn index(self) -> u32 {
+    pub(crate) fn index(self) -> u32 {
         self.0.0
     }
 
@@ -368,7 +368,7 @@ impl Type {
     }
 
     /// Whether the type is `part` or written over it.
-    pub(super) fn names(self, db: Db<'_>, part: Type) -> bool {
+    pub(crate) fn names(self, db: Db<'_>, part: Type) -> bool {
         let mut is_named = false;
         self.parts_visit(db, &mut |other| is_named |= other == part);
         is_named
@@ -376,7 +376,7 @@ impl Type {
 
     /// Calls `visit` with the type and all it is written over, each before its own parts, up to `TYPE_PARTS_MAX` and one
     /// more.
-    pub(super) fn parts_visit(self, db: Db<'_>, visit: &mut dyn FnMut(Type)) {
+    pub(crate) fn parts_visit(self, db: Db<'_>, visit: &mut dyn FnMut(Type)) {
         self.parts_visit_within(db, &mut (TYPE_PARTS_MAX + 1), visit);
     }
 

@@ -17,11 +17,11 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use super::{Code, ConstantRun, Functions, Limits, Progress};
-use crate::check::{
-    self, ARGUMENTS_GROWN_MAX, ARGUMENTS_NESTED_MAX, Db, arguments_index, arguments_nest_past, is_clause_circular,
-    is_constant, is_written_over,
-};
+use crate::check::{self, Db, is_clause_circular, is_constant};
 use crate::database::{self as queries, Instance, instance_index};
+use crate::instances::{
+    ARGUMENTS_GROWN_MAX, ARGUMENTS_NESTED_MAX, arguments_index, arguments_nest_past, is_written_over,
+};
 use crate::query::Seen;
 
 /// Why an entry has no answer: it needs itself over ever larger types or is asked over one that nests too deep, R-311,

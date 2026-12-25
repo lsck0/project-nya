@@ -7,15 +7,22 @@
 //! 4. Where one was refused, `instances_build` walks again in an order that follows from the program alone and past the
 //!    calls that grow, so each cause is one row and no other instance is missing.
 
+mod graph;
+mod growth;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use crate::check::{
-    ARGUMENTS_GROWN_MAX, CheckedBody, Db, Graph, arguments_index, arguments_nest_past, declaration_kind,
-    declarations_growing, file_broken, is_row_reported, is_written_over, program_files, stable_key,
-};
+use crate::check::{CheckedBody, Db, declaration_kind, file_broken, is_row_reported, program_files, stable_key};
 use crate::database::{
     self as queries, Declaration, DeclarationKind, Instance, SourceFile, declaration_index, instance_index,
+};
+
+pub(crate) use graph::Graph;
+pub(crate) use growth::{
+    ARGUMENTS_GROWN_MAX, ARGUMENTS_NESTED_MAX, ARGUMENTS_SHOWN, GrowingType, GrowingTypes, HeldBy, arguments_index,
+    arguments_nest_past, declarations_growing, growing_types_build, grown_argument_find, growth_find,
+    has_grown_argument, is_growing_by_value, is_written_over,
 };
 
 /// The instances met, numbered from 0 in the order they were met: `page_starts` has for each page of

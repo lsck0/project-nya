@@ -10,7 +10,6 @@ use std::path::Path;
 use std::sync::Arc;
 
 use super::clauses::evaluated_nodes;
-use super::depth::is_growing_by_value;
 use super::enums::enum_name_taken;
 use super::names::{
     Named, OwnMembers, PathName, Scope, first_names, import_split, member_name, member_owner, path_names, path_read,
@@ -20,9 +19,9 @@ use super::operators::attached_named;
 use super::signatures::{names_function_type, string_value};
 use super::tags::declaration_tags;
 use super::{
-    Db, Found, FunctionSignature, Implementation, Members, NEEDS_MAX, SignatureKind, Type, TypeArgument, TypeKey, View,
-    binding_spans, declaration_kind, declaration_name_span, declaration_table, file_at, is_held_constant, layout,
-    marks, members_of, prelude, program_files, scope_name, scope_path,
+    Db, Found, FunctionSignature, Implementation, NEEDS_MAX, SignatureKind, Type, TypeArgument, View, binding_spans,
+    declaration_kind, declaration_name_span, declaration_table, file_at, is_held_constant, layout, marks, prelude,
+    program_files, scope_name, scope_path,
 };
 use crate::database::{
     self as queries, BodySummary, Declaration, DeclarationKind, DeclarationSyntax, DeclarationTable, DirectoryEntry,
@@ -30,6 +29,7 @@ use crate::database::{
     declaration_file_id, declaration_index, declaration_name,
 };
 use crate::diagnostic::{Code, Diagnostic, FileId, Span};
+use crate::instances::{Graph, is_growing_by_value};
 use crate::interpret::Cause;
 use crate::lang::{self, Primitive};
 use crate::loader::{self, INDEX_FILE};
@@ -475,7 +475,7 @@ impl Scope {
 
 /// The compile time parameters whose types a value of the generic holds by value, by index. A generic that leads to
 /// more than `NEEDS_NEAR` others is answered by the one pass over the program, unless it stands in a body.
-pub(super) fn held_parameters(db: Db<'_>, generic: Declaration) -> BTreeSet<u32> {
+pub(crate) fn held_parameters(db: Db<'_>, generic: Declaration) -> BTreeSet<u32> {
     let near = HeldSearch::run(db, [generic], NEEDS_NEAR);
     if let Some(found) = near.and_then(|near| near.held_of(generic)) {
         return found;
@@ -492,18 +492,6 @@ pub(crate) fn generics_held_build(db: Db<'_>, program: Program) -> GenericsHeld 
     let declared = whole.flat_map(|&file| queries::declarations_placed(db, file));
     let types = declared.filter(|placed| placed.kind == DeclarationKind::Type).map(|placed| placed.declaration);
     HeldSearch::run(db, types, usize::MAX).unwrap_or_default()
-}
-
-/// The types of a struct's fields, of a union's payloads, of a tuple's or an array's elements.
-pub(super) fn members_by_value(db: Db<'_>, written: Type) -> Vec<Type> {
-    if let TypeKey::Storage { element, .. } = *written.key(db) {
-        return vec![element];
-    }
-    match members_of(db, written) {
-        Members::Fields(fields) | Members::Overlaid(fields) => fields.iter().map(|field| field.field_type).collect(),
-        Members::Variants(variants) => variants.iter().filter_map(|variant| variant.payload).collect(),
-        Members::Values(_) | Members::Error | Members::None => Vec::new(),
-    }
 }
 
 /// Which parameters of generic types a value holds by value: the number of each generic looked at, by its declaration,
@@ -1586,77 +1574,6 @@ pub(crate) fn stable_key(db: Db<'_>, declaration: Declaration) -> StableKey<'_> 
         signature: declaration.signature(db),
         ordinal: declaration.ordinal(db),
         owner: declaration.owner(db).map(|owner| Box::new(stable_key(db, owner))),
-    }
-}
-
-/// What needs what, each by its number: the needs of number `i` are `needs[starts[i]..starts[i + 1]]`.
-pub(crate) struct Graph {
-    pub(crate) needs: Vec<u32>,
-    pub(crate) starts: Vec<u32>,
-}
-
-impl Graph {
-    fn needs_of(&self, index: u32) -> &[u32] {
-        &self.needs[self.starts[index as usize] as usize..self.starts[index as usize + 1] as usize]
-    }
-
-    /// The sets of `members`, more than one or one that needs itself, whose every member needs every other through
-    /// members alone: Tarjan's search, each need looked at once, on a stack of its own.
-    pub(crate) fn knots(&self, members: &[u32]) -> Vec<Vec<u32>> {
-        #[derive(Clone, Copy)]
-        struct Visit {
-            /// The order it was met in, 0 before.
-            met: u32,
-            /// The earliest met it leads back to.
-            low: u32,
-            is_open: bool,
-        }
-        let mut visits: BTreeMap<u32, Visit> =
-            members.iter().map(|&member| (member, Visit { met: 0, low: 0, is_open: false })).collect();
-        let (mut knots, mut open, mut count) = (Vec::new(), Vec::new(), 0);
-        for &root in members {
-            if visits[&root].met != 0 {
-                continue;
-            }
-            // Each declaration on the way and how many of its needs were looked at.
-            let mut way: Vec<(u32, usize)> = vec![(root, 0)];
-            while let Some((at, looked)) = way.last_mut() {
-                let at = *at;
-                if *looked == 0 && visits[&at].met == 0 {
-                    count += 1;
-                    visits.insert(at, Visit { met: count, low: count, is_open: true });
-                    open.push(at);
-                }
-                if let Some(&next) = self.needs_of(at).get(*looked) {
-                    *looked += 1;
-                    match visits.get(&next).copied() {
-                        Some(Visit { met: 0, .. }) => way.push((next, 0)),
-                        Some(Visit { met, is_open: true, .. }) => lower(&mut visits, at, met),
-                        _ => {}
-                    }
-                    continue;
-                }
-                way.pop();
-                let Visit { met, low, .. } = visits[&at];
-                if let Some(&(before, _)) = way.last() {
-                    lower(&mut visits, before, low);
-                }
-                if met == low {
-                    let start = open.iter().rposition(|&member| member == at).unwrap_or(0);
-                    let knot = open.split_off(start);
-                    for member in &knot {
-                        visits.entry(*member).and_modify(|visit| visit.is_open = false);
-                    }
-                    if knot.len() > 1 || self.needs_of(at).contains(&at) {
-                        knots.push(knot);
-                    }
-                }
-            }
-        }
-        fn lower(visits: &mut BTreeMap<u32, Visit>, at: u32, low: u32) {
-            visits.entry(at).and_modify(|visit| visit.low = visit.low.min(low));
-        }
-        knots
     }
 }
 
