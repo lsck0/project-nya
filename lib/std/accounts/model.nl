@@ -74,11 +74,14 @@ pub const Session := struct {
     /// When the person last proved who they are, not when the session was last used.
     proven: time.Instant;
     used: time.Instant;
-    /// Slides with use, up to `ends`.
+    /// Slides with use, up to `ends`. Indexed, so that `sweep` finds the old ones without reading the table.
+    #orm.Index
     expires: time.Instant;
     ends: time.Instant;
     address: String = "";
     agent: String = "";
+    /// Indexed for `sweep`, as `expires` is.
+    #orm.Index
     revoked: ?time.Instant = .none;
     /// Wrong proofs in a row. Too many end it.
     proofs_failed: u32 = 0;
@@ -178,6 +181,7 @@ pub const Link := struct {
     hash: Slice(*u8);
     /// Where it was sent, and for `email_confirm` the address it proves.
     email: String;
+    #orm.Index
     expires: time.Instant;
 };
 
@@ -208,6 +212,7 @@ pub const Invite := struct {
     #orm.References.{ on_delete = .clear }
     maker: ?orm.Id(Account) = .none;
     note: String = "";
+    #orm.Index
     expires: time.Instant;
     used: ?time.Instant = .none;
     #orm.References.{ on_delete = .clear }
@@ -217,8 +222,10 @@ pub const Invite := struct {
 /// A sealed token that was good for one use and had it. The seal alone would let it in again until it expires.
 #orm.Model.{ table = "account_spent" }
 pub const Spent := struct {
-    #orm.Key
-    hash: String;
+    id: orm.Id(Self);
+    /// The digest of the sealed token, its 32 bytes as they are.
+    #orm.Unique
+    hash: Slice(*u8);
     #orm.Index
     expires: time.Instant;
 };
@@ -256,6 +263,7 @@ pub const Action := enum u8 {
 pub const Record := struct {
     id: orm.Id(Self);
     #orm.CreatedAt
+    #orm.Index
     at: time.Instant = .{};
     /// `.none` for the program itself.
     actor: ?s64;
@@ -277,13 +285,19 @@ pub const Attempt := struct {
     id: orm.Id(Self);
     #orm.Index
     at: time.Instant;
-    /// `.none` where the name named nobody.
+    /// `.none` where the name named nobody. With `has_opened`, `epoch` and `device` it makes the index that finds the
+    /// attempts which made a device known: each question a login asks is one seek into it, or into `network`.
     #orm.Index.{ group = "opened" }
     #orm.References.{ on_delete = .cascade }
     account: ?orm.Id(Account);
+    /// A session came of it, which is what makes its device and network known.
+    #orm.Index.{ group = "opened" }
+    has_opened: b8 = false;
     /// The account's when it was made, or later that of the session it opened, when that one outlived the others.
+    #orm.Index.{ group = "opened" }
     epoch: u64;
-    /// The one it opened.
+    /// The one it opened. Indexed, so that ending the other sessions finds the attempt of the one that stays.
+    #orm.Index
     session: ?s64 = .none;
     proof: proof.Proof;
     password: PasswordWas;
@@ -293,15 +307,15 @@ pub const Attempt := struct {
     address: String;
     /// Hashes of the device's id and of the account with its network, which tell later whether they are new.
     #secret
+    #orm.Index.{ group = "opened" }
     device: ?Slice(*u8);
+    /// It hashes the account's id with the network, so it is indexed alone and names one account's attempts.
     #secret
+    #orm.Index
     network: ?Slice(*u8);
     agent: String;
     verdict: risk.Verdict;
     /// Names, `.new_device .address_hot`.
     reasons: String;
     points: u32;
-    /// A session came of it, which is what makes its device and network known.
-    #orm.Index.{ group = "opened" }
-    has_opened: b8 = false;
 };

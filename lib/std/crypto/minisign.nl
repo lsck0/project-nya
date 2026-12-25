@@ -9,6 +9,7 @@ const hash := scope "std/crypto/hash";
 const log := scope "std/log";
 const meta := scope "std/meta";
 const signature := scope "std/crypto/signature";
+const storage := scope "std/memory";
 const text := scope "std/text";
 
 pub const KEY_ID_BYTES: u64 = 8;
@@ -91,8 +92,21 @@ pub const sign := fn(
 ) -> Result(String, arena.OutOfMemory)
 requires comment.count <= COMMENT_BYTES_MAX and is_one_line(comment)
 {
-    let key := PublicKey.from(&pair.public);
     let prehash := hash.blake2b(PREHASH_BYTES, message);
+    return sign_prehashed(pair, &prehash, comment, memory);
+};
+
+/// `sign` for a message that was hashed in pieces, with `hash.Blake2b`: a release file is read in blocks and never held
+/// whole.
+pub const sign_prehashed := fn(
+    pair: *signature.KeyPair,
+    prehash: *hash.Digest(PREHASH_BYTES),
+    comment: String,
+    memory: *mut arena.Arena,
+) -> Result(String, arena.OutOfMemory)
+requires comment.count <= COMMENT_BYTES_MAX and is_one_line(comment)
+{
+    let key := PublicKey.from(&pair.public);
     let first := pair.sign(prehash.bytes[..]);
     // The second signature covers the first one and the comment, so a comment cannot be moved to another file.
     let whole := pair.sign(comment_bind(&first, comment, memory)!);
@@ -111,6 +125,18 @@ requires comment.count <= COMMENT_BYTES_MAX and is_one_line(comment)
 pub const verify := fn(
     key: *PublicKey,
     message: Slice(*u8),
+    file: String,
+    memory: *mut arena.Arena,
+) -> Result(String, VerifyError) {
+    let prehash := hash.blake2b(PREHASH_BYTES, message);
+    return verify_prehashed(key, &prehash, file, memory);
+};
+
+/// `verify` for a message that was hashed in pieces, with `hash.Blake2b`, so that a file is checked as it is read and is
+/// never held whole.
+pub const verify_prehashed := fn(
+    key: *PublicKey,
+    prehash: *hash.Digest(PREHASH_BYTES),
     file: String,
     memory: *mut arena.Arena,
 ) -> Result(String, VerifyError) {
@@ -136,7 +162,6 @@ pub const verify := fn(
         return .error(.other_key(line.id));
     }
     let first := signature.Signature.{ bytes = line.signature };
-    let prehash := hash.blake2b(PREHASH_BYTES, message);
     key.key.verify(prehash.bytes[..], &first)!;
 
     let .some(comment) := text.strip_prefix(lines.next().or(""), TRUSTED) else {
@@ -197,12 +222,8 @@ const comment_bind := fn(
     memory: *mut arena.Arena,
 ) -> Result(Slice(*u8), arena.OutOfMemory) {
     let bound := memory.push_uninitialized(u8, signature.SIGNATURE_BYTES + comment.count)!;
-    for index in 0 .. signature.SIGNATURE_BYTES {
-        bound[index] = first.bytes[index];
-    }
-    for index in 0 .. comment.count {
-        bound[signature.SIGNATURE_BYTES + index] = comment.bytes()[index];
-    }
+    storage.copy(bound[..signature.SIGNATURE_BYTES], first.bytes[..]);
+    storage.copy(bound[signature.SIGNATURE_BYTES..], comment.bytes());
     return bound[..];
 };
 
@@ -216,10 +237,7 @@ requires T: Plain
                 return .error(.malformed(.{ line = number }));
             }
             let mut read := meta.zero(T);
-            let into := meta.bytes_mut(&mut read);
-            for index in 0 .. bytes.count {
-                into[index] = bytes[index];
-            }
+            storage.copy(meta.bytes_mut(&mut read), bytes);
             return read;
         }
         case .error(.malformed(_)) {

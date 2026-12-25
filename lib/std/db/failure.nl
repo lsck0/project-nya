@@ -4,6 +4,7 @@ scope failure;
 const convert := scope "std/convert";
 const sqlite := scope "sqlite";
 const meta := scope "std/meta";
+const storage := scope "std/memory";
 const text := scope "std/text";
 const time := scope "std/time";
 
@@ -100,9 +101,7 @@ pub const is_code := fn(code: s32, wanted: c_int) -> b8 {
 pub const create := fn(answer: c_int, message: String, offset: ?u64 = .none) -> Error {
     let mut failure: Failure = .{ code = convert.exact(s32, answer), offset };
     let kept := text.truncate(message, MESSAGE_BYTES_MAX).bytes();
-    for index in 0 .. kept.count {
-        failure.message_bytes[index] = kept[index];
-    }
+    storage.copy(failure.message_bytes[0 .. kept.count], kept);
     failure.message_count = kept.count;
 
     let code := failure.code;

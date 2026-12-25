@@ -21,6 +21,8 @@ const iter := scope "std/iter";
 const live := scope "std/live";
 const log := scope "std/log";
 const map := scope "std/map";
+const math := scope "std/math";
+const storage := scope "std/memory";
 const meta := scope "std/meta";
 const serde := scope "std/serde";
 const text := scope "std/text";
@@ -33,6 +35,11 @@ pub const MESSAGE_BYTES_MAX: u64 = 1048576;
 pub const IMAGE_BYTES_MAX: u64 = 8388608;
 /// What one message may take, its answer among it. One that needs more is answered with an error.
 const MEMORY_BYTES_MAX: u64 = if meta.size_of(*u8) == 8 { 268435456 } else { 33554432 };
+/// Of the text and the data of one answer together. The reply holds them once, the text escaped up to six times as long,
+/// and the answer stands beside it, so an eighth of the memory leaves room for all. A longer one is told to the agent.
+const ANSWER_BYTES_MAX: u64 = MEMORY_BYTES_MAX / 8;
+/// What the list of tools takes once it is rendered, which it is for the life of the session.
+const LISTING_BYTES_MAX: u64 = 8388608;
 /// Of an id, which every answer repeats.
 const ID_BYTES_MAX: u64 = 256;
 
@@ -82,6 +89,10 @@ pub const Session := struct {
     options: SessionOptions;
     /// Of the message that is answered, emptied for the next.
     memory: arena.Arena;
+    /// Of the list of tools once it is rendered, which no message empties.
+    listing: arena.Arena;
+    /// The body of the reply to `tools/list`, kept in `listing`, and `.none` until it was rendered.
+    listed: ?String = .none;
     object: live.Object;
 };
 
@@ -101,13 +112,18 @@ pub const Session.create := fn(
     options: SessionOptions = .{},
     site: meta.Location = meta.caller(),
 ) -> Result(Session, arena.OutOfMemory) {
-    let memory := arena.Arena.create(.{ name = "mcp message", capacity_bytes = MEMORY_BYTES_MAX }, site)!;
-    return .value(.{ target, options, memory, object = context.live.open(&SESSION, options.name, site) });
+    let mut memory := arena.Arena.create(.{ name = "mcp message", capacity_bytes = MEMORY_BYTES_MAX }, site)!;
+    let .value(listing) := arena.Arena.create(.{ name = "mcp tools", capacity_bytes = LISTING_BYTES_MAX }, site) else {
+        memory.destroy(site);
+        return .error(.out_of_memory);
+    };
+    return .value(.{ target, options, memory, listing, object = context.live.open(&SESSION, options.name, site) });
 };
 
 #resource.Release
 pub const Session.close := fn(session: *mut Session, site: meta.Location = meta.caller()) {
     session.memory.destroy(site);
+    session.listing.destroy(site);
     context.live.close(session.object, site);
 };
 
@@ -127,23 +143,36 @@ const members_read := fn(source: String, memory: *mut arena.Arena) -> ?Members {
     return serde.json_parse(Members, source.bytes(), memory, .{ source = "mcp message" }).value();
 };
 
-/// The text of a member that is a JSON string.
-const string_of := fn(members: *Members, name: String, memory: *mut arena.Arena) -> ?String {
-    let raw := members.get(name)?;
-    return serde.json_parse(String, raw.text.bytes(), memory, .{ source = "mcp message" }).value();
+/// What `tools/call` takes of its parameters, one parse of them with every other member stepped over.
+const Parameters := struct {
+    name: ?serde.Raw;
+    arguments: ?serde.Raw;
 };
 
-const json_text := fn(value: String, memory: *mut arena.Arena) -> Result(String, serde.Error) {
-    let mut written := text.Buffer.create(memory);
-    serde.json_write(&mut written, value, .{}, .redact)!;
-    return .value(written.view());
+const parameters_read := fn(source: String, memory: *mut arena.Arena) -> ?Parameters {
+    let options := serde.JsonOptions.{ source = "mcp message", absent = .fill, unknown_fields = .skip };
+    return serde.json_parse(Parameters, source.bytes(), memory, options).value();
+};
+
+/// The text of a member that is a JSON string.
+const string_of := fn(members: *Members, name: String, memory: *mut arena.Arena) -> ?String {
+    return string_read(members.get(name), memory);
+};
+
+const string_read := fn(raw: ?serde.Raw, memory: *mut arena.Arena) -> ?String {
+    let member := raw?;
+    return serde.json_parse(String, member.text.bytes(), memory, .{ source = "mcp message" }).value();
+};
+
+/// Writes `value` as a JSON string, escaped where it stands in `out`.
+const string_write := fn(out: *mut text.Buffer, value: String) -> Result(void, serde.Error) {
+    return serde.json_write(out, value, .{}, .redact);
 };
 
 const Replied := Result(Answered, serde.Error);
 
 /// An empty `id` is left out, as the protocol asks for one that could not be read.
 const failure_reply := fn(id: String, code: ErrorCode, words: String, memory: *mut arena.Arena) -> Replied {
-    let message := json_text(words, memory)!;
     let mut out := text.Buffer.create(memory);
     out.write("{\"jsonrpc\":\"2.0\",")!;
     if id.count > 0 {
@@ -152,20 +181,31 @@ const failure_reply := fn(id: String, code: ErrorCode, words: String, memory: *m
         out.write(",")!;
     }
     out.write(f"\"error\":{{\"code\":{meta.enum_value(code)},\"message\":")!;
-    out.write(message)!;
+    string_write(&mut out, words)!;
     out.write("}}")!;
     let is_accepted := code != .parse and code != .invalid_request;
     return .value(.{ reply = .some(out.view()), is_accepted });
 };
 
-const result_reply := fn(id: String, result: String, memory: *mut arena.Arena) -> Replied {
-    let mut out := text.Buffer.create(memory);
+/// A reply to a message that went well is its opening, the result written where it stands in `out`, and its closing.
+const result_open := fn(id: String, out: *mut text.Buffer) -> Result(void, arena.OutOfMemory) {
     out.write("{\"jsonrpc\":\"2.0\",\"id\":")!;
     out.write(id)!;
     out.write(",\"result\":")!;
-    out.write(result)!;
+};
+
+const result_close := fn(out: *mut text.Buffer) -> Replied {
     out.write("}")!;
     return .value(.{ reply = .some(out.view()) });
+};
+
+/// For a result that is small and already written.
+const result_reply := fn(id: String, result: String, memory: *mut arena.Arena) -> Replied {
+    let mut out := text.Buffer.create(memory);
+    out.reserve(id.count + result.count + 64)!;
+    result_open(id, &mut out)!;
+    out.write(result)!;
+    return result_close(&mut out);
 };
 
 /// The id of the message that is answered, kept apart from the memory that a failure empties.
@@ -214,10 +254,11 @@ const Session.message_answer := fn(
     let .value(message) := text.from_utf8(bytes) else {
         return failure_reply("", .parse, "the message is no UTF-8", memory);
     };
-    if serde.json_parse(serde.Raw, bytes, memory, .{ source = "mcp message" }) is .error(_) {
-        return failure_reply("", .parse, "the message is no JSON", memory);
-    }
     let .some(members) := members_read(message, memory) else {
+        // Only here is a message that is no JSON told from one that is no object, so that the one that is read does so once.
+        if serde.json_parse(serde.Raw, bytes, memory, .{ source = "mcp message" }) is .error(_) {
+            return failure_reply("", .parse, "the message is no JSON", memory);
+        }
         return failure_reply("", .invalid_request, "a message is one object", memory);
     };
     let id := members.get("id");
@@ -227,9 +268,7 @@ const Session.message_answer := fn(
             let words := f"an id is a string or a number of at most {ID_BYTES_MAX} bytes";
             return failure_reply("", .invalid_request, words, memory);
         }
-        for (target, byte) in kept.bytes[..written.count] |> iter.zip(written.bytes()) {
-            *target = *byte;
-        }
+        storage.copy(kept.bytes[..written.count], written.bytes());
         kept.count = written.count;
     }
     let answered := kept.view();
@@ -248,6 +287,13 @@ const Session.message_answer := fn(
         return .value(.{});
     }
     let parameters := if let .some(raw) := members.get("params") { raw.text } else { "{}" };
+    // The parameters of a call may hold a long `arguments`, so they are read once, into the two members that are looked at.
+    if method == "tools/call" {
+        let .some(called) := parameters_read(parameters, memory) else {
+            return failure_reply(answered, .invalid_parameters, "`params` is one object", memory);
+        };
+        return session.tool_call(answered, &called, memory);
+    }
     let .some(given) := members_read(parameters, memory) else {
         return failure_reply(answered, .invalid_parameters, "`params` is one object", memory);
     };
@@ -255,7 +301,6 @@ const Session.message_answer := fn(
         case "initialize" { session.initialize(answered, &given, memory) }
         case "ping" { result_reply(answered, "{}", memory) }
         case "tools/list" { session.tools_list(answered, memory) }
-        case "tools/call" { session.tool_call(answered, &given, memory) }
         case _ { failure_reply(answered, .unknown_method, "there is no such method", memory) }
     };
 };
@@ -277,42 +322,85 @@ const Session.initialize := fn(
     let instructions := if options.instructions.count > 0 { f"{options.instructions}\n\n{CAUTION}" } else { CAUTION };
     log.info("an agent connected", .{ program = options.name, version });
     let mut out := text.Buffer.create(memory);
+    out.reserve(id.count + options.name.count + options.version.count + instructions.count + 256)!;
+    result_open(id, &mut out)!;
     out.write("{\"protocolVersion\":")!;
-    out.write(json_text(version, memory)!)!;
+    string_write(&mut out, version)!;
     out.write(",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":")!;
-    out.write(json_text(options.name, memory)!)!;
+    string_write(&mut out, options.name)!;
     out.write(",\"version\":")!;
-    out.write(json_text(options.version, memory)!)!;
+    string_write(&mut out, options.version)!;
     out.write("},\"instructions\":")!;
-    out.write(json_text(instructions, memory)!)!;
+    string_write(&mut out, instructions)!;
     out.write("}")!;
-    return result_reply(id, out.view(), memory);
+    return result_close(&mut out);
 };
 
-/// The set of commands is a constant of the program, so nothing tells the agent that it changed.
+/// The set of commands is a constant of the program, so nothing tells the agent that it changed, and the body of the reply
+/// is rendered once and kept. A program that was started again may have other commands, so a broken connection drops it.
 const Session.tools_list := fn(session: *mut Session, id: String, memory: *mut arena.Arena) -> Replied {
+    switch &session.target {
+        case .remote(client) {
+            if client.is_broken {
+                session.listed = .none;
+            }
+        }
+        case .own(_) {}
+    }
+    if session.listed is .none {
+        session.listing.reset();
+        let body := switch session.tools_render(memory) {
+            case .value(body) { body }
+            case .error(words) { return failure_reply(id, .internal, words, memory); }
+        };
+        session.listed = .some(body);
+    }
+    let body := session.listed.or("");
+    let mut out := text.Buffer.create(memory);
+    out.reserve(id.count + body.count + 64)!;
+    result_open(id, &mut out)!;
+    out.write(body)!;
+    return result_close(&mut out);
+};
+
+/// The body of the reply to `tools/list`, or why there is none, in words for the agent.
+const Session.tools_render := fn(session: *mut Session, memory: *mut arena.Arena) -> Result(String, String) {
     let mut known: Slice(*console.Tool) = .{};
     switch &session.target {
-        case .own(own) { known = console.tools(own.shell, &own.caller, memory)!; }
+        case .own(own) {
+            let .value(tools) := console.tools(own.shell, &own.caller, memory) else {
+                return .error("the program's tools do not read");
+            };
+            known = tools;
+        }
         case .remote(client) {
             let options := &session.options;
             let .value(answer) := remote_request(client, .{ operation = .tools }, options.timeout, memory) else {
-                return failure_reply(id, .internal, "the program does not answer", memory);
+                return .error("the program does not answer");
             };
             let read := serde.json_parse(Slice(*console.Tool), answer.data.bytes(), memory, .{ source = "tools" });
             let .value(tools) := read else {
-                return failure_reply(id, .internal, "the program's tools do not read", memory);
+                return .error("the program's tools do not read");
             };
             known = tools;
         }
     }
-    let mut out := text.Buffer.create(memory);
+    let mut out := text.Buffer.create(&mut session.listing);
+    let is_written := tools_write(known, &mut out);
+    if is_written is .error(_) {
+        session.listing.reset();
+        return .error("the program's tools need more room than there is");
+    }
+    return .value(out.view());
+};
+
+const tools_write := fn(known: Slice(*console.Tool), out: *mut text.Buffer) -> Result(void, serde.Error) {
     out.write("{\"tools\":[")!;
     for (index, tool) in known |> iter.enumerate() {
         out.write(if index == 0 { "{\"name\":" } else { ",{\"name\":" })!;
-        out.write(json_text(tool.name, memory)!)!;
+        string_write(out, tool.name)!;
         out.write(",\"description\":")!;
-        out.write(json_text(tool.description, memory)!)!;
+        string_write(out, tool.description)!;
         out.write(",\"inputSchema\":")!;
         out.write(tool.schema.text)!;
         out.write(",\"annotations\":{\"readOnlyHint\":")!;
@@ -322,7 +410,6 @@ const Session.tools_list := fn(session: *mut Session, id: String, memory: *mut a
         out.write("}}")!;
     }
     out.write("]}")!;
-    return result_reply(id, out.view(), memory);
 };
 
 /// What a command answered, whichever side ran it.
@@ -333,27 +420,46 @@ const Outcome := struct {
     text: String;
     data: String = "";
     attachments: Slice(*console.Attachment) = .{};
+    /// Of a command of this program, whose answer stands in the console, and its text, data and attachments with it, until
+    /// the ticket is released. The reply is built from it, so it is released after.
+    ticket: ?console.Ticket = .none;
 };
 
-const Session.tool_call := fn(session: *mut Session, id: String, given: *Members, memory: *mut arena.Arena) -> Replied {
-    let .some(name) := string_of(given, "name", memory) else {
+const Session.tool_call := fn(
+    session: *mut Session,
+    id: String,
+    given: *Parameters,
+    memory: *mut arena.Arena,
+) -> Replied {
+    let .some(name) := string_read(given.name, memory) else {
         return failure_reply(id, .invalid_parameters, "the call names no tool", memory);
     };
-    let arguments := given.get("arguments").or(.{ text = "{}" });
+    let arguments := given.arguments.or(.{ text = "{}" });
     context.live.add(session.object, CALLS);
-    let ran := switch &session.target {
-        case .own(own) { own_run(session, own, name, arguments.text, memory)! }
+    let mut ran := switch &session.target {
+        case .own(own) { own_run(session, own, name, arguments.text) }
         case .remote(client) { remote_run(client, name, arguments, session.options.timeout, memory) }
     };
+    defer session.outcome_release(&ran);
     if not ran.is_known {
         return failure_reply(id, .invalid_parameters, "there is no such tool", memory);
+    }
+    let answer_bytes := ran.text.count + ran.data.count;
+    if answer_bytes > ANSWER_BYTES_MAX {
+        ran.is_done = false;
+        ran.text = f"the answer has {answer_bytes} bytes and a reply has at most {ANSWER_BYTES_MAX}";
+        ran.data = "";
+        ran.attachments = .{};
     }
     if not ran.is_done {
         context.live.add(session.object, FAILED);
     }
+    // The reply is built once, where it stands: the text is escaped into it, and nothing is copied on the way.
     let mut out := text.Buffer.create(memory);
+    out.reserve(id.count + ran.text.count + ran.text.count / 4 + ran.data.count + 512)!;
+    result_open(id, &mut out)!;
     out.write("{\"content\":[{\"type\":\"text\",\"text\":")!;
-    out.write(json_text(ran.text, memory)!)!;
+    string_write(&mut out, ran.text)!;
     out.write("}")!;
     let mut left := IMAGE_BYTES_MAX;
     for attachment in ran.attachments {
@@ -370,53 +476,56 @@ const Session.tool_call := fn(session: *mut Session, id: String, given: *Members
         }
     }
     out.write(if ran.is_done { ",\"isError\":false}" } else { ",\"isError\":true}" })!;
-    return result_reply(id, out.view(), memory);
+    return result_close(&mut out);
 };
 
-const own_run := fn(
-    session: *Session,
-    own: *OwnTarget,
-    name: String,
-    arguments: String,
-    memory: *mut arena.Arena,
-) -> Result(Outcome, serde.Error) {
+/// Gives up the command of this program that answered, whose answer is not needed any more.
+const Session.outcome_release := fn(session: *Session, ran: *Outcome) {
+    let .some(ticket) := ran.ticket else {
+        return;
+    };
+    switch &session.target {
+        case .own(own) {
+            let shell := own.shell;
+            shell.release(ticket);
+        }
+        case .remote(_) {}
+    }
+};
+
+const own_run := fn(session: *Session, own: *OwnTarget, name: String, arguments: String) -> Outcome {
     let shell := own.shell;
     let ticket := switch shell.run(own.caller, .tool(.{ name, arguments })) {
         case .value(ticket) { ticket }
         case .error(refused) {
             let is_known := not (refused is .unknown(_) or refused is .not_permitted(_));
-            return .value(.{ is_known, is_done = false, text = f"{refused}" });
+            return .{ is_known, is_done = false, text = f"{refused}" };
         }
     };
-    // It cancels a command that still holds.
-    defer shell.release(ticket);
+    // `tool_call` releases it, which cancels a command that still holds.
     let started := context.clock.elapsed();
     while own.ticks and shell.answer(ticket) is .none limit none {
         if context.clock.elapsed() - started >= session.options.timeout {
-            return .value(.{ is_done = false, text = f"it did not answer within {session.options.timeout}" });
+            return .{
+                is_done = false,
+                text = f"it did not answer within {session.options.timeout}",
+                ticket = .some(ticket),
+            };
         }
         shell.tick(shell.tick_number() + 1);
         context.clock.sleep(time.milliseconds(1));
     }
     let .some(answer) := shell.answer(ticket) else {
-        return .value(.{ is_done = false, text = "this command answers later, which only `std/control` waits for" });
+        let text := "this command answers later, which only `std/control` waits for";
+        return .{ is_done = false, text, ticket = .some(ticket) };
     };
-    // They go with the ticket.
-    let mut attachments := memory.push_slice(console.Attachment, answer.attachments.count)!;
-    for (target, attachment) in attachments |> iter.zip(answer.attachments) {
-        *target = .{
-            path = arena.print(memory, attachment.path)!,
-            media_type = arena.print(memory, attachment.media_type)!,
-        };
-    }
-    return .value(
-        .{
-            is_done = answer.status is .done,
-            text = arena.print(memory, answer.text)!,
-            data = arena.print(memory, answer.data)!,
-            attachments,
-        },
-    );
+    return .{
+        is_done = answer.status is .done,
+        text = answer.text,
+        data = answer.data,
+        attachments = answer.attachments,
+        ticket = .some(ticket),
+    };
 };
 
 /// A program that was started again is found again by the next request. One that failed is not sent twice, since it may
@@ -465,25 +574,46 @@ const attachment_write := fn(
 ) -> Result(u64, serde.Error) {
     if text.starts_with(attachment.media_type, "image/") {
         let size := if let .value(status) := file.information(attachment.path) { status.size_bytes } else { 0 };
-        let bytes := if size > 0 and size <= left {
-            file.read_all(attachment.path, memory).or(.{})
-        } else {
-            .{}
-        };
-        // It may have grown since.
-        if bytes.count > 0 and bytes.count <= left {
-            out.write(",{\"type\":\"image\",\"mimeType\":")!;
-            out.write(json_text(attachment.media_type, memory)!)!;
-            out.write(",\"data\":\"")!;
-            out.write(encoding.base64_encode(memory, bytes)!)!;
-            out.write("\"}")!;
-            return .value(bytes.count);
+        if size > 0 and size <= left {
+            let taken := image_write(attachment, size, out, memory)!;
+            if taken > 0 {
+                return .value(taken);
+            }
         }
     }
     out.write(",{\"type\":\"text\",\"text\":")!;
-    out.write(json_text(f"file {attachment.path}", memory)!)!;
+    string_write(out, f"file {attachment.path}")!;
     out.write("}")!;
     return .value(0);
+};
+
+/// Writes the picture of `size` bytes where it stands in `out`, which is made room in before the file is read, so that the
+/// file and its digits, which are made in `memory`, are given back at once. Gives 0 for a file that cannot be read or
+/// has grown past `size` since, which nothing was written for.
+const image_write := fn(
+    attachment: *console.Attachment,
+    size: u64,
+    out: *mut text.Buffer,
+    memory: *mut arena.Arena,
+) -> Result(u64, serde.Error) {
+    // A character of the media type takes at most six bytes of JSON, and three bytes take four digits.
+    out.reserve(math.div_ceil(size, 3) * 4 + 6 * attachment.media_type.count + 64)!;
+    let mark := memory.scope_begin();
+    defer memory.scope_end(mark);
+    let bytes := file.read_all(attachment.path, memory).or(.{});
+    if bytes.count == 0 or bytes.count > size {
+        return .value(0);
+    }
+    out.write(",{\"type\":\"image\",\"mimeType\":")!;
+    string_write(out, attachment.media_type)!;
+    out.write(",\"data\":\"")!;
+    // The digits are written where they stay, in the buffer's own room: no second copy of them is made.
+    let digit_count := math.div_ceil(bytes.count, 3) * 4;
+    out.reserve(digit_count)!;
+    encoding.base64_encode_into(out.storage[out.count .. out.count + digit_count], bytes);
+    out.count += digit_count;
+    out.write("\"}")!;
+    return .value(bytes.count);
 };
 
 // Transports.
@@ -495,19 +625,25 @@ pub const Session.serve_input := fn(session: *mut Session) -> Result(void, error
     let mut memory := arena.Arena.create(.{ name = "mcp input", capacity_bytes = MESSAGE_BYTES_MAX * 2 })!;
     defer memory.destroy();
     // One byte more than a message has, so that a longer one is told from the longest.
-    let gathered := memory.push_slice(u8, MESSAGE_BYTES_MAX + 1)!;
+    let gathered := memory.push_uninitialized(u8, MESSAGE_BYTES_MAX + 1)!;
     let mut count: u64 = 0;
     let mut room: u8[16384] = .{};
     loop limit none {
         let got := io.input().read(room[..])!;
-        for byte in room[..got] {
-            if *byte == '\n' {
-                session.line_answer(gathered[..count])!;
-                count = 0;
-            } else if count < gathered.count {
-                gathered[count] = *byte;
-                count += 1;
+        let mut start: u64 = 0;
+        while start < got limit iterations got + 1 {
+            let newline := text.find(room[start .. got], "\n".bytes());
+            let end := start + newline.or(got - start);
+            // What a line holds past one byte more than a message has is dropped.
+            let taken := math.min(end - start, gathered.count - count);
+            storage.copy(gathered[count .. count + taken], room[start .. start + taken]);
+            count += taken;
+            if newline is .none {
+                break;
             }
+            session.line_answer(gathered[..count])!;
+            count = 0;
+            start = end + 1;
         }
         if got == 0 {
             session.line_answer(gathered[..count])!;

@@ -92,14 +92,64 @@ pub const PublicKey.verify := fn(key: *PublicKey, message: Slice(*u8), signed: *
     log.count("crypto.signature.verify", 1);
 };
 
-/// X25519 multiplies by a multiple of eight whatever the scalar, so a point of small order, and no other, comes out as
-/// zero.
+/// The words of each encoding of a point of small order, as the lowest byte first reads, with the sign bit left out. The
+/// eight points are y = 0 (two of them, of order 4), 1 (order 1), -1 (order 2) and two values of y that each belong to
+/// two points of order 8; a y is also written as p and p + 1 for 0 and 1, which a decoder takes in as they are.
+const SMALL_ORDER_WORDS: u64[28] = .{
+    0xB027B2C28F95E826,
+    0xF098EFF289F4C345,
+    0x3933C6D305ACDFD5,
+    0x05FC536D880238B1,
+    0x4FD84D3D706A17C7,
+    0x0F67100D760B3CBA,
+    0xC6CC392CFA53202A,
+    0x7A03AC9277FDC74E,
+    0x0000000000000000,
+    0x0000000000000000,
+    0x0000000000000000,
+    0x0000000000000000,
+    0x0000000000000001,
+    0x0000000000000000,
+    0x0000000000000000,
+    0x0000000000000000,
+    0xFFFFFFFFFFFFFFEC,
+    0xFFFFFFFFFFFFFFFF,
+    0xFFFFFFFFFFFFFFFF,
+    0x7FFFFFFFFFFFFFFF,
+    0xFFFFFFFFFFFFFFED,
+    0xFFFFFFFFFFFFFFFF,
+    0xFFFFFFFFFFFFFFFF,
+    0x7FFFFFFFFFFFFFFF,
+    0xFFFFFFFFFFFFFFEE,
+    0xFFFFFFFFFFFFFFFF,
+    0xFFFFFFFFFFFFFFFF,
+    0x7FFFFFFFFFFFFFFF,
+};
+
+const SMALL_ORDER_COUNT: u64 = 7;
+const WORD_BYTES: u64 = 8;
+const WORDS_PER_KEY: u64 = PUBLIC_KEY_BYTES / WORD_BYTES;
+
+/// A key is public, so it is looked up in the table of the encodings of small order, and no secret depends on how long
+/// that takes. A key that is no point at all is not told apart here, since the check of the signature refuses it.
 const PublicKey.is_small_order := fn(key: *PublicKey) -> b8 {
-    let mut montgomery: u8[PUBLIC_KEY_BYTES] = .{};
-    monocypher.crypto_eddsa_to_x25519(&mut montgomery[0], &key.bytes[0]);
-    let mut scalar: u8[PUBLIC_KEY_BYTES] = .{};
-    scalar[0] = 1;
-    let mut product: u8[PUBLIC_KEY_BYTES] = .{};
-    monocypher.crypto_x25519(&mut product[0], &scalar[0], &montgomery[0]);
-    return secrets.is_zero(product[..]);
+    let mut words := u64[WORDS_PER_KEY].{};
+    for word in 0 .. WORDS_PER_KEY {
+        for index in 0 .. WORD_BYTES {
+            words[word] |= u64.(key.bytes[word * WORD_BYTES + index]) << (8 * index);
+        }
+    }
+    // The highest bit of the last byte says which of two points of one y is meant, and the small ones come in pairs.
+    words[WORDS_PER_KEY - 1] &= 0x7FFFFFFFFFFFFFFF;
+    for entry in 0 .. SMALL_ORDER_COUNT {
+        let start := entry * WORDS_PER_KEY;
+        let mut differs: u64 = 0;
+        for word in 0 .. WORDS_PER_KEY {
+            differs |= SMALL_ORDER_WORDS[start + word] ^ words[word];
+        }
+        if differs == 0 {
+            return true;
+        }
+    }
+    return false;
 };

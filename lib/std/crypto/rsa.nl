@@ -90,31 +90,62 @@ const zeroes_skip := fn(number: Slice(*u8)) -> Slice(*u8) {
     return number[start..];
 };
 
-/// Whether the key's holder signed `message`. The padded digest is worked out here and compared whole, never read out
-/// of the signature: reading it is where forgeries got in.
+/// A key loaded once, for a program that checks many signatures under the same few keys: a server that verifies a token
+/// of each request against a key set. Loading reads both numbers into big numbers on C's heap, which one check of a
+/// signature does not take longer than.
+pub const LoadedKey := struct {
+    key: tomcrypt.rsa_key;
+    /// The bytes of the modulus, which a signature has as well.
+    count: u64;
+};
+
+pub const LoadedKey.create := fn(key: *PublicKey) -> Result(LoadedKey, union { refused; out_of_memory; }) {
+    let mut loaded := LoadedKey.{ key = meta.zero(tomcrypt.rsa_key), count = key.modulus_count };
+    big_numbers.accepted(
+        tomcrypt.rsa_set_key(
+            &key.modulus[0],
+            convert.exact(c_ulong, key.modulus_count),
+            &key.exponent[0],
+            convert.exact(c_ulong, key.exponent_count),
+            .none,
+            0,
+            &mut loaded.key,
+        ),
+    )!;
+    return loaded;
+};
+
+/// Gives the key back to C's heap, which `create` took it from.
+pub const LoadedKey.destroy := fn(loaded: *mut LoadedKey) {
+    tomcrypt.rsa_free(&mut loaded.key);
+};
+
+/// Whether the key's holder signed `message`, with the key loaded for each call. The padded digest is worked out here and
+/// compared whole, never read out of the signature: reading it is where forgeries got in.
 pub const PublicKey.verify := fn(
     key: *PublicKey,
     message: Slice(*u8),
     signed: Slice(*u8),
 ) -> Result(void, union { refused; out_of_memory; }) {
-    let count := key.modulus_count;
+    // A signature of another length is refused before the key is loaded for it.
+    if signed.count != key.modulus_count {
+        return signature_refused(message.count, signed.count);
+    }
+    let mut loaded := LoadedKey.create(key)!;
+    defer loaded.destroy();
+    return loaded.verify(message, signed);
+};
+
+/// As `PublicKey.verify`, under a key that was loaded before.
+pub const LoadedKey.verify := fn(
+    loaded: *LoadedKey,
+    message: Slice(*u8),
+    signed: Slice(*u8),
+) -> Result(void, union { refused; out_of_memory; }) {
+    let count := loaded.count;
     if signed.count != count {
         return signature_refused(message.count, signed.count);
     }
-    let mut loaded := meta.zero(tomcrypt.rsa_key);
-    big_numbers.accepted(
-        tomcrypt.rsa_set_key(
-            &key.modulus[0],
-            convert.exact(c_ulong, count),
-            &key.exponent[0],
-            convert.exact(c_ulong, key.exponent_count),
-            .none,
-            0,
-            &mut loaded,
-        ),
-    )!;
-    defer tomcrypt.rsa_free(&mut loaded);
-
     let mut opened: u8[BYTES_MAX] = .{};
     let mut opened_count := convert.exact(c_ulong, count);
     let answer := big_numbers.accepted(
@@ -124,7 +155,7 @@ pub const PublicKey.verify := fn(
             &mut opened[0],
             &mut opened_count,
             tomcrypt.PK_PUBLIC,
-            &loaded,
+            &loaded.key,
         ),
     );
     if answer is .error(.out_of_memory) {

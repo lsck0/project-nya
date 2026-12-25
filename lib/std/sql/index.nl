@@ -14,12 +14,13 @@ scope sql;
 
 const arena := scope "std/arena";
 const convert := scope "std/convert";
-const encoding := scope "std/encoding";
 const error := scope "std/error";
+const hashes := scope "std/hash";
 const io := scope "std/io";
 const list := scope "std/list";
 const math := scope "std/math";
 const meta := scope "std/meta";
+const storage := scope "std/memory";
 const text := scope "std/text";
 const .{ secret } := scope "std/text";
 pub const syntax := scope "std/sql/syntax";
@@ -313,12 +314,25 @@ requires T: Bindable
 @opaque
 pub const Query := struct {
     text: String;
+    /// The text's `hashes.wyhash`, made while compiling for a literal, so a connection finds its prepared statement by it
+    /// and never reads the text to do so.
+    hash: u64;
     parameters: Slice(*Parameter);
 };
 
 /// The statement, `?` where a value is bound.
 pub const Query.source := fn(query: *Query) -> String {
     return query.text;
+};
+
+/// The hash of `source()` that `hash_of_text` gives.
+pub const Query.text_hash := fn(query: *Query) -> u64 {
+    return query.hash;
+};
+
+/// What a `Query`'s hash is: the text's `wyhash`, eight bytes at a time.
+pub const hash_of_text := fn(source: String) -> u64 {
+    return hashes.wyhash(source.bytes());
 };
 
 pub const Query.bound := fn(query: *Query) -> Slice(*Parameter) {
@@ -351,7 +365,7 @@ pub const Query.copy := fn(query: *Query, memory: *mut arena.Arena) -> Result(Qu
             is_secret = parameter.is_secret,
         };
     }
-    return .{ text = query.text.copy(memory)!, parameters };
+    return .{ text = query.text.copy(memory)!, hash = query.hash, parameters };
 };
 
 /// The same into room of a fixed size; `.none` when it does not fit.
@@ -376,7 +390,11 @@ pub const Query.copy_into := fn(query: *Query, bytes: Slice(*mut u8), parameters
         };
     }
     return .some(
-        .{ text = .{ start = source.start, count = source.count }, parameters = parameters[..query.parameters.count] },
+        .{
+            text = .{ start = source.start, count = source.count },
+            hash = query.hash,
+            parameters = parameters[..query.parameters.count],
+        },
     );
 };
 
@@ -385,17 +403,26 @@ const bytes_put := fn(room: Slice(*mut u8), used: *mut u64, bytes: Slice(*u8)) -
         return .none;
     }
     let place := room[*used .. *used + bytes.count];
-    for index in 0 .. bytes.count {
-        place[index] = bytes[index];
-    }
+    storage.copy(place, bytes);
     *used += bytes.count;
     return .some(place);
 };
 
+/// The statement `source`, a constant, with `parameters` copied into `memory`: its values are the only part a run builds.
+pub const Query.create := fn(
+    source: String,
+    parameters: Slice(*Parameter),
+    memory: *mut arena.Arena,
+) -> Result(Query, arena.OutOfMemory) {
+    let kept := memory.copy(parameters)!;
+    return .{ text = source, hash = hash_of_text(source), parameters = kept };
+};
+
 /// What a literal expands to. Its values move into `context.temporary`, where an f-string's text lives as well.
-const query_bound := fn(source: String, parameters: Slice(*Parameter)) -> Query {
+/// `text_hash` is `hash_of_text(source)`, which the literal made while compiling.
+pub const query_bound := fn(source: String, text_hash: u64, parameters: Slice(*Parameter)) -> Query {
     return switch context.temporary.copy(parameters) {
-        case .value(kept) { .{ text = source, parameters = kept } }
+        case .value(kept) { .{ text = source, hash = text_hash, parameters = kept } }
         case .error(.out_of_memory) { meta.trap(
             .out_of_memory,
             "`context.temporary` has no room for a query's values",
@@ -453,9 +480,10 @@ const query_code := fn(source_literal: meta.Literal, is_condition: b8) -> meta.C
     }
 
     let source := template.source;
+    let text_hash := hash_of_text(source);
     let count := template.holes.count;
     if count == 0 {
-        return quote { Query.{ text = $source, parameters = .{} } };
+        return quote { Query.{ text = $source, hash = $text_hash, parameters = .{} } };
     }
     let mut binds := meta.Code.empty(.statements);
     for index in 0 .. count {
@@ -469,7 +497,7 @@ const query_code := fn(source_literal: meta.Literal, is_condition: b8) -> meta.C
     return quote {
         let mut values: Parameter[$count] = .{};
         $binds;
-        query_bound($source, values[..])
+        query_bound($source, $text_hash, values[..])
     };
 };
 
@@ -619,6 +647,16 @@ pub const Builder.create := fn(memory: *mut arena.Arena) -> Builder {
     return .{ memory, source = text.Buffer.create(memory), parameters = list.DynamicArray.create(memory) };
 };
 
+/// Makes room for `source_bytes` of text and `parameter_count` values, so a statement of that size grows nothing.
+pub const Builder.reserve := fn(
+    builder: *mut Builder,
+    source_bytes: u64,
+    parameter_count: u64,
+) -> Result(void, arena.OutOfMemory) {
+    builder.source.reserve(source_bytes)!;
+    builder.parameters.reserve(parameter_count)!;
+};
+
 /// SQL the program itself writes, which is why it is known while compiling.
 pub const Builder.write := fn(builder: *mut Builder, $source: String) -> Result(void, arena.OutOfMemory) {
     builder.source.write(source)!;
@@ -673,16 +711,39 @@ pub const Builder.write_literal := fn(builder: *mut Builder, value: Value) -> Re
                 return .error(.not_a_literal);
             }
             builder.source.write("'")!;
-            builder.source.write(text.replace(context.temporary, words, "'", "''")!)!;
+            builder.write_quoted(words)!;
             builder.source.write("'")!;
         }
         case .blob(bytes) {
+            builder.source.reserve(bytes.count * 2 + 3)!;
             builder.source.write("x'")!;
-            builder.source.write(encoding.hex_encode(context.temporary, bytes)!)!;
+            let digits := HEX_DIGITS;
+            for byte in bytes {
+                let high := u64.(*byte >> 4);
+                let low := u64.(*byte & 0x0F);
+                builder.source.write(digits[high .. high + 1])!;
+                builder.source.write(digits[low .. low + 1])!;
+            }
             builder.source.write("'")!;
         }
         case .too_large(_) { return .error(.not_a_literal); }
     }
+};
+
+const HEX_DIGITS := "0123456789abcdef";
+
+/// `words` with each `'` doubled, written as the runs between the quotes, so nothing is copied to be scanned.
+const Builder.write_quoted := fn(builder: *mut Builder, words: String) -> Result(void, arena.OutOfMemory) {
+    let mut rest := words;
+    loop limit iterations words.count + 1 {
+        let .some(position) := text.find(rest, "'") else {
+            break;
+        };
+        builder.source.write(rest[0 .. position + 1])!;
+        builder.source.write("'")!;
+        rest = rest[position + 1 .. rest.count];
+    }
+    builder.source.write(rest)!;
 };
 
 /// The text and the values of another query.
@@ -693,5 +754,6 @@ pub const Builder.append := fn(builder: *mut Builder, query: *Query) -> Result(v
 
 /// The query so far, a view into the builder's memory. SQLite checks its syntax when it runs.
 pub const Builder.finish := fn(builder: *Builder) -> Query {
-    return .{ text = builder.source.view(), parameters = builder.parameters.items };
+    let source := builder.source.view();
+    return .{ text = source, hash = hash_of_text(source), parameters = builder.parameters.items };
 };

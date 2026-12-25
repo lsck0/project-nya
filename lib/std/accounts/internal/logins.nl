@@ -694,12 +694,6 @@ const network_hash := fn(from: *From, owner: *?Account) -> ?hash.Digest(hash.SHA
     return .some(hash.sha256(f"{s64.(row.id)} {from.network}".bytes()));
 };
 
-const History := struct {
-    logins: s64;
-    device: b8;
-    network: b8;
-};
-
 const TOLD_EVERY: time.Duration = time.hours(24);
 
 /// Rows of no account, so that a name nobody has costs the same reads as one somebody has.
@@ -716,18 +710,21 @@ const history_read := fn(accounts: *Accounts, found: *?Account, from: *From) -> 
     } else {
         .none
     };
+    // Each is one seek, the first into the `opened` index by its two first columns, the second by all four, the third into
+    // the one of `network`, and each stops at the first row it finds, however many logins the account has had.
     let counted := accounts.store.first(
         context.temporary,
-        sql"select count(*) as logins,
-            coalesce(max(epoch = {epoch} and device is {device} and device is not null), false) as device,
-            coalesce(max(epoch = {epoch} and network is {network} and network is not null), false) as network
-            from account_attempts where account = {owner} and has_opened = true",
+        sql"select exists(select 1 from account_attempts where account = {owner} and has_opened = true) as is_used,
+            exists(select 1 from account_attempts where account = {owner} and has_opened = true and epoch = {epoch}
+                and device is {device} and device is not null) as device,
+            exists(select 1 from account_attempts where network is {network} and network is not null
+                and has_opened = true and epoch = {epoch}) as network",
     )!;
     let .some(known) := counted else {
         return risk.History.{};
     };
     return risk.History.{
-        logins = convert.exact(u64, known.logins),
+        has_logged_in = known.is_used,
         is_device_known = known.device,
         is_network_known = known.network,
     };

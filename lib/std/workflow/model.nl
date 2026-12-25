@@ -108,9 +108,14 @@ pub const JobRow := struct {
     #orm.Unique
     token: String;
 
+    /// Also an index of its own, which SQLite keeps in the order of the rows' ids: `inspect.jobs_list` reads the jobs of
+    /// one state newest first without sorting them.
     #orm.Index.{ group = "due" }
+    #orm.Index
     state: State = .pending;
+    /// As `state` is, for the jobs of one kind.
     #orm.Index.{ group = "due" }
+    #orm.Index
     kind: String;
     /// The highest version that ever queued or ran it. A program of a lower one leaves it alone, and in the index steps
     /// over all of them at once.

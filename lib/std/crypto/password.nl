@@ -11,6 +11,9 @@
 //! }
 //! ```
 //!
+//! A server that hashes for many logins at once shares one `Hashing` among its threads: it bounds how many hashes run, so
+//! how much memory they hold, and keeps their memory mapped between them.
+//!
 //! A pepper is a secret kept outside the database, so a stolen table alone cannot be guessed at. A stored password
 //! names its cost and its pepper: raise `COST`, or put a new pepper before the old one, and every password still
 //! verifies and says that it is outdated, so the login that has it stores it anew. A pepper can go
@@ -20,6 +23,7 @@ scope password;
 const arena := scope "std/arena";
 const convert := scope "std/convert";
 const encoding := scope "std/encoding";
+const error := scope "std/error";
 const hash := scope "std/crypto/hash";
 const log := scope "std/log";
 const meta := scope "std/meta";
@@ -27,6 +31,7 @@ const monocypher := scope "monocypher";
 const secrets := scope "std/crypto/secret";
 const slice := scope "std/slice";
 const text := scope "std/text";
+const thread := scope "std/thread";
 const .{ secret } := scope "std/text";
 
 /// Argon2 works on blocks of 1 KiB, so the memory cost is a count of them.
@@ -50,6 +55,9 @@ const PEPPER_ID_DOMAIN := "nya-crypto-password-pepper-id-v1";
 
 /// What the arena of one hash holds beside Argon2's blocks: what an allocation is rounded up to.
 const ARENA_SPARE_BYTES: u64 = 1048576;
+
+/// The most hashes one `Hashing` lets run at once.
+pub const HASHES_AT_ONCE_MAX: u64 = 64;
 
 /// What `Cost` may be at all. How much of it a stored password may ask for is `verify`'s `cost_max`.
 const MEMORY_KIBIBYTES_MAX: u32 = 1048576;
@@ -135,17 +143,18 @@ pub const VerifyError := union {
 };
 
 /// Hashes `password` at `COST` under `pepper`, the current one. The salt is fresh, so two users with one password store
-/// two texts.
+/// two texts. With a `hashing` it waits for a place among the hashes that run, and uses the memory of that place.
 pub const store := fn(
     password: secrets.Sensitive,
     pepper: *Pepper,
     memory: *mut arena.Arena,
+    hashing: ?*Hashing = .none,
 ) -> Result(Stored, StoreError) {
     let mut salt: u8[SALT_BYTES] = .{};
     secrets.entropy_fill(salt[..])!;
     let mut computed: secrets.Scratch(HASH_BYTES) = .{};
     defer secrets.wipe(computed.bytes[..]);
-    stretch_apart(password, salt[..], pepper, COST, computed.bytes[..])!;
+    stretch_apart(password, salt[..], pepper, COST, computed.bytes[..], hashing)!;
     let id_text := base64_unpadded(memory, pepper.id[..])!;
     let salt_text := base64_unpadded(memory, salt[..])!;
     let hash_text := base64_unpadded(memory, computed.bytes[..])!;
@@ -161,13 +170,15 @@ pub const store := fn(
 /// its next login.
 ///
 /// A row may ask for no more than `cost_max`. After `COST` went down, give what it was, or the older rows no longer
-/// verify.
+/// verify. With a `hashing` it waits for a place among the hashes that run, and a row that asks for more than the
+/// memory of a place has is hashed in memory of its own.
 pub const verify := fn(
     password: secrets.Sensitive,
     stored: ?Stored,
     peppers: Slice(*Pepper),
     memory: *mut arena.Arena,
     cost_max: Cost = COST,
+    hashing: ?*Hashing = .none,
 ) -> Result(Verified, VerifyError)
 requires peppers.count > 0
 {
@@ -201,7 +212,7 @@ requires peppers.count > 0
 
     let mut computed: secrets.Scratch(HASH_BYTES) = .{};
     defer secrets.wipe(computed.bytes[..]);
-    stretch_apart(password, row.salt, pepper, row.cost, computed.bytes[..])!;
+    stretch_apart(password, row.salt, pepper, row.cost, computed.bytes[..], hashing)!;
     if let .some(why) := failure {
         log.count("crypto.password.unreadable", 1);
         log.error(
@@ -231,18 +242,125 @@ const pepper_find := fn(peppers: Slice(*Pepper), id: Slice(*u8)) -> ?*Pepper {
     return .none;
 };
 
-/// `stretch` in memory of its own, as large as `cost` needs and given back to the system at once.
+/// `stretch` in the memory of a place of `hashing`, or where there is none or it is too small, in memory of its own, as
+/// large as `cost` needs and given back to the system at once. That arena is not listed, so that it does not take the
+/// lock of `context.live` and read the clock to be made and destroyed.
 const stretch_apart := fn(
     password: secrets.Sensitive,
     salt: Slice(*u8),
     pepper: *Pepper,
     cost: Cost,
     computed: Slice(*mut u8),
+    hashing: ?*Hashing,
 ) -> Result(void, arena.OutOfMemory) {
-    let capacity_bytes := u64.(cost.memory_kibibytes) * BLOCK_BYTES + ARENA_SPARE_BYTES;
-    let mut blocks := arena.Arena.create(.{ name = "password hash", capacity_bytes })!;
+    let capacity_bytes := blocks_capacity(cost);
+    if let .some(shared) := hashing {
+        if capacity_bytes <= shared.capacity_bytes {
+            return shared.stretch(password, salt, pepper, cost, computed);
+        }
+    }
+    let mut blocks := arena.Arena.create_unlisted(.{ name = "password hash", capacity_bytes })!;
     defer blocks.destroy();
     stretch(password, salt, pepper.key.view(), cost, &mut blocks, computed)!;
+};
+
+const blocks_capacity := fn(cost: Cost) -> u64 {
+    return u64.(cost.memory_kibibytes) * BLOCK_BYTES + ARENA_SPARE_BYTES;
+};
+
+/// The memory of the hashes that run at once and their number, for every thread of a program that hashes passwords. The
+/// memory stays mapped and resident between hashes, so a hash faults in no pages and maps none, and no more than the
+/// count given to `create` run together, each holding 64 MiB: the others wait for a place. A program makes one and
+/// passes it to `store` and `verify`.
+pub const Hashing := struct {
+    /// One token for each place that is free.
+    gate: thread.Semaphore;
+    /// Which of the places a running hash holds.
+    held: thread.Mutex(Held);
+    places: Slice(*mut Place);
+    /// What each place's arena can hold.
+    capacity_bytes: u64;
+};
+
+const Held := struct {
+    is_busy: b8[HASHES_AT_ONCE_MAX] = .{};
+};
+
+const Place := struct {
+    blocks: arena.Arena;
+};
+
+/// `count` places, whose arenas reserve address space and take memory as the first hashes write it. They are kept in
+/// `memory`, which outlives the `Hashing`.
+pub const Hashing.create := fn(
+    count: u64,
+    memory: *mut arena.Arena,
+    site: meta.Location = meta.caller(),
+) -> Result(Hashing, error.Error)
+requires count > 0 and count <= HASHES_AT_ONCE_MAX
+{
+    let capacity_bytes := blocks_capacity(COST);
+    let places := memory.push_uninitialized(Place, count)!;
+    let mut made: u64 = 0;
+    defer(.error) {
+        for place in places[..made] {
+            place.blocks.destroy(site);
+        }
+    }
+    for place in places {
+        *place = .{ blocks = arena.Arena.create_unlisted(.{ name = "password hash", capacity_bytes }, site)! };
+        made += 1;
+    }
+    let gate := thread.Semaphore.create(.{ count = convert.exact(u32, count), name = "password hashes" }, site)!;
+    defer(.error) gate.destroy();
+    let held := thread.Mutex.create(Held, .{}, .{ name = "password hashes" }, site)!;
+    return .value(.{ gate, held, places, capacity_bytes });
+};
+
+#resource.Release
+pub const Hashing.destroy := fn(hashing: *mut Hashing, site: meta.Location = meta.caller()) {
+    for place in hashing.places {
+        place.blocks.destroy(site);
+    }
+    hashing.held.destroy();
+    hashing.gate.destroy();
+};
+
+/// Waits for a free place and gives its number: the semaphore holds as many tokens as there are free places.
+const Hashing.place_take := fn(hashing: *Hashing) -> u64 {
+    hashing.gate.wait();
+    let count := hashing.places.count;
+    let mut taken: u64 = 0;
+    hashing.held.locked(
+        fn[mut taken, count](held) {
+            for index in 0 .. count {
+                if not held.is_busy[index] {
+                    held.is_busy[index] = true;
+                    taken = index;
+                    break;
+                }
+            }
+        },
+    );
+    return taken;
+};
+
+const Hashing.place_give := fn(hashing: *Hashing, index: u64) {
+    hashing.held.locked(fn[index](held) { held.is_busy[index] = false; });
+    hashing.gate.post();
+};
+
+const Hashing.stretch := fn(
+    hashing: *Hashing,
+    password: secrets.Sensitive,
+    salt: Slice(*u8),
+    pepper: *Pepper,
+    cost: Cost,
+    computed: Slice(*mut u8),
+) -> Result(void, arena.OutOfMemory) {
+    let index := hashing.place_take();
+    defer hashing.place_give(index);
+    stretch(password, salt, pepper.key.view(), cost, &mut hashing.places[index].blocks, computed)!;
 };
 
 /// A key from a password, the same for the same salt, which is stored beside what the key opens. `pepper`, empty or a

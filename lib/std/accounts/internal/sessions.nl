@@ -14,6 +14,7 @@ const encoding := scope "std/crypto/encoding";
 const error := scope "std/error";
 const hash := scope "std/crypto/hash";
 const log := scope "std/log";
+const map := scope "std/map";
 const math := scope "std/math";
 const model := scope "std/accounts/model";
 const moment := scope "std/accounts/internal/moment";
@@ -200,19 +201,113 @@ const caller_of := fn(
     sealed: ?Sealed,
     memory: *mut arena.Arena,
 ) -> Result(proof.Caller, error.Error) {
+    let seen := Seen.{
+        id = row.id,
+        account = row.account,
+        token = row.token,
+        proof = row.proof,
+        factor_proven = row.factor_proven,
+        proven = row.proven,
+        used = row.used,
+        expires = row.expires,
+        ends = row.ends,
+        revoked = row.revoked,
+        is_open = true,
+        is_factor_on = base.has_authenticator(accounts, row.account)!,
+    };
+    return caller_seen(&seen, sealed, memory);
+};
+
+const caller_seen := fn(seen: *Seen, sealed: ?Sealed, memory: *mut arena.Arena) -> Result(proof.Caller, error.Error) {
     return proof.caller_of(
         .{
-            subject = arena.print(memory, f"{s64.(row.account)}")!,
-            account = .some(base.id_of(row.account)),
-            session = .some(proof.SessionId.(s64.(row.id))),
-            proof = row.proof,
-            factor_proven = if let .some(then) := &sealed { then.factor_proven } else { row.factor_proven },
-            is_factor_on = base.has_authenticator(accounts, row.account)!,
+            subject = arena.print(memory, f"{s64.(seen.account)}")!,
+            account = .some(base.id_of(seen.account)),
+            session = .some(proof.SessionId.(s64.(seen.id))),
+            proof = seen.proof,
+            factor_proven = if let .some(then) := &sealed { then.factor_proven } else { seen.factor_proven },
+            is_factor_on = seen.is_factor_on,
             is_access = sealed is .some(_),
-            proven = if let .some(then) := &sealed { math.min(then.proven, row.proven) } else { row.proven },
-            expires = row.expires,
+            proven = if let .some(then) := &sealed { math.min(then.proven, seen.proven) } else { seen.proven },
+            expires = seen.expires,
         },
     );
+};
+
+/// What a request needs of its session and of the account it belongs to, which one statement reads: not the password,
+/// nor the address and agent the session was opened from.
+const Seen := struct {
+    id: orm.Id(Session);
+    account: orm.Id(Account);
+    #secret
+    token: Slice(*u8);
+    proof: proof.Proof;
+    factor_proven: ?time.Instant;
+    proven: time.Instant;
+    used: time.Instant;
+    expires: time.Instant;
+    ends: time.Instant;
+    revoked: ?time.Instant;
+    /// The account is not disabled.
+    is_open: b8;
+    is_factor_on: b8;
+};
+
+const seen_of := fn(row: *$Row) -> Seen {
+    return Seen.{
+        id = row.id,
+        account = row.account,
+        token = row.token,
+        proof = row.proof,
+        factor_proven = row.factor_proven,
+        proven = row.proven,
+        used = row.used,
+        expires = row.expires,
+        ends = row.ends,
+        revoked = row.revoked,
+        is_open = row.is_open,
+        is_factor_on = row.is_factor_on,
+    };
+};
+
+/// The session whose token's first half hashes to `family`, with its account's state, in one statement.
+const seen_by_family := fn(
+    accounts: *Accounts,
+    family: *hash.Digest(hash.SHA256_BYTES),
+    memory: *mut arena.Arena,
+) -> Result(?Seen, error.Error) {
+    let found := accounts.store.first(
+        memory,
+        sql"select s.id, s.account, s.token, s.proof, s.factor_proven, s.proven, s.used, s.expires, s.ends, s.revoked,
+            a.disabled is null as is_open,
+            exists(select 1 from account_authenticators x where x.account = s.account and x.sealed is not null)
+                as is_factor_on
+            from account_sessions s join accounts a on a.id = s.account where s.family = {family.bytes[..]}",
+    )!;
+    let .some(row) := &found else {
+        return .value(.none);
+    };
+    return .value(.some(seen_of(row)));
+};
+
+/// As `seen_by_family`, for the session of `id`.
+const seen_by_id := fn(
+    accounts: *Accounts,
+    id: orm.Id(Session),
+    memory: *mut arena.Arena,
+) -> Result(?Seen, error.Error) {
+    let found := accounts.store.first(
+        memory,
+        sql"select s.id, s.account, s.token, s.proof, s.factor_proven, s.proven, s.used, s.expires, s.ends, s.revoked,
+            a.disabled is null as is_open,
+            exists(select 1 from account_authenticators x where x.account = s.account and x.sealed is not null)
+                as is_factor_on
+            from account_sessions s join accounts a on a.id = s.account where s.id = {id}",
+    )!;
+    let .some(row) := &found else {
+        return .value(.none);
+    };
+    return .value(.some(seen_of(row)));
 };
 
 /// Whose session `received` is. Row and account are read anew each time, so an ended session or a disabled account
@@ -222,7 +317,7 @@ pub const check := fn(accounts: *Accounts, received: String, memory: *mut arena.
     let .some((family, own)) := hashes_of(received) else {
         return refused(.malformed, .none);
     };
-    let found := accounts.store.account_sessions.first(memory, orm.where(Session, .family, .equal, family.bytes[..]))!;
+    let found := seen_by_family(accounts, &family, memory)!;
     let .some(row) := found else {
         return refused(.unknown, .none);
     };
@@ -237,7 +332,7 @@ pub const check := fn(accounts: *Accounts, received: String, memory: *mut arena.
 
 const row_check := fn(
     accounts: *Accounts,
-    found: Session,
+    found: Seen,
     sealed: ?Sealed,
     memory: *mut arena.Arena,
 ) -> Result(Verdict, error.Error) {
@@ -246,21 +341,15 @@ const row_check := fn(
     if now >= row.expires or now >= row.ends {
         return refused(.expired, .some(row.id));
     }
-    let account := accounts.store.accounts.find(memory, row.account)!;
-    let is_open := if let .some(owner) := account { owner.disabled is .none } else { false };
-    if not is_open {
+    if not row.is_open {
         return refused(.account_disabled, .some(row.id));
     }
     if now - row.used >= TOUCH_AFTER {
         row.used = now;
         row.expires = math.min(now + accounts.shared.options.session.idle, row.ends);
-        // Only its times, and only while it is live, so a session ended meanwhile stays ended.
-        _ = accounts.store.execute(
-            sql"update account_sessions set used = {now}, expires = {row.expires} where id = {row.id}
-                and revoked is null",
-        )!;
+        base.touch_note(accounts, .{ session = row.id, used = now, expires = row.expires })!;
     }
-    return .value(.caller(caller_of(accounts, &row, sealed, memory)!));
+    return .value(.caller(caller_seen(&row, sealed, memory)!));
 };
 
 const refused := fn(reason: Reason, session: ?orm.Id(Session)) -> Result(Verdict, error.Error) {
@@ -269,7 +358,7 @@ const refused := fn(reason: Reason, session: ?orm.Id(Session)) -> Result(Verdict
     return .value(.refused(reason));
 };
 
-const reused := fn(accounts: *Accounts, row: *Session) -> Result(Verdict, error.Error) {
+const reused := fn(accounts: *Accounts, row: *Seen) -> Result(Verdict, error.Error) {
     log.warn("a replaced token came back: the session ends", .{ account = s64.(row.account), session = s64.(row.id) });
     let now := context.clock.now();
     accounts.connection.transaction(
@@ -476,6 +565,83 @@ pub const over := fn(
     return .value(if owner.disabled is .some(_) { .some(.account_disabled) } else { .none });
 };
 
+/// Sessions one statement of `over_many` asks about, and the accounts it then asks about.
+const OVER_CHUNK: u64 = 500;
+
+/// As `over` for each of `ids`, which name each session once, `out[index]` for `ids[index]`: two statements for each
+/// `OVER_CHUNK` of them, one for the sessions and one for their accounts, where `over` would run two for each.
+pub const over_many := fn(
+    accounts: *Accounts,
+    ids: Slice(*proof.SessionId),
+    out: Slice(*mut ?Reason),
+    memory: *mut arena.Arena,
+) -> Result(void, error.Error)
+requires ids.count == out.count
+{
+    let mut start: u64 = 0;
+    while start < ids.count limit iterations ids.count / OVER_CHUNK + 1 {
+        let end := math.min(start + OVER_CHUNK, ids.count);
+        over_chunk(accounts, ids[start .. end], out[start .. end], memory)!;
+        start = end;
+    }
+};
+
+const over_chunk := fn(
+    accounts: *Accounts,
+    ids: Slice(*proof.SessionId),
+    out: Slice(*mut ?Reason),
+    memory: *mut arena.Arena,
+) -> Result(void, error.Error) {
+    let mark := memory.scope_begin();
+    defer memory.scope_end(mark);
+    let keys := memory.push_uninitialized(orm.Id(Session), ids.count)!;
+    let mut positions := map.Map(s64, u64).create(memory);
+    positions.reserve(ids.count)!;
+    for index in 0 .. ids.count {
+        keys[index] = base.key_of(ids[index]);
+        out[index] = .some(.unknown);
+        positions.put(s64.(ids[index]), index)!;
+    }
+    let sessions := accounts.store.account_sessions.select(memory, orm.every(Session).where_in(memory, .id, keys))!;
+    let now := context.clock.now();
+    let owners := memory.push_uninitialized(orm.Id(Account), sessions.count)!;
+    let mut live_count: u64 = 0;
+    for row in sessions {
+        let .some(index) := positions.get(s64.(row.id)) else {
+            continue;
+        };
+        if row.revoked is .some(_) {
+            out[index] = .some(.ended);
+        } else if now >= row.expires or now >= row.ends {
+            out[index] = .some(.expired);
+        } else {
+            out[index] = .none;
+            owners[live_count] = row.account;
+            live_count += 1;
+        }
+    }
+    if live_count == 0 {
+        return;
+    }
+    let closed := accounts.store.accounts.select(
+        memory,
+        orm.every(Account).where_in(memory, .id, owners[0 .. live_count]).where_none(.disabled, false),
+    )!;
+    let mut closed_ids := map.Map(s64, b8).create(memory);
+    closed_ids.reserve(closed.count)!;
+    for owner in closed {
+        closed_ids.put(s64.(owner.id), true)!;
+    }
+    for row in sessions {
+        let .some(index) := positions.get(s64.(row.id)) else {
+            continue;
+        };
+        if out[index] is .none and closed_ids.get(s64.(row.account)) is .some(_) {
+            out[index] = .some(.account_disabled);
+        }
+    }
+};
+
 /// Live ones, the one used last first. Their hashes are left out.
 pub const list := fn(
     accounts: *Accounts,
@@ -537,7 +703,7 @@ pub const access_check := fn(
         proven = moment.instant(u64.parse(proven_text)!).or(time.EPOCH),
         factor_proven = if factor_seconds == 0 { .none } else { moment.instant(factor_seconds) },
     };
-    let .some(row) := accounts.store.account_sessions.find(memory, orm.Id(Session).(id))! else {
+    let .some(row) := seen_by_id(accounts, orm.Id(Session).(id), memory)! else {
         return refused(.unknown, .none);
     };
     if row.revoked is .some(_) {

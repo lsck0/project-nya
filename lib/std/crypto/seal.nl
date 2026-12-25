@@ -19,6 +19,7 @@ const hash := scope "std/crypto/hash";
 const log := scope "std/log";
 const math := scope "std/math";
 const meta := scope "std/meta";
+const storage := scope "std/memory";
 const secrets := scope "std/crypto/secret";
 const time := scope "std/time";
 const .{ secret } := scope "std/text";
@@ -68,7 +69,7 @@ pub const seal := fn(
     let mark := scratch.scope_begin();
     defer scratch.scope_end(mark);
     let box := scratch.push_uninitialized(u8, OVERHEAD_BYTES + plaintext.bytes.count)!;
-    box_close(key, associated, plaintext, 0, box)!;
+    box_close(key.view(), associated, plaintext, 0, box)!;
     return encoding.base64url_encode(box[..], memory)!;
 };
 
@@ -84,7 +85,7 @@ pub const open := fn(
     defer scratch.scope_end(mark);
     let box := box_decode(sealed, scratch)!;
     defer secrets.wipe(box);
-    let message := box_open(key, associated, box)!;
+    let message := box_open(key.view(), associated, box)!;
     // A box with an expiry is a token's, and there is no clock here to hold it to.
     if message.expires_seconds != 0 {
         return refused(associated, "it is a token");
@@ -100,6 +101,9 @@ pub const open := fn(
 pub const Secrets := struct {
     newest: secrets.Sensitive;
     older: ?secrets.Sensitive;
+    /// What `key_id` gives for each, made once, since a token names its secret by it.
+    newest_id: u8[KEY_ID_BYTES];
+    older_id: ?u8[KEY_ID_BYTES];
 };
 
 /// `.none` when either is shorter than `SECRET_BYTES_MIN`.
@@ -112,7 +116,8 @@ pub const Secrets.from_bytes := fn(current: secrets.Sensitive, previous: ?secret
         );
         return .none;
     }
-    return .some(.{ newest = current, older = previous });
+    let older_id: ?u8[KEY_ID_BYTES] = if let .some(older) := previous { .some(key_id(older)) } else { .none };
+    return .some(.{ newest = current, older = previous, newest_id = key_id(current), older_id });
 };
 
 /// A new secret, drawn into `held`. For a program that keeps none: what it seals opens only until it ends.
@@ -121,7 +126,8 @@ pub const Secrets.create := fn(
     site: meta.Location = meta.caller(),
 ) -> Result(Secrets, secrets.Unavailable) {
     held.draw("seal secret", site)!;
-    return Secrets.{ newest = held.view(), older = .none };
+    let newest := held.view();
+    return Secrets.{ newest, older = .none, newest_id = key_id(newest), older_id = .none };
 };
 
 pub const Secrets.current := fn(seal_secrets: *Secrets) -> secrets.Sensitive {
@@ -152,15 +158,13 @@ requires
         return .error(.too_long);
     }
     let mut blob: u8[KEY_ID_BYTES + OVERHEAD_BYTES + TOKEN_PLAINTEXT_BYTES_MAX] = .{};
-    let id := key_id(seal_secrets.newest);
-    for index in 0 .. KEY_ID_BYTES {
-        blob[index] = id[index];
-    }
-    let mut key: aead.Key = .{};
-    defer key.destroy();
+    storage.copy(blob[..KEY_ID_BYTES], seal_secrets.newest_id[..]);
+    // The key lives for this call alone, so it is not listed in `context.live`, whose lock every thread shares.
+    let mut key := secrets.Scratch(aead.KEY_BYTES).{};
+    defer secrets.wipe(key.bytes[..]);
     token_key(seal_secrets.newest, label, &mut key);
     let end := KEY_ID_BYTES + OVERHEAD_BYTES + count;
-    box_close(&key, label, plaintext, seconds_of(now + life), blob[KEY_ID_BYTES .. end])!;
+    box_close(key.bytes[..], label, plaintext, seconds_of(now + life), blob[KEY_ID_BYTES .. end])!;
     return encoding.base64url_encode(blob[0 .. end], memory)!;
 };
 
@@ -191,10 +195,10 @@ requires label.count > 0
     let .some(chosen) := seal_secrets.named(blob[0 .. KEY_ID_BYTES]) else {
         return refused(label, "no secret has its id");
     };
-    let mut key: aead.Key = .{};
-    defer key.destroy();
+    let mut key := secrets.Scratch(aead.KEY_BYTES).{};
+    defer secrets.wipe(key.bytes[..]);
     token_key(chosen, label, &mut key);
-    let message := box_open(&key, label, blob[KEY_ID_BYTES..])!;
+    let message := box_open(key.bytes[..], label, blob[KEY_ID_BYTES..])!;
     if message.expires_seconds == 0 {
         return refused(label, "it has no expiry");
     }
@@ -207,12 +211,11 @@ requires label.count > 0
 };
 
 const Secrets.named := fn(seal_secrets: *Secrets, id: Slice(*u8)) -> ?secrets.Sensitive {
-    let current_id := key_id(seal_secrets.newest);
-    if secrets.equal(current_id[..], id) {
+    if secrets.equal(seal_secrets.newest_id[..], id) {
         return .some(seal_secrets.newest);
     }
     let older := seal_secrets.older?;
-    let older_id := key_id(older);
+    let older_id := seal_secrets.older_id?;
     return if secrets.equal(older_id[..], id) { .some(older) } else { .none };
 };
 
@@ -236,27 +239,18 @@ const key_id := fn(source: secrets.Sensitive) -> u8[KEY_ID_BYTES] {
     defer secrets.wipe(code.bytes[..]);
     derive(source, KEY_ID_DOMAIN.bytes(), code.bytes[..]);
     let mut id: u8[KEY_ID_BYTES] = .{};
-    for index in 0 .. KEY_ID_BYTES {
-        id[index] = code.bytes[index];
-    }
+    storage.copy(id[..], code.bytes[..KEY_ID_BYTES]);
     return id;
 };
 
 /// One key for each label: BLAKE2b of the domain, a zero byte and the label under the secret.
-const token_key := fn(source: secrets.Sensitive, label: String, key: *mut aead.Key) {
+const token_key := fn(source: secrets.Sensitive, label: String, key: *mut secrets.Scratch(aead.KEY_BYTES)) {
     let domain := SEAL_DOMAIN.bytes();
     let mut message: u8[SEAL_DOMAIN.count + 1 + LABEL_BYTES_MAX] = .{};
-    for index in 0 .. domain.count {
-        message[index] = domain[index];
-    }
+    storage.copy(message[..domain.count], domain);
     let label_count := math.min(label.count, LABEL_BYTES_MAX);
-    for index in 0 .. label_count {
-        message[domain.count + 1 + index] = label.bytes()[index];
-    }
-    let mut code: secrets.Scratch(aead.KEY_BYTES) = .{};
-    defer secrets.wipe(code.bytes[..]);
-    derive(source, message[0 .. domain.count + 1 + label_count], code.bytes[..]);
-    key.set(code.bytes[..]);
+    storage.copy(message[domain.count + 1 .. domain.count + 1 + label_count], label.bytes()[..label_count]);
+    derive(source, message[0 .. domain.count + 1 + label_count], key.bytes[..]);
 };
 
 const derive := fn(source: secrets.Sensitive, message: Slice(*u8), into: Slice(*mut u8)) {
@@ -269,7 +263,7 @@ const derive := fn(source: secrets.Sensitive, message: Slice(*u8), into: Slice(*
 /// The version, the nonce, then the expiry and the plaintext encrypted together, then the tag. `expires_seconds` is 0
 /// for none.
 const box_close := fn(
-    key: *aead.Key,
+    key: secrets.Sensitive,
     associated: String,
     plaintext: secrets.Sensitive,
     expires_seconds: u64,
@@ -282,20 +276,14 @@ requires box.count == OVERHEAD_BYTES + plaintext.bytes.count
     for index in 0 .. EXPIRY_BYTES {
         message[index] = convert.truncate(u8, expires_seconds >> (index * 8));
     }
-    for index in 0 .. plaintext.bytes.count {
-        message[EXPIRY_BYTES + index] = plaintext.bytes[index];
-    }
-    let .value(sealed) := aead.seal_in_place(key, associated.bytes(), message) else {
+    storage.copy(message[EXPIRY_BYTES..], plaintext.bytes);
+    let .value(sealed) := aead.seal_in_place_with(key, associated.bytes(), message) else {
         secrets.wipe(box);
         return .error(.entropy_unavailable);
     };
     box[0] = VERSION;
-    for index in 0 .. aead.NONCE_BYTES {
-        box[1 + index] = sealed.nonce.bytes[index];
-    }
-    for index in 0 .. aead.TAG_BYTES {
-        box[end + index] = sealed.tag.bytes[index];
-    }
+    storage.copy(box[1 .. 1 + aead.NONCE_BYTES], sealed.nonce.bytes[..]);
+    storage.copy(box[end .. end + aead.TAG_BYTES], sealed.tag.bytes[..]);
     log.count("crypto.seal.seal", 1);
 };
 
@@ -306,7 +294,7 @@ const Message := struct {
 };
 
 /// Decrypts `box` where it stands.
-const box_open := fn(key: *aead.Key, associated: String, box: Slice(*mut u8)) -> Result(Message, aead.Refused) {
+const box_open := fn(key: secrets.Sensitive, associated: String, box: Slice(*mut u8)) -> Result(Message, aead.Refused) {
     if box.count < OVERHEAD_BYTES or box[0] != VERSION {
         return refused(associated, "it is no box of this version");
     }
@@ -320,7 +308,7 @@ const box_open := fn(key: *aead.Key, associated: String, box: Slice(*mut u8)) ->
         tag.bytes[index] = box[end + index];
     }
     let message := box[MESSAGE_AT .. end];
-    if aead.open_in_place(key, &nonce, associated.bytes(), message, &tag) is .error(_) {
+    if aead.open_in_place_with(key, &nonce, associated.bytes(), message, &tag) is .error(_) {
         return refused(associated, "its tag does not match");
     }
     let mut expires_seconds: u64 = 0;
@@ -353,8 +341,6 @@ const box_decode := fn(
 
 const copied := fn(bytes: Slice(*u8), memory: *mut arena.Arena) -> Result(secrets.Opened, arena.OutOfMemory) {
     let copy := memory.push_uninitialized(u8, bytes.count)!;
-    for index in 0 .. bytes.count {
-        copy[index] = bytes[index];
-    }
+    storage.copy(copy[..], bytes);
     return secrets.Opened.{ bytes = copy };
 };

@@ -672,7 +672,6 @@ const Checker.relation := fn(
     start: u64,
     here: *mut Scope,
 ) -> Result(Relation, Failure) {
-    let mut names := list.DynamicArray(String).create(meta.arena());
     let mut above: ?*mut Scope = .some(here);
     let mut steps: u64 = 0;
     while let .some(looked) := above limit none {
@@ -686,7 +685,6 @@ const Checker.relation := fn(
                 }
                 return .value(*common);
             }
-            push(&mut names, common.alias);
         }
         above = looked.outer;
         steps += 1;
@@ -695,9 +693,25 @@ const Checker.relation := fn(
         if text.equal_ignore_ascii_case(candidate.table.name, name) {
             return .value(.{ alias = name, fields = candidate.fields, whole = candidate.type });
         }
+    }
+    return .error(fault(start, f"no model has the table `{name}`{nearest(name, relation_names(checker, here))}"));
+};
+
+/// The names a table may be called here, for the message of one that is none: the `with` queries and the models. Only
+/// a statement that has a mistake pays for the list.
+const relation_names := fn(checker: *Checker, here: *mut Scope) -> Slice(*String) {
+    let mut names := list.DynamicArray(String).create(meta.arena());
+    let mut above: ?*mut Scope = .some(here);
+    while let .some(looked) := above limit none {
+        for common in looked.common.items {
+            push(&mut names, common.alias);
+        }
+        above = looked.outer;
+    }
+    for candidate in checker.models {
         push(&mut names, candidate.table.name);
     }
-    return .error(fault(start, f"no model has the table `{name}`{nearest(name, names.items)}"));
+    return names.items;
 };
 
 const Checker.items := fn(checker: *mut Checker, items: Slice(*parser.Item), here: *mut Scope) -> Result(Shape, Failure)
@@ -871,11 +885,13 @@ const is_field_name := fn(name: String) -> b8 {
 // Statements that write.
 
 const Checker.target := fn(checker: *Checker, name: Name) -> Result(*Known, Failure) {
-    let mut names := list.DynamicArray(String).create(meta.arena());
     for candidate in checker.models {
         if text.equal_ignore_ascii_case(candidate.table.name, name.text) {
             return .value(candidate);
         }
+    }
+    let mut names := list.DynamicArray(String).create(meta.arena());
+    for candidate in checker.models {
         push(&mut names, candidate.table.name);
     }
     return .error(fault(name.start, f"no model has the table `{name.text}`{nearest(name.text, names.items)}"));
@@ -1496,8 +1512,6 @@ const is_grouped := fn(here: *Scope, place: Place) -> b8 {
 
 const Checker.column := fn(_: *Checker, name: *Name, here: *mut Scope) -> Result(Meaning, Failure) {
     let mut above: ?*mut Scope = .some(here);
-    let mut everything := list.DynamicArray(Field).create(meta.arena());
-    let mut has_alias: b8 = false;
     let mut steps: u64 = 0;
     while let .some(looked) := above limit none {
         if let .some(place) := place_find(looked, name)! {
@@ -1509,15 +1523,6 @@ const Checker.column := fn(_: *Checker, name: *Name, here: *mut Scope) -> Result
             let field := &relation.fields[place.field];
             return .value(field_meaning(field, field.is_nullable or relation.is_outer));
         }
-        for relation in looked.relations.items {
-            if name.qualifier.count > 0 and not text.equal_ignore_ascii_case(relation.alias, name.qualifier) {
-                continue;
-            }
-            has_alias = true;
-            for field in relation.fields {
-                push(&mut everything, *field);
-            }
-        }
         if name.qualifier.count == 0 and steps == 0 {
             if let .some(output) := output_find(looked, name.text) {
                 if output.has_aggregate and here.is_in_aggregate {
@@ -1528,6 +1533,27 @@ const Checker.column := fn(_: *Checker, name: *Name, here: *mut Scope) -> Result
         }
         above = looked.outer;
         steps += 1;
+    }
+    return column_refused(name, here);
+};
+
+/// The name is in no scope. The columns it could have been are listed for the message here, where only a statement that
+/// has a mistake pays for them.
+const column_refused := fn(name: *Name, here: *mut Scope) -> Result(Meaning, Failure) {
+    let mut above: ?*mut Scope = .some(here);
+    let mut everything := list.DynamicArray(Field).create(meta.arena());
+    let mut has_alias: b8 = false;
+    while let .some(looked) := above limit none {
+        for relation in looked.relations.items {
+            if name.qualifier.count > 0 and not text.equal_ignore_ascii_case(relation.alias, name.qualifier) {
+                continue;
+            }
+            has_alias = true;
+            for field in relation.fields {
+                push(&mut everything, *field);
+            }
+        }
+        above = looked.outer;
     }
     if name.qualifier.count > 0 and not has_alias {
         return .error(unknown_alias(name.qualifier, name.start, here));

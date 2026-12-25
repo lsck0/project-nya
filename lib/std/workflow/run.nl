@@ -18,6 +18,7 @@ const iter := scope "std/iter";
 const kinds := scope "std/workflow/kind";
 const list := scope "std/list";
 const log := scope "std/log";
+const map := scope "std/map";
 const math := scope "std/math";
 const meta := scope "std/meta";
 const model := scope "std/workflow/model";
@@ -110,6 +111,9 @@ const Attempt.fail := fn(attempt: *mut Attempt, failure: *error.Error) {
 /// `.none` where it is not, else whether somebody asked to cancel it. The number of the claim decides and not the
 /// clock: a lease that ran out before anybody else took the job is as good as one that did not.
 pub const Attempt.lease_take := fn(attempt: *Attempt, now: time.Instant) -> Result(?b8, error.Error) {
+    // The row read lives for this call only, not for the rest of the attempt.
+    let mark := context.temporary.scope_begin();
+    defer context.temporary.scope_end(mark);
     let job := &attempt.job;
     let end := queues.later(now, job.lease);
     let held := attempt.queue.store.first(
@@ -129,13 +133,19 @@ pub const Attempt.hold := fn(attempt: *mut Attempt, now: time.Instant) -> Result
 };
 
 /// What every call that records something asks first. In a transaction of the code's own, what the call writes would be
-/// undone with it while the attempt believes it.
-const Attempt.call_begin := fn(attempt: *mut Attempt, called: String) -> Result(void, error.Error) {
+/// undone with it while the attempt believes it. `called` and the step's `name` are only put into words where the call is
+/// refused.
+const Attempt.call_begin := fn(attempt: *mut Attempt, called: String, name: ?String) -> Result(void, error.Error) {
     if not (attempt.halt is .none) {
         return .error(attempt.stop(.settled));
     }
     if attempt.queue.connection.is_in_transaction() {
-        return .error(attempt.refuse(f"{called} inside a transaction that the code began; call it before or after"));
+        let said := if let .some(step) := name {
+            f"{called} `{text.truncate(step, model.NAME_BYTES_MAX)}`"
+        } else {
+            called
+        };
+        return .error(attempt.refuse(f"{said} inside a transaction that the code began; call it before or after"));
     }
 };
 
@@ -172,7 +182,7 @@ pub const Attempt.finish := fn(
     if attempt.job.version > 0 {
         return .error(attempt.refuse("a workflow ends when its function returns; its writes go in `Run.transact`"));
     }
-    attempt.call_begin("`finish`")!;
+    attempt.call_begin("`finish`", .none)!;
     let ended := attempt.queue.connection.transaction(
         fn[attempt]() -> Result(void, error.Error) {
             let now := context.clock.now();
@@ -213,17 +223,40 @@ pub const Run := struct {
     attempt: Attempt;
     /// The recorded steps that count, by position. A value is read when its step is asked for.
     records: Slice(*StepRow) = .{};
+    /// What those that are done recorded, by `StepRow.id` and only for the steps that wrote a value, read in one go.
+    values: Slice(*Recorded) = .{};
     position: u32 = 0;
-    /// Of the steps so far, to tell the second `charge` from the first.
-    names: String[];
+    /// How often each name was used by the steps so far, to tell the second `charge` from the first.
+    names: map.Map(String, u32);
     is_in_step: b8 = false;
+};
+
+/// The value that one step recorded.
+const Recorded := struct {
+    step: s64;
+    bytes: Slice(*u8);
 };
 
 /// Reads the history of the job that was claimed.
 pub const Run.create := fn(attempt: Attempt) -> Result(Run, error.Error) {
     let filter := orm.where(StepRow, .job, .equal, attempt.job.id).where(.superseded, .equal, 0).order_by(.position);
     let records := attempt.queue.store.workflow_steps.select(attempt.memory, filter)!;
-    return .value(.{ attempt, records, names = .create(attempt.memory) });
+    let values := values_read(&attempt.queue.store, attempt.memory, attempt.job.id)!;
+    return .value(.{ attempt, records, values, names = map.Map(String, u32).create(attempt.memory) });
+};
+
+/// Every value of the steps that count, by step, in one statement and not one for each step at each continuation.
+const values_read := fn(store: *Store, memory: *mut arena.Arena, job: JobId) -> Result(Slice(*Recorded), error.Error) {
+    let mut values := list.DynamicArray(Recorded).create(memory);
+    let rows := store.all(
+        memory,
+        sql"select v.step as step, v.bytes as bytes from workflow_values v join workflow_steps s on s.id = v.step
+            where v.job = {job} and v.holds = {model.Holds.step} and s.superseded = 0 order by v.step",
+    )!;
+    for row in rows {
+        _ = values.push(.{ step = row.step, bytes = row.bytes })!;
+    }
+    return .value(values.items);
 };
 
 /// The version the run was queued under: `if run.version() >= 2 { ... }` is a step that older runs go without.
@@ -251,11 +284,10 @@ const Place.versioned := fn(place: *Place) -> String {
 };
 
 const Run.label_of := fn(run: *Run, name: String) -> Result(String, error.Error) {
-    let mut count: u64 = 1;
-    for used in run.names.items {
-        count += if *used == name { 1 } else { 0 };
-    }
-    return .value(if count == 1 { name } else { arena.print(run.attempt.memory, f"{name}#{count}")! });
+    let .some(used) := run.names.get_pointer(name) else {
+        return .value(name);
+    };
+    return .value(arena.print(run.attempt.memory, f"{name}#{*used + 1}")!);
 };
 
 const Run.key_of := fn(run: *Run, label: String, version: u32) -> Result(String, error.Error) {
@@ -273,7 +305,7 @@ const Run.next_place := fn(run: *mut Run, sort: Sort, name: String, version: u32
     if run.is_in_step {
         return .error(attempt.refuse(f"`{name}` is a step inside another step, which a replay could not tell apart"));
     }
-    attempt.call_begin(f"the step `{text.truncate(name, model.NAME_BYTES_MAX)}`")!;
+    attempt.call_begin("the step", .some(name))!;
     if not model.is_name(name) {
         return .error(attempt.refuse("a step's name is 1 to 63 printable ASCII characters without space, `#` and `@`"));
     }
@@ -301,7 +333,8 @@ const Run.next_place := fn(run: *mut Run, sort: Sort, name: String, version: u32
     if attempt.is_replay and not place.is_done() {
         return .error(attempt.stop(.history_ended));
     }
-    _ = run.names.push(name)!;
+    let used := run.names.ensure(name, 0)!;
+    *used.value += 1;
     run.position += 1;
     return .value(place);
 };
@@ -395,16 +428,37 @@ const Run.recorded := fn(run: *Run, T: type, place: *Place) -> Result(T, error.E
     let .some(record) := &place.record else {
         unreachable("only a place with a record is done");
     };
-    return step_value(T, run.attempt.queue, run.attempt.memory, record);
+    // Nothing is read of a value that is none.
+    if T == void {
+        return .value(.{});
+    }
+    // Written before this attempt began, so what `Run.create` read is all there is.
+    let at := slice.partition_point(run.values, fn[record](held) held.step < s64.(record.id));
+    let is_there := at < run.values.count and run.values[at].step == s64.(record.id);
+    let bytes: Slice(*u8) = if is_there { run.values[at].bytes } else { .{} };
+    return step_read(T, bytes, run.attempt.memory, record);
 };
 
+/// Of a step whose value may have been written during this attempt, as a wait's.
 const step_value := fn(
     T: type,
     queue: *queues.Queue,
     memory: *mut arena.Arena,
     record: *StepRow,
 ) -> Result(T, error.Error) {
+    if T == void {
+        return .value(.{});
+    }
     let bytes := model.value_get(&queue.store, memory, record.job, .step, s64.(record.id))!;
+    return step_read(T, bytes, memory, record);
+};
+
+const step_read := fn(
+    T: type,
+    bytes: Slice(*u8),
+    memory: *mut arena.Arena,
+    record: *StepRow,
+) -> Result(T, error.Error) {
     let where := f"value of `{record.name}`, step {record.position} of workflow_jobs {s64.(record.job)}";
     return model.value_read(T, bytes, memory, where);
 };

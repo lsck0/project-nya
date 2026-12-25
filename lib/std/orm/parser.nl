@@ -476,7 +476,7 @@ const Parser.expect_symbol := fn(parser: *mut Parser, symbol: String) -> Result(
 const is_reserved := fn(word: String) -> b8 {
     for list_of_words in (syntax.RESERVED, KEYWORDS) {
         for reserved in list_of_words {
-            if text.equal_ignore_ascii_case(word, *reserved) {
+            if reserved.count == word.count and text.equal_ignore_ascii_case(word, *reserved) {
                 return true;
             }
         }

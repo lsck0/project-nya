@@ -14,6 +14,7 @@ const identity := scope "std/net/identity";
 const live := scope "std/live";
 const log := scope "std/log";
 const memory := scope "std/memory";
+const math := scope "std/math";
 const meta := scope "std/meta";
 const transport := scope "std/net/transport";
 
@@ -48,6 +49,8 @@ const Lane := struct {
 const Half := struct {
     memory: ?arena.Arena = .none;
     events: Event[] = .{};
+    /// The most events a round of this half held, so the list of the next starts with room for as many.
+    events_peak: u64 = 0;
 };
 
 pub const Pair := struct {
@@ -81,8 +84,11 @@ pub const Pair.create := fn(
 /// The list stands beside the messages, so it goes with them and is made anew.
 const Half.clear := fn(half: *mut Half) {
     if let .some(kept) := &mut half.memory {
+        half.events_peak = math.max(half.events_peak, half.events.items.count);
         kept.reset();
         half.events = .create(kept);
+        // A list that is short of room only grows, which a round after round that holds as much does again and again.
+        _ = half.events.reserve(half.events_peak);
     }
 };
 

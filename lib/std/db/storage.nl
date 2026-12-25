@@ -134,6 +134,29 @@ pub const Store := struct {
     /// The log's index, piece by piece. A piece keeps its place and is used again after the last user left.
     index_pieces: list.DynamicArray(Slice(*mut u64)) = .{};
     index_locks: IndexLock[INDEX_LOCKS] = .{};
+    /// Counts the locks that were let go, which is what a connection that waits for one sleeps on.
+    released: atomic.Atomic(u32) = .{};
+    /// Connections that wait for a lock, so a release that nobody waits for costs nothing.
+    waiting: atomic.Atomic(u32) = .{};
+};
+
+/// Wakes the connections that wait for a lock, after the guard's holder let one go. They try again, and one that
+/// does not get it waits again.
+const Store.released_note := fn(store: *mut Store) {
+    if store.waiting.load(.acquire) == 0 {
+        return;
+    }
+    store.released.add(1, .release);
+    context.threads.wake(&store.released, u32.maximum);
+};
+
+/// Makes the connection wait until a lock is let go, or `patience` has passed. A release between its last try and
+/// this wait is not seen, which is why `patience` stays short.
+pub const Store.release_wait := fn(store: *mut Store, patience: time.Duration) {
+    store.waiting.add(1, .acquire_release);
+    defer _ = store.waiting.subtract(1, .release);
+    let seen := store.released.load(.acquire);
+    _ = context.threads.wait(&store.released, seen, convert.exact(u64, math.max(patience.nanoseconds(), 0)));
 };
 
 /// The numbers of a database's kind that this module moves.
@@ -787,6 +810,7 @@ const Opened.unlock := fn(opened: *mut Opened, level: Level) {
         store.shared_count -= 1;
     }
     opened.level = level;
+    store.released_note();
 };
 
 @c_export("nya_sqlite_unlock")
@@ -901,6 +925,7 @@ const Opened.index_unlock := fn(opened: *mut Opened, start: u32, end: u32) {
             opened.index_shared &= ~bit;
         }
     }
+    opened.store.released_note();
 };
 
 @c_export("nya_sqlite_index_barrier")

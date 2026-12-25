@@ -24,6 +24,7 @@ pub const id_by_token := sessions.id_by_token;
 pub const end_all := sessions.end_all;
 pub const is_live := sessions.is_live;
 pub const over := sessions.over;
+pub const over_many := sessions.over_many;
 pub const list := sessions.list;
 pub const access_create := sessions.access_create;
 pub const access_check := sessions.access_check;

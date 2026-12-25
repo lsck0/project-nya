@@ -50,7 +50,8 @@ pub const Unique := struct {
 };
 
 /// Rows are found by this field without reading them all. Fields of one `group` make one index, in their order. A key, a
-/// unique field and a reference have one already.
+/// unique field and a reference have one already. A field may carry the tag more than once: one tag for each group it
+/// is in, and one without a `group`, which is an index of the field alone.
 pub const Index := struct {
     group: String = "";
 };
@@ -212,8 +213,14 @@ pub const Table.format := fn(table: *Table, out: *mut io.Writer, options: text.O
     }
 };
 
-/// The description of `M`. A struct that makes no table is a compile error naming the field and the rule.
+/// The description of `M`, made once while compiling. A struct that makes no table is a compile error naming the field
+/// and the rule.
 pub const describe := fn(M: type) -> Table {
+    const DESCRIBED := describe_made(M);
+    return DESCRIBED;
+};
+
+const describe_made := fn(M: type) -> Table {
     if let .some(problem) := problem_find(M) {
         meta.fail_at_value(meta.type_info(M).name, f"`{type_name(M)}` makes no table: {problem.message}");
     }
@@ -268,8 +275,13 @@ pub const describe := fn(M: type) -> Table {
     };
 };
 
-/// The table's name alone, which asks nothing about the fields, so two models may refer to each other.
+/// The table's name alone, which asks nothing about the fields, so two models may refer to each other. Made once.
 pub const table_name := fn(M: type) -> String {
+    const NAME := table_name_made(M);
+    return NAME;
+};
+
+const table_name_made := fn(M: type) -> String {
     let named := meta.tag_find(M, Model).or(.{}).table;
     if named.count > 0 {
         return named;
@@ -299,8 +311,13 @@ pub const type_name_of := fn(M: type) -> String {
     return NAME;
 };
 
-/// A type's name without the scopes before it.
+/// A type's name without the scopes before it. Made once.
 pub const type_name := fn(T: type) -> String {
+    const NAME := type_name_made(T);
+    return NAME;
+};
+
+const type_name_made := fn(T: type) -> String {
     let mut name := text.Buffer.create(meta.arena());
     written(text_value.type_name_write(&mut name, T));
     return name.view();
@@ -525,13 +542,16 @@ const indexes_describe := fn(M: type, table: String, indexes: *mut TableIndex[])
         if let .some(unique) := meta.tag_find(field, Unique) {
             index_add(indexes, table, field.name, unique.group, true);
         }
-        if let .some(index) := meta.tag_find(field, Index) {
-            index_add(indexes, table, field.name, index.group, false);
-        } else {
-            // Without one, deleting the row referred to reads this whole table.
-            if target_of(M, field) != noreturn and meta.tag_find(field, Unique) is .none {
-                index_add(indexes, table, field.name, "", false);
+        let mut is_indexed: b8 = false;
+        for held in field.tags {
+            if let .some(index) := meta.cast(Index, *held) {
+                index_add(indexes, table, field.name, index.group, false);
+                is_indexed = true;
             }
+        }
+        // Without one, deleting the row referred to reads this whole table.
+        if not is_indexed and target_of(M, field) != noreturn and meta.tag_find(field, Unique) is .none {
+            index_add(indexes, table, field.name, "", false);
         }
     }
 };
@@ -645,10 +665,14 @@ const names_problem := fn(M: type, columns: Slice(*String)) -> ?Problem {
                 return .some(.{ span = field.span, message = "one field counts the writes of a row" });
             }
         }
-        for group in (meta.tag_find(field, Unique).or(.{}).group, meta.tag_find(field, Index).or(.{}).group) {
-            if is_name_among(columns, group) {
-                let message := f"the group `{group}` is called like a field, whose own index has that name; call it otherwise";
-                return .some(.{ span = field.span, message });
+        if let .some(message) := group_problem(columns, meta.tag_find(field, Unique).or(.{}).group) {
+            return .some(.{ span = field.span, message });
+        }
+        for held in field.tags {
+            if let .some(index) := meta.cast(Index, *held) {
+                if let .some(message) := group_problem(columns, index.group) {
+                    return .some(.{ span = field.span, message });
+                }
             }
         }
         if let .some(renamed) := meta.tag_find(field, Renamed) {
@@ -679,6 +703,13 @@ const names_problem := fn(M: type, columns: Slice(*String)) -> ?Problem {
 };
 
 const ROW_NAMES: Slice(*String) = .{ "rowid", "oid", "_rowid_" };
+
+const group_problem := fn(columns: Slice(*String), group: String) -> ?String {
+    if not is_name_among(columns, group) {
+        return .none;
+    }
+    return .some(f"the group `{group}` is called like a field, whose own index has that name; call it otherwise");
+};
 
 const is_name_among := fn(names: Slice(*String), name: String) -> b8 {
     for candidate in names {
@@ -831,9 +862,12 @@ limit depth 8
     }
     if meta.kind(F) is .enum {
         let written_name := String.from_sql(stored)!;
-        for value in meta.values(F) {
-            if enum_name(value).or("") == written_name {
-                return .value(*value);
+        // The names and the values stand in the same order, so one pass finds the value, with no scan for each name.
+        let values := meta.values(F);
+        let variants := meta.type_info(F).variants;
+        for index in 0 .. values.count {
+            if variants[index].name == written_name {
+                return .value(values[index]);
             }
         }
         return .error(.mismatch);

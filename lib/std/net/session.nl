@@ -27,6 +27,7 @@ const log := scope "std/log";
 const math := scope "std/math";
 const meta := scope "std/meta";
 const net := scope "std/net";
+const storage := scope "std/memory";
 const time := scope "std/time";
 const wire := scope "std/wire";
 
@@ -86,6 +87,8 @@ const ARRIVALS_MAX: u64 = RELIABLE_MAX + PARTIAL_MAX;
 /// Pieces one peer may have waiting, a little over half a megabyte. A sender has no more of its reliable messages under
 /// way, so the other side always has room for them.
 const CELLS_MAX: u64 = 512;
+/// The cells that are made free in one go, so that a link that never gathers a fragmented message touches none of them.
+const CELLS_CHUNK: u64 = 32;
 /// The reliable pieces one packet notes. Those past it are sent again unless their message is taken in time.
 const CARRIED_MAX: u64 = 4;
 /// Where the unreliable ones stand among the arrivals.
@@ -149,6 +152,11 @@ pub const Rejection := enum u8 {
     /// It holds a true tag and makes no sense.
     malformed;
 };
+
+/// What `Link.receive` tells `context.live` of a rejection, by `Rejection` in its order, and no more often than
+/// `REJECTION_NOTED_EVERY`: the counters say how many, and the text is the last reason.
+const REJECTION_TEXT: String[4] = .{ "short", "replayed", "forged", "malformed" };
+const REJECTION_NOTED_EVERY: time.Duration = time.seconds(1);
 
 pub const Received := union {
     taken;
@@ -321,6 +329,18 @@ const Sent := struct {
     carried: Carrying = .{};
 };
 
+/// What `statistics` held when `Link.live_publish` last told `context.live`, so that only the change is added.
+const Published := struct {
+    bytes_sent: u64 = 0;
+    bytes_received: u64 = 0;
+    packets_sent: u64 = 0;
+    packets_received: u64 = 0;
+    resent: u64 = 0;
+    rejected: u64 = 0;
+    withheld: u64 = 0;
+    abandoned: u64 = 0;
+};
+
 /// A reliable message until the peer has it. Its bytes stand in the link's store, which is a ring, since messages leave
 /// it in the order they entered.
 const Pending := struct {
@@ -450,6 +470,8 @@ pub const Link := struct {
     arriving: u64 = 0;
     cells: Slice(*mut Cell);
     cells_free: u32 = CELL_NONE;
+    /// The first cell that was never made free: those from it on are untouched, and `cell_take` frees more as it needs.
+    cells_next: u32 = 0;
     /// The size of the message there was no memory for, 0 once one as large was handed up.
     refused_bytes: u64 = 0;
 
@@ -457,6 +479,12 @@ pub const Link := struct {
     jitter_ms: f64 = 0.0;
     loss: f64 = 0.0;
     statistics: Statistics = .{};
+    /// What `context.live` was told of `statistics`, which it is told of once for each `update`.
+    published: Published = .{};
+    /// When `context.live` was last told why a packet was rejected.
+    rejection_noted: ?time.Duration = .none;
+    /// Before this no message of the reliable queue is due, and `.none` where one may be, or where nothing is known.
+    pending_due: ?time.Duration = .none;
     rate_started: time.Duration;
     rate_sent: u64 = 0;
     rate_received: u64 = 0;
@@ -476,7 +504,8 @@ requires options.bytes_per_second_max > 0
 {
     let link := &mut (memory.push_uninitialized(Link, 1)!)[0];
     let store := memory.push_uninitialized(u8, options.store_bytes)!;
-    let cells := memory.push_slice(Cell, CELLS_MAX)!;
+    // Not written: a cell is linked in by `cell_take` when it is first needed, and all of it is written when it is used.
+    let cells := memory.push_uninitialized(Cell, CELLS_MAX)!;
     // The last of what can fail, so nothing has to close it again.
     let channel := aead.Channel.create_from_fresh_key(memory, options.name, key, options.side, site)!;
     let allowed_max := convert.round_nearest(f64, options.bytes_per_second_max);
@@ -497,9 +526,6 @@ requires options.bytes_per_second_max > 0
         store,
         cells,
     };
-    for index in 0 .. CELLS_MAX {
-        link.cell_free(convert.exact(u32, index));
-    }
     context.live.capacity_set(link.object, WAITING, RELIABLE_MAX);
     context.live.capacity_set(link.object, WAITING_BYTES, options.store_bytes);
     context.live.capacity_set(link.object, ARRIVING, ARRIVALS_MAX);
@@ -558,7 +584,6 @@ requires bytes.count > 0
             if link.budget <= 0.0 or link.is_reliable_next {
                 link.period.is_held = true;
                 link.statistics.withheld += 1;
-                context.live.add(link.object, WITHHELD);
                 return .value(.{});
             }
             link.has_unreliable_gone = true;
@@ -582,15 +607,23 @@ requires bytes.count > 0
             if link.pending.push(pending) is .error(_) {
                 return .error(.backed_up);
             }
-            for index in 0 .. bytes.count {
-                link.store[(start + index) % link.store.count] = bytes[index];
-            }
+            link.store_write(start, bytes);
             link.store_end += bytes.count;
+            link.pending_due = .none;
             link.reliable_next += 1;
             link.pieces_queued = pieces_end;
             _ = link.pending_go_on(line, link.pending.count - 1, now);
         }
     }
+};
+
+/// Puts `bytes` into the store, a ring, at `position`, which counts every byte ever stored. A run that reaches the end
+/// goes on at the start, so it is two copies at the most.
+const Link.store_write := fn(link: *mut Link, position: u64, bytes: Slice(*u8)) {
+    let start := position % link.store.count;
+    let first := math.min(bytes.count, link.store.count - start);
+    storage.copy(link.store[start .. start + first], bytes[..first]);
+    storage.copy(link.store[0 .. bytes.count - first], bytes[first..]);
 };
 
 const Source := union {
@@ -628,9 +661,11 @@ const Link.piece_append := fn(
     switch source {
         case .given(bytes) { writer.append(bytes[offset .. offset + piece_count]); }
         case .stored(start) {
-            for step in 0 .. piece_count {
-                writer.byte(link.store[(start + offset + step) % link.store.count]);
-            }
+            // As in `store_write`, the piece is one run or two.
+            let place := (start + offset) % link.store.count;
+            let first := math.min(piece_count, link.store.count - place);
+            writer.append(link.store[place .. place + first]);
+            writer.append(link.store[0 .. piece_count - first]);
         }
     }
     assert not writer.is_full;
@@ -697,8 +732,6 @@ const Link.packet_send := fn(
     link.owed_count = 0;
     link.statistics.bytes_sent += writer.count;
     link.statistics.packets_sent += 1;
-    context.live.add(link.object, SENT, writer.count);
-    context.live.add(link.object, PACKETS_SENT);
 };
 
 /// Tells the peer that this side leaves, several times over, since nobody will answer. Then `destroy`.
@@ -726,7 +759,40 @@ pub const Link.update := fn(link: *mut Link, line: *Line, now: time.Duration) ->
         link.packet_send(line, .data, .{}, 0, now);
     }
     link.rate_update(now);
+    link.live_publish();
     return .none;
+};
+
+/// Tells `context.live` what the statistics gathered since the last time: once for each `update`, and not for each
+/// packet, whose counters would each take several atomic operations on lines the other threads share.
+const Link.live_publish := fn(link: *mut Link) {
+    let statistics := &link.statistics;
+    let before := link.published;
+    let current := Published.{
+        bytes_sent = statistics.bytes_sent,
+        bytes_received = statistics.bytes_received,
+        packets_sent = statistics.packets_sent,
+        packets_received = statistics.packets_received,
+        resent = statistics.resent,
+        rejected = statistics.rejected_count(),
+        withheld = statistics.withheld,
+        abandoned = statistics.abandoned,
+    };
+    link.published = current;
+    link.live_add(SENT, current.bytes_sent - before.bytes_sent);
+    link.live_add(RECEIVED, current.bytes_received - before.bytes_received);
+    link.live_add(PACKETS_SENT, current.packets_sent - before.packets_sent);
+    link.live_add(PACKETS_RECEIVED, current.packets_received - before.packets_received);
+    link.live_add(RESENT, current.resent - before.resent);
+    link.live_add(REJECTED, current.rejected - before.rejected);
+    link.live_add(WITHHELD, current.withheld - before.withheld);
+    link.live_add(ABANDONED, current.abandoned - before.abandoned);
+};
+
+const Link.live_add := fn(link: *Link, number: u64, more: u64) {
+    if more > 0 {
+        context.live.add(link.object, number, more);
+    }
 };
 
 /// Says at once what arrived when that is more than the next packet could wait with. After each packet taken.
@@ -754,6 +820,12 @@ const Link.is_stalled := fn(link: *Link, now: time.Duration) -> b8 {
 /// piece go now, the next turn is a reliable one's: unreliable messages go down to a budget of 0, and would alone use
 /// all that a narrow way carries.
 const Link.pending_send := fn(link: *mut Link, line: *Line, now: time.Duration) {
+    if let .some(due) := link.pending_due {
+        if now < due {
+            link.is_reliable_next = false;
+            return;
+        }
+    }
     let mut going: Going = .on;
     for index in 0 .. link.pending.count {
         going = link.pending_go_on(line, index, now);
@@ -762,6 +834,29 @@ const Link.pending_send := fn(link: *mut Link, line: *Line, now: time.Duration) 
         }
     }
     link.is_reliable_next = going == .no_budget and link.has_unreliable_gone;
+    link.pending_due = if going == .on { link.pending_due_find() } else { .none };
+};
+
+/// When the first of the messages is next due, which is when the round that was sent last of one of them ends, or `.none`
+/// when one waits for something else: a piece that the budget held back, or the message ahead of it. Whatever changes
+/// the queue or the waiting time, which is every acknowledgement and every round trip noted, takes this back with
+/// `pending_wake`.
+const Link.pending_due_find := fn(link: *Link) -> ?time.Duration {
+    let mut due: ?time.Duration = .none;
+    for index in 0 .. link.pending.count {
+        let pending := &link.pending[index];
+        if pending.piece_next != pieces_of(pending.count) {
+            return .none;
+        }
+        if pending.arrived_count == pending.piece_next and index > 0 {
+            continue;
+        }
+        let next := pending.sent_last + link.resend_wait(pending.fruitless);
+        if due is .none or next < due.or(next) {
+            due = .some(next);
+        }
+    }
+    return due;
 };
 
 /// Whether the messages behind one may go on too.
@@ -796,7 +891,6 @@ const Link.pending_go_on := fn(link: *mut Link, line: *Line, index: u64, now: ti
             link.period.resent += 1;
         }
         link.statistics.resent += 1;
-        context.live.add(link.object, RESENT);
     }
     while pending.piece_next < pieces limit iterations PIECES_MAX {
         if pending.has(pending.piece_next) {
@@ -840,6 +934,7 @@ const Link.pending_note := fn(link: *mut Link, carried: *Carried, now: time.Dura
         pending.fruitless = 0;
         link.progress_last = now;
     }
+    link.pending_due = .none;
 };
 
 const burst_of := fn(allowed: f64) -> f64 {
@@ -924,10 +1019,22 @@ pub const Link.receive := fn(
     let received := link.packet_read(packet, memory, into, now);
     if let .rejected(why) := received {
         link.statistics.rejected[meta.enum_value(why)] += 1;
-        context.live.add(link.object, REJECTED);
-        context.live.failed(link.object, f"{why}");
+        link.rejection_note(why, now);
     }
     return received;
+};
+
+/// Rejected packets are what a stranger or a bad network sends in bulk, so `context.live`, whose failure note takes the
+/// lock of its registry, hears the last reason once a second, as a constant text. The count of them goes with the
+/// statistics.
+const Link.rejection_note := fn(link: *mut Link, why: Rejection, now: time.Duration) {
+    if let .some(noted) := link.rejection_noted {
+        if now - noted < REJECTION_NOTED_EVERY {
+            return;
+        }
+    }
+    link.rejection_noted = .some(now);
+    context.live.failed(link.object, REJECTION_TEXT[meta.enum_value(why)]);
 };
 
 const Link.packet_read := fn(
@@ -964,8 +1071,6 @@ const Link.packet_read := fn(
     link.received_last = now;
     link.statistics.bytes_received += packet.count;
     link.statistics.packets_received += 1;
-    context.live.add(link.object, RECEIVED, packet.count);
-    context.live.add(link.object, PACKETS_RECEIVED);
     link.acknowledge(acknowledged, acknowledged_bits, now);
     link.pending_retire(peer_wants, now);
 
@@ -1039,9 +1144,11 @@ const Link.piece_take := fn(
     if piece.pieces == 1 and (piece.channel == .unreliable or id == link.wanted) {
         if link.deliver(memory, into, piece.channel, piece.bytes) {
             link.done_mark(piece.channel, id);
-            // Only a hostile peer sends one message both whole and in pieces.
-            if let .some(position) := link.arrival_find(piece.channel, id) {
-                link.arrival_remove(position);
+            // Only a hostile peer sends one message both whole and in pieces, so nothing is looked for while none gathers.
+            if link.arriving > 0 {
+                if let .some(position) := link.arrival_find(piece.channel, id) {
+                    link.arrival_remove(position);
+                }
             }
             link.arrivals_deliver(memory, into);
         }
@@ -1064,9 +1171,7 @@ const Link.piece_take := fn(
     store.next = arrival.first;
     store.index = convert.exact(u16, piece.index);
     store.count = convert.exact(u16, piece.bytes.count);
-    for index in 0 .. piece.bytes.count {
-        store.bytes[index] = piece.bytes[index];
-    }
+    storage.copy(store.bytes[..piece.bytes.count], piece.bytes);
     arrival.first = cell;
     arrival.here[word] = arrival.here[word] | bit;
     arrival.pieces_here += 1;
@@ -1142,7 +1247,6 @@ const Link.partial_place := fn(link: *mut Link) -> u64 {
 
 const Link.partial_abandon := fn(link: *mut Link, position: u64) {
     link.statistics.abandoned += 1;
-    context.live.add(link.object, ABANDONED);
     link.arrival_remove(position);
 };
 
@@ -1169,6 +1273,9 @@ const Link.partial_evict := fn(link: *mut Link, spared: u64) -> b8 {
 /// the reliable message everything waits for, the one furthest ahead that holds any, whose sender
 /// brings it again. Only a peer that has more under way than it may gets that far.
 const Link.cell_take := fn(link: *mut Link, position: u64) -> ?u32 {
+    if link.cells_free == CELL_NONE {
+        link.cells_extend();
+    }
     if link.cells_free == CELL_NONE and not link.partial_evict(position) {
         let wanting := &link.arrivals[position];
         if wanting.channel == .unreliable or wanting.id != link.wanted {
@@ -1192,6 +1299,15 @@ const Link.cell_take := fn(link: *mut Link, position: u64) -> ?u32 {
     let cell := link.cells_free;
     link.cells_free = link.cells[cell].next;
     return .some(cell);
+};
+
+/// Makes the next `CELLS_CHUNK` cells that were never free, free, as far as there are any.
+const Link.cells_extend := fn(link: *mut Link) {
+    let end := math.min(u64.(link.cells_next) + CELLS_CHUNK, CELLS_MAX);
+    for index in u64.(link.cells_next) .. end {
+        link.cell_free(convert.exact(u32, index));
+    }
+    link.cells_next = convert.exact(u32, end);
 };
 
 const Link.cell_free := fn(link: *mut Link, cell: u32) {
@@ -1243,9 +1359,7 @@ const Link.arrival_deliver := fn(link: *mut Link, position: u64, memory: *mut ar
     while cell != CELL_NONE limit iterations PIECES_MAX {
         let store := &link.cells[cell];
         let start := u64.(store.index) * PIECE_BYTES;
-        for index in 0 .. u64.(store.count) {
-            bytes[start + index] = store.bytes[index];
-        }
+        storage.copy(bytes[start .. start + u64.(store.count)], store.bytes[..u64.(store.count)]);
         cell = store.next;
     }
     return link.kept(into.push(.{ channel = arrival.channel, bytes }), arrival.channel, arrival.count);
@@ -1343,6 +1457,8 @@ const Link.sent_judge := fn(link: *mut Link, until: u64) {
 };
 
 const Link.round_trip_note := fn(link: *mut Link, sample: f64) {
+    // The time a message waits for its acknowledgement is made of it.
+    link.pending_due = .none;
     if link.round_trip_ms == 0.0 {
         link.round_trip_ms = math.max(sample, 0.001);
         return;
@@ -1369,4 +1485,5 @@ const Link.pending_retire := fn(link: *mut Link, low: u16, now: time.Duration) {
             link.progress_last = now;
         }
     }
+    link.pending_due = .none;
 };

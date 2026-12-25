@@ -2,9 +2,11 @@
 scope record;
 
 const io := scope "std/io";
+const atomic := scope "std/atomic";
 const error := scope "std/error";
 const math := scope "std/math";
 const meta := scope "std/meta";
+const storage := scope "std/memory";
 const text := scope "std/text";
 const thread := scope "std/thread";
 const time := scope "std/time";
@@ -68,9 +70,7 @@ pub const Record.source_set := fn(kept: *mut Record, source: String) {
 
 const Record.text_add := fn(kept: *mut Record, part: String) {
     let bytes := part.bytes();
-    for index in 0 .. bytes.count {
-        kept.text_bytes[kept.text_count + index] = bytes[index];
-    }
+    storage.copy(kept.text_bytes[kept.text_count .. kept.text_count + bytes.count], bytes);
     kept.text_count += bytes.count;
 };
 
@@ -98,49 +98,90 @@ pub const Record.format := fn(kept: *Record, out: *mut io.Writer, _: text.Option
     out.write(f"{kept.source()} from {kept.site.file}:{kept.site.line}:{kept.site.column} on thread {kept.thread}")!;
 };
 
-@synchronizes
-pub const Log := struct {
-    guard: thread.Lock;
-    slow: time.Duration;
+/// Statements go to the ring of their thread's shard, so threads on other shards never meet and the lock one holds is
+/// that of a copy of one record.
+const SHARDS: u64 = 4;
+
+const Shard := struct {
+    guard: thread.SpinLock = .{};
     records: Record[RECORDS_KEPT] = .{};
-    /// How many there have ever been.
+    /// How many there have ever been in this shard.
     count: u64 = 0;
 };
 
-pub const Log.create := fn(slow: time.Duration) -> Log {
-    return .{ guard = thread.Lock.create("database statements"), slow };
+@synchronizes
+pub const Log := struct {
+    /// The longest a statement may work before it is slow, in nanoseconds. Read by every statement and every progress
+    /// step, so no lock stands before it.
+    slow: atomic.Atomic(s64) = .{};
+    shards: Shard[SHARDS] = .{};
 };
 
-pub const Log.destroy := fn(kept: *mut Log) {
-    kept.guard.destroy();
+/// Makes the log where it stands, which it is too big to be returned. Records are read only below a shard's count, so
+/// none needs to be cleared.
+pub const Log.start := fn(kept: *mut Log, slow: time.Duration) {
+    for index in 0 .. SHARDS {
+        kept.shards[index].guard = .{};
+        kept.shards[index].count = 0;
+    }
+    kept.slow_set(slow);
 };
 
 pub const Log.slow_set := fn(kept: *mut Log, slow: time.Duration) {
-    kept.guard.acquire();
-    defer kept.guard.release();
-    kept.slow = slow;
+    kept.slow.store(slow.nanoseconds(), .release);
 };
 
-pub const Log.slow_limit := fn(kept: *mut Log) -> time.Duration {
-    kept.guard.acquire();
-    defer kept.guard.release();
-    return kept.slow;
+pub const Log.slow_limit := fn(kept: *Log) -> time.Duration {
+    return time.nanoseconds(kept.slow.load(.relaxed));
 };
 
 pub const Log.push := fn(kept: *mut Log, latest: *Record) {
-    kept.guard.acquire();
-    defer kept.guard.release();
-    kept.records[kept.count % RECORDS_KEPT] = *latest;
-    kept.count += 1;
+    let shard := &mut kept.shards[u64.(context.thread.index) % SHARDS];
+    shard.guard.acquire();
+    defer shard.guard.release();
+    shard.records[shard.count % RECORDS_KEPT] = *latest;
+    shard.count += 1;
 };
 
-/// Copies the newest into `out`, the newest first, and gives the part it filled.
+/// Copies the newest into `out`, the newest first by when they began, and gives the part it filled.
 pub const Log.read := fn(kept: *mut Log, out: Slice(*mut Record)) -> Slice(*Record) {
-    kept.guard.acquire();
-    defer kept.guard.release();
-    let count := math.min(math.min(kept.count, RECORDS_KEPT), out.count);
-    for index in 0 .. count {
-        out[index] = kept.records[(kept.count - 1 - index) % RECORDS_KEPT];
+    for index in 0 .. SHARDS {
+        kept.shards[index].guard.acquire();
+    }
+    defer kept.shards_release();
+    let mut taken := u64[SHARDS].{};
+    let count := math.min(out.count, RECORDS_KEPT);
+    for filled in 0 .. count {
+        let .some(newest) := kept.shard_newest(&taken) else {
+            return out[..filled];
+        };
+        let shard := &kept.shards[newest];
+        out[filled] = shard.records[(shard.count - 1 - taken[newest]) % RECORDS_KEPT];
+        taken[newest] += 1;
     }
     return out[..count];
+};
+
+const Log.shards_release := fn(kept: *mut Log) {
+    for index in 0 .. SHARDS {
+        kept.shards[index].guard.release();
+    }
+};
+
+/// The shard whose next record that `taken` leaves is the one that began last, `.none` where none has one left.
+const Log.shard_newest := fn(kept: *Log, taken: *u64[SHARDS]) -> ?u64 {
+    let mut newest: ?u64 = .none;
+    let mut newest_started := time.Duration.{};
+    for index in 0 .. SHARDS {
+        let shard := &kept.shards[index];
+        if (*taken)[index] >= math.min(shard.count, RECORDS_KEPT) {
+            continue;
+        }
+        let started := shard.records[(shard.count - 1 - (*taken)[index]) % RECORDS_KEPT].started;
+        if newest is .none or started > newest_started {
+            newest = .some(index);
+            newest_started = started;
+        }
+    }
+    return newest;
 };

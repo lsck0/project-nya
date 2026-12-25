@@ -109,28 +109,33 @@ pub const sql := fn(source_literal: meta.Literal) -> meta.Code {
             meta.fail_at(written, template.literal_offset(wrong.offset, written), wrong.message)
         }
     };
-    // SQLite gets the edited text, so that is what must be SQL.
-    if let .error(.malformed(wrong)) := queries.syntax.check(
-        text_edited(template.source, 0, template.source.count, answer.edits),
-    ) {
+    // SQLite gets the edited text, so that is what must be SQL. It is also the one constant the literal expands to,
+    // and each hole fills one slot of a fixed array on the stack.
+    let whole := text_edited(template.source, 0, template.source.count, answer.edits);
+    if let .error(.malformed(wrong)) := queries.syntax.check(whole) {
         meta.fail_at(written, 0, f"SQLite would not read this statement written out: {wrong.message}");
     }
 
-    let mut draft := quote { queries.Builder.create(context.temporary) };
-    let mut at: u64 = 0;
-    for index in 0 .. template.holes.count {
+    let Row := row_type(&answer);
+    let is_write := answer.is_write;
+    let count := template.holes.count;
+    let text_hash := queries.hash_of_text(whole);
+    if count == 0 {
+        return quote { query_checked($Row, queries.query_bound($whole, $text_hash, .{}), $is_write) };
+    }
+    let mut binds := meta.Code.empty(.statements);
+    for index in 0 .. count {
         let hole := &template.holes[index];
-        let part := text_edited(template.source, at, template.marks[index], answer.edits);
         let Wanted := answer.wanted[index].type;
         let is_secret := answer.wanted[index].is_secret;
         let value := meta.parse_expression(source_literal, hole.offset + 1, hole.end() - 1);
-        draft = quote { hole_bound($draft, $part, $Wanted, $value, $is_secret) };
-        at = template.marks[index] + 1;
+        binds.append(quote { values[$index] = hole_bound($Wanted, $value, $is_secret); });
     }
-    let last := text_edited(template.source, at, template.source.count, answer.edits);
-    let Row := row_type(&answer);
-    let is_write := answer.is_write;
-    return quote { query_checked($Row, text_written($draft, $last), $is_write) };
+    return quote {
+        let mut values := queries.Parameter[$count].{};
+        $binds;
+        query_checked($Row, queries.query_bound($whole, $text_hash, values[..]), $is_write)
+    };
 };
 
 const checked := fn(template: *queries.Template) -> Result(checker.Answer, parser.Failure) {
@@ -150,8 +155,8 @@ pub const Query.statement := fn(query: *Query($Row)) -> queries.Query {
     return query.held;
 };
 
-const query_checked := fn(Row: type, draft: queries.Builder, $is_write: b8) -> Query(Row) {
-    return .{ held = draft.finish(), is_write };
+const query_checked := fn(Row: type, held: queries.Query, $is_write: b8) -> Query(Row) {
+    return .{ held, is_write };
 };
 
 const row_type := fn(answer: *checker.Answer) -> type {
@@ -200,41 +205,19 @@ const text_edited := fn(source: String, start: u64, end: u64, edits: Slice(*chec
     return out.view();
 };
 
-/// The literal's values stand in `context.temporary`, as those of `std/sql`'s do. When that is full the program has lost
-/// its scratch memory, which no query answers.
-const kept := fn(result: Result(void, arena.OutOfMemory)) {
-    if let .error(.out_of_memory) := result {
-        meta.trap(.out_of_memory, "the values of a query did not fit in `context.temporary`");
-    }
-};
-
-const text_written := fn(draft: queries.Builder, $part: String) -> queries.Builder {
-    let mut next := draft;
-    kept(next.write(part));
-    return next;
-};
-
 /// `value: T` is where the compiler holds the hole to its column's type, so a mismatch stands at the hole.
-const hole_bound := fn(draft: queries.Builder, $part: String, T: type, value: T, $is_secret: b8) -> queries.Builder {
-    let mut next := text_written(draft, part);
+const hole_bound := fn(T: type, value: T, $is_secret: b8) -> queries.Parameter {
     let stored := switch model.value_write(&value) {
         case .value(written) { written }
         case .error(.mismatch) { meta.trap(.unreachable, "an enum's number without a name in a query") }
     };
-    kept(next.bind_parameter(.{ value = stored, is_secret = is_secret or queries.is_secret(T) }));
-    return next;
+    return .{ value = stored, is_secret = is_secret or queries.is_secret(T) };
 };
 
 /// The hole is given `queries.hidden(value)`.
-const hole_bound := fn(
-    draft: queries.Builder,
-    $part: String,
-    T: type,
-    value: queries.Secret($V),
-    $is_secret: b8,
-) -> queries.Builder {
+const hole_bound := fn(T: type, value: queries.Secret($V), $is_secret: b8) -> queries.Parameter {
     _ = is_secret;
-    return hole_bound(draft, part, T, value.value, true);
+    return hole_bound(T, value.value, true);
 };
 
 // The store.

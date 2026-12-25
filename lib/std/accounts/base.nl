@@ -4,6 +4,7 @@ scope base;
 
 const aead := scope "std/crypto/aead";
 const arena := scope "std/arena";
+const atomic := scope "std/atomic";
 const db := scope "std/db";
 const error := scope "std/error";
 const hash := scope "std/crypto/hash";
@@ -14,13 +15,15 @@ const orm := scope "std/orm";
 const passkey := scope "std/accounts/passkey";
 const password := scope "std/accounts/password";
 const proof := scope "std/accounts/internal/proof";
+const queries := scope "std/sql";
 const risk := scope "std/accounts/risk";
 const seal := scope "std/crypto/seal";
 const secrets := scope "std/crypto/secret";
 const throttle := scope "std/accounts/throttle";
+const thread := scope "std/thread";
 const time := scope "std/time";
 
-pub const .{ sql, Store } := scope "std/orm/schema"(.{ models = model.MODELS });
+pub const .{ sql, Store, Query } := scope "std/orm/schema"(.{ models = model.MODELS });
 
 pub const SECRET_BYTES_MIN: u64 = seal.SECRET_BYTES_MIN;
 
@@ -110,6 +113,10 @@ pub const Shared := struct {
     /// Seals what a row has to give back, as an authenticator's secret.
     row_key: *mut aead.Key;
     row_key_previous: ?*mut aead.Key;
+    /// Sessions used again, whose times wait to be written with those of others, `touch_note`.
+    touches: thread.Mutex(Touches);
+    /// The id of the last attempt whose address `sweep` emptied, so that it reads only the attempts after it.
+    addresses_scrubbed: atomic.Atomic(s64) = .{};
 };
 
 pub const Shared.create := fn(options: Options, site: meta.Location = meta.caller()) -> Result(Shared, error.Error)
@@ -134,7 +141,8 @@ requires
     } else {
         .none
     };
-    return Shared.{ options, keeper, throttle = slowed, watch, row_key, row_key_previous };
+    let touches := thread.Mutex.create(Touches, .{}, .{ name = "account touches" }, site)!;
+    return Shared.{ options, keeper, throttle = slowed, watch, row_key, row_key_previous, touches };
 };
 
 #resource.Release
@@ -142,6 +150,7 @@ pub const Shared.destroy := fn(shared: *mut Shared) {
     shared.keeper.destroy();
     shared.throttle.destroy();
     shared.watch.destroy();
+    shared.touches.destroy();
     shared.row_key.destroy();
     if let .some(previous) := shared.row_key_previous {
         previous.destroy();
@@ -176,7 +185,90 @@ pub const Accounts.open := fn(
     connection: db.Connection,
     site: meta.Location = meta.caller(),
 ) -> Result(Accounts, error.Error) {
-    return Accounts.{ shared, connection, store = Store.open(connection, .{}, site)! };
+    spent_set_aside(connection)!;
+    let store := Store.open(connection, .{}, site)!;
+    defer(.error) store.close();
+    spent_carry_over(connection)!;
+    return Accounts.{ shared, connection, store };
+};
+
+// The table of spent tokens kept the digest of a token as hexadecimal text and its key was that text. It has an integer
+// key now, and the digest's own 32 bytes in a column of its own, and SQLite changes no key of a table: `orm` refuses to
+// open such a database. So the old table is set aside before the store's migration makes the new one, and its rows,
+// where they are a digest, are carried over after it. A token spent before the upgrade stays spent.
+
+const raw_sql := queries.sql;
+
+/// Whether the database has the table as the version before this one made it, and whether it has the table set aside
+/// of a start that was cut short.
+const SpentState := struct {
+    is_old: b8;
+    is_set_aside: b8;
+};
+
+const spent_state := fn(connection: db.Connection) -> Result(SpentState, error.Error) {
+    let mark := context.temporary.scope_begin();
+    defer context.temporary.scope_end(mark);
+    let found := connection.query(
+        context.temporary,
+        raw_sql"select exists(select 1 from pragma_table_info('account_spent') where name = 'hash' and lower(type) = 'text'), exists(select 1 from sqlite_schema where type = 'table' and name = 'account_spent_old')",
+    )!;
+    let row := found.row(0);
+    return .value(.{ is_old = flag_of(row[0]), is_set_aside = flag_of(row[1]) });
+};
+
+const flag_of := fn(value: queries.Value) -> b8 {
+    return switch value {
+        case .integer(number) { number != 0 }
+        case _ { false }
+    };
+};
+
+/// Before the store opens: renames the old table, and drops its index, which the new table's would meet by name.
+const spent_set_aside := fn(connection: db.Connection) -> Result(void, error.Error) {
+    if not spent_state(connection)!.is_old {
+        return;
+    }
+    connection.migrate(
+        fn[connection]() {
+            // Planned inside the transaction, where a thread that began at the same time has finished.
+            if not spent_state(connection)!.is_old {
+                return .value(.{});
+            }
+            let steps := context.temporary.push_uninitialized(db.Step, 2)!;
+            steps[0] = .{
+                name = "account_spent: drop the index of the old table",
+                query = raw_sql"drop index if exists account_spent_expires_index",
+            };
+            steps[1] = .{
+                name = "account_spent: set the old table aside",
+                query = raw_sql"alter table account_spent rename to account_spent_old",
+            };
+            return .value(.{ steps });
+        },
+    )!;
+};
+
+/// After the store opened: moves the digests of the old table into the new one, and drops the old one. A text that is
+/// not 64 hexadecimal digits was no digest of a token and is left behind.
+const spent_carry_over := fn(connection: db.Connection) -> Result(void, error.Error) {
+    if not spent_state(connection)!.is_set_aside {
+        return;
+    }
+    connection.migrate(
+        fn[connection]() {
+            if not spent_state(connection)!.is_set_aside {
+                return .value(.{});
+            }
+            let steps := context.temporary.push_uninitialized(db.Step, 2)!;
+            steps[0] = .{
+                name = "account_spent: carry the spent tokens over",
+                query = raw_sql"insert into account_spent (hash, expires) select unhex(hash), expires from account_spent_old where length(hash) = 64 and unhex(hash) is not null on conflict do nothing",
+            };
+            steps[1] = .{ name = "account_spent: drop the old table", query = raw_sql"drop table account_spent_old" };
+            return .value(.{ steps });
+        },
+    )!;
 };
 
 /// The connection stays open.
@@ -201,6 +293,80 @@ pub const key_of := fn(session: proof.SessionId) -> orm.Id(model.Session) {
 pub const has_authenticator := fn(accounts: *Accounts, account: orm.Id(model.Account)) -> Result(b8, error.Error) {
     let on := orm.where(model.Authenticator, .account, .equal, account).where_none(.sealed, false);
     return accounts.store.account_authenticators.count(on)! > 0;
+};
+
+const TOUCHES_MAX: u64 = 256;
+/// Touches wait this long at most for others, so that the sessions used within it are written in one transaction.
+const TOUCHES_WAIT: time.Duration = time.seconds(1);
+
+/// A session that was used again, with the times it is to be given.
+pub const Touch := struct {
+    session: orm.Id(model.Session) = .{};
+    used: time.Instant = .{};
+    expires: time.Instant = .{};
+};
+
+/// Touches that wait for others, and when the last were written.
+const Touches := struct {
+    rows: Touch[TOUCHES_MAX] = .{};
+    count: u64 = 0;
+    written: time.Instant = .{};
+};
+
+/// Notes that a session was used again. A touch that comes a second after the last were written is written at once,
+/// with those that wait; one that comes sooner waits for the next to come after that second, or for `sweep`, or until
+/// 256 wait. So the sessions of a busy second are written in one transaction instead of one each. A touch that is lost
+/// with the process costs its session a slide of its expiry, and nothing else.
+pub const touch_note := fn(accounts: *Accounts, touch: Touch) -> Result(void, error.Error) {
+    let mut batch := Touches.{};
+    accounts.shared.touches.locked(
+        fn[touch, mut batch](held) {
+            if held.count == TOUCHES_MAX {
+                batch = *held;
+                held.count = 0;
+            }
+            held.rows[held.count] = touch;
+            held.count += 1;
+            if batch.count > 0 or touch.used - held.written < TOUCHES_WAIT {
+                return;
+            }
+            batch = *held;
+            held.count = 0;
+            held.written = touch.used;
+        },
+    );
+    touches_write(accounts, &batch)!;
+};
+
+/// Writes the touches that wait. `sweep` does it, so none waits longer than between two sweeps.
+pub const touch_flush := fn(accounts: *Accounts) -> Result(void, error.Error) {
+    let mut batch := Touches.{};
+    accounts.shared.touches.locked(
+        fn[mut batch](held) {
+            batch = *held;
+            held.count = 0;
+        },
+    );
+    touches_write(accounts, &batch)!;
+};
+
+const touches_write := fn(accounts: *Accounts, batch: *Touches) -> Result(void, error.Error) {
+    if batch.count == 0 {
+        return .value(.{});
+    }
+    let touched := batch.rows[0 .. batch.count];
+    accounts.connection.transaction(
+        fn[accounts, touched]() -> Result(void, error.Error) {
+            for each in touched {
+                // Only its times, and only while it is live, so a session ended meanwhile stays ended.
+                _ = accounts.store.execute(
+                    sql"update account_sessions set used = {each.used}, expires = {each.expires}
+                        where id = {each.session} and revoked is null",
+                )!;
+            }
+        },
+    )!;
+    return .value(.{});
 };
 
 /// Whoever does something to an account: a person, or `.none` for the program.
@@ -245,12 +411,12 @@ pub const record := fn(
     log.info("an account changed", .{ action, account = s64.(account), actor = by });
 };
 
-/// Marks a sealed token as used. False for one that was, however many threads ask at once, since the table takes a key
+/// Marks a sealed token as used. False for one that was, however many threads ask at once, since the table takes a digest
 /// one time.
 pub const spend := fn(accounts: *Accounts, sealed: String, expires: time.Instant) -> Result(b8, error.Error) {
-    let key := f"{hash.sha256(sealed.bytes())}";
+    let digest := hash.sha256(sealed.bytes());
     let changed := accounts.store.execute(
-        sql"insert into account_spent (hash, expires) values ({key}, {expires}) on conflict do nothing",
+        sql"insert into account_spent (hash, expires) values ({digest.bytes[..]}, {expires}) on conflict do nothing",
     )!;
     return changed == 1;
 };
@@ -311,36 +477,120 @@ const ATTEMPTS_FAILED_MAX: s64 = 1000000;
 /// Ended sessions stay this long, so that a token stolen from one still trips the wire.
 const SESSIONS_KEPT: time.Duration = time.hours(30 * 24);
 
-/// Deletes what has no more use. Nothing it deletes would still be accepted, so a program that forgets to call it, once
-/// an hour, loses room and no safety.
+/// Rows one statement of `sweep` changes, so that the database's one writer is let go every few milliseconds, and the
+/// ids one scrub of addresses looks at.
+const SWEEP_ROWS: u64 = 5000;
+/// Statements `sweep` runs for one table at most. What is left goes on at the next.
+const SWEEP_ROUNDS: u64 = 1000;
+
+/// Deletes what has no more use, a bounded batch at a time. Nothing it deletes would still be accepted, so a program
+/// that forgets to call it, once an hour, loses room and no safety.
 pub const sweep := fn(accounts: *Accounts) -> Result(Swept, error.Error) {
     let now := context.clock.now();
     let store := &accounts.store;
     let ended := now - SESSIONS_KEPT;
     let old := now - ATTEMPTS_KEPT;
     let shown := now - ADDRESSES_KEPT;
+    touch_flush(accounts)!;
     // Read by itself, so that the statement compares the bare key and reads the old rows alone.
     let counted := store.first(context.temporary, sql"select max(id) as newest from account_attempts")!;
     let newest := if let .some(row) := counted and let .some(id) := row.newest { s64.(id) } else { 0 };
     let failed_until := orm.Id(model.Attempt).(newest - ATTEMPTS_FAILED_MAX);
     let swept := Swept.{
-        sessions = store.execute(sql"delete from account_sessions where expires < {ended} or revoked < {ended}")!,
-        challenges = store.execute(sql"delete from account_challenges where expires < {now}")!,
-        links = store.execute(sql"delete from account_links where expires < {now}")!,
-        spent = store.execute(sql"delete from account_spent where expires < {now}")!,
-        attempts = store.execute(
-            sql"delete from account_attempts where at < {old} or (has_opened = false
-                and id <= {failed_until})",
+        sessions = sweep_batches(
+            store,
+            sql"delete from account_sessions where id in (select id from account_sessions
+                where expires < {ended} or revoked < {ended} limit {SWEEP_ROWS})",
         )!,
-        invites = store.execute(sql"delete from account_invites where expires < {ended}")!,
+        challenges = sweep_batches(
+            store,
+            sql"delete from account_challenges where id in (select id from account_challenges
+                where expires < {now} limit {SWEEP_ROWS})",
+        )!,
+        links = sweep_batches(
+            store,
+            sql"delete from account_links where id in (select id from account_links
+                where expires < {now} limit {SWEEP_ROWS})",
+        )!,
+        spent = sweep_batches(
+            store,
+            sql"delete from account_spent where id in (select id from account_spent
+                where expires < {now} limit {SWEEP_ROWS})",
+        )!,
+        attempts = sweep_batches(
+            store,
+            sql"delete from account_attempts where id in (select id from account_attempts
+                where at < {old} or (has_opened = false and id <= {failed_until}) limit {SWEEP_ROWS})",
+        )!,
+        invites = sweep_batches(
+            store,
+            sql"delete from account_invites where id in (select id from account_invites
+                where expires < {ended} limit {SWEEP_ROWS})",
+        )!,
         records = if let .some(kept) := accounts.shared.options.records_kept {
-            store.execute(sql"delete from account_records where at < {now - kept}")!
+            sweep_batches(
+                store,
+                sql"delete from account_records where id in (select id from account_records
+                    where at < {now - kept} limit {SWEEP_ROWS})",
+            )!
         } else {
             0
         },
-        addresses = store.execute(sql"update account_attempts set address = '' where at < {shown} and address <> ''")!,
+        addresses = addresses_scrub(accounts, shown)!,
     };
     accounts.shared.watch.sweep(now);
     log.debug("the accounts were swept", .{ swept });
     return swept;
+};
+
+/// Runs a statement that changes at most `SWEEP_ROWS` rows until one changes fewer, and says how many it changed in all.
+/// Each statement is a transaction of its own, so a login that waits for the writer gets its turn between two.
+const sweep_batches := fn(store: *Store, query: Query(void)) -> Result(u64, error.Error) {
+    let mut swept: u64 = 0;
+    for _ in 0 .. SWEEP_ROUNDS {
+        let rows := store.execute(query)!;
+        swept += rows;
+        if rows < SWEEP_ROWS {
+            return swept;
+        }
+        thread.yield();
+    }
+    return swept;
+};
+
+/// Empties the addresses of attempts a week old. Ids grow with time, so every attempt up to the newest one that is a
+/// week old is due, and what an earlier sweep emptied is skipped by remembering its last id: a sweep reads the attempts
+/// that grew old since the one before, not all that are left until the 90 days. A restart goes over them once more.
+const addresses_scrub := fn(accounts: *Accounts, shown: time.Instant) -> Result(u64, error.Error) {
+    let store := &accounts.store;
+    let due := store.first(
+        context.temporary,
+        sql"select id from account_attempts where at < {shown} order by at desc limit 1",
+    )!;
+    let .some(newest) := due else {
+        return 0;
+    };
+    let last := s64.(newest.id);
+    let scrubbed := &accounts.shared.addresses_scrubbed;
+    let mut cursor := scrubbed.load(.relaxed);
+    if cursor == 0 {
+        let first := store.first(context.temporary, sql"select min(id) as oldest from account_attempts")!;
+        cursor = if let .some(row) := first and let .some(id) := row.oldest { s64.(id) - 1 } else { 0 };
+    }
+    let mut changed: u64 = 0;
+    for _ in 0 .. SWEEP_ROUNDS {
+        if cursor >= last {
+            break;
+        }
+        let window_end := if last - cursor > s64.(SWEEP_ROWS) { cursor + s64.(SWEEP_ROWS) } else { last };
+        let from := orm.Id(model.Attempt).(cursor);
+        let to := orm.Id(model.Attempt).(window_end);
+        changed += store.execute(
+            sql"update account_attempts set address = '' where id > {from} and id <= {to} and address <> ''",
+        )!;
+        cursor = window_end;
+        thread.yield();
+    }
+    scrubbed.store(cursor, .relaxed);
+    return changed;
 };

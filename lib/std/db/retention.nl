@@ -13,7 +13,8 @@ pub const CHUNKS_MAX: u64 = 1000;
 
 pub const Retention := struct {
     table: queries.Name;
-    /// A column that holds a `time.Instant`.
+    /// A column that holds a `time.Instant`, and that an index starts with: `prune` refuses a table it would read from
+    /// its start for each chunk.
     age: queries.Name;
     /// Longer than zero.
     keep: time.Duration;
@@ -27,6 +28,27 @@ pub const Pruned := struct {
     rows: u64;
     /// False when `CHUNKS_MAX` deletes were not enough.
     is_complete: b8;
+};
+
+/// Whether SQLite would read the retention's table from its start for each chunk, which is what a delete finds the
+/// oldest rows by when no index holds their age: a table of millions of rows is then read as many times as there are
+/// chunks, each while it holds the one writer.
+const is_table_scanned := fn(
+    connection: connections.Connection,
+    retention: Retention,
+    query: queries.Query,
+) -> Result(b8, failure.Error) {
+    let mark := context.temporary.scope_begin();
+    defer context.temporary.scope_end(mark);
+    let steps := connection.plan(context.temporary, query)!;
+    let scan := f"SCAN {retention.table.view()}";
+    for step in steps {
+        // A scan that names an index walks that index from one end, as `age < ?` does, and is not what is looked for.
+        if step.detail == scan {
+            return .value(true);
+        }
+    }
+    return .value(false);
 };
 
 /// Deletes them a chunk at a time, so that other writers get their turn between two deletes.
@@ -55,6 +77,15 @@ pub const prune := fn(connection: connections.Connection, retention: Retention) 
     builder.bind(retention.chunk_rows)!;
     builder.write(")")!;
     let query := builder.finish();
+    if is_table_scanned(connection, retention, query)! {
+        log.warn(
+            "a retention would read its whole table for each chunk: index the age column",
+            .{ table = retention.table.view(), age = retention.age.view() },
+        );
+        return .error(
+            failure.create(sqlite.SQLITE_MISUSE, "a retention needs an index on the column that holds the age"),
+        );
+    }
 
     let mut pruned: Pruned = .{ rows = 0, is_complete = false };
     for _ in 0 .. CHUNKS_MAX {

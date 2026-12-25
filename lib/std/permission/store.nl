@@ -18,6 +18,7 @@ scope store(
     rules: scope,
 ) requires rules.SubjectType: Parseable and rules.ResourceType: Parseable;
 
+const arena := scope "std/arena";
 const convert := scope "std/convert";
 const db := scope "std/db";
 const error := scope "std/error";
@@ -31,6 +32,9 @@ const Resource := rules.ResourceType;
 
 /// Rows read at once.
 const PAGE: u64 = 1024;
+
+/// What one page of rows may hold, which is address space until it is written.
+const PAGE_BYTES_MAX: u64 = 1 << 26;
 
 // In each model `table_name` is the table the row belongs to and stands in the key too.
 
@@ -144,11 +148,16 @@ pub const Kept.load := fn(kept: *mut Kept, table: *mut rules.Table) -> Result(vo
                     row_load(table, .owner(subject_read(owner.subject)!), name)!;
                 }
                 row_load(table, .version(version_read(connection, name)!), name)!;
+                table.load_done();
             },
         )!;
 };
 
 pub const Kept.write := fn(kept: *mut Kept, entry: *rules.Entry) -> Result(void, error.Error) {
+    // The connection and the texts of the rows are scratch once the change is stored; the connection is closed before
+    // they go. A failure keeps them, for its message may stand in them.
+    let mark := context.temporary.scope_begin();
+    defer(.success) context.temporary.scope_end(mark);
     let connection := kept.database.connect(context.temporary)!;
     defer connection.close();
     let name := kept.name;
@@ -165,6 +174,8 @@ pub const Kept.write := fn(kept: *mut Kept, entry: *rules.Entry) -> Result(void,
 };
 
 pub const Kept.version := fn(kept: *mut Kept) -> Result(?u64, error.Error) {
+    let mark := context.temporary.scope_begin();
+    defer(.success) context.temporary.scope_end(mark);
     let connection := kept.database.connect(context.temporary)!;
     defer connection.close();
     return .value(.some(version_read(connection, kept.name)!));
@@ -274,6 +285,11 @@ const prefix := fn(part: String) -> String {
     return f"{part.count}:{part}:";
 };
 
+/// The first string after every key that begins with `prefix(part)`: its last byte, `:`, is followed by `;`.
+const prefix_end := fn(part: String) -> String {
+    return f"{part.count}:{part};";
+};
+
 const role_key := fn(name: String, id: rules.RoleId) -> String {
     return f"{prefix(name)}{id}";
 };
@@ -365,7 +381,13 @@ const slice_of := fn(row: *$T) -> Slice(*T) {
 
 // Reading.
 
-/// Page after page in the order of the keys, since the model answers no more than `orm.ROWS_MAX` rows at once.
+/// Page after page in the order of the keys, since the model answers no more than `orm.ROWS_MAX` rows at once. Every key
+/// of a table begins with its `prefix`, so the keys of one table are those from there up to `prefix_end`: a page is a
+/// range of the primary key's index, which other tables kept in the same file do not stand in.
+///
+/// The text of a page, its rows and what they hold, is read into an arena of its own that the next page resets, so a
+/// load costs the room of one page and not that of the whole table. It is not `context.temporary`, in which the
+/// connection keeps its own state. The key to go on from is copied out of the page first.
 const rows_load := fn(
     M: type,
     connection: db.Connection,
@@ -373,17 +395,21 @@ const rows_load := fn(
     table: *mut rules.Table,
 ) -> Result(void, error.Error) {
     let source := orm.Table.bind(M, connection);
-    let mut last := "";
+    let end := prefix_end(name);
+    let mut page_memory := arena.Arena.create(.{ name = "permission page", capacity_bytes = PAGE_BYTES_MAX })!;
+    defer page_memory.destroy();
+    let mut last := prefix(name);
     loop limit none {
-        let filter := orm.where(M, .table_name, .equal, name).where(.key, .greater, last).order_by(.key).take(PAGE);
-        let rows := source.select(context.temporary, filter)!;
+        page_memory.reset();
+        let filter := orm.where(M, .key, .greater, last).where(.key, .less, end).order_by(.key).take(PAGE);
+        let rows := source.select(&mut page_memory, filter)!;
         for row in rows {
             row_load(table, row.read()!, row.key)!;
-            last = row.key;
         }
         if rows.count < PAGE {
             break;
         }
+        last = rows[rows.count - 1].key.copy(context.temporary)!;
     }
 };
 

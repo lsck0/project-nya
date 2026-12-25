@@ -244,8 +244,15 @@ const Found := struct {
 };
 
 /// The table as it stands, `.none` where there is none. The pragmas are SQLite's own account of it, all its columns.
-const found_read := fn(connection: db.Connection, memory: *mut arena.Arena, table: String) -> Result(?Found, db.Error) {
+/// `wanted` is the model's table, which says whether the rows are looked at: only a column to add that no row could have a
+/// value for needs to know if there are any.
+const found_read := fn(
+    connection: db.Connection,
+    memory: *mut arena.Arena,
+    wanted: *model.Table,
+) -> Result(?Found, db.Error) {
     const sql := queries.sql;
+    let table := wanted.name;
     let made := connection.query(
         memory,
         sql"select sql from sqlite_schema where type = 'table' and name = {table} collate nocase",
@@ -284,7 +291,10 @@ const found_read := fn(connection: db.Connection, memory: *mut arena.Arena, tabl
     }
 
     let kept := connection.query(memory, sql"select strict from pragma_table_list({table}) where schema = 'main'")!;
-    let any_row := row_any(connection, memory, table)!;
+    let mut any_row: b8 = false;
+    if rows_are_asked(wanted, columns.items) {
+        any_row = row_any(connection, memory, table)!;
+    }
     return .value(
         .some(
             .{
@@ -330,6 +340,27 @@ const indexes_read := fn(
         indexes.push(.{ name, columns = columns.items, is_unique = number_of(made.row(index)[1]) != 0, is_plain })!;
     }
     return .value(indexes.items);
+};
+
+/// Whether a column of the model is missing in the table that no existing row could have a value for, which is the one
+/// refusal whose wording depends on there being rows.
+const rows_are_asked := fn(wanted: *model.Table, columns: Slice(*FoundColumn)) -> b8 {
+    for column in wanted.columns {
+        if column.is_nullable or has_value(column) {
+            continue;
+        }
+        let mut is_found: b8 = false;
+        for held in columns {
+            if text.equal_ignore_ascii_case(held.name, column.name) {
+                is_found = true;
+                break;
+            }
+        }
+        if not is_found {
+            return true;
+        }
+    }
+    return false;
 };
 
 const row_any := fn(connection: db.Connection, memory: *mut arena.Arena, table: String) -> Result(b8, db.Error) {
@@ -460,7 +491,7 @@ pub const plan := fn(
         notes = list.DynamicArray(Change).create(memory),
     };
     for table in tables {
-        if let .some(found) := found_read(connection, memory, table.name)! {
+        if let .some(found) := found_read(connection, memory, table)! {
             planner.table_compare(table, &found)!;
         } else {
             planner.table_create(table)!;
@@ -1137,10 +1168,18 @@ const Planner.column_add := fn(
     )!;
 };
 
-/// Whether the program agrees to lose this column or index.
+/// Whether the program agrees to lose this column or index, `"table.name"` in `drops`. The parts are compared where they
+/// stand, so nothing is formatted to ask.
 const Planner.is_dropped := fn(planner: *Planner, table: *model.Table, name: String) -> b8 {
+    let dot := table.name.count;
+    let total := dot + 1 + name.count;
     for drop in planner.drops {
-        if text.equal_ignore_ascii_case(*drop, f"{table.name}.{name}") {
+        if drop.count != total {
+            continue;
+        }
+        let key := *drop;
+        let is_table := text.equal_ignore_ascii_case(key[0 .. dot], table.name);
+        if is_table and key[dot .. dot + 1] == "." and text.equal_ignore_ascii_case(key[dot + 1 .. total], name) {
             return true;
         }
     }

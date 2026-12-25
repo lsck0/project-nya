@@ -11,6 +11,8 @@
 //!
 //! To change the secret, move it to `previous`: new tokens take `current`, and those already out still verify until
 //! they expire or `previous` goes.
+//!
+//! `token.Signer` does the same with the headers made once, for a program that signs or verifies on every request.
 scope token;
 
 const arena := scope "std/arena";
@@ -86,6 +88,66 @@ pub const sign := fn(
     claims: Claims,
     memory: *mut arena.Arena,
 ) -> Result(Token, SignError) {
+    return sign_with(seal_secrets, .none, claims, memory);
+};
+
+/// The two headers that tokens are written under, one for each secret, made once. `sign`, `verify` and `caller` make
+/// them at every call, a hash of the secret and an encoding each; a program that calls them for each request makes a
+/// `Signer` once and calls its own.
+pub const Signer := struct {
+    seal_secrets: *seal.Secrets;
+    heads: Heads;
+};
+
+const Heads := struct {
+    current: String;
+    /// `.none` where there is no previous secret.
+    previous: ?String;
+};
+
+/// The headers are written to `memory`, which must outlive the signer.
+pub const Signer.create := fn(
+    seal_secrets: *seal.Secrets,
+    memory: *mut arena.Arena,
+) -> Result(Signer, arena.OutOfMemory) {
+    let current := header_of(seal_secrets.current(), memory)!;
+    let previous: ?String = if let .some(older) := seal_secrets.previous() {
+        .some(header_of(older, memory)!)
+    } else {
+        .none
+    };
+    return Signer.{ seal_secrets, heads = .{ current, previous } };
+};
+
+pub const Signer.sign := fn(signer: *Signer, claims: Claims, memory: *mut arena.Arena) -> Result(Token, SignError) {
+    return sign_with(signer.seal_secrets, .some(&signer.heads), claims, memory);
+};
+
+pub const Signer.verify := fn(
+    signer: *Signer,
+    token: secrets.Sensitive,
+    now: time.Instant,
+    memory: *mut arena.Arena,
+) -> Result(Claims, VerifyError) {
+    return verify_with(signer.seal_secrets, .some(&signer.heads), token, now, memory);
+};
+
+pub const Signer.caller := fn(
+    signer: *Signer,
+    token: secrets.Sensitive,
+    now: time.Instant,
+    memory: *mut arena.Arena,
+) -> Result(proof.Caller, VerifyError) {
+    return caller_with(signer.seal_secrets, .some(&signer.heads), token, now, memory);
+};
+
+/// `heads` is `.none` where the header is made for the call.
+const sign_with := fn(
+    seal_secrets: *seal.Secrets,
+    heads: ?*Heads,
+    claims: Claims,
+    memory: *mut arena.Arena,
+) -> Result(Token, SignError) {
     if not subject_is_valid(claims.subject) {
         return .error(.subject_malformed);
     }
@@ -97,7 +159,7 @@ pub const sign := fn(
     let scratch := arena.scratch(memory);
     let mark := scratch.scope_begin();
     defer scratch.scope_end(mark);
-    let head := header_of(seal_secrets.current(), scratch)!;
+    let head := if let .some(made) := heads { made.current } else { header_of(seal_secrets.current(), scratch)! };
     // Nothing is escaped, since a subject cannot hold what JSON escapes.
     let written := arena.print(
         scratch,
@@ -121,6 +183,17 @@ pub const verify := fn(
     now: time.Instant,
     memory: *mut arena.Arena,
 ) -> Result(Claims, VerifyError) {
+    return verify_with(seal_secrets, .none, token, now, memory);
+};
+
+/// `heads` is `.none` where the headers are made for the call.
+const verify_with := fn(
+    seal_secrets: *seal.Secrets,
+    heads: ?*Heads,
+    token: secrets.Sensitive,
+    now: time.Instant,
+    memory: *mut arena.Arena,
+) -> Result(Claims, VerifyError) {
     if token.bytes.count == 0 or token.bytes.count > BYTES_MAX {
         return .error(.malformed);
     }
@@ -129,7 +202,7 @@ pub const verify := fn(
     defer scratch.scope_end(mark);
 
     let (head, payload, signature) := parts_of(token.bytes).or_error(.malformed)!;
-    let chosen := (secret_named(seal_secrets, head, scratch)!).or_error(.refused)!;
+    let chosen := (secret_named(seal_secrets, heads, head, scratch)!).or_error(.refused)!;
     let received := decoded(signature, scratch)!;
     let mut code := hash.hmac_sha256(chosen, token.bytes[0 .. head.count + 1 + payload.count]);
     defer secrets.wipe(code.bytes[..]);
@@ -164,7 +237,17 @@ pub const caller := fn(
     now: time.Instant,
     memory: *mut arena.Arena,
 ) -> Result(proof.Caller, VerifyError) {
-    let claims := verify(seal_secrets, token, now, memory)!;
+    return caller_with(seal_secrets, .none, token, now, memory);
+};
+
+const caller_with := fn(
+    seal_secrets: *seal.Secrets,
+    heads: ?*Heads,
+    token: secrets.Sensitive,
+    now: time.Instant,
+    memory: *mut arena.Arena,
+) -> Result(proof.Caller, VerifyError) {
+    let claims := verify_with(seal_secrets, heads, token, now, memory)!;
     return proof.caller_of(
         .{
             subject = claims.subject,
@@ -190,14 +273,24 @@ const parts_of := fn(token: Slice(*u8)) -> ?(Slice(*u8), Slice(*u8), Slice(*u8))
 
 const secret_named := fn(
     seal_secrets: *seal.Secrets,
+    heads: ?*Heads,
     head: Slice(*u8),
     memory: *mut arena.Arena,
 ) -> Result(?secrets.Sensitive, arena.OutOfMemory) {
-    if secrets.equal(head, header_of(seal_secrets.current(), memory)!) {
+    let current_head := if let .some(made) := heads { made.current } else { header_of(
+        seal_secrets.current(),
+        memory,
+    )! };
+    if secrets.equal(head, current_head) {
         return .value(.some(seal_secrets.current()));
     }
     if let .some(previous) := seal_secrets.previous() {
-        if secrets.equal(head, header_of(previous, memory)!) {
+        let previous_head := if let .some(made) := heads {
+            made.previous.or(current_head)
+        } else {
+            header_of(previous, memory)!
+        };
+        if secrets.equal(head, previous_head) {
             return .value(.some(previous));
         }
     }

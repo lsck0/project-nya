@@ -39,7 +39,6 @@ const CHECKPOINT_PAGES: u64 = 1000;
 /// What a log is cut to once it is started over, so one long reader does not cost its size for ever.
 const LOG_BYTES_KEPT: u64 = 67108864;
 
-const BUSY_SLEEP_FIRST: time.Duration = time.microseconds(20);
 const BUSY_SLEEP_MAX: time.Duration = time.milliseconds(1);
 
 /// Steps of SQLite's machine between two looks at how long a statement runs, about a tenth of a millisecond.
@@ -558,9 +557,9 @@ const State.query_show := fn(state: *mut State, doing: u64) {
     context.live.state_set(work.object, doing);
 };
 
-/// Another connection holds the lock: waits 20 microseconds, doubling to a millisecond, until `busy_timeout` is spent.
-/// SQLite's own handler begins at a millisecond and goes to a hundred, for a lock held a fifth of one. Whoever stops the
-/// statement ends the wait too, which SQLite alone would not.
+/// Another connection holds the lock: waits until a lock of the database is let go, a millisecond at most, and again, until
+/// `busy_timeout` is spent. SQLite's own handler begins at a millisecond and goes to a hundred, for a lock held a fifth of one.
+/// Whoever stops the statement ends the wait too, which SQLite alone would not.
 @c_export("nya_sqlite_busy")
 const busy_wait := fn(data: ?*mut u8, attempts: c_int) -> c_int {
     let state := state_of(data);
@@ -581,10 +580,10 @@ const busy_wait := fn(data: ?*mut u8, attempts: c_int) -> c_int {
     if spent >= state.busy_timeout {
         return 0;
     }
-    let doublings := math.min(convert.exact(s64, attempts), 6);
-    let pause := math.min(BUSY_SLEEP_FIRST * (1 << doublings), BUSY_SLEEP_MAX);
+    // Until the holder lets go, which wakes it, and for a millisecond at most: a release that came before it began to
+    // wait is not seen.
     @trace("db.lock.wait") {
-        context.clock.sleep(math.min(pause, state.busy_timeout - spent));
+        state.database.store.release_wait(math.min(BUSY_SLEEP_MAX, state.busy_timeout - spent));
     }
     state.wait_slept = state.wait_slept + (context.clock.elapsed() - now);
     return 1;
@@ -791,11 +790,13 @@ const invalid := fn(message: String) -> failure.Error {
 const State.prepare := fn(
     state: *mut State,
     source: String,
+    key: u64,
 ) -> Result((*mut sqlite.sqlite3_stmt, ?u64), failure.Error) {
     if let .some(problem) := state.refusal() {
         return .error(problem);
     }
-    let key := hash.fnv1a(source.bytes());
+    // `key` is the hash of `source` that `std/sql` gives, which a literal made while compiling: the text is read only to
+    // tell two statements of one hash apart. It stays on this connection, so no value of it is promised to anyone.
     state.uses += 1;
     for index in 0 .. state.prepared.count {
         let kept := &mut state.prepared[index];
@@ -932,7 +933,7 @@ pub const Connection.statement := fn(
     let source := query.source();
     // Reading the schema takes a lock too.
     state.work_begin(.{ source, site, started = context.clock.elapsed() });
-    let prepared := state.prepare(source);
+    let prepared := state.prepare(source, query.text_hash());
     let mut work := state.work_end();
     let .value((handle, place)) := prepared else {
         let .error(problem) := prepared else { unreachable("it was no value") };
@@ -1154,7 +1155,6 @@ const State.record_end := fn(
         state.cache_measure();
     }
 
-    let from := f"{kept.site.file}:{kept.site.line}";
     if let .some(found) := problem {
         state.statistics.failed += 1;
         log.count("db.statements_failed", 1);
@@ -1165,7 +1165,7 @@ const State.record_end := fn(
             "a statement failed",
             .{
                 sql = kept.source(),
-                from,
+                from = f"{kept.site.file}:{kept.site.line}",
                 reason = found.reason(),
                 code = kept.code,
                 duration = kept.duration,
@@ -1181,7 +1181,7 @@ const State.record_end := fn(
             "a statement was slow",
             .{
                 sql = kept.source(),
-                from,
+                from = f"{kept.site.file}:{kept.site.line}",
                 plan = if is_statement { state.plan_describe(source) } else { "" },
                 worked = kept.worked,
                 waited = kept.waited,
@@ -1396,7 +1396,7 @@ pub const State.command := fn(
 };
 
 const State.command_run := fn(state: *mut State, source: String) -> Result(void, failure.Error) {
-    let (handle, place) := state.prepare(source)!;
+    let (handle, place) := state.prepare(source, hash.wyhash(source.bytes()))!;
     let answer := sqlite.sqlite3_step(handle);
     let failed := if answer == sqlite.SQLITE_DONE or answer == sqlite.SQLITE_ROW { .none } else {
         .some(state.problem_of(answer, false))
@@ -1811,6 +1811,62 @@ pub const State.checkpoint := fn(state: *mut State, mode: c_int, site: meta.Loca
     let mut work := state.work_end();
     work.hide();
     return answer;
+};
+
+// Reading a cell in pieces.
+
+/// One cell that holds bytes, open for reading in pieces, so that a value too big to hold twice is hashed and copied as
+/// it comes. It keeps the connection's read transaction until `close`, so it is closed before anything else is run.
+pub const CellReader := struct {
+    state: *mut State;
+    handle: *mut sqlite.sqlite3_blob;
+    /// The cell's bytes.
+    size: u64;
+};
+
+/// The cell of `column` in the row `row` of `table`, which is its rowid.
+pub const Connection.cell_open := fn(
+    connection: Connection,
+    table: queries.Name,
+    column: queries.Name,
+    row: s64,
+    site: meta.Location = meta.caller(),
+) -> Result(CellReader, failure.Error) {
+    let state := connection.state;
+    if let .some(problem) := state.refusal() {
+        return .error(problem);
+    }
+    let table_text := text.c_string(context.temporary, table.view())!;
+    let column_text := text.c_string(context.temporary, column.view())!;
+    let mut opened: ?*mut sqlite.sqlite3_blob = .none;
+    state.work_begin(.{ source = "blob open", site, started = context.clock.elapsed() });
+    let answer := sqlite.sqlite3_blob_open(state.handle, "main", table_text, column_text, row, 0, &mut opened);
+    let mut work := state.work_end();
+    work.hide();
+    state.check(answer)!;
+    let .some(handle) := opened else {
+        return .error(invalid("SQLite opened no cell"));
+    };
+    state.open_count += 1;
+    context.live.set(state.object, CONNECTION_OPEN, state.open_count);
+    return CellReader.{ state, handle, size = convert.exact(u64, sqlite.sqlite3_blob_bytes(handle)) };
+};
+
+/// Fills `into` with the bytes from `at` on.
+pub const CellReader.read := fn(reader: *CellReader, into: Slice(*mut u8), at: u64) -> Result(void, failure.Error) {
+    let .some(count) := convert.checked(c_int, into.count) else {
+        return .error(invalid("a piece of a cell is longer than SQLite reads"));
+    };
+    let .some(offset) := convert.checked(c_int, at) else {
+        return .error(invalid("a cell is longer than SQLite reads"));
+    };
+    reader.state.check(sqlite.sqlite3_blob_read(reader.handle, into.start, count, offset))!;
+};
+
+pub const CellReader.close := fn(reader: *CellReader) {
+    _ = sqlite.sqlite3_blob_close(reader.handle);
+    reader.state.open_count -= 1;
+    context.live.set(reader.state.object, CONNECTION_OPEN, reader.state.open_count);
 };
 
 // Looking.

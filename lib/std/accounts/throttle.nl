@@ -25,6 +25,8 @@ const thread := scope "std/thread";
 const time := scope "std/time";
 
 const KEY_BYTES: u64 = 16;
+/// Entries of one set, which is what one `admit` looks at: 320 bytes.
+const WAYS: u64 = 8;
 const SPACES_COUNT: u64 = meta.values(Space).count;
 
 /// What is being attempted. A name is counted within one space, so no login under an odd username can use up another
@@ -46,9 +48,10 @@ pub const Options := struct {
     longest_wait: time.Duration = time.minutes(5);
     /// A name without an attempt for this long starts over.
     forget_after: time.Duration = time.hours(1);
-    /// Names counted at one time in each space. A newcomer to a full one takes the place of the name with the fewest
-    /// attempts. Whoever fills it with names tried again and again can so wash out one that comes in between: no wait
-    /// is the last word against guessing, `risk.work_bits` and the slots of `password.Keeper` are.
+    /// Names counted at one time in each space, rounded up to whole sets of `WAYS`. A name has one set, by its key, and a
+    /// newcomer to a full one takes the place of the name with the fewest attempts in it. Whoever fills it with names
+    /// tried again and again can so wash out one that comes in between: no wait is the last word against guessing,
+    /// `risk.work_bits` and the slots of `password.Keeper` are.
     names: u64 = 1024;
 };
 
@@ -82,7 +85,9 @@ const THROTTLE: live.Kind = .{
 pub const Throttle := struct {
     options: Options;
     key: *mut secrets.Secret(32);
-    /// `options.names` for each space, one after another, so none fills another's.
+    /// Sets of `WAYS` entries in each space, the names of `options` rounded up to them.
+    sets: u64;
+    /// The sets of each space, one after another, so none fills another's.
     entries: thread.Mutex(Slice(*mut Entry));
     object: live.Object;
 };
@@ -97,12 +102,13 @@ requires options.names > 0 and options.first_wait > time.seconds(0) and options.
     let key := context.allocator.push(secrets.Secret(32), site)!;
     key.draw("throttle key", site)!;
     defer(.error) key.destroy();
-    let places := options.names * SPACES_COUNT;
+    let sets := (options.names + WAYS - 1) / WAYS;
+    let places := sets * WAYS * SPACES_COUNT;
     let held := context.allocator.push_slice(Entry, places, site)!;
     let entries := thread.Mutex.create(Slice(*mut Entry), held, .{ name = "throttle" }, site)!;
     let object := context.live.open(&THROTTLE, "throttle", site);
     context.live.capacity_set(object, NAMES, places);
-    return Throttle.{ options, key, entries, object };
+    return Throttle.{ options, key, sets, entries, object };
 };
 
 #resource.Release
@@ -146,7 +152,8 @@ pub const Throttle.cleared := fn(throttle: *Throttle, space: Space, name: String
     let key := throttle.key_of(space, name);
     throttle.entries.locked(
         fn[throttle, space, key](entries) {
-            for entry in throttle.of_space(*entries, space) {
+            let set := throttle.set_of(throttle.of_space(*entries, space), &key);
+            for entry in set {
                 if entry.attempts > 0 and entry.key == key {
                     *entry = .{};
                     context.live.subtract(throttle.object, NAMES);
@@ -158,19 +165,33 @@ pub const Throttle.cleared := fn(throttle: *Throttle, space: Space, name: String
 };
 
 const Throttle.of_space := fn(throttle: *Throttle, entries: Slice(*mut Entry), space: Space) -> Slice(*mut Entry) {
-    let start := u64.(meta.enum_value(space)) * throttle.options.names;
-    return entries[start .. start + throttle.options.names];
+    let places := throttle.sets * WAYS;
+    let start := u64.(meta.enum_value(space)) * places;
+    return entries[start .. start + places];
 };
 
-/// The name's entry, a free one, or that of the name with the fewest attempts, the oldest among equals.
+/// The few places a name's key may take.
+const Throttle.set_of := fn(throttle: *Throttle, entries: Slice(*mut Entry), key: *u8[KEY_BYTES]) -> Slice(*mut Entry) {
+    let bytes := *key;
+    let mut word: u64 = 0;
+    for byte in bytes[0 .. 8] {
+        word = (word << 8) | *byte;
+    }
+    let start := (word % throttle.sets) * WAYS;
+    return entries[start .. start + WAYS];
+};
+
+/// The name's entry, a free one, or that of the name with the fewest attempts in its set, the oldest among equals.
+/// Entries of the set that were not used for `forget_after` start over, and no others are looked at.
 const Throttle.entry_of := fn(
     throttle: *Throttle,
     entries: Slice(*mut Entry),
     key: *u8[KEY_BYTES],
     now: time.Duration,
 ) -> *mut Entry {
-    let mut chosen := &mut entries[0];
-    for entry in entries {
+    let set := throttle.set_of(entries, key);
+    let mut chosen := &mut set[0];
+    for entry in set {
         if entry.attempts > 0 and now - entry.last > throttle.options.forget_after {
             *entry = .{};
             context.live.subtract(throttle.object, NAMES);

@@ -137,8 +137,8 @@ pub const Counts := struct {
 pub const History := struct {
     address: Counts = .{};
     account: Counts = .{};
-    /// Logins the account has had. With none nothing can be new.
-    logins: u64 = 0;
+    /// Whether the account has had a login. Without one nothing can be new.
+    has_logged_in: b8 = false;
     is_device_known: b8 = false;
     is_network_known: b8 = false;
     has_second_factor: b8 = false;
@@ -206,7 +206,7 @@ pub const weigh := fn(policy: *Policy, history: *History) -> Score
 requires policy.is_valid()
 {
     let mut score := Score.{ verdict = .allow, reasons = .{} };
-    let is_known := history.logins > 0;
+    let is_known := history.has_logged_in;
     let account := &history.account;
     score.note(.new_device, is_known and not history.is_device_known, policy.points_new_device);
     score.note(.new_network, is_known and not history.is_network_known, policy.points_new_network);
@@ -233,8 +233,6 @@ const Score.note := fn(score: *mut Score, reason: Reason, does_apply: b8, points
 };
 
 const Entry := struct {
-    /// 0 is a free entry.
-    key: u64 = 0;
     last: u64 = 0;
     run_started: u64 = 0;
     run_quiet: u64 = 0;
@@ -252,7 +250,11 @@ const Side := enum u8 {
     account;
 };
 
+/// The keys are apart from the entries they name, so that the eight ways of a set are found in one cache line and only
+/// the entry that matches is read. A key of 0 is a free entry.
 const Tables := struct {
+    address_keys: Slice(*mut u64);
+    account_keys: Slice(*mut u64);
     addresses: Slice(*mut Entry);
     accounts: Slice(*mut Entry);
 };
@@ -281,9 +283,16 @@ pub const Watch.create := fn(site: meta.Location = meta.caller()) -> Result(Watc
     let key := context.allocator.push(secrets.Secret(32), site)!;
     key.draw("login watch key", site)!;
     defer(.error) key.destroy();
+    let address_keys := context.allocator.push_slice(u64, ENTRIES, site)!;
+    let account_keys := context.allocator.push_slice(u64, ENTRIES, site)!;
     let addresses := context.allocator.push_slice(Entry, ENTRIES, site)!;
     let accounts := context.allocator.push_slice(Entry, ENTRIES, site)!;
-    let tables := thread.Mutex.create(Tables, .{ addresses, accounts }, .{ name = "login watch" }, site)!;
+    let tables := thread.Mutex.create(
+        Tables,
+        .{ address_keys, account_keys, addresses, accounts },
+        .{ name = "login watch" },
+        site,
+    )!;
     let object := context.live.open(&WATCH, "logins", site);
     context.live.capacity_set(object, ADDRESSES, ENTRIES);
     context.live.capacity_set(object, ACCOUNTS, ENTRIES);
@@ -306,11 +315,11 @@ pub const Watch.counts := fn(watch: *Watch, address: String, name: String, now: 
     let mut of_account: Counts = .{};
     watch.tables.locked(
         fn[watch, address_key, name_key, seconds, mut of_address, mut of_account](tables) {
-            if let .some(entry) := watch.entry_find(tables, .address, address_key) {
-                of_address = entry.counts(seconds);
+            if let .some(place) := watch.entry_find(tables, .address, address_key) {
+                of_address = place.entry.counts(seconds);
             }
-            if let .some(entry) := watch.entry_find(tables, .account, name_key) {
-                of_account = entry.counts(seconds);
+            if let .some(place) := watch.entry_find(tables, .account, name_key) {
+                of_account = place.entry.counts(seconds);
             }
         },
     );
@@ -368,33 +377,41 @@ pub const Watch.clear := fn(watch: *Watch, name: String) {
     let key := watch.key_of(.account, name);
     watch.tables.locked(
         fn[watch, key](tables) {
-            if let .some(entry) := watch.entry_find(tables, .account, key) {
-                *entry = .{};
+            if let .some(place) := watch.entry_find(tables, .account, key) {
+                *place.entry = .{};
+                *place.key = 0;
                 context.live.subtract(watch.object, ACCOUNTS);
             }
         },
     );
 };
 
+/// Entries one `sweep` looks at under one hold of the lock, so that counting waits for a slice and not for the tables.
+const SWEEP_SLICE: u64 = 256;
+
 /// Frees what a whole window passed over. Nothing is wrong without it, since an old entry gives way by itself.
 pub const Watch.sweep := fn(watch: *Watch, now: time.Instant) {
     let seconds := moment.seconds(now);
-    watch.tables.locked(
-        fn[watch, seconds](tables) {
-            for entry in tables.addresses {
-                if entry.key != 0 and entry.last + WINDOW_SECONDS <= seconds {
-                    *entry = .{};
-                    context.live.subtract(watch.object, ADDRESSES);
+    for first in 0 .. ENTRIES / SWEEP_SLICE {
+        watch.tables.locked(
+            fn[watch, seconds, first](tables) {
+                for index in first * SWEEP_SLICE .. (first + 1) * SWEEP_SLICE {
+                    let address := &mut tables.addresses[index];
+                    if tables.address_keys[index] != 0 and address.last + WINDOW_SECONDS <= seconds {
+                        *address = .{};
+                        tables.address_keys[index] = 0;
+                        context.live.subtract(watch.object, ADDRESSES);
+                    }
+                    let account := &mut tables.accounts[index];
+                    if tables.account_keys[index] != 0 and account.last + WINDOW_SECONDS <= seconds {
+                        *account = .{};
+                        tables.account_keys[index] = 0;
+                        context.live.subtract(watch.object, ACCOUNTS);
+                    }
                 }
-            }
-            for entry in tables.accounts {
-                if entry.key != 0 and entry.last + WINDOW_SECONDS <= seconds {
-                    *entry = .{};
-                    context.live.subtract(watch.object, ACCOUNTS);
-                }
-            }
-        },
-    );
+            },
+        );
+    }
 };
 
 const Watch.side_count := fn(
@@ -467,6 +484,18 @@ const Entry.counts := fn(entry: *Entry, now: u64) -> Counts {
     return counts;
 };
 
+/// What `counts` says of failures, without the rest: all a choice of the entry to give way asks.
+const Entry.failures_recent := fn(entry: *Entry, now: u64) -> u32 {
+    let hour := hour_of(now);
+    let mut failures: u32 = 0;
+    for index in 0 .. HOURS {
+        if is_recent(entry.hours[index], hour) {
+            failures += entry.failures[index];
+        }
+    }
+    return failures;
+};
+
 const hour_of := fn(seconds: u64) -> u32 {
     return convert.exact(u32, seconds / HOUR_SECONDS + 1);
 };
@@ -475,17 +504,30 @@ const is_recent := fn(stamp: u32, hour: u32) -> b8 {
     return stamp != 0 and stamp + HOURS > hour;
 };
 
-/// The few places a key may take.
-const set_of := fn(tables: *mut Tables, side: Side, key: u64) -> Slice(*mut Entry) {
-    let entries := if side == .address { tables.addresses } else { tables.accounts };
-    let start := (key % SETS) * WAYS;
-    return entries[start .. start + WAYS];
+/// The few places a key may take: its keys, and the entries they name.
+const Set := struct {
+    keys: Slice(*mut u64);
+    entries: Slice(*mut Entry);
 };
 
-const Watch.entry_find := fn(_: *Watch, tables: *mut Tables, side: Side, key: u64) -> ?*mut Entry {
-    for entry in set_of(tables, side, key) {
-        if entry.key == key {
-            return .some(entry);
+const set_of := fn(tables: *mut Tables, side: Side, key: u64) -> Set {
+    let keys := if side == .address { tables.address_keys } else { tables.account_keys };
+    let entries := if side == .address { tables.addresses } else { tables.accounts };
+    let start := (key % SETS) * WAYS;
+    return Set.{ keys = keys[start .. start + WAYS], entries = entries[start .. start + WAYS] };
+};
+
+/// An entry with the key that stands for it.
+const Place := struct {
+    key: *mut u64;
+    entry: *mut Entry;
+};
+
+const Watch.entry_find := fn(_: *Watch, tables: *mut Tables, side: Side, key: u64) -> ?Place {
+    let set := set_of(tables, side, key);
+    for way in 0 .. WAYS {
+        if set.keys[way] == key {
+            return .some(Place.{ key = &mut set.keys[way], entry = &mut set.entries[way] });
         }
     }
     return .none;
@@ -493,29 +535,33 @@ const Watch.entry_find := fn(_: *Watch, tables: *mut Tables, side: Side, key: u6
 
 /// The key's entry, made where it has none. In a full set the one with the fewest failures gives way, the oldest among
 /// equals: a newcomer reads as unknown and never as hot, and a flood of fresh names does not wash out one that is
-/// guessed at.
+/// guessed at. A free way has no failures and is read from its key alone.
 const Watch.entry_of := fn(watch: *Watch, tables: *mut Tables, side: Side, key: u64, now: u64) -> *mut Entry {
-    if let .some(entry) := watch.entry_find(tables, side, key) {
-        return entry;
+    if let .some(place) := watch.entry_find(tables, side, key) {
+        return place.entry;
     }
     let set := set_of(tables, side, key);
-    let mut chosen := &mut set[0];
-    let mut chosen_failures := chosen.counts(now).failures;
-    for entry in set {
-        let failures := entry.counts(now).failures;
-        if failures < chosen_failures or (failures == chosen_failures and entry.last < chosen.last) {
-            chosen = entry;
+    let mut chosen: u64 = 0;
+    let mut chosen_failures: u32 = if set.keys[0] == 0 { 0 } else { set.entries[0].failures_recent(now) };
+    for way in 1 .. WAYS {
+        let failures: u32 = if set.keys[way] == 0 { 0 } else { set.entries[way].failures_recent(now) };
+        if failures < chosen_failures or (failures == chosen_failures and set.entries[way].last < set.entries[
+            chosen
+        ].last) {
+            chosen = way;
             chosen_failures = failures;
         }
     }
-    if chosen.key == 0 {
+    let entry := &mut set.entries[chosen];
+    if set.keys[chosen] == 0 {
         context.live.add(watch.object, if side == .address { ADDRESSES } else { ACCOUNTS });
-    } else if chosen.last + WINDOW_SECONDS > now {
+    } else if entry.last + WINDOW_SECONDS > now {
         context.live.add(watch.object, EVICTED);
         log.count("accounts.watch.evicted", 1);
     }
-    *chosen = .{ key };
-    return chosen;
+    *entry = .{};
+    set.keys[chosen] = key;
+    return entry;
 };
 
 const Watch.key_of := fn(watch: *Watch, side: Side, value: String) -> u64 {

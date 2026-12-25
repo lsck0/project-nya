@@ -23,6 +23,7 @@ const live := scope "std/live";
 const log := scope "std/log";
 const meta := scope "std/meta";
 const monocypher := scope "monocypher";
+const storage := scope "std/memory";
 const secrets := scope "std/crypto/secret";
 
 pub const KEY_BYTES: u64 = 32;
@@ -83,9 +84,7 @@ pub const seal := fn(
     let box := memory.push_uninitialized(u8, count + OVERHEAD_BYTES)!;
     let mut nonce: Nonce = .{};
     secrets.entropy_fill(nonce.bytes[..])!;
-    for index in 0 .. NONCE_BYTES {
-        box[index] = nonce.bytes[index];
-    }
+    storage.copy(box[..NONCE_BYTES], nonce.bytes[..]);
     monocypher.crypto_aead_lock(
         meta.element(box.start, NONCE_BYTES),
         meta.element(box.start, NONCE_BYTES + count),
@@ -139,6 +138,18 @@ pub const seal_in_place := fn(
     associated: Slice(*u8),
     text: Slice(*mut u8),
 ) -> Result(struct { nonce: Nonce; tag: Tag; }, secrets.Unavailable) {
+    return seal_in_place_with(key.view(), associated, text);
+};
+
+/// `seal_in_place` under key bytes that are not a `Key`: one that is made for a single use and wiped by its maker, which
+/// a `Key` would list in `context.live`, under the lock of its registry, to be listed and unlisted at once.
+pub const seal_in_place_with := fn(
+    key: secrets.Sensitive,
+    associated: Slice(*u8),
+    text: Slice(*mut u8),
+) -> Result(struct { nonce: Nonce; tag: Tag; }, secrets.Unavailable)
+requires key.bytes.count == KEY_BYTES
+{
     let mut nonce: Nonce = .{};
     secrets.entropy_fill(nonce.bytes[..])!;
     return .{ nonce, tag = lock(key, &nonce, associated, text) };
@@ -152,10 +163,23 @@ pub const open_in_place := fn(
     text: Slice(*mut u8),
     tag: *Tag,
 ) -> Result(void, Refused) {
+    return open_in_place_with(key.view(), nonce, associated, text, tag);
+};
+
+/// `open_in_place` under key bytes that are not a `Key`, as `seal_in_place_with` takes them.
+pub const open_in_place_with := fn(
+    key: secrets.Sensitive,
+    nonce: *Nonce,
+    associated: Slice(*u8),
+    text: Slice(*mut u8),
+    tag: *Tag,
+) -> Result(void, Refused)
+requires key.bytes.count == KEY_BYTES
+{
     let answer := monocypher.crypto_aead_unlock(
         text.start,
         &tag.bytes[0],
-        key.view().bytes.start,
+        key.bytes.start,
         &nonce.bytes[0],
         associated.start,
         associated.count,
@@ -169,12 +193,12 @@ pub const open_in_place := fn(
     log.count("crypto.aead.open.bytes", text.count);
 };
 
-const lock := fn(key: *Key, nonce: *Nonce, associated: Slice(*u8), text: Slice(*mut u8)) -> Tag {
+const lock := fn(key: secrets.Sensitive, nonce: *Nonce, associated: Slice(*u8), text: Slice(*mut u8)) -> Tag {
     let mut tag: Tag = .{};
     monocypher.crypto_aead_lock(
         text.start,
         &mut tag.bytes[0],
-        key.view().bytes.start,
+        key.bytes.start,
         &nonce.bytes[0],
         associated.start,
         associated.count,
@@ -292,7 +316,7 @@ pub const Channel.seal := fn(channel: Channel, associated: Slice(*u8), text: Sli
     let number := state.sent.advance();
     let nonce := nonce_counted(number);
     context.live.add(state.object, SENT);
-    return .{ counter = number, tag = lock(&state.sending, &nonce, associated, text) };
+    return .{ counter = number, tag = lock(state.sending.view(), &nonce, associated, text) };
 };
 
 pub const Channel.open := fn(

@@ -42,9 +42,15 @@ pub const Digest.format := fn(
     options: text.Options,
 ) -> Result(void, error.Error) {
     _ = options;
-    for byte in digest.bytes {
-        out.write(f"{*byte:0>2x}")!;
+    // Two digits of a table for each byte, written once, so that no byte is a formatted string of its own.
+    const DIGITS := "0123456789abcdef";
+    let mut written := u8[2 * COUNT].{};
+    for index in 0 .. COUNT {
+        let byte := digest.bytes[index];
+        written[2 * index] = DIGITS.bytes()[byte >> 4];
+        written[2 * index + 1] = DIGITS.bytes()[byte & 15];
     }
+    out.write(String.{ start = &written[0], count = 2 * COUNT })!;
 };
 
 /// An authentication code. It has no `==`, which would tell a forger how much of a guess was right, and does not print,
@@ -110,8 +116,70 @@ pub const hmac_sha256 := fn(key: secrets.Sensitive, message: Slice(*u8)) -> Code
     if key.bytes.count < KEY_BYTES_MIN {
         meta.trap(.bounds, f"an HMAC key has {key.bytes.count} bytes, below {KEY_BYTES_MIN}");
     }
-    let mut code: Code(SHA256_BYTES) = .{ bytes = .{} };
+    let mut code := Code(SHA256_BYTES).{ bytes = .{} };
     hmac(.sha256, key, message, code.bytes[..]);
+    return code;
+};
+
+/// HMAC-SHA256 of a message that arrives in pieces, which is `hmac_sha256` of the pieces joined, under the same rules
+/// for the key. It holds the key's padded form until `finish`, which wipes it: a program that stops before it calls
+/// `finish` anyway.
+#secret
+@not(Equatable)
+@not(Hashable)
+@not(Formattable)
+pub const Hmac := struct {
+    /// The hash of the key's inner pad and what was written so far.
+    inner: tomcrypt.hash_state;
+    /// The key padded to a block, with the outer pad, for `finish`.
+    outer_key: secrets.Scratch(BLOCK_BYTES);
+};
+
+pub const Hmac.create := fn(key: secrets.Sensitive) -> Hmac {
+    if key.bytes.count < KEY_BYTES_MIN {
+        meta.trap(.bounds, f"an HMAC key has {key.bytes.count} bytes, below {KEY_BYTES_MIN}");
+    }
+    let mut running := Hmac.{ inner = meta.zero(tomcrypt.hash_state), outer_key = .{} };
+    if key.bytes.count > BLOCK_BYTES {
+        let mut state := meta.zero(tomcrypt.hash_state);
+        state_begin(.sha256, &mut state);
+        state_write(.sha256, &mut state, key.bytes);
+        state_finish(.sha256, &mut state, running.outer_key.bytes[0 .. SHA256_BYTES]);
+    } else {
+        for index in 0 .. key.bytes.count {
+            running.outer_key.bytes[index] = key.bytes[index];
+        }
+    }
+    for byte in &mut running.outer_key.bytes {
+        *byte ^= INNER_PAD;
+    }
+    state_begin(.sha256, &mut running.inner);
+    state_write(.sha256, &mut running.inner, running.outer_key.bytes[..]);
+    for byte in &mut running.outer_key.bytes {
+        *byte ^= INNER_PAD ^ OUTER_PAD;
+    }
+    return running;
+};
+
+pub const Hmac.write := fn(running: *mut Hmac, message: Slice(*u8)) {
+    state_write(.sha256, &mut running.inner, message);
+};
+
+/// Gives the code and wipes what the key left, after which `create` alone makes it usable again.
+pub const Hmac.finish := fn(running: *mut Hmac) -> Code(SHA256_BYTES) {
+    let mut inner := secrets.Scratch(SHA256_BYTES).{};
+    defer secrets.wipe(inner.bytes[..]);
+    state_finish(.sha256, &mut running.inner, inner.bytes[..]);
+    let mut outer := meta.zero(tomcrypt.hash_state);
+    let mut code := Code(SHA256_BYTES).{ bytes = .{} };
+    state_begin(.sha256, &mut outer);
+    state_write(.sha256, &mut outer, running.outer_key.bytes[..]);
+    state_write(.sha256, &mut outer, inner.bytes[..]);
+    state_finish(.sha256, &mut outer, code.bytes[..]);
+    secrets.wipe(running.outer_key.bytes[..]);
+    if live.IS_MEASURING {
+        log.count("crypto.hash.hmac", 1);
+    }
     return code;
 };
 
@@ -121,6 +189,32 @@ requires COUNT >= 1 and COUNT <= BLAKE2B_BYTES_MAX
 {
     let mut digest: Digest(COUNT) = .{ bytes = .{} };
     monocypher.crypto_blake2b(&mut digest.bytes[0], COUNT, message.start, message.count);
+    if live.IS_MEASURING {
+        log.count("crypto.hash.blake2b", 1);
+    }
+    return digest;
+};
+
+/// BLAKE2b of 64 bytes of input that arrives in pieces, as a file too large for memory does. Written to, one `write` for
+/// each piece, then asked for its digest, which is what `blake2b(64, whole)` gives for the pieces joined.
+pub const Blake2b := struct {
+    state: monocypher.crypto_blake2b_ctx;
+};
+
+pub const Blake2b.create := fn() -> Blake2b {
+    let mut running := Blake2b.{ state = meta.zero(monocypher.crypto_blake2b_ctx) };
+    monocypher.crypto_blake2b_init(&mut running.state, BLAKE2B_BYTES_MAX);
+    return running;
+};
+
+pub const Blake2b.write := fn(running: *mut Blake2b, message: Slice(*u8)) {
+    monocypher.crypto_blake2b_update(&mut running.state, message.start, message.count);
+};
+
+/// Gives the digest, after which `create` alone makes it usable again.
+pub const Blake2b.finish := fn(running: *mut Blake2b) -> Digest(BLAKE2B_BYTES_MAX) {
+    let mut digest := Digest(BLAKE2B_BYTES_MAX).{ bytes = .{} };
+    monocypher.crypto_blake2b_final(&mut running.state, &mut digest.bytes[0]);
     if live.IS_MEASURING {
         log.count("crypto.hash.blake2b", 1);
     }
@@ -213,7 +307,7 @@ const hmac := fn(sha: Sha, key: secrets.Sensitive, message: Slice(*u8), code: Sl
     state_begin(sha, &mut state);
     state_write(sha, &mut state, padded.bytes[..]);
     state_write(sha, &mut state, message);
-    let mut inner: secrets.Scratch(SHA256_BYTES) = .{};
+    let mut inner := secrets.Scratch(SHA256_BYTES).{};
     defer secrets.wipe(inner.bytes[..]);
     state_finish(sha, &mut state, inner.bytes[0 .. code.count]);
 

@@ -85,7 +85,8 @@ pub const Options := struct {
     secret: secrets.Sensitive;
     /// The secret before this one. A row made with it still checks, and is outdated.
     previous: ?secrets.Sensitive = .none;
-    /// Hashes at one time. Each takes 64 MiB, so this is what bounds the memory a flood of logins can take.
+    /// Hashes at one time, at most `HASHES_AT_ONCE_MAX` of `std/crypto/password`. Each takes 64 MiB, which the keeper
+    /// keeps mapped between logins, so this is what bounds the memory a flood of logins can take.
     concurrent: u32 = 4;
     /// How long a caller waits for a slot. Its thread waits along, so a server wants more workers than the callers that
     /// may wait, two strangers and four known ones for each of `concurrent`, and those at work.
@@ -98,6 +99,8 @@ pub const Keeper := struct {
     peppers: Slice(*mut argon2id.Pepper);
     /// Every hash takes one, which bounds their memory.
     slots: thread.Semaphore;
+    /// The memory of those hashes, which stays mapped between them: the same number of places as `slots`.
+    hashing: argon2id.Hashing;
     /// One less than there are `slots`: strangers cannot take the last one from those who are known.
     strangers: thread.Semaphore;
     /// Strangers that may wait at one time. The next is turned away at once.
@@ -115,10 +118,14 @@ pub const Keeper := struct {
 };
 
 pub const Keeper.create := fn(options: Options, site: meta.Location = meta.caller()) -> Result(Keeper, error.Error)
-requires options.secret.bytes.count >= SECRET_BYTES_MIN and options.concurrent > 0
+requires
+    options.secret.bytes.count >= SECRET_BYTES_MIN and options.concurrent > 0
+    and u64.(options.concurrent) <= argon2id.HASHES_AT_ONCE_MAX
 {
     let slots := thread.Semaphore.create(.{ count = options.concurrent, name = "password slots" }, site)!;
     defer(.error) slots.destroy();
+    let mut hashing := argon2id.Hashing.create(u64.(options.concurrent), context.allocator, site)!;
+    defer(.error) hashing.destroy(site);
     let open := math.max(options.concurrent, 2) - 1;
     let strangers := thread.Semaphore.create(.{ count = open, name = "password slots for strangers" }, site)!;
     defer(.error) strangers.destroy();
@@ -145,7 +152,18 @@ requires options.secret.bytes.count >= SECRET_BYTES_MIN and options.concurrent >
     }
     let object := context.live.open(&KEEPER, "passwords", site);
     context.live.capacity_set(object, RUNNING, options.concurrent);
-    return Keeper.{ peppers, slots, strangers, places, lanes, waiting, known, patience = options.patience, object };
+    return Keeper.{
+        peppers,
+        slots,
+        hashing,
+        strangers,
+        places,
+        lanes,
+        waiting,
+        known,
+        patience = options.patience,
+        object,
+    };
 };
 
 #resource.Release
@@ -154,6 +172,7 @@ pub const Keeper.destroy := fn(keeper: *mut Keeper) {
         pepper.destroy();
     }
     keeper.slots.destroy();
+    keeper.hashing.destroy();
     keeper.strangers.destroy();
     keeper.places.destroy();
     lanes_destroy(keeper.lanes);
@@ -202,7 +221,7 @@ pub const Keeper.store := fn(
     }
     keeper.slot_take(asker)!;
     defer keeper.slot_give(asker);
-    let stored := argon2id.store(password, &keeper.peppers[0], memory)!;
+    let stored := argon2id.store(password, &keeper.peppers[0], memory, .some(&keeper.hashing))!;
     if live.IS_MEASURING {
         context.live.add(keeper.object, STORED);
     }
@@ -224,7 +243,7 @@ pub const Keeper.check := fn(
     let hashed := if is_in_bounds { password } else { "" };
     keeper.slot_take(asker)!;
     defer keeper.slot_give(asker);
-    let verified := argon2id.verify(hashed, stored, keeper.peppers, memory);
+    let verified := argon2id.verify(hashed, stored, keeper.peppers, memory, argon2id.COST, .some(&keeper.hashing));
     if live.IS_MEASURING {
         context.live.add(keeper.object, CHECKED);
     }

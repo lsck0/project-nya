@@ -1139,8 +1139,9 @@ const host_written := fn(name: String, family: ?Family) -> Result(?Host, Error) 
 
 /// The system's first address once there is one, `.none` until then. Each later call answers the same.
 pub const Lookup.poll := fn(lookup: *Lookup) -> Result(?Address, Error) {
-    let mut first := meta.zero(Address[1]);
-    return lookup.poll_all(first[..])!.map(fn[first](_) first[0]);
+    let mut first := meta.unwritten(Address[1]);
+    let count := lookup.poll_all(first[..])!;
+    return .value(if count is .some(_) { .some(first[0]) } else { .none });
 };
 
 /// As `poll`, but writes every address into `found` as far as it reaches, the best first in the system's judgement, and
@@ -1155,12 +1156,14 @@ requires found.count > 0
         }
         case .asked(asked) { asked }
     };
-    let mut hosts := meta.zero(Host[LOOKUP_HOSTS_MAX]);
+    // Only what the system wrote is read, so the array is not made zero first.
+    let mut hosts := meta.unwritten(Host[LOOKUP_HOSTS_MAX]);
     let answer := context.network.lookup_poll(asked.request, hosts[..]);
     if answer == .value(.none) {
         return .none;
     }
-    lookup_note(asked.object, asked.started, answer.map(fn[hosts](_) hosts[0]));
+    let best := hosts[0];
+    lookup_note(asked.object, asked.started, answer.map(fn[best](_) best));
     let .some(host_count) := answer! else {
         return .none;
     };

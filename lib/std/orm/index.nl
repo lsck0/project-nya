@@ -29,7 +29,7 @@
 //! No bound value is in any of them where its field or type is `#secret`.
 scope orm;
 
-const .{ arena, convert, iter, list, live, log, map, meta, time } := scope "std";
+const .{ arena, convert, iter, list, live, log, map, math, meta, time } := scope "std";
 
 const db := scope "std/db";
 const migration := scope "std/orm/migration";
@@ -100,6 +100,10 @@ pub const Error := union {
 
 /// The most rows one call gives. A page of them is `take` and a `where` past the last key.
 pub const ROWS_MAX: u64 = 100000;
+
+/// The rows a list has room for before the first one arrives, and the most a `take` reserves up front.
+const ROWS_FIRST: u64 = 64;
+const ROWS_RESERVE_MAX: u64 = 1024;
 
 const READ: u64 = 0;
 const WRITTEN: u64 = 1;
@@ -273,6 +277,7 @@ const row_refused := fn(
 };
 
 /// Every row of `query`, `too_many` past `ROWS_MAX`. What a statement wrote is written, so its rows have no such bound.
+/// A statement that gives more rows than `ROWS_MAX` has had that many decoded into `memory` when `too_many` is told.
 pub const rows_read := fn(
     Row: type,
     connection: db.Connection,
@@ -280,8 +285,24 @@ pub const rows_read := fn(
     memory: *mut arena.Arena,
     query: queries.Query,
     is_write: b8 = false,
+    rows_expected: u64 = ROWS_FIRST,
 ) -> Result(Slice(*Row), Error) {
-    let mut rows := list.DynamicArray(Row).create(memory);
+    return rows_read_listed(Row, connection, object, memory, memory, query, is_write, rows_expected);
+};
+
+/// The rows go into a list that lives in `list_memory`, the text they hold into `memory`.
+const rows_read_listed := fn(
+    Row: type,
+    connection: db.Connection,
+    object: live.Object,
+    memory: *mut arena.Arena,
+    list_memory: *mut arena.Arena,
+    query: queries.Query,
+    is_write: b8,
+    rows_expected: u64,
+) -> Result(Slice(*Row), Error) {
+    let mut rows := list.DynamicArray(Row).create(list_memory);
+    rows.reserve(math.min(rows_expected, ROWS_RESERVE_MAX))!;
     rows_each(
         connection,
         object,
@@ -305,6 +326,8 @@ const rows_each := fn(
     defer statement.close();
     context.live.add(object, STATEMENTS, 1);
     let mut place: u64 = 0;
+    // One count for the rows read, however the loop ends: every `add` is an atomic step on a slot all threads share.
+    defer context.live.add(object, READ, place);
     let mut unread: ?Error = .none;
     while let .some(row) := statement.next()! limit none {
         if unread is .some(_) {
@@ -322,7 +345,6 @@ const rows_each := fn(
             unread = .some(failure);
             continue;
         }
-        context.live.add(object, READ, 1);
         place += 1;
     }
     if let .some(failure) := unread {
@@ -379,19 +401,33 @@ pub const write_run := fn(
 };
 
 /// ` where "id" = ?`
-const key_write := fn(M: type, builder: *mut queries.Builder, id: *KeyOf(M)) -> Result(void, Error) {
+const key_write := fn(M: type, builder: *mut queries.Builder) -> Result(void, Error) {
     builder.write(" where ")!;
     builder.write_name(key_name(M))!;
-    builder.write(" = ")!;
-    builder.bind_parameter(parameter(M, key_field(M), id)!)!;
+    builder.write(" = ?")!;
+};
+
+/// The statements that depend on the model alone are written once while compiling, as an `sql"..."` is, so a run binds
+/// its values and nothing else. The compiler's memory holds the text for as long as the program runs.
+const text_compiled := fn(builder: *queries.Builder) -> String {
+    let query := builder.finish();
+    return query.source();
+};
+
+const find_text := fn(M: type) -> String {
+    let mut builder := queries.Builder.create(meta.arena());
+    model.written(select_write(M, &mut builder));
+    model.written(key_write(M, &mut builder));
+    return text_compiled(&builder);
 };
 
 /// The row with the key `id`, its text copied into `memory`.
 pub const Table.find := fn(table: Table($M), memory: *mut arena.Arena, id: KeyOf(M)) -> Result(?M, Error) {
-    let mut builder := queries.Builder.create(context.temporary);
-    select_write(M, &mut builder)!;
-    key_write(M, &mut builder, &id)!;
-    return table.watched(row_first(M, table.connection, table.object, memory, builder.finish()));
+    const TEXT := find_text(M);
+    let mut values := queries.Parameter[1].{};
+    values[0] = parameter(M, key_field(M), &id)!;
+    let query := queries.Query.create(TEXT, values[..], context.temporary)!;
+    return table.watched(row_first(M, table.connection, table.object, memory, query));
 };
 
 /// The row as it stands once it is written: the times the clock fills, and with an update the next version. All at once,
@@ -443,20 +479,37 @@ pub const Table.insert := fn(table: Table($M), row: *mut M) -> Result(void, Erro
         return table.watched(.error(.key_missing));
     }
     let next := table.watched(row_stamped(row, context.clock.now(), true))!;
-    let mut builder := queries.Builder.create(context.temporary);
-    insert_write(&mut builder, &next, is_given)!;
-    let changed := table.watched(write_run(table.connection, table.object, builder.finish()))!;
+    const WITH_KEY := insert_text(M, false);
+    const WITHOUT_KEY := insert_text(M, true);
+    let mut values := queries.Parameter[DESCRIBED.columns.count].{};
+    let count := insert_bound(&next, is_given, values[..])!;
+    let query := queries.Query.create(
+        if is_given { WITHOUT_KEY } else { WITH_KEY },
+        values[0 .. count],
+        context.temporary,
+    )!;
+    let changed := table.watched(write_run(table.connection, table.object, query))!;
+    if not is_given {
+        // The key and the times are as they were written, which the type's `requires` has already held for.
+        *row = next;
+        return;
+    }
     // Only now, so a row that failed is as it was.
     let mut parts := parts_of(&next);
     unroll for field in model.own_id_fields(M) {
-        if is_given {
-            part_set(M, &mut parts, field, model.id_given(M, changed.last_insert_id));
-        }
+        part_set(M, &mut parts, field, model.id_given(M, changed.last_insert_id));
     }
     *row = table.watched(row_made(M, parts))!;
 };
 
-const insert_write := fn(builder: *mut queries.Builder, row: *$M, without_key: b8) -> Result(void, Error) {
+const insert_text := fn(M: type, without_key: b8) -> String {
+    let mut builder := queries.Builder.create(meta.arena());
+    model.written(insert_write(M, &mut builder, without_key));
+    return text_compiled(&builder);
+};
+
+/// `insert into "todos" ("id", "title") values (?, ?)`
+const insert_write := fn(M: type, builder: *mut queries.Builder, without_key: b8) -> Result(void, Error) {
     builder.write("insert into ")!;
     builder.write_name(queries.name(model.table_name(M)))!;
     let mut separator: b8 = false;
@@ -482,10 +535,23 @@ const insert_write := fn(builder: *mut queries.Builder, row: *$M, without_key: b
             builder.write(", ")!;
         }
         separator = true;
-        let value := meta.field_get(*row, field);
-        builder.bind_parameter(parameter(M, field, &value)!)!;
+        builder.write("?")!;
     }
     builder.write(")")!;
+};
+
+/// The values `insert_write` has a `?` for, in its order; how many there are.
+const insert_bound := fn(row: *$M, without_key: b8, values: Slice(*mut queries.Parameter)) -> Result(u64, Error) {
+    let mut count: u64 = 0;
+    unroll for field in meta.fields(M) {
+        if not is_column(M, field) or (without_key and field.name == key_field(M).name) {
+            continue;
+        }
+        let value := meta.field_get(*row, field);
+        values[count] = parameter(M, field, &value)!;
+        count += 1;
+    }
+    return .value(count);
 };
 
 /// Without an `#orm.Version` field the last writer wins: what another one wrote into the named fields since this row was
@@ -497,32 +563,24 @@ const insert_write := fn(builder: *mut queries.Builder, row: *$M, without_key: b
 pub const Table.update := fn(table: Table($M), row: *mut M, $fields: Slice(*meta.Field(M))) -> Result(void, Error) {
     const WRITTEN_FIELDS := fields_written(M, fields);
     const VERSIONS := model.fields_tagged(M, Version, s64);
+    const TEXT := update_text(M, WRITTEN_FIELDS);
     let next := table.watched(row_stamped(row, context.clock.now(), false))!;
-    let mut builder := queries.Builder.create(context.temporary);
-    builder.write("update ")!;
-    builder.write_name(queries.name(model.table_name(M)))!;
-    let mut separator: b8 = false;
+    let mut values := queries.Parameter[WRITTEN_FIELDS.count + 1 + VERSIONS.count].{};
+    let mut count: u64 = 0;
     unroll for field in WRITTEN_FIELDS {
-        if separator {
-            builder.write(", ")!;
-        } else {
-            builder.write(" set ")!;
-        }
-        separator = true;
-        builder.write_name(queries.name(field_at(M, field).name))!;
-        builder.write(" = ")!;
         let value := meta.field_get(next, field_at(M, field));
-        builder.bind_parameter(parameter(M, field_at(M, field), &value)!)!;
+        values[count] = parameter(M, field_at(M, field), &value)!;
+        count += 1;
     }
     let key := key_value(row);
-    key_write(M, &mut builder, &key)!;
+    values[count] = parameter(M, key_field(M), &key)!;
+    count += 1;
     unroll for field in VERSIONS {
-        builder.write(" and ")!;
-        builder.write_name(queries.name(field_at(M, field).name))!;
-        builder.write(" = ")!;
-        builder.bind(meta.field_get(*row, field_at(M, field)))!;
+        values[count] = queries.parameter_of(meta.field_get(*row, field_at(M, field)));
+        count += 1;
     }
-    let changed := table.watched(write_run(table.connection, table.object, builder.finish()))!;
+    let query := queries.Query.create(TEXT, values[..], context.temporary)!;
+    let changed := table.watched(write_run(table.connection, table.object, query))!;
     if changed.rows == 0 {
         let is_there := VERSIONS.count > 0 and table.watched(table.holds(key))!;
         return table.watched(.error(if is_there { .stale } else { .missing }));
@@ -530,12 +588,45 @@ pub const Table.update := fn(table: Table($M), row: *mut M, $fields: Slice(*meta
     *row = next;
 };
 
+/// `update "todos" set "title" = ?, "version" = ? where "id" = ? and "version" = ?`
+const update_text := fn(M: type, $written: Slice(*meta.Field(M))) -> String {
+    let mut builder := queries.Builder.create(meta.arena());
+    model.written(builder.write("update "));
+    model.written(builder.write_name(queries.name(model.table_name(M))));
+    let mut separator: b8 = false;
+    unroll for field in written {
+        if separator {
+            model.written(builder.write(", "));
+        } else {
+            model.written(builder.write(" set "));
+        }
+        separator = true;
+        model.written(builder.write_name(queries.name(field_at(M, field).name)));
+        model.written(builder.write(" = ?"));
+    }
+    model.written(key_write(M, &mut builder));
+    unroll for field in model.fields_tagged(M, Version, s64) {
+        model.written(builder.write(" and "));
+        model.written(builder.write_name(queries.name(field_at(M, field).name)));
+        model.written(builder.write(" = ?"));
+    }
+    return text_compiled(&builder);
+};
+
+const holds_text := fn(M: type) -> String {
+    let mut builder := queries.Builder.create(meta.arena());
+    model.written(builder.write("select count(*) from "));
+    model.written(builder.write_name(queries.name(model.table_name(M))));
+    model.written(key_write(M, &mut builder));
+    return text_compiled(&builder);
+};
+
 const Table.holds := fn(table: Table($M), key: KeyOf(M)) -> Result(b8, Error) {
-    let mut builder := queries.Builder.create(context.temporary);
-    builder.write("select count(*) from ")!;
-    builder.write_name(queries.name(model.table_name(M)))!;
-    key_write(M, &mut builder, &key)!;
-    let counted := row_first(Counted, table.connection, table.object, context.temporary, builder.finish())!;
+    const TEXT := holds_text(M);
+    let mut values := queries.Parameter[1].{};
+    values[0] = parameter(M, key_field(M), &key)!;
+    let query := queries.Query.create(TEXT, values[..], context.temporary)!;
+    let counted := row_first(Counted, table.connection, table.object, context.temporary, query)!;
     return .value(counted.or(.{ count = 0 }).count > 0);
 };
 
@@ -570,11 +661,19 @@ const fields_written := fn(M: type, $fields: Slice(*meta.Field(M))) -> Slice(*me
     return written.items;
 };
 
+const delete_text := fn(M: type) -> String {
+    let mut builder := queries.Builder.create(meta.arena());
+    model.written(delete_write(M, &mut builder));
+    model.written(key_write(M, &mut builder));
+    return text_compiled(&builder);
+};
+
 pub const Table.delete := fn(table: Table($M), id: KeyOf(M)) -> Result(void, Error) {
-    let mut builder := queries.Builder.create(context.temporary);
-    delete_write(M, &mut builder)!;
-    key_write(M, &mut builder, &id)!;
-    let changed := table.watched(write_run(table.connection, table.object, builder.finish()))!;
+    const TEXT := delete_text(M);
+    let mut values := queries.Parameter[1].{};
+    values[0] = parameter(M, key_field(M), &id)!;
+    let query := queries.Query.create(TEXT, values[..], context.temporary)!;
+    let changed := table.watched(write_run(table.connection, table.object, query))!;
     if changed.rows == 0 {
         return table.watched(.error(.missing));
     }
@@ -594,6 +693,7 @@ pub const Table.delete_where := fn(table: Table($M), filter: Filter(M)) -> Resul
         return table.watched(.error(.refused_every));
     }
     let mut builder := queries.Builder.create(context.temporary);
+    builder.reserve(STATEMENT_BYTES, filter.conditions.count)!;
     delete_write(M, &mut builder)!;
     filter.conditions_write(&mut builder)!;
     return .value(table.watched(write_run(table.connection, table.object, builder.finish()))!.rows);
@@ -622,6 +722,9 @@ const is_part_empty := fn(value: queries.Value) -> b8 {
     };
 };
 
+/// The text of a statement a filter completes, in bytes, so that its writes grow nothing in the usual case.
+const STATEMENT_BYTES: u64 = 512;
+
 /// The rows of a data file, `serde.nc_parse(Slice(*Kind), ...)`, each inserted or written over the one with its key, all
 /// or none. Every row brings its key, so a file read twice changes nothing but the times and versions.
 pub const Table.seed := fn(table: Table($M), rows: Slice(*M)) -> Result(void, Error) {
@@ -635,17 +738,26 @@ pub const Table.seed := fn(table: Table($M), rows: Slice(*M)) -> Result(void, Er
     let now := context.clock.now();
     return table.connection.transaction(
         fn[table, rows, now]() -> Result(void, Error) {
+            const TEXT := seed_text(M);
             for row in rows {
                 let mark := context.temporary.scope_begin();
                 defer context.temporary.scope_end(mark);
                 let next := table.watched(row_stamped(row, now, true))!;
-                let mut builder := queries.Builder.create(context.temporary);
-                insert_write(&mut builder, &next, false)!;
-                conflict_write(M, &mut builder)!;
-                _ = table.watched(write_run(table.connection, table.object, builder.finish()))!;
+                let mut values := queries.Parameter[describe(M).columns.count].{};
+                let count := insert_bound(&next, false, values[..])!;
+                let query := queries.Query.create(TEXT, values[0 .. count], context.temporary)!;
+                _ = table.watched(write_run(table.connection, table.object, query))!;
             }
         },
     );
+};
+
+/// One text for every row, so SQLite prepares it once.
+const seed_text := fn(M: type) -> String {
+    let mut builder := queries.Builder.create(meta.arena());
+    model.written(insert_write(M, &mut builder, false));
+    model.written(conflict_write(M, &mut builder));
+    return text_compiled(&builder);
 };
 
 /// ` on conflict ("id") do update set "name" = excluded."name"`
@@ -787,20 +899,28 @@ requires meta.require(
     return filter.condition_add(field, .value(.is_none(is_none)));
 };
 
-/// The field is one of `values`. Of no values that is no row.
+/// The field is one of `values`. Of no values that is no row. The values are copied into `memory`, which the filter must
+/// not outlive; every other condition views the caller's own memory.
 pub const Filter.where_in := fn(
     filter: Filter($M),
+    memory: *mut arena.Arena,
     $field: meta.Field(M),
     values: Slice(*ValueOf(M, field)),
 ) -> Filter(M) {
-    return filter.condition_add(field, among(M, field, values));
+    return filter.condition_add(field, among(M, memory, field, values));
 };
 
-const among := fn(M: type, $field: meta.Field(M), values: Slice(*ValueOf(M, field))) -> Result(Demand, Error) {
+const among := fn(
+    M: type,
+    memory: *mut arena.Arena,
+    $field: meta.Field(M),
+    values: Slice(*ValueOf(M, field)),
+) -> Result(Demand, Error) {
     if values.count > AMONG_MAX {
         return .error(.too_many);
     }
-    let mut held := list.DynamicArray(queries.Parameter).create(context.temporary);
+    let mut held := list.DynamicArray(queries.Parameter).create(memory);
+    held.reserve(values.count)!;
     for value in values {
         held.push(parameter(M, field_at(M, field), value)!)!;
     }
@@ -929,14 +1049,24 @@ const Filter.conditions_write := fn(filter: *Filter($M), builder: *mut queries.B
 
 const Filter.tail_write := fn(filter: *Filter($M), builder: *mut queries.Builder) -> Result(void, Error) {
     builder.write(" order by ")!;
-    for order in filter.orders {
-        builder.write_name(order.column)!;
-        if order.direction == .descending {
+    let orders := filter.orders.view();
+    for index in 0 .. orders.count {
+        if index > 0 {
+            builder.write(", ")!;
+        }
+        builder.write_name(orders[index].column)!;
+        if orders[index].direction == .descending {
             builder.write(" desc")!;
         }
-        builder.write(", ")!;
     }
-    builder.write_name(key_name(M))!;
+    // Rows of equal order come by key, unless the caller's last order is the key itself.
+    let is_keyed := orders.count > 0 and orders[orders.count - 1].column.view() == key_name(M).view();
+    if not is_keyed {
+        if orders.count > 0 {
+            builder.write(", ")!;
+        }
+        builder.write_name(key_name(M))!;
+    }
     if filter.rows_max is .some(_) or filter.rows_skipped > 0 {
         builder.write(" limit ")!;
         builder.bind(filter.rows_max.or(ROWS_MAX + 1))!;
@@ -945,22 +1075,62 @@ const Filter.tail_write := fn(filter: *Filter($M), builder: *mut queries.Builder
     }
 };
 
-/// The rows `filter` holds for, in its order.
+/// The rows `filter` holds for, in its order. Past `ROWS_MAX` rows is `too_many`, and by then that many are in `memory`.
 pub const Table.select := fn(
     table: Table($M),
     memory: *mut arena.Arena,
     filter: Filter(M),
 ) -> Result(Slice(*M), Error) {
+    return table.select_listed(memory, memory, filter);
+};
+
+/// `select` with the list of rows in `list_memory` and the text they hold in `memory`.
+const Table.select_listed := fn(
+    table: Table($M),
+    memory: *mut arena.Arena,
+    list_memory: *mut arena.Arena,
+    filter: Filter(M),
+) -> Result(Slice(*M), Error) {
     let query := table.watched(select_query(M, &filter))!;
-    return table.watched(rows_read(M, table.connection, table.object, memory, query));
+    let rows_expected := filter.rows_max.or(ROWS_FIRST);
+    return table.watched(
+        rows_read_listed(M, table.connection, table.object, memory, list_memory, query, false, rows_expected),
+    );
 };
 
 const select_query := fn(M: type, filter: *Filter(M)) -> Result(queries.Query, Error) {
     let mut builder := queries.Builder.create(context.temporary);
+    builder.reserve(STATEMENT_BYTES, filter.conditions.count + 2)!;
     select_write(M, &mut builder)!;
     filter.conditions_write(&mut builder)!;
     filter.tail_write(&mut builder)!;
     return .value(builder.finish());
+};
+
+/// Calls `body` with each row that `filter` holds for, in its order, and gives the text of a row back to `memory` once
+/// `body` returns: a row is valid inside `body` alone, so a walk over a large table holds one row's text at a time.
+/// `memory` is no arena that the connection, or anything else that lives on, keeps its state in, and `body` keeps
+/// nothing in it.
+pub const Table.each := fn(
+    table: Table($M),
+    memory: *mut arena.Arena,
+    filter: Filter(M),
+    $body: fn(row: *M) -> Result(void, Error),
+) -> Result(void, Error) {
+    let query := table.watched(select_query(M, &filter))!;
+    let read := rows_each(
+        table.connection,
+        table.object,
+        query,
+        false,
+        fn[memory, body](row: db.Row, place: u64) -> Result(void, Error) {
+            let mark := memory.scope_begin();
+            defer memory.scope_end(mark);
+            let made := row_read(M, row, place, memory)!;
+            return body(&made);
+        },
+    );
+    return table.watched(read);
 };
 
 /// The rows that could be read, and where the others are.
@@ -1013,6 +1183,7 @@ const Counted := struct {
 /// How many rows the conditions hold for, whatever `take` says.
 pub const Table.count := fn(table: Table($M), filter: Filter(M)) -> Result(u64, Error) {
     let mut builder := queries.Builder.create(context.temporary);
+    builder.reserve(STATEMENT_BYTES, filter.conditions.count)!;
     builder.write("select count(*) from ")!;
     builder.write_name(queries.name(model.table_name(M)))!;
     table.watched(filter.conditions_write(&mut builder))!;
@@ -1085,7 +1256,9 @@ pub const Table.load := fn(
 ) -> Result(Slice(*Loaded(M, R)), Error) {
     return table.connection.snapshot(
         fn[table, memory, filter, relations]() -> Result(Slice(*Loaded(M, R)), Error) {
-            let rows := table.select(memory, filter)!;
+            // The list of parent rows is scaffolding for the relations and the copy below: it stands in the scratch
+            // arena, and only the text the rows hold is in `memory`.
+            let rows := table.select_listed(memory, context.temporary, filter)!;
             let loaded := memory.push_uninitialized(Loaded(M, R), rows.count)!;
             for index in 0 .. rows.count {
                 meta.field_set(&mut loaded[index], meta.fields(Loaded(M, R))[0], rows[index]);
@@ -1111,11 +1284,25 @@ const rows_among := fn(
     keys: Slice(*ValueOf(T, field)),
 ) -> Result(Slice(*T), Error) {
     let table := Table(T).{ connection, object };
+    // Every batch is read straight into one list, so no row stands twice.
     let mut found := list.DynamicArray(T).create(memory);
+    found.reserve(math.min(keys.count, ROWS_RESERVE_MAX))!;
     let mut at: u64 = 0;
     while at < keys.count limit none {
         let end := if keys.count - at > AMONG_MAX { at + AMONG_MAX } else { keys.count };
-        found.append(table.select(memory, every(T).where_in(field, keys[at .. end]).order_by(field))!)!;
+        let filter := every(T).where_in(context.temporary, field, keys[at .. end]).order_by(field);
+        let query := table.watched(select_query(T, &filter))!;
+        table.watched(
+            rows_each(
+                connection,
+                object,
+                query,
+                false,
+                fn[mut found, memory](row: db.Row, place: u64) -> Result(void, Error) {
+                    found.push(row_read(T, row, place, memory)!)!;
+                },
+            ),
+        )!;
         at = end;
     }
     return .value(found.items);
@@ -1132,8 +1319,8 @@ const Keys.create := fn(K: type) -> Keys(K) {
 };
 
 const Keys.add := fn(keys: *mut Keys($K), key: K) -> Result(void, Error) {
-    if not keys.seen.contains(key) {
-        keys.seen.put(key, keys.keys.items.count)!;
+    let ensured := keys.seen.ensure(key, keys.keys.items.count)!;
+    if ensured.is_new {
         keys.keys.push(key)!;
     }
 };
@@ -1257,8 +1444,8 @@ const runs_find := fn(
         let .some(key) := presented(value) else {
             continue;
         };
-        let start := if let .some(run) := runs.get(key) { run.start } else { index };
-        runs.put(key, .{ start, end = index + 1 })!;
+        let ensured := runs.ensure(key, .{ start = index, end = index })!;
+        ensured.value.end = index + 1;
     }
     return .value(runs);
 };
@@ -1285,15 +1472,27 @@ requires meta.require(
         }
     }
     let targets := targets_read(TARGET, table.connection, table.object, memory, keys.keys.items)!;
-    let held := memory.push_uninitialized(Slice(*TARGET), rows.count)!;
-    for (index, of_row) in links |> iter.enumerate() {
-        let mut reached := list.DynamicArray(TARGET).create(memory);
+    // One run of target rows for all parents, each parent's targets a stretch of it.
+    let mut reached_count: u64 = 0;
+    for of_row in links {
         for link in *of_row {
-            if let .some(key) := presented(meta.field_get(*link, field_at(Link, far))) {
-                reached.push(targets.row(table, key)!)!;
+            if presented(meta.field_get(*link, field_at(Link, far))) is .some(_) {
+                reached_count += 1;
             }
         }
-        held[index] = reached.items;
+    }
+    let reached := memory.push_uninitialized(TARGET, reached_count)!;
+    let held := memory.push_uninitialized(Slice(*TARGET), rows.count)!;
+    let mut used: u64 = 0;
+    for (index, of_row) in links |> iter.enumerate() {
+        let start := used;
+        for link in *of_row {
+            if let .some(key) := presented(meta.field_get(*link, field_at(Link, far))) {
+                reached[used] = targets.row(table, key)!;
+                used += 1;
+            }
+        }
+        held[index] = reached[start .. used];
     }
     return .value(held);
 };
@@ -1327,6 +1526,22 @@ pub const upkeep_run := fn(
         }
         let first := if plan.refusals.count > 0 { plan.refusals[0] } else { plan.steps[0] };
         return .error(.drifted(first.sentence(context.temporary)!));
+    }
+    // Most starts find the tables as the models say. A read-only snapshot shows that without the writer's lock, which two
+    // programs starting at once would otherwise hold in turn; any work, and every refusal, is planned again inside the
+    // transaction that runs it.
+    let seen := connection.snapshot(
+        fn[connection, tables, options]() -> Result(b8, Error) {
+            let plan := migration.plan(connection, context.temporary, tables, options.drops)!;
+            let is_done := plan.steps.count + plan.refusals.count == 0;
+            if is_done {
+                plan.log();
+            }
+            return .value(is_done);
+        },
+    )!;
+    if seen {
+        return .value;
     }
     let ran := connection.migrate(
         fn[connection, tables, options]() {

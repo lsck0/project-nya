@@ -38,10 +38,15 @@ pub const PENDING_MAX: u64 = PENDING_PER_PEER * interprocess.CONNECTIONS_MAX;
 pub const ANSWER_BYTES_MAX: u64 = 67108864;
 /// What one tick takes from the socket, so that a peer that never stops cannot hold up the program.
 const EVENTS_PER_TICK_MAX: u64 = 64;
-/// Of an answer in one part. JSON writes a byte as six at the worst, and the rest of a reply is short.
-const PART_BYTES: u64 = 2560;
+/// Of an answer in one part to start with: what a frame takes, less the rest of a reply, which is short. JSON writes a
+/// byte as six at the worst, so a part whose escapes do not fit is cut in half, and the cut stays for the answer.
+const PART_BYTES: u64 = interprocess.FRAME_BYTES_MAX - 128;
+/// The shortest cut. A reply that does not fit below it holds more than text, and fits no frame.
+const PART_BYTES_MIN: u64 = 64;
 /// Of one answer in one tick, so that a long one does not hold up the program.
-const PARTS_PER_TICK_MAX: u64 = 64;
+const PART_BYTES_PER_TICK_MAX: u64 = 1048576;
+/// Of parts in one tick, which only parts that are cut again and again come near.
+const PARTS_PER_TICK_MAX: u64 = 1024;
 const NOTICES_PER_TICK_MAX: u64 = 64;
 const HELLO_WITHIN: time.Duration = time.seconds(5);
 /// How long what is queued for a peer may stand without a byte of it taken.
@@ -160,6 +165,8 @@ const Pending := struct {
     data: String = "";
     text_sent: u64 = 0;
     data_sent: u64 = 0;
+    /// How many bytes of text and data a part takes at most, halved for each part that did not fit its frame.
+    part_bytes: u64 = PART_BYTES;
 };
 
 pub const Server := struct {
@@ -270,6 +277,9 @@ pub const Server.close := fn(server: *mut Server, site: meta.Location = meta.cal
 /// Takes what the peers sent and gives what the console answered. Once a tick, before `Console.tick`.
 pub const Server.tick := fn(server: *mut Server) {
     @trace("control.tick") {
+        // What a tick reads and writes in the temporary memory is of no use after it, whatever the host does with it.
+        let mark := context.temporary.scope_begin();
+        defer context.temporary.scope_end(mark);
         for _ in 0 .. EVENTS_PER_TICK_MAX {
             let .some(event) := server.listener.poll() else {
                 break;
@@ -625,7 +635,7 @@ const pending_take := fn(server: *mut Server, peer: *mut Peer, id: u64) -> ?u64 
         switch reply_send(server, peer, &refusal) {
             case .sent, .gone {}
             case .no_room { peer_cut(server, peer, "it asks and does not read"); }
-            case .too_long { peer_cut(server, peer, "no reply to it can be written"); }
+            case .too_long, .too_big { peer_cut(server, peer, "no reply to it can be written"); }
         }
         return .none;
     };
@@ -641,6 +651,7 @@ const pending_take := fn(server: *mut Server, peer: *mut Peer, id: u64) -> ?u64 
     pending.data = "";
     pending.text_sent = 0;
     pending.data_sent = 0;
+    pending.part_bytes = PART_BYTES;
     context.live.add(server.object, PENDING);
     return .some(index);
 };
@@ -695,16 +706,17 @@ const pending_send := fn(server: *mut Server, index: u64) {
         status = "failed";
         attachments = .{};
     }
+    let mut taken_bytes: u64 = 0;
     for _ in 0 .. PARTS_PER_TICK_MAX {
-        if not is_drained(server, peer) {
+        if taken_bytes >= PART_BYTES_PER_TICK_MAX or not is_drained(server, peer) {
             return;
         }
         let words_left := text.get(words, pending.text_sent .. words.count).or("");
         let data_left := text.get(data, pending.data_sent .. data.count).or("");
         reply.status = status;
-        reply.text = text.truncate(words_left, PART_BYTES);
+        reply.text = text.truncate(words_left, pending.part_bytes);
         reply.data = if reply.text.count == words_left.count {
-            text.truncate(data_left, PART_BYTES - reply.text.count)
+            text.truncate(data_left, pending.part_bytes - reply.text.count)
         } else {
             ""
         };
@@ -712,11 +724,20 @@ const pending_send := fn(server: *mut Server, index: u64) {
         reply.attachments = if is_end { attachments } else { .{} };
         reply.is_last = is_end or (attachments.count == 0 and reply.text.count == words_left.count
             and reply.data.count == data_left.count);
-        switch reply_send(server, peer, &reply) {
+        let mut sent := reply_send(server, peer, &reply);
+        if sent is .too_big {
+            if pending.part_bytes > PART_BYTES_MIN {
+                pending.part_bytes /= 2;
+                continue;
+            }
+            sent = .too_long;
+        }
+        switch sent {
             case .sent {}
             case .no_room { return; }
             // The peer is removed, and this answer with it.
             case .gone { return; }
+            case .too_big { return; }
             case .too_long {
                 if pending.is_too_long {
                     peer_cut(server, peer, "no reply to it can be written");
@@ -735,6 +756,7 @@ const pending_send := fn(server: *mut Server, index: u64) {
         peer.sending = index;
         pending.text_sent += reply.text.count;
         pending.data_sent += reply.data.count;
+        taken_bytes += reply.text.count + reply.data.count;
     }
 };
 
@@ -752,28 +774,37 @@ const Sent := union {
     gone;
     /// It fits no frame, or cannot be written at all, however often one tries.
     too_long;
+    /// It does not fit one frame as it is, and a shorter part of the text might.
+    too_big;
 };
 
+/// The reply is written within one frame, and its header and its text leave in one send. What it takes of the temporary
+/// memory is given back.
 const reply_send := fn(server: *mut Server, peer: *mut Peer, reply: *Reply) -> Sent {
-    let mut written := text.Buffer.create(context.temporary);
+    let mark := context.temporary.scope_begin();
+    defer context.temporary.scope_end(mark);
+    let mut written := text.Buffer.create_capped(context.temporary, interprocess.FRAME_BYTES_MAX);
+    let expected := reply.text.count + reply.data.count + 256;
+    _ = written.reserve(if expected < interprocess.FRAME_BYTES_MAX { expected } else { interprocess.FRAME_BYTES_MAX });
     if let .error(failure) := serde.json_write(&mut written, *reply, .{}, .redact) {
+        // The writer knows a refused write only as memory that ran out.
+        if written.refused_bytes() is .some(_) {
+            return .too_big;
+        }
         log.error("a control reply cannot be written", .{ failure = f"{failure}" });
         return .too_long;
     }
-    let bytes := written.view().bytes();
-    let .some(header) := interprocess.frame_header(bytes.count) else {
+    let .some(frame) := frame_make(written.view().bytes()) else {
         return .too_long;
     };
     let .some(statistics) := server.listener.statistics(peer.peer) else {
         peer_remove(server, peer.peer);
         return .gone;
     };
-    if bytes.count + header.count > interprocess.BUFFER_BYTES - statistics.queued_bytes {
+    if frame.count > interprocess.BUFFER_BYTES - statistics.queued_bytes {
         return .no_room;
     }
-    let is_sent := server.listener.send(peer.peer, header[..]) is .value(_)
-        and server.listener.send(peer.peer, bytes) is .value(_);
-    if not is_sent {
+    if server.listener.send(peer.peer, frame[..]) is .error(_) {
         // There was room, so the connection is closed. What `poll` tells of it later finds nobody.
         server.listener.disconnect(peer.peer);
         peer_remove(server, peer.peer);
@@ -782,19 +813,28 @@ const reply_send := fn(server: *mut Server, peer: *mut Peer, reply: *Reply) -> S
     return .sent;
 };
 
+/// The header of the frame and its bytes as one slice in the temporary memory, so that they leave in one write.
+const frame_make := fn(bytes: Slice(*u8)) -> ?Slice(*mut u8) {
+    let header := interprocess.frame_header(bytes.count)?;
+    let frame := context.temporary.push_uninitialized(u8, interprocess.FRAME_HEADER_BYTES + bytes.count).value()?;
+    memory.copy(frame[..interprocess.FRAME_HEADER_BYTES], header[..]);
+    memory.copy(frame[interprocess.FRAME_HEADER_BYTES..], bytes);
+    return .some(frame);
+};
+
 const notices_send := fn(server: *mut Server, peer: *mut Peer) {
     let caller := caller_of(server, peer);
     for _ in 0 .. NOTICES_PER_TICK_MAX {
         if not is_drained(server, peer) {
             return;
         }
-        let .some(notice) := server.shell.notice_read(&caller, peer.notice_next) else {
+        let .some(notice) := server.shell.notice_take(&caller, &mut peer.notice_next) else {
             return;
         };
         let next := notice.sequence + 1;
         switch reply_send(server, peer, &Reply.{ status = "notice", text = notice.words() }) {
             // One that cannot be written is passed over.
-            case .sent, .too_long { peer.notice_next = next; }
+            case .sent, .too_long, .too_big { peer.notice_next = next; }
             case .no_room, .gone { return; }
         }
     }
@@ -950,6 +990,8 @@ pub const Client.send := fn(client: *mut Client, request: Request) -> Result(u64
     client.id_last += 1;
     let mut numbered := request;
     numbered.id = client.id_last;
+    let mark := context.temporary.scope_begin();
+    defer context.temporary.scope_end(mark);
     let mut written := text.Buffer.create(context.temporary);
     serde.json_write(&mut written, numbered, .{}, .redact).map_error(fn(failure) ClientError.unwritable(f"{failure}"))!;
     client.frame_send(written.view().bytes())!;
@@ -958,9 +1000,13 @@ pub const Client.send := fn(client: *mut Client, request: Request) -> Result(u64
 };
 
 const Client.frame_send := fn(client: *mut Client, bytes: Slice(*u8)) -> Result(void, ClientError) {
-    let header := interprocess.frame_header(bytes.count).or_error(.too_long(bytes.count))!;
-    let is_sent := client.connection.send(header[..]) is .value(_) and client.connection.send(bytes) is .value(_);
-    if not is_sent {
+    let mark := context.temporary.scope_begin();
+    defer context.temporary.scope_end(mark);
+    let .some(frame) := frame_make(bytes) else {
+        return .error(.too_long(bytes.count));
+    };
+    // The header and the bytes go in one write.
+    if client.connection.send(frame[..]) is .error(_) {
         client.is_broken = true;
         return .error(.closed);
     }
@@ -988,6 +1034,8 @@ const Client.reply_next := fn(client: *mut Client, into: *mut arena.Arena) -> Re
                 client.count += got;
             }
             case .message(bytes) {
+                // What is read of a part that is only gathered is given back, so `into` holds the answer and the last part.
+                let mark := into.scope_begin();
                 let read := serde.json_parse(
                     Reply,
                     bytes,
@@ -1019,6 +1067,7 @@ const Client.reply_next := fn(client: *mut Client, into: *mut arena.Arena) -> Re
                     client.data.reset();
                     return .value(.some(answer_of(&reply, words, data)));
                 }
+                into.scope_end(mark);
             }
         }
     }
@@ -1039,14 +1088,29 @@ pub const Client.request := fn(
     let id := client.send(request)!;
     let started := context.clock.elapsed();
     while context.clock.elapsed() - started < timeout limit none {
+        // A notice and a late answer are read to be dropped, so `into` keeps only the answer that is asked for.
+        let mark := into.scope_begin();
         if let .some(answer) := client.poll(into)! {
             if answer.id == id {
                 return .value(answer);
             }
+        } else if interprocess.can_wait() {
+            // Asleep until the rest of the answer comes, not for a millisecond at a time.
+            client.reply_wait(timeout - (context.clock.elapsed() - started))!;
         } else {
             context.clock.sleep(time.milliseconds(1));
         }
+        into.scope_end(mark);
     }
     _ = client.send(.{ operation = .cancel, target = id })!;
     return .error(.timed_out);
+};
+
+/// Takes what arrives within `timeout` into the bytes gathered, so the next `poll` finds it. It sleeps in the platform.
+const Client.reply_wait := fn(client: *mut Client, timeout: time.Duration) -> Result(void, ClientError) {
+    let received := client.connection.receive_wait(client.gathered[client.count..], timeout).or_error(.closed);
+    if received is .error(_) {
+        client.is_broken = true;
+    }
+    client.count += received!;
 };

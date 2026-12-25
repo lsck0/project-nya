@@ -40,6 +40,7 @@ const conditions := scope "std/net/conditions";
 const crypto := scope "std/crypto";
 const exchange := scope "std/crypto/exchange";
 const handshake := scope "std/net/handshake";
+const hash := scope "std/hash";
 const identity := scope "std/net/identity";
 const live := scope "std/live";
 const log := scope "std/log";
@@ -78,8 +79,11 @@ const DATAGRAMS_PER_ROW: u64 = 16;
 /// more adds what one link can hold at the most, and the endpoint's memory has room for that of every peer.
 const MESSAGES_PER_PEER: u64 = 4096;
 const MESSAGE_BYTES_PER_PEER: u64 = 4 * memory.MEBIBYTE;
-/// Responses one poll does the curve work for. The clients of the rest ask again.
-const RESPONSES_PER_POLL: u64 = 16;
+/// Slots of the table that finds a seat by its address: twice as many as there are seats.
+const SEAT_SLOTS: u64 = 2 * PEERS_MAX;
+/// Responses one poll does the curve work for: four to six scalar multiplications each, on the thread that polls. The
+/// clients of the rest ask again.
+const RESPONSES_PER_POLL: u64 = 4;
 const CONNECT_TIMEOUT: time.Duration = time.seconds(5);
 const CONNECT_RETRY: time.Duration = time.milliseconds(250);
 /// How often an answer to a challenge is sent before a fresh challenge is asked for: the first may have been forged.
@@ -290,9 +294,14 @@ pub const Endpoint := struct {
     conditioner: ?*mut conditions.Conditioner(session.DATAGRAM_BYTES) = .none;
     guard: ?*mut handshake.Guard = .none;
     seats: Seat[PEERS_MAX] = .{};
+    /// Where `seat_at` finds a seat by its address: the index of the seat and 1, or 0 for a slot that is empty.
+    seat_table: u8[SEAT_SLOTS] = .{};
     attempt: ?Attempt = .none;
     events: (?Event)[];
     event_next: u64 = 0;
+    /// How many events wait for the program, from `event_next` on, that are about each peer, so that letting one go
+    /// reads the events only where there are some.
+    events_unseen: u32[PEERS_MAX] = .{};
     arrived: Message[];
     is_draining: b8 = false;
     responses: u64 = 0;
@@ -529,16 +538,34 @@ pub const Endpoint.disconnect := fn(endpoint: *mut Endpoint, peer: Peer, reason:
 
 /// What the caller has not seen yet of a peer it just let go is not shown to it.
 const Endpoint.events_void := fn(endpoint: *mut Endpoint, peer: Peer) {
+    // Nothing waits for most of the peers most of the time.
+    if endpoint.events_unseen[peer.index] == 0 {
+        return;
+    }
     for index in endpoint.event_next .. endpoint.events.items.count {
-        let about: ?Peer = switch endpoint.events[index] {
-            case .some(.connected(it)) { .some(it) }
-            case .some(.message((it, _))) { .some(it) }
-            case .some(.disconnected((it, _))) { it }
-            case .none { .none }
+        let .some(event) := &endpoint.events[index] else {
+            continue;
         };
-        if about == .some(peer) {
+        if event_about(event) == .some(peer) {
+            endpoint.event_seen(event);
             endpoint.events[index] = .none;
         }
+    }
+};
+
+/// Whom an event is about, `.none` for one that is about nobody.
+const event_about := fn(event: *Event) -> ?Peer {
+    return switch *event {
+        case .connected(it) { .some(it) }
+        case .message((it, _)) { .some(it) }
+        case .disconnected((it, _)) { it }
+    };
+};
+
+/// An event that is voided or handed up is no longer one that waits for its peer.
+const Endpoint.event_seen := fn(endpoint: *mut Endpoint, event: *Event) {
+    if let .some(peer) := event_about(event) {
+        endpoint.events_unseen[peer.index] = math.subtract_saturate(endpoint.events_unseen[peer.index], 1);
     }
 };
 
@@ -591,6 +618,7 @@ const Endpoint.seat_end := fn(
     seat.identity = identity.NOBODY;
     seat.one_time = identity.NOBODY;
     seat.is_proven = false;
+    endpoint.seat_table_build();
     context.live.subtract(endpoint.object, if was_proven { PEERS } else { UNPROVEN });
     if is_told and was_proven {
         endpoint.event_push(.disconnected((.some(.{ generation = seat.generation, index }), reason)));
@@ -600,6 +628,10 @@ const Endpoint.seat_end := fn(
 const Endpoint.event_push := fn(endpoint: *mut Endpoint, event: Event) {
     if endpoint.events.push(.some(event)) is .error(_) {
         log.error("no memory for a network event", .{ endpoint = endpoint.options.name });
+        return;
+    }
+    if let .some(peer) := event_about(&event) {
+        endpoint.events_unseen[peer.index] += 1;
     }
 };
 
@@ -678,6 +710,7 @@ const Endpoint.seat_open := fn(
     context.live.link_set(link.object, 0, endpoint.object);
     seat.link = .some(link);
     seat.address = address;
+    endpoint.seat_table_build();
     seat.opened = now;
     seat.received = 0;
     // 0 is no peer, so the count skips it when it comes round.
@@ -709,14 +742,39 @@ const Endpoint.seat_greet := fn(endpoint: *Endpoint, seat: *mut Seat, now: time.
     }
 };
 
+/// The seat that has `address`. A lookup in `seat_table`: it runs for every datagram that comes in, before any other check.
 const Endpoint.seat_at := fn(endpoint: *Endpoint, address: *net.Address) -> ?u32 {
-    for index in 0 .. PEERS_MAX {
+    let mut slot := hash.of(*address) % SEAT_SLOTS;
+    for _ in 0 .. SEAT_SLOTS {
+        let held := endpoint.seat_table[slot];
+        if held == 0 {
+            return .none;
+        }
+        let index: u32 = held - 1;
         let seat := &endpoint.seats[index];
         if seat.link is .some(_) and seat.address == *address {
             return .some(index);
         }
+        slot = (slot + 1) % SEAT_SLOTS;
     }
     return .none;
+};
+
+/// Makes `seat_table` anew from the seats, whenever one is opened or ended. At most `PEERS_MAX` seats fill half of its
+/// slots, so a chain of the slots that are taken always ends at an empty one.
+const Endpoint.seat_table_build := fn(endpoint: *mut Endpoint) {
+    endpoint.seat_table = .{};
+    for index in 0 .. PEERS_MAX {
+        let seat := &endpoint.seats[index];
+        if seat.link is .none {
+            continue;
+        }
+        let mut slot := hash.of(seat.address) % SEAT_SLOTS;
+        while endpoint.seat_table[slot] != 0 limit iterations SEAT_SLOTS {
+            slot = (slot + 1) % SEAT_SLOTS;
+        }
+        endpoint.seat_table[slot] = u8.(index + 1);
+    }
 };
 
 /// Receives, sends what is due and hands up what happened, one event a call and `.none` when that is all for now.
@@ -725,6 +783,7 @@ pub const Endpoint.poll := fn(endpoint: *mut Endpoint) -> ?Event {
         endpoint.is_draining = true;
         endpoint.events.clear();
         endpoint.event_next = 0;
+        endpoint.events_unseen = .{};
         endpoint.delivered.reset();
         @trace("net.transport.poll") {
             let now := context.clock.elapsed();
@@ -737,7 +796,8 @@ pub const Endpoint.poll := fn(endpoint: *mut Endpoint) -> ?Event {
     while endpoint.event_next < endpoint.events.items.count limit none {
         let event := endpoint.events[endpoint.event_next];
         endpoint.event_next += 1;
-        if event is .some(_) {
+        if let .some(taken) := &event {
+            endpoint.event_seen(taken);
             return event;
         }
     }
@@ -937,6 +997,11 @@ const Endpoint.handshake_answer := fn(
     let .some(guard) := endpoint.guard else {
         return;
     };
+    // Curve work is what costs. Past this poll's share the client's next try is taken, so a response that waits spends
+    // no allowance and no cookie.
+    if endpoint.responses >= RESPONSES_PER_POLL {
+        return;
+    }
     if not guard.is_cookie(&from, cookie, now) or guard.is_spent(&one_time) {
         context.live.add(endpoint.object, REPLAYED);
         return;
@@ -950,10 +1015,6 @@ const Endpoint.handshake_answer := fn(
         endpoint.refuse(from, handshake.PROTOCOL, number, .full, now);
         return;
     };
-    // Curve work is what costs. Past this poll's share the client's next try is taken.
-    if endpoint.responses >= RESPONSES_PER_POLL {
-        return;
-    }
     endpoint.responses += 1;
     @trace("net.transport.join") {
         endpoint.join(index, number, packet, reader, &one_time, &client, from, now);

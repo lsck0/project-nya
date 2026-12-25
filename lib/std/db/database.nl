@@ -200,7 +200,7 @@ pub const Database.open := fn(
     state.connection_count = .{};
     state.guard = thread.Lock.create("database connections", site);
     state.connections = .none;
-    state.records = record.Log.create(options.slow_query);
+    state.records.start(options.slow_query);
     state.notices = notice.Notices.create();
     state.object = object;
     state.is_open = true;
@@ -223,7 +223,6 @@ pub const Database.close := fn(database: Database, site: meta.Location = meta.ca
     state.is_open = false;
     state.guard.destroy();
     state.notices.close();
-    state.records.destroy();
     state.store.stop();
     state.key.destroy();
     file_unlock(&mut state.lock_file);

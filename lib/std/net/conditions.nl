@@ -9,6 +9,7 @@ const convert := scope "std/convert";
 const math := scope "std/math";
 const net := scope "std/net";
 const random := scope "std/random";
+const storage := scope "std/memory";
 const time := scope "std/time";
 
 /// Datagrams held back at once. Past it they are lost, as in a router's full queue.
@@ -128,9 +129,7 @@ requires bytes.count <= BYTES
         let held := &mut conditioner.held[slot];
         held.to = to;
         held.count = bytes.count;
-        for index in 0 .. bytes.count {
-            held.bytes[index] = bytes[index];
-        }
+        storage.copy(held.bytes[..bytes.count], bytes);
         // Both lists reserved room for every slot, so neither push can fail.
         _ = conditioner.due.push(.{ at, sequence = conditioner.sequence, slot });
         conditioner.sequence += 1;

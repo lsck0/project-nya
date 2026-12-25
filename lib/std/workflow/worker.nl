@@ -97,11 +97,20 @@ pub const Crew := struct {
     claimed: Slice(*mut ?Claimed);
     /// Moves when a thread takes a job and when the worker stops, for the thread that renews.
     turn: atomic.Atomic(u32) = .{};
+    /// Moves when the queue's tables changed, and when a thread took a job that others may follow, for the threads
+    /// that wait for work: one of them wakes to each move.
+    bell: atomic.Atomic(u32) = .{};
 };
 
 const Crew.ring := fn(crew: *mut Crew) {
     _ = crew.turn.add(1, .release);
     context.threads.wake(&crew.turn, 1);
+};
+
+/// Wakes `count` of the threads that wait for work. One that is not waiting yet sees the bell moved and does not wait.
+const Crew.ring_work := fn(crew: *mut Crew, count: u32) {
+    _ = crew.bell.add(1, .release);
+    context.threads.wake(&crew.bell, count);
 };
 
 const Crew.take := fn(crew: *mut Crew, index: u64, row: *JobRow) {
@@ -119,11 +128,17 @@ const Crew.leave := fn(crew: *mut Crew, index: u64) {
     crew.guard.release();
 };
 
-/// Whether a living thread runs the job, whatever its lease and the clock say.
-const Crew.is_at_work := fn(crew: *mut Crew, id: JobId) -> b8 {
+/// The jobs that living threads run, whatever their leases and the clock say, read under one hold of the lock.
+const Crew.at_work := fn(crew: *mut Crew, memory: *mut arena.Arena) -> Result(Slice(*JobId), error.Error) {
+    let mut ids := list.DynamicArray(JobId).create(memory);
     crew.guard.acquire();
     defer crew.guard.release();
-    return crew.claimed |> iter.any(fn[id](held) if let .some(job) := held { job.id == id } else { false });
+    for held in crew.claimed {
+        if let .some(job) := held {
+            _ = ids.push(job.id)!;
+        }
+    }
+    return .value(ids.items);
 };
 
 /// Renews what is due and gives the time to the next one, `.none` while nobody has a job.
@@ -206,39 +221,85 @@ const turn_find := fn(store: *Store, options: *RunOptions, now: time.Instant) ->
     return .value(if let .some(found) := best { .now(found.id) } else { .later(next) });
 };
 
+/// What a claim came to: a job, or when the first one may begin if nobody changes anything before.
+const Claim := union {
+    taken: JobRow;
+    /// `FAR` where no time makes a job ready.
+    idle: time.Instant;
+};
+
 /// Takes the next job. The look and the claim are one immediate transaction, so two threads never take one job, and the
 /// bound of a kind holds.
-const claim := fn(hand: *Hand) -> Result(?JobRow, error.Error) {
+const claim := fn(hand: *Hand) -> Result(Claim, error.Error) {
     loop limit iterations SWEEP_ROWS {
         // Without the write lock first, so threads with nothing to do hold nobody up.
-        if turn_find(&hand.queue.store, hand.options, context.clock.now())! is .later(_) {
-            return .value(.none);
-        }
-        switch claim_try(hand)! {
-            case .none { return .value(.none); }
-            case .taken(row) { return .value(.some(row)); }
+        let id := switch turn_find(&hand.queue.store, hand.options, context.clock.now())! {
+            case .later(first) { return .value(.idle(first)); }
+            case .now(id) { id }
+        };
+        switch claim_try(hand, id)! {
+            case .idle(first) { return .value(.idle(first)); }
+            case .taken(row) { return .value(.taken(row)); }
             // Its time ran out since the sweep.
             case .ends(id) { row_sweep(hand.queue, id, queues.settle)!; }
         }
     }
-    return .value(.none);
+    return .value(.idle(context.clock.now()));
 };
 
 const Tried := union {
-    none;
+    idle: time.Instant;
     taken: JobRow;
     /// It is to be cancelled or past its deadline.
     ends: JobId;
 };
 
-const claim_try := fn(hand: *Hand) -> Result(Tried, error.Error) {
+/// Whether `id`, which a search found a moment ago, is still a job that may begin: the one look that is left to take
+/// where the transaction holds the write lock, instead of the whole search again.
+const turn_is_open := fn(store: *Store, id: JobId, now: time.Instant) -> Result(b8, error.Error) {
+    let found := store.first(
+        context.temporary,
+        sql"select kind, version_run from workflow_jobs where id = {id} and state = {State.pending} and run_at <= {now}",
+    )!;
+    let .some(row) := found else {
+        return .value(false);
+    };
+    let .some(kind) := kinds.find(row.kind) else {
+        return .value(false);
+    };
+    if row.version_run > kind.version {
+        return .value(false);
+    }
+    return .value(queues.Gate.read_kind(store, kind)! == .none);
+};
+
+/// `hint`, the job an earlier search found, where it is still open, and else the search again.
+const turn_confirm := fn(
+    store: *Store,
+    options: *RunOptions,
+    hint: ?JobId,
+    now: time.Instant,
+) -> Result(Turn, error.Error) {
+    if let .some(id) := hint {
+        if turn_is_open(store, id, now)! {
+            return .value(.now(id));
+        }
+    }
+    return turn_find(store, options, now);
+};
+
+const claim_try := fn(hand: *Hand, hint: JobId) -> Result(Tried, error.Error) {
     let store := &hand.queue.store;
     return hand.queue.connection.transaction(
-        fn[hand, store]() -> Result(Tried, error.Error) {
+        fn[hand, store, hint]() -> Result(Tried, error.Error) {
             let now := context.clock.now();
+            let mut hinted: ?JobId = .some(hint);
             loop limit iterations SWEEP_ROWS {
-                let .now(id) := turn_find(store, hand.options, now)! else {
-                    return .value(.none);
+                let turn := turn_confirm(store, hand.options, hinted, now)!;
+                hinted = .none;
+                let id := switch turn {
+                    case .later(first) { return .value(.idle(first)); }
+                    case .now(id) { id }
                 };
                 let mut row := switch model.job_get(store, hand.memory, id) {
                     case .value(row) { row }
@@ -295,7 +356,8 @@ const claim_try := fn(hand: *Hand) -> Result(Tried, error.Error) {
                 queues.kind_count(store, row.kind, .{ attempts = 1 })!;
                 return .value(.taken(row));
             }
-            return .value(.none);
+            // Rows were set aside until the limit, and others may be left.
+            return .value(.idle(now));
         },
     );
 };
@@ -359,7 +421,9 @@ const attempt_run := fn(hand: *Hand, row: JobRow) -> Result(void, error.Error) {
         unreachable("a claim takes only kinds the program has");
     };
     let id := s64.(row.id);
-    let object := context.live.open(&RUNNING, f"{row.kind} {id}");
+    // The same words name the live object and, where the job came from no thread with a tag, its log lines.
+    let label := f"{row.kind} {id}";
+    let object := context.live.open(&RUNNING, label);
     defer context.live.close(object);
     context.live.set(object, 0, row.attempts);
     context.live.capacity_set(object, 0, row.attempts_max);
@@ -367,7 +431,7 @@ const attempt_run := fn(hand: *Hand, row: JobRow) -> Result(void, error.Error) {
 
     // A tag of the thread that queued it leads from its log lines to these.
     let tag_before := arena.print(memory, context.log.tag())!;
-    log.tag_set(if row.tag.count > 0 { row.tag } else { f"{row.kind} {id}" });
+    log.tag_set(if row.tag.count > 0 { row.tag } else { label });
     defer log.tag_set(tag_before);
     // The claim wrote it.
     let parent := trace.Parent.parse(row.trace_run).or(trace.Parent.create());
@@ -575,29 +639,56 @@ const changed_put := fn(
 
 // Sweeping: what no attempt is there to do.
 
-const Held := struct {
-    id: JobId;
-    /// The earliest there is where nobody will come back for it.
-    end: time.Instant;
+/// The jobs that count as running whose lease says nobody will come back for them, that no living thread of this worker
+/// is at, as the sweep takes them back. Up to `SWEEP_ROWS` of them, and the next round reads the rest.
+const lapsed_read := fn(hand: *Hand, now: time.Instant) -> Result(Slice(*JobId), error.Error) {
+    let at_work := crew_at_work(hand)!;
+    let program := model.program_name();
+    let latest := queues.later(now, model.CLOCK_SLACK);
+    let rows_max := SWEEP_ROWS + at_work.count;
+    // Left by an earlier run of the program, or leased by a clock that ran ahead, whose end may be years away.
+    let rows := hand.queue.store.all(
+        context.temporary,
+        sql"select id from workflow_jobs where state = {State.running}
+            and (lease_end is null or lease_end <= {now} or program <> {program} or leased > {latest})
+            order by id limit {rows_max}",
+    )!;
+    let mut lapsed := list.DynamicArray(JobId).create(context.temporary);
+    for row in rows {
+        if not is_among(at_work, row.id) {
+            _ = lapsed.push(row.id)!;
+        }
+    }
+    return .value(lapsed.items);
 };
 
-/// The jobs that count as running and that no living thread of this worker is at. As many rows are read as run.
-const held_read := fn(hand: *Hand, now: time.Instant) -> Result(Slice(*Held), error.Error) {
-    let mut held := list.DynamicArray(Held).create(context.temporary);
-    let running := hand.queue.store.all(
+/// When the first lease of a job that none of this worker's threads is at runs out, `.none` where there is none.
+const lease_next := fn(hand: *Hand, now: time.Instant) -> Result(?time.Instant, error.Error) {
+    let at_work := crew_at_work(hand)!;
+    let rows_max := at_work.count + 1;
+    let rows := hand.queue.store.all(
         context.temporary,
-        sql"select id, leased, lease_end, program from workflow_jobs where state = {State.running}",
+        sql"select id, lease_end from workflow_jobs where state = {State.running} and lease_end > {now}
+            order by lease_end limit {rows_max}",
     )!;
-    let program := model.program_name();
-    for row in running {
-        let is_at_work := if let .some(crew) := hand.crew { crew.is_at_work(row.id) } else { false };
-        if is_at_work {
-            continue;
+    for row in rows {
+        if not is_among(at_work, row.id) {
+            return .value(row.lease_end);
         }
-        let end := if is_lost(row.program, row.leased, now, program) { time.EPOCH } else { row.lease_end.or(now) };
-        _ = held.push(.{ id = row.id, end })!;
     }
-    return .value(held.items);
+    return .value(.none);
+};
+
+/// The jobs that living threads of this worker are at, none for `Queue.run_next`.
+const crew_at_work := fn(hand: *Hand) -> Result(Slice(*JobId), error.Error) {
+    let .some(crew) := hand.crew else {
+        return .value(.{});
+    };
+    return crew.at_work(context.temporary);
+};
+
+const is_among := fn(ids: Slice(*JobId), id: JobId) -> b8 {
+    return ids |> iter.any(fn[id](held) *held == id);
 };
 
 /// Left by an earlier run of the program, or leased by a clock that ran ahead, whose end may be years away.
@@ -606,7 +697,7 @@ const is_lost := fn(program: String, leased: time.Instant, now: time.Instant, th
 };
 
 const Found := struct {
-    lapsed: JobId[];
+    lapsed: Slice(*JobId);
     /// `JobRow.look_at` has come.
     looked_at: Slice(*JobId);
     /// Their wait was written in what is now the future.
@@ -615,7 +706,7 @@ const Found := struct {
 };
 
 const Found.is_empty := fn(found: *Found) -> b8 {
-    let rows := found.lapsed.items.count + found.looked_at.count + found.ahead.count;
+    let rows := found.lapsed.count + found.looked_at.count + found.ahead.count;
     return rows + found.schedules.items.count == 0;
 };
 
@@ -623,12 +714,12 @@ const sweep_find := fn(hand: *Hand, now: time.Instant) -> Result(Found, error.Er
     let memory := context.temporary;
     let store := &hand.queue.store;
     let latest := queues.later(now, model.CLOCK_SLACK);
-    let mut found := Found.{ lapsed = .create(memory), looked_at = .{}, ahead = .{}, schedules = .create(memory) };
-    for row in held_read(hand, now)! {
-        if row.end <= now {
-            _ = found.lapsed.push(row.id)!;
-        }
-    }
+    let mut found := Found.{
+        lapsed = lapsed_read(hand, now)!,
+        looked_at = .{},
+        ahead = .{},
+        schedules = .create(memory),
+    };
     found.looked_at = ids_of(
         store.all(
             memory,
@@ -667,7 +758,7 @@ const sweep := fn(hand: *Hand) -> Result(void, error.Error) {
             return .value(.{});
         }
         @trace("workflow.sweep") {
-            for id in found.lapsed.items {
+            for id in found.lapsed {
                 row_sweep(hand.queue, *id, lapse)!;
             }
             for id in found.looked_at {
@@ -747,16 +838,25 @@ const lapse := fn(store: *Store, row: *mut JobRow, now: time.Instant) -> Result(
     store.workflow_jobs.update(row, model.JOB_MOVED)!;
 };
 
-/// The next time at which something is to do that no commit tells of.
-const next_due := fn(hand: *Hand) -> Result(time.Instant, error.Error) {
+/// The next time at which something is to do that no commit tells of. `idle` is what the claim that found no job
+/// gave, so that nobody searches the queue for it again.
+const next_due := fn(hand: *Hand, idle: ?time.Instant) -> Result(time.Instant, error.Error) {
     let store := &hand.queue.store;
     let now := context.clock.now();
-    let mut next := switch turn_find(store, hand.options, now)! {
-        case .now(_) { return .value(now); }
-        case .later(first) { first }
-    };
-    for row in held_read(hand, now)! {
-        next = math.min(next, row.end);
+    let mut next := model.FAR;
+    if let .some(first) := idle {
+        next = first;
+    } else {
+        switch turn_find(store, hand.options, now)! {
+            case .now(_) { return .value(now); }
+            case .later(first) { next = first; }
+        }
+    }
+    if lapsed_read(hand, now)!.count > 0 {
+        return .value(now);
+    }
+    if let .some(end) := lease_next(hand, now)! {
+        next = math.min(next, end);
     }
     let looked_at := store.first(
         context.temporary,
@@ -855,19 +955,29 @@ const prune := fn(store: *Store, lived_before: s64) -> Result(void, error.Error)
     }
 };
 
+/// What `run_next` did.
+const Ran := union {
+    job: JobId;
+    /// Nothing was to run, and the first time that one may be, as the claim saw it.
+    idle: time.Instant;
+};
+
 /// Does what is due: what others left, and then at most one attempt.
-const run_next := fn(hand: *Hand) -> Result(?JobId, error.Error) {
+const run_next := fn(hand: *Hand) -> Result(Ran, error.Error) {
     if hand.queue.connection.is_in_transaction() {
         return .error(error.create(.in_transaction, "a job runs outside a transaction, and this connection is in one"));
     }
     let mark := context.temporary.scope_begin();
     defer context.temporary.scope_end(mark);
     sweep(hand)!;
-    let .some(row) := claim(hand)! else {
-        return .value(.none);
+    let row := switch claim(hand)! {
+        case .idle(first) { return .value(.idle(first)); }
+        case .taken(row) { row }
     };
     if let .some(crew) := hand.crew {
         crew.take(hand.index, &row);
+        // Where more jobs wait, the thread that wakes takes the next, and so on: one wake to each job and not to all.
+        crew.ring_work(1);
     }
     defer {
         if let .some(crew) := hand.crew {
@@ -875,20 +985,23 @@ const run_next := fn(hand: *Hand) -> Result(?JobId, error.Error) {
         }
     }
     attempt_run(hand, row)!;
-    return .value(.some(row.id));
+    return .value(.job(row.id));
 };
 
 pub const run_next_here := fn(queue: *queues.Queue, options: *RunOptions) -> Result(?JobId, error.Error) {
     let mut memory := arena.Arena.create(.{ name = "job attempt", capacity_bytes = ATTEMPT_BYTES_MAX })!;
     defer memory.destroy();
     let holder := arena.print(&mut memory, f"process {context.environment.process_id}, {context.thread.name}")!;
-    return run_next(&.{ queue, options, holder, memory = &mut memory });
+    return switch run_next(&.{ queue, options, holder, memory = &mut memory })! {
+        case .job(id) { .value(.some(id)) }
+        case .idle(_) { .value(.none) }
+    };
 };
 
 pub const next_due_here := fn(queue: *queues.Queue, options: *RunOptions) -> Result(time.Instant, error.Error) {
     let mark := context.temporary.scope_begin();
     defer context.temporary.scope_end(mark);
-    return next_due(&.{ queue, options, holder = "", memory = context.temporary });
+    return next_due(&.{ queue, options, holder = "", memory = context.temporary }, .none);
 };
 
 // Threads.
@@ -922,8 +1035,9 @@ const Shared := struct {
     database: db.Database;
     options: WorkerOptions;
     crew: Crew;
-    /// One for each thread that runs jobs, and the last for the one that keeps the queue. They stay here, where `end`
-    /// reaches them, until those are joined.
+    /// One for the thread that keeps the queue, `KEEPER_CHANGES`, and one for the thread that rings for work,
+    /// `BELL_CHANGES`. The threads that run jobs hold none: they wait on `crew.bell`. They stay here, where `end` reaches
+    /// them, until those are joined.
     changes: Slice(*mut db.Subscription) = .{};
     is_stopping: atomic.Atomic(b8) = .{};
     threads: Slice(*mut thread.Thread);
@@ -933,6 +1047,13 @@ const Shared := struct {
 };
 
 const POOL: live.Kind = .{ name = "worker", numbers = .{ .{ name = "threads" } }, states = .{ "running", "stopping" } };
+
+/// The places of the subscriptions in `Shared.changes`, and the helper threads beside those that run jobs.
+const KEEPER_CHANGES: u64 = 0;
+const BELL_CHANGES: u64 = 1;
+const CHANGES_COUNT: u64 = 2;
+const HELPER_KEEPER: u64 = 1;
+const HELPER_BELL: u64 = 2;
 
 /// Every thread may hold it, and a copy is the same one. Whoever started it stops it once.
 @synchronizes
@@ -978,12 +1099,12 @@ requires options.threads > 0 and options.threads <= THREADS_MAX
         claimed[index] = .none;
     }
     shared.crew.claimed = claimed;
-    let changes := shared.memory.push_uninitialized(db.Subscription, u64.(options.threads) + 1)!;
+    let changes := shared.memory.push_uninitialized(db.Subscription, CHANGES_COUNT)!;
     for index in 0 .. changes.count {
         changes[index] = database.subscribe()!;
     }
     shared.changes = changes;
-    let helpers: String[2] = .{ "worker leases", "worker keeper" };
+    let helpers := String[3].{ "worker leases", "worker keeper", "worker bell" };
     shared.threads = shared.memory.push_uninitialized(thread.Thread, u64.(options.threads) + helpers.count)!;
     shared.object = context.live.open(&POOL, database.path(), site);
     defer(.error) shared.end(site);
@@ -1008,14 +1129,16 @@ requires options.threads > 0 and options.threads <= THREADS_MAX
                 } else {
                     let object := context.live.open(&HELPER, context.thread.name);
                     defer context.live.close(object);
-                    let is_keeper := index > threads;
+                    let helper := index - threads;
                     sessions_run(
                         shared,
                         object,
                         0,
                         1,
-                        fn[shared, object, is_keeper]() if is_keeper {
+                        fn[shared, object, helper]() if helper == HELPER_KEEPER {
                             queue_keep(shared, object)
+                        } else if helper == HELPER_BELL {
+                            bell_keep(shared, object)
                         } else {
                             leases_keep(shared, object)
                         },
@@ -1051,6 +1174,7 @@ const Shared.free := fn(shared: *mut Shared) {
 const Shared.end := fn(shared: *mut Shared, site: meta.Location) {
     shared.is_stopping.store(true, .release);
     shared.crew.ring();
+    shared.crew.ring_work(u32.maximum);
     for index in 0 .. shared.changes.count {
         shared.changes[index].stop();
     }
@@ -1150,7 +1274,7 @@ const queue_keep := fn(shared: *mut Shared, object: live.Object) -> Result(void,
         fn[shared, object](queue, memory) -> Result(void, error.Error) {
             context.live.state_set(object, 0);
             let options := &shared.options;
-            let changes := &mut shared.changes[u64.(options.threads)];
+            let changes := &mut shared.changes[KEEPER_CHANGES];
             let mut board := inspect.Board.create(memory);
             defer board.close();
             let mut tended: ?time.Duration = .none;
@@ -1207,12 +1331,23 @@ const jobs_run := fn(shared: *mut Shared, index: u64, object: live.Object) -> Re
                 crew = .some(&mut shared.crew),
                 index,
             };
-            while not shared.is_stopping.load(.acquire) limit none {
+            loop limit none {
+                // Read before the queue is looked at, so a ring in between ends the wait.
+                let seen := shared.crew.bell.load(.acquire);
+                if shared.is_stopping.load(.acquire) {
+                    return .value(.{});
+                }
                 let mark := context.temporary.scope_begin();
                 defer context.temporary.scope_end(mark);
                 context.live.state_set(object, WORKING);
-                let ran := switch run_next(&hand) {
-                    case .value(ran) { ran }
+                let mut idle: ?time.Instant = .none;
+                switch run_next(&hand) {
+                    case .value(.job(_)) {
+                        work.reset();
+                        context.live.add(object, ATTEMPTS);
+                        continue;
+                    }
+                    case .value(.idle(first)) { idle = .some(first); }
                     case .error(failure) {
                         // Another thread holds the database for longer than `busy_timeout`. The connection is as good as
                         // before.
@@ -1220,17 +1355,12 @@ const jobs_run := fn(shared: *mut Shared, index: u64, object: live.Object) -> Re
                             return .error(failure);
                         }
                         log.warn("the database is busy, and a worker looks again", .{ failure });
-                        .none
                     }
-                };
-                work.reset();
-                if ran is .some(_) {
-                    context.live.add(object, ATTEMPTS);
-                    continue;
                 }
+                work.reset();
                 context.live.state_set(object, WAITING);
-                let due := next_due(&hand)!.since(context.clock.now()).or(TEND_EVERY);
-                _ = changes_wait(&mut shared.changes[index], math.min(TEND_EVERY, due));
+                let due := next_due(&hand, idle)!.since(context.clock.now()).or(TEND_EVERY);
+                bell_wait(&mut shared.crew, seen, math.min(TEND_EVERY, due));
             }
         },
     );
@@ -1238,6 +1368,26 @@ const jobs_run := fn(shared: *mut Shared, index: u64, object: live.Object) -> Re
 
 const is_due := fn(last: ?time.Duration, every: time.Duration, now: time.Duration) -> b8 {
     return if let .some(before) := last { now - before >= every } else { true };
+};
+
+/// Until the bell moved from `seen`, which takes one thread out of those that wait, `longest` passed, or the worker
+/// stops.
+const bell_wait := fn(crew: *mut Crew, seen: u32, longest: time.Duration) {
+    _ = context.threads.wait(&crew.bell, seen, .some(convert.saturate(u64, longest.nanoseconds())));
+};
+
+/// Rings the bell once for every commit to the queue's tables, which is all the threads that run jobs hear of the
+/// database. They wake one at a time, and each that takes a job wakes the next, so a commit costs one look and not one
+/// for every thread.
+const bell_keep := fn(shared: *mut Shared, object: live.Object) -> Result(void, error.Error) {
+    context.live.state_set(object, 0);
+    let changes := &mut shared.changes[BELL_CHANGES];
+    while not shared.is_stopping.load(.acquire) limit none {
+        if changes_wait(changes, TEND_EVERY) {
+            shared.crew.ring_work(1);
+        }
+    }
+    return .value(.{});
 };
 
 /// Until the tables of the queue changed, which gives true, `longest` passed, or the worker stops.

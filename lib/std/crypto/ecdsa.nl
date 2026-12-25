@@ -47,8 +47,8 @@ pub const PublicKey.from_coordinates := fn(
     return key;
 };
 
-/// The key as LibTomCrypt holds it, on C's heap, made anew for each use so that `PublicKey` owns nothing. On a failure
-/// there is nothing to free.
+/// The key as LibTomCrypt holds it, on C's heap, so that `PublicKey` owns nothing: `PublicKey.verify` loads it for the one
+/// use, and a `LoadedKey` keeps it for many. On a failure there is nothing to free.
 const PublicKey.load := fn(
     key: *PublicKey,
     loaded: *mut tomcrypt.ecc_key,
@@ -65,16 +65,42 @@ const PublicKey.load := fn(
     )!;
 };
 
-/// Whether the key's holder signed `message`.
+/// A key loaded once, for a program that checks many signatures under the same few keys: a server that verifies a token
+/// of each request against a key set. Loading parses the point into big numbers on C's heap and checks that it is on the
+/// curve, which a check of one signature does not take longer than.
+pub const LoadedKey := struct {
+    key: tomcrypt.ecc_key;
+};
+
+pub const LoadedKey.create := fn(key: *PublicKey) -> Result(LoadedKey, union { refused; out_of_memory; }) {
+    let mut loaded := LoadedKey.{ key = meta.zero(tomcrypt.ecc_key) };
+    key.load(&mut loaded.key)!;
+    return loaded;
+};
+
+/// Gives the key back to C's heap, which `create` took it from.
+pub const LoadedKey.destroy := fn(loaded: *mut LoadedKey) {
+    tomcrypt.ecc_free(&mut loaded.key);
+};
+
+/// Whether the key's holder signed `message`, with the key loaded for each call.
 pub const PublicKey.verify := fn(
     key: *PublicKey,
     message: Slice(*u8),
     signed: *Signature,
 ) -> Result(void, union { refused; out_of_memory; }) {
+    let mut loaded := LoadedKey.create(key)!;
+    defer loaded.destroy();
+    return loaded.verify(message, signed);
+};
+
+/// Whether the key's holder signed `message`.
+pub const LoadedKey.verify := fn(
+    loaded: *LoadedKey,
+    message: Slice(*u8),
+    signed: *Signature,
+) -> Result(void, union { refused; out_of_memory; }) {
     let digest := hash.sha256(message);
-    let mut loaded := meta.zero(tomcrypt.ecc_key);
-    key.load(&mut loaded)!;
-    defer tomcrypt.ecc_free(&mut loaded);
     let mut options := meta.zero(tomcrypt.ltc_ecc_sig_opts);
     options.type = tomcrypt.LTC_ECCSIG_RFC7518;
     let mut is_valid: c_int = 0;
@@ -86,7 +112,7 @@ pub const PublicKey.verify := fn(
             convert.exact(c_ulong, digest.bytes.count),
             &mut options,
             &mut is_valid,
-            &loaded,
+            &loaded.key,
         ),
     );
     if answer is .error(.out_of_memory) {

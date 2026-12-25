@@ -172,13 +172,14 @@ pub const RoleName.format := fn(name: *RoleName, out: *mut io.Writer, _: text.Op
 };
 
 pub const Role := struct {
+    // The fields that the walk over a subject's roles reads stand first, in one cache line with `id`, the name last.
     id: RoleId = 0;
-    name: RoleName = .{};
-    /// Its rank. 0 is `@everyone`'s alone; two roles at one position do not outrank each other.
-    position: u16 = 0;
     allow: Set = .{};
     /// Taken from every holder on every resource, whatever else allows it. Only the owner stands above it.
     forbid: Set = .{};
+    /// Its rank. 0 is `@everyone`'s alone; two roles at one position do not outrank each other.
+    position: u16 = 0;
+    name: RoleName = .{};
 };
 
 /// What one role or subject is denied and allowed on one resource, over what its roles say.
@@ -471,7 +472,8 @@ pub const Row := union {
 };
 
 /// Puts back a row a store kept, without an entry. Roles come before what names them. A row that no change could have
-/// made is refused, and a table half filled is one to `clear`.
+/// made is refused, and a table half filled is one to `clear`. The counters of `context.live` are brought up by
+/// `load_done`, once after the last row.
 pub const Table.load := fn(table: *mut Table, row: Row) -> Result(void, Refused) {
     switch row {
         case .role(role) {
@@ -523,6 +525,10 @@ pub const Table.load := fn(table: *mut Table, row: Row) -> Result(void, Refused)
             table.version_last = version;
         }
     }
+};
+
+/// The end of a load: the counters of `context.live` say what the rows are now, once and not for each row.
+pub const Table.load_done := fn(table: *Table) {
     table.counted();
 };
 
@@ -1085,6 +1091,9 @@ pub const Table.prepare := fn(table: *mut Table, actor: Actor, change: Change) -
 };
 
 const Table.refusal_count := fn(table: *Table, refused: Refused) {
+    // The text is copied into the slot of the table in `context.live`, so the scratch it was formatted in is given back.
+    let mark := context.temporary.scope_begin();
+    defer context.temporary.scope_end(mark);
     context.live.add(table.object, REFUSALS);
     context.live.failed(table.object, f"{refused}");
 };
@@ -1389,7 +1398,11 @@ const Table.above_reach := fn(table: *Table, bound: ?Bound, revision: *Revision)
         return .value(.{});
     };
     let is_everywhere := table.is_felt_by_resource(revision);
+    // Both sets are scratch for this judgement alone.
+    let mark := context.temporary.scope_begin();
+    defer context.temporary.scope_end(mark);
     let mut apart := set.Set(Subject).create(context.temporary);
+    apart.reserve(table.overwrites.count)!;
     for overwritten in table.overwrites_all() {
         if let .subject(subject) := overwritten.target {
             _ = apart.insert(subject)!;
@@ -1406,10 +1419,10 @@ const Table.above_reach := fn(table: *Table, bound: ?Bound, revision: *Revision)
             }
         if not apart.contains(*subject) {
             let alike: Judged = .{ roles = member.roles, forbid = member.forbid };
-            if judged.contains(alike) {
+            // One hash: the set says whether the answers of this kind were judged already.
+            if not (judged.insert(alike)!) {
                 continue;
             }
-            _ = judged.insert(alike)!;
         }
         if let .some(_) := revision.place {
             table.answer_reach(*subject, revision.place, revision)!;
@@ -1544,13 +1557,13 @@ const Table.role_at := fn(table: *Table, slot: u64) -> ?*Role {
 };
 
 const Table.member_make := fn(table: *mut Table, subject: Subject) -> Result(*mut Member, Refused) {
-    if not table.members.contains(subject) {
-        if table.members.count >= table.options.subjects_max {
-            return .error(.full(.subjects));
-        }
-        table.members.put(subject, .{})!;
+    // One hash: the row is made at once, and taken out again where the table is full.
+    let ensured := table.members.ensure(subject, .{})!;
+    if ensured.is_new and table.members.count > table.options.subjects_max {
+        _ = table.members.remove(subject);
+        return .error(.full(.subjects));
     }
-    return table.members.get_or_put(subject, .{});
+    return .value(ensured.value);
 };
 
 const Table.member_prune := fn(table: *mut Table, subject: Subject) {
@@ -1560,17 +1573,16 @@ const Table.member_prune := fn(table: *mut Table, subject: Subject) {
 };
 
 const Table.overwrite_make := fn(table: *mut Table, key: OverwriteKey) -> Result(void, Refused) {
-    if table.overwrites.contains(key) {
+    let made := table.overwrites.ensure(key, .{})!;
+    if not made.is_new {
         return .value(.{});
     }
-    if table.overwrites.count >= table.options.overwrites_max {
+    if table.overwrites.count > table.options.overwrites_max {
+        _ = table.overwrites.remove(key);
         return .error(.full(.overwrites));
     }
-    if not table.resources.contains(key.resource) {
-        table.resources.put(key.resource, .{})!;
-    }
-    let .value(_) := table.overwrites.put(key, .{}) else {
-        table.resource_prune(key.resource);
+    let .value(_) := table.resources.ensure(key.resource, .{}) else {
+        _ = table.overwrites.remove(key);
         return .error(.out_of_memory);
     };
 };
@@ -1596,14 +1608,10 @@ const Table.overwrite_put := fn(table: *mut Table, key: OverwriteKey, after: Ove
     }
     if not has {
         _ = table.overwrites.remove(key);
-        table.resource_prune(key.resource);
-    }
-};
-
-const Table.resource_prune := fn(table: *mut Table, resource: Resource) {
-    let overwritten := table.resources.get(resource).or(.{});
-    if overwritten.roles == 0 and overwritten.subjects == 0 {
-        _ = table.resources.remove(resource);
+        // `overwritten` is of the other map, so it stands: no second look for what it says.
+        if overwritten.roles == 0 and overwritten.subjects == 0 {
+            _ = table.resources.remove(key.resource);
+        }
     }
 };
 
@@ -1788,9 +1796,11 @@ pub const Shared.destroy := fn(shared: Shared($S)) {
 /// store's, and nothing was asked.
 pub const Shared.ask := fn(shared: *Shared($S), $question: fn(table: *Table)) -> Result(void, error.Error) {
     let mut is_asked := false;
+    // Read before the lock, so no thread waits for the lock of another to read the clock.
+    let now := context.clock.elapsed();
     shared.table.locked(
-        fn[mut is_asked](table) {
-            if table.is_confirmed() {
+        fn[mut is_asked, now](table) {
+            if table.is_confirmed(now) {
                 question(table);
                 is_asked = true;
             }
@@ -1920,11 +1930,11 @@ pub const Shared.reload := fn(shared: *Shared($S)) -> Result(void, error.Error) 
     return reloaded;
 };
 
-const Table.is_confirmed := fn(table: *Table) -> b8 {
+const Table.is_confirmed := fn(table: *Table, now: time.Duration) -> b8 {
     let .some(confirmed) := table.confirmed else {
         return false;
     };
-    return context.clock.elapsed() - confirmed < table.options.unseen_max;
+    return now - confirmed < table.options.unseen_max;
 };
 
 /// Of the threads that find the table too old at once, the first asks the store and the others wait for its answer. A
@@ -1934,7 +1944,8 @@ const Shared.confirm := fn(shared: *Shared($S)) -> Result(void, error.Error) {
     shared.store.locked(
         fn[shared, mut is_confirmed](store) {
             let mut is_fresh := false;
-            shared.table.locked(fn[mut is_fresh](table) { is_fresh = table.is_confirmed(); });
+            let now := context.clock.elapsed();
+            shared.table.locked(fn[mut is_fresh, now](table) { is_fresh = table.is_confirmed(now); });
             if not is_fresh {
                 is_confirmed = shared.version_confirm(store);
             }

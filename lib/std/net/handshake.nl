@@ -108,6 +108,8 @@ const ALLOWANCE_V6_BYTES: u64 = 6;
 
 /// One-time keys remembered, so that a RESPONSE sent again after its session ended takes no seat.
 const SPENT_MAX: u64 = 1024;
+/// The places of the table that finds them: twice as many, so that it is half full at the most, and a power of two.
+const SPENT_PLACES: u64 = 2 * SPENT_MAX;
 
 const PREMASTER_LABEL := "nya net premaster 1";
 const RESPONSE_LABEL := "response";
@@ -150,6 +152,9 @@ pub const Guard := struct {
     allowance_key: HashKey = .{};
     allowances: Allowance[ALLOWANCE_ROWS * ALLOWANCE_PLACES] = .{};
     spent: container.Ring(Spent, SPENT_MAX) = .{};
+    /// The keyed hash of each key of `spent`, in places found by linear probing, 0 for one nobody has. A RESPONSE whose
+    /// key is new, as every one of a flood is, is told by one look, and `spent` is read only where a hash matches.
+    spent_hashes: u64[SPENT_PLACES] = .{};
 };
 
 const Allowance := struct {
@@ -269,6 +274,19 @@ pub const Guard.is_cookie := fn(guard: *Guard, from: *net.Address, cookie: u64, 
 };
 
 pub const Guard.is_spent := fn(guard: *Guard, one_time: *identity.PublicKey) -> b8 {
+    let hashed := guard.spent_hash(&one_time.bytes);
+    let mut place := hashed % SPENT_PLACES;
+    while guard.spent_hashes[place] != 0 limit iterations SPENT_PLACES {
+        if guard.spent_hashes[place] == hashed {
+            return guard.spent_holds(one_time);
+        }
+        place = (place + 1) % SPENT_PLACES;
+    }
+    return false;
+};
+
+/// Whether `spent` holds the key itself, which a matching hash does not yet say.
+const Guard.spent_holds := fn(guard: *Guard, one_time: *identity.PublicKey) -> b8 {
     for spent in guard.spent {
         if spent.one_time == one_time.bytes {
             return true;
@@ -278,7 +296,48 @@ pub const Guard.is_spent := fn(guard: *Guard, one_time: *identity.PublicKey) -> 
 };
 
 pub const Guard.spend := fn(guard: *mut Guard, one_time: identity.PublicKey) {
-    _ = guard.spent.push_overwriting(.{ one_time = one_time.bytes });
+    let dropped := guard.spent.push_overwriting(.{ one_time = one_time.bytes });
+    if let .some(forgotten) := dropped {
+        guard.spent_hash_remove(guard.spent_hash(&forgotten.one_time));
+    }
+    guard.spent_hash_insert(guard.spent_hash(&one_time.bytes));
+};
+
+/// Under the key of the allowances, which nobody else has, so that nobody can make keys that crowd one place.
+const Guard.spent_hash := fn(guard: *Guard, one_time: *u8[KEY_BYTES]) -> u64 {
+    let hashed := hashed_under(&guard.allowance_key, one_time[..]);
+    return if hashed == 0 { 1 } else { hashed };
+};
+
+const Guard.spent_hash_insert := fn(guard: *mut Guard, hashed: u64) {
+    let mut place := hashed % SPENT_PLACES;
+    while guard.spent_hashes[place] != 0 limit iterations SPENT_PLACES {
+        place = (place + 1) % SPENT_PLACES;
+    }
+    guard.spent_hashes[place] = hashed;
+};
+
+/// Takes one place of `hashed` out, and moves back the ones behind it that the hole would hide from a look.
+const Guard.spent_hash_remove := fn(guard: *mut Guard, hashed: u64) {
+    let mut hole := hashed % SPENT_PLACES;
+    while guard.spent_hashes[hole] != hashed limit iterations SPENT_PLACES {
+        if guard.spent_hashes[hole] == 0 {
+            return;
+        }
+        hole = (hole + 1) % SPENT_PLACES;
+    }
+    let mut place := (hole + 1) % SPENT_PLACES;
+    while guard.spent_hashes[place] != 0 limit iterations SPENT_PLACES {
+        let home := guard.spent_hashes[place] % SPENT_PLACES;
+        // It stays where its home lies after the hole and up to it, which a look from home reaches without the hole.
+        let is_reached := if hole <= place { hole < home and home <= place } else { hole < home or home <= place };
+        if not is_reached {
+            guard.spent_hashes[hole] = guard.spent_hashes[place];
+            hole = place;
+        }
+        place = (place + 1) % SPENT_PLACES;
+    }
+    guard.spent_hashes[hole] = 0;
 };
 
 /// The public keys both sides see, in the order they are hashed.

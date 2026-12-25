@@ -11,6 +11,7 @@ const arena := scope "std/arena";
 const convert := scope "std/convert";
 const db := scope "std/db";
 const digest := scope "std/crypto/hash";
+const encoding := scope "std/encoding";
 const error := scope "std/error";
 const inspect := scope "std/workflow/inspect";
 const iter := scope "std/iter";
@@ -24,7 +25,7 @@ const schedules := scope "std/workflow/schedule";
 const text := scope "std/text";
 const time := scope "std/time";
 const workers := scope "std/workflow/worker";
-const .{ FailureRow, JobId, JobRow, KindRow, ScheduleRow, SignalRow, State, Store, UndoRow, Waits, sql } := model;
+const .{ FailureRow, JobId, JobRow, KindRow, ScheduleRow, State, Store, UndoRow, Waits, sql } := model;
 
 /// How deep children have children.
 pub const DEPTH_MAX: u32 = 32;
@@ -170,7 +171,7 @@ pub const enqueue := fn(store: *Store, wanted: *Wanted, now: time.Instant) -> Re
         version = wanted.version,
         // Its steps are to be those of the version that queued it, so an older program leaves it alone.
         version_run = wanted.version,
-        token = if wanted.token.count > 0 { token_derived(wanted.token) } else { token_draw()! },
+        token = if wanted.token.count > 0 { token_derived(wanted.token)! } else { token_draw()! },
         run_at,
         waits_for = if run_at > now { Waits.delay } else { Waits.turn },
         wait_from = .some(now),
@@ -300,16 +301,13 @@ pub const later := fn(now: time.Instant, wait: time.Duration) -> time.Instant {
 const token_draw := fn() -> Result(String, error.Error) {
     let mut bytes: u8[16] = .{};
     context.entropy.fill(bytes[..])!;
-    let mut token := text.Buffer.create(context.temporary);
-    for byte in bytes {
-        token.write(f"{*byte:0>2x}")!;
-    }
-    return .value(token.view());
+    return .value(encoding.hex_encode(context.temporary, bytes[..])!);
 };
 
 /// As short as a drawn one, however deep the children are.
-const token_derived := fn(from: String) -> String {
-    return f"{digest.sha256(from.bytes())}"[..32];
+const token_derived := fn(from: String) -> Result(String, error.Error) {
+    let sum := digest.sha256(from.bytes());
+    return .value(encoding.hex_encode(context.temporary, sum.bytes[..16])!);
 };
 
 const refused := fn(name: $U, message: String) -> Result($T, error.Error) {
@@ -679,16 +677,23 @@ pub const Queue.signal := fn(
     return queue.connection.transaction(
         fn[queue, id, name, written]() -> Result(b8, error.Error) {
             let store := &queue.store;
-            if model.job_get(store, context.temporary, id)!.state.is_final() {
+            let found := store.first(context.temporary, sql"select state from workflow_jobs where id = {id}")!;
+            let .some(job) := found else {
+                return .error(error.create(.missing, f"no row {s64.(id)} in workflow_jobs"));
+            };
+            if job.state.is_final() {
                 return .value(false);
             }
-            let filter := orm.where(SignalRow, .job, .equal, id).where(.name, .equal, name);
-            if store.workflow_signals.count(filter)! > 0 {
+            let now := context.clock.now();
+            // One statement: the unique pair of job and name says whether the signal was there already.
+            let inserted := store.execute(
+                sql"insert into workflow_signals (job, name, value, received) values ({id}, {name}, {written}, {now})
+                    on conflict (job, name) do nothing",
+            )!;
+            if inserted == 0 {
                 return .value(false);
             }
-            let mut row := SignalRow.{ job = id, name, value = written };
-            store.workflow_signals.insert(&mut row)!;
-            wake(store, id, context.clock.now())!;
+            wake(store, id, now)!;
             log.debug("a run was signalled", .{ id = s64.(id), name });
             return .value(true);
         },
@@ -1112,15 +1117,38 @@ pub const Gate.read := fn(store: *Store, memory: *mut arena.Arena) -> Result(Gat
             _ = gate.paused.push(kind.name)!;
         }
     }
-    for kind in kinds.KINDS {
-        if kind.policy.concurrency > 0 {
-            let running := orm.where(JobRow, .state, .equal, .running).where(.kind, .equal, kind.name);
-            if store.workflow_jobs.count(running)! >= kind.policy.concurrency {
-                _ = gate.full.push(kind.name)!;
-            }
+    // One statement counts what runs of every kind, and not one for each kind that has a bound.
+    for counted in store.all(
+        memory,
+        sql"select kind, count(*) as count from workflow_jobs where state = {State.running} group by kind",
+    )! {
+        let .some(kind) := kinds.find(counted.kind) else {
+            continue;
+        };
+        if kind.policy.concurrency > 0 and convert.exact(u64, counted.count) >= kind.policy.concurrency {
+            _ = gate.full.push(kind.name)!;
         }
     }
     return .value(gate);
+};
+
+/// What holds up one kind, read for it alone: the answer of `Gate.hindrance`, for a thread that knows which kind it
+/// is about to claim.
+pub const Gate.read_kind := fn(store: *Store, kind: *kinds.Kind) -> Result(Hindrance, error.Error) {
+    let paused := store.first(
+        context.temporary,
+        sql"select name from workflow_kinds where is_paused = {true} and name in ('', {kind.name})",
+    )!;
+    if paused is .some(_) {
+        return .value(.paused);
+    }
+    if kind.policy.concurrency > 0 {
+        let running := orm.where(JobRow, .state, .equal, .running).where(.kind, .equal, kind.name);
+        if store.workflow_jobs.count(running)! >= kind.policy.concurrency {
+            return .value(.full);
+        }
+    }
+    return .value(.none);
 };
 
 pub const Gate.hindrance := fn(gate: *Gate, name: String, version_run: u32) -> Hindrance {

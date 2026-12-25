@@ -22,7 +22,7 @@ const slice := scope "std/slice";
 const text := scope "std/text";
 const time := scope "std/time";
 const workers := scope "std/workflow/worker";
-const .{ FailureRow, JobId, JobRow, KindRow, SignalRow, State, StepRow, Store, UndoRow, ValueRow, sql } := model;
+const .{ FailureRow, JobId, JobRow, KindRow, SignalRow, State, StepRow, Store, UndoRow, sql } := model;
 
 pub const LISTED_MAX: u64 = 1000;
 
@@ -91,8 +91,9 @@ pub const History := struct {
     argument: Slice(*u8);
     #secret
     result: Slice(*u8);
-    /// Of the steps, each by `ValueRow.step`.
-    values: Slice(*ValueRow);
+    /// Where the value of each step is read, one at a time, as `History.format` shows it: all of them together may be
+    /// as many bytes as `VALUE_BYTES_MAX` times the steps of a run.
+    store: *Store;
     /// Those that a change replaced too, `StepRow.superseded`, by position.
     steps: Slice(*StepRow);
     /// The attempts that failed, the oldest first. Before them were `job.failures_dropped` more.
@@ -117,7 +118,6 @@ pub const history_read := fn(store: *Store, memory: *mut arena.Arena, id: JobId)
     };
     let gate := queues.Gate.read(store, context.temporary)!;
     let is_due := job.state == .pending and job.run_at <= context.clock.now();
-    let values := orm.where(ValueRow, .job, .equal, id).where(.holds, .equal, .step).order_by(.step);
     let steps := orm.where(StepRow, .job, .equal, id).order_by(.position).order_by(.id);
     let failures := orm.where(FailureRow, .job, .equal, id).order_by(.id);
     let signals := orm.where(SignalRow, .job, .equal, id).order_by(.id);
@@ -131,7 +131,7 @@ pub const history_read := fn(store: *Store, memory: *mut arena.Arena, id: JobId)
                 hindrance = if is_due { gate.hindrance(job.kind, job.version_run) } else { .none },
                 argument = model.value_get(store, memory, id, .argument)!,
                 result = model.value_get(store, memory, id, .result)!,
-                values = readable(store.workflow_values.select_readable(memory, values)!, &mut refused)!,
+                store,
                 steps = readable(store.workflow_steps.select_readable(memory, steps)!, &mut refused)!,
                 failures = readable(store.workflow_failures.select_readable(memory, failures)!, &mut refused)!,
                 signals = readable(store.workflow_signals.select_readable(memory, signals)!, &mut refused)!,
@@ -177,10 +177,10 @@ pub const History.format := fn(history: *History, out: *mut io.Writer, _: text.O
     }
     shown_write(out, "argument", history.argument)!;
     for step in history.steps {
-        let mut value: Slice(*u8) = .{};
-        for held in history.values {
-            value = if held.step == s64.(step.id) { held.bytes } else { value };
-        }
+        // One value at a time, and it is gone once shown.
+        let mark := context.temporary.scope_begin();
+        defer context.temporary.scope_end(mark);
+        let value := model.value_get(history.store, context.temporary, job.id, .step, s64.(step.id))!;
         step_write(out, step, value)!;
     }
     if job.failures_dropped > 0 {
@@ -242,6 +242,9 @@ const shown_write := fn(out: *mut io.Writer, name: String, bytes: Slice(*u8)) ->
     if bytes.count == 0 {
         return .value(.{});
     }
+    // The text of a value is as long as the value, and no longer wanted once written.
+    let mark := context.temporary.scope_begin();
+    defer context.temporary.scope_end(mark);
     out.write(f"        {name}:\n")!;
     for line in text.split(model.value_show(context.temporary, bytes), "\n") {
         if line.count > 0 {
@@ -441,6 +444,8 @@ const Shown := struct {
     object: live.Object;
     /// Of the last error it showed.
     failure: u64 = 0;
+    /// Of what is set in the object now, so that a refresh that finds the same sets nothing. 0 where nothing is.
+    digest: u64 = 0;
 };
 
 const ShownKind := struct {
@@ -472,10 +477,24 @@ pub const Board.close := fn(board: *mut Board) {
     board.kinds.truncate(0);
 };
 
+/// What the board shows of a job: the columns of a row that it reads, and no other.
+const BoardJob := struct {
+    state: State;
+    waits_for: model.Waits;
+    kind: String;
+    version_run: u32;
+    run_at: time.Instant;
+    attempts: u32;
+    attempts_max: u32;
+    claim: s64;
+    parent: ?JobId;
+    last_error: String;
+};
+
 const BoardRow := struct {
     id: s64;
     /// `.none` where this program cannot read the row, as after a newer one wrote it.
-    job: ?*JobRow;
+    job: ?BoardJob;
 };
 
 /// What runs, is undone, set aside or dead, and as many of those that wait as there is room for, by kind, version and
@@ -484,20 +503,79 @@ const board_rows := fn(store: *Store, count_max: u32) -> Result(Slice(*mut Board
     let mut rows := list.DynamicArray(BoardRow).create(context.temporary);
     let order: State[5] = .{ .running, .undoing, .changed, .dead, .pending };
     for state in order {
-        let sorted := orm.where(JobRow, .state, .equal, *state).order_by(.kind).order_by(.version_run);
-        let filter := sorted.order_by(.priority).order_by(.run_at).take(u64.(count_max) - rows.items.count);
-        let read := store.workflow_jobs.select_readable(context.temporary, filter)!;
-        for job in read.rows {
-            _ = rows.push(.{ id = s64.(job.id), job = .some(job) })!;
-        }
-        for refused in read.refused {
-            if let .some(.{ value = .integer(id) }) := refused.key {
-                _ = rows.push(.{ id, job = .none })!;
-            }
+        let room := u64.(count_max) - rows.items.count;
+        // The columns shown are read alone, and the rows whole only where one of them cannot be read.
+        if not board_state_read(store, *state, room, &mut rows)! {
+            board_state_read_whole(store, *state, room, &mut rows)!;
         }
     }
     slice.sort_by(rows.items, fn(left, right) left.id < right.id);
     return .value(rows.items);
+};
+
+/// Whether the rows could be read, `false` where one of them holds what this program cannot read.
+const board_state_read := fn(
+    store: *Store,
+    state: State,
+    room: u64,
+    rows: *mut list.DynamicArray(BoardRow),
+) -> Result(b8, error.Error) {
+    let read := switch store.all(
+        context.temporary,
+        sql"select id, state, waits_for, kind, version_run, run_at, attempts, attempts_max, claim, parent, last_error
+            from workflow_jobs where state = {state} order by kind, version_run, priority, run_at limit {room}",
+    ) {
+        case .value(read) { read }
+        case .error(.unreadable(_)) { return .value(false); }
+        case .error(failure) { return .error(failure); }
+    };
+    for job in read {
+        let held := BoardJob.{
+            state = job.state,
+            waits_for = job.waits_for,
+            kind = job.kind,
+            version_run = job.version_run,
+            run_at = job.run_at,
+            attempts = job.attempts,
+            attempts_max = job.attempts_max,
+            claim = job.claim,
+            parent = job.parent,
+            last_error = job.last_error,
+        };
+        _ = rows.push(.{ id = s64.(job.id), job = .some(held) })!;
+    }
+    return .value(true);
+};
+
+const board_state_read_whole := fn(
+    store: *Store,
+    state: State,
+    room: u64,
+    rows: *mut list.DynamicArray(BoardRow),
+) -> Result(void, error.Error) {
+    let sorted := orm.where(JobRow, .state, .equal, state).order_by(.kind).order_by(.version_run);
+    let filter := sorted.order_by(.priority).order_by(.run_at).take(room);
+    let read := store.workflow_jobs.select_readable(context.temporary, filter)!;
+    for job in read.rows {
+        let held := BoardJob.{
+            state = job.state,
+            waits_for = job.waits_for,
+            kind = job.kind,
+            version_run = job.version_run,
+            run_at = job.run_at,
+            attempts = job.attempts,
+            attempts_max = job.attempts_max,
+            claim = job.claim,
+            parent = job.parent,
+            last_error = job.last_error,
+        };
+        _ = rows.push(.{ id = s64.(job.id), job = .some(held) })!;
+    }
+    for refused in read.refused {
+        if let .some(.{ value = .integer(id) }) := refused.key {
+            _ = rows.push(.{ id, job = .none })!;
+        }
+    }
 };
 
 /// The numbers of the kinds count all jobs, those that are not shown too.
@@ -520,10 +598,11 @@ pub const Board.refresh := fn(board: *mut Board, store: *Store, count_max: u32) 
             old += 1;
             before[old - 1]
         } else {
-            let name := if let .some(job) := row.job { model.plain(job.kind) } else { "job" };
+            let name := if let .some(job) := &row.job { model.plain(job.kind) } else { "job" };
             Shown.{ id, object = context.live.open(&JOB, f"{name} {id}") }
         };
-        shown.failure = board.job_show(&shown, row.job, &gate, now);
+        let job: ?*BoardJob = if let .some(held) := &row.job { .some(held) } else { .none };
+        shown.failure = board.job_show(&mut shown, job, &gate, now);
         _ = board.jobs.push(shown)!;
     }
     for gone in before[old..] {
@@ -531,22 +610,44 @@ pub const Board.refresh := fn(board: *mut Board, store: *Store, count_max: u32) 
     }
 };
 
-/// Gives which error it shows now.
-const Board.job_show := fn(board: *Board, shown: *Shown, job: ?*JobRow, gate: *queues.Gate, now: time.Instant) -> u64 {
+/// Gives which error it shows now. What is set in the object is set again only where it differs from the last time.
+const Board.job_show := fn(
+    board: *Board,
+    shown: *mut Shown,
+    job: ?*BoardJob,
+    gate: *queues.Gate,
+    now: time.Instant,
+) -> u64 {
     let object := shown.object;
     let .some(row) := job else {
         context.live.state_set(object, UNREADABLE);
+        shown.digest = 0;
         return shown.failure;
     };
-    context.live.set(object, 0, row.attempts);
-    context.live.capacity_set(object, 0, row.attempts_max);
-    context.live.set(object, 1, convert.saturate(u64, row.run_at.since(time.EPOCH).or(.{}).nanoseconds()));
-    context.live.set(object, 2, convert.saturate(u64, row.claim));
     let is_due := row.state == .pending and row.run_at <= now;
     let hindrance := if is_due { gate.hindrance(row.kind, row.version_run) } else { .none };
-    context.live.state_set(object, board_state(row.state, row.waits_for, hindrance));
-    if let .some(parent) := row.parent {
-        context.live.link_set(object, 0, board.object_of(s64.(parent)));
+    let state := board_state(row.state, row.waits_for, hindrance);
+    let parent := if let .some(parent) := row.parent { board.object_of(s64.(parent)) } else { live.Object.{} };
+    let run_at := convert.saturate(u64, row.run_at.since(time.EPOCH).or(.{}).nanoseconds());
+    let mut hasher := hash.Hasher.create(0);
+    hasher.write_word(u64.(row.attempts));
+    hasher.write_word(u64.(row.attempts_max));
+    hasher.write_word(run_at);
+    hasher.write_word(convert.saturate(u64, row.claim));
+    hasher.write_word(state);
+    hasher.write_word(u64.(parent.index));
+    hasher.write_word(u64.(parent.generation));
+    let digest := math.max(hasher.finish(), 1);
+    if digest != shown.digest {
+        context.live.set(object, 0, row.attempts);
+        context.live.capacity_set(object, 0, row.attempts_max);
+        context.live.set(object, 1, run_at);
+        context.live.set(object, 2, convert.saturate(u64, row.claim));
+        context.live.state_set(object, state);
+        if row.parent is .some(_) {
+            context.live.link_set(object, 0, parent);
+        }
+        shown.digest = digest;
     }
     let failure := if row.last_error.count > 0 { hash.xxh3(row.last_error.bytes()) } else { 0 };
     if failure != shown.failure and failure != 0 {
