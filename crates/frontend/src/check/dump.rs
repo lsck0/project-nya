@@ -127,7 +127,7 @@ pub(crate) fn declaration_item(db: Db<'_>, declaration: Declaration) -> (Map<Str
             | SignatureKind::Union(_)
             | SignatureKind::Enum(_)
             | SignatureKind::CUnion(_)
-            | SignatureKind::Distinct(_)
+            | SignatureKind::Distinct { .. }
     ) {
         let (layout, layout_line) = layout_item(&type_layout(db, Type::named(db, declaration)));
         fields.insert("layout".to_owned(), layout);

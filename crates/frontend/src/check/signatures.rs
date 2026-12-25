@@ -143,8 +143,12 @@ pub enum SignatureKind {
     Enum(EnumSignature),
     /// The members of a C union, R-227, which share their bytes and have no tag.
     CUnion(Vec<FieldSignature>),
-    /// `distinct T`, R-033, by its base, a number type until P2 brings every other.
-    Distinct(Type),
+    /// `distinct T`, R-033, by its base, a number type until P2 brings every other; `pub distinct` where any module makes
+    /// one of a run time value, R-044.
+    Distinct {
+        base: Type,
+        is_public: bool,
+    },
     /// An import and the scope it names, `None` when its diagnostic is the loader's.
     Import(Option<ScopeTarget>),
     /// A constant that names a type: a function type, `const Operation := fn(value: u64) -> u64;`, R-071, or, attached
@@ -331,7 +335,9 @@ impl Signature {
                     .collect();
                 format!("{keyword} {{ {} }}", fields.join("; "))
             }
-            SignatureKind::Distinct(base) => format!("distinct {}", type_name(db, *base)),
+            SignatureKind::Distinct { base, is_public } => {
+                format!("{}distinct {}", if *is_public { "pub " } else { "" }, type_name(db, *base))
+            }
             SignatureKind::Union(variants) if variants.is_empty() => "union {}".to_owned(),
             SignatureKind::Union(variants) => {
                 let variants: Vec<String> = variants
@@ -1071,6 +1077,10 @@ impl SignatureReader<'_> {
         let Some(callee) = self.view.slot(node, 0) else { return Type::ERROR };
         let nodes = self.view.slot(node, 1).map(|list| self.view.children(list)).unwrap_or_default();
         let Some(names) = path_names(&self.view, callee) else { harness::not_supported("P5") };
+        // A bit-field of C's, `bits(3)`, which a `.ni` alone declares, R-227.
+        if matches!(names.as_slice(), [PathName { text: "bits", .. }]) && self.is_interface() {
+            harness::not_supported("P8");
+        }
         let Some(found) = self.path_find(&names, "type") else { return Type::ERROR };
         let PathName { text: name, span } = names[names.len() - 1];
         let whole = self.view.span(node);
@@ -1427,7 +1437,7 @@ impl SignatureReader<'_> {
             | SignatureKind::Union(_)
             | SignatureKind::Enum(_)
             | SignatureKind::CUnion(_)
-            | SignatureKind::Distinct(_)
+            | SignatureKind::Distinct { .. }
             | SignatureKind::Type(_)
             | SignatureKind::Import(_) => {
                 self.error(Code::KindWrong, format!("`{name}` is no value"), span, "a value goes here");
@@ -2292,16 +2302,15 @@ impl SignatureReader<'_> {
         self.diagnostics.extend(head.diagnostics.iter().cloned());
     }
 
-    /// `distinct T` over a number type. Parameters, `pub`, a `requires` or a `limit`, and any other base are P2's.
+    /// `distinct T` or `pub distinct T` over a number type. Parameters, a `requires` or a `limit`, and any other base are
+    /// P2's.
     fn distinct_read(&mut self, written: NodeIndex) -> SignatureKind {
         let has_more = [0, 2, 3].into_iter().any(|slot| self.view.slot(written, slot).is_some());
-        let Some(base) = self.view.slot(written, 1).filter(|_| !has_more && self.view.token_text(written) != "pub")
-        else {
-            harness::not_supported("P2")
-        };
+        let Some(base) = self.view.slot(written, 1).filter(|_| !has_more) else { harness::not_supported("P2") };
         let base = self.type_read(base);
+        let is_public = self.view.token_text(written) == "pub";
         match base.as_scalar() {
-            Some(scalar) if scalar.is_integer() || scalar.is_float() => SignatureKind::Distinct(base),
+            Some(scalar) if scalar.is_integer() || scalar.is_float() => SignatureKind::Distinct { base, is_public },
             _ if base.is_error() => SignatureKind::Error,
             _ => harness::not_supported("P2"),
         }

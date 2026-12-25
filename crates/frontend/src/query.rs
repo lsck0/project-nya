@@ -417,7 +417,7 @@ fn name_type(database: &Database, name: &Name) -> NameType {
         | SignatureKind::Union(_)
         | SignatureKind::Enum(_)
         | SignatureKind::CUnion(_)
-        | SignatureKind::Distinct(_)
+        | SignatureKind::Distinct { .. }
             if name.declares =>
         {
             NameType::Known { written: Type::named(database, named), overload: None }

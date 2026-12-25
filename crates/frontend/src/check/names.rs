@@ -1641,7 +1641,7 @@ impl<'checker> BodyChecker<'checker> {
             | SignatureKind::Union(_)
             | SignatureKind::Enum(_)
             | SignatureKind::CUnion(_)
-            | SignatureKind::Distinct(_)
+            | SignatureKind::Distinct { .. }
             | SignatureKind::Type(_)
             | SignatureKind::Skipped => {
                 let message = format!("`{name}` is a type, used as a value");

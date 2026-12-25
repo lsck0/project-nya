@@ -110,7 +110,7 @@ fn a_c_number_type_is_neither_its_base_nor_another_one() {
     for (statement, code) in [
         ("let count: c_int = 1; let base: s32 = count;", "N0009"),
         ("let base: s32 = 1; let count: c_int = base;", "N0009"),
-        ("let base: s32 = 1; let count := c_int.(base);", "N0011"),
+        ("let base: u32 = 1; let count := c_int.(base);", "N0011"),
         ("let count: c_int = 1; let long: c_long = count;", "N0009"),
         ("let count: c_int = 1; let long: c_long = 1; let sum := count + long;", "N0015"),
         ("let count: c_int = 3000000000;", "N0010"),
@@ -187,6 +187,89 @@ let size: u64 = meta.size_of(drawing.Tool);";
         ("if let .some(say) := meta.zero(?c_fn(fn() -> String)) { say(); }", "N0013"),
     ] {
         assert_eq!(main_check(statement), found(code, 7), "{statement}");
+    }
+}
+
+/// R-044: the C number types are `pub distinct`, so any module makes one of a run time value of its base; another
+/// module's `distinct` stays the module's own.
+#[test]
+fn r044_a_run_time_value_becomes_a_c_number_in_any_module() {
+    let statements = "\
+let width: s32 = 640; let size: u64 = 9; let step: s64 = -1; let letter: s8 = 65;
+let columns: c_int = c_int.(width * 2);
+let length: c_ulong = drawing.canvas_size(.none, c_long.(step), c_char.(letter)) + c_ulong.(size);";
+    assert_eq!(main_check(statements), Vec::new());
+    let binding = "scope drawing;\n\npub const Handle := distinct u32;\npub const Open := pub distinct u32;\n";
+    for (name, expected) in [("Handle", found("N0011", 7)), ("Open", Vec::new())] {
+        let source = format!(
+            "scope main;\n\nconst drawing := scope \"drawing\";\n\nconst main := fn() {{\n    let number: u32 = 3;\n    \
+             let held := drawing.{name}.(number);\n}};\n"
+        );
+        assert_eq!(program_check(&platform_with_binding(binding), &source), expected, "{name}");
+    }
+}
+
+/// What `nya check` says of the program whose `main` holds `statements` over the binding, which waits for a later phase.
+fn phase_awaited(binding: &str, statements: &str) -> String {
+    let source = format!(
+        "scope main;\n\nconst drawing := scope \"drawing\";\nconst meta := scope \"std/meta\";\n\nconst main := fn() {{\n\
+         {statements}\n}};\n"
+    );
+    let (code, errors) = check_error_text(&platform_with_binding(binding), source.as_bytes());
+    assert_eq!(code, 2, "{statements}: {errors}");
+    errors
+}
+
+/// R-329: C may leave in a union an integer that a closed enum does not name, or many bytes that are no `b8`, and what
+/// checks them on the way out is P3's.
+#[test]
+fn a_value_of_a_c_union_that_c_may_leave_invalid_waits() {
+    let binding = "scope drawing;\n\npub const Side := enum u8 { left; right; };\npub const Level := enum open u8 { low; };\n\
+                   @c_layout pub const Held := struct { count: u16; side: Side; };\n\
+                   @c_layout pub const Flags := struct { flags: b8[4]; };\n\
+                   @c_layout pub const Kept := struct { level: Level; flag: b8; };\n\
+                   @c_union pub const Event := union { side: Side; held: Held; flags: Flags; kept: Kept; level: Level; \
+                   flag: b8; };\n\
+                   @c_import pub const event_find: fn() -> Event;\n@c_import pub const flags_find: fn() -> Flags;\n\
+                   @c_import pub const flags_use: fn(flags: Flags);\n";
+    for read in ["drawing.Side", "drawing.Held", "drawing.Flags"] {
+        let statement = format!("let read := meta.c_union_read({read}, drawing.event_find());");
+        assert_eq!(phase_awaited(binding, &statement), "nya check: not supported yet: P3\n", "{read}");
+    }
+    assert_eq!(phase_awaited(binding, "let flags := drawing.flags_find();"), "nya check: not supported yet: P3\n");
+    let read = "\
+let event := drawing.event_find();
+let kept := meta.c_union_read(drawing.Kept, event);
+let level := meta.c_union_read(drawing.Level, event);
+let flag: b8 = meta.c_union_read(b8, event) or kept.flag;
+drawing.flags_use(.{ flags = .{ flag, true, false, flag } });";
+    let source = format!(
+        "scope main;\n\nconst drawing := scope \"drawing\";\nconst meta := scope \"std/meta\";\n\nconst main := fn() {{\n\
+         {read}\n}};\n"
+    );
+    assert_eq!(program_check(&platform_with_binding(binding), &source), Vec::new());
+}
+
+/// What a later phase brings to a binding is named with it, and never called something the program did wrong.
+#[test]
+fn a_range_over_a_c_number_and_a_bit_field_wait_for_their_phase() {
+    let range = "let count: c_ulong = drawing.canvas_size(.none, 1, 65); for index in 0..count { }";
+    assert_eq!(phase_awaited(BINDING, range), "nya check: not supported yet: P2\n");
+    let bits = "scope drawing;\n\n@c_layout pub const Packed := struct { low: bits(3) = 0; high: bits(5) = 0; };\n";
+    let held = "let packed := meta.zero(drawing.Packed);";
+    assert_eq!(phase_awaited(bits, held), "nya check: not supported yet: P8\n");
+}
+
+/// C has no empty union and no member without a size, as it has no such struct, R-058.
+#[test]
+fn a_c_union_has_members_of_whole_bytes() {
+    for members in ["", "nothing: void; count: u32;", "bit: b1; count: u32;"] {
+        let binding = format!("scope drawing;\n\n@c_union\npub const Empty := union {{ {members} }};\n");
+        let source = "scope main;\n\nconst drawing := scope \"drawing\";\n\nconst use := fn(empty: *drawing.Empty) { };\n\
+                      const main := fn() { };\n";
+        let (_, exit_code, diagnostics) = check_run(&platform_with_binding(&binding), source.as_bytes());
+        let codes: Vec<String> = codes_and_lines(&diagnostics).into_iter().map(|(code, _)| code).collect();
+        assert_eq!((exit_code, codes.as_slice()), (1, &["N0013".to_owned()][..]), "{members}");
     }
 }
 

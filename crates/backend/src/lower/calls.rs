@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 
 use frontend::check::{Convention, Conversion, Expression, FunctionInput, Shape, Statement};
+use frontend::lang::Scalar;
 use frontend::layout::{FUNCTION_BYTES, FUNCTION_CODE_OFFSET};
 
 use super::{InlinedCall, Lowerer, Storage, layouts_find};
@@ -103,6 +104,45 @@ impl<'input> Lowerer<'input, '_> {
         let mut values = self.list(arguments)?;
         values.retain(|&value| value != Value::NONE);
         Some(self.builder.call_value(code, environment, self.ir_type(result), &values))
+    }
+
+    /// A value C wrote, with a trap `tag` where a `b8` in it is neither 0 nor 1, R-329.
+    pub(super) fn value_from_c(&mut self, shape: Shape, value: u32, site: u32) -> Option<Value> {
+        let value = self.expression(value)?;
+        let outer = self.builder.site_set(site);
+        let place = match shape {
+            Shape::Aggregate(_) => value,
+            _ => {
+                let value_type = self.ir_type(shape);
+                let slot = self.builder.local(value_type);
+                self.builder.store(value_type, slot, value);
+                slot
+            }
+        };
+        self.booleans_check(shape, place);
+        self.builder.site_set(outer);
+        Some(value)
+    }
+
+    /// Reads each `b8` at `place` as a value from outside. The members of a C union are read when one is taken out, since
+    /// nothing here says which one C wrote.
+    fn booleans_check(&mut self, shape: Shape, place: Value) {
+        let input = self.input;
+        match shape {
+            Shape::Scalar(Scalar::B8) => {
+                self.builder.load_validated(Type::class(Class::B8), place, &[(0, 1)]);
+            }
+            Shape::Aggregate(index) if !input.aggregates[index as usize].is_c_union() => {
+                let parts = input.aggregate_parts(&input.aggregates[index as usize]);
+                for (part, &(_, held)) in (0..).zip(parts) {
+                    if matches!(held, Shape::Scalar(Scalar::B8) | Shape::Aggregate(_)) {
+                        let held_place = self.builder.field(self.layouts[index as usize], place, part);
+                        self.booleans_check(held, held_place);
+                    }
+                }
+            }
+            _ => {}
+        }
     }
 
     /// The words of a function value: those of a closure written here as they are, so its call is a direct one, and

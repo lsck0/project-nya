@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use backend::c_import::{self, ImportClash};
 use backend::codegen_llvm::{self, CodegenError, CodegenOptions, Object, REPORT_OBJECT, modules_generate};
 use backend::link::{self, LinkError, executable_link, objects_write};
 use backend::lower;
@@ -784,6 +785,11 @@ fn check(
         loaded.database.functions_lower();
         exit_code = program_report(&loaded, |file| loaded.database.file_code_diagnostics(file), output);
     }
+    if exit_code == EXIT_SUCCESS
+        && let Some(row) = row
+    {
+        exit_code = c_imports_check(&loaded.database, row, output);
+    }
     if exit_code == EXIT_SUCCESS && name != "check" && !lower::entry_declared(&loaded, root) {
         let file = loaded.database.file(root).expect("the root file that checked is loaded");
         let main_without_body = loaded.database.function_type_span(file, "main");
@@ -822,6 +828,20 @@ fn check(
     }
     let root = root.clone();
     (exit_code, Some((loaded, root)))
+}
+
+/// Reports each `@c_import` the program calls that C passes differently than another it calls of the same C function,
+/// R-057, N0045. A type that clang refuses for the target is the error of the code generation that follows.
+fn c_imports_check(database: &Database, target: &codegen_llvm::Target, output: &Output<'_>) -> u8 {
+    let imports = database.called_imports_shared();
+    let _span = harness::probe!("c_imports_check", imports.len() as u64);
+    let clashing = c_import::imports_clashing(&imports, target).unwrap_or_default();
+    let report = |clash: &ImportClash| {
+        let [first, second] = [clash.first, clash.second].map(|import| imports[import as usize].declaration);
+        let (diagnostic, files) = database.imports_clash_diagnostic(first, second);
+        files_report(database, &files, std::slice::from_ref(&diagnostic), output)
+    };
+    clashing.iter().map(report).fold(EXIT_SUCCESS, u8::max)
 }
 
 /// Writes diagnostics whose spans index `files`.
@@ -909,15 +929,6 @@ fn build(
     };
     let (exit_code, loaded) = check(invocation, target, platform, executor, output);
     let Some((loaded, root)) = loaded.filter(|_| exit_code == EXIT_SUCCESS) else { return exit_code };
-    if row.imports_are_typed() {
-        let clashing = loaded.database.c_imports_check();
-        if !clashing.is_empty() {
-            let report = |(diagnostic, files): &(Diagnostic, Vec<SourceFile>)| {
-                files_report(&loaded.database, files, std::slice::from_ref(diagnostic), output)
-            };
-            return clashing.iter().map(report).fold(exit_code, u8::max);
-        }
-    }
     let reached = lower::entry_reach(&loaded, &root);
     let modules = lower::modules_lower(&loaded, &root, &reached, |path| target.path_shown(path));
     assert!(modules.iter().any(|module| module.entry.is_some()), "the `main` of a program that checked lowers");

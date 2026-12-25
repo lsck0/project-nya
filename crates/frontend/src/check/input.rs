@@ -4,7 +4,6 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
-use super::c_interop::c_number;
 use super::function_values::is_adapter_instance;
 use super::generics::{Members, environment_parameter, instance_function, members_of};
 use super::signatures::{name_written, prelude_operator_read};
@@ -959,8 +958,8 @@ impl<'shapes> Shapes<'shapes> {
     }
 
     fn conversion(&mut self, from: Type, to: Type) -> Conversion {
-        // A `distinct` and its base are the same bytes, R-033.
-        if from.distinct_base(self.db) == Some(to) {
+        // Most rows convert nothing, and a `distinct` and its base are the same bytes, R-033.
+        if from == to || from.distinct_base(self.db) == Some(to) {
             return Conversion::Same;
         }
         match (to.as_scalar(), from.pointee(self.db)) {
@@ -981,35 +980,93 @@ impl<'shapes> Shapes<'shapes> {
     }
 }
 
-/// The pairs of `@c_import` declarations the program calls that give one C function two signatures as machine code
-/// types them, each number's width and kind and each pointer: the first of the function in the order of `instances`,
-/// the bodies the program reads, and, after it, every one that differs from it. A call on a side that never runs
+/// An `@c_import` the program calls, by the type it gives the C function.
+pub struct CalledImport {
+    pub declaration: Declaration,
+    pub is_variadic: bool,
+    /// Its parameters and result with the layouts they need, and no body.
+    pub signature: FunctionInput,
+}
+
+/// The imports the program calls whose C function it also calls by another nya type, R-057, those of one function side
+/// by side and in the order the program calls them, `instances` the bodies it reads. A call on a side that never runs
 /// counts, since that side is checked as any other, R-197.
-pub(crate) fn c_imports_clashing(db: Db<'_>, instances: &[Instance]) -> Vec<(Declaration, Declaration)> {
-    let mut called: BTreeSet<u32> = instances
-        .iter()
-        .flat_map(|&instance| queries::body_check(db, instance).callees.clone())
-        .map(|callee| queries::declaration_index(callee.declaration(db)))
-        .collect();
-    let register = |written: &Type| {
-        let address = written.is_address(db) || written.is_optional_pointer(db) || written.as_function(db).is_some();
-        (address, c_number(db, *written).map(|scalar| (scalar.is_float(), scalar.bits())))
-    };
-    let mut first_of = BTreeMap::new();
-    let mut clashing = Vec::new();
-    for declaration in instances.iter().map(|instance| instance.declaration(db)) {
-        if !called.remove(&queries::declaration_index(declaration)) {
-            continue;
-        }
-        let signature = queries::declaration_signature(db, declaration);
-        let Some(function) = signature.function() else { continue };
-        let Implementation::CImport { symbol, .. } = &function.implementation else { continue };
-        let registers: Vec<_> = function.parameters.iter().chain([&function.result]).map(register).collect();
-        let (first, first_registers) =
-            first_of.entry(name_text(db, *symbol)).or_insert_with(|| (declaration, registers.clone()));
-        if *first_registers != registers {
-            clashing.push((*first, declaration));
+pub(crate) fn called_imports_shared(db: Db<'_>, instances: &[Instance]) -> Vec<CalledImport> {
+    /// An import and its place among the callees of all bodies.
+    struct Called<'db> {
+        symbol: &'db str,
+        order: usize,
+        declaration: Declaration,
+    }
+
+    let mut callees: Vec<(u32, usize, Declaration)> = Vec::new();
+    for &instance in instances {
+        for &callee in &queries::body_check(db, instance).callees {
+            let declaration = callee.declaration(db);
+            callees.push((declaration_index(declaration), callees.len(), declaration));
         }
     }
-    clashing
+    callees.sort_unstable_by_key(|&(index, order, _)| (index, order));
+    callees.dedup_by_key(|&mut (index, _, _)| index);
+
+    let mut called: Vec<Called<'_>> = Vec::new();
+    for (_, order, declaration) in callees {
+        let signature = queries::declaration_signature(db, declaration);
+        let Some(function) = signature.function() else { continue };
+        if let Implementation::CImport { symbol, .. } = &function.implementation {
+            called.push(Called { symbol: name_text(db, *symbol), order, declaration });
+        }
+    }
+    called.sort_unstable_by_key(|import| (import.symbol, import.order));
+
+    let mut shared = Vec::new();
+    for imports in called.chunk_by(|left, right| left.symbol == right.symbol) {
+        let first = queries::declaration_signature(db, imports[0].declaration);
+        let is_same =
+            |import: &Called<'_>| has_same_c_type(&first, &queries::declaration_signature(db, import.declaration));
+        if !imports.iter().all(is_same) {
+            shared
+                .extend(imports.iter().filter_map(|import| called_import_read(db, import.declaration, import.symbol)));
+        }
+    }
+    shared
+}
+
+/// Whether two imports have one nya type, which C passes one way.
+fn has_same_c_type(left: &Signature, right: &Signature) -> bool {
+    let (Some(left), Some(right)) = (left.function(), right.function()) else { return false };
+    left.parameters == right.parameters && left.result == right.result && convention_of(left) == convention_of(right)
+}
+
+/// `None` for an import of a type in error or without a size, which has its own error.
+fn called_import_read(db: Db<'_>, declaration: Declaration, symbol: &str) -> Option<CalledImport> {
+    let signature = queries::declaration_signature(db, declaration);
+    let function = signature.function()?;
+    let mut shapes = Shapes::new(db);
+    let parameters = function.parameters.iter().map(|&parameter| shapes.shape(parameter)).collect();
+    let result = shapes.shape(function.result);
+    if shapes.missing.is_some() {
+        return None;
+    }
+    let signature = FunctionInput {
+        symbol: symbol.to_owned(),
+        parameters,
+        takes_environment: false,
+        result,
+        body: Arc::default(),
+        shapes: Vec::new(),
+        conversions: Vec::new(),
+        places: Vec::new(),
+        patterns: Vec::new(),
+        locals: Vec::new(),
+        pointees: Vec::new(),
+        callees: Vec::new(),
+        constants: Vec::new(),
+        inlined: Vec::new(),
+        aggregates: shapes.aggregates,
+        parts: shapes.parts,
+        text: String::new(),
+    };
+    let is_variadic = matches!(convention_of(function), Convention::CVariadic { .. });
+    Some(CalledImport { declaration, is_variadic, signature })
 }

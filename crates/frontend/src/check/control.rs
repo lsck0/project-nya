@@ -820,7 +820,8 @@ impl CheckedBody {
                     }
                     Expression::Fill { value, .. }
                     | Expression::LaneIndex { index: value, .. }
-                    | Expression::Recast(value) => {
+                    | Expression::Recast(value)
+                    | Expression::FromC(value) => {
                         stack.push(Operand::Value(value));
                     }
                     Expression::Product { left, right } => {

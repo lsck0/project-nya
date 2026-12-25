@@ -82,12 +82,12 @@ pub(crate) use generics::{
     program_instances_build, type_parameters_build,
 };
 pub use input::{
-    AggregateLayout, CalleeInput, Convention, Conversion, FunctionInput, InputMissing, ParameterRole, ShaderFunction,
-    ShaderInput, ShaderParameter, Shape, StructNames, declaration_path, declaration_path_within, function_input_of,
-    function_symbol, instance_symbol,
+    AggregateLayout, CalledImport, CalleeInput, Convention, Conversion, FunctionInput, InputMissing, ParameterRole,
+    ShaderFunction, ShaderInput, ShaderParameter, Shape, StructNames, declaration_path, declaration_path_within,
+    function_input_of, function_symbol, instance_symbol,
 };
 pub(crate) use input::{
-    c_imports_clashing, error_origin, function_input_build, function_input_lowered, index_input_build,
+    called_imports_shared, error_origin, function_input_build, function_input_lowered, index_input_build,
     index_reaches_trap, input_missing, name_last, shader_input_build, written_as,
 };
 pub(crate) use names::{
@@ -638,6 +638,8 @@ pub enum Expression {
     },
     /// An enum value's integer or an integer's enum value, the same bits as another type, R-037.
     Recast(u32),
+    /// A value that C wrote, each `b8` it holds checked to be 0 or 1, else a trap of the kind `tag`, R-329.
+    FromC(u32),
     /// `meta.values`: a slice over the enum values whose bits, of the type `backing`, are a range of
     /// `CheckedBody::integers`, R-037.
     EnumValues {
@@ -1099,7 +1101,7 @@ fn type_body_build(db: Db<'_>, instance: Instance) -> CheckedBody {
         );
     }
     let mut found = literals::defaults_check(db, declaration);
-    found.diagnostics.extend(c_interop::c_layout_sizes_check(db, declaration));
+    found.diagnostics.extend(c_interop::c_sizes_check(db, declaration));
     found
 }
 
@@ -1221,7 +1223,7 @@ fn constant_or_type_check(db: Db<'_>, instance: Instance, signature: &Signature)
             | SignatureKind::Union(_)
             | SignatureKind::Enum(_)
             | SignatureKind::CUnion(_)
-            | SignatureKind::Distinct(_)
+            | SignatureKind::Distinct { .. }
     ) {
         return Some(type_body_build(db, instance));
     }

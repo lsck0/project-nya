@@ -155,6 +155,23 @@ struct LoweredFunction {
     regions: Vec<Region>,
 }
 
+/// A C function by its type alone, whose signature `c_import.rs` describes: `input` has no body.
+pub fn c_signature_lower(input: &FunctionInput) -> IrFunction {
+    let mut table = SymbolTable::default();
+    let symbol = table.add(SymbolKind::CFunction, input.symbol.as_bytes());
+    let mut layouts_own: Vec<LayoutParts> = Vec::new();
+    let layouts = layouts_each(input, |layout| {
+        layouts_own.push(layout.clone());
+        Type::layout(layouts_own.len() as u32 - 1)
+    });
+    let parameters: Vec<Type> = input.parameters.iter().map(|&parameter| ir_type(parameter, &layouts)).collect();
+    let mut builder = FunctionBuilder::new(symbol, &parameters, ir_type(input.result, &layouts));
+    for layout in &layouts_own {
+        layout.add_to(&mut builder);
+    }
+    builder.finish()
+}
+
 /// Lowers one checked function, its symbols added to `table`.
 pub fn function_lower(input: &FunctionInput, table: &mut SymbolTable) -> IrFunction {
     function_lower_with_regions(input, table, Arithmetic::Checked).function
@@ -489,6 +506,7 @@ impl Lowerer<'_, '_> {
             Expression::Boolean(value) => Some(self.builder.integer(Class::B8, u128::from(value))),
             Expression::Text { start, end } => Some(self.text(shape, start, end)),
             Expression::Recast(value) => self.expression(value),
+            Expression::FromC(value) => self.value_from_c(shape, value, site),
             Expression::EnumValues { backing, values } => Some(self.enum_values(shape, backing, values)),
             Expression::Bytes { start, end } => Some(self.bytes_address(start, end)),
             Expression::Read(place) => self.place_read(place),

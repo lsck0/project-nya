@@ -21,8 +21,12 @@ use nya_native::c_abi::{
 };
 use nya_native::{CParameter, CParameterRole, CPrototype, Extension, Lane, NativeError, ValueType};
 
+use frontend::check::CalledImport;
+
+use crate::codegen_llvm::Target;
 use crate::ir::opcode::Opcode;
 use crate::ir::{Class, Instruction, IrFunction, Layout, Module, Type, Value};
+use crate::lower::c_signature_lower;
 
 /// One signature as clang passes it: its result's passing, its parameters' and the prototype of them.
 pub struct CSignatureView<'table> {
@@ -420,6 +424,97 @@ fn array_layout(function: &IrFunction, layout: &Layout) -> Option<ArrayLayout> {
         return None;
     }
     Some(ArrayLayout { element: field.field_type, length: layout.size / size })
+}
+
+// ------------------------------------------------------------------------------------ two imports of one C function
+
+/// An `@c_import` and one before it that gives the same C function a type C passes differently, both by their place
+/// among the imports asked about.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ImportClash {
+    pub first: u32,
+    pub second: u32,
+}
+
+const _: () = assert!(size_of::<ImportClash>() == 8);
+
+/// Each import that clang passes differently on `target` than the first of its C function, R-057, `imports` those of
+/// one function side by side. Clang is asked once, and not at all without an import.
+pub fn imports_clashing(imports: &[CalledImport], target: &Target) -> Result<Vec<ImportClash>, NativeError> {
+    let mut describer = Describer::default();
+    let mut rows = Vec::with_capacity(imports.len());
+    for import in imports {
+        describer.layouts.clear();
+        rows.push(describer.function_describe(&c_signature_lower(&import.signature))? as usize);
+    }
+    if rows.is_empty() {
+        return Ok(Vec::new());
+    }
+    let classified = SignaturesOfTarget {
+        calls: describer.tables.classify(target.triple)?,
+        tables: describer.tables,
+        is_pointer_apart: target.imports_are_typed(),
+    };
+    let mut clashing = Vec::new();
+    let mut first = 0;
+    for (second, import) in imports.iter().enumerate() {
+        if import.signature.symbol != imports[first].signature.symbol {
+            first = second;
+        }
+        let is_alike =
+            import.is_variadic == imports[first].is_variadic && classified.passes_alike(rows[first], rows[second]);
+        if !is_alike {
+            clashing.push(ImportClash { first: first as u32, second: second as u32 });
+        }
+    }
+    Ok(clashing)
+}
+
+/// Signatures and how clang passes them on one target.
+struct SignaturesOfTarget {
+    calls: CCalls,
+    tables: CSignatures,
+    /// Whether a pointer and an integer of its width are two types to a caller, as in an object that types its imports.
+    is_pointer_apart: bool,
+}
+
+impl SignaturesOfTarget {
+    /// Whether the values of two signatures cross in the same registers and bytes.
+    fn passes_alike(&self, left: usize, right: usize) -> bool {
+        let (left_row, right_row) = (&self.tables.signatures[left], &self.tables.signatures[right]);
+        let (left_types, right_types) = (self.parameter_types(left_row), self.parameter_types(right_row));
+        let results = (self.calls.result(left), self.calls.result(right));
+        let parameters = self.calls.parameters(left).iter().zip(self.calls.parameters(right));
+        left_types.len() == right_types.len()
+            && self.value_alike(results.0, left_row.result, results.1, right_row.result)
+            && parameters.zip(left_types.iter().zip(right_types)).all(|((&left, &right), (&left_type, &right_type))| {
+                self.value_alike(left, left_type, right, right_type)
+            })
+    }
+
+    fn parameter_types(&self, signature: &CSignature) -> &[u32] {
+        let start = signature.parameters_start as usize;
+        &self.tables.parameters[start..start + signature.parameters_count as usize]
+    }
+
+    /// Two parameters or two results: the same LLVM values, or addresses of as many bytes.
+    fn value_alike(&self, left: Passing, left_type: u32, right: Passing, right_type: u32) -> bool {
+        if left.kind != right.kind || left.align_bytes != right.align_bytes || left.is_by_value != right.is_by_value {
+            return false;
+        }
+        let size = |type_id: u32| self.tables.types[type_id as usize].size_bytes;
+        if left.kind == PassingKind::Indirect {
+            return size(left_type) == size(right_type);
+        }
+        let register = |part: &Part| {
+            let mut part = *part;
+            if part.kind == PartKind::Pointer && !self.is_pointer_apart {
+                part.kind = PartKind::Integer;
+            }
+            part
+        };
+        self.calls.parts(left).iter().map(register).eq(self.calls.parts(right).iter().map(register))
+    }
 }
 
 // ------------------------------------------------------------------------------------------------ the LLVM prototypes

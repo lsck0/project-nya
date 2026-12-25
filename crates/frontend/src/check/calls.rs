@@ -1637,7 +1637,11 @@ impl BodyChecker<'_> {
             return self.push_at(Expression::Intrinsic { intrinsic, arguments }, function.result, site);
         }
         let callee = self.callee_index(instance);
-        self.push_at(Expression::Call { callee, arguments }, function.result, site)
+        let called = self.push_at(Expression::Call { callee, arguments }, function.result, site);
+        match function.implementation {
+            Implementation::CImport { .. } => self.c_result_push(called, site),
+            _ => called,
+        }
     }
 
     /// The index of a function or constant among those the body names, added at its first use.

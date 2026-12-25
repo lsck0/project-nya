@@ -267,7 +267,8 @@ fn expression_follow(body: &CheckedBody, expression: Expression, waiting: &mut V
         // Neither count is a row: a lane's is the number itself, a fill's an index of `CheckedBody::integers`.
         Expression::LaneIndex { index: value, count: _ }
         | Expression::Fill { value, count: _ }
-        | Expression::Recast(value) => {
+        | Expression::Recast(value)
+        | Expression::FromC(value) => {
             waiting.push(Row::Expression(value));
         }
         Expression::Switch { scrutinee, arms } => {

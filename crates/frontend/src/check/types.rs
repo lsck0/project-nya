@@ -252,7 +252,7 @@ impl Type {
     /// The base of a `distinct` type, R-033.
     pub fn distinct_base(self, db: Db<'_>) -> Option<Type> {
         match declaration_signature(db, self.as_named(db)?).kind {
-            SignatureKind::Distinct(base) => Some(base),
+            SignatureKind::Distinct { base, .. } => Some(base),
             _ => None,
         }
     }

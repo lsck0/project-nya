@@ -9,7 +9,7 @@ use backend::codegen_llvm::{CodegenError, CodegenOptions, modules_generate};
 use backend::ir::{Class, Field, FunctionBuilder, Module, SymbolKind, Symbols, Type};
 use frontend::loader::LIBRARY_VARIABLE;
 use fuzz::checkout::std_write;
-use fuzz::differential::{clang_link, object_build, process_run};
+use fuzz::differential::{Run, clang_link, object_build, process_run};
 use harness::jobs::ThreadExecutor;
 use harness::sim::{Platform, Random, Seed, SimulatedEnvironment};
 use nya_native::NativeError;
@@ -90,12 +90,18 @@ const main := fn() {{
 
 /// What the program `source` prints, linked with the C file `callee` clang builds.
 fn program_with_c_run(name: &str, source: &[u8], callee: &[u8]) -> String {
-    platform_with_c_run(&Platform::real(), name, source, callee)
+    printed_by(name, &platform_with_c_run(&Platform::real(), name, source, callee))
 }
 
 /// What `program_with_c_run` gives, of a program that imports the scope `callee`, a binding of the text `binding` in a
 /// toolchain's library of the test's own.
 fn program_with_binding_run(name: &str, source: &[u8], binding: &[u8], callee: &[u8]) -> String {
+    let output = program_with_binding_output(name, source, binding, callee);
+    printed_by(name, &output)
+}
+
+/// How the program of `program_with_binding_run` ends, whatever its exit code.
+fn program_with_binding_output(name: &str, source: &[u8], binding: &[u8], callee: &[u8]) -> Run {
     let platform = Platform::real();
     let library = Path::new(env!("CARGO_TARGET_TMPDIR")).join("c_import").join(name).join("lib");
     std_write(platform.files.as_ref(), &library.join("std"));
@@ -105,16 +111,19 @@ fn program_with_binding_run(name: &str, source: &[u8], binding: &[u8], callee: &
     platform_with_c_run(&Platform { environment: Arc::new(environment), ..platform }, name, source, callee)
 }
 
-fn platform_with_c_run(platform: &Platform, name: &str, source: &[u8], callee: &[u8]) -> String {
+fn platform_with_c_run(platform: &Platform, name: &str, source: &[u8], callee: &[u8]) -> Run {
     let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join("c_import").join(name);
     let path = |name: &str| directory.join(name);
     platform.files.write(&path("main.nl"), source).expect("the source writes");
     platform.files.write(&path("callee.c"), callee).expect("the callee writes");
     object_build(platform, &path("main.nl"), None, &path("main.o")).expect("the program builds to an object");
     clang_link(platform, &[&path("callee.c"), &path("main.o")], &path("caller"), &directory).expect("the objects link");
-    let output = process_run(platform, &path("caller"), &[], &directory).expect("the caller runs");
-    let printed = output.succeeded(&path("caller")).expect("the caller exits 0");
-    String::from_utf8_lossy(&printed).into_owned()
+    process_run(platform, &path("caller"), &[], &directory).expect("the caller runs")
+}
+
+fn printed_by(name: &str, output: &Run) -> String {
+    assert_eq!(output.exit_code, Some(0), "{name}: {}", String::from_utf8_lossy(&output.stderr));
+    String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
 /// Narrow scalars either side of zero reach clang-built C as they are, the last of twelve on the stack, and
@@ -373,6 +382,68 @@ Mixed mixed_double(Mixed mixed) {
 ";
     let printed = program_with_binding_run("unions", source, binding, callee);
     assert_eq!(printed, "1.5 1.5 7\n1.5 2.5 65535\n9 3.25 0.5\n6 1.5 1\n10 3.25 6\n10 3.25 6\n");
+}
+
+/// A `b8` that C wrote as neither 0 nor 1 ends the program with the trap `tag` where nya first has it, R-329: in a
+/// struct C gives, by a call or through a `c_fn`, and in a member of a C union. One of 0 or 1 passes on.
+#[test]
+fn a_byte_of_c_that_is_no_b8_traps_where_nya_takes_it() {
+    const LINE: usize = 9;
+    let binding = b"scope callee;
+
+@c_layout pub const Pair := struct { count: u32; flag: b8; };
+@c_layout pub const Nested := struct { pair: Pair; other: Pair; size: u64; };
+@c_union pub const Event := union { kind: u32; pair: Pair; flag: b8; padding: u8[32]; };
+@c_layout pub const Held := struct { event: Event; };
+@c_import pub const pair_make: fn(byte: u8) -> Pair;
+@c_import pub const nested_make: fn(byte: u8) -> Nested;
+@c_import pub const nested_find: fn() -> ?c_fn(fn(byte: u8) -> Nested);
+@c_import pub const event_fill: fn(event: *mut Event, byte: u8) -> b8;
+@c_import pub const held_make: fn(byte: u8) -> Held;
+@c_import pub const flag_print: fn(flag: b8);
+";
+    let callee = b"#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+typedef struct { uint32_t count; uint8_t flag; } Pair;
+typedef struct { Pair pair, other; uint64_t size; } Nested;
+typedef union { uint32_t kind; Pair pair; uint8_t flag; uint8_t padding[32]; } Event;
+typedef struct { Event event; } Held;
+Pair pair_make(uint8_t byte) { return (Pair){ 7, byte }; }
+Nested nested_make(uint8_t byte) { return (Nested){ { 1, 1 }, { 2, byte }, 3 }; }
+Nested (*nested_find(void))(uint8_t) { return nested_make; }
+bool event_fill(Event *event, uint8_t byte) { memset(event, byte, sizeof *event); return true; }
+Held held_make(uint8_t byte) { Held held; event_fill(&held.event, byte); return held; }
+void flag_print(bool flag) { puts(flag ? \"true\" : \"false\"); fflush(stdout); }
+";
+    for (name, taken) in [
+        ("struct", "c.flag_print(c.pair_make(BYTE).flag);"),
+        ("struct_unread", "let count := c.pair_make(BYTE).count; c.flag_print(count == 0 or BYTE == 1);"),
+        ("struct_nested", "c.flag_print(c.nested_make(BYTE).other.flag);"),
+        ("c_fn", "if let .some(make) := c.nested_find() { c.flag_print(make(BYTE).other.flag); }"),
+        ("union_struct", "c.event_fill(&mut event, BYTE); c.flag_print(meta.c_union_read(c.Pair, event).flag);"),
+        ("union_flag", "c.event_fill(&mut event, BYTE); c.flag_print(meta.c_union_read(b8, event));"),
+        ("union_held", "event = c.held_make(BYTE).event; c.flag_print(meta.c_union_read(b8, event));"),
+    ] {
+        for (byte, expected) in [(0, "false\n"), (1, "true\n"), (2, ""), (255, "")] {
+            let source = format!(
+                "scope main;\n\nconst c := scope \"callee\";\nconst meta := scope \"std/meta\";\n\nconst main := fn() {{\n    \
+                 let mut event := meta.zero(c.Event);\n    event = meta.zero(c.Event);\n    {}\n}};\n",
+                taken.replace("BYTE", &byte.to_string())
+            );
+            let output = program_with_binding_output(&format!("b8_{name}_{byte}"), source.as_bytes(), binding, callee);
+            let (stdout, stderr) = (String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+            if byte <= 1 {
+                assert_eq!((output.exit_code, stdout.as_ref()), (Some(0), expected), "{name} of {byte}: {stderr}");
+                continue;
+            }
+            assert_eq!((output.exit_code, stdout.as_ref()), (Some(101), ""), "{name} of {byte}: {stderr}");
+            let first = stderr.lines().next().unwrap_or_default();
+            assert!(first.starts_with("trap: tag at "), "{name} of {byte}: {first}");
+            assert!(first.contains(&format!("main.nl:{LINE}:")), "{name} of {byte} names the line: {first}");
+        }
+    }
 }
 
 /// A function calling a C function with the value at an address, of the type `argument` adds, `fixed` parameters of a

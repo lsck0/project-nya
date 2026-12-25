@@ -218,7 +218,7 @@ pub(crate) fn members_of(db: Db<'_>, written: Type) -> Members {
                 .collect(),
         ),
         SignatureKind::Enum(signature) => Members::Values(signature.clone()),
-        SignatureKind::Distinct(_) => Members::None,
+        SignatureKind::Distinct { .. } => Members::None,
         _ => Members::Error,
     }
 }

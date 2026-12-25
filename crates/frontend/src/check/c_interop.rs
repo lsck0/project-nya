@@ -31,8 +31,18 @@ impl SignatureReader<'_> {
         if !is_c_union {
             self.mark_misplaced_report(marks.c_union, "`@c_union` marks a union");
         }
-        if let (Some(span), SignatureKind::Struct(fields)) = (marks.c_layout, kind) {
-            self.c_layout_fields_check(span, fields);
+        match kind {
+            SignatureKind::Struct(fields) => {
+                if let Some(span) = marks.c_layout {
+                    self.c_members_check(span, "`@c_layout` struct", fields);
+                }
+            }
+            SignatureKind::CUnion(members) => {
+                if let Some(span) = marks.c_union {
+                    self.c_members_check(span, "`@c_union`", members);
+                }
+            }
+            _ => {}
         }
         if let Some(span) = marks.c_union.filter(|_| is_c_union && !self.is_interface()) {
             let message = "`@c_union` stands only in a `.ni`, where a binding declares what C does".to_owned();
@@ -46,33 +56,37 @@ impl SignatureReader<'_> {
         }
     }
 
-    /// The fields C has no place for: none at all, and a `b1`, which is a bit of an integer. A field without a size is
-    /// found with the layouts, `c_layout_sizes_check`.
-    fn c_layout_fields_check(&mut self, mark: Span, fields: &[FieldSignature]) {
+    /// The fields of a struct or union of C's, `marked`, that C has no place for: none at all, and a `b1`, which is a bit
+    /// of an integer. A field without a size is found with the layouts, `c_sizes_check`.
+    fn c_members_check(&mut self, mark: Span, marked: &str, fields: &[FieldSignature]) {
         if fields.is_empty() {
-            let message = "a `@c_layout` struct has a field, since C has no empty struct".to_owned();
+            let message = format!("a {marked} has a field, since C has no empty one");
             self.error(Code::MarkInvalid, message, mark, "of no field");
         }
         for field in fields.iter().filter(|field| field.field_type.as_scalar() == Some(Scalar::B1)) {
             let name = name_text(self.db, field.name);
-            let message =
-                format!("`{name}` is a `b1`, a bit, and a `@c_layout` struct has fields of whole bytes, a `b8`");
+            let message = format!("`{name}` is a `b1`, a bit, and a {marked} has fields of whole bytes, a `b8`");
             self.error(Code::MarkInvalid, message, mark, "holds a bit");
         }
     }
 
     /// Whether the declaration stands in a `.ni`.
-    fn is_interface(&self) -> bool {
+    pub(super) fn is_interface(&self) -> bool {
         let path = self.scope.file.path(self.db);
         path.extension().is_some_and(|extension| extension == crate::loader::INTERFACE_EXTENSION)
     }
 }
 
-/// The errors of the fields without a size in a `@c_layout` struct, R-058: C has no such type, and C++ gives it a byte.
-pub(super) fn c_layout_sizes_check(db: Db<'_>, declaration: Declaration) -> Vec<Diagnostic> {
+/// The errors of the fields without a size in a `@c_layout` struct or a `@c_union`, R-058: C has no such type, and C++
+/// gives it a byte.
+pub(super) fn c_sizes_check(db: Db<'_>, declaration: Declaration) -> Vec<Diagnostic> {
     let signature = queries::declaration_signature(db, declaration);
-    let SignatureKind::Struct(fields) = &signature.kind else { return Vec::new() };
-    if !signature.is_c_layout || !signature.parameters.is_empty() {
+    let (marked, mark, fields) = match &signature.kind {
+        SignatureKind::Struct(fields) if signature.is_c_layout => ("`@c_layout` struct", "`@c_layout`", fields),
+        SignatureKind::CUnion(members) => ("`@c_union`", "`@c_union`", members),
+        _ => return Vec::new(),
+    };
+    if !signature.parameters.is_empty() {
         return Vec::new();
     }
     let Some(syntax) = queries::declaration_syntax(db, declaration) else { return Vec::new() };
@@ -82,8 +96,8 @@ pub(super) fn c_layout_sizes_check(db: Db<'_>, declaration: Declaration) -> Vec<
         |field: &&FieldSignature| !field.field_type.is_error() && type_layout(db, field.field_type).size == 0;
     let error = |field: &FieldSignature| {
         let field_name = name_text(db, field.name);
-        let message = format!("`{field_name}` has no size, and a `@c_layout` struct holds none such, since C has none");
-        Diagnostic::error(Code::MarkInvalid, message).with_primary(view.token_span(name), "marked `@c_layout`")
+        let message = format!("`{field_name}` has no size, and a {marked} holds none such, since C has none");
+        Diagnostic::error(Code::MarkInvalid, message).with_primary(view.token_span(name), format!("marked {mark}"))
     };
     fields.iter().filter(is_sizeless).map(error).collect()
 }
@@ -152,6 +166,10 @@ fn c_declared_refusal(db: Db<'_>, written: Type, crossing: Crossing) -> Option<R
         return c_type_refusal(db, base, crossing);
     }
     if let Some(element) = array_element(db, written) {
+        // Each would be checked in a loop, R-329.
+        if crossing == Crossing::FromC && holds_boolean(db, element) {
+            harness::not_supported("P3");
+        }
         return c_type_refusal(db, element, crossing);
     }
     let (declaration, _) = written.as_declared(db)?;
@@ -160,13 +178,29 @@ fn c_declared_refusal(db: Db<'_>, written: Type, crossing: Crossing) -> Option<R
         Members::Fields(fields) if signature.is_c_layout => {
             fields.iter().find_map(|field| c_type_refusal(db, field.field_type, crossing))
         }
-        Members::Overlaid(members) => members.iter().find_map(|member| c_type_refusal(db, member.field_type, crossing)),
+        // What C left in a member is checked where the member is read, `c_union_read_check`.
+        Members::Overlaid(members) => {
+            members.iter().find_map(|member| c_type_refusal(db, member.field_type, Crossing::ToC))
+        }
         // C may give an integer that a closed enum does not name, which R-329 checks where it is first read.
         Members::Values(signature) if !signature.open && crossing == Crossing::FromC => harness::not_supported("P3"),
         Members::Values(_) | Members::Error => None,
         Members::Fields(_) => Some(Refusal::new(written, "is no `@c_layout` struct, so C does not have it")),
         Members::Variants(_) | Members::None => Some(Refusal::new(written, "is no type of C's")),
     }
+}
+
+/// Whether a value of `written` holds a `b8`, whose byte C may have left neither 0 nor 1, R-329. A C union holds none
+/// until a member is read.
+fn holds_boolean(db: Db<'_>, written: Type) -> bool {
+    if let Some(element) = array_element(db, written) {
+        return holds_boolean(db, element);
+    }
+    if written.as_scalar().is_some() || written.is_pointer(db) {
+        return written.as_scalar() == Some(Scalar::B8);
+    }
+    let Members::Fields(fields) = members_of(db, written) else { return false };
+    fields.iter().any(|field| holds_boolean(db, field.field_type))
 }
 
 /// The type of an array's elements, a struct whose one field is a storage, R-277; `None` for any other type.
@@ -188,9 +222,7 @@ impl SignatureReader<'_> {
             let parameter = self.view.unmarked(parameter).unwrap_or(parameter);
             self.c_import_type_check(parameter, written, Crossing::ToC);
         }
-        let is_void =
-            result.as_named(self.db).is_some_and(|named| queries::language_item(self.db, "void") == Some(named));
-        if is_void || result.is_never(self.db) {
+        if is_no_value(self.db, result) {
             return;
         }
         if let Some(node) = self.view.slot(function, 2) {
@@ -228,8 +260,19 @@ impl SignatureReader<'_> {
 // ------------------------------------------------------------------------------------------------- C's values in a body
 
 impl BodyChecker<'_> {
-    /// `meta.c_union_read(T, value)`, R-227: the bytes of a C union read as those of one of its members.
-    pub(super) fn c_union_read_check(&mut self, type_node: NodeIndex, node: NodeIndex) -> u32 {
+    /// The result of the C call `called`, checked where a part of it may be no value of its type, R-329. A `b8` by itself
+    /// is none such: C's own `bool` is 0 or 1 where a function gives it.
+    pub(super) fn c_result_push(&mut self, called: u32, site: u32) -> u32 {
+        let result = self.type_of(called);
+        if result.as_scalar().is_some() || is_cyclic(self.db, result) || !holds_boolean(self.db, result) {
+            return called;
+        }
+        self.push_at(Expression::FromC(called), result, site)
+    }
+
+    /// `meta.c_union_read(T, value)`, the call at `call`, R-227: the bytes of a C union read as those of one of its
+    /// members, which C may have left no value of the member's type, R-329.
+    pub(super) fn c_union_read_check(&mut self, call: NodeIndex, type_node: NodeIndex, node: NodeIndex) -> u32 {
         let wanted = self.type_read(type_node);
         let place = self.place_check(node, false);
         let written = self.body.place_types[place as usize];
@@ -246,12 +289,25 @@ impl BodyChecker<'_> {
             self.error(Code::TypeMismatch, message, self.view.span(type_node), "no member's type");
             return self.error_expression();
         }
+        // A member that holds itself has its error at its declaration.
+        if is_cyclic(self.db, wanted) {
+            return self.error_expression();
+        }
+        if let Some(refusal) = c_type_refusal(self.db, wanted, Crossing::FromC) {
+            let message = refusal.message(self.db, wanted, "is not read from a C union");
+            self.error(Code::TypeMismatch, message, self.view.span(type_node), "read from C");
+            return self.error_expression();
+        }
         let pointer = self.address_push(place, false);
         // The same address as a pointer to the member, since every member lies at the union's start.
         let index = self.literal_push(0, Type::scalar(Scalar::U64));
         let member = self.push(Expression::Element { pointer, index }, wanted.pointer_to(self.db, false));
         let place = self.place_push(Place::Pointee(member), wanted);
-        self.place_value(place)
+        let read = self.place_value(place);
+        if !holds_boolean(self.db, wanted) {
+            return read;
+        }
+        self.push_at(Expression::FromC(read), wanted, self.view.start(call))
     }
 
     /// Reports the call through a `c_fn` whose parameters or result C does not have, R-201. It is found at the call and

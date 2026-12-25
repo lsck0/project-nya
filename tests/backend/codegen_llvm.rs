@@ -3424,7 +3424,7 @@ fn hello_compiles_to_an_object_for_every_target_row() {
             events.iter().filter(|event| event["ph"] == "B" && event["name"] == name).count()
         };
         assert_eq!(spans("objects_write"), 1, "{target}: the write of the objects is one span");
-        assert_eq!(spans("c_imports_check"), usize::from(*target == "wasm64-web"), "{target}: the imports' check");
+        assert_eq!(spans("c_imports_check"), 1, "{target}: the imports' check");
     }
 }
 

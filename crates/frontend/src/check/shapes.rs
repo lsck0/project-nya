@@ -135,9 +135,17 @@ impl<'database> Membership<'database> {
         if !signature.parameters.is_empty() {
             harness::not_supported("P6");
         }
-        self.field_missing(member, shape)
+        let missing = self
+            .field_missing(member, shape)
             .or_else(|| self.constant_missing(member, shape))
-            .or_else(|| self.function_missing(member, shape))
+            .or_else(|| self.function_missing(member, shape))?;
+        // A distinct type has its base's functions, R-033, of which only the operators are read before P2.
+        if let Some(base) = member.distinct_base(self.db)
+            && self.own_part_missing(base, shape).is_none()
+        {
+            harness::not_supported("P2");
+        }
+        Some(missing)
     }
 
     fn field_missing(&self, member: Type, shape: Declaration) -> Option<String> {

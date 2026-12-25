@@ -531,10 +531,14 @@ impl<'checker> BodyChecker<'checker> {
     }
 
     /// A value between a distinct type and its base, R-044, whose bytes are the same. Into the distinct type it converts
-    /// only in the module that declares it.
+    /// only in the module that declares it, or in any where it is `pub distinct`.
     fn distinct_convert(&mut self, node: NodeIndex, value: u32, target: Type) -> u32 {
-        let declaring = target.as_named(self.db).map(|declaration| declaration.file(self.db));
-        if declaring.is_some_and(|file| file != self.scope.file) {
+        let is_private = |declaration: Declaration| {
+            let kind = &queries::declaration_signature(self.db, declaration).kind;
+            matches!(kind, SignatureKind::Distinct { is_public: false, .. })
+                && declaration.file(self.db) != self.scope.file
+        };
+        if target.as_named(self.db).is_some_and(is_private) {
             let message = format!(
                 "a run time value converts into `{}` only in the module that declares it, which gives a function for it",
                 self.name(target)
@@ -901,7 +905,9 @@ impl<'checker> BodyChecker<'checker> {
         {
             return checked;
         }
-        if let Some(base) = left_type.distinct_base(self.db).filter(|_| found.count == 0 && left_type == right_type)
+        if found.count == 0
+            && left_type == right_type
+            && let Some(base) = left_type.distinct_base(self.db)
             && let Some(declaration) = operators_find(self.db, symbol, base, base).0.only()
         {
             return self.inherited_operator_call(declaration, vec![left, right], left_type, operator);

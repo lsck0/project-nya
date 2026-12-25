@@ -800,7 +800,7 @@ impl BodyChecker<'_> {
             (Primitive::TagFind, [target, tag]) => self.tag_find_call_check(*target, *tag),
             (Primitive::Embed, [path]) => self.embed_check(node, *path),
             (Primitive::Spirv, [entry]) => self.spirv_check(*entry),
-            (Primitive::CUnionRead, [written, value]) => self.c_union_read_check(*written, *value),
+            (Primitive::CUnionRead, [written, value]) => self.c_union_read_check(node, *written, *value),
             (Primitive::Trap, [kind, message]) => self.trap_check(*kind, *message, node),
             _ => panic!("a primitive's arguments are counted above"),
         }

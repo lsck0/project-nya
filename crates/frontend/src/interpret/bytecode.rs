@@ -494,7 +494,8 @@ impl ContentsFinder<'_> {
             }
             Expression::LaneIndex { index: operand, .. }
             | Expression::Fill { value: operand, .. }
-            | Expression::Recast(operand) => {
+            | Expression::Recast(operand)
+            | Expression::FromC(operand) => {
                 self.add_operand(&mut found, operand);
             }
             Expression::Switch { scrutinee, arms } => {
@@ -1326,7 +1327,8 @@ impl Compiler<'_> {
             }
             Expression::Boolean(value) => self.constant_write(u128::from(value), shape, destination),
             Expression::Text { start, end } => self.text(start, end, shape, destination),
-            Expression::Recast(value) => self.evaluate(value, destination),
+            // The interpreter calls no C, so nothing C wrote reaches it.
+            Expression::Recast(value) | Expression::FromC(value) => self.evaluate(value, destination),
             Expression::EnumValues { backing, values } => self.enum_values(backing, values, shape, destination),
             Expression::Bytes { start, end } => {
                 let register = self.register_for(destination);

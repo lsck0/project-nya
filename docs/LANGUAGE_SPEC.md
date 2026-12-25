@@ -3944,12 +3944,12 @@ pub const version_get := fn() -> Version {
       "sdl", variadic = true }) const SDL_Log: fn(format: *u8);`, its type holding the fixed parameters alone. A call
       then takes any number of arguments behind them, each of a type C can pass, promoted as R-303 says, an untyped
       literal taking R-261's default. Such a function is only called by its name: as a value, or in a `c_fn`, it is an
-      error, since that type could not say it. On `wasm64-web`, R-285, an object types each function it imports, so
-      there two declarations of one C function whose parameters or results differ in width, in being a float or in being
-      a pointer are an error once a program calls both. A C pointer that may be null is `?*T`, R-254, and a string
-      literal passes as `*u8` as it is, R-106. One C symbol may be imported under two nya types when both have the same
-      C ABI, as `write` over a `*u8` and over a `*Header`; two that C would pass differently are an error naming both
-      imports. Every `@c_import` is an effect a grant names, those of the `std` modules R-130 lists excepted: a module
+      error, since that type could not say it. A C pointer that may be null is `?*T`, R-254, and a string literal
+      passes as `*u8` as it is, R-106. One C symbol may be imported under two nya types when both have the same C ABI on
+      the target, as `write` over a `*u8` and over a `*Header`; two that C would pass differently, in other registers,
+      in other bytes, or one of them variadic, are an error naming both imports once a program calls both. On
+      `wasm64-web`, R-285, an object types each function it imports, so there a pointer and an integer differ too.
+      Every `@c_import` is an effect a grant names, those of the `std` modules R-130 lists excepted: a module
       that reaches one is granted its library as `"c/<library>"`, so a simulation lists every C call and swaps or fixes
       it. An `@c_import` is a constant like any other, so `const world_step := box2d.b2World_Step;` names the same
       function, its call the same direct call with the same effect. A symbol a library exports and no header declares is
@@ -3959,7 +3959,8 @@ pub const version_get := fn() -> Version {
 - [ ] **R-058** A function marked `@c_export("symbol")` is callable from C, and a struct marked `@c_layout` has C
       layout, computed as clang lays out the same struct for the target, R-303. A `@c_layout` struct with a `b1`
       field is an error, since C bit-fields exist only in a `.ni` as `bits(n)`, R-227, R-239, and so is one with no
-      field or a zero-sized field, since C forbids an empty struct and C++ gives it size 1.
+      field or a zero-sized field, since C forbids an empty struct and C++ gives it size 1. A `@c_union`, R-227, holds
+      members under the same rules.
 - [ ] **R-201** A function marked `@c_export` has a value of type `c_fn(fn(...) -> R)`, a type constructor over a
       function type, which passes only to `@c_import` parameters of that type, so C can call back into the program. The
       call graph lists every such function as a root. Under ORC a `c_fn` is the fixed address of a per-slot trampoline

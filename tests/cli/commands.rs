@@ -1181,11 +1181,11 @@ fn build_and_run_of_a_root_without_main_report_one_counted_error() {
     }
 }
 
-/// Two signatures of one C function that a program calls are its mistake on a target whose objects type each import:
-/// one coded error with both declarations labelled, in one file and across two, R-057, R-140, R-337. An import no call
-/// reaches is in no object, and a native target takes each call as it stands.
+/// Two signatures of one C function that a program calls, and that C would pass differently, are its mistake on every
+/// target: one coded error with both declarations labelled, in one file and across two, R-057, R-140, R-337. An import
+/// no call reaches is in no object.
 #[test]
-fn two_signatures_of_one_c_function_are_one_error_on_wasm64_alone() {
+fn two_signatures_of_one_c_function_are_one_error_on_every_target() {
     const HELPER_PATH: &str = "/project/helper.nl";
     let import = |name: &str, count: &str| {
         format!(
@@ -1211,8 +1211,9 @@ fn two_signatures_of_one_c_function_are_one_error_on_wasm64_alone() {
         ("wasm64-web", &two_files, Some([labelled(SOURCE_PATH, 4, true), labelled(HELPER_PATH, 3, false)])),
         ("wasm64-web", &in_body, Some([labelled(SOURCE_PATH, 6, true), labelled(SOURCE_PATH, 3, false)])),
         ("wasm64-web", &uncalled, None),
-        ("riscv64-linux", &one_file, None),
-        ("riscv64-linux", &two_files, None),
+        ("riscv64-linux", &one_file, Some([labelled(SOURCE_PATH, 4, true), labelled(SOURCE_PATH, 3, false)])),
+        ("x86_64-windows", &two_files, Some([labelled(SOURCE_PATH, 4, true), labelled(HELPER_PATH, 3, false)])),
+        ("riscv64-linux", &uncalled, None),
     ];
     for (target, source, expected) in cases {
         let console = Arc::new(SimulatedConsole::new());
@@ -1288,6 +1289,89 @@ fn an_optional_pointer_and_an_enum_are_what_c_sees_among_the_signatures_of_one_c
         let expected: &[&str] = if is_clashing { &["N0045"] } else { &[] };
         assert_eq!(codes, expected, "{source}");
     }
+}
+
+/// What C passes alike is clang's to say on each target, R-057, R-303: a struct by its bytes and its registers, an
+/// integer by its width and its extension. A pointer and an integer of its width are apart only where an object types
+/// its imports.
+#[test]
+fn two_imports_of_one_c_function_agree_where_c_passes_them_alike() {
+    const TARGETS: [&str; 5] = ["x86_64-linux", "aarch64-linux", "riscv64-linux", "x86_64-windows", "wasm64-web"];
+    const TYPES: &str = "\
+@c_layout const Two := struct { first: f32; second: f32; };
+@c_layout const Point := struct { column: f32; row: f32; };
+@c_layout const Five := struct { first: Two; second: Two; third: f32; };
+@c_layout const Six := struct { first: Five; second: f32; };
+@c_layout const Flagged := struct { flag: b8; count: s16; };
+";
+    let program_check = |target: &str, imports: &str, calls: &str| {
+        let source = format!(
+            "scope main;\n\nconst meta := scope \"std/meta\";\n{TYPES}{imports}\nconst main := fn() {{\n{calls}}};\n"
+        );
+        let console = Arc::new(SimulatedConsole::new());
+        let platform = platform_simulated_with_std(console.clone());
+        platform.files.write(Path::new(SOURCE_PATH), source.as_bytes()).expect("the simulated file system writes");
+        let line = ["build", SOURCE_PATH, "-target", target, "-format", "json"];
+        let code = cli::run(&arguments(&line), &platform);
+        let events = json_run_check(&line, code, &console);
+        let diagnostics = events.iter().filter(|event| event["event"] == "diagnostic");
+        let codes = diagnostics.map(|event| event["code"].as_str().unwrap_or("none").to_owned());
+        // Nothing defines the function, which the link says of a program without another error.
+        codes.filter(|code| code != "N0028").collect::<Vec<String>>()
+    };
+    let import = |symbol: &str, name: &str, function: &str| {
+        format!("@c_import(.{{ symbol = \"{symbol}\" }}) const {name}: fn{function};\n")
+    };
+
+    let alike = |target: &str, first: &str, second: &str| match (first, second) {
+        ("Two", "Point") | ("s32", "c_int") | ("*u8", "*Five") | ("*u8", "?*Two") => true,
+        ("u64", "*u8") => target != "wasm64-web",
+        // Windows passes a struct of eight bytes as an integer.
+        ("Two", "*Two") => target == "x86_64-windows",
+        // The bits above a narrow integer are nobody's there; elsewhere its caller extends it.
+        ("s8", "u8") => matches!(target, "aarch64-linux" | "x86_64-windows"),
+        _ => false,
+    };
+    for (first, second) in [
+        ("Two", "Point"),
+        ("s32", "c_int"),
+        ("*u8", "*Five"),
+        ("*u8", "?*Two"),
+        ("u64", "*u8"),
+        ("Two", "Five"),
+        ("Five", "Six"),
+        ("Two", "f64"),
+        ("Two", "*Two"),
+        ("Flagged", "f32"),
+        ("s8", "u8"),
+        ("u32", "u64"),
+        ("f32", "f64"),
+    ] {
+        for target in TARGETS {
+            let expected: &[&str] = if alike(target, first, second) { &[] } else { &["N0045"] };
+            let given = [("take", first), ("take_again", second)]
+                .map(|(name, written)| import("take", name, &format!("(value: {written})")))
+                .concat();
+            let call = |name: &str, written: &str| match written.strip_prefix('*') {
+                Some("u8") => format!("    {name}(\"text\");\n"),
+                Some(held) => format!("    let {name}_held := meta.zero({held});\n    {name}(&{name}_held);\n"),
+                None => format!("    {name}(meta.zero({written}));\n"),
+            };
+            let calls = call("take", first) + &call("take_again", second);
+            assert_eq!(program_check(target, &given, &calls), expected, "{first} and {second} given on {target}");
+
+            let returned = [("make", first), ("make_again", second)]
+                .map(|(name, written)| import("make", name, &format!("() -> {written}")))
+                .concat();
+            let calls = "    let one := make();\n    let other := make_again();\n";
+            assert_eq!(program_check(target, &returned, calls), expected, "{first} and {second} returned on {target}");
+        }
+    }
+
+    let variadic = "@c_import(.{ symbol = \"print\", variadic = true }) const print: fn(format: *u8);\n".to_owned();
+    let fixed = import("print", "print_text", "(format: *u8)");
+    let calls = "    print(\"one\");\n    print_text(\"two\");\n";
+    assert_eq!(program_check("x86_64-linux", &(variadic + &fixed), calls), ["N0045"], "a variadic one is another");
 }
 
 #[test]

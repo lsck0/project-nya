@@ -86,7 +86,7 @@ fn describe_declaration(database: &Database, declaration: Declaration, location:
         | SignatureKind::Union(_)
         | SignatureKind::Enum(_)
         | SignatureKind::CUnion(_)
-        | SignatureKind::Distinct(_)
+        | SignatureKind::Distinct { .. }
             if signature.parameters.is_empty() =>
         {
             let layout = database.type_layout(Type::named(database, declaration));

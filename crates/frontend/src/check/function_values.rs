@@ -346,7 +346,9 @@ impl BodyChecker<'_> {
         self.body.arguments.extend(checked);
         let arguments = [start, self.body.arguments.len() as u32];
         let call_through_value = Expression::CallValue { callee: function_value, arguments };
-        self.push_at(call_through_value, result, self.view.start(call))
+        let site = self.view.start(call);
+        let called = self.push_at(call_through_value, result, site);
+        if function_type == called_type { called } else { self.c_result_push(called, site) }
     }
 
     /// The arguments of a call through a function's type, one for each parameter, `None` once an error is reported.
