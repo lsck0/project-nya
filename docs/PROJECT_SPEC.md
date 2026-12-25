@@ -10296,10 +10296,18 @@ Requirement ids point to where the rule lives now.
   rest of that entry holds. Rejected: a function of `core` for each type (R-044 has the form).
 
 - 2026-12-25, the line budget of `nya_native` for the refactor of R-378, set by the designer, who had approved about 780
-  lines more with the design: `component.nya_native` rises once from 3,720 to 4,900 lines, for `memory.rs`, which
-  measures about 920, and the counter of allocator calls, `meter.rs`, together, and with it the total from 147.72k to
-  148.9k, COMPILER_SPEC, Line budgets. No other row rises. The 250 lines for LLVM's arena are among them. Rejected:
-  nothing else was weighed.
+  lines more with the design: `component.nya_native` rises once from 3,720 to 4,900 lines, for `memory.rs` and the
+  counter of allocator calls, `meter.rs`, and with it the total from 147.72k to 148.9k, COMPILER_SPEC, Line budgets. No
+  other row rises. Measured on 2026-12-25, `memory.rs` has 1,026 lines and `meter.rs` 149, and the code generation's
+  buffers added 226 to the crate the same day. Together it has 5,055 lines, 155 over the limit, and nothing is left for
+  the 250 of LLVM's arena or the shims of ORC, lld and TPDE, TODO.md, Questions. Rejected: a higher limit by the agent,
+  since the designer set it.
+- 2026-12-25, the memory system after its review, decided by the agent under the principles of R-378. The growths of all
+  threads are summed in the counts of their `Memory`, the first one of a column made without room among them, since such
+  a column was not sized from its input. A reseed makes each thread ask for its scratch again. The guard of
+  `current_replace` panics when it is dropped before one made after it. A request that no span can hold is refused,
+  never answered with less. Rejected: a closure in place of the guard, which a job's context, a value kept beside others
+  while the job runs, cannot use.
 - 2026-12-25, the files a stage's sources name, decided by the agent under the principles of R-378: the checklist read a
   row's `sources` as paths, so that a type stored in a file which only a glob names was never asked for its size. It now
   reads every file a glob matches and fails a glob that matches none. 35 types had no size assert and have one.

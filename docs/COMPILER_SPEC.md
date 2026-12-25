@@ -76,7 +76,7 @@ Phases, says what each phase closes, and a form of a later phase is a reported e
 | IR semantics            | one opcode table, an IR verifier in the compiler's debug and fuzz builds, R-347       | decided         |
 | interning               | our own sharded interners, lock-free reads for names and lock-free interning for the `TypeId` pool, salsa's for keys | decided |
 | on-disk cache           | raw arrays in `out/cache/`, mapped and cast in place, xxh3-checked; no serde          | decided         |
-| memory                  | one block of address space reserved at the start, scratch in scopes, answers in one immutable block each, no allocation per item, The memory system, R-378; an arena of its own for LLVM; `mimalloc` in the `nya` binary for what is left, salsa's own among it, system malloc in tests | decided |
+| memory                  | one block of address space reserved at the first take, scratch in scopes, answers in one immutable block each, no allocation per item, The memory system, R-378; an arena of its own for LLVM; `mimalloc` in the `nya` binary for what is left, salsa's own among it, system malloc in tests | decided |
 | lookups                 | an open-addressing table over scratch rows without an iterator; sorted rows wherever an order is visible; no `FxHashMap` and no `BTreeMap` | decided |
 | diagnostics rendering   | the compiler's own renderer over a per-file line index, R-140                         | decided         |
 
@@ -410,29 +410,33 @@ No stage allocates per item, R-378. Four types hold many items, and nothing else
 | `Span` | as long as its owner | raw units: the text of names, the trace rings, a large evaluation |
 
 All of their `unsafe` stands in `crates/nya_native/src/memory.rs`, and LLVM's arena in `memory.cpp` beside it. Miri runs
-over the tests of `memory.rs`, a model test compares it with `Vec`, and tests fill a freed unit with a pattern.
+over the tests of `memory.rs`, a model test compares it with `Vec`, and the file's own unit tests fill a freed unit and
+the scratch of an ended scope with a pattern; the tests of other crates do not. A simulated platform patterns the first
+line of each unit it hands out.
 
-**The block.** 1 GB of address space, reserved with `mmap` and `MAP_NORESERVE` at the start and backed by the system on
-first use, so a small program, a test run of many compilers and the language server hold only what they touch. It is
-handed out in units of 64 KiB, the lowest free one first, and taking or returning a unit calls no allocator. It is no
-limit: another block follows when it is full, and a reservation the machine refuses is halved down to 64 MiB before it
-counts as refused. A take above 256 MiB, each trace ring, 33 MiB a thread, and a constant evaluation above 64 MiB have a
-mapping of their own. A `Platform` owns one `Memory`, so a process has one block however many databases it opens, as the
-language server and `nya fix` do. A simulated platform makes its own, with its own `Budget`, or tests running side by
-side would move the take at which a seed refuses. A `Memory` of the process serves only a thread without a platform, a
-unit test that calls `Database::new`.
+**The block.** 1 GB of address space, reserved with `mmap` and `MAP_NORESERVE` at the first take and backed by the
+system on first use, so a small program, a test run of many compilers and the language server hold only what they touch.
+It is handed out in units of 64 KiB, the lowest free one first, and taking or returning a unit calls no allocator. It is
+no limit: another block follows when it is full, and a reservation the machine refuses is halved down to 64 MiB before
+it counts as refused. A take above 256 MiB, each trace ring, 33 MiB a thread, and a constant evaluation above 64 MiB
+have a mapping of their own. A `Platform` owns one `Memory`, so a process has one block however many databases it opens,
+as the language server and `nya fix` do. A simulated platform makes its own, with its own `Budget`, or tests running
+side by side would move the take at which a seed refuses. Once it is reseeded, each thread gives back the span its
+scratch kept and asks for it again, so that the new seed's refusals are met. A `Memory` of the process serves only a
+thread without a platform, a unit test that calls `Database::new`.
 
 **Growth.** Each holder's first reservation is sized from its input, so a program of up to 10,000 lines grows none of
 them. From 50,000 lines on an arena or a column may grow at most twice in a build, each time by a larger reservation
-than the one before, and between the two sizes at most once. The gate `reservation` counts the growths at the sizes.
-This is the one middle ground between a fixed reservation and a growing one; an allocation per item stays forbidden at
-every size.
+than the one before, and between the two sizes at most once. The gate `reservation` counts the growths at the sizes: a
+`Memory` sums those of the scratch, its columns and the owned columns of all threads in its counts. This is the one
+middle ground between a fixed reservation and a growing one; an allocation per item stays forbidden at every size.
 
 **Scratch.** `scratch_with(|scratch| ..)` opens a scope of the thread's arena and resets it to its mark at the end. It
 takes a closure, so nothing of the scope leaves it, and a query asked inside a query opens a scope above its caller's. A
 thread's first span is 1 MiB. Rows in scratch may borrow the database. State kept over many items is an outer scope,
-with an inner one for each item. Rejected: slots of vectors kept per thread, which would allocate for each depth of a
-query chain, 10 000 deep at the worst.
+with an inner one for each item. Its columns are made before the first item, with the room they need: what an item's
+scope takes for the outer one lies above the item's own rows, which then stay until the outer scope ends. Rejected:
+slots of vectors kept per thread, which would allocate for each depth of a query chain, 10 000 deep at the worst.
 
 **Kept answers.** `Rows` is a handle of 8 bytes to one immutable block, which holds its count and typed columns, so
 nothing is decoded. One `append` writes it when a query ends, under the lock of the worker's own lane and never across a
@@ -2622,9 +2626,9 @@ every target, shaders, bare metal and the debugger into v1 raises it to 110.5k. 
 re-derivation of 2026-12-22, which added the formatter, Neovim and path map rows, to 143.5k and 1k, and the generator's
 row of 2026-12-23 to 147.5k and `nya_native`'s of the same day to 147.7k, and again on 2026-12-24 to 147.72k. Each raise
 is a dated decision in Decisions. The designer's approval of 2026-12-25 raises `nya_native` from 3.72k to 4.9k and with
-it the total to 148.9k: about 700 lines for The memory system, 80 for the counting allocator, 250 for LLVM's arena, and
-the shims of ORC, lld and TPDE. The refactor of R-378 raises the harness as counted; the change that brings the code
-writes its count into the row below and into `benches/budgets.toml`.
+it the total to 148.9k: about 700 lines for The memory system, which measures 1,026, 80 for the counting allocator,
+which measures 149, 250 for LLVM's arena, and the shims of ORC, lld and TPDE. The refactor of R-378 raises the harness
+as counted; the change that brings the code writes its count into the row below and into `benches/budgets.toml`.
 
 Each row is calibrated against the prototypes' code lines per component, counted by `tokei` over `src/`, code only,
 set against how much of that component's v1 scope they cover, then the v1 scope bottom-up (design repo:

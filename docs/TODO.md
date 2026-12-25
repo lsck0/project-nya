@@ -171,9 +171,16 @@ Wave 1, local fixes, side by side:
 - [ ] All nine lanes: a borrow in place of a clone and one lookup in place of two, with no change of format. The code
   generation lane takes the vectors of the C ABI shim here.
 - [x] `memory.rs` with its Miri and model tests, by one agent. It lands without a caller, before wave 2.
-  - Open of it: a mapping of its own for each take under the address sanitizer; the clone, drop and append of `Rows`
-    under `shuttle`, from P4, when the harness has it; and the mapping calls of another host, since `memory.rs` refuses
-    to compile for any but 64-bit Linux and `harness` needs it, before a compiler for Windows, R-301.
+  - [ ] Miri as a command of `cargo xtask`, run by `ci full`: today the one line in COMPILER_SPEC, Dependencies, is
+    typed by hand. It takes 13 to 28 minutes and needs `$NYA_FUZZ_TOOLCHAIN/bin` first on `PATH`, `RUSTC` and
+    `RUSTC_WRAPPER` unset, a cache directory of its own through `XDG_CACHE_HOME`, and `MIRIFLAGS="-Zmiri-tree-borrows
+    -Zmiri-ignore-leaks"`.
+  - [ ] How text shared by threads uses a `Span`, to be decided before the lane of names starts: `Span::start` gives a
+    raw pointer, which only `nya_native` may read through, and `OwnedColumn::over` covers one owner alone.
+  - [ ] A mapping of its own for each take under the address sanitizer, `Memory::try_take`.
+  - [ ] The clone, drop and append of `Rows` under `shuttle`, from P4, when the harness has it.
+  - [ ] The mapping calls of another host, `mod pages`: the file refuses to compile for any but 64-bit Linux, and
+    `harness` needs it, before a compiler for Windows, R-301.
 - [ ] The spike of LLVM's arena, done on its branch and passed but for the teardown: whether the output stays equal and
   no pointer survives a reset over the whole corpus. More than three kept states without a known way out end it, and
   LLVM stops at `mimalloc`.
