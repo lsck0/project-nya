@@ -652,6 +652,21 @@ Language server:
 - `tests/checklist.rs` lost `stored_types_are_checked_in_every_file_a_glob_matches` in the third stack: it passes on the
   parent, and a change of sources may add no such test. It comes back in a change of tests alone, right after the stack.
 
+#### What the last reviews of the simulation and the memory system left
+
+- `memory.no_scope_left_open` misfires once production code uses `scratch_with`: a job that waits for a nested run
+  inside a scope runs other jobs on its stack, and the law counts the outer scope. Before the first stage moves to
+  scratch.
+- `current_replace` gives no guard when the job's memory is the thread's already, so a guard leaked in such a job is
+  neither reported nor undone. A guard kept past a caught refusal can match the number of a later one.
+- Two guards of context hooks that both panic in one job end the process, `crates/harness/src/jobs.rs`. No production
+  code sets a hook.
+- `SimulatedBudget::take_refused` logs a refusal by the machine as `MemoryCeiling` whenever a ceiling is set, and
+  `fault_add` logs under the lock of the faults, which would lock twice once trace rings take from a `Memory`.
+- `nya bind`: of two runs on one header at once the second ends with "it changed during the run"; a `.ni` file that may
+  be written but not read is refused; a new `.ni` file is written in place, so a failed write leaves a part of it until
+  the next run.
+
 #### What the audit of the library asks of the compiler
 
 Left by the audit pass of 2026-12-25 over `lib/std` and `lib/engine`, whose summary, `~/projects/AUDIT_SUMMARY.md`
