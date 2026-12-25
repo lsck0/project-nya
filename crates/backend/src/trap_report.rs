@@ -26,9 +26,9 @@ use std::fmt::Write as _;
 use std::io::Write as _;
 
 use nya_native::{
-    Address, Architecture, AtomicUpdate, BlockId, CParameter, CParameterRole, CPrototype, Extension, FunctionId,
-    GlobalId, IntegerOperation, ModuleWriter, NativeError, Optimization, Ordering, POINTER_BYTES, Predicate,
-    TargetOptions, ValueId, ValueType,
+    Address, Architecture, AtomicUpdate, BlockId, CCallee, CParameter, CParameterRole, CPrototype, Extension,
+    FunctionId, GlobalId, IntegerOperation, ModuleWriter, NativeError, Optimization, Ordering, POINTER_BYTES,
+    Predicate, TargetOptions, ValueId, ValueType,
 };
 use xxhash_rust::xxh3::Xxh3;
 
@@ -278,7 +278,7 @@ impl TrapPlace<'_> {
     }
 }
 
-/// Writes the traps of one LLVM module.
+/// Writes the traps of one LLVM module, each one's line and, at `-O2`, its assembly in buffers kept for all of them.
 pub struct Traps<'part> {
     architecture: Architecture,
     /// `None` where a trap reports nothing.
@@ -290,7 +290,6 @@ pub struct Traps<'part> {
     /// The records at `-O0` that no global holds yet, and each one's place and block.
     records: Vec<u8>,
     record_addresses: Vec<(u32, Address)>,
-    /// The line of the trap being written and, at `-O2`, its assembly: buffers kept for all of the module's traps.
     line: Vec<u8>,
     assembly: String,
 }
@@ -499,7 +498,7 @@ fn c_call_address(
         result_extension: Extension::None,
     };
     let mut results = Vec::new();
-    writer.call_c(callee, &prototype, &values, &mut results)?;
+    writer.call_c(CCallee { address: callee, prototype: &prototype }, &values, &mut results)?;
     Ok(results.pop())
 }
 

@@ -33,8 +33,7 @@ pub struct CSignatureView<'table> {
     pub result: Passing,
     pub parameters: &'table [Passing],
     pub prototype: &'table CPrototype,
-    /// Its row, which `CSignatureTable::prototype` takes.
-    pub row: u32,
+    pub prototype_row: u32,
     calls: &'table CCalls,
 }
 
@@ -124,7 +123,7 @@ impl CSignatureTable {
         let index = signature as usize;
         Some(CSignatureView {
             prototype: self.build.prototypes.get(index)?,
-            row: signature,
+            prototype_row: signature,
             result: self.build.calls.result(index),
             parameters: self.build.calls.parameters(index),
             calls: &self.build.calls,
@@ -217,16 +216,15 @@ struct SignatureKey {
     fixed_count: u32,
 }
 
-/// Clang's tables under construction, one row for equal types and equal signatures.
+/// Clang's tables under construction, one row for equal types and equal signatures. Every signature is gathered in
+/// `signature_gathered` first, so that its parameters share one list.
 #[derive(Default)]
 struct Describer {
     tables: CSignatures,
     types: BTreeMap<TypeKey, u32>,
     signatures: BTreeMap<SignatureKey, u32>,
-    /// The signature being described, whose parameters are gathered in memory every signature shares.
-    signature: SignatureKey,
-    /// The row of each class that has one, by the class.
-    classes: [Option<u32>; Class::ALL.len()],
+    signature_gathered: SignatureKey,
+    class_rows: [Option<u32>; Class::ALL.len()],
     /// The rows of the current function's layouts by their index.
     layouts: BTreeMap<u32, u32>,
 }
@@ -256,43 +254,43 @@ impl Describer {
         for signature in &tables.signatures {
             let start = signature.parameters_start as usize;
             let parameters = &tables.parameters[start..start + signature.parameters_count as usize];
-            self.signature.parameters.clear();
-            self.signature.parameters.extend(parameters.iter().map(|parameter| types[*parameter as usize]));
-            self.signature.result = types[signature.result as usize];
-            self.signature.fixed_count = signature.fixed_count;
+            self.signature_gathered.parameters.clear();
+            self.signature_gathered.parameters.extend(parameters.iter().map(|parameter| types[*parameter as usize]));
+            self.signature_gathered.result = types[signature.result as usize];
+            self.signature_gathered.fixed_count = signature.fixed_count;
             rows.push(self.signature_add());
         }
         rows
     }
 
     fn function_describe(&mut self, function: &IrFunction) -> Result<u32, NativeError> {
-        self.signature.parameters.clear();
+        self.signature_gathered.parameters.clear();
         for parameter in function.parameters() {
             let parameter = self.type_add(function, Type(*parameter))?;
-            self.signature.parameters.push(parameter);
+            self.signature_gathered.parameters.push(parameter);
         }
-        self.signature.result = self.type_add(function, function.result)?;
-        self.signature.fixed_count = NONE;
+        self.signature_gathered.result = self.type_add(function, function.result)?;
+        self.signature_gathered.fixed_count = NONE;
         Ok(self.signature_add())
     }
 
     fn call_describe(&mut self, function: &IrFunction, instruction: &Instruction) -> Result<u32, NativeError> {
         let call = function.c_call(instruction).ok_or_else(|| c_abi_error("a C call without arguments"))?;
-        self.signature.parameters.clear();
+        self.signature_gathered.parameters.clear();
         for argument in call.arguments {
             let argument_type = function.value_type(Value(*argument));
             let argument_type = argument_type.ok_or_else(|| c_abi_error("a C argument without a type"))?;
             let parameter = self.type_add(function, argument_type)?;
-            self.signature.parameters.push(parameter);
+            self.signature_gathered.parameters.push(parameter);
         }
-        self.signature.result = self.type_add(function, instruction.type_word)?;
-        self.signature.fixed_count = call.fixed.unwrap_or(NONE);
+        self.signature_gathered.result = self.type_add(function, instruction.type_word)?;
+        self.signature_gathered.fixed_count = call.fixed.unwrap_or(NONE);
         Ok(self.signature_add())
     }
 
-    /// The row of `self.signature`.
+    /// The row of `self.signature_gathered`.
     fn signature_add(&mut self) -> u32 {
-        let key = &self.signature;
+        let key = &self.signature_gathered;
         if let Some(known) = self.signatures.get(key) {
             return *known;
         }
@@ -340,11 +338,11 @@ impl Describer {
     }
 
     fn class_add(&mut self, class: Class) -> Result<u32, NativeError> {
-        if let Some(known) = self.classes[class as usize] {
+        if let Some(known) = self.class_rows[class as usize] {
             return Ok(known);
         }
         let row = self.type_without_fields_add(scalar_row(class)?);
-        self.classes[class as usize] = Some(row);
+        self.class_rows[class as usize] = Some(row);
         Ok(row)
     }
 

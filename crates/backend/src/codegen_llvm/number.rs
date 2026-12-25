@@ -289,13 +289,11 @@ impl Format {
     }
 }
 
-/// A float a multiply-add takes.
+/// A float a multiply-add takes, as itself and as the integer of its bits, and two facts of it, each an `i1`.
 struct MultiplyAddOperand {
     value: ValueId,
-    /// Its bits as an integer.
     raw: ValueId,
-    /// An `i1`, true for an infinity and a NaN.
-    is_infinite: ValueId,
+    is_infinite_or_nan: ValueId,
     is_zero: ValueId,
 }
 
@@ -355,10 +353,10 @@ impl Bits<'_, '_> {
         let value = self.writer.parameter(index)?;
         let raw = self.writer.bit_cast(value, ValueType::Integer(bits))?;
         let magnitude = self.with_constant(IntegerOperation::And, raw, bits, (1 << (bits - 1)) - 1)?;
-        let is_infinite =
+        let is_infinite_or_nan =
             self.compare_constant(Predicate::GreaterOrEqualUnsigned, magnitude, bits, format.infinity())?;
         let is_zero = self.compare_constant(Predicate::Equal, magnitude, bits, 0)?;
-        Ok(MultiplyAddOperand { value, raw, is_infinite, is_zero })
+        Ok(MultiplyAddOperand { value, raw, is_infinite_or_nan, is_zero })
     }
 
     /// A finite nonzero float's significand, 128 bits wide with its leading one at `fraction`, and its biased
@@ -402,9 +400,9 @@ pub(super) fn float_multiply_add_define(
     let addend = body.operand_read(format, 2)?;
     // A NaN or infinite addend decides alone unless a factor is one too: the product of the finite ones could round
     // to an infinity of the other sign.
-    let factor_infinite = body.with(Do::Or, left.is_infinite, right.is_infinite)?;
+    let factor_infinite = body.with(Do::Or, left.is_infinite_or_nan, right.is_infinite_or_nan)?;
     let factors_finite = body.with_constant(Do::Xor, factor_infinite, 1, 1)?;
-    let addend_alone = body.with(Do::And, addend.is_infinite, factors_finite)?;
+    let addend_alone = body.with(Do::And, addend.is_infinite_or_nan, factors_finite)?;
     body.return_when(addend_alone, |writer| writer.float_binary(FloatOperation::Add, addend.value, addend.value))?;
     // The product of a zero, an infinity or a NaN is exact.
     let factor_zero = body.with(Do::Or, left.is_zero, right.is_zero)?;

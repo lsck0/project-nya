@@ -552,7 +552,7 @@ fn c_import_prototype_rows(module: &Module, order: &[u32], c_signatures: &CSigna
         for (index, signature) in c_signatures.calls_of(*function_index) {
             let call = function.instructions.get(index as usize);
             let Some(name) = call.and_then(|call| c_callee_name(module, function, call)) else { continue };
-            import_signature_record(&mut rows, name, &signature.row, have_same_type);
+            import_signature_record(&mut rows, name, &signature.prototype_row, have_same_type);
         }
     }
     for (index, function) in (0..).zip(&module.functions) {
@@ -560,8 +560,9 @@ fn c_import_prototype_rows(module: &Module, order: &[u32], c_signatures: &CSigna
         let Some(signature) = c_signatures.wrapper(index) else { continue };
         let name = module.symbols.symbol_bytes(symbol);
         let called = rows.get(name);
-        let agreed = called.is_none_or(|called| called.agreed && have_same_type(&called.signature, &signature.row));
-        rows.insert(name.into(), ImportSignature { signature: signature.row, agreed });
+        let agreed =
+            called.is_none_or(|called| called.agreed && have_same_type(&called.signature, &signature.prototype_row));
+        rows.insert(name.into(), ImportSignature { signature: signature.prototype_row, agreed });
     }
     rows
 }
@@ -870,7 +871,8 @@ fn generated_count(generated: &[Result<Generated, CodegenError>]) {
 
 // ------------------------------------------------------------------------------------------- a part's LLVM module
 
-/// Writes one part's functions into its LLVM module.
+/// Writes one part's functions into its LLVM module. What it gathers for a constant, a signature, a call or a C value it
+/// gathers in lists every later one reuses, and `values_reused` is what the function written last left for the next.
 struct PartWriter<'part, 'writer, 'context> {
     /// The module of the function being written: the part's, or the one a copied function comes from.
     module: &'part Module,
@@ -892,26 +894,27 @@ struct PartWriter<'part, 'writer, 'context> {
     /// The relocations of the constants being written: one starts where the last ends, since an address may be that of a
     /// block of data, which is written meanwhile.
     relocations: Vec<(u32, Address)>,
-    /// The bytes of the constant being written, or its lanes.
     constant_bytes: Vec<u8>,
     constant_lanes: Vec<u128>,
-    /// The signature of the function being declared or called where no declaration tells it, and the values a call
-    /// passes.
     signature: LlvmSignature,
     passed: Vec<ValueId>,
-    /// The LLVM values that carry the C value being read or returned.
     c_values: Vec<ValueId>,
-    /// Those of the function written last, empty, for the next one's.
-    values: FunctionValues,
+    values_reused: FunctionValues,
 }
 
-/// A nya function the LLVM module declares.
+/// A nya function the LLVM module declares. It is untyped where it was declared for its address, with no call to tell its
+/// type: a module can hold the address of a function that only a function it copies calls.
 #[derive(Clone, Copy)]
 struct DeclaredFunction {
     function: FunctionId,
-    /// Whether it was declared for its address, with no call to tell its type: a module can hold the address of a
-    /// function that only a function it copies calls.
     is_untyped: bool,
+}
+
+/// A call of a nya function by its symbol.
+struct DirectCall<'call> {
+    callee: SymbolIndex,
+    result: Type,
+    arguments: &'call [u32],
 }
 
 impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
@@ -941,7 +944,7 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
             signature: LlvmSignature::default(),
             passed: Vec::new(),
             c_values: Vec::new(),
-            values: FunctionValues::default(),
+            values_reused: FunctionValues::default(),
         })
     }
 
@@ -1090,7 +1093,7 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
                 function.values.instructions.push(Some(Operand { value, value_type }));
             }
         }
-        self.values = function.values;
+        self.values_reused = function.values;
         Ok(())
     }
 
@@ -1107,7 +1110,7 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         let hidden_count = hidden_parameter_count(source.result);
         let context_pointer = self.writer.parameter(0)?;
         let result_address = if is_returned_by_address(source.result) { Some(self.writer.parameter(1)?) } else { None };
-        let mut values = std::mem::take(&mut self.values);
+        let mut values = std::mem::take(&mut self.values_reused);
         values.restart(source);
         values.arguments.extend(environment.map(|value| BlockArgument { value, slot: None }));
         let passed = source.parameters().iter().skip(values.arguments.len());
@@ -1128,7 +1131,15 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         }
         let passed_without_copy = source.aggregates_passed_without_copy();
         let path = self.source_path(source);
-        Ok(LlvmFunction { index, source, path, context_pointer, result_address, values, passed_without_copy })
+        Ok(LlvmFunction {
+            index,
+            source,
+            source_path: path,
+            context_pointer,
+            result_address,
+            values,
+            passed_without_copy,
+        })
     }
 
     /// The path of the file the function's source is in, empty where it names none.
@@ -2049,7 +2060,8 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
                 self.closure_call(function.value(callee)?, environment, signature, &mut passed)?
             }
             None => {
-                let declared = self.callee_declared(function, SymbolIndex(callee), result, arguments)?;
+                let declared =
+                    self.callee_declared(function, DirectCall { callee: SymbolIndex(callee), result, arguments })?;
                 if declared.is_untyped {
                     let signature = self.call_signature(function, result, arguments)?;
                     self.untyped_call(declared.function, signature, &passed)?
@@ -2097,19 +2109,17 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         Ok(signature)
     }
 
-    /// The nya function `symbol`, declared as its first call types it where nothing declared it before.
+    /// The nya function that `call` names, declared as its first call types it where nothing declared it before.
     fn callee_declared(
         &mut self,
         function: &LlvmFunction<'_>,
-        symbol: SymbolIndex,
-        result: Type,
-        arguments: &[u32],
+        call: DirectCall<'_>,
     ) -> Result<DeclaredFunction, NativeError> {
-        if let Some(declared) = self.function_declared(symbol)? {
+        if let Some(declared) = self.function_declared(call.callee)? {
             return Ok(declared);
         }
-        let signature = self.call_signature(function, result, arguments)?;
-        let function = self.nya_function_declare(symbol, &signature)?;
+        let signature = self.call_signature(function, call.result, call.arguments)?;
+        let function = self.nya_function_declare(call.callee, &signature)?;
         self.signature = signature;
         Ok(DeclaredFunction { function, is_untyped: false })
     }
@@ -2214,7 +2224,8 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         for write in writes {
             self.memory_copy(write.parameter, write.from, write.layout.size, write.layout.align)?;
         }
-        let declared = self.callee_declared(function, SymbolIndex(callee), instruction.type_word, arguments)?;
+        let call = DirectCall { callee: SymbolIndex(callee), result: instruction.type_word, arguments };
+        let declared = self.callee_declared(function, call)?;
         let callee = self.writer.address(Address::Function(declared.function))?;
         self.writer.tail_call(callee, &passed)?;
         self.passed = passed;
@@ -2473,8 +2484,7 @@ struct LlvmFunction<'module> {
     index: u32,
     /// The nya function it is written from.
     source: &'module IrFunction,
-    /// The path of its file, as the report of a trap names it.
-    path: &'module [u8],
+    source_path: &'module [u8],
     /// The context pointer every nya function takes first, R-315.
     context_pointer: ValueId,
     /// Where the function writes a result its caller passes the address for.
@@ -2514,7 +2524,7 @@ impl<'module> LlvmFunction<'module> {
     /// Where the instruction stands, as the report of its trap names it.
     fn trap_place(&self, index: u32, instruction: &Instruction) -> TrapPlace<'module> {
         let site = if instruction.has_site() { self.source.site(index) } else { None };
-        TrapPlace { path: self.path, site }
+        TrapPlace { path: self.source_path, site }
     }
 
     fn operand(&self, operand: u32) -> Result<Operand, NativeError> {

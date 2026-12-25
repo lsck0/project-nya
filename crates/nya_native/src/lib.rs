@@ -402,6 +402,13 @@ mod llvm {
     pub struct ValueId(pub u32);
     const _: () = assert!(size_of::<ValueId>() == 4);
 
+    /// The C function a call goes to: its address and how LLVM declares it.
+    #[derive(Clone, Copy)]
+    pub struct CCallee<'prototype> {
+        pub address: ValueId,
+        pub prototype: &'prototype CPrototype,
+    }
+
     /// A block of the function being written; the table restarts at each `function_body_begin`, the entry block first.
     #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
     pub struct BlockId(pub u32);
@@ -737,13 +744,12 @@ mod llvm {
         })
     }
 
-    /// A TargetMachine with what it was made for.
+    /// A TargetMachine with what it was made for, and the triple and data layout every module of it has.
     struct KeptMachine {
         triple: String,
         optimization: Optimization,
         machine: TargetMachine,
         architecture: Architecture,
-        /// The triple and the data layout every module of the machine has.
         module_triple: TargetTriple,
         data_layout: DataLayout,
     }
@@ -891,6 +897,11 @@ mod llvm {
         table.get(index as usize).copied().ok_or_else(|| NativeError::new(unknown))
     }
 
+    /// A list's length as LLVM's C interface takes it.
+    fn length_for_c(length: usize) -> u32 {
+        u32::try_from(length).expect("a list LLVM takes has fewer than 2^32 entries")
+    }
+
     /// Adds `entry` to a writer's table and gives the index its handle holds.
     fn entry_push<Entry>(table: &mut Vec<Entry>, entry: Entry) -> u32 {
         table.push(entry);
@@ -948,7 +959,10 @@ mod llvm {
         entry: BasicBlock<'context>,
     }
 
-    /// One LLVM module being written; every LLVM value it makes stays in its tables, named by handles.
+    /// One LLVM module being written; every LLVM value it makes stays in its tables, named by handles. Three lists hold
+    /// what is being made, so that nothing makes a list of its own: `operands` the arguments of a call or the members of
+    /// a constant, `member_types` the parameters of a function type or the members of a struct type, and `name` the last
+    /// name `name_for_c` gave.
     pub struct ModuleWriter<'context> {
         context: &'context Context,
         builder: Builder<'context>,
@@ -966,7 +980,6 @@ mod llvm {
         /// The intrinsics declared so far, each with the type it is overloaded on: LLVM finds one by its name's text and
         /// again by its mangled name.
         intrinsics: Vec<(&'static str, Option<BasicTypeEnum<'context>>, FunctionValue<'context>)>,
-        /// `llvm.memcpy`, once a body copies.
         memory_copy_function: Option<FunctionValue<'context>>,
         functions: Vec<FunctionValue<'context>>,
         globals: Vec<GlobalValue<'context>>,
@@ -974,12 +987,8 @@ mod llvm {
         blocks: Vec<BasicBlock<'context>>,
         arguments: Vec<PhiValue<'context>>,
         block_addresses: Vec<PointerValue<'context>>,
-        /// The arguments of the call or the members of the constant being written, kept so that none makes a list of its
-        /// own.
         operands: Vec<LLVMValueRef>,
-        /// The parameters of the function type or the members of the struct type being made, kept as `operands`.
         member_types: Vec<LLVMTypeRef>,
-        /// The last name `name_for_c` gave.
         name: Vec<u8>,
         current: Option<Current<'context>>,
     }
@@ -1046,7 +1055,7 @@ mod llvm {
 
         /// The type of a function whose parameters are `member_types`.
         fn function_type_of_members(&mut self, result: LLVMTypeRef, is_variadic: bool) -> FunctionType<'context> {
-            let count = self.member_types.len() as u32;
+            let count = length_for_c(self.member_types.len());
             // SAFETY: the result and the `count` parameters are types of the live context, the parameters first class
             // ones, and LLVM copies them before the call returns.
             unsafe {
@@ -1056,7 +1065,7 @@ mod llvm {
 
         /// The struct whose members are `member_types`.
         fn struct_type_of_members(&mut self, is_packed: bool) -> StructType<'context> {
-            let count = self.member_types.len() as u32;
+            let count = length_for_c(self.member_types.len());
             let members = self.member_types.as_mut_ptr();
             // SAFETY: the `count` members are sized types of the live context, and LLVM copies them before the call
             // returns.
@@ -1330,7 +1339,7 @@ mod llvm {
                 }
             }
 
-            let count = self.operands.len() as u32;
+            let count = length_for_c(self.operands.len());
             // SAFETY: the `count` members are constants of the live context, and LLVM copies the list of them before the
             // call returns.
             let value = unsafe {
@@ -1580,7 +1589,7 @@ mod llvm {
 
         /// The vector whose lanes are the constants `operands` holds.
         fn vector_of_operands(&mut self) -> BasicValueEnum<'context> {
-            let count = self.operands.len() as u32;
+            let count = length_for_c(self.operands.len());
             // SAFETY: the `count` lanes are constants of one type of the live context, and LLVM copies the list of them
             // before the call returns.
             unsafe { BasicValueEnum::new(LLVMConstVector(self.operands.as_mut_ptr(), count)) }
@@ -2200,7 +2209,7 @@ mod llvm {
                     function_type.as_type_ref(),
                     callee,
                     self.operands.as_mut_ptr(),
-                    self.operands.len() as u32,
+                    length_for_c(self.operands.len()),
                     c"".as_ptr(),
                 )))
             }
@@ -2262,17 +2271,17 @@ mod llvm {
             Ok(call)
         }
 
-        /// A call through `callee` by the C calling convention, one argument for each parameter of `prototype`, which
+        /// A call of `callee` by the C calling convention, one argument for each parameter of its prototype, which
         /// appends its results to `results`, R-303; `notail`, as every call.
         pub fn call_c(
             &mut self,
-            callee: ValueId,
-            prototype: &CPrototype,
+            callee: CCallee<'_>,
             arguments: &[ValueId],
             results: &mut Vec<ValueId>,
         ) -> Result<(), NativeError> {
+            let CCallee { address, prototype } = callee;
             let function_type = self.function_type_c(prototype)?;
-            let call = self.indirect_call_build(callee, function_type, arguments)?;
+            let call = self.indirect_call_build(address, function_type, arguments)?;
             self.c_attributes_add(prototype, &prototype.parameters, |location, attribute| {
                 call.add_attribute(location, attribute);
             });

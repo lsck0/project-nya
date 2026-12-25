@@ -16,7 +16,7 @@
 //! 4. `nya_result_return` or `nya_result_in_memory_return` gives the result to C, in LLVM values by `value_to_c`.
 
 use nya_native::c_abi::{Part, Passing, PassingKind};
-use nya_native::{NativeError, ValueId};
+use nya_native::{CCallee, NativeError, ValueId};
 
 use super::{LlvmFunction, PartWriter, VectorTail, invalid, is_returned_by_address, value_type};
 use crate::c_import::{CSignatureView, part_type};
@@ -120,7 +120,7 @@ impl<'part> PartWriter<'part, '_, '_> {
         }
         let mut returned = std::mem::take(&mut self.c_values);
         returned.clear();
-        self.writer.call_c(callee, signature.prototype, &c_arguments, &mut returned)?;
+        self.writer.call_c(CCallee { address: callee, prototype: signature.prototype }, &c_arguments, &mut returned)?;
         self.passed = c_arguments;
         let value = match result_slot {
             Some(slot) => self.value_in_place(&result, slot).map(Some),

@@ -165,7 +165,7 @@
 "crates/harness/src/sim.rs" = 2
 "crates/lsp/src/language_server.rs" = 3
 "crates/nya_native/src/c_abi.rs" = 1
-"crates/nya_native/src/lib.rs" = 8
+"crates/nya_native/src/lib.rs" = 7
 "tests/backend/codegen_llvm.rs" = 3
 "tests/backend/codegen_llvm/c_call.rs" = 1
 "tests/backend/codegen_llvm/number.rs" = 2
@@ -201,7 +201,7 @@
 "xtask/src/trace.rs" = 1
 
 [inline_bounds]
-"crates/backend/src/codegen_llvm.rs" = 5
+"crates/backend/src/codegen_llvm.rs" = 3
 "crates/backend/src/codegen_llvm/number.rs" = 1
 "crates/backend/src/codegen_llvm/sharing.rs" = 1
 "crates/backend/src/codegen_spirv.rs" = 1
@@ -440,7 +440,7 @@
 "benches/inputs.rs" = 10
 "crates/backend/src/bind.rs" = 14
 "crates/backend/src/c_import.rs" = 9
-"crates/backend/src/codegen_llvm.rs" = 14
+"crates/backend/src/codegen_llvm.rs" = 13
 "crates/backend/src/codegen_llvm/c_call.rs" = 1
 "crates/backend/src/codegen_llvm/number.rs" = 3
 "crates/backend/src/codegen_llvm/sharing.rs" = 2
@@ -531,7 +531,7 @@
 "crates/lsp/src/completion.rs" = 2
 "crates/lsp/src/document.rs" = 9
 "crates/lsp/src/language_server.rs" = 15
-"crates/nya_native/src/lib.rs" = 5
+"crates/nya_native/src/lib.rs" = 4
 "crates/nya_native/src/meter.rs" = 1
 "tests/backend/c_abi.rs" = 1
 "tests/backend/c_import.rs" = 2
@@ -596,7 +596,7 @@
 "crates/backend/src/lower/places.rs" = 2
 "crates/backend/src/lower/program.rs" = 1
 "crates/backend/src/lower/vectors.rs" = 2
-"crates/backend/src/trap_report.rs" = 13
+"crates/backend/src/trap_report.rs" = 12
 "crates/cli/src/bind_command.rs" = 2
 "crates/cli/src/fix_command.rs" = 6
 "crates/cli/src/format_command.rs" = 4
