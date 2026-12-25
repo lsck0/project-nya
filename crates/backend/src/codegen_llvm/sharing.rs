@@ -207,8 +207,11 @@ fn symbols_resolve(
         let symbols = &ordered.module.symbols;
         let mut places = Vec::with_capacity(symbols.entries.len());
         for symbol in &symbols.entries {
-            let is_function = symbol.kind == SymbolKind::Function;
-            places.push(if is_function { names.find(symbols.symbol_bytes(*symbol)) } else { None });
+            let name = symbols.symbol_bytes(*symbol);
+            // Without a maximum the names known are those of `std` alone.
+            let may_be_known = copied_instructions_max.is_some() || name.starts_with(STD_PREFIX);
+            let is_sought = symbol.kind == SymbolKind::Function && may_be_known;
+            places.push(if is_sought { names.find(name) } else { None });
         }
         places
     });
@@ -300,8 +303,12 @@ struct Uses {
 
 const _: () = assert!(size_of::<Uses>() == 2);
 
-/// What other LLVM modules do with each definition, by module and function.
+/// What other LLVM modules do with each definition, by module and function; nothing without a `copied_instructions_max`,
+/// where a function's linkage follows from the function alone.
 fn uses_merge(program: &Program, reaches: &[Reach]) -> Vec<Vec<Uses>> {
+    if program.copied_instructions_max.is_none() {
+        return Vec::new();
+    }
     let function_counts = program.modules.iter().map(|ordered| ordered.module.functions.len());
     let mut uses: Vec<Vec<Uses>> = function_counts.map(|count| vec![Uses::default(); count]).collect();
     for reach in reaches {
