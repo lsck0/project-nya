@@ -106,19 +106,28 @@ pub(crate) enum Refusal {
 }
 
 /// `program_instances`' body. `body_of` gives the body of an instance without the arms that never run, R-197, `None` for
-/// one the walk goes past.
+/// one the walk goes past. Where it raises a form of a later phase the bodies are asked for again, a body's first call
+/// first, so that the form raised is the first of the program.
 pub(crate) fn program_instances_build<BodyOf>(db: Db<'_>, body_of: BodyOf) -> ProgramInstances
 where
     BodyOf: Fn(Instance) -> Option<Arc<CheckedBody>>,
 {
-    let is_read_whole = |file: &SourceFile| !queries::is_outlined(db, *file) && !file_broken(db, *file);
+    queries::supported(|| instances_build(db, || program_starts(db), &body_of)).unwrap_or_else(|form| {
+        InstancesWalk { is_in_call_order: true, ..InstancesWalk::new(db, &body_of) }.run(program_starts(db));
+        harness::not_supported(form.0)
+    })
+}
+
+/// The declarations with a body of the files read whole.
+fn program_starts(db: Db<'_>) -> impl Iterator<Item = Declaration> {
+    let is_read_whole = move |file: &SourceFile| !queries::is_outlined(db, *file) && !file_broken(db, *file);
     // By its syntax: a signature may hold a form of a later phase, which `body_of` alone goes past.
-    let has_body = |declaration: &Declaration| {
+    let has_body = move |declaration: &Declaration| {
         let kind = declaration_kind(db, *declaration);
         matches!(kind, Some(DeclarationKind::Function | DeclarationKind::Constant | DeclarationKind::Alias))
     };
-    let files = || program_files(db).iter().copied().filter(is_read_whole);
-    instances_build(db, || files().flat_map(|file| queries::declarations(db, file)).filter(has_body), body_of)
+    let files = program_files(db).iter().copied().filter(is_read_whole);
+    files.flat_map(move |file| queries::declarations(db, file)).filter(has_body)
 }
 
 /// What `program_instances_build` finds from constants alone. A body that names a constant in error holds no callee
@@ -200,7 +209,7 @@ const _: () = assert!(ARGUMENTS_GROWN_MAX == 1 << 12);
 /// many lists of arguments, or fewer, each walk led to instances, `WALK_WAITS` before it ends, and `walks_met` the
 /// earlier walks whose instances `walk`, the one under way, meets. `endless` has
 /// the `declaration_index` of the functions found to grow one another without end, whose grown calls of one another the
-/// walk goes past.
+/// walk goes past. With `is_in_call_order` a body's first call is looked at first.
 struct InstancesWalk<'walk, BodyOf> {
     db: Db<'walk>,
     body_of: &'walk BodyOf,
@@ -216,6 +225,7 @@ struct InstancesWalk<'walk, BodyOf> {
     endless: BTreeSet<u32>,
     endless_met: BTreeSet<u32>,
     deep: Vec<DeepCalls>,
+    is_in_call_order: bool,
 }
 
 impl<'walk, BodyOf> InstancesWalk<'walk, BodyOf>
@@ -238,6 +248,7 @@ where
             endless: BTreeSet::new(),
             endless_met: BTreeSet::new(),
             deep: Vec::new(),
+            is_in_call_order: false,
         }
     }
 
@@ -274,8 +285,14 @@ where
         self.open.push(place);
         while let Some(caller) = self.open.pop() {
             let Some(body) = (self.body_of)(self.walked[caller as usize].instance) else { continue };
+            let (opened, written) = (self.open.len(), self.written.len());
             for &callee in body.callees.iter().chain(&body.shader_entries) {
                 self.callee_visit(caller, callee);
+            }
+            if self.is_in_call_order {
+                // Both lists end with what is looked at next.
+                self.open[opened..].reverse();
+                self.written[written..].reverse();
             }
             met += 1;
             if met > counted_at {

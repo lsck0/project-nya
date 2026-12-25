@@ -32,10 +32,13 @@ pub struct Ended {
 }
 
 impl Ended {
+    /// One line names the phase, and with it the form and its place where one is known.
     #[track_caller]
     fn refused(&self, command: &str, phase: &str, case: &str) {
-        let said = (self.code, self.error.as_str(), self.output.as_str());
-        assert_eq!(said, (2, format!("nya {command}: not supported yet: {phase}\n").as_str(), ""), "{case}");
+        let said = self.error.split_once(", `").map_or(self.error.trim_end(), |(phase, _)| phase);
+        let expected = format!("nya {command}: not supported yet: {phase}");
+        assert_eq!((self.code, said, self.output.as_str()), (2, expected.as_str(), ""), "{case}");
+        assert_eq!(self.error.lines().count(), 1, "{case}: {}", self.error);
     }
 }
 
