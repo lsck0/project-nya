@@ -2,6 +2,7 @@
 //! a client that asks first is told, and the tokens of the operators a declaration with a body defines.
 
 use std::io;
+use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -1052,6 +1053,10 @@ fn a_pipe_with_a_source_files_name_is_not_read_for_a_rename() {
     assert!(answer.is_ok(), "{answer:?}");
     assert!(RealFileSystem::new().is_special(Path::new("/dev/null")), "a device reads as no file either");
     assert!(!RealFileSystem::new().is_special(Path::new("/dev")));
+    let (read_end, _write_end) = std::io::pipe().expect("a pipe opens");
+    // As `/dev/stdin` does, the link leads to a pipe that has no path of its own.
+    let link = format!("/proc/self/fd/{}", read_end.as_raw_fd());
+    assert!(RealFileSystem::new().is_special(Path::new(&link)), "a pipe behind a link reads as no file either");
 }
 
 #[test]

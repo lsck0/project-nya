@@ -667,6 +667,9 @@ Language server:
     project is searched for where it stands alone, so a user beside the link is missed.
   - A link directly in a directory above the project, `~/code` to `~/data` around `~/data/p`, refuses every rename in
     `~/data/p`, as R-005 says.
+- A link in a project to one source file outside every project has a rename walk all below that file's directory, all of
+  the home directory where the file stands right in it, R-005.
+- An import of a pipe hangs `nya check`, whose read never ends; a rename leaves such a file out.
   - An npm workspace that links its own root into `node_modules/` refuses every rename, by the same rule.
   - A link to `/usr` is accepted and takes 4.4 s in a debug build, one to `/run` 1.3 s.
 - References and a rename load the whole project again for each request, which the rows `references` and `renames` of

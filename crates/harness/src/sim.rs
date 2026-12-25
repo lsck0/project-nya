@@ -599,10 +599,7 @@ pub trait FileSystem: Send + Sync {
         if !self.exists(path) {
             return Err(error_not_found(path));
         }
-        if let Err(error) = self.write_synced(&beside, bytes) {
-            let _absent = self.remove_file(&beside);
-            return Err(error);
-        }
+        self.write_synced(&beside, bytes).inspect_err(|_| drop(self.remove_file(&beside)))?;
         Ok(Staged { path: path.to_path_buf(), beside })
     }
     /// The one absolute path of the existing entry that the absolute `path` reaches, without `.`, `..` and symbolic
@@ -1180,6 +1177,11 @@ impl FileSystem for RealFileSystem {
 
     fn exists(&self, path: &Path) -> bool {
         std::fs::exists(path).is_ok_and(|exists| exists)
+    }
+
+    /// By `metadata`, since a pipe behind a link, as `/dev/stdin` may be, has no path to look at.
+    fn is_special(&self, path: &Path) -> bool {
+        std::fs::metadata(path).is_ok_and(|entry| !entry.is_file() && !entry.is_dir())
     }
 
     fn remove_file(&self, path: &Path) -> io::Result<()> {
