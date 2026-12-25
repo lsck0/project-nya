@@ -287,7 +287,7 @@ impl<'run> ConstantRun<'run> {
     fn value(&mut self) -> Result<Value, Cause> {
         if !self.has_begun {
             self.has_begun = true;
-            self.interpreter.call_begin(self.body, &Value::of_bytes(&[]))?;
+            self.interpreter.call_begin(self.body, None)?;
         }
         self.interpreter.run()?;
         // It may point into storage that ended, which `value_intern` reports with its path.
@@ -305,30 +305,30 @@ impl<'run> ConstantRun<'run> {
     }
 }
 
-/// The offset of each of a call's arguments in the value holding them all, and that value's size.
-fn arguments_place(classes: &[Class]) -> (Vec<u64>, u64) {
+/// The offset of each of a call's arguments in the value that holds them all.
+fn argument_offsets(classes: &[Class]) -> impl Iterator<Item = u64> {
     let mut end = 0u64;
-    let offsets = classes
-        .iter()
-        .map(|class| {
-            let offset = end.next_multiple_of(memory::ROOT_ALIGN as u64);
-            end = offset + class.size();
-            offset
-        })
-        .collect();
-    (offsets, end)
+    classes.iter().map(move |class| {
+        let offset = end.next_multiple_of(memory::ROOT_ALIGN as u64);
+        end = offset + class.size();
+        offset
+    })
+}
+
+/// The size of the value that holds all of a call's arguments.
+fn arguments_size(classes: &[Class]) -> u64 {
+    argument_offsets(classes).last().unwrap_or(0) + classes.last().map_or(0, |class| class.size())
 }
 
 /// One value of a call's arguments, each its bytes with `None` where one is unwritten; `None` when they are not of the
 /// function's parameters' sizes.
 pub fn arguments_join(bytecode: &Bytecode, arguments: &[Vec<Option<u8>>]) -> Option<Value> {
-    let (offsets, size) = arguments_place(&bytecode.parameters);
     let sizes = bytecode.parameters.iter().map(|class| class.size());
     if !sizes.eq(arguments.iter().map(|argument| argument.len() as u64)) {
         return None;
     }
-    let mut object = Object::unwritten(size as usize);
-    for (offset, argument) in offsets.into_iter().zip(arguments) {
+    let mut object = Object::unwritten(arguments_size(&bytecode.parameters) as usize);
+    for (offset, argument) in argument_offsets(&bytecode.parameters).zip(arguments) {
         for (at, byte) in (offset as usize..).zip(argument) {
             if let Some(byte) = byte {
                 object.bytes[at] = *byte;
@@ -371,22 +371,28 @@ impl<'run> Interpreter<'run> {
     }
 
     fn call_run(&mut self, function: u32, arguments: &Value) -> Result<Value, Cause> {
-        self.call_begin(function, arguments)?;
+        self.call_begin(function, Some(arguments))?;
         self.run()?;
         self.call_result(function, false)
     }
 
-    /// Lays the arguments of the evaluation's own call into its window and begins the call.
-    fn call_begin(&mut self, function: u32, arguments: &Value) -> Result<(), Cause> {
+    /// Lays the arguments of the evaluation's own call, `None` for a call without any, into its window and begins the
+    /// call.
+    fn call_begin(&mut self, function: u32, arguments: Option<&Value>) -> Result<(), Cause> {
         let bytecode = self.bytecode(function)?;
-        let (offsets, size) = arguments_place(&bytecode.parameters);
-        assert_eq!(arguments.bytes().len() as u64, size, "the arguments are laid out as the parameters");
+        let size = arguments_size(&bytecode.parameters);
+        let given_size = arguments.map_or(0, |arguments| arguments.bytes().len() as u64);
+        assert_eq!(given_size, size, "the arguments are laid out as the parameters");
         self.arena.registers.resize(bytecode.parameters.len() + 1, Register::default());
         if let Class::Aggregate(size) = bytecode.result {
             self.arena.registers[bytecode::RESULT as usize] = self.arena.allocate(size)?;
         }
         // A parameter without bytes reads nothing of the value.
-        let root = if size > 0 { self.value_write(arguments, false)? } else { Register::default() };
+        let root = match arguments {
+            Some(arguments) if size > 0 => self.value_write(arguments, false)?,
+            _ => Register::default(),
+        };
+        let offsets = argument_offsets(&bytecode.parameters);
         for (index, (&class, offset)) in bytecode.parameters.iter().zip(offsets).enumerate() {
             self.arena.registers[index + 1] = match class {
                 Class::Nothing => continue,
@@ -658,8 +664,14 @@ impl<'run> Interpreter<'run> {
 
     /// Runs until the first frame returns.
     fn run(&mut self) -> Result<(), Cause> {
+        let Some(first) = self.arena.frames.last() else { return Ok(()) };
+        let mut function = first.function;
+        let mut bytecode = self.bytecode(function)?;
         while let Some(&frame) = self.arena.frames.last() {
-            let bytecode = self.bytecode(frame.function)?;
+            if frame.function != function {
+                function = frame.function;
+                bytecode = self.bytecode(function)?;
+            }
             let mut cursor = frame.cursor as usize;
             let left = self.frame_run(&frame, &bytecode, &mut cursor);
             if let Some(frame) = self.arena.frames.last_mut() {
@@ -931,6 +943,10 @@ const TYPES_WALKED_MAX: usize = 1024;
 /// part of its value. A generic type that points to a larger instance of itself reaches types without end, so past
 /// `TYPES_WALKED_MAX` of them the answer is yes, which costs time and never a wrong value.
 fn type_reaches(db: Db<'_>, written: Type, found: impl Fn(&TypeKey) -> bool) -> bool {
+    let key = written.key(db);
+    if matches!(key, TypeKey::Scalar(_) | TypeKey::Lanes(_) | TypeKey::Function { .. }) {
+        return found(key);
+    }
     let mut walked = BTreeSet::new();
     let mut stack = vec![written];
     while let Some(written) = stack.pop() {
