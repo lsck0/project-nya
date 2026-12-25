@@ -778,6 +778,10 @@ refactor's wave 5 ends.
   an edit, and the server is idle with some of them not sent. To find: whether it leaves out those that did not change.
 - The row of the driver bench stands 7 instructions below its bound: 51,331 of 51,338, the budget of 46,671 and a tenth.
   The next step that touches parsing the command fails it, so it wants a look first.
+- The designer on 2026-12-25: "code examples in doc strings can be compile checked and even tested with given expected
+  output". R-168, at P7, already compiles a block fenced `nya` and runs it as a test. New is the expected output: how a
+  comment writes it, as a block fenced `output` below the example for instance, enters R-168 with a Decisions entry
+  before P7's gate tests are written. `nya test` then compares what the example prints and shows the difference.
 - `examples/hello_engine` does not compile yet, since `engine/` waits for later phases.
 
 ### Open work: library, engine and shaders, waiting
