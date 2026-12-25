@@ -168,6 +168,12 @@ Wave 0, ground, in this order:
     leaf and does not finish.
   - Functions whose own walks meet several earlier ones that share more than 2,048 lists of arguments are counted anew
     for each, 4,096 lists at most.
+- [ ] Found by the fifth review, `.git/findings-2026-12-25/review-crash-stack-3.md`, inputs beside it:
+  - Which errors a circle through clauses gives, and how many, follows from the order of the declarations,
+    `order-count-0.nl` and `order-code-0.nl`: 74 of 300 random programs with circles, 29 on the parent, R-142, R-198.
+    `circle_meet` reports the circle met first.
+  - The bound of 4,096 lists of arguments, R-311, narrows the language: a program of 5,000 calls whose arguments are
+    written over `T` ends and is N0050, `grown_refused.nl`, where the parent accepts it. For the designer to know.
 - [ ] Two suspected crashes, each with its failing test first: `shape_requirement` can meet itself through a signature
   and has no `cycle_result`, which salsa answers with a panic, read and not reproduced; and the case at
   `check/scopes.rs:310`.
