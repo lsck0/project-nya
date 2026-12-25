@@ -28,7 +28,7 @@ mod scalar;
 pub use bytecode::{Bytecode, Instruction, Opcode, bytecode_build};
 pub use interning::value_intern;
 use memory::{Arena, FRAME_COST, Frame, REGISTER_COST, Register};
-pub use memory::{Class, Object, Pointer, Value};
+pub use memory::{Class, EvaluationGivenUp, LargePermit, Object, PermitScope, Pointer, Value};
 pub use report::{FileDiagnostic, cycle_diagnostic, failure_diagnostic};
 use scalar::{integer_operate, lane_index, operate};
 

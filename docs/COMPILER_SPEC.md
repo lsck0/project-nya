@@ -31,7 +31,7 @@ Phases, says what each phase closes, and a form of a later phase is a reported e
 | injected faults | those of files, the clock, standard output and the linker's spawn, and a panic at a named probe | each other row of the fault table, with its mechanism: a failed spawn P4 for the executor and P8 for a runner; a cancelled request P2; an evaluation past its memory P3; memory the machine refuses, with the refactor of R-378, P0; an edit racing a build, the agent loss and the corrupt cache file P4; the git remote's and the macro host death P5 |
 | schedule exploration | seeded schedules of the `SimulatedExecutor` | the `sync` facade and its runs under `shuttle`, P4 |
 | live invariants | the tables of Live invariants and the properties the seeded suites check | the reorder buffer's invariant, P5 |
-| parallel stages | parsing and code generation run in jobs, one job per file or module, each with a database clone of its own | work in ranges through `batch_run`, with the declarations, instances, constants, reports and the lowering on all threads, Checking on all threads: the refactor of R-378, P0, moved from P2 and P3 on 2026-12-25 |
+| parallel stages | parsing and code generation run in jobs, one job per file or module, each with a database clone of its own; the declarations, instances, constants, reports and the lowering of a check run in ranges through `batch_run`, Checking on all threads | the rounds of the names used of outlined files, which one thread finds, and code generation in ranges: the refactor of R-378, P0 |
 | loading of `std/` | every import of a file of `std/` is followed, and each file behind it read into its outline, of which nothing is checked or reported | an import that is followed only once a declaration the program reaches names it, R-258, `docs/TODO.md`, Open work |
 | memory | `mimalloc`; a vector for each list, answers as vectors behind an `Arc`, scratch as vectors kept per thread, `FxHashMap` and `BTreeMap`, a `Box<str>` per name; a debug build of 84 100 lines makes about 4.6 million allocator calls | the four holders of The memory system, the kept forms of What the queries keep, and LLVM's arena: the refactor of R-378, P0 |
 | one lowering in a build | a build lowers each function twice, once to hash it and once for its module | One lowering in a build: the refactor of R-378, P0 |
@@ -475,8 +475,10 @@ call of `nya_c_abi_classify`, and if that holds, clang's exemption shrinks to `n
 **A large evaluation.** A constant evaluation that passes 64 MiB moves to a mapping of its own, up to its budget of 1
 GB, Speed and memory budgets. While all threads evaluate ahead, Checking on all threads, only one may be that large: a
 second is given up and evaluated again by the serial walk. No evaluation ever waits for another's memory, since the
-thread that holds it could wait in salsa for the one that wants it, and nothing would break the circle. On one thread
-and in the language server each takes its mapping without a permit.
+thread that holds it could wait in salsa for the one that wants it, and nothing would break the circle. The permit is a
+flag that is taken or found taken, `LargePermit`, in the reports and the lowering too. An evaluation inside
+another one of its thread needs no second permit. On one thread and in the language server each takes its mapping
+without a permit.
 
 **Depth.** A recursion stays where its depth is bounded and a test holds the bound, as the parser's 256 levels are. A
 depth that the input decides is a loop over a stack of its own, in the scratch of its scope.
@@ -919,8 +921,10 @@ A check runs in these steps, and its output, diagnostics and their order are tho
 6. A crash. If a worker crashes ahead, the caller begins a revision, and the walk meets the crash at its place. If the
    walk or a report crashes, the reports of the files before are printed, a revision begins, and the rest is reported
    one file after the other.
-7. A second evaluation above 64 MiB while one runs ahead or in a report is given up, treated as the crash of the step
-   before, and evaluated by the serial walk, The memory system.
+7. A second evaluation above 64 MiB while one runs ahead, in a report or in the lowering is given up, treated as the
+   crash of the step before, and evaluated on one thread, The memory system: a constant given up by its level before the
+   walk, one of a body by the walk or the report, one of a report as the rest is reported one file after the other. The
+   lowering starts over on one thread.
 
 Running ahead changes speed alone: an answer the walk never asks for is reported nowhere.
 
@@ -2642,7 +2646,7 @@ it the total to 148.9k: about 700 lines for The memory system, which measures 1,
 which measures 149, 250 for LLVM's arena, and the shims of ORC, lld and TPDE. The designer's second of the same day
 raises it to 5.4k and the total to 149.4k, for what was measured and LLVM's arena. The refactor of R-378 raises the
 harness as counted; the change that brings the code writes its count into the row below and into `benches/budgets.toml`.
-The memory system brought it from 4,000 to 4,108 lines and the total to 149.51k.
+The memory system brought it from 4,000 to 4,108 lines and its batches to 4,501, the total to 149.9k.
 
 Each row is calibrated against the prototypes' code lines per component, counted by `tokei` over `src/`, code only,
 set against how much of that component's v1 scope they cover, then the v1 scope bottom-up (design repo:
@@ -2653,7 +2657,7 @@ unmeasured is reset at its first measurement, P3's spikes or P10.
 | component | paths | lines | basis |
 | :-- | :-- | --: | :-- |
 | CLI and driver: commands, output forms, query table, `nya mcp`, `nya-sim` | `crates/cli/src/{lib,commands,queries,format_command,fix_command,bind_command}.rs`, `crates/cli/src/bin/**`, `crates/nya/src/main.rs` | 4.5k | measured 250 to 820 for 7 to 8 commands without JSON; v1 has about 30 commands with R-178's flag forms, help and completions 0.8k, dispatch 1k, R-336's three forms and R-341's trust section 0.5k, R-351's query table generating four surfaces 0.6k, `nya mcp` 0.4k, the warm database attach 0.3k, test and fuzz orchestration 0.5k, `nya-sim` 0.3k |
-| harness: simulation, executor, interners, tracing, logger and counters, crash funnel | `crates/harness/src/**` | 4.11k | measured 0.72 to 0.99k with interner, both executors, trace, crash, log and simulated files; adds the lock-free `TypeId` pool 0.4k, `GitRemote` and its seeded remote 0.5k, the watcher with its polling fallback 0.3k, the five traits of processes, environment, sockets, terminal and entropy 0.4k, the shuttle facade, `Budget` and fault probes 0.3k |
+| harness: simulation, executor, interners, tracing, logger and counters, crash funnel | `crates/harness/src/**` | 4.5k | measured 0.72 to 0.99k with interner, both executors, trace, crash, log and simulated files; adds the lock-free `TypeId` pool 0.4k, `GitRemote` and its seeded remote 0.5k, the watcher with its polling fallback 0.3k, the five traits of processes, environment, sockets, terminal and entropy 0.4k, the shuttle facade, `Budget` and fault probes 0.3k |
 | lexer, parser, tree, fold, precedence and shape families | `crates/frontend/src/{syntax,precedence}.rs` | 6k | measured 1.1 to 1.5k for the P1a grammar, about a third of v1's; 4.5k for the grammar and tree, 1k for the group graph, families and import rules, 0.5k for recovery, dumps and asserts; Zig's tokenizer, parser and AST are about 8k for a larger grammar |
 | formatter | `crates/frontend/src/format.rs` | 2.5k | measured 307 for a slice without width breaking; R-004's 120-column list and pipeline breaking, clause placement and kept comments over the whole grammar; Zig's `render.zig` is about 3k; its own row, since the formatter is a deliverable with its own users |
 | scopes, modules, packages, `.ni` | `crates/frontend/src/{loader,project,checkout,summary,interface,outline}.rs` | 6k | measured 0.06 to 0.36k without packages; summaries and scope tables 1.5k, the loader fixpoint and import graph 1k, fetch, repository keys, R-291 and `nya update` 1.2k, the checkout writer about 1k, `.ni` 0.8k, `file.embed` and R-306 0.3k |
@@ -2675,14 +2679,14 @@ unmeasured is reset at its first measurement, P3's spikes or P10.
 | language server | `crates/lsp/src/**`, frontend `completion.rs`, `editor.rs`, `rename.rs`, `importers.rs` | 7k | measured 0.17 to 0.26k for diagnostics and hover; completion with speculative expansion, definition, references, rename, symbols, semantic tokens, formatting, code actions, the custom requests, cancellation, the macro host |
 | `nya doc` | `crates/documentation/src/**` | 1.5k | unmeasured |
 | generator with its typed model, fuzzer, reducer, brute-force oracles | `crates/fuzz/src/**` | 12k | measured 0.26 to 1.29k, 1.2k for the P1a slice's generator and model; this repository's P1a generator without its model 2.06k, 2026-12-22; the generator and model grow with every phase to the whole language, 5k; the brute-force resolver, the exhaustiveness enumerator and the reference scope-set resolver 1.2k; 20 target bodies 1k; reducer and mutator 0.8k; measured 8.18k on 2026-12-23 with the generator of the interpreter's bodies, about 10k estimated with the generators of the open work |
-| total, Rust and C++ | | 149.51k | |
+| total, Rust and C++ | | 149.9k | |
 | Neovim plugin, R-402 | `editors/nvim/**` | 1k | filetype, parser build and registration, `vim.lsp.config`, format on save and the `:Nya` commands with the quickfix list, about 0.55k of Lua; highlight, injection, fold and text object queries about 0.3k, the text objects' Lua about 0.1k; its headless test outside |
 
 R-378's per-stage dumps, probes, log events and counters are inside each stage's row, about 5% of it. `std`, the
 tree-sitter grammar, `xtask`, the checklist test and every other test stand outside the budget; the executor side of hot
 reload, `std/hot`, is nya and counts under `std`.
 
-The total aims at 100k lines; a little past it is fine, and 149.51k of Rust and C++ with 1k for the Neovim plugin is
+The total aims at 100k lines; a little past it is fine, and 149.9k of Rust and C++ with 1k for the Neovim plugin is
 accepted. A component past its own budget still fails CI until a dated decision raises that budget.
 
 ## Security

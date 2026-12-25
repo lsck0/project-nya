@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use harness::sim::{Platform, Seed};
+use nya_native::meter::{MeterRun, Owner};
 use serde_json::Value;
 
 use crate::check::platform_with_std;
@@ -230,4 +231,76 @@ fn a_mistake_of_std_that_only_the_chain_of_an_unreached_function_reads_is_said_i
     for seed in SEEDS {
         assert_eq!(said(&run(&["-compiler_seed", seed])), said(&expected), "seed {seed}");
     }
+}
+
+/// `fill` holds two arrays of 100 MB at once.
+const LARGE: &str = "scope large;\n\nconst meta := scope \"std/meta\";\n\npub const fill := fn(seed: u64) -> u64 {\n    \
+    let mut held := meta.default(u8[100000000]);\n    let mut copied := held;\n    held[seed] = 2;\n    \
+    return u64.(held[seed]);\n};\n";
+
+/// A program of files that each hold what `text` gives for its number.
+fn large_program<Text>(file_count: usize, text: Text) -> Vec<(String, String)>
+where
+    Text: Fn(usize) -> String,
+{
+    const IMPORT_LARGE: &str = "const large := scope \"large\";\n";
+    let mut files = vec![("large.nl".to_owned(), LARGE.to_owned())];
+    let mut main = format!("scope main;\n\n{IMPORT_LARGE}");
+    for index in 0..file_count {
+        main.push_str(&format!("const part_{index} := scope \"part_{index}\";\n"));
+        files.push((format!("part_{index}.nl"), format!("scope part_{index};\n\n{IMPORT_LARGE}{}", text(index))));
+    }
+    main.push_str("\nconst main := fn() {};\n");
+    files.push(("main.nl".to_owned(), main));
+    files
+}
+
+/// Checks a program at each count of threads: it says what one thread says, and its evaluations hold at most half as
+/// many bytes more at once.
+fn large_evaluations_check<Text>(case: &str, text: Text, code: u8)
+where
+    Text: Fn(usize) -> String,
+{
+    let main = program_write(case, &large_program(6, text));
+    let run = |threads: &str| {
+        let metered = MeterRun::begin();
+        let ended = nya_run(&Platform::real(), &["check", &main, "-compiler_threads", threads, "-format", "short"]);
+        (ended, metered.bytes_held_peak(Owner::Constants))
+    };
+    let (expected, bytes) = run("1");
+    assert_eq!(expected.code, code, "{}{}", expected.output, expected.error);
+    assert!(bytes > 200_000_000, "one thread holds an evaluation's arrays, not {bytes} bytes: {}", expected.output);
+    for threads in THREADS {
+        let (ended, bytes_here) = run(threads);
+        assert_eq!(said(&ended), said(&expected), "{threads} threads");
+        assert!(bytes_here < bytes + bytes / 2, "{bytes_here} bytes on {threads} threads, {bytes} on one");
+    }
+}
+
+/// The constants of one level are evaluated ahead, those of the next read them.
+#[test]
+fn one_large_constant_is_evaluated_at_a_time() {
+    let text = |index: usize| {
+        format!("const HELD: u64 = large.fill({index});\nconst READS: u64 = HELD + large.fill({index});\n")
+    };
+    large_evaluations_check("threads_large", text, 0);
+}
+
+/// No constant of a circle is evaluated ahead, so the files' reports evaluate them.
+#[test]
+fn one_large_constant_of_a_circle_is_evaluated_at_a_time() {
+    let text = |_: usize| {
+        "const FIRST: u64 = large.fill(1) + second();\nconst second := fn() -> u64 {\n    return SECOND;\n};\nconst SECOND: u64 = FIRST;\n".to_owned()
+    };
+    large_evaluations_check("threads_large_circle", text, 1);
+}
+
+/// A count in a signature is evaluated as the bodies are checked ahead.
+#[test]
+fn one_large_count_is_evaluated_at_a_time() {
+    let text = |_: usize| {
+        "const COUNT: u64 = large.fill(1);\nconst takes := fn(values: u8[COUNT]) -> u8 {\n    return values[0];\n};\n"
+            .to_owned()
+    };
+    large_evaluations_check("threads_large_count", text, 0);
 }

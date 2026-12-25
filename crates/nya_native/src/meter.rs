@@ -1,19 +1,20 @@
-//! The meter of R-378's scaling gate: how many calls each part of the compiler makes to the allocator.
+//! The meter of R-378's gates: how many calls each part of the compiler makes to the allocator, and the most bytes each
+//! holds at once.
 //!
 //! A metered run goes through these steps:
 //!
 //! 1. `MeterRun::begin` takes a meter and makes the calling thread count into it.
 //! 2. `owner_enter` names the part of the compiler that works from here on; what nobody named is `Owner::Unowned`.
 //! 3. `owned_capture` and `owned_install` make a job count into its spawner's meter, under its spawner's owner.
-//! 4. `CountingAllocator` counts each call for the owner of the thread that makes it.
-//! 5. `MeterRun::counts` reads what was counted.
+//! 4. `CountingAllocator` counts each call and its bytes for the owner of the thread that makes it.
+//! 5. `MeterRun::counts` and `MeterRun::bytes_held_peak` read what was counted.
 //!
 //! The owners are named only in a build with debug assertions, so a release build spends nothing on them, and
 //! only `tests/scaling/` and `tests/frontend/` install the allocator.
 
 use std::alloc::{GlobalAlloc, Layout};
 use std::cell::Cell;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 
 macro_rules! owners {
     ($($owner:ident = $name:literal,)*) => {
@@ -141,13 +142,22 @@ const OWNER_COUNT: usize = Owner::ALL.len();
 /// The runs that may be metered at once, one per test thread.
 const METER_COUNT: usize = 255;
 
+/// `bytes_held` of an owner is below 0 once it frees more than it took, what another owner took among it.
 struct Meter {
     taken: AtomicBool,
     calls: [AtomicU64; OWNER_COUNT],
+    bytes_held: [AtomicI64; OWNER_COUNT],
+    bytes_held_peak: [AtomicI64; OWNER_COUNT],
 }
 
-static METERS: [Meter; METER_COUNT] =
-    [const { Meter { taken: AtomicBool::new(false), calls: [const { AtomicU64::new(0) }; OWNER_COUNT] } }; METER_COUNT];
+static METERS: [Meter; METER_COUNT] = [const {
+    Meter {
+        taken: AtomicBool::new(false),
+        calls: [const { AtomicU64::new(0) }; OWNER_COUNT],
+        bytes_held: [const { AtomicI64::new(0) }; OWNER_COUNT],
+        bytes_held_peak: [const { AtomicI64::new(0) }; OWNER_COUNT],
+    }
+}; METER_COUNT];
 
 /// The allocator calls counted for each owner.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -172,6 +182,9 @@ impl MeterRun {
         let Some(index) = free else { panic!("{METER_COUNT} runs are metered at once") };
         let meter = &METERS[index];
         meter.calls.iter().for_each(|calls| calls.store(0, Ordering::Relaxed));
+        for bytes in meter.bytes_held.iter().chain(&meter.bytes_held_peak) {
+            bytes.store(0, Ordering::Relaxed);
+        }
         let counting = owned_install(Owned { meter: index as u8 + 1, owner: Owner::Unowned });
         Self { meter, _counting: counting }
     }
@@ -179,6 +192,11 @@ impl MeterRun {
     /// The calls so far. Those of a job are in it once the executor's `run` returned.
     pub fn counts(&self) -> Counts {
         Counts(std::array::from_fn(|index| self.meter.calls[index].load(Ordering::Relaxed)))
+    }
+
+    /// The most bytes that the run's threads held at once for `owner`, of what they took and freed under it.
+    pub fn bytes_held_peak(&self, owner: Owner) -> u64 {
+        self.meter.bytes_held_peak[owner as usize].load(Ordering::Relaxed) as u64
     }
 }
 
@@ -188,11 +206,24 @@ impl Drop for MeterRun {
     }
 }
 
-fn call_count() {
+/// The meter of the calling thread and its owner's index there.
+fn thread_meter() -> Option<(&'static Meter, usize)> {
     let owned = OWNED.get();
-    if let Some(index) = usize::from(owned.meter).checked_sub(1) {
-        METERS[index].calls[owned.owner as usize].fetch_add(1, Ordering::Relaxed);
+    let index = usize::from(owned.meter).checked_sub(1)?;
+    Some((&METERS[index], owned.owner as usize))
+}
+
+/// Counts a call that gives memory, and that its owner holds `bytes` more.
+fn call_count(bytes: i64) {
+    if let Some((meter, owner)) = thread_meter() {
+        meter.calls[owner].fetch_add(1, Ordering::Relaxed);
+        bytes_count(meter, owner, bytes);
     }
+}
+
+fn bytes_count(meter: &Meter, owner: usize, bytes: i64) {
+    let held = meter.bytes_held[owner].fetch_add(bytes, Ordering::Relaxed) + bytes;
+    meter.bytes_held_peak[owner].fetch_max(held, Ordering::Relaxed);
 }
 
 // -------------------------------------------------------------------------------------------------------- allocator
@@ -202,27 +233,30 @@ pub struct CountingAllocator<Inner>(pub Inner);
 
 // SAFETY: every method hands its arguments to `Inner`'s as they came and returns what that gave, so what `GlobalAlloc`
 // asks holds as it does for `Inner`. `call_count` neither allocates nor unwinds: it reads a thread-local cell that has
-// no destructor and adds to a static.
+// no destructor and adds to a static, as `bytes_count` does.
 unsafe impl<Inner: GlobalAlloc> GlobalAlloc for CountingAllocator<Inner> {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        call_count();
+        call_count(layout.size() as i64);
         // SAFETY: the caller's promise about `layout`.
         unsafe { self.0.alloc(layout) }
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        call_count();
+        call_count(layout.size() as i64);
         // SAFETY: the caller's promise about `layout`.
         unsafe { self.0.alloc_zeroed(layout) }
     }
 
     unsafe fn realloc(&self, block: *mut u8, layout: Layout, size: usize) -> *mut u8 {
-        call_count();
+        call_count(size as i64 - layout.size() as i64);
         // SAFETY: the caller's promise about `block`, `layout` and `size`.
         unsafe { self.0.realloc(block, layout, size) }
     }
 
     unsafe fn dealloc(&self, block: *mut u8, layout: Layout) {
+        if let Some((meter, owner)) = thread_meter() {
+            bytes_count(meter, owner, -(layout.size() as i64));
+        }
         // SAFETY: the caller's promise about `block` and `layout`.
         unsafe { self.0.dealloc(block, layout) }
     }

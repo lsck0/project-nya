@@ -290,7 +290,7 @@ paths = ["crates/cli/src/lib.rs", "crates/cli/src/commands.rs", "crates/cli/src/
          "crates/cli/src/bin/**",
          "crates/nya/src/main.rs"]
 [component.harness]             # Line budgets: harness
-lines = 4108
+lines = 4501
 paths = ["crates/harness/src/**"]
 [component.syntax]              # Line budgets: lexer, parser, tree, fold, precedence and shape families
 lines = 6000

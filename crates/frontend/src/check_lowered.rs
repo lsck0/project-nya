@@ -15,6 +15,7 @@ use harness::meter::{Owner, owner_enter};
 use crate::check;
 use crate::database::{Database, Declaration, Instance, SourceFile, function_code, supported};
 use crate::diagnostic::Diagnostic;
+use crate::interpret::LargePermit;
 use crate::layout::FRAME_BYTES_MAX;
 
 /// The instances a worker claims at once to lower.
@@ -113,7 +114,9 @@ impl Database {
         let items = BatchItems { states, count, grain: LOWERED_RANGE_ITEMS };
         let work = {
             let instances = instances.clone();
+            let permit = LargePermit::default();
             move |database: Self, claims: &mut Claims<'_, InstanceLowered>| {
+                let _permit = permit.thread_enter();
                 while let Some(range) = claims.next_range() {
                     for index in range {
                         claims.item(index, || database.instance_lower(instances[index as usize]));

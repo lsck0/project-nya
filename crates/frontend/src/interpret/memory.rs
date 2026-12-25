@@ -6,8 +6,12 @@
 //! ended or outside it is found, and no address is ever read as a number. A slot of the allocation table is used
 //! again after its allocation ends, under its next id, and never once its ids are used up.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::ops::Range;
+use std::panic::resume_unwind;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::scalar::float_canonical;
 use super::{Budget, Cause};
@@ -153,6 +157,8 @@ impl Class {
     }
 }
 
+/// The memory of one evaluation. `bytes_allowed` is what it may count before `large_begin` is asked, and `large` stands
+/// last, since the permit goes once the memory above it is freed.
 #[derive(Debug)]
 pub(super) struct Arena {
     pub registers: Vec<Register>,
@@ -173,6 +179,8 @@ pub(super) struct Arena {
     /// The most `live` was at all. With `interned` it is what an evaluation reports, never more than its budget.
     pub live_max: u64,
     pub budget: u64,
+    bytes_allowed: u64,
+    large: Option<LargeHeld>,
 }
 
 impl Arena {
@@ -189,17 +197,33 @@ impl Arena {
             peak: 0,
             live_max: 0,
             budget,
+            bytes_allowed: budget.min(SHARED_BYTES_MAX),
+            large: None,
         }
     }
 
     /// Counts `bytes` as live, refusing what would pass the budget.
     pub(super) fn charge(&mut self, bytes: u64) -> Result<(), Cause> {
         let live = self.live.saturating_add(bytes);
-        if live.saturating_add(self.interned) > self.budget {
-            return Err(Cause::Exceeded(Budget::Bytes));
-        }
+        self.bytes_allow(live.saturating_add(self.interned))?;
         self.live = live;
         self.peak_raise(live);
+        Ok(())
+    }
+
+    /// Refuses a count of `bytes` past the budget, and takes the permit for the first past `SHARED_BYTES_MAX`.
+    #[inline]
+    fn bytes_allow(&mut self, bytes: u64) -> Result<(), Cause> {
+        if bytes <= self.bytes_allowed { Ok(()) } else { self.large_begin(bytes) }
+    }
+
+    #[cold]
+    fn large_begin(&mut self, bytes: u64) -> Result<(), Cause> {
+        if bytes > self.budget {
+            return Err(Cause::Exceeded(Budget::Bytes));
+        }
+        self.large = Some(LargeHeld::take());
+        self.bytes_allowed = self.budget;
         Ok(())
     }
 
@@ -220,9 +244,7 @@ impl Arena {
     /// `allocate` for what the whole program shares.
     fn allocate_interned(&mut self, size: u64) -> Result<Register, Cause> {
         let interned = self.interned.saturating_add(size).saturating_add(ALLOCATION_COST);
-        if interned.saturating_add(self.live_max) > self.budget {
-            return Err(Cause::Exceeded(Budget::Bytes));
-        }
+        self.bytes_allow(interned.saturating_add(self.live_max))?;
         self.interned = interned;
         Ok(self.slot_take(size))
     }
@@ -938,8 +960,96 @@ impl Value {
     }
 }
 
+// ---------------------------------------------------------------------------------------- the permit for a large one
+//
+// While several threads evaluate, one evaluation at most holds more than `SHARED_BYTES_MAX`, COMPILER_SPEC, A large
+// evaluation:
+//
+// 1. A batch whose workers may evaluate makes one `LargePermit`, and each worker calls `thread_enter`.
+// 2. An evaluation that passes the bound calls `LargeHeld::take`, which holds the permit until its memory is freed.
+// 3. Where another thread holds it, `take` gives the evaluation up: it unwinds with `EvaluationGivenUp`. salsa keeps no
+//    answer of a query that unwinds, and the caller of the batch begins a revision and asks again on one thread.
+//
+// Nothing waits for the permit. An evaluation runs inside its constant's query, which the thread that holds the permit
+// may be about to wait for, so a thread that waited here could wait for one that waits for it.
+
+/// The most bytes an evaluation holds without the permit.
+const SHARED_BYTES_MAX: u64 = 64 << 20;
+
+/// What an evaluation that is given up unwinds with. It is no crash and prints nothing.
+pub struct EvaluationGivenUp;
+
+/// The permit that the workers of one batch share.
+#[derive(Clone, Default)]
+pub struct LargePermit(Arc<AtomicBool>);
+
+/// The permit this thread's large evaluations need, `None` where nothing else evaluates beside it, and how many of them
+/// hold it: one may stand within another, as it does on one thread.
+#[derive(Default)]
+struct ThreadPermit {
+    permit: Option<LargePermit>,
+    held_count: u32,
+}
+
+thread_local! {
+    static THREAD_PERMIT: RefCell<ThreadPermit> = RefCell::default();
+}
+
+/// Puts the permit before it back when dropped.
+#[must_use]
+pub struct PermitScope {
+    before: ThreadPermit,
+}
+
+impl LargePermit {
+    /// Makes this thread's large evaluations need the permit until the scope drops.
+    pub fn thread_enter(&self) -> PermitScope {
+        PermitScope { before: THREAD_PERMIT.replace(ThreadPermit { permit: Some(self.clone()), held_count: 0 }) }
+    }
+}
+
+impl Drop for PermitScope {
+    fn drop(&mut self) {
+        THREAD_PERMIT.replace(std::mem::take(&mut self.before));
+    }
+}
+
+/// A large evaluation's hold on its thread's permit, dropped after the evaluation's memory.
+#[derive(Debug)]
+struct LargeHeld(());
+
+impl LargeHeld {
+    /// Takes the permit for this thread, or gives the evaluation up where another thread holds it.
+    fn take() -> Self {
+        let is_taken = THREAD_PERMIT.with_borrow_mut(|thread| {
+            let is_free_now = |permit: &LargePermit| !permit.0.swap(true, Ordering::Acquire);
+            let is_taken = thread.held_count > 0 || thread.permit.as_ref().is_none_or(is_free_now);
+            thread.held_count += u32::from(is_taken);
+            is_taken
+        });
+        if !is_taken {
+            harness::counter!("interpret.given_up", 1);
+            resume_unwind(Box::new(EvaluationGivenUp));
+        }
+        Self(())
+    }
+}
+
+impl Drop for LargeHeld {
+    fn drop(&mut self) {
+        THREAD_PERMIT.with_borrow_mut(|thread| {
+            thread.held_count -= 1;
+            if let Some(LargePermit(is_held)) = thread.permit.as_ref().filter(|_| thread.held_count == 0) {
+                is_held.store(false, Ordering::Release);
+            }
+        });
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use std::panic::catch_unwind;
+
     use harness::sim::{Random, Seed};
 
     use super::*;
@@ -1220,5 +1330,37 @@ mod tests {
         let graph = |target| Value::new(vec![holder(target), Object::written(vec![1, 2])]).encode(symbol);
         assert_ne!(graph(0), graph(1));
         assert_eq!(graph(1), graph(1));
+    }
+
+    /// Whether another worker of the permit's batch takes it: a scope of its own holds nothing yet, as a thread's does.
+    fn is_free_elsewhere(permit: &LargePermit) -> bool {
+        let _scope = permit.thread_enter();
+        match catch_unwind(LargeHeld::take) {
+            Ok(_held) => true,
+            Err(payload) => {
+                assert!(payload.is::<EvaluationGivenUp>());
+                false
+            }
+        }
+    }
+
+    #[test]
+    fn one_thread_holds_the_permit_until_its_last_evaluation_ends() {
+        let permit = LargePermit::default();
+        let _scope = permit.thread_enter();
+        let outer = LargeHeld::take();
+        let within = LargeHeld::take();
+        assert!(!is_free_elsewhere(&permit));
+        drop(within);
+        assert!(!is_free_elsewhere(&permit));
+        drop(outer);
+        assert!(is_free_elsewhere(&permit));
+    }
+
+    #[test]
+    fn a_thread_of_no_batch_needs_no_permit() {
+        let permit = LargePermit::default();
+        let _held = LargeHeld::take();
+        assert!(is_free_elsewhere(&permit));
     }
 }

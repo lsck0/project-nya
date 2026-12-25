@@ -7,6 +7,7 @@
 //!    that the bodies call.
 //! 3. `instances_ask` asks each of those for its body, wave after wave, until a wave calls none that is new.
 //! 4. `constants_ask` asks the constants met for their values, level after level, each constant after those it reads.
+//!    `given_up_ask` asks this thread alone for those given up, since one evaluation at most may be large at a time.
 //! 5. The walk: `Database::outlined_reads_find` reads the whole program on this thread, in the order of its files, and
 //!    finds the answers ready.
 //! 6. A walk that passed over a form of a later phase, a call too deep among them, runs again with the names it noted
@@ -15,7 +16,7 @@
 //! Whatever stops a question ahead is dropped: the walk or the report of a file meets it again, at its place.
 
 use std::ops::Range;
-use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::{Arc, Mutex};
 
 use harness::jobs::{BatchItems, Claims, Executor, batch_run, item_count, lock};
@@ -24,7 +25,10 @@ use harness::meter::{Owner, owner_enter};
 
 use crate::check::{self, INSTANCE_DEPTH_MAX};
 use crate::constant_order::{ConstantLevels, constants_by_level};
-use crate::database::{self as queries, Database, Instance, SourceFile, instance_index, salsa_ask, supported};
+use crate::database::{
+    self as queries, Database, Instance, SourceFile, instance_index, panic_is_echo, salsa_ask, supported,
+};
+use crate::interpret::{EvaluationGivenUp, LargePermit};
 use crate::summary::{DeclarationKind, FilePart, declarations_visit};
 
 /// The declarations or instances a worker claims at once: a body takes tens of microseconds to check, a claim one
@@ -59,17 +63,37 @@ pub fn program_check_ahead(database: &mut Database, executor: &dyn Executor) {
     }
     let _owner = owner_enter(Owner::Check);
     let _span = harness::probe!("check_ahead", database.files().len() as u64);
-    let has_crashed = AskedAhead::new(database, executor).program_ask();
-    if has_crashed {
+    let Unanswered { has_crashed, given_up } = AskedAhead::new(database, executor).program_ask();
+    if has_crashed || !given_up.is_empty() {
         // A query that crashed gives its later askers only an echo until the next revision.
         database.revision_begin();
     }
+    given_up_ask(database, &given_up);
     if !database.files().iter().any(|&file| database.is_outlined(file)) {
         return;
     }
     if !walk_ends(database) {
         database.names_round_begin();
         walk_ends(database);
+    }
+}
+
+/// What the questions ahead left without an answer: whether one crashed, and the constants whose evaluation was given up
+/// or needs one that was, each after those it reads.
+struct Unanswered {
+    has_crashed: bool,
+    given_up: Vec<Instance>,
+}
+
+/// Asks for the constants given up on this thread, where no other evaluates.
+fn given_up_ask(database: &mut Database, given_up: &[Instance]) {
+    if given_up.is_empty() {
+        return;
+    }
+    let _span = harness::probe!("check_ahead.given_up", given_up.len() as u64);
+    let ask = || given_up.iter().for_each(|&constant| constant_ask(database, constant));
+    if catch_unwind(AssertUnwindSafe(ask)).is_err() {
+        database.revision_begin();
     }
 }
 
@@ -93,14 +117,15 @@ struct AskedAhead<'run> {
     database: &'run Database,
     executor: &'run dyn Executor,
     workers: Arc<Mutex<Vec<AheadWorker>>>,
+    permit: LargePermit,
     known: Vec<Instance>,
     constants: Vec<Instance>,
-    has_crashed: bool,
+    unanswered: Unanswered,
 }
 
 /// What one thread asks with, and what it found for the next step: the declarations of files, and of what the bodies
 /// name the constants and the instances that nothing but a call asks for, which are those with arguments and the
-/// functions of outlined files.
+/// functions of outlined files. In step 4 `constants` holds those given up.
 struct AheadWorker {
     database: Database,
     declarations: Vec<DeclarationAhead>,
@@ -119,11 +144,18 @@ impl<'run> AskedAhead<'run> {
             constants: Vec::with_capacity(WORKER_LIST_ITEMS),
         };
         let workers = Arc::new(Mutex::new((0..executor.thread_count()).map(worker_new).collect()));
-        Self { database, executor, workers, known: Vec::new(), constants: Vec::new(), has_crashed: false }
+        Self {
+            database,
+            executor,
+            workers,
+            permit: LargePermit::default(),
+            known: Vec::new(),
+            constants: Vec::new(),
+            unanswered: Unanswered { has_crashed: false, given_up: Vec::new() },
+        }
     }
 
-    /// Whether a question crashed.
-    fn program_ask(mut self) -> bool {
+    fn program_ask(mut self) -> Unanswered {
         let declarations = self.files_ask();
         let declaration_count = declarations.len() as u64;
         let mut wave = self.declarations_ask(declarations);
@@ -134,7 +166,7 @@ impl<'run> AskedAhead<'run> {
         }
         self.constants_ask();
         harness::log!(Level::Debug, "check_ahead", declaration_count, self.known.len() as u64);
-        self.has_crashed
+        self.unanswered
     }
 
     fn files_ask(&mut self) -> Vec<DeclarationAhead> {
@@ -193,7 +225,7 @@ impl<'run> AskedAhead<'run> {
         let _span = harness::probe!("check_ahead.constants", constants.len() as u64);
         let searched = catch_unwind(AssertUnwindSafe(|| supported(|| constants_by_level(self.database, &constants))));
         let Ok(levels) = searched else {
-            self.has_crashed = true;
+            self.unanswered.has_crashed = true;
             return;
         };
         let Ok(ConstantLevels { constants, level_ends }) = levels else { return };
@@ -210,14 +242,25 @@ impl<'run> AskedAhead<'run> {
         // A long chain has a level for each of its constants, and no batch is made for one.
         if level.len() == 1 {
             let constant = constants[level.start as usize];
-            self.has_crashed |= catch_unwind(AssertUnwindSafe(|| constant_ask(self.database, constant))).is_err();
+            match constant_ask_ahead(self.database, constant) {
+                Ok(true) => {}
+                Ok(false) => self.unanswered.given_up.push(constant),
+                Err(_) => self.unanswered.has_crashed = true,
+            }
             return;
         }
         let constants = constants.clone();
         let items = BatchItems::stateless(level.end - level.start, RANGE_CONSTANTS);
         self.each_ask(items, move |worker, index| {
-            constant_ask(&worker.database, constants[(level.start + index) as usize]);
+            let constant = constants[(level.start + index) as usize];
+            match constant_ask_ahead(&worker.database, constant) {
+                Ok(true) => {}
+                Ok(false) => worker.constants.push(constant),
+                Err(payload) => resume_unwind(payload),
+            }
         });
+        let mut workers = lock(&self.workers);
+        workers.iter_mut().for_each(|worker| self.unanswered.given_up.append(&mut worker.constants));
     }
 
     /// Runs `ask` for each item, on as many threads as there are workers.
@@ -225,9 +268,10 @@ impl<'run> AskedAhead<'run> {
     where
         Ask: Fn(&mut AheadWorker, u32) + Send + Sync + 'static,
     {
-        let workers = self.workers.clone();
+        let (workers, permit) = (self.workers.clone(), self.permit.clone());
         let work = move |(): (), claims: &mut Claims<'_, ()>| {
             let Some(mut worker) = lock(&workers).pop() else { return };
+            let _permit = permit.thread_enter();
             while let Some(range) = claims.next_range() {
                 for index in range {
                     claims.item(index, || ask(&mut worker, index));
@@ -235,12 +279,22 @@ impl<'run> AskedAhead<'run> {
             }
             lock(&workers).push(worker);
         };
-        self.has_crashed |= !batch_run(self.executor, items, work).panics().is_empty();
+        self.unanswered.has_crashed |= !batch_run(self.executor, items, work).panics().is_empty();
     }
 }
 
 fn constant_ask(database: &Database, constant: Instance) {
     let _ = salsa_ask(|| queries::constant_value_or_phase(database, constant));
+}
+
+/// `constant_ask`, and whether it ended: not one whose evaluation, or that of a constant it reads, was given up. A crash
+/// gives its payload.
+fn constant_ask_ahead(database: &Database, constant: Instance) -> std::thread::Result<bool> {
+    match catch_unwind(AssertUnwindSafe(|| constant_ask(database, constant))) {
+        Ok(()) => Ok(true),
+        Err(payload) if payload.is::<EvaluationGivenUp>() || panic_is_echo(payload.as_ref()) => Ok(false),
+        Err(payload) => Err(payload),
+    }
 }
 
 /// Puts instances in one order, by their numbers, which differ from run to run, and leaves each once.

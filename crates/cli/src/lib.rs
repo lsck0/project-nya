@@ -30,7 +30,7 @@ use frontend::diagnostic::{
 pub use frontend::diagnostic::{Event, Format, JSON_VERSION};
 use frontend::expand::BodyLayout;
 use frontend::format::{self, Refusal};
-use frontend::interpret;
+use frontend::interpret::{self, LargePermit};
 use frontend::laws::{FrontendState, LawRead, labels_check};
 use frontend::loader::{self, Layout, Library, Loaded};
 use frontend::project::Projects;
@@ -1498,8 +1498,8 @@ struct ProgramChecked {
 }
 
 /// Checks every file, on all threads where there are several, and writes the diagnostics in path order. A check that
-/// panics on another thread runs again on this one once the files before it are written, and those after it too, so
-/// that the panic ends the run where one thread ends it.
+/// panics on another thread, or gives up an evaluation, `LargePermit`, runs again on this one once the files before it
+/// are written, and those after it too, so that a panic ends the run where one thread ends it.
 fn program_check(loaded: &mut Loaded, executor: &dyn Executor, output: &Output<'_>) -> ProgramChecked {
     let mut checked = ProgramChecked { exit_code: EXIT_SUCCESS, form: None, declarations: 0 };
     let mut written_count = 0;
@@ -1560,7 +1560,9 @@ fn files_check(
     let count = item_count(loaded.database.files());
     let states = vec![loaded.clone(); batch_worker_count(executor, count, 1)];
     let style = style.clone();
+    let permit = LargePermit::default();
     let work = move |loaded: Loaded, claims: &mut Claims<'_, FileReport>| {
+        let _permit = permit.thread_enter();
         let mut render = DiagnosticsRender::new(&loaded.database, style.clone());
         while let Some(range) = claims.next_range() {
             for index in range {
