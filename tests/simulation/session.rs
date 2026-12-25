@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use fuzz::checkout::std_write;
-use fuzz::session::crash_report;
+use fuzz::session::crash_absent_assert;
 use harness::jobs::{Executor, ThreadExecutor};
 use harness::log::Level;
 use harness::sim::{
@@ -425,10 +425,8 @@ where
         drop(client);
         *lock(&outcome_written) = Some(result);
     }));
+    crash_absent_assert(platform);
     let value = lock(&outcome).take().ok_or("the client's job never finished")??;
-    if let Some(report) = crash_report(platform) {
-        return Err(format!("the server crashed: {report}"));
-    }
     match lock(&exit).take() {
         Some(EXIT_SUCCESS) => Ok(value),
         code => Err(format!("the server exited {code:?}, not 0, after shutdown and exit")),

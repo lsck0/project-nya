@@ -10446,8 +10446,14 @@ Requirement ids point to where the rule lives now.
   - A broken law panics in every build. The language server reports it and goes on, as after any panic of a message.
     Rejected: logging alone in a release build (the crash report is what brings the finding back). A law that stays
     broken is one crash for each place that reads it: the first line of its message names both, the quiet point stands
-    in the second, and `catch_once` knows a panic by the first line. Every session a test or a fuzz target runs asks for
-    the reports, since the answers of a server that goes on tell nothing of a broken law.
+    in the second, and `catch_once` knows a panic by the first line. Every runner of server sessions in `tests/` and in
+    the fuzz targets asks for the reports once its session has ended, by `crash_absent_assert`, since the answers of a
+    server that goes on tell nothing of a broken law. Two gate tests call `nya lsp` themselves and do not,
+    `r066_the_language_server_moves_...` and `r141_language_server_offers_...`, whose text is frozen, nor do the unit
+    tests of `crates/lsp`, some of which crash a query on purpose.
+  - A sample is taken by `Sample::each`, which gets the items as they stand and the function that reads one, so a
+    release build reads nothing of the items it passes over. Rejected: a sample of an iterator (what was mapped before
+    it runs for every item, as the names of a file's declarations did).
   - The laws of a revision ask the edited file's queries first, so of the calls to the allocator an edit makes one moves
     from `scaling.load` to `scaling.salsa`: 38,000 and 47,000 for 1,000 requests are 37,000 and 48,000, their sum the
     same. Rejected: reading the laws only once the diagnostics are asked for (a broken revision would answer first).

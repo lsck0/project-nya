@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use fuzz::checkout::std_write;
-use fuzz::session::crash_report;
+use fuzz::session::crash_absent_assert;
 use harness::jobs::{Executor, Spawner, ThreadExecutor};
 use harness::log::Level;
 use harness::sim::{
@@ -915,7 +915,7 @@ fn live_session<Answer: Send + 'static>(
         live.notify("exit", Value::Null);
         *client_answer.lock().expect("the answer's lock") = Some(result);
     }));
-    assert_eq!(crash_report(platform), None, "the server crashed");
+    crash_absent_assert(platform);
     let code = exit_code.lock().expect("the exit code's lock").take();
     assert_eq!(code, Some(0), "the server exits 0 after shutdown and exit, R-337");
     answer.lock().expect("the answer's lock").take().expect("the client ran to its end")
@@ -1467,6 +1467,7 @@ where
         client.notify("exit", Value::Null);
         *job_slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(output);
     }));
+    crash_absent_assert(platform);
     let output = slot.lock().unwrap_or_else(PoisonError::into_inner).take();
     output.expect("the session's script ran to its end")
 }
@@ -2634,7 +2635,7 @@ impl RootedSession {
                 Message::Request(_) => {}
             }
         }
-        assert_eq!(crash_report(platform), None, "the server crashed");
+        crash_absent_assert(platform);
         assert_eq!(exit_code, EXIT_SUCCESS, "the server exits 0 after shutdown and exit, R-337");
         Transcript { responses, notifications }
     }
@@ -2724,6 +2725,7 @@ fn rooted_live_session<Answer: Send + 'static>(
         live.notify("exit", Value::Null);
         *client_answer.lock().expect("the answer's lock") = Some(result);
     }));
+    crash_absent_assert(platform);
     let code = exit_code.lock().expect("the exit code's lock").take();
     assert_eq!(code, Some(EXIT_SUCCESS), "the server exits 0 after shutdown and exit, R-337");
     answer.lock().expect("the answer's lock").take().expect("the client ran to its end")

@@ -15,6 +15,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use fuzz::checkout::{std_reached, std_write};
+use fuzz::session::crash_absent_assert;
 use harness::jobs::{ThreadExecutor, map};
 use harness::log::Level;
 use harness::sim::{Faults, Platform, Seed, SimulatedClock, SimulatedConsole, SimulatedEnvironment};
@@ -232,6 +233,7 @@ pub fn lsp_session(platform: &Platform, opened: &str, changes: &[String], hovers
             }
         }
     }
+    crash_absent_assert(platform);
     session
 }
 

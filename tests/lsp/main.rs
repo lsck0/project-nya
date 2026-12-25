@@ -23,7 +23,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use fuzz::checkout::std_write;
-use fuzz::session::SESSION_STD_PATH;
+use fuzz::session::{SESSION_STD_PATH, crash_absent_assert};
 use harness::sim::{Faults, FileSystem, Platform, RealFileSystem, Seed, SimulatedConsole, SimulatedEnvironment};
 use lsp_server::{Connection, Message, Notification, Request};
 use serde_json::{Value, json};
@@ -260,6 +260,7 @@ impl Session {
                 Message::Request(_) => {}
             }
         }
+        crash_absent_assert(platform);
         assert_eq!(exit_code, EXIT_SUCCESS, "the server exits 0 after shutdown and exit, R-337");
         Transcript { responses, notifications }
     }

@@ -149,18 +149,22 @@ impl Script {
             version: String::new(),
         };
         let code = serve(server, platform, &(Arc::new(SimulatedExecutor::new(seed)) as _), settings);
-        assert_eq!(crash_report(platform), None, "the server crashed");
+        crash_absent_assert(platform);
         Transcript { code, messages: client.receiver.iter().collect() }
     }
 }
 
-/// The first crash report a server left under the current directory of `platform`. It goes on after a crash, a broken
-/// live invariant among them, and only the report tells of it.
-pub fn crash_report(platform: &Platform) -> Option<String> {
+/// Panics with the first crash report a server left under the current directory of `platform`. The server goes on after
+/// a crash, a broken live invariant among them, and only the report tells of it, so whoever runs a session calls this
+/// once it has ended.
+#[track_caller]
+pub fn crash_absent_assert(platform: &Platform) {
     let directory = platform.environment.current_directory().unwrap_or_default().join(CRASH_DIRECTORY);
-    let report = platform.files.read_dir(&directory).ok()?.into_iter().next()?;
-    let read = platform.files.read(&report);
-    Some(read.map_or_else(|error| error.to_string(), |text| String::from_utf8_lossy(&text).into_owned()))
+    let reports = platform.files.read_dir(&directory).unwrap_or_default();
+    let Some(report) = reports.first() else { return };
+    let read = platform.files.read(report);
+    let text = read.map_or_else(|error| error.to_string(), |text| String::from_utf8_lossy(&text).into_owned());
+    panic!("the server crashed: {text}");
 }
 
 impl Default for Script {

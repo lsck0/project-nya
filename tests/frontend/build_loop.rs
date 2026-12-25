@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, PoisonError};
 
+use fuzz::session::crash_absent_assert;
 use harness::log::Level;
 use harness::sim::{Platform, ProcessCommand, Seed, SimulatedClock, SimulatedConsole};
 use harness::trace::{SessionOptions, session_begin};
@@ -2620,7 +2621,9 @@ fn lsp_session(files: &[(&str, &str)], edits: Vec<Message>) -> Served {
         fault_probe: None,
         log_level: Level::Error,
     });
-    assert_eq!(cli::language_server(server, &platform), 0, "the server exits 0 after shutdown and exit");
+    let exit_code = cli::language_server(server, &platform);
+    crash_absent_assert(&platform);
+    assert_eq!(exit_code, 0, "the server exits 0 after shutdown and exit");
     let trace: Value = serde_json::from_str(&trace.end().chrome_json("build", Seed(0))).expect("the trace is JSON");
     let events = trace["traceEvents"].as_array().expect("the trace has its events");
     let loop_runs = events.iter().filter(|event| event["ph"] == "B" && event["name"] == "build_loop").count();
