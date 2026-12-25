@@ -62,6 +62,10 @@ const _: () = assert!(size_of::<FloatRun>() == 24);
 
 /// A constant's final value as it is interned, or the cause and the path of the first part no constant keeps.
 pub fn value_intern(db: Db<'_>, written: Type, mut value: Value) -> Result<Value, Cause> {
+    // An integer or a boolean is what it is.
+    if written.as_scalar().is_some_and(|scalar| !scalar.is_float()) {
+        return Ok(value);
+    }
     let float_runs = parts_check(db, written, &value)?;
     for run in float_runs {
         value.floats_canonicalize(run.object, run.offset, run.scalar, run.count);
@@ -135,9 +139,18 @@ impl PartsCheck<'_> {
     }
 
     fn scalars_visit(&mut self, place: WaitingPlace, scalar: Scalar, count: u64) {
-        if scalar.is_float() {
-            self.float_runs.push(FloatRun { object: place.object, offset: place.offset, scalar, count });
+        if !scalar.is_float() {
+            return;
         }
+        // The fields and elements of one type often stand side by side.
+        if let Some(run) = self.float_runs.last_mut() {
+            let run_end = run.offset.wrapping_add(run.count * u64::from(scalar.bytes()));
+            if run.object == place.object && run.scalar == scalar && run_end == place.offset {
+                run.count += count;
+                return;
+            }
+        }
+        self.float_runs.push(FloatRun { object: place.object, offset: place.offset, scalar, count });
     }
 
     fn pointer_visit(&mut self, place: WaitingPlace, pointee: Type) -> Result<(), Cause> {
@@ -332,15 +345,18 @@ impl PartsCheck<'_> {
         let mut parts = Vec::new();
         while path_step != PATH_STEP_NONE {
             let last = &self.path_steps[path_step as usize];
-            parts.push(match last.part {
-                PathPart::Name(name) => format!(".{}", name_text(self.db, name)),
-                PathPart::Element(index) => format!("[{index}]"),
-                PathPart::Pointee => ".*".to_owned(),
-            });
+            parts.push(last.part);
             path_step = last.parent;
         }
-        parts.reverse();
-        name_intern(self.db, &parts.concat())
+        let mut path = String::new();
+        for part in parts.into_iter().rev() {
+            match part {
+                PathPart::Name(name) => path.extend([".", name_text(self.db, name)]),
+                PathPart::Element(index) => path.push_str(&format!("[{index}]")),
+                PathPart::Pointee => path.push_str(".*"),
+            }
+        }
+        name_intern(self.db, &path)
     }
 }
 

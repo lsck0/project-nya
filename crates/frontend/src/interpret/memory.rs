@@ -7,6 +7,7 @@
 //! again after its allocation ends, under its next id, and never once its ids are used up.
 
 use std::collections::BTreeMap;
+use std::ops::Range;
 
 use super::scalar::float_canonical;
 use super::{Budget, Cause};
@@ -161,6 +162,8 @@ pub(super) struct Arena {
     free: Vec<u32>,
     /// The slots of the storage frames own, each frame's after its caller's.
     owned: Vec<u32>,
+    /// The pointers of the copy being made, kept for the next one.
+    moved: Vec<Relocation>,
     /// What the storage every call shares counts, the program's literals and its functions' addresses: apart from
     /// `live`, so what a call counts is the same when an earlier one read them first.
     pub interned: u64,
@@ -180,6 +183,7 @@ impl Arena {
             allocations: Vec::new(),
             free: Vec::new(),
             owned: Vec::new(),
+            moved: Vec::new(),
             interned: 0,
             live: 0,
             peak: 0,
@@ -368,28 +372,32 @@ impl Arena {
         let (from, from_start) = self.locate(source, 0, size)?;
         let (to, to_start) = self.locate(destination, 0, size)?;
         let length = size as usize;
-        let read = &self.allocations[from];
-        let bits = bits_read(&read.initialized, from_start, length);
-        let within = relocations_within(&read.relocations, from_start, from_start + length);
-        let mut moved = read.relocations[within].to_vec();
-        if moved.iter().any(|relocation| {
-            relocation.offset < from_start as u64 || relocation.offset + POINTER_BYTES > (from_start + length) as u64
-        }) {
-            return Err(Cause::Trap(TrapKind::Memory));
-        }
-        for relocation in &mut moved {
-            relocation.offset = relocation.offset - from_start as u64 + to_start as u64;
-        }
+        self.moved_pointers_read(from, from_start..from_start + length, to_start)?;
         if from == to {
-            self.allocations[to].bytes.copy_within(from_start..from_start + length, to_start);
+            let allocation = &mut self.allocations[to];
+            allocation.bytes.copy_within(from_start..from_start + length, to_start);
+            bits_copy_within(&mut allocation.initialized, to_start, from_start, length);
         } else if let Ok([read, written]) = self.allocations.get_disjoint_mut([from, to]) {
             written.bytes[to_start..to_start + length].copy_from_slice(&read.bytes[from_start..from_start + length]);
+            bits_copy(&mut written.initialized, to_start, &read.initialized, from_start, length);
         }
-        let written = &mut self.allocations[to];
-        relocations_drop(written, to_start, to_start + length);
-        bits_replace(&mut written.initialized, to_start, length, &bits);
-        let index = written.relocations.partition_point(|relocation| relocation.offset < to_start as u64);
-        written.relocations.splice(index..index, moved);
+        relocations_replace(&mut self.allocations[to], to_start..to_start + length, &self.moved);
+        Ok(())
+    }
+
+    /// Lists in `moved` the pointers of a copied range as they stand from `to_start` on, a `memory` trap when the range
+    /// holds a part of one.
+    fn moved_pointers_read(&mut self, slot: usize, copied: Range<usize>, to_start: usize) -> Result<(), Cause> {
+        self.moved.clear();
+        let relocations = &self.allocations[slot].relocations;
+        for relocation in &relocations[relocations_within(relocations, copied.start, copied.end)] {
+            let starts_before = relocation.offset < copied.start as u64;
+            if starts_before || relocation.offset + POINTER_BYTES > copied.end as u64 {
+                return Err(Cause::Trap(TrapKind::Memory));
+            }
+            let offset = relocation.offset - copied.start as u64 + to_start as u64;
+            self.moved.push(Relocation { offset, ..*relocation });
+        }
         Ok(())
     }
 
@@ -449,8 +457,7 @@ impl Arena {
                     let (slot, from) = self.locate(register, 0, size)?;
                     let allocation = &self.allocations[slot];
                     root.bytes[start..end].copy_from_slice(&allocation.bytes[from..from + size as usize]);
-                    let bits = bits_read(&allocation.initialized, from, size as usize);
-                    bits_replace(&mut root.initialized, start, size as usize, &bits);
+                    bits_copy(&mut root.initialized, start, &allocation.initialized, from, size as usize);
                     let within = relocations_within(&allocation.relocations, from, from + size as usize);
                     for relocation in &allocation.relocations[within] {
                         let offset = relocation.offset - from as u64 + start as u64;
@@ -548,7 +555,7 @@ impl Arena {
         let allocation = &mut self.allocations[slot];
         relocations_drop(allocation, start, start + object.bytes.len());
         allocation.bytes[start..start + object.bytes.len()].copy_from_slice(&object.bytes);
-        bits_replace(&mut allocation.initialized, start, object.bytes.len(), &object.initialized);
+        bits_copy(&mut allocation.initialized, start, &object.initialized, 0, object.bytes.len());
         Ok(())
     }
 
@@ -597,7 +604,7 @@ fn scalar_write(bytes: &mut [u8], bits: u128) {
 // ------------------------------------------------------------------------------------------------ relocation ranges
 
 /// The relocations whose bytes overlap `start..end`.
-fn relocations_within(relocations: &[Relocation], start: usize, end: usize) -> std::ops::Range<usize> {
+fn relocations_within(relocations: &[Relocation], start: usize, end: usize) -> Range<usize> {
     if relocations.is_empty() || start == end {
         return 0..0;
     }
@@ -623,10 +630,30 @@ fn relocations_overlapping_drop(allocation: &mut Allocation, start: usize, end: 
     }
 }
 
+/// Puts `moved` in the place of the pointers that `written`, just copied to, overlaps. One that began before it or ended
+/// past it leaves its other bytes unwritten, so no part of an address stays readable.
+fn relocations_replace(allocation: &mut Allocation, written: Range<usize>, moved: &[Relocation]) {
+    if allocation.relocations.is_empty() && moved.is_empty() {
+        return;
+    }
+    let overlapped = relocations_within(&allocation.relocations, written.start, written.end);
+    for relocation in &allocation.relocations[overlapped.clone()] {
+        let start = relocation.offset as usize;
+        let end = start + POINTER_BYTES as usize;
+        if start < written.start {
+            bits_write(&mut allocation.initialized, start, written.start, false);
+        }
+        if end > written.end {
+            bits_write(&mut allocation.initialized, written.end, end, false);
+        }
+    }
+    allocation.relocations.splice(overlapped, moved.iter().copied());
+}
+
 // ------------------------------------------------------------------------------------------------------- bit ranges
 
 /// Each word of a bit set that `start..end` touches, with the mask of its bits there.
-fn bit_words(start: usize, end: usize) -> impl Iterator<Item = (usize, u64)> {
+fn bit_words(start: usize, end: usize) -> impl DoubleEndedIterator<Item = (usize, u64)> {
     let words = if start < end { start / 64..end.div_ceil(64) } else { 0..0 };
     words.map(move |word| {
         let low = start.max(word * 64) - word * 64;
@@ -675,28 +702,34 @@ fn word_write(word: &mut u64, mask: u64, set: bool) {
     *word = if set { *word | mask } else { *word & !mask };
 }
 
-/// The `length` bits from `start`, moved to bit 0.
-fn bits_read(words: &[u64], start: usize, length: usize) -> Vec<u64> {
+/// The bits from `start` on, as many as `mask` holds, moved to where those of `mask` lie.
+#[inline]
+fn bits_moved(words: &[u64], start: usize, mask: u64) -> u64 {
     let shift = start % 64;
-    let mut read: Vec<u64> = (0..length.div_ceil(64))
-        .map(|index| {
-            let word = start / 64 + index;
-            let high = if shift == 0 { 0 } else { words.get(word + 1).map_or(0, |next| next << (64 - shift)) };
-            words[word] >> shift | high
-        })
-        .collect();
-    bits_write(&mut read, length, length.next_multiple_of(64), false);
-    read
+    let low = words[start / 64] >> shift;
+    let high = if shift == 0 { 0 } else { words.get(start / 64 + 1).map_or(0, |next| next << (64 - shift)) };
+    (low | high) << mask.trailing_zeros() & mask
 }
 
-/// Writes the `length` bits of `bits` from bit `start` on.
-fn bits_replace(words: &mut [u64], start: usize, length: usize, bits: &[u64]) {
-    let shift = start % 64;
-    for (word, mask) in bit_words(start, start + length) {
-        let index = word - start / 64;
-        let low = bits.get(index).map_or(0, |bits| bits << shift);
-        let high = if shift == 0 || index == 0 { 0 } else { bits[index - 1] >> (64 - shift) };
-        words[word] = words[word] & !mask | (low | high) & mask;
+/// Copies `length` bits of another set from its bit `from` to bit `to`.
+fn bits_copy(words: &mut [u64], to: usize, source: &[u64], from: usize, length: usize) {
+    for (word, mask) in bit_words(to, to + length) {
+        let first = word * 64 + mask.trailing_zeros() as usize;
+        words[word] = words[word] & !mask | bits_moved(source, from + first - to, mask);
+    }
+}
+
+/// Copies `length` bits from bit `from` to bit `to` of one set; the ranges may overlap.
+fn bits_copy_within(words: &mut [u64], to: usize, from: usize, length: usize) {
+    let mut copy_word = |(word, mask): (usize, u64)| {
+        let first = word * 64 + mask.trailing_zeros() as usize;
+        words[word] = words[word] & !mask | bits_moved(words, from + first - to, mask);
+    };
+    // No word is written before what it holds of the source is read.
+    if to <= from {
+        bit_words(to, to + length).for_each(&mut copy_word);
+    } else {
+        bit_words(to, to + length).rev().for_each(&mut copy_word);
     }
 }
 
@@ -770,6 +803,15 @@ impl Object {
     }
 }
 
+/// Makes the bytes zero that a word of the bit set says are not written.
+fn unwritten_clear(bytes: &mut [u8], written: u64) {
+    for (index, byte) in bytes.iter_mut().enumerate() {
+        if written >> index & 1 == 0 {
+            *byte = 0;
+        }
+    }
+}
+
 impl Value {
     /// The canonical form of the graph of `objects` whose value is the first: the others in depth-first order from it,
     /// each pointer's target followed at its first use, and those nothing reaches left out.
@@ -781,11 +823,15 @@ impl Value {
                 let start = pointer.offset as usize;
                 object.bytes[start..start + POINTER_BYTES as usize].fill(0);
             }
-            for index in 0..object.bytes.len() {
-                if !bits_all_set(&object.initialized, index, index + 1) {
-                    object.bytes[index] = 0;
+            for (bytes, &written) in object.bytes.chunks_mut(u64::BITS as usize).zip(&object.initialized) {
+                if written != u64::MAX {
+                    unwritten_clear(bytes, written);
                 }
             }
+        }
+        // Whatever points into the only object, it is the first.
+        if objects.len() == 1 {
+            return Self { objects };
         }
         const UNSEEN: u32 = u32::MAX;
         let mut numbers = vec![UNSEEN; objects.len()];
@@ -843,13 +889,19 @@ impl Value {
     pub(super) fn floats_canonicalize(&mut self, object: u32, offset: u64, scalar: Scalar, count: u64) {
         let object = &mut self.objects[object as usize];
         let size = u64::from(scalar.bytes());
+        let (start, end) = (offset as usize, offset.wrapping_add(count.wrapping_mul(size)) as usize);
+        let is_whole = start <= end && end <= object.bytes.len() && object.is_written(start, end);
+        if is_whole {
+            for bytes in object.bytes[start..end].chunks_exact_mut(size as usize) {
+                scalar_write(bytes, float_canonical(scalar, scalar_read(bytes)));
+            }
+            return;
+        }
         for start in (0..count).map(|index| offset.wrapping_add(index * size) as usize) {
             let end = start.wrapping_add(size as usize);
             if start <= end && end <= object.bytes.len() && object.is_written(start, end) {
-                let mut bits = [0; 16];
-                bits[..size as usize].copy_from_slice(&object.bytes[start..end]);
-                let bits = float_canonical(scalar, u128::from_le_bytes(bits));
-                object.bytes[start..end].copy_from_slice(&bits.to_le_bytes()[..size as usize]);
+                let bits = float_canonical(scalar, scalar_read(&object.bytes[start..end]));
+                scalar_write(&mut object.bytes[start..end], bits);
             }
         }
     }
@@ -909,6 +961,7 @@ mod tests {
         const BITS: u64 = 200;
         let mut words = vec![0u64; (BITS as usize).div_ceil(64)];
         let mut model = vec![false; BITS as usize];
+        let (mut other_words, mut other_model) = (words.clone(), model.clone());
         for _ in 0..5_000 {
             let start = random.below(BITS + 1) as usize;
             let end = start + random.below(BITS + 1 - start as u64) as usize;
@@ -918,12 +971,16 @@ mod tests {
                 model[start..end].fill(set);
             } else {
                 let to = random.below(BITS + 1 - (end - start) as u64) as usize;
-                let read = bits_read(&words, start, end - start);
-                bits_replace(&mut words, to, end - start, &read);
+                bits_copy(&mut other_words, to, &words, start, end - start);
+                other_model[to..to + end - start].copy_from_slice(&model[start..end]);
+                bits_copy_within(&mut words, to, start, end - start);
                 model.copy_within(start..end, to);
             }
             for (index, &bit) in model.iter().enumerate() {
                 assert_eq!(bits_all_set(&words, index, index + 1), bit, "bit {index}");
+            }
+            for (index, &bit) in other_model.iter().enumerate() {
+                assert_eq!(bits_all_set(&other_words, index, index + 1), bit, "bit {index} of the copy");
             }
             assert_eq!(bits_all_set(&words, start, end), model[start..end].iter().all(|&bit| bit));
         }
@@ -978,6 +1035,94 @@ mod tests {
         assert_eq!(arena.load(holder, 0, 4), Err(TRAP_UNINITIALIZED), "a write into a pointer drops all of it");
         assert_eq!(arena.store(holder, 0, 8, 9), Ok(()));
         assert_eq!(arena.load_pointer(holder, 0), Err(TRAP_MEMORY), "a number is no pointer");
+    }
+
+    /// The bytes, pointers and unwritten bytes of storage are what a model of one part per byte says, after any copies
+    /// between two allocations or within one.
+    #[test]
+    fn a_copy_moves_whole_pointers_and_ends_those_it_cuts() {
+        #[derive(Clone, Copy, PartialEq, Debug)]
+        enum Part {
+            Unwritten,
+            Byte(u8),
+            /// This byte of the pointer that begins as many bytes before it, to `target` plus a number.
+            Pointer {
+                index: u64,
+                step: u64,
+            },
+        }
+        const SIZE: usize = 40;
+        let mut random = Random::from_seed(Seed(3));
+        for _ in 0..300 {
+            let mut arena = arena();
+            let target = arena.allocate(64).expect("within the budget");
+            let storages = [(); 2].map(|()| arena.allocate(SIZE as u64).expect("within the budget"));
+            let mut models = [[Part::Unwritten; SIZE]; 2];
+            // What is left of a pointer a write cuts is unwritten.
+            let write = |model: &mut [Part; SIZE], start: usize, parts: &[Part]| {
+                for (at, part) in model.iter_mut().enumerate() {
+                    let Part::Pointer { index, .. } = *part else { continue };
+                    let first = at - index as usize;
+                    let is_cut = first < start + parts.len() && start < first + POINTER_BYTES as usize;
+                    if is_cut && !parts.is_empty() {
+                        *part = Part::Unwritten;
+                    }
+                }
+                model[start..start + parts.len()].copy_from_slice(parts);
+            };
+            for _ in 0..40 {
+                let [to, from] = [(); 2].map(|()| random.below(2) as usize);
+                match random.below(4) {
+                    0 => {
+                        let start = random.below(SIZE as u64) as usize;
+                        let byte = random.below(256) as u8;
+                        assert_eq!(arena.store(storages[to], start as u64, 1, u128::from(byte)), Ok(()));
+                        write(&mut models[to], start, &[Part::Byte(byte)]);
+                    }
+                    1 => {
+                        let start = random.below(SIZE as u64 - POINTER_BYTES + 1);
+                        let step = random.below(64);
+                        assert_eq!(arena.store_pointer(storages[to], start, target.step(step)), Ok(()));
+                        let parts: Vec<Part> = (0..POINTER_BYTES).map(|index| Part::Pointer { index, step }).collect();
+                        write(&mut models[to], start as usize, &parts);
+                    }
+                    _ => {
+                        let length = random.below(SIZE as u64 + 1) as usize;
+                        let [to_start, from_start] =
+                            [(); 2].map(|()| random.below((SIZE - length) as u64 + 1) as usize);
+                        let parts = models[from][from_start..from_start + length].to_vec();
+                        let holds_a_part = parts.iter().enumerate().any(|(at, part)| match *part {
+                            Part::Pointer { index, .. } => {
+                                (at as u64) < index || at as u64 - index + POINTER_BYTES > length as u64
+                            }
+                            _ => false,
+                        });
+                        let copied = arena.copy(
+                            storages[to].step(to_start as u64),
+                            storages[from].step(from_start as u64),
+                            length as u64,
+                        );
+                        assert_eq!(copied, if holds_a_part { Err(TRAP_MEMORY) } else { Ok(()) });
+                        if !holds_a_part {
+                            write(&mut models[to], to_start, &parts);
+                        }
+                    }
+                }
+                for (&storage, model) in storages.iter().zip(&models) {
+                    for (at, part) in model.iter().enumerate() {
+                        let read = arena.load(storage, at as u64, 1);
+                        match *part {
+                            Part::Unwritten => assert_eq!(read, Err(TRAP_UNINITIALIZED), "byte {at}"),
+                            Part::Byte(byte) => assert_eq!(read, Ok(u128::from(byte)), "byte {at}"),
+                            Part::Pointer { index: 0, step } => {
+                                assert_eq!(arena.load_pointer(storage, at as u64), Ok(target.step(step)), "at {at}");
+                            }
+                            Part::Pointer { .. } => assert_eq!(read, Err(TRAP_MEMORY), "byte {at}"),
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]
