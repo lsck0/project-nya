@@ -15,7 +15,7 @@ use std::io;
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use backend::codegen_llvm::{self, CodegenError, CodegenOptions, Object, REPORT_OBJECT, modules_generate};
 use backend::link::{self, LinkError, executable_link, objects_write};
@@ -34,7 +34,7 @@ use frontend::query::names_dump;
 use frontend::syntax::SyntaxTree;
 use fuzz::generate::Corpus;
 use harness::crash::{self, Crash, CrashContext, NotSupported};
-use harness::jobs::{self, Executor, SimulatedExecutor, THREAD_COUNT_MAX, ThreadExecutor};
+use harness::jobs::{self, Executor, SimulatedExecutor, THREAD_COUNT_MAX, ThreadExecutor, lock};
 use harness::log::Level;
 use harness::sim::{ArgumentsNotUtf8, Console, Platform, ProcessCommand, ProcessStream, Seed, StreamEnd};
 use harness::trace::{self, SessionOptions};
@@ -425,7 +425,7 @@ pub struct Counted {
 
 impl Counts {
     fn lock(&self) -> MutexGuard<'_, Counted> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.0)
     }
 
     /// Adds `count` to `name`'s, 0 to name what a command counts before it finds any.
@@ -925,7 +925,7 @@ fn build(
     let project = &loaded.database.layout().project;
     if host != Some(row) {
         let written = {
-            let _out = OUT_WRITER.lock().unwrap_or_else(PoisonError::into_inner);
+            let _out = lock(&OUT_WRITER);
             objects_write(platform, &objects, &project.join(OBJECT_DIRECTORY).join(row.name))
         };
         return match written {
@@ -938,7 +938,7 @@ fn build(
     let names = lower::program_libraries(&loaded, &reached);
     let libraries = link::libraries_read(platform, row, &archives_directory(platform), &names);
     let linked = libraries.and_then(|libraries| {
-        let _out = OUT_WRITER.lock().unwrap_or_else(PoisonError::into_inner);
+        let _out = lock(&OUT_WRITER);
         executable_link(platform, &objects, &libraries, &project.join(OBJECT_DIRECTORY), &executable)
     });
     if let Err(error) = linked {

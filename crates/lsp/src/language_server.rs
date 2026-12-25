@@ -18,7 +18,7 @@ use std::io::{self, BufRead, Read as _};
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use frontend::completion::{Outside, OutsideScope};
 use frontend::database::{Database, FileHead, ReadStop, ReadToken, ShaderCompiler, SourceFile, SourceText};
@@ -28,7 +28,7 @@ use frontend::format::tree_format;
 use frontend::loader::{self, ImportPath, Layout, Library, Loaded};
 use frontend::syntax::{NodeIndex, NodeKind, SyntaxTree, parse};
 use harness::crash::{self, Crash, CrashContext, CrashesReported};
-use harness::jobs::{Executor, Job, Spawner};
+use harness::jobs::{Executor, Job, Spawner, lock};
 use harness::log::Level;
 use harness::sim::{FileSystem, Platform};
 use lsp_server::{Connection, ErrorCode, Message, Notification, Request, RequestId, Response};
@@ -64,10 +64,6 @@ const WATCH_GLOB: &str = "**/*.nl";
 const DIAGNOSTIC_SOURCE: &str = "nya";
 /// The most characters of a source text a code action's title quotes.
 const TITLE_TEXT_CHARACTERS_MAX: usize = 40;
-
-fn lock<Held>(mutex: &Mutex<Held>) -> MutexGuard<'_, Held> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
 
 // ----------------------------------------------------------------------------------------------------------- frames
 

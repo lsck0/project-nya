@@ -10,11 +10,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use frontend::completion::OutsideScope;
 use frontend::loader;
-use harness::jobs::Spawner;
+use harness::jobs::{Spawner, lock};
 use harness::sim::FileSystem;
 
 /// The source a request reads itself before it answers: a small project's whole, some milliseconds of a large one's. A
@@ -72,7 +72,7 @@ struct Unread {
 
 impl PublicNames {
     fn lock(&self) -> MutexGuard<'_, IndexedFiles> {
-        self.files.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.files)
     }
 
     /// Lists the files of `directories` unless they are listed, and has them read before any other's. A directory that

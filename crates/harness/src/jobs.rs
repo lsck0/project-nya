@@ -50,7 +50,8 @@ pub const THREAD_COUNT_MAX: usize = SESSION_THREAD_LIMIT - 1;
 /// of a simulated run are ordered in time and a hundred thousand jobs still take less than the longest slow read.
 pub const SIMULATED_JOB_NS: u64 = 1000;
 
-pub(crate) fn lock<Value>(mutex: &Mutex<Value>) -> MutexGuard<'_, Value> {
+/// Locks `mutex`, whatever a thread that panicked under the lock left in it.
+pub fn lock<Value>(mutex: &Mutex<Value>) -> MutexGuard<'_, Value> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
