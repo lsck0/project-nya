@@ -27,7 +27,7 @@ use std::io::{self, IsTerminal, Read, Write};
 use std::ops::Bound;
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{SyncSender, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -36,6 +36,7 @@ use crate::crash::{PanicRecord, panic_resume};
 use crate::invariant::{BUILD_ITEM_SHARE, Invariants};
 use crate::jobs::{Executor, ThreadExecutor, lock, map};
 use crate::log::Level;
+use crate::memory::{Budget, Memory, Unlimited};
 use crate::meter::{Exemption, Owner, exempt_enter, owner_enter};
 use crate::trace::{SessionsWatched, sessions_watch, traces_chrome_json};
 
@@ -131,7 +132,8 @@ impl Random {
 /// bytes and fails; a `DiskFull` does too, and every write after it is refused until a file is removed. A `RenameError`
 /// is reported by a rename that took effect half of the time. A `SyncLost` reports success and synced nothing. At a
 /// `ProcessEnd`, a signal or a crash, what the process did stays, and a write it was at is torn; a `PowerLoss` also loses
-/// what was not synced, each file and each name by itself.
+/// what was not synced, each file and each name by itself. A `MemoryCeiling` is drawn once for a run, and each take of
+/// memory above it is refused.
 #[repr(u8)]
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum FaultKind {
@@ -150,19 +152,22 @@ pub enum FaultKind {
     SpawnError,
     ProcessEnd,
     PowerLoss,
+    MemoryCeiling,
 }
 
 const _: () = assert!(size_of::<FaultKind>() == 1);
 
-const FAULT_KIND_COUNT: usize = FaultKind::PowerLoss as usize + 1;
+const FAULT_KIND_COUNT: usize = FaultKind::MemoryCeiling as usize + 1;
 
 impl FaultKind {
-    /// The OS error it gives: `ENOSPC`, `EAGAIN` for the user's processes at their limit, or `EIO`.
+    /// The OS error it gives: `ENOSPC`, `EAGAIN` for the user's processes at their limit, `ENOMEM`, or `EIO`.
     pub const fn error_code(self) -> i32 {
-        if matches!(self, Self::DiskFull | Self::OutputError) {
-            return DISK_FULL_CODE;
+        match self {
+            Self::DiskFull | Self::OutputError => DISK_FULL_CODE,
+            Self::SpawnError => SPAWN_ERROR_CODE,
+            Self::MemoryCeiling => MEMORY_ERROR_CODE,
+            _ => READ_ERROR_CODE,
         }
-        if matches!(self, Self::SpawnError) { SPAWN_ERROR_CODE } else { READ_ERROR_CODE }
     }
 }
 
@@ -189,7 +194,8 @@ impl Faults {
         .with(FaultKind::SyncError, 10)
         .with(FaultKind::SyncLost, 20)
         .with(FaultKind::ClockJump, 5)
-        .with(FaultKind::SpawnError, 20);
+        .with(FaultKind::SpawnError, 20)
+        .with(FaultKind::MemoryCeiling, 10);
 
     /// These rates with `kind` at `per_mille`.
     pub const fn with(mut self, kind: FaultKind, per_mille: u16) -> Self {
@@ -218,7 +224,7 @@ impl FaultsDrawn {
     }
 }
 
-/// One fault that fired, at a path, a rename's target or a program; the console has no name.
+/// One fault that fired, at a path, a rename's target or a program; the console and the memory have no name.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct FaultFired {
     pub kind: FaultKind,
@@ -239,8 +245,12 @@ pub struct ScheduledEnd {
 /// draws nothing and never fails.
 ///
 /// Once the process has ended every operation of the run still unwinding fails and changes nothing, until `restart`.
+///
+/// `memory_ceiling`, in units or `MEMORY_CEILING_NONE`, is drawn again with each seed and each table of rates. It stands
+/// outside the lock, since the memory asks for it under its own.
 pub struct FaultPoints {
     clock: Arc<SimulatedClock>,
+    memory_ceiling: AtomicU32,
     state: Mutex<FaultState>,
 }
 
@@ -250,6 +260,7 @@ struct FaultState {
     outputs: Random,
     changes: Random,
     spawns: Random,
+    memory: Random,
     changes_made: u64,
     scheduled_end: Option<ScheduledEnd>,
     is_ended: bool,
@@ -291,19 +302,25 @@ const CLOCK_JUMP_NS_MAX: u64 = 3_600_000_000_000;
 
 impl FaultPoints {
     pub fn new(seed: Seed, rates: Faults) -> Self {
-        Self { clock: Arc::new(SimulatedClock::new()), state: Mutex::new(FaultState::new(seed, rates)) }
+        let mut state = FaultState::new(seed, rates);
+        let memory_ceiling = AtomicU32::new(state.memory_ceiling_draw());
+        Self { clock: Arc::new(SimulatedClock::new()), memory_ceiling, state: Mutex::new(state) }
     }
 
     /// Draws every fault from `seed` from now on, as `-compiler_seed` asks.
     pub fn reseed(&self, seed: Seed) {
         let mut state = lock(&self.state);
-        let FaultState { reads, outputs, changes, spawns, .. } = FaultState::new(seed, state.rates);
+        let FaultState { reads, outputs, changes, spawns, memory, .. } = FaultState::new(seed, state.rates);
         (state.reads, state.outputs, state.changes, state.spawns) = (reads, outputs, changes, spawns);
+        state.memory = memory;
+        self.memory_ceiling.store(state.memory_ceiling_draw(), Ordering::Relaxed);
     }
 
     /// Draws at `rates` from now on: opens a window of faults, or with `Faults::NONE` closes it.
     pub fn rates_set(&self, rates: Faults) {
-        lock(&self.state).rates = rates;
+        let mut state = lock(&self.state);
+        state.rates = rates;
+        self.memory_ceiling.store(state.memory_ceiling_draw(), Ordering::Relaxed);
     }
 
     /// Every fault that fired, in order.
@@ -453,12 +470,20 @@ impl FaultState {
             outputs: Random::from_seed(seed.stream(STREAM_OUTPUTS)),
             changes: Random::from_seed(seed.stream(STREAM_CHANGES)),
             spawns: Random::from_seed(seed.stream(STREAM_SPAWNS)),
+            memory: Random::from_seed(seed.stream(STREAM_MEMORY)),
             changes_made: 0,
             scheduled_end: None,
             is_ended: false,
             is_disk_full: false,
             fired: Vec::new(),
         }
+    }
+
+    fn memory_ceiling_draw(&mut self) -> u32 {
+        self.memory.step_next();
+        let drawn = self.rates.draw(&mut self.memory, &[FaultKind::MemoryCeiling]);
+        let ceiling = self.memory.below(u64::from(MEMORY_CEILING_UNITS_MAX)) as u32;
+        if drawn.holds(FaultKind::MemoryCeiling) { ceiling } else { MEMORY_CEILING_NONE }
     }
 
     /// Keeps and logs a fault that fires, and gives its OS error.
@@ -486,6 +511,8 @@ pub const READ_ERROR_CODE: i32 = 5;
 pub const DISK_FULL_CODE: i32 = 28;
 /// The OS error of a simulated program that does not start, `EAGAIN`.
 pub const SPAWN_ERROR_CODE: i32 = 11;
+/// `ENOMEM`, a take above the memory's ceiling.
+pub const MEMORY_ERROR_CODE: i32 = 12;
 
 // ----------------------------------------------------------------------------------------------------------- traits
 
@@ -2282,6 +2309,35 @@ fn unreachable_error(url: &str) -> io::Error {
     io::Error::new(io::ErrorKind::ConnectionRefused, format!("{url}: the platform reaches no network"))
 }
 
+// ----------------------------------------------------------------------------------------------------------- memory
+
+/// The highest ceiling a simulated run draws, 64 MB: low enough that a run over a few files can meet it.
+const MEMORY_CEILING_UNITS_MAX: u32 = 1024;
+const MEMORY_CEILING_NONE: u32 = u32::MAX;
+
+/// A machine whose memory ends at the ceiling `faults` drew, if any, and whose units are never zeros.
+pub struct SimulatedBudget {
+    faults: Arc<FaultPoints>,
+}
+
+impl Budget for SimulatedBudget {
+    fn units_allowed(&self, wanted: u32, taken: u32) -> bool {
+        let ceiling = self.faults.memory_ceiling.load(Ordering::Relaxed);
+        ceiling == MEMORY_CEILING_NONE || taken.saturating_add(wanted) <= ceiling || !crate::trace::session_is_active()
+    }
+
+    fn units_patterned(&self) -> bool {
+        true
+    }
+
+    fn take_refused(&self) {
+        // Without a ceiling the machine itself refused.
+        if self.faults.memory_ceiling.load(Ordering::Relaxed) != MEMORY_CEILING_NONE {
+            let _error = lock(&self.faults.state).fault_add(FaultKind::MemoryCeiling, Path::new(""));
+        }
+    }
+}
+
 // --------------------------------------------------------------------------------------------------------- platform
 
 const STREAM_READS: u64 = 1;
@@ -2289,10 +2345,12 @@ const STREAM_ENTROPY: u64 = 2;
 const STREAM_OUTPUTS: u64 = 3;
 const STREAM_CHANGES: u64 = 4;
 const STREAM_SPAWNS: u64 = 5;
+const STREAM_MEMORY: u64 = 6;
 
 /// One `Arc` per trait and the seed; a job and the database each hold a clone. The executor is no field: `cli::run`
 /// builds it after parsing its flags. The simulated implementations share the probe points of `faults`, which nothing on
 /// a real platform asks. `invariants` holds the run to the laws of its crates at its quiet points.
+/// `memory` is that of every run on the platform, and maps nothing before its first take.
 #[derive(Clone)]
 pub struct Platform {
     pub seed: Seed,
@@ -2310,6 +2368,7 @@ pub struct Platform {
     /// The link to the agent of the program `nya watch` and `nya run` run.
     pub agent: Arc<dyn AgentLink>,
     pub git: Arc<dyn GitRemote>,
+    pub memory: Memory,
 }
 
 impl Platform {
@@ -2333,12 +2392,13 @@ impl Platform {
             sockets: Arc::new(RealLocalSocket {}),
             agent: Arc::new(RealAgentLink {}),
             git: Arc::new(RealGitRemote {}),
+            memory: Memory::new(Box::new(Unlimited)),
         }
     }
 
     /// The seeded implementations: files in memory with `faults`, virtual time, a fixed environment of one thread and
     /// no variables, a captured console with `faults`, entropy drawn from the seed, processes that refuse to spawn,
-    /// sockets in memory, a program of no steps and a network that no host answers on.
+    /// sockets in memory, a program of no steps, a network that no host answers on and memory with a seeded ceiling.
     pub fn simulated(seed: Seed, faults: Faults) -> Self {
         let faults = Arc::new(FaultPoints::new(seed, faults));
         Self {
@@ -2354,6 +2414,7 @@ impl Platform {
             sockets: Arc::new(SimulatedLocalSocket {}),
             agent: Arc::new(SimulatedProgram::new(Vec::new())),
             git: Arc::new(UnreachableGitRemote {}),
+            memory: Memory::new(Box::new(SimulatedBudget { faults: faults.clone() })),
             faults,
         }
     }

@@ -284,6 +284,7 @@ dependencies = [
  "crossbeam-deque",
  "getrandom",
  "hashbrown 0.17.2",
+ "nya_native",
  "rustc-hash 2.1.5",
  "serde_json",
  "xxhash-rust",

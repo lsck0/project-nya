@@ -33,7 +33,10 @@ use std::time::Duration;
 
 use crossbeam_deque::{Injector, Steal, Stealer, Worker};
 
+pub use crate::memory::worker_index;
+
 use crate::crash::{Caught, NotSupported, PanicRecord, panic_catch, panic_message_or_phase};
+use crate::memory::{self, Memory};
 use crate::meter::{Owned, Owner, OwnerGuard, owned_capture, owned_install, owner_enter};
 use crate::sim::{Clock, Random, Seed, SimulatedClock};
 use crate::trace::SESSION_THREAD_LIMIT;
@@ -271,21 +274,24 @@ pub trait Executor: Send + Sync {
 }
 
 /// What a job carries from the thread that spawned it: the executor captures it at `spawn` and installs it on the
-/// thread running the job, so the job records into the spawner's trace session, or into none, a panic the spawner's
-/// `crash::catch` will report prints nothing on the worker, and the job's allocator calls count for the spawner's owner.
+/// thread running the job, so the job works in the spawner's memory and records into its trace session, or into none, a
+/// panic the spawner's `crash::catch` will report prints nothing on the worker, and the job's allocator calls count for
+/// the spawner's owner.
 #[derive(Clone)]
 pub struct JobContext {
     trace: crate::trace::SpawnerSession,
+    memory: Option<Memory>,
     panic_reported: bool,
     owned: Owned,
 }
 
 impl JobContext {
-    /// The calling thread's context: the trace session it records into, whether its panics are reported and whom its
-    /// allocator calls count for.
+    /// The calling thread's context: the trace session it records into, the memory it works in, whether its panics are
+    /// reported and whom its allocator calls count for.
     pub fn capture() -> Self {
         Self {
             trace: crate::trace::spawner_session_capture(),
+            memory: memory::current_if_entered(),
             panic_reported: crate::crash::reported_capture(),
             owned: owned_capture(),
         }
@@ -295,6 +301,7 @@ impl JobContext {
     pub fn install(&self) -> JobContextGuard {
         JobContextGuard {
             _trace: crate::trace::spawner_session_install(&self.trace),
+            _memory: memory::current_replace(self.memory.as_ref()),
             _reported: crate::crash::reported_enter(self.panic_reported),
             _owner: owned_install(self.owned),
         }
@@ -304,6 +311,7 @@ impl JobContext {
 /// Restores, when dropped, the context the thread ran under before `install`.
 pub struct JobContextGuard {
     _trace: Option<crate::trace::PreviousSession>,
+    _memory: Option<memory::CurrentGuard>,
     _reported: crate::crash::ReportedGuard,
     _owner: OwnerGuard,
 }
@@ -494,19 +502,20 @@ impl ThreadExecutor {
             shutdown: AtomicBool::new(false),
         });
         let mut executor = Self { thread_count, pool: Some(pool.clone()), workers: Vec::new() };
-        for (index, deque) in deques.into_iter().enumerate() {
+        for (index, deque) in (1..).zip(deques) {
             let pool = pool.clone();
             let worker = std::thread::Builder::new()
-                .name(format!("nya-worker-{index}"))
+                .name(format!("nya-worker-{}", index - 1))
                 .stack_size(WORKER_STACK_BYTES)
-                .spawn(move || worker_main(pool, deque))?;
+                .spawn(move || worker_main(pool, deque, index))?;
             executor.workers.push(worker);
         }
         Ok(executor)
     }
 }
 
-fn worker_main(pool: Arc<Pool>, deque: Worker<Task>) {
+fn worker_main(pool: Arc<Pool>, deque: Worker<Task>, index: u32) {
+    memory::worker_index_set(index);
     WORKER.set(Some(WorkerLocal { pool: pool.clone(), deque }));
     pool.work_until(false, || pool.shutdown.load(Ordering::Acquire));
     WORKER.set(None);

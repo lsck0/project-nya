@@ -1504,6 +1504,7 @@ name = "nya_native"
 version = "0.0.0"
 dependencies = [
  "cc",
+ "harness",
  "inkwell",
  "llvm-sys",
  "tree-sitter",

@@ -2412,6 +2412,7 @@ again in the same commit.
 | `codegen`                    | generated IR of the opcode table's rows for a row of the target table, both seeded by the input | the IR verifier, LLVM's verifier and code generation accept it, one object per module or per part of a split one, never panic |
 | `interpret`                  | generated terminating program | equals the LLVM `-O0` and `-O2` output, NaN and denormal inputs included, by canonical encoding |
 | `interpret_body`             | generated checked bodies, seeded by the input | the interpreter ends each call as the generator's model does, in value, trap and steps, within a full and a smaller budget |
+| `memory`                     | steps over nested scopes, owned columns and kept answers | each holds what a `Vec` does, answers dropped on another thread among them; at the end no unit is taken |
 | `serialize_constant`         | graphs with cycles, interior pointers, padding, every scalar | read-only data round trips, byte-equal across 1 and 8 threads |
 | `canonical_encoding`         | a value graph and a relabelled copy | both encode equally, R-289             |
 | `memo_identity`              | generated program             | memo on, off and randomly evicted give the same type identities, constant bytes and diagnostics, R-071 |
@@ -2857,21 +2858,22 @@ headless browser, which `nya` finds and never ships; the devenv gains them befor
 too. `benches/budgets.toml [tools]` holds the versions of those it names, which `cargo xtask ci` checks, `cargo xtask
 fuzz-smoke` checks the nightly, and `devenv.nix` alone pins Rust, mold, ripgrep and git. They are Rust stable 1.100.1
 with `clippy`, `rustfmt`, `rust-src` and `llvm-tools`, the fuzzing nightly `nightly-2026-12-19` through `cargo xtask
-fuzz` and `cargo xtask fuzz-smoke`, its directory named in `NYA_FUZZ_TOOLCHAIN`, the `tree-sitter` CLI 0.26.9,
-Miri of the same nightly for the tests of `memory.rs`, from the change that brings them, `cargo-fuzz` 0.13.2,
-`cargo-mutants` 27.1.0, valgrind 3.25.1, which `gungraun` runs under, Neovim 0.13.0, nixpkgs' `neovim-unwrapped`, for
-the plugin's headless test in `cargo xtask ci` from P0, R-402, PROJECT_SPEC, Decisions, `gitleaks` 8.30.1 and
-`typos` 1.53.0, which `cargo xtask ci` and the pre-commit hook read a change with, sccache 0.21.0, mold, ripgrep and
-git. The worktrees of a machine share one compiler cache: `RUSTC_WRAPPER` is the devenv's `compiler-cache`,
-`xtask/src/compiler_cache.rs` over the pinned sccache, on the local disk alone, `~/.cache/project-nya/`, at most 10 GiB.
-It serves the Rust dependencies, never a crate of a checkout, no C or C++, and no compile whose outputs take more than
-64 MiB compressed. Compiles run in the build that asks for them, and where the cache fails the compiler runs without it.
-Release `nya` under one `SOURCE_DATE_EPOCH` is equal to the byte with cached Rust dependencies and without. A cached
-dependency can hold the path of the checkout that built it, as `serde_core` does through `OUT_DIR`, without effect on
-the program. There is no rustup and no `rust-toolchain.toml`, and no tool comes from the machine. For `cargo xtask
-archives`, R-404, the devenv exports `NYA_ARCHIVE_CLANG`, its clang without Nix's wrapper, whose own flags would end in
-the archives, and `NYA_ARCHIVE_HEADERS`, one prefix joining glibc's headers and those of the desktop libraries SDL opens
-at run time.
+fuzz` and `cargo xtask fuzz-smoke`, its directory named in `NYA_FUZZ_TOOLCHAIN` and its component `miri`, which runs the
+tests of `memory.rs` by `cargo miri test --package nya_native --lib` under `MIRIFLAGS="-Zmiri-tree-borrows
+-Zmiri-ignore-leaks"`, since `crossbeam-epoch` breaks the stacked model and keeps blocks of its own at the end, the
+`tree-sitter` CLI 0.26.9, `cargo-fuzz` 0.13.2, `cargo-mutants` 27.1.0, valgrind 3.25.1, which `gungraun` runs under,
+Neovim 0.13.0, nixpkgs' `neovim-unwrapped`, for the plugin's headless test in `cargo xtask ci` from P0, R-402,
+PROJECT_SPEC, Decisions, `gitleaks` 8.30.1 and `typos` 1.53.0, which `cargo xtask ci` and the pre-commit hook read a
+change with, sccache 0.21.0, mold, ripgrep and git. The worktrees of a machine share one compiler cache: `RUSTC_WRAPPER`
+is the devenv's `compiler-cache`, `xtask/src/compiler_cache.rs` over the pinned sccache, on the local disk alone,
+`~/.cache/project-nya/`, at most 10 GiB. It serves the Rust dependencies, never a crate of a checkout, no C or C++, and
+no compile whose outputs take more than 64 MiB compressed. Compiles run in the build that asks for them, and where the
+cache fails the compiler runs without it. Release `nya` under one `SOURCE_DATE_EPOCH` is equal to the byte with cached
+Rust dependencies and without. A cached dependency can hold the path of the checkout that built it, as `serde_core` does
+through `OUT_DIR`, without effect on the program. There is no rustup and no `rust-toolchain.toml`, and no tool comes
+from the machine. For `cargo xtask archives`, R-404, the devenv exports `NYA_ARCHIVE_CLANG`, its clang without Nix's
+wrapper, whose own flags would end in the archives, and `NYA_ARCHIVE_HEADERS`, one prefix joining glibc's headers and
+those of the desktop libraries SDL opens at run time.
 
 Further dependencies, pinned exactly at the versions measured 2026-12-22 on rustc 1.100.1: `crossbeam-deque` 0.8.8 for
 the executor; `rustc-hash` 2.1.5 for the unseeded maps that stand until the refactor of R-378 has replaced them;

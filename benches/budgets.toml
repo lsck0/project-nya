@@ -226,6 +226,27 @@ bench = "compile_frontend::type_intern"
 instructions = 14682607
 tests = ["tests/harness/intern.rs", "tests/simulation/main.rs::type_pool_schedules"]
 
+# The compiler's memory. Its bench keeps and drops answers; `memory_push` and `memory_scope` are its scratch,
+# `memory_owned` its owned columns.
+[stage.memory]
+infrastructure = true
+sources = ["crates/nya_native/src/memory.rs"]
+bench = "compile_frontend::memory_append"
+instructions = 2329246
+tests = ["crates/nya_native/src/memory.rs", "tests/backend/memory.rs", "tests/fuzz/targets.rs::memory_target_holds_over_mutated_steps"]
+
+[bench.memory_push]
+bench = "compile_frontend::memory_push"
+instructions = 725891
+
+[bench.memory_owned]
+bench = "compile_frontend::memory_owned"
+instructions = 1117458
+
+[bench.memory_scope]
+bench = "compile_frontend::memory_scope"
+instructions = 6780662
+
 [stage.driver]
 infrastructure = true
 sources = ["crates/cli/src/**", "crates/nya/src/**", "crates/nya/build.rs"]

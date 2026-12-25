@@ -170,7 +170,10 @@ Wave 1, local fixes, side by side:
 
 - [ ] All nine lanes: a borrow in place of a clone and one lookup in place of two, with no change of format. The code
   generation lane takes the vectors of the C ABI shim here.
-- [ ] `memory.rs` with its Miri and model tests, by one agent. It lands without a caller, before wave 2.
+- [x] `memory.rs` with its Miri and model tests, by one agent. It lands without a caller, before wave 2.
+  - Open of it: a mapping of its own for each take under the address sanitizer; the clone, drop and append of `Rows`
+    under `shuttle`, from P4, when the harness has it; and the mapping calls of another host, since `memory.rs` refuses
+    to compile for any but 64-bit Linux and `harness` needs it, before a compiler for Windows, R-301.
 - [ ] The spike of LLVM's arena, done on its branch and passed but for the teardown: whether the output stays equal and
   no pointer survives a reset over the whole corpus. More than three kept states without a known way out end it, and
   LLVM stops at `mimalloc`.
@@ -370,8 +373,6 @@ writes its new hash.
   the skill's lines, R-324, both P5.
 - The gate `reservation` for the growth of arenas, in the axes of `refactor/gates`. The rule on assertions and overflow
   checks in `release`: each one that costs a row more than 1% moves to the debug and fuzz builds and to `nya-sim`.
-- `[component.nya_native]` of `benches/budgets.toml` still says 3,720 and a test of `xtask/src/lines.rs` a total of
-  147,720: 4,900 and 148,900 since the approval.
 - Comments that say "TODO.md, Questions" in `crates/` and `tests/`, among them `syntax.rs`, `tests/session.rs`,
   `tests/incremental.rs`, `tests/cli/commands.rs` and `tests/fuzz/executors.rs`, now point to nothing.
 

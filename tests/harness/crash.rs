@@ -12,6 +12,7 @@ use harness::crash::{Crash, CrashContext, CrashesReported, catch, catch_once, ho
 use harness::invariant::{Invariants, Law, LawCheck};
 use harness::jobs::{Executor, SimulatedExecutor, ThreadExecutor, map};
 use harness::log::Level;
+use harness::memory::{Memory, Unlimited};
 use harness::sim::{
     AgentLink, Clock, Console, Entropy, Environment, FailingReads, FaultPoints, Faults, FileSystem, LocalSocket,
     LocalStream, Platform, ProcessCommand, ProcessOutput, Processes, ReadFailure, Seed, SimulatedFileSystem,
@@ -138,6 +139,7 @@ fn platform_with_memory_files() -> (Platform, Arc<MemoryFiles>) {
         sockets: Arc::new(Unreached),
         agent: Arc::new(Unreached),
         git: Arc::new(UnreachableGitRemote {}),
+        memory: Memory::new(Box::new(Unlimited)),
     };
     (platform, files)
 }

@@ -22,6 +22,7 @@ use std::sync::{Mutex, Once};
 
 use crate::jobs::{JobContext, lock};
 use crate::log::Level;
+use crate::memory::OutOfMemory;
 use crate::sim::{Platform, Seed, panic_message};
 use crate::trace::{self, ThreadStack};
 
@@ -119,7 +120,10 @@ static RUNNING: Mutex<Option<(CrashContext, JobContext)>> = Mutex::new(None);
 pub(crate) fn panic_message_or_phase(payload: &(dyn Any + Send)) -> String {
     match payload.downcast_ref::<NotSupported>() {
         Some(NotSupported(phase)) => format!("not supported yet: {phase}"),
-        None => panic_message(payload).unwrap_or("a panic without a message").to_owned(),
+        None => match payload.downcast_ref::<OutOfMemory>() {
+            Some(refusal) => refusal.to_string(),
+            None => panic_message(payload).unwrap_or("a panic without a message").to_owned(),
+        },
     }
 }
 
@@ -302,6 +306,8 @@ mod tests {
     #[test]
     fn panic_message_or_phase_reads_strings_and_phases() {
         assert_eq!(panic_message_or_phase(&NotSupported("P3")), "not supported yet: P3");
+        let refusal = OutOfMemory { wanted_bytes: 1 << 16, taken_bytes: 3 << 16 };
+        assert_eq!(panic_message_or_phase(&refusal), refusal.to_string());
         assert_eq!(panic_message_or_phase(&"static text"), "static text");
         assert_eq!(panic_message_or_phase(&String::from("owned text")), "owned text");
         assert_eq!(panic_message_or_phase(&5u8), "a panic without a message");

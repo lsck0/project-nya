@@ -10,11 +10,12 @@ use std::sync::{Arc, Mutex, Once};
 use harness::crash::{NotSupported, PanicRecord, not_supported};
 use harness::jobs::{
     Executor, SimulatedExecutor, Spawner, THREAD_COUNT_MAX, ThreadExecutor, WatchedPanic, context_hook_set, map,
-    watched_run,
+    watched_run, worker_index,
 };
 #[cfg(shuttle)]
 use harness::jobs::{ShuttleFailure, ShuttleScenario, shuttle_explore};
-use harness::sim::{Clock, RealClock, Seed, SimulatedClock};
+use harness::memory;
+use harness::sim::{Clock, Faults, Platform, RealClock, Seed, SimulatedClock};
 
 const MAP_ITEM_COUNT: u64 = 1000;
 const MAP_PANIC_EVERY: u64 = 5;
@@ -297,6 +298,32 @@ fn context_hook_carries_the_spawners_context_to_every_job() {
         assert_eq!(jobs.load(Ordering::Relaxed), job_count, "{name}");
         assert_eq!(guards_dropped.load(Ordering::Relaxed), job_count, "{name}: each job's guard is dropped");
     }
+}
+
+#[test]
+fn a_job_works_in_its_spawners_memory_and_in_a_lane_of_its_worker() {
+    for (name, executor) in executors() {
+        let platform = Platform::simulated(Seed(1), Faults::NONE);
+        let _entered = memory::current_replace(Some(&platform.memory));
+        let worker_max =
+            if name.ends_with("threads") && executor.thread_count() > 1 { executor.thread_count() } else { 0 };
+        let spans = map(
+            executor.as_ref(),
+            (1..=64).collect(),
+            Arc::new(|units: u32| {
+                assert!(memory::current().budget().units_patterned());
+                (memory::current().take(units), worker_index())
+            }),
+        );
+        assert_eq!(platform.memory.counts().units_taken, (1..=64).sum::<u32>(), "{name}: every span is the platform's");
+        for span in &spans {
+            let worker = span.as_ref().expect("no job panics").1 as usize;
+            assert_eq!(worker.clamp(worker_max.min(1), worker_max), worker, "{name}");
+        }
+        drop(spans);
+        assert_eq!(platform.memory.counts().units_taken, 0, "{name}");
+    }
+    assert_eq!(worker_index(), 0, "this thread is no worker");
 }
 
 /// 192 frames of 64 KB each, 12 MB in all, past the 8 MB of a default thread stack.

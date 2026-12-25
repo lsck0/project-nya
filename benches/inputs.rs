@@ -35,6 +35,7 @@ use fuzz::session::Script;
 use harness::intern::{NameInterner, TypeId, TypePool};
 use harness::jobs::{Executor, ThreadExecutor};
 use harness::log::Level;
+use harness::memory::{KeptStore, Life, Memory, OwnedColumn, Rows as KeptRows, Unlimited, scratch_with};
 use harness::sim::{Faults, Platform, Random, Seed, SimulatedClock, SimulatedEnvironment};
 use harness::trace::{SessionOptions, session_begin};
 use lsp_server::{Message, Notification, Request, RequestId};
@@ -81,6 +82,17 @@ pub const INPUTS: &[Input] = &[
     Input { name: "render", run: render, prepare: None, items: RENDER_DIAGNOSTICS },
     Input { name: "intern", run: intern, prepare: Some(intern_prepare), items: INTERN_DRAW_COUNT },
     Input { name: "type_intern", run: type_intern, prepare: None, items: TYPE_DRAW_COUNT },
+    Input { name: "memory_push", run: memory_push, prepare: None, items: MEMORY_PUSHES },
+    Input { name: "memory_owned", run: memory_owned, prepare: None, items: MEMORY_PUSHES },
+    Input { name: "memory_push_vec", run: memory_push_vec, prepare: None, items: MEMORY_PUSHES },
+    Input { name: "memory_scope", run: memory_scope, prepare: None, items: MEMORY_SCOPES },
+    Input { name: "memory_append", run: memory_append, prepare: Some(memory_append_prepare), items: MEMORY_ANSWERS },
+    Input {
+        name: "memory_append_box",
+        run: memory_append_box,
+        prepare: Some(memory_append_box_prepare),
+        items: MEMORY_ANSWERS,
+    },
     Input {
         name: "language_server_edit",
         run: language_server_edit,
@@ -749,6 +761,93 @@ pub fn type_intern() {
             black_box(pool.key(pool.intern(black_box(key))));
         }
     }));
+}
+
+// ------------------------------------------------------------------------------------------------------------- memory
+
+const MEMORY_PUSHES: u64 = 65_536;
+const MEMORY_SCOPES: u64 = 65_536;
+const MEMORY_ANSWERS: u64 = 16_384;
+
+/// Pushes rows one by one into a scratch column that starts empty.
+pub fn memory_push() {
+    scratch_with(|scratch| {
+        let mut column = scratch.column::<u64>(0);
+        for row in 0..MEMORY_PUSHES {
+            column.push(black_box(row));
+        }
+        black_box(&column[..]);
+    });
+}
+
+/// Pushes rows one by one into an owned column that was told their count, reading the last row back after each.
+pub fn memory_owned() {
+    let mut column = OwnedColumn::<u64>::new(&Memory::new(Box::new(Unlimited)), MEMORY_PUSHES as usize);
+    for row in 0..MEMORY_PUSHES {
+        column.push(black_box(row));
+        black_box(column.last());
+    }
+}
+
+/// What `memory_push` is held against: the same rows into a `Vec`.
+pub fn memory_push_vec() {
+    let mut column = Vec::<u64>::new();
+    for row in 0..MEMORY_PUSHES {
+        column.push(black_box(row));
+    }
+    black_box(&column[..]);
+}
+
+/// Opens a scope inside another, puts four rows into a column of it and leaves it, over and over.
+pub fn memory_scope() {
+    scratch_with(|scratch| {
+        for row in 0..MEMORY_SCOPES {
+            scratch.scope(|inner| {
+                let mut column = inner.column::<u64>(4);
+                column.extend_from_slice(&black_box([row; 4]));
+                black_box(&column[..]);
+            });
+        }
+    });
+}
+
+/// The rows of `MEMORY_ANSWERS` seeded answers of 24 to 400 bytes, a typical answer of a query.
+static MEMORY_ROWS: LazyLock<Vec<Vec<u64>>> = LazyLock::new(|| {
+    let mut random = Random::from_seed(INTERN_SEED);
+    (0..MEMORY_ANSWERS).map(|_| (0..3 + random.below(48)).map(|_| random.next_u64()).collect()).collect()
+});
+
+fn memory_append_prepare() -> Measured {
+    let answers: &'static [Vec<u64>] = &MEMORY_ROWS;
+    let store = KeptStore::new(Memory::new(Box::new(Unlimited)), 0);
+    let mut kept: Vec<KeptRows<(u64,)>> = Vec::with_capacity(answers.len());
+    Box::new(move || {
+        kept.extend(answers.iter().map(|rows| store.append(Life::File, (&rows[..],))));
+        black_box(&kept);
+        kept.clear();
+        Box::new((store, kept))
+    })
+}
+
+/// Keeps every answer and then drops them all.
+pub fn memory_append() {
+    memory_append_prepare()();
+}
+
+fn memory_append_box_prepare() -> Measured {
+    let answers: &'static [Vec<u64>] = &MEMORY_ROWS;
+    let mut kept: Vec<Box<[u64]>> = Vec::with_capacity(answers.len());
+    Box::new(move || {
+        kept.extend(answers.iter().map(|rows| Box::from(&rows[..])));
+        black_box(&kept);
+        kept.clear();
+        Box::new(kept)
+    })
+}
+
+/// What `memory_append` is held against: a box for each answer.
+pub fn memory_append_box() {
+    memory_append_box_prepare()();
 }
 
 // ----------------------------------------------------------------------------------------------------------- generate

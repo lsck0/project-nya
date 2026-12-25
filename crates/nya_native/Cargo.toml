@@ -21,6 +21,10 @@ llvm-sys = { workspace = true, optional = true }
 tree-sitter = { workspace = true, optional = true }
 tree-sitter-language = { workspace = true, optional = true }
 
+# The seeded generator and the thread pool of the tests of `src/memory.rs`.
+[dev-dependencies]
+harness.workspace = true
+
 [build-dependencies]
 cc = { workspace = true, optional = true }
 

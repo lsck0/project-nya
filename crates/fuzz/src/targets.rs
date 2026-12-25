@@ -34,6 +34,7 @@ use frontend::precedence::FoldedChains;
 use frontend::query;
 use harness::crash::{NotSupported, not_supported};
 use harness::jobs::{self, SimulatedExecutor, ThreadExecutor};
+use harness::memory::{self, Column, KeptStore, Life, Memory, OwnedColumn, Rows, Scratch, scratch_with};
 use harness::sim::{Faults, Platform, Random, Seed};
 
 use crate::checkout::{SHADER_COMPILER, std_reached};
@@ -553,6 +554,136 @@ pub fn canonical_encoding(bytes: &[u8]) {
 pub fn interpret_body(bytes: &[u8]) {
     if let Err(difference) = program_check(&mut random_of(bytes)) {
         panic!("{difference}");
+    }
+}
+
+/// How deep the scopes of one `memory` input nest.
+const MEMORY_SCOPES_MAX: u32 = 32;
+
+type KeptAnswer = Rows<(u8, u64)>;
+
+/// The compiler's memory after each step of an input beside the `Vec`s that hold the same rows.
+struct MemoryCase<'bytes> {
+    choices: Choices<'bytes>,
+    store: Arc<KeptStore>,
+    answers: Vec<(KeptAnswer, Vec<u8>, Vec<u64>)>,
+    owned: OwnedColumn<[u32; 3]>,
+    owned_model: Vec<[u32; 3]>,
+}
+
+/// A column of a scope and the rows it must hold.
+struct ModelledColumn<'scratch> {
+    column: Column<'scratch, u64>,
+    model: Vec<u64>,
+}
+
+/// Columns, owned columns and kept answers hold the rows a `Vec` does, whatever is opened, grown, kept and dropped in
+/// whatever order, answers on another thread among them, and at the end no unit is taken.
+pub fn memory(bytes: &[u8]) {
+    static EXECUTOR: OnceLock<ThreadExecutor> = OnceLock::new();
+    let platform = Platform::simulated(Seed(0), Faults::NONE);
+    let memory = platform.memory;
+    {
+        let _entered = memory::current_replace(Some(&memory));
+        let store = Arc::new(KeptStore::new(memory.clone(), 1));
+        let mut case = MemoryCase {
+            choices: Choices(bytes.iter()),
+            store,
+            answers: Vec::new(),
+            owned: OwnedColumn::default(),
+            owned_model: Vec::new(),
+        };
+        while !case.choices.0.as_slice().is_empty() {
+            scratch_with(|scratch| {
+                let mut outer = ModelledColumn { column: scratch.column(1), model: Vec::new() };
+                case.scope_run(scratch, &mut outer, 0);
+            });
+        }
+        let executor = EXECUTOR.get_or_init(|| ThreadExecutor::new(2));
+        let dropped = jobs::map(
+            executor,
+            case.answers,
+            Arc::new(|(answer, bytes, words): (KeptAnswer, Vec<u8>, Vec<u64>)| {
+                assert_eq!(answer.columns(), (&bytes[..], &words[..]));
+            }),
+        );
+        assert!(dropped.iter().all(Result::is_ok), "a job found another answer: {dropped:?}");
+    }
+    // The next scope of this thread works in another memory and gives back what this one's kept.
+    let _entered = memory::current_replace(Some(&Memory::new(Box::new(memory::Unlimited))));
+    scratch_with(|_| ());
+    assert_eq!(memory.counts().units_taken, 0, "every unit is given back");
+}
+
+impl MemoryCase<'_> {
+    fn count(&mut self) -> usize {
+        let count = self.choices.below(256);
+        count * [1, 1, 1, 64][self.choices.below(4)]
+    }
+
+    /// Runs steps until the input ends the scope: on its column, on the column of the scope around it and on what lives
+    /// longer than both.
+    fn scope_run(&mut self, scratch: Scratch<'_>, outer: &mut ModelledColumn<'_>, depth: u32) {
+        let mut own = ModelledColumn { column: scratch.column(self.choices.below(9)), model: Vec::new() };
+        while !self.choices.0.as_slice().is_empty() {
+            match self.choices.below(9) {
+                0 => own.push_many(self.count()),
+                1 => outer.push_many(self.count()),
+                2 => own.shorten(self.count()),
+                3 if depth < MEMORY_SCOPES_MAX => scratch.scope(|inner| self.scope_run(inner, &mut own, depth + 1)),
+                4 => self.answer_append(),
+                5 if !self.answers.is_empty() => {
+                    let index = self.choices.below(256) % self.answers.len();
+                    let kept = self.answers.swap_remove(index);
+                    self.answers.push(kept.clone());
+                    assert!(kept.0 == self.answers.last().expect("one was pushed").0);
+                }
+                6 if !self.answers.is_empty() => {
+                    let index = self.choices.below(256) % self.answers.len();
+                    self.answers.swap_remove(index);
+                }
+                7 => {
+                    let mark = u32::try_from(self.owned.len()).expect("an owned column holds at most u32::MAX rows");
+                    let rows = vec![[mark; 3]; self.count()];
+                    self.owned.extend_from_slice(&rows);
+                    self.owned_model.extend_from_slice(&rows);
+                }
+                _ => break,
+            }
+            own.check();
+            outer.check();
+        }
+        assert_eq!(*self.owned, *self.owned_model);
+        for (answer, bytes, words) in &self.answers {
+            assert_eq!(answer.columns(), (&bytes[..], &words[..]));
+        }
+    }
+
+    fn answer_append(&mut self) {
+        let mark = self.answers.len() as u64;
+        let bytes = vec![mark.to_le_bytes()[0]; self.count()];
+        let words = vec![mark; self.count()];
+        let life = [Life::File, Life::Declaration, Life::Session][self.choices.below(3)];
+        self.answers.push((self.store.append(life, (&bytes[..], &words[..])), bytes, words));
+    }
+}
+
+impl ModelledColumn<'_> {
+    fn push_many(&mut self, count: usize) {
+        for _ in 0..count {
+            let row = self.model.len() as u64 ^ (count as u64) << 32;
+            self.column.push(row);
+            self.model.push(row);
+        }
+    }
+
+    fn shorten(&mut self, count: usize) {
+        self.column.truncate(count);
+        self.model.truncate(count);
+    }
+
+    fn check(&self) {
+        assert_eq!(*self.column, *self.model);
     }
 }
 

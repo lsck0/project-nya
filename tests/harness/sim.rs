@@ -6,13 +6,14 @@ use std::sync::{Arc, Mutex};
 
 use harness::jobs::ThreadExecutor;
 use harness::log::Level;
+use harness::memory::Span;
 use harness::sim::{
-    Clock, Console, DIRECTORY_DEPTH_MAX, DISK_FULL_CODE, Entropy, FaultKind, Faults, FileSystem, GATE_INPUT_FACTOR,
-    GATE_SEED_FACTOR, KEPT_SEEDS, KeptSeed, Platform, ProcessCommand, ProcessOutput, Random, RealEnvironment,
-    RealFileSystem, Replacement, SIMULATED_CURRENT_DIRECTORY, ScheduledEnd, Seed, SeededTest, SimulatedClock,
-    SimulatedConsole, SimulatedEntropy, SimulatedEnvironment, SimulatedFileSystem, SimulatedProcesses, ci_budget,
-    ci_full, ci_gate, directories_sync, directory_copy, directory_files, draw_hash, file_replace, files_remove,
-    files_replace, seeded_run, seeded_run_parallel, seeds_order, seeds_pick, wall_time_clause_runs,
+    Clock, Console, DIRECTORY_DEPTH_MAX, DISK_FULL_CODE, Entropy, FaultFired, FaultKind, Faults, FileSystem,
+    GATE_INPUT_FACTOR, GATE_SEED_FACTOR, KEPT_SEEDS, KeptSeed, Platform, ProcessCommand, ProcessOutput, Random,
+    RealEnvironment, RealFileSystem, Replacement, SIMULATED_CURRENT_DIRECTORY, ScheduledEnd, Seed, SeededTest,
+    SimulatedClock, SimulatedConsole, SimulatedEntropy, SimulatedEnvironment, SimulatedFileSystem, SimulatedProcesses,
+    ci_budget, ci_full, ci_gate, directories_sync, directory_copy, directory_files, draw_hash, file_replace,
+    files_remove, files_replace, seeded_run, seeded_run_parallel, seeds_order, seeds_pick, wall_time_clause_runs,
 };
 use harness::trace::{SessionOptions, chrome_counter_total, session_begin};
 
@@ -148,6 +149,45 @@ fn simulated_file_system_reseeded_draws_the_faults_of_its_new_seed() {
     };
     assert_eq!(reseeded(Seed(1), Seed(7)), reseeded(Seed(7), Seed(7)), "the platform's own seed no longer draws");
     assert_ne!(reseeded(Seed(1), Seed(7)), reseeded(Seed(1), Seed(8)));
+}
+
+/// The units a platform's memory gives one by one before it refuses, at most 1,100, inside a trace session, where a take
+/// is a fault point.
+fn memory_units_given(platform: &Platform) -> usize {
+    let session =
+        session_begin(SessionOptions { clock: platform.clock.clone(), fault_probe: None, log_level: Level::Error });
+    let spans: Vec<Span> = (0..1_100).map_while(|_| platform.memory.try_take(1).ok()).collect();
+    session.end();
+    spans.len()
+}
+
+#[test]
+fn simulated_memory_ends_at_a_seeded_ceiling_in_some_runs() {
+    let simulated = |seed: u64| Platform::simulated(Seed(seed), Faults::STANDARD);
+    let given = |seed: u64| memory_units_given(&simulated(seed));
+    let runs: Vec<usize> = (0..1_000).map(given).collect();
+    let refused: Vec<(u64, usize)> = (0..).zip(runs).filter(|&(_, units)| units < 1_100).collect();
+    assert!((2..40).contains(&refused.len()), "10 of 1,000 runs meet a ceiling, not {refused:?}");
+    assert_ne!(refused[0].1, refused[1].1, "a ceiling is drawn too");
+    let (seed, units) = refused[0];
+    let platform = simulated(seed);
+    assert_eq!(memory_units_given(&platform), units, "the seed replays it");
+    let fired = [FaultFired { kind: FaultKind::MemoryCeiling, at: PathBuf::new() }];
+    assert_eq!(platform.faults.fired(), fired, "the refused take is named as the others are");
+    assert!(platform.memory.try_take(1_100).is_ok(), "a take outside a trace session is no fault point");
+    platform.faults.rates_set(Faults::NONE);
+    assert_eq!(memory_units_given(&platform), 1_100, "a window of faults that closed");
+    let reseeded = simulated(seed + 1);
+    reseeded.faults.reseed(Seed(seed));
+    assert_eq!(memory_units_given(&reseeded), units, "a platform given the seed later meets it too");
+}
+
+#[test]
+fn a_real_platforms_memory_maps_nothing_before_its_first_take() {
+    let platform = Platform::real();
+    assert_eq!(platform.memory.counts().reservations, 0);
+    let _span = platform.memory.take(1);
+    assert_eq!(platform.memory.counts().reservations, 1);
 }
 
 #[test]

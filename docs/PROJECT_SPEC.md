@@ -72,16 +72,17 @@ The layout is fixed from the first commit, decided 2026-12-19: a new file needs 
 tests mirror the source tree, each `crates/<crate>/src/<part>.rs` but a crate root, `lib.rs`, `main.rs` or a file under
 `bin/`, tested by `tests/<crate>/<part>.rs` beside the cross-cutting suites listed; a crate root's items are tested
 through the parts that call them, `cli::run` in `tests/cli/commands.rs`, and `crates/nya_native` through its callers:
-the LLVM facade and the meter through `tests/backend/`, the signal handler through `tests/cli/executable.rs` and the
-grammar's parser through `tests/fuzz/grammar.rs`. Unit tests of private items stay in a `#[cfg(test)] mod tests` beside
-the code; each `tests/<crate>/` is one integration target, `tests/<crate>/main.rs` holding `mod <part>;`, and the root
-package sets `autotests = false` and declares every target, each named for its path: `tests/<name>.rs` is the target
-`<name>`, and `tests/<dir>/main.rs` the target `<dir>`, whose test `<function>` in `tests/<dir>/<part>.rs` is
-`<part>::<function>`; a listed test's id `tests/<dir>/<part>.rs::<function>` runs as `cargo test --test <dir> -- --exact
-<part>::<function>`. Cargo manifests, `lib.rs` and `main.rs` crate roots, lock files, `.gitignore`, `.rustfmt.toml`,
-`build.rs` and `fuzz/fuzz_targets/<target>.rs`, one per row of Fuzzing once its body lands, need no row. A row whose
-description starts with `[P<n>]` waits for that phase, and the mark goes when its file lands; every other row of the
-repository's tree has a file. `cargo xtask structure` compares the trees with the files git tracks, both ways.
+the LLVM facade, `memory.rs` and the meter through `tests/backend/`, `memory.rs` also through unit tests that Miri runs,
+the signal handler through `tests/cli/executable.rs` and the grammar's parser through `tests/fuzz/grammar.rs`. Unit
+tests of private items stay in a `#[cfg(test)] mod tests` beside the code; each `tests/<crate>/` is one integration
+target, `tests/<crate>/main.rs` holding `mod <part>;`, and the root package sets `autotests = false` and declares every
+target, each named for its path: `tests/<name>.rs` is the target `<name>`, and `tests/<dir>/main.rs` the target `<dir>`,
+whose test `<function>` in `tests/<dir>/<part>.rs` is `<part>::<function>`; a listed test's id
+`tests/<dir>/<part>.rs::<function>` runs as `cargo test --test <dir> -- --exact <part>::<function>`. Cargo manifests,
+`lib.rs` and `main.rs` crate roots, lock files, `.gitignore`, `.rustfmt.toml`, `build.rs` and
+`fuzz/fuzz_targets/<target>.rs`, one per row of Fuzzing once its body lands, need no row. A row whose description starts
+with `[P<n>]` waits for that phase, and the mark goes when its file lands; every other row of the repository's tree has
+a file. `cargo xtask structure` compares the trees with the files git tracks, both ways.
 
 ## The toolchain repository
 
@@ -322,6 +323,7 @@ crates/
                             tests/scaling/ and tests/frontend/, R-378
     src/c_abi.rs c_abi.cpp  C signatures classified by clang into flat tables, behind the `clang` feature, R-303
     src/clang.rs clang.cpp  a C header read by clang into flat tables, behind the `clang` feature, R-304
+    src/memory.rs           the compiler's memory: units of reserved address space, scratch columns, kept answers
 lib/                        all the code of the language, in nya, shipped along with it as this one folder
   std/                      the standard library (see below); no engine module is in it
   bindings/                 raw bindings of the shipped C libraries, one each, sdl.ni and a sdl.<arch>-<os>.ni for each

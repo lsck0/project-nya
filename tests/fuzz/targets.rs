@@ -1499,3 +1499,34 @@ fn language_server_target_holds_over_mutated_sources() {
     let messages: Vec<&str> = report.findings.iter().map(|finding| finding.message.as_str()).collect();
     assert!(messages.is_empty(), "the language_server target panicked: {messages:?}");
 }
+
+const MEMORY_MUTATIONS: u64 = 2_000;
+const MEMORY_INPUT_NS_LIMIT: u64 = 10_000_000_000;
+
+/// Steps in and out of nested scopes, growth of an outer column among them, answers kept, cloned and dropped.
+const MEMORY_INPUTS: &[&[u8]] = &[
+    b"",
+    &[1, 0, 200, 3, 3, 1, 1, 255, 3, 0, 255, 3, 8, 0, 9, 0, 1, 90, 3, 8, 0, 4, 0],
+    &[0, 4, 3, 0, 20, 1, 0, 4, 255, 3, 255, 3, 1, 5, 0, 6, 1, 4, 0, 0, 0, 0, 2, 6, 0, 6, 0],
+    &[2, 7, 255, 3, 7, 255, 3, 7, 1, 0, 4, 0, 0, 9, 0, 0, 8, 0, 255, 3, 2, 17, 0, 0, 1, 0],
+];
+
+#[test]
+fn memory_target_holds_over_mutated_steps() {
+    MEMORY_INPUTS.iter().for_each(|input| fuzz::targets::memory(input));
+    let mut random = Random::from_seed(Seed(0x6d65_6d6f));
+    let mut corpus: Vec<Vec<u8>> = MEMORY_INPUTS.iter().map(|input| input.to_vec()).collect();
+    corpus.extend((0..32).map(|_| {
+        let bytes = (0..INPUT_LENGTH_MAX).map(|_| random.next_u64().to_le_bytes()[0]);
+        bytes.collect::<Vec<u8>>()
+    }));
+    let run = MutationRun {
+        seed: Seed(0x6d65_6d30),
+        inputs: MEMORY_MUTATIONS,
+        corpus,
+        input_ns_limit: MEMORY_INPUT_NS_LIMIT,
+    };
+    let report = mutation_run(fuzz::targets::memory, &run, Platform::real().clock.as_ref());
+    let messages: Vec<&str> = report.findings.iter().map(|finding| finding.message.as_str()).collect();
+    assert!(messages.is_empty(), "the memory target panicked: {messages:?}");
+}
