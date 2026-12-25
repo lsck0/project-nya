@@ -910,10 +910,7 @@ pub(super) fn first_names(db: Db<'_>, alias: Declaration) -> Vec<Declaration> {
 
 /// The names of `name` or `scope.name` with their spans, R-143; `None` for any other expression.
 pub(super) fn path_names<'syntax>(view: &View<'syntax>, node: NodeIndex) -> Option<Vec<PathName<'syntax>>> {
-    let name = |token: TokenIndex| {
-        let text = std::str::from_utf8(view.tree.tokens.text(token, view.source)).unwrap_or_default();
-        PathName { text, span: view.place(token) }
-    };
+    let name = |token: TokenIndex| PathName { text: view.text_at(token), span: view.place(token) };
     // Most paths are one name, which needs no walk.
     if view.kind(node) == NodeKind::Identifier {
         let token = view.tree.main_token(node);
@@ -1652,11 +1649,17 @@ impl<'checker> BodyChecker<'checker> {
     /// The names of the path a node writes and how far it leads; `None` for one whose first name is a local or a
     /// compile time parameter and for any other expression.
     pub(super) fn path_follow(&self, node: NodeIndex) -> Option<(Vec<PathName<'checker>>, Walk)> {
-        let names = path_names(&self.view, node).filter(|_| self.local_find(node).is_none())?;
-        let is_parameter = |name: &str| self.parameters.iter().any(|found| name_text(self.db, found.name) == name);
-        if is_parameter(names[0].text) {
+        // Nearly every node asked starts with a local, so the names are read only once it is known to start with none.
+        let root = queries::path_root(self.view.tree, node)?;
+        if self.local_find(node).is_some() {
             return None;
         }
+        let root_name = self.view.text_at(root);
+        if self.parameters.iter().any(|parameter| name_text(self.db, parameter.name) == root_name) {
+            return None;
+        }
+        let names = path_names(&self.view, node)?;
+        debug_assert_eq!(names[0].text, root_name, "the root of a path is its first name");
         let walk = path_walk(self.db, self.scope_at(node), &path_texts(&names));
         Some((names, walk))
     }

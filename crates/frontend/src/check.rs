@@ -376,7 +376,11 @@ impl<'syntax> View<'syntax> {
 
     /// The node's main token's text.
     fn token_text(&self, node: NodeIndex) -> &'syntax str {
-        std::str::from_utf8(self.tree.tokens.text(self.tree.main_token(node), self.source)).unwrap_or_default()
+        self.text_at(self.tree.main_token(node))
+    }
+
+    fn text_at(&self, token: TokenIndex) -> &'syntax str {
+        std::str::from_utf8(self.tree.tokens.text(token, self.source)).unwrap_or_default()
     }
 
     fn token_bytes(&self, node: NodeIndex) -> &'syntax [u8] {
