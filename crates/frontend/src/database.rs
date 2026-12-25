@@ -2725,6 +2725,7 @@ impl Database {
 
     /// What the lowering reads for a `@shader` entry that checked and all it reaches, `None` for another declaration.
     pub fn shader_input(&self, entry: Declaration) -> Option<ShaderInput> {
+        let _owner = owner_enter(Owner::Check);
         check::shader_input_build(self, entry)
     }
 
@@ -2826,6 +2827,7 @@ impl Database {
 
     /// Where the functions of a shader stand in their files.
     pub fn shader_places(&self, input: &ShaderInput) -> check::ShaderPlaces {
+        let _owner = owner_enter(Owner::Check);
         check::ShaderPlaces::of(self, input)
     }
 
