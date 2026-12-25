@@ -548,6 +548,18 @@ fn the_load_dump_names_the_outlined_files() {
     assert_eq!(outlined.iter().filter(|&&outlined| outlined).count(), 3, "core, io and meta: {outlined:?}");
 }
 
+/// An outline has the paths of the imports as the checker decodes them, so the file that one names is loaded.
+#[test]
+fn an_import_of_an_outlined_file_by_a_path_with_an_escape_is_loaded() {
+    let (platform, _) = platform_with_io("\nconst extra := scope \"std/\\u{65}xtra\";\n");
+    let extra = Path::new(STD_PATH).join("extra.nl");
+    platform.files.write(&extra, b"scope extra;\n").expect("the simulated file system writes");
+    let main = b"scope main;\n\nconst io := scope \"std/io\";\n";
+    platform.files.write(Path::new(MAIN_PATH), main).expect("the simulated file system writes");
+    let loaded = program_load(&platform);
+    assert!(loaded.database.file(&extra).is_some(), "{:?}", loaded.imports_refused);
+}
+
 /// The check of an outlined file asks all the program reads and passes over the forms of a later phase it meets, which
 /// the file that holds one still names after it.
 #[test]
