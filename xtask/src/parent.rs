@@ -31,7 +31,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use crate::change::{Change, Decisions, file_in_commit, git};
-use crate::ci::{ALONE_LIMIT, SHUTTLE_FLAGS, TOGETHER_LIMIT, environment_enter, stderr_lines_last};
+use crate::ci::{
+    ALONE_LIMIT, SHUTTLE_FLAGS, TOGETHER_LIMIT, environment_enter, nya_build_arguments, stderr_lines_last,
+    tests_packages,
+};
 use crate::trace::{
     Mode, TestFunction, TestTarget, arguments_parse, line_print, listed_function, manifest_names, rust_files,
     target_is_full, test_paths, test_targets, test_targets_parse, tests_found,
@@ -180,7 +183,7 @@ impl ParentComparison<'_> {
         let on_parent = Cargo { tree: "the parent", directory: &worktree, ..change };
         let mut functions = regressions.iter().map(|test| &test.function).chain(added);
         let needs_nya = functions.any(|function| target_is_full(self.targets, &function.target));
-        let nya = if needs_nya { Some(parent_nya_build(&on_parent, &change)?) } else { None };
+        let nya = if needs_nya { Some(parent_nya_build(&on_parent, &change, self.targets)?) } else { None };
         let on_parent = Cargo { nya: nya.as_deref(), ..on_parent };
         // In this order: the added tests run in a tree the overlay has changed.
         if !regressions.is_empty() {
@@ -201,7 +204,7 @@ impl ParentComparison<'_> {
                 functions_by_id.insert(&test.id, function);
             }
         }
-        let nya = change.nya_build(&["--package", "nya"])?;
+        let nya = change.nya_build(&nya_build_arguments(change.mode == Mode::Full, self.targets))?;
         let functions: Vec<&TestFunction> = functions_by_id.values().collect();
         let passed = Cargo { nya: Some(&nya), ..change }.tests_run(&functions, self.targets, true, failures)?;
         let failed = functions_by_id.into_iter().filter(|(_, function)| !passed.contains(function));
@@ -413,16 +416,18 @@ fn worktree_is_registered(worktree: &Path) -> bool {
 
 /// Builds the parent's `nya` and keeps it apart, then rebuilds the change's, since both land at the same place of the
 /// shared target directory.
-fn parent_nya_build(parent: &Cargo, change: &Cargo) -> Result<PathBuf, Failures> {
+fn parent_nya_build(parent: &Cargo, change: &Cargo, targets: &[TestTarget]) -> Result<PathBuf, Failures> {
     let io = |error| Failures::one("parent", PARENT_BIN_PATH, error);
     // By the executable's name alone: the parent may hold it in another package than the change does.
-    let built = parent.nya_build(&["--workspace"])?;
+    let in_release = change.mode == Mode::Full;
+    let profile = if in_release { "release" } else { "test" };
+    let built = parent.nya_build(&["build", "--profile", profile, "--workspace", "--bin", "nya"])?;
     let kept = change.directory.join(PARENT_BIN_PATH);
     if let Some(directory) = kept.parent() {
         fs::create_dir_all(directory).map_err(io)?;
     }
     fs::copy(built, &kept).map_err(io)?;
-    change.nya_build(&["--package", "nya"])?;
+    change.nya_build(&nya_build_arguments(in_release, targets))?;
     fs::canonicalize(&kept).map_err(io)
 }
 
@@ -569,7 +574,7 @@ impl Cargo<'_> {
         overlaid: bool,
         failures: &mut Failures,
     ) -> Result<Vec<TestFunction>, Failures> {
-        let mut command = vec!["test", "--package", "nya-tests", "--test", target];
+        let mut command = [&["test"], tests_packages(in_release), &["--test", target]].concat();
         if in_release {
             command.push("--release");
         }
@@ -622,17 +627,11 @@ impl Cargo<'_> {
         Ok(results)
     }
 
-    fn nya_build(&self, packages: &[&str]) -> Result<PathBuf, Failures> {
-        let mut arguments = vec!["build", "--bin", "nya"];
-        let mut profile = "debug";
-        if self.mode == Mode::Full {
-            arguments.push("--release");
-            profile = "release";
-        }
-        arguments.extend(packages);
-        let output = self.cargo_output(&arguments)?;
+    fn nya_build(&self, arguments: &[&str]) -> Result<PathBuf, Failures> {
+        let output = self.cargo_output(arguments)?;
         if output.status.success() {
-            return Ok(self.target.join(profile).join("nya"));
+            let directory = if self.mode == Mode::Full { "release" } else { "debug" };
+            return Ok(self.target.join(directory).join("nya"));
         }
         let mut failures = Failures::one("parent", self.directory.display(), "cargo build --bin nya failed");
         failures.lines.extend(stderr_lines_last("parent", &String::from_utf8_lossy(&output.stderr)));

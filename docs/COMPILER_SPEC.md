@@ -573,8 +573,8 @@ holds one file per stage, listed under The toolchain repository, in File system 
 and `bin/nya-sim.rs` call; `crates/nya` is that binary and the build script recording R-010's metadata, a package
 nothing depends on, so a commit links it alone again; tests drive the compiler through `cli::run` in process, real or
 simulated. A test that needs the process itself, an exit code from a panic or a built executable run, spawns
-`target/<profile>/nya` through `Processes`, which `cargo xtask ci fast` builds first with `cargo build --package nya
---bin nya` and `cargo xtask ci full` with `--release`, and finds it through `NYA_BIN`; such a test's target is of the
+`target/<profile>/nya` through `Processes`, which `cargo xtask ci fast` builds first in the profile
+`test` and `cargo xtask ci full` with `--release`, and finds it through `NYA_BIN`; such a test's target is of the
 full tier, PROJECT_SPEC, Development. `Platform`, in `crates/harness/src/sim.rs`, is a `Clone` struct of one `Arc<dyn
 Trait + Send + Sync>` per trait of Deterministic simulation's table but the executor, `files`, `clock`, `budget`, `git`,
 `processes`, `environment`, `sockets`, `agent`, `console` and `entropy`, each field joining with its trait and its first

@@ -536,7 +536,7 @@ impl Ci {
         let _slot = self.slot_wait()?;
         self.clippy_check();
         self.part_end("clippy");
-        self.nya_build(false);
+        self.nya_build(false, &inputs.plan);
         self.part_end("build");
         self.tests_run(&inputs.tier(false), &inputs.plan);
         self.nvim_plugin_test();
@@ -546,7 +546,7 @@ impl Ci {
         self.part_end("slow tests");
 
         if self.mode == Mode::Full {
-            self.nya_build(true);
+            self.nya_build(true, &inputs.plan);
             self.part_end("build release");
             self.reference_machine_detect(&inputs.budgets);
             // Before the tests that link them.
@@ -772,9 +772,9 @@ impl Ci {
     }
 
     /// Builds `nya` and exports the path cargo says it built, wherever its target directory is, as `NYA_BIN`.
-    fn nya_build(&mut self, release: bool) {
+    fn nya_build(&mut self, release: bool, plan: &Plan) {
         let step = if release { "build-release" } else { "build-debug" };
-        let build = [&["build"], release_flags(release), &["--package", "nya", "--bin", "nya"]].concat();
+        let build = nya_build_arguments(release, &plan.targets);
         let outcome =
             self.cargo_outcome(&[build.as_slice(), &["--message-format", "json-render-diagnostics"]].concat());
         if !outcome.succeeded() {
@@ -831,7 +831,7 @@ impl Ci {
 
     /// Starts a test alone, to its end or to the limit of a hanging one.
     fn test_beside_begin(&mut self, test: &GateTest, step: &str) {
-        let arguments = ["test", "--test", &test.function.target];
+        let arguments = [&["test"], tests_packages(false), &["--test", &test.function.target]].concat();
         let mut command = self.cargo_limited_command(&ALONE_LIMITS, &arguments, &[&test.function.name]);
         let process = command.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
         self.beside.push(BesideRun { step: step.to_owned(), test: test.clone(), process });
@@ -883,7 +883,7 @@ impl Ci {
         if listed.is_empty() {
             return Vec::new();
         }
-        let test = [&["test"], release_flags(release), &["--test", target]].concat();
+        let test = [&["test"], release_flags(release), tests_packages(release), &["--test", target]].concat();
         let build = self.cargo_outcome(&[test.as_slice(), &["--no-run"]].concat());
         if !build.succeeded() {
             self.stderr_print(&format!("test {target}"), &build.stderr);
@@ -1473,14 +1473,33 @@ fn release_flags(release: bool) -> &'static [&'static str] {
     if release { &["--release"] } else { &[] }
 }
 
+/// The packages that every test call names. Cargo builds a dependency with the features that all the packages of a call
+/// ask of it, so two calls that name others compile the compiler twice. The development build has the workspace's unit
+/// tests; in release the benches are built as those of the one package are.
+pub fn tests_packages(release: bool) -> &'static [&'static str] {
+    if release { &["--package", TESTS_PACKAGE] } else { &["--workspace"] }
+}
+
+/// The arguments that have cargo build `nya`. The shipped build is one of its own. The development build takes the
+/// libraries that the tests are built with: their profile, the workspace's features, and those that tests alone ask
+/// for, which cargo adds as soon as the call names a test target beside.
+pub fn nya_build_arguments(release: bool, targets: &[TestTarget]) -> Vec<&str> {
+    if release {
+        return vec!["build", "--release", "--package", "nya", "--bin", "nya"];
+    }
+    let mut arguments = vec!["build", "--profile", "test", "--workspace", "--bin", "nya"];
+    let beside = targets.iter().find(|target| !target.full);
+    arguments.extend(beside.into_iter().flat_map(|target| ["--test", target.name.as_str()]));
+    arguments
+}
+
 /// The arguments that have cargo run every test of the run's targets but the listed ones.
 fn unlisted_arguments<'a>(run: &'a TestRun) -> Vec<&'a str> {
     let mut arguments = vec!["test", "--no-fail-fast", "--config", TARGET_RUNNER];
     arguments.extend(release_flags(run.release));
+    arguments.extend(tests_packages(run.release));
     if run.units {
-        arguments.extend(["--workspace", "--lib", "--bins"]);
-    } else {
-        arguments.extend(["--package", TESTS_PACKAGE]);
+        arguments.extend(["--lib", "--bins"]);
     }
     for target in &run.targets {
         arguments.extend(["--test", &target.name]);
@@ -1770,17 +1789,71 @@ mod tests {
         assert_eq!(calls(&ci, "cargo"), expected);
     }
 
+    /// The compiler is built once in a fast run, whatever features one package of the workspace asks of another.
+    #[test]
+    fn development_builds_share_every_library() {
+        let scratch = Scratch::new("ci-one-build");
+        let root = &scratch.0;
+        write(
+            root,
+            MANIFEST_PATH,
+            "[workspace]\nmembers = [\"compiler\", \"nya\", \"tests\", \"other\"]\nresolver = \"3\"\n",
+        );
+        for (package, rest, source) in [
+            ("compiler", "[features]\ntests = []\nother = []\n", "src/lib.rs"),
+            ("nya", "[dependencies]\ncompiler.path = \"../compiler\"\n", "src/main.rs"),
+            (
+                "tests",
+                "[dev-dependencies]\ncompiler = { path = \"../compiler\", features = [\"tests\"] }\n\
+                 [[test]]\nname = \"fast\"\npath = \"fast.rs\"\n",
+                "src/lib.rs",
+            ),
+            ("other", "[dependencies]\ncompiler = { path = \"../compiler\", features = [\"other\"] }\n", "src/lib.rs"),
+        ] {
+            let name = if package == "tests" { TESTS_PACKAGE } else { package };
+            let manifest = format!("[package]\nname = \"{name}\"\nedition = \"2024\"\n{rest}");
+            write(root, &format!("{package}/Cargo.toml"), &manifest);
+            write(root, &format!("{package}/{source}"), if package == "nya" { "fn main() {}" } else { "" });
+        }
+        write(root, "tests/fast.rs", "#[test]\nfn holds() {}\n");
+
+        // The libraries and programs a call compiles anew, but for the tests themselves.
+        let compiled = |arguments: &[&str]| {
+            let mut command = Command::new("cargo");
+            command.arg(arguments[0]).args(["--message-format", "json"]).args(&arguments[1..]);
+            let output = command.current_dir(root).env("CARGO_TARGET_DIR", "target").output().expect("cargo runs");
+            assert!(output.status.success(), "{arguments:?}: {}", String::from_utf8_lossy(&output.stderr));
+            let mut names = BTreeSet::new();
+            for line in String::from_utf8_lossy(&output.stdout).lines() {
+                let Ok(message) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+                if message["fresh"] == false && message["profile"]["test"] == false {
+                    names.insert(message["target"]["name"].as_str().unwrap_or_default().to_owned());
+                }
+            }
+            names.into_iter().collect::<Vec<String>>().join(" ")
+        };
+        let targets = [TestTarget { name: "fast".to_owned(), path: String::new(), full: false }];
+        let build = nya_build_arguments(false, &targets);
+        assert_eq!(compiled(&build), "compiler nya nya_tests");
+        let targets = targets.iter().collect();
+        let run = TestRun { step: "test", release: false, units: true, targets, listed: &[], skipped: &[] };
+        assert_eq!(compiled(&unlisted_arguments(&run)), "");
+        let listed = [&["test"], tests_packages(false), &["--test", "fast"]].concat();
+        assert_eq!(compiled(&listed), "");
+        assert_eq!(compiled(&build), "");
+    }
+
     #[test]
     fn nya_build_exports_the_executable_cargo_names() {
         let body = "echo '{\"reason\":\"compiler-artifact\",\"executable\":\"/elsewhere/debug/nya\"}'\n\
                     echo '{\"reason\":\"compiler-artifact\",\"executable\":null}'\n\
                     echo '{\"reason\":\"build-finished\",\"success\":true}'";
         let (_scratch, mut ci) = stand_in("ci-build", Mode::Fast, body, "");
-        ci.nya_build(false);
+        ci.nya_build(false, &plan(&[]));
         assert_eq!(ci.environment.get("NYA_BIN"), Some(&Some("/elsewhere/debug/nya".to_owned())));
         assert!(ci.printed.is_empty(), "{:?}", ci.printed);
         let (_scratch, mut ci) = stand_in("ci-build-none", Mode::Fast, "", "");
-        ci.nya_build(true);
+        ci.nya_build(true, &plan(&[]));
         assert_eq!(ci.printed, ["ci: FAIL build-release crates/nya cargo build names no nya executable"]);
     }
 
@@ -2057,7 +2130,9 @@ mod tests {
         type Step<'a> = (&'a str, &'a str, &'a dyn Fn(&mut Ci));
         let steps: [Step; 5] = [
             ("fmt", "workspace failed without naming a file", &|ci| ci.formatting_check()),
-            ("build-debug", "crates/nya cargo build --package nya --bin nya failed", &|ci| ci.nya_build(false)),
+            ("build-debug", "crates/nya cargo build --profile test --workspace --bin nya --test t failed", &|ci| {
+                ci.nya_build(false, &plan)
+            }),
             ("test", "workspace cargo test failed to build or run", &|ci| ci.tests_unlisted_run(&run(true))),
             ("clippy", "workspace failed without a finding", &|ci| ci.clippy_check()),
             ("test t", "", &|ci| assert!(ci.tests_judge(false, "t", &[&gate_test("a", "P0")], false, 1).len() == 1)),
