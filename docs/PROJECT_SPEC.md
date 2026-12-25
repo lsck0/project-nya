@@ -9876,8 +9876,10 @@ Requirement ids point to where the rule lives now.
   - The skills for working on this repository are global, `l-project-nya-<workflow>`, kept by the dotfiles, and
     `skills/` holds only the shipped `skills/nya`, R-324. Reverses a skill in `skills/<name>/` for each workflow.
     Rejected: a second copy here, since two places drift apart.
-  - `docs/TODO.md` alone says where the work stands, and keeps only what is open. Rejected: agent memory and files under
-    `.git/`, which no clone carries.
+  - `docs/TODO.md` alone says where the work stands, its state, its order and each open item, and keeps only what is
+    open. Rejected: agent memory and files under `.git/`, which no clone carries. Raw findings and reviews may lie under
+    `.git/findings-<date>/` all the same, each with one entry in `docs/TODO.md` for its place and its count, decided by
+    the agent, since the repository is public.
   - Rules of the designer that stood only in agent memory are written here in their words: inspectability as the point
     of the language, the program of one file as a measure of success, `defer` without a block for one statement,
     failures passed on with `!` and `?`, ports and compiler tested by each other, features before tests.

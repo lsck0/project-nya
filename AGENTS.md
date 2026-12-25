@@ -27,7 +27,9 @@ belongs to, or into this file, in the change that first follows it, in their own
 
 ## Where the work stands
 
-`docs/TODO.md`, and nowhere else: never in an agent's own memory, never only in a file under `.git/`. Its header, which
+`docs/TODO.md`, and nowhere else: the state of the work, its order and each open item stand there, never only in an
+agent's own memory or in a file under `.git/`. Raw findings and reviews may lie under `.git/findings-<date>/`, since
+this repository is public; `docs/TODO.md` then has one entry for each, with its place and its count. Its header, which
 `cargo xtask ci` reads, holds phase, week, start and timebox; at twice the timebox it needs `timebox_decision:
 YYYY-MM-DD`. Read it first, update it before you stop.
 
@@ -38,7 +40,8 @@ YYYY-MM-DD`. Read it first, update it before you stop.
 
 ## The work loop
 
-1. Take the next unticked item of the current phase, in the order Plan gives.
+1. Take the next unticked item of the current phase, in the order Plan gives. A crash of the compiler is fixed before
+   any other work.
 2. Read its requirements and exit criteria. A phase's first item is its gate tests, PROJECT_SPEC, Development: all of
    them, with the public API they call and nothing behind it, in their own commit, named by R-id
    (`r123_overload_exact_tier_wins`), listed in `tests/requirements.toml`, hashed in `benches/budgets.toml`, and checked
@@ -55,14 +58,16 @@ YYYY-MM-DD`. Read it first, update it before you stop.
 "If I state a goal, I state a goal. Everything else is a hard requirement." Code that breaks one does not land, and one
 that no test holds yet is reported to the designer at once.
 
-Implementation makes no decisions. Where a spec is silent, unclear or contradicted by a measurement:
+No decision is made in code alone: it stands in a spec first. Where a spec is silent, unclear or contradicted by a
+measurement:
 
 - A fix that follows from the specs' principles and drops or contradicts no requirement goes into the spec in the same
   change, with a dated Decisions entry, "decided by the agent, under the principles of ...".
-- What is open is yours to decide, never a reason to wait: "Move forward mostly independently [...] do best effort
+- What is open is yours to decide, never a reason to wait: "Move forward mostly independently [...] do best effort um,
   decisions for now. Unless I actually change that requirement or I actually give feedback myself."
-- A requirement the designer stated still stands. One that cannot be met goes under `## Questions` with the evidence and
-  a recommendation, and work goes on with everything that does not depend on it.
+- A requirement the designer stated still stands, and the budgets, the phase order and the public syntax the designer
+  set are such requirements. One that cannot be met goes under `## Questions` with the evidence and a recommendation,
+  and work goes on with everything that does not depend on it.
 
 ## Every stage, from the first commit
 
@@ -101,15 +106,16 @@ point of why we're doing this." No port, refactor or simplification drops intros
   test, no budget raised to pass. What a phase cannot do yet is unreachable or a reported error. A temporary the Plan
   orders is a row of PROJECT_SPEC's temporaries table, marked `// temporary(<name>): until P<n>`; `cargo xtask ci` fails
   any other marker, `TODO`, `FIXME`, `XXX` or `HACK`. The five honesty rules of Development hold for every change.
-- Readable Rust, the first rule weighing most:
+- Readable Rust code, the first rule weighing most:
   - The pipeline is visible. A stage's module header is a short numbered list from what goes in to what comes out,
     naming the function of each step; the entry function reads as those steps, and the functions stand in that order. A
-    step hidden as a side effect of another becomes a step of its own.
+    step hidden as a side effect of another becomes a step of its own. Headers are short plain sentences; a dense rule
+    stands at the function that keeps it.
   - Names say what happens to what, subject first, then the verb. Too vague are `enter`, `leave`, `pass`, `node`,
     `step`, `chain`, `form`, `mark`, `settle`, `rest`, `truth`, `dispatch`, `of`, `at`, `first`, and `Body` without
     saying whose.
   - Structs with named fields instead of tuples, no `.0` and `.1`, no `match` over a tuple of options or booleans. One
-    thing decided at a time, with early returns and `let else`, one step per line.
+    thing decided at a time, with early returns and `let else`. One step per line, and a lookup carries its own error.
   - A big `match` is fine where each arm is short and clear. No function is split for its count of lines alone.
 - nya code: `let a := Type.{ ... }`, never `let a: Type = .{ ... }`; `defer call();`, a block only for two statements or
   more; failures passed on with `!` and `?`, never by a block that only returns the failure.
