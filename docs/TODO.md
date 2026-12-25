@@ -716,8 +716,6 @@ Language server:
   `Loaded::refresh` asks the disk for each held file.
 - `nya watch` has to call `Database::precedence_hold` between a load and its check, as the server does.
 - R-066's code action that moves a capture block into a function, P5.
-- `tests/checklist.rs` lost `stored_types_are_checked_in_every_file_a_glob_matches` in the third stack: it passes on the
-  parent, and a change of sources may add no such test. It comes back in a change of tests alone, right after the stack.
 
 #### What the last reviews of the simulation and the memory system left
 
