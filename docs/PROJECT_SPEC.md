@@ -9835,6 +9835,14 @@ Requirement ids point to where the rule lives now.
   the simulation, the properties and the fuzz targets cannot, each named with its reason in COMPILER_SPEC, Dependencies.
   A test that serves no requirement gets a name that says what it proves. Rejected: a proof tier over whole crates.
 
+- 2026-12-25, speed before strict checking inside the compiler, decided by the designer, by voice: "Since it's a
+  compiler, it's not that security critical. I'm more concerned with the performance here." and an occasional bug is
+  fine "if we [...] gain like 25% performance because we're not following strict rules". Decided by the agent under it: a
+  runtime assertion, an overflow check or a verifier stays in release where it costs no budget row more than 1% of its
+  instructions, and otherwise runs in the debug, simulation and fuzz builds. Rejected: a rule that every function of a
+  hot loop asserts in release, and code shaped for a prover at the cost of speed. What the compiler generates for a
+  user's program keeps its checks, R-121.
+
 - 2026-12-25, the documents follow the skills, decided by the designer, by voice: "update all documentations, agent
   files, and whatnot. To make it follow the instructions in the skills more." and "focus on fixing all mismatches to the
   skills." File system structure, How a module moves, Decisions; LANGUAGE_SPEC, Principles, What success looks like,
