@@ -2294,6 +2294,22 @@ mod tests {
     }
 
     #[test]
+    fn a_scope_adds_its_own_growths_alone_and_a_memory_has_its_own_peak() {
+        let [first, second] = [memory_small(), memory_small()];
+        let rows_pushed = |rows: usize| {
+            scratch_with(|scratch| {
+                let mut column = scratch.column::<u64>(0);
+                column.extend_from_slice(&vec![1; rows]);
+            });
+        };
+        scratch_over(&first, || [5_000, 10].into_iter().for_each(rows_pushed));
+        assert_eq!(first.counts().scratch.growths, 2);
+        assert_eq!(first.counts().scratch.peak_bytes, 40_000);
+        scratch_over(&second, || rows_pushed(10));
+        assert_eq!(second.counts().scratch.peak_bytes, 80, "though the thread had more in use before");
+    }
+
+    #[test]
     fn a_refused_growth_is_counted_for_both_kinds_of_column() {
         const REFUSED: usize = 100;
         let (memory, asked) = memory_refusing(REFUSED);
@@ -2315,12 +2331,23 @@ mod tests {
 
     #[test]
     fn a_column_of_more_rows_than_u32_counts_is_refused_before_it_is_written() {
-        let rows_max = u32::MAX as usize;
-        for rows in [rows_max + 1, usize::MAX] {
-            assert!(catch_unwind(|| scratch_with(|scratch| scratch.column::<u8>(rows).len())).is_err());
+        let rows = u32::MAX as usize + 1;
+        // One that would give what a cut count asks for.
+        let memory = Memory::new(Box::new(Unlimited));
+        let refused = [
+            catch_unwind(|| scratch_with(|scratch| scratch.column::<u8>(rows).capacity())),
+            catch_unwind(|| scratch_with(|scratch| scratch.column::<u8>(usize::MAX).capacity())),
+            catch_unwind(AssertUnwindSafe(|| OwnedColumn::<u8>::new(&memory, rows).capacity())),
+            catch_unwind(|| {
+                let mut column = OwnedColumn::<u8>::default();
+                column.grow(rows);
+                column.capacity()
+            }),
+        ];
+        for refused in refused {
+            let payload = refused.expect_err("the rows are refused");
+            assert!(refusal_of(payload.as_ref()).is_none(), "whatever memory the machine has");
         }
-        assert!(catch_unwind(|| OwnedColumn::<u8>::default().resize(rows_max + 1, 0)).is_err());
-        assert!(catch_unwind(|| OwnedColumn::<u8>::new(&memory_small(), rows_max + 1).capacity()).is_err());
     }
 
     /// A row so large that a few of them have more bytes than a `usize` counts.
