@@ -39,6 +39,26 @@ fn a_long_row_of_clauses_is_accepted_wherever_it_is_met() {
     }
 }
 
+/// A clause that calls the function before it takes no stack either, generic or not, whichever end is written first.
+#[test]
+fn a_long_row_of_functions_whose_clauses_call_the_one_before_is_accepted() {
+    for (parameter, result) in [("u8", "u8"), ("$T", "T")] {
+        let first = format!("const w0 := fn(value: {parameter}) -> {result} {{ return value; }};\n");
+        let step = |index: usize| {
+            format!(
+                "const w{} := fn(value: {parameter}) -> {result} requires w{index}(1) > 0 {{ return value; }};\n",
+                index + 1
+            )
+        };
+        let steps: Vec<String> = (0..4_000).map(step).collect();
+        let reversed: String = steps.iter().rev().map(String::as_str).collect();
+        for declarations in [format!("{first}{}", steps.concat()), format!("{reversed}{first}")] {
+            let row = checked(&program(&declarations, "let last := w4000(1);"));
+            assert_eq!(row.messages, Vec::<String>::new(), "{parameter}");
+        }
+    }
+}
+
 /// Clauses that need one another in a ring have no answer: that is one error at the call, which names the depth where
 /// the types grow, R-311, and else that the entry needs itself, R-198.
 #[test]
