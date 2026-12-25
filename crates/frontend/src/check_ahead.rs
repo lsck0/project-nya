@@ -5,8 +5,8 @@
 //! 1. `files_ask` asks each file for its scope and lists the declarations to check.
 //! 2. `declarations_ask` asks each declaration for its signature, its clause and its body, and collects the instances
 //!    that the bodies call.
-//! 3. `instances_ask` asks each of those for its body, wave after wave, until a wave calls none that is new or so many
-//!    nest deep in their arguments that they may have no end.
+//! 3. `instances_ask` asks each of those for its body, wave after wave, until a wave calls none that is new or its
+//!    instances multiply, so that they may have no end.
 //! 4. `constants_ask` asks the constants met for their values, level after level, each constant after those it reads.
 //!    `given_up_ask` asks this thread alone for those given up, since one evaluation at most may be large at a time.
 //! 5. The walk: `Database::outlined_reads_find` reads the whole program on this thread, in the order of its files, and
@@ -31,7 +31,7 @@ use crate::constant_order::{ConstantLevels, constants_by_level};
 use crate::database::{
     self as queries, Database, Instance, SourceFile, instance_index, panic_is_echo, salsa_ask, supported,
 };
-use crate::instances::ARGUMENTS_GROWN_MAX;
+use crate::instances::arguments_index;
 use crate::interpret::{EvaluationGivenUp, LargePermit};
 use crate::summary::{DeclarationKind, FilePart, declarations_visit};
 
@@ -45,8 +45,12 @@ const RANGE_FILES: u32 = 1;
 /// The constants a worker claims at once: evaluating one takes from a microsecond to the whole of a build.
 const RANGE_CONSTANTS: u32 = 1;
 
-/// How deep types nest in the arguments of an instance that no program without end is suspected for.
-const NESTED_FEW: usize = 8;
+/// How many lists of arguments a wave may be over whatever the program is.
+const LISTS_FEW: usize = 16;
+
+/// How many more it may be over for each list of the first wave, which the bodies of the program write out: what a
+/// generic function calls is mostly over its own arguments, so that lists add up and do not multiply.
+const LISTS_PER_FIRST_MAX: usize = 4;
 
 /// The items each list of a worker has room for before it grows: most programs name fewer to one thread.
 const WORKER_LIST_ITEMS: usize = 1024;
@@ -169,12 +173,13 @@ impl<'run> AskedAhead<'run> {
         let declarations = self.files_ask();
         let declaration_count = declarations.len() as u64;
         let mut wave = self.declarations_ask(declarations);
+        // Where instances multiply, each wave holds twice those of the one before or more. The walk alone finds where
+        // they end, R-311.
+        let lists_max = LISTS_FEW + LISTS_PER_FIRST_MAX * lists_count(self.database, &wave);
         let mut depth = 1;
-        let mut nested_count = 0;
-        while !wave.is_empty() && depth <= INSTANCE_DEPTH_MAX && nested_count <= ARGUMENTS_GROWN_MAX {
+        while !wave.is_empty() && depth <= INSTANCE_DEPTH_MAX && lists_count(self.database, &wave) <= lists_max {
             wave = self.instances_ask(wave);
             depth += 1;
-            nested_count += wave.iter().filter(|&&instance| nests_past_few(self.database, instance)).count();
         }
         self.constants_ask();
         harness::log!(Level::Debug, "check_ahead", declaration_count, self.known.len() as u64);
@@ -296,10 +301,12 @@ impl<'run> AskedAhead<'run> {
     }
 }
 
-/// Whether an instance may be one of those that grow without end, R-311: each wave of them may hold twice those of the
-/// one before, and the walk alone finds where they end.
-fn nests_past_few(database: &Database, instance: Instance) -> bool {
-    instance.arguments(database).iter().any(|argument| argument.nests_past(database, NESTED_FEW))
+/// Over how many lists of arguments a wave's instances are.
+fn lists_count(database: &Database, wave: &[Instance]) -> usize {
+    let mut lists: Vec<u32> = wave.iter().map(|&instance| arguments_index(database, instance)).collect();
+    lists.sort_unstable();
+    lists.dedup();
+    lists.len()
 }
 
 fn constant_ask(database: &Database, constant: Instance) {

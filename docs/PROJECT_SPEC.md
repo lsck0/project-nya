@@ -10802,8 +10802,9 @@ Requirement ids point to where the rule lives now.
   came to first, and salsa kept what that one gave, so 11 of 304 random programs with circles that share a member said
   something else at 8 threads than at 1. Giving up the query alone left 3 of 844: the answers kept until then shorten
   the way to the circle, and one thread met another one. With a second database for the check on one thread, none of 840
-  differ at 1, 8 and 32 threads. Only a program in error pays for it. The waves of instances ahead end early where many
-  of them nest deep, since those of a program without an end doubled up to the depth of 64. Rejected: an order among the
+  differ at 1, 8 and 32 threads. Only a program in error pays for it. The waves of instances ahead end where one is over
+  more than 16 lists of arguments and four for each list of the first, since those of a program that multiplies them,
+  by types that nest, by longer lists or by eight arguments of few types, took 12 GB. Rejected: an order among the
   circles that share a member, which needs all of them found before one is reported; and the first database emptied of
   its answers, which salsa has no call for.
 - 2026-12-25, a constant needs no type that a call in its value is given a pointer to, decided by the agent under R-198,

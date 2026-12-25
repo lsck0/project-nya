@@ -161,6 +161,33 @@ fn a_circle_that_another_one_shares_is_reported_alike_on_every_count_of_threads(
     }
 }
 
+/// Each level calls the next in five ways, over arguments that neither nest nor become more: eight of five types, of
+/// which there are 390,625 lists.
+#[test]
+fn instances_that_multiply_over_few_types_are_refused_alike_on_every_count_of_threads() {
+    const LEVELS: usize = 16;
+    let calls = |level: usize| -> String {
+        let call = |given: &str| format!(" d{level}(p1, p2, p3, p4, p5, p6, p7, {given});");
+        ["true", "u8.(1)", "u16.(1)", "u32.(1)", "u64.(1)"].map(call).concat()
+    };
+    let parameters = [0, 1, 2, 3, 4, 5, 6, 7].map(|index| format!("p{index}: $T{index}")).join(", ");
+    let level = |index: usize| {
+        let calls = if index < LEVELS { calls(index + 1) } else { String::new() };
+        format!("const d{index} := fn({parameters}) {{{calls} }};\n")
+    };
+    let levels: String = (0..=LEVELS).map(level).collect();
+    let text = format!("scope main;\n\n{levels}const main := fn() {{ d0({}); }};\n", ["true"; 8].join(", "));
+    let main = program_write("threads_multiply", &[("main.nl".to_owned(), text)]);
+    let run =
+        |threads: &str| nya_run(&Platform::real(), &["check", &main, "-format", "short", "-compiler_threads", threads]);
+    let expected = run("1");
+    assert_eq!(expected.output.matches("error[").count(), 1, "{}{}", expected.output, expected.error);
+    assert_eq!(expected.output.matches("error[N0050]").count(), 1, "{}", expected.output);
+    for threads in THREADS {
+        assert_eq!(said(&run(threads)), said(&expected), "{threads} threads");
+    }
+}
+
 /// After a circle the program is checked in a second database, which has to hold all that the load gave the first: a
 /// directory's scope, an embedded file, an import that names nothing and the files of each round.
 #[test]

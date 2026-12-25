@@ -914,8 +914,9 @@ A check runs in these steps, and its output, diagnostics and their order are tho
 
 1. Ahead. One run over the declarations asks scope diagnostics, signature, clauses and body. Then the instances run in
    waves, each wave those the one before found, sorted; then the constants by level; then the rounds of the names used
-   of outlined files. The waves end at the depth of 64, or once 4,096 instances have arguments in which more than 8
-   types nest: each wave may hold twice those before it, and the walk alone tells whether they end.
+   of outlined files. The waves end at the depth of 64, or once one is over more than 16 lists of arguments and four
+   for each list of the first wave: where instances multiply, each wave holds twice those before it or more, and the
+   walk alone tells whether they end.
 2. The answers only fill salsa. Nothing is reported, and no form of a later phase is noted.
 3. The walk. Every worker's clone is dropped, and one thread calls `outlined_reads_find`, which asks the program and the
    names used of outlined files in their order and finds the answers ready. It runs before the first file is printed.
