@@ -444,6 +444,7 @@ pub struct ImportRefusal {
     pub import: u32,
     pub error: NativeError,
 }
+const _: () = assert!(size_of::<ImportRefusal>() == 32);
 
 /// What is wrong among the imports of a program that share a C function, R-057, both in the order of the imports.
 #[derive(Default)]

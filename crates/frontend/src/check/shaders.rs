@@ -988,6 +988,7 @@ impl ShaderPlaces {
             file: SourceFile,
             lines: Arc<LineIndex>,
         }
+        const _: () = assert!(size_of::<FileLines>() == 16);
         let mut files_read: Vec<FileLines> = Vec::new();
         let functions = input.functions.iter().map(|function| {
             let declaration = function.instance.declaration(db);

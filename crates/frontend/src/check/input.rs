@@ -993,6 +993,7 @@ pub struct SharedImport {
     /// Its parameters and result with the layouts they need, and no body.
     pub signature: FunctionInput,
 }
+const _: () = assert!(size_of::<SharedImport>() == 368);
 
 /// Those of `declarations` that import a C function to which another of them gives another nya type, R-057, the imports
 /// of one function side by side and in the order of `place_find`, where each stands in the program.

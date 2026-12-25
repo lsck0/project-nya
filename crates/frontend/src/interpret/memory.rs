@@ -1051,6 +1051,7 @@ mod tests {
                 step: u64,
             },
         }
+        const _: () = assert!(size_of::<Part>() == 24);
         const SIZE: usize = 40;
         let mut random = Random::from_seed(Seed(3));
         for _ in 0..300 {
