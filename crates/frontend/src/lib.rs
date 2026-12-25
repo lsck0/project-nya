@@ -2,6 +2,7 @@
 
 pub mod check;
 pub mod check_ahead;
+pub mod check_lowered;
 pub mod completion;
 pub mod constant;
 pub mod constant_order;

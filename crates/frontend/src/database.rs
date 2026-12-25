@@ -22,7 +22,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use harness::NotSupported;
 use harness::intern::{NameId, NameInterner, TypePool};
-use harness::jobs::{BatchItems, Claims, Executor, batch_run, batch_worker_count, item_count};
 use harness::log::Level;
 use harness::meter::{Owner, owner_enter};
 use salsa::{Durability, Setter as _};
@@ -41,7 +40,7 @@ use crate::expand::{
 };
 use crate::interpret::{self, Bytecode, ConstantRun, Evaluation, Functions, Limits};
 use crate::lang;
-use crate::layout::{self, FRAME_BYTES_MAX, TypeLayout};
+use crate::layout::{self, TypeLayout};
 use crate::loader::Layout;
 use crate::outline::{self, Outline, OutlineEntry};
 use crate::precedence::{self, FilePrecedence, FoldedChains, PrecedenceTable};
@@ -2010,70 +2009,6 @@ pub struct FormsMet {
     pub passed: Option<NotSupported>,
 }
 
-/// The instances a worker claims at once to lower.
-const LOWERED_RANGE_ITEMS: u32 = 16;
-
-/// What the lowering of one instance tells the rest of the run: the bytes of its stack slots where it lowers to a
-/// function, the phase of the form that stops its lowering, the phase its body waits for, `CheckedBody::waits_for`, and
-/// whether its body did not check and waits for none.
-#[derive(Clone, Copy)]
-struct InstanceLowered {
-    frame_bytes: Option<u64>,
-    stopped: Option<&'static str>,
-    waits_for: Option<&'static str>,
-    is_in_error: bool,
-}
-
-const _: () = assert!(size_of::<InstanceLowered>() == 56);
-
-impl InstanceLowered {
-    /// Ends the run with the phase that stopped the lowering, if one did.
-    fn stop_raise(&self) {
-        if let Some(phase) = self.stopped {
-            harness::not_supported(phase);
-        }
-    }
-}
-
-/// What `Database::functions_lower` found in a program that lowered whole. `waits_for` is the phase that the first body
-/// with a value of a later one waits for, in load order.
-pub struct FunctionsLowered {
-    pub count: u64,
-    pub waits_for: Option<&'static str>,
-    frames_too_large: Vec<FrameTooLarge>,
-}
-
-/// A function whose stack frame is past `FRAME_BYTES_MAX`, with the most bytes that an instance of it takes.
-struct FrameTooLarge {
-    function: Declaration,
-    bytes: u64,
-}
-
-const _: () = assert!(size_of::<FrameTooLarge>() == 16);
-
-impl FunctionsLowered {
-    fn new(database: &Database, instances: &[Instance], rows: &[InstanceLowered]) -> Self {
-        let mut frames_too_large: Vec<FrameTooLarge> = Vec::new();
-        for (instance, row) in instances.iter().zip(rows) {
-            let Some(bytes) = row.frame_bytes.filter(|&bytes| bytes > FRAME_BYTES_MAX) else { continue };
-            let function = instance.declaration(database);
-            match frames_too_large.iter_mut().find(|frame| frame.function == function) {
-                Some(known) => known.bytes = known.bytes.max(bytes),
-                None => frames_too_large.push(FrameTooLarge { function, bytes }),
-            }
-        }
-        Self {
-            count: rows.iter().filter(|row| row.frame_bytes.is_some()).count() as u64,
-            waits_for: rows.iter().find_map(|row| row.waits_for),
-            frames_too_large,
-        }
-    }
-
-    pub fn has_frames_too_large(&self) -> bool {
-        !self.frames_too_large.is_empty()
-    }
-}
-
 /// What runs the steps of a file's check, `Database::file_check_by`.
 pub type CheckRun<'run, Stop> =
     &'run mut dyn FnMut(u32, &mut dyn FnMut(&Database) -> StepFound) -> Result<Option<StepFound>, Stop>;
@@ -2310,7 +2245,7 @@ impl Database {
         answer_or_raise(self.instance_check_or_phase(instance))
     }
 
-    fn instance_check_or_phase(&self, instance: Instance) -> Kept<Arc<CheckedBody>> {
+    pub(crate) fn instance_check_or_phase(&self, instance: Instance) -> Kept<Arc<CheckedBody>> {
         self.asked(|database| salsa_ask(|| body_check_or_phase(database, instance)))
     }
 
@@ -2335,7 +2270,7 @@ impl Database {
     /// The bodies the program reads: those of the declarations of every file read whole, in load order, then of the
     /// instances reached. All that follows the check of the files, the lowering first, starts here, so a form of a later
     /// phase that the check met and no file named ends the run here with its phase.
-    fn instances_read(&self) -> Vec<Instance> {
+    pub(crate) fn instances_read(&self) -> Vec<Instance> {
         let whole = self.files().iter().filter(|&&file| !is_outlined(self, file));
         let declared = whole.flat_map(|&file| self.declarations(file));
         let mut instances: Vec<Instance> = declared.map(|declaration| Instance::of(self, declaration)).collect();
@@ -2357,7 +2292,7 @@ impl Database {
         }
     }
 
-    fn body_in_error_panic(&self, instance: Instance) -> ! {
+    pub(crate) fn body_in_error_panic(&self, instance: Instance) -> ! {
         let name = self.declaration_key(instance.declaration(self)).name;
         panic!("the body of `{name}` is in error and none is reported");
     }
@@ -2369,74 +2304,6 @@ impl Database {
             !body.is_clean() && body.waits_for.is_none()
         };
         self.instances_read().into_iter().filter(is_in_error).collect()
-    }
-
-    /// Lowers each function of a program that checked to nya IR and hashes it, on all threads, PROJECT_SPEC, Week 4: the
-    /// `function_code` of every declaration and every instance reached. The first of them in load order that a form of a
-    /// later phase stops ends the run with its phase; one that panics ends it as one thread does, which lowers them all
-    /// again up to there. A single thread lowers them through this handle: one of its own would grow its list of the
-    /// questions a query asks anew, by the most that one function asks.
-    pub fn functions_lower(&mut self, executor: &dyn Executor) -> FunctionsLowered {
-        let _owner = owner_enter(Owner::Lower);
-        let _span = harness::probe!("functions_lower");
-        let instances: Arc<[Instance]> = self.instances_read().into();
-        let rows = if executor.varies_order() {
-            self.instances_lower_ahead(executor, &instances)
-        } else {
-            self.instances_lower(&instances)
-        };
-        let first_in_error = rows.iter().position(|row| row.is_in_error).filter(|_| cfg!(debug_assertions));
-        if let Some(index) = first_in_error {
-            self.body_in_error_panic(instances[index]);
-        }
-        rows.iter().for_each(InstanceLowered::stop_raise);
-        let lowered = FunctionsLowered::new(self, &instances, &rows);
-        harness::counter!("check.functions_lowered", lowered.count);
-        lowered
-    }
-
-    /// Lowers `instances` on all threads, each by its place in them.
-    fn instances_lower_ahead(&mut self, executor: &dyn Executor, instances: &Arc<[Instance]>) -> Vec<InstanceLowered> {
-        let count = item_count(instances);
-        let states = vec![self.clone(); batch_worker_count(executor, count, LOWERED_RANGE_ITEMS)];
-        let items = BatchItems { states, count, grain: LOWERED_RANGE_ITEMS };
-        let work = {
-            let instances = instances.clone();
-            move |database: Self, claims: &mut Claims<'_, InstanceLowered>| {
-                while let Some(range) = claims.next_range() {
-                    for index in range {
-                        claims.item(index, || database.instance_lower(instances[index as usize]));
-                    }
-                }
-            }
-        };
-        let mapped = batch_run(executor, items, work);
-        if mapped.panics().is_empty() {
-            return mapped.outputs_or_resume().collect();
-        }
-        self.revision_begin();
-        self.instances_lower(instances)
-    }
-
-    /// Lowers `instances` in their order, up to the first that a form of a later phase stops or that panics.
-    fn instances_lower(&self, instances: &[Instance]) -> Vec<InstanceLowered> {
-        if cfg!(debug_assertions) {
-            self.bodies_clean_assert();
-        }
-        let lowered = instances.iter().map(|&instance| self.instance_lower(instance));
-        lowered.inspect(InstanceLowered::stop_raise).collect()
-    }
-
-    fn instance_lower(&self, instance: Instance) -> InstanceLowered {
-        let code = supported(|| self.asked(|database| function_code(database, instance)));
-        let body = self.instance_check_or_phase(instance).ok();
-        let waits_for = body.as_ref().and_then(|body| body.waits_for);
-        InstanceLowered {
-            frame_bytes: code.unwrap_or_default().map(|code| code.frame_bytes),
-            stopped: code.err().map(|NotSupported(phase)| phase),
-            waits_for,
-            is_in_error: waits_for.is_none() && body.is_some_and(|body| !body.is_clean()),
-        }
     }
 
     /// The phase the first body holding a value this one cannot check waits for, in load order; the driver refuses the
@@ -3003,24 +2870,13 @@ impl Database {
     }
 
     /// Diagnostics positioned in a declaration's copy, moved into its file.
-    fn diagnostics_move<'moved>(
+    pub(crate) fn diagnostics_move<'moved>(
         &self,
         declaration: Declaration,
         diagnostics: impl Iterator<Item = &'moved Diagnostic>,
     ) -> Vec<Diagnostic> {
         let Some(start) = self.declaration_start(declaration) else { return Vec::new() };
         diagnostics.map(|found| self.diagnostic_moved(found, start)).collect()
-    }
-
-    /// The errors of a file's lowered functions, a generic one's in its instances: each whose stack slots pass
-    /// `layout::FRAME_BYTES_MAX`, R-330.
-    pub fn file_code_diagnostics(&self, file: SourceFile, lowered: &FunctionsLowered) -> Vec<Diagnostic> {
-        let mut diagnostics = Vec::new();
-        for frame in lowered.frames_too_large.iter().filter(|frame| frame.function.file(self) == file) {
-            let error = check::frame_diagnostic(self, frame.function, frame.bytes);
-            diagnostics.extend(self.diagnostics_move(frame.function, error.iter()));
-        }
-        diagnostics
     }
 
     /// The declarations of a file that `wanted` takes, of an outlined file the functions the program reaches.
@@ -3502,7 +3358,7 @@ impl Database {
 
     /// A query's answer, counting a cache hit when no query executed on this thread to give it, so one that another
     /// thread executed while this one waited is a hit too.
-    fn asked<Answer>(&self, query: impl FnOnce(&Self) -> Answer) -> Answer {
+    pub(crate) fn asked<Answer>(&self, query: impl FnOnce(&Self) -> Answer) -> Answer {
         let executed_before = QUERIES_EXECUTED.with(Cell::get);
         let answer = query(self);
         if QUERIES_EXECUTED.with(Cell::get) == executed_before {

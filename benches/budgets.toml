@@ -136,7 +136,7 @@ counters = ["ir.functions", "ir.instructions"]
 dump = "codegen"
 
 [stage.check_ahead]
-sources = ["crates/frontend/src/check_ahead.rs"]
+sources = ["crates/frontend/src/check_ahead.rs", "crates/frontend/src/check_lowered.rs"]
 bench = "compile_frontend::check_ahead"
 gate = "compile_frontend::check_ahead"
 instructions = 185882849
@@ -305,8 +305,9 @@ paths = ["crates/frontend/src/loader.rs", "crates/frontend/src/project.rs", "cra
          "crates/frontend/src/laws.rs"]
 [component.type_checker]        # Line budgets: type checker
 lines = 24000
-paths = ["crates/frontend/src/check.rs", "crates/frontend/src/lang.rs", "crates/frontend/src/layout.rs",
-         "crates/frontend/src/exact.rs", "crates/frontend/src/check/**"]
+paths = ["crates/frontend/src/check.rs", "crates/frontend/src/check_ahead.rs", "crates/frontend/src/check_lowered.rs",
+         "crates/frontend/src/lang.rs", "crates/frontend/src/layout.rs", "crates/frontend/src/exact.rs",
+         "crates/frontend/src/check/**"]
 [component.overload_resolution] # Line budgets: overload resolution
 lines = 3500
 paths = ["crates/frontend/src/resolve.rs"]

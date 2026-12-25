@@ -2,6 +2,7 @@ mod build_loop;
 mod cache;
 mod check;
 mod check_ahead;
+mod check_lowered;
 mod checkout;
 mod completion;
 mod constant;
