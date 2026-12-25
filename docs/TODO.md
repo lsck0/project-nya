@@ -295,11 +295,6 @@ Open points that later work must settle:
 - The peak of IR memory in a build has no budget: all functions' IR lives at once, 131 MB of instructions at a million
   lines, the other columns not measured. The measurement after wave 5 sets the row.
 
-Left for the rebase after `wip/resolver` and `wip/build-words` have landed:
-
-- Overload resolution, COMPILER_SPEC: the `Arc<[DeclarationId]>` of `overload_set` and the per-body `FxHashMap` over
-  argument keys contradict R-378. `wip/resolver` rewrites both sentences and keeps the map.
-
 The ceilings of R-014 are judged for each program by wall time on the reference machine; instruction counts only help to
 find the cause.
 
@@ -592,12 +587,13 @@ Types, calls and generics:
 - `values[index] += 1` over a type that attaches `(_[_] = _)` is P2, R-116, R-326. The way agreed: the receiver's
   address and the index go into locals, both calls read them, and a conversion stands after the read. The rows this adds
   count in `rows_extra`.
-- Shifts, R-116, P5: `1 << n` takes no type from a call's parameter, a conversion or a range's other end;
-  `math.shl_exact` and `math.shift_right_arithmetic` do not check yet; a count that shifts bits out reports P3.
+- Shifts, R-116, P5: `1 << n` takes no type from a conversion, `u64.(1 << n)` is `N0042`; a call's parameter and a
+  range's other end give one. `math.shl_exact` and `math.shift_right_arithmetic` do not check yet; a count that shifts
+  bits out reports P3.
 - `Result`, `!` and `?`, R-035, R-036, P5: `Result.(_!)` takes no `meta.caller()` and calls no `propagated`; `or` and
-  `or_error`, R-034; an error union inferred as `Result(T, _)`, R-253; a call of an overloaded function whose argument
-  would wrap, P2; conversions through the parts of an array or struct, R-279; a bare `.none` arm, R-120; a `main` that
-  returns a `Result`; the stopping path out of line; an `induced` without `requires`, R-237.
+  `or_error`, R-034; an error union inferred as `Result(T, _)`, R-253; conversions through the parts of an array or
+  struct, R-279; a bare `.none` arm, R-120; a `main` that returns a `Result`; the stopping path out of line; an
+  `induced` without `requires`, R-237.
 - Unions, R-118: `Shape.circle(...)` through its type reports P3 in a body; `const DOT := Shape.point;` and
   `Option(u32).none` are errors of a valid program. `r118_union_values_are_variants_and_payload_variants_are_functions`.
 - Patterns, P6: struct, range and string patterns, and nested patterns in the interpreter. Enums: a value that needs the
@@ -1007,39 +1003,40 @@ Written ahead of the compiler and not covered by a clean whole check yet, held b
 `every_file_of_std_checks_clean_whole_or_is_named_in_the_to_do_list`, which fails on a file with a mistake that is not
 named here and on one named here that checks clean:
 `accounts/account.nl`, `accounts/base.nl`, `accounts/factor.nl`, `accounts/identity.nl`, `accounts/internal/cbor.nl`,
-`accounts/internal/logins.nl`, `accounts/internal/sessions.nl`, `accounts/keys.nl`, `accounts/model.nl`,
-`accounts/one_time.nl`, `accounts/passkey.nl`, `accounts/password.nl`, `accounts/risk.nl`, `accounts/second_factor.nl`,
-`accounts/throttle.nl`, `accounts/token.nl`, `allocation.nl`, `arena.nl`, `bench.nl`, `bits.nl`, `build/index.nl`,
-`check.nl`, `cli.nl`, `color.nl`, `console/builtin.nl`, `console/call.nl`, `console/command.nl`, `console/complete.nl`,
-`console/follow.nl`, `console/line.nl`, `console/prompt.nl`, `console/shell.nl`, `console/variable.nl`, `container.nl`,
-`context.nl`, `control/index.nl`, `convert.nl`, `cpu.nl`, `crash.nl`, `crypto/aead.nl`, `crypto/big_numbers.nl`,
-`crypto/counter.nl`, `crypto/ecdsa.nl`, `crypto/encoding.nl`, `crypto/exchange.nl`, `crypto/hash.nl`,
-`crypto/minisign.nl`, `crypto/secret.nl`, `db/backup.nl`, `db/blob.nl`, `db/connection.nl`, `db/database.nl`,
-`db/failure.nl`, `db/migrate.nl`, `db/notice.nl`, `db/record.nl`, `db/storage.nl`, `db/writer.nl`, `environment.nl`,
-`error.nl`, `file.nl`, `flags.nl`, `geometry/height.nl`, `geometry/spatial/search.nl`, `geometry/tile.nl`, `gpu.nl`,
-`handle.nl`, `hash.nl`, `heap.nl`, `hot.nl`, `html.nl`, `http/auth/answers.nl`, `http/auth/attestation.nl`,
-`http/auth/files.nl`, `http/auth/mail.nl`, `http/auth/mail_routes.nl`, `http/auth/provider_routes.nl`,
-`http/auth/routes.nl`, `http/auth/session_sockets.nl`, `http/auth/signed_in.nl`, `http/client.nl`, `http/cookie.nl`,
-`http/cross_origin.nl`, `http/exchange.nl`, `http/guard.nl`, `http/headers.nl`, `http/idempotency.nl`,
-`http/message.nl`, `http/multipart.nl`, `http/network.nl`, `http/openapi.nl`, `http/permissions.nl`, `http/plain.nl`,
-`http/request.nl`, `http/response.nl`, `http/route.nl`, `http/router.nl`, `http/schema.nl`, `http/server.nl`,
-`http/share.nl`, `http/sockets.nl`, `http/static.nl`, `http/table.nl`, `http/transport.nl`, `http/webhook.nl`,
-`http/websocket.nl`, `http/wire.nl`, `iter.nl`, `job/current.nl`, `job/index.nl`, `keyed.nl`, `list.nl`, `live.nl`,
-`log.nl`, `map.nl`, `math/elementary.nl`, `math/index.nl`, `math/noise.nl`, `math/numerics.nl`, `math/shader.nl`,
-`math/transform.nl`, `memory.nl`, `net/conditions.nl`, `net/identity.nl`, `net/index.nl`, `net/loopback.nl`,
-`net/session.nl`, `net/transport.nl`, `orm/checker.nl`, `orm/index.nl`, `orm/migration.nl`, `orm/model.nl`,
-`orm/parser.nl`, `os/linux/crash.nl`, `os/linux/file.nl`, `os/linux/gpu.nl`, `os/linux/host.nl`, `os/linux/keyring.nl`,
-`os/linux/local_socket.nl`, `os/linux/page.nl`, `os/linux/process.nl`, `os/linux/signal.nl`, `os/linux/start.nl`,
-`os/linux/terminal.nl`, `os/linux/thread.nl`, `os/linux/time.nl`, `os/page.nl`, `os/raw.nl`, `os/socket.nl`,
-`os/socket_linux.nl`, `os/socket_ring.nl`, `os/socket_windows.nl`, `os/windows/code.nl`, `os/windows/crash.nl`,
-`os/windows/file.nl`, `os/windows/host.nl`, `os/windows/keyring.nl`, `os/windows/page.nl`, `os/windows/pipe.nl`,
-`os/windows/process.nl`, `os/windows/random.nl`, `os/windows/security.nl`, `os/windows/signal.nl`,
-`os/windows/start.nl`, `os/windows/terminal.nl`, `os/windows/thread.nl`, `os/windows/time.nl`, `path.nl`,
-`permission/index.nl`, `permission/store.nl`, `platform/index.nl`, `platform/interprocess.nl`, `platform/signal.nl`,
-`process.nl`, `profile.nl`, `qr.nl`, `random/index.nl`, `rect.nl`, `serde/exact.nl`, `serde/input.nl`,
-`serde/inspect.nl`, `serde/json.nl`, `serde/json_schema.nl`, `serde/mend.nl`, `serde/nc_evaluator.nl`,
-`serde/nc_value.nl`, `serde/ns_binary.nl`, `serde/ns_schema.nl`, `serde/ns_text.nl`, `serde/plain.nl`, `serde/type.nl`,
-`serde/walk.nl`, `set.nl`, `sim/conformance.nl`, `sim/digest.nl`, `sim/disk.nl`, `sim/host.nl`, `sim/model.nl`,
+`accounts/internal/logins.nl`, `accounts/internal/moment.nl`, `accounts/internal/sessions.nl`, `accounts/keys.nl`,
+`accounts/model.nl`, `accounts/one_time.nl`, `accounts/passkey.nl`, `accounts/password.nl`, `accounts/risk.nl`,
+`accounts/second_factor.nl`, `accounts/throttle.nl`, `accounts/token.nl`, `allocation.nl`, `arena.nl`, `bench.nl`,
+`bits.nl`, `build/index.nl`, `check.nl`, `cli.nl`, `color.nl`, `console/builtin.nl`, `console/call.nl`,
+`console/command.nl`, `console/complete.nl`, `console/follow.nl`, `console/line.nl`, `console/prompt.nl`,
+`console/shell.nl`, `console/variable.nl`, `container.nl`, `context.nl`, `control/index.nl`, `convert.nl`, `cpu.nl`,
+`crash.nl`, `crypto/aead.nl`, `crypto/big_numbers.nl`, `crypto/counter.nl`, `crypto/ecdsa.nl`, `crypto/encoding.nl`,
+`crypto/exchange.nl`, `crypto/hash.nl`, `crypto/minisign.nl`, `crypto/secret.nl`, `crypto/totp.nl`, `db/backup.nl`,
+`db/blob.nl`, `db/connection.nl`, `db/database.nl`, `db/failure.nl`, `db/migrate.nl`, `db/notice.nl`, `db/record.nl`,
+`db/storage.nl`, `db/writer.nl`, `environment.nl`, `error.nl`, `file.nl`, `flags.nl`, `geometry/height.nl`,
+`geometry/spatial/search.nl`, `geometry/tile.nl`, `gpu.nl`, `handle.nl`, `hash.nl`, `heap.nl`, `hot.nl`, `html.nl`,
+`http/auth/answers.nl`, `http/auth/attestation.nl`, `http/auth/files.nl`, `http/auth/mail.nl`,
+`http/auth/mail_routes.nl`, `http/auth/provider_routes.nl`, `http/auth/routes.nl`, `http/auth/session_sockets.nl`,
+`http/auth/signed_in.nl`, `http/client.nl`, `http/cookie.nl`, `http/cross_origin.nl`, `http/exchange.nl`,
+`http/guard.nl`, `http/headers.nl`, `http/idempotency.nl`, `http/message.nl`, `http/multipart.nl`, `http/network.nl`,
+`http/openapi.nl`, `http/permissions.nl`, `http/plain.nl`, `http/request.nl`, `http/response.nl`, `http/route.nl`,
+`http/router.nl`, `http/schema.nl`, `http/server.nl`, `http/share.nl`, `http/sockets.nl`, `http/static.nl`,
+`http/table.nl`, `http/transport.nl`, `http/webhook.nl`, `http/websocket.nl`, `http/wire.nl`, `iter.nl`,
+`job/current.nl`, `job/index.nl`, `keyed.nl`, `list.nl`, `live.nl`, `log.nl`, `map.nl`, `math/elementary.nl`,
+`math/index.nl`, `math/noise.nl`, `math/numerics.nl`, `math/shader.nl`, `math/transform.nl`, `memory.nl`,
+`net/conditions.nl`, `net/identity.nl`, `net/index.nl`, `net/loopback.nl`, `net/session.nl`, `net/transport.nl`,
+`orm/checker.nl`, `orm/index.nl`, `orm/migration.nl`, `orm/model.nl`, `orm/parser.nl`, `os/linux/crash.nl`,
+`os/linux/file.nl`, `os/linux/gpu.nl`, `os/linux/host.nl`, `os/linux/keyring.nl`, `os/linux/local_socket.nl`,
+`os/linux/page.nl`, `os/linux/process.nl`, `os/linux/signal.nl`, `os/linux/start.nl`, `os/linux/terminal.nl`,
+`os/linux/thread.nl`, `os/linux/time.nl`, `os/page.nl`, `os/raw.nl`, `os/socket.nl`, `os/socket_linux.nl`,
+`os/socket_ring.nl`, `os/socket_windows.nl`, `os/windows/code.nl`, `os/windows/crash.nl`, `os/windows/file.nl`,
+`os/windows/host.nl`, `os/windows/keyring.nl`, `os/windows/page.nl`, `os/windows/pipe.nl`, `os/windows/process.nl`,
+`os/windows/random.nl`, `os/windows/security.nl`, `os/windows/signal.nl`, `os/windows/start.nl`,
+`os/windows/terminal.nl`, `os/windows/thread.nl`, `os/windows/time.nl`, `path.nl`, `permission/index.nl`,
+`permission/store.nl`, `platform/index.nl`, `platform/interprocess.nl`, `platform/signal.nl`, `process.nl`,
+`profile.nl`, `qr.nl`, `random/index.nl`, `rect.nl`, `serde/exact.nl`, `serde/input.nl`, `serde/inspect.nl`,
+`serde/json.nl`, `serde/json_schema.nl`, `serde/mend.nl`, `serde/nc_evaluator.nl`, `serde/nc_value.nl`,
+`serde/ns_binary.nl`, `serde/ns_schema.nl`, `serde/ns_text.nl`, `serde/plain.nl`, `serde/type.nl`, `serde/walk.nl`,
+`set.nl`, `sim/conformance.nl`, `sim/digest.nl`, `sim/disk.nl`, `sim/fault.nl`, `sim/host.nl`, `sim/model.nl`,
 `sim/platform.nl`, `sim/record.nl`, `sim/schedule.nl`, `sim/timeline.nl`, `sim/wire.nl`, `sim/world.nl`, `slice.nl`,
 `sql/index.nl`, `sql/syntax.nl`, `start.nl`, `terminal.nl`, `test/index.nl`, `test/invariant.nl`, `test/property.nl`,
 `test/report.nl`, `test/run.nl`, `test/source.nl`, `test/tags.nl`, `text/bidi.nl`, `text/casing.nl`, `text/hole.nl`,
@@ -1085,7 +1082,22 @@ Open, whether the file, `std` or the compiler is to change:
 
 ## Questions
 
-None is open.
+- The resolver, R-282, over three budgets that it would raise, which the designer lifts: `component.type_checker` is
+  25,343 lines of 24,448 (the new checks of `check/**` that are not `uses.rs` or `operator_uses.rs`),
+  `component.generator` 12,204 of 12,000 (the oracle of `crates/fuzz/src/overloads.rs`) and `component.queries` 3,640
+  of 3,637. `stage.check_ahead` reads 228.1M instructions against a budget of 185.9M, master 191.2M, +19%: the calls
+  of `check_ahead` over `std/` ask one `operator_use` for each operator, whose allocation and `waiting_check`
+  arguments the checker did not have. The allocator rows of `check::allocations` stand at an operator 14 over 10, a
+  shift 36 over 33, a call by name 15 over 13, a call of an overload 33 over 18, a method call 31 over 21; the one
+  that grew with the square of the overloads is fixed. Recommendation: raise the three line budgets by their measured
+  excess with a dated decision, and make `GivenTypes` and `arguments_given` inline arrays before the allocator rows are
+  held again. The scaling rows of `benches/budgets.toml` rise as well, the calls of the whole gate: `check.functions`
+  515,590 to 646,590, `check.instances` 1,125,250 to 1,202,250, `check.signature_constants` 465,230 to 537,230,
+  `check.shaders` 288,000 to 341,000, `check.captures` 158,230 to 193,230, `check.files` 160,290 to 181,330,
+  `check.nested_counts` 271,240 to 294,240, `check.held_generics` 34,050 to 39,050 and `check.held_types` 42,330 to
+  46,330, `names.references` and `names.renames` 45,000 to 51,000, and four rows by under 3,000. The allocations of
+  `uses.rs`, `operator_uses.rs` and `calls.rs` are per use: `Use`'s `String` and vectors, `Fit`'s, `GivenTypes`, the
+  `Binding.bound` clones and `operators_attached`' keys.
 
 ## Last stop
 

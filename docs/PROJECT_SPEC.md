@@ -412,6 +412,9 @@ tests/
   frontend/check/allocations.rs  the allocator calls one more of an item adds to a check, R-378
   frontend/check/constants.rs  constants whose value a body gives, R-070
   frontend/check/indexing.rs  arrays, slices and ranges, and the errors of each
+  frontend/check/attachments.rs  the functions attached to a type: where they are found and refused, R-222
+  frontend/check/operator_uses.rs  postfix, index and shift operands that wait, a third scope's attachment, R-116, R-192
+  frontend/resolve.rs       what a call and an operator choose, seen through the checker's public API, R-186, R-282
   frontend/interpret/constants.rs  what those constants evaluate to, and what an edit evaluates again, R-381
   frontend/interpret/values.rs  vectors, matrices and `defer` from source, read as bytes, R-045, R-056
   fuzz/shifts.rs            the shifts in the interpreter over the edge-value corpus, R-116
@@ -11076,3 +11079,14 @@ Requirement ids point to where the rule lives now.
   refuses, LLVM stops at `mimalloc` as Decisions says and this change is reverted. Since the same day: the arena is
   linked into `nya` alone, because its `malloc` in a binary that does not use it cost the `driver` and `language_server`
   benches 21% and 11% of their instructions, budgets that stay as they were.
+- 2026-12-25, how the resolver finishes what its second review found, decided by the agent under the principles of
+  R-282, R-192, R-278 and R-116. An operand that has no type yet, of a postfix operator or an index, waits for its
+  choice as any other operand does; the operand of a method that an index is takes the writing overload where the method
+  writes, and the reading one of a pair where nothing does. A shift count that waits is refused for the types that are
+  no count, never whole. An operator a program declares over a vector, where the language has none for those lanes, is
+  found; a distinct number type keeps the operators of its base unless a program declares its own, R-033. Where one
+  overload takes the arguments and fails its clause and the others take them no way, the use says the clause, R-186.
+  `candidates_of` compares signatures where they stand: copying them out for each pair made the calls of the allocator
+  grow with the square of the overloads, 8,024 for one more overload of a name called 100 times, against the row's 484.
+  Rejected: a count of the allocator calls raised to what the first version made.
+
