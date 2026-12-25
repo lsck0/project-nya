@@ -728,6 +728,10 @@ fn declaration_uses(db: Db<'_>, declaration: Declaration) -> Vec<Use> {
                         literal_signatures_add(&view, value, &mut written_types);
                     }
                     value_paths = signature_paths(&view, value, has_type);
+                    if !has_type {
+                        let pointed_to = types_pointed_to(db, scope, &view, value);
+                        value_paths.retain(|written| !pointed_to.contains(written));
+                    }
                 }
                 None => {}
             }
@@ -774,6 +778,76 @@ fn declaration_uses(db: Db<'_>, declaration: Declaration) -> Vec<Use> {
         }
     }
     uses
+}
+
+/// The paths of a value that name a type in a type given to a function that holds no value of it, as `S` in
+/// `meta.size_of(*S)`: a pointer's layout needs no pointee layout, R-198, and what else asks for one does so as the
+/// value is checked. A value that is a type itself, `*S`, needs all it names.
+fn types_pointed_to(db: Db<'_>, scope: Scope, view: &View<'_>, value: NodeIndex) -> Vec<NodeIndex> {
+    let mut pointed_to = Vec::new();
+    for call in calls_within(view, value) {
+        let callee = view.slot(call, 0).and_then(|callee| path_names(view, callee));
+        let callee = callee.and_then(|path| written_walk(db, scope, &path).found.declaration());
+        if callee.and_then(|callee| declaration_kind(db, callee)) != Some(DeclarationKind::Function) {
+            continue;
+        }
+        let mut held = view.slot(call, 1).map(|list| view.children(list)).unwrap_or_default();
+        let mut not_held = Vec::new();
+        while let Some(written) = held.pop() {
+            let parts = types_held(db, scope, view, written);
+            not_held.extend(parts_not_held(view, written, parts.as_deref().unwrap_or_default()));
+            held.extend(parts.into_iter().flatten());
+        }
+        while let Some(written) = not_held.pop() {
+            match type_is_named(db, scope, view, written) {
+                true => pointed_to.push(written),
+                false => not_held.extend(view.children(written)),
+            }
+        }
+    }
+    pointed_to
+}
+
+/// The calls in a value, itself among them, none within the body of a function that it writes.
+fn calls_within(view: &View<'_>, value: NodeIndex) -> Vec<NodeIndex> {
+    let (mut calls, mut open) = (Vec::new(), vec![value]);
+    while let Some(node) = open.pop() {
+        match view.kind(node) {
+            NodeKind::Function => continue,
+            NodeKind::Call => calls.push(node),
+            _ => {}
+        }
+        open.extend(view.tree.children(node));
+    }
+    calls
+}
+
+/// The types that a written type names without a value of them, where `held` are those it holds: what `*` stands
+/// before, the elements of a type without a size and the other arguments of an instance.
+fn parts_not_held(view: &View<'_>, written: NodeIndex, held: &[NodeIndex]) -> Vec<NodeIndex> {
+    let parts = match view.kind(written) {
+        NodeKind::Index => view.slot(written, 0).into_iter().collect(),
+        NodeKind::Call => view.slot(written, 1).map(|list| view.children(list)).unwrap_or_default(),
+        NodeKind::Chain => {
+            let children = view.children(written);
+            let Some((&pointee, operators)) = children.split_last() else { return Vec::new() };
+            let is_of_types =
+                |&operator: &NodeIndex| view.token_text(operator).bytes().all(|symbol| b"?*".contains(&symbol));
+            if operators.iter().all(is_of_types) { vec![pointee] } else { Vec::new() }
+        }
+        _ => Vec::new(),
+    };
+    parts.into_iter().filter(|part| !held.contains(part)).collect()
+}
+
+/// Whether a path names a declared type, by an alias of it too.
+fn type_is_named(db: Db<'_>, scope: Scope, view: &View<'_>, written: NodeIndex) -> bool {
+    let Some(path) = path_names(view, written) else { return false };
+    if scope.is_parameter_name(db, view, path[0].text) {
+        return false;
+    }
+    let named = written_walk(db, scope, &path).found.declaration();
+    named.is_some_and(|named| declaration_kind(db, named) == Some(DeclarationKind::Type))
 }
 
 /// The types that a constant's declared type holds by value, itself among them.

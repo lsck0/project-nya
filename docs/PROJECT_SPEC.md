@@ -10803,3 +10803,9 @@ Requirement ids point to where the rule lives now.
   of them nest deep, since those of a program without an end doubled up to the depth of 64. Rejected: an order among the
   circles that share a member, which needs all of them found before one is reported; and the first database emptied of
   its answers, which salsa has no call for.
+- 2026-12-25, a constant needs no type that a call in its value is given a pointer to, decided by the agent under R-198,
+  by which a pointer's layout needs no pointee layout. `const d := meta.size_of(*S);` was refused where `S` has a count
+  of `d`, and accepted with its type written, since a constant without one needed every path in its value. Now the type
+  arguments of a function are read as a type's fields are: what stands behind `*`, in a type without a size or in an
+  argument that a generic type holds no value of is no need. Rejected: to need no type at all, since a row of 2,000
+  constants that each take the size of a type of the one before then nests until the stack ends, where it is `N0043`.

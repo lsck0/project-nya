@@ -302,6 +302,54 @@ fn a_generic_type_over_a_long_row_of_counts_is_accepted_in_either_order() {
     assert_eq!(errors(&reversed(&source)), []);
 }
 
+/// A pointer's layout needs no pointee layout, R-198, so a type's count may be the size of a pointer to it, whether the
+/// constant writes its type or not. The type itself in that place is a circle.
+#[test]
+fn a_count_from_the_size_of_a_pointer_to_its_own_type_is_no_circle() {
+    let types = [
+        ("const S := struct { v: u8[d]; };", "S"),
+        ("const S := struct { v: ?*u8[d]; };", "S"),
+        ("const S := enum u8 { a = d; };", "S"),
+        ("const S := union { a: u8[d]; b: u8; };", "S"),
+        ("const G := struct(T: type) { v: u8[d]; t: T; };", "G(u8)"),
+        ("const S := struct { v: u8[d]; };\nconst Other := S;", "Other"),
+    ];
+    let accepted =
+        ["size_of(*{})", "align_of(*{})", "size_of(?*{})", "size_of((*{}, u8))", "size_of(*{}[4])", "size_of(Box({}))"];
+    let refused = ["size_of({})", "align_of({})", "size_of(?{})", "size_of(({}, u8))", "size_of({}[4])"];
+    for (declared, named) in types {
+        for constant in ["const d := {};", "const d: u64 = {};", "const e := {};\nconst d := e;"] {
+            let codes_of = |call: &str| -> [Vec<String>; 2] {
+                let constant = constant.replace("{}", &format!("meta.{}", call.replace("{}", named)));
+                let source = format!(
+                    "scope main;\n\nconst meta := scope \"std/meta\";\n{declared}\n{constant}\n\
+                     const Box := struct(T: type) {{ v: ?*T; }};\n"
+                );
+                [errors(&source), errors(&reversed(&source))]
+                    .map(|found| found.into_iter().map(|(code, _)| code).collect())
+            };
+            let (none, one): (Vec<String>, Vec<String>) = (Vec::new(), vec!["N0041".to_owned()]);
+            for call in accepted {
+                assert_eq!(codes_of(call), [none.clone(), none.clone()], "{declared} {constant} {call}");
+            }
+            for call in refused {
+                assert_eq!(codes_of(call), [one.clone(), one.clone()], "{declared} {constant} {call}");
+            }
+        }
+    }
+    let size = "scope main;\n\nconst meta := scope \"std/meta\";\nconst S := struct { v: u8[d]; };\n\
+        const d := meta.size_of(*S);\nconst main := fn() {\n    let sized: u8[8] = u8[d].{};\n};\n";
+    assert_eq!(errors(size), []);
+    // No link needs the one before, so the row has no length.
+    let row = chain(2_000, ": u64 = 1", |before| {
+        format!(" := meta.size_of(*S{before}); const S{before} := struct {{ held: u8[{before}]; }}")
+    });
+    for source in [reversed(&row), row] {
+        let source = source.replace("scope main;\n", "scope main;\nconst meta := scope \"std/meta\";\n");
+        assert_eq!(errors(&source), []);
+    }
+}
+
 /// Each link holds the one before it in a storage: two structs that do so are a cycle and a long row is too long.
 #[test]
 fn types_held_in_a_storage_count_among_the_needs() {
