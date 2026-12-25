@@ -152,8 +152,8 @@ fn simulated_file_system_reseeded_draws_the_faults_of_its_new_seed() {
     assert_ne!(reseeded(Seed(1), Seed(7)), reseeded(Seed(1), Seed(8)));
 }
 
-/// The units a platform's memory gives one by one before it refuses, at most 1,100, inside a trace session, where a take
-/// is a fault point.
+/// The units a platform's memory gives one by one before it refuses, at most 1,100, inside a trace session, where a
+/// take is a fault point.
 fn memory_units_given(platform: &Platform) -> usize {
     let session =
         session_begin(SessionOptions { clock: platform.clock.clone(), fault_probe: None, log_level: Level::Error });

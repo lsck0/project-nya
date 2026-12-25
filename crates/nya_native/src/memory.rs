@@ -4,7 +4,8 @@
 //! 1. `Memory::take` finds the lowest free run of units, `units_run_take`, and maps another reservation when there is
 //!    none, `reservation_map`. It gives a `Span`, whose `Drop` gives the units back, `Reservation::run_give_back`.
 //! 2. `scratch_with` and `Scratch::scope` open a scope of the thread's scratch, `scope_run`. A `Column` takes its rows
-//!    from the scope, `ScratchCell::bytes_take`, and the scope's end frees them, `ScratchCell::scope_end`.
+//!    from the scope, `ScratchCell::bytes_take`, and the scope's end frees them, `ScratchCell::scope_end`. The end of
+//!    the outermost scope adds what the thread did to its memory's counts, `ScratchCell::outermost_scope_end`.
 //! 3. `KeptStore::append` copies the columns of an answer into one block, `block_take`, and gives its handle, `Rows`.
 //!    The last handle frees the block, `block_free`, and the last block its unit.
 //! 4. An `OwnedColumn` has units of its own as long as it lives.
@@ -160,8 +161,9 @@ pub trait Budget: Send + Sync {
     }
     /// Told of each take that was refused, outside the memory's lock.
     fn take_refused(&self) {}
-    /// How often it drew what it refuses. Once that has changed, a thread gives back what it kept of its scratch and asks
-    /// for it again, so that it meets the refusals a new memory would.
+    /// How often it drew what it refuses. Once that has changed, a thread gives back what it kept of its scratch and
+    /// asks for it again. It meets the refusals a new memory would if no other thread holds units, which
+    /// `units_allowed` is told of: a command draws anew before its executor starts, and a test on one thread.
     fn refusals_drawn(&self) -> u32 {
         0
     }
@@ -189,8 +191,8 @@ impl fmt::Display for OutOfMemory {
 impl std::error::Error for OutOfMemory {}
 
 /// What a `Memory` has mapped and handed out, on all threads together. `units_taken` counts the units of every span,
-/// `units_apart` those among them with a mapping of their own, and `owned_growths` how often an `OwnedColumn` took more
-/// units than it was made with.
+/// `units_apart` those among them with a mapping of their own, and `owned_growths` how often an `OwnedColumn` asked for
+/// more units than it was made with, the most by one column being `owned_growths_max`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct MemoryCounts {
     pub reservations: u32,
@@ -198,33 +200,35 @@ pub struct MemoryCounts {
     pub units_apart: u32,
     pub units_peak: u32,
     pub owned_growths: u64,
+    pub owned_growths_max: u32,
     pub scratch: ScratchCounts,
 }
 
 /// What the scratch of a memory's threads did in the outermost scopes that have ended: the most bytes one thread had in
-/// use, the spans taken beside the first of a thread, the growths of columns past the capacity they were made with, and
-/// the `moves` among them that copied rows. A stage that sizes its scratch and columns from its input has only the first.
+/// use, the spans taken beside the first of a thread, and how often columns asked for more room than they were made
+/// with, the most by one column being `growths_max`. A stage that sizes its scratch and columns from its input has only
+/// the first.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct ScratchCounts {
     pub peak_bytes: usize,
     pub further_spans: u64,
     pub growths: u64,
-    pub moves: u64,
+    pub growths_max: u32,
 }
 
 impl ScratchCounts {
-    const NONE: Self = Self { peak_bytes: 0, further_spans: 0, growths: 0, moves: 0 };
+    const NONE: Self = Self { peak_bytes: 0, further_spans: 0, growths: 0, growths_max: 0 };
 
     fn add(&mut self, counts: Self) {
         self.peak_bytes = self.peak_bytes.max(counts.peak_bytes);
         self.further_spans += counts.further_spans;
         self.growths += counts.growths;
-        self.moves += counts.moves;
+        self.growths_max = self.growths_max.max(counts.growths_max);
     }
 }
 
-/// What the live invariants of a memory read. Of the units in its reservations, `units_flagged` are flagged as taken, and
-/// `units_unfound` lie free where no take looks. `scopes_open` counts the calling thread's scopes of scratch.
+/// What the live invariants of a memory read. Of the units in its reservations, `units_flagged` are flagged as taken,
+/// and `units_unfound` lie free where no take looks. `scopes_open` counts the calling thread's scopes of scratch.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct MemoryAccount {
     pub units_taken: u32,
@@ -310,7 +314,7 @@ impl Memory {
 
     /// `units` in a mapping of their own, if `is_apart`, or in a reservation.
     fn span_take(&self, units: u32, is_apart: bool) -> Result<Span, OutOfMemory> {
-        let budget = self.budget();
+        let budget = self.shared.budget.as_ref();
         let start = self.run_find(units, is_apart).inspect_err(|_| budget.take_refused())?;
         let span = Span { memory: self.clone(), start, units };
         if budget.units_patterned() {
@@ -324,7 +328,7 @@ impl Memory {
 
     /// Finds a free run of `units` and counts it as taken.
     fn run_find(&self, units: u32, is_apart: bool) -> Result<NonNull<u8>, OutOfMemory> {
-        let budget = self.budget();
+        let budget = self.shared.budget.as_ref();
         let mut state = lock(&self.shared.state);
         let taken = state.counts.units_taken;
         let wanted_bytes = units as usize * UNIT_BYTES;
@@ -361,8 +365,15 @@ impl Memory {
         lock(&self.shared.state).counts
     }
 
-    /// Counts the flags of its reservations beside what its spans took, all at one moment. It reads a byte for each unit
-    /// that was ever handed out.
+    /// Counts one more growth of an owned column that has now asked for `column_growths`.
+    fn owned_growth_count(&self, column_growths: u32) {
+        let counts = &mut lock(&self.shared.state).counts;
+        counts.owned_growths += 1;
+        counts.owned_growths_max = counts.owned_growths_max.max(column_growths);
+    }
+
+    /// Counts the flags of its reservations beside what its spans took, all at one moment. It reads a byte for each
+    /// unit that was ever handed out.
     pub fn account(&self) -> MemoryAccount {
         let scopes_open = SCRATCH.with(|cell| cell.depth.get());
         let mut state = lock(&self.shared.state);
@@ -372,10 +383,6 @@ impl Memory {
             reservation.account_add(&mut account);
         }
         account
-    }
-
-    pub fn budget(&self) -> &dyn Budget {
-        self.shared.budget.as_ref()
     }
 }
 
@@ -635,8 +642,8 @@ impl Floor {
 /// `top` is the first free byte, in the current span, which goes from `start`, at the position `bytes_before`, to `end`
 /// and is number `span` of the thread's `spans`, which stand first in the table. `depth` counts the scopes open on
 /// the thread. `floor` is the innermost one's, which its `ScopeGuard` changes back to that of the scope outside.
-/// `refusals_drawn` is the budget's as the first span was taken, and `peak_bytes` the most in use since then. `counts` is
-/// what the open scopes did, which the outermost one's end adds to the memory's.
+/// `refusals_drawn` is the budget's as the first span was taken, and `peak_bytes` the most in use since then. `counts`
+/// is what the open scopes did, which the outermost one's end adds to the memory's.
 struct ScratchCell {
     top: Cell<*mut u8>,
     start: Cell<*mut u8>,
@@ -717,15 +724,21 @@ where
 impl<'scratch> Scratch<'scratch> {
     /// An empty column with room for `capacity` rows. Unwinds with `OutOfMemory`.
     ///
-    /// A scope kept open over many items makes its columns, with the room they need, before the first item's scope. What
-    /// an item's scope takes for it lies above the item's own rows, so they stay until the outer scope ends.
+    /// A scope kept open over many items makes its columns, with the room they need, before the first item's scope.
+    /// What an item's scope takes for it lies above the item's own rows, so they stay until the outer scope ends.
     pub fn column<T>(self, capacity: usize) -> Column<'scratch, T>
     where
         T: Copy,
     {
         let () = row_type_check::<T>();
-        let mut column =
-            Column { start: NonNull::dangling(), length: 0, capacity: 0, cell: self.cell, depth: self.depth };
+        let mut column = Column {
+            start: NonNull::dangling(),
+            length: 0,
+            capacity: 0,
+            cell: self.cell,
+            depth: self.depth,
+            growths: 0,
+        };
         if capacity > 0 {
             column.capacity = capacity_grown(0, capacity);
             let bytes = rows_bytes::<T>(self.cell, column.capacity);
@@ -844,9 +857,9 @@ impl ScratchCell {
         self.current_span_set(count);
     }
 
-    /// Ends the innermost scope: goes back to where it began, or to the floor when an outer scope was written to since. The
-    /// scope outside takes the floor over only when one further out was written to: what was written to itself, its own
-    /// end frees.
+    /// Ends the innermost scope: goes back to where it began, or to the floor when an outer scope was written to since.
+    /// The scope outside takes the floor over only when one further out was written to: what was written to itself, its
+    /// own end frees.
     fn scope_end(&self, position_before: usize, floor_outside: Floor) {
         let peak_bytes = self.position();
         if peak_bytes > self.peak_bytes.get() {
@@ -988,13 +1001,14 @@ fn rows_bytes<T>(cell: &ScratchCell, rows: u32) -> usize {
 }
 
 /// A growing array in a scope, without a free. Growing copies it upward and leaves a hole until the scope ends, unless
-/// it is the last one written.
+/// it is the last one written. `growths` counts them.
 pub struct Column<'scratch, T> {
     start: NonNull<T>,
     length: u32,
     capacity: u32,
     cell: &'scratch ScratchCell,
     depth: u32,
+    growths: u32,
 }
 
 const _: () = assert!(size_of::<Column<'_, u32>>() == 32);
@@ -1010,7 +1024,8 @@ where
         let capacity = capacity_grown(self.capacity, needed);
         let cell = self.cell;
         let bytes = rows_bytes::<T>(cell, capacity);
-        cell.counts_add(ScratchCounts { growths: 1, ..ScratchCounts::NONE });
+        self.growths += 1;
+        cell.counts_add(ScratchCounts { growths: 1, growths_max: self.growths, ..ScratchCounts::NONE });
         let start = self.start.as_ptr().cast::<u8>();
         let is_last = start.wrapping_add(self.capacity as usize * size_of::<T>()) == cell.top.get();
         let fits = cell.end.get().addr().saturating_sub(start.addr()) >= bytes;
@@ -1019,7 +1034,6 @@ where
         } else {
             let grown = cell.bytes_take(self.depth, bytes, align_of::<T>()).cast::<T>();
             if self.capacity > 0 {
-                cell.counts_add(ScratchCounts { moves: 1, ..ScratchCounts::NONE });
                 // SAFETY: scopes nest: the new place was handed out just now, the old one is the column's until its
                 // scope ends, and `length` rows of it are written.
                 unsafe { grown.copy_from_nonoverlapping(self.start, self.length as usize) };
@@ -1040,16 +1054,17 @@ where
 // ------------------------------------------------------------------------------------------------------- owned columns
 
 /// A growing array in units of its own, at least 64 KiB: for what exists once for each worker or build, never for a
-/// file or function. Growing takes a run of twice the size, copies the rows and is counted in
+/// file or function. Growing takes a run of twice the size and copies the rows; `growths` counts it, as does
 /// `MemoryCounts::owned_growths`. `start` is the first row, in `span`, so that a read asks nothing of the span.
 pub struct OwnedColumn<T> {
     start: NonNull<T>,
     span: Option<Span>,
     length: u32,
     capacity: u32,
+    growths: u32,
 }
 
-const _: () = assert!(size_of::<OwnedColumn<u32>>() == 40);
+const _: () = assert!(size_of::<OwnedColumn<u32>>() == 48);
 
 // SAFETY: one owner: the rows lie in the column's own span, and it lends them as a `Vec` does.
 unsafe impl<T> Send for OwnedColumn<T> where T: Copy + Send {}
@@ -1074,15 +1089,17 @@ where
     pub fn over(span: Span) -> Self {
         let () = row_type_check::<T>();
         let capacity = u32::try_from(span.bytes() / size_of::<T>()).unwrap_or(u32::MAX);
-        Self { start: span.start.cast(), span: Some(span), length: 0, capacity }
+        Self { start: span.start.cast(), span: Some(span), length: 0, capacity, growths: 0 }
     }
 
     #[cold]
     fn grow(&mut self, needed: usize) {
         let memory = self.span.as_ref().map_or_else(current, |span| span.memory.clone());
+        self.growths += 1;
+        memory.owned_growth_count(self.growths);
         let mut grown = Self::new(&memory, capacity_grown(self.capacity, needed) as usize);
-        lock(&memory.shared.state).counts.owned_growths += 1;
         grown.extend_from_slice(self);
+        grown.growths = self.growths;
         *self = grown;
     }
 }
@@ -1091,15 +1108,15 @@ where
 impl<T> Default for OwnedColumn<T> {
     fn default() -> Self {
         let () = row_type_check::<T>();
-        Self { start: NonNull::dangling(), span: None, length: 0, capacity: 0 }
+        Self { start: NonNull::dangling(), span: None, length: 0, capacity: 0, growths: 0 }
     }
 }
 
 // -------------------------------------------------------------------------------------------------------- kept answers
 
 /// How long a block of a `KeptStore` is expected to live: until the next edit of its file or of its declaration, or as
-/// long as the session, as the arguments of interned keys do. Blocks of different lives share no unit, so that a long-lived
-/// one does not hold the memory of many short-lived ones.
+/// long as the session, as the arguments of interned keys do. Blocks of different lives share no unit, so that a
+/// long-lived one does not hold the memory of many short-lived ones.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Life {
     File,
@@ -1155,8 +1172,8 @@ pub struct KeptCounts {
     pub held_bytes: u64,
 }
 
-/// At the start of each run of units of a store. It owns the run. `live_bytes` are those of the blocks with a handle, and
-/// `OPEN_TOKEN` while a lane appends to the unit.
+/// At the start of each run of units of a store. It owns the run. `live_bytes` are those of the blocks with a handle,
+/// and `OPEN_TOKEN` while a lane appends to the unit.
 #[repr(C, align(64))]
 struct UnitHeader {
     live_bytes: AtomicU32,
@@ -2230,15 +2247,15 @@ mod tests {
     #[test]
     fn a_column_fills_its_span_to_the_last_byte_and_grows_in_place_while_it_is_the_last() {
         scratch_over(&memory_small(), || {
-            let moves = || SCRATCH.with(|cell| cell.counts.get().moves);
             scratch_with(|scratch| {
                 let mut last = scratch.column::<u64>(1);
                 let start = last.as_ptr();
                 last.resize(SCRATCH_UNITS_FIRST as usize * UNIT_BYTES / 8, 1);
-                assert_eq!((last.as_ptr(), moves()), (start, 0));
+                assert_eq!(last.as_ptr(), start);
                 let further = scratch.filled(1, 2u8);
                 last.push(3);
-                assert_eq!((moves(), further[0], last[0]), (1, 2, 1));
+                assert_ne!(last.as_ptr(), start, "another column stands behind it");
+                assert_eq!((further[0], last[0]), (2, 1));
                 let empty = scratch.column::<u128>(0);
                 assert_eq!((empty.len(), empty.freeze()), (0, &[][..]));
             });
@@ -2264,15 +2281,36 @@ mod tests {
             });
         });
         let threads = THREADS as u64;
-        let ScratchCounts { peak_bytes, further_spans, growths, moves } = memory.counts().scratch;
-        assert_eq!((further_spans, growths, moves), (threads, 2 * threads, threads));
+        let ScratchCounts { peak_bytes, further_spans, growths, growths_max } = memory.counts().scratch;
+        assert_eq!((further_spans, growths, growths_max), (threads, 2 * threads, 2));
         assert!((2 * first_bytes..3 * first_bytes).contains(&peak_bytes), "one thread's, not {peak_bytes}");
         let mut owned = OwnedColumn::over(memory.take(1));
         owned.resize(UNIT_BYTES / 16, 1u128);
         assert_eq!(memory.counts().owned_growths, 0);
         scratch_over(&memory, || OwnedColumn::default().push(1u8));
         owned.push(1);
-        assert_eq!(memory.counts().owned_growths, 2, "one without units grows too");
+        let MemoryCounts { owned_growths, owned_growths_max, .. } = memory.counts();
+        assert_eq!((owned_growths, owned_growths_max), (2, 1), "one without units grows too");
+    }
+
+    #[test]
+    fn a_refused_growth_is_counted_for_both_kinds_of_column() {
+        const REFUSED: usize = 100;
+        let (memory, asked) = memory_refusing(REFUSED);
+        scratch_over(&memory, || {
+            scratch_with(|_| ());
+            asked.store(REFUSED, Ordering::Relaxed);
+            let rows = SCRATCH_UNITS_FIRST as usize * UNIT_BYTES + 1;
+            assert!(catch_unwind(|| scratch_with(|scratch| scratch.column::<u8>(0).resize(rows, 1))).is_err());
+            assert_eq!(memory.counts().scratch.growths, 1);
+            asked.store(REFUSED, Ordering::Relaxed);
+            let mut column = OwnedColumn::default();
+            assert!(catch_unwind(AssertUnwindSafe(|| column.push(1u8))).is_err());
+            assert_eq!(memory.counts().owned_growths, 1);
+            column.push(1);
+            let MemoryCounts { owned_growths, owned_growths_max, .. } = memory.counts();
+            assert_eq!((column[0], owned_growths, owned_growths_max), (1, 2, 2), "the column stays whole");
+        });
     }
 
     #[test]
@@ -2345,8 +2383,9 @@ mod tests {
         });
     }
 
-    /// The designer's rule for arenas, 2026-12-25: a first reservation sized from the input holds a project of normal size
-    /// without a growth, and one of 50,000 lines grows at most twice, even where each line has three times the rows.
+    /// The designer's rule for arenas, 2026-12-25: a first reservation sized from the input holds a project of normal
+    /// size without a growth, and one of 50,000 lines grows at most twice, even where each line has three times the
+    /// rows.
     #[test]
     fn a_reservation_sized_from_the_input_grows_never_at_a_normal_size_and_twice_at_50_000_lines() {
         const ROWS_PER_LINE: usize = if cfg!(miri) { 1 } else { 8 };

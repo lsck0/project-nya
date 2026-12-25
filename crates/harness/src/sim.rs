@@ -128,12 +128,12 @@ impl Random {
 
 /// What may go wrong on the simulated platform.
 ///
-/// A `WriteError` refuses a write before it changed the file. A `WriteTorn` replaces the file with the first part of the
-/// bytes and fails; a `DiskFull` does too, and every write after it is refused until a file is removed. A `RenameError`
-/// is reported by a rename that took effect half of the time. A `SyncLost` reports success and synced nothing. At a
-/// `ProcessEnd`, a signal or a crash, what the process did stays, and a write it was at is torn; a `PowerLoss` also loses
-/// what was not synced, each file and each name by itself. A `MemoryCeiling` is drawn once for a run, and each take of
-/// memory above it is refused.
+/// A `WriteError` refuses a write before it changed the file. A `WriteTorn` replaces the file with the first part of
+/// the bytes and fails; a `DiskFull` does too, and every write after it is refused until a file is removed. A
+/// `RenameError` is reported by a rename that took effect half of the time. A `SyncLost` reports success and synced
+/// nothing. At a `ProcessEnd`, a signal or a crash, what the process did stays, and a write it was at is torn; a
+/// `PowerLoss` also loses what was not synced, each file and each name by itself. A `MemoryCeiling` is drawn once for a
+/// run, and each take of memory above it is refused.
 #[repr(u8)]
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum FaultKind {
@@ -244,8 +244,8 @@ pub struct ScheduledEnd {
 ///
 /// Once the process has ended every operation of the run still unwinding fails and changes nothing, until `restart`.
 ///
-/// `memory_ceiling`, in units or `MEMORY_CEILING_NONE`, is drawn again with each seed and each table of rates. It stands
-/// outside the lock, since the memory asks for it under its own.
+/// `memory_ceiling`, in units or `MEMORY_CEILING_NONE`, is drawn again with each seed and each table of rates. It
+/// stands outside the lock, since the memory asks for it under its own.
 pub struct FaultPoints {
     clock: Arc<SimulatedClock>,
     memory_ceiling: AtomicU32,
