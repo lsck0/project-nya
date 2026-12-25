@@ -23,7 +23,7 @@ use crate::{BUDGETS_PATH, Failures, PROJECT_SPEC_PATH, arguments_end, toml_parse
 /// What `--parent` says for a change whose commit has no parent.
 pub const PARENT_NONE: &str = "none";
 /// The trunk as its remote holds it: every commit there was judged before its push.
-const LANDED_REF: &str = "refs/remotes/origin/master";
+pub const LANDED_REF: &str = "refs/remotes/origin/master";
 /// What a check of the change says where there is none.
 pub const NOTHING_LINE: &str = "ci: skip change, nothing differs from origin/master";
 /// What a run in a repository without a remote says once.
@@ -494,7 +494,7 @@ fn merge_base(step: &str, root: &Path, landed: &str, head: &str) -> Result<Strin
     }
 }
 
-fn commit_resolve(step: &str, root: &Path, revision: &str) -> Result<Option<String>, Failures> {
+pub fn commit_resolve(step: &str, root: &Path, revision: &str) -> Result<Option<String>, Failures> {
     let output = git_output(step, &["rev-parse", "--verify", "--quiet", &format!("{revision}^{{commit}}")], root)?;
     Ok(output.status.success().then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned()))
 }

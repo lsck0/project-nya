@@ -516,6 +516,7 @@ impl Ci {
         let inputs = self.inputs_read(&phase)?;
 
         self.formatting_check();
+        self.xtask_command_run(&["commits"]);
         self.xtask_command_run(&["lines", "--parent", &parent]);
         self.loosened_rules_check(&parent);
         self.not_supported_calls_check(phase.index, &inputs.tests);
@@ -2190,6 +2191,7 @@ mod tests {
         assert_eq!(ci.printed[2], "ci: gate P0, the gate's seed and input budgets and an hour of fuzzing run");
         let calls = calls(&ci, "xtask");
         let expected = [
+            "commits".to_owned(),
             format!("lines --parent {parent}"),
             format!("budgets --parent {parent}"),
             format!("hash --check --parent {parent}"),
@@ -2242,7 +2244,8 @@ mod tests {
         assert!(place("ci: skip said twice") < place("ci: FAIL frozen t rehashed"));
         let xtask = calls(&ci, "xtask");
         let order: Vec<&str> = xtask.iter().filter_map(|call| call.split(' ').next()).collect();
-        let expected = ["lines", "budgets", "hash", "structure", "archives", "trace", "parent", "budgets", "hash"];
+        let expected =
+            ["commits", "lines", "budgets", "hash", "structure", "archives", "trace", "parent", "budgets", "hash"];
         assert_eq!(order, expected);
 
         // A finding that stands from the start is one failure, however often it is found.

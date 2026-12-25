@@ -32,6 +32,7 @@ use syn::visit::Visit;
 mod archives;
 mod change;
 mod ci;
+mod commits;
 mod counts;
 mod failed_tests;
 mod fuzz_smoke;
@@ -63,6 +64,7 @@ const COMMANDS: &[XtaskCommand] = &[
     XtaskCommand { name: "budgets", run: |arguments| succeeded(change::budgets_run(arguments)) },
     XtaskCommand { name: "ci", run: ci::ci_run },
     XtaskCommand { name: "commands", run: |arguments| succeeded(commands_run(arguments)) },
+    XtaskCommand { name: "commits", run: |arguments| succeeded(commits::commits_run(arguments)) },
     XtaskCommand { name: "fuzz", run: fuzz_smoke::fuzz_run },
     XtaskCommand { name: "fuzz-smoke", run: |arguments| succeeded(fuzz_smoke::fuzz_smoke_run(arguments)) },
     XtaskCommand { name: "hash", run: |arguments| succeeded(hash_run(arguments)) },

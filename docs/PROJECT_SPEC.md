@@ -125,6 +125,7 @@ xtask/                      every project command, cargo xtask <command>, outsid
                             finished feature and each gate
   src/change.rs             the change the gate judges: its parent commit, its dated decisions, the budgets it loosens
   src/compiler_cache.rs     the devenv's `compiler-cache`, which every worktree shares and devenv.nix compiles
+  src/commits.rs            the form of every commit origin/master does not hold, and of a message before its commit
   src/failed_tests.rs       why a test of the gate failed: its panic, and its whole output in a file under target/
   src/counts.rs             the instruction counts of cargo xtask bench: counted side by side and kept under target/
   src/archives.rs           the shipped C archives from vendor/<name>/SOURCE, built, hashed and compared, R-404
@@ -1444,6 +1445,14 @@ xtask ci fast`, where the full tier does not run, a tick held by a full-tier tes
 by `cargo xtask ci full`; every requirement a phase's row closes, up to the current phase, lists a test of that phase,
 so a gate naming no test fails; and no exit gate up to the current phase names a harness item, a backticked bench, test,
 fuzz target or xtask command, that only a later row's harness column adds.
+
+The gate also holds the project to the designer's skills, by commands that build nothing and run first:
+
+- `cargo xtask commits` reads every commit `origin/master` does not hold: one line, `type(scope): summary`, the type one
+  of feat, fix, perf, refactor, docs, test, build, ci, chore and revert, the scope one lowercase module name and no
+  phase, the summary ASCII, in lower case and without a closing period. No body follows but a trailer `Refs: ` or `Spec:
+  `, no tool signs it, and a merge fails. `cargo xtask commits --message <file>` judges a message before it is
+  committed.
 
 The reference machine is the development desktop: AMD Ryzen 9 9950X3D, 16 cores and 32 threads, 64 GB, Linux as
 installed, idle, no other session's `fence` job running. P0's gate takes 2 CPU hours; for each of P1a to P4 they are
@@ -10089,3 +10098,9 @@ Requirement ids point to where the rule lives now.
   - The sources of TPDE, for the trial of R-294.
   - The C headers of `aarch64` and `riscv64` Linux with glibc's runtime, for the archives of raylib and SDL, R-404.
   - No other download is approved. A new one asks the designer first, by its name, source and size.
+
+- 2026-12-25, the gate holds the skills, decided by the designer, by voice: "focus on fixing all mismatches to the
+  skills." PROJECT_SPEC, Development; AGENTS.md. Decided by the agent under it, in the principles of the honesty rules, a
+  rule that no run checks being one that drifts:
+  - Only unlanded commits are judged for their form. Rejected: the whole history, whose first commits no change can
+    reword without a push by force.
