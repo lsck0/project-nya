@@ -919,3 +919,58 @@ fn a_switch_over_a_type_that_needs_itself_is_the_cycle_s_one_error() {
         assert_eq!((code, codes), (1, vec!["N0041"]), "{source}{diagnostics:?}");
     }
 }
+
+/// A form of a later phase in a type of a generic function's body ends the search for cycles and rows of no other
+/// declaration, R-142, and a constant's row through that type is found.
+#[test]
+fn a_type_over_a_function_s_parameter_hides_no_error_of_another_declaration() {
+    let cycle = "const A := B;\nconst B := A;\n";
+    let row = chain(300, ": u64 = 1", |before| format!(": u64 = {before}"));
+    let row = row.trim_start_matches("scope main;\n\n");
+    for held in ["v: *T;", "v: T;", "v: *u8[T];", "v: *T; w: u8[c000300];"] {
+        let generic = format!("const f := fn(value: $T) -> u64 {{ const S := struct {{ {held} }}; return 1; }};\n");
+        let source = format!("scope main;\n\n{cycle}{row}{generic}");
+        let (_, code, found) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
+        let codes: Vec<&str> = found.iter().filter_map(|diagnostic| diagnostic["code"].as_str()).collect();
+        assert_eq!((code, codes.as_slice()), (1, ["N0041", "N0043"].as_slice()), "{held}: {found:?}");
+    }
+}
+
+/// Which parameters a generic type holds by value, through generics that lead back to it and through more of them than
+/// are looked at for one alone.
+#[test]
+fn a_generic_type_holds_its_argument_only_where_each_type_between_holds_it() {
+    let ring = |last: &str| {
+        let links: String = (0..100)
+            .map(|index| format!("const G{index} := struct(T: type) {{ v: *u8; next: G{}(T); }};\n", index + 1))
+            .collect();
+        format!(
+            "scope main;\nconst Row := struct {{ held: G0(Row); }};\n{links}const G100 := struct(T: type) {{ {last} }};\n"
+        )
+    };
+    for (last, wanted) in [("v: T;", 1), ("v: ?T;", 1), ("v: Pair(u8, T);", 1), ("v: *T;", 0), ("v: Pair(T, u8);", 0)] {
+        let source = ring(last) + "const Pair := struct(A: type, B: type) { a: *A; b: B; };\n";
+        let found = errors(&source);
+        assert_eq!(found, vec![("N0041".to_owned(), 2); wanted], "{last}");
+    }
+    let twice = "scope main;\nconst Row := struct { held: Outer(Inner(Row)); };\n\
+        const Outer := struct(T: type) { v: T; };\nconst Inner := struct(T: type) { HELD };\n";
+    assert_eq!(errors(&twice.replace("HELD", "v: T;")), [("N0041".to_owned(), 2)]);
+    assert_eq!(errors(&twice.replace("HELD", "v: *T;")), []);
+}
+
+/// What reads an array whose length needs itself has no value and says nothing of it, R-142.
+#[test]
+fn a_reader_of_an_array_on_a_cycle_adds_no_error() {
+    let readers = "const m: u64 = a.count;\nconst k: u64 = a.count + 1;\n";
+    let cycle = "const a: u8[n] = .{};\nconst n: u64 = a.count;\n";
+    let in_a_body = format!("const main := fn() {{\n{cycle}{readers}}};\n");
+    for (declarations, line) in [(format!("{cycle}{readers}"), 2), (in_a_body, 3)] {
+        assert_eq!(errors(&format!("scope main;\n{declarations}")), [("N0041".to_owned(), line)], "{declarations}");
+    }
+    let main = "scope main;\nconst other := scope \"other\";\npub const a: u8[other.n] = .{};\n";
+    let other = "scope other;\nconst main := scope \"main\";\npub const n: u64 = main.a.count;\n";
+    let (_, diagnostics) = project_check(&[("main.nl", main), ("other.nl", other)]);
+    assert_eq!(codes_and_lines(&diagnostics).len(), 1, "{diagnostics:?}");
+    assert_eq!(diagnostics[0]["code"], "N0041");
+}
