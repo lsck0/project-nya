@@ -453,34 +453,39 @@ pub(super) fn type_member(
     name: &str,
     followed: Followed<'_>,
 ) -> Result<Found, Declaration> {
-    let positions = type_members(db, owner, name, followed)?;
-    let table = member_table(db, owner, name);
+    let OwnMembers { table, positions } = type_members(db, owner, name, followed)?;
     let declared = owner.file(db);
-    let seen = Named::listed(table.clone(), &positions, declared != file);
-    Ok(match (seen, Named::listed(table, &positions, false)) {
-        (Some(named), _) => Found::Declarations(named),
-        (None, Some(private)) => Found::Private(private.first()),
-        (None, None) => Found::Nothing { silent: name_lost(db, declared, name) },
-    })
+    let Some(&first) = positions.first() else {
+        return Ok(Found::Nothing { silent: name_lost(db, declared, name) });
+    };
+    let private = table.ordered(first as usize).declaration;
+    Ok(Named::listed(table, &positions, declared != file).map_or(Found::Private(private), Found::Declarations))
 }
 
 /// The declarations a type's members named `name` stand among: its scope's or, in an outlined file, those of the member's
 /// whole name, `Counter.doubled`.
-pub(super) fn member_table(db: Db<'_>, owner: Declaration, name: &str) -> Arc<DeclarationTable> {
+fn member_table(db: Db<'_>, owner: Declaration, name: &str) -> Arc<DeclarationTable> {
     match owner.owner(db) {
-        None => queries::names_of(db, owner.file(db), &format!("{}.{name}", declaration_name(db, owner))),
+        None => queries::names_of_parts(db, owner.file(db), [declaration_name(db, owner), ".", name]),
         Some(function) => queries::body_declarations(db, function).names.clone(),
     }
 }
 
-/// The positions in `member_table` of a type's members named `name`, in source order: those declared by the type's own
-/// name or, in a file read whole, by any alias of it.
+/// A type's members of one name.
+pub(super) struct OwnMembers {
+    pub table: Arc<DeclarationTable>,
+    /// Where the table's order holds them.
+    pub positions: Vec<u32>,
+}
+
+/// A type's members named `name` in their `member_table`, in source order: those declared by the type's own name or, in
+/// a file read whole, by any alias of it.
 pub(super) fn type_members(
     db: Db<'_>,
     owner: Declaration,
     name: &str,
     followed: Followed<'_>,
-) -> Result<Vec<u32>, Declaration> {
+) -> Result<OwnMembers, Declaration> {
     let scope = Scope::around(db, owner);
     let table = member_table(db, owner, name);
     let blocks = scope.block.map(|(function, block)| (queries::body_declarations(db, function), block));
@@ -491,7 +496,7 @@ pub(super) fn type_members(
             && named.peek().is_some()
             && named.all(|entry| entry.kind == DeclarationKind::Type && !entry.faulty)
     };
-    let mut members = Vec::new();
+    let mut positions = Vec::new();
     for &position in table.members_named(name) {
         let is_here = blocks
             .as_ref()
@@ -507,10 +512,10 @@ pub(super) fn type_members(
                     None => false,
                 });
         if is_own {
-            members.push(position);
+            positions.push(position);
         }
     }
-    Ok(members)
+    Ok(OwnMembers { table, positions })
 }
 
 /// The type a member's declaration names, `None` for no member and for one whose holder is no type.
@@ -1060,8 +1065,8 @@ pub(crate) fn function_duplicated(db: Db<'_>, declaration: Declaration) -> Optio
         _ if name.contains('.') => {
             let (_, member) = name.rsplit_once('.')?;
             let owner = member_owner(db, declaration)?;
-            let positions = type_members(db, owner, member, &|alias| Some(queries::alias_target(db, alias))).ok()?;
-            Named::listed(member_table(db, owner, member), &positions, false)
+            let members = type_members(db, owner, member, &|alias| Some(queries::alias_target(db, alias))).ok()?;
+            Named::listed(members.table, &members.positions, false)
         }
         _ => match declaration.owner(db) {
             Some(_) => Scope::of(db, declaration).constants_find(db, name),

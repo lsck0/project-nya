@@ -12,7 +12,7 @@ use std::sync::Arc;
 use super::clauses::evaluated_nodes;
 use super::enums::enum_name_taken;
 use super::names::{
-    Named, Scope, first_names, import_split, member_name, member_owner, member_table, path_names, path_texts,
+    Named, OwnMembers, Scope, first_names, import_split, member_name, member_owner, path_names, path_texts,
     path_walk, scope_bound, target_walk, type_members,
 };
 use super::operators::attached_named;
@@ -312,12 +312,11 @@ pub(super) fn names_diagnostics(
                 }));
             continue;
         }
-        let members =
-            type_members(db, owner, name, &|alias| Some(queries::alias_target(db, alias))).unwrap_or_default();
+        let found = type_members(db, owner, name, &|alias| Some(queries::alias_target(db, alias)));
+        let Ok(OwnMembers { table, positions }) = found else { continue };
         // Each member is one name of the type's, whichever of its aliases a declaration writes. Their positions are the
         // table's of the scope that declares the type, which may be another than `names`.
-        let table = member_table(db, owner, name);
-        let mut attached = members.iter().map(|&member| table.ordered(member as usize));
+        let mut attached = positions.iter().map(|&member| table.ordered(member as usize));
         let is_attached_there = attached.clone().any(|member| member.declaration == entry.declaration);
         let Some(first) = attached.find(|member| !member.faulty) else { continue };
         if first.declaration == entry.declaration {

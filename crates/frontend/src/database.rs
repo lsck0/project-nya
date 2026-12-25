@@ -730,8 +730,13 @@ pub(crate) fn outline_text(db: &dyn salsa::Database, file: SourceFile, range: [u
 
 /// The table in which a name of a file's scope is looked up: the whole scope's, or an outlined file's of the name alone.
 pub(crate) fn names_of(db: &dyn salsa::Database, file: SourceFile, name: &str) -> Arc<DeclarationTable> {
+    names_of_parts(db, file, [name, "", ""])
+}
+
+/// `names_of` of a name given in parts, `Counter`, `.` and `doubled`, which nothing joins.
+pub(crate) fn names_of_parts(db: &dyn salsa::Database, file: SourceFile, parts: [&str; 3]) -> Arc<DeclarationTable> {
     let Some(keys) = outline_keys(db, file) else { return scope_declarations(db, file) };
-    let key = outline::name_key([name.as_bytes()]);
+    let key = outline::name_key(parts.map(str::as_bytes));
     match keys.binary_search(&key) {
         Ok(_) => outline_named(db, file, key),
         Err(_) => Arc::default(),

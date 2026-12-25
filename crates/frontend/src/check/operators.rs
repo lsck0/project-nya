@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use super::generics::attached_name;
-use super::names::{Found, Scope, member_table, path_walk, type_members};
+use super::names::{Found, OwnMembers, Scope, path_walk, type_members};
 use super::scopes::import_scope;
 use super::signatures::operator_written;
 use super::{
@@ -330,10 +330,8 @@ pub(super) fn attached_find(db: Db<'_>, around: SourceFile, owner: Owner, name: 
 
 /// The functions `owner.name` of a type that a function's body declares, which stand in the same block.
 fn body_attached(db: Db<'_>, owner: Declaration, name: &str) -> Vec<Attached> {
-    let Ok(positions) = type_members(db, owner, name, &|alias| Some(queries::alias_target(db, alias))) else {
-        return Vec::new();
-    };
-    let table = member_table(db, owner, name);
+    let found = type_members(db, owner, name, &|alias| Some(queries::alias_target(db, alias)));
+    let Ok(OwnMembers { table, positions }) = found else { return Vec::new() };
     let members = positions.iter().map(|&position| table.ordered(position as usize));
     let functions = members.filter(|entry| entry.kind == DeclarationKind::Function);
     functions.map(|entry| Attached { declaration: entry.declaration, public: true }).collect()

@@ -21,7 +21,7 @@ const ITEMS: &[Item] = &[
     Item { name: "an operator", program_of: |count| statements("total = total + total;", count), calls_max: 10 },
     Item { name: "a literal operand", program_of: |count| statements("total = total + 1;", count), calls_max: 10 },
     Item { name: "a shift", program_of: |count| statements("total = total << 1;", count), calls_max: 33 },
-    Item { name: "an enum value", program_of: enum_values, calls_max: 71 },
+    Item { name: "an enum value", program_of: enum_values, calls_max: 51 },
     Item { name: "a call by name", program_of: calls_by_name, calls_max: 13 },
     Item { name: "a call of an overload", program_of: calls_of_overload, calls_max: 18 },
     Item { name: "an overload of a called name", program_of: overloads, calls_max: 484 },
