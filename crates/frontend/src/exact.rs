@@ -123,6 +123,34 @@ impl Natural {
         Self::from_limbs(limbs)
     }
 
+    /// The order of `self` against `other`, which is not zero, times 2 to `bits`, a product that is not written out.
+    fn shifted_order(&self, other: &Self, bits: u64) -> Ordering {
+        debug_assert!(!other.is_zero(), "zero shifted has no highest bit to compare");
+        let by_length = self.bit_length().cmp(&(other.bit_length() + bits));
+        if by_length != Ordering::Equal {
+            return by_length;
+        }
+        // As long as each other, they have as many limbs too.
+        for (index, limb) in self.limbs.iter().enumerate().rev() {
+            let by_limb = limb.cmp(&other.shifted_limb(bits, index));
+            if by_limb != Ordering::Equal {
+                return by_limb;
+            }
+        }
+        Ordering::Equal
+    }
+
+    /// The limb at `index` of `self` times 2 to `bits`.
+    fn shifted_limb(&self, bits: u64, index: usize) -> u64 {
+        let Some(source) = index.checked_sub((bits / LIMB_BITS) as usize) else { return 0 };
+        let shift = (bits % LIMB_BITS) as u32;
+        let own = self.limbs.get(source).copied().unwrap_or(0) << shift;
+        if shift == 0 || source == 0 {
+            return own;
+        }
+        own | self.limbs[source - 1] >> (u64::BITS - shift)
+    }
+
     /// Subtracts `other`, which is no larger.
     fn subtract(&mut self, other: &Self) {
         let mut borrow = false;
@@ -438,10 +466,24 @@ impl Number {
             let power = scale.unsigned_abs();
             if scale < 0 { (value, one.shift_left(power)) } else { (value.shift_left(power), one) }
         };
-        if numerator > denominator.shift_left(EXPONENT_MAX) || numerator.shift_left(EXPONENT_MAX) < denominator {
-            return Err(past);
+        let number = Self { form, negative, numerator, denominator };
+        if number.passes_float_bounds() { Err(past) } else { Ok(number) }
+    }
+
+    /// Whether the magnitude, which is not zero, lies outside 2 to minus `EXPONENT_MAX` to 2 to `EXPONENT_MAX`.
+    fn passes_float_bounds(&self) -> bool {
+        let bound = EXPONENT_MAX as i64;
+        self.order_to_power(bound) == Ordering::Greater || self.order_to_power(-bound) == Ordering::Less
+    }
+
+    /// The order of the magnitude, which is not zero, against 2 to `exponent`.
+    fn order_to_power(&self, exponent: i64) -> Ordering {
+        let bits = exponent.unsigned_abs();
+        if exponent < 0 {
+            self.denominator.shifted_order(&self.numerator, bits).reverse()
+        } else {
+            self.numerator.shifted_order(&self.denominator, bits)
         }
-        Ok(Self { form, negative, numerator, denominator })
     }
 
     /// The value as one of the integer type `scalar`, exact or refused, R-262.
@@ -489,8 +531,7 @@ impl Number {
         };
         // The exponent of the value's highest bit, which the lengths give up to one.
         let estimate = self.numerator.bit_length() as i64 - self.denominator.bit_length() as i64;
-        let (scaled, unit) = self.scaled(estimate);
-        let highest = if scaled >= unit { estimate } else { estimate - 1 };
+        let highest = if self.order_to_power(estimate) == Ordering::Less { estimate - 1 } else { estimate };
         if highest > format.exponent_max {
             return Err(out_of_range());
         }
@@ -498,8 +539,10 @@ impl Number {
         let (scaled, unit) = self.scaled(exponent);
         let (significand, remainder) = scaled.divide(&unit).ok_or_else(out_of_range)?;
         let below = format.bits(significand as u64, exponent);
-        let rounded = match remainder.shift_left(1).cmp(&unit) {
-            _ if remainder.is_zero() => below,
+        if remainder.is_zero() {
+            return if below > largest { Err(out_of_range()) } else { Ok(signed(below)) };
+        }
+        let rounded = match unit.shifted_order(&remainder, 1).reverse() {
             _ if self.form != Form::DecimalFloat && below < largest => {
                 let (near, far) = (self.float_text(scalar, signed(below)), self.float_text(scalar, signed(below + 1)));
                 let (below, above) = if self.negative { (far, near) } else { (near, far) };
@@ -514,12 +557,12 @@ impl Number {
     }
 
     /// The numerator and denominator of the magnitude divided by 2 to `exponent`.
-    fn scaled(&self, exponent: i64) -> (Natural, Natural) {
+    fn scaled(&self, exponent: i64) -> (Cow<'_, Natural>, Cow<'_, Natural>) {
         let shift = exponent.unsigned_abs();
         if exponent < 0 {
-            (self.numerator.shift_left(shift), self.denominator.clone())
+            (Cow::Owned(self.numerator.shift_left(shift)), Cow::Borrowed(&self.denominator))
         } else {
-            (self.numerator.clone(), self.denominator.shift_left(shift))
+            (Cow::Borrowed(&self.numerator), Cow::Owned(self.denominator.shift_left(shift)))
         }
     }
 
@@ -730,8 +773,7 @@ impl Number {
             return Ok(self);
         }
         let is_past = self.numerator.bit_length().max(self.denominator.bit_length()) > FRACTION_BITS_MAX
-            || self.numerator > self.denominator.shift_left(EXPONENT_MAX)
-            || self.numerator.shift_left(EXPONENT_MAX) < self.denominator;
+            || self.passes_float_bounds();
         if is_past { Err(past) } else { Ok(self) }
     }
 
@@ -1023,6 +1065,136 @@ mod tests {
         assert_eq!(fault("0x1p-150", Scalar::F32), inexact("0.0", "1e-45"));
         for (text, scalar) in [("1e39", Scalar::F32), ("0x1p128", Scalar::F32), ("1e309", Scalar::F64)] {
             assert!(matches!(fault(text, scalar), NumberFault::OutOfRange { .. }), "{text}");
+        }
+    }
+
+    /// Whether `Number::float_of` found the magnitude past its bounds before it compared without the shifted numbers.
+    fn passes_float_bounds_by_shifts(number: &Number) -> bool {
+        number.numerator > number.denominator.shift_left(EXPONENT_MAX)
+            || number.numerator.shift_left(EXPONENT_MAX) < number.denominator
+    }
+
+    /// What `Number::float` gave from the shifted numbers, `None` for a refusal.
+    fn float_by_shifts(number: &Number, scalar: Scalar) -> Option<u64> {
+        let format = FloatFormat::of(scalar);
+        let estimate = number.numerator.bit_length() as i64 - number.denominator.bit_length() as i64;
+        let (scaled, unit) = number.scaled(estimate);
+        let highest = if scaled >= unit { estimate } else { estimate - 1 };
+        if highest > format.exponent_max {
+            return None;
+        }
+        let exponent = (highest - i64::from(format.precision) + 1).max(format.exponent_min);
+        let (scaled, unit) = number.scaled(exponent);
+        let (significand, remainder) = scaled.divide(&unit)?;
+        let below = format.bits(significand as u64, exponent);
+        let rounded = match remainder.shift_left(1).cmp(&unit) {
+            _ if remainder.is_zero() => below,
+            _ if number.form != Form::DecimalFloat => return None,
+            Ordering::Less => below,
+            Ordering::Equal => below + (below & 1),
+            Ordering::Greater => below + 1,
+        };
+        (rounded <= format.largest()).then_some(rounded)
+    }
+
+    /// A magnitude beside what the float types and the bounds of a literal decide on: halfway between two values, a
+    /// subnormal, the largest and smallest exponents, and more digits than are read.
+    fn edge_literal(random: &mut Random) -> String {
+        let nudge = |random: &mut Random| ["", "0", "1", "00000000000000000000000000000001"][random.below(4) as usize];
+        match random.below(8) {
+            // Halfway between two `f32`s or `f64`s that are integers, or one digit beside it.
+            0 => {
+                let precision = [f32::MANTISSA_DIGITS, f64::MANTISSA_DIGITS][random.below(2) as usize];
+                let significand = 1u128 << precision | u128::from(random.next_u64()) >> (64 - precision) | 1;
+                format!("{}.0{}", significand << random.below(60), nudge(random))
+            }
+            1 => format!("{:e}", f64::from_bits(random.below(1 << 52))),
+            2 => format!("{:e}", f32::from_bits(random.below(1 << 23) as u32)),
+            3 => format!("{}.{}e{}", random.below(10), random.next_u64(), random.below(640) as i64 - 330),
+            // Within a factor of ten of the bounds, 2^100000 being 9.99002093e30102.
+            4 => {
+                let sign = ["", "-"][random.below(2) as usize];
+                format!("{}.{}{}e{sign}3010{}", random.below(10), random.below(1_000), nudge(random), random.below(5))
+            }
+            5 => {
+                let sign = ["", "-"][random.below(2) as usize];
+                format!("0x{:x}.{:x}p{sign}{}", random.below(3), random.below(3), 99_996 + random.below(8))
+            }
+            6 => {
+                let exponent = [150, 149, 128, 1_022, 1_074, 1_075][random.below(6) as usize];
+                format!("0x1.{:x}p{}{exponent}", random.next_u64(), ["", "-"][random.below(2) as usize])
+            }
+            _ => {
+                let digit = random.below(10).to_string();
+                let count = [30, 760, 799, 800, 801, 2_000][random.below(6) as usize];
+                format!("{}.{}{}", random.below(3), digit.repeat(count), nudge(random))
+            }
+        }
+    }
+
+    #[test]
+    fn a_magnitude_compared_unshifted_decides_what_the_shifted_one_did() {
+        let mut random = Random::from_seed(Seed(0x5348_4946));
+        let one = Natural::of(1);
+        // The two bounds themselves, and the values right beside them.
+        let power = one.shift_left(EXPONENT_MAX);
+        let mut below = power.clone();
+        below.subtract(&one);
+        for magnitude in [&power, &below, &power.add(&one)] {
+            for (numerator, denominator) in [(magnitude, &one), (&one, magnitude)] {
+                let number = Number::new(Form::DecimalFloat, false, numerator.clone(), denominator.clone());
+                assert_eq!(number.passes_float_bounds(), passes_float_bounds_by_shifts(&number));
+            }
+        }
+        let (mut held, mut refused) = (0, 0);
+        for _ in 0..4_000 {
+            let text = edge_literal(&mut random);
+            let number = match Number::parse(text.as_bytes(), false) {
+                Ok(number) => number,
+                Err(fault) => {
+                    assert!(matches!(fault, NumberFault::PastBound(_)), "{text}: {fault:?}");
+                    refused += 1;
+                    continue;
+                }
+            };
+            if number.numerator.is_zero() {
+                continue;
+            }
+            held += 1;
+            assert!(!passes_float_bounds_by_shifts(&number), "{text}");
+            for scalar in [Scalar::F32, Scalar::F64] {
+                assert_eq!(number.float(scalar).ok(), float_by_shifts(&number, scalar), "{text} as {scalar}");
+            }
+            if text.starts_with("0x") {
+                continue;
+            }
+            // The standard library reads a decimal correctly rounded too, but gives infinity past the largest value.
+            let read: f64 = text.parse().expect("a decimal");
+            assert_eq!(number.float(Scalar::F64).ok(), read.is_finite().then(|| read.to_bits()), "{text}");
+        }
+        assert!(held > 2_000 && refused > 100, "{held} held, {refused} refused");
+    }
+
+    #[test]
+    fn a_shifted_order_is_that_of_the_shifted_number() {
+        let mut random = Random::from_seed(Seed(0x4f52_4445));
+        for _ in 0..50_000 {
+            let bits = random.below(200);
+            let limbs = (0..1 + random.below(3)).map(|_| random.next_u64() >> random.below(64)).chain([1]).collect();
+            let other = Natural::from_limbs(limbs);
+            let shifted = other.shift_left(bits);
+            let mut number = shifted.clone();
+            match random.below(4) {
+                0 => number = number.add(&Natural::of(1)),
+                1 => number.subtract(&Natural::of(1)),
+                2 => number = Natural::of(u128::from(random.next_u64())),
+                _ => {}
+            }
+            assert_eq!(
+                number.shifted_order(&other, bits),
+                number.cmp(&shifted),
+                "{number:?} against {other:?} << {bits}"
+            );
         }
     }
 
