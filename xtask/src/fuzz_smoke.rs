@@ -30,6 +30,7 @@ use harness::sim::{Environment, FUZZ_INPUTS_VARIABLE, RealEnvironment, ci_gate};
 use syn::visit::Visit;
 
 use crate::ci::environment_enter;
+use crate::commands::command_usage;
 use crate::{Failures, file_read, files_collect, stdout_write, toml_parse};
 
 const STEP: &str = "fuzz-smoke";
@@ -149,7 +150,7 @@ pub fn fuzz_run(arguments: &[String]) -> Result<ExitCode, Failures> {
 }
 
 fn fuzz_usage() -> Failures {
-    Failures::one("xtask", "fuzz", "usage: cargo xtask fuzz <target> [input]")
+    Failures::one("xtask", "fuzz", command_usage("fuzz"))
 }
 
 // ------------------------------------------------------------------------------------------------------------ wrappers

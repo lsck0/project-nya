@@ -16,7 +16,7 @@ use std::process::Command;
 use xxhash_rust::xxh3::{Xxh3, xxh3_128};
 
 use crate::counts::{files_list, jobs_at_once, parallel_map};
-use crate::{Failures, stdout_write, target_directory, toml_parse};
+use crate::{Failures, arguments_end, stdout_write, target_directory, toml_parse};
 
 const STEP: &str = "archives";
 const VENDOR_PATH: &str = "vendor";
@@ -139,7 +139,7 @@ pub fn archives_run(arguments: &[String]) -> Result<(), Failures> {
             "--save" => options.save = true,
             "--pins" => options.pins = true,
             flag if flag.starts_with('-') => {
-                return Err(Failures::one("xtask", STEP, format!("unknown argument {flag}")));
+                arguments_end(STEP, &[flag.to_owned()])?;
             }
             name => options.names.push(name.to_owned()),
         }

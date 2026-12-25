@@ -1,8 +1,8 @@
 //! The project's commands, `cargo xtask <command>`, the gate `ci` and what it calls among them, outside the line
 //! budget.
 //!
-//! `main` finds the command in `COMMANDS` and runs it. Every failure is one line, `ci: FAIL <step> <path or test>
-//! <message>`, and a command with failures exits 1.
+//! `main` hands the command line to `commands::command_line_run`, whose table names every command. Every failure is one
+//! line, `ci: FAIL <step> <path or test> <message>`, and a command with failures exits 1.
 //!
 //! These commands live in this file, and the others in a module each:
 //!
@@ -12,8 +12,8 @@
 //! - `bench_run` measures the rows of `benches/budgets.toml`: `benches_build`, `BenchRun::rows_time` for the wall
 //!   times, `BenchRun::rows_count` for the instructions, `BenchRun::row_judge` for each row against its budget. Under
 //!   `--check` it writes the budgets that change, `budgets_text_set`.
-//! - `structure_run` holds every file to the layout: `layout::layout_check`, `test_mirror_check`, `disallowed_allow_check`,
-//!   `llvm_names_check`, `manifest_check`.
+//! - `structure_run` holds every file to the layout: `layout::layout_check`, `test_mirror_check`,
+//!   `disallowed_allow_check`, `llvm_names_check`, `manifest_check`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Display;
@@ -32,6 +32,7 @@ use syn::visit::Visit;
 mod archives;
 mod change;
 mod ci;
+mod commands;
 mod commits;
 mod counts;
 mod documents;
@@ -55,46 +56,9 @@ const PHASES: &[&str] =
 
 // ------------------------------------------------------------------------------------------------------------ commands
 
-struct XtaskCommand {
-    name: &'static str,
-    run: fn(&[String]) -> Result<ExitCode, Failures>,
-}
-
-const COMMANDS: &[XtaskCommand] = &[
-    XtaskCommand { name: "archives", run: |arguments| succeeded(archives::archives_run(arguments)) },
-    XtaskCommand { name: "bench", run: |arguments| succeeded(bench_run(arguments)) },
-    XtaskCommand { name: "budgets", run: |arguments| succeeded(change::budgets_run(arguments)) },
-    XtaskCommand { name: "ci", run: ci::ci_run },
-    XtaskCommand { name: "commands", run: |arguments| succeeded(commands_run(arguments)) },
-    XtaskCommand { name: "commits", run: |arguments| succeeded(commits::commits_run(arguments)) },
-    XtaskCommand { name: "documents", run: |arguments| succeeded(documents::documents_run(arguments)) },
-    XtaskCommand { name: "fuzz", run: fuzz_smoke::fuzz_run },
-    XtaskCommand { name: "fuzz-smoke", run: |arguments| succeeded(fuzz_smoke::fuzz_smoke_run(arguments)) },
-    XtaskCommand { name: "hash", run: |arguments| succeeded(hash_run(arguments)) },
-    XtaskCommand { name: "lines", run: |arguments| succeeded(lines::lines_run(arguments)) },
-    XtaskCommand { name: "parent", run: parent::parent_run },
-    XtaskCommand { name: "structure", run: |arguments| succeeded(structure_run(arguments)) },
-    XtaskCommand { name: "trace", run: |arguments| succeeded(trace::trace_run(arguments)) },
-];
-
 fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
-    let Some((name, rest)) = arguments.split_first() else {
-        return failures_report(Failures::one("xtask", "arguments", usage()));
-    };
-    let Some(command) = COMMANDS.iter().find(|command| command.name == name) else {
-        return failures_report(Failures::one("xtask", name, format!("is no command, {}", usage())));
-    };
-    (command.run)(rest).unwrap_or_else(failures_report)
-}
-
-fn usage() -> String {
-    let names: Vec<&str> = COMMANDS.iter().map(|command| command.name).collect();
-    format!("usage: cargo xtask {}", names.join("|"))
-}
-
-fn succeeded(result: Result<(), Failures>) -> Result<ExitCode, Failures> {
-    result.map(|()| ExitCode::SUCCESS)
+    commands::command_line_run(&arguments).unwrap_or_else(failures_report)
 }
 
 fn failures_report(failures: Failures) -> ExitCode {
@@ -104,19 +68,10 @@ fn failures_report(failures: Failures) -> ExitCode {
     ExitCode::FAILURE
 }
 
-/// `commands` prints the name of every command, one a line.
-fn commands_run(arguments: &[String]) -> Result<(), Failures> {
-    arguments_end("commands", arguments)?;
-    for command in COMMANDS {
-        trace::line_print(command.name);
-    }
-    Ok(())
-}
-
 /// Fails the first argument a command has no use for.
 fn arguments_end(command: &str, rest: &[String]) -> Result<(), Failures> {
     let Some(argument) = rest.first() else { return Ok(()) };
-    Err(Failures::one("xtask", command, format!("unknown argument {argument}")))
+    Err(Failures::one("xtask", command, format!("unknown argument {argument}, {}", commands::command_usage(command))))
 }
 
 fn stdout_write(step: &str, text: &str) -> Result<(), Failures> {
@@ -302,7 +257,7 @@ fn hash_run(arguments: &[String]) -> Result<(), Failures> {
             hash_check(tests, &arguments.change)
         }
         "--write" => hash_write(&tests),
-        other => Err(Failures::one("xtask", "hash", format!("unknown argument {other}"))),
+        _ => arguments_end("hash", arguments),
     }
 }
 
@@ -554,7 +509,7 @@ fn bench_options(arguments: &[String]) -> Result<BenchOptions, Failures> {
                 Some(path) => options.budgets_path = Some(path.clone()),
                 None => return Err(Failures::one("xtask", "bench", "--budgets needs a path")),
             },
-            other => return Err(Failures::one("xtask", "bench", format!("unknown argument {other}"))),
+            _ => arguments_end("bench", std::slice::from_ref(argument))?,
         }
     }
     Ok(options)

@@ -126,6 +126,7 @@ xtask/                      every project command, cargo xtask <command>, outsid
                             finished feature and each gate
   src/change.rs             the change the gate judges: its parent commit, its dated decisions, the budgets it loosens
   src/compiler_cache.rs     the devenv's `compiler-cache`, which every worktree shares and devenv.nix compiles
+  src/commands.rs           the table of every command, its summary and flags, and the help and usage made from it
   src/commits.rs            the form of every commit origin/master does not hold, and of a message before its commit
   src/failed_tests.rs       why a test of the gate failed: its panic, and its whole output in a file under target/
   src/counts.rs             the instruction counts of cargo xtask bench: counted side by side and kept under target/
@@ -1484,6 +1485,8 @@ The gate also holds the project to the designer's skills, by commands that build
 - `cargo xtask documents` holds `AGENTS.md` and every page under `docs/` to ASCII but for the letters of Latin names,
   and to 120 columns outside tables; `AGENTS.md` to 150 lines; `docs/TODO.md` to one dated entry under Last stop and to
   no `./ci`; and each Decisions entry the change adds to naming what was rejected, or that nothing was.
+- `cargo xtask help` prints every command with its summary, and `cargo xtask help <command>`, or `--help` after it, its
+  forms and flags, all of it from the one table the commands run from, which refuses a flag it does not name.
 
 The reference machine is the development desktop: AMD Ryzen 9 9950X3D, 16 cores and 32 threads, 64 GB, Linux as
 installed, idle, no other session's `fence` job running. P0's gate takes 2 CPU hours; for each of P1a to P4 they are
@@ -10141,3 +10144,5 @@ Requirement ids point to where the rule lives now.
   - An entry is new by the start of its first line, so wrapping an old one again asks nothing of it. Rejected: judging
     every entry of the log, whose early ones name their alternatives in other words; and a mark that asks the designer
     to confirm an entry.
+  - The usage a command prints comes from that table too. Rejected: `clap`, a dependency more for sixteen commands; and
+    help text beside each command, which nothing compares with what the command reads.

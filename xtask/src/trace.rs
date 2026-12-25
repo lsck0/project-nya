@@ -19,6 +19,7 @@ use std::path::Path;
 use syn::spanned::Spanned;
 
 use crate::change::git;
+use crate::commands::command_usage;
 use crate::{
     Failures, ListedTest, PHASES, PROJECT_SPEC_PATH, REQUIREMENTS_PATH, TODO_PATH, file_read, phase_index,
     requirements_listed_tests, toml_parse,
@@ -101,9 +102,7 @@ pub struct Arguments {
 }
 
 pub fn arguments_parse(command: &str, arguments: &[String]) -> Result<Arguments, Failures> {
-    let usage = || {
-        Failures::one("xtask", command, format!("usage: cargo xtask {command} --mode <fast|full> [--failing <id>...]"))
-    };
+    let usage = || Failures::one("xtask", command, command_usage(command));
     let [mode_flag, mode, rest @ ..] = arguments else { return Err(usage()) };
     if mode_flag != "--mode" {
         return Err(usage());
@@ -1082,11 +1081,7 @@ mod tests {
         assert_eq!((fast.mode, fast.failing.len()), (Mode::Fast, 0));
         for wrong in [&["--mode", "sample"][..], &["fast"], &[], &["--mode", "fast", "--other"]] {
             let Err(failures) = arguments_parse("parent", &strings(wrong)) else { panic!("{wrong:?} parses") };
-            assert_eq!(
-                failures.lines,
-                ["ci: FAIL xtask parent usage: cargo xtask parent --mode <fast|full> [--failing <id>...]"],
-                "{wrong:?}"
-            );
+            assert_eq!(failures.lines, [format!("ci: FAIL xtask parent {}", command_usage("parent"))], "{wrong:?}");
         }
     }
 

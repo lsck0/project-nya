@@ -31,6 +31,7 @@ use std::time::{Duration, Instant};
 use crate::change::{
     GIT_REPOSITORY_VARIABLES, PARENT_NONE, Parent, REMOTE_MISSING_LINE, parent_commit, text_names_word,
 };
+use crate::commands::command_usage;
 use crate::failed_tests::{FailedTest, failed_tests_read, output_keep, reason_lines};
 use crate::queue::{POLL, Queue, Ticket};
 use crate::trace::{
@@ -42,7 +43,6 @@ use crate::{
     listed_tests_parse, phase_index, toml_parse,
 };
 
-const USAGE: &str = "usage: cargo xtask ci fast | cargo xtask ci full";
 const EXIT_USAGE: u8 = 2;
 /// What `devenv shell` exports, PROJECT_SPEC, Development: outside it no step has its tools.
 const DEVENV_VARIABLES: &[&str] = &["DEVENV_ROOT", "LLVM_SYS_231_PREFIX"];
@@ -215,7 +215,7 @@ pub fn ci_run(arguments: &[String]) -> Result<ExitCode, Failures> {
         _ => None,
     };
     let Some(mode) = mode else {
-        line_print(USAGE);
+        line_print(&command_usage("ci"));
         return Ok(ExitCode::from(EXIT_USAGE));
     };
     if let Some(code) = environment_enter()? {
