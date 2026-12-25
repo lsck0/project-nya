@@ -136,11 +136,11 @@ impl Class {
     }
 
     pub fn is_integer(self) -> bool {
-        Self::INTEGERS.contains(&self)
+        (Self::U8 as u8..=Self::S128 as u8).contains(&(self as u8))
     }
 
     pub fn is_float(self) -> bool {
-        Self::FLOATS.contains(&self)
+        (Self::F16 as u8..=Self::F64 as u8).contains(&(self as u8))
     }
 
     /// A float with arithmetic, R-199.
@@ -630,6 +630,9 @@ pub struct Module {
 }
 
 const _: () = assert!(size_of::<Class>() == 1);
+// `Class::is_integer` and `is_float` compare with the ends of their ranges.
+const _: () = assert!(Class::S128 as usize - Class::U8 as usize + 1 == Class::INTEGERS.len());
+const _: () = assert!(Class::F64 as usize - Class::F16 as usize + 1 == Class::FLOATS.len());
 const _: () = assert!(size_of::<Type>() == 4);
 const _: () = assert!(size_of::<Value>() == 4);
 const _: () = assert!(size_of::<Layout>() == 24);
@@ -828,6 +831,26 @@ impl IrFunction {
         Some(())
     }
 
+    /// How many edges `edges` holds; `None` when a record lies outside `extra`.
+    fn edge_count(&self, instruction: &Instruction) -> Option<u32> {
+        let mut count = 0;
+        self.edges_walk(instruction, |_| count += 1)?;
+        Some(count)
+    }
+
+    /// The edge at `index` of those `edges` holds.
+    fn edge_at(&self, instruction: &Instruction, index: u32) -> Option<Edge<'_>> {
+        let [first, second] = instruction.operands;
+        let [block, list] = match (instruction.opcode, index) {
+            (Opcode::Jump, 0) => [first, second],
+            (Opcode::Branch, _) => *self.words(second, 4)?.as_chunks::<2>().0.get(index as usize)?,
+            (Opcode::Switch, 0) => *self.words(second, 3)?.last_chunk()?,
+            (Opcode::Switch, _) => *self.switch_cases(second)?.get(index as usize - 1)?.last_chunk()?,
+            _ => return None,
+        };
+        self.edge(block, list)
+    }
+
     fn switch_cases(&self, record: u32) -> Option<&[[u32; CASE_WORDS]]> {
         let count = *self.extra.get(record as usize)? as usize;
         let words = self.words(record.checked_add(3)?, count.checked_mul(CASE_WORDS)?)?;
@@ -884,15 +907,12 @@ impl IrFunction {
 
     /// A type's size and alignment in bytes, a vector's both the size of its lanes, three counted as four, R-045.
     pub fn size_align(&self, value_type: Type) -> Option<(u64, u32)> {
-        if let Some((lane, lanes)) = value_type.as_vector() {
-            let bytes = lane.bytes() * lanes.next_power_of_two();
-            return Some((u64::from(bytes), bytes));
+        if let Some(layout) = self.layout(value_type) {
+            return Some((layout.size, layout.align));
         }
-        match value_type.as_class() {
-            Some(Class::Void) => None,
-            Some(class) => Some((u64::from(class.bytes()), class.bytes())),
-            None => self.layout(value_type).map(|layout| (layout.size, layout.align)),
-        }
+        let (lane, lanes) = value_type.as_lanes()?;
+        let bytes = lane.bytes() * lanes.next_power_of_two();
+        (lane != Class::Void).then_some((u64::from(bytes), bytes))
     }
 
     /// The parts of a `call_c` or a `call_c_variadic`, `None` for a record outside `extra`.
@@ -1215,15 +1235,25 @@ impl FunctionBuilder {
         let start = self.function.extra.len() as u32;
         self.function.extra.push(bytes.len() as u32);
         self.function.extra.push(relocations.len() as u32);
-        for chunk in bytes.chunks(4) {
+        let (words, rest) = bytes.as_chunks::<4>();
+        self.function.extra.extend(words.iter().map(|word| u32::from_le_bytes(*word)));
+        if !rest.is_empty() {
             let mut word = [0; 4];
-            word[..chunk.len()].copy_from_slice(chunk);
+            word[..rest.len()].copy_from_slice(rest);
             self.function.extra.push(u32::from_le_bytes(word));
         }
         for (offset, symbol) in relocations {
             self.function.extra.extend([*offset, symbol.0]);
         }
         self.instruction_push(Opcode::Const, type_word, [start, Value::NONE.0])
+    }
+
+    /// `constant` of `byte_count` zero bytes and no relocation.
+    pub fn constant_zero(&mut self, type_word: Type, byte_count: u32) -> Value {
+        let start = self.function.extra.len();
+        self.function.extra.extend([byte_count, 0]);
+        self.function.extra.resize(start + 2 + byte_count.div_ceil(4) as usize, 0);
+        self.instruction_push(Opcode::Const, type_word, [start as u32, Value::NONE.0])
     }
 
     /// A `const` of a scalar class, from the low bytes of `value`.
@@ -1430,13 +1460,32 @@ impl FunctionBuilder {
     /// A `switch` on `scrutinee`, an integer or `b8`: to the block of the case holding its value's bits, else to
     /// `default`'s, the terminator of the block begun last.
     pub fn switch(&mut self, scrutinee: Value, default: (u32, &[Value]), cases: &[(u128, u32, &[Value])]) {
+        self.switch_over(scrutinee, default, cases.iter().copied());
+    }
+
+    /// `switch` whose blocks take no arguments, each case its value and its block.
+    pub fn switch_without_arguments(&mut self, scrutinee: Value, default: u32, cases: &[(u128, u32)]) {
+        self.switch_over(scrutinee, (default, &[]), cases.iter().map(|&(value, block)| (value, block, &[][..])));
+    }
+
+    fn switch_over<'arguments>(
+        &mut self,
+        scrutinee: Value,
+        default: (u32, &[Value]),
+        cases: impl ExactSizeIterator<Item = (u128, u32, &'arguments [Value])> + Clone,
+    ) {
         let default_list = self.edge_list(default.1);
-        let lists: Vec<u32> = cases.iter().map(|case| self.edge_list(case.2)).collect();
+        // The cases' lists stand one behind the other, so each starts where the one before ends.
+        let mut list = self.function.extra.len() as u32;
+        for (_, _, arguments) in cases.clone() {
+            self.edge_list(arguments);
+        }
         let record = self.function.extra.len() as u32;
         self.function.extra.extend([cases.len() as u32, default.0, default_list]);
-        for ((value, block, _), list) in cases.iter().zip(lists) {
-            self.function.extra.extend(words_of_value(*value));
-            self.function.extra.extend([*block, list]);
+        for (value, block, arguments) in cases {
+            self.function.extra.extend(words_of_value(value));
+            self.function.extra.extend([block, list]);
+            list += 1 + arguments.len() as u32;
         }
         self.instruction_push(Opcode::Switch, Type::VOID, [scrutinee.0, record]);
     }
@@ -1453,7 +1502,11 @@ impl FunctionBuilder {
         if self.labels.is_empty() {
             return self.function;
         }
-        for index in 0..self.function.instructions.len() {
+        for block in 0..self.function.blocks.len() {
+            let Block { instructions_start, instruction_count, .. } = self.function.blocks[block];
+            // Edges stand in terminators alone, a block's last instruction.
+            let Some(before) = instruction_count.checked_sub(1) else { continue };
+            let index = (instructions_start + before) as usize;
             let Instruction { opcode, operands: [first, second], .. } = self.function.instructions[index];
             let record = second as usize;
             match opcode {
@@ -1592,17 +1645,17 @@ fn symbol_verify(module: &Module, index: SymbolIndex) -> Result<(), VerifyError>
         return fail("a symbol's bytes lie outside the table");
     }
     let bytes = module.symbols.symbol_bytes(symbol);
-    let is_utf8 = std::str::from_utf8(bytes).is_ok();
-    if symbol.kind == SymbolKind::Text && !is_utf8 {
-        return fail("a string literal is valid UTF-8, R-106");
-    }
-    if symbol.kind == SymbolKind::Data && !module.symbols.data_is_valid(index) {
+    if symbol.kind == SymbolKind::Data {
+        if module.symbols.data_is_valid(index) {
+            return Ok(());
+        }
         let rule =
             "a block of data has an alignment, its own hash, and relocations that fill its zeroed pointers in order";
         return fail(rule);
     }
-    if !matches!(symbol.kind, SymbolKind::Function | SymbolKind::CFunction) {
-        return Ok(());
+    let is_utf8 = std::str::from_utf8(bytes).is_ok();
+    if symbol.kind == SymbolKind::Text {
+        return if is_utf8 { Ok(()) } else { fail("a string literal is valid UTF-8, R-106") };
     }
     if bytes.is_empty() || !is_utf8 || bytes.contains(&0) {
         return fail("a function's symbol is UTF-8 text without a zero byte");
@@ -1768,74 +1821,101 @@ impl Neighbours {
     }
 }
 
-/// Each block's immediate dominator, by the iteration over reverse postorder of Cooper, Harvey and Kennedy.
+/// Which blocks each block dominates, as ranges of a numbering of the dominator tree.
 struct Dominators {
-    /// Each block's position in reverse postorder, `u32::MAX` for a block no edge reaches.
-    order: Vec<u32>,
-    /// Each block's immediate dominator, the entry its own.
-    immediate: Vec<u32>,
+    /// Each block's own number and the end of the numbers of what it dominates, the empty `UNREACHED` for a block no
+    /// edge reaches; no rows for a function of one block.
+    ranges: Vec<[u32; 2]>,
 }
 
 impl Dominators {
+    const UNREACHED: [u32; 2] = [u32::MAX, 0];
+
     /// Total over IR the verifier rejects: an edge to no block is left out here and reported there.
     fn new(function: &IrFunction) -> Self {
         let count = function.blocks.len();
-        let mut order = vec![u32::MAX; count];
         if count <= 1 {
-            return Self { order: vec![0; count], immediate: vec![0; count] };
+            return Self { ranges: Vec::new() };
         }
         let successors = Neighbours::successors(function);
         let postorder = successors.postorder();
-        for (position, &block) in postorder.iter().rev().enumerate() {
-            order[block as usize] = position as u32;
-        }
         let predecessors = successors.reversed();
-        let mut dominators = Self { order, immediate: vec![u32::MAX; count] };
-        dominators.immediate[0] = 0;
-        let mut changed = true;
-        while changed {
-            changed = false;
-            for &block in postorder.iter().rev().filter(|&&block| block != 0) {
-                let placed = predecessors.neighbours(block).iter().copied();
-                let placed = placed.filter(|&before| dominators.immediate[before as usize] != u32::MAX);
-                let nearest = placed.reduce(|left, right| dominators.nearest_common(left, right));
-                if let Some(nearest) = nearest
-                    && dominators.immediate[block as usize] != nearest
-                {
-                    dominators.immediate[block as usize] = nearest;
-                    changed = true;
-                }
-            }
+        // The positions in reverse postorder serve again as the counts of what each block dominates.
+        let ImmediateDominators { immediate, order: mut dominated } = immediate_dominators(&postorder, &predecessors);
+        dominated.fill(1);
+        // A block leaves the walk after each it dominates, so its count is whole when its own dominator takes it.
+        for &block in postorder.iter().filter(|&&block| block != 0) {
+            dominated[immediate[block as usize] as usize] += dominated[block as usize];
         }
-        dominators
-    }
-
-    /// The nearest block dominating both.
-    fn nearest_common(&self, mut left: u32, mut right: u32) -> u32 {
-        while left != right {
-            if self.order[left as usize] > self.order[right as usize] {
-                left = self.immediate[left as usize];
-            } else {
-                right = self.immediate[right as usize];
-            }
+        // A block's row holds its own number and the one its next dominated block takes, which ends as the end of its
+        // range, so a dominator is numbered before every block it dominates.
+        let mut ranges = vec![Self::UNREACHED; count];
+        ranges[0] = [0, 1];
+        for &block in postorder.iter().rev().filter(|&&block| block != 0) {
+            let above = immediate[block as usize] as usize;
+            let number = ranges[above][1];
+            ranges[above][1] += dominated[block as usize];
+            ranges[block as usize] = [number, number + 1];
         }
-        left
+        Self { ranges }
     }
 
     /// Whether every path from the entry to `block` passes `dominator`; a block no edge reaches is dominated by all.
     fn dominates(&self, dominator: u32, block: u32) -> bool {
-        if dominator == block || self.order[block as usize] == u32::MAX {
+        if dominator == block {
             return true;
         }
-        if self.order[dominator as usize] == u32::MAX {
-            return false;
-        }
-        let mut above = block;
-        while self.order[above as usize] > self.order[dominator as usize] {
-            above = self.immediate[above as usize];
-        }
-        above == dominator
+        let number = self.ranges[block as usize][0];
+        let [first, end] = self.ranges[dominator as usize];
+        self.ranges[block as usize] == Self::UNREACHED || (first <= number && number < end)
     }
+}
+
+/// What the iteration over reverse postorder of Cooper, Harvey and Kennedy gives.
+struct ImmediateDominators {
+    /// Each block's immediate dominator, the entry its own and `u32::MAX` for a block no edge reaches.
+    immediate: Vec<u32>,
+    /// Each block's position in reverse postorder.
+    order: Vec<u32>,
+}
+
+/// Each block's immediate dominator, by the iteration over reverse postorder of Cooper, Harvey and Kennedy.
+fn immediate_dominators(postorder: &[u32], predecessors: &Neighbours) -> ImmediateDominators {
+    let count = predecessors.starts.len() - 1;
+    let mut order = vec![u32::MAX; count];
+    for (position, &block) in postorder.iter().rev().enumerate() {
+        order[block as usize] = position as u32;
+    }
+    let mut immediate = vec![u32::MAX; count];
+    immediate[0] = 0;
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for &block in postorder.iter().rev().filter(|&&block| block != 0) {
+            let placed = predecessors.neighbours(block).iter().copied();
+            let placed = placed.filter(|&before| immediate[before as usize] != u32::MAX);
+            let nearest = placed.reduce(|left, right| nearest_common(&order, &immediate, left, right));
+            if let Some(nearest) = nearest
+                && immediate[block as usize] != nearest
+            {
+                immediate[block as usize] = nearest;
+                changed = true;
+            }
+        }
+    }
+    ImmediateDominators { immediate, order }
+}
+
+/// The nearest block dominating both.
+fn nearest_common(order: &[u32], immediate: &[u32], mut left: u32, mut right: u32) -> u32 {
+    while left != right {
+        if order[left as usize] > order[right as usize] {
+            left = immediate[left as usize];
+        } else {
+            right = immediate[right as usize];
+        }
+    }
+    left
 }
 
 impl<'module> FunctionVerifier<'module> {
@@ -2178,6 +2258,7 @@ impl<'module> InstructionVerifier<'_, 'module> {
         let definition = match value.as_argument() {
             Some(argument) => self.function.argument_block(argument),
             None if value == Value::NONE || value.0 >= self.index => None,
+            None if value.0 >= self.function.blocks[self.block as usize].instructions_start => Some(self.block),
             None => {
                 let after = self.function.blocks.partition_point(|block| block.instructions_start <= value.0);
                 after.checked_sub(1).map(|index| index as u32)
@@ -2237,9 +2318,9 @@ impl<'module> InstructionVerifier<'_, 'module> {
     fn relocations_verify(&self, constant: &Constant<'_>) -> Result<(), VerifyError> {
         let mut end = 0u32;
         for (offset, symbol) in constant.relocation_pairs() {
-            let slot_end = offset.checked_add(POINTER_BYTES);
-            let is_zeroed =
-                slot_end.is_some_and(|slot_end| (offset..slot_end).all(|index| constant.byte(index) == Some(0)));
+            let is_inside = offset.checked_add(POINTER_BYTES).is_some_and(|slot_end| slot_end <= constant.byte_count);
+            let slot = offset as usize / 4..(offset as usize + POINTER_BYTES as usize) / 4;
+            let is_zeroed = is_inside && constant.words[slot].iter().all(|&word| word == 0);
             if offset < end || offset % POINTER_BYTES != 0 || !is_zeroed {
                 return self.fail("each relocation fills its own aligned, zeroed pointer slot, in order");
             }
@@ -2479,28 +2560,28 @@ impl<'module> InstructionVerifier<'_, 'module> {
         if self.function.size_align(self.instruction.type_word).is_none() {
             return self.fail("an element has a type with a size");
         }
-        self.place_verify(place)?;
+        self.place_type(place)?;
         if self.operand_type(element_index)? != Type::class(Class::U64) {
             return self.fail("an element's index is a u64");
         }
         Ok(())
     }
 
-    /// An operand that is a place: a `ptr` or an aggregate's value, its address.
-    fn place_verify(&self, place: u32) -> Result<(), VerifyError> {
+    /// The type of an operand that is a place: a `ptr` or an aggregate's value, its address.
+    fn place_type(&self, place: u32) -> Result<Type, VerifyError> {
         let place_type = self.operand_type(place)?;
         if place_type.as_layout().is_none() && place_type != Type::class(Class::Pointer) {
-            return self.fail("the place is a ptr or an aggregate's value");
+            return Err(self.error("the place is a ptr or an aggregate's value"));
         }
-        Ok(())
+        Ok(place_type)
     }
 
-    /// Whether the place, when it is an aggregate's value, has room for a value of `accessed_type`, a type with a size;
-    /// what a `ptr` points at is not known.
-    fn place_has_room(&self, place: u32, accessed_type: Type) -> Result<bool, VerifyError> {
-        let Some(layout) = self.function.layout(self.operand_type(place)?) else { return Ok(true) };
-        let Some((size, align)) = self.function.size_align(accessed_type) else { return Ok(true) };
-        Ok(size <= layout.size && align <= layout.align)
+    /// Whether a place of `place_type`, when it is an aggregate's value, has room for a value of `accessed_type`, a type
+    /// with a size; what a `ptr` points at is not known.
+    fn place_has_room(&self, place_type: Type, accessed_type: Type) -> bool {
+        let Some(layout) = self.function.layout(place_type) else { return true };
+        let Some((size, align)) = self.function.size_align(accessed_type) else { return true };
+        size <= layout.size && align <= layout.align
     }
 
     fn load_verify(&self) -> Result<(), VerifyError> {
@@ -2512,8 +2593,7 @@ impl<'module> InstructionVerifier<'_, 'module> {
         if ranges != Value::NONE.0 {
             self.valid_ranges_verify()?;
         }
-        self.place_verify(place)?;
-        if !self.place_has_room(place, loaded_type)? {
+        if !self.place_has_room(self.place_type(place)?, loaded_type) {
             return self.fail("a load from an aggregate's value fits the layout's size and alignment");
         }
         Ok(())
@@ -2543,8 +2623,7 @@ impl<'module> InstructionVerifier<'_, 'module> {
         if !stored_type.lane().is_some_and(|lane| lane != Class::Void) {
             return self.fail("a store writes a scalar or a vector; an aggregate is a copy");
         }
-        self.place_verify(place)?;
-        if !self.place_has_room(place, stored_type)? {
+        if !self.place_has_room(self.place_type(place)?, stored_type) {
             return self.fail("a store to an aggregate's value fits the layout's size and alignment");
         }
         if self.operand_type(stored)? != stored_type {
@@ -2558,8 +2637,7 @@ impl<'module> InstructionVerifier<'_, 'module> {
             return self.fail("a copy moves an aggregate; a scalar is a store");
         }
         for place in self.instruction.operands {
-            self.place_verify(place)?;
-            if !self.place_has_room(place, self.instruction.type_word)? {
+            if !self.place_has_room(self.place_type(place)?, self.instruction.type_word) {
                 return self.fail("a copy at an aggregate's value fits the layout's size and alignment");
             }
         }
@@ -2615,8 +2693,7 @@ impl<'module> InstructionVerifier<'_, 'module> {
         let rule = "an atomic is an integer or a ptr, a compare_exchange's type word its tuple with a b1";
         let value_type = value_type.ok_or_else(|| self.error(rule))?;
         let place = self.instruction.operands[0];
-        self.place_verify(place)?;
-        if !self.place_has_room(place, value_type)? {
+        if !self.place_has_room(self.place_type(place)?, value_type) {
             return Err(self.error("an atomic at an aggregate's value fits the layout's size and alignment"));
         }
         Ok(value_type)
@@ -2697,12 +2774,13 @@ impl<'module> InstructionVerifier<'_, 'module> {
         if !scrutinee.is_integer() && scrutinee != Class::B8 {
             return self.fail("a switch is over an integer or a b8");
         }
-        let Some(mut values) = self.function.switch_values(self.instruction) else { return self.fail("no cases") };
-        values.sort_unstable();
+        let Some(cases) = self.function.switch_cases(self.instruction.operands[1]) else {
+            return self.fail("no cases");
+        };
         let bits = scrutinee.bits();
-        let fits = values.last().is_none_or(|last| bits == 128 || last >> bits == 0);
-        let has_repeated = values.windows(2).any(|pair| pair[0] == pair[1]);
-        if !fits || has_repeated {
+        let set_bits = cases.iter().fold(0, |set_bits, case| set_bits | value_of_words(&case[..4]));
+        let fits = bits == 128 || set_bits >> bits == 0;
+        if !fits || has_repeated_value(cases) {
             return self.fail("each case is another value of the scrutinee's bits");
         }
         self.edges_verify()
@@ -2713,10 +2791,11 @@ impl<'module> InstructionVerifier<'_, 'module> {
         if !self.instruction.type_word.is_void() {
             return self.fail("a jump, a branch or a switch gives no value");
         }
-        let Some(edges) = self.function.edges(self.instruction) else {
+        // A record outside `extra` is refused ahead of what any edge breaks.
+        let Some(edge_count) = self.function.edge_count(self.instruction) else {
             return self.fail("the edges' record lies outside extra");
         };
-        for edge in edges {
+        for edge in (0..edge_count).filter_map(|index| self.function.edge_at(self.instruction, index)) {
             let Some(target) = self.function.blocks.get(edge.block as usize).filter(|_| edge.block != 0) else {
                 return self.fail("an edge enters a block other than the entry");
             };
@@ -2885,6 +2964,17 @@ impl<'module> InstructionVerifier<'_, 'module> {
         }
         Ok(())
     }
+}
+
+/// Whether two cases of a `switch` hold one value. The lowering writes most in ascending order.
+fn has_repeated_value(cases: &[[u32; CASE_WORDS]]) -> bool {
+    let value_of = |case: &[u32; CASE_WORDS]| value_of_words(&case[..4]);
+    if cases.is_sorted_by(|before, after| value_of(before) < value_of(after)) {
+        return false;
+    }
+    let mut values: Vec<u128> = cases.iter().map(value_of).collect();
+    values.sort_unstable();
+    values.windows(2).any(|pair| pair[0] == pair[1])
 }
 
 /// Whether an atomic row takes the class, R-202.
@@ -3182,29 +3272,32 @@ impl IrFunction {
                 if instruction.opcode != Opcode::Jump {
                     visit(value(first));
                 }
-                let mut edges = self.edges(instruction).unwrap_or_default();
-                let mut values = Vec::new();
-                if instruction.opcode == Opcode::Switch && !edges.is_empty() {
-                    values = self.switch_values(instruction).unwrap_or_default();
-                    edges.rotate_left(1);
+                let Some(edge_count) = self.edge_count(instruction) else { return visit(Operand::Invalid) };
+                let is_switch = instruction.opcode == Opcode::Switch;
+                for index in u32::from(is_switch)..edge_count {
+                    let value = is_switch.then(|| self.case_value(second, index - 1)).flatten();
+                    visit(self.edge_at(instruction, index).map_or(Operand::Invalid, |edge| Operand::Edge(value, edge)));
                 }
-                if edges.is_empty() {
-                    visit(Operand::Invalid);
-                }
-                for (index, edge) in edges.into_iter().enumerate() {
-                    visit(Operand::Edge(values.get(index).copied(), edge));
+                if is_switch {
+                    visit(self.edge_at(instruction, 0).map_or(Operand::Invalid, |edge| Operand::Edge(None, edge)));
                 }
             }
         }
+    }
+
+    /// The value of the case at `index` of a `switch`'s record.
+    fn case_value(&self, record: u32, index: u32) -> Option<u128> {
+        self.switch_cases(record)?.get(index as usize).map(|case| value_of_words(&case[..4]))
     }
 
     fn layouts_used(&self) -> UsedLayouts {
         let hashes = self.layout_hashes();
         let mut used = UsedLayouts { numbers: vec![u32::MAX; self.layouts.len()], order: Vec::new() };
         let mut by_contents: BTreeMap<u128, u32> = BTreeMap::new();
+        // Each layout being numbered and its next field: the layouts its fields hold come first.
+        let mut open: Vec<(u32, u32)> = Vec::new();
         let mut reach = |value_type: Type| {
-            // Each layout being numbered and its next field: the layouts its fields hold come first.
-            let mut open: Vec<(u32, u32)> = value_type.as_layout().map(|index| (index, 0)).into_iter().collect();
+            open.extend(value_type.as_layout().map(|index| (index, 0)));
             while let Some((index, next)) = open.last().copied() {
                 let layout = self.layouts.get(index as usize);
                 let Some(layout) = layout.filter(|_| used.numbers[index as usize] == u32::MAX) else {
@@ -3617,6 +3710,8 @@ impl Dumper<'_> {
 
 #[cfg(test)]
 mod tests {
+    use harness::sim::{Random, Seed};
+
     use super::*;
 
     fn module_of(function: IrFunction, symbols: Symbols) -> Module {
@@ -3731,6 +3826,89 @@ mod tests {
         builder.integer(Class::U8, 1);
         let error = module_verify(&module_of(builder.finish(), symbols)).expect_err("no terminator");
         assert!(error.rule.contains("terminator"), "{error}");
+    }
+
+    /// Whether `to` is reached from the entry without entering `without`.
+    fn is_reached(edges: &[[u32; 2]], to: u32, without: Option<u32>) -> bool {
+        let mut reached = Vec::from_iter(Some(0).filter(|&entry| Some(entry) != without));
+        let mut looked_at = 0;
+        while let Some(&block) = reached.get(looked_at) {
+            looked_at += 1;
+            for &[from, entered] in edges {
+                if from == block && Some(entered) != without && !reached.contains(&entered) {
+                    reached.push(entered);
+                }
+            }
+        }
+        reached.contains(&to)
+    }
+
+    #[test]
+    fn dominates_equals_the_walk_of_every_path() {
+        let mut random = Random::from_seed(Seed(1));
+        for _ in 0..500 {
+            let count = 2 + random.below(9) as u32;
+            let mut builder = FunctionBuilder::new(SymbolIndex(0), &[], Type::VOID);
+            let mut edges = Vec::new();
+            for block in 0..count {
+                if block > 0 {
+                    builder.block_begin(&[]);
+                }
+                let [then, otherwise] = [0; 2].map(|_| random.below(count.into()) as u32);
+                match random.below(5) {
+                    0 => builder.return_value(None),
+                    1 => {
+                        builder.jump(then, &[]);
+                        edges.push([block, then]);
+                    }
+                    2 => {
+                        let scrutinee = builder.integer(Class::U32, 1);
+                        let case = random.below(count.into()) as u32;
+                        builder.switch_without_arguments(scrutinee, then, &[(1, otherwise), (2, case)]);
+                        edges.extend([[block, then], [block, otherwise], [block, case]]);
+                    }
+                    _ => {
+                        let condition = builder.integer(Class::B1, 1);
+                        builder.branch(condition, (then, &[]), (otherwise, &[]));
+                        edges.extend([[block, then], [block, otherwise]]);
+                    }
+                }
+            }
+            let dominators = Dominators::new(&builder.finish());
+            for dominator in 0..count {
+                for block in 0..count {
+                    let wanted = dominator == block
+                        || !is_reached(&edges, block, None)
+                        || !is_reached(&edges, block, Some(dominator));
+                    assert_eq!(dominators.dominates(dominator, block), wanted, "{dominator} over {block} in {edges:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn zero_constants_and_plain_switches_are_written_as_their_general_forms() {
+        let built = |build: &dyn Fn(&mut FunctionBuilder)| {
+            let mut builder = FunctionBuilder::new(SymbolIndex(0), &[Type::class(Class::U32)], Type::VOID);
+            build(&mut builder);
+            builder.finish()
+        };
+        for byte_count in 0..20u32 {
+            let general = built(&|builder| {
+                builder.constant(Type::VOID, &vec![0; byte_count as usize], &[]);
+            });
+            let zero = built(&|builder| {
+                builder.constant_zero(Type::VOID, byte_count);
+            });
+            assert_eq!(zero, general, "{byte_count} bytes");
+        }
+        let general =
+            built(&|builder| builder.switch(builder.parameter(0), (1, &[]), &[(7, 2, &[]), (1 << 90, 3, &[])]));
+        let plain = built(&|builder| {
+            builder.switch_without_arguments(builder.parameter(0), 1, &[(7, 2), (1 << 90, 3)]);
+        });
+        assert_eq!(plain, general);
+        assert_eq!(general.edges(&general.instructions[0]).map(|edges| edges.len()), Some(3));
     }
 
     #[test]
