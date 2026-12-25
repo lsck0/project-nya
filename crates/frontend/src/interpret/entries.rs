@@ -1,28 +1,36 @@
-//! The entries of clauses that an entry needs, R-084, evaluated without one standing in the other on the thread's
-//! stack. The check of a call asks whether the entries of a clause hold, a body that the entry runs may make such a
-//! call in turn, and so on for as many functions as a program has.
+//! Evaluations that need each other before any query may run: the entries of clauses, R-084, and the constants that
+//! stand as counts, R-070. The check of a call asks whether the entries of a clause hold, a body that the entry runs
+//! makes such a call or writes a type over a count, whose constant runs a body in turn, and so on for as many
+//! declarations as a program has. None of them stands in another on the thread's stack.
 //!
 //! 1. `entry_begin` answers a body that asks for an entry: what is known of it, or that the body evaluates it now, as
 //!    it does where no other entry is in evaluation. Any other is given to an `EntryEvaluator` first.
-//! 2. `EntryEvaluator::evaluate` takes an entry and all it needs, each after those it needs. It looks at a body before
-//!    any query checks it: `body_foresee` checks it apart and gives the entries it asks for that are not known yet.
-//! 3. `EntryEvaluator::body_look` ends an entry that may have no answer, `EntryRefusal`, and with it each that needs it.
-//! 4. `entry_end` keeps what an entry evaluated by a body came to.
+//!    `count_foresee` gives it a count, once `EVALUATIONS_NESTED_MAX` evaluations stand in each other.
+//! 2. `EntryEvaluator::evaluate` takes one of them and all it needs, each after those it needs. `body_foresee` checks a
+//!    body apart from its query: each query that an evaluation may stand in, the signature, the layout and the value of
+//!    a declaration, asks `subject_foresee` first, which notes what is not known yet, and the check goes on as if that
+//!    were in error. So what a body needs is what its check asks for, in that order, and no guess.
+//! 3. `EntryEvaluator::body_look` begins what is noted, looks at the body again and asks its query once nothing is. It
+//!    ends an entry that may have no answer, `EntryRefusal`, and with it each that needs it.
+//! 4. `EntryEvaluator::circle_meet` ends what needs itself. The query of each member asks `is_circular` and gives what
+//!    salsa gives for one.
+//! 5. `entry_end` keeps what an entry evaluated by a body came to.
 //!
 //! What is known lives in the `EntryTable` of the database for one revision. The order in which bodies ask, and on which
 //! thread, decides who evaluates an entry and never what it gives.
 
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use super::{Code, ConstantRun, Functions, Limits, Progress};
-use crate::check::{self, Db, is_clause_circular, is_constant};
-use crate::database::{self as queries, Instance, instance_index};
+use crate::check::{self, Db, is_clause_circular, is_clause_entry, is_constant};
+use crate::database::{self as queries, Declaration, Instance, declaration_index, instance_index};
 use crate::instances::{
     ARGUMENTS_GROWN_MAX, ARGUMENTS_NESTED_MAX, arguments_index, arguments_nest_past, is_written_over,
 };
-use crate::query::Seen;
+use crate::layout;
 
 /// Why an entry has no answer: it needs itself over ever larger types or is asked over one that nests too deep, R-311,
 /// the entries it needs double at each level, or it needs itself, R-198.
@@ -67,55 +75,173 @@ struct KnownEntry {
     grown: Option<GrownLists>,
 }
 
-/// The entries evaluated in one revision of a database, by their `instance_index`. `evaluated` counts those of all
-/// revisions: while they are no more than `ARGUMENTS_GROWN_MAX`, no entry needs more lists than that.
+/// What is evaluated in one revision of a database: entries and constants by their `instance_index`, in `checked` the
+/// signatures and the layouts that have all they need and the bodies that do and ask for no entry, and in `circular`
+/// the members of circles. `evaluated` counts the entries of all revisions: while they are no more than
+/// `ARGUMENTS_GROWN_MAX`, no entry needs more lists than that.
 #[derive(Default)]
-pub struct EntryTable {
+struct EntriesKept {
     revision: Option<salsa::Revision>,
     known: BTreeMap<u32, KnownEntry>,
+    checked: BTreeSet<SubjectKey>,
+    circular: BTreeSet<SubjectKey>,
     evaluated: usize,
 }
 
+/// What the entries of a database came to, and whether any circle is among them, which each query of a signature, a
+/// layout, a body or a value asks first.
+#[derive(Default)]
+pub struct EntryTable {
+    kept: Mutex<EntriesKept>,
+    has_circles: AtomicBool,
+}
+
+impl EntriesKept {
+    /// Empties the table of what another revision knew.
+    fn revision_set(&mut self, db: Db<'_>) {
+        let revision = Some(salsa::plumbing::current_revision(db));
+        if self.revision != revision {
+            queries::entry_table(db).has_circles.store(false, Ordering::Relaxed);
+            self.circular.clear();
+            self.known.clear();
+            self.checked.clear();
+            self.revision = revision;
+        }
+    }
+}
+
+fn table_with<Answer>(db: Db<'_>, read: impl FnOnce(&mut EntriesKept) -> Answer) -> Answer {
+    let mut table = queries::entry_table(db).kept.lock().expect("no thread panics while it holds the table");
+    table.revision_set(db);
+    read(&mut table)
+}
+
 fn known_find(db: Db<'_>, entry: Instance) -> Option<KnownEntry> {
-    let table = queries::entry_table(db).lock().expect("no thread panics while it holds the table");
-    let is_current = table.revision == Some(salsa::plumbing::current_revision(db));
-    table.known.get(&instance_index(entry)).filter(|_| is_current).cloned()
+    table_with(db, |table| table.known.get(&instance_index(entry)).cloned())
 }
 
 fn known_keep(db: Db<'_>, entry: Instance, known: KnownEntry) {
-    let mut table = queries::entry_table(db).lock().expect("no thread panics while it holds the table");
-    let revision = Some(salsa::plumbing::current_revision(db));
-    if table.revision != revision {
-        table.known.clear();
-        table.revision = revision;
-    }
-    table.evaluated += 1;
-    table.known.insert(instance_index(entry), known);
+    harness::counter!("interpret.entries_evaluated", 1);
+    harness::counter!("interpret.entries_refused", u64::from(known.refusal.is_some()));
+    let is_counted = usize::from(!entry.arguments(db).is_empty());
+    table_with(db, |table| {
+        table.evaluated += is_counted;
+        table.known.insert(instance_index(entry), known);
+    });
 }
 
 fn are_many_evaluated(db: Db<'_>) -> bool {
-    let table = queries::entry_table(db).lock().expect("no thread panics while it holds the table");
-    table.evaluated > ARGUMENTS_GROWN_MAX
+    table_with(db, |table| table.evaluated > ARGUMENTS_GROWN_MAX)
 }
 
 // ------------------------------------------------------------------------------------------------- what a body asks
 
-/// The check of a body on a thread: whether it is `body_foresee`'s, which evaluates no entry, and why an entry that it
-/// asked for has no answer.
+/// What a body is looked at for, outside its query: nothing, since its query checks it, the entries it asks for, or all
+/// that it needs evaluated.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u8)]
+enum Foresees {
+    #[default]
+    Nothing,
+    Entries,
+    All,
+}
+
+/// The check of a body on a thread: what `body_foresee` looks at it for, and why an entry that it asked for has no
+/// answer.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct BodyAsks {
-    is_foreseen: bool,
+    foresees: Foresees,
     pub(crate) refusal: Option<EntryRefusal>,
 }
 const _: () = assert!(size_of::<BodyAsks>() == 2);
 
-/// The entries in evaluation on a thread, each needed by the one before it, and what the body of `body_foresee` asked
-/// for: `asked` are the entries that are known, `wanted` those that are not.
+/// What an evaluator takes: an entry, a constant or a function's body, or all that a signature or a declared type's
+/// layout needs.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Subject {
+    Value(Instance),
+    Signature(Declaration),
+    Layout(Instance),
+    /// The check of a body, which stands on a circle apart from its value.
+    Body(Instance),
+}
+const _: () = assert!(size_of::<Subject>() == 8);
+
+/// A subject's place in an order that a set of them keeps.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum SubjectKey {
+    Value(u32),
+    Signature(u32),
+    Layout(u32),
+    Body(u32),
+}
+const _: () = assert!(size_of::<SubjectKey>() == 8);
+
+impl Subject {
+    fn key(self) -> SubjectKey {
+        match self {
+            Self::Value(instance) => SubjectKey::Value(instance_index(instance)),
+            Self::Signature(declaration) => SubjectKey::Signature(declaration_index(declaration)),
+            Self::Layout(instance) => SubjectKey::Layout(instance_index(instance)),
+            Self::Body(instance) => SubjectKey::Body(instance_index(instance)),
+        }
+    }
+
+    /// What is looked at first for what the subject needs: of a value the body that gives it.
+    fn looked_at(self) -> Self {
+        match self {
+            Self::Value(instance) => Self::Body(instance),
+            Self::Signature(_) | Self::Layout(_) | Self::Body(_) => self,
+        }
+    }
+}
+
+/// How many evaluations stand in each other on a thread before one takes all that each body needs first. One takes up to
+/// 45 KiB of stack in a debug build, where a thread may have 2 MiB.
+const EVALUATIONS_NESTED_MAX: u32 = 8;
+
+/// How many may stand there at all: beyond `EVALUATIONS_NESTED_MAX` only a circle through one of those nests another.
+const EVALUATIONS_NESTED_END: u32 = 4 * EVALUATIONS_NESTED_MAX;
+
+/// The subjects in evaluation on a thread, each needed by the one before it, with how often each stands there.
+#[derive(Default)]
+struct InEvaluation {
+    subjects: Vec<SubjectKey>,
+    counts: BTreeMap<SubjectKey, u32>,
+}
+
+impl InEvaluation {
+    fn push(&mut self, subject: SubjectKey) {
+        self.subjects.push(subject);
+        *self.counts.entry(subject).or_default() += 1;
+    }
+
+    fn truncate(&mut self, count: usize) {
+        for ended in self.subjects.drain(count..) {
+            let left = self.counts.get_mut(&ended).expect("each subject is counted");
+            *left -= 1;
+            if *left == 0 {
+                self.counts.remove(&ended);
+            }
+        }
+    }
+
+    fn last_end(&mut self, ended: usize) {
+        self.truncate(self.subjects.len() - ended);
+    }
+}
+
+/// The evaluations on a thread: how many stand in each other, the subjects of them all, and in `asking` those whose
+/// queries are under way. `asked` and `wanted` are what the body of `body_foresee` needs, the entries that are known,
+/// and all that is not.
 #[derive(Default)]
 struct ThreadEntries {
-    evaluating: Vec<Instance>,
+    nested: u32,
+    asking: Vec<SubjectKey>,
+    evaluating: InEvaluation,
     asked: Vec<Instance>,
-    wanted: Vec<Instance>,
+    wanted: Vec<Subject>,
 }
 
 thread_local! {
@@ -128,6 +254,102 @@ pub(crate) fn body_asks_set(asks: BodyAsks) -> BodyAsks {
     BODY_ASKS.replace(asks)
 }
 
+/// Whether a body on this thread is looked at for all that it needs.
+pub(crate) fn is_foreseeing() -> bool {
+    BODY_ASKS.get().foresees == Foresees::All
+}
+
+/// Notes for a body that is looked at that it needs `subject`; `false` where the asker asks its query: outside such a
+/// look, for one that is known, and for a declaration of an outlined file, which needs nothing of the program.
+pub(crate) fn subject_foresee(db: Db<'_>, subject: Subject) -> bool {
+    if !is_foreseeing() {
+        return false;
+    }
+    let is_unneeded = match subject {
+        Subject::Value(instance) => known_find(db, instance).is_some(),
+        Subject::Signature(declaration) => is_checked(db, subject) || queries::is_outlined(db, declaration.file(db)),
+        Subject::Layout(_) | Subject::Body(_) => is_checked(db, subject),
+    };
+    if !is_unneeded {
+        THREAD_ENTRIES.with_borrow_mut(|entries| entries.wanted.push(subject));
+    }
+    !is_unneeded
+}
+
+fn is_checked(db: Db<'_>, subject: Subject) -> bool {
+    table_with(db, |table| table.checked.contains(&subject.key()))
+}
+
+/// An evaluation's place among those that stand in each other on its thread, which it leaves when dropped, also where a
+/// phase's end unwinds.
+pub(crate) struct NestedEvaluation {
+    foresees: Foresees,
+}
+
+impl NestedEvaluation {
+    pub(crate) fn begin() -> Self {
+        THREAD_ENTRIES.with_borrow_mut(|entries| {
+            entries.nested += 1;
+            debug_assert!(
+                entries.nested <= EVALUATIONS_NESTED_END,
+                "a query asks for what `body_foresee` did not note"
+            );
+            let are_few = entries.nested < EVALUATIONS_NESTED_MAX;
+            Self { foresees: if are_few { Foresees::Entries } else { Foresees::All } }
+        })
+    }
+}
+
+impl Drop for NestedEvaluation {
+    fn drop(&mut self) {
+        THREAD_ENTRIES.with_borrow_mut(|entries| entries.nested -= 1);
+    }
+}
+
+/// A subject whose query is under way, or a constant that `constant_order.rs` runs, until this is dropped.
+pub(crate) struct Asking {
+    around: usize,
+}
+
+impl Asking {
+    pub(crate) fn begin(subject: Subject) -> Self {
+        THREAD_ENTRIES.with_borrow_mut(|entries| {
+            entries.asking.push(subject.key());
+            Self { around: entries.asking.len() - 1 }
+        })
+    }
+}
+
+impl Drop for Asking {
+    fn drop(&mut self) {
+        THREAD_ENTRIES.with_borrow_mut(|entries| entries.asking.truncate(self.around));
+    }
+}
+
+/// Whether a query's `subject` is on a circle that an evaluator met, so that it gives what salsa gives for one, R-198.
+pub(crate) fn is_circular(db: Db<'_>, subject: Subject) -> bool {
+    let is_circular = queries::entry_table(db).has_circles.load(Ordering::Relaxed)
+        && table_with(db, |table| table.circular.contains(&subject.key()));
+    if is_circular {
+        // No query sees what the evaluator found.
+        db.report_untracked_read();
+    }
+    is_circular
+}
+
+/// Evaluates all that a constant needs before its query runs, where others stand around it. `false` where they are few,
+/// and its evaluation may nest in them.
+pub(crate) fn count_foresee(db: Db<'_>, constant: Instance, nested: &NestedEvaluation) -> bool {
+    if known_find(db, constant).is_some() {
+        return true;
+    }
+    let foresees = nested.foresees == Foresees::All;
+    if foresees {
+        EntryEvaluator::new(db, nested).evaluate(constant);
+    }
+    foresees
+}
+
 /// The entry that a call has in evaluation, `None` where an evaluator takes over. It leaves evaluation when dropped,
 /// also where a phase's end unwinds.
 pub(crate) struct Evaluating {
@@ -138,8 +360,8 @@ pub(crate) struct Evaluating {
 impl Evaluating {
     fn begin(entry: Option<Instance>) -> Self {
         THREAD_ENTRIES.with_borrow_mut(|entries| {
-            let around = entries.evaluating.len();
-            entries.evaluating.extend(entry);
+            let around = entries.evaluating.subjects.len();
+            entry.into_iter().for_each(|entry| entries.evaluating.push(Subject::Value(entry).key()));
             Self { around, entry }
         })
     }
@@ -151,8 +373,8 @@ impl Drop for Evaluating {
     }
 }
 
-fn is_in_evaluation(entry: Instance) -> bool {
-    THREAD_ENTRIES.with_borrow(|entries| entries.evaluating.contains(&entry))
+fn is_in_evaluation(subject: Subject) -> bool {
+    THREAD_ENTRIES.with_borrow(|entries| entries.evaluating.counts.contains_key(&subject.key()))
 }
 
 /// What a body that asks for an entry does. `Evaluated`: it evaluates the entry by its queries, and then `entry_end`
@@ -169,17 +391,15 @@ pub(crate) fn entry_begin(db: Db<'_>, entry: Instance) -> EntryAnswer {
         return refuse(db, if is_endless { EntryRefusal::Endless } else { EntryRefusal::Deep });
     }
     let mut known = known_find(db, entry);
-    if BODY_ASKS.get().is_foreseen {
+    if BODY_ASKS.get().foresees != Foresees::Nothing {
         let is_known = known.is_some();
-        THREAD_ENTRIES.with_borrow_mut(
-            |entries| {
-                if is_known { entries.asked.push(entry) } else { entries.wanted.push(entry) }
-            },
-        );
+        THREAD_ENTRIES.with_borrow_mut(|entries| {
+            if is_known { entries.asked.push(entry) } else { entries.wanted.push(Subject::Value(entry)) }
+        });
         if !is_known {
             return EntryAnswer::Foreseen;
         }
-    } else if known.is_none() && THREAD_ENTRIES.with_borrow(|entries| !entries.evaluating.is_empty()) {
+    } else if known.is_none() && THREAD_ENTRIES.with_borrow(|entries| !entries.evaluating.subjects.is_empty()) {
         known = Some(EntryEvaluator::entry_evaluate(db, entry));
     }
     match known.and_then(|known| known.refusal) {
@@ -213,11 +433,12 @@ pub(crate) fn entry_end(db: Db<'_>, evaluating: Evaluating, refusal: Option<Entr
     Some(refusal)
 }
 
-/// What a body asks for that no query has checked yet, `wanted` in the order asked: the first is asked in any case, and
-/// another one may follow from taking those before to hold.
+/// What a body needs that no query has checked yet, `wanted` in the order asked: the first is needed in any case, and
+/// another one may follow from how the check goes on without those before.
+#[derive(Default)]
 struct ForeseenBody {
     asked: Vec<Instance>,
-    wanted: Vec<Instance>,
+    wanted: Vec<Subject>,
     refusal: Option<EntryRefusal>,
 }
 
@@ -225,12 +446,12 @@ struct ForeseenBody {
 struct ForeseenCheck {
     asks: BodyAsks,
     asked: Vec<Instance>,
-    wanted: Vec<Instance>,
+    wanted: Vec<Subject>,
 }
 
 impl ForeseenCheck {
-    fn begin() -> Self {
-        let asks = BODY_ASKS.replace(BodyAsks { is_foreseen: true, refusal: None });
+    fn begin(foresees: Foresees) -> Self {
+        let asks = BODY_ASKS.replace(BodyAsks { foresees, refusal: None });
         THREAD_ENTRIES.with_borrow_mut(|entries| Self {
             asks,
             asked: std::mem::take(&mut entries.asked),
@@ -249,15 +470,15 @@ impl Drop for ForeseenCheck {
     }
 }
 
-/// Checks a body only for the entries it asks for. A form of a later phase ends the check, and the body's own query
-/// meets it again.
-fn body_foresee(db: Db<'_>, body: Instance) -> ForeseenBody {
-    let _check = ForeseenCheck::begin();
-    let declaration = body.declaration(db);
-    let is_plain_constant = is_constant(db, declaration) && !check::is_held_constant(db, declaration);
-    let _ = queries::supported(|| match is_plain_constant {
-        true => check::constant_body_build(db, declaration, Seen::NOTHING),
-        false => check::body_build(db, body),
+/// Checks a body or reads a signature only for what it needs. A form of a later phase ends the check, and the subject's
+/// own query meets it again.
+fn body_foresee(db: Db<'_>, subject: Subject, foresees: Foresees) -> ForeseenBody {
+    harness::counter!("interpret.entries_looked_at", 1);
+    let _check = ForeseenCheck::begin(foresees);
+    let _ = queries::supported(|| match subject {
+        Subject::Signature(declaration) => drop(queries::declaration_signature_build(db, declaration)),
+        Subject::Value(body) | Subject::Body(body) => drop(check::body_build(db, body)),
+        Subject::Layout(instance) => drop(layout::declaration_layout_build(db, instance)),
     });
     THREAD_ENTRIES.with_borrow_mut(|entries| ForeseenBody {
         asked: std::mem::take(&mut entries.asked),
@@ -277,27 +498,49 @@ impl Functions for Unevaluated {
     }
 }
 
-/// An entry in evaluation, or a constant that one reads. `looked_at` is the body to look at next, its own or that of a
-/// function it calls, and `wanted` the entries that this body asks for, the first last. `run` is `None` before those of
-/// its own body are known, and waits for the constant `needed`.
+/// An entry in evaluation, or a constant or a signature that one reads; one that `is_possible` may turn out not to be
+/// needed. `looked_at` is the body to look at next, its own or that of a function it calls, and `wanted` what this body
+/// needs, the first last, which it needs in any case while `wants_first`. `run` is `None` before all that its own body
+/// needs is known, and waits for the constant `needed`.
 struct RunningEntry<'run> {
-    entry: Instance,
+    subject: Subject,
+    is_possible: bool,
+    wants_first: bool,
     run: Option<ConstantRun<'run>>,
-    looked_at: Option<Instance>,
-    wanted: Vec<Instance>,
+    looked_at: Option<Subject>,
+    wanted: Vec<Subject>,
     needed: Option<Instance>,
     grown: Option<GrownLists>,
 }
 
-/// The entries that wait for one another, each needed by the one before it.
+/// The subjects that wait for one another, each needed by the one before it.
 struct EntryEvaluator<'run> {
     db: Db<'run>,
+    foresees: Foresees,
     running: Vec<RunningEntry<'run>>,
+    /// The subjects whose queries are under way around this evaluator, where it takes all that a body needs: none of
+    /// these queries may be asked again.
+    asking_around: BTreeSet<SubjectKey>,
+    /// The possible subjects that closed a circle, each with the one around it that closed it: while that is in
+    /// evaluation they do so again. `None` for one that needs itself.
+    circular: BTreeMap<SubjectKey, Option<Subject>>,
+    /// How many lists all of `running` hold.
+    grown_held: usize,
 }
 
 impl<'run> EntryEvaluator<'run> {
+    fn new(db: Db<'run>, nested: &NestedEvaluation) -> Self {
+        let mut asking_around = BTreeSet::new();
+        if nested.foresees == Foresees::All {
+            THREAD_ENTRIES.with_borrow(|entries| asking_around.extend(&entries.asking));
+        }
+        let foresees = nested.foresees;
+        Self { db, foresees, running: Vec::new(), asking_around, circular: BTreeMap::new(), grown_held: 0 }
+    }
+
     fn entry_evaluate(db: Db<'run>, entry: Instance) -> KnownEntry {
-        let mut evaluator = Self { db, running: Vec::new() };
+        let nested = NestedEvaluation::begin();
+        let mut evaluator = Self::new(db, &nested);
         evaluator.evaluate(entry);
         let mut known = known_find(db, entry);
         // One of those it needs was evaluated by a body, which lists nothing, while they were few.
@@ -310,16 +553,15 @@ impl<'run> EntryEvaluator<'run> {
     }
 
     fn evaluate(&mut self, entry: Instance) {
+        let _span = harness::probe!("entries_evaluate");
         let _evaluating = Evaluating::begin(None);
-        self.entry_start(entry);
+        self.subject_start(Subject::Value(entry), false);
         while let Some(running) = self.running.last_mut() {
             if let Some(wanted) = running.wanted.pop() {
-                // Whether one in evaluation is needed at all, the next look at the body tells.
-                if !self.is_evaluated(wanted) && !is_in_evaluation(wanted) {
-                    self.entry_start(wanted);
-                }
-            } else if let Some(body) = running.looked_at.take() {
-                self.body_look(body);
+                let is_possible = !std::mem::take(&mut running.wants_first);
+                self.wanted_start(wanted, is_possible);
+            } else if let Some(looked_at) = running.looked_at.take() {
+                self.body_look(looked_at);
             } else if let Some(needed) = running.needed.take() {
                 self.needed_give(needed, self.constant_code(needed));
             } else {
@@ -328,59 +570,147 @@ impl<'run> EntryEvaluator<'run> {
         }
     }
 
-    /// Whether nothing is left to find of an entry: one that a body evaluated has no list, which only counts once many
-    /// are evaluated.
-    fn is_evaluated(&self, entry: Instance) -> bool {
-        known_find(self.db, entry)
-            .is_some_and(|known| known.refusal.is_some() || known.grown.is_some() || !are_many_evaluated(self.db))
+    /// Whether nothing is left to find of a subject: an entry that a body evaluated has no list, which only counts once
+    /// many are evaluated.
+    fn is_evaluated(&self, subject: Subject) -> bool {
+        match subject {
+            Subject::Value(entry) => known_find(self.db, entry)
+                .is_some_and(|known| known.refusal.is_some() || known.grown.is_some() || !are_many_evaluated(self.db)),
+            Subject::Signature(_) | Subject::Layout(_) | Subject::Body(_) => is_checked(self.db, subject),
+        }
     }
 
-    fn entry_start(&mut self, entry: Instance) {
-        THREAD_ENTRIES.with_borrow_mut(|entries| entries.evaluating.push(entry));
+    /// Whether a subject is in evaluation, here or around this evaluator.
+    fn is_under_way(&self, subject: Subject) -> bool {
+        is_in_evaluation(subject) || self.asking_around.contains(&subject.key())
+    }
+
+    /// Begins what a body needs. One that would close a circle waits until the body needs it in any case.
+    fn wanted_start(&mut self, wanted: Subject, is_possible: bool) {
+        let circle = self.circular.get(&wanted.key()).filter(|_| is_possible);
+        let is_circular = circle.is_some_and(|circle| circle.is_none_or(|around| self.is_under_way(around)));
+        if !is_circular && !self.is_evaluated(wanted) && !self.is_under_way(wanted) {
+            self.subject_start(wanted, is_possible);
+        }
+    }
+
+    fn subject_start(&mut self, subject: Subject, is_possible: bool) {
+        THREAD_ENTRIES.with_borrow_mut(|entries| entries.evaluating.push(subject.key()));
         self.running.push(RunningEntry {
-            entry,
+            subject,
+            is_possible,
+            wants_first: false,
             run: None,
-            looked_at: Some(entry),
+            looked_at: Some(subject.looked_at()),
             wanted: Vec::new(),
             needed: None,
             grown: Some(Arc::new([])),
         });
     }
 
-    /// Looks at what a body asks for. Its query runs once all of that is known.
-    fn body_look(&mut self, body: Instance) {
-        let mut foreseen = body_foresee(self.db, body);
+    /// Looks at what a body needs. Its query runs once all of that is known.
+    fn body_look(&mut self, body: Subject) {
+        if is_checked(self.db, body) {
+            return self.body_ask(body);
+        }
+        if self.asking_around.contains(&body.key()) {
+            return self.circle_meet(body, body);
+        }
+        let mut foreseen = body_foresee(self.db, body, self.foresees);
         if let Some(refusal) = foreseen.refusal {
             return self.last_end(Some(refusal));
         }
-        let unknown = |&asked: &Instance| !self.is_evaluated(asked);
-        let mut wanted: Vec<Instance> = foreseen.asked.iter().copied().filter(unknown).collect();
+        let asked = foreseen.asked.iter().map(|&asked| Subject::Value(asked));
+        let mut wanted: Vec<Subject> = asked.filter(|&asked| !self.is_evaluated(asked)).collect();
         wanted.append(&mut foreseen.wanted);
-        if let Some(&first) = wanted.first() {
-            if is_in_evaluation(first) {
-                return self.last_end(Some(EntryRefusal::Circular));
+        let Some(&first) = wanted.first() else {
+            if self.grown_add(&foreseen.asked) {
+                return self.last_end(Some(EntryRefusal::Count));
             }
-            wanted.reverse();
-            let Some(running) = self.running.last_mut() else { return };
-            running.wanted = wanted;
-            running.looked_at = Some(body);
+            if foreseen.asked.is_empty() && self.foresees == Foresees::All {
+                table_with(self.db, |table| table.checked.insert(body.key()));
+            }
+            return self.body_ask(body);
+        };
+        if self.is_under_way(first) {
+            return self.circle_meet(body, first);
+        }
+        wanted.reverse();
+        let Some(running) = self.running.last_mut() else { return };
+        running.wanted = wanted;
+        running.wants_first = true;
+        running.looked_at = Some(body);
+    }
+
+    /// Ends each member of the circle that a body closes with `start`, which is in evaluation, unless it is only possibly
+    /// one. An entry that needs another one there has no answer, which those between them may still have.
+    fn circle_meet(&mut self, body: Subject, start: Subject) {
+        if self.possible_drop(start) {
             return;
         }
-        if self.grown_add(&foreseen.asked) {
-            return self.last_end(Some(EntryRefusal::Count));
+        if let Subject::Value(entry) = start
+            && matches!(body, Subject::Body(_))
+            && is_clause_entry(self.db, entry.declaration(self.db))
+        {
+            return self.last_end(Some(EntryRefusal::Circular));
         }
+        let place = self.running.iter().position(|running| running.subject == start);
+        if place.is_none() {
+            self.asking_circular_keep(start);
+        }
+        let place = place.unwrap_or(0);
+        if let Some(running) = self.running.last_mut() {
+            running.looked_at = Some(body);
+        }
+        for running in &self.running[place..] {
+            circular_keep(self.db, running.looked_at.into_iter().chain([running.subject]).map(Subject::key));
+        }
+        while self.running.len() > place {
+            self.last_end(None);
+        }
+    }
+
+    /// Keeps the members of a circle whose queries are under way around this evaluator, from `start` on.
+    fn asking_circular_keep(&self, start: Subject) {
+        let members = THREAD_ENTRIES.with_borrow(|entries| {
+            let around = entries.asking.iter().position(|&subject| subject == start.key());
+            around.map(|place| entries.asking[place..].to_vec()).unwrap_or_default()
+        });
+        circular_keep(self.db, members.into_iter());
+    }
+
+    /// Asks the query of a body, or of a signature, all of whose needs are known.
+    fn body_ask(&mut self, body: Subject) {
         let db = self.db;
         let Some(running) = self.running.last_mut() else { return };
-        match running.run {
-            Some(_) => self.needed_give(body, queries::function_bytecode(db, body)),
-            None => running.run = Some(queries::constant_run(db, &Unevaluated, running.entry, Limits::BUILD)),
+        let body = match body {
+            Subject::Value(body) | Subject::Body(body) => body,
+            Subject::Signature(declaration) => {
+                // A form of a later phase is the asking body's to meet.
+                let _ = queries::signature_kept(db, declaration);
+                return self.last_end(None);
+            }
+            Subject::Layout(instance) => {
+                queries::declaration_layout(db, instance);
+                return self.last_end(None);
+            }
+        };
+        if running.run.is_some() {
+            return self.needed_give(body, queries::function_bytecode(db, body));
         }
+        // An untyped number that stands as a count has its value in its signature.
+        if !is_constant(db, body.declaration(db)) {
+            return self.last_end(None);
+        }
+        running.run = Some(queries::constant_run(db, &Unevaluated, body, Limits::BUILD));
     }
 
     /// Adds the lists of the entries that the last one needs to its own, and tells whether they are too many.
     fn grown_add(&mut self, asked: &[Instance]) -> bool {
         let Some(running) = self.running.last_mut() else { return false };
-        for &needed in asked.iter().filter(|&&needed| is_written_over(self.db, running.entry, needed)) {
+        let Subject::Value(entry) = running.subject else { return false };
+        self.grown_held -= grown_count(&running.grown);
+        for &needed in asked.iter().filter(|&&needed| is_written_over(self.db, entry, needed)) {
             let lists = known_find(self.db, needed).and_then(|known| known.grown);
             let own: GrownLists = Arc::new([arguments_index(self.db, needed)]);
             running.grown = running.grown.take().zip(lists).map(|(grown, lists)| {
@@ -388,7 +718,9 @@ impl<'run> EntryEvaluator<'run> {
                 lists_join(&with_lists, &own)
             });
         }
-        running.grown.as_ref().is_some_and(|grown| grown.len() > ARGUMENTS_GROWN_MAX)
+        let count = grown_count(&running.grown);
+        self.grown_held += count;
+        count > ARGUMENTS_GROWN_MAX
     }
 
     fn last_run_advance(&mut self) {
@@ -396,16 +728,23 @@ impl<'run> EntryEvaluator<'run> {
         let Some(run) = &mut running.run else { return };
         let Progress::Suspended(needed) = run.advance() else { return self.last_end(None) };
         if !is_constant(self.db, needed.declaration(self.db)) {
-            running.looked_at = Some(needed);
+            running.looked_at = Some(Subject::Body(needed));
             return;
         }
-        if is_in_evaluation(needed) {
-            // The constant's own error, R-198.
-            return self.needed_give(needed, Code::Broken);
+        if self.asking_around.contains(&Subject::Value(needed).key()) {
+            running.looked_at = Some(Subject::Value(needed));
+            return;
+        }
+        if is_in_evaluation(Subject::Value(needed)) {
+            if !self.possible_drop(Subject::Value(needed)) {
+                // The constant's own error, R-198.
+                self.needed_give(needed, Code::Broken);
+            }
+            return;
         }
         running.needed = Some(needed);
         if known_find(self.db, needed).is_none() {
-            self.entry_start(needed);
+            self.subject_start(Subject::Value(needed), false);
         }
     }
 
@@ -420,20 +759,27 @@ impl<'run> EntryEvaluator<'run> {
         if evaluation.outcome.is_ok() { Code::Constant(evaluation) } else { Code::Broken }
     }
 
-    /// Ends the last entry, and with it one that needs it whose arguments have grown too often.
+    /// Ends the last subject, and with it one that needs it whose arguments have grown too often.
     fn last_end(&mut self, refusal: Option<EntryRefusal>) {
         let Some(ended) = self.running.pop() else { return };
-        THREAD_ENTRIES.with_borrow_mut(|entries| entries.evaluating.pop());
-        known_keep(self.db, ended.entry, KnownEntry { refusal, grown: ended.grown });
-        let Some(asking) = self.running.last_mut() else { return };
+        self.grown_held -= grown_count(&ended.grown);
+        THREAD_ENTRIES.with_borrow_mut(|entries| entries.evaluating.last_end(1));
+        let entry = match ended.subject {
+            Subject::Value(entry) => entry,
+            subject => {
+                table_with(self.db, |table| table.checked.insert(subject.key()));
+                return;
+            }
+        };
+        known_keep(self.db, entry, KnownEntry { refusal, grown: ended.grown });
+        let Some(asking) = self.running.last_mut().filter(|_| !ended.is_possible) else { return };
         // The one that needs it looks at its body again, which tells whether the refusal is its own too.
         if refusal.is_some() {
             asking.wanted.clear();
             return;
         }
-        self.grown_add(&[ended.entry]);
-        let lists = self.running.iter().filter_map(|running| running.grown.as_ref());
-        if lists.map(|grown| grown.len()).sum::<usize>() > ARGUMENTS_GROWN_MAX {
+        self.grown_add(&[entry]);
+        if self.grown_held > ARGUMENTS_GROWN_MAX {
             self.grown_past_max_end();
         }
     }
@@ -444,23 +790,49 @@ impl<'run> EntryEvaluator<'run> {
         let mut all: GrownLists = Arc::new([]);
         for place in (0..self.running.len()).rev() {
             let running = &self.running[place];
-            let is_carried = match self.running.get(place + 1) {
-                Some(needed) => is_written_over(self.db, running.entry, needed.entry),
+            let is_carried = match self.running.get(place + 1).map(|needed| (running.subject, needed.subject)) {
+                Some((Subject::Value(entry), Subject::Value(needed))) => is_written_over(self.db, entry, needed),
+                Some(_) => false,
                 None => true,
             };
             let Some(grown) = running.grown.as_ref().filter(|_| is_carried) else { return };
             all = lists_join(&all, grown);
             if all.len() > ARGUMENTS_GROWN_MAX {
-                let left = self.running.len() - (place + 1);
-                self.running.truncate(place + 1);
-                THREAD_ENTRIES.with_borrow_mut(|entries| {
-                    let evaluating = entries.evaluating.len() - left;
-                    entries.evaluating.truncate(evaluating);
-                });
+                self.running_truncate(place + 1);
                 return self.last_end(Some(EntryRefusal::Count));
             }
         }
     }
+
+    /// Drops the first subject after `circle` that is only possibly needed, or else the first of all, with all that it
+    /// needs so far, where there is one: a circle through it is none before what needs it needs it in any case.
+    fn possible_drop(&mut self, circle: Subject) -> bool {
+        let after = self.running.iter().position(|running| running.subject == circle).map_or(0, |place| place + 1);
+        let possible = |running: &RunningEntry<'_>| running.is_possible;
+        let within = self.running[after..].iter().position(possible).map(|place| after + place);
+        let Some(place) = within.or_else(|| self.running.iter().position(possible)) else { return false };
+        let dropped = self.running[place].subject;
+        self.running_truncate(place);
+        self.circular.insert(dropped.key(), Some(circle).filter(|&circle| self.is_under_way(circle)));
+        true
+    }
+
+    fn running_truncate(&mut self, count: usize) {
+        let ended = self.running.drain(count..);
+        let (ended_count, lists) = (ended.len(), ended.map(|running| grown_count(&running.grown)).sum::<usize>());
+        self.grown_held -= lists;
+        THREAD_ENTRIES.with_borrow_mut(|entries| entries.evaluating.last_end(ended_count));
+    }
+}
+
+/// Keeps the members of a circle, so that the query of each gives what stands for one.
+fn circular_keep(db: Db<'_>, members: impl Iterator<Item = SubjectKey>) {
+    table_with(db, |table| table.circular.extend(members));
+    queries::entry_table(db).has_circles.store(true, Ordering::Relaxed);
+}
+
+fn grown_count(grown: &Option<GrownLists>) -> usize {
+    grown.as_ref().map_or(0, |lists| lists.len())
 }
 
 /// The lists of both, one of the two where it holds the other.

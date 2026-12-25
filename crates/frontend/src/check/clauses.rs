@@ -407,7 +407,7 @@ fn clause_node(view: &View<'_>) -> Option<NodeIndex> {
 
 /// The nodes of a function's copy that the evaluated entries of its clause are.
 pub(super) fn evaluated_nodes(db: Db<'_>, function: Declaration, view: &View<'_>) -> Vec<NodeIndex> {
-    let Ok(signature) = queries::salsa_ask(|| queries::declaration_signature_or_phase(db, function)) else {
+    let Ok(signature) = queries::signature_kept(db, function) else {
         return Vec::new();
     };
     let entries = clause_node(view).map(|clause| clause_entries(view, clause)).unwrap_or_default();

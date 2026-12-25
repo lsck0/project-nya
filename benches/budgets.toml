@@ -178,9 +178,9 @@ gate = "compile_frontend::interpret"
 instructions = 34948344
 fuzz = "interpret_body"
 tests = { unit = "crates/frontend/src/interpret/memory.rs", property = "tests/fuzz/generate_body.rs::the_interpreter_agrees_with_the_model", simulation = "tests/simulation/main.rs::interpret_schedules" }
-probes = ["interpret", "function_bytecode", "evaluation"]
+probes = ["interpret", "function_bytecode", "evaluation", "entries_evaluate"]
 log = ["interpret"]
-counters = ["interpret.steps", "interpret.bytes_peak", "interpret.frames_peak", "interpret.memo_hits", "interpret.instructions"]
+counters = ["interpret.steps", "interpret.bytes_peak", "interpret.frames_peak", "interpret.memo_hits", "interpret.instructions", "interpret.entries_looked_at", "interpret.entries_evaluated", "interpret.entries_refused"]
 dump = "interpret"
 
 [stage.editor]

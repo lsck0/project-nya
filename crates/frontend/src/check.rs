@@ -106,11 +106,11 @@ pub(crate) use operators::{
 };
 pub(crate) use patterns::variant_order_build;
 pub(crate) use scopes::{
-    CountsGraph, CountsRead, Cycles, GenericsHeld, Needs, cycles_build, declaration_needs_build, directory_diagnostics,
-    directory_scopes_build, generics_held_build, held_parameters, import_scope, import_scope_find, imported_files,
-    instance_cycle_diagnostic, is_clause_circular, is_name_of_every_file, name_diagnostics, names_told_apart,
-    needs_past_build, needs_too_long_build, outlined_cycles_build, scope_diagnostics_build, scope_path_diagnostics,
-    scope_paths_build, stable_key,
+    Cycles, GenericsHeld, Needs, cycles_build, declaration_needs_build, directory_diagnostics, directory_scopes_build,
+    generics_held_build, held_parameters, import_scope, import_scope_find, imported_files, instance_cycle_diagnostic,
+    is_clause_circular, is_name_of_every_file, name_diagnostics, names_told_apart, needs_past_build,
+    needs_too_long_build, outlined_cycles_build, scope_diagnostics_build, scope_path_diagnostics, scope_paths_build,
+    stable_key,
 };
 pub use shaders::{
     SampledTexture, ShaderMark, ShaderPlace, ShaderPlaces, ShaderRefusal, ShaderSignature, ShaderStage, texture_of,
@@ -249,7 +249,7 @@ fn path_within(db: Db<'_>, scope: &str, declaration: Declaration, name: &str) ->
     let Some(owner) = declaration.owner(db) else {
         return format!("{scope}.{name}");
     };
-    let owner_path = match queries::salsa_ask(|| queries::declaration_signature_or_phase(db, owner)) {
+    let owner_path = match queries::signature_kept(db, owner) {
         Ok(_) => function_symbol(db, owner),
         Err(_) => declaration_path(db, owner),
     };
@@ -1183,6 +1183,10 @@ fn held_constant_find(db: Db<'_>, declaration: Declaration) -> Option<HeldConsta
 
 pub(crate) fn is_held_constant(db: Db<'_>, declaration: Declaration) -> bool {
     held_constant_find(db, declaration).is_some()
+}
+
+pub(crate) fn is_clause_entry(db: Db<'_>, declaration: Declaration) -> bool {
+    matches!(held_constant_find(db, declaration), Some(HeldConstant::Entry))
 }
 
 /// Whether a declaration is a constant whose value a body gives, a held one among them.

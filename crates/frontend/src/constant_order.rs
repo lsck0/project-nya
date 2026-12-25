@@ -15,17 +15,18 @@
 //!
 //! No evaluation runs inside that of a constant that reads it, so a chain of values of any length uses no thread stack.
 //! A count in the type of a function's local nests one: the function's body needs the count before any of it runs.
-//! Where `COUNTS_NESTED_MAX` nest, `evaluate_suspending` takes the counts a body reads before it asks for the body.
+//! Where a few nest, `interpret/entries.rs` evaluates all that a count needs before it.
 
-use std::cell::RefCell;
 use std::cmp::Ordering;
-use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use crate::check::{CheckedBody, CountsGraph, CountsRead, Db, declares_body, file_broken, is_constant, program_files};
-use crate::database::{self as queries, Declaration, Instance, SourceFile, declaration_index, declaration_name};
+use crate::check::{CheckedBody, Db, declares_body, file_broken, is_constant, program_files};
+use crate::database::{self as queries, Instance, SourceFile, declaration_name};
 use crate::instances::{InstanceNumbers, ProgramInstances};
-use crate::interpret::{Cause, Code, ConstantRun, Evaluation, Failure, Functions, Limits, Need, Progress};
+use crate::interpret::{
+    Asking, Cause, Code, ConstantRun, Evaluation, Failure, Functions, Limits, Need, NestedEvaluation, Progress,
+    Subject, count_foresee, is_circular,
+};
 
 /// The constants without a value among those evaluated.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
@@ -90,7 +91,7 @@ fn constants_evaluate(db: Db<'_>, bodies: &[Instance]) -> ConstantFailures {
         before_end = search.program_instances;
         search = constants_group(db, bodies, before_end.clone());
     }
-    let functions = SuspendingFunctions { db, counts_first: false, before_end };
+    let functions = SuspendingFunctions { db, before_end };
     let mut evaluator = ConstantEvaluator::new(&functions, search.numbers);
     let mut start = 0;
     for group in &search.groups {
@@ -101,77 +102,19 @@ fn constants_evaluate(db: Db<'_>, bodies: &[Instance]) -> ConstantFailures {
     evaluator.failures
 }
 
-/// How many evaluations of `constant_evaluate` stand in each other before one takes the counts of each body first. One
-/// takes up to 45 KiB of stack in a debug build, where a thread may have 2 MiB.
-const COUNTS_NESTED_MAX: usize = 8;
-
-/// What this thread evaluates in `constant_evaluate`: the constants in evaluation, each within the one before it, those
-/// that ended since the first of them began, whose queries have their values, and what the declarations met since then
-/// lead to. It chooses the order in which counts are asked for and never what one gives.
-#[derive(Default)]
-struct CountsAsked {
-    nested: Vec<Declaration>,
-    ended: BTreeSet<u32>,
-    graph: CountsGraph,
-}
-
-impl CountsAsked {
-    /// The counts of an instance without a value. The search asks queries, so none of this is borrowed meanwhile.
-    fn counts_read(db: Db<'_>, instance: Instance) -> CountsRead {
-        let (mut graph, ended) =
-            COUNTS_ASKED.with_borrow_mut(|asked| (std::mem::take(&mut asked.graph), std::mem::take(&mut asked.ended)));
-        let read = graph.counts_read(db, instance, &ended);
-        COUNTS_ASKED.with_borrow_mut(|asked| {
-            asked.graph = graph;
-            asked.ended = ended;
-        });
-        read
-    }
-
-    /// Notes what the counts of an evaluation gave, where each has its value.
-    fn counts_end(read: &CountsRead) {
-        COUNTS_ASKED.with_borrow_mut(|asked| {
-            if read.counts.iter().all(|&count| asked.ended.contains(&declaration_index(count))) {
-                asked.graph.parts_end(read);
-            }
-        });
-    }
-}
-
-thread_local! {
-    static COUNTS_ASKED: RefCell<CountsAsked> = RefCell::default();
-}
-
-/// A constant's place in `CountsAsked::nested`, which it leaves when dropped, also where a phase's end unwinds.
-struct CountInEvaluation;
-
-impl CountInEvaluation {
-    fn enter(constant: Declaration) -> Self {
-        COUNTS_ASKED.with_borrow_mut(|asked| asked.nested.push(constant));
-        Self
-    }
-}
-
-impl Drop for CountInEvaluation {
-    fn drop(&mut self) {
-        COUNTS_ASKED.with_borrow_mut(|asked| {
-            asked.nested.pop();
-            if asked.nested.is_empty() {
-                asked.ended.clear();
-                asked.graph = CountsGraph::default();
-            }
-        });
-    }
-}
-
 /// Evaluates one constant and those its evaluation turns out to read. It asks for no body the evaluation does not run,
 /// which may hold the very count that asks.
 pub(crate) fn constant_evaluate(db: Db<'_>, constant: Instance) -> Arc<Evaluation> {
-    let _place = CountInEvaluation::enter(constant.declaration(db));
-    let counts_first = COUNTS_ASKED.with_borrow(|asked| asked.nested.len() >= COUNTS_NESTED_MAX);
-    let functions = SuspendingFunctions { db, counts_first, before_end: None };
+    let nested = NestedEvaluation::begin();
+    if count_foresee(db, constant, &nested) {
+        return queries::constant_value(db, constant);
+    }
+    let functions = SuspendingFunctions { db, before_end: None };
     let mut evaluator = ConstantEvaluator::new(&functions, InstanceNumbers::default());
     evaluator.evaluate_suspending(constant);
+    if is_circular(db, Subject::Value(constant)) {
+        return queries::constant_value(db, constant);
+    }
     match evaluator.failures.evaluation_of(constant) {
         Some(failed) => Arc::clone(failed),
         None => queries::constant_value(db, constant),
@@ -453,17 +396,15 @@ impl GroupSearch<'_> {
 
 // ------------------------------------------------------------------------------------------------------ the evaluation
 
-/// The program's functions, and none of its constants, so that an evaluation is suspended where it reads one. With
-/// `counts_first` it is suspended where it calls a function too, whose body is asked for after its counts.
+/// The program's functions, and none of its constants, so that an evaluation is suspended where it reads one.
 struct SuspendingFunctions<'database> {
     db: Db<'database>,
-    counts_first: bool,
     before_end: Option<Arc<ProgramInstances>>,
 }
 
 impl Functions for SuspendingFunctions<'_> {
     fn code(&self, instance: Instance) -> Code {
-        if self.counts_first || is_constant(self.db, instance.declaration(self.db)) {
+        if is_constant(self.db, instance.declaration(self.db)) {
             return Code::Unevaluated;
         }
         if let Some(before_end) = &self.before_end
@@ -502,29 +443,12 @@ enum State {
 
 const _: () = assert!(size_of::<State>() == 8);
 
-/// An evaluation that has begun. It has no `run` before the counts that the constant's own body reads are evaluated;
-/// `counts` are those to evaluate before it goes on, begun from the last on, `None` once each was begun and none runs.
+/// An evaluation that has begun, suspended at the read of the constant `needed`, if any.
 struct RunningEvaluation<'program> {
     constant: Instance,
-    run: Option<ConstantRun<'program>>,
-    /// The constant whose read it is suspended at, or the function whose call, `SuspendingFunctions::counts_first`.
+    run: ConstantRun<'program>,
     needed: Option<Instance>,
-    counts: Option<CountsRead>,
-    counts_begun: u32,
-}
-
-impl RunningEvaluation<'_> {
-    /// Takes the next count to begin; the counts are over after the last.
-    fn count_next(&mut self) -> Option<Declaration> {
-        let read = self.counts.as_ref()?;
-        let next = read.counts.iter().rev().nth(self.counts_begun as usize).copied();
-        self.counts_begun += 1;
-        if next.is_none() {
-            CountsAsked::counts_end(read);
-            (self.counts, self.counts_begun) = (None, 0);
-        }
-        next
-    }
+    _asking: Asking,
 }
 
 impl<'program> ConstantEvaluator<'program> {
@@ -583,95 +507,56 @@ impl<'program> ConstantEvaluator<'program> {
         }
         self.evaluation_start(constant);
         while let Some(running) = self.running.last_mut() {
-            if let Some(count) = running.count_next() {
-                self.count_evaluate(count);
-                continue;
-            }
             match running.needed {
-                Some(needed) if is_constant(self.db, needed.declaration(self.db)) => self.constant_give(needed),
-                Some(needed) => self.needed_give(needed, queries::function_bytecode(self.db, needed)),
-                None if running.run.is_some() => self.last_evaluation_advance(),
-                None => self.last_run_create(),
+                Some(needed) => self.constant_give(needed),
+                None => self.last_evaluation_advance(),
             }
-        }
-    }
-
-    /// Begins the evaluation of a count that a body is foreseen to read. One in evaluation is left to the body.
-    fn count_evaluate(&mut self, count: Declaration) {
-        let constant = Instance::of(self.db, count);
-        if !self.is_ended(constant)
-            && !self.is_nested(constant)
-            && matches!(self.state_of(constant), State::Unevaluated)
-        {
-            self.evaluation_start(constant);
         }
     }
 
     /// Lets the last evaluation read a constant, which is evaluated first if it has no value yet.
     fn constant_give(&mut self, needed: Instance) {
         match self.state_of(needed) {
-            State::Unevaluated if self.is_nested(needed) && self.foreseen_count_drop(0) => {}
             State::Unevaluated => self.evaluation_start(needed),
-            State::Running(position) if self.foreseen_count_drop(position as usize) => {}
             State::Running(position) => self.cycle_fail(position as usize),
             State::Evaluated => self.needed_give(needed, Code::Constant(queries::constant_value(self.db, needed))),
             State::Failed => self.needed_give(needed, Code::Broken),
         }
     }
 
-    /// Lets the last evaluation go on with what a read of the constant it needs gives, or a call of the function.
+    /// Lets the last evaluation go on with what a read of the constant it needs gives.
     fn needed_give(&mut self, needed: Instance, code: Code) {
         let Some(running) = self.running.last_mut() else { return };
-        let Some(run) = &mut running.run else { return };
-        run.needed_give(needed, code);
+        running.run.needed_give(needed, code);
         running.needed = None;
     }
 
-    /// Begins a constant's evaluation, with the counts its body reads where those come first.
+    /// Begins a constant's evaluation. One whose body names nothing reads no constant, so its query evaluates it.
     fn evaluation_start(&mut self, constant: Instance) {
-        if self.is_ended(constant) {
-            return self.count_query(constant);
-        }
-        let counts = self.functions.counts_first.then(|| CountsAsked::counts_read(self.db, constant));
-        self.state_set(constant, State::Running(self.running.len() as u32));
-        self.running.push(RunningEvaluation { constant, run: None, needed: None, counts, counts_begun: 0 });
-    }
-
-    /// Creates the run of the last evaluation. A constant whose body names nothing reads no constant, so its query
-    /// evaluates it, and one without a body has no value to evaluate.
-    fn last_run_create(&mut self) {
-        let Some(running) = self.running.last_mut() else { return };
-        let constant = running.constant;
-        if !is_constant(self.db, constant.declaration(self.db)) {
-            self.running.pop();
-            return self.state_set(constant, State::Evaluated);
-        }
         if let Code::Bytecode(bytecode) = queries::function_bytecode(self.db, constant)
             && bytecode.callees.is_empty()
         {
-            self.running.pop();
-            self.value_query(constant);
-            return self.count_end(constant);
+            return self.value_query(constant);
         }
-        running.run = Some(queries::constant_run(self.db, self.functions, constant, Limits::BUILD));
+        let run = queries::constant_run(self.db, self.functions, constant, Limits::BUILD);
+        self.state_set(constant, State::Running(self.running.len() as u32));
+        self.running.push(RunningEvaluation {
+            constant,
+            run,
+            needed: None,
+            _asking: Asking::begin(Subject::Value(constant)),
+        });
     }
 
     /// Runs the last evaluation until it reads a constant without a value, or to its end.
     fn last_evaluation_advance(&mut self) {
         let Some(running) = self.running.last_mut() else { return };
-        let Some(run) = &mut running.run else { return };
-        match run.advance() {
-            Progress::Suspended(needed) => {
-                running.needed = Some(needed);
-                if !is_constant(self.db, needed.declaration(self.db)) {
-                    running.counts = Some(CountsAsked::counts_read(self.db, needed));
-                }
-            }
+        match running.run.advance() {
+            Progress::Suspended(needed) => running.needed = Some(needed),
             Progress::Ended(evaluation) => {
                 let constant = running.constant;
                 self.running.pop();
                 self.evaluation_end(constant, evaluation);
-                self.count_end(constant);
             }
         }
     }
@@ -686,53 +571,6 @@ impl<'program> ConstantEvaluator<'program> {
         self.failure_record(constant, Arc::new(evaluation));
     }
 
-    /// Has the query of an evaluated constant hold what it gave, for the bodies whose counts were taken first.
-    fn count_end(&mut self, constant: Instance) {
-        let declaration = constant.declaration(self.db);
-        let is_first = COUNTS_ASKED.with_borrow(|asked| asked.nested.last() == Some(&declaration));
-        if !self.functions.counts_first || is_first || !constant.arguments(self.db).is_empty() {
-            return;
-        }
-        queries::constant_count_value(self.db, constant);
-        COUNTS_ASKED.with_borrow_mut(|asked| asked.ended.insert(declaration_index(declaration)));
-    }
-
-    /// Takes what a constant gave from the query of counts.
-    fn count_query(&mut self, constant: Instance) {
-        let evaluation = queries::constant_count_value(self.db, constant);
-        match evaluation.outcome.is_err() {
-            true => self.failure_record(constant, evaluation),
-            false => self.state_set(constant, State::Evaluated),
-        }
-    }
-
-    /// Whether the query of a constant that nothing here evaluates has its value. One in evaluation may have ended as
-    /// well: what it gave within a circle is not kept, and it is evaluated again.
-    fn is_ended(&self, constant: Instance) -> bool {
-        let is_ended =
-            COUNTS_ASKED.with_borrow(|asked| asked.ended.contains(&declaration_index(constant.declaration(self.db))));
-        self.functions.counts_first && is_ended && !self.is_nested(constant)
-    }
-
-    /// Whether this thread evaluates the constant for a query that asks for this evaluation.
-    fn is_nested(&self, constant: Instance) -> bool {
-        COUNTS_ASKED.with_borrow(|asked| asked.nested.contains(&constant.declaration(self.db)))
-    }
-
-    /// Drops the last count from a position on that was only foreseen to be read, with all that it needs so far, where
-    /// there is one: a circle through it is none before the body it was foreseen in reads it.
-    fn foreseen_count_drop(&mut self, position: usize) -> bool {
-        let is_at_constant = |running: &RunningEvaluation<'_>| {
-            running.needed.is_some_and(|needed| is_constant(self.db, needed.declaration(self.db)))
-        };
-        let reader = self.running[position..].iter().rposition(|running| !is_at_constant(running));
-        let Some(reader) = reader else { return false };
-        for running in self.running.split_off(position + reader + 1) {
-            self.state_set(running.constant, State::Unevaluated);
-        }
-        true
-    }
-
     /// Fails the running evaluations from a position on, the last of which reads the first.
     fn cycle_fail(&mut self, position: usize) {
         self.has_unasked_failure = true;
@@ -740,8 +578,7 @@ impl<'program> ConstantEvaluator<'program> {
         let evaluation = Arc::new(evaluation_cyclic());
         for running in self.running.split_off(position) {
             let needed = running.needed.expect("a constant of a cycle is suspended at a read");
-            let run = running.run.expect("a read is a run's");
-            cycle.push(run.need(needed));
+            cycle.push(running.run.need(needed));
             self.failure_record(running.constant, Arc::clone(&evaluation));
         }
         cycle_begin_at_smallest_key(self.db, &mut cycle);

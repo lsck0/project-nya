@@ -130,3 +130,135 @@ fn a_long_row_of_clauses_is_checked_again_after_an_edit() {
         assert_eq!(database.file_check_diagnostics(file).len(), errors);
     }
 }
+
+/// How `S<index>` of a mixed row holds a count, a clause or both, each of which needs `S<index + 1>` in `body`.
+fn mixed_link(index: usize, body: &str) -> Vec<String> {
+    let counted = format!("const S{index} := struct {{ v: u8[N{index}]; }};");
+    let count = |value: &str| format!("const N{index}: u64 = {value};");
+    let gives_count = |name: &str| format!("const {name}{index} := fn() -> u64 {{ {body}return 1; }};");
+    let holds = |head: &str| format!("const k{index} := fn({head}) -> b8 {{ {body}return true; }};");
+    let called = |clause: &str| format!("const h{index} := fn(v: $T) -> u64 requires {clause} {{ return 1; }};");
+    match index % 6 {
+        0 => vec![counted, count(&format!("h{index}(true)")), called(&format!("k{index}(T)")), holds("T: type")],
+        1 => vec![counted, count(&format!("g{index}()")), gives_count("g")],
+        2 => vec![
+            counted,
+            format!("const N{index} := B{index} + 1;"),
+            format!("const B{index}: u64 = g{index}();"),
+            gives_count("g"),
+        ],
+        3 => vec![
+            format!("const S{index} := struct {{ v: V{index}(u8); }};"),
+            format!("const V{index} := struct(T: type) {{ v: ?T; }} requires k{index}(T);"),
+            holds("T: type"),
+        ],
+        4 => vec![
+            counted,
+            count(&format!("h{index}(true)")),
+            called(&format!("C{index}")),
+            format!("const C{index}: b8 = k{index}();"),
+            holds(""),
+        ],
+        _ => vec![
+            format!("const S{index} := struct {{ v: E{index}; }};"),
+            format!("const E{index} := enum u32 {{ a = B{index}; }};"),
+            format!("const B{index}: u32 = g{index}();"),
+            format!("const g{index} := fn() -> u32 {{ {body}return 1; }};"),
+        ],
+    }
+}
+
+/// `S0` to `S<count>` in the order written, each of which needs the next one through counts, constants and clauses.
+/// `body_of` writes the body that needs a type, by its link and the type's name.
+fn mixed_row(count: usize, body_of: &dyn Fn(usize, &str) -> String) -> Vec<String> {
+    let mut declarations = vec![format!("const S{count} := struct {{ v: ?u8; }};")];
+    let link = |index: usize| mixed_link(index, &body_of(index, &format!("S{}", index + 1)));
+    declarations.extend((0..count).flat_map(link));
+    declarations
+}
+
+/// Shuffles by a fixed generator, whose state `seed` is.
+fn shuffled(mut declarations: Vec<String>, seed: u64) -> Vec<String> {
+    let mut state = seed;
+    for last in (1..declarations.len()).rev() {
+        state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        declarations.swap(last, (state >> 33) as usize % (last + 1));
+    }
+    declarations
+}
+
+/// The errors of a row in the order written, reversed and in two random ones.
+fn errors_in_any_order(declarations: &[String]) -> [Vec<(String, String)>; 4] {
+    let reversed = declarations.iter().rev().cloned().collect();
+    [declarations.to_vec(), reversed, shuffled(declarations.to_vec(), 1), shuffled(declarations.to_vec(), 2)]
+        .map(|ordered| checked(&program(&ordered.join("\n"), "let first: ?S0 = .none;")).errors)
+}
+
+const NO_ERRORS: [Vec<(String, String)>; 4] = [const { Vec::new() }; 4];
+
+/// Counts, constants, clauses and bodies that need one another in any mixture take no stack, however many they are, in
+/// whichever order they stand and however deep in its body each stands, R-084, R-198. A type that a body only points
+/// to needs nothing, also one before it in the row.
+#[test]
+fn a_mixed_row_is_accepted_in_any_order_at_any_length() {
+    let needs = |_: usize, held: &str| format!("let held: ?{held} = .none; ");
+    let within =
+        |_: usize, held: &str| format!("{}let held: ?{held} = .none; {}", "if true { ".repeat(60), "} ".repeat(60));
+    for (count, body_of) in [(1_000, &needs as &dyn Fn(usize, &str) -> String), (300, &within)] {
+        assert_eq!(errors_in_any_order(&mixed_row(count, body_of)), NO_ERRORS, "{count} links");
+    }
+    let pointed_to = [
+        "const F := fn(at: *S) -> u8 { return 1; }; ",
+        "let at: ?*S = .none; ",
+        "let at: ?Slice(*S) = .none; ",
+        "let at: ?*A = .none; ",
+        "let at: ?*G(S) = .none; ",
+        "let at: ?P = .none; ",
+        "let at := null_of(); ",
+    ];
+    let around = |index: usize, held: &str| {
+        let pointing = pointed_to[index % pointed_to.len()];
+        let before = |name: &str| format!("{name}{}", index.saturating_sub(3) / 5 * 5);
+        let pointing = pointing.replace("null_of", &before("null_of")).replace("*A", &format!("*{}", before("A")));
+        let pointing = pointing.replace("?P", &format!("?{}", before("P"))).replace("*S", &format!("*{}", before("S")));
+        let pointing = pointing.replace("G(S)", &format!("G({})", before("S")));
+        if index.is_multiple_of(2) {
+            format!("{pointing}let held: ?{held} = .none; ")
+        } else {
+            format!("let held: ?{held} = .none; {pointing}")
+        }
+    };
+    for count in [7, 8, 9, 15, 16, 17, 18, 40, 200] {
+        let mut row = mixed_row(count, &around);
+        row.push("const G := struct(T: type) { v: ?*T; };".to_owned());
+        for named in (0..count).step_by(5) {
+            row.push(format!("const A{named} := S{named};"));
+            row.push(format!("const P{named} := struct {{ own: *S{named}; }};"));
+            row.push(format!("const null_of{named} := fn() -> ?*S{named} {{ return .none; }};"));
+        }
+        assert_eq!(errors_in_any_order(&row), NO_ERRORS, "{count} links");
+    }
+}
+
+/// A circle over counts and clauses is one error in any order, R-198, also where it closes far from where it began.
+#[test]
+fn a_mixed_circle_is_one_error_in_any_order() {
+    for count in [1, 6, 7, 8, 9, 40, 100] {
+        let link = |index: usize| {
+            let held = format!("let held: ?S{} = .none; ", (index + 1) % count);
+            let clause = format!("k{index}(T)");
+            vec![
+                format!("const S{index} := struct {{ v: u8[N{index}]; }};"),
+                format!("const N{index}: u64 = g{index}();"),
+                format!("const g{index} := fn() -> u64 {{ h{index}(true); return 1; }};"),
+                format!("const h{index} := fn(v: $T) requires {clause} {{ }};"),
+                format!("const k{index} := fn(T: type) -> b8 {{ {held}return true; }};"),
+            ]
+        };
+        let ring: Vec<String> = (0..count).flat_map(link).collect();
+        for errors in errors_in_any_order(&ring) {
+            let codes: Vec<&str> = errors.iter().map(|(code, _)| code.as_str()).collect();
+            assert_eq!(codes.iter().filter(|&&code| code == "N0041").count(), 1, "{count} links: {codes:?}");
+        }
+    }
+}

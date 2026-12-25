@@ -39,7 +39,9 @@ use crate::expand::{
     TemplateTable,
 };
 use crate::instances::{self, GrowingTypes, HeldBy, ProgramInstances};
-use crate::interpret::{self, BodyAsks, Bytecode, ConstantRun, EntryTable, Evaluation, Functions, Limits};
+use crate::interpret::{
+    self, Asking, BodyAsks, Bytecode, ConstantRun, EntryTable, Evaluation, Functions, Limits, Subject,
+};
 use crate::lang;
 use crate::layout::{self, TypeLayout};
 use crate::loader::Layout;
@@ -500,10 +502,10 @@ struct Ledger {
     #[returns(ref)]
     trees: Arc<TreeCount>,
     #[returns(ref)]
-    entries: Arc<Mutex<EntryTable>>,
+    entries: Arc<EntryTable>,
 }
 
-pub(crate) fn entry_table(db: &dyn salsa::Database) -> &Mutex<EntryTable> {
+pub(crate) fn entry_table(db: &dyn salsa::Database) -> &EntryTable {
     Ledger::get(db).entries(db)
 }
 
@@ -553,21 +555,16 @@ macro_rules! queries_asked {
 queries_asked! {
     language_item_of = language_item_or_phase(program: Program, name: &'static str) -> Option<Declaration>;
     is_language_item = is_language_item_or_phase(declaration: Declaration) -> bool;
-    declaration_signature = declaration_signature_or_phase(declaration: Declaration) -> Arc<Signature>;
     shape_requirement = shape_requirement_or_phase(shape: Declaration) -> Option<Declaration>;
     type_parameters = type_parameters_or_phase(declaration: Declaration) -> Arc<TypeParameters>;
-    declaration_layout = declaration_layout_or_phase(instance: Instance) -> Arc<TypeLayout>;
     template_table = template_table_or_phase(file: SourceFile) -> Arc<TemplateTable>;
     expansion = expansion_or_phase(declaration: Declaration) -> Option<Arc<Expansion>>;
     body_check = body_check_or_phase(instance: Instance) -> Arc<CheckedBody>;
     live_body = live_body_or_phase(instance: Instance) -> Arc<CheckedBody>;
-    constant_body = constant_body_or_phase(constant: Declaration) -> Arc<CheckedBody>;
     shader_diagnostics = shader_diagnostics_or_phase(entry: Declaration) -> Arc<Vec<Diagnostic>>;
     shader_code = shader_code_or_phase(entry: Declaration) -> check::ShaderCode;
     declaration_lowers = declaration_lowers_or_phase(declaration: Declaration) -> bool;
     function_bytecode = function_bytecode_or_phase(instance: Instance) -> interpret::Code;
-    constant_value = constant_value_or_phase(instance: Instance) -> Arc<Evaluation>;
-    constant_count_value = constant_count_value_or_phase(instance: Instance) -> Arc<Evaluation>;
     program_read = program_read_or_phase(program: Program) -> ();
     file_parse = file_parse_or_phase(file: SourceFile) -> Arc<HeldTree>;
     file_summary = file_summary_or_phase(file: SourceFile) -> Arc<FileSummary>;
@@ -610,6 +607,70 @@ queries_asked! {
     is_index_trapping = is_index_trapping_or_phase(instance: Instance) -> bool;
     index_input = index_input_or_phase(operator: Instance) -> Option<Arc<FunctionInput>>;
     function_code = function_code_or_phase(instance: Instance) -> Option<FunctionCode>;
+}
+
+/// Asks one of the queries that an evaluation may stand in. A body that is only looked at for what it needs,
+/// `interpret/entries.rs`, asks none of them that is not known yet: it goes on with the answer of one `in_error`.
+fn evaluating_ask<Answer>(
+    db: &dyn salsa::Database,
+    subject: Subject,
+    in_error: fn() -> Answer,
+    ask: impl FnOnce() -> Kept<Arc<Answer>>,
+) -> Kept<Arc<Answer>> {
+    if interpret::subject_foresee(db, subject) {
+        return Ok(Arc::new(in_error()));
+    }
+    salsa_ask(ask)
+}
+
+/// Runs the body of a query of `subject` that an evaluation may stand in. A member of a circle gives `cyclic`, as salsa
+/// has it where the circle closes over queries alone, R-198: one met before, or met by an evaluation within `build`.
+fn circular_or<Answer>(
+    db: &dyn salsa::Database,
+    subject: Subject,
+    cyclic: fn() -> Answer,
+    build: impl FnOnce() -> Kept<Arc<Answer>>,
+) -> Kept<Arc<Answer>> {
+    if interpret::is_circular(db, subject) {
+        return Ok(Arc::new(cyclic()));
+    }
+    let asking = Asking::begin(subject);
+    let kept = build();
+    drop(asking);
+    if interpret::is_circular(db, subject) { Ok(Arc::new(cyclic())) } else { kept }
+}
+
+/// `declaration_signature` for code that goes on where the signature waits for a later phase.
+pub(crate) fn signature_kept(db: &dyn salsa::Database, declaration: Declaration) -> Kept<Arc<Signature>> {
+    let subject = Subject::Signature(declaration);
+    evaluating_ask(db, subject, Signature::error, || declaration_signature_or_phase(db, declaration))
+}
+
+pub(crate) fn declaration_signature(db: &dyn salsa::Database, declaration: Declaration) -> Arc<Signature> {
+    answer_or_raise(signature_kept(db, declaration))
+}
+
+pub(crate) fn declaration_layout(db: &dyn salsa::Database, instance: Instance) -> Arc<TypeLayout> {
+    let subject = Subject::Layout(instance);
+    answer_or_raise(evaluating_ask(db, subject, TypeLayout::cyclic, || declaration_layout_or_phase(db, instance)))
+}
+
+pub(crate) fn constant_value(db: &dyn salsa::Database, constant: Instance) -> Arc<Evaluation> {
+    let (subject, in_error) = (Subject::Value(constant), constant_order::evaluation_cyclic);
+    answer_or_raise(evaluating_ask(db, subject, in_error, || constant_value_or_phase(db, constant)))
+}
+
+pub(crate) fn constant_count_value(db: &dyn salsa::Database, constant: Instance) -> Arc<Evaluation> {
+    let (subject, in_error) = (Subject::Value(constant), constant_order::evaluation_cyclic);
+    answer_or_raise(evaluating_ask(db, subject, in_error, || constant_count_value_or_phase(db, constant)))
+}
+
+/// `constant_body_or_phase` as other code asks it. One that is only looked at is read apart, as what asks for it is.
+pub(crate) fn constant_body(db: &dyn salsa::Database, constant: Declaration) -> Arc<CheckedBody> {
+    if interpret::is_foreseeing() {
+        return Arc::new(check::constant_body_build(db, constant, Seen::NOTHING));
+    }
+    answer_or_raise(salsa_ask(|| constant_body_or_phase(db, constant)))
 }
 
 /// `queries_asked` of the queries about the whole program. Each has the one `Program` as its key: salsa registers an
@@ -1159,15 +1220,14 @@ fn is_language_item_or_phase(db: &dyn salsa::Database, declaration: Declaration)
 /// items and the signatures of the imports and constants it names, nothing positioned, R-381. A constant on a cycle
 /// has the error's signature, wherever the cycle was entered, and its `body_check` says so, R-198.
 #[salsa::tracked(returns(clone), cycle_result = declaration_signature_cyclic)]
-pub(crate) fn declaration_signature_or_phase(
-    db: &dyn salsa::Database,
-    declaration: Declaration,
-) -> Kept<Arc<Signature>> {
+fn declaration_signature_or_phase(db: &dyn salsa::Database, declaration: Declaration) -> Kept<Arc<Signature>> {
     let _span = harness::probe!("declaration_signature");
-    answer_or_phase(Owner::Check, || declaration_signature_build(db, declaration))
+    circular_or(db, Subject::Signature(declaration), signature_cyclic, || {
+        answer_or_phase(Owner::Check, || declaration_signature_build(db, declaration))
+    })
 }
 
-fn declaration_signature_build(db: &dyn salsa::Database, declaration: Declaration) -> Arc<Signature> {
+pub(crate) fn declaration_signature_build(db: &dyn salsa::Database, declaration: Declaration) -> Arc<Signature> {
     let template = template(db, declaration);
     code_macro_refuse(template.as_deref());
     match template.as_deref() {
@@ -1181,12 +1241,16 @@ fn declaration_signature_build(db: &dyn salsa::Database, declaration: Declaratio
     Arc::new(check::signature_build(db, declaration))
 }
 
+fn signature_cyclic() -> Signature {
+    Signature { is_cyclic: true, ..Signature::error() }
+}
+
 fn declaration_signature_cyclic(
     _db: &dyn salsa::Database,
     _id: salsa::Id,
     _declaration: Declaration,
 ) -> Kept<Arc<Signature>> {
-    Ok(Arc::new(Signature { is_cyclic: true, ..Signature::error() }))
+    Ok(Arc::new(signature_cyclic()))
 }
 
 /// The compile time parameters of a struct or union and what they require, R-051, from its syntax alone, so a type may
@@ -1243,7 +1307,9 @@ fn shape_functions_or_phase(db: &dyn salsa::Database, shape: Declaration) -> Kep
 fn declaration_layout_or_phase(db: &dyn salsa::Database, instance: Instance) -> Kept<Arc<TypeLayout>> {
     let _span = harness::probe!("declaration_layout");
     harness::counter!("check.layouts", 1);
-    answer_or_phase(Owner::Layout, || Arc::new(layout::declaration_layout_build(db, instance)))
+    circular_or(db, Subject::Layout(instance), TypeLayout::cyclic, || {
+        answer_or_phase(Owner::Layout, || Arc::new(layout::declaration_layout_build(db, instance)))
+    })
 }
 
 fn declaration_layout_cyclic(_db: &dyn salsa::Database, _id: salsa::Id, _instance: Instance) -> Kept<Arc<TypeLayout>> {
@@ -1451,22 +1517,30 @@ fn expression_fold_or_phase(db: &dyn salsa::Database, declaration: Declaration) 
 #[salsa::tracked(returns(clone), cycle_result = body_check_cyclic)]
 pub(crate) fn body_check_or_phase(db: &dyn salsa::Database, instance: Instance) -> Kept<Arc<CheckedBody>> {
     let _span = harness::probe!("body_check");
-    answer_or_phase(Owner::Check, || {
-        let mut body = check::body_build(db, instance);
-        body.refused_entry = interpret::body_asks_set(BodyAsks::default()).refusal;
-        harness::counter!("check.expressions", body.expressions.len() as u64);
-        harness::counter!("check.blocks", body.blocks.len() as u64);
-        harness::counter!("check.arms", body.arms.len() as u64);
-        harness::counter!("check.patterns", body.patterns.len() as u64);
-        harness::counter!("check.guards", body.guards.len() as u64);
-        harness::counter!("check.targets", body.targets.len() as u64);
-        Arc::new(body)
+    circular_or(db, Subject::Body(instance), check_cyclic, || {
+        answer_or_phase(Owner::Check, || Arc::new(body_check_build(db, instance)))
     })
 }
 
+fn body_check_build(db: &dyn salsa::Database, instance: Instance) -> CheckedBody {
+    let mut body = check::body_build(db, instance);
+    body.refused_entry = interpret::body_asks_set(BodyAsks::default()).refusal;
+    harness::counter!("check.expressions", body.expressions.len() as u64);
+    harness::counter!("check.blocks", body.blocks.len() as u64);
+    harness::counter!("check.arms", body.arms.len() as u64);
+    harness::counter!("check.patterns", body.patterns.len() as u64);
+    harness::counter!("check.guards", body.guards.len() as u64);
+    harness::counter!("check.targets", body.targets.len() as u64);
+    body
+}
+
 /// A body that a constant it reads needs in turn, as `u8[N]` in the function that computes `N`, R-198.
+fn check_cyclic() -> CheckedBody {
+    CheckedBody { is_cyclic: true, ..CheckedBody::refused(Vec::new()) }
+}
+
 fn body_check_cyclic(_db: &dyn salsa::Database, _id: salsa::Id, _instance: Instance) -> Kept<Arc<CheckedBody>> {
-    Ok(Arc::new(CheckedBody { is_cyclic: true, ..CheckedBody::refused(Vec::new()) }))
+    Ok(Arc::new(check_cyclic()))
 }
 
 /// The body code is generated for: `body_check`'s without the arms of a `switch` over a compile time constant that
@@ -1628,14 +1702,16 @@ fn evaluation_or_phase(db: &dyn salsa::Database, invocation: Invocation) -> Kept
 #[salsa::tracked(returns(clone), cycle_result = constant_value_cyclic)]
 pub(crate) fn constant_value_or_phase(db: &dyn salsa::Database, instance: Instance) -> Kept<Arc<Evaluation>> {
     let _span = harness::probe!("constant_value");
-    answer_or_phase(Owner::Constants, || {
-        harness::counter!("interpret.constants", 1);
-        let functions = FunctionsForConstant { db };
-        let progress = constant_run(db, &functions, instance).advance();
-        let interpret::Progress::Ended(evaluation) = progress else {
-            panic!("each constant's query gives its value or that it has none");
-        };
-        Arc::new(evaluation)
+    circular_or(db, Subject::Value(instance), constant_order::evaluation_cyclic, || {
+        answer_or_phase(Owner::Constants, || {
+            harness::counter!("interpret.constants", 1);
+            let functions = FunctionsForConstant { db };
+            let progress = constant_run(db, &functions, instance, Limits::BUILD).advance();
+            let interpret::Progress::Ended(evaluation) = progress else {
+                panic!("each constant's query gives its value or that it has none");
+            };
+            Arc::new(evaluation)
+        })
     })
 }
 

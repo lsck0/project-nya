@@ -27,7 +27,10 @@ mod report;
 mod scalar;
 
 pub use bytecode::{Bytecode, Instruction, Opcode, bytecode_build};
-pub(crate) use entries::{BodyAsks, EntryAnswer, body_asks_set, entry_begin, entry_end};
+pub(crate) use entries::{
+    Asking, BodyAsks, EntryAnswer, NestedEvaluation, Subject, body_asks_set, count_foresee, entry_begin, entry_end,
+    is_circular, is_foreseeing, subject_foresee,
+};
 pub use entries::{EntryRefusal, EntryTable};
 pub use interning::value_intern;
 use memory::{Arena, FRAME_COST, Frame, REGISTER_COST, Register};
