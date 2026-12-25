@@ -18,11 +18,12 @@
 //! Where such counts stand in a row, `counts_below_ask` asks for those further down first, so few of a row nest.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
-use std::path::Path;
+use std::cmp::Ordering;
 use std::sync::Arc;
 
-use crate::check::{Db, INSTANCE_DEPTH_MAX, constants_below, declares_body, file_broken, is_constant, program_files};
+use crate::check::{
+    CheckedBody, Db, INSTANCE_DEPTH_MAX, constants_below, declares_body, file_broken, is_constant, program_files,
+};
 use crate::database::{self as queries, Declaration, Instance, SourceFile, declaration_name, instance_index};
 use crate::interpret::{Cause, Code, ConstantRun, Evaluation, Failure, Functions, Limits, Need, Progress};
 
@@ -82,11 +83,14 @@ fn file_constants(db: Db<'_>, file: SourceFile) -> Vec<Instance> {
 
 /// Evaluates every constant that `bodies` reach, each after those it reads.
 fn constants_evaluate(db: Db<'_>, bodies: &[Instance]) -> ConstantFailures {
-    let groups = constants_group(db, bodies);
+    let search = constants_group(db, bodies);
     let functions = SuspendingFunctions { db };
-    let mut evaluator = ConstantEvaluator::new(&functions);
-    for group in &groups {
-        evaluator.group_evaluate(group);
+    let mut evaluator = ConstantEvaluator::new(&functions, search.numbers);
+    let mut start = 0;
+    for group in &search.groups {
+        let end = group.constants_end as usize;
+        evaluator.group_evaluate(&search.constants[start..end], group.is_circular);
+        start = end;
     }
     evaluator.failures
 }
@@ -144,7 +148,7 @@ pub(crate) fn constant_evaluate(db: Db<'_>, constant: Instance) -> Arc<Evaluatio
         return circular;
     }
     let functions = SuspendingFunctions { db };
-    let mut evaluator = ConstantEvaluator::new(&functions);
+    let mut evaluator = ConstantEvaluator::new(&functions, InstanceNumbers::default());
     evaluator.evaluate_suspending(constant);
     match evaluator.failures.evaluation_of(constant) {
         Some(failed) => Arc::clone(failed),
@@ -164,74 +168,124 @@ fn file_bodies(db: Db<'_>, file: SourceFile) -> Vec<Instance> {
 
 // ----------------------------------------------------------------------------------------------------------- the order
 
-/// Constants whose bodies reach each other, themselves or through functions, or one constant alone.
+/// The instances met, numbered from 0 in the order they were met.
+#[derive(Default)]
+struct InstanceNumbers {
+    count: u32,
+    /// For each page of `NUMBERS_PER_PAGE` instance indices, where its numbers start in `numbers`, or `NUMBER_NONE`.
+    page_starts: Vec<u32>,
+    /// The number of each index of the pages in use, or `NUMBER_NONE`.
+    numbers: Vec<u32>,
+}
+
+const NUMBER_NONE: u32 = u32::MAX;
+const NUMBERS_PER_PAGE: usize = 128;
+
+impl InstanceNumbers {
+    fn number_find(&self, instance: Instance) -> Option<u32> {
+        let index = instance_index(instance) as usize;
+        let &page_start = self.page_starts.get(index / NUMBERS_PER_PAGE)?;
+        if page_start == NUMBER_NONE {
+            return None;
+        }
+        let number = self.numbers[page_start as usize + index % NUMBERS_PER_PAGE];
+        (number != NUMBER_NONE).then_some(number)
+    }
+
+    /// Numbers an instance that has no number.
+    fn number_add(&mut self, instance: Instance) -> u32 {
+        let index = instance_index(instance) as usize;
+        let page = index / NUMBERS_PER_PAGE;
+        if self.page_starts.len() <= page {
+            self.page_starts.resize(page + 1, NUMBER_NONE);
+        }
+        if self.page_starts[page] == NUMBER_NONE {
+            self.page_starts[page] = self.numbers.len() as u32;
+            self.numbers.resize(self.numbers.len() + NUMBERS_PER_PAGE, NUMBER_NONE);
+        }
+        let number = self.count;
+        self.numbers[self.page_starts[page] as usize + index % NUMBERS_PER_PAGE] = number;
+        self.count += 1;
+        number
+    }
+}
+
+/// Constants whose bodies reach each other, themselves or through functions, or one constant alone: those of
+/// `GroupSearch::constants` from the end of the group before it on.
 struct ConstantGroup {
-    constants: Vec<Instance>,
+    constants_end: u32,
     /// Whether the body of a constant of it reaches that constant again.
     is_circular: bool,
 }
 
-const _: () = assert!(size_of::<ConstantGroup>() == 32);
+const _: () = assert!(size_of::<ConstantGroup>() == 8);
 
 /// The groups of the constants that bodies reach, each group after those it reaches.
-fn constants_group(db: Db<'_>, bodies: &[Instance]) -> Vec<ConstantGroup> {
+fn constants_group<'search>(db: Db<'search>, bodies: &[Instance]) -> GroupSearch<'search> {
     let mut search = GroupSearch {
         db,
-        visited: BTreeMap::new(),
+        numbers: InstanceNumbers::default(),
+        visited: Vec::new(),
         ungrouped: Vec::new(),
         bodies_in_visit: Vec::new(),
         groups: Vec::new(),
+        constants: Vec::new(),
     };
     for &body in bodies {
         search.reachable_visit(body);
     }
-    search.groups
+    search
 }
 
 /// Tarjan's search for the strongly connected parts of the graph of bodies and what they name, its recursion a stack.
 struct GroupSearch<'search> {
     db: Db<'search>,
-    /// Each body visited, by its instance's index.
-    visited: BTreeMap<u32, Visited>,
+    /// The number of each body visited, its place in `visited`.
+    numbers: InstanceNumbers,
+    visited: Vec<Visited>,
     /// The bodies visited whose group is not known yet, in the order they were met.
-    ungrouped: Vec<Instance>,
+    ungrouped: Vec<u32>,
     bodies_in_visit: Vec<BodyInVisit>,
     groups: Vec<ConstantGroup>,
+    /// The constants of the groups, one group's after another's.
+    constants: Vec<Instance>,
 }
 
 struct Visited {
-    /// How many bodies were met before it.
-    order: u32,
-    /// The smallest order of an ungrouped body it is known to reach.
-    lowest_order: u32,
+    instance: Instance,
+    /// The smallest number of an ungrouped body it is known to reach.
+    lowest_number: u32,
     is_grouped: bool,
+    names_itself: bool,
 }
+
+const _: () = assert!(size_of::<Visited>() == 12);
 
 /// A body whose callees are being visited.
 struct BodyInVisit {
-    instance: Instance,
+    body: Arc<CheckedBody>,
     next_callee: u32,
+    number: u32,
     /// How many instances with arguments lead to it one after another, itself among them.
     instance_depth: u32,
 }
 
-const _: () = assert!(size_of::<BodyInVisit>() == 12);
+const _: () = assert!(size_of::<BodyInVisit>() == 24);
 
 impl GroupSearch<'_> {
     /// Visits a body and all it reaches that was not visited yet.
     fn reachable_visit(&mut self, root: Instance) {
-        if self.visited.contains_key(&instance_index(root)) {
+        if self.numbers.number_find(root).is_some() {
             return;
         }
         self.body_visit_begin(root);
         while let Some(body_in_visit) = self.bodies_in_visit.last_mut() {
-            let instance = body_in_visit.instance;
-            let callee =
-                queries::body_check(self.db, instance).callees.get(body_in_visit.next_callee as usize).copied();
+            let number = body_in_visit.number;
+            let callee = body_in_visit.body.callees.get(body_in_visit.next_callee as usize).copied();
             body_in_visit.next_callee += 1;
             match callee {
-                Some(callee) => self.callee_visit(instance, callee),
-                None => self.body_visit_end(instance),
+                Some(callee) => self.callee_visit(number, callee),
+                None => self.body_visit_end(number),
             }
         }
     }
@@ -239,9 +293,9 @@ impl GroupSearch<'_> {
     fn body_visit_begin(&mut self, instance: Instance) {
         #[cfg(test)]
         BODIES_VISITED.with(|visited| visited.set(visited.get() + 1));
-        let order = self.visited.len() as u32;
-        self.visited.insert(instance_index(instance), Visited { order, lowest_order: order, is_grouped: false });
-        self.ungrouped.push(instance);
+        let number = self.numbers.number_add(instance);
+        self.visited.push(Visited { instance, lowest_number: number, is_grouped: false, names_itself: false });
+        self.ungrouped.push(number);
         let caller_depth = self.bodies_in_visit.last().map_or(0, |caller| caller.instance_depth);
         let instance_depth = if instance.arguments(self.db).is_empty() { 0 } else { caller_depth + 1 };
         // One instance may lead to the next without end. The search for the program's instances, which counts the
@@ -249,47 +303,48 @@ impl GroupSearch<'_> {
         if instance_depth as usize == INSTANCE_DEPTH_MAX + 1 {
             queries::program_instances(self.db);
         }
-        self.bodies_in_visit.push(BodyInVisit { instance, next_callee: 0, instance_depth });
+        let body = queries::body_check(self.db, instance);
+        self.bodies_in_visit.push(BodyInVisit { body, next_callee: 0, number, instance_depth });
     }
 
-    fn callee_visit(&mut self, instance: Instance, callee: Instance) {
-        let Some(found) = self.visited.get(&instance_index(callee)) else { return self.body_visit_begin(callee) };
-        if !found.is_grouped {
-            let order = found.order;
-            self.lowest_order_lower(instance, order);
+    fn callee_visit(&mut self, caller: u32, callee: Instance) {
+        let Some(number) = self.numbers.number_find(callee) else { return self.body_visit_begin(callee) };
+        if number == caller {
+            self.visited[number as usize].names_itself = true;
+        } else if !self.visited[number as usize].is_grouped {
+            self.lowest_number_lower(caller, number);
         }
     }
 
-    fn body_visit_end(&mut self, instance: Instance) {
+    fn body_visit_end(&mut self, number: u32) {
         self.bodies_in_visit.pop();
-        let visited = &self.visited[&instance_index(instance)];
-        let (order, lowest_order) = (visited.order, visited.lowest_order);
-        if lowest_order == order {
-            self.group_complete(instance);
+        let lowest_number = self.visited[number as usize].lowest_number;
+        if lowest_number == number {
+            self.group_complete(number);
         } else if let Some(caller) = self.bodies_in_visit.last() {
-            self.lowest_order_lower(caller.instance, lowest_order);
+            self.lowest_number_lower(caller.number, lowest_number);
         }
     }
 
-    fn lowest_order_lower(&mut self, instance: Instance, order: u32) {
-        let visited = self.visited.get_mut(&instance_index(instance)).expect("a body in visit was visited");
-        visited.lowest_order = visited.lowest_order.min(order);
+    fn lowest_number_lower(&mut self, body: u32, number: u32) {
+        let visited = &mut self.visited[body as usize];
+        visited.lowest_number = visited.lowest_number.min(number);
     }
 
     /// Groups the first body of a group with every body met after it that has none.
-    fn group_complete(&mut self, first: Instance) {
-        let start =
-            self.ungrouped.iter().rposition(|&instance| instance == first).expect("a body in visit is ungrouped");
-        let members = self.ungrouped.split_off(start);
-        for &member in &members {
-            let visited = self.visited.get_mut(&instance_index(member)).expect("a body in visit was visited");
-            visited.is_grouped = true;
+    fn group_complete(&mut self, first: u32) {
+        let start = self.ungrouped.partition_point(|&number| number < first);
+        let is_circular = self.ungrouped.len() - start > 1 || self.visited[first as usize].names_itself;
+        let constants_start = self.constants.len();
+        for number in self.ungrouped.drain(start..) {
+            let member = &mut self.visited[number as usize];
+            member.is_grouped = true;
+            if is_constant(self.db, member.instance.declaration(self.db)) {
+                self.constants.push(member.instance);
+            }
         }
-        let is_circular = members.len() > 1 || queries::body_check(self.db, first).callees.contains(&first);
-        let constants: Vec<Instance> =
-            members.into_iter().filter(|member| is_constant(self.db, member.declaration(self.db))).collect();
-        if !constants.is_empty() {
-            self.groups.push(ConstantGroup { constants, is_circular });
+        if self.constants.len() > constants_start {
+            self.groups.push(ConstantGroup { constants_end: self.constants.len() as u32, is_circular });
         }
     }
 }
@@ -313,8 +368,9 @@ impl Functions for SuspendingFunctions<'_> {
 struct ConstantEvaluator<'program> {
     db: Db<'program>,
     functions: &'program SuspendingFunctions<'program>,
-    /// Each constant met, by its instance's index.
-    states: BTreeMap<u32, State>,
+    /// The constants met, and the bodies the search for them met, each number a place in `states`.
+    numbers: InstanceNumbers,
+    states: Vec<State>,
     /// The suspended evaluations, each waiting for the one after it, and the running one last.
     running: Vec<RunningEvaluation<'program>>,
     /// Whether a constant failed in a suspending evaluation. `constant_value` asks for every constant an evaluation
@@ -323,40 +379,58 @@ struct ConstantEvaluator<'program> {
     failures: ConstantFailures,
 }
 
+#[derive(Clone, Copy)]
 enum State {
+    Unevaluated,
     /// It is at this position of `ConstantEvaluator::running`.
-    Running(usize),
-    /// What a read of it gives, `Code::Constant` or `Code::Broken`.
-    Finished(Code),
+    Running(u32),
+    /// Its query has its value.
+    Evaluated,
+    Failed,
 }
+
+const _: () = assert!(size_of::<State>() == 8);
 
 struct RunningEvaluation<'program> {
     constant: Instance,
     run: ConstantRun<'program>,
-    /// The read it is suspended at.
-    need: Option<Need>,
+    /// The constant whose read it is suspended at.
+    needed: Option<Instance>,
 }
 
 impl<'program> ConstantEvaluator<'program> {
-    fn new(functions: &'program SuspendingFunctions<'program>) -> Self {
+    fn new(functions: &'program SuspendingFunctions<'program>, numbers: InstanceNumbers) -> Self {
         Self {
             db: functions.db,
             functions,
-            states: BTreeMap::new(),
+            states: vec![State::Unevaluated; numbers.count as usize],
+            numbers,
             running: Vec::new(),
             has_unasked_failure: false,
             failures: ConstantFailures::default(),
         }
     }
 
-    fn group_evaluate(&mut self, group: &ConstantGroup) {
-        for &constant in &group.constants {
-            if group.is_circular || self.has_unasked_failure {
+    fn group_evaluate(&mut self, constants: &[Instance], is_circular: bool) {
+        for &constant in constants {
+            if is_circular || self.has_unasked_failure {
                 self.evaluate_suspending(constant);
             } else {
                 self.value_query(constant);
             }
         }
+    }
+
+    fn state_of(&self, constant: Instance) -> State {
+        self.numbers.number_find(constant).map_or(State::Unevaluated, |number| self.states[number as usize])
+    }
+
+    fn state_set(&mut self, constant: Instance, state: State) {
+        let number = self.numbers.number_find(constant).unwrap_or_else(|| {
+            self.states.push(State::Unevaluated);
+            self.numbers.number_add(constant)
+        });
+        self.states[number as usize] = state;
     }
 
     /// Takes a constant's value from its query; the queries of all it reads have run.
@@ -365,48 +439,58 @@ impl<'program> ConstantEvaluator<'program> {
         if evaluation.outcome.is_err() {
             return self.failure_record(constant, evaluation);
         }
-        self.states.insert(instance_index(constant), State::Finished(Code::Constant(evaluation)));
+        self.state_set(constant, State::Evaluated);
     }
 
     fn failure_record(&mut self, constant: Instance, evaluation: Arc<Evaluation>) {
-        self.states.insert(instance_index(constant), State::Finished(Code::Broken));
+        self.state_set(constant, State::Failed);
         self.failures.failed.push(FailedConstant { constant, evaluation });
     }
 
     /// Runs a constant's evaluation to its end, and before it those of the constants it turns out to read.
     fn evaluate_suspending(&mut self, constant: Instance) {
-        if self.states.contains_key(&instance_index(constant)) {
+        if !matches!(self.state_of(constant), State::Unevaluated) {
             return;
         }
         self.evaluation_start(constant);
-        while let Some(running) = self.running.last_mut() {
-            let Some(need) = &running.need else {
+        while let Some(needed) = self.running.last().map(|running| running.needed) {
+            let Some(needed) = needed else {
                 self.last_evaluation_advance();
                 continue;
             };
-            let needed = need.needed;
-            match self.states.get(&instance_index(needed)) {
-                Some(State::Finished(code)) => {
-                    running.run.needed_give(needed, code.clone());
-                    running.need = None;
-                }
-                Some(&State::Running(position)) => self.cycle_fail(position),
-                None => self.evaluation_start(needed),
+            match self.state_of(needed) {
+                State::Unevaluated => self.evaluation_start(needed),
+                State::Running(position) => self.cycle_fail(position as usize),
+                State::Evaluated => self.needed_give(needed, Code::Constant(queries::constant_value(self.db, needed))),
+                State::Failed => self.needed_give(needed, Code::Broken),
             }
         }
     }
 
+    /// Lets the last evaluation go on with what a read of the constant it needs gives.
+    fn needed_give(&mut self, needed: Instance, code: Code) {
+        let Some(running) = self.running.last_mut() else { return };
+        running.run.needed_give(needed, code);
+        running.needed = None;
+    }
+
+    /// Begins a constant's evaluation. One whose body names nothing reads no constant, so its query evaluates it.
     fn evaluation_start(&mut self, constant: Instance) {
+        if let Code::Bytecode(bytecode) = queries::function_bytecode(self.db, constant)
+            && bytecode.callees.is_empty()
+        {
+            return self.value_query(constant);
+        }
         let run = queries::constant_run(self.db, self.functions, constant, Limits::BUILD);
-        self.states.insert(instance_index(constant), State::Running(self.running.len()));
-        self.running.push(RunningEvaluation { constant, run, need: None });
+        self.state_set(constant, State::Running(self.running.len() as u32));
+        self.running.push(RunningEvaluation { constant, run, needed: None });
     }
 
     /// Runs the last evaluation until it reads a constant without a value, or to its end.
     fn last_evaluation_advance(&mut self) {
         let Some(running) = self.running.last_mut() else { return };
         match running.run.advance() {
-            Progress::Suspended(need) => running.need = Some(need),
+            Progress::Suspended(needed) => running.needed = Some(needed),
             Progress::Ended(evaluation) => {
                 let constant = running.constant;
                 self.running.pop();
@@ -428,10 +512,12 @@ impl<'program> ConstantEvaluator<'program> {
     /// Fails the running evaluations from a position on, the last of which reads the first.
     fn cycle_fail(&mut self, position: usize) {
         self.has_unasked_failure = true;
-        let mut cycle = Vec::new();
+        let mut cycle = Vec::with_capacity(self.running.len() - position);
+        let evaluation = Arc::new(evaluation_cyclic());
         for running in self.running.split_off(position) {
-            cycle.push(running.need.expect("a constant of a cycle is suspended at a read"));
-            self.failure_record(running.constant, Arc::new(evaluation_cyclic()));
+            let needed = running.needed.expect("a constant of a cycle is suspended at a read");
+            cycle.push(running.run.need(needed));
+            self.failure_record(running.constant, Arc::clone(&evaluation));
         }
         cycle_begin_at_smallest_key(self.db, &mut cycle);
         self.failures.cycles.push(cycle);
@@ -446,43 +532,35 @@ pub(crate) fn evaluation_cyclic() -> Evaluation {
 
 /// Lets a cycle begin at the constant with the smallest stable key, whichever constant was evaluated first.
 fn cycle_begin_at_smallest_key(db: Db<'_>, cycle: &mut [Need]) {
-    let keys: Vec<StableKey> = cycle.iter().map(|need| StableKey::of_constant(db, need.constant)).collect();
-    let first = (0..keys.len()).min_by_key(|&index| &keys[index]).unwrap_or(0);
+    let mut first = 0;
+    for index in 1..cycle.len() {
+        if constants_order(db, cycle[index].constant, cycle[first].constant) == Ordering::Less {
+            first = index;
+        }
+    }
     cycle.rotate_left(first);
 }
 
-/// What orders constants the same way however the files were loaded and the queries ran.
-#[derive(PartialEq, Eq, PartialOrd, Ord)]
-struct StableKey<'database> {
-    path: &'database Path,
-    /// The constant, the function it stands in, if any, the one around that, and so on.
-    declarations: Vec<DeclarationKey<'database>>,
-}
-
-const _: () = assert!(size_of::<StableKey>() == 40);
-
-#[derive(PartialEq, Eq, PartialOrd, Ord)]
-struct DeclarationKey<'database> {
-    name: &'database str,
-    signature: u128,
-    ordinal: u32,
-}
-
-impl<'database> StableKey<'database> {
-    fn of_constant(db: Db<'database>, constant: Instance) -> Self {
-        let declaration = constant.declaration(db);
-        let mut declarations = Vec::new();
-        let mut enclosing = Some(declaration);
-        while let Some(declaration) = enclosing {
-            declarations.push(DeclarationKey {
-                name: declaration_name(db, declaration),
-                signature: declaration.signature(db),
-                ordinal: declaration.ordinal(db),
-            });
-            enclosing = declaration.owner(db);
-        }
-        Self { path: declaration.file(db).path(db), declarations }
+/// Orders two constants the same way however the files were loaded and the queries ran: by their files' paths, then by
+/// themselves, the functions they stand in, if any, the ones around those, and so on.
+fn constants_order(db: Db<'_>, left: Instance, right: Instance) -> Ordering {
+    let (left, right) = (left.declaration(db), right.declaration(db));
+    let by_path = left.file(db).path(db).cmp(right.file(db).path(db));
+    if by_path != Ordering::Equal {
+        return by_path;
     }
+    let (mut left_enclosing, mut right_enclosing) = (Some(left), Some(right));
+    while let (Some(left), Some(right)) = (left_enclosing, right_enclosing) {
+        let by_declaration = declaration_name(db, left)
+            .cmp(declaration_name(db, right))
+            .then_with(|| left.signature(db).cmp(&right.signature(db)))
+            .then_with(|| left.ordinal(db).cmp(&right.ordinal(db)));
+        if by_declaration != Ordering::Equal {
+            return by_declaration;
+        }
+        (left_enclosing, right_enclosing) = (left.owner(db), right.owner(db));
+    }
+    left_enclosing.is_some().cmp(&right_enclosing.is_some())
 }
 
 #[cfg(test)]

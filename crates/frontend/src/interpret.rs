@@ -245,7 +245,7 @@ pub struct ConstantRun<'run> {
 pub enum Progress {
     Ended(Evaluation),
     /// It read a constant that was `Code::Unevaluated`.
-    Suspended(Need),
+    Suspended(Instance),
 }
 
 /// That a constant's evaluation read another constant without a value, and the calls it was in.
@@ -277,10 +277,14 @@ impl<'run> ConstantRun<'run> {
         let _span = harness::probe!("interpret");
         let outcome = self.value();
         if let Err(Cause::Unevaluated(needed)) = outcome {
-            let calls = self.interpreter.call_sites();
-            return Progress::Suspended(Need { constant: self.constant, needed, calls });
+            return Progress::Suspended(needed);
         }
         Progress::Ended(self.interpreter.evaluation(outcome))
+    }
+
+    /// The read of `needed` that the evaluation is suspended at.
+    pub fn need(&self, needed: Instance) -> Need {
+        Need { constant: self.constant, needed, calls: self.interpreter.call_sites() }
     }
 
     /// The constant's value as it is interned, R-290.
