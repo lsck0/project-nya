@@ -1095,3 +1095,32 @@ fn a_reader_of_an_array_on_a_cycle_adds_no_error() {
     assert_eq!(codes_and_lines(&diagnostics).len(), 1, "{diagnostics:?}");
     assert_eq!(diagnostics[0]["code"], "N0041");
 }
+
+/// `count` constants that each pass through a function: its body holds an array of the next constant's size, or its
+/// result type does.
+fn function_row(count: usize, through_result: bool) -> String {
+    let mut text = String::from("scope main;\n");
+    for link in 0..count {
+        let next = link + 1;
+        if through_result {
+            text.push_str(&format!("const C{link}: u64 = fun_{link}().count;\n"));
+            text.push_str(&format!("const fun_{link} := fn() -> u8[C{next}] {{ return .{{}}; }};\n"));
+        } else {
+            text.push_str(&format!("const C{link}: u64 = fun_{link}();\n"));
+            text.push_str(&format!(
+                "const fun_{link} := fn() -> u64 {{ let a: u8[C{next}] = .{{}}; return a.count; }};\n"
+            ));
+        }
+    }
+    text.push_str(&format!("const C{count}: u64 = 1;\nconst main := fn() {{}};\n"));
+    text
+}
+
+/// A row of constants that pass through functions takes no stack of the checker per link: a long row checks clean,
+/// where it once ended `nya check` by a signal.
+#[test]
+fn a_row_of_constants_through_functions_checks_clean_at_any_length() {
+    for through_result in [false, true] {
+        assert_eq!(errors(&function_row(3_000, through_result)), [], "through the result type: {through_result}");
+    }
+}
