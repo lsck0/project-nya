@@ -894,11 +894,6 @@ Open, whether the file, `std` or the compiler is to change:
   - The bulk copies of `memory.copy`, `move`, `fill` and `hash.word_read` are not landed: the compiler raises
     `meta.in_shader`, R-095, as a later-phase intrinsic, so `std/meta` cannot declare it yet; and `io.println`'s one
     write per line uses a form the lowering does not take before P5.
-- 2026-12-25, `r378_bench_check_fails_planted_regression` fails on `0e2200374` itself: a fresh `cargo xtask bench`
-  counts `load` at 1 348 327 instructions over its budget of 1 217 827 and `editor` at 15 554 281 over 13 956 173. The
-  `load` count is the same with `master`'s `lib/` (its input reads no file of `lib/`), so the rise is the compiler's,
-  between the budget's measurement and this commit; the parent run passed on reused counts. Options: find the commit
-  that raised them and win the instructions back (recommended), or a dated decision raising the two budgets.
 
 ## Last stop
 
