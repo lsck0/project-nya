@@ -593,6 +593,10 @@ Types, calls and generics:
 - Codegen still calls the allocator about 53 times for an added function, 64 for an instance and 52 for a file, R-378:
   `aggregates_passed_without_copy`, the new data blocks, `writes` of a tail call, `edge_argument_blocks_create` and
   `edges_required` in `codegen_llvm.rs`.
+- `held_parameters` keeps no answer for a generic that a body declares, so each use of a chain of them walks the chain
+  again: 1.2 s in a release build for 2,000 in one body, 4.9 s for 4,000.
+- An inserted line runs `needs_past` once more where a row of needs is long enough to ask it, R-381:
+  `NeedsGraph::of_whole_files` lists the declarations with their positions, those within bodies among them.
 - Macros, R-255, P5. A call waits that runs code, that has a default, that is attached to a type, or that is declared in
   a body or in the prelude, and with it the notes of R-272 and R-274. The order of the work: a body that returns
   `meta.Code` is checked as any other; the interpreter holds a tree as an allocation of its own kind, keyed by its
