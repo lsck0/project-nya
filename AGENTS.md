@@ -33,7 +33,8 @@ YYYY-MM-DD`. Read it first, update it before you stop.
 
 - `## Now` and `## Last stop` are replaced, never appended to: git keeps the history.
 - `## Next` holds the order of work, every open branch with its hash and what it still needs, and the open work.
-- `## Questions` holds what needs the designer. The change that answers one deletes it.
+- `## Questions` holds what only the designer can lift, a requirement that cannot be met. The change that answers one
+  deletes it.
 
 ## The work loop
 
@@ -58,10 +59,10 @@ Implementation makes no decisions. Where a spec is silent, unclear or contradict
 
 - A fix that follows from the specs' principles and drops or contradicts no requirement goes into the spec in the same
   change, with a dated Decisions entry, "decided by the agent, under the principles of ...".
-- One that would drop, reverse or contradict a requirement, or change a budget, a phase order or a public syntax, goes
-  under `## Questions` with the options and a recommendation. Work on something else meanwhile, and never guess.
-
-When every item left waits for a question, write `## Last stop` and stop.
+- What is open is yours to decide, never a reason to wait: "Move forward mostly independently [...] do best effort
+  decisions for now. Unless I actually change that requirement or I actually give feedback myself."
+- A requirement the designer stated still stands. One that cannot be met goes under `## Questions` with the evidence and
+  a recommendation, and work goes on with everything that does not depend on it.
 
 ## Every stage, from the first commit
 
