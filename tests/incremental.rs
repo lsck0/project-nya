@@ -325,6 +325,26 @@ fn inserted_line_executes_no_signature_or_body_check() {
     assert_eq!(counts, expected, "the moved declarations' names are equal, so no check executes again");
 }
 
+/// More generics that hold each other than are followed for one alone.
+#[test]
+fn an_inserted_line_searches_what_the_generics_hold_no_second_time() {
+    let link = |index: u32| format!("const G{index} := struct(T: type) {{ held: G{}(T); }};\n", index + 1);
+    let links: String = (0..24).map(link).collect();
+    let source = format!(
+        "scope main;\n\nconst Held := struct {{ row: G0(u32); }};\n{links}const G24 := struct(T: type) {{ held: T; }};\n"
+    );
+    let mut loaded = files_load(&[(MAIN_PATH, &source)]);
+    let ask = |database: &Database| assert_eq!(check_diagnostics(database), Vec::<String>::new());
+    let mut executed = |text: &str| {
+        database_executions_of(&["generics_held"], || {
+            main_edit(&mut loaded, text);
+            ask(&loaded.database);
+        })["generics_held"]
+    };
+    assert_eq!(executed(&source.replace("G0(u32)", "G0(u8)")), 1, "the row is long enough to be searched whole");
+    assert_eq!(executed(&source.replace("G0(u32)", "G0(u8)").replacen("\n\n", "\n\n// A line.\n", 1)), 0);
+}
+
 /// The queries of a body's own constants beside the checker's.
 const BODY_CONSTANT_QUERIES: &[&str] =
     &["scope_declarations", "body_declarations", "signature_syntax", "declaration_signature", "body_check"];

@@ -489,9 +489,13 @@ pub(crate) fn held_parameters(db: Db<'_>, generic: Declaration) -> BTreeSet<u32>
 /// `generics_held`' body.
 pub(crate) fn generics_held_build(db: Db<'_>, program: Program) -> GenericsHeld {
     let whole = program.files(db).iter().filter(|&&file| !queries::is_outlined(db, file));
-    let declared = whole.flat_map(|&file| queries::declarations_placed(db, file));
-    let types = declared.filter(|placed| placed.kind == DeclarationKind::Type).map(|placed| placed.declaration);
-    HeldSearch::run(db, types, usize::MAX).unwrap_or_default()
+    // The names of a scope hold no positions, so a line inserted in a file searches nothing again, R-381.
+    let types_of = |file: SourceFile| {
+        let names = queries::scope_declarations(db, file);
+        let types = names.entries.iter().filter(|entry| entry.kind == DeclarationKind::Type);
+        types.map(|entry| entry.declaration).collect::<Vec<Declaration>>()
+    };
+    HeldSearch::run(db, whole.flat_map(|&file| types_of(file)), usize::MAX).unwrap_or_default()
 }
 
 /// Which parameters of generic types a value holds by value: the number of each generic looked at, by its declaration,
