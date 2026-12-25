@@ -4,7 +4,7 @@
 //! 1. `Memory::take` finds the lowest free run of units, `units_run_take`, and maps another reservation when there is
 //!    none, `reservation_map`. It gives a `Span`, whose `Drop` gives the units back, `Reservation::run_give_back`.
 //! 2. `scratch_with` and `Scratch::scope` open a scope of the thread's scratch, `scope_run`. A `Column` takes its rows
-//!    from the scope, `ScratchCell::bytes_take`, and the scope's end frees them, `ScratchCell::scope_leave`.
+//!    from the scope, `ScratchCell::bytes_take`, and the scope's end frees them, `ScratchCell::scope_end`.
 //! 3. `KeptStore::append` copies the columns of an answer into one block, `block_take`, and gives its handle, `Rows`.
 //!    The last handle frees the block, `block_free`, and the last block its unit.
 //! 4. An `OwnedColumn` has units of its own as long as it lives.
@@ -142,8 +142,7 @@ mod pages {
     }
 }
 
-// ---------------------------------------------------------------------------------------- the reservation and its
-// units
+// --------------------------------------------------------------------------------------- the reservation and its units
 
 /// Asked before each mapping and each take: it may count and refuse, and refuses nothing unless it says so. It is asked
 /// under the memory's lock, so its answers must not allocate, panic or take memory.
@@ -225,7 +224,9 @@ impl ScratchCounts {
 
 /// The reservations of one platform. A clone is the same memory. It ends with its last clone, span and kept answer.
 #[derive(Clone)]
-pub struct Memory(Arc<MemoryShared>);
+pub struct Memory {
+    shared: Arc<MemoryShared>,
+}
 
 const _: () = assert!(size_of::<Memory>() == 8);
 
@@ -275,7 +276,7 @@ impl Memory {
     pub fn new(budget: Box<dyn Budget>) -> Self {
         let none = Reservation { start: ptr::null_mut(), units: 0, first_free: 0, never_used_from: 0 };
         let state = MemoryState { reservations: [none; RESERVATIONS_MAX], counts: MemoryCounts::default() };
-        Self(Arc::new(MemoryShared { budget, state: Mutex::new(state) }))
+        Self { shared: Arc::new(MemoryShared { budget, state: Mutex::new(state) }) }
     }
 
     /// The lowest free run of `units`, at least one. Unwinds with `OutOfMemory`.
@@ -285,25 +286,20 @@ impl Memory {
 
     /// `take` where unwinding is not allowed, as in a callback of C++.
     pub fn try_take(&self, units: u32) -> Result<Span, OutOfMemory> {
-        let units = units.max(1);
-        let apart = units as usize * UNIT_BYTES > SHARED_TAKE_BYTES_MAX;
-        self.span_take(units, if apart { apart_map } else { units_run_take })
+        self.span_take(units.max(1), units as usize * UNIT_BYTES > SHARED_TAKE_BYTES_MAX)
     }
 
     /// A mapping of its own, whatever its size, unmapped when the span drops. Unwinds with `OutOfMemory`.
     pub fn take_apart(&self, bytes: usize) -> Span {
-        let span = self.span_take(units_holding(bytes), apart_map).unwrap_or_else(|refusal| panic_any(refusal));
+        let span = self.span_take(units_holding(bytes), true).unwrap_or_else(|refusal| panic_any(refusal));
         assert!(span.bytes() >= bytes, "a span holds what is asked");
         span
     }
 
-    fn span_take(
-        &self,
-        units: u32,
-        find: fn(&mut MemoryState, u32, &dyn Budget) -> Option<NonNull<u8>>,
-    ) -> Result<Span, OutOfMemory> {
+    /// `units` in a mapping of their own, if `is_apart`, or in a reservation.
+    fn span_take(&self, units: u32, is_apart: bool) -> Result<Span, OutOfMemory> {
         let budget = self.budget();
-        let start = self.run_find(units, find).inspect_err(|_| budget.take_refused())?;
+        let start = self.run_find(units, is_apart).inspect_err(|_| budget.take_refused())?;
         let span = Span { memory: self.clone(), start, units };
         if budget.units_patterned() {
             for unit in 0..units as usize {
@@ -314,22 +310,25 @@ impl Memory {
         Ok(span)
     }
 
-    /// Counts a run that `find` found as taken.
-    fn run_find(
-        &self,
-        units: u32,
-        find: fn(&mut MemoryState, u32, &dyn Budget) -> Option<NonNull<u8>>,
-    ) -> Result<NonNull<u8>, OutOfMemory> {
+    /// Finds a free run of `units` and counts it as taken.
+    fn run_find(&self, units: u32, is_apart: bool) -> Result<NonNull<u8>, OutOfMemory> {
         let budget = self.budget();
-        let mut state = lock(&self.0.state);
+        let mut state = lock(&self.shared.state);
         let taken = state.counts.units_taken;
-        let refusal =
-            OutOfMemory { wanted_bytes: units as usize * UNIT_BYTES, taken_bytes: taken as usize * UNIT_BYTES };
+        let wanted_bytes = units as usize * UNIT_BYTES;
+        let refusal = OutOfMemory { wanted_bytes, taken_bytes: taken as usize * UNIT_BYTES };
         let taken_after = taken.checked_add(units).ok_or(refusal)?;
         if !budget.units_allowed(units, taken) {
             return Err(refusal);
         }
-        let start = find(&mut state, units, budget).ok_or(refusal)?;
+        let start = if !is_apart {
+            units_run_take(&mut state, units, budget)
+        } else if budget.mapping_allowed(wanted_bytes) {
+            pages::map(wanted_bytes)
+        } else {
+            None
+        };
+        let start = start.ok_or(refusal)?;
         state.counts.units_taken = taken_after;
         state.counts.units_peak = state.counts.units_peak.max(taken_after);
         Ok(start)
@@ -338,7 +337,7 @@ impl Memory {
     /// Gives the pages of free units back to the machine but for the lowest `keep_bytes` of them, for a server that
     /// idles.
     pub fn free_pages_return(&self, keep_bytes: usize) {
-        let mut state = lock(&self.0.state);
+        let mut state = lock(&self.shared.state);
         let mut keep_units = keep_bytes / UNIT_BYTES;
         for reservation in state.mapped() {
             keep_units = reservation.free_pages_return(keep_units);
@@ -346,11 +345,11 @@ impl Memory {
     }
 
     pub fn counts(&self) -> MemoryCounts {
-        lock(&self.0.state).counts
+        lock(&self.shared.state).counts
     }
 
     pub fn budget(&self) -> &dyn Budget {
-        self.0.budget.as_ref()
+        self.shared.budget.as_ref()
     }
 }
 
@@ -397,11 +396,6 @@ fn units_holding(bytes: usize) -> u32 {
 #[inline]
 fn unit_count(units: usize) -> u32 {
     u32::try_from(units).expect("a mapping has at most u32::MAX units")
-}
-
-fn apart_map(_state: &mut MemoryState, units: u32, budget: &dyn Budget) -> Option<NonNull<u8>> {
-    let bytes = units as usize * UNIT_BYTES;
-    if budget.mapping_allowed(bytes) { pages::map(bytes) } else { None }
 }
 
 impl Reservation {
@@ -485,13 +479,13 @@ impl Drop for Span {
             // SAFETY: one owner: the units are still the span's.
             unsafe { self.start.as_ptr().write_bytes(PATTERN, filled_bytes) };
         }
-        let mut state = lock(&self.memory.0.state);
+        let mut state = lock(&self.memory.shared.state);
         state.counts.units_taken -= self.units;
         let (start, units) = (self.start, self.units);
         let was_shared = state.mapped().iter_mut().any(|reservation| reservation.run_give_back(start, units));
         drop(state);
         if !was_shared {
-            // SAFETY: one owner: a span outside every reservation is a mapping of its own, `apart_map`'s.
+            // SAFETY: one owner: a span outside every reservation is a mapping of its own.
             unsafe { pages::unmap(self.start.as_ptr(), self.bytes()) };
         }
     }
@@ -507,8 +501,7 @@ impl Drop for MemoryShared {
     }
 }
 
-// ---------------------------------------------------------------------------------------------------- a thread's
-// memory
+// --------------------------------------------------------------------------------------------------- a thread's memory
 
 thread_local! {
     static CURRENT: RefCell<Option<Memory>> = const { RefCell::new(None) };
@@ -534,7 +527,7 @@ fn process_memory() -> &'static Memory {
 /// Makes `memory` the thread's `current` one until the guard drops; no guard when it is that already, as for a job on
 /// the thread that spawned it. Guards are dropped in reverse order.
 pub fn current_replace(memory: Option<&Memory>) -> Option<CurrentGuard> {
-    let shared_of = |memory: &Memory| Arc::as_ptr(&memory.0);
+    let shared_of = |memory: &Memory| Arc::as_ptr(&memory.shared);
     let current = CURRENT.with_borrow(|current| current.as_ref().map(shared_of));
     if current == memory.map(shared_of) {
         return None;
@@ -572,8 +565,7 @@ pub fn worker_index_set(index: u32) {
     WORKER_INDEX.set(index);
 }
 
-// --------------------------------------------------------------------------------------------------------------
-// scratch
+// ------------------------------------------------------------------------------------------------------------- scratch
 
 /// The first span of a thread's scratch, 1 MiB.
 const SCRATCH_UNITS_FIRST: u32 = 16;
@@ -596,7 +588,7 @@ impl Floor {
 /// positions of different spans compare.
 ///
 /// `top` is the first free byte, in the current span, which goes from `start`, at the position `bytes_before`, to `end`
-/// and is number `span` of the first `span_count` of `spans`, those the thread has. `depth` counts the scopes open on
+/// and is number `span` of the thread's `spans`, which stand first in the table. `depth` counts the scopes open on
 /// the thread. `floor` is the innermost one's, which its `ScopeGuard` changes back to that of the scope outside.
 /// `refusals_drawn` is the budget's as the first span was taken, and `peak_bytes` the most in use since then. `counts` is
 /// what the open scopes did, which the outermost one's end adds to the memory's.
@@ -610,7 +602,6 @@ struct ScratchCell {
     peak_bytes: Cell<usize>,
     counts: Cell<ScratchCounts>,
     span: Cell<usize>,
-    span_count: Cell<usize>,
     refusals_drawn: Cell<u32>,
     spans: RefCell<[Option<Span>; SCRATCH_SPANS_MAX]>,
 }
@@ -627,7 +618,6 @@ thread_local! {
             peak_bytes: Cell::new(0),
             counts: Cell::new(ScratchCounts::NONE),
             span: Cell::new(0),
-            span_count: Cell::new(0),
             refusals_drawn: Cell::new(0),
             spans: RefCell::new([const { None }; SCRATCH_SPANS_MAX]),
         }
@@ -664,15 +654,16 @@ where
 {
     struct ScopeGuard<'cell> {
         cell: &'cell ScratchCell,
-        mark: usize,
+        position_before: usize,
         floor_outside: Floor,
     }
     impl Drop for ScopeGuard<'_> {
         fn drop(&mut self) {
-            self.cell.scope_leave(self.mark, self.floor_outside);
+            self.cell.scope_end(self.position_before, self.floor_outside);
         }
     }
-    let guard = ScopeGuard { cell, mark: cell.position(), floor_outside: cell.floor.replace(Floor::NONE) };
+    let floor_outside = cell.floor.replace(Floor::NONE);
+    let guard = ScopeGuard { cell, position_before: cell.position(), floor_outside };
     let depth = cell.depth.get() + 1;
     cell.depth.set(depth);
     work(Scratch { cell: guard.cell, depth })
@@ -680,6 +671,9 @@ where
 
 impl<'scratch> Scratch<'scratch> {
     /// An empty column with room for `capacity` rows. Unwinds with `OutOfMemory`.
+    ///
+    /// A scope kept open over many items makes its columns, with the room they need, before the first item's scope. What
+    /// an item's scope takes for it lies above the item's own rows, so they stay until the outer scope ends.
     pub fn column<T>(self, capacity: usize) -> Column<'scratch, T>
     where
         T: Copy,
@@ -732,18 +726,17 @@ impl ScratchCell {
     /// its budget last drew. Such a one is given back first, so the budget is asked as on a thread without one.
     fn first_span_prepare(&self) {
         let is_current = CURRENT.with_borrow(|current| {
-            let current = &current.as_ref().unwrap_or_else(|| process_memory()).0;
+            let current = &current.as_ref().unwrap_or_else(|| process_memory()).shared;
             let drawn = current.budget.refusals_drawn();
-            let is_of_current = |first: &Span| Arc::ptr_eq(&first.memory.0, current);
+            let is_of_current = |first: &Span| Arc::ptr_eq(&first.memory.shared, current);
             self.refusals_drawn.replace(drawn) == drawn && self.spans.borrow()[0].as_ref().is_some_and(is_of_current)
         });
         if !is_current {
             self.spans.borrow_mut()[0] = None;
             let first = current().take(SCRATCH_UNITS_FIRST);
             self.spans.borrow_mut()[0] = Some(first);
-            self.span_count.set(1);
             self.peak_bytes.set(0);
-            self.span_enter(0);
+            self.current_span_set(0);
         }
     }
 
@@ -754,7 +747,7 @@ impl ScratchCell {
     }
 
     /// Puts `top` at the start of the span numbered `index`.
-    fn span_enter(&self, index: usize) {
+    fn current_span_set(&self, index: usize) {
         let spans = self.spans.borrow();
         let Some(span) = &spans[index] else { return };
         self.span.set(index);
@@ -768,7 +761,7 @@ impl ScratchCell {
     fn bytes_take(&self, depth: u32, bytes: usize, align: usize) -> NonNull<u8> {
         let mut start = self.top.get().map_addr(|top| top.next_multiple_of(align));
         if self.end.get().addr().saturating_sub(start.addr()) < bytes {
-            self.further_span_enter(bytes);
+            self.further_span_take(bytes);
             start = self.top.get();
         }
         self.top_raise(depth, start.wrapping_add(bytes));
@@ -788,13 +781,13 @@ impl ScratchCell {
     /// Goes on in the next span that holds `bytes`: one left from a scope that ended, or a new one of twice the size of
     /// the last or of what is asked.
     #[cold]
-    fn further_span_enter(&self, bytes: usize) {
-        let count = self.span_count.get();
+    fn further_span_take(&self, bytes: usize) {
         let holds = |span: &Option<Span>| span.as_ref().is_some_and(|span| span.bytes() >= bytes);
         let left_from_before = self.spans.borrow()[self.span.get() + 1..].iter().position(holds);
         if let Some(further) = left_from_before {
-            return self.span_enter(self.span.get() + 1 + further);
+            return self.current_span_set(self.span.get() + 1 + further);
         }
+        let count = self.spans.borrow().iter().flatten().count();
         if count == SCRATCH_SPANS_MAX {
             panic_any(OutOfMemory { wanted_bytes: bytes, taken_bytes: self.position() });
         }
@@ -803,14 +796,13 @@ impl ScratchCell {
         assert!(span.bytes() >= bytes, "a span holds what is asked");
         self.spans.borrow_mut()[count] = Some(span);
         self.counts_add(ScratchCounts { further_spans: 1, ..ScratchCounts::NONE });
-        self.span_count.set(count + 1);
-        self.span_enter(count);
+        self.current_span_set(count);
     }
 
-    /// Ends the innermost scope: goes back to its mark, or to the floor when an outer scope was written to since. The
+    /// Ends the innermost scope: goes back to where it began, or to the floor when an outer scope was written to since. The
     /// scope outside takes the floor over only when one further out was written to: what was written to itself, its own
     /// end frees.
-    fn scope_leave(&self, mark: usize, floor_outside: Floor) {
+    fn scope_end(&self, position_before: usize, floor_outside: Floor) {
         let peak_bytes = self.position();
         if peak_bytes > self.peak_bytes.get() {
             self.peak_bytes.set(peak_bytes);
@@ -819,14 +811,14 @@ impl ScratchCell {
         let depth = self.depth.get();
         self.depth.set(depth - 1);
         let floor = self.floor.get();
-        let freed_from = mark.max(floor.position);
+        let freed_from = position_before.max(floor.position);
         self.floor.set(if floor.depth < depth - 1 {
             Floor { position: floor.position, depth: floor.depth.min(floor_outside.depth) }
         } else {
             floor_outside
         });
         while freed_from < self.bytes_before.get() {
-            self.span_enter(self.span.get() - 1);
+            self.current_span_set(self.span.get() - 1);
             self.top.set(self.end.get());
         }
         let top = self.start.get().wrapping_add(freed_from - self.bytes_before.get());
@@ -845,21 +837,17 @@ impl ScratchCell {
     fn outermost_scope_end(&self) {
         let mut spans = self.spans.borrow_mut();
         if let Some(first) = &spans[0] {
-            lock(&first.memory.0.state).counts.scratch.add(self.counts.take());
+            lock(&first.memory.shared.state).counts.scratch.add(self.counts.take());
         }
         spans[1..].fill_with(|| None);
-        self.span_count.set(1);
     }
 }
 
-/// The operations of a growing column, one text for `Column` and `OwnedColumn`: both hold `length` and `capacity`, and
-/// give `row_first`, the address of the first row, and `grow`, which makes room for at least as many rows as asked.
+/// The operations of a growing column, one text for `Column` and `OwnedColumn`: both hold `start`, the first
+/// row, `length` and `capacity`, and give `grow`, which makes room for at least as many rows as asked.
 macro_rules! growing_column {
     ([$($generics:tt)*] $name:ty) => {
-        impl<$($generics)*> $name
-        where
-            T: Copy,
-        {
+        impl<$($generics)*> $name where T: Copy {
             pub fn capacity(&self) -> usize {
                 self.capacity as usize
             }
@@ -869,7 +857,7 @@ macro_rules! growing_column {
                     self.grow(self.length as usize + 1);
                 }
                 // SAFETY: the column has room for one row more, and no borrow of its rows lives beside `&mut self`.
-                unsafe { self.row_first().add(self.length as usize).write(value) };
+                unsafe { self.start.as_ptr().add(self.length as usize).write(value) };
                 self.length += 1;
             }
 
@@ -895,7 +883,7 @@ macro_rules! growing_column {
                     self.grow(length);
                 }
                 // SAFETY: the column has room for the values, and `values` lies elsewhere, since `&mut self` is alone.
-                unsafe { self.row_first().add(self.len()).copy_from_nonoverlapping(values.as_ptr(), values.len()) };
+                unsafe { self.start.as_ptr().add(self.len()).copy_from_nonoverlapping(values.as_ptr(), values.len()) };
                 self.length = row_count(length);
             }
 
@@ -906,7 +894,7 @@ macro_rules! growing_column {
                 }
                 for index in self.len()..length {
                     // SAFETY: the column has room for `length` rows.
-                    unsafe { self.row_first().add(index).write(value) };
+                    unsafe { self.start.as_ptr().add(index).write(value) };
                 }
                 self.length = row_count(length);
             }
@@ -920,25 +908,19 @@ macro_rules! growing_column {
             }
         }
 
-        impl<$($generics)*> Deref for $name
-        where
-            T: Copy,
-        {
+        impl<$($generics)*> Deref for $name {
             type Target = [T];
 
             fn deref(&self) -> &[T] {
                 // SAFETY: written first: `length` rows are, and the memory lives as long as the column.
-                unsafe { slice::from_raw_parts(self.row_first(), self.length as usize) }
+                unsafe { slice::from_raw_parts(self.start.as_ptr(), self.length as usize) }
             }
         }
 
-        impl<$($generics)*> DerefMut for $name
-        where
-            T: Copy,
-        {
+        impl<$($generics)*> DerefMut for $name {
             fn deref_mut(&mut self) -> &mut [T] {
                 // SAFETY: as in `deref`, and the column alone has its rows.
-                unsafe { slice::from_raw_parts_mut(self.row_first(), self.length as usize) }
+                unsafe { slice::from_raw_parts_mut(self.start.as_ptr(), self.length as usize) }
             }
         }
     };
@@ -962,10 +944,7 @@ fn rows_bytes<T>(cell: &ScratchCell, rows: u32) -> usize {
 
 /// A growing array in a scope, without a free. Growing copies it upward and leaves a hole until the scope ends, unless
 /// it is the last one written.
-pub struct Column<'scratch, T>
-where
-    T: Copy,
-{
+pub struct Column<'scratch, T> {
     start: NonNull<T>,
     length: u32,
     capacity: u32,
@@ -981,10 +960,6 @@ impl<'scratch, T> Column<'scratch, T>
 where
     T: Copy,
 {
-    fn row_first(&self) -> *mut T {
-        self.start.as_ptr()
-    }
-
     #[cold]
     fn grow(&mut self, needed: usize) {
         let capacity = capacity_grown(self.capacity, needed);
@@ -1017,16 +992,12 @@ where
     }
 }
 
-// --------------------------------------------------------------------------------------------------------- owned
-// columns
+// ------------------------------------------------------------------------------------------------------- owned columns
 
 /// A growing array in units of its own, at least 64 KiB: for what exists once for each worker or build, never for a
 /// file or function. Growing takes a run of twice the size, copies the rows and is counted in
 /// `MemoryCounts::owned_growths`. `start` is the first row, in `span`, so that a read asks nothing of the span.
-pub struct OwnedColumn<T>
-where
-    T: Copy,
-{
+pub struct OwnedColumn<T> {
     start: NonNull<T>,
     span: Option<Span>,
     length: u32,
@@ -1061,33 +1032,25 @@ where
         Self { start: span.start.cast(), span: Some(span), length: 0, capacity }
     }
 
-    fn row_first(&self) -> *mut T {
-        self.start.as_ptr()
-    }
-
     #[cold]
     fn grow(&mut self, needed: usize) {
         let memory = self.span.as_ref().map_or_else(current, |span| span.memory.clone());
         let mut grown = Self::new(&memory, capacity_grown(self.capacity, needed) as usize);
-        lock(&memory.0.state).counts.owned_growths += 1;
+        lock(&memory.shared.state).counts.owned_growths += 1;
         grown.extend_from_slice(self);
         *self = grown;
     }
 }
 
 /// A column without units, whose first row takes them from the `current` memory.
-impl<T> Default for OwnedColumn<T>
-where
-    T: Copy,
-{
+impl<T> Default for OwnedColumn<T> {
     fn default() -> Self {
         let () = row_type_check::<T>();
         Self { start: NonNull::dangling(), span: None, length: 0, capacity: 0 }
     }
 }
 
-// --------------------------------------------------------------------------------------------------------- kept
-// answers
+// -------------------------------------------------------------------------------------------------------- kept answers
 
 /// How long a block of a `KeptStore` is expected to live: until the next edit of its file or of its declaration, or as
 /// long as the session, as the arguments of interned keys do. Blocks of different lives share no unit, so that a long-lived
@@ -1190,10 +1153,8 @@ impl KeptStore {
         let Ok(bytes) = u32::try_from(bytes) else {
             panic_any(OutOfMemory { wanted_bytes: bytes, taken_bytes: 0 });
         };
-        let lane = match self.lanes.get(worker_index() as usize * LIVES + life as usize) {
-            Some(lane) => lane,
-            None => &self.lanes[life as usize],
-        };
+        let own_lane = self.lanes.get(worker_index() as usize * LIVES + life as usize);
+        let lane = own_lane.unwrap_or_else(|| &self.lanes[life as usize]);
         let block = lane.block_take(&self.memory, bytes);
         // SAFETY: one owner: `block_take` handed `bytes` bytes out at a multiple of 16, and no handle exists yet. The
         // unit stays while the block's bytes count as live.
@@ -1307,10 +1268,7 @@ unsafe fn block_free(block: NonNull<RowsHeader>) {
 
 /// A handle to one immutable block of columns, `None` when all of them are empty. A clone counts in the block itself.
 /// Two are equal when they are the same block or their columns are equal.
-pub struct Rows<Columns>
-where
-    Columns: ColumnTypes,
-{
+pub struct Rows<Columns> {
     block: Option<NonNull<RowsHeader>>,
     _columns: PhantomData<Columns>,
 }
@@ -1332,10 +1290,7 @@ where
     }
 }
 
-impl<Columns> Clone for Rows<Columns>
-where
-    Columns: ColumnTypes,
-{
+impl<Columns> Clone for Rows<Columns> {
     fn clone(&self) -> Self {
         if let Some(block) = self.block {
             // SAFETY: last one out: this handle keeps the block.
@@ -1348,10 +1303,7 @@ where
     }
 }
 
-impl<Columns> Drop for Rows<Columns>
-where
-    Columns: ColumnTypes,
-{
+impl<Columns> Drop for Rows<Columns> {
     fn drop(&mut self) {
         let Some(block) = self.block else { return };
         // SAFETY: last one out: this handle keeps the block until its own count is gone.
@@ -1364,16 +1316,18 @@ where
 }
 
 /// No column has a row.
-impl<Columns> Default for Rows<Columns>
-where
-    Columns: ColumnTypes,
-{
+impl<Columns> Default for Rows<Columns> {
     fn default() -> Self {
         Self { block: None, _columns: PhantomData }
     }
 }
 
-/// The column types of a `Rows`: a tuple of 1 to 24 types that are `Copy + Send + Sync + 'static`.
+/// What a row of a `Rows` is.
+pub trait ColumnRow: Copy + Send + Sync + 'static {}
+
+impl<Row> ColumnRow for Row where Row: Copy + Send + Sync + 'static {}
+
+/// The column types of a `Rows`: a tuple of 1 to 24 types that are `ColumnRow`.
 pub trait ColumnTypes: sealed::Columns {}
 
 mod sealed {
@@ -1411,8 +1365,8 @@ impl ColumnCursor {
         Self { count_offset, offset }
     }
 
-    /// Goes past a column of `count` rows and returns its offset.
-    fn column_pass<T>(&mut self, count: usize) -> usize {
+    /// Places a column of `count` rows behind the ones before it and returns its offset.
+    fn column_place<T>(&mut self, count: usize) -> usize {
         let () = row_type_check::<T>();
         let start = self.offset.next_multiple_of(align_of::<T>());
         self.count_offset += size_of::<u32>();
@@ -1421,7 +1375,7 @@ impl ColumnCursor {
     }
 
     /// # Safety
-    /// As `block_write`; the cursor went past the columns before this one.
+    /// As `block_write`; the cursor placed the columns before this one.
     unsafe fn column_write<T>(&mut self, block: NonNull<u8>, rows: &[T])
     where
         T: Copy,
@@ -1431,21 +1385,18 @@ impl ColumnCursor {
         unsafe {
             let count = u32::try_from(rows.len()).unwrap_unchecked();
             block.add(self.count_offset).cast::<u32>().write(count);
-            let start = self.column_pass::<T>(rows.len());
+            let start = self.column_place::<T>(rows.len());
             block.add(start).cast::<T>().as_ptr().copy_from_nonoverlapping(rows.as_ptr(), rows.len());
         }
     }
 
     /// # Safety
-    /// As `block_read`; the cursor went past the columns before this one.
-    unsafe fn column_read<'rows, T>(&mut self, block: NonNull<u8>) -> &'rows [T]
-    where
-        T: Copy,
-    {
+    /// As `block_read`; the cursor placed the columns before this one.
+    unsafe fn column_read<'rows, T>(&mut self, block: NonNull<u8>) -> &'rows [T] {
         // SAFETY: the caller's promise: `column_write` wrote the same type at the same offset.
         unsafe {
             let count = block.add(self.count_offset).cast::<u32>().read() as usize;
-            let start = self.column_pass::<T>(count);
+            let start = self.column_place::<T>(count);
             slice::from_raw_parts(block.add(start).cast::<T>().as_ptr(), count)
         }
     }
@@ -1460,16 +1411,10 @@ macro_rules! column_types {
         column_types!($($rest)*);
     };
     (@tuple $($column:ident)+) => {
-        impl<$($column),+> ColumnTypes for ($($column,)+)
-        where
-            $($column: Copy + Send + Sync + 'static,)+
-        {}
+        impl<$($column),+> ColumnTypes for ($($column,)+) where $($column: ColumnRow,)+ {}
 
         #[allow(non_snake_case, reason = "a type's name also names its slice")]
-        impl<$($column),+> sealed::Columns for ($($column,)+)
-        where
-            $($column: Copy + Send + Sync + 'static,)+
-        {
+        impl<$($column),+> sealed::Columns for ($($column,)+) where $($column: ColumnRow,)+ {
             type Slices<'rows> = ($(&'rows [$column],)+);
 
             fn block_bytes(($($column,)+): Self::Slices<'_>) -> usize {
@@ -1477,7 +1422,7 @@ macro_rules! column_types {
                     return 0;
                 }
                 let mut cursor = ColumnCursor::new([$(stringify!($column)),+].len());
-                $(cursor.column_pass::<$column>($column.len());)+
+                $(cursor.column_place::<$column>($column.len());)+
                 cursor.offset.next_multiple_of(ROW_ALIGN_MAX)
             }
 
@@ -1495,17 +1440,14 @@ macro_rules! column_types {
             }
         }
 
-        impl<$($column),+> PartialEq for Rows<($($column,)+)>
-        where
-            $($column: Copy + Send + Sync + PartialEq + 'static,)+
-        {
+        impl<$($column),+> PartialEq for Rows<($($column,)+)> where $($column: ColumnRow + PartialEq,)+ {
             fn eq(&self, other: &Self) -> bool {
                 if self.block == other.block {
                     return true;
                 }
                 let (Some(own), Some(other)) = (self.block, other.block) else { return false };
-                let mut own_cursor = ColumnCursor::new([$(stringify!($column)),+].len());
-                let mut other_cursor = ColumnCursor::new([$(stringify!($column)),+].len());
+                let [mut own_cursor, mut other_cursor] =
+                    [(); 2].map(|()| ColumnCursor::new([$(stringify!($column)),+].len()));
                 // SAFETY: never written again: both blocks have these column types, and the two handles keep them.
                 unsafe {
                     true $(&& own_cursor.column_read::<$column>(own.cast())
@@ -1514,25 +1456,18 @@ macro_rules! column_types {
             }
         }
 
-        impl<$($column),+> Eq for Rows<($($column,)+)>
-        where
-            $($column: Copy + Send + Sync + Eq + 'static,)+
-        {}
+        impl<$($column),+> Eq for Rows<($($column,)+)> where $($column: ColumnRow + Eq,)+ {}
 
         #[allow(non_snake_case, reason = "a type's name also names its slice")]
-        impl<$($column),+> Hash for Rows<($($column,)+)>
-        where
-            $($column: Copy + Send + Sync + Hash + 'static,)+
-        {
+        impl<$($column),+> Hash for Rows<($($column,)+)> where $($column: ColumnRow + Hash,)+ {
             fn hash<State>(&self, state: &mut State)
-where
-    State: Hasher,
-{
+            where
+                State: Hasher,
+            {
                 let ($($column,)+) = self.columns();
                 $($column.hash(state);)+
             }
         }
-
     };
 }
 
@@ -1624,7 +1559,8 @@ mod tests {
     }
 
     fn memory_small() -> Memory {
-        memory_refusing(NOTHING_REFUSED).0
+        let (memory, _) = memory_refusing(NOTHING_REFUSED);
+        memory
     }
 
     /// Runs `work` with `memory` as the thread's, whose scratch then keeps nothing of it.
@@ -1823,15 +1759,17 @@ mod tests {
 
     #[test]
     fn a_refused_reservation_is_halved_down_to_64_mib() {
-        struct Recorder(Arc<Mutex<Vec<usize>>>);
+        struct Recorder {
+            asked: Arc<Mutex<Vec<usize>>>,
+        }
         impl Budget for Recorder {
             fn mapping_allowed(&self, bytes: usize) -> bool {
-                lock(&self.0).push(bytes >> 20);
+                lock(&self.asked).push(bytes >> 20);
                 false
             }
         }
         let asked = Arc::new(Mutex::new(Vec::new()));
-        let memory = Memory::new(Box::new(Recorder(asked.clone())));
+        let memory = Memory::new(Box::new(Recorder { asked: asked.clone() }));
         assert_eq!(memory.try_take(1).err(), Some(OutOfMemory { wanted_bytes: UNIT_BYTES, taken_bytes: 0 }));
         assert_eq!(std::mem::take(&mut *lock(&asked)), [1024, 512, 256, 128, 64]);
         assert!(memory.try_take(unit_count((128 << 20) / UNIT_BYTES)).is_err());
@@ -1878,9 +1816,9 @@ mod tests {
             scratch_with(|_| ());
             assert_eq!(taken(&second), SCRATCH_UNITS_FIRST, "a scope after another keeps the span");
         }
-        assert!(Arc::ptr_eq(&current().0, &first.0));
+        assert!(Arc::ptr_eq(&current().shared, &first.shared));
         drop(entered);
-        assert!(Arc::ptr_eq(&current().0, &process_memory().0));
+        assert!(Arc::ptr_eq(&current().shared, &process_memory().shared));
     }
 
     #[test]
@@ -2481,27 +2419,39 @@ mod tests {
     }
 
     type Answer = Rows<(u8, u64, [u32; 3])>;
-    type AnswerModel = (Vec<u8>, Vec<u64>, Vec<[u32; 3]>);
     type SharedAnswer = (Answer, Arc<AnswerModel>);
+
+    struct AnswerModel {
+        bytes: Vec<u8>,
+        words: Vec<u64>,
+        triples: Vec<[u32; 3]>,
+    }
+
+    impl AnswerModel {
+        fn columns(&self) -> (&[u8], &[u64], &[[u32; 3]]) {
+            (&self.bytes, &self.words, &self.triples)
+        }
+    }
 
     fn answer_random(random: &mut Random) -> AnswerModel {
         let scale = if random.below(24) == 0 { 9_000 } else { [4, 40, 700][below(random, 3)] };
         let column = |random: &mut Random| 0..random.below(scale);
         let bytes = column(random).map(|_| u8::random(random)).collect();
         let words = column(random).map(|_| random.next_u64()).collect();
-        (bytes, words, column(random).map(|_| RandomRow::random(random)).collect())
+        let triples = column(random).map(|_| RandomRow::random(random)).collect();
+        AnswerModel { bytes, words, triples }
     }
 
     fn answer_append(store: &KeptStore, life: Life, model: &AnswerModel) -> Answer {
-        store.append(life, (&model.0[..], &model.1[..], &model.2[..]))
+        store.append(life, model.columns())
     }
 
     fn answer_check(answer: &Answer, model: &AnswerModel) {
-        assert!(answer.columns() == (&model.0[..], &model.1[..], &model.2[..]), "an answer is what was appended");
+        assert!(answer.columns() == model.columns(), "an answer is what was appended");
     }
 
     /// The size a block has by the layout's rules, counted apart from `ColumnCursor`.
-    fn answer_bytes((bytes, words, triples): &AnswerModel) -> u64 {
+    fn answer_bytes(AnswerModel { bytes, words, triples }: &AnswerModel) -> u64 {
         if bytes.is_empty() && words.is_empty() && triples.is_empty() {
             return 0;
         }
@@ -2537,7 +2487,7 @@ mod tests {
                 live.iter().for_each(|(_, answer, model)| answer_check(answer, model));
                 let mut held_bytes = 0;
                 for life in LIVES_ALL {
-                    let mut blocks: Vec<_> = live.iter().filter(|kept| kept.0 == life).collect();
+                    let mut blocks: Vec<_> = live.iter().filter(|(kept_life, ..)| *kept_life == life).collect();
                     blocks.sort_by_key(|(_, answer, _)| answer.block);
                     blocks.dedup_by_key(|(_, answer, _)| answer.block);
                     let expected: u64 = blocks.iter().map(|(_, _, model)| answer_bytes(model)).sum();
@@ -2647,8 +2597,7 @@ mod tests {
         assert_eq!(memory.counts().units_taken, 0);
     }
 
-    // --------------------------------------------------------------------------------------------- the allocator,
-    // types
+    // -------------------------------------------------------------------------------------------- the allocator, types
 
     /// Opens `depth` scopes inside one another, as a chain of queries does.
     fn scope_chain(depth: u32) -> u32 {
