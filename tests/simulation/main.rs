@@ -683,7 +683,7 @@ fn format_command_schedules() {
         let (code, _, error) = format_command_run(&simulated, seed);
         let write_failed = fault_first(&simulated, &CHANGE_ERRORS).is_some();
         // A file that is not read again right before its rename is not written either.
-        let read_failures = [FaultKind::ReadError, FaultKind::ReadShort, FaultKind::FileMissing];
+        let read_failures = [FaultKind::ReadError, FaultKind::ReadShort, FaultKind::FileMissing, FaultKind::ListError];
         let read_failed = fault_first(&simulated, &read_failures).is_some();
         if !matches!(code, 1 | 3) || write_failed && code != 3 || code == 3 && !write_failed && !read_failed {
             return Err(format!("exit {code} with a failed write {write_failed} under {seed:?}: {error}"));
