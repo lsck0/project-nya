@@ -85,7 +85,9 @@ mod llvm {
     //! module alone. Every call goes through `inkwell`; what it lacks calls `llvm_sys` directly: the two TargetMachine
     //! switches FastISel and GlobalISel and FastISel's fallback diagnostics through the context's handler, R-294, an
     //! atomic exchange of a pointer, a compare exchange that is weak or whose failure ordering is stronger than its
-    //! success's, an array type of more than 2^32 elements, and a global's metadata node of one operand.
+    //! success's, an array type of more than 2^32 elements, and a global's metadata node of one operand. What `inkwell`
+    //! copies into memory of its own at every call goes to `llvm_sys` too, from buffers a module's writer keeps: calls,
+    //! addresses, the values of block arguments, function and struct types, assembly.
     //!
     //! A module is written inside `object_emit`'s closure, which owns the LLVM context for its run, so one module per
     //! job of `jobs::map` costs one context and nothing is shared between threads.
@@ -108,21 +110,21 @@ mod llvm {
         CodeModel, FileType, InitializationConfig, RelocMode, Target, TargetMachine, TargetMachineOptions, TargetTriple,
     };
     use inkwell::types::{
-        ArrayType, AsTypeRef, BasicMetadataTypeEnum, BasicType, BasicTypeEnum, FloatType, FunctionType, IntType,
-        VectorType,
+        ArrayType, AsTypeRef, BasicType, BasicTypeEnum, FloatType, FunctionType, IntType, StructType, VectorType,
     };
     use inkwell::values::{
-        AnyValue, AsValueRef, BasicMetadataValueEnum, BasicValue, BasicValueEnum, CallSiteValue, FunctionValue,
-        GlobalValue, IntValue, LLVMTailCallKind, PhiValue, PointerValue, StructValue, UnnamedAddress,
+        AnyValue, AsValueRef, BasicValue, BasicValueEnum, CallSiteValue, FunctionValue, GlobalValue, IntValue,
+        LLVMTailCallKind, PhiValue, PointerValue, StructValue, UnnamedAddress,
     };
     use inkwell::{AddressSpace, AtomicOrdering, FloatPredicate, GlobalVisibility, IntPredicate, OptimizationLevel};
     use llvm_sys::core::{
-        LLVMContextSetDiagnosticHandler, LLVMContextSetDiscardValueNames, LLVMDisposeMessage,
-        LLVMGetDiagInfoDescription, LLVMGetDiagInfoSeverity, LLVMGlobalSetMetadata, LLVMMDNodeInContext2,
-        LLVMValueAsMetadata,
+        LLVMAddIncoming, LLVMBuildCall2, LLVMBuildGEP2, LLVMConstGEP2, LLVMContextSetDiagnosticHandler,
+        LLVMContextSetDiscardValueNames, LLVMDisposeMessage, LLVMFunctionType, LLVMGetDiagInfoDescription,
+        LLVMGetDiagInfoSeverity, LLVMGetInlineAsm, LLVMGlobalSetMetadata, LLVMMDNodeInContext2,
+        LLVMStructTypeInContext, LLVMValueAsMetadata,
     };
-    use llvm_sys::prelude::LLVMDiagnosticInfoRef;
-    use llvm_sys::{LLVMAtomicRMWBinOp, LLVMDiagnosticSeverity};
+    use llvm_sys::prelude::{LLVMDiagnosticInfoRef, LLVMTypeRef, LLVMValueRef};
+    use llvm_sys::{LLVMAtomicRMWBinOp, LLVMDiagnosticSeverity, LLVMInlineAsmDialect};
 
     /// The widest integer a value may have, R-347's `u128` and `s128`.
     pub const INTEGER_BITS_MAX: u32 = 128;
@@ -806,6 +808,8 @@ mod llvm {
             blocks: Vec::new(),
             arguments: Vec::new(),
             block_addresses: Vec::new(),
+            call_arguments: Vec::new(),
+            member_types: Vec::new(),
             current: None,
         };
         write(&mut writer)?;
@@ -913,6 +917,10 @@ mod llvm {
         blocks: Vec<BasicBlock<'context>>,
         arguments: Vec<PhiValue<'context>>,
         block_addresses: Vec<PointerValue<'context>>,
+        /// The arguments of the call being written, kept so that no call makes a list of its own.
+        call_arguments: Vec<LLVMValueRef>,
+        /// The parameters of the function type or the members of the struct type being made, kept as `call_arguments`.
+        member_types: Vec<LLVMTypeRef>,
         current: Option<Current<'context>>,
     }
 
@@ -959,16 +967,40 @@ mod llvm {
         }
 
         fn function_type(
-            &self,
+            &mut self,
             parameters: &[ValueType],
             result: Option<ValueType>,
         ) -> Result<FunctionType<'context>, NativeError> {
-            let parameters = parameters.iter().map(|parameter| self.basic_type(*parameter).map(Into::into));
-            let parameters: Vec<BasicMetadataTypeEnum<'context>> = parameters.collect::<Result<_, _>>()?;
-            Ok(match result {
-                Some(result) => self.basic_type(result)?.fn_type(&parameters, false),
-                None => self.context.void_type().fn_type(&parameters, false),
-            })
+            let result = match result {
+                Some(result) => self.basic_type(result)?.as_type_ref(),
+                None => self.context.void_type().as_type_ref(),
+            };
+            self.member_types.clear();
+            for parameter in parameters {
+                let parameter = self.basic_type(*parameter)?;
+                self.member_types.push(parameter.as_type_ref());
+            }
+            let is_variadic = false;
+            Ok(self.function_type_of_members(result, is_variadic))
+        }
+
+        /// The type of a function whose parameters are `member_types`.
+        fn function_type_of_members(&mut self, result: LLVMTypeRef, is_variadic: bool) -> FunctionType<'context> {
+            let count = self.member_types.len() as u32;
+            // SAFETY: the result and the `count` parameters are types of the live context, the parameters first class
+            // ones, and LLVM copies them before the call returns.
+            unsafe {
+                FunctionType::new(LLVMFunctionType(result, self.member_types.as_mut_ptr(), count, is_variadic.into()))
+            }
+        }
+
+        /// The struct whose members are `member_types`.
+        fn struct_type_of_members(&mut self, is_packed: bool) -> StructType<'context> {
+            let count = self.member_types.len() as u32;
+            let members = self.member_types.as_mut_ptr();
+            // SAFETY: the `count` members are sized types of the live context, and LLVM copies them before the call
+            // returns.
+            unsafe { StructType::new(LLVMStructTypeInContext(self.context.raw(), members, count, is_packed.into())) }
         }
 
         fn function(&self, function: FunctionId) -> Result<FunctionValue<'context>, NativeError> {
@@ -1035,9 +1067,11 @@ mod llvm {
                 Address::Within(global, offset) => {
                     let own = GlobalId((self.globals.len() as u32).saturating_sub(1));
                     let start = self.global(global.unwrap_or(own))?.as_pointer_value();
-                    let index = self.context.i64_type().const_int(offset as u64, true);
-                    // SAFETY: a constant GEP over `i8` with one index computes an address and reads nothing.
-                    Ok(unsafe { start.const_gep(self.context.i8_type(), &[index]) })
+                    let byte = self.context.i8_type().as_type_ref();
+                    let mut index = self.context.i64_type().const_int(offset as u64, true).as_value_ref();
+                    // SAFETY: a constant GEP over `i8` with one index computes an address and reads nothing, and LLVM
+                    // reads the index before the call returns.
+                    Ok(unsafe { PointerValue::new(LLVMConstGEP2(byte, start.as_value_ref(), &raw mut index, 1)) })
                 }
             }
         }
@@ -1068,19 +1102,26 @@ mod llvm {
             Ok(declared)
         }
 
-        fn function_type_c(&self, prototype: &CPrototype) -> Result<FunctionType<'context>, NativeError> {
-            let mut parameters: Vec<BasicMetadataTypeEnum<'context>> = Vec::new();
+        fn function_type_c(&mut self, prototype: &CPrototype) -> Result<FunctionType<'context>, NativeError> {
+            let result = match prototype.results.as_slice() {
+                [] => self.context.void_type().as_type_ref(),
+                [result] => self.basic_type(*result)?.as_type_ref(),
+                results => {
+                    self.member_types.clear();
+                    for result in results {
+                        let result = self.basic_type(*result)?;
+                        self.member_types.push(result.as_type_ref());
+                    }
+                    let is_packed = false;
+                    self.struct_type_of_members(is_packed).as_type_ref()
+                }
+            };
+            self.member_types.clear();
             for parameter in prototype.declared() {
-                parameters.push(self.array_or_value_type(parameter.value_type, parameter.count)?.into());
+                let parameter = self.array_or_value_type(parameter.value_type, parameter.count)?;
+                self.member_types.push(parameter.as_type_ref());
             }
-            let results = prototype.results.iter().map(|result| self.basic_type(*result));
-            let results: Vec<BasicTypeEnum<'context>> = results.collect::<Result<_, _>>()?;
-            let is_variadic = prototype.fixed.is_some();
-            Ok(match results.as_slice() {
-                [] => self.context.void_type().fn_type(&parameters, is_variadic),
-                [result] => result.fn_type(&parameters, is_variadic),
-                results => self.context.struct_type(results, false).fn_type(&parameters, is_variadic),
-            })
+            Ok(self.function_type_of_members(result, prototype.fixed.is_some()))
         }
 
         /// The attributes of a C function's or call's result and `parameters`.
@@ -1358,9 +1399,12 @@ mod llvm {
         /// block.
         pub fn argument_pass(&mut self, argument: ArgumentId, value: ValueId) -> Result<(), NativeError> {
             let phi = entry_find(&self.arguments, argument.0, "an unknown block argument")?;
-            let value = self.value(value)?;
+            let mut value = self.value(value)?.as_value_ref();
             let from = self.builder.get_insert_block().ok_or_else(|| NativeError::new("an edge from no block"))?;
-            phi.add_incoming(&[(&value as &dyn BasicValue<'context>, from)]);
+            let mut from = from.as_mut_ptr();
+            // SAFETY: the phi, the value and the block are the live module's, and LLVM reads the one value and the one
+            // block before the call returns.
+            unsafe { LLVMAddIncoming(phi.as_value_ref(), &raw mut value, &raw mut from, 1) };
             Ok(())
         }
 
@@ -1474,21 +1518,32 @@ mod llvm {
                 return Ok(self.value_push(base.into()));
             }
             let index = self.context.i64_type().const_int(offset, false);
-            // SAFETY: a GEP over `i8` with one constant index computes an address and reads nothing; whether the
-            // address is inside its allocation is the program's to keep, R-325, and no `inbounds` lets LLVM assume it.
-            let address =
-                unsafe { self.builder.build_gep(self.context.i8_type(), base, &[index], "") }.map_err(builder_error)?;
-            Ok(self.value_push(address.into()))
+            self.element_pointer(self.context.i8_type().as_type_ref(), base, index)
         }
 
         /// The address of the element at `index`, an `i64`, of elements of `size` bytes from `base`, a plain
         /// `getelementptr` with no `inbounds` or `nuw`, R-348.
         pub fn element_address(&mut self, base: ValueId, index: ValueId, size: u64) -> Result<ValueId, NativeError> {
             let (base, index) = (self.pointer(base)?, self.integer(index)?);
-            let element = self.bytes_type(size);
-            // SAFETY: a GEP over a sized array type with one index computes an address and reads nothing; whether the
-            // address is inside its allocation is the program's to keep, R-325, and no `inbounds` lets LLVM assume it.
-            let address = unsafe { self.builder.build_gep(element, base, &[index], "") }.map_err(builder_error)?;
+            self.element_pointer(self.bytes_type(size).as_type_ref(), base, index)
+        }
+
+        fn element_pointer(
+            &mut self,
+            element: LLVMTypeRef,
+            base: PointerValue<'context>,
+            index: IntValue<'context>,
+        ) -> Result<ValueId, NativeError> {
+            self.current()?;
+            let builder = self.builder.as_mut_ptr();
+            let mut index = index.as_value_ref();
+            // SAFETY: the builder stands in the body `current` found. A GEP over a sized type with one index, which
+            // LLVM reads before the call returns, computes an address and reads nothing; whether the address is inside
+            // its allocation is the program's to keep, R-325, and no `inbounds` lets LLVM assume it.
+            let address = unsafe {
+                let address = LLVMBuildGEP2(builder, element, base.as_value_ref(), &raw mut index, 1, c"".as_ptr());
+                PointerValue::new(address)
+            };
             Ok(self.value_push(address.into()))
         }
 
@@ -1643,8 +1698,7 @@ mod llvm {
             operands: &[ValueId],
         ) -> Result<BasicValueEnum<'context>, NativeError> {
             let declaration = self.intrinsic_declare(name, Some(overload))?;
-            let operands = self.arguments(operands)?;
-            let call = self.builder.build_call(declaration, &operands, "").map_err(builder_error)?;
+            let call = self.call_build(declaration.get_type(), declaration.as_value_ref(), operands)?;
             call.try_as_basic_value().basic().ok_or_else(|| NativeError::new("a call that returns nothing"))
         }
 
@@ -1918,7 +1972,7 @@ mod llvm {
         /// Ends the block and the run of the thread at `llvm.trap`, marked `nomerge`, R-121, so no two traps share one.
         pub fn trap(&mut self) -> Result<(), NativeError> {
             let declaration = self.intrinsic_declare("llvm.trap", None)?;
-            let call = self.builder.build_call(declaration, &[], "").map_err(builder_error)?;
+            let call = self.call_build(declaration.get_type(), declaration.as_value_ref(), &[])?;
             call.add_attribute(AttributeLoc::Function, self.flag_attribute("nomerge"));
             self.unreachable()
         }
@@ -1932,9 +1986,23 @@ mod llvm {
         /// all FastISel selects of assembly.
         pub fn assembly(&mut self, text: &str) -> Result<(), NativeError> {
             let call_type = self.context.void_type().fn_type(&[], false);
-            let assembly =
-                self.context.create_inline_asm(call_type, text.to_owned(), String::new(), true, false, None, false);
-            let call = self.builder.build_indirect_call(call_type, assembly, &[], "").map_err(builder_error)?;
+            let (has_effect, aligns_stack, unwinds) = (1, 0, 0);
+            // SAFETY: the type is the live context's and has no operands for constraints to name; LLVM copies `text`
+            // before the call returns.
+            let assembly = unsafe {
+                LLVMGetInlineAsm(
+                    call_type.as_type_ref(),
+                    text.as_ptr().cast::<c_char>(),
+                    text.len(),
+                    c"".as_ptr(),
+                    0,
+                    has_effect,
+                    aligns_stack,
+                    LLVMInlineAsmDialect::LLVMInlineAsmDialectATT,
+                    unwinds,
+                )
+            };
+            let call = self.call_build(call_type, assembly, &[])?;
             call.add_attribute(AttributeLoc::Function, self.flag_attribute("nomerge"));
             Ok(())
         }
@@ -1943,15 +2011,37 @@ mod llvm {
             self.context.create_enum_attribute(Attribute::get_named_enum_kind_id(name), 0)
         }
 
-        fn arguments(&self, arguments: &[ValueId]) -> Result<Vec<BasicMetadataValueEnum<'context>>, NativeError> {
-            arguments.iter().map(|argument| self.value(*argument).map(Into::into)).collect()
+        /// A call of `callee`, a function, a pointer to one or assembly of `function_type`.
+        fn call_build(
+            &mut self,
+            function_type: FunctionType<'context>,
+            callee: LLVMValueRef,
+            arguments: &[ValueId],
+        ) -> Result<CallSiteValue<'context>, NativeError> {
+            self.current()?;
+            self.call_arguments.clear();
+            for argument in arguments {
+                let argument = self.value(*argument)?;
+                self.call_arguments.push(argument.as_value_ref());
+            }
+            // SAFETY: the builder stands in the body `current` found, the type, the callee and the arguments are the
+            // live module's, and LLVM reads the arguments before the call returns; what it gives is a call.
+            unsafe {
+                Ok(CallSiteValue::new(LLVMBuildCall2(
+                    self.builder.as_mut_ptr(),
+                    function_type.as_type_ref(),
+                    callee,
+                    self.call_arguments.as_mut_ptr(),
+                    self.call_arguments.len() as u32,
+                    c"".as_ptr(),
+                )))
+            }
         }
 
         /// A direct call, marked `notail`, so no frame the crash report needs is dropped, R-208.
         pub fn call(&mut self, function: FunctionId, arguments: &[ValueId]) -> Result<Option<ValueId>, NativeError> {
             let function = self.function(function)?;
-            let arguments = self.arguments(arguments)?;
-            let call = self.builder.build_call(function, &arguments, "").map_err(builder_error)?;
+            let call = self.call_build(function.get_type(), function.as_value_ref(), arguments)?;
             call.set_tail_call_kind(LLVMTailCallKind::LLVMTailCallKindNoTail);
             Ok(call.try_as_basic_value().basic().map(|value| self.value_push(value)))
         }
@@ -1996,9 +2086,7 @@ mod llvm {
             arguments: &[ValueId],
         ) -> Result<CallSiteValue<'context>, NativeError> {
             let callee = self.pointer(callee)?;
-            let arguments = self.arguments(arguments)?;
-            let call =
-                self.builder.build_indirect_call(function_type, callee, &arguments, "").map_err(builder_error)?;
+            let call = self.call_build(function_type, callee.as_value_ref(), arguments)?;
             call.set_tail_call_kind(LLVMTailCallKind::LLVMTailCallKindNoTail);
             Ok(call)
         }
@@ -2047,10 +2135,15 @@ mod llvm {
             if values.len() <= 1 {
                 return self.return_value(values.first().copied());
             }
-            let values: Vec<_> = values.iter().map(|value| self.value(*value)).collect::<Result<_, _>>()?;
-            let types: Vec<_> = values.iter().map(|value| value.get_type()).collect();
-            let mut returned = self.context.struct_type(&types, false).get_poison();
+            self.member_types.clear();
+            for value in values {
+                let value = self.value(*value)?;
+                self.member_types.push(value.get_type().as_type_ref());
+            }
+            let is_packed = false;
+            let mut returned = self.struct_type_of_members(is_packed).get_poison();
             for (index, value) in (0..).zip(values) {
+                let value = self.value(*value)?;
                 let inserted = self.builder.build_insert_value(returned, value, index, "").map_err(builder_error)?;
                 returned = inserted.into_struct_value();
             }
