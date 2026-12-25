@@ -1108,8 +1108,17 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         let trap_place = &self.trap_place(function.source, index, instruction);
         match instruction.opcode {
             Opcode::Const => self.constant_write(function, instruction).map(Some),
-            Opcode::Add | Opcode::Subtract | Opcode::Multiply => {
-                self.trapping_arithmetic_write(function, instruction, trap_place).map(Some)
+            Opcode::Add => {
+                let operands = function.integer_operands(instruction)?;
+                self.trapping_arithmetic_write(ExactArithmetic::Add, &operands, trap_place).map(Some)
+            }
+            Opcode::Subtract => {
+                let operands = function.integer_operands(instruction)?;
+                self.trapping_arithmetic_write(ExactArithmetic::Subtract, &operands, trap_place).map(Some)
+            }
+            Opcode::Multiply => {
+                let operands = function.integer_operands(instruction)?;
+                self.trapping_arithmetic_write(ExactArithmetic::Multiply, &operands, trap_place).map(Some)
             }
             Opcode::AddWrap => self.integer_binary_write(function, instruction, IntegerOperation::Add).map(Some),
             Opcode::SubtractWrap => {
@@ -1118,24 +1127,39 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
             Opcode::MultiplyWrap => {
                 self.integer_binary_write(function, instruction, IntegerOperation::Multiply).map(Some)
             }
-            Opcode::AddOverflow | Opcode::SubtractOverflow | Opcode::MultiplyOverflow => {
-                self.overflow_flag_arithmetic_write(function, instruction).map(Some)
+            Opcode::AddOverflow => {
+                self.overflow_flag_arithmetic_write(function, instruction, ExactArithmetic::Add).map(Some)
+            }
+            Opcode::SubtractOverflow => {
+                self.overflow_flag_arithmetic_write(function, instruction, ExactArithmetic::Subtract).map(Some)
+            }
+            Opcode::MultiplyOverflow => {
+                self.overflow_flag_arithmetic_write(function, instruction, ExactArithmetic::Multiply).map(Some)
             }
             Opcode::Divide | Opcode::Remainder => self.divide_write(function, instruction, trap_place).map(Some),
             Opcode::DivideWrap | Opcode::RemainderWrap => {
                 self.divide_or_first_value_write(function, instruction).map(Some)
             }
-            Opcode::ShiftLeft | Opcode::ShiftRight => self.shift_write(function, instruction, trap_place).map(Some),
+            Opcode::ShiftLeft => {
+                let counts = self.shift_counts_write(function, instruction, trap_place)?;
+                self.shift_left_write(function, instruction, counts).map(Some)
+            }
+            Opcode::ShiftRight => {
+                let counts = self.shift_counts_write(function, instruction, trap_place)?;
+                self.shift_right_write(function, instruction, counts).map(Some)
+            }
             Opcode::BitAnd => self.integer_binary_write(function, instruction, IntegerOperation::And).map(Some),
             Opcode::BitOr => self.integer_binary_write(function, instruction, IntegerOperation::Or).map(Some),
             Opcode::BitXor => self.integer_binary_write(function, instruction, IntegerOperation::Xor).map(Some),
             Opcode::BitNot => self.bit_not_write(function, instruction).map(Some),
-            Opcode::Equal
-            | Opcode::NotEqual
-            | Opcode::CompareLess
-            | Opcode::CompareLessEqual
-            | Opcode::CompareGreater
-            | Opcode::CompareGreaterEqual => self.compare_write(function, instruction).map(Some),
+            Opcode::Equal => self.compare_write(function, instruction, Comparison::Equal).map(Some),
+            Opcode::NotEqual => self.compare_write(function, instruction, Comparison::NotEqual).map(Some),
+            Opcode::CompareLess => self.compare_write(function, instruction, Comparison::Less).map(Some),
+            Opcode::CompareLessEqual => self.compare_write(function, instruction, Comparison::LessOrEqual).map(Some),
+            Opcode::CompareGreater => self.compare_write(function, instruction, Comparison::Greater).map(Some),
+            Opcode::CompareGreaterEqual => {
+                self.compare_write(function, instruction, Comparison::GreaterOrEqual).map(Some)
+            }
             Opcode::ReduceAnd => self.reduce_and_write(function, instruction).map(Some),
             Opcode::ReduceOr => self.reduce_or_write(function, instruction).map(Some),
             Opcode::FloatAdd => self.float_binary_write(function, instruction, FloatOperation::Add).map(Some),
@@ -1382,13 +1406,11 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
     /// `add`, `subtract` and `multiply`, which trap when the exact result does not fit.
     fn trapping_arithmetic_write(
         &mut self,
-        function: &LlvmFunction<'part>,
-        instruction: &Instruction,
+        arithmetic: ExactArithmetic,
+        operands: &IntegerOperands,
         trap_place: &TrapPlace<'_>,
     ) -> Result<ValueId, NativeError> {
-        let left = function.value(instruction.operands[0])?;
-        let right = function.value(instruction.operands[1])?;
-        let result = self.arithmetic_with_overflow(instruction.opcode, instruction.type_word, left, right)?;
+        let result = self.arithmetic_with_overflow(arithmetic, operands)?;
         self.trap_write(Some(result.overflows), TrapKind::Overflow, trap_place)?;
         Ok(result.wrapped)
     }
@@ -1399,26 +1421,27 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         &mut self,
         function: &LlvmFunction<'part>,
         instruction: &Instruction,
+        arithmetic: ExactArithmetic,
     ) -> Result<ValueId, NativeError> {
         let left = function.operand(instruction.operands[0])?;
         let right = function.value(instruction.operands[1])?;
-        let result = self.arithmetic_with_overflow(instruction.opcode, left.value_type, left.value, right)?;
+        let operands = IntegerOperands { value_type: left.value_type, left: left.value, right };
+        let result = self.arithmetic_with_overflow(arithmetic, &operands)?;
         self.value_and_flag_store(function, instruction.type_word, result.wrapped, result.overflows)
     }
 
-    /// The result of an exact row over `computed`; widened, the 32 bits hold every exact result of two 16-bit
-    /// operands, so it fits when truncation keeps it.
+    /// The result of exact arithmetic and whether it wrapped; widened, the 32 bits hold every exact result of two
+    /// 16-bit operands, so it fits when truncation keeps it.
     fn arithmetic_with_overflow(
         &mut self,
-        opcode: Opcode,
-        computed: Type,
-        left: ValueId,
-        right: ValueId,
+        arithmetic: ExactArithmetic,
+        operands: &IntegerOperands,
     ) -> Result<CheckedResult, NativeError> {
+        let IntegerOperands { value_type: computed, left, right } = *operands;
         let (lane, _) = Self::lane_class_and_count(computed)?;
         let is_signed = lane.is_signed();
         if !self.computes_at_32_bits(computed) {
-            let operation = overflow_operation(opcode, lane);
+            let operation = overflow_operation(arithmetic, lane);
             let (wrapped, overflows) = if self.architecture == Architecture::Wasm64 && computed.as_vector().is_none() {
                 wasm::integer_overflow_plain(self.writer, operation, left, right, value_bits(lane))?
             } else {
@@ -1426,10 +1449,10 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
             };
             return Ok(CheckedResult { wrapped, overflows });
         }
-        let operation = match opcode {
-            Opcode::Add | Opcode::AddOverflow => IntegerOperation::Add,
-            Opcode::Subtract | Opcode::SubtractOverflow => IntegerOperation::Subtract,
-            _ => IntegerOperation::Multiply,
+        let operation = match arithmetic {
+            ExactArithmetic::Add => IntegerOperation::Add,
+            ExactArithmetic::Subtract => IntegerOperation::Subtract,
+            ExactArithmetic::Multiply => IntegerOperation::Multiply,
         };
         let left = self.writer.integer_resize(left, CONVENTION_BITS_MIN, is_signed)?;
         let right = self.writer.integer_resize(right, CONVENTION_BITS_MIN, is_signed)?;
@@ -1553,14 +1576,13 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         self.writer.integer_resize_unsigned(exact, value_bits(lane))
     }
 
-    fn shift_write(
+    fn shift_counts_write(
         &mut self,
         function: &LlvmFunction<'part>,
         instruction: &Instruction,
         trap_place: &TrapPlace<'_>,
     ) -> Result<ValueId, NativeError> {
         let shifted_type = instruction.type_word;
-        let shifted = function.value(instruction.operands[0])?;
         let count = function.operand(instruction.operands[1])?;
         let (lane, lanes) = Self::lane_class_and_count(shifted_type)?;
 
@@ -1575,13 +1597,30 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         // The trap leaves no count past the width, but a constant one still stands in the block after it, and
         // `aarch64`'s FastISel takes a constant count only below the width.
         let count_mask = self.writer.splat_constant(value_type(shifted_type), u128::from(lane.bits() - 1))?;
-        let masked_counts = self.writer.integer_binary(IntegerOperation::And, lane_counts, count_mask)?;
-        let operation = match instruction.opcode {
-            Opcode::ShiftLeft => IntegerOperation::ShiftLeft,
-            _ if lane.is_signed() => IntegerOperation::ShiftRightArithmetic,
-            _ => IntegerOperation::ShiftRightLogical,
-        };
-        self.writer.integer_binary(operation, shifted, masked_counts)
+        self.writer.integer_binary(IntegerOperation::And, lane_counts, count_mask)
+    }
+
+    fn shift_left_write(
+        &mut self,
+        function: &LlvmFunction<'part>,
+        instruction: &Instruction,
+        counts: ValueId,
+    ) -> Result<ValueId, NativeError> {
+        let shifted = function.value(instruction.operands[0])?;
+        self.writer.integer_binary(IntegerOperation::ShiftLeft, shifted, counts)
+    }
+
+    fn shift_right_write(
+        &mut self,
+        function: &LlvmFunction<'part>,
+        instruction: &Instruction,
+        counts: ValueId,
+    ) -> Result<ValueId, NativeError> {
+        let shifted = function.value(instruction.operands[0])?;
+        let is_signed = instruction.type_word.lane().is_some_and(Class::is_signed);
+        let operation =
+            if is_signed { IntegerOperation::ShiftRightArithmetic } else { IntegerOperation::ShiftRightLogical };
+        self.writer.integer_binary(operation, shifted, counts)
     }
 
     fn bit_not_write(
@@ -1600,16 +1639,17 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         &mut self,
         function: &LlvmFunction<'part>,
         instruction: &Instruction,
+        comparison: Comparison,
     ) -> Result<ValueId, NativeError> {
         let left = function.operand(instruction.operands[0])?;
         let right = function.value(instruction.operands[1])?;
         let lane = left.value_type.lane();
         let bit = if lane.is_some_and(Class::is_float) {
-            self.writer.float_compare(float_compare(instruction.opcode)?, left.value, right)?
+            self.writer.float_compare(float_compare(comparison), left.value, right)?
         } else {
             // A `ptr` compares as its address, unsigned.
             let is_signed = lane.is_some_and(Class::is_signed);
-            self.writer.compare(predicate(instruction.opcode, is_signed), left.value, right)?
+            self.writer.compare(predicate(comparison, is_signed), left.value, right)?
         };
         self.i1_to_b1(bit, instruction.type_word)
     }
@@ -2364,6 +2404,12 @@ impl<'module> LlvmFunction<'module> {
         found.ok_or_else(|| invalid("an operand without a value"))
     }
 
+    fn integer_operands(&self, instruction: &Instruction) -> Result<IntegerOperands, NativeError> {
+        let left = self.value(instruction.operands[0])?;
+        let right = self.value(instruction.operands[1])?;
+        Ok(IntegerOperands { value_type: instruction.type_word, left, right })
+    }
+
     fn operand_optional(&self, operand: u32) -> Result<Option<Operand>, NativeError> {
         if operand == Value::NONE.0 {
             return Ok(None);
@@ -2453,6 +2499,30 @@ struct BlockArgument {
 }
 
 const _: () = assert!(size_of::<BlockArgument>() == 12);
+
+/// Integer arithmetic whose row gives the exact result or says that it does not fit.
+#[derive(Clone, Copy)]
+enum ExactArithmetic {
+    Add,
+    Subtract,
+    Multiply,
+}
+
+#[derive(Clone, Copy)]
+enum Comparison {
+    Equal,
+    NotEqual,
+    Less,
+    LessOrEqual,
+    Greater,
+    GreaterOrEqual,
+}
+
+struct IntegerOperands {
+    value_type: Type,
+    left: ValueId,
+    right: ValueId,
+}
 
 /// The wrapped result of an exact row and an `i1`, one per lane, true when the exact result does not fit.
 struct CheckedResult {
@@ -2603,44 +2673,43 @@ fn lane_fails_before(
 }
 
 /// The checked operation of an integer row over lanes of class `lane`.
-fn overflow_operation(opcode: Opcode, lane: Class) -> OverflowOperation {
+fn overflow_operation(arithmetic: ExactArithmetic, lane: Class) -> OverflowOperation {
     let is_signed = lane.is_signed();
-    match opcode {
-        Opcode::Add | Opcode::AddOverflow if is_signed => OverflowOperation::AddSigned,
-        Opcode::Add | Opcode::AddOverflow => OverflowOperation::AddUnsigned,
-        Opcode::Subtract | Opcode::SubtractOverflow if is_signed => OverflowOperation::SubtractSigned,
-        Opcode::Subtract | Opcode::SubtractOverflow => OverflowOperation::SubtractUnsigned,
-        _ if is_signed => OverflowOperation::MultiplySigned,
-        _ => OverflowOperation::MultiplyUnsigned,
+    match arithmetic {
+        ExactArithmetic::Add if is_signed => OverflowOperation::AddSigned,
+        ExactArithmetic::Add => OverflowOperation::AddUnsigned,
+        ExactArithmetic::Subtract if is_signed => OverflowOperation::SubtractSigned,
+        ExactArithmetic::Subtract => OverflowOperation::SubtractUnsigned,
+        ExactArithmetic::Multiply if is_signed => OverflowOperation::MultiplySigned,
+        ExactArithmetic::Multiply => OverflowOperation::MultiplyUnsigned,
     }
 }
 
 /// The predicate of an integer compare.
-fn predicate(opcode: Opcode, is_signed: bool) -> Predicate {
-    match opcode {
-        Opcode::Equal => Predicate::Equal,
-        Opcode::NotEqual => Predicate::NotEqual,
-        Opcode::CompareLess if is_signed => Predicate::LessSigned,
-        Opcode::CompareLess => Predicate::LessUnsigned,
-        Opcode::CompareLessEqual if is_signed => Predicate::LessOrEqualSigned,
-        Opcode::CompareLessEqual => Predicate::LessOrEqualUnsigned,
-        Opcode::CompareGreater if is_signed => Predicate::GreaterSigned,
-        Opcode::CompareGreater => Predicate::GreaterUnsigned,
-        _ if is_signed => Predicate::GreaterOrEqualSigned,
-        _ => Predicate::GreaterOrEqualUnsigned,
+fn predicate(comparison: Comparison, is_signed: bool) -> Predicate {
+    match comparison {
+        Comparison::Equal => Predicate::Equal,
+        Comparison::NotEqual => Predicate::NotEqual,
+        Comparison::Less if is_signed => Predicate::LessSigned,
+        Comparison::Less => Predicate::LessUnsigned,
+        Comparison::LessOrEqual if is_signed => Predicate::LessOrEqualSigned,
+        Comparison::LessOrEqual => Predicate::LessOrEqualUnsigned,
+        Comparison::Greater if is_signed => Predicate::GreaterSigned,
+        Comparison::Greater => Predicate::GreaterUnsigned,
+        Comparison::GreaterOrEqual if is_signed => Predicate::GreaterOrEqualSigned,
+        Comparison::GreaterOrEqual => Predicate::GreaterOrEqualUnsigned,
     }
 }
 
 /// An ordered compare of floats, false for a NaN; `not_equal` alone is then true, R-042.
-fn float_compare(opcode: Opcode) -> Result<FloatCompare, NativeError> {
-    match opcode {
-        Opcode::Equal => Ok(FloatCompare::Equal),
-        Opcode::NotEqual => Ok(FloatCompare::NotEqual),
-        Opcode::CompareLess => Ok(FloatCompare::Less),
-        Opcode::CompareLessEqual => Ok(FloatCompare::LessOrEqual),
-        Opcode::CompareGreater => Ok(FloatCompare::Greater),
-        Opcode::CompareGreaterEqual => Ok(FloatCompare::GreaterOrEqual),
-        _ => Err(invalid("a compare of no predicate")),
+fn float_compare(comparison: Comparison) -> FloatCompare {
+    match comparison {
+        Comparison::Equal => FloatCompare::Equal,
+        Comparison::NotEqual => FloatCompare::NotEqual,
+        Comparison::Less => FloatCompare::Less,
+        Comparison::LessOrEqual => FloatCompare::LessOrEqual,
+        Comparison::Greater => FloatCompare::Greater,
+        Comparison::GreaterOrEqual => FloatCompare::GreaterOrEqual,
     }
 }
 

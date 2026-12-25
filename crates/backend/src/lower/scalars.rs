@@ -46,15 +46,40 @@ pub const fn opcode_of(operation: Operation) -> Opcode {
     }
 }
 
-/// The row of an integer operation that wraps where `opcode` traps; any other row is its own.
-const fn wrapping(opcode: Opcode) -> Opcode {
-    match opcode {
-        Opcode::Add => Opcode::AddWrap,
-        Opcode::Subtract => Opcode::SubtractWrap,
-        Opcode::Multiply => Opcode::MultiplyWrap,
-        Opcode::Divide => Opcode::DivideWrap,
-        Opcode::Remainder => Opcode::RemainderWrap,
-        _ => opcode,
+/// The row of `operation` where integer arithmetic wraps, `opcode_of`'s for all that has no wrapping row of its own.
+const fn wrapping_opcode_of(operation: Operation) -> Opcode {
+    match operation {
+        Operation::Add => Opcode::AddWrap,
+        Operation::Subtract => Opcode::SubtractWrap,
+        Operation::Multiply => Opcode::MultiplyWrap,
+        Operation::Divide => Opcode::DivideWrap,
+        Operation::Remainder => Opcode::RemainderWrap,
+        Operation::AddWrap
+        | Operation::SubtractWrap
+        | Operation::MultiplyWrap
+        | Operation::BitAnd
+        | Operation::BitOr
+        | Operation::BitXor
+        | Operation::BitNot
+        | Operation::Equal
+        | Operation::NotEqual
+        | Operation::CompareLess
+        | Operation::CompareLessEqual
+        | Operation::CompareGreater
+        | Operation::CompareGreaterEqual
+        | Operation::ShiftLeft
+        | Operation::ShiftRight
+        | Operation::FloatAdd
+        | Operation::FloatSubtract
+        | Operation::FloatMultiply
+        | Operation::FloatDivide
+        | Operation::FloatMultiplyAdd
+        | Operation::FloatNegate
+        | Operation::Convert
+        | Operation::ConvertWrap
+        | Operation::ConvertRound
+        | Operation::ConvertTruncate
+        | Operation::ConvertSaturate => opcode_of(operation),
     }
 }
 
@@ -63,7 +88,7 @@ impl Lowerer<'_, '_> {
     pub(super) fn opcode(&self, operation: Operation) -> Opcode {
         match self.arithmetic {
             Arithmetic::Checked => opcode_of(operation),
-            Arithmetic::Wrapping => wrapping(opcode_of(operation)),
+            Arithmetic::Wrapping => wrapping_opcode_of(operation),
         }
     }
 

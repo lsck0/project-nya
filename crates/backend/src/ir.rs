@@ -2068,6 +2068,15 @@ impl<'module> FunctionVerifier<'module> {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Conversion {
+    Exact,
+    Wrap,
+    Round,
+    Truncate,
+    Saturate,
+}
+
 /// Checks one instruction by its row's rule, in the block it stands in.
 struct InstructionVerifier<'verifier, 'module> {
     verifier: &'verifier FunctionVerifier<'module>,
@@ -2112,11 +2121,11 @@ impl<'module> InstructionVerifier<'_, 'module> {
             }
             Opcode::FloatMultiplyAdd => self.float_multiply_add_verify(),
             Opcode::FloatNegate => self.float_negate_verify(),
-            Opcode::Convert
-            | Opcode::ConvertWrap
-            | Opcode::ConvertRound
-            | Opcode::ConvertTruncate
-            | Opcode::ConvertSaturate => self.convert_verify(),
+            Opcode::Convert => self.convert_verify(Conversion::Exact),
+            Opcode::ConvertWrap => self.convert_verify(Conversion::Wrap),
+            Opcode::ConvertRound => self.convert_verify(Conversion::Round),
+            Opcode::ConvertTruncate => self.convert_verify(Conversion::Truncate),
+            Opcode::ConvertSaturate => self.convert_verify(Conversion::Saturate),
             Opcode::Bitcast => self.bitcast_verify(),
             Opcode::Field => self.field_verify(),
             Opcode::Local => self.local_verify(),
@@ -2381,7 +2390,7 @@ impl<'module> InstructionVerifier<'_, 'module> {
         Ok(())
     }
 
-    fn convert_verify(&self) -> Result<(), VerifyError> {
+    fn convert_verify(&self, conversion: Conversion) -> Result<(), VerifyError> {
         let [converted, unused] = self.instruction.operands;
         let source_type = self.operand_type(converted)?;
         let target_type = self.instruction.type_word;
@@ -2393,15 +2402,15 @@ impl<'module> InstructionVerifier<'_, 'module> {
             return self.fail("a conversion takes one operand, of as many lanes as its target");
         }
         let is_number = |class: Class| class.is_integer() || class.is_float();
-        let is_valid = match self.instruction.opcode {
-            Opcode::Convert => {
+        let is_valid = match conversion {
+            Conversion::Exact => {
                 let is_integral = source.is_bit_pattern() && target.is_bit_pattern();
                 is_integral || (is_number(source) && is_number(target))
             }
-            Opcode::ConvertWrap => source.is_integer() && target.is_integer() && target.bits() <= source.bits(),
-            Opcode::ConvertRound if target.is_float() => is_number(source),
-            Opcode::ConvertRound | Opcode::ConvertTruncate => source.is_float() && target.is_integer(),
-            _ => is_number(source) && target.is_integer(),
+            Conversion::Wrap => source.is_integer() && target.is_integer() && target.bits() <= source.bits(),
+            Conversion::Round if target.is_float() => is_number(source),
+            Conversion::Round | Conversion::Truncate => source.is_float() && target.is_integer(),
+            Conversion::Saturate => is_number(source) && target.is_integer(),
         };
         if !is_valid {
             return self
