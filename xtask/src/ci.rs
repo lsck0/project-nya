@@ -528,6 +528,7 @@ impl Ci {
         self.markers_check(&inputs.temporaries);
         self.tool_versions_check(&inputs.budgets);
         self.xtask_command_run(&["structure"]);
+        self.xtask_command_run(&["style", "--parent", &parent]);
         self.xtask_command_run(&["archives", "--pins"]);
         self.part_end("checks");
 
@@ -2204,6 +2205,7 @@ mod tests {
             format!("budgets --parent {parent}"),
             format!("hash --check --parent {parent}"),
             "structure".to_owned(),
+            format!("style --parent {parent}"),
             "archives --pins".to_owned(),
             "archives --check".to_owned(),
             "fuzz-smoke".to_owned(),
@@ -2261,6 +2263,7 @@ mod tests {
             "budgets",
             "hash",
             "structure",
+            "style",
             "archives",
             "trace",
             "parent",

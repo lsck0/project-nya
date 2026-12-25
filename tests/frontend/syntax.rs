@@ -1560,8 +1560,8 @@ fn parse_reports_a_statement_no_scope_holds_once_and_never_beside_the_lexers_err
     }
 }
 
-/// `marked` as the body of a function in a file, and where its reported tokens start: a `§` after a `}` or a `§` stands
-/// for a `;`, and any other only before the token.
+/// `marked` as the body of a function in a file, and where its reported tokens start: a section sign after a `}` or
+/// after another stands for a `;`, and any other only before the token.
 fn marks_take(marked: &str) -> (String, Vec<u32>) {
     let mut source = "scope main;\nconst body := fn() {\n".to_owned();
     let mut starts = Vec::new();

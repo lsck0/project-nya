@@ -35,9 +35,9 @@ const ROWLESS: &[&str] = &[
     "xtask/src/main.rs",
 ];
 
+/// `path` starts at the root, and a directory's ends in `/`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct LayoutRow {
-    /// From the root, a directory ending in `/`.
     path: String,
     holds_rows: bool,
     mirrors_crate: bool,

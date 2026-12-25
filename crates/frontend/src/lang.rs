@@ -540,7 +540,7 @@ pub const ITEMS: &[ItemRow] = &[
     row("boundary", ItemKind::Function, "one function per run", "P7"),
     row("test", ItemKind::Type, "the tag type", "P7"),
     row("tag_key", ItemKind::Type, "tag struct without fields", "P6"),
-    row("precedence", ItemKind::Constant, "the literal of `meta.precedence_groups(.{ … })`, never evaluated", "P0"),
+    row("precedence", ItemKind::Constant, "the literal of `meta.precedence_groups(.{ ... })`, never evaluated", "P0"),
     row("gpu", ItemKind::Marks, "marks", "P10"),
 ];
 

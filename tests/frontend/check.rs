@@ -12311,8 +12311,8 @@ fn r046_switch_over_thirty_boolean_columns_checks_inside_the_coverage_budget() {
 /// A generated table past any row budget: a switch over a struct of `p<pigeon>_<hole>` flags, 13 pigeons and 12 holes,
 /// whose arms are the pigeonhole principle's clauses, one per pigeon that sits in no hole and one per two pigeons that
 /// share a hole. No value escapes every arm, every arm takes a value the arms before it leave, and proving it walks a
-/// matrix of `2^Ω(n log n)` rows in any column order, since tree resolution refutes the pigeonhole principle no
-/// faster.
+/// matrix of `n^(c n)` rows, `c` a constant, in any column order, since tree resolution refutes the pigeonhole
+/// principle no faster.
 fn pigeonhole_program() -> String {
     const PIGEONS: u32 = 13;
     const HOLES: u32 = PIGEONS - 1;

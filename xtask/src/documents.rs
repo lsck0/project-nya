@@ -134,9 +134,9 @@ fn date_leads(text: &str) -> bool {
 
 // ----------------------------------------------------------------------------------------------------------- decisions
 
+/// `name` is the start of its first line.
 struct DecisionEntry {
     line: usize,
-    /// The start of its first line, which names it.
     name: String,
     names_rejected: bool,
 }

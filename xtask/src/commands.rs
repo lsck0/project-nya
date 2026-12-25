@@ -9,12 +9,12 @@ use std::process::ExitCode;
 use crate::trace::line_print;
 use crate::{
     Failures, archives, arguments_end, bench_run, change, ci, commits, documents, fuzz_smoke, hash_run, hook, lines,
-    parent, structure_run, trace,
+    parent, structure_run, style, trace,
 };
 
+/// `forms` is what may follow the name, one line of usage each.
 struct XtaskCommand {
     name: &'static str,
-    /// What may follow the name, one line of usage each.
     forms: &'static [&'static str],
     summary: &'static str,
     flags: &'static [CommandFlag],
@@ -163,6 +163,13 @@ const COMMANDS: &[XtaskCommand] = &[
         run: |arguments| succeeded(structure_run(arguments)),
     },
     XtaskCommand {
+        name: "style",
+        forms: &["[--write] [--parent <sha|none>]"],
+        summary: "hold the sources to the rules of code style, by file no more often broken than in benches/style.toml",
+        flags: &[CommandFlag { name: "--write", summary: "write today's counts into the table instead" }, PARENT_FLAG],
+        run: |arguments| succeeded(style::style_run(arguments)),
+    },
+    XtaskCommand {
         name: "trace",
         forms: &["--mode <fast|full> [--failing <id>...]"],
         summary: "trace each requirement to its tests, and each tick to their passing",
@@ -273,7 +280,8 @@ mod tests {
             let shown: BTreeSet<&str> = words.collect();
             let explained: BTreeSet<&str> = command.flags.iter().map(|flag| flag.name).collect();
             assert_eq!(shown, explained, "{}", command.name);
-            assert!(!command.summary.is_empty() && !command.summary.ends_with('.'), "{}", command.name);
+            assert!(!command.summary.is_empty(), "{}", command.name);
+            assert!(!command.summary.ends_with('.'), "{}", command.name);
         }
         assert!(COMMANDS.is_sorted_by_key(|command| command.name));
     }
@@ -288,14 +296,17 @@ mod tests {
         assert_eq!(run(&["lines", "--quick"]), [refused]);
         assert_eq!(run(&["absent"]), ["ci: FAIL xtask absent is no command: `cargo xtask help` lists them"]);
         assert_eq!(run(&["help", "absent"]).len(), 1);
-        assert!(run(&["commands"]).is_empty() && run(&["help"]).is_empty() && run(&["lines", "--help"]).is_empty());
+        for words in [["commands"].as_slice(), &["help"], &["lines", "--help"]] {
+            assert_eq!(run(words), Vec::<String>::new(), "{words:?}");
+        }
     }
 
     #[test]
     fn the_help_shows_every_command_and_each_flag() {
         let help = help_text();
         for command in COMMANDS {
-            assert!(help.contains(command.name) && help.contains(command.summary), "{help}");
+            assert!(help.contains(command.name), "{help}");
+            assert!(help.contains(command.summary), "{help}");
             let own = command_help_text(command);
             assert!(command.flags.iter().all(|flag| own.contains(flag.summary)), "{own}");
         }

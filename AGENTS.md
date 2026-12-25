@@ -117,6 +117,7 @@ point of why we're doing this." No port, refactor or simplification drops intros
   - Structs with named fields instead of tuples, no `.0` and `.1`, no `match` over a tuple of options or booleans. One
     thing decided at a time, with early returns and `let else`. One step per line, and a lookup carries its own error.
   - A big `match` is fine where each arm is short and clear. No function is split for its count of lines alone.
+  - `cargo xtask style` counts what still breaks the skills' code rules in `benches/style.toml`, whose rows only fall.
 - nya code: `let a := Type.{ ... }`, never `let a: Type = .{ ... }`; `defer call();`, a block only for two statements or
   more; failures passed on with `!` and `?`, never by a block that only returns the failure.
 - Dependencies and tools at the exact versions of COMPILER_SPEC, Dependencies. A new one, or a new version, is a spec

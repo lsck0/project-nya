@@ -137,6 +137,7 @@ xtask/                      every project command, cargo xtask <command>, outsid
   src/lines.rs              the line counter against the budgets of Line budgets, R-378's sources globs
   src/parent.rs             red on the parent: the parent's worktree under target/, vacuous tests and regressions
   src/queue.rs              the slots of cargo xtask ci: how many runs of a user work at once on a machine
+  src/style.rs              the rules of code style the sources still break, counted by file against benches/style.toml
   src/trace.rs              traceability through tests/requirements.toml, the test targets and their tiers
   src/documents.rs          the width, the characters and the limits of the documents, and what an entry rejected
   src/fuzz_smoke.rs         cargo xtask fuzz, one wrapper by hand, and fuzz-smoke, every fuzz/fuzz_targets/ wrapper at
@@ -425,6 +426,7 @@ benches/                    harness = false benchmarks, one per pipeline stage a
   budgets.toml              the budgets per stage and component, the path map, the baseline, the reference machine,
                             each gate's CPU hours, the frozen gate tests' hashes, the mutation survivor budgets and
                             the tool versions, schema in Development; a regression fails cargo xtask ci
+  style.toml                how often each file breaks each rule of code style, held and rewritten by cargo xtask style
   compile_frontend.rs       every stage row's bench until the stage gets its own file, and the harness, driver and
                             generator rows' benches, with divan, from week 1
   compile_frontend_ir.rs    the same functions under gungraun, the instruction-count gate, from week 1
@@ -1495,6 +1497,13 @@ The gate also holds the project to the designer's skills, by commands that build
   `hook.nya-pre-commit.event` is `pre-commit` and `hook.nya-pre-commit.command` is that line, and judges the message the
   same way with `hook.nya-commit-msg`, whose command is `cargo xtask commits --message`. No server runs any of it: every
   check runs on the developer's machine.
+- `cargo xtask style` counts in each Rust file outside `vendor/` the places that break a rule of code style, and holds
+  them to `benches/style.toml`, a row for each file and rule. The rules are bounds in a `where` clause, at most three
+  parameters, no doc comment on a field or a variant, no `_` at the end of a `match` over an enum, no `as` to a type of
+  32 bits or fewer, one fact per assertion, none of the vague names of `AGENTS.md`, ASCII but for the data of a test,
+  and no requirement id in the compiler's messages. A file over its row fails, a file under it rewrites the row, a file
+  without one keeps the rule, and no change raises a row or a rule's total unless a dated Decisions entry names the
+  rule. `--write` counts anew, for code that moves to another file.
 
 The reference machine is the development desktop: AMD Ryzen 9 9950X3D, 16 cores and 32 threads, 64 GB, Linux as
 installed, idle, no other session's `fence` job running. P0's gate takes 2 CPU hours; for each of P1a to P4 they are
@@ -10158,3 +10167,8 @@ Requirement ids point to where the rule lives now.
     over what has not landed. Rejected: a hook manager, one tool more for two calls; scanning the whole history for
     secrets in each gate, 40 s for commits that no change alters; and checking the spelling of `tests/`, whose sources
     misspell on purpose.
+  - The rules of code style that the sources break today are ratchets in one table beside the budgets. Rejected: fixing
+    all of them before the first check, thousands of places while the work on the compiler waits; allowing each place in
+    its source, a comment per place; and a lint of clippy for each, which knows neither counts nor most of these rules.
+    No rule counts assertions or `debug_assert`: the designer, by voice, "I'm more concerned with the performance here",
+    so a hot path may keep its checks to the debug, simulation and fuzz builds.

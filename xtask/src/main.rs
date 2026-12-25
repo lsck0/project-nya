@@ -43,6 +43,7 @@ mod layout;
 mod lines;
 mod parent;
 mod queue;
+mod style;
 mod trace;
 
 use change::{Change, NOTHING_LINE};

@@ -11,11 +11,10 @@ use crate::ci::{TARGET_LINE, result_line_parse};
 
 const OUTPUT_PATH: &str = "target/ci-failed";
 
+/// `target` is the executable that ran it, without cargo's hash, and `output` is empty where nothing it said is known.
 pub struct FailedTest {
-    /// The executable that ran it, without cargo's hash.
     pub target: String,
     pub name: String,
-    /// Empty where nothing it said is known.
     pub output: String,
 }
 
