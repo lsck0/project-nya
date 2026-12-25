@@ -220,6 +220,12 @@ const NUMBER_NONE: u32 = u32::MAX;
 const NUMBERS_PER_PAGE: usize = 128;
 
 impl InstanceNumbers {
+    /// Room for `count` instances that stand side by side.
+    fn with_room(count: usize) -> Self {
+        let pages = count.div_ceil(NUMBERS_PER_PAGE);
+        Self { count: 0, page_starts: Vec::with_capacity(pages), numbers: Vec::with_capacity(pages * NUMBERS_PER_PAGE) }
+    }
+
     fn number_find(&self, instance: Instance) -> Option<u32> {
         let index = instance_index(instance) as usize;
         let &page_start = self.page_starts.get(index / NUMBERS_PER_PAGE)?;
@@ -274,16 +280,22 @@ impl ConstantsReached {
     }
 }
 
+/// The bodies a search has room for before a list of it grows: more than most programs reach.
+const SEARCH_ITEMS: usize = 1024;
+/// A search from fewer bodies than this, those of one file, reaches so little that it takes its room as it needs it.
+const SEARCH_BODIES_FEW: usize = 32;
+
 /// The groups of the constants that bodies reach, each group after those it reaches.
 fn constants_group<'search>(db: Db<'search>, bodies: &[Instance]) -> GroupSearch<'search> {
+    let room = if bodies.len() < SEARCH_BODIES_FEW { 0 } else { bodies.len().max(SEARCH_ITEMS) };
     let mut search = GroupSearch {
         db,
-        numbers: InstanceNumbers::default(),
-        visited: Vec::new(),
-        ungrouped: Vec::new(),
-        bodies_in_visit: Vec::new(),
-        groups: Vec::new(),
-        constants: Vec::new(),
+        numbers: InstanceNumbers::with_room(room),
+        visited: Vec::with_capacity(room),
+        ungrouped: Vec::with_capacity(room),
+        bodies_in_visit: Vec::with_capacity(room),
+        groups: Vec::with_capacity(room),
+        constants: Vec::with_capacity(room),
     };
     for &body in bodies {
         search.reachable_visit(body);

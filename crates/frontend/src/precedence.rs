@@ -33,6 +33,7 @@ use crate::database::{
     SourceFile,
 };
 use crate::diagnostic::{Applicability, Code, Diagnostic, FileId, Span};
+use crate::expand::scratch_reserve;
 use crate::lang;
 use crate::outline::{self, Outline};
 use crate::syntax::{Fixity, NodeIndex, NodeKind, SyntaxTree, TokenIndex, TokenKind};
@@ -1949,10 +1950,12 @@ pub fn chains_fold(syntax: &DeclarationSyntax, table: &PrecedenceTable) -> Folde
         return FoldedChains::default();
     }
     let view = CopyView::new(syntax);
+    let mut open_operators = PENDING.take();
+    scratch_reserve(&mut open_operators);
     let mut folder = ChainFolder {
         view,
         table,
-        open_operators: PENDING.take(),
+        open_operators,
         folded: FoldedChains {
             chains: Vec::with_capacity(chain_count),
             nodes: Vec::with_capacity(operator_count),

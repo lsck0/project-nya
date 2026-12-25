@@ -24,9 +24,7 @@ use harness::meter::{Owner, owner_enter};
 
 use crate::check::{self, INSTANCE_DEPTH_MAX};
 use crate::constant_order::{ConstantLevels, constants_by_level};
-use crate::database::{
-    self as queries, Database, Instance, SourceFile, instance_index, salsa_ask, supported,
-};
+use crate::database::{self as queries, Database, Instance, SourceFile, instance_index, salsa_ask, supported};
 use crate::summary::{DeclarationKind, FilePart, declarations_visit};
 
 /// The declarations or instances a worker claims at once: a body takes tens of microseconds to check, a claim one

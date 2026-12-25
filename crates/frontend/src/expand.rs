@@ -1346,6 +1346,7 @@ impl Runs {
     /// Finds every parent alone, for who copies nothing.
     fn parents_find(&mut self, tree: &SyntaxTree) {
         self.parents.clear();
+        scratch_reserve(&mut self.parents);
         self.parents.resize(tree.count() as usize, 0);
         for (node, kind) in tree.kinds.iter().enumerate() {
             if kind.shape() != Shape::Leaf {
@@ -1357,6 +1358,8 @@ impl Runs {
     /// Finds every parent and every run of a tree without uses.
     fn find(&mut self, tree: &SyntaxTree) {
         let count = tree.count() as usize;
+        scratch_reserve(&mut self.parents);
+        scratch_reserve(&mut self.first);
         self.parents.clear();
         self.parents.resize(count, 0);
         self.first.clear();
@@ -1616,6 +1619,17 @@ const _: () = assert!(size_of::<BooleanWord>() == 12);
 
 thread_local! {
     static SCRATCH: RefCell<Scratch> = RefCell::default();
+}
+
+/// The room a list of a thread's scratch takes with its first use, so that a thread makes one call to the allocator for
+/// each list and none as the declarations it meets grow: more than the nodes of almost any one of them.
+pub(crate) const SCRATCH_ITEMS: usize = 1024;
+
+/// Gives a list of a thread's scratch its room, once.
+pub(crate) fn scratch_reserve<Item>(list: &mut Vec<Item>) {
+    if list.capacity() == 0 {
+        list.reserve_exact(SCRATCH_ITEMS);
+    }
 }
 
 /// What a finder reads.
@@ -1899,13 +1913,14 @@ impl<'syntax, 'db> UseFinder<'syntax, 'db> {
         let or = tree.children(chain).find(|&node| boolean_word(tree, node) == Some(TokenKind::Or));
         let Some(or) = or.map(|node| tree.main_token(node)) else { return false };
         // The parentheses go around the entry the `or` stands in.
-        let mut conditions = Vec::new();
+        let mut conditions = std::mem::take(&mut self.scratch.conditions);
         guard_conditions(tree, piece_of(tree, chain), &mut conditions);
         let children = |entry: &Piece| [entry.from, entry.to - 1].map(|slot| tree.slot(chain, slot as usize));
         let around = conditions.iter().map(children).find_map(|ends| {
             let [Some(first), Some(last)] = ends else { return None };
             (tree.last_token(last) >= or).then(|| self.written_bytes(tree.main_token(first), tree.last_token(last)))
         });
+        self.scratch.conditions = conditions;
         let mut diagnostic = self
             .error(or, "an `or` beside `let pattern := value` needs parentheses", "joins neither value nor guard")
             .with_help("match on the `or` in parentheses");
@@ -2490,6 +2505,7 @@ fn is_membership(tree: &SyntaxTree, operand: Piece) -> bool {
 /// Fills `conditions` with what stands between a guard's or a clause's top-level `and`s.
 fn guard_conditions(tree: &SyntaxTree, guard: Piece, conditions: &mut Vec<Piece>) {
     conditions.clear();
+    scratch_reserve(conditions);
     if guard.to == 0 {
         conditions.push(guard);
         return;
@@ -2929,7 +2945,9 @@ fn expanded_write(
     let mut scratch = SCRATCH.take();
     let Scratch { runs, steps, results, .. } = &mut scratch;
     steps.clear();
+    scratch_reserve(steps);
     results.clear();
+    scratch_reserve(results);
     runs.find(&syntax.tree);
     for found in &expansion.uses {
         runs.split_at(found.piece.node);
