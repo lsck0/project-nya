@@ -62,14 +62,13 @@ owners! {
 
 /// What the designer exempts from the rule by name, PROJECT_SPEC, Decisions. Its calls are counted under
 /// `Owner::Exempt`, whose row holds those a program of `tests/scaling/` reaches: of the three the messages alone, since
-/// its files and processes are simulated.
+/// its files and processes are simulated. `DirectoryEntries` is the block std makes per entry of a directory it lists,
+/// `ProcessArguments` std's copies of a child process's arguments, and `IncomingMessages` what `lsp_server` makes of a
+/// message it reads.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Exemption {
-    /// The block std makes per entry of a directory it lists.
     DirectoryEntries,
-    /// std's copies of a child process's arguments.
     ProcessArguments,
-    /// What `lsp_server` makes of a message it reads.
     IncomingMessages,
 }
 
@@ -164,7 +163,7 @@ static METERS: [Meter; METER_COUNT] = [const {
 pub struct Counts([u64; OWNER_COUNT]);
 
 impl Counts {
-    pub fn of(&self, owner: Owner) -> u64 {
+    pub fn owner_calls(&self, owner: Owner) -> u64 {
         self.0[owner as usize]
     }
 }
@@ -185,7 +184,8 @@ impl MeterRun {
         for bytes in meter.bytes_held.iter().chain(&meter.bytes_held_peak) {
             bytes.store(0, Ordering::Relaxed);
         }
-        let counting = owned_install(Owned { meter: index as u8 + 1, owner: Owner::Unowned });
+        let meter_number = u8::try_from(index + 1).expect("`METER_COUNT` is a byte's");
+        let counting = owned_install(Owned { meter: meter_number, owner: Owner::Unowned });
         Self { meter, _counting: counting }
     }
 
@@ -234,7 +234,10 @@ pub struct CountingAllocator<Inner>(pub Inner);
 // SAFETY: every method hands its arguments to `Inner`'s as they came and returns what that gave, so what `GlobalAlloc`
 // asks holds as it does for `Inner`. `call_count` neither allocates nor unwinds: it reads a thread-local cell that has
 // no destructor and adds to a static, as `bytes_count` does.
-unsafe impl<Inner: GlobalAlloc> GlobalAlloc for CountingAllocator<Inner> {
+unsafe impl<Inner> GlobalAlloc for CountingAllocator<Inner>
+where
+    Inner: GlobalAlloc,
+{
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         call_count(layout.size() as i64);
         // SAFETY: the caller's promise about `layout`.

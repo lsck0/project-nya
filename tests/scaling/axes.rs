@@ -20,13 +20,12 @@ use harness::sim::{
 #[path = "../../benches/board_program.rs"]
 mod board_program;
 
-/// A program that grows by one kind of item, or a session that grows by one kind of request.
+/// A program that grows by one kind of item, or a session that grows by one kind of request. `kind` is the key of its
+/// rows, `[scaling.<owner>] <kind> = <calls>`. The smaller program holds `count` items and the larger twice as many,
+/// and `RunSize::threads` reaches the run only `on_workers`.
 pub struct Axis {
-    /// The key of its rows, `[scaling.<owner>] <kind> = <calls>`.
     pub kind: &'static str,
-    /// The items the smaller program holds; the larger holds twice as many.
     pub count: u32,
-    /// Whether `RunSize::threads` reaches the run.
     pub on_workers: bool,
     pub run: fn(RunSize) -> Prepared,
 }
@@ -38,12 +37,10 @@ pub struct RunSize {
     pub threads: u32,
 }
 
-/// A run with all its input made.
+/// A run with all its input made. `work` is counted. `output_size` is asked once it has run, a size of what it gave
+/// that grows with the items: an axis whose items reach nothing would measure nothing.
 pub struct Prepared {
-    /// What is counted.
     pub work: Box<dyn FnOnce() + Send>,
-    /// A size of what the work gave, which grows with its items, asked once it has run: an axis whose items reach
-    /// nothing would measure nothing.
     pub output_size: Box<dyn FnOnce() -> u64 + Send>,
 }
 
@@ -353,12 +350,11 @@ fn arguments_make(command: &str, path: &str, size: RunSize) -> Vec<String> {
     [command, path, "-compiler_threads", &size.threads.to_string()].map(str::to_owned).to_vec()
 }
 
+/// `files` has each file's path from the project root and its text, and `input` what standard input holds.
 struct CommandInput {
     arguments: Vec<String>,
     exit_code: u8,
-    /// Each file's path from the project root and its text.
     files: Vec<(String, String)>,
-    /// What standard input holds.
     input: Vec<u8>,
 }
 

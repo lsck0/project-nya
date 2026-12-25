@@ -55,13 +55,11 @@ struct Measured {
     large: Run,
 }
 
-/// The calls of one owner.
+/// The calls of one owner. `calls` are for 1,000 more items, and `fixed` are in every run, whatever its items.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct Growth {
     owner: Owner,
-    /// For 1,000 more items.
     calls: u64,
-    /// In every run, whatever its items.
     fixed: u64,
 }
 
@@ -105,8 +103,8 @@ fn growth_of(axis: &Axis, measured: &Measured) -> Result<Vec<Growth>, String> {
     }
     let mut growths = Vec::with_capacity(Owner::ALL.len());
     for &owner in Owner::ALL {
-        let (small, large) = (measured.small.calls.of(owner), measured.large.calls.of(owner));
-        let large_first = measured.large_first.calls.of(owner);
+        let (small, large) = (measured.small.calls.owner_calls(owner), measured.large.calls.owner_calls(owner));
+        let large_first = measured.large_first.calls.owner_calls(owner);
         if large_first != large {
             return Err(format!("{kind}: {} makes {large_first} calls and then {large} over one input", owner.name()));
         }
@@ -176,7 +174,7 @@ fn workers_judge(axis: &Axis, scaling: &toml::Table) -> Result<(), String> {
         let alone = prepared_run((axis.run)(RunSize { items, threads: 1 }));
         let shared = prepared_run((axis.run)(RunSize { items, threads: WORKERS }));
         for &owner in Owner::ALL {
-            let added = shared.calls.of(owner).saturating_sub(alone.calls.of(owner));
+            let added = shared.calls.owner_calls(owner).saturating_sub(alone.calls.owner_calls(owner));
             if added > worker_calls_max(owner, scaling) {
                 let (kind, name) = (axis.kind, owner.name());
                 writeln!(failures, "{kind}: {WORKERS} workers add {added} calls to {name} over {items} items").unwrap();
@@ -353,7 +351,10 @@ fn r378_calls_do_not_grow_in_the_driver_and_the_server() {
 // ------------------------------------------------------------------------------------------------------ planted breaks
 
 /// A run whose work `work` does over `count` numbers, `Owner::Check`'s, and whose output is a byte of each.
-fn planted(count: u32, work: impl FnOnce(&[u32]) + Send + 'static) -> Prepared {
+fn planted<Work>(count: u32, work: Work) -> Prepared
+where
+    Work: FnOnce(&[u32]) + Send + 'static,
+{
     let items: Vec<u32> = (0..count).collect();
     let work = move || {
         let _owner = owner_enter(Owner::Check);
@@ -471,7 +472,7 @@ fn law_holds_for_a_batch_on_any_number_of_threads() {
     for threads in [1, 2, 8] {
         let calls = [1000, 2000, 4000].map(|items| prepared_run(batch_prepare(RunSize { items, threads })).calls);
         for &owner in Owner::ALL {
-            let calls = [calls[0].of(owner), calls[1].of(owner), calls[2].of(owner)];
+            let calls = [calls[0].owner_calls(owner), calls[1].owner_calls(owner), calls[2].owner_calls(owner)];
             assert_eq!(calls, [calls[0]; 3], "{}, 1000, 2000 and 4000 items on {threads} threads", owner.name());
         }
     }
@@ -500,9 +501,9 @@ fn law_holds_for_events() {
 fn meter_sees_each_kind_of_call_and_its_owner() {
     let run = MeterRun::begin();
     let calls_of = |owner, work: &mut dyn FnMut()| {
-        let before = run.counts().of(owner);
+        let before = run.counts().owner_calls(owner);
         work();
-        run.counts().of(owner) - before
+        run.counts().owner_calls(owner) - before
     };
     assert_eq!(calls_of(Owner::Unowned, &mut || drop(std::hint::black_box(Box::new(1u32)))), 1);
     let mut grown: Vec<u64> = Vec::with_capacity(1);
@@ -541,7 +542,7 @@ fn meter_counts_a_job_for_its_spawner_and_no_run_beside_it() {
                 spawner.spawn(Box::new(|_| drop(std::hint::black_box(Box::new(1u32)))));
             }
         }));
-        assert_eq!(run.counts().of(Owner::Fold), 8);
+        assert_eq!(run.counts().owner_calls(Owner::Fold), 8);
     }));
-    assert_eq!(beside.counts().of(Owner::Fold), 0);
+    assert_eq!(beside.counts().owner_calls(Owner::Fold), 0);
 }

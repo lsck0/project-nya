@@ -7,11 +7,10 @@ use nya_native::meter::{MeterRun, Owner};
 
 use super::super::check::{check_run, platform_with_std};
 
-/// A program that grows by one kind of item.
+/// A program that grows by one kind of item. An item more may add at most `calls_max` allocator calls.
 struct Item {
     name: &'static str,
     program_of: fn(count: u32) -> String,
-    /// The most allocator calls an item more may add.
     calls_max: u64,
 }
 
@@ -39,7 +38,7 @@ fn check_calls(source: &str) -> u64 {
     let counts = run.counts();
     drop(run);
     assert_eq!((code, diagnostics.len()), (0, 0), "the program checks clean: {diagnostics:?}");
-    Owner::ALL.iter().map(|&owner| counts.of(owner)).sum()
+    Owner::ALL.iter().map(|&owner| counts.owner_calls(owner)).sum()
 }
 
 /// The calls each of `count` more items adds to a program of `count` items, rounded up.
