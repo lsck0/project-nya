@@ -61,7 +61,7 @@ Three stacks are on `master`, with the refactor's foundation, the crash fixes th
 and the audit pass of the library. Next, each after a review that passes and a gate:
 
 1. `skills/simulation`, then `refactor/memory2`, which stands on it.
-2. The crash fixes, `wip/crashes2` and `land/crash-stack`, as one stack, then `land/glob-test`, tests alone.
+2. The crash fixes, `land/crash-join`, as one stack, then `land/glob-test`, tests alone.
 3. `fix/language-server-allocations` with rename, then `skills/style-debt`.
 4. The parked branches with open work: `net`, `lower-local`, `llvm-arena-trial`, `build-words`, then `resolver` with
    what is left of `fix-calls` written anew over it, and `fix-stack` last.
@@ -79,9 +79,9 @@ branch goes once it has landed or the designer dropped it. `git log master..<bra
   `nya fix`. Its gate passed; a second review reads it.
 - `refactor/memory2`, landing as `land/memory`: the memory system of the refactor. Its repairs are under review, and it
   is rebased onto the simulation.
-- `wip/crashes2` and `land/crash-stack`: long rows and circles of declarations, instances that grow, and clauses that
-  nest. Refused for a false N0041 by the order of declarations, a stack overflow through nested evaluators, exponential
-  and square time, and the `names` bench 15 % over its budget. They land together.
+- `wip/crashes2` and `land/crash-stack`, now `land/crash-join`: long rows and circles of declarations, instances that
+  grow, and clauses that nest. Refused five times, the last `.git/findings-2026-12-25/review-crash-stack-3.md`, and
+  answered in PROJECT_SPEC, Decisions, 2026-12-25. It wants a review of the last commits and the gate.
 - `skills/style-debt`: the places that the third stack added to `benches/style.toml`. It wants a rebase and a review.
 
 The branches from here on stand under `refs/parked/1225/`, each with its name:
@@ -152,12 +152,12 @@ Wave 0, ground, in this order:
   `const Counter.N1: u64 = Counter.N0;`.
 - [ ] Types whose instances double at each level and end, R-311: 30 of `const A0 := struct(T: type) { l: A1(?T); r:
   A1(*T); };` do not finish, as each layout is asked for alone. A bound for what one type leads to, as calls have.
-- [ ] Found by the fourth review of the crash stack, `.git/findings-2026-12-25/review-crash-stack-4.md`, inputs beside it,
-  each no worse on the parent:
+- [ ] Found by the fourth review of the crash stack, `.git/findings-2026-12-25/review-crash-stack-4.md`, inputs beside it, and
+  left for after the landing; the parent is the base it was compared with:
   - A row of 1,000 functions whose clauses fail one after the other gives a message of 12 KB, `flrow1000.nl`:
     `entry_failure_of` counts "is in error", and the row says "has no value", R-140, R-142.
   - `const f := fn(v: $T) requires f(1) > 0` is two errors, at the clause and at the call, `rc3.nl`, and a circle of
-    counts through a clause is N0041 with an N0012 beside it, `rcn1_0.nl`.
+    counts through a clause is N0041 with an N0012 beside it, `rcn1_0.nl`; the parent gives one for the first.
   - 528 calls to the allocator for each clause that needs another, 388 on the parent, `crow100.nl` and `crow200.nl`: a
     list for each entry and each join, three for each body looked at, and tables that are trees.
   - No axis of the scaling gate and no bench holds clauses that need each other. Those that double and end cost 1.6 times
