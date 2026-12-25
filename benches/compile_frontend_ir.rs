@@ -26,6 +26,7 @@ fn input_prepare(name: &str) -> inputs::Measured {
 #[bench::parse(args = ("parse"), setup = input_prepare)]
 #[bench::format(args = ("format"), setup = input_prepare)]
 #[bench::trace_ring(args = ("trace_ring"), setup = input_prepare)]
+#[bench::batch(args = ("batch"), setup = input_prepare)]
 #[bench::command_parse(args = ("command_parse"), setup = input_prepare)]
 #[bench::mutate(args = ("mutate"), setup = input_prepare)]
 #[bench::codegen(args = ("codegen"), setup = input_prepare)]

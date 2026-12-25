@@ -41,7 +41,7 @@ use fuzz::generate_shader::{DEPTH_DRIVEN, shader_random};
 use fuzz::session::{Script, Transcript};
 use harness::intern::{NameId, NameInterner, TypeId, TypePool};
 use harness::invariant::LawCheck;
-use harness::jobs::{Executor, SimulatedExecutor, ThreadExecutor, map};
+use harness::jobs::{Executor, SimulatedExecutor, ThreadExecutor, batch_run, map};
 use harness::log::Level;
 use harness::sim::{
     DirectoryEntry, EntryKind, Environment, FaultFired, FaultKind, Faults, FileSystem, Platform, ProcessCommand,
@@ -141,6 +141,78 @@ fn lex_schedules() {
                 return Err(format!("file {index} lexes differently after a faulted read under {seed:?}"));
             }
         }
+        Ok(())
+    });
+    failed_reads_assert(&test, failed);
+}
+
+/// Every file of the corpus read and lexed as one item of a batch by `grain`, its worker's state the bytes read so far:
+/// each file's tokens or its read error, and the order the files ran in.
+fn batch_lex_run(
+    platform: &Platform,
+    schedule: Seed,
+    paths: &[PathBuf],
+    grain: u32,
+) -> (Vec<Result<Tokens, String>>, Vec<u32>) {
+    let order = Arc::new(Mutex::new(Vec::new()));
+    let (files, recorded, paths) = (platform.files.clone(), order.clone(), paths.to_vec());
+    let count = paths.len() as u32;
+    let session =
+        session_begin(SessionOptions { clock: platform.clock.clone(), fault_probe: None, log_level: Level::Error });
+    let executor = SimulatedExecutor::with_clock(schedule, platform.clock.clone());
+    let mapped = batch_run(&executor, vec![Vec::new()], count, grain, move |mut kept: Vec<u8>, claims| {
+        while let Some(range) = claims.next_range() {
+            for index in range {
+                claims.item(index, || {
+                    recorded.lock().unwrap_or_else(PoisonError::into_inner).push(index);
+                    kept.clear();
+                    match files.read(&paths[index as usize]) {
+                        Ok(bytes) => kept.extend_from_slice(&bytes),
+                        Err(error) => panic!("{error}"),
+                    }
+                    lex(&kept)
+                });
+            }
+        }
+    });
+    session.end();
+    let order = order.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    (mapped.results().map(|result| result.map_err(|record| record.message)).collect(), order)
+}
+
+/// A batch's outputs are those of its items alone at every grain and schedule, a failed read costs its own item, though
+/// the worker keeps its state over all of them, and a seed runs the same order twice.
+#[test]
+fn batch_schedules() {
+    let reference_platform = Platform::simulated(Seed(0), Faults::NONE);
+    let corpus = corpus_write(&reference_platform);
+    let paths: Vec<PathBuf> = corpus.iter().map(|(path, _)| path.clone()).collect();
+    let reference: Vec<Result<Tokens, String>> = corpus.iter().map(|(_, bytes)| Ok(lex(bytes))).collect();
+    let test = SeededTest { target: "simulation", name: "batch_schedules", seeds_full: 100 };
+    let mut failed = 0;
+    seeded_run(&test, |seed| {
+        let grain = 1 + Random::from_seed(seed).below(6) as u32;
+        let (outputs, _) = batch_lex_run(&reference_platform, seed, &paths, grain);
+        if outputs != reference {
+            return Err(format!("a batch by {grain} lexes differently under schedule {seed:?}"));
+        }
+        let [(first, first_order), (second, second_order)] = [0, 1].map(|_| {
+            let faulted = Platform::simulated(seed, Faults::STANDARD);
+            corpus_write(&faulted);
+            batch_lex_run(&faulted, seed, &paths, grain)
+        });
+        if first != second || first_order != second_order {
+            return Err(format!("a batch by {grain} runs differently twice under schedule {seed:?}"));
+        }
+        for (index, output) in first.iter().enumerate() {
+            let is_whole = *output == reference[index];
+            let is_prefix =
+                |tokens: &Tokens| (0..corpus[index].1.len()).any(|end| lex(&corpus[index].1[..end]) == *tokens);
+            if !is_whole && output.as_ref().is_ok_and(|tokens| !is_prefix(tokens)) {
+                return Err(format!("file {index} lexes as no prefix of its own under {seed:?}"));
+            }
+        }
+        failed += first.iter().filter(|output| output.is_err()).count();
         Ok(())
     });
     failed_reads_assert(&test, failed);

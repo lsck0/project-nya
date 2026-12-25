@@ -4,7 +4,8 @@
 //! whose row is budgeted per byte, which `cargo xtask bench` reports beside the
 //! instruction counts. `parse_corpus` parses one generated corpus through `jobs::map` at 1 and 8 threads, and `-speedup`
 //! prints the fastest run at each of that and of the other `SPEEDUPS` as `speedup <input> <ns at 1> <ns at 8>`, whose
-//! ratio `cargo xtask bench --check` gates as `speedup_8`, COMPILER_SPEC, Interned ids and arenas.
+//! ratio `cargo xtask bench --check` gates as `speedup_8`, COMPILER_SPEC, Interned ids and arenas. `batch_items` and `map_items` give
+//! what `jobs::batch_run` and `jobs::map` add to an item that does nothing and to one of about a microsecond.
 
 mod inputs;
 
@@ -17,7 +18,7 @@ use frontend::syntax::{self, SyntaxTree};
 use fuzz::generate::{Corpus, CorpusFile};
 use harness::NotSupported;
 use harness::crash::PanicRecord;
-use harness::jobs::{self, ThreadExecutor};
+use harness::jobs::{self, Claims, ThreadExecutor, batch_run, batch_worker_count};
 use harness::sim::{Clock, Console, Environment, RealClock, RealConsole, RealEnvironment, Seed};
 
 const WALL_FLAG: &str = "-wall";
@@ -65,6 +66,41 @@ fn parse_corpus(bencher: Bencher, threads: usize) {
     LazyLock::force(&CORPUS);
     let executor = ThreadExecutor::new(threads);
     bencher.counter(ItemsCount::new(CORPUS_LINES)).bench_local(|| corpus_parse(&executor));
+}
+
+const ITEM_COUNT: u32 = 10_000;
+const ITEM_GRAIN: u32 = 64;
+/// The steps of `item_work` that take about a microsecond on the reference machine.
+const ITEM_MICROSECOND_STEPS: u64 = 1_300;
+/// Threads and `item_work`'s steps.
+const ITEM_RUNS: [(usize, u64); 6] =
+    [(1, 0), (8, 0), (32, 0), (1, ITEM_MICROSECOND_STEPS), (8, ITEM_MICROSECOND_STEPS), (32, ITEM_MICROSECOND_STEPS)];
+
+fn item_work(index: u32, steps: u64) -> u64 {
+    (0..steps).fold(u64::from(index), |value, step| divan::black_box(value.wrapping_mul(0x5851_f42d_4c95_7f2d) ^ step))
+}
+
+#[divan::bench(args = ITEM_RUNS)]
+fn batch_items(bencher: Bencher, (threads, steps): (usize, u64)) {
+    let executor = ThreadExecutor::new(threads);
+    bencher.counter(ItemsCount::new(ITEM_COUNT)).bench_local(|| {
+        let states = vec![(); batch_worker_count(&executor, ITEM_COUNT, ITEM_GRAIN)];
+        batch_run(&executor, states, ITEM_COUNT, ITEM_GRAIN, move |(): (), claims: &mut Claims<'_, u64>| {
+            while let Some(range) = claims.next_range() {
+                for index in range {
+                    claims.item(index, || item_work(index, steps));
+                }
+            }
+        })
+    });
+}
+
+#[divan::bench(args = ITEM_RUNS)]
+fn map_items(bencher: Bencher, (threads, steps): (usize, u64)) {
+    let executor = ThreadExecutor::new(threads);
+    bencher.counter(ItemsCount::new(ITEM_COUNT)).bench_local(|| {
+        jobs::map(&executor, (0..ITEM_COUNT).collect(), Arc::new(move |index: u32| item_work(index, steps)))
+    });
 }
 
 /// An input whose `speedup_8` a row holds: `prepare` leaves the part that is timed.

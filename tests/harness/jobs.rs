@@ -1,21 +1,24 @@
-//! The executors, `jobs::map` and `jobs::watched_run` of `crates/harness/src/jobs.rs`.
+//! The executors, `jobs::batch_run`, `jobs::map` and `jobs::watched_run` of `crates/harness/src/jobs.rs`.
 
 use std::any::Any;
 use std::cell::RefCell;
 use std::hint::black_box;
 use std::panic::{AssertUnwindSafe, catch_unwind, panic_any};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, Once};
+use std::sync::{Arc, Barrier, Mutex, Once};
+use std::thread::ThreadId;
 
 use harness::crash::{NotSupported, PanicRecord, not_supported};
 use harness::jobs::{
-    Executor, SimulatedExecutor, Spawner, THREAD_COUNT_MAX, ThreadExecutor, WatchedPanic, context_hook_set, map,
-    watched_run,
+    Claims, Executor, Mapped, SimulatedExecutor, Spawner, THREAD_COUNT_MAX, ThreadExecutor, WatchedPanic, batch_run,
+    batch_worker_count, context_hook_set, map, watched_run,
 };
 #[cfg(shuttle)]
 use harness::jobs::{ShuttleFailure, ShuttleScenario, shuttle_explore};
 use harness::memory;
-use harness::sim::{Clock, Faults, Platform, RealClock, Seed, SimulatedClock};
+use harness::sim::{
+    Clock, Faults, Platform, Random, RealClock, Seed, SeededTest, SimulatedClock, panic_message, seeded_run,
+};
 
 const MAP_ITEM_COUNT: u64 = 1000;
 const MAP_PANIC_EVERY: u64 = 5;
@@ -91,6 +94,366 @@ fn map_of_no_items_is_empty() {
     for (name, executor) in executors() {
         assert!(map(executor.as_ref(), Vec::<u64>::new(), Arc::new(square)).is_empty(), "{name}");
     }
+}
+
+/// `work` over each item of a batch whose workers have no state.
+fn batch_of<Output: Send + 'static>(
+    executor: &dyn Executor,
+    count: u32,
+    grain: u32,
+    work: impl Fn(u32) -> Output + Send + Sync + 'static,
+) -> Mapped<Output> {
+    let states = vec![(); batch_worker_count(executor, count, grain)];
+    batch_run(executor, states, count, grain, move |(): (), claims: &mut Claims<'_, Output>| {
+        while let Some(range) = claims.next_range() {
+            for index in range {
+                claims.item(index, || work(index));
+            }
+        }
+    })
+}
+
+/// `executors` and one of 32 threads, as many as a build takes on a large machine.
+fn batch_executors() -> Vec<(String, Box<dyn Executor>)> {
+    let mut executors = executors();
+    executors.push(("32 threads".into(), Box::new(ThreadExecutor::new(32))));
+    executors
+}
+
+#[test]
+fn batch_outputs_stand_in_item_order_at_each_count_and_grain() {
+    for (name, executor) in batch_executors() {
+        for grain in [1, 7, 64, u32::MAX] {
+            for count in [0, 1, 63, 64, 65, 1000] {
+                let outputs: Vec<u64> = batch_of(executor.as_ref(), count, grain, |index| square(index.into()))
+                    .outputs_or_resume()
+                    .collect();
+                let expected: Vec<u64> = (0..count).map(|index| square(index.into())).collect();
+                assert_eq!(outputs, expected, "{name}, {count} items by {grain}");
+            }
+        }
+    }
+}
+
+#[test]
+fn batch_gives_200_panics_of_1000_items_at_each_grain() {
+    for (name, executor) in batch_executors() {
+        for grain in [1, 7, 64] {
+            let mapped = batch_of(executor.as_ref(), 1000, grain, |index| {
+                assert!(index % 5 != 0, "item {index} panics");
+                index
+            });
+            let first = catch_unwind(AssertUnwindSafe(|| {
+                drop(
+                    batch_of(executor.as_ref(), 1000, grain, |index| assert!(index < 9, "{index}")).outputs_or_resume(),
+                );
+            }));
+            let first = first.expect_err("the first panic is raised before an output is read");
+            assert_eq!(panic_message(first.as_ref()), Some("9"), "{name} by {grain}");
+            let indexes: Vec<u32> = mapped.panics().iter().map(|panic| panic.index).collect();
+            assert_eq!(indexes, (0..1000).step_by(5).collect::<Vec<_>>(), "{name} by {grain}");
+            for (index, result) in (0..1000).zip(mapped.results()) {
+                match result {
+                    Ok(output) => assert!(output == index && index % 5 != 0, "{name} by {grain}: {index}"),
+                    Err(record) => assert_eq!(record.message, format!("item {index} panics"), "{name} by {grain}"),
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn batch_ends_with_the_first_not_supported_in_item_order() {
+    for (name, executor) in batch_executors() {
+        for grain in [1, 7, 64] {
+            let outcome = catch_unwind(AssertUnwindSafe(|| {
+                batch_of(executor.as_ref(), 500, grain, |index| match index {
+                    100 => panic!("item 100 panics"),
+                    137 => not_supported("P2"),
+                    200.. => not_supported("P3"),
+                    _ => {}
+                })
+            }));
+            let phase = outcome.err().and_then(|payload| payload.downcast_ref::<NotSupported>().copied());
+            assert_eq!(phase, Some(NotSupported("P2")), "{name} by {grain}");
+        }
+    }
+}
+
+/// A worker's state that counts the live ones and the items it ran.
+struct CountedState {
+    alive: Arc<AtomicUsize>,
+    items: u32,
+}
+
+impl CountedState {
+    fn new(alive: &Arc<AtomicUsize>) -> Self {
+        alive.fetch_add(1, Ordering::SeqCst);
+        Self { alive: alive.clone(), items: 0 }
+    }
+}
+
+impl Drop for CountedState {
+    fn drop(&mut self) {
+        self.alive.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Whatever the caller does next, an edit of the database among them, waits for no worker: at the batch's return no state
+/// is alive and nobody holds what the work held, with fewer ranges than workers and with more.
+#[test]
+fn batch_drops_every_state_and_its_work_before_it_returns() {
+    for threads in [1, 2, 8, 32] {
+        let executor = ThreadExecutor::new(threads);
+        let alive = Arc::new(AtomicUsize::new(0));
+        let held = Arc::new(());
+        for round in 0..200 {
+            let count = 1 + round % 40;
+            let states = (0..threads).map(|_| CountedState::new(&alive)).collect();
+            let held_by_work = held.clone();
+            batch_run(&executor, states, count, 1, move |mut state: CountedState, claims| {
+                while let Some(range) = claims.next_range() {
+                    for index in range {
+                        claims.item(index, || {
+                            black_box(&held_by_work);
+                            state.items += 1;
+                            assert!(index != 3, "item 3 panics");
+                        });
+                    }
+                }
+            });
+            assert_eq!(alive.load(Ordering::SeqCst), 0, "{threads} threads, round {round}");
+            assert_eq!(Arc::strong_count(&held), 1, "{threads} threads, round {round}");
+        }
+    }
+}
+
+/// A panic outside every item, here as a worker makes its state, reaches the caller once the other workers left, takes
+/// every state along and leaves the pool working, even when no worker is left to claim the items.
+#[test]
+fn batch_raises_a_panic_outside_its_items_and_drops_every_state() {
+    for (name, executor) in batch_executors() {
+        for panicking in [1, usize::MAX] {
+            let alive = Arc::new(AtomicUsize::new(0));
+            let states = (0..executor.thread_count()).map(|_| CountedState::new(&alive)).collect();
+            let joined = AtomicUsize::new(0);
+            let outcome = catch_unwind(AssertUnwindSafe(|| {
+                batch_run(executor.as_ref(), states, 100, 1, move |_state: CountedState, claims| {
+                    assert!(joined.fetch_add(1, Ordering::SeqCst) >= panicking, "the state cannot be made");
+                    while let Some(range) = claims.next_range() {
+                        claims.item(range.start, || {});
+                    }
+                })
+            }));
+            let payload = outcome.err().unwrap_or_else(|| panic!("{name}: the panic reaches the caller"));
+            assert_eq!(panic_message(payload.as_ref()), Some("the state cannot be made"), "{name}");
+            assert_eq!(alive.load(Ordering::SeqCst), 0, "{name}");
+            assert_eq!(batch_of(executor.as_ref(), 100, 1, |_| ()).outputs_or_resume().count(), 100, "{name}");
+        }
+    }
+}
+
+/// Work that leaves an item out is a mistake of the caller, never an output missing in silence.
+#[test]
+fn batch_that_skips_an_item_panics() {
+    for (name, executor) in batch_executors() {
+        let outcome = catch_unwind(AssertUnwindSafe(|| {
+            batch_run(executor.as_ref(), vec![(); 32], 100, 10, |(): (), claims| {
+                while let Some(range) = claims.next_range() {
+                    for index in range.filter(|index| *index != 55) {
+                        claims.item(index, || {});
+                    }
+                }
+            })
+        }));
+        let payload = outcome.err().unwrap_or_else(|| panic!("{name}: the skipped item is a panic"));
+        let message = panic_message(payload.as_ref()).unwrap_or_default();
+        assert!(message.starts_with("item 55 of a batch ran a number of times other than once"), "{name}: {message}");
+    }
+}
+
+/// Items that wait for each other, one per thread, end only when every worker joins, which a lost wake would prevent.
+#[test]
+fn batch_wakes_a_worker_for_each_range() {
+    for threads in [2, 8, 32] {
+        let executor = ThreadExecutor::new(threads);
+        for round in 0..200 {
+            // Every other round leaves the workers time to fall asleep.
+            if round % 2 == 0 {
+                std::thread::yield_now();
+            }
+            let barrier = Barrier::new(threads);
+            batch_of(&executor, threads as u32, 1, move |_| {
+                barrier.wait();
+            });
+        }
+    }
+}
+
+#[test]
+fn batch_of_one_range_runs_on_the_calling_thread_and_a_map_of_one_item_on_a_worker() {
+    let executor = ThreadExecutor::new(4);
+    let threads_of = |count, grain| -> Vec<ThreadId> {
+        batch_of(&executor, count, grain, |_| std::thread::current().id()).outputs_or_resume().collect()
+    };
+    let here = std::thread::current().id();
+    assert_eq!(threads_of(64, 64), [here; 64]);
+    assert!(!threads_of(65, 64).contains(&here), "a caller outside the pool works in no larger batch");
+    let mapped = map(&executor, vec![()], Arc::new(|()| std::thread::current().id()));
+    assert_ne!(mapped, [Ok(here)]);
+}
+
+/// Batches inside the items of a batch and inside spawned jobs, every one ending, a worker's state meeting no second item
+/// while one runs.
+#[test]
+fn nested_batches_finish_at_2_to_8_threads() {
+    for threads in 2..=8 {
+        let executor = Arc::new(ThreadExecutor::new(threads));
+        for round in 0..100 {
+            let inner = executor.clone();
+            let mapped = batch_run(
+                executor.as_ref(),
+                (0..threads).map(|_| AtomicBool::new(false)).collect(),
+                12,
+                1,
+                move |is_busy: AtomicBool, claims| {
+                    while let Some(range) = claims.next_range() {
+                        claims.item(range.start, || {
+                            assert!(!is_busy.swap(true, Ordering::SeqCst), "the state runs one item at a time");
+                            let sum = batch_of(inner.as_ref(), 40, 3, |index| square(index.into()))
+                                .outputs_or_resume()
+                                .fold(0, u64::wrapping_add);
+                            is_busy.store(false, Ordering::SeqCst);
+                            sum
+                        });
+                    }
+                },
+            );
+            let expected = (0..40).map(square).fold(0, u64::wrapping_add);
+            assert!(mapped.outputs_or_resume().all(|sum| sum == expected), "{threads} threads, round {round}");
+            let total = Arc::new(AtomicU64::new(0));
+            let (spawned_total, spawned_executor) = (total.clone(), executor.clone());
+            executor.run(Box::new(move |spawner: &Spawner| {
+                for index in 0..6 {
+                    let (total, executor) = (spawned_total.clone(), spawned_executor.clone());
+                    let job = move |_: &Spawner| {
+                        let outputs = batch_of(executor.as_ref(), 20, 2, |_| 1).outputs_or_resume();
+                        total.fetch_add(outputs.sum(), Ordering::SeqCst);
+                    };
+                    match index % 2 {
+                        0 => spawner.spawn(Box::new(job)),
+                        _ => spawner.spawn_background(Box::new(job)),
+                    }
+                }
+            }));
+            assert_eq!(total.load(Ordering::SeqCst), 120, "{threads} threads, round {round}");
+        }
+    }
+}
+
+/// The order a seed runs a batch's items in, nested ones among them, and the clock behind it are those of a root job that
+/// spawns a job per item, so a recorded seed replays however its phase runs.
+#[test]
+fn simulated_batch_draws_as_one_job_per_item_does() {
+    const ITEMS: u32 = 40;
+    type Order = Arc<Mutex<Vec<(u32, u32)>>>;
+    /// Records the item, and for every eighth runs four more inside it.
+    fn item_run(executor: &dyn Executor, order: &Order, index: u32, is_batch: bool) {
+        order.lock().unwrap().push((index, u32::MAX));
+        if index.is_multiple_of(8) {
+            let inner_order = order.clone();
+            items_run(executor, 4, is_batch, move |inner| inner_order.lock().unwrap().push((index, inner)));
+        }
+    }
+    fn items_run(executor: &dyn Executor, count: u32, is_batch: bool, work: impl Fn(u32) + Send + Sync + 'static) {
+        if is_batch {
+            batch_of(executor, count, 1, work);
+            return;
+        }
+        let work = Arc::new(work);
+        executor.run(Box::new(move |spawner: &Spawner| {
+            for index in 0..count {
+                let work = work.clone();
+                spawner.spawn(Box::new(move |_: &Spawner| work(index)));
+            }
+        }));
+    }
+    for seed in 0..50 {
+        let run = |is_batch: bool| {
+            let clock = Arc::new(SimulatedClock::new());
+            let executor = Arc::new(SimulatedExecutor::with_clock(Seed(seed), clock.clone()));
+            let order = Order::default();
+            for count in [0, 1, ITEMS] {
+                let (inner, recorded) = (executor.clone(), order.clone());
+                items_run(executor.as_ref(), count, is_batch, move |index| {
+                    item_run(inner.as_ref(), &recorded, index, is_batch);
+                });
+            }
+            let order = order.lock().unwrap().clone();
+            (order, clock.now_ns())
+        };
+        assert_eq!(run(true), run(false), "seed {seed}");
+    }
+}
+
+/// Random counts, grains, numbers of states and items that panic: every executor gives the outputs and panics of a plain
+/// loop, each state serving one worker and living no longer than the batch.
+#[test]
+fn batch_matches_a_plain_loop() {
+    let executors = batch_executors();
+    let test = SeededTest { target: "harness", name: "batch_matches_a_plain_loop", seeds_full: 200 };
+    seeded_run(&test, |seed| {
+        let mut random = Random::from_seed(seed);
+        let count = random.below(300) as u32;
+        let grain = 1 + random.below(80) as u32;
+        let state_count = 1 + random.below(40);
+        let panicking: Arc<Vec<bool>> = Arc::new((0..count).map(|_| random.happens(100)).collect());
+        for (name, executor) in &executors {
+            let alive = Arc::new(AtomicUsize::new(0));
+            let states = (0..state_count).map(|_| CountedState::new(&alive)).collect();
+            let panics_at = panicking.clone();
+            let mapped = batch_run(executor.as_ref(), states, count, grain, move |mut state: CountedState, claims| {
+                while let Some(range) = claims.next_range() {
+                    for index in range {
+                        claims.item(index, || {
+                            state.items += 1;
+                            assert!(!panics_at[index as usize], "item {index} panics");
+                            square(index.into())
+                        });
+                    }
+                }
+            });
+            if alive.load(Ordering::SeqCst) != 0 {
+                return Err(format!("{name}: a state outlives its batch"));
+            }
+            let results: Vec<Result<u64, String>> =
+                mapped.results().map(|result| result.map_err(|record| record.message)).collect();
+            let expected: Vec<Result<u64, String>> = (0..count)
+                .map(|index| match panicking[index as usize] {
+                    true => Err(format!("item {index} panics")),
+                    false => Ok(square(index.into())),
+                })
+                .collect();
+            if results != expected {
+                return Err(format!("{name}: {count} items by {grain} differ from the loop"));
+            }
+        }
+        Ok(())
+    });
+}
+
+/// Single spawns onto a pool whose workers fall asleep between them: a lost wake hangs the run.
+#[test]
+fn single_jobs_wake_a_sleeping_pool_every_time() {
+    let executor = ThreadExecutor::new(4);
+    let count = Arc::new(AtomicUsize::new(0));
+    for _ in 0..2_000 {
+        let counted = count.clone();
+        executor.run(Box::new(move |_: &Spawner| {
+            counted.fetch_add(1, Ordering::Relaxed);
+        }));
+    }
+    assert_eq!(count.load(Ordering::Relaxed), 2_000);
 }
 
 /// A binary tree of spawns `depth` deep, counting the jobs that ran.
@@ -259,6 +622,12 @@ fn probe_install(context: Box<dyn Any + Send>) -> Box<dyn Any> {
     Box::new(ProbeGuard { previous: PROBE.replace(probe) })
 }
 
+/// Adds the hook for the process, once for every test that uses it.
+fn probe_hook_register() {
+    static REGISTER: Once = Once::new();
+    REGISTER.call_once(|| context_hook_set(probe_capture, probe_install));
+}
+
 fn probe_value() -> Option<u64> {
     PROBE.with_borrow(|probe| probe.as_ref().map(|probe| probe.value))
 }
@@ -284,8 +653,7 @@ fn probe_tree(spawner: &Spawner, depth: u32, expected: u64, jobs: Arc<AtomicUsiz
 
 #[test]
 fn context_hook_carries_the_spawners_context_to_every_job() {
-    static REGISTER: Once = Once::new();
-    REGISTER.call_once(|| context_hook_set(probe_capture, probe_install));
+    probe_hook_register();
     for (name, executor) in executors() {
         let guards_dropped = Arc::new(AtomicUsize::new(0));
         let jobs = Arc::new(AtomicUsize::new(0));
@@ -323,11 +691,19 @@ fn a_job_works_in_its_spawners_memory_and_in_a_lane_of_its_worker() {
     assert_eq!(memory::worker_index(), 0, "this thread is no worker");
 }
 
-/// What `run` raises for a `job` on a pool of two threads in a memory entered, which must end within ten seconds. The
-/// pool then runs jobs in that memory as before.
+/// What `run` raises for a `job` on a pool, `panic_on_a_pool`.
 fn job_panic_on_a_pool<Work>(job: Work) -> Option<String>
 where
     Work: Fn() + Send + Sync + Copy + 'static,
+{
+    panic_on_a_pool(move |executor| executor.run(Box::new(move |_| job())))
+}
+
+/// What `run` raises on a pool of two threads in a memory entered, which must end within ten seconds. The pool then runs
+/// jobs in that memory as before.
+fn panic_on_a_pool<Work>(run: Work) -> Option<String>
+where
+    Work: Fn(&ThreadExecutor) + Send + Sync + 'static,
 {
     const JOB_LIMIT_NS: u64 = 10_000_000_000;
     let raised = Arc::new(Mutex::new(None));
@@ -336,7 +712,7 @@ where
         let platform = Platform::simulated(Seed(1), Faults::NONE);
         let _entered = memory::current_replace(Some(&platform.memory));
         let executor = ThreadExecutor::new(2);
-        let ended = catch_unwind(AssertUnwindSafe(|| executor.run(Box::new(move |_| job()))));
+        let ended = catch_unwind(AssertUnwindSafe(|| run(&executor)));
         let message = |payload: Box<dyn Any + Send>| payload.downcast::<PanicRecord>().map(|record| record.message);
         *kept.lock().unwrap() = ended.err().map(|payload| message(payload).expect("a job's panic is a record"));
         let taken = map(&executor, vec![1; 64], Arc::new(|units: u32| memory::current().take(units)));
@@ -404,6 +780,58 @@ fn a_job_whose_payload_panics_is_reported_and_its_pool_goes_on() {
     }
     let raised = job_panic_on_a_pool(|| panic_any(Payload));
     assert_eq!(raised.as_deref(), Some("a panic without a message"));
+}
+
+/// A guard of a batch's context refuses what an item left behind after the item has ended, on each worker that ran one.
+#[test]
+fn a_batch_whose_items_never_leave_a_memory_is_reported_and_its_pool_goes_on() {
+    let raised = panic_on_a_pool(|executor| {
+        batch_of(executor, 64, 1, |_| std::mem::forget(GuardsHeld::two_memories_entered()));
+    });
+    assert_eq!(raised.as_deref(), Some(GUARD_REFUSED));
+}
+
+#[test]
+fn a_batch_whose_item_leaves_memories_out_of_order_reports_that_item_alone() {
+    let raised = panic_on_a_pool(|executor| {
+        let mapped = batch_of(executor, 64, 1, |index| {
+            if index == 7 {
+                drop(GuardsHeld::two_memories_entered());
+            }
+        });
+        for (index, result) in mapped.results().enumerate() {
+            assert_eq!(result.err().map(|record| record.message).as_deref(), (index == 7).then_some(GUARD_REFUSED));
+        }
+    });
+    assert_eq!(raised, None);
+}
+
+/// The panic of the work comes first, and the guard's after it is dropped.
+#[test]
+fn a_batch_whose_work_panics_with_a_memory_left_open_reports_its_own_panic() {
+    let raised = panic_on_a_pool(|executor| {
+        batch_run(executor, vec![(); 2], 64, 1, |(): (), _: &mut Claims<'_, ()>| {
+            std::mem::forget(GuardsHeld::two_memories_entered());
+            panic!("its own");
+        });
+    });
+    assert_eq!(raised.as_deref(), Some("its own"));
+}
+
+/// A batch installs its caller's context once per worker that joins, and every guard is gone when it returns.
+#[test]
+fn context_hook_carries_the_callers_context_to_every_worker_of_a_batch() {
+    probe_hook_register();
+    for threads in [2, 8, 32] {
+        let executor = ThreadExecutor::new(threads);
+        let guards_dropped = Arc::new(AtomicUsize::new(0));
+        PROBE.set(Some(Probe { value: 5, guards_dropped: guards_dropped.clone() }));
+        let values = batch_of(&executor, 1000, 1, |_| probe_value());
+        PROBE.set(None);
+        assert!(values.outputs_or_resume().all(|value| value == Some(5)), "{threads} threads");
+        let dropped = guards_dropped.load(Ordering::Relaxed);
+        assert!((1..=threads).contains(&dropped), "{threads} threads: {dropped} guards");
+    }
 }
 
 /// 192 frames of 64 KB each, 12 MB in all, past the 8 MB of a default thread stack.

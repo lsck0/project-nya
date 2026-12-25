@@ -33,7 +33,7 @@ use fuzz::generate_ir::{hello_module, module_halves, module_random};
 use fuzz::generate_shader::{DEPTH_MAX, image_fragment, image_vertex, shader_random};
 use fuzz::session::Script;
 use harness::intern::{NameInterner, TypeId, TypePool};
-use harness::jobs::{Executor, ThreadExecutor};
+use harness::jobs::{Claims, Executor, ThreadExecutor, batch_run, batch_worker_count};
 use harness::log::Level;
 use harness::memory::{KeptStore, Life, Memory, OwnedColumn, Rows as KeptRows, Unlimited, scratch_with};
 use harness::sim::{Faults, Platform, Random, Seed, SimulatedClock, SimulatedEnvironment};
@@ -68,6 +68,7 @@ pub const INPUTS: &[Input] = &[
     Input { name: "parse", run: parse, prepare: None, items: lines_count(HELLO) + lines_count(&PROGRAM) },
     Input { name: "format", run: format, prepare: None, items: lines_count(HELLO) + lines_count(&PROGRAM) },
     Input { name: "trace_ring", run: trace_ring, prepare: None, items: TRACE_EVENT_COUNT },
+    Input { name: "batch", run: batch, prepare: None, items: BATCH_ITEM_COUNT as u64 },
     Input { name: "command_parse", run: command_parse, prepare: None, items: COMMAND_LINES.len() as u64 },
     Input { name: "mutate", run: mutate, prepare: None, items: MUTATION_COUNT },
     Input { name: "codegen", run: codegen, prepare: None, items: CODEGEN_FUNCTION_COUNT },
@@ -403,6 +404,26 @@ pub fn trace_ring() {
         }
         black_box(session.end());
     }));
+}
+
+// -------------------------------------------------------------------------------------------------------------- batch
+
+const BATCH_ITEM_COUNT: u32 = 100_000;
+/// The items a range of a batch holds where nothing was measured for its stage.
+const BATCH_GRAIN: u32 = 64;
+
+/// Hands out one hundred thousand items that do nothing and reads their outputs back: what a batch itself costs.
+pub fn batch() {
+    let executor = ThreadExecutor::new(1);
+    let states = vec![(); batch_worker_count(&executor, BATCH_ITEM_COUNT, BATCH_GRAIN)];
+    let work = |(): (), claims: &mut Claims<'_, u32>| {
+        while let Some(range) = claims.next_range() {
+            for index in range {
+                claims.item(index, || black_box(index));
+            }
+        }
+    };
+    black_box(batch_run(&executor, states, BATCH_ITEM_COUNT, BATCH_GRAIN, work).outputs_or_resume().count());
 }
 
 // ------------------------------------------------------------------------------------------------------ command_parse
