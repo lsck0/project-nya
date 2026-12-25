@@ -2451,6 +2451,13 @@ impl SignatureReader<'_> {
                     self.error(Code::ConversionInvalid, message, self.view.span(name), "owns neither type");
                     return SignatureKind::Error;
                 }
+                if !self.converts_into(function.result, owner) {
+                    let (owner, result) = (type_name(self.db, owner), type_name(self.db, function.result));
+                    let message = format!("a conversion `{owner}.(_)` returns a `{owner}`, and this one a `{result}`");
+                    let span = self.result_span().unwrap_or(self.view.span(name));
+                    self.error(Code::TypeMismatch, message, span, "of another type");
+                    return SignatureKind::Error;
+                }
                 name_intern(self.db, "")
             }
             // A declaration already in error is reported, not claimed for the phase of user operators, R-192.
@@ -2468,6 +2475,22 @@ impl SignatureReader<'_> {
             }
         };
         SignatureKind::Operator(OperatorSignature { owner, operator, group, function })
+    }
+
+    /// Whether a conversion's result is the type it is attached to, R-044: any instance of it for a type constructor.
+    /// One in error has its own error.
+    fn converts_into(&self, result: Type, owner: Type) -> bool {
+        if result == owner || result.is_error() || owner.is_error() {
+            return true;
+        }
+        let constructor = |written: Type| written.as_declared(self.db).map(|(declaration, _)| declaration);
+        owner.is_generic(self.db) && constructor(result) == constructor(owner)
+    }
+
+    /// The result that the declared function writes, `None` when it writes none.
+    fn result_span(&self) -> Option<Span> {
+        let function = self.view.slot(self.view.declaration()?, 2)?;
+        self.view.slot(function, 2).map(|result| self.view.span(result))
     }
 
     /// Whether this file declares a type, R-044: a declared type by its declaration, the scalars by `std/core`; the

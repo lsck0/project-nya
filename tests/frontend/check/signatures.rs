@@ -321,3 +321,34 @@ fn what_a_later_phase_brings_is_named_with_it() {
         assert_eq!((code, codes_and_lines(&diagnostics)), (1, vec![("N0013".to_owned(), line)]), "{declaration}");
     }
 }
+
+/// `T.(x)` is a `T`, R-044, so its function returns no other type.
+#[test]
+fn r044_a_conversion_returns_the_type_it_is_attached_to() {
+    let types = "scope main;\nconst Foot := struct { x: u32; };\nconst Meter := struct { x: u32; };\n\
+        const Box := struct(T: type) { x: T; };\n";
+    for (conversion, message) in [
+        (
+            "const u8.(_) := fn(x: *Foot) -> u16 { return 300; };",
+            "a conversion `u8.(_)` returns a `u8`, and this one a `u16`",
+        ),
+        ("const Meter.(_) := fn(x: Foot) -> Foot { return x; };", "returns a `Meter`, and this one a `Foot`"),
+        ("const Meter.(_) := fn(x: Foot) -> *Meter { return &.{ x = 1 }; };", "this one a `*Meter`"),
+        ("const Meter.(_) := fn(x: Foot) { };", "this one a `void`"),
+    ] {
+        let source = format!("{types}{conversion}\n");
+        let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
+        assert_eq!((code, diagnostics.len()), (1, 1), "{conversion}: {diagnostics:?}");
+        let shown = diagnostics[0]["message"].as_str().unwrap_or_default();
+        assert!(shown.contains(message), "{conversion}: {shown}");
+        assert_eq!(diagnostics[0]["code"], "N0009", "{conversion}");
+    }
+    for conversion in [
+        "const u8.(_) := fn(x: *Foot) -> u8 { return 3; };",
+        "const Meter.(_) := fn(x: Foot) -> Meter { return .{ x = x.x }; };",
+    ] {
+        let source = format!("{types}{conversion}\n");
+        let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
+        assert_eq!((code, diagnostics.len()), (0, 0), "{conversion}: {diagnostics:?}");
+    }
+}
