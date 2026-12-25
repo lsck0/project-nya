@@ -1169,11 +1169,21 @@ fn outlined_attached_or_phase(db: &dyn salsa::Database, program: Program, key: u
     answer_or_phase(Owner::Names, || Arc::new(check::outlined_attached_build(db, key)))
 }
 
-/// The first attached declaration without a value that makes a struct a shape, R-223; `None` for one with values.
-#[salsa::tracked(returns(clone))]
+/// The first attached declaration without a value that makes a struct a shape, R-223; `None` for one with values, and
+/// for one whose attached signature needs a body that holds a literal of the struct, which the cycle's error names,
+/// R-198.
+#[salsa::tracked(returns(clone), cycle_result = shape_requirement_cyclic)]
 pub(crate) fn shape_requirement_or_phase(db: &dyn salsa::Database, shape: Declaration) -> Kept<Option<Declaration>> {
     let _span = harness::probe!("shape_requirement");
     answer_or_phase(Owner::Check, || check::shape_requirement_build(db, shape))
+}
+
+fn shape_requirement_cyclic(
+    _db: &dyn salsa::Database,
+    _id: salsa::Id,
+    _shape: Declaration,
+) -> Kept<Option<Declaration>> {
+    Ok(None)
 }
 
 /// The functions the file of a shape attaches to it, what it requires of a type among them, R-223, by name.

@@ -671,3 +671,23 @@ fn an_attached_type_that_needs_itself_is_an_error_at_its_cycle_alone() {
         }
     }
 }
+
+/// Whether a struct is a shape is asked by each body that holds a literal of it, and here the answer needs a constant
+/// that such a body computes. The cycle is one error wherever the check enters it, so in every order of the
+/// declarations, and ends no run.
+#[test]
+fn a_shape_whose_requirement_needs_a_body_with_its_literal_is_one_error_in_any_order() {
+    let declarations = [
+        "const Crate := struct { weight: u64; };",
+        "const Crate.sum: fn(counts: u64[COUNT]) -> u64;",
+        "const COUNT: u64 = count_of();",
+        "const count_of := fn() -> u64 { let crated := Crate.{ weight = 1 }; return 3; };",
+        "const other := fn() -> u64 { let crated := Crate.{ weight = 1 }; return crated.weight; };",
+    ];
+    for order in super::scopes::orders(&declarations) {
+        let source = format!("scope main;\n{}\nconst main := fn() {{}};\n", order.join("\n"));
+        let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
+        let codes: Vec<&str> = diagnostics.iter().filter_map(|found| found["code"].as_str()).collect();
+        assert_eq!((code, codes), (1, vec!["N0041"]), "{source}{diagnostics:?}");
+    }
+}
