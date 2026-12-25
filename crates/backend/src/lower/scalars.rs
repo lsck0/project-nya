@@ -83,6 +83,11 @@ const fn wrapping_opcode_of(operation: Operation) -> Opcode {
     }
 }
 
+/// The most operands an intrinsic takes, those of `FloatMultiplyAdd`.
+const OPERANDS_MAX: usize = 3;
+/// The bytes of a slice, its start and its count.
+const SLICE_BYTES: usize = 16;
+
 impl Lowerer<'_, '_> {
     /// The row an operation is lowered to under the function's arithmetic.
     pub(super) fn opcode(&self, operation: Operation) -> Opcode {
@@ -100,14 +105,25 @@ impl Lowerer<'_, '_> {
 
     /// An intrinsic over its operands, whose check traps at the copy's byte `site`, R-121.
     pub(super) fn intrinsic(&mut self, intrinsic: Intrinsic, arguments: [u32; 2], site: u32) -> Option<Value> {
-        let values = self.list(arguments)?;
+        let input = self.input;
+        let items = input.body.list(arguments);
+        assert!(
+            items.len() <= OPERANDS_MAX,
+            "the intrinsic `{}` has the wrong operand count",
+            intrinsic.operation.name()
+        );
+        let mut operands = [Value::NONE; OPERANDS_MAX];
+        for (operand, &item) in operands.iter_mut().zip(items) {
+            *operand = self.expression(item)?;
+        }
+        let values = &operands[..items.len()];
         let opcode = self.opcode(intrinsic.operation);
         let outer = self.builder.site_set(site);
-        if let Some(value) = self.lanes_intrinsic(intrinsic, arguments, &values) {
+        if let Some(value) = self.lanes_intrinsic(intrinsic, arguments, values) {
             self.builder.site_set(outer);
             return Some(value);
         }
-        let value = match (intrinsic.operation, values.as_slice()) {
+        let value = match (intrinsic.operation, values) {
             (_, [operand]) => self.builder.unary(opcode, Type::class(class_of(intrinsic.target)), *operand),
             (operation, [left, right]) if operation.is_compare() => {
                 let truth = self.builder.compare(opcode, *left, *right);
@@ -151,7 +167,8 @@ impl Lowerer<'_, '_> {
     fn slice(&mut self, shape: Shape, symbol: SymbolIndex, count: u64) -> Value {
         let Shape::Aggregate(index) = shape else { panic!("a slice is an aggregate, not {shape:?}") };
         let layout = self.input.aggregates[index as usize];
-        let mut constant = vec![0u8; layout.size as usize];
+        assert_eq!(layout.size, SLICE_BYTES as u64, "a slice is its start and its count");
+        let mut constant = [0u8; SLICE_BYTES];
         let (start_offset, count_offset) = match self.input.aggregate_parts(&layout) {
             [(start, _), (count, _)] => (*start as u32, *count as usize),
             _ => panic!("a slice has a start and a count"),

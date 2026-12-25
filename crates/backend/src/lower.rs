@@ -289,6 +289,7 @@ fn function_lower_with_regions(
     // A parameter of `void` is no parameter of the lowered function, as its argument is none of the call.
     let passed: Vec<Type> = parameters.iter().copied().filter(|parameter| !parameter.is_void()).collect();
     let mut builder = FunctionBuilder::new(symbol, &passed, ir_type(input.result, &layouts));
+    builder.reserve(input.body.expressions.len());
     if input.takes_environment {
         builder.environment_take();
     }
@@ -680,7 +681,12 @@ impl Lowerer<'_, '_> {
     /// The expressions of a list, lowered in order, `None` once one ended the path.
     fn list(&mut self, range: [u32; 2]) -> Option<Vec<Value>> {
         let input = self.input;
-        input.body.list(range).iter().map(|&expression| self.expression(expression)).collect()
+        let expressions = input.body.list(range);
+        let mut values = Vec::with_capacity(expressions.len());
+        for &expression in expressions {
+            values.push(self.expression(expression)?);
+        }
+        Some(values)
     }
 }
 

@@ -141,8 +141,7 @@ impl Lowerer<'_, '_> {
         };
         let part = Type::class(Class::U8);
         let layout = self.builder.layout_add(u64::from(align), align, &[(0, part)]);
-        let bytes = vec![0; align as usize];
-        let constant = self.builder.constant(layout, &bytes, &[]);
+        let constant = self.builder.constant_zero(layout, align);
         self.builder.field(layout, constant, 0)
     }
 
@@ -298,7 +297,7 @@ impl Lowerer<'_, '_> {
         };
         // A shader reaches a struct's bytes by its fields alone, so none of its slots is filled by words.
         if size <= ZERO_CONSTANT_BYTES_MAX || self.arithmetic == Arithmetic::Wrapping {
-            return self.builder.constant(self.ir_type(shape), &vec![0; size as usize], &[]);
+            return self.builder.constant_zero(self.ir_type(shape), size as u32);
         }
         let word = match align {
             1 => Scalar::U8,
@@ -389,8 +388,13 @@ impl Lowerer<'_, '_> {
     /// `meta.storage_bit_set`: clears the bit's slot, then sets it to the value.
     pub(super) fn bit_write(&mut self, arguments: [u32; 2], site: u32) -> Option<Value> {
         let word_type = Type::class(Class::U64);
-        let values = self.list(arguments)?;
-        let &[storage, index, value] = values.as_slice() else { panic!("a bit is written over three arguments") };
+        let input = self.input;
+        let &[storage, index, value] = input.body.list(arguments) else {
+            panic!("a bit is written over three arguments")
+        };
+        let storage = self.expression(storage)?;
+        let index = self.expression(index)?;
+        let value = self.expression(value)?;
         let outer = self.builder.site_set(site);
         let (address, position) = self.bit_place(storage, index);
         let one = self.builder.integer(Class::U64, 1);

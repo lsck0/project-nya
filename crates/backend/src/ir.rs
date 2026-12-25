@@ -1078,6 +1078,12 @@ impl FunctionBuilder {
         builder
     }
 
+    /// Makes room for about `instructions` more, so that they are not moved as they come.
+    pub fn reserve(&mut self, instructions: usize) {
+        self.function.instructions.reserve(instructions);
+        self.function.extra.reserve(2 * instructions);
+    }
+
     /// Makes the function a closure's code, its first parameter the environment's address.
     pub fn environment_take(&mut self) {
         self.function.takes_environment = true;

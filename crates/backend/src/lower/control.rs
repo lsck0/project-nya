@@ -192,6 +192,9 @@ impl Lowerer<'_, '_> {
     /// leaves them, `failed` whether it returns a failure where one of them asks; `false` when one ended the path. They
     /// stay live for the other paths.
     fn cleanups_run(&mut self, around: usize, failed: Option<Value>) -> bool {
+        if self.cleanups.len() <= around {
+            return !self.builder.is_terminated();
+        }
         let live = self.cleanups.clone();
         while self.cleanups.len() > around && !self.builder.is_terminated() {
             let Some(cleanup) = self.cleanups.pop() else { break };

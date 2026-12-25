@@ -419,8 +419,7 @@ impl Lowerer<'_, '_> {
             return self.builder.branch(holds, (then, &[]), (otherwise, &[]));
         }
         let none_matched = Self::enter(none_matched);
-        let cases: Vec<(u128, u32, &[Value])> = cases.iter().map(|&(value, block)| (value, block, &[][..])).collect();
-        self.builder.switch(tested.value, (none_matched, &[]), &cases);
+        self.builder.switch_without_arguments(tested.value, none_matched, cases);
     }
 
     /// Leaves a clause with only the tests that tell values apart: a tuple's pattern becomes those of its parts and a
@@ -428,6 +427,15 @@ impl Lowerer<'_, '_> {
     /// value of a type that has none, R-215: the program builds none, and memory from C has no bytes for it.
     fn clause_flatten(&mut self, subjects: &mut Subjects, clause: &mut Clause) -> bool {
         let input = self.input;
+        let is_flat = |test: &PatternTest| {
+            let pattern = input.body.patterns[test.pattern as usize];
+            let tells_values_apart =
+                matches!(pattern, Pattern::Integer(_) | Pattern::Boolean(_) | Pattern::Variant { .. });
+            tells_values_apart && subjects.get(test.subject).shape != Shape::Never
+        };
+        if clause.tests.iter().all(is_flat) {
+            return true;
+        }
         let mut waiting = std::mem::take(&mut clause.tests);
         waiting.reverse();
         while let Some(test) = waiting.pop() {

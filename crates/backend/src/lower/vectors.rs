@@ -7,11 +7,45 @@ use frontend::lang::{Intrinsic, Lanes, Operation};
 use super::places::is_empty;
 use super::{Lowerer, class_of};
 use crate::ir::opcode::{Opcode, TrapKind};
-use crate::ir::{Class, Type, Value};
+use crate::ir::{Class, Type, VECTOR_LANES, Value};
 
 /// A vector's or a matrix's column's IR type.
 pub(super) fn vector_type(lanes: Lanes) -> Type {
     Type::vector(class_of(lanes.lane), u32::from(lanes.count))
+}
+
+/// The most lanes a vector has.
+const LANES_MAX: usize = VECTOR_LANES[VECTOR_LANES.len() - 1] as usize;
+
+/// One value for each lane of a vector, or for each column of a matrix, held on the stack.
+struct LaneValues {
+    values: [Value; LANES_MAX],
+    count: usize,
+}
+
+impl LaneValues {
+    fn as_slice(&self) -> &[Value] {
+        &self.values[..self.count]
+    }
+}
+
+impl FromIterator<Value> for LaneValues {
+    fn from_iter<Values: IntoIterator<Item = Value>>(values: Values) -> Self {
+        let mut lanes = Self { values: [Value::NONE; LANES_MAX], count: 0 };
+        for value in values {
+            assert!(lanes.count < LANES_MAX, "a vector holds at most {LANES_MAX} lanes");
+            lanes.values[lanes.count] = value;
+            lanes.count += 1;
+        }
+        lanes
+    }
+}
+
+/// An operand of an intrinsic over lanes: a vector, a matrix, or the one count of a shift.
+#[derive(Clone, Copy)]
+struct LanesOperand {
+    shape: Shape,
+    value: Value,
 }
 
 impl Lowerer<'_, '_> {
@@ -72,8 +106,14 @@ impl Lowerer<'_, '_> {
         self.builder.load(vector_type(lanes), slot)
     }
 
+    /// A vector whose every lane is `value`.
+    fn vector_repeat(&mut self, lanes: Lanes, value: Value) -> Value {
+        let every = [value; LANES_MAX];
+        self.vector_make(lanes, &every[..usize::from(lanes.count)])
+    }
+
     /// The lanes `chosen` of the vector at a place, in that order.
-    fn lanes_load(&mut self, lanes: Lanes, vector: Value, chosen: impl Iterator<Item = u32>) -> Vec<Value> {
+    fn lanes_load(&mut self, lanes: Lanes, vector: Value, chosen: impl Iterator<Item = u32>) -> LaneValues {
         chosen
             .map(|lane| {
                 let place = self.lane_place(lanes, vector, lane);
@@ -83,7 +123,7 @@ impl Lowerer<'_, '_> {
     }
 
     /// Every lane of a vector.
-    fn lanes_of(&mut self, lanes: Lanes, vector: Value) -> Vec<Value> {
+    fn lanes_of(&mut self, lanes: Lanes, vector: Value) -> LaneValues {
         let slot = self.builder.local(vector_type(lanes));
         self.builder.store(vector_type(lanes), slot, vector);
         self.lanes_load(lanes, slot, 0..u32::from(lanes.count))
@@ -93,20 +133,20 @@ impl Lowerer<'_, '_> {
     pub(super) fn lanes_make(&mut self, shape: Shape, parts: [u32; 2]) -> Option<Value> {
         let input = self.input;
         let items = input.body.list(parts);
-        let Some((lanes, _)) = self.columns_of(shape) else { panic!("lanes make a vector or a matrix") };
+        let Some((lanes, columns)) = self.columns_of(shape) else { panic!("lanes make a vector or a matrix") };
         let is_columns = items.iter().all(|&item| self.wanted_shape(item) == Shape::Vector(lanes));
         let values = self.list(parts)?;
         if is_columns {
             return Some(self.columns_make(shape, |_, column| values[column as usize]));
         }
-        let mut each = Vec::new();
+        let count = usize::from(lanes.count);
+        let mut each = Vec::with_capacity(columns as usize * count);
         for (&item, value) in items.iter().zip(values) {
             match self.wanted_shape(item) {
-                Shape::Vector(held) => each.extend(self.lanes_of(held, value)),
+                Shape::Vector(held) => each.extend_from_slice(self.lanes_of(held, value).as_slice()),
                 _ => each.push(value),
             }
         }
-        let count = usize::from(lanes.count);
         Some(self.columns_make(shape, |lowerer, column| {
             let first = column as usize * count;
             lowerer.vector_make(lanes, &each[first..first + count])
@@ -159,15 +199,24 @@ impl Lowerer<'_, '_> {
     pub(super) fn swizzle_read(&mut self, shape: Shape, vector: Value, chosen: [u8; 4]) -> Value {
         let Shape::Vector(lanes) = shape else { panic!("a swizzle reads a vector") };
         let values = self.lanes_load(lanes, vector, chosen.into_iter().take(lanes.count.into()).map(u32::from));
-        self.vector_make(lanes, &values)
+        self.vector_make(lanes, values.as_slice())
     }
 
+    // Its lanes stay out of the frame of `block_statements`, which nests as deep as the program's blocks do.
+    #[inline(never)]
     pub(super) fn swizzle_write(&mut self, shape: Shape, vector: Value, chosen: [u8; 4], value: Value) {
         let Shape::Vector(lanes) = shape else { panic!("a swizzle writes a vector") };
-        for (lane, value) in chosen.into_iter().zip(self.lanes_of(lanes, value)) {
+        let values = self.lanes_of(lanes, value);
+        for (lane, &value) in chosen.into_iter().zip(values.as_slice()) {
             let place = self.lane_place(lanes, vector, u32::from(lane));
             self.builder.store(Type::class(class_of(lanes.lane)), place, value);
         }
+    }
+
+    /// An operand of an intrinsic over lanes: a scalar stands for each lane.
+    fn lanes_operand(&mut self, lanes: Lanes, shape: Shape, value: Value) -> LanesOperand {
+        let Shape::Scalar(_) = shape else { return LanesOperand { shape, value } };
+        LanesOperand { shape: Shape::Vector(lanes), value: self.vector_repeat(lanes, value) }
     }
 
     /// An intrinsic over vectors or matrices, a scalar operand standing for each lane; `None` where no operand has
@@ -179,34 +228,29 @@ impl Lowerer<'_, '_> {
         values: &[Value],
     ) -> Option<Value> {
         let input = self.input;
-        let shapes: Vec<Shape> = input.body.list(arguments).iter().map(|&item| self.wanted_shape(item)).collect();
-        let whole = shapes.iter().copied().find(|&shape| self.columns_of(shape).is_some())?;
+        let items = input.body.list(arguments);
+        let whole =
+            items.iter().map(|&item| self.wanted_shape(item)).find(|&shape| self.columns_of(shape).is_some())?;
         let (lanes, count) = self.columns_of(whole)?;
-        let operands: Vec<(Shape, Value)> = shapes
-            .iter()
-            .zip(values)
-            .enumerate()
-            .map(|(index, (&shape, &value))| match shape {
-                // One count shifts every lane, and has a type of its own, R-116.
-                Shape::Scalar(_) if index == 1 && intrinsic.operation.is_shift() => (shape, value),
-                Shape::Scalar(_) => {
-                    let every = vec![value; usize::from(lanes.count)];
-                    (Shape::Vector(lanes), self.vector_make(lanes, &every))
-                }
-                _ => (shape, value),
-            })
-            .collect();
+        assert!(items.len() <= 2, "an operator takes one or two vectors");
+        let left = self.lanes_operand(lanes, self.wanted_shape(items[0]), values[0]);
+        // One count shifts every lane, and has a type of its own, R-116.
+        let right = items.get(1).map(|&item| match self.wanted_shape(item) {
+            count @ Shape::Scalar(_) if intrinsic.operation.is_shift() => {
+                LanesOperand { shape: count, value: values[1] }
+            }
+            shape => self.lanes_operand(lanes, shape, values[1]),
+        });
         let opcode = self.opcode(intrinsic.operation);
         let vector = vector_type(lanes);
         let apply = |lowerer: &mut Self, column: u32| {
-            let each: Vec<Value> =
-                operands.iter().map(|&(shape, value)| lowerer.column(shape, value, column)).collect();
-            match each[..] {
-                [operand] => lowerer.builder.unary(opcode, vector, operand),
-                [left, right] if intrinsic.operation.is_compare() => lowerer.builder.compare(opcode, left, right),
-                [left, right] => lowerer.builder.binary(opcode, vector, left, right),
-                _ => panic!("an operator takes one or two vectors"),
+            let left = lowerer.column(left.shape, left.value, column);
+            let Some(right) = right else { return lowerer.builder.unary(opcode, vector, left) };
+            let right = lowerer.column(right.shape, right.value, column);
+            if intrinsic.operation.is_compare() {
+                return lowerer.builder.compare(opcode, left, right);
             }
+            lowerer.builder.binary(opcode, vector, left, right)
         };
         if !intrinsic.operation.is_compare() {
             return Some(self.columns_make(whole, apply));
@@ -237,30 +281,31 @@ impl Lowerer<'_, '_> {
         let Some((lanes, _)) = self.columns_of(shape) else { panic!("a product is a vector or a matrix") };
         let value = if let [Shape::Vector(_), _] = shapes {
             // A row times a matrix: its product with each column, summed.
-            let sums: Vec<Value> = (0..u32::from(lanes.count))
+            let sums: LaneValues = (0..u32::from(lanes.count))
                 .map(|column| {
                     let column = self.column(shapes[1], right, column);
                     let products = self.builder.binary(Opcode::FloatMultiply, vector_type(lanes), left, column);
                     let each = self.lanes_of(lanes, products);
-                    self.sum(Type::class(class_of(lanes.lane)), &each)
+                    self.sum(Type::class(class_of(lanes.lane)), each.as_slice())
                 })
                 .collect();
-            self.vector_make(lanes, &sums)
+            self.vector_make(lanes, sums.as_slice())
         } else {
-            let columns: Vec<Value> =
+            let columns: LaneValues =
                 (0..u32::from(lanes.count)).map(|column| self.column(shapes[0], left, column)).collect();
             self.columns_make(shape, |lowerer, column| {
                 let factors = lowerer.column(shapes[1], right, column);
                 let factors = lowerer.lanes_of(lanes, factors);
-                let products: Vec<Value> = columns
+                let products: LaneValues = columns
+                    .as_slice()
                     .iter()
-                    .zip(factors)
-                    .map(|(&column, factor)| {
-                        let every = lowerer.vector_make(lanes, &vec![factor; usize::from(lanes.count)]);
+                    .zip(factors.as_slice())
+                    .map(|(&column, &factor)| {
+                        let every = lowerer.vector_repeat(lanes, factor);
                         lowerer.builder.binary(Opcode::FloatMultiply, vector_type(lanes), column, every)
                     })
                     .collect();
-                lowerer.sum(vector_type(lanes), &products)
+                lowerer.sum(vector_type(lanes), products.as_slice())
             })
         };
         self.builder.site_set(outer);
