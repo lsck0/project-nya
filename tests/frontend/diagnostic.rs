@@ -272,8 +272,8 @@ fn r140_a_secondary_span_in_another_file_is_labelled_in_every_form() {
 #[test]
 fn a_second_language_item_names_the_first_in_its_own_file() {
     let platform = platform_with_std(Seed(0));
-    let core_path = Path::new(super::check::STD_PATH).join("core.nl");
-    let core = platform.files.read(&core_path).expect("the prelude reads");
+    let core_path = Path::new(super::check::CORE_PATH);
+    let core = platform.files.read(core_path).expect("the prelude reads");
     let extra_path = Path::new(super::check::STD_PATH).join("extra.nl");
     let extra = b"scope extra;\n\n@lang(.void)\npub const nothing := struct {};\n";
     platform.files.write(&extra_path, extra).expect("the simulated file system writes");

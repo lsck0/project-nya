@@ -169,7 +169,7 @@ const main := fn() {
     }
 }
 
-/// The reserved words of R-122: the core's, then `std/core`'s, all but `limit`, which has a test of its own,
+/// The reserved words of R-122: the core's, then `language/core`'s, all but `limit`, which has a test of its own,
 /// `r122_limit_is_no_name_anywhere`.
 const RESERVED_WORDS: &[&str] = &[
     "scope", "const", "let", "mut", "pub", "fn", "struct", "union", "distinct", "switch", "case", "loop", "break",
@@ -728,7 +728,7 @@ while remaining > 0 limit iterations QUEUE_COUNT_MAX {
     remaining -= 1;
 }
 "#,
-    r#"// Trimmed from `std/core`.
+    r#"// Trimmed from `language/core`.
 pub const Array := struct(T: type, count: u64) {
     items: meta.storage(T, count);
 };
@@ -792,7 +792,7 @@ for:outer _ in 0..4 {
     }
 }
 "#,
-    r#"// Trimmed from `std/core`: the walk is what the walked value's `walk` returns, and the loop's label is fresh.
+    r#"// Trimmed from `language/core`: the walk is what the walked value's `walk` returns, and the loop's label is fresh.
 pub const (for _ in _ {_}) := fn($binding: meta.Pattern, walked: $T, $body: meta.LoopBody) -> meta.Code {
     return quote {
         let mut walk := $walked.walk();
@@ -848,7 +848,7 @@ const Board.(_[_] = _) := fn(board: *mut Board, cell: Cell, tile: Tile) {
 
 board[.{ row = 1, column = 2 }] = .wall;
 "#,
-    r#"// Trimmed from `std/core`. `{_}` is a block operand; `meta.Code` is lazy, spliced where the template places it.
+    r#"// Trimmed from `language/core`. `{_}` is a block operand; `meta.Code` is lazy, spliced where the template places it.
 // `else _` takes a block or another `if`, so `else if` chains and `else 2` fails the build.
 pub const (if _ {_} else _) := fn(condition: b8, $then: meta.Code, $otherwise: meta.Code) -> meta.Code
 requires (otherwise.kind == .block or otherwise.word == "if")
@@ -862,7 +862,7 @@ pub const (_ and _) := fn(left: b8, $right: meta.Code) -> meta.Code {
     return quote { switch $left { case true { $right } case false { false } } };
 };
 "#,
-    r#"// Trimmed from `std/core`.
+    r#"// Trimmed from `language/core`.
 pub const PRECEDENCE := meta.precedence_groups(.{
     .multiply = .{ higher_than = .{ .add } },
     .add = .{ higher_than = .{ .shift } },

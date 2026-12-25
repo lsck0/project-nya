@@ -1,4 +1,4 @@
-//! `crates/frontend/src/precedence.rs`: the fold of flat operator chains by `std/core`'s precedence groups, R-269:
+//! `crates/frontend/src/precedence.rs`: the fold of flat operator chains by `language/core`'s precedence groups, R-269:
 //! programs built and run, and the errors `nya check` reports where two adjacent operators' groups have no path between
 //! them, `and` and `or` among them, R-101; groups read from imported files, R-269's import rules, and families of one
 //! symbol skeleton, R-270, each through `nya check` over the simulated platform.
@@ -109,7 +109,7 @@ const main := fn() {
     );
 }
 
-/// A library placing its group between `bit_and` and `add`, which `std/core` leaves unrelated, R-269.
+/// A library placing its group between `bit_and` and `add`, which `language/core` leaves unrelated, R-269.
 const GLUING: &str = r#"scope gluing;
 
 const meta := scope "std/meta";

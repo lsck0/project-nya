@@ -3,6 +3,7 @@
 
 use std::path::Path;
 
+use fuzz::checkout::library_path;
 use harness::sim::{Platform, ProcessCommand, ProcessOutput, files_remove};
 
 const NYA_BIN: &str = "NYA_BIN";
@@ -90,7 +91,7 @@ const INTEGER_SCALARS: &[(&str, bool, u32)] = &[
     ("s64", true, 64),
 ];
 
-/// R-031's widening between integers, the pairs `std/core`'s `T.(_)` covers, R-044: to a wider type of the same
+/// R-031's widening between integers, the pairs `language/core`'s `T.(_)` covers, R-044: to a wider type of the same
 /// signedness, or from unsigned to a strictly wider signed type, never from signed to unsigned.
 fn integer_widens(from: (bool, u32), to: (bool, u32)) -> bool {
     let ((from_signed, from_bits), (to_signed, to_bits)) = (from, to);
@@ -856,10 +857,10 @@ fn assert_later_phase(name: &str, phase: &str, added: &str, source: &str) {
     let platform = Platform::real();
     let directory = Path::new(PROGRAM_DIRECTORY).join(format!("later_phase_{name}"));
     for file in ["core.nl", "io.nl", "meta.nl"] {
-        let text = platform.files.read(&Path::new("lib/std").join(file)).expect("std/ reads");
+        let text = platform.files.read(&Path::new("lib").join(library_path(file))).expect("std/ reads");
         let added = if file == "io.nl" { added } else { "" };
         let text = [text.as_slice(), b"\n", added.as_bytes()].concat();
-        platform.files.write(&directory.join("lib/std").join(file), &text).expect("std/ writes");
+        platform.files.write(&directory.join("lib").join(library_path(file)), &text).expect("std/ writes");
     }
     let path = directory.join("main.nl");
     platform.files.write(&path, source.as_bytes()).expect("the program writes");

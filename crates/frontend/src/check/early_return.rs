@@ -10,7 +10,7 @@
 //!
 //! `success_return_at_end` stands apart: the function's own block calls it.
 //!
-//! The checker knows only `Branch`: what `!` and `?` do with a failure is `std/core`'s.
+//! The checker knows only `Branch`: what `!` and `?` do with a failure is `language/core`'s.
 
 use super::calls::Receiver;
 use super::generics::{Members, members_of};

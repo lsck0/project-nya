@@ -118,7 +118,7 @@ pub const ALONE_LIMIT: &str = "2h";
 const ALONE_LIMITS: [&str; 3] = ["--kill-after", "10s", ALONE_LIMIT];
 /// How long `cargo xtask ci fast` runs a test marked `slow_while_open` before it stops it and counts it open.
 const OPEN_LIMIT: Duration = Duration::from_secs(60);
-const MARKER_ROOTS: &[&str] = &["crates", "tests", "xtask", "lib/std"];
+const MARKER_ROOTS: &[&str] = &["crates", "tests", "xtask", "lib/std", "lib/language"];
 /// The headers of the libraries `nya bind` is tested on, each beside its `SOURCE`: kept as their authors wrote them, so
 /// the markers in them are not the project's.
 const THIRD_PARTY_GLOB: &str = "!tests/bind/*/**";

@@ -14,6 +14,7 @@ use frontend::interpret::{
     failure_diagnostic,
 };
 use frontend::lang::{Intrinsic, Operation, Scalar, TrapKind};
+use fuzz::checkout::library_path;
 use fuzz::generate_body::{Rows, TYPES, Written, database_of, database_with, declared, named};
 use harness::crash::NotSupported;
 use harness::jobs::{ThreadExecutor, map};
@@ -506,7 +507,7 @@ const SOURCE: &str = "scope main;\n\nconst Pair := struct { first: u8; second: u
 
 /// The source beside the checkout's prelude.
 fn source_database() -> Database {
-    let prelude = RealFileSystem::new().read(Path::new("lib/std/core.nl")).expect("the prelude reads");
+    let prelude = RealFileSystem::new().read(Path::new("lib/language/core.nl")).expect("the prelude reads");
     database_with(SOURCE, &[("core.nl", &prelude)])
 }
 
@@ -658,7 +659,7 @@ const overwritten := fn(n: u32) -> u32 {
 /// An arm whose guard fails falls to the arms after it, which still match the scrutinee as it was, R-276.
 #[test]
 fn a_guard_that_fails_falls_to_the_arms_after_it() {
-    let prelude = RealFileSystem::new().read(Path::new("lib/std/core.nl")).expect("the prelude reads");
+    let prelude = RealFileSystem::new().read(Path::new("lib/language/core.nl")).expect("the prelude reads");
     let database = database_with(GUARDED, &[("core.nl", &prelude)]);
     let main = database.files()[0];
     assert_eq!(*database.file_diagnostics(main), [], "the program parses");
@@ -1091,7 +1092,8 @@ const outside := fn(n: u32) -> u32 {
 #[test]
 fn functions_over_std_evaluate() {
     let files = ["core.nl", "meta.nl"].map(|name| {
-        let text = RealFileSystem::new().read(&Path::new("lib/std").join(name)).expect("the file of `std` reads");
+        let text =
+            RealFileSystem::new().read(&Path::new("lib").join(library_path(name))).expect("the file of `std` reads");
         (name, text)
     });
     let files: Vec<(&str, &[u8])> = files.iter().map(|(name, text)| (*name, text.as_slice())).collect();

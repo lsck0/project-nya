@@ -38,8 +38,8 @@ fn a_chain_that_does_not_fold_is_one_error_of_the_program() {
     }
 }
 
-/// An operator `std/core` declares in a later phase reports that phase in every chain, after the errors of its operands:
-/// `|>`, R-218, whose step is a call without its first argument, which is no error of it.
+/// An operator `language/core` declares in a later phase reports that phase in every chain, after the errors of its
+/// operands: `|>`, R-218, whose step is a call without its first argument, which is no error of it.
 #[test]
 fn an_operator_of_a_later_phase_reports_it_in_every_chain() {
     let platform = platform_with_std(Seed(0));

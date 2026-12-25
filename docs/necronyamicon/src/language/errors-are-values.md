@@ -14,7 +14,7 @@ of these comes back as a value that `main` turns into a line of text.
 
 1. Return `?T` where something may be absent, and unpack it with `let` and `else`.
 2. List the failures of a function in a union, and return them through `Result`.
-3. Pass a failure on with `!`, and read in `std/core` what `!` does.
+3. Pass a failure on with `!`, and read in `language/core` what `!` does.
 4. Clean up with `defer`, on every exit or only on the failing one.
 5. Tell a failure from a bug. A bug traps, prints its place and ends the program.
 

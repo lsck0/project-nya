@@ -290,7 +290,7 @@ impl BodyChecker<'_> {
     /// `Slice` over a pointer to bytes, or `None` and an error at `node` where the prelude marks none.
     pub(super) fn byte_slice(&mut self, byte_pointer: Type, node: NodeIndex) -> Option<Type> {
         let Some(slice) = queries::language_item(self.db, "slice") else {
-            let message = "a view of bytes is a `Slice`, and `std/core.nl` marks no `@lang(.slice)`".to_owned();
+            let message = "a view of bytes is a `Slice`, and `language/core.nl` marks no `@lang(.slice)`".to_owned();
             self.error(Code::LanguageItemInvalid, message, self.view.span(node), "a view");
             return None;
         };

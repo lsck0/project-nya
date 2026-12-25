@@ -2146,25 +2146,19 @@ fn the_library_is_the_variable_then_beside_the_executable_then_the_checkout() {
     assert_eq!(library_directory(&platform, checkout), checkout);
     platform.files.write(Path::new("/nya/lib/other.so"), b"").expect("the simulated file system writes");
     assert_eq!(library_directory(&platform, checkout), checkout, "a system's `lib/` holds no `std/`");
-    platform
-        .files
-        .write(Path::new("/nya/lib/std/core.nl"), b"scope core;\n")
-        .expect("the simulated file system writes");
+    platform.files.write(Path::new("/nya/lib/std/io.nl"), b"scope io;\n").expect("the simulated file system writes");
     assert_eq!(library_directory(&platform, checkout), Path::new("/nya/lib"));
     let platform = simulated(vec![(LIBRARY_VARIABLE.to_owned(), "/tests/lib".to_owned())]);
-    platform
-        .files
-        .write(Path::new("/nya/lib/std/core.nl"), b"scope core;\n")
-        .expect("the simulated file system writes");
+    platform.files.write(Path::new("/nya/lib/std/io.nl"), b"scope io;\n").expect("the simulated file system writes");
     assert_eq!(library_directory(&platform, checkout), Path::new("/tests/lib"));
     let relative = simulated(vec![(LIBRARY_VARIABLE.to_owned(), "tests/lib".to_owned())]);
     let current = relative.environment.current_directory().expect("the simulated current directory");
     let library = library_directory(&relative, checkout);
     let place =
-        Projects::new(relative.files.as_ref(), &library).file_place(Path::new("tests/lib/std/core.nl"), &current);
+        Projects::new(relative.files.as_ref(), &library).file_place(Path::new("tests/lib/language/core.nl"), &current);
     let FilePlace { directory: project, file: root, .. } = place;
     assert_eq!(
-        library.join("std"),
+        library.join("language"),
         project,
         "a relative NYA_LIB joins onto the current directory, as a project root does"
     );
@@ -2200,7 +2194,11 @@ fn a_file_outside_any_project_resolves_from_its_own_directory() {
 #[test]
 fn a_std_file_reached_through_dots_loads_once() {
     let checkout = Path::new("/checkout/crates/../lib");
-    let cases = [("../lib3", "../lib3/std/core.nl"), ("..", "../std/core.nl"), ("", "../checkout/./lib/std/core.nl")];
+    let cases = [
+        ("../lib3", "../lib3/language/core.nl"),
+        ("..", "../language/core.nl"),
+        ("", "../checkout/./lib/language/core.nl"),
+    ];
     for (variable, named) in cases {
         let variables = vec![(LIBRARY_VARIABLE.to_owned(), variable.to_owned())];
         let environment = Arc::new(SimulatedEnvironment::new(Vec::new(), variables, 1));
@@ -2210,7 +2208,7 @@ fn a_std_file_reached_through_dots_loads_once() {
         let place = Projects::new(platform.files.as_ref(), &library).file_place(Path::new(named), &current);
         let FilePlace { directory: project, file: root, .. } = place;
         platform.files.write(&root, b"scope core;\n").expect("the simulated file system writes");
-        assert_eq!(library.join("std"), project, "NYA_LIB={variable:?} and {named} name one directory");
+        assert_eq!(library.join("language"), project, "NYA_LIB={variable:?} and {named} name one directory");
         let loaded = load(
             &platform,
             &SimulatedExecutor::new(Seed(12)),
@@ -2575,8 +2573,8 @@ impl FileSystem for Vanishing {
 
 #[test]
 fn a_prelude_that_vanished_is_missed_where_it_is_imported() {
-    const CORE: &str = "/toolchain/std/core.nl";
-    let main = "scope main;\nconst core := scope \"std/core\";\nconst LIMIT := 2;\n";
+    const CORE: &str = "/toolchain/language/core.nl";
+    let main = "scope main;\nconst core := scope \"language/core\";\nconst LIMIT := 2;\n";
     let load_after = |times: usize| {
         let simulated = platform(&[("/project/main.nl", main), (CORE, "scope core;\n")]);
         let path = PathBuf::from(CORE);
@@ -2595,7 +2593,7 @@ fn a_prelude_that_vanished_is_missed_where_it_is_imported() {
 
 #[test]
 fn a_prelude_that_vanished_as_the_root_is_a_failed_read() {
-    const CORE: &str = "/toolchain/std/core.nl";
+    const CORE: &str = "/toolchain/language/core.nl";
     let simulated = platform(&[(CORE, "scope core;\n")]);
     let path = PathBuf::from(CORE);
     let files = Vanishing { files: simulated.files.clone(), path, vanished: AtomicUsize::new(0), times: 1 };
@@ -2750,7 +2748,7 @@ fn a_library_that_does_not_list_is_an_error_at_each_import_but_stds() {
     let main = "scope main;\nconst io := scope \"std/io\";\nconst window := scope \"engine/window\";\n";
     let sources = [
         ("/project/main.nl", main),
-        ("/toolchain/std/core.nl", "scope core;\n"),
+        ("/toolchain/language/core.nl", "scope core;\n"),
         ("/toolchain/std/io.nl", "scope io;\n"),
         ("/toolchain/engine/window.nl", "scope window;\n"),
     ];
@@ -2765,7 +2763,7 @@ fn a_library_that_does_not_list_is_an_error_at_each_import_but_stds() {
         )
     };
     let (library, loaded) = listed(None, "/toolchain");
-    assert_eq!(library, Library::of_scopes("/toolchain", &["engine", "std"]));
+    assert_eq!(library, Library::of_scopes("/toolchain", &["engine", "language", "std"]));
     assert!(loaded.imports_refused.is_empty(), "{:?}", loaded.imports_refused);
     for unread in ["/toolchain", "/toolchain/engine"] {
         let (_, loaded) = listed(Some(unread), "/toolchain");

@@ -448,10 +448,10 @@ fn codegen_dump_places_each_trap_site_in_its_file() {
     const JOINED: &str = "\n@precedence(.add)\npub const String.(_ + _) := fn(left: String, right: String) -> String {\n    \
                           let count := left.count + right.count;\n    return left;\n};\n";
     let (platform, console) = platform_with_std_console();
-    let core_path = format!("{STD_PATH}/core.nl");
-    let mut core = platform.files.read(Path::new(&core_path)).expect("the copied core reads");
+    let core_path = "/toolchain/language/core.nl";
+    let mut core = platform.files.read(Path::new(core_path)).expect("the copied core reads");
     core.extend_from_slice(JOINED.as_bytes());
-    platform.files.write(Path::new(&core_path), &core).expect("the simulated file system writes");
+    platform.files.write(Path::new(core_path), &core).expect("the simulated file system writes");
     let source = "scope main;\n\nconst first := fn(value: u8) -> u8 {\n    return value + 1;\n};\n\n\
                   // A comment before it is part of no declaration.\nconst second := fn(value: u8) -> u8 {\n    \
                   let twice := value * 2;\n    return twice - value;\n};\n\n\
@@ -475,7 +475,7 @@ fn codegen_dump_places_each_trap_site_in_its_file() {
         (opcode.to_owned(), path.to_owned(), before.matches('\n').count() as u64 + 1, column as u64)
     };
     let expected = BTreeSet::from([
-        place("add", &core_path, &core, "left.count +"),
+        place("add", core_path, &core, "left.count +"),
         place("add", SOURCE_PATH, source.as_bytes(), "return value +"),
         place("multiply", SOURCE_PATH, source.as_bytes(), "value *"),
         place("subtract", SOURCE_PATH, source.as_bytes(), "twice -"),
@@ -1949,7 +1949,7 @@ fn line_run(seed: Seed) -> (Vec<String>, u8, Arc<SimulatedConsole>, Option<i32>)
         environment: with_std.environment.clone(),
         ..Platform::simulated(seed, Faults::STANDARD)
     };
-    directory_copy(with_std.files.as_ref(), Path::new(STD_PATH), faulted.files.as_ref(), Path::new(STD_PATH))
+    directory_copy(with_std.files.as_ref(), Path::new(LIBRARY_PATH), faulted.files.as_ref(), Path::new(LIBRARY_PATH))
         .expect("std/ copies onto the simulated file system");
     faulted.files.write(Path::new(SOURCE_PATH), source).expect("the simulated file system writes");
     let platform = platform_scripted(faulted, linker, program);
@@ -3589,7 +3589,9 @@ impl Scratch {
         let scratch = Self { path: Path::new(env!("CARGO_TARGET_TMPDIR")).join(name) };
         assert!(scratch.remove(), "{} is removed", scratch.path.display());
         let files = RealFileSystem::new();
-        checkout_copy("lib/std", &files, &scratch.path.join("lib/std"));
+        for directory in ["lib/std", "lib/language"] {
+            checkout_copy(directory, &files, &scratch.path.join(directory));
+        }
         checkout_copy("examples", &files, &scratch.path.join("examples"));
         scratch
     }

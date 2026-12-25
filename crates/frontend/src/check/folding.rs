@@ -138,7 +138,7 @@ impl UntypedFolder<'_> {
         let value = match left {
             Some(left) if is_typed => self.typed_operator_fold(symbol, &left, &right, operator)?,
             Some(left) => binary_operator_fold(symbol, &left.value, &right.value, operator)?,
-            // The type's own overload, which `std/core` may not declare.
+            // The type's own overload, which `language/core` may not declare.
             None if is_typed => return Err(NotFolded::HasType),
             None => prefix_operator_fold(symbol, &right.value, operator)?,
         };

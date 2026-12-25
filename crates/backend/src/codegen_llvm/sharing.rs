@@ -21,8 +21,8 @@ use super::{CodegenError, CodegenOptions, ModulePart, OrderedModule, STD_COPIED_
 use crate::ir::opcode::Opcode;
 use crate::ir::{IrFunction, Module, SymbolIndex, SymbolKind, Symbols, YIELD_SYMBOL};
 
-/// What the symbols of `std`'s functions begin with, R-025.
-const STD_PREFIX: &[u8] = b"std.";
+/// What the symbols of the functions of `std` and of the prelude begin with, R-025.
+const STD_PREFIXES: [&[u8]; 2] = [b"std.", b"language."];
 
 /// A function another LLVM module takes a copy of, with the module that defines it.
 pub(super) struct CopiedFunction {
@@ -80,14 +80,18 @@ pub(super) fn parts_share(
 
 // --------------------------------------------------------------------------------------------- what may be copied
 
-/// Whether the modules that name the module's function copy it, R-069: a small one of `std`, or of any scope in a build
-/// that has a `copied_instructions_max`, but never the one `yield` calls, which LLVM sees no body of.
+fn is_of_std(name: &[u8]) -> bool {
+    STD_PREFIXES.iter().any(|prefix| name.starts_with(prefix))
+}
+
+/// Whether the modules that name the module's function copy it, R-069: a small one of `std` or the prelude, or of any
+/// scope in a build that has a `copied_instructions_max`, but never the one `yield` calls, which LLVM sees no body of.
 fn is_copied(ordered: &OrderedModule, function: u32, copied_instructions_max: Option<u32>) -> bool {
     let name = ordered.module.function_name(function);
     if name == YIELD_SYMBOL.as_bytes() {
         return false;
     }
-    let max = if name.starts_with(STD_PREFIX) { Some(STD_COPIED_INSTRUCTIONS_MAX) } else { copied_instructions_max };
+    let max = if is_of_std(name) { Some(STD_COPIED_INSTRUCTIONS_MAX) } else { copied_instructions_max };
     let Some(max) = max else { return false };
     ordered.module.functions.get(function as usize).is_some_and(|function| is_small(function, max))
 }
@@ -208,8 +212,8 @@ fn symbols_resolve(
         let mut places = Vec::with_capacity(symbols.entries.len());
         for symbol in &symbols.entries {
             let name = symbols.symbol_bytes(*symbol);
-            // Without a maximum the names known are those of `std` alone.
-            let may_be_known = copied_instructions_max.is_some() || name.starts_with(STD_PREFIX);
+            // Without a maximum the names known are those of `std` and the prelude alone.
+            let may_be_known = copied_instructions_max.is_some() || is_of_std(name);
             let is_sought = symbol.kind == SymbolKind::Function && may_be_known;
             places.push(if is_sought { names.find(name) } else { None });
         }
@@ -406,7 +410,9 @@ mod tests {
         let additions = STD_COPIED_INSTRUCTIONS_MAX as usize - 2;
         let copied =
             |name: &str, additions: usize, max: Option<u32>| is_copied(&module_with(&[name], additions), 0, max);
-        assert!(copied("std.core.f", additions, None) && !copied("std.core.f", additions + 1, None));
+        for name in ["std.io.f", "language.core.f"] {
+            assert!(copied(name, additions, None) && !copied(name, additions + 1, None));
+        }
         assert!(!copied("main.f", 0, None) && copied("main.f", 30, Some(32)) && !copied("main.f", 31, Some(32)));
     }
 

@@ -1301,7 +1301,7 @@ pub const Any.empty := fn() -> Any {
 pub const Any.commutative := Any.combine;
 
 // The algebra of types, R-377.
-// The scope of a shape may attach for it to the types of `std/core`, R-222.
+// The scope of a shape may attach for it to the types of `language/core`, R-222.
 
 pub const Option.combine := fn(left: Option($T), right: Option(T)) -> Option(T)
 requires T: Semigroup

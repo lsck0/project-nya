@@ -6344,7 +6344,7 @@ diagnostics:
 
 ### Prelude names need no import
 
-`String`, `Order` and its values come from `std/core` without a line.
+`String`, `Order` and its values come from `language/core` without a line.
 
 <!-- case: s02_prelude_without_import | requires: R-258 | phase: P2 | kind: run -->
 ```nya path=main.nl
@@ -6487,7 +6487,7 @@ diagnostics:
 
 ### Std module used without an import
 
-Only `std/core` is in every file; `std/math` must be imported.
+Only `language/core` is in every file; `std/math` must be imported.
 
 <!-- case: s02_std_module_needs_import | requires: R-258 | phase: P2 | kind: error -->
 ```nya path=main.nl
@@ -15473,7 +15473,7 @@ diagnostics:
 
 ### if let, while let and let else
 
-The `std/core` forms over `switch` test, loop and leave early on a pattern.
+The `language/core` forms over `switch` test, loop and leave early on a pattern.
 
 <!-- case: s04_r212_if_let_while_let_let_else | requires: R-212, R-034, R-120, R-275, R-276, R-283, R-121 | phase: P7 | kind: run -->
 ```nya path=main.nl
@@ -17440,7 +17440,7 @@ diagnostics:
 
 ### nya check lists an if let that or writes
 
-`std/core`'s check reports an `if let` over an option that `x.or(d)` writes as a warning at the `if`.
+`language/core`'s check reports an `if let` over an option that `x.or(d)` writes as a warning at the `if`.
 
 <!-- case: s05_option_if_let_to_or_warns | requires: R-034, R-246, R-141 | phase: P6 | kind: check -->
 ```nya path=main.nl
@@ -19406,7 +19406,7 @@ stderr:
 
 ### and and or evaluate their right operand lazily
 
-`and` and `or` are `std/core` templates whose right operand runs only when needed.
+`and` and `or` are `language/core` templates whose right operand runs only when needed.
 
 <!-- case: s05_core_and_or_lazy_right | requires: R-267, R-275, R-101 | phase: P1b | kind: run -->
 ```nya path=main.nl
@@ -19566,7 +19566,7 @@ stderr:
 
 ### A failed assert traps
 
-`assert` is `std/core` code over `meta.check`; a false operand traps with status 101.
+`assert` is `language/core` code over `meta.check`; a false operand traps with status 101.
 
 <!-- case: s05_core_assert_traps | requires: R-267, R-255, R-258, R-121 | phase: P6 | kind: run -->
 ```nya path=main.nl
@@ -19587,7 +19587,7 @@ stderr:
 
 ### A reached todo traps
 
-`todo` is a `std/core` macro over `meta.hole`; the program checks, runs, and traps when it reaches the hole.
+`todo` is a `language/core` macro over `meta.hole`; the program checks, runs, and traps when it reaches the hole.
 
 <!-- case: s05_core_todo_traps | requires: R-267, R-216 | phase: P7 | kind: run -->
 ```nya path=main.nl
@@ -19612,7 +19612,7 @@ stderr:
 
 ### Prelude types need no import
 
-`Option`, `Result`, `Branch`, `Order` and `String` are `std/core`'s and need no line.
+`Option`, `Result`, `Branch`, `Order` and `String` are `language/core`'s and need no line.
 
 <!-- case: s05_prelude_types_without_import | requires: R-400, R-258 | phase: P7 | kind: run -->
 ```nya path=main.nl
@@ -19670,7 +19670,7 @@ stderr:
 
 ### Binding a prelude name at file scope is an error
 
-A file-scope binding of a prelude name is the shadowing error, since `std/core` is the prelude.
+A file-scope binding of a prelude name is the shadowing error, since `language/core` is the prelude.
 
 <!-- case: s05_prelude_name_shadow_error | requires: R-400, R-258 | phase: P7 | kind: error -->
 ```nya path=main.nl
@@ -24603,7 +24603,7 @@ diagnostics:
 
 ### Scalar T.(x) widens
 
-`std/core` attaches `u64.(_)` over the types that widen into it, so `u64.(count)` widens a `u32`.
+`language/core` attaches `u64.(_)` over the types that widen into it, so `u64.(count)` widens a `u32`.
 
 <!-- case: s06_conversion_scalar_widening | requires: R-044, R-031 | phase: P2 | kind: run -->
 ```nya path=main.nl
@@ -25193,7 +25193,7 @@ diagnostics:
 
 ### Option.map needs no import of std/types
 
-`std/core` attaches `Option.map` itself, so `.map` works with only `std/io` imported.
+`language/core` attaches `Option.map` itself, so `.map` works with only `std/io` imported.
 
 <!-- case: s06_option_map_needs_no_std_types | requires: R-373, R-209 | phase: P6 | kind: run -->
 ```nya path=main.nl
@@ -32635,7 +32635,7 @@ diagnostics:
 
 ### A prelude reserved word as a name
 
-`if` is `std/core`'s reserved word, so it cannot name a local.
+`if` is `language/core`'s reserved word, so it cannot name a local.
 
 <!-- case: s10_reserved_prelude_word_if_error | requires: R-122 | phase: P1a | kind: error -->
 ```nya path=main.nl
@@ -32658,7 +32658,7 @@ diagnostics:
 
 ### with and true as names
 
-`with` and `true` are `std/core`'s reserved words, and each binding is its own error.
+`with` and `true` are `language/core`'s reserved words, and each binding is its own error.
 
 <!-- case: s10_reserved_prelude_words_with_true_error | requires: R-122 | phase: P1a | kind: error -->
 ```nya path=main.nl
@@ -48589,7 +48589,7 @@ diagnostics:
 
 ### Integer type constants
 
-`std/core` attaches `zero`, `one`, `minimum`, `maximum` and `bits` to every integer type, read through the type.
+`language/core` attaches `zero`, `one`, `minimum`, `maximum` and `bits` to every integer type, read through the type.
 
 <!-- case: s14_integer_type_constants | requires: R-185 | phase: P2 | kind: run -->
 ```nya path=main.nl
@@ -48649,7 +48649,7 @@ diagnostics:
 
 ### Float type constants
 
-`std/core` attaches `zero`, `one`, `epsilon`, `infinity`, `nan` and `maximum` to every float type.
+`language/core` attaches `zero`, `one`, `epsilon`, `infinity`, `nan` and `maximum` to every float type.
 
 <!-- case: s14_float_type_constants | requires: R-185, R-043 | phase: P3 | kind: run -->
 ```nya path=main.nl
@@ -49428,7 +49428,7 @@ diagnostics:
 
 ### Attaching a name the type already has
 
-`std/core` attaches `maximum` to `s32`, so another scope attaching `maximum` is an error at the attachment.
+`language/core` attaches `maximum` to `s32`, so another scope attaching `maximum` is an error at the attachment.
 
 <!-- case: s14_foreign_attachment_of_existing_name_error | requires: R-222, R-185 | phase: P2 | kind: error -->
 ```nya path=main.nl
@@ -53511,9 +53511,9 @@ diagnostics:
 - error main.nl:7:1
 ```
 
-### A single-character symbol outside std/core's list
+### A single-character symbol outside language/core's list
 
-`:` alone is no `std/core` symbol, and no scope declares another single-character symbol.
+`:` alone is no `language/core` symbol, and no scope declares another single-character symbol.
 
 <!-- case: s15_single_character_symbol_refused | requires: R-192 | phase: P2 | kind: error -->
 ```nya path=main.nl
@@ -53566,7 +53566,7 @@ diagnostics:
 
 ### A symbol holding a dot
 
-Only `..` and `..=`, `std/core`'s, hold a `.`; any other symbol with a `.` is refused.
+Only `..` and `..=`, `language/core`'s, hold a `.`; any other symbol with a `.` is refused.
 
 <!-- case: s15_dot_symbol_refused | requires: R-192 | phase: P2 | kind: error -->
 ```nya path=main.nl
@@ -53588,9 +53588,9 @@ diagnostics:
 - error main.nl:4:1
 ```
 
-### The pipe symbol is std/core's alone
+### The pipe symbol is language/core's alone
 
-Only `std/core` declares `|>`.
+Only `language/core` declares `|>`.
 
 <!-- case: s15_pipe_symbol_refused | requires: R-192, R-218 | phase: P6 | kind: error -->
 ```nya path=main.nl
@@ -54617,7 +54617,7 @@ diagnostics:
 
 ### Slices have no equality
 
-`std/core` marks `Slice` `@not(Equatable)`, so `==` on slices is an error.
+`language/core` marks `Slice` `@not(Equatable)`, so `==` on slices is an error.
 
 <!-- case: s15_slice_equality_refused | requires: R-110, R-277 | phase: P3 | kind: error -->
 ```nya path=main.nl
@@ -55398,7 +55398,7 @@ diagnostics:
 
 ### Bitwise operators a type attaches
 
-`& | ^ ~` serve a type that attaches them, and keep `std/core`'s groups and fixity.
+`& | ^ ~` serve a type that attaches them, and keep `language/core`'s groups and fixity.
 
 <!-- case: s15_attached_bitwise_operators | requires: R-116, R-249, R-192, R-269, R-209 | phase: P5 | kind: run -->
 ```nya path=main.nl
@@ -56811,7 +56811,7 @@ stderr:
 diagnostics:
 ```
 
-### A program adds a group against std/core's
+### A program adds a group against language/core's
 
 A group placed below `add` and above `compare` makes `a <+> b + c` fold as `a <+> (b + c)`.
 
@@ -66832,7 +66832,7 @@ diagnostics:
 
 ### An error inside an if body keeps the user's span
 
-The body of an `if` is an operand of the prelude's template, so its diagnostic points into `main.nl`, never `std/core`.
+The body of an `if` is an operand of the prelude's template, so its diagnostic points into `main.nl`, never `language/core`.
 
 <!-- case: s18_origin_if_body_diagnostic | requires: R-273 | phase: P1b | kind: error -->
 ```nya path=main.nl
@@ -79392,7 +79392,7 @@ diagnostics:
 
 ### A non-canonical spelling is a warning at its first byte
 
-`Array(T, N)` outside `std/core` is a house-check warning at the spelling, which a certain `nya fix` edit rewrites as `T[N]`.
+`Array(T, N)` outside `language/core` is a house-check warning at the spelling, which a certain `nya fix` edit rewrites as `T[N]`.
 
 <!-- case: s23_house_check_spelling_warns | requires: R-138, R-144, R-141 | phase: P7 | kind: check -->
 ```nya path=main.nl

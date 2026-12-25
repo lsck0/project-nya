@@ -1040,7 +1040,7 @@ fn label_stands(inner: &[u8], at: usize) -> bool {
         && after_hole(&inner[at + 1..]).is_some()
 }
 
-/// The reserved words that stand in an operator's name, those of `std/core`'s operators and forms.
+/// The reserved words that stand in an operator's name, those of `language/core`'s operators and forms.
 const OPERATOR_NAME_WORDS: &str = "let limit if else while for in unroll and or not is with tail";
 
 /// R-122's reserved words.

@@ -3,12 +3,13 @@
 > **Written.** Every program here was checked and run on 2026-12-24.
 
 The compiler of nya knows one branch, `switch`, and one loop, `loop`. It does not know `if`. The `if` you have been
-writing is a function in `lib/std/core.nl`, and you can write functions like it. In this chapter you give the familiar
-three control forms of its own, look at what the compiler makes of them, and break two of them to see what it says.
+writing is a function in `lib/language/core.nl`, and you can write functions like it. In this chapter you give the
+familiar three control forms of its own, look at what the compiler makes of them, and break two of them to see what it
+says.
 
 ## Reading if
 
-This is the whole of `if`, copied from the standard library.
+This is the whole of `if`, copied from the prelude.
 
 ```nya
 pub const (if _ {_}) := fn(condition: b8, $then: meta.Code) -> meta.Code {
@@ -265,8 +266,8 @@ The paths in these outputs are shortened to the file.
 ## Why it is built this way
 
 The compiler has a small core, and everything else is written in nya on top of it. That has a use for you even if you
-never write a form. When you wonder what `while let` does with a `limit`, you can open `lib/std/core.nl` and read it.
-Nothing about it is special, and there is no second set of rules for the forms that came with the language.
+never write a form. When you wonder what `while let` does with a `limit`, you can open `lib/language/core.nl` and read
+it. Nothing about it is special, and there is no second set of rules for the forms that came with the language.
 
 There is a price, and nya pays it on purpose. Parsing never looks at a declaration, so a form must be readable by its
 shape alone. It starts with a word, its blocks stand in braces, and a word that continues it, as `else` does, stands on
@@ -287,7 +288,7 @@ formatter and people who have never seen your form can all still read the file.
 
 - Write `(until _ {_})`, a loop that runs until its condition holds. Decide first which type each of its two operands
   needs.
-- Give `unless` an `else`. It is a second declaration, and `(if _ {_} else _)` in `lib/std/core.nl` shows its name.
+- Give `unless` an `else`. It is a second declaration, and `(if _ {_} else _)` in `lib/language/core.nl` shows its name.
 
 ## Rests on
 

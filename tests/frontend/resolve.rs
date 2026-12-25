@@ -1816,7 +1816,7 @@ fn r192_operator_is_a_function_named_by_its_symbol() {
         (
             "@precedence(.pipe) const (_ |> _) := fn(left: Price, right: Price) -> Price {\n    return left;\n};",
             "const (_ |> _)",
-            "only `std/core` declares `|>`",
+            "only `language/core` declares `|>`",
         ),
         (
             "const exact := fn(small: u8, wide: u16) -> u16 {\n    return (_ + _)(small, wide);\n};",
@@ -2126,7 +2126,7 @@ const main := fn() {
 fn r185_float_types_attach_their_constants() {
     assert_project_clean(
         &[(MAIN, FLOAT_CONSTANTS)],
-        "every constant `std/core` attaches to a float type has that type",
+        "every constant `language/core` attaches to a float type has that type",
     );
     let crossed = FLOAT_CONSTANTS.replace("let step: f64", "let step: f32");
     let files = [(MAIN, crossed.as_str())];

@@ -134,12 +134,12 @@ fn fix_edits_neither_the_toolchain_nor_a_vendored_package() {
     let vendored = "const one := 1;\n";
     let main = "scope main;\n\nconst library := scope \"vendor/library\";\n";
     let platform = project(&[("main.nl", main), ("vendor/library.nl", vendored)]);
-    let core = RealFileSystem::new().read(Path::new("lib/std/core.nl")).expect("std/core.nl reads");
-    let core = String::from_utf8(core).expect("std/core.nl is UTF-8").replacen("scope core;", ";", 1);
-    platform.files.write(Path::new("/toolchain/std/core.nl"), core.as_bytes()).expect("the file writes");
+    let core = RealFileSystem::new().read(Path::new("lib/language/core.nl")).expect("language/core.nl reads");
+    let core = String::from_utf8(core).expect("language/core.nl is UTF-8").replacen("scope core;", ";", 1);
+    platform.files.write(Path::new("/toolchain/language/core.nl"), core.as_bytes()).expect("the file writes");
     assert_eq!(nya(&platform, &["fix", "/project/main.nl"]).code, 1, "their errors are reported");
     assert_eq!(text_of(&platform, "vendor/library.nl"), vendored);
-    assert_eq!(platform.files.read(Path::new("/toolchain/std/core.nl")).expect("it reads"), core.as_bytes());
+    assert_eq!(platform.files.read(Path::new("/toolchain/language/core.nl")).expect("it reads"), core.as_bytes());
     let beside = "const x := 1;\n";
     platform.files.write(Path::new("/project/vendor/beside.nl"), beside.as_bytes()).expect("the file writes");
     let importing = "const other := scope \"beside\";\n";

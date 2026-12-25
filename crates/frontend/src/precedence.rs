@@ -47,8 +47,8 @@ const GROUP_MARK: &str = "precedence";
 const ASSIGNMENTS: &[&str] = &["=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>="];
 /// The prefixes the language itself reads, never declared, R-192.
 const BUILT_IN_PREFIXES: &[&str] = &["&", "*"];
-/// The infixes of R-269's table that `std/core` declares only with what they are built of, each with its group there.
-/// Until `std/core` declares one, a chain with it folds by this group, and the checker reports the phase.
+/// The infixes of R-269's table that `language/core` declares only with what they are built of, each with its group
+/// there. Until `language/core` declares one, a chain with it folds by this group, and the checker reports the phase.
 const LATER_OPERATORS: &[LaterOperator] =
     &[LaterOperator { symbol: "is", group: "test" }, LaterOperator { symbol: "|>", group: "pipe" }];
 
@@ -1069,7 +1069,7 @@ impl<'files> TableBuilder<'files> {
         if self.partial[file] || prelude_hides {
             return Err(Unresolved::Reported);
         }
-        Err(Unresolved::Error(format!("no precedence group is named `{name}` here or in `std/core`")))
+        Err(Unresolved::Error(format!("no precedence group is named `{name}` here or in `language/core`")))
     }
 
     /// `scope.name`: a `pub` group of the scope the file imports by that name.
@@ -1356,7 +1356,7 @@ impl<'files> TableBuilder<'files> {
             && joined.group == Some(GroupId::TIGHTEST)
         {
             let first_place = joined.first.place;
-            let message = format!("`{symbol}` joins no precedence group in `std/core`, so none may join it here");
+            let message = format!("`{symbol}` joins no precedence group in `language/core`, so none may join it here");
             self.problem(name.place, "a group for it", message, Some(first_place));
             return;
         }
@@ -2361,9 +2361,10 @@ mod tests {
     use crate::loader::{Layout, Library};
 
     const MAIN: &str = "/project/main.nl";
-    const CORE: &str = "/toolchain/std/core.nl";
+    const CORE: &str = "/toolchain/language/core.nl";
 
-    /// `std/core`'s groups, R-269, and a head for each symbol of its table, prefix `not` and every `..` among them.
+    /// `language/core`'s groups, R-269, and a head for each symbol of its table, prefix `not` and every `..` among
+    /// them.
     fn core() -> String {
         let mut text = String::from(
             "scope core;\n\nconst meta := scope \"std/meta\";\n\npub const PRECEDENCE := meta.precedence_groups(.{\n",

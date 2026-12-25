@@ -9,9 +9,9 @@
 //! so `framed` over `checked` is what frame pointers cost and nya over `framed` compares like with like. nya has
 //! `unchecked` beside it, its LLVM IR without the branches of its overflow and division checks, which no build gives:
 //! against `plain` it tells what nya's code costs, and against `nya` what those checks do. A bounds check, a branch of
-//! `std/core`'s own, stays. `debug` compares nya's `-O0` build with clang's `-O0`, and `release` its `release` build
-//! with clang's `-O2`. The `unchecked` column has clang run the passes over the LLVM IR nya's build of the level hands
-//! to them. Under each table stand the checks each program holds, by kind.
+//! `language/core`'s own, stays. `debug` compares nya's `-O0` build with clang's `-O0`, and `release` its `release`
+//! build with clang's `-O2`. The `unchecked` column has clang run the passes over the LLVM IR nya's build of the level
+//! hands to them. Under each table stand the checks each program holds, by kind.
 //!
 //! Arguments name the pairs to run, every ready one without any. The executables stay under `target/runtime_release/`.
 

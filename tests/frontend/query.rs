@@ -10,6 +10,7 @@ use frontend::query::{
     self, Location, Target, TargetAnswer, definition, references, symbol_find, symbols, target_at, target_symbol,
     type_at,
 };
+use fuzz::checkout::library_path;
 use harness::NotSupported;
 use harness::jobs::SimulatedExecutor;
 use harness::sim::{Faults, FileSystem, Platform, RealFileSystem, Seed};
@@ -57,9 +58,9 @@ pub const twice := fn(value: u64) -> u64 {
 
 pub fn program(files: &[(&str, &str)]) -> Loaded {
     let platform = Platform::simulated(Seed(0), Faults::NONE);
-    for name in ["core", "io", "meta"] {
-        let text = RealFileSystem::new().read(Path::new(&format!("lib/std/{name}.nl"))).expect("a std file reads");
-        platform.files.write(Path::new(&format!("/toolchain/std/{name}.nl")), &text).expect("the file writes");
+    for path in ["core.nl", "io.nl", "meta.nl"].map(library_path) {
+        let text = RealFileSystem::new().read(&Path::new("lib").join(&path)).expect("a std file reads");
+        platform.files.write(&Path::new("/toolchain").join(&path), &text).expect("the file writes");
     }
     for (path, text) in files {
         platform.files.write(Path::new(path), text.as_bytes()).expect("the file writes");
@@ -126,12 +127,12 @@ fn type_names_what_stands_at_a_place_and_the_overload_chosen() {
     );
     let declared = Some("main.pick(u64) -> u64");
     assert_eq!(at("pick := fn(value: u64)", "pick"), expected("u64", "pick", declared), "a function's own name");
-    let multiply = "std.core.u64.(_ * _)(u64, u64) -> u64";
+    let multiply = "language.core.u64.(_ * _)(u64, u64) -> u64";
     assert_eq!(at("picked * shapes", "*"), expected("u64", "*", Some(multiply)), "an operator is a call");
     assert_eq!(at("+ LIMIT", "LIMIT"), expected("u64", "LIMIT", None), "an untyped constant has its place's type");
     let conversion = at("u64.(box", ".(").expect("a conversion's form is a call");
     assert_eq!((conversion.0.as_str(), conversion.1.as_str()), ("u64", ".("));
-    assert!(conversion.2.is_some_and(|chosen| chosen.starts_with("std.core.") && chosen.contains(".(_)")));
+    assert!(conversion.2.is_some_and(|chosen| chosen.starts_with("language.core.") && chosen.contains(".(_)")));
     assert_eq!(at("shapes := scope", "shapes"), None, "an import has no type");
     assert_eq!(at("\n\nconst LIMIT", "\n"), None, "nor has space");
 }
@@ -305,7 +306,8 @@ fn an_answer_holds_what_waits_for_a_later_phase_beside_the_symbols_of_the_others
     let letters = ["main.Letter", "main.Letter.(_ + _)", "main.Letter.raised", "main.Letter.raised.BY"];
     assert_eq!(listed("main.Letter"), letters);
     assert_eq!(listed("main.pick"), ["main.pick(u32) -> u32", "main.pick(u64) -> u64"]);
-    for symbol in ["main.Letter", "main.Letter.byte", "main.Letter.raised", "abs", "std.core.u8.(_ + _)(u8, u8) -> u8"]
+    for symbol in
+        ["main.Letter", "main.Letter.byte", "main.Letter.raised", "abs", "language.core.u8.(_ + _)(u8, u8) -> u8"]
     {
         assert_eq!(symbol_find(database, symbol).len(), 1, "`{symbol}` is found beside what waits");
     }

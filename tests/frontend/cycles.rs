@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use frontend::database::{Database, Declaration, Instance, declaration_name, supported};
 use frontend::interpret::Code;
+use fuzz::checkout::library_path;
 use fuzz::generate_body::database_with;
 use harness::jobs::{ThreadExecutor, map};
 use harness::sim::{FileSystem, RealFileSystem};
@@ -75,8 +76,9 @@ const PROGRAMS: &[(&str, &str)] = &[
 
 /// The program in a database that no query of the checker has read.
 fn database_new(program: &str) -> (Database, Vec<Declaration>) {
-    let read =
-        |name: &str| RealFileSystem::new().read(&Path::new("lib/std").join(name)).expect("the file of std reads");
+    let read = |name: &str| {
+        RealFileSystem::new().read(&Path::new("lib").join(library_path(name))).expect("the file of std reads")
+    };
     let source = format!("scope main;\n\n{program}\nconst main := fn() {{}};\n");
     let database = database_with(&source, &[("core.nl", &read("core.nl")), ("meta.nl", &read("meta.nl"))]);
     let declarations = database.declarations(database.files()[0]);

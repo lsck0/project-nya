@@ -1446,16 +1446,17 @@ impl NamesReading {
     }
 
     /// What `read` gives of the directories whose files are offered, listed, in the order their names are read: the
-    /// project's, none for a file outside any, R-442, then those of the toolchain's `lib/`, `std/` and `bindings/`
-    /// before its other scopes.
+    /// project's, none for a file outside any, R-442, then those of the toolchain's `lib/`, `std/`, `language/` and
+    /// `bindings/` before its other scopes.
     fn directories_listed<Answer>(&self, layout: &Layout, read: impl FnOnce(&[&Path]) -> Answer) -> Answer {
         let library = &layout.library;
         let projects = Projects::new(self.platform.files.as_ref(), &library.root);
         let mut project = layout.project.clone();
         let is_project = projects.is_project(&mut project);
         let mut directories: Vec<PathBuf> = is_project.then_some(project).into_iter().collect();
-        directories.extend([library.std(), library.bindings()]);
-        let others = library.scopes.iter().filter(|&scope| scope != loader::STD_DIRECTORY);
+        directories.extend([library.std(), library.language(), library.bindings()]);
+        let is_other = |scope: &&String| ![loader::STD_DIRECTORY, loader::LANGUAGE_DIRECTORY].contains(&scope.as_str());
+        let others = library.scopes.iter().filter(is_other);
         directories.extend(others.map(|scope| library.root.join(scope)));
         let directories: Vec<&Path> = directories.iter().map(PathBuf::as_path).collect();
         self.shared.public_names.directories_list(projects, &directories);
@@ -1980,7 +1981,7 @@ impl Program {
     }
 
     fn prelude(&self) -> PathBuf {
-        self.loaded.database.layout().library.std_file(PRELUDE_FILE)
+        self.loaded.database.layout().library.language_file(PRELUDE_FILE)
     }
 
     fn unfiled_naming(&self, path: &Path) -> impl Iterator<Item = &ImportPath> {
@@ -3218,11 +3219,11 @@ mod tests {
     /// that was never saved.
     #[test]
     fn an_edited_embed_reads_its_new_file() {
-        let core = include_str!("../../../lib/std/core.nl");
+        let core = include_str!("../../../lib/language/core.nl");
         let meta = include_str!("../../../lib/std/meta.nl");
         let file = "scope file;\n\n@intrinsic(\"file.embed\")\npub const embed := fn(path: String) -> Slice(*u8);\n";
         let platform = platform(&[
-            ("/toolchain/std/core.nl", core),
+            ("/toolchain/language/core.nl", core),
             ("/toolchain/std/meta.nl", meta),
             ("/toolchain/std/file.nl", file),
             ("/project/a.txt", "a"),
@@ -3793,14 +3794,14 @@ mod tests {
                         const grown := fn() {\n    let growth := list.Growth.{};\n};\n\n\
                         const held := fn() {\n    let table := clock.Table;\n};\n";
         let platform = platform(&[("/project/main.nl", importer)]);
-        let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lib/std");
+        let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lib");
         let real = RealFileSystem::new();
-        for path in directory_files(&real, &checkout).expect("the checkout's std lists") {
-            let held = settings()
-                .library_checkout
-                .join(loader::STD_DIRECTORY)
-                .join(path.strip_prefix(&checkout).expect("it stands under std"));
-            platform.files.write(&held, &real.read(&path).expect("a file of std reads")).expect("the file writes");
+        for scope in [loader::STD_DIRECTORY, loader::LANGUAGE_DIRECTORY] {
+            for path in directory_files(&real, &checkout.join(scope)).expect("the checkout's folder lists") {
+                let relative = path.strip_prefix(&checkout).expect("it stands under `lib/`");
+                let held = settings().library_checkout.join(relative);
+                platform.files.write(&held, &real.read(&path).expect("a file of it reads")).expect("the file writes");
+            }
         }
 
         let published = |executor: Arc<dyn Executor>| -> Reported {

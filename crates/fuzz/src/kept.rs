@@ -47,13 +47,13 @@ pub fn target_start(target: &'static str, run: impl Fn(&[u8])) {
     std_run(run);
 }
 
-/// Runs a target over a program that imports every file of `std/` and calls a generic function. The kept program then
-/// holds what else the first input to reach `std/` would pay for: the outlines and the declarations every program
-/// reads.
+/// Runs a target over a program that imports every file of `std/` and the prelude and calls a generic function. The
+/// kept program then holds what else the first input to reach `std/` would pay for: the outlines and the declarations
+/// every program reads.
 pub fn std_run(run: impl Fn(&[u8])) {
-    let imports = std_sources().enumerate().map(|(index, (path, _))| {
-        format!("const file_{index} := scope \"std/{}\";\n", path.with_extension("").display())
-    });
+    let imports = std_sources()
+        .enumerate()
+        .map(|(index, (path, _))| format!("const file_{index} := scope \"{}\";\n", path.with_extension("").display()));
     let source: String = std::iter::once("scope main;\n".to_owned()).chain(imports).collect();
     run(format!("{source}{GENERIC_CALL}").as_bytes());
 }

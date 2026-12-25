@@ -1195,14 +1195,14 @@ impl SignatureReader<'_> {
         self.type_operator_apply(&format!("_{}", "[_]".repeat(sizes.len())), &arguments, node)
     }
 
-    /// The type an operator of `std/core` on types gives, `type.(?_)` or `type.(_[_])`.
+    /// The type an operator of `language/core` on types gives, `type.(?_)` or `type.(_[_])`.
     fn type_operator_apply(&mut self, name: &str, arguments: &[Type], node: NodeIndex) -> Type {
         if arguments.contains(&Type::ERROR) {
             return Type::ERROR;
         }
         let span = self.view.token_span(node);
         if name == "?_" && queries::language_item(self.db, "option").is_none() && !prelude_broken(self.db) {
-            let message = "`?T` is an `Option(T)`, and `std/core.nl` marks no `@lang(.option)`".to_owned();
+            let message = "`?T` is an `Option(T)`, and `language/core.nl` marks no `@lang(.option)`".to_owned();
             self.error(Code::LanguageItemInvalid, message, span, "an option");
             return Type::ERROR;
         }
@@ -1214,7 +1214,7 @@ impl SignatureReader<'_> {
             }
             None if prelude_broken(self.db) => Type::ERROR,
             None => {
-                let message = format!("`std/core.nl` declares no type operator `type.({name})`");
+                let message = format!("`language/core.nl` declares no type operator `type.({name})`");
                 self.error(Code::OperatorUnknown, message, span, "applied here");
                 Type::ERROR
             }
@@ -1647,7 +1647,7 @@ impl SignatureReader<'_> {
             None if prelude_broken(self.db) => Type::ERROR,
             None => {
                 let span = self.view.token_span(at);
-                let message = "a function without a result returns `void`, and `std/core.nl` marks no `@lang(.void)`";
+                let message = "a function of no result returns `void`, and `language/core.nl` marks no `@lang(.void)`";
                 self.error(Code::LanguageItemInvalid, message.to_owned(), span, "returns `void`");
                 Type::ERROR
             }
@@ -1743,7 +1743,7 @@ impl SignatureReader<'_> {
             match mark.name {
                 "lang" => {
                     if !std {
-                        let message = "`@lang` marks a declaration of the toolchain's `std/` only".to_owned();
+                        let message = "`@lang` marks declarations of `std/` and `language/` only".to_owned();
                         self.error(Code::MarkInvalid, message, span, "outside `std/`");
                         continue;
                     }
@@ -1763,7 +1763,7 @@ impl SignatureReader<'_> {
                 "intrinsic" => {
                     read.implementation_mark = Some(mark.node);
                     if !std {
-                        let message = "only `std` declares intrinsics".to_owned();
+                        let message = "only `std` and `language` declare intrinsics".to_owned();
                         self.error(Code::MarkInvalid, message, span, "outside `std/`");
                         continue;
                     }
@@ -2615,8 +2615,8 @@ impl SignatureReader<'_> {
         self.view.slot(function, 2).map(|result| self.view.span(result))
     }
 
-    /// Whether this file declares a type, R-044: a declared type by its declaration, the scalars by `std/core`; the
-    /// error type passes silently.
+    /// Whether this file declares a type, R-044: a declared type by its declaration, the scalars by `language/core`;
+    /// the error type passes silently.
     fn owns(&self, written: Type) -> bool {
         match written.key(self.db) {
             TypeKey::Error => true,

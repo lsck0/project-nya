@@ -730,9 +730,9 @@ pub fn type_name(db: Db<'_>, written: Type) -> String {
     type_text(db, written, NESTING_MAX, &NameWriting { declared: &declared, function: &function })
 }
 
-/// The type as a stable symbol writes it, R-025: a declared type by its scope path, `std.core.String`, one of the
-/// language's own that `std/core` declares, `void` and `noreturn`, R-210, by its name alone, and whole, since two types
-/// have two symbols.
+/// The type as a stable symbol writes it, R-025: a declared type by its scope path, `language.core.String`, one of the
+/// language's own that `language/core` declares, `void` and `noreturn`, R-210, by its name alone, and whole, since two
+/// types have two symbols.
 pub fn type_symbol(db: Db<'_>, written: Type) -> String {
     let declared = |declaration: Declaration| {
         let name = declaration_name(db, declaration);

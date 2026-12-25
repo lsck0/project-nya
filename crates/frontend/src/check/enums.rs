@@ -472,7 +472,7 @@ impl BodyChecker<'_> {
             return self.error_expression();
         };
         let Some(slice) = queries::language_item(self.db, "slice") else {
-            let message = "`meta.values` gives a `Slice`, and `std/core.nl` marks no `@lang(.slice)`".to_owned();
+            let message = "`meta.values` gives a `Slice`, and `language/core.nl` marks no `@lang(.slice)`".to_owned();
             self.error(Code::LanguageItemInvalid, message, self.view.span(argument), "a slice");
             return self.error_expression();
         };

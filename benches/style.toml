@@ -659,7 +659,7 @@
 "tests/backend/c_abi.rs" = 1
 "tests/backend/codegen_llvm.rs" = 10
 "tests/backend/codegen_llvm/number.rs" = 1
-"tests/backend/codegen_spirv.rs" = 2
+"tests/backend/codegen_spirv.rs" = 1
 "tests/backend/codegen_spirv/body.rs" = 4
 "tests/backend/ir/rows.rs" = 3
 "tests/backend/link.rs" = 2

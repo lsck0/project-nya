@@ -248,7 +248,7 @@ const PROGRAM_INPUT: Generated = Generated {
     lines: 2479,
 };
 
-/// The fold's input, chains of every group `std/core` declares an operator in, each folding clean.
+/// The fold's input, chains of every group `language/core` declares an operator in, each folding clean.
 const CHAIN_INPUT: Generated = Generated {
     header: b"scope generated;\n\n",
     templates: &[
@@ -263,7 +263,7 @@ const CHAIN_INPUT: Generated = Generated {
     lines: 2_100,
 };
 
-/// The expansion's input, a program of 1 200 body lines whose functions hold a form of each kind of `std/core`.
+/// The expansion's input, a program of 1 200 body lines whose functions hold a form of each kind of `language/core`.
 const FORMS_INPUT: Generated = Generated {
     header: b"scope main;\n\n",
     templates: &[
@@ -903,8 +903,7 @@ pub const CORPUS_FUNCTIONS: usize = 200;
 pub const FUNCTION_LINES: usize = 8;
 /// The file a session opens and edits.
 pub const OPEN_UNIT: usize = CORPUS_FILES / 2;
-pub const STD_PATH: &str = "/toolchain/std";
-/// The `lib/` it stands in.
+/// Where the toolchain's `lib/` stands.
 pub const LIBRARY_PATH: &str = "/toolchain";
 pub const PROJECT_ROOT: &str = "/project";
 
@@ -990,7 +989,7 @@ pub fn project_platform(files: &[(String, Vec<u8>)]) -> Platform {
     let platform = Platform { environment: Arc::new(environment), ..simulated };
     let sources: Vec<&[u8]> = files.iter().map(|(_, bytes)| bytes.as_slice()).collect();
     for (path, bytes) in std_reached(&sources) {
-        platform.files.write(&Path::new(STD_PATH).join(path), bytes).expect("the simulated file system writes");
+        platform.files.write(&Path::new(LIBRARY_PATH).join(path), bytes).expect("the simulated file system writes");
     }
     for (path, bytes) in files {
         platform.files.write(&Path::new(PROJECT_ROOT).join(path), bytes).expect("the simulated file system writes");
@@ -1101,14 +1100,14 @@ pub fn load() {
 
 static CHAINS: [u8; generated_length(&CHAIN_INPUT)] = generated(&CHAIN_INPUT);
 
-/// The chains beside the checkout's `std/core`, both split into declarations and each declaration's copies read.
+/// The chains beside the checkout's `language/core`, both split into declarations and each declaration's copies read.
 fn chains_database() -> Database {
     let layout = frontend::loader::Layout {
         library: frontend::loader::Library::of_scopes(LOAD_LIBRARY, &["engine", "std"]),
         project: "/project".into(),
     };
     let mut database = Database::new(layout, 1, lower::spirv_compile);
-    let files = [(LOAD_ROOT, &CHAINS[..]), ("/toolchain/std/core.nl", STD_CORE), ("/toolchain/std/meta.nl", STD_META)];
+    let files = [(LOAD_ROOT, &CHAINS[..]), (STD_CORE_PATH, STD_CORE), ("/toolchain/std/meta.nl", STD_META)];
     database.apply_edit(
         &files.map(|(path, _)| path.into()),
         files.map(|(_, bytes)| SourceText::read(bytes.to_vec())).to_vec(),
@@ -1143,7 +1142,7 @@ pub fn fold() {
     black_box(fold_prepare()());
 }
 
-/// The measured part reads the group literal and every operator head of `std/core` and builds the table.
+/// The measured part reads the group literal and every operator head of `language/core` and builds the table.
 fn precedence_table_prepare() -> Measured {
     let database = chains_database();
     Box::new(move || {
@@ -1163,7 +1162,7 @@ pub fn precedence_table() {
 /// writes its core tree once, as a check of it does.
 fn forms_prepare(program: &'static [u8]) -> Measured {
     let platform = Platform::simulated(Seed(0), Faults::NONE);
-    let files = [(LOAD_ROOT, program), ("/toolchain/std/core.nl", STD_CORE), ("/toolchain/std/meta.nl", STD_META)];
+    let files = [(LOAD_ROOT, program), (STD_CORE_PATH, STD_CORE), ("/toolchain/std/meta.nl", STD_META)];
     for (path, bytes) in files {
         if platform.files.write(Path::new(path), bytes).is_err() {
             panic!("the simulated file system refused {path}");
@@ -1211,16 +1210,17 @@ pub fn expand_nested() {
 
 // -------------------------------------------------------------------------------------------------------------- check
 
-const STD_CORE: &[u8] = include_bytes!("../lib/std/core.nl");
+const STD_CORE_PATH: &str = "/toolchain/language/core.nl";
+const STD_CORE: &[u8] = include_bytes!("../lib/language/core.nl");
 const STD_IO: &[u8] = include_bytes!("../lib/std/io.nl");
 const STD_META: &[u8] = include_bytes!("../lib/std/meta.nl");
 /// Counted once here, since each count is one step of the compiler per byte.
 const STD_CORE_LINES: u64 = lines_count(STD_CORE);
 const STD_LINES: u64 = STD_CORE_LINES + lines_count(STD_IO) + lines_count(STD_META);
 
-/// The bytes of `std/` that `input` reads, for one whose row holds `instructions_per_byte`; `None` for any other.
-/// `outline` reads `std/core` alone, and `check_grown_std` grows its own from it. Those of `query` are counted over the
-/// files the load of its program found, so a file of `std/` it does not reach adds none.
+/// The bytes of `std/` and the prelude that `input` reads, for one whose row holds `instructions_per_byte`; `None` for
+/// any other. `outline` reads `language/core` alone, and `check_grown_std` grows its own from it. Those of `query` are
+/// counted over the files the load of its program found, so a file of `std/` it does not reach adds none.
 #[allow(dead_code, reason = "benches/compile_frontend_ir.rs runs the inputs without their bytes")]
 pub fn bytes_read(input: &Input) -> Option<u64> {
     if ["outline", "check_grown_std"].contains(&input.name) {
@@ -1230,7 +1230,7 @@ pub fn bytes_read(input: &Input) -> Option<u64> {
         return None;
     }
     let database = &hello_load().database;
-    let of_std = database.files().iter().filter(|&&file| database.path(file).starts_with(LOAD_STD));
+    let of_std = database.files().iter().filter(|&&file| database.path(file).starts_with(LOAD_LIBRARY));
     Some(of_std.map(|&file| database.text(file).bytes().len() as u64).sum())
 }
 
@@ -1239,10 +1239,9 @@ fn std_write(platform: &Platform, files: &[(&str, &[u8])]) {
     std_write_with(platform, files, STD_CORE);
 }
 
-/// `std_write` with `core` in place of the checkout's `std/core`.
+/// `std_write` with `core` in place of the checkout's `language/core`.
 fn std_write_with(platform: &Platform, files: &[(&str, &[u8])], core: &[u8]) {
-    let std =
-        [("/toolchain/std/core.nl", core), ("/toolchain/std/io.nl", STD_IO), ("/toolchain/std/meta.nl", STD_META)];
+    let std = [(STD_CORE_PATH, core), ("/toolchain/std/io.nl", STD_IO), ("/toolchain/std/meta.nl", STD_META)];
     for &(path, bytes) in files.iter().chain(&std) {
         if platform.files.write(Path::new(path), bytes).is_err() {
             panic!("the simulated file system refused {path}");
@@ -1360,7 +1359,7 @@ const sum := fn(pair: Pair, scale: u64) -> u64 {
         None => panic!("the file holds {context:?}"),
     };
     let scopes_read = || {
-        let core = platform.files.read(&Path::new(LOAD_STD).join("core.nl")).expect("std/core reads");
+        let core = platform.files.read(Path::new(STD_CORE_PATH)).expect("language/core reads");
         vec![Arc::new(OutsideScope::read_of_std(&Path::new(LOAD_STD).join("copy.nl"), core))]
     };
     let outside = Outside { paths_list: &Vec::new, scopes_read: &scopes_read };
@@ -1414,17 +1413,16 @@ pub fn check() {
     check_over(STD_CORE);
 }
 
-/// The measured part reads the outline of `std/core` and what it says of the file.
+/// The measured part reads the outline of `language/core` and what it says of the file.
 fn outline_prepare() -> Measured {
     let layout = frontend::loader::Layout {
         library: frontend::loader::Library::of_scopes(LOAD_LIBRARY, &["engine", "std"]),
         project: "/project".into(),
     };
     let mut database = Database::new(layout, 1, lower::spirv_compile);
-    let added =
-        database.apply_edit(&["/toolchain/std/core.nl".into()], vec![SourceText::read(STD_CORE.to_vec())]).added;
+    let added = database.apply_edit(&[STD_CORE_PATH.into()], vec![SourceText::read(STD_CORE.to_vec())]).added;
     Box::new(move || {
-        let outline = database.file_outline(added[0]).expect("std/core has an outline");
+        let outline = database.file_outline(added[0]).expect("language/core has an outline");
         assert_eq!(database.file_head(added[0]).scope_name, "core");
         Box::new((outline, database))
     })
@@ -1435,13 +1433,13 @@ pub fn outline() {
     black_box(outline_prepare()());
 }
 
-/// How many times the size of `std/core` the grown one is at least.
+/// How many times the size of `language/core` the grown one is at least.
 const GROWN_SIZE: usize = 10;
 
-/// `std/core` with copies of its declarations behind it, the types of each copy, and with them the owners of what they
-/// attach, named for it. A `@lang` item and a free operator, a form among them, are the language's and not copied.
+/// `language/core` with copies of its declarations behind it, the types of each copy, and with them the owners of what
+/// they attach, named for it. A `@lang` item and a free operator, a form among them, are the language's and not copied.
 fn core_grown() -> Vec<u8> {
-    let outline = outline_read(STD_CORE).expect("std/core has an outline");
+    let outline = outline_read(STD_CORE).expect("language/core has an outline");
     let text = |[start, end]: [u32; 2]| &STD_CORE[start as usize..end as usize];
     let owners = outline.entries.iter().map(|entry| text([entry.name[0], entry.owner_end]));
     let names = outline.entries.iter().filter(|entry| !entry.operator && entry.owner_end == entry.name[0]);
@@ -1470,11 +1468,11 @@ fn core_grown() -> Vec<u8> {
     grown
 }
 
-/// `check` over a `std/core` of ten times the size, of which the program uses what it uses of the real one: what a
+/// `check` over a `language/core` of ten times the size, of which the program uses what it uses of the real one: what a
 /// declaration no program names costs.
 fn check_grown_std_prepare() -> Measured {
     let core = core_grown();
-    assert!(outline_read(&core).is_some(), "the grown std/core has an outline");
+    assert!(outline_read(&core).is_some(), "the grown language/core has an outline");
     Box::new(move || {
         check_over(&core);
         Box::new(core)
@@ -1882,8 +1880,7 @@ static CONSTANTS: LazyLock<String> = LazyLock::new(|| {
 /// read-only data the functions that read them lower to.
 fn constants_prepare() -> Measured {
     let platform = Platform::simulated(Seed(0), Faults::NONE);
-    let files =
-        [(LOAD_ROOT, CONSTANTS.as_bytes()), ("/toolchain/std/core.nl", STD_CORE), ("/toolchain/std/meta.nl", STD_META)];
+    let files = [(LOAD_ROOT, CONSTANTS.as_bytes()), (STD_CORE_PATH, STD_CORE), ("/toolchain/std/meta.nl", STD_META)];
     for (path, bytes) in files {
         if platform.files.write(Path::new(path), bytes).is_err() {
             panic!("the simulated file system refused {path}");

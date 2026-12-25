@@ -1,5 +1,5 @@
 //! What a binding declares of C: the marks `@c_layout`, R-058, `@c_union`, R-227, and `@opaque`, R-133, and the C
-//! number types of `std/core`, R-304, distinct types over scalars, R-033. `tests/backend/triangle.rs` compares the
+//! number types of `language/core`, R-304, distinct types over scalars, R-033. `tests/backend/triangle.rs` compares the
 //! layouts with clang's, and `tests/shipped/` runs programs over SDL's binding.
 
 use std::path::Path;

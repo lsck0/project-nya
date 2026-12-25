@@ -1,6 +1,6 @@
-//! The checks every build runs over the typed program, R-138, R-246. `std/core` imports this scope, so they run whether
-//! or not a program names it. A finding is a warning, but for a rule that a requirement makes an error. What a template
-//! made is never reported, only what somebody wrote.
+//! The checks every build runs over the typed program, R-138, R-246. `language/core` imports this scope, so they run
+//! whether or not a program names it. A finding is a warning, but for a rule that a requirement makes an error. What a
+//! template made is never reported, only what somebody wrote.
 //!
 //! A finding stands where its file is one of the project's: nobody can mend a library they only use. One the project
 //! means to keep is listed, R-138:
@@ -573,8 +573,8 @@ const name_shapes := fn(checked: *meta.Program) -> Slice(*meta.Diagnostic) {
             let start := if let .some(dot) := text.find_last(path, ".") { dot + 1 } else { 0 };
             let name := path[start..];
             // An operator has no case, `_` is no name, and an `@c_import` may be called as C calls it. The language's
-            // own types are declared by `std/core`.
-            let is_foreign := is_marked(meta.marks(*declared), "c_import") or module.path == "std/core";
+            // own types are declared by `language/core`.
+            let is_foreign := is_marked(meta.marks(*declared), "c_import") or module.path == "language/core";
             if text.contains(path, "(") or name == "_" or is_foreign {
                 continue;
             }
@@ -848,7 +848,7 @@ const or_defaults := fn(checked: *meta.Program) -> Slice(*meta.Diagnostic) {
     let mut findings := Findings.create("or_defaults");
     for function in own_functions(checked, &mut findings.files) {
         for written in meta.written(function) {
-            if not runs(written, "std/core", "Option.or") and not runs(written, "std/core", "Result.or") {
+            if not runs(written, "language/core", "Option.or") and not runs(written, "language/core", "Result.or") {
                 continue;
             }
             let .some(default) := written.operands[1].expression else {
@@ -1169,7 +1169,7 @@ const are_exclusive := fn(left: *meta.Splice, right: *meta.Splice) -> b8 {
 const implicit_costs := fn(checked: *meta.Program) -> Slice(*meta.Diagnostic) {
     let mut findings := Findings.create("implicit_costs");
     for function in own_functions(checked, &mut findings.files) {
-        let is_widen := function.name == "widen" and function.module.path == "std/core";
+        let is_widen := function.name == "widen" and function.module.path == "language/core";
         if is_widen or not is_marked(function.marks, "implicit") {
             continue;
         }
@@ -1303,23 +1303,23 @@ const pieces_of := fn(checked: *meta.Program, files: *mut Files) -> Slice(*Piece
     return pieces.items;
 };
 
-/// `T[N]`, never `Array(T, N)` outside of `std/core`.
+/// `T[N]`, never `Array(T, N)` outside of `language/core`.
 @check
 const arrays_spelled := fn(checked: *meta.Program) -> Slice(*meta.Diagnostic) {
     let mut findings := Findings.create("arrays_spelled");
     for piece in pieces_of(checked, &mut findings.files) {
-        if piece.place == "std/core" {
+        if piece.place == "language/core" {
             continue;
         }
         for written in piece.all {
-            if not runs(written, "std/core", "Array") or written.operands.count != 2 {
+            if not runs(written, "language/core", "Array") or written.operands.count != 2 {
                 continue;
             }
             let held := written.operands[0];
             let source := meta.source(held);
             let shorter := f"{part_spelled(held)}[{meta.source(written.operands[1])}]";
             // The counts of `T[A][B]` read from the outside in, so an array of arrays is no suffix on the inner one.
-            let is_nested := runs(held, "std/core", "Array") or text.ends_with(source, "]");
+            let is_nested := runs(held, "language/core", "Array") or text.ends_with(source, "]");
             let message := if is_nested {
                 f"`{meta.source(written)}` is an array of arrays, written `T[A][B]` with the outer count first"
             } else {

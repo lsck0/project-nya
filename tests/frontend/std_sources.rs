@@ -8,13 +8,12 @@ use std::path::{Path, PathBuf};
 use frontend::diagnostic::FileId;
 use frontend::loader::{self, Layout, Library};
 use frontend::syntax::{TokenKind, lex, scope_line_missing};
-use fuzz::checkout::std_sources;
+use fuzz::checkout::{library_path, std_sources};
 use harness::jobs::SimulatedExecutor;
 use harness::sim::{FileSystem, RealFileSystem, Seed};
 
 use super::check::{LIBRARY_PATH, STD_PATH, platform_with_std};
 
-const STD_DIRECTORY: &str = "lib/std";
 const STD_UNCHECKED_HEADING: &str = "\n## Files of `std/` with mistakes\n";
 const COMPILER_SPEC_PATH: &str = "docs/COMPILER_SPEC.md";
 const STD_FILES_REQUIRED: &[&str] = &["core", "io", "meta"];
@@ -70,7 +69,7 @@ fn scope_name(path: &Path) -> String {
 }
 
 fn std_source(stem: &str) -> Vec<u8> {
-    let path = Path::new(STD_DIRECTORY).join(format!("{stem}.nl"));
+    let path = Path::new("lib").join(library_path(&format!("{stem}.nl")));
     RealFileSystem::new().read(&path).expect("the std file reads")
 }
 
@@ -117,19 +116,19 @@ fn operator_declaration(type_name: &str, (symbol, opcode, group): (&str, &str, &
 fn std_files_lex_without_error_tokens_under_their_scope_line() {
     for required in STD_FILES_REQUIRED {
         let first = declarations(&std_source(required)).into_iter().next();
-        assert_eq!(first, Some(format!("scope {required}")), "std/{required}.nl's scope line takes no parameters");
+        assert_eq!(first, Some(format!("scope {required}")), "{required}.nl's scope line takes no parameters");
     }
     for (path, source) in std_sources() {
         let (stem, path) = (scope_name(path), path.display());
         let tokens = lex(source);
         let errors: Vec<&str> = tokens.kinds.iter().filter(|kind| kind.is_error()).map(|kind| kind.name()).collect();
-        assert!(errors.is_empty(), "std/{path} lexes without error tokens: {errors:?}");
-        assert!(scope_line_missing(&tokens, source, FileId(0), &stem).is_none(), "std/{path} opens with its scope");
+        assert!(errors.is_empty(), "{path} lexes without error tokens: {errors:?}");
+        assert!(scope_line_missing(&tokens, source, FileId(0), &stem).is_none(), "{path} opens with its scope");
         let first = declarations(source).into_iter().next();
         let first = first.unwrap_or_default();
         // A scope that takes parameters states them after its name.
         let stated = first.split_once(" (").map_or(first.as_str(), |(stated, _)| stated);
-        assert_eq!(stated, format!("scope {stem}"), "std/{path}'s first declaration is its scope line");
+        assert_eq!(stated, format!("scope {stem}"), "{path}'s first declaration is its scope line");
     }
 }
 
@@ -164,7 +163,7 @@ fn std_lang_marks_name_language_item_rows() {
                 let name = after.split_once(' ').map_or(after, |(name, _)| name);
                 assert!(
                     language_item_row_names(&rows, name),
-                    "std/{}'s mark `{name}` names a Language items row",
+                    "{}'s mark `{name}` names a Language items row",
                     path.display()
                 );
                 rest = after;
@@ -191,7 +190,7 @@ fn std_core_marks_each_language_item_once() {
          meta . Code { return meta . storage_literal ( T , literal ) ; }",
     ];
     for item in expected {
-        assert_eq!(marked.iter().filter(|text| *text == item).count(), 1, "std/core.nl declares `{item}` once");
+        assert_eq!(marked.iter().filter(|text| *text == item).count(), 1, "language/core.nl declares `{item}` once");
     }
     let precedence: Vec<&String> =
         marked.iter().filter(|text| text.starts_with("@ lang ( . precedence ) pub const PRECEDENCE :=")).collect();
@@ -379,12 +378,13 @@ fn r258_std_core_declares_result_propagation_unwrap_pipe_and_format() {
     for name in PRELUDE_NAMES_P6 {
         let count =
             declared.iter().filter(|rest| rest.strip_prefix(name).is_some_and(|after| after.starts_with(':'))).count();
-        assert_eq!(count, 1, "std/core.nl declares `pub const {name}` once");
+        assert_eq!(count, 1, "language/core.nl declares `pub const {name}` once");
     }
 }
 
-/// R-101's lazy boolean operators in `std/core`: each group, and each declaration's name through its signature with the
-/// spaces dropped, the left operand eager and the right lazy, `$right: meta.Code`. A name is free or attached to `b8`.
+/// R-101's lazy boolean operators in `language/core`: each group, and each declaration's name through its signature
+/// with the spaces dropped, the left operand eager and the right lazy, `$right: meta.Code`. A name is free or attached
+/// to `b8`.
 const BOOLEAN_TEMPLATES: &[(&str, &str)] = &[
     ("@precedence(.and)", "(_and_):=fn(left:b8,$right:meta.Code)->meta.Code{"),
     ("@precedence(.or)", "(_or_):=fn(left:b8,$right:meta.Code)->meta.Code{"),
@@ -393,15 +393,15 @@ const NOT_GROUP: &str = "@precedence(.not)";
 const NOT_NAME: &str = "(not_):=fn(";
 const BOOLEAN_DECLARED_AS: &[&str] = &["pubconst", "pubconstb8."];
 
-/// The one declaration of `std/core` whose spaceless text holds `name` right after `pub const` or `pub const b8.`, split
-/// there into what comes before the name and what follows it.
+/// The one declaration of `language/core` whose spaceless text holds `name` right after `pub const` or `pub const b8.`,
+/// split there into what comes before the name and what follows it.
 fn boolean_declaration<'a>(declarations: &'a [String], name: &str) -> (&'a str, &'a str) {
     let declared: Vec<(&str, &str)> = declarations
         .iter()
         .filter_map(|text| text.split_once(name))
         .filter(|(before, _)| BOOLEAN_DECLARED_AS.iter().any(|form| before.ends_with(form)))
         .collect();
-    assert_eq!(declared.len(), 1, "std/core.nl declares `{name}` once, free or on `b8`: {declared:?}");
+    assert_eq!(declared.len(), 1, "language/core.nl declares `{name}` once, free or on `b8`: {declared:?}");
     declared[0]
 }
 
@@ -430,7 +430,7 @@ fn r257_std_core_names_the_open_ranges_by_the_fixity_rule() {
         declarations(&std_source("core")).into_iter().map(|text| text.replace(' ', "")).collect();
     for name in RANGE_NAMES {
         let declared = declarations.iter().filter(|text| text.contains(name)).count();
-        assert!(declared >= 1, "std/core.nl declares `{name}`");
+        assert!(declared >= 1, "language/core.nl declares `{name}`");
     }
 }
 
@@ -558,7 +558,7 @@ fn r248_std_declares_the_executable_root_as_a_language_item_by_mode() {
 fn r248_std_core_declares_slice_as_the_slice_language_item() {
     let slices: Vec<String> =
         declarations(&std_source("core")).into_iter().filter(|text| text.contains("@ lang ( . slice )")).collect();
-    assert_eq!(slices.len(), 1, "one std/core declaration is the slice item: {slices:?}");
+    assert_eq!(slices.len(), 1, "one language/core declaration is the slice item: {slices:?}");
     let slice = &slices[0];
     for part in ["pub const Slice := struct ( P", "start :", "count :"] {
         assert!(
@@ -568,25 +568,26 @@ fn r248_std_core_declares_slice_as_the_slice_language_item() {
     }
 }
 
-/// What a check says of each file of `std/`, all read whole in one program as `nya check` over a file reads that one:
-/// the first diagnostic of a file with mistakes. A form of a later phase is none. No target takes part in a check before
-/// `build.target` does, so this one stands for all.
+/// What a check says of each file of `std/` and `language/`, all read whole in one program as `nya check` over a file
+/// reads that one: the first diagnostic of a file with mistakes. A form of a later phase is none. No target takes part
+/// in a check before `build.target` does, so this one stands for all.
 fn std_mistakes() -> BTreeMap<String, String> {
     let platform = platform_with_std(Seed(0));
     let layout =
         Layout { library: Library::of_scopes(LIBRARY_PATH, &["engine", "std"]), project: PathBuf::from("/project") };
-    let roots: Vec<PathBuf> = std_sources().map(|(path, _)| Path::new(STD_PATH).join(path)).collect();
+    let roots: Vec<PathBuf> = std_sources().map(|(path, _)| Path::new(LIBRARY_PATH).join(path)).collect();
     let loaded =
         loader::load_roots(&platform, &SimulatedExecutor::new(Seed(0)), layout, &roots, backend::lower::spirv_compile);
     let database = &loaded.database;
-    assert_eq!(database.files().len(), roots.len(), "every file of std/ is one of the program's");
+    assert_eq!(database.files().len(), roots.len(), "every file of them is one of the program's");
     let mut mistakes = BTreeMap::new();
     for &file in database.files() {
         assert!(database.file_outline(file).is_none(), "{} is read whole", database.path(file).display());
-        let path = database.path(file).strip_prefix(STD_PATH).expect("a file of std/").display().to_string();
+        let path = database.path(file);
+        let path = path.strip_prefix(STD_PATH).or_else(|_| path.strip_prefix(LIBRARY_PATH)).expect("a file of lib/");
         let (diagnostics, _) = loaded.file_check(file);
         if let Some(first) = diagnostics.first() {
-            mistakes.insert(path, format!("{} {}", first.code, first.message));
+            mistakes.insert(path.display().to_string(), format!("{} {}", first.code, first.message));
         }
     }
     mistakes

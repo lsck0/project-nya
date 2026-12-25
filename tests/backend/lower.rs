@@ -1,8 +1,9 @@
 //! `crates/backend/src/lower.rs`: checked bodies to nya IR, held by the programs it lowers, run as built executables:
 //! function constants as values and `return`, evaluation order, `meta.element`, places and the pointer read, labelled
 //! blocks and their values, and each operator's check lowered to a trap of its own kind and site; arrays and slices of
-//! `std/core`, indexing and slicing as places, the bounds trap of `std`'s index operators and `meta.storage_literal`,
-//! a few of their clauses running from the later phase that makes them reachable, each saying which.
+//! `language/core`, indexing and slicing as places, the bounds trap of `std`'s index operators and
+//! `meta.storage_literal`, a few of their clauses running from the later phase that makes them reachable, each saying
+//! which.
 //!
 //! What lowered programs do at run time over memory: the null address as `.none`, R-254, R-266; pointer order across
 //! provenances, R-327; arena fills, R-328; the `tag` check on a value crossing in from C or read from an unwritten
@@ -4361,12 +4362,12 @@ const ROOT_PATH: &str = "/project/main.nl";
 
 const HELLO: &[u8] = include_bytes!("../../examples/hello/main.nl");
 
-/// A database holding `source` at `ROOT_PATH` and the files of the checkout's `std/` it reaches at `/toolchain/std`.
+/// A database holding `source` at `ROOT_PATH` and the files of the checkout's `lib/` it reaches at `/toolchain`.
 fn database_with(source: &[u8]) -> Database {
     let reached = std_reached(&[source]);
     let (mut paths, mut texts): (Vec<PathBuf>, Vec<SourceText>) = reached
         .iter()
-        .map(|(path, text)| (Path::new("/toolchain/std").join(path), SourceText::read(text.to_vec())))
+        .map(|(path, text)| (Path::new("/toolchain").join(path), SourceText::read(text.to_vec())))
         .unzip();
     paths.push(PathBuf::from(ROOT_PATH));
     texts.push(SourceText::read(source.to_vec()));

@@ -9,13 +9,13 @@ use frontend::database::{DeclarationKind, SourceText};
 use frontend::diagnostic::{Code, Diagnostic, FileId};
 use frontend::loader::{self, Layout, Library, Loaded};
 use frontend::outline::{OutlineEntry, outline_read};
-use fuzz::checkout::std_sources;
+use fuzz::checkout::{library_path, std_sources};
 use harness::jobs::SimulatedExecutor;
 use harness::sim::{Platform, Seed};
 
 use super::build_loop::primary_place;
 use super::check::{
-    LIBRARY_PATH, STD_PATH, check_error_text, check_events, check_existing, check_run, codes_and_lines,
+    CORE_PATH, LIBRARY_PATH, STD_PATH, check_error_text, check_events, check_existing, check_run, codes_and_lines,
     platform_with_std,
 };
 use super::lines::line_of;
@@ -206,11 +206,11 @@ fn errors_through_edits(platform: &Platform, source: &str, mistaken: &Path) -> [
     [opened, after, unchecked, broken, dumped]
 }
 
-/// Mistakes in what the compiler itself names of `std/core` for a program: a form's template, one that does not parse,
-/// a shape's requirement.
+/// Mistakes in what the compiler itself names of `language/core` for a program: a form's template, one that does not
+/// parse, a shape's requirement.
 #[test]
 fn a_mistake_in_std_core_is_reported_where_a_program_uses_it() {
-    let path = format!("{STD_PATH}/core.nl");
+    let path = CORE_PATH.to_owned();
     let form = "pub const (if _ {_}) := fn(condition: b8, $then: meta.Code) -> meta.Code {\n    return quote {\n        \
                 switch $condition {";
     let lazy = "pub const (_ and _) := fn(";
@@ -249,7 +249,7 @@ fn a_mistake_in_std_core_is_reported_where_a_program_uses_it() {
     ] {
         let platform = platform_with_std(Seed(0));
         let core = String::from_utf8(platform.files.read(Path::new(&path)).expect("core reads")).expect("UTF-8");
-        assert_eq!(core.matches(from).count(), 1, "std/core declares {from}");
+        assert_eq!(core.matches(from).count(), 1, "language/core declares {from}");
         let core = core.replace(from, &to);
         platform.files.write(Path::new(&path), core.as_bytes()).expect("the simulated file system writes");
         let (_, code, diagnostics) = check_run(&platform, b"scope main;\n");
@@ -325,7 +325,7 @@ fn an_edit_that_names_a_mistake_no_longer_does_not_report_it() {
         let read = SourceText::read(text.as_bytes().to_vec());
         loaded.database.apply_edit(&[PathBuf::from(MAIN_PATH)], vec![read]);
         let files = loaded.database.files();
-        let of_std = files.iter().filter(|&&file| loaded.database.path(file).starts_with(STD_PATH));
+        let of_std = files.iter().filter(|&&file| loaded.database.path(file).starts_with(LIBRARY_PATH));
         let found: usize = of_std.map(|&file| loaded.database.file_check_diagnostics(file).len()).sum();
         assert_eq!(found, errors, "{text}");
     }
@@ -493,7 +493,7 @@ fn the_outline_of_each_std_file_declares_what_its_tree_does() {
     let platform = platform_with_std(Seed(0));
     let layout =
         Layout { library: Library::of_scopes(LIBRARY_PATH, &["engine", "std"]), project: PathBuf::from("/project") };
-    let roots: Vec<PathBuf> = std_sources().map(|(path, _)| Path::new(STD_PATH).join(path)).collect();
+    let roots: Vec<PathBuf> = std_sources().map(|(path, _)| Path::new(LIBRARY_PATH).join(path)).collect();
     let loaded = loader::load_roots(&platform, &SimulatedExecutor::new(Seed(0)), layout, &roots, spirv_compile);
     for &file in loaded.database.files() {
         let path = loaded.database.path(file).display();
@@ -523,9 +523,10 @@ fn the_outline_of_each_std_file_declares_what_its_tree_does() {
 #[test]
 fn the_files_of_std_a_program_reads_check_clean_as_the_one_given() {
     let platform = platform_with_std(Seed(0));
-    for name in ["core", "io", "meta"] {
-        let (code, diagnostics) = check_existing(&platform, &format!("{STD_PATH}/{name}.nl"));
-        assert_eq!((code, diagnostics.len()), (0, 0), "{name}: {diagnostics:?}");
+    for path in ["core.nl", "io.nl", "meta.nl"].map(library_path) {
+        let path = Path::new(LIBRARY_PATH).join(path).display().to_string();
+        let (code, diagnostics) = check_existing(&platform, &path);
+        assert_eq!((code, diagnostics.len()), (0, 0), "{path}: {diagnostics:?}");
     }
 }
 
@@ -540,7 +541,7 @@ fn the_load_dump_names_the_outlined_files() {
     let outlined: Vec<bool> = files
         .map(|event| {
             let path = event["path"].as_str().unwrap_or_default();
-            assert_eq!(event["outlined"], path.starts_with(STD_PATH), "{event}");
+            assert_eq!(event["outlined"], path.starts_with(LIBRARY_PATH), "{event}");
             event["outlined"] == true
         })
         .collect();
@@ -572,7 +573,7 @@ fn a_form_of_a_later_phase_is_named_by_its_file_whichever_is_checked_first() {
         platform.files.write(Path::new(MAIN_PATH), source).expect("the simulated file system writes");
         let loaded = program_load(&platform);
         let mut files = loaded.database.files().to_vec();
-        files.sort_by_key(|&file| loaded.database.path(file).starts_with(STD_PATH) != std_first);
+        files.sort_by_key(|&file| loaded.database.path(file).starts_with(LIBRARY_PATH) != std_first);
         let forms: Vec<_> = files.iter().map(|&file| (file, loaded.file_check(file).1)).collect();
         let main = loaded.database.file(Path::new(MAIN_PATH)).expect("main loads");
         let form = forms.iter().find(|(file, _)| *file == main).and_then(|(_, form)| form.as_ref());
@@ -591,7 +592,7 @@ fn a_form_of_a_later_phase_behind_a_function_of_std_is_refused_with_its_phase() 
         platform.files.write(Path::new(MAIN_PATH), main.as_bytes()).expect("the simulated file system writes");
         let loaded = program_load(&platform);
         let mut files = loaded.database.files().to_vec();
-        files.sort_by_key(|&file| loaded.database.path(file).starts_with(STD_PATH) != std_first);
+        files.sort_by_key(|&file| loaded.database.path(file).starts_with(LIBRARY_PATH) != std_first);
         let forms: Vec<_> = files.iter().filter_map(|&file| loaded.file_check(file).1).map(|form| form.0).collect();
         assert_eq!(forms.first(), Some(&"P6"), "std/ checked first: {std_first}");
     }
@@ -613,7 +614,7 @@ fn a_form_no_file_names_is_refused_before_the_lowering_whichever_file_is_checked
         platform.files.write(Path::new(MAIN_PATH), source.as_bytes()).expect("the simulated file system writes");
         let mut loaded = program_load(&platform);
         let mut files = loaded.database.files().to_vec();
-        files.sort_by_key(|&file| loaded.database.path(file).starts_with(STD_PATH) != std_first);
+        files.sort_by_key(|&file| loaded.database.path(file).starts_with(LIBRARY_PATH) != std_first);
         for &file in &files {
             let (diagnostics, _) = loaded.file_check(file);
             assert!(diagnostics.is_empty(), "std/ checked first: {std_first}: {diagnostics:?}");
@@ -721,7 +722,7 @@ fn an_edit_reads_no_file_of_std_again_whatever_is_wrong_there() {
         assert_eq!(edited, opened, "three edits of main.nl beside {added}");
         // The session then opens `core`, `io` and `meta` of `std/`, which are read over their own folder, R-442:
         // `core` alone, and `io` with what it imports, `meta` among it.
-        let read = [MAIN_PATH, "/toolchain/std/core.nl", OF_STD].map(|path| files_outlined(&platform, path));
+        let read = [MAIN_PATH, "/toolchain/language/core.nl", OF_STD].map(|path| files_outlined(&platform, path));
         assert_eq!(opened, read.iter().sum::<usize>(), "{read:?} opened beside {added}");
     }
 }

@@ -1,18 +1,18 @@
 //! Templates and their expansion: lazy, eager, block, pattern, loop body and limit operands, R-268; hygiene by scope
 //! sets with the syntax parameters `current_loop`, `break` and `continue`, R-271; each expanded token's origin, R-273;
 //! the short circuit of the boolean operators `and` and `or` in a built program, R-101; the prelude's control flow,
-//! `std/core` templates expanded over the core `switch` and `loop`: `if`, `while`, `for`, `and`, `or`, `if let` and
-//! `while let`, R-275; loops named by their variable or label, R-230; guards, R-276; and the `limit` a `while` hands
-//! its `loop`, R-067. A test that builds and runs a program drives `cli::run` on the real platform; one that checks
-//! drives it on the simulated platform. The template expansion differential, the evidence R-271 holds a built-in rule
-//! to, runs generated programs written with the templates beside their core expansion, held to one exit code, output
-//! and trap, and finds a planted expansion bug; its edge corpus is a template form beside its core twin written by hand
-//! in the `switch` and `loop` the template expands to, R-268, R-275, both held to one output: `if` and `else if`,
-//! `while` with and without `limit`, `and` and `or`, `if let` with its let-chain, `while let`, `for` over a range, and
-//! the labelled `for:`, R-230, whose twin names its loops through the core's labelled blocks, R-284, the core's
+//! `language/core` templates expanded over the core `switch` and `loop`: `if`, `while`, `for`, `and`, `or`, `if let`
+//! and `while let`, R-275; loops named by their variable or label, R-230; guards, R-276; and the `limit` a `while`
+//! hands its `loop`, R-067. A test that builds and runs a program drives `cli::run` on the real platform; one that
+//! checks drives it on the simulated platform. The template expansion differential, the evidence R-271 holds a built-in
+//! rule to, runs generated programs written with the templates beside their core expansion, held to one exit code,
+//! output and trap, and finds a planted expansion bug; its edge corpus is a template form beside its core twin written
+//! by hand in the `switch` and `loop` the template expands to, R-268, R-275, both held to one output: `if` and `else
+//! if`, `while` with and without `limit`, `and` and `or`, `if let` with its let-chain, `while let`, `for` over a range,
+//! and the labelled `for:`, R-230, whose twin names its loops through the core's labelled blocks, R-284, the core's
 //! spelling of a labelled `loop` being unstated. Expansions keep the identity of the form they came from: an error
 //! inside one names the form as written, at the use, with no note showing the prelude's expansion and one showing a
-//! user operator's, R-272. The pipe of `std/core`, R-218: a step is a plain call with the piped value first.
+//! user operator's, R-272. The pipe of `language/core`, R-218: a step is a plain call with the piped value first.
 //!
 //! P5's gate for expansion: prefixed literals over compile time functions and macros, R-195; `f"..."` and its hole
 //! options, R-209, R-281; user macros built with `quote`, R-255, R-267; the `requires` of prelude operators, R-268;
@@ -29,8 +29,8 @@ use harness::sim::{FileSystem, Platform, Random, RealFileSystem, Seed, SeededTes
 use serde_json::Value;
 
 use super::check::{
-    MAIN, ProgramRun, STD_PATH, check_run, platform_with_std, primary_of, primary_site, program, program_path,
-    program_run, project_check, with_main,
+    CORE_PATH, LIBRARY_PATH, MAIN, ProgramRun, check_run, platform_with_std, primary_of, primary_site, program,
+    program_path, program_run, project_check, with_main,
 };
 use crate::build_loop::{PROJECT, files_write, message, nya_json};
 
@@ -56,7 +56,7 @@ fn form_error_assert(source: &[u8], form: &str, line: u64) {
     assert_eq!(primary_of(diagnostic)["line"].as_u64(), Some(line), "the error is at the use: {diagnostic}");
     for span in diagnostic["spans"].as_array().expect("spans") {
         let file = span["file"].as_str().expect("a span names its file");
-        assert!(!file.starts_with(STD_PATH), "no span points into the prelude's template: {span}");
+        assert!(!file.starts_with(LIBRARY_PATH), "no span points into the prelude's template: {span}");
         let text = span["text"].as_str().expect("a span's text");
         assert!(EXPANSION_WORDS.iter().all(|word| !text.contains(word)), "no span shows an expansion: {span}");
     }
@@ -111,7 +111,6 @@ fn r272_error_inside_a_user_operator_is_at_the_use_with_its_expansion() {
 
 /// Where the checks of these tests write their source on the simulated platform.
 const SOURCE_PATH: &str = "/project/main.nl";
-const CORE_FILE: &str = "core.nl";
 const DUMP_EXPANSIONS: &str = "expansions";
 const TRACE_PATH: &str = "/project/out/trace.json";
 const INPUT_LENGTH_MAX: u64 = 256;
@@ -448,7 +447,8 @@ const main := fn() {
 };
 "#;
     let run = program_run("r271_attachment", source);
-    let message = "`$walked.walk()` finds the `u32.walk` only the user's scope attaches, never std/core's scope alone";
+    let message =
+        "`$walked.walk()` finds the `u32.walk` only the user's scope attaches, never language/core's scope alone";
     assert_eq!(run, passed("walked the count\n"), "{message}");
 }
 
@@ -675,8 +675,8 @@ const main := fn() {
 };
 "#;
     let (platform, tokens) = expansion_tokens(source);
-    let core_path = Path::new(STD_PATH).join(CORE_FILE);
-    let core = platform.files.read(&core_path).expect("std/core.nl reads");
+    let core_path = Path::new(CORE_PATH);
+    let core = platform.files.read(core_path).expect("language/core.nl reads");
     let (first_if, _) = position(source, "if ready");
     let (last_brace, _) = position(source, "    }\n};");
     let mut operands: Vec<TokenSpan> = Vec::new();
@@ -695,7 +695,7 @@ const main := fn() {
             }
             Some("template") => {
                 assert_eq!(token["path"], core_path.to_string_lossy().as_ref(), "the definition's file: {token}");
-                let at = text_from(&core, line, column).expect("the definition's span is in std/core.nl");
+                let at = text_from(&core, line, column).expect("the definition's span is in language/core.nl");
                 assert!(at.starts_with(text.as_bytes()), "the definition's span holds the token: {token}");
                 let expansion = token["expansion"].as_u64().expect("a template's token names its expansion");
                 match expansions.iter_mut().find(|(id, _)| *id == expansion) {
@@ -1240,16 +1240,16 @@ fn r275_the_prelude_control_flow_expands_to_switch_and_loop_alone() {
 fn r275_while_takes_a_lazy_condition_and_a_loop_body() {
     let files = RealFileSystem::new();
     let mut sources = Vec::new();
-    if files.exists(Path::new("lib/std/core.nl")) {
-        sources.push(files.read(Path::new("lib/std/core.nl")).expect("std/core.nl reads"));
+    if files.exists(Path::new("lib/language/core.nl")) {
+        sources.push(files.read(Path::new("lib/language/core.nl")).expect("language/core.nl reads"));
     }
-    for path in files.read_dir(Path::new("lib/std/core")).unwrap_or_default() {
-        sources.push(files.read(&path).expect("a std/core file reads"));
+    for path in files.read_dir(Path::new("lib/language/core")).unwrap_or_default() {
+        sources.push(files.read(&path).expect("a language/core file reads"));
     }
     let text: Vec<String> = sources.iter().map(|source| String::from_utf8_lossy(source).into_owned()).collect();
     let words = text.join("\n").split_whitespace().collect::<Vec<_>>().join(" ");
     let declaration = "(while _ {_}) := fn($condition: meta.Code, $body: meta.LoopBody) -> meta.Code";
-    assert_eq!(words.matches(declaration).count(), 1, "`std/core` declares `{declaration}` once");
+    assert_eq!(words.matches(declaration).count(), 1, "`language/core` declares `{declaration}` once");
 }
 
 #[test]
@@ -3193,8 +3193,8 @@ const four := fn() -> u32 {
     let (code, strings, spans, summary_last) = query_expand(source, position(source, "for index"));
     assert_eq!((code, summary_last), (0, true), "a prelude form's expansion answers too");
     assert!(strings.iter().any(|text| text.contains("walk")), "`for` expands over `walk`: {strings:?}");
-    let core = format!("{STD_PATH}/{CORE_FILE}");
-    assert!(spans.iter().any(|span| span.0 == core), "the template's tokens keep std/core.nl's spans: {spans:?}");
+    let core = CORE_PATH;
+    assert!(spans.iter().any(|span| span.0 == core), "the template's tokens keep language/core.nl's spans: {spans:?}");
 }
 
 #[test]
@@ -3564,7 +3564,7 @@ fn r218_pipe_binds_in_its_group_and_is_std_core_symbol_alone() {
         "};",
     ]);
     let (_, code, diagnostics) = check_run(&platform, &redeclared);
-    assert_eq!((code, diagnostics.len()), (1, 1), "only `std/core` declares `|>`: {diagnostics:?}");
+    assert_eq!((code, diagnostics.len()), (1, 1), "only `language/core` declares `|>`: {diagnostics:?}");
     let (line, column, text) = primary_site(&diagnostics[0]);
     assert_eq!((line, column, text.as_str()), (4, 7, "(_ |> _)"), "the error is at the declared symbol");
 }
@@ -3714,6 +3714,6 @@ fn r218_pipe_step_is_a_plain_call_go_to_definition_sees() {
     );
     assert!(
         spans.iter().all(|(file, line, _)| file == SOURCE_PATH && (*line == 11 || *line == 20)),
-        "only the declaration and the use, never `std/core`'s `|>`: {spans:?}"
+        "only the declaration and the use, never `language/core`'s `|>`: {spans:?}"
     );
 }

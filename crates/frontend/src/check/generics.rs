@@ -1,5 +1,5 @@
 //! Generic declarations, R-051: the compile time parameters of a struct, union or function and what they `requires`,
-//! the members and signatures of an instance, the type operators of `std/core`, R-034, R-277, and the instances a
+//! the members and signatures of an instance, the type operators of `language/core`, R-034, R-277, and the instances a
 //! program reaches. A type argument is a type and a value argument a `u64`; the other values and a `$T` in a value's
 //! place are P5's.
 
@@ -66,7 +66,7 @@ pub struct TypeParameters {
     pub is_unparsed: bool,
 }
 
-/// The type operators of `std/core` over up to this many sizes, R-277.
+/// The type operators of `language/core` over up to this many sizes, R-277.
 pub(super) const SIZES_MAX: usize = 4;
 
 /// How deep instances nest, R-311, one calling the next or a type's arguments over one another.
@@ -251,8 +251,8 @@ fn parameters_named(db: Db<'_>, mut text: String, parameters: &[CompileTimeParam
     text
 }
 
-/// The type a type operator of `std/core` gives, `type.(?_)` or `type.(_[_])`: its body's one `return` read with its
-/// parameters bound to `arguments`; the message of an error in it, `None` when nothing declares the operator.
+/// The type a type operator of `language/core` gives, `type.(?_)` or `type.(_[_])`: its body's one `return` read with
+/// its parameters bound to `arguments`; the message of an error in it, `None` when nothing declares the operator.
 pub(super) fn type_operator(db: Db<'_>, name: &str, arguments: &[Type]) -> Option<Result<Type, String>> {
     let core = prelude(db)?;
     let declaration = *type_operators(db, core, name).first()?;

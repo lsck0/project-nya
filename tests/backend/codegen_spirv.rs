@@ -5,7 +5,8 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use harness::sim::{Faults, FileSystem, Platform, RealFileSystem, Seed, SimulatedConsole, SimulatedEnvironment};
+use fuzz::checkout::std_write;
+use harness::sim::{Faults, Platform, Seed, SimulatedConsole, SimulatedEnvironment};
 
 pub mod body;
 mod number;
@@ -15,28 +16,14 @@ mod words;
 const STD_PATH: &str = "/toolchain/std";
 /// The `lib/` it stands in.
 const LIBRARY_PATH: &str = "/toolchain";
-const STD_SOURCE_DIRECTORY: &str = "lib/std";
 const SOURCE_PATH: &str = "/project/main.nl";
-
-/// Copies the real directory `source` into the simulated `target`, its subdirectories included.
-fn directory_copy(real: &RealFileSystem, platform: &Platform, source: &Path, target: &Path) {
-    for path in real.read_dir(source).expect("a std directory lists") {
-        let name = path.file_name().expect("a std entry has a name");
-        if real.read_dir(&path).is_ok() {
-            directory_copy(real, platform, &path, &target.join(name));
-        } else {
-            let bytes = real.read(&path).expect("a std file reads");
-            platform.files.write(&target.join(name), &bytes).expect("the simulated file system writes");
-        }
-    }
-}
 
 /// A simulated platform holding the checkout's whole `std/` at `STD_PATH`, under `NYA_LIB`.
 fn platform_with_std() -> Platform {
     let platform = Platform::simulated(Seed(0), Faults::NONE);
     let environment = SimulatedEnvironment::new(Vec::new(), vec![("NYA_LIB".to_owned(), LIBRARY_PATH.to_owned())], 1);
     let platform = Platform { environment: Arc::new(environment), ..platform };
-    directory_copy(&RealFileSystem::new(), &platform, Path::new(STD_SOURCE_DIRECTORY), Path::new(STD_PATH));
+    std_write(platform.files.as_ref(), Path::new(STD_PATH));
     platform
 }
 

@@ -210,7 +210,7 @@ impl BodyChecker<'_> {
     /// that is an error was reported at the signature, for a missing `void` too.
     fn item_missing(&mut self, node: NodeIndex, item: &str) -> Option<Type> {
         if !prelude_broken(self.db) && !self.result.is_error() {
-            let message = format!("a block is a `{item}`, and `std/core.nl` marks no `@lang(.{item})`");
+            let message = format!("a block is a `{item}`, and `language/core.nl` marks no `@lang(.{item})`");
             self.error(Code::LanguageItemInvalid, message, self.view.token_span(node), "a block");
         }
         None
@@ -508,7 +508,7 @@ impl BodyChecker<'_> {
         let span = self.view.span(condition);
         let Some(item) = queries::language_item(self.db, "fallible") else {
             if !prelude_broken(self.db) {
-                let message = "`defer` asks a returned value whether it failed, and `std/core.nl` marks no \
+                let message = "`defer` asks a returned value whether it failed, and `language/core.nl` marks no \
                                `@lang(.fallible)`";
                 self.error(Code::LanguageItemInvalid, message.to_owned(), span, "of a returned value");
             }

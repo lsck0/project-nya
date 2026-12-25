@@ -123,7 +123,7 @@ pub use types::{Type, TypeKey, TypeList, type_name, type_pool_new, type_symbol};
 /// The database a query body reads.
 pub type Db<'database> = &'database dyn salsa::Database;
 
-/// The prelude's file under the toolchain's `std/`, R-258.
+/// The prelude's file under the toolchain's `lib/language/`, R-258.
 pub const PRELUDE_FILE: &str = "core.nl";
 /// The file of `scope "std/meta"`.
 const META_FILE: &str = "meta.nl";
@@ -160,14 +160,14 @@ pub(crate) fn file_is_binding(db: Db<'_>, file: SourceFile) -> bool {
     layout(db).library.is_binding(file.path(db))
 }
 
-/// The prelude, `std/core.nl`, when the program holds it, through its query.
+/// The prelude, `language/core.nl`, when the program holds it, through its query.
 pub fn prelude(db: Db<'_>) -> Option<SourceFile> {
     queries::prelude(db)
 }
 
 /// `prelude`'s body.
 pub(crate) fn prelude_find(db: Db<'_>) -> Option<SourceFile> {
-    file_at(db, &layout(db).library.std_file(PRELUDE_FILE))
+    file_at(db, &layout(db).library.language_file(PRELUDE_FILE))
 }
 
 /// Whether the file is `std/meta.nl`, whose names type a template's operands, R-268.

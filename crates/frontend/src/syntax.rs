@@ -3978,7 +3978,7 @@ impl<'source> Parser<'source> {
                 TokenKind::BraceClose | TokenKind::BracketClose => depth -= 1,
                 TokenKind::ColonEqual if self.is_let_of_name(offset, position) => has_more_than_names = true,
                 TokenKind::Colon if self.is_label_of_name(position) => has_more_than_names = true,
-                // The words are those of `std/core`'s operators and forms, R-122.
+                // The words are those of `language/core`'s operators and forms, R-122.
                 TokenKind::Symbol
                 | TokenKind::Dot
                 | TokenKind::Let

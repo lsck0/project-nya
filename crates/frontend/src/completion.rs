@@ -31,7 +31,7 @@ use crate::database::{
 };
 use crate::editor::{ImportEdit, documentation_above, import_edit, import_of, token_at, type_spelled};
 use crate::lang::Scalar;
-use crate::loader::{Layout, STD_DIRECTORY, import_text};
+use crate::loader::{Layout, import_text};
 use crate::outline::{Outline, outline_read};
 use crate::query::{self, NameGap};
 use crate::syntax::{TokenIndex, TokenKind, Tokens};
@@ -681,7 +681,7 @@ impl Origin {
         match layout.library.scope_path(path) {
             None => Self::Project,
             Some(_) if is_imported => Self::Imported,
-            Some(shipped) if shipped.scope == STD_DIRECTORY => Self::Std,
+            Some(_) if layout.library.is_std(path) => Self::Std,
             Some(_) => Self::Shipped,
         }
     }
@@ -1159,7 +1159,9 @@ mod tests {
     fn the_outline_of_a_scope_gives_the_public_names_that_its_tree_does() {
         let patterns = "scope a;\npub const .{ b, c as d } := scope \"e\";\npub const .{ f } := g.h;\nconst i := 1;\n\
                         pub const j := scope \"k\";\npub const l.m := fn() { };\npub const n := l;";
-        for source in [include_str!("../../../lib/std/core.nl"), include_str!("../../../lib/std/meta.nl"), patterns] {
+        for source in
+            [include_str!("../../../lib/language/core.nl"), include_str!("../../../lib/std/meta.nl"), patterns]
+        {
             let path = Path::new("/project/a.nl");
             let outline = outline_read(source.as_bytes()).expect("the file has an outline");
             let scope = OutsideScope::of_outline(path, source.as_bytes(), &outline);

@@ -302,19 +302,19 @@ pub const identity := fn(pointer: *u64) -> u64 {
     planted.write(Path::new("lib/std/order/less.nl"), order.as_bytes()).expect("the planted order writes");
     planted.write(Path::new("lib/std/order/notes.txt"), b"hash meta.address(< >)\n").expect("a non-nl file writes");
     assert_eq!(
-        address_hashing_or_ordering(&planted, Path::new(STD_DIRECTORY)),
+        address_hashing_or_ordering(&planted, Path::new(STD_DIRECTORIES[0])),
         ["lib/std/order/less.nl:4", "lib/std/order/less.nl:5", "lib/std/table.nl:4"].map(str::to_owned),
         "the scan finds a hash and a less over meta.address, and neither an identity nor a file outside .nl"
     );
     assert_eq!(
-        address_hashing_or_ordering(&RealFileSystem::new(), Path::new(STD_DIRECTORY)),
+        STD_DIRECTORIES.map(|scope| address_hashing_or_ordering(&RealFileSystem::new(), Path::new(scope))).concat(),
         Vec::<String>::new(),
         "no std code hashes or orders by address"
     );
 }
 
-/// The checkout's `std/`, every `.nl` under it.
-const STD_DIRECTORY: &str = "lib/std";
+/// The checkout's `std/` and `language/`, every `.nl` under them.
+const STD_DIRECTORIES: [&str; 2] = ["lib/std", "lib/language"];
 /// The words naming a function that hashes or orders, and the calls that do, R-327, R-165.
 const HASHING_OR_ORDERING: &[&str] = &["hash", "order", "compare", "less", "greater", "sort"];
 

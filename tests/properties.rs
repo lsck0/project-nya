@@ -377,7 +377,7 @@ fn hand_parser_and_grammar_agree_on_generated_and_mutated_programs() {
 
 const GRAMMAR_DIRECTORY: &str = "editors/tree-sitter-nya";
 /// The directories whose every source file the grammar parses, R-007.
-const SOURCE_DIRECTORIES: &[&str] = &["lib/std", "examples"];
+const SOURCE_DIRECTORIES: &[&str] = &["lib/std", "lib/language", "examples"];
 
 /// Runs the `tree-sitter` CLI in the grammar's directory, its compiled parser kept under the test's target directory:
 /// its standard output on success, its output and exit code otherwise.
@@ -473,7 +473,7 @@ fn r007_grammar_keeps_every_chain_flat_whatever_its_operators() {
     assert_eq!(mixed, unknown, "an operator no grammar rule names parses as `+` does");
 }
 
-/// The operator the fixture adds to `std/core`, in the form `std/core` declares its own.
+/// The operator the fixture adds to `language/core`, in the form `language/core` declares its own.
 const FIXTURE_OPERATOR: &str =
     "@precedence(.add) @intrinsic(\"u32.add\") pub const u32.(_ <+> _): fn(left: u32, right: u32) -> u32;\n";
 
@@ -483,17 +483,17 @@ fn operator_use_source(operator: &str) -> String {
 }
 
 /// A simulated platform holding the checkout's `std/` at `/toolchain/std`, under `NYA_LIB`, with `core_added`
-/// appended to `std/core.nl`.
+/// appended to `language/core.nl`.
 fn platform_with_std_core_added(core_added: &str) -> Platform {
     let platform = Platform::simulated(Seed(0), Faults::NONE);
     let environment = SimulatedEnvironment::new(Vec::new(), vec![("NYA_LIB".to_owned(), "/toolchain".to_owned())], 1);
     let platform = Platform { environment: Arc::new(environment), ..platform };
     let std = Path::new("/toolchain/std");
     std_write(platform.files.as_ref(), std);
-    let core = std.join("core.nl");
-    let mut bytes = platform.files.read(&core).expect("the simulated file system holds std/core.nl");
+    let core = Path::new("/toolchain/language/core.nl");
+    let mut bytes = platform.files.read(core).expect("the simulated file system holds language/core.nl");
     bytes.extend_from_slice(core_added.as_bytes());
-    platform.files.write(&core, &bytes).expect("the simulated file system writes");
+    platform.files.write(core, &bytes).expect("the simulated file system writes");
     platform
 }
 
@@ -510,7 +510,7 @@ fn check_output(platform: &Platform, source: &str) -> (u8, String) {
 fn r007_std_core_operator_fixture_needs_no_grammar_change() {
     let platform = Platform::real();
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let core = platform.files.read(&root.join("lib/std/core.nl")).expect("std/core.nl reads");
+    let core = platform.files.read(&root.join("lib/language/core.nl")).expect("language/core.nl reads");
     let core_fixture = format!("{}{FIXTURE_OPERATOR}", String::from_utf8_lossy(&core));
     tree_shape(&platform, "core_fixture", &core_fixture);
     assert_eq!(
@@ -520,7 +520,7 @@ fn r007_std_core_operator_fixture_needs_no_grammar_change() {
     );
     let added = platform_with_std_core_added(FIXTURE_OPERATOR);
     let (code, output) = check_output(&added, &operator_use_source("<+>"));
-    assert_eq!(code, 0, "the hand parser and the checker take the operator `std/core` adds: {output}");
+    assert_eq!(code, 0, "the hand parser and the checker take the operator `language/core` adds: {output}");
     let unchanged = platform_with_std_core_added("");
     let (code, output) = check_output(&unchanged, &operator_use_source("<+>"));
     assert_eq!(code, 1, "without the fixture's declaration, `<+>` resolves to nothing: {output}");
@@ -1154,11 +1154,11 @@ fn check_reports_the_cycles_that_share_types() {
     });
 }
 
-/// The files of the checkout's `std/` that a program without imports reaches, as `/toolchain/std` holds them, and their
+/// The files of the checkout's `lib/` that a program without imports reaches, as `LIBRARY_PATH` holds them, and their
 /// texts.
 fn std_texts() -> (Vec<PathBuf>, Vec<SourceText>) {
     let reached = std_reached(&[]);
-    reached.iter().map(|(path, text)| (Path::new("/toolchain/std").join(path), SourceText::read(text.to_vec()))).unzip()
+    reached.iter().map(|(path, text)| (Path::new(LIBRARY_PATH).join(path), SourceText::read(text.to_vec()))).unzip()
 }
 
 /// Whether a value lies in a scalar's range, from the bit width alone.
@@ -1414,13 +1414,13 @@ fn check_literals_take_their_type_or_one_error() {
     });
 }
 
-/// The infix operators `std/core` declares.
+/// The infix operators `language/core` declares.
 const INFIXES: &[&str] = &["*", "/", "%", "+", "-", "<", "<=", ">", ">=", "==", "!=", "&", "^", "|"];
 const CHAIN_OPERANDS_MAX: u64 = 12;
 /// The fewest of the seeds whose chain folds to a tree; the others' operators do not chain or are unrelated.
 const CHAINS_FOLDED_MIN: u64 = 60;
 
-/// The first chain of `value`'s body, folded by the checkout's `std/core`, as its fully parenthesized text; `None`
+/// The first chain of `value`'s body, folded by the checkout's `language/core`, as its fully parenthesized text; `None`
 /// when it gives its one diagnostic instead.
 fn chain_folded(std: &(Vec<PathBuf>, Vec<SourceText>), chain: &str) -> Result<Option<String>, String> {
     let source = format!("scope main;\n\nconst value := fn() {{\n    let value := {chain};\n}};\n");
@@ -1447,8 +1447,8 @@ fn chain_folded(std: &(Vec<PathBuf>, Vec<SourceText>), chain: &str) -> Result<Op
     }
 }
 
-/// A chain over `std/core`'s operators folds to a tree holding its operands and operators in their written order, or
-/// is one error, and the tree written with its parentheses folds to the same tree, R-269.
+/// A chain over `language/core`'s operators folds to a tree holding its operands and operators in their written order,
+/// or is one error, and the tree written with its parentheses folds to the same tree, R-269.
 #[test]
 fn fold_keeps_operands_in_order_and_refolds_to_itself() {
     let test = SeededTest::new("properties", "fold_keeps_operands_in_order_and_refolds_to_itself", 300);

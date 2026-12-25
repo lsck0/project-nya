@@ -946,9 +946,9 @@ fn intrinsic_scalar_parse(name: &str) -> Result<Scalar, IntrinsicProblem> {
 
 /// A `meta` primitive P1b reaches, the row `meta` primitives of COMPILER_SPEC, Intrinsics, or a compile time type of
 /// the row below it: what `std/meta` declares without a body, and the checker answers. `meta.c_union_read(T, value)`,
-/// R-227, is `CUnionRead`, and `c_fn(fn(...) -> R)`, the address of a C function, a type which `std/core` declares,
-/// R-201, is `CFunction`; `file.embed(path)`, R-105, which `std/file` declares, is `Embed`, and `gpu.spirv(entry)`,
-/// R-093, which `std/gpu` declares, `Spirv`.
+/// R-227, is `CUnionRead`, and `c_fn(fn(...) -> R)`, the address of a C function, a type which `language/core`
+/// declares, R-201, is `CFunction`; `file.embed(path)`, R-105, which `std/file` declares, is `Embed`, and
+/// `gpu.spirv(entry)`, R-093, which `std/gpu` declares, `Spirv`.
 #[repr(u8)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Primitive {

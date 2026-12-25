@@ -73,7 +73,8 @@ fn declarations_parsed(target: &'static str, input: &[u8]) -> usize {
 /// The first input pays for what it alone names of `std/`: what every program reads of it was parsed before.
 #[test]
 fn the_first_input_after_std_run_parses_few_declarations_of_std() {
-    let (_, input) = std_sources().find(|(path, _)| *path == Path::new("http/rules.nl")).expect("the file is in std/");
+    let (_, input) =
+        std_sources().find(|(path, _)| *path == Path::new("std/http/rules.nl")).expect("the file is in std/");
     let alone = declarations_parsed("first input", input);
     std_run(|source| input_check("input after std", source));
     let after = declarations_parsed("input after std", input);

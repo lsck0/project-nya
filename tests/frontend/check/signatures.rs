@@ -7,7 +7,7 @@ use std::sync::Arc;
 use harness::sim::{Platform, Seed, SimulatedEnvironment};
 
 use super::super::check::{
-    LIBRARY_PATH, SOURCE_PATH, STD_PATH, check_error_text, check_run, codes_and_lines, platform_with_std,
+    CORE_PATH, LIBRARY_PATH, SOURCE_PATH, STD_PATH, check_error_text, check_run, codes_and_lines, platform_with_std,
 };
 use super::super::database::{database_of, declared};
 
@@ -46,7 +46,7 @@ fn conversion_is_declared_by_a_scope_owning_one_of_its_types() {
     let identity = b"scope main;\n\nconst same := fn(count: u64) -> u64 {\n    return u64.(count);\n};\n";
     let (_, code, diagnostics) = check_run(&platform, identity);
     assert_eq!(code, 1, "{diagnostics:?}");
-    assert_eq!(codes_and_lines(&diagnostics), [("N0011".to_owned(), 4)], "std/core declares no u64.(u64)");
+    assert_eq!(codes_and_lines(&diagnostics), [("N0011".to_owned(), 4)], "language/core declares no u64.(u64)");
 }
 
 #[test]
@@ -59,11 +59,11 @@ fn a_boolean_literal_converts_into_b8_and_a_value_of_b8_does_not() {
     let value = b"scope main;\n\nconst same := fn(is_set: b8) -> b8 {\n    return b8.(is_set);\n};\n";
     let (_, code, diagnostics) = check_run(&platform, value);
     assert_eq!(code, 1, "{diagnostics:?}");
-    assert_eq!(codes_and_lines(&diagnostics), [("N0011".to_owned(), 4)], "std/core declares no b8.(b8)");
+    assert_eq!(codes_and_lines(&diagnostics), [("N0011".to_owned(), 4)], "language/core declares no b8.(b8)");
     let number = b"scope main;\n\nconst one := fn() -> u32 {\n    return u32.(true);\n};\n";
     let (_, code, diagnostics) = check_run(&platform, number);
     assert_eq!(code, 1, "{diagnostics:?}");
-    assert_eq!(codes_and_lines(&diagnostics), [("N0011".to_owned(), 4)], "std/core declares no u32.(b8)");
+    assert_eq!(codes_and_lines(&diagnostics), [("N0011".to_owned(), 4)], "language/core declares no u32.(b8)");
 }
 
 #[test]
@@ -83,10 +83,10 @@ fn a_boolean_literal_converts_into_b1_and_a_value_of_the_other_boolean_waits() {
 #[test]
 fn scalar_conversion_operator_widens_only() {
     let platform = platform_with_std(Seed(0));
-    let core_path = Path::new(STD_PATH).join("core.nl");
-    let mut core = platform.files.read(&core_path).expect("the copied core reads");
+    let core_path = Path::new(CORE_PATH);
+    let mut core = platform.files.read(core_path).expect("the copied core reads");
     core.extend_from_slice(b"\n@intrinsic(\"u64.convert.u8\") pub const u8.(_): fn(value: u64) -> u8;\n");
-    platform.files.write(&core_path, &core).expect("the simulated file system writes");
+    platform.files.write(core_path, &core).expect("the simulated file system writes");
     let used = b"scope main;\n\nconst low := fn(count: u64) -> u8 {\n    return u8.(count);\n};\n";
     let (_, code, diagnostics) = check_run(&platform, used);
     assert_eq!(code, 1, "{diagnostics:?}");

@@ -1,6 +1,6 @@
 //! Scalar intrinsics: the values they compute and the sites their checks trap at.
 
-use backend::ir::module_verify;
+use backend::ir::{Module, module_verify};
 use backend::lower::module_sites_place;
 use frontend::diagnostic::LineIndex;
 use frontend::lang::{Integer, Scalar};
@@ -156,7 +156,12 @@ fn integer_operators_and_conversions_add_no_undefinedness() {
         source.push_str(&operator_functions(scalar));
         conversion_pairs(scalar).for_each(|target| source.push_str(&conversion_function(scalar, target)));
     }
-    let module = program_module(&database_with(source.as_bytes()), "integer_rules");
+    let Module { name, symbols, mut functions, entry } =
+        program_module(&database_with(source.as_bytes()), "integer_rules");
+    // The prelude's functions over 128-bit integers are no such shape, COMPILER_SPEC, and sort ahead of `main`'s.
+    functions.retain(|function| symbols.text(function.symbol).starts_with("main."));
+    assert!(!functions.is_empty());
+    let module = Module { name, symbols, functions, entry };
     assert_eq!(debug_rules_broken(module), Vec::<String>::new());
 }
 

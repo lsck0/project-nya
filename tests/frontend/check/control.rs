@@ -5,7 +5,7 @@ use std::path::Path;
 
 use harness::sim::Seed;
 
-use super::super::check::{STD_PATH, check_error_text, check_run, codes_and_lines, platform_with_std, primary_span};
+use super::super::check::{CORE_PATH, check_error_text, check_run, codes_and_lines, platform_with_std, primary_span};
 
 #[test]
 fn a_body_ends_by_leaving_its_last_statement() {
@@ -49,13 +49,14 @@ fn a_body_whose_end_is_reached_is_one_error() {
 /// A prelude without the mark a block's type needs is an error at the block, never a function that is not lowered.
 #[test]
 fn a_block_without_its_language_item_is_one_error() {
-    let core_path = Path::new(STD_PATH).join("core.nl");
+    let core_path = Path::new(CORE_PATH);
     for (item, body) in [("noreturn", "{ return 1; }"), ("void", "{ let x := value; } return 1;")] {
         let platform = platform_with_std(Seed(0));
-        let core = String::from_utf8(platform.files.read(&core_path).expect("std/core.nl reads")).expect("it is UTF-8");
+        let core =
+            String::from_utf8(platform.files.read(core_path).expect("language/core.nl reads")).expect("it is UTF-8");
         let unmarked = core.replacen(&format!("@lang(.{item})\n"), "\n", 1);
-        assert_ne!(core, unmarked, "std/core.nl marks `{item}`");
-        platform.files.write(&core_path, unmarked.as_bytes()).expect("the simulated file system writes");
+        assert_ne!(core, unmarked, "language/core.nl marks `{item}`");
+        platform.files.write(core_path, unmarked.as_bytes()).expect("the simulated file system writes");
         let source = format!("scope main;\n\nconst f := fn(value: u8) -> u8 {{\n    {body}\n}};\n");
         let (_, code, diagnostics) = check_run(&platform, source.as_bytes());
         assert_eq!((code, codes_and_lines(&diagnostics)), (1, vec![("N0014".to_owned(), 4)]), "{item}");

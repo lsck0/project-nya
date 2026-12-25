@@ -19,7 +19,7 @@ use frontend::lang::{Intrinsic, Operation, Scalar, TrapKind};
 use frontend::loader::{Layout, Library};
 use harness::sim::Random;
 
-use crate::checkout::SHADER_COMPILER;
+use crate::checkout::{SHADER_COMPILER, library_path};
 use crate::targets::integer_literal_oracle;
 
 // ------------------------------------------------------------------------------------------------------------- rows
@@ -247,17 +247,17 @@ pub fn database_of(source: &str) -> Database {
     database_with(source, &[("core.nl", PRELUDE)])
 }
 
-/// A program of one file beside these files of `std`, each its name and its text.
+/// A program of one file beside these files of `std` and the prelude, each its name and its text.
 pub fn database_with(source: &str, std: &[(&str, &[u8])]) -> Database {
     let mut database = Database::new(
-        Layout { library: Library::of_scopes("/", &["engine", "std"]), project: "/project".into() },
+        Layout { library: Library::of_scopes("/toolchain", &["engine", "std"]), project: "/project".into() },
         1,
         SHADER_COMPILER,
     );
     let mut paths = vec!["/project/main.nl".into()];
     let mut texts = vec![SourceText::read(source.as_bytes().to_vec())];
     for (name, text) in std {
-        paths.push(Path::new("/std").join(name));
+        paths.push(Path::new("/toolchain").join(library_path(name)));
         texts.push(SourceText::read(text.to_vec()));
     }
     database.apply_edit(&paths, texts);

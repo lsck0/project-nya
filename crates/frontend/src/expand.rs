@@ -1,8 +1,8 @@
 //! Expansion, COMPILER_SPEC, Pipeline and data structures: the surface forms of a declaration, `if`, `while`, `for`,
 //! `let ... else`, `and`, `or` and `not` with their `if let` and `while let` kin, become the core `switch` and `loop`
-//! through the templates `std/core` declares, and a program's own forms, and its calls of a function whose body is one
-//! `quote`, R-255, through those it declares or imports, R-268, R-275. No form is known here by name but where a rule
-//! names it: the loop variable of a `for`, R-230, and what an `else` takes, R-061.
+//! through the templates `language/core` declares, and a program's own forms, and its calls of a function whose body is
+//! one `quote`, R-255, through those it declares or imports, R-268, R-275. No form is known here by name but where a
+//! rule names it: the loop variable of a `for`, R-230, and what an `else` takes, R-061.
 //!
 //! It runs in two steps. `expansion_build` finds each use and what it matched, and is what the database keeps: a few
 //! words per use, never a second tree. `expanded_build` then writes the core tree of the declaration, which lives as
@@ -735,7 +735,7 @@ fn templates_of(db: Db<'_>, file: SourceFile, public: bool, declared: &mut Vec<D
     }
 }
 
-/// Every free operator of `std/core`.
+/// Every free operator of `language/core`.
 pub(crate) fn prelude_templates_build(db: Db<'_>) -> TemplateTable {
     let mut declared = Vec::new();
     if let Some(prelude) = queries::prelude(db) {
@@ -1693,7 +1693,7 @@ pub(crate) fn expansion_build(db: Db<'_>, declaration: Declaration) -> Option<Ex
 /// The uses in a copy without a syntax error of a declaration of `file`, one the database need not hold.
 pub(crate) fn copy_expansion_build(db: Db<'_>, file: SourceFile, syntax: &DeclarationSyntax) -> Expansion {
     if queries::prelude_templates(db).is_empty() {
-        // `std/core` did not load, which is its one diagnostic, R-380.
+        // `language/core` did not load, which is its one diagnostic, R-380.
         return Expansion { incomplete: true, ..Expansion::default() };
     }
     let mut finder = UseFinder::new(db, file, syntax, Reading::Written);
@@ -3875,16 +3875,16 @@ mod tests {
     use crate::loader::{Layout, Library};
     use crate::query::Target;
 
-    const STD_CORE: &str = include_str!("../../../lib/std/core.nl");
+    const STD_CORE: &str = include_str!("../../../lib/language/core.nl");
 
-    /// A program of `std/core` and one function `main` with this body, and that function.
+    /// A program of `language/core` and one function `main` with this body, and that function.
     fn program(body: &str) -> (Database, Declaration) {
         let mut database = Database::new(
             Layout { library: Library::of_scopes("/", &["engine", "std"]), project: PathBuf::from("/project") },
             1,
             shaders_refused,
         );
-        let paths = [PathBuf::from("/project/main.nl"), PathBuf::from("/std/core.nl")];
+        let paths = [PathBuf::from("/project/main.nl"), PathBuf::from("/language/core.nl")];
         let source = format!("scope main;\n\nconst main := fn() {{\n{body}\n}};\n");
         let texts = [source.as_str(), STD_CORE].map(|text| SourceText::read(text.as_bytes().to_vec())).to_vec();
         database.apply_edit(&paths, texts);
@@ -4387,7 +4387,7 @@ mod tests {
         );
         let mut files = vec![(PathBuf::from("/project/main.nl"), format!("{HEAD}{main}"))];
         files.extend(others.iter().map(|(path, text)| (PathBuf::from(path), (*text).to_owned())));
-        files.push((PathBuf::from("/std/core.nl"), STD_CORE.to_owned()));
+        files.push((PathBuf::from("/language/core.nl"), STD_CORE.to_owned()));
         files.push((PathBuf::from("/std/meta.nl"), STD_META.to_owned()));
         files.sort();
         let (paths, texts): (Vec<_>, Vec<_>) = files.into_iter().unzip();
@@ -4481,7 +4481,8 @@ mod tests {
             let main =
                 format!("const {pattern} := scope \"kit\";\nconst main := fn() {{ unless ready {{ go(); }} }};\n");
             let (mut database, file) = project(&main, &[("/project/kit/forms.nl", &forms)]);
-            let listed = [("/project/kit", vec!["forms.nl"]), ("/std", vec!["core.nl", "meta.nl"])];
+            let listed =
+                [("/project/kit", vec!["forms.nl"]), ("/language", vec!["core.nl"]), ("/std", vec!["meta.nl"])];
             let listed = listed.map(|(directory, names)| {
                 let directory = PathBuf::from(directory);
                 let held = names.into_iter().map(|name| directory.join(name)).collect();

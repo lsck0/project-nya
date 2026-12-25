@@ -205,9 +205,9 @@ fn own_name_check(database: &Database, declaration: Declaration, name: &str) -> 
     Ok(())
 }
 
-/// Refuses what `std/core` gives every file, and `std/meta` every template, R-258, R-268: a use of it needs no import,
-/// so no search from the declaring file finds the programs that hold one. A field is given with each value of its type,
-/// and a public function may hand out one of a type that is not public or of another file.
+/// Refuses what `language/core` gives every file, and `std/meta` every template, R-258, R-268: a use of it needs no
+/// import, so no search from the declaring file finds the programs that hold one. A field is given with each value of
+/// its type, and a public function may hand out one of a type that is not public or of another file.
 fn implicit_use_check(database: &Database, target: Target, name: &str) -> Result<(), String> {
     let (Target::Declaration(declaration) | Target::Field { owner: declaration, .. }) = target else { return Ok(()) };
     let mut outermost = declaration;
@@ -219,18 +219,18 @@ fn implicit_use_check(database: &Database, target: Target, name: &str) -> Result
     }
     let file = outermost.file(database);
     let scope = if check::prelude(database) == Some(file) {
-        "`std/core`, which every file sees".to_owned()
+        "`language/core`, which every file sees".to_owned()
     } else if check::is_meta(database, file) {
         "`std/meta`, which every template sees".to_owned()
     } else if is_imported_by_prelude(database, file) {
-        format!("`{}`, which `std/core` can hand to every file", database.path(file).display())
+        format!("`{}`, which `language/core` can hand to every file", database.path(file).display())
     } else {
         return Ok(());
     };
     Err(format!("`{name}` is declared in {scope} without an import, and no rename looks into every program"))
 }
 
-/// Whether the imports of `std/core`, or those of what it imports, lead to a file.
+/// Whether the imports of `language/core`, or those of what it imports, lead to a file.
 fn is_imported_by_prelude(database: &Database, file: SourceFile) -> bool {
     let mut reached: Vec<SourceFile> = check::prelude(database).into_iter().collect();
     let mut read = 0;
@@ -317,7 +317,7 @@ fn new_name_check(database: &Database, renamed: &Renamable, new_name: &str) -> R
     }
     let prelude = check::prelude(database).filter(|_| !is_field);
     if prelude.is_some_and(|prelude| declared_place(database, prelude, new_name).is_some()) {
-        return Err(format!("`{new_name}` is declared in `std/core`, which every file sees"));
+        return Err(format!("`{new_name}` is declared in `language/core`, which every file sees"));
     }
     if new_name == ENTRY_NAME && as_declaration(target).is_some_and(|named| is_function_of_file(database, named)) {
         let name = &renamed.name;
@@ -399,7 +399,7 @@ fn declaration_places(database: &Database, origin: Declaration) -> Result<Vec<Lo
     let mut read = 0;
     while let Some(&declaration) = of_name.get(read) {
         read += 1;
-        // A pattern in `std/core` that hands the name on gives every file its new one.
+        // A pattern in `language/core` that hands the name on gives every file its new one.
         implicit_use_check(database, Target::Declaration(declaration), &check::written_as(database, declaration))?;
         for place in references(database, Target::Declaration(declaration))? {
             if !named_at(database, place).any(|named| named == declaration) {

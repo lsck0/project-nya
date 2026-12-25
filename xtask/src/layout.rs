@@ -281,7 +281,7 @@ lib/engine/
         "lib/engine/ui.nl",
         "lib/engine/ui/game/hud.nl",
         "lib/engine/ui/theme.nl",
-        "lib/std/core.nl",
+        "lib/language/core.nl",
         "lib/std/io.nl",
         "tests/bind/any/file.h",
         "tests/harness/jobs.rs",

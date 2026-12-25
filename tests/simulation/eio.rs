@@ -28,7 +28,7 @@ const MAIN: &[u8] = b"scope main;\n\nconst io := scope \"std/io\";\nconst tally 
 const TALLY_PATH: &str = "/toolchain/std/tally.nl";
 const IO_PATH: &str = "/toolchain/std/io.nl";
 /// The prelude, R-258, which every file reaches.
-const CORE_PATH: &str = "/toolchain/std/core.nl";
+const CORE_PATH: &str = "/toolchain/language/core.nl";
 const TALLY: &[u8] =
     b"scope tally;\n\npub const add := fn(left: u32, right: u32) -> u32 {\n    return left + right;\n};\n";
 /// The fault rates of the suite: 30% of reads give `EIO`, 10% of the rest read short, nothing else is injected.
@@ -152,7 +152,7 @@ const EXIT_PROGRAM: u64 = 1;
 /// The files `nya check` must have loaded: the root, the prelude, and every file a file that read imports, the
 /// prelude's `std/meta` among them.
 fn closure(read: &BTreeSet<PathBuf>) -> BTreeSet<PathBuf> {
-    let core = Path::new(STD_PATH).join("core.nl");
+    let core = PathBuf::from(CORE_PATH);
     let mut loaded = project_closure(read);
     loaded.insert(core.clone());
     if read.contains(&core) {
@@ -211,7 +211,7 @@ fn eio_case(seed: Seed) -> Result<[usize; 2], String> {
     if !loaded.is_subset(&imported) {
         return Err(format!("loaded {loaded:?}, and the files that read import {imported:?}"));
     }
-    let core = Path::new(STD_PATH).join("core.nl");
+    let core = PathBuf::from(CORE_PATH);
     let missing: Vec<&PathBuf> = imported.difference(&loaded).filter(|&path| *path != core).collect();
     for path in &missing {
         let path_text = path.to_string_lossy();
@@ -241,7 +241,7 @@ fn eio_case(seed: Seed) -> Result<[usize; 2], String> {
             return Err(format!("{path_text} failed to read and has not one N0002 with `{os_error}`: {naming:?}"));
         }
     }
-    // Without a prelude, what `std/core` would declare is missed where it is named, the checker's errors.
+    // Without a prelude, what `language/core` would declare is missed where it is named, the checker's errors.
     let lost = failed.len() + missing.len();
     if diagnostics.len() != lost && loaded.contains(&core) {
         return Err(format!("{} diagnostics for {lost} files that gave no text: {diagnostics:?}", diagnostics.len()));

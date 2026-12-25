@@ -179,8 +179,8 @@ impl BodyChecker<'_> {
 
     // --------------------------------------------------------------------------------------------------- with a type
 
-    /// `value symbol count` through the shift `std/core` declares for the value's type, or, over a vector, for its lane
-    /// type, R-045, lane by lane.
+    /// `value symbol count` through the shift `language/core` declares for the value's type, or, over a vector, for its
+    /// lane type, R-045, lane by lane.
     pub(super) fn shift_check(&mut self, operands: [u32; 2], symbol: &str, operator: NodeIndex) -> u32 {
         let [value, count] = operands;
         let (value_type, count_type) = (self.type_of(value), self.type_of(count));

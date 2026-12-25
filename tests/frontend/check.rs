@@ -67,7 +67,8 @@ use super::meta::{checks_clean, diagnostic_position, facts_hold};
 pub const STD_PATH: &str = "/toolchain/std";
 /// The `lib/` it stands in.
 pub const LIBRARY_PATH: &str = "/toolchain";
-const STD_SOURCE_DIRECTORY: &str = "lib/std";
+/// The prelude there.
+pub const CORE_PATH: &str = "/toolchain/language/core.nl";
 pub const SOURCE_PATH: &str = "/project/main.nl";
 const CORPUS_LINES: &str = "1000000";
 const CORPUS_SEED: &str = "1";
@@ -1689,7 +1690,7 @@ const SYMBOLS_SHAPES_CHANGED: &[u8] = b"scope shapes;\n\npub const area := fn(wi
 /// The symbols both builds keep: `<scope path>.<name>(<parameter types>) -> <return type>`, R-025.
 const SYMBOLS_KEPT: &[&str] = &[
     "main.main() -> void",
-    "main.count(std.core.String) -> u64",
+    "main.count(language.core.String) -> u64",
     "geometry.shapes.area(u32, u32) -> u32",
     "geometry.shapes.touch(b8) -> void",
 ];
@@ -2183,13 +2184,13 @@ fn r258_prelude_gives_result_propagation_unwrap_pipe_and_format_without_import()
     }
 }
 
-/// The 1-based line of the checkout's std/core.nl that declares `pub const <name> :=`.
+/// The 1-based line of the checkout's language/core.nl that declares `pub const <name> :=`.
 fn core_line_declaring(name: &str) -> u64 {
-    let core = RealFileSystem::new().read(&Path::new(STD_SOURCE_DIRECTORY).join("core.nl")).expect("std/core.nl reads");
-    let core = String::from_utf8(core).expect("std/core.nl is UTF-8");
+    let core = RealFileSystem::new().read(Path::new("lib/language/core.nl")).expect("language/core.nl reads");
+    let core = String::from_utf8(core).expect("language/core.nl is UTF-8");
     let declaration = format!("pub const {name} :=");
     let index = core.lines().position(|line| line.trim_start().starts_with(&declaration));
-    let index = index.unwrap_or_else(|| panic!("std/core.nl declares `{declaration}`"));
+    let index = index.unwrap_or_else(|| panic!("language/core.nl declares `{declaration}`"));
     u64::try_from(index + 1).expect("a line number fits u64")
 }
 
@@ -3593,12 +3594,12 @@ const main := fn() {
 };
 "#;
 
-/// The 1-based line of std/core.nl's declaration marked `@lang(.<item>)`, the line after the mark, R-401.
+/// The 1-based line of language/core.nl's declaration marked `@lang(.<item>)`, the line after the mark, R-401.
 fn core_line_marked(item: &str) -> u64 {
-    let core = RealFileSystem::new().read(&Path::new(STD_SOURCE_DIRECTORY).join("core.nl")).expect("std/core.nl reads");
-    let core = String::from_utf8(core).expect("std/core.nl is UTF-8");
+    let core = RealFileSystem::new().read(Path::new("lib/language/core.nl")).expect("language/core.nl reads");
+    let core = String::from_utf8(core).expect("language/core.nl is UTF-8");
     let mark = format!("@lang(.{item})");
-    let index = core.lines().position(|line| line.trim() == mark).expect("std/core.nl marks the item");
+    let index = core.lines().position(|line| line.trim() == mark).expect("language/core.nl marks the item");
     u64::try_from(index + 2).expect("a line number fits u64")
 }
 
@@ -4225,7 +4226,7 @@ const main := fn() {{
     assert_checks(
         &platform,
         types.as_bytes(),
-        "`T[N]`, `Array`, `Slice`, nesting and `.count` as std/core declares them",
+        "`T[N]`, `Array`, `Slice`, nesting and `.count` as language/core declares them",
     );
     let narrow_count = with_meta(&format!(
         "{NUMBERS}const main := fn() {{
@@ -5124,9 +5125,9 @@ const PRIMITIVE_BODY: &str = "BODY";
 #[test]
 fn r390_tail_is_a_std_core_template_over_meta_tail_call() {
     let platform = platform_with_std(Seed(0));
-    let core = RealFileSystem::new().read(Path::new("lib/std/core.nl")).expect("std/core.nl reads");
-    let core = String::from_utf8(core).expect("std/core.nl is UTF-8");
-    assert!(core.contains("const (tail _) := "), "std/core declares the template `(tail _)`, R-268");
+    let core = RealFileSystem::new().read(Path::new("lib/language/core.nl")).expect("language/core.nl reads");
+    let core = String::from_utf8(core).expect("language/core.nl is UTF-8");
+    assert!(core.contains("const (tail _) := "), "language/core declares the template `(tail _)`, R-268");
     let program = |body: &str| PRIMITIVE_SOURCE.replace(PRIMITIVE_BODY, body);
     let accepted = program("    return meta.tail_call(countdown(count - 1, digits));\n");
     let (code, errors) = errors_of(&platform, accepted.as_bytes());
@@ -13110,8 +13111,8 @@ const as_shorthand := fn(pointer: *Option(u64)) -> *(?u32) {
 };
 "#;
 
-/// `?T` is `Option(T)` itself, the prefix type operator `(?_)` of `std/core`: a pointer to the one is a pointer to the
-/// other both ways, which no conversion gives, and `?u32` is not `Option(u64)`, R-034, R-236.
+/// `?T` is `Option(T)` itself, the prefix type operator `(?_)` of `language/core`: a pointer to the one is a pointer to
+/// the other both ways, which no conversion gives, and `?u32` is not `Option(u64)`, R-034, R-236.
 #[test]
 fn r034_option_shorthand_is_option_through_the_prefix_type_operator() {
     errors_checks_clean(OPTION_IS_OPTION, "`*Option(u32)` and `*(?u32)` are one type");
@@ -13415,7 +13416,7 @@ const first_or_zero := fn(found: ?u32) -> u32 {
 "#;
 
 /// `?` stands in a function returning `?T`, where it returns `.none`, or a type attaching `from_residual` over
-/// `void`, and nowhere else: `std/core`'s `Option.from_residual` needs nothing more, R-034.
+/// `void`, and nowhere else: `language/core`'s `Option.from_residual` needs nothing more, R-034.
 #[test]
 fn r034_question_mark_stands_only_where_the_return_type_accepts_a_void_residual() {
     errors_run_prints("r034_question", QUESTION_VOID_RESIDUAL, "first 3\nnone\nfound\nabsent\n");
@@ -14542,7 +14543,7 @@ const as_shorthand := fn(pointer: *Checked(u64)) -> *(~s32) {
 };
 "#;
 
-/// A program writes its own prefix type operator as `std/core` writes `(?_)`: `type.(~_)` returning `Checked(T)`
+/// A program writes its own prefix type operator as `language/core` writes `(?_)`: `type.(~_)` returning `Checked(T)`
 /// makes `~T` that type itself, wrapped by its `@implicit` variant and read by pattern, and `~s32` is not
 /// `Checked(u64)`, R-236.
 #[test]
@@ -14599,9 +14600,9 @@ const front := fn(values: Slice(*u32)) -> Slice(*u32) {
 };
 "#;
 
-/// `a..b` and `a..=b` are `std/core`'s generic operators over `Addable` types, the numbers and the vectors, returning
-/// `Range(T)` and `RangeInclusive(T)`, so `0..=255` over `u8` is a value and `f32x4` makes a range; `walk` takes an `Integer` range, or a `char` one only
-/// through `..=`, and indexing over a range requires `Integer`, R-236.
+/// `a..b` and `a..=b` are `language/core`'s generic operators over `Addable` types, the numbers and the vectors,
+/// returning `Range(T)` and `RangeInclusive(T)`, so `0..=255` over `u8` is a value and `f32x4` makes a range; `walk`
+/// takes an `Integer` range, or a `char` one only through `..=`, and indexing over a range requires `Integer`, R-236.
 #[test]
 fn r236_ranges_are_std_generic_operators_over_addable_types() {
     errors_one_error_at(RANGE_CHARACTER_EXCLUSIVE, "for letter in 'a'..'z'", &[], "`..` over `char` walks not");
@@ -15371,8 +15372,8 @@ const CORE_INTEGERS: [(&str, bool); 10] = [
     ("s128", true),
 ];
 
-/// The `std/core` shapes of R-223's table that `r223_core_shapes_hold_for_exactly_the_types_their_table_lists` asks
-/// about, each with its probe's name.
+/// The `language/core` shapes of R-223's table that `r223_core_shapes_hold_for_exactly_the_types_their_table_lists`
+/// asks about, each with its probe's name.
 const CORE_SHAPES: [(&str, &str); 10] = [
     ("addable", "Addable"),
     ("numeric", "Numeric"),
@@ -17147,7 +17148,7 @@ fn c_import_symbol_is_one_a_c_library_can_define() {
         "@c_import(.{ symbol = \".text\" }) const f: fn() -> s32;",
         "@c_import(.{ symbol = \"main\" }) const f: fn() -> s32;",
         "@c_import const main: fn() -> s32;",
-        "@c_import(.{ symbol = \"main.f() -> std.core.void\" }) const g: fn();",
+        "@c_import(.{ symbol = \"main.f() -> language.core.void\" }) const g: fn();",
     ];
     for declaration in refused {
         let (_, code, diagnostics) = check_run(&platform, format!("scope main;\n\n{declaration}\n").as_bytes());

@@ -3368,7 +3368,7 @@ fn a_name_declared_twice_is_one_error_until_an_edit_renames_it() {
 /// Hello, which has no errors, and files of `std/` that have some or import files that do.
 const AGREEMENT_PATHS: &[&str] = &[
     SOURCE_PATH,
-    "/toolchain/std/core.nl",
+    "/toolchain/language/core.nl",
     "/toolchain/std/context.nl",
     "/toolchain/std/list.nl",
     "/toolchain/std/file.nl",

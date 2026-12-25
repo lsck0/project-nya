@@ -6,6 +6,7 @@ use frontend::database::Database;
 use frontend::diagnostic::Code;
 use frontend::interpret::{Cause, Evaluation, Object, Value, failure_diagnostic};
 use frontend::lang::TrapKind;
+use fuzz::checkout::library_path;
 use fuzz::generate_body::{database_with, declared};
 use harness::sim::{FileSystem, RealFileSystem};
 
@@ -235,7 +236,8 @@ fn database() -> Database {
 
 fn database_of(source: &str) -> Database {
     let files = ["core.nl", "meta.nl"].map(|name| {
-        let text = RealFileSystem::new().read(&Path::new("lib/std").join(name)).expect("the file of `std` reads");
+        let text =
+            RealFileSystem::new().read(&Path::new("lib").join(library_path(name))).expect("the file of `std` reads");
         (name, text)
     });
     let files: Vec<(&str, &[u8])> = files.iter().map(|(name, text)| (*name, text.as_slice())).collect();

@@ -1444,8 +1444,8 @@ fn expand_dump(loaded: &Loaded, output: &Output<'_>) {
 }
 
 /// `-compiler_dump expansions`: one event per token of each expansion used in the root file, in order, with where it
-/// was written, R-273: an operand's token in the root file, a template's in `std/core` with the id of its expansion,
-/// one id per use over the whole dump.
+/// was written, R-273: an operand's token in the root file, a template's in `language/core` with the id of its
+/// expansion, one id per use over the whole dump.
 fn expansions_dump(loaded: &Loaded, root: &Path, output: &Output<'_>) {
     let database = &loaded.database;
     let Some(file) = database.file(root) else { return };

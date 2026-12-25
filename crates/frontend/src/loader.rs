@@ -34,7 +34,9 @@ use crate::query::{LaterForm, Location};
 pub const LIBRARY_VARIABLE: &str = "NYA_LIB";
 /// The toolchain's folder of all its nya code, R-021.
 pub const LIBRARY_DIRECTORY: &str = "lib";
-/// The standard library's folder in `lib/`, which holds the prelude, R-258.
+/// The folder in `lib/` of what the language itself is made of: the prelude, R-258.
+pub const LANGUAGE_DIRECTORY: &str = "language";
+/// The standard library's folder in `lib/`.
 pub const STD_DIRECTORY: &str = "std";
 pub const VENDOR_DIRECTORY: &str = "vendor";
 pub const SOURCE_EXTENSION: &str = "nl";
@@ -77,21 +79,35 @@ impl Library {
         Self { root: root.into(), scopes: scopes.iter().map(|&name| name.to_owned()).collect(), unread: None }
     }
 
-    /// Whether an import whose first segment is `name` names a file of `lib/`. `std` always does, so that a toolchain
-    /// without it is told what is missing.
+    /// Whether an import whose first segment is `name` names a file of `lib/`. `std` and `language` always do, so that
+    /// a toolchain without one is told what is missing.
     fn holds(&self, name: &str) -> bool {
-        name == STD_DIRECTORY || self.scopes.iter().any(|scope| scope == name)
+        matches!(name, STD_DIRECTORY | LANGUAGE_DIRECTORY) || self.scopes.iter().any(|scope| scope == name)
     }
 
     pub fn std(&self) -> PathBuf {
         self.root.join(STD_DIRECTORY)
     }
 
-    /// A file of `std/` by its path there, in one allocation, since the queries of every body ask for some.
+    pub fn language(&self) -> PathBuf {
+        self.root.join(LANGUAGE_DIRECTORY)
+    }
+
+    /// A file of `std/` by its path there.
     pub fn std_file(&self, name: &str) -> PathBuf {
-        let mut path = PathBuf::with_capacity(self.root.as_os_str().len() + STD_DIRECTORY.len() + name.len() + 2);
+        self.file(STD_DIRECTORY, name)
+    }
+
+    /// A file of `language/` by its path there.
+    pub fn language_file(&self, name: &str) -> PathBuf {
+        self.file(LANGUAGE_DIRECTORY, name)
+    }
+
+    /// In one allocation, since the queries of every body ask for some.
+    fn file(&self, scope: &str, name: &str) -> PathBuf {
+        let mut path = PathBuf::with_capacity(self.root.as_os_str().len() + scope.len() + name.len() + 2);
         path.push(&self.root);
-        path.push(STD_DIRECTORY);
+        path.push(scope);
         path.push(name);
         path
     }
@@ -100,12 +116,15 @@ impl Library {
         self.root.join(BINDINGS_DIRECTORY)
     }
 
-    /// Whether a file is one of `std/`, which has rules of its own: the prelude, the intrinsics and the outlines.
+    /// Whether a file is one of `std/` or `language/`, which have rules of their own: the prelude, the intrinsics and
+    /// the outlines.
     pub fn is_std(&self, path: &Path) -> bool {
-        // The bytes answer for a file of `std/`, without a walk over the components of both paths.
+        // The bytes answer for a file of them, without a walk over the components of both paths.
         let below = path.as_os_str().as_encoded_bytes().strip_prefix(self.root.as_os_str().as_encoded_bytes());
-        below.is_some_and(|below| below.starts_with(b"/std/"))
-            || path.strip_prefix(&self.root).is_ok_and(|below| below.starts_with(STD_DIRECTORY))
+        below.is_some_and(|below| below.starts_with(b"/std/") || below.starts_with(b"/language/"))
+            || path
+                .strip_prefix(&self.root)
+                .is_ok_and(|below| below.starts_with(STD_DIRECTORY) || below.starts_with(LANGUAGE_DIRECTORY))
     }
 
     /// Whether a file is the binding of a shipped C library, R-403.
@@ -690,7 +709,7 @@ impl Loaded {
         let database = &mut self.database;
         let library = database.layout().library.root.clone();
         let projects = Projects::new(platform.files.as_ref(), &library);
-        let prelude = database.layout().library.std_file(crate::check::PRELUDE_FILE);
+        let prelude = database.layout().library.language_file(crate::check::PRELUDE_FILE);
         let mut files: Vec<LoadedFile> = Vec::new();
         let mut directories: BTreeMap<PathBuf, Vec<PathBuf>> = BTreeMap::new();
         // Why each path that names no file does not, by the path as written.
@@ -879,8 +898,8 @@ pub fn load(
     load_roots(platform, executor, layout, &[root.to_path_buf()], shader_compiler)
 }
 
-/// Loads the program of `roots`, which no import names, and the prelude, `std/core.nl`, R-258, by `Loaded::refresh`
-/// from nothing.
+/// Loads the program of `roots`, which no import names, and the prelude, `language/core.nl`, R-258, by
+/// `Loaded::refresh` from nothing.
 pub fn load_roots(
     platform: &Platform,
     executor: &dyn Executor,
@@ -924,8 +943,9 @@ impl RepositoryRoots {
     fn new(files: &dyn FileSystem, layout: &Layout) -> Self {
         let resolved = |path: &Path| files.canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
         let library = &layout.library;
-        let scopes = library.scopes.iter().map(String::as_str).filter(|&scope| scope != STD_DIRECTORY);
-        let scopes = std::iter::once(STD_DIRECTORY).chain(scopes);
+        let always = [STD_DIRECTORY, LANGUAGE_DIRECTORY];
+        let scopes = library.scopes.iter().map(String::as_str).filter(|scope| !always.contains(scope));
+        let scopes = always.into_iter().chain(scopes);
         Self {
             shipped: scopes.map(|scope| resolved(&library.root.join(scope))).collect(),
             project: resolved(&layout.project),

@@ -1,4 +1,4 @@
-//! Arrays, slices and ranges lowered through `std/core`: elements and their addresses, slicing, the walks and the
+//! Arrays, slices and ranges lowered through `language/core`: elements and their addresses, slicing, the walks and the
 //! `bounds` trap, R-277, R-278, R-059.
 
 use harness::sim::{Random, Seed};

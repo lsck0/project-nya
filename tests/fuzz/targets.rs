@@ -18,7 +18,7 @@ use harness::sim::{FileSystem, Platform, Random, RealFileSystem, Seed, SeededTes
 const HELLO_PATH: &str = "examples/hello/main.nl";
 const PARSE_DIFFERENTIAL_SEED: Seed = Seed(0x7061_7273);
 /// The directories whose every `.nl` file the grammar holds to, R-007, seeding the mutated half of the differential.
-const GRAMMAR_GROUND: &[&str] = &["lib/std", EXAMPLES_DIRECTORY];
+const GRAMMAR_GROUND: &[&str] = &["lib/std", "lib/language", EXAMPLES_DIRECTORY];
 const EXAMPLES_DIRECTORY: &str = "examples";
 /// Generated programs that seed the mutated half of the parser differential beside the grammar's ground.
 const PARSE_DIFFERENTIAL_GENERATED_CORPUS: u64 = 64;
@@ -695,8 +695,8 @@ fn check_target_judges_what_stands_beside_a_later_phase() {
 }
 
 /// What uses a declaration in error in another file has no error of its own and no input; the other file reports it.
-/// The functions of `std/math` ask for shapes that `std/core` lacks, an account's `id` gives `orm.Id` an argument that
-/// it does not take, a checkpoint counts in a type that `std/c` lacks, `NONE` is a maximum that `u32` lacks and
+/// The functions of `std/math` ask for shapes that `language/core` lacks, an account's `id` gives `orm.Id` an argument
+/// that it does not take, a checkpoint counts in a type that `std/c` lacks, `NONE` is a maximum that `u32` lacks and
 /// `SubjectType` another name of nothing.
 #[test]
 fn check_target_takes_what_uses_a_declaration_in_error_in_another_file() {
@@ -1297,11 +1297,11 @@ fn r186_overload_target_reports_a_flipped_return_type_choice() {
     }
 }
 
-/// The `fuzz-smoke` finding of the `check` target: `std/core.nl` itself as the checked root, which reaches a later
+/// The `fuzz-smoke` finding of the `check` target: `language/core.nl` itself as the checked root, which reaches a later
 /// phase's not supported yet, the one panic the target lets pass.
 #[test]
 fn check_target_takes_std_core_as_its_root() {
-    let core = RealFileSystem::new().read(Path::new("lib/std/core.nl")).expect("std/core.nl reads");
+    let core = RealFileSystem::new().read(Path::new("lib/language/core.nl")).expect("language/core.nl reads");
     fuzz::targets::check(&core);
 }
 

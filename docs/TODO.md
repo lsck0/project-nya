@@ -22,8 +22,8 @@ What stands on `master`:
 - The checker, the lowering and code generation for the core, templates, generics in instances, shapes, tags, `Result`,
   `!` and `?`, nested patterns, enums, tuples, vectors, constants, the vertex and fragment entries of a shader and
   `gpu.spirv`. What is missing reports `not supported yet: P<n>` or stands under Open work.
-- `lib/` with `std/`, `engine/` and `bindings/`. Only `core.nl`, `io.nl` and `meta.nl` are the trunk's own; most of the
-  other files have never been checked whole or run.
+- `lib/` with `language/`, `std/`, `engine/` and `bindings/`. Only `core.nl`, `io.nl` and `meta.nl` are the trunk's own;
+  most of the other files have never been checked whole or run.
 
 What P0's exit waits for:
 
@@ -313,7 +313,7 @@ Left by answers of the designer, PROJECT_SPEC, Decisions, 2026-12-24 where no ot
 - Chromium and Firefox pinned in `devenv.nix` and COMPILER_SPEC, Dependencies, with P3's gate test of `first_light` on
   `wasm64-web`.
 - The checker refuses `$s: scope`, R-051, and imports of one C symbol that differ in their C ABI, R-057, R-325, which
-  `wip/sdl-scope` brings. `some` stands first in `Option`, in `lib/std/core.nl` and `lang.rs`, R-034.
+  `wip/sdl-scope` brings. `some` stands first in `Option`, in `lib/language/core.nl` and `lang.rs`, R-034.
 - `nya format` spaces a range, R-004, with golden cases. A lone `}` in an f-string is an error, R-281, in `syntax.rs`
   and `lib/std/text/hole.nl`. `0XFF` and `1E9` are errors with a fix, R-262. `convert.round_nearest`, R-031.
 - Symbols, R-025, R-065: the name of an instance made for a closure, and the prefix `vendor:`. A fresh clone notices
@@ -355,7 +355,7 @@ writes its new hash.
 - Parsing: `{`, `;` and `}` as space, R-257; `pub` on a forward declaration, R-256; the place of `//!`, R-122; a field's
   initializer, R-219; the name of a `OneOf` payload, R-120.
 - `nya format`: a list whose last item holds a block keeps its first line, R-004, with golden cases and
-  `lib/std/core.nl` laid out anew.
+  `lib/language/core.nl` laid out anew.
 - The grammar, R-007, R-402: a hole's content as an expression, and `scanner.c`, which needs its row in File system
   structure and its copy in the tests and in `:Nya parser`.
 - Inline assembly and `@naked`, `@interrupt`, R-241, R-180, P8.
@@ -646,7 +646,7 @@ Language server:
 - Not advertised: the `nya/*` requests, R-351.
 - `r005_rename_rewrites_the_declaration_and_every_use` and `r005_semantic_tokens_mark_user_operators` stay open until a
   project may declare an operator of its own, which their fixture does: the rename is refused at the first use the
-  checker gives no meaning, and the tokens mark the operators `std/core` writes with a body alone, `a .. b`.
+  checker gives no meaning, and the tokens mark the operators `language/core` writes with a body alone, `a .. b`.
 - A rename refuses six things that it could do: an attached function, `Box.area`, whose uses no query lists by the part
   of the name after the dot; one of several overloads that a scope pattern or an alias brings by one name, which would
   have to write both names there; a local of a generic function, whose names the checker reads only for a use's types;
@@ -741,8 +741,6 @@ These wait by the designer's order of 2026-12-25, "ignore the library so far. We
 
 - C linking on `x86_64` Linux ahead of P8, decided on 2026-12-24: raylib and SDL link. Bindings are missing for SDL's
   image, mixer and ttf libraries, SQLite, Lua, monocypher, tomcrypt and curl.
-- The language's own part moves out of `lib/std` into `lib/language`, ordered on 2026-12-24, once the open branches have
-  landed. Open: which files, `std/meta` among them, and whether their scope names change.
 - The audit pass of 2026-12-25 left about 250 findings done in part and 58 as questions, each with its options in
   `~/projects/AUDIT_SUMMARY.md`. Those over many files: the arena of an http worker, `context.allocator` of every
   handler, is never reset and grows until its cap, and a reset for each request breaks what a handler keeps for its
@@ -752,9 +750,9 @@ These wait by the designer's order of 2026-12-25, "ignore the library so far. We
 - The library's answers of 2026-12-24 that no code follows yet: `std/capability` out of `std/platform`, the whole list
   of `std` modules that import C in `std/check`, with `PLATFORMS` of `lib/std/build.nl`, and `html.each` taking
   `html.Script`, R-172. `lib/std/meta.nl` lacks `Limit`, `LoopBody`, `written` and `names_bound`.
-- `lib/std/core.nl`, whole at P9: at P5 the operators over generics and the templates that splice a label or a bound; at
-  P6 the shapes, R-223, R-237; at P7 `Parseable`, printing and the test tags; at P9 `Sendable`, R-250. Its names
-  `bench`, `Integer`, `OneOf`, `Plain` and `traps` are also constants of other files, which R-021 refuses.
+- `lib/language/core.nl`, whole at P9: at P5 the operators over generics and the templates that splice a label or a
+  bound; at P6 the shapes, R-223, R-237; at P7 `Parseable`, printing and the test tags; at P9 `Sendable`, R-250. Its
+  names `bench`, `Integer`, `OneOf`, `Plain` and `traps` are also constants of other files, which R-021 refuses.
   `lib/std/meta.nl` whole at P7; `lib/std/io.nl` at P9, with `eprint` and `eprintln` at P8, R-317. A part that imports
   `std/text` or `std/math` comes once those files check, since every program loads the prelude.
 - `examples/hello_cli/` waits for `std/cli`, P5 and P7; `hello_raylib/` for `std/process`, P7; `hello_sdl/` for

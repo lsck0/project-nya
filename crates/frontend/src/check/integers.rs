@@ -343,7 +343,7 @@ impl<'checker> BodyChecker<'checker> {
             if prelude_broken(self.db) {
                 return self.error_expression();
             }
-            let message = "a string literal is a `String`, and `std/core.nl` marks no `@lang(.string)`".to_owned();
+            let message = "a string literal is a `String`, and `language/core.nl` marks no `@lang(.string)`".to_owned();
             self.error(Code::LanguageItemInvalid, message, self.view.token_span(node), "a string literal");
             return self.error_expression();
         };
@@ -456,7 +456,7 @@ impl<'checker> BodyChecker<'checker> {
     }
 
     /// `T.(x)`, R-044: a literal into `T`, or a call of the one conversion `T.(_)` declared over `x`'s type, which
-    /// `std/core` declares for the integers that widen into `T`; every other integer conversion is a `std/convert`
+    /// `language/core` declares for the integers that widen into `T`; every other integer conversion is a `std/convert`
     /// call, R-031.
     pub(super) fn convert_check(&mut self, node: NodeIndex) -> u32 {
         let (Some(type_node), Some(value)) = (self.view.slot(node, 0), self.view.slot(node, 1)) else {
@@ -707,7 +707,7 @@ impl<'checker> BodyChecker<'checker> {
                 || self.view.is_incomplete() && symbol.starts_with(|first: char| first.is_ascii_alphabetic());
             operands.push(Some(match (left, right) {
                 _ if is_reported => Operand::Checked(self.error_expression()),
-                // `std/core` writes these two as templates, and the right side of neither is a value.
+                // `language/core` writes these two as templates, and the right side of neither is a value.
                 (Some(value), Some(_)) if symbol == "is" => {
                     self.operand_alone(value);
                     Operand::Checked(self.value_waits("P1b"))

@@ -3825,7 +3825,7 @@ fn r390_ordinary_calls_carry_no_tail_marker_and_tail_calls_are_musttail() {
 
 // --------------------------------------------------------------------------------------------- release, R-069
 
-/// A `for` over a `Range(u64)`, whose walk calls `std/core`'s `Range.next`, an instance under 64 IR instructions.
+/// A `for` over a `Range(u64)`, whose walk calls `language/core`'s `Range.next`, an instance under 64 IR instructions.
 const RANGE_SOURCE: &[u8] = b"scope ranges;
 
 const io := scope \"std/io\";

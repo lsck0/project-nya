@@ -64,11 +64,11 @@ Phases, says what each phase closes, and a form of a later phase is a reported e
 | build metaprogram       | a message loop in `build.nl`, R-260, delivered in canonical order and journaled       | decided         |
 | `?*T`                   | one pointer, address zero is `.none`, R-254                                           | decided         |
 | every other `?T`        | an explicit tag unless `T` declares `@niche(value)`, R-330, then that value is `.none`; `.none` is never a zero bit pattern | decided |
-| language items          | `@lang(.name)` in `std`, one table, native mirrors held equal by a differential, R-401 | decided        |
+| language items          | `@lang(.name)` in `language` and `std`, one table, native mirrors held equal by a differential, R-401 | decided |
 | tracing                 | the compiler's own per-thread ring of fixed events, not the `tracing` crate           | decided         |
 | threads                 | one `Executor` trait, a work-stealing pool and a seeded simulated one; work in ranges of indexes, never a job per item, R-378 | decided |
 | crates                  | `harness`, `frontend`, `backend`, `lsp`, `documentation`, `cli`, `nya` (the binary alone), `fuzz`, and `nya_native` for `unsafe` | decided |
-| precedence              | a graph of named groups in `std/core`, chains parsed flat, a syntax-only fold, R-269  | decided         |
+| precedence              | a graph of named groups in `language/core`, chains parsed flat, a syntax-only fold, R-269 | decided         |
 | syntax extension        | templates copied per operand shape; macros native, a vendored package's interpreted unless granted; code keyed by the IR hash of all it reaches, expansions by that key and the input hash, R-345 | decided |
 | hygiene                 | scope-set semantics held as interned mark chains, syntax parameters, R-271            | decided         |
 | overload resolution     | two passes, result-type sets bottom-up and the choice top-down, R-282                 | decided         |
@@ -95,7 +95,7 @@ each row has one representation in the checked program and one lowering.
 | one name, many types  | overloads by parameter or return types, exactly one fitting each use, an annotation picking, R-186     |
 | a default             | a trailing parameter's `= expression`, evaluated at the call site on every call, R-063                 |
 | writing               | `mut`, on a local, a pointer or a string; a slice writes as `Slice(*mut T)`                            |
-| a choice              | a pattern in the core `switch`, with guards and let-chains, R-276; `std/core`'s `if let`, `while let`, `let ... else` and `is` over it |
+| a choice              | a pattern in the core `switch`, with guards and let-chains, R-276; `language/core`'s `if let`, `while let`, `let ... else` and `is` over it |
 | absence and failure   | `Option(T)` and `Result(T, E)`, `?T` their shorthand, read by pattern, `!` and `?` to propagate        |
 | null and zero         | `.none` is never the zero value, except a pointer's: `?*T` is one pointer, zero its `.none`, R-254     |
 | compile time          | `const` and `$` parameters, both running ordinary code                                                 |
@@ -153,7 +153,7 @@ so an inserted line leaves every result below it equal and salsa backdates it.
 | lex and parse    | `file_syntax(file)`                  | one parse in scratch, and of it the summary, the diagnostics and a position-free copy of each declaration | per file |
 | whole tree       | `file_parse(file)`                   | `SyntaxTree`: token and node arrays and `extra`, for the formatter, the dumps and the language server alone | per file |
 | summary          | `file_summary(file)`                 | a part of `file_syntax`: scope line, declaration names and kinds (type, function, constant, import), signature syntax hashes, tags | per file         |
-| outline          | `file_outline(file)`, `is_outlined(file)` | of a file of `std/` or a shipped library's binding the command does not name: each top level declaration's name, kind and bytes, without a token or a tree | per file |
+| outline          | `file_outline(file)`, `is_outlined(file)` | of a file of `std/`, `language/` or a shipped library's binding the command does not name: each top level declaration's name, kind and bytes, without a token or a tree | per file |
 | outlined names   | `outline_keys(file)`, `outline_named(file, key)`, `outlined_attached(program, key)` | the keys of an outlined file's names, which answer for a name it lacks, the `DeclarationTable` of one name, and what the outlined files attach under one name | per file, and per name the program looks up |
 | declaration syntax | `declaration_syntax(declaration)`  | the declaration's tokens and nodes, its part of `file_syntax`, position-free, R-381, compared by value | per declaration |
 | signature syntax | `signature_syntax(declaration)`      | the copy with its body removed, the one input of `declaration_signature`, R-381 | per declaration |
@@ -169,7 +169,7 @@ so an inserted line leaves every result below it equal and salsa backdates it.
 | file precedence  | `file_precedence(file)`              | the file's group literals and operators' `@precedence`, syntax only | per file  |
 | precedence       | `precedence_table(program)`          | the graph of groups and each symbol's group                  | whole, cheap     |
 | precedence of a copy | `precedence_part(program, operators)` | the part of that table that a copy's operators name, nothing where one is undeclared | per set of operators |
-| language items   | `language_items(program)`, `language_item(program, name)`, `is_language_item(declaration)` | the `@lang` marks of `std`, R-401, and one item and one declaration of them, which is all that a check asks | whole, then per name and per declaration |
+| language items   | `language_items(program)`, `language_item(program, name)`, `is_language_item(declaration)` | the `@lang` marks of `language` and `std`, R-401, and one item and one declaration of them, which is all that a check asks | whole, then per name and per declaration |
 | fold             | `expression_fold(declaration)`       | folded chains, matched shapes, adjacency errors              | per declaration  |
 | signatures       | `declaration_signature(declaration)` | parameter and return `TypeId`s, defaults, `requires`, `limit`| per declaration  |
 | shapes           | `shape_requirement(declaration)`     | the first attached declaration without a value that makes a struct a shape, R-223, so a literal of it is an error | per declared type |
@@ -177,7 +177,7 @@ so an inserted line leaves every result below it equal and salsa backdates it.
 | failed constants | `constants_failed(program)`          | the constants without a value and the cycles among them, R-070, R-198, once each constant was asked for after those it reads | whole |
 | a file's failed constants | `file_constants_failed(file)` | the same among the constants that stand in the file and those they reach, so an edit asks nothing of the rest of the program, R-016; a file with a generic function or a literal that captures reads `constants_failed` | per file |
 | constant data    | `constant_data(instance)`            | a constant's blocks of read-only bytes and their relocations, which a function that reads it lowers to, R-070 | per constant |
-| an index's input | `is_index_trapping(instance)`, `index_input(instance)` | whether a function is an index operator of `std` that reaches a trap, and its body as the callers lower it in the place of the call, R-121 | per instance |
+| an index's input | `is_index_trapping(instance)`, `index_input(instance)` | whether a function is an index operator of `language` or `std` that reaches a trap, and its body as the callers lower it in the place of the call, R-121 | per instance |
 | layouts          | `declaration_layout(instance)`       | size, alignment, field offsets, niche                        | per declared type |
 | bodies           | `body_check(instance)`               | `CheckedBody` plus diagnostics                               | per instance     |
 | expansion        | `expansion(declaration)`             | the uses of templates in it, what each matched, and their diagnostics | per declaration  |
@@ -298,8 +298,8 @@ value; a `break` or `continue` names its target by index. A local records whethe
 is taken, so the lowering gives only those a `local`. An expression whose operand ended the path, R-060, is not lowered.
 An operation that can trap records its R-121 token as an offset in the declaration's copy; the driver turns it into a
 line and column after lowering, and the IR hash reads only the offset, so moving a function changes neither its body nor
-its hash. A call from outside `std` of `std`'s `(_[_])` or `(_[_] = _)` is lowered as the callee's body in its place,
-with the bodies of what it calls in `std` that reach a trap or are one `return`, each row at the call's site, so the
+its hash. A call from outside the library of its `(_[_])` or `(_[_] = _)` is lowered as the callee's body in its place,
+with the bodies of what it calls there that reach a trap or are one `return`, each row at the call's site, so the
 trap names the program's line, R-121; the caller's hash then holds those bodies. In nya IR a place is a `ptr` and an
 aggregate a value of its layout, which only a `const`, a parameter, a call, an `_overflow` row or a `load` of a place
 gives: calls, `return` and `copy` take the value, never the place, and no later write to the place reaches it. Codegen
@@ -318,18 +318,18 @@ joining several paths is copied into one slot on each and loaded where they join
 operand shape, holds the template's tree, which its uses share, and `expanded_build` writes the declaration's core tree
 for each reader and is never stored, so an edit of a template expands its uses again and any other edit only its own
 uses. A template, a macro whose body is one `quote`, needs no interpreter, R-268; `if`, `while` and `for` from
-`std/core` take this path. A macro's expansion, P5, is keyed by its code key, R-345, and its input's hash, so an edit of
-a macro or of any helper it reaches expands its uses again. A desugaring tag on each expanded node reaches the IR and
-the diagnostics, so an error names the `if let` or `for` as written, R-272. A template that needs itself is found over
-the templates its quote uses, `template_needs`, before any use of it expands, and a macro's expansion that does, P5, is
-salsa's `cycle_result`; both are R-198's error. Each expansion carries a span origin table, parallel arrays recording
-for every token whether it came from an operand, with the user's span, or from the template, with the definition's span
-and the expansion id; diagnostics, `DILocation.inlinedAt`, go to definition, rename and hover read it, R-273. Hygiene
-has the semantics of scope sets, R-271, held as rustc holds them: each identifier carries one interned `SyntaxContext`,
-a chain of expansion marks, and a name resolves by stripping marks to the binding it was written beside, which suffices
-because a template binds nothing its caller sees. Full scope sets stay only for `meta.name` and the syntax parameter map
-per expansion that binds `current_loop`, `break` and `continue`. A template's copy is shared until the checker types it;
-the hygiene fuzz target compares the resolver with a reference scope-set resolver.
+`language/core` take this path. A macro's expansion, P5, is keyed by its code key, R-345, and its input's hash, so an
+edit of a macro or of any helper it reaches expands its uses again. A desugaring tag on each expanded node reaches the
+IR and the diagnostics, so an error names the `if let` or `for` as written, R-272. A template that needs itself is found
+over the templates its quote uses, `template_needs`, before any use of it expands, and a macro's expansion that does,
+P5, is salsa's `cycle_result`; both are R-198's error. Each expansion carries a span origin table, parallel arrays
+recording for every token whether it came from an operand, with the user's span, or from the template, with the
+definition's span and the expansion id; diagnostics, `DILocation.inlinedAt`, go to definition, rename and hover read it,
+R-273. Hygiene has the semantics of scope sets, R-271, held as rustc holds them: each identifier carries one interned
+`SyntaxContext`, a chain of expansion marks, and a name resolves by stripping marks to the binding it was written
+beside, which suffices because a template binds nothing its caller sees. Full scope sets stay only for `meta.name` and
+the syntax parameter map per expansion that binds `current_loop`, `break` and `continue`. A template's copy is shared
+until the checker types it; the hygiene fuzz target compares the resolver with a reference scope-set resolver.
 
 ### Interned ids and arenas
 
@@ -536,12 +536,12 @@ commit, R-286, R-291. `scope "github.com/someone/thing/parse"` reads `vendor/git
 is no registry, no lock file beside git and no version solver: the root's import of a repository decides its commit for
 the whole program. The path in `scope "..."` is a string literal, so the import graph comes from syntax alone, R-024,
 before any checking. The loader is a fixpoint over the database: it sets the root as an input, reads `file_summary` for
-its imports, or `file_outline` of a file of `std/`, adds each new file as an input and repeats until no import is new.
-Every import of a project's own file is followed; one in a file of `std/` is followed once a declaration that the
-program reaches there names it, and one whose scope declares free operators, foreign attachments, `@implicit`
-conversions or literal functions is followed with the file that states it, until a dated entry narrows that, R-258. So
-each file parses once, in `file_syntax`, and the loader parses nothing itself. An edit re-reads only the paths the
-watcher reported and runs the fixpoint again only when a summary's imports or a directory's listing changed:
+its imports, or `file_outline` of a file of `std/` or `language/`, adds each new file as an input and repeats until no
+import is new. Every import of a project's own file is followed; one in a file of `std/` or `language/` is followed once
+a declaration that the program reaches there names it, and one whose scope declares free operators, foreign attachments,
+`@implicit` conversions or literal functions is followed with the file that states it, until a dated entry narrows that,
+R-258. So each file parses once, in `file_syntax`, and the loader parses nothing itself. An edit re-reads only the paths
+the watcher reported and runs the fixpoint again only when a summary's imports or a directory's listing changed:
 `Loaded::refresh` lists the directories anew, reads what the database does not hold and drops what no import leads to
 any more, and each import's path is a query of its own, so what names neither the directory nor the file executes
 nothing. Measured 2026-12-22 (design repo: `experiments/mini-a/`, `experiments/mini-b/`): a loader parsing on its own
@@ -636,8 +636,8 @@ inside a body, so a body checks on its own once the signatures it calls are know
 Imports may cycle, R-024: names resolve on demand, so two files that call each other need no order, and only a value,
 type or expansion that needs itself is a cycle, R-198.
 
-Function bodies have no dependants, Zig's property, but for an index operator of `std` and what it calls there, whose
-bodies stand in their callers' code, `index_input`. A body edit runs `file_syntax`; `file_summary` and every
+Function bodies have no dependants, Zig's property, but for an index operator of the library and what it calls there,
+whose bodies stand in their callers' code, `index_input`. A body edit runs `file_syntax`; `file_summary` and every
 `declaration_syntax` of the file re-execute, and all but one compare equal and are backdated. Only that function's
 `body_check` and `function_code` re-execute, the path R-016 budgets. No query below `declaration_syntax` reads
 `file_syntax`, the firewall that keeps the edit local.
@@ -668,8 +668,8 @@ body at 431, spent 920 of its 1 303 accounted bytes per line on them, 70%; one c
       part in a single query cannot backdate apart, since salsa compares a whole result.
 
 Revalidation costs about 200 ns per memo the asked query reaches, so the edit path never asks a whole-program query: a
-body's operators and conversions are looked up in `file_operators(file)` of `std/core` and of the scopes declaring its
-operands' types, from names alone, so that a use reads the signatures of its own symbol's and owners' operators and
+body's operators and conversions are looked up in `file_operators(file)` of `language/core` and of the scopes declaring
+its operands' types, from names alone, so that a use reads the signatures of its own symbol's and owners' operators and
 needs no constant that another one names, and what is attached to a type in `file_attachments(file)` of the same scopes
 and, by name, in `outlined_attached` of `std/`, never in an index of the program. A body's chains fold by
 `precedence_part` of the operators they name, which asks `precedence_table(program)`, which reads every file, so a
@@ -685,34 +685,35 @@ declaration queries and, through its reverse index of `callees` and resolutions,
 Measured 2026-12-22 at 100k declarations: a body edit's own queries revalidate in 0.21 to 0.26 ms, a whole-program root
 in 243 to 287 ms (design repo: `notes/2026-12-22-spikes/salsa.md`).
 
-A program pays for what it uses of `std/`, not for what `std/` holds, and so of the binding of a shipped library, R-403,
-which declares thousands of functions. `file_outline` reads a file of either in one pass over its bytes into 40 bytes
-per declaration: its name, kind and place. The pass first marks each byte that brackets, quotes or ends something, a bit
-each in blocks of 64, and then goes from one marked byte to the next, so it reads the head of a declaration and passes
-over its body. A name the program looks up, a member or operator of a type it has or a form by its first word is found
-by the hash of the whole name; the declaration found is parsed from its own bytes, its signature read at that first use
-and its body checked at the first instance the program reaches. Every query below `declaration_syntax` is the one a
-project's file has. A mistake in `std/` is reported where a program reads it, at its own place, and nothing is said of a
-declaration no program names, but one the precedence table reads for every program and that does not parse. That holds
-of an import that names no scope, of an operator's or a group's mistake in the table and of a language item outside
-`std/core` too: each is reported where the program reads the declaration it stands in, and an item where the compiler
-asks for it. So `scope "std"` is a list of names: a file behind it that the load reads is read into its outline, and
-nothing of it is checked before a name reaches it. Each name of a scope pattern, `const .{ math } := scope "std";`, is a
-declaration of the outline with the whole statement as its bytes. Whether a struct is a shape, R-223, is asked of the
-attached declarations the outline lists without a value, so a literal of it reads none of its functions. Each name found
-is noted beside the queries in rounds: an edit may take the last use of a name the round noted, so where one is mistaken
-or not looked at yet, or the edit is of `std/`, the edit begins another round, an input every lookup reads, whose
-verification has each lookup the program still makes note its name again and runs no query above it. The answer after an
-edit is a fresh database's, but for one case that lasts until the next edit: a mistaken name that a request of the
-editor alone reads is reported too where the request reads it before the check of its revision has found the names of
-the program. No command, edit or request builds a second database to give the answer. Every query answers with the phase
-of a form of a later phase that it met and does not panic, which a test holds of each: a query that panicked leaves no
-memo, so each asker would run it again, and a thread that waited for it is told that it panicked and not with what. The
-phase is kept as any answer is, until what the query read changes, so an edit of one file checks no body of another
-again. An operator is looked up at the types of its operands, so one of `std/` is attached to the type of one of them,
-which a test holds; `nya check lib/std/core.nl` reads the file it is given whole, as a test does with every file of
-`std/`, and a file whose shape the pass does not know is read whole too. The bench `check_grown_std` checks the program
-of the `check` bench over a `std/core` of ten times the size, so its budget is what an unused declaration costs.
+A program pays for what it uses of `std/` and `language/`, not for what they hold, and so of the binding of a shipped
+library, R-403, which declares thousands of functions. `file_outline` reads a file of either in one pass over its bytes
+into 40 bytes per declaration: its name, kind and place. The pass first marks each byte that brackets, quotes or ends
+something, a bit each in blocks of 64, and then goes from one marked byte to the next, so it reads the head of a
+declaration and passes over its body. A name the program looks up, a member or operator of a type it has or a form by
+its first word is found by the hash of the whole name; the declaration found is parsed from its own bytes, its signature
+read at that first use and its body checked at the first instance the program reaches. Every query below
+`declaration_syntax` is the one a project's file has. A mistake in `std/` is reported where a program reads it, at its
+own place, and nothing is said of a declaration no program names, but one the precedence table reads for every program
+and that does not parse. That holds of an import that names no scope, of an operator's or a group's mistake in the table
+and of a language item outside `language/core` too: each is reported where the program reads the declaration it stands
+in, and an item where the compiler asks for it. So `scope "std"` is a list of names: a file behind it that the load
+reads is read into its outline, and nothing of it is checked before a name reaches it. Each name of a scope pattern,
+`const .{ math } := scope "std";`, is a declaration of the outline with the whole statement as its bytes. Whether a
+struct is a shape, R-223, is asked of the attached declarations the outline lists without a value, so a literal of it
+reads none of its functions. Each name found is noted beside the queries in rounds: an edit may take the last use of a
+name the round noted, so where one is mistaken or not looked at yet, or the edit is of `std/`, the edit begins another
+round, an input every lookup reads, whose verification has each lookup the program still makes note its name again and
+runs no query above it. The answer after an edit is a fresh database's, but for one case that lasts until the next edit:
+a mistaken name that a request of the editor alone reads is reported too where the request reads it before the check of
+its revision has found the names of the program. No command, edit or request builds a second database to give the
+answer. Every query answers with the phase of a form of a later phase that it met and does not panic, which a test holds
+of each: a query that panicked leaves no memo, so each asker would run it again, and a thread that waited for it is told
+that it panicked and not with what. The phase is kept as any answer is, until what the query read changes, so an edit of
+one file checks no body of another again. An operator is looked up at the types of its operands, so one of `std/` is
+attached to the type of one of them, which a test holds; `nya check lib/language/core.nl` reads the file it is given
+whole, as a test does with every file of `std/`, and a file whose shape the pass does not know is read whole too. The
+bench `check_grown_std` checks the program of the `check` bench over a `language/core` of ten times the size, so its
+budget is what an unused declaration costs.
 
 The `scope name;` first line, R-238, is part of `file_summary`. A directory's scope reads the stated names of its files'
 summaries, R-021, so renaming a scope is a summary change and a body edit never is.
@@ -1194,23 +1195,23 @@ falls back to `meta.zero` only where none is declared.
 
 ## Language items
 
-The compiler finds a `std` declaration only by its `@lang(.name)` mark, R-401, or by its `@intrinsic` name, R-247, and
-the two tables below are every such crossing. `crates/frontend/src/lang.rs` holds the rows and the scalars' native
-conversions. The checker, in `check/signatures.rs`, checks each item against its row when its declaring file loads, one
-of `std/` outside `std/core` when the compiler first asks for it, its kind and signature included, and reports a
+The compiler finds a declaration of `language` or `std` only by its `@lang(.name)` mark, R-401, or by its `@intrinsic`
+name, R-247, and the two tables below are every such crossing. `crates/frontend/src/lang.rs` holds the rows and the
+scalars' native conversions. The checker, in `check/signatures.rs`, checks each item against its row when its declaring
+file loads, one of the library when the compiler first asks for it, its kind and signature included, and reports a
 duplicate or mistyped item as an error at the declaration and a missing one where the compiler first needs it, naming
 the row. `check/types.rs` and `check/union_conversions.rs` hold the native implementations of the relations, inside the
-type checker's line budget. A `@lang` mark in a file outside the `std` package is an error at the mark. The native
-column says what kind each is: a `mirror` is a native implementation of the item's `std` body, since `widen`,
-`types.converts` and `types.subtype` run per node of overload resolution from P2, before P3's interpreter, and the
-scalars' literal hooks per literal; `layout, no body` is `std.Context`, laid out by one whole-program query, R-175;
-`supplied` is a type `lang.rs` builds and names itself, since a member of it is a reserved word, R-122, so no file
-declares or marks it and a declaration of its name in its scope is a duplicate. the `language_item` fuzz target holds
-each `mirror` equal to its `std` body, and `tests/frontend/lang.rs` runs it, on generated types and literals, natively
-against a hand-written oracle from the phase each native lands, the scalars' literal conversion from P0 and the
-relations from P2, and against the interpreted `std` body from P5, when the `meta` primitives those bodies read land,
-R-247; `std.Context`'s layout is tested by a fixture reading each field's offset through `meta.fields`, R-200. A test,
-still to be written, fails when R-401's list, this table and the rows of `lang.rs` differ.
+type checker's line budget. A `@lang` mark outside `language` and `std` is an error at the mark. The native column says
+what kind each is: a `mirror` is a native implementation of the item's `std` body, since `widen`, `types.converts` and
+`types.subtype` run per node of overload resolution from P2, before P3's interpreter, and the scalars' literal hooks per
+literal; `layout, no body` is `std.Context`, laid out by one whole-program query, R-175; `supplied` is a type `lang.rs`
+builds and names itself, since a member of it is a reserved word, R-122, so no file declares or marks it and a
+declaration of its name in its scope is a duplicate. the `language_item` fuzz target holds each `mirror` equal to its
+`std` body, and `tests/frontend/lang.rs` runs it, on generated types and literals, natively against a hand-written
+oracle from the phase each native lands, the scalars' literal conversion from P0 and the relations from P2, and against
+the interpreted `std` body from P5, when the `meta` primitives those bodies read land, R-247; `std.Context`'s layout is
+tested by a fixture reading each field's offset through `meta.fields`, R-200. A test, still to be written, fails when
+R-401's list, this table and the rows of `lang.rs` differ.
 
 Not items, though prose suggests it: `walk`, `next`, `Propagating`, `propagated`, `observe`, `#resource.Release`,
 `#bench`, `#invariant` and the `std/types` tower, which only `std` code names. The compiler resolves four attached
@@ -1222,15 +1223,15 @@ and R-115 hold for every struct without fields and every union without variants 
 
 | item              | declared in                                    | compiler use                                                                              | contract                                                          | native    |
 | :---------------- | :--------------------------------------------- | :---------------------------------------------------------------------------------------- | :---------------------------------------------------------------- | :-------- |
-| `void`            | `std/core` `void`                              | result of a function without `->`; end of a `Result(void, E)` body, R-035, R-115          | struct without fields                                             | no        |
-| `noreturn`        | `std/core` `noreturn`                          | type of `return`, `break`, `continue` and an endless `loop`, R-060                        | union without variants                                            | no        |
-| `branch`          | `std/core` `Branch(T, R)`                      | early return of a postfix operator, R-036                                                 | union with `.proceed: T` and `.stop: R`                           | no        |
+| `void`            | `language/core` `void`                         | result of a function without `->`; end of a `Result(void, E)` body, R-035, R-115          | struct without fields                                             | no        |
+| `noreturn`        | `language/core` `noreturn`                     | type of `return`, `break`, `continue` and an endless `loop`, R-060                        | union without variants                                            | no        |
+| `branch`          | `language/core` `Branch(T, R)`                 | early return of a postfix operator, R-036                                                 | union with `.proceed: T` and `.stop: R`                           | no        |
 | `option`          | `Option(T)`                                    | `.none` as `?_` in pass one; `?T`                                                         | union `some` (`@implicit`), `none`, in this order                 | no        |
 | `result`          | `Result(T, E)`                                 | inferred error sets, R-253; end of a `Result(void, E)` body                               | union `value` (`@implicit`), `error`                              | no        |
 | `error`           | `std/error` `error.Error`                      | top of the error lattice: `Result(T, _)` inference, R-253; native `converts`, R-279       | struct; every error union converts to it                          | no        |
 | `trace`           | `std/error` `error.Trace`                      | laid into every anonymous union, R-213; read by `meta.trace` and `meta.trace_set`        | struct of the ring index and generation, R-242                    | no        |
 | `string`          | `String`                                       | type of `"..."`, `switch` over text, R-106, R-111                                         | struct of a `*u8` start and a `u64` count, valid UTF-8, R-107; not `Plain`, R-331 | no |
-| `char`            | `std/core` `char`                              | type of an unplaced character literal, R-100, R-261; character range patterns, R-212     | struct of one `u32` field, `@niche(0x110000)`, R-108             | no: the compiler writes a character literal's scalar value into its field; `char` meets no `IntegerLiteral`, R-100 |
+| `char`            | `language/core` `char`                         | type of an unplaced character literal, R-100, R-261; character range patterns, R-212     | struct of one `u32` field, `@niche(0x110000)`, R-108             | no: the compiler writes a character literal's scalar value into its field; `char` meets no `IntegerLiteral`, R-100 |
 | `slice`           | `Slice(P)`                                     | overlap of `*mut` arguments, batch receivers, `meta.tagged`'s result, R-087, R-185, R-248 | `start`, `count`                                                  | no        |
 | `literal_struct`  | `(.{ _ })` on a type                           | every `.{ }`, R-280                                                                       | macro over `meta.Literal`; `meta.storage_literal` never re-enters | no        |
 | `integer_literal` | `IntegerLiteral.from_integer_literal`          | untyped integer to `T`, R-310                                                             | `fn(value: meta.Integer) -> Result(Self, literal.Error)`          | `mirror` on the scalars |
@@ -1251,8 +1252,8 @@ and R-115 hold for every struct without fields and every union without variants 
 | `precedence_group` | no file and no name                           | a group's name in a `meta.precedence_groups` literal and in `@precedence(group)`, R-269   | its members the groups the literals name, `.and`, `.or` and `.not` among them; read by the syntax pass, never evaluated | `supplied` |
 | `boundary`        | `testing.boundary`                             | sound trap target in `test` and `fuzz`, R-334                                             | one function per run                                              | no        |
 | `test`            | `std/test` `testing.Test`                      | doc examples as tests, R-009; tests per function in `nya query tests`, `holes` and the language server, `+affected`, R-216, R-340, R-351 | the tag type | no |
-| `tag_key`         | `std/core` `tag.Key`                           | stable symbol of `const _`, R-064, R-025                                                  | tag struct without fields                                         | no        |
-| `precedence`      | the `std/core` `const` whose value is a `meta.precedence_groups(.{ ... })` literal | read as data by the syntax pass, R-269 | the literal, never evaluated, resolved or typed: the checker skips this item's value, so `meta.precedence_groups` is no declaration | no |
+| `tag_key`         | `language/core` `tag.Key`                      | stable symbol of `const _`, R-064, R-025                                                  | tag struct without fields                                         | no        |
+| `precedence`      | the `language/core` `const` whose value is a `meta.precedence_groups(.{ ... })` literal | read as data by the syntax pass, R-269 | the literal, never evaluated, resolved or typed: the checker skips this item's value, so `meta.precedence_groups` is no declaration | no |
 | `gpu_*`           | `std/gpu` marks, `@gpu.layout` among them      | the SPIR-V backend reads the resource marks; `@gpu.layout` gives a struct its std140 or std430 layout on the CPU too, computed by `layout_make` of `std/gpu`, private to it, whose result, a `meta.Layout` or the diagnostic at the field, the compiler gives `meta.struct_make`, R-092, R-252 | marks | no |
 
 ### Intrinsics
@@ -1267,13 +1268,13 @@ R-110. A new name is a row change and a dated decision.
 
 | family             | names                                                                                       | declared in  | implemented by                                           |
 | :----------------- | :------------------------------------------------------------------------------------------ | :----------- | :------------------------------------------------------- |
-| scalar operations  | `<scalar>.<opcode>` for each arithmetic, bitwise, comparison and `convert` opcode of nya IR, `u32.add`, `s64.compare_less`, `f32.float_multiply_add`; a conversion is named by both classes, `<source>.<opcode>.<target>`, `f64.convert_truncate.s32: fn(value: f64) -> s32`; `add_wrap`, `subtract_wrap` and `multiply_wrap` behind `+%`, `-%` and `*%`, R-116; the `convert_` opcodes behind `std/convert`, R-031, and the `_overflow` ones behind `math.add_checked` and its siblings, R-032; an `_overflow` intrinsic returns a tuple, `u32.add_overflow: fn(left: u32, right: u32) -> (u32, b1)`, R-213; an `equal`, `not_equal` or `compare_` intrinsic returns `b8`, R-030, its opcode's `b1` widened, `u32.compare_less: fn(left: u32, right: u32) -> b8`; the vector `==` and `!=` of R-045, `math.all` and `math.any` over `reduce_and` and `reduce_or` of a lane compare | `std/core` | that opcode on the scalar's machine class, R-116, R-347; the interpreter alike |
+| scalar operations  | `<scalar>.<opcode>` for each arithmetic, bitwise, comparison and `convert` opcode of nya IR, `u32.add`, `s64.compare_less`, `f32.float_multiply_add`; a conversion is named by both classes, `<source>.<opcode>.<target>`, `f64.convert_truncate.s32: fn(value: f64) -> s32`; `add_wrap`, `subtract_wrap` and `multiply_wrap` behind `+%`, `-%` and `*%`, R-116; the `convert_` opcodes behind `std/convert`, R-031, and the `_overflow` ones behind `math.add_checked` and its siblings, R-032; an `_overflow` intrinsic returns a tuple, `u32.add_overflow: fn(left: u32, right: u32) -> (u32, b1)`, R-213; an `equal`, `not_equal` or `compare_` intrinsic returns `b8`, R-030, its opcode's `b1` widened, `u32.compare_less: fn(left: u32, right: u32) -> b8`; the vector `==` and `!=` of R-045, `math.all` and `math.any` over `reduce_and` and `reduce_or` of a lane compare | `language/core` | that opcode on the scalar's machine class, R-116, R-347; the interpreter alike |
 | atomics            | `atomic.load`, `atomic.store`, `atomic.rmw`, `atomic.compare_exchange`, `atomic.compare_exchange_weak`, `atomic.fence` | `std/atomic` | the atomic opcodes, R-297 |
 | volatile           | `volatile.load`, `volatile.store`                                                           | `std/mmio`   | a load or store LLVM keeps, R-181                        |
 | target features    | `cpu.<arch>.<instruction>`, `cpu.x86.popcnt`, `cpu.arm.crc32`; `cpu.cycles`, the cycle counter `context.profiler.now()` reads, R-134                               | `std/cpu`    | that instruction, under the function's target features, R-232 |
 | `meta` primitives  | every bodiless function of `std/meta`, `meta.fields`, `meta.element`, `meta.storage_bit`, `meta.storage_bit_set`, `meta.tagged`, `meta.trap`, `meta.check`, `meta.require`, `meta.hole`, `meta.tail_call`, `meta.trace`, `meta.trace_set`, `meta.is_structural`, `meta.same`, `meta.address_order`, `meta.in_shader`, callable from `std` alone, R-095, among them | `std/meta` | the interpreter; `meta.element`, `meta.storage_bit`, `meta.storage_bit_set`, `meta.trap`, `meta.check`, `meta.hole`, `meta.tail_call`, `meta.same`, `meta.address_order`, `meta.trace` and `meta.trace_set` also lower to nya IR, the last two as a field load and store of the union's trace handle, R-213; so do `meta.value_broken`, a `call` of the clause's asking instance, `meta.unwritten`, a `local`, and `meta.field_set`, a `store`, R-240, R-247, R-267, R-277 |
 | files              | `file.embed`                                                                                | `std/file`   | the checker, over the bytes the loader read, R-105       |
-| `meta` types       | `meta.Code`, `meta.Expression`, `meta.Pattern`, `meta.LoopBody`, `meta.Limit`, `meta.Literal`, `meta.Diagnostic`, `meta.Program`, `meta.Declaration`, `meta.Span`, `meta.Any`, `meta.Scope`, `meta.Local`, `meta.Integer`, `meta.Number`, `meta.Edit`, `meta.Node`, `meta.Operator`; `literal.Error` | `std/meta`; `literal.Error` `std/core` | compile time handles, R-067, R-160, R-245, R-255, R-268, R-310; the `meta.Expression` of `meta.value_broken` also a text and a span at run time, R-240 |
+| `meta` types       | `meta.Code`, `meta.Expression`, `meta.Pattern`, `meta.LoopBody`, `meta.Limit`, `meta.Literal`, `meta.Diagnostic`, `meta.Program`, `meta.Declaration`, `meta.Span`, `meta.Any`, `meta.Scope`, `meta.Local`, `meta.Integer`, `meta.Number`, `meta.Edit`, `meta.Node`, `meta.Operator`; `literal.Error` | `std/meta`; `literal.Error` `language/core` | compile time handles, R-067, R-160, R-245, R-255, R-268, R-310; the `meta.Expression` of `meta.value_broken` also a text and a span at run time, R-240 |
 | `meta` results     | `meta.Use := struct { span: meta.Span; user: meta.Declaration; field: ?String; }`, `field` the field that the same word names in a `.{ width }`; `meta.Body := struct { statements: Slice(*meta.Node); expressions: Slice(*meta.Expression); stores: Slice(*meta.Expression); }`, R-244; `meta.Origin := enum u8 { own; handed; foreign; }`, what the handle field `meta.Expression.origin` gives, R-244; `meta.Written := struct { form: String; span: meta.Span; sign_span: meta.Span; operands: Slice(**meta.Written); type_span: ?meta.Span; expression: ?meta.Expression; callee: ?meta.Declaration; expected: ?type; reads_expected: b8; }`, a piece of a body as it was written, before any template was expanded, R-268, `expected` the type its place states and `reads_expected` whether that type had a part in what stands there | `std/meta` | what `meta.uses(declaration) -> Slice(*meta.Use)`, `meta.body(function) -> meta.Body` and `meta.written(function) -> Slice(*meta.Written)`, over a `meta.Scope` too, return, built by the checker for `@check` functions, R-244 to R-246; beside them `meta.names_bound(scope) -> Slice(*String)`, every name a file declares or binds, once each |
 | `build`            | `build.Message`, `build.Mode`, `build.Target`, `build.Plan`, `build.mode`, `build.target`, `build.metadata`, `build.plan`, `build.executable`, `build.caller_package`, the `next` of `build.messages` | `std/build` | the build loop and the build options, R-197, R-260 |
 | bench              | `bench.keep`                                                                                | `std/bench`  | an optimizer barrier, R-167                              |
@@ -1288,8 +1289,8 @@ on the GPU `gpu.store`, `gpu.discard`, its atomics and its barriers; `#pure` and
 
 R-186 lets any name overload by parameter types or return type, with exactly one fit or an error, and no ranking.
 Operators are functions, R-192, so `+` on integers goes through the same resolver as a user's `Price.(_ + _)`; integer
-operators are `@intrinsic` overloads attached in `std/core`. Resolution runs two passes over an expression, as Ada's
-does, R-282, and never backtracks.
+operators are `@intrinsic` overloads attached in `language/core`. Resolution runs two passes over an expression, as
+Ada's does, R-282, and never backtracks.
 
 - `overload_set(scope, name)` is a query returning a sorted `Arc<[DeclarationId]>`, sorted by stable symbol. It merges
   the scope's own declarations, the attachments visible on the receiver's type, R-185, R-222, and the free operators
@@ -1520,15 +1521,16 @@ instance of a generic declaration is emitted in the module of the function that 
 program's roots, R-197, so a function the program does not reach moves no code between modules; an instance under 64 IR
 instructions of a `std` declaration is emitted `linkonce_odr` into every module that calls it, so the std forms inline
 before ThinLTO exists. Measured 2026-12-22 over 2M uses each at `-O2` (design repo: `experiments/mini-d/`): with every
-`std/core` instance in `std/core`'s own module, std `?` cost 5.7 ns against 1.3 ns for its hand-written `switch`, `!`
-9.9 against 5.3 ns and `for` 0.9 ns over `loop`, since no module could inline `Option._?`, and in the interpreter 19.2,
-19.7 and 35 steps more per use; the instances are small, `Range.next` 50 IR instructions, `Result._!` 43, `Option._?`
-37, `Result.or` 35, `Option.or` 31. Compile time cost is small either way: per use, std `?` lowers to 16 fewer IR
-instructions and checks 0.8 us faster than the hand-written switch, std `for` 5 more and 1.6 us slower than `loop`, and
-an expansion copies about 13 nodes. Modules pass between jobs as in-memory LLVM IR, never as bitcode. Ahead of time
-builds hand the objects to lld in symbol order. Under `nya run` the code goes to LLVM's ORC JIT, whose executor runs in
-the program's process, ORC's out-of-process execution: `std/hot`, with LLVM's `OrcTargetProcess` mapping and relocating
-until P10, so the code runs in the program, not in the compiler. Each function carries its debug info from `DIBuilder`.
+`language/core` instance in `language/core`'s own module, std `?` cost 5.7 ns against 1.3 ns for its hand-written
+`switch`, `!` 9.9 against 5.3 ns and `for` 0.9 ns over `loop`, since no module could inline `Option._?`, and in the
+interpreter 19.2, 19.7 and 35 steps more per use; the instances are small, `Range.next` 50 IR instructions, `Result._!`
+43, `Option._?` 37, `Result.or` 35, `Option.or` 31. Compile time cost is small either way: per use, std `?` lowers to 16
+fewer IR instructions and checks 0.8 us faster than the hand-written switch, std `for` 5 more and 1.6 us slower than
+`loop`, and an expansion copies about 13 nodes. Modules pass between jobs as in-memory LLVM IR, never as bitcode. Ahead
+of time builds hand the objects to lld in symbol order. Under `nya run` the code goes to LLVM's ORC JIT, whose executor
+runs in the program's process, ORC's out-of-process execution: `std/hot`, with LLVM's `OrcTargetProcess` mapping and
+relocating until P10, so the code runs in the program, not in the compiler. Each function carries its debug info from
+`DIBuilder`.
 
 Measured 2026-12-22 on 6 000 generated functions, 98 929 lines at 4.9 LLVM instructions per line, with DWARF (design
 repo: `experiments/bench-pipeline/REPORT.md` 1 and 4, `notes/2026-12-22-spikes/llvm.md`): LLVM, emission and `-O0`
@@ -1548,17 +1550,17 @@ partitioner, and the gain is release builds that scale with cores. `release` exi
 modules, with no ThinLTO, so P3's and P9's gates measure an optimized build; P10 adds the units and ThinLTO, Plan.
 
 Until the units join, `release` inlines across files by copies. Each module that names a small function, in a call or in
-a constant, takes a copy of it, `linkonce_odr`, which LLVM drops once nothing calls it: a function of `std` under 64 nya
-IR instructions, any other of at most 32, generic or not, its trap blocks not counted, and what the copies name in turn.
-A function no other module names is `internal`, so LLVM drops the unreached, inlines what is called once and passes no
-argument nothing reads; every other one is external. Both are read from the program's nya IR before any module is
-written, so the objects are byte-identical at any thread count, and a module's key in the cache of R-017 holds the
-hashes of its copies in every mode, and in `release` its functions' linkages. Modules without an entry among them are a
-part of a program, whose functions all stay external. `debug` and `dev` copy the `std` instances above and nothing else,
-a definition of one `linkonce_odr` too, and their other functions are external, since the functions other files call
-would else change a file's object, and ORC finds a function by its name. A copy lies in the section of its module's
-other functions, in no group of its own: the linker binds the name to one copy, and the bytes of the others stay in the
-executable.
+a constant, takes a copy of it, `linkonce_odr`, which LLVM drops once nothing calls it: a function of `std` or
+`language` under 64 nya IR instructions, any other of at most 32, generic or not, its trap blocks not counted, and what
+the copies name in turn. A function no other module names is `internal`, so LLVM drops the unreached, inlines what is
+called once and passes no argument nothing reads; every other one is external. Both are read from the program's nya IR
+before any module is written, so the objects are byte-identical at any thread count, and a module's key in the cache of
+R-017 holds the hashes of its copies in every mode, and in `release` its functions' linkages. Modules without an entry
+among them are a part of a program, whose functions all stay external. `debug` and `dev` copy the `std` instances above
+and nothing else, a definition of one `linkonce_odr` too, and their other functions are external, since the functions
+other files call would else change a file's object, and ORC finds a function by its name. A copy lies in the section of
+its module's other functions, in no group of its own: the linker binds the name to one copy, and the bytes of the others
+stay in the executable.
 
 Every mode keeps frame pointers, `release` too: each nya function carries LLVM's `"frame-pointer"="all"`, leaf functions
 among them, which states no fact LLVM could exploit, R-348, and the C sources of a program, R-013, and the shipped
@@ -1702,8 +1704,8 @@ on a nya function, and the P10 differential compares `-O2` with the metadata aga
 
 Three shapes hold before any pass, so that backend tests read them from `-compiler_dump llvm`. A copy of an aggregate of
 64 bytes or more is a call of `llvm.memcpy`, R-305, but on `wasm64` as stated above. LLVM's `freeze`, R-277, stands in
-the function that reads or in the index operator of `std` which that function calls. LLVM's parameters are the context
-and then the arguments in the order of the signature, so those of a `Slice(*mut T)` stand at its place, R-087.
+the function that reads or in the index operator of the library which that function calls. LLVM's parameters are the
+context and then the arguments in the order of the signature, so those of a `Slice(*mut T)` stand at its place, R-087.
 
 A `tail` call, and a self call R-390 makes one without the word, lowers to an LLVM `musttail` call followed by `ret`;
 `body_check` records which self calls qualify, so the decision is the function's own and needs no call graph. Every
@@ -2075,7 +2077,7 @@ protocol instead, R-287.
   `std`'s handler in a debug or dev build prints each frame's locals by reading the capture of R-208 against the
   location tables, R-164, and `nya crash` renders every build's from the report.
 - Expanded code maps back through the span origin table, R-273: prelude glue collapses to the line of its use, so a
-  step never enters `std/core`, operand code keeps the user's lines, and a user macro is an inlined frame through
+  step never enters `language/core`, operand code keeps the user's lines, and a user macro is an inlined frame through
   `DILocation.inlinedAt`. `@debug_info(.collapse)` or `@debug_info(.inline)` on a declaration picks.
 
 ## LSP and the tool surface
@@ -2108,11 +2110,11 @@ operators are highlighted by semantic tokens, never by the tree-sitter grammar, 
 Hints, R-437, are read from `declaration_names` of the declarations the asked range meets. Completion and signature help
 check a copy of the function around the cursor with the name being written replaced, which writes no revision. The index
 of public names, R-438, holds one entry per file of the project, R-442, and of each folder of the toolchain's `lib/`,
-made from the file's summary, or from its outline for a file of `std/`, by a job at priority one and again for a file
-that changed; no file is checked for it. A declaration of `std/` being written without its `;` hides the one behind it
-until it has one. A request reads the project's files still missing first, then those of `lib/std/` and `lib/bindings/`
-before the other folders, up to 256 KiB, or one larger file alone, and offers at most 100 of what it finds, 20 scopes
-among them.
+made from the file's summary, or from its outline for a file of `std/` or `language/`, by a job at priority one and
+again for a file that changed; no file is checked for it. A declaration of `std/` being written without its `;` hides
+the one behind it until it has one. A request reads the project's files still missing first, then those of
+`lib/std/`, `lib/language/` and `lib/bindings/` before the other folders, up to 256 KiB, or one larger file alone, and
+offers at most 100 of what it finds, 20 scopes among them.
 
 The formatter and the server read the tree as written, never an expansion, R-004, R-272; a hover shows the expansion
 of the form under the cursor, and `nya query expand -at <file:line:column>` prints it. Completion inside a macro
@@ -2365,30 +2367,30 @@ with a budget that gives no count fails too, whatever keeps its bench from one; 
 is open while its input reaches a form of a later phase. The benches of a run are counted side by side, as many as cargo
 runs jobs, since a count does not depend on load; wall times are taken one after the other. A count is kept in
 `target/bench_counts.json` under the hash of the bench's executable, its id, valgrind's version and install path, the
-runner, xtask's executable, `lib/std/`, which a bench may read while it runs, and any `GUNGRAUN_*` variable; a run, with
-`--check` or without, takes a kept count only when that hash is the same, printing `ci: bench <n> of <m> counts reused`.
-Every gungraun gate runs its stage on a one-thread `ThreadExecutor`; speedup at 8 threads is a wall-time clause of
-`cargo xtask ci full` on the reference machine, never a per-change gate: `--check` times a row holding `speedup_8`
-through its bench's `-speedup`, fails a ratio under it, and skips the clause off the reference machine and against
-`--budgets`. `gungraun-runner` is pinned to the library's exact version; `cargo xtask bench` builds it from the lock
-file into `target/` and puts it first on the benches' `PATH`, so neither CI nor a developer installs it. Wall time is
-measured on the reference machine of Development and reported beside the counts, never gated per change. Measured
-2026-12-22 on a box at load 25 to 78: instruction counts repeated within 0.1 to 0.4%, cycles spread up to 145% (design
-repo: `notes/2026-12-22-spikes/frontend.md`, `experiments/bench-data/REPORT.md`). The frontend benchmark reports
-interning as its own stage, the largest single cost after lexing. Budgets live in `benches/budgets.toml`, and a
+runner, xtask's executable, `lib/std/` and `lib/language/`, which a bench may read while it runs, and any `GUNGRAUN_*`
+variable; a run, with `--check` or without, takes a kept count only when that hash is the same, printing `ci: bench <n>
+of <m> counts reused`. Every gungraun gate runs its stage on a one-thread `ThreadExecutor`; speedup at 8 threads is a
+wall-time clause of `cargo xtask ci full` on the reference machine, never a per-change gate: `--check` times a row
+holding `speedup_8` through its bench's `-speedup`, fails a ratio under it, and skips the clause off the reference
+machine and against `--budgets`. `gungraun-runner` is pinned to the library's exact version; `cargo xtask bench` builds
+it from the lock file into `target/` and puts it first on the benches' `PATH`, so neither CI nor a developer installs
+it. Wall time is measured on the reference machine of Development and reported beside the counts, never gated per
+change. Measured 2026-12-22 on a box at load 25 to 78: instruction counts repeated within 0.1 to 0.4%, cycles spread up
+to 145% (design repo: `notes/2026-12-22-spikes/frontend.md`, `experiments/bench-data/REPORT.md`). The frontend benchmark
+reports interning as its own stage, the largest single cost after lexing. Budgets live in `benches/budgets.toml`, and a
 regression past 10 percent fails the change.
 
 A row's budget is 0 until its first count writes it. A count more than 10% below its budget lowers the budget to the
 count plus 10% in the same change, a ratchet that needs no decision, and only a rise needs one.
 
 Three rows, `query`, `outline` and `check_grown_std`, have `instructions_per_byte` in place of `instructions`. The bench
-of `query` asks the names and types of every declaration of `lib/std/`, that of `outline` reads the outline of
-`std/core`, and that of `check_grown_std` checks a program over a `std/core` of ten times the size, so their counts grow
-with `lib/std/`, and their budgets are so many instructions for each byte of `lib/std/` they read, `check_grown_std`'s
-for each of the `std/core` it grows from. The bench prints those bytes, the margin of 10% and the ratchet are those of a
-total, and a row whose bench prints no bytes, or 0, fails. No program pays for `query`. Every program pays for the
-outline, once per load, and `check`, `names` and `load`, which say what a program pays, keep totals. A comment is as
-good a byte as any other, so long comments in `lib/std/` buy the three rows some room.
+of `query` asks the names and types of every declaration of `lib/std/` and `lib/language/`, that of `outline` reads the
+outline of `language/core`, and that of `check_grown_std` checks a program over a `language/core` of ten times the size,
+so their counts grow with the two folders, and their budgets are so many instructions for each byte of them they read,
+`check_grown_std`'s for each of the `language/core` it grows from. The bench prints those bytes, the margin of 10% and
+the ratchet are those of a total, and a row whose bench prints no bytes, or 0, fails. No program pays for `query`. Every
+program pays for the outline, once per load, and `check`, `names` and `load`, which say what a program pays, keep
+totals. A comment is as good a byte as any other, so long comments there buy the three rows some room.
 
 ### Gates of memory and threads
 
@@ -2572,7 +2574,7 @@ and its cold debug row a 3 s target with a 6 s gate, R-014. The ceilings of R-01
 alone until TPDE's trial has an answer; the rest are targets. The stage and memory budgets below are targets from P0 and
 gates from P4, where the speed phase's measurements on the corpus confirm or raise them by dated decisions. R-085's
 instance counts are reported from that phase on. Measured 2026-12-22 on a generated corpus with generics (design repo:
-`experiments/mini-d/`): 100k lines made 6 535 instances, 444 of generic declarations, and instantiated `std/core` 9
+`experiments/mini-d/`): 100k lines made 6 535 instances, 444 of generic declarations, and instantiated `language/core` 9
 times in all, since instances intern by declaration and arguments; 830 122 IR instructions, 765 041 bytecode operations,
 7.6 MB of `-O0` objects and a 5.9 MB executable. 1M lines made 65 620 instances, 8.2 M IR instructions, 76 MB of objects
 and a 59 MB executable.
@@ -2984,14 +2986,14 @@ const main := fn() {
 };
 ```
 
-Option and result are ordinary unions in `std/core`, `Option(T)` and `Result(T, E)`, in every file without an import.
-`std/core` declares the `?T` shorthand and the postfix `!` and `?` over them as operators, R-236, R-192, and `if`,
-`while`, `for` and `unroll for` as operators whose patterns take blocks, templates over the core `switch`, `loop` and
-labelled `block`, R-267, R-275. The snippet is the target form: the clause on what follows `else` stands in the file
-once the parser takes it.
+Option and result are ordinary unions in `language/core`, `Option(T)` and `Result(T, E)`, in every file without an
+import. `language/core` declares the `?T` shorthand and the postfix `!` and `?` over them as operators, R-236, R-192,
+and `if`, `while`, `for` and `unroll for` as operators whose patterns take blocks, templates over the core `switch`,
+`loop` and labelled `block`, R-267, R-275. The snippet is the target form: the clause on what follows `else` stands in
+the file once the parser takes it.
 
 ```nya
-//! lib/std/core.nl
+//! lib/language/core.nl
 scope core;
 
 pub const Result := union(T: type, E: type) {
@@ -3010,7 +3012,7 @@ requires (otherwise.kind == .block or otherwise.word == "if")
 };
 ```
 
-Binding is declared, R-269: `std/core` names precedence groups in one literal the syntax pass reads without running
+Binding is declared, R-269: `language/core` names precedence groups in one literal the syntax pass reads without running
 code, and an operator joins a group with `@precedence`. Groups form a graph, so `a + b << c` and `a < b == c` parse,
 and two adjacent operators whose groups have no path between them, as `a & m == 0`, need parentheses. Trimmed:
 
@@ -3030,7 +3032,7 @@ requires T: Addable
 };
 ```
 
-Arrays and slices are `std/core` types, R-277: `u8[3][4]` is three rows of four, read `grid[row][column]`,
+Arrays and slices are `language/core` types, R-277: `u8[3][4]` is three rows of four, read `grid[row][column]`,
 `Slice(*T)` reads and `Slice(*mut T)` writes, and an index is a place like a field: `let x := xs[i]` copies and
 `&mut xs[i]` points into the buffer, R-278.
 

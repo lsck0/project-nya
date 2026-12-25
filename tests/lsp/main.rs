@@ -24,8 +24,8 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
-use fuzz::checkout::std_write;
-use fuzz::session::{SESSION_STD_PATH, crash_absent_assert};
+use fuzz::checkout::{library_path, std_write};
+use fuzz::session::{SESSION_LIBRARY_PATH, crash_absent_assert};
 use harness::sim::{Faults, FileSystem, Platform, RealFileSystem, Seed, SimulatedConsole, SimulatedEnvironment};
 use lsp_server::{Connection, Message, Notification, Request};
 use serde_json::{Value, json};
@@ -33,7 +33,6 @@ use serde_json::{Value, json};
 pub const STD_PATH: &str = "/toolchain/std";
 /// The `lib/` it stands in.
 pub const LIBRARY_PATH: &str = "/toolchain";
-pub const STD_SOURCE_DIRECTORY: &str = "lib/std";
 pub const SOURCE_PATH: &str = "/project/main.nl";
 pub const SOURCE_URI: &str = "file:///project/main.nl";
 pub const ROOT_URI: &str = "file:///project";
@@ -53,7 +52,7 @@ pub fn platform_with_std_faulted(seed: Seed, faults: Faults) -> Platform {
     platform
 }
 
-/// A simulated platform for `fuzz::session::Script`: three files of the checkout's `std/` where its sessions expect it,
+/// A simulated platform for `fuzz::session::Script`: three files of the checkout's `lib/` where its sessions expect it,
 /// so few that the first completion reads the names of all, and `files`, by their paths under the project directory,
 /// which a `build.nl` makes one, R-442.
 pub fn script_platform(files: &[(&str, &str)]) -> Platform {
@@ -66,9 +65,9 @@ pub fn script_platform(files: &[(&str, &str)]) -> Platform {
 /// `script_platform` without the `build.nl`, so that each file is a program of its own.
 pub fn script_platform_loose(files: &[(&str, &str)]) -> Platform {
     let platform = Platform::simulated(Seed(0), Faults::NONE);
-    for name in ["core.nl", "io.nl", "meta.nl"] {
-        let bytes = RealFileSystem::new().read(&Path::new(STD_SOURCE_DIRECTORY).join(name)).expect("a std file reads");
-        let written = platform.files.write(&Path::new(SESSION_STD_PATH).join(name), &bytes);
+    for path in ["core.nl", "io.nl", "meta.nl"].map(library_path) {
+        let bytes = RealFileSystem::new().read(&Path::new("lib").join(&path)).expect("a std file reads");
+        let written = platform.files.write(&Path::new(SESSION_LIBRARY_PATH).join(&path), &bytes);
         written.expect("the simulated file system writes");
     }
     for (path, text) in files {

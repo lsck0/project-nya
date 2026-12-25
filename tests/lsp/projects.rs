@@ -184,7 +184,7 @@ fn r442_a_file_outside_any_project_is_offered_the_toolchain_alone() {
     let transcript = run(script, &platform);
     let items = transcript.result(asked)["items"].as_array().expect("completion items").clone();
     let paths: BTreeSet<String> = items.iter().filter_map(|item| item["label"].as_str()).map(str::to_owned).collect();
-    let is_std = |path: &String| path == "std" || path.starts_with("std/");
+    let is_std = |path: &String| path == "std" || path.starts_with("std/") || path == "language/";
     assert!(!paths.is_empty());
     assert!(paths.iter().all(is_std), "an import's path offers the toolchain: {paths:?}");
 }

@@ -1066,7 +1066,7 @@ fn names_lost_or_phase(db: &dyn salsa::Database, file: SourceFile) -> Kept<Arc<N
     })
 }
 
-/// The prelude, `std/core.nl`, when the program holds it, R-258, found once per file set.
+/// The prelude, `language/core.nl`, when the program holds it, R-258, found once per file set.
 #[salsa::tracked(returns(copy))]
 fn prelude_or_phase(db: &dyn salsa::Database, _program: Program) -> Kept<Option<SourceFile>> {
     let _span = harness::probe!("prelude");
@@ -1296,7 +1296,7 @@ fn destructured_names_or_phase(db: &dyn salsa::Database, file: SourceFile) -> Ke
     answer_or_phase(Owner::Expand, || expand::destructured_names_build(db, file))
 }
 
-/// The free operators of `std/core`, which every file sees.
+/// The free operators of `language/core`, which every file sees.
 #[salsa::tracked(returns(clone))]
 fn prelude_templates_or_phase(db: &dyn salsa::Database, _program: Program) -> Kept<Arc<TemplateTable>> {
     let _span = harness::probe!("prelude_templates");
@@ -1356,8 +1356,8 @@ fn expansion_or_phase(db: &dyn salsa::Database, declaration: Declaration) -> Kep
 }
 
 /// The operator declarations of one file by symbol and owner, from names alone, so that it needs no constant, R-198: a
-/// use reads those of `std/core` and of the scopes declaring its operands' types, never the program's, so the edit path
-/// asks no whole-program query, COMPILER_SPEC, Incremental model and queries.
+/// use reads those of `language/core` and of the scopes declaring its operands' types, never the program's, so the edit
+/// path asks no whole-program query, COMPILER_SPEC, Incremental model and queries.
 #[salsa::tracked(returns(clone))]
 fn file_operators_or_phase(db: &dyn salsa::Database, file: SourceFile) -> Kept<Arc<Operators>> {
     let _span = harness::probe!("file_operators");
@@ -3696,7 +3696,7 @@ mod tests {
         let mut database =
             Database::with_events(layout, 8, shaders_refused, Box::new(move |event| events.event_meet(&event)));
         let groups = "scope main;\n\nconst .{ meta } := value;\nconst GROUPS := meta.precedence_groups(.{});\n";
-        database.apply_edit(&[MAIN, "/std/core.nl"].map(PathBuf::from), vec![read(groups), read(OPERATORS_CORE)]);
+        database.apply_edit(&[MAIN, "/language/core.nl"].map(PathBuf::from), vec![read(groups), read(OPERATORS_CORE)]);
 
         let waiting = |database: Database, turns: &TurnsShared| {
             let mut asked = 0;
@@ -3825,10 +3825,10 @@ mod tests {
         let mut database =
             Database::with_events(layout, 2, shaders_refused, Box::new(move |event| meeting.event_meet(&event)));
         let source = format!("scope main;\n\n{program}");
-        // A literal of a struct asks for the hook that `std/core` marks.
-        let core = include_str!("../../../lib/std/core.nl");
+        // A literal of a struct asks for the hook that `language/core` marks.
+        let core = include_str!("../../../lib/language/core.nl");
         let meta = include_str!("../../../lib/std/meta.nl");
-        let paths = [MAIN, "/std/core.nl", "/std/meta.nl"].map(PathBuf::from);
+        let paths = [MAIN, "/language/core.nl", "/std/meta.nl"].map(PathBuf::from);
         database.apply_edit(&paths, vec![read(&source), read(core), read(meta)]);
         let file = database.file(Path::new(MAIN)).expect("the root file is loaded");
         (database, file)
@@ -3899,7 +3899,7 @@ mod tests {
     fn file_codes(texts: [&str; 2], path: &str) -> Vec<(Code, usize)> {
         let mut database = database();
         database.roots_set(vec![PathBuf::from(path)]);
-        let paths = ["/std/core.nl", MAIN];
+        let paths = ["/language/core.nl", MAIN];
         let edit = database.apply_edit(&paths.map(PathBuf::from), texts.map(read).into());
         let file = edit.added.into_iter().find(|&file| database.path(file) == Path::new(path)).expect("it is added");
         let text = texts[usize::from(path == MAIN)];
@@ -3948,7 +3948,7 @@ mod tests {
             operator("u8", "-", "subtract"),
             operator("u16", "+", "add")
         );
-        let codes = |core: &str| file_codes([core, "scope main;\n"], "/std/core.nl");
+        let codes = |core: &str| file_codes([core, "scope main;\n"], "/language/core.nl");
         assert_eq!(codes(&core), []);
         assert_eq!(codes(&format!("{core}{}", operator("u8", "+", "add"))), [(Code::NameTaken, 6)]);
     }
@@ -3966,7 +3966,11 @@ mod tests {
         let (database, main) = loaded(broken);
         let codes: Vec<Code> = database.file_diagnostics(main).iter().map(|diagnostic| diagnostic.code).collect();
         assert_eq!(codes, [Code::UnexpectedToken], "the main file has its one error");
-        assert_eq!(file_codes([&core, broken], "/std/core.nl"), [], "the prelude asks no signature of the main file");
+        assert_eq!(
+            file_codes([&core, broken], "/language/core.nl"),
+            [],
+            "the prelude asks no signature of the main file"
+        );
     }
 
     #[test]
@@ -3983,7 +3987,7 @@ mod tests {
         let operator = "@precedence(.add) @intrinsic(\"u8.add\") pub const u8.(_ + _): fn(a: u8, b: u8) -> u8;\n";
         let core =
             format!("{GROUPED_CORE}{operator}{operator}const add := fn(a: u8, b: u8) -> u8 {{ return a + b; }};\n");
-        assert_eq!(file_codes([&core, "scope main;\n"], "/std/core.nl"), [(Code::NameTaken, 4)]);
+        assert_eq!(file_codes([&core, "scope main;\n"], "/language/core.nl"), [(Code::NameTaken, 4)]);
     }
 
     #[test]
@@ -4095,14 +4099,14 @@ mod tests {
         let core = void_waiting();
         let waits = "\nconst waits := fn(value: $T) {\n    asm(.x86_64) { \"nop\" }\n};\n\nconst main := fn() {\n    waits(true);\n};\n";
         let main = USER.to_owned() + waits;
-        for (core, roots) in [(core.as_str(), &["/std/core.nl"][..]), (OPERATORS_CORE, &[])] {
+        for (core, roots) in [(core.as_str(), &["/language/core.nl"][..]), (OPERATORS_CORE, &[])] {
             let ask = |database: &Database| {
                 database.files().iter().for_each(|&file| {
                     database.file_check(file);
                 });
                 assert!(database.form_reached().is_some(), "the program holds a form of a later phase");
             };
-            let visited = memos_visited(&[(MAIN, &main), ("/std/core.nl", core)], roots, &main, |_| {}, ask);
+            let visited = memos_visited(&[(MAIN, &main), ("/language/core.nl", core)], roots, &main, |_| {}, ask);
             let mut runs: BTreeMap<&String, usize> = BTreeMap::new();
             visited.iter().for_each(|key| *runs.entry(key).or_default() += 1);
             runs.retain(|_, count| *count > 1);
@@ -4183,7 +4187,7 @@ mod tests {
         let edited = USER.replacen("twice(value) + value", "value + twice(value)", 1);
         let ask = |database: &Database| {
             assert!(checks(database).iter().any(|(_, form)| form.is_some()), "a body holds a form of a later phase");
-            let core = database.file(Path::new("/std/core.nl")).expect("the program holds the prelude");
+            let core = database.file(Path::new("/language/core.nl")).expect("the program holds the prelude");
             let names = declarations(database, core).into_iter().map(|declared| declaration_names(database, declared));
             assert!(names.filter(|names| names.waits_for.is_some()).count() == 1, "and so do its names");
         };
@@ -4197,8 +4201,8 @@ mod tests {
         let layout =
             Layout { library: Library::of_scopes("/", &["engine", "std"]), project: PathBuf::from("/project") };
         let mut database = Database::with_events(layout, 8, shaders_refused, Box::new(events));
-        database.roots_set(vec![PathBuf::from("/std/core.nl")]);
-        database.apply_edit(&[MAIN, "/std/core.nl"].map(PathBuf::from), vec![read(USER), read(&core)]);
+        database.roots_set(vec![PathBuf::from("/language/core.nl")]);
+        database.apply_edit(&[MAIN, "/language/core.nl"].map(PathBuf::from), vec![read(USER), read(&core)]);
         ask(&database);
         database.apply_edit(&[PathBuf::from(MAIN)], vec![read(&edited)]);
         ran.lock().expect("no test thread panicked").clear();
@@ -4219,11 +4223,11 @@ mod tests {
         let core = OPERATORS_CORE.to_owned() + WAITS + &WAITS.replace("waits", "waits_too");
         let main = "scope main;\n\nconst main := fn() {\n    waits(1);\n    waits_too(1);\n};\n";
         let starts = ["pub const waits :=", "pub const waits_too :="].map(|declared| core.find(declared));
-        for roots in [&[][..], &["/std/core.nl"]] {
+        for roots in [&[][..], &["/language/core.nl"]] {
             let mut database = database();
             database.roots_set(roots.iter().map(PathBuf::from).collect());
-            database.apply_edit(&[MAIN, "/std/core.nl"].map(PathBuf::from), vec![read(main), read(&core)]);
-            let file = database.file(Path::new("/std/core.nl")).expect("the program holds the prelude");
+            database.apply_edit(&[MAIN, "/language/core.nl"].map(PathBuf::from), vec![read(main), read(&core)]);
+            let file = database.file(Path::new("/language/core.nl")).expect("the program holds the prelude");
             assert_eq!(database.is_outlined(file), roots.is_empty(), "a file the command names is read whole");
             let mut waiting = Vec::new();
             let checked = database.file_check_by(file, &mut |at, step| {
@@ -4249,18 +4253,18 @@ mod tests {
             "scope operators;\n\nconst .{ meta } := value;\nconst GROUPS := meta.precedence_groups(.{});\n";
         let cases = [
             (
-                "/std/core.nl",
+                "/language/core.nl",
                 OPERATORS_CORE.to_owned() + WAITS,
                 OPERATORS_CORE.to_owned() + &WAITS.replace("asm(.x86_64) { \"nop\" }", "let low := value;"),
             ),
-            ("/std/core.nl", void_waiting(), OPERATORS_CORE.to_owned()),
+            ("/language/core.nl", void_waiting(), OPERATORS_CORE.to_owned()),
             (OPERATORS, GROUPS.to_owned(), "scope operators;\n".to_owned()),
         ];
         for (path, waiting, clean) in cases {
             let loaded = |text: &str| {
                 let mut database = database();
-                database.roots_set(vec![PathBuf::from("/std/core.nl")]);
-                let files = [(MAIN, USER), (OPERATORS, "scope operators;\n"), ("/std/core.nl", OPERATORS_CORE)];
+                database.roots_set(vec![PathBuf::from("/language/core.nl")]);
+                let files = [(MAIN, USER), (OPERATORS, "scope operators;\n"), ("/language/core.nl", OPERATORS_CORE)];
                 let texts = files.map(|(of, held)| read(if of == path { text } else { held }));
                 database.apply_edit(&files.map(|(of, _)| PathBuf::from(of)), texts.into());
                 database
@@ -4294,7 +4298,7 @@ mod tests {
             let calls: String = (0..functions).map(call).collect();
             let main = format!("{USER}{generics}\nconst main := fn() {{\n{calls}}};\n");
             let mut database = database();
-            let paths = [MAIN, "/std/core.nl"].map(PathBuf::from);
+            let paths = [MAIN, "/language/core.nl"].map(PathBuf::from);
             database.apply_edit(&paths, vec![read(&main), read(OPERATORS_CORE)]);
             let before = PHASES_RAISED.with(Cell::get);
             for _ in 0..asks {
@@ -4317,12 +4321,12 @@ mod tests {
     #[test]
     fn a_project_edit_verifies_a_std_memo_without_its_inputs() {
         let edited = USER.replacen("twice(value) + value", "value + twice(value)", 1);
-        let files = [(MAIN, USER), ("/std/core.nl", OPERATORS_CORE)];
+        let files = [(MAIN, USER), ("/language/core.nl", OPERATORS_CORE)];
         let ask = |database: &Database| {
-            file_ask(database, "/std/core.nl");
+            file_ask(database, "/language/core.nl");
             file_ask(database, MAIN);
         };
-        let visited = memos_visited(&files, &["/std/core.nl"], &edited, ask, ask);
+        let visited = memos_visited(&files, &["/language/core.nl"], &edited, ask, ask);
         let count = |query: &str| visited.iter().filter(|key| key.starts_with(&format!("{query}_or_phase("))).count();
         assert_eq!(count("file_parse"), 0, "apply_edit parsed main.nl, and nothing reads a std tree: {visited:?}");
         assert_eq!(count("language_item"), 1, "the one item it names, verified by itself: {visited:?}");
@@ -4342,7 +4346,7 @@ mod tests {
             let texts: Vec<(String, String)> = (0..others)
                 .map(|index| (format!("/project/part_{index}.nl"), other(&format!("part_{index}"))))
                 .collect();
-            let mut files = vec![(MAIN, USER), ("/std/core.nl", OPERATORS_CORE)];
+            let mut files = vec![(MAIN, USER), ("/language/core.nl", OPERATORS_CORE)];
             files.extend(texts.iter().map(|(path, text)| (path.as_str(), text.as_str())));
             let before = |database: &Database| files.iter().for_each(|(path, _)| file_ask(database, path));
             memos_visited(&files, &[], &edited, before, |database| file_ask(database, MAIN))

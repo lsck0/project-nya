@@ -31,7 +31,7 @@ use crate::syntax::{NodeIndex, NodeKind, TokenIndex, TokenKind};
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) struct Scope {
     pub(super) file: SourceFile,
-    /// The file of `std/core`, whose public names every scope sees, asked for once rather than for each name.
+    /// The file of `language/core`, whose public names every scope sees, asked for once rather than for each name.
     prelude: Option<SourceFile>,
     /// The function and the block of its body, by its index in the function's `BodyTable`.
     pub(super) block: Option<(Declaration, u32)>,

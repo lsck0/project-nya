@@ -245,7 +245,7 @@ fn program_files(platform: &Platform) -> Vec<std::path::PathBuf> {
         files.iter().map(|path| platform.files.read(path).expect("a project file reads")).collect();
     let sources: Vec<&[u8]> = texts.iter().map(Vec::as_slice).collect();
     files.retain(|path| path != Path::new(MAIN_PATH));
-    files.extend(std_reached(&sources).into_iter().map(|(path, _)| Path::new(STD_PATH).join(path)));
+    files.extend(std_reached(&sources).into_iter().map(|(path, _)| Path::new(LIBRARY_PATH).join(path)));
     files
 }
 

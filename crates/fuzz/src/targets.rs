@@ -37,7 +37,7 @@ use harness::jobs::{self, SimulatedExecutor, ThreadExecutor};
 use harness::memory::{self, Column, KeptStore, Life, Memory, OwnedColumn, Rows, Scratch, scratch_with};
 use harness::sim::{Faults, Platform, Random, Seed};
 
-use crate::checkout::{SHADER_COMPILER, std_reached};
+use crate::checkout::{SHADER_COMPILER, library_path, std_reached};
 use crate::kept::kept_run;
 use crate::oracle::{Associates, ChainError, ChainRole, ChainToken, GroupGraph, OperatorGroup, precedence_climb};
 
@@ -51,7 +51,7 @@ use crate::generate_header::header_random;
 use crate::generate_ir::{module_halves, module_random, module_random_blocks};
 #[cfg(feature = "backend")]
 use crate::generate_shader::{DEPTH_MAX, naga_accepts, shader_random};
-use crate::session::{SESSION_STD_PATH, Script, document_place, edits_apply};
+use crate::session::{SESSION_LIBRARY_PATH, Script, document_place, edits_apply};
 
 /// The most functions one `codegen` input's module holds.
 #[cfg(feature = "backend")]
@@ -882,7 +882,10 @@ fn chains_fold(folded: &FoldedChains) -> bool {
 pub(crate) fn input_load(bytes: &[u8]) -> loader::Loaded {
     let platform = Platform::simulated(Seed(0), Faults::NONE);
     for (path, text) in std_reached(&[bytes]) {
-        platform.files.write(&Path::new(CHECK_STD_PATH).join(path), text).expect("the simulated file system writes");
+        platform
+            .files
+            .write(&Path::new(CHECK_LIBRARY_PATH).join(path), text)
+            .expect("the simulated file system writes");
     }
     platform.files.write(Path::new(CHECK_PARTS.0), CHECK_PARTS.1.as_bytes()).expect("the simulated file system writes");
     platform.files.write(Path::new(CHECK_PATH), bytes).expect("the simulated file system writes");
@@ -1180,7 +1183,10 @@ pub fn language_server_edits<Text: AsRef<str>>(texts: &[Text], seed: Seed) {
     // A text with an import of a later phase, which the server reports, brings no file of `std/` along.
     let imported = texts.iter().filter_map(|text| supported_run(|| std_reached(&[text.as_ref().as_bytes()])));
     for (path, text) in std_reached(&[]).into_iter().chain(imported.flatten()) {
-        platform.files.write(&Path::new(SESSION_STD_PATH).join(path), text).expect("the simulated file system writes");
+        platform
+            .files
+            .write(&Path::new(SESSION_LIBRARY_PATH).join(path), text)
+            .expect("the simulated file system writes");
     }
     let answers = |texts: &[&str]| {
         let mut script = Script::new();
@@ -1933,8 +1939,9 @@ fn fold_database(core: &str, library: &str, main: SourceText) -> Database {
         project: PathBuf::from("/project"),
     };
     let mut database = Database::new(layout, 1, SHADER_COMPILER);
-    let std_path = Path::new(CHECK_STD_PATH);
-    let paths = [std_path.join("core.nl"), std_path.join("meta.nl"), "/project/ops.nl".into(), CHECK_PATH.into()];
+    let [core_path, meta_path] =
+        ["core.nl", "meta.nl"].map(|name| Path::new(CHECK_LIBRARY_PATH).join(library_path(name)));
+    let paths = [core_path, meta_path, "/project/ops.nl".into(), CHECK_PATH.into()];
     let [core, meta, library] = [core, "scope meta;\n", library].map(|text| SourceText::read(text.as_bytes().to_vec()));
     database.apply_edit(&paths, vec![core, meta, library, main]);
     database

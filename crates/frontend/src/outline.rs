@@ -982,7 +982,7 @@ mod tests {
     use crate::summary::summary_build;
     use crate::syntax::parse;
 
-    const CORE: &str = include_str!("../../../lib/std/core.nl");
+    const CORE: &str = include_str!("../../../lib/language/core.nl");
     const LIVERELOAD: &str = include_str!("../../../lib/std/http/livereload.nl");
 
     fn names(source: &str) -> Option<Vec<String>> {
@@ -993,7 +993,7 @@ mod tests {
 
     #[test]
     fn std_core_has_an_outline_that_finds_every_name() {
-        let outline = outline_read(CORE.as_bytes()).expect("std/core has an outline");
+        let outline = outline_read(CORE.as_bytes()).expect("language/core has an outline");
         assert_eq!(&CORE[outline.scope_name[0] as usize..outline.scope_name[1] as usize], "core");
         let bounds = outline.named(name_key([b"u8.(_+_)".as_slice()])).collect::<Vec<_>>();
         assert_eq!(bounds.len(), 1, "an operator is found without its spaces");

@@ -689,7 +689,7 @@ mod tests {
                  const read := fn() -> f32 {{\n    return shared.step_{last}();\n}};\n"
             )
         };
-        let mut paths = vec![PathBuf::from("/std/core.nl"), PathBuf::from("/project/shared.nl")];
+        let mut paths = vec![PathBuf::from("/language/core.nl"), PathBuf::from("/project/shared.nl")];
         let mut texts = vec!["scope core;\n\n@lang(.void)\npub const void := struct {};\n".to_owned(), shared];
         for index in 0..files {
             paths.push(PathBuf::from(format!("/project/user_{index}.nl")));

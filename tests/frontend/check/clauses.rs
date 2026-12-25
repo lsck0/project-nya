@@ -5,7 +5,7 @@ use std::path::Path;
 
 use harness::sim::Seed;
 
-use super::super::check::{STD_PATH, check_error_text, check_run, codes_and_lines, platform_with_std};
+use super::super::check::{CORE_PATH, check_error_text, check_run, codes_and_lines, platform_with_std};
 
 const DECLARATIONS: &str = "scope main;
 
@@ -454,12 +454,12 @@ fn the_command_reports_a_mistake_in_a_clause_at_its_line() {
 /// A clause of a file read name by name is checked once where the program names its function, and not at all elsewhere.
 #[test]
 fn a_mistake_in_a_clause_of_std_is_one_error_where_the_program_names_it() {
-    let core_path = Path::new(STD_PATH).join("core.nl");
+    let core_path = Path::new(CORE_PATH);
     let platform = platform_with_std(Seed(0));
-    let mut core = platform.files.read(&core_path).expect("std/core.nl reads");
+    let mut core = platform.files.read(core_path).expect("language/core.nl reads");
     let line = core.iter().filter(|&&byte| byte == b'\n').count() as u64 + 2;
     core.extend_from_slice(b"\npub const asked := fn(value: $T) -> T requires missing(T) { return value; };\n");
-    platform.files.write(&core_path, &core).expect("the simulated file system writes");
+    platform.files.write(core_path, &core).expect("the simulated file system writes");
     let check = |body: &str| {
         let source = format!("scope main;\n\nconst main := fn() {{\n{body}}};\n");
         let (_, code, diagnostics) = check_run(&platform, source.as_bytes());

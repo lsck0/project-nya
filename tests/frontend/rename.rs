@@ -168,7 +168,7 @@ fn a_new_name_that_is_none_or_is_taken_is_refused() {
     for new_name in ["", "2nd", "two words", "a-b", "return", "(_ + _)"] {
         assert_eq!(refusal(&loaded, &function, new_name), format!("`{new_name}` is not a name"));
     }
-    assert_eq!(refusal(&loaded, &function, "Option"), "`Option` is declared in `std/core`, which every file sees");
+    assert_eq!(refusal(&loaded, &function, "Option"), "`Option` is declared in `language/core`, which every file sees");
     let written = |place: &Place, new_name: &str, at: &str| {
         assert_eq!(refusal(&loaded, place, new_name), written_reason(new_name, at));
     };
@@ -381,7 +381,7 @@ const probe := fn(value: Option(u32)) -> s32 {
     assert_eq!(refusal(&loaded, &in_main("abs(-1)", "abs"), "absolute"), imported);
     assert_eq!(rename(&loaded, &in_main("fn(count", "fn"), "named"), Ok(None), "a function without a name");
     let outside = refusal(&loaded, &in_main("Option(u32)", "Option"), "Maybe");
-    assert_eq!(outside, "`Option` is declared outside the project, in `/toolchain/std/core.nl`");
+    assert_eq!(outside, "`Option` is declared outside the project, in `/toolchain/language/core.nl`");
 }
 
 #[test]

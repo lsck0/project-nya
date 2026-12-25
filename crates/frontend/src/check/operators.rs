@@ -61,7 +61,7 @@ impl OperatorMatches {
 
 /// The operators `symbol` over `left` and `right`, with an empty symbol the conversions into `left` from `right`, or
 /// with a prefix one, `-_`, those over the operand given as both, and whether a syntax error could have lost one. They
-/// stand in `std/core` for the scalars and in the scope of each declared type, R-044, a pointer's its pointee's; a
+/// stand in `language/core` for the scalars and in the scope of each declared type, R-044, a pointer's its pointee's; a
 /// foreign scope's operators are P2's, R-192, R-222.
 pub(super) fn operators_find(db: Db<'_>, symbol: &str, left: Type, right: Type) -> (OperatorMatches, bool) {
     let declaring = |mut operand: Type| {
@@ -298,8 +298,8 @@ fn attached_key(owner: &str, name: [&str; 3]) -> u64 {
 }
 
 /// The functions `owner.name`, a free operator's owner empty, that a call in `around` finds, R-222: those of the scope
-/// declaring the owner, `std/core` for a scalar and a free operator, which win over the ones `around` attaches. One of a
-/// scope that `around` imports is P2's.
+/// declaring the owner, `language/core` for a scalar and a free operator, which win over the ones `around` attaches.
+/// One of a scope that `around` imports is P2's.
 pub(super) fn attached_find(db: Db<'_>, around: SourceFile, owner: Owner, name: &str) -> Vec<Attached> {
     let seen = |file: SourceFile| {
         let attached = attached_in(db, &[file], owner, name).into_iter();
@@ -405,7 +405,7 @@ pub(super) fn has_literal_hook(db: Db<'_>, declared: Declaration) -> bool {
     queries::file_attachments(db, file).find(LITERAL_HOOK).any(|(spelled, _)| spelled == owner)
 }
 
-/// The type operators `type.(...)` of `std/core` under a name, R-034.
+/// The type operators `type.(...)` of `language/core` under a name, R-034.
 pub(super) fn type_operators(db: Db<'_>, core: SourceFile, name: &str) -> Vec<Declaration> {
     if queries::is_outlined(db, core) {
         let outlined = queries::outlined_attached(db, Program::get(db), attached_key("type", [name, "", ""]));
@@ -594,9 +594,9 @@ mod tests {
     #[test]
     fn every_operator_of_std_is_attached_to_the_type_of_an_operand() {
         let platform = Platform::simulated(Seed(0), Faults::NONE);
-        let core = Path::new("/toolchain/std/core.nl");
+        let core = Path::new("/toolchain/language/core.nl");
         for (path, text) in [
-            (core, include_str!("../../../../lib/std/core.nl")),
+            (core, include_str!("../../../../lib/language/core.nl")),
             (Path::new("/toolchain/std/meta.nl"), include_str!("../../../../lib/std/meta.nl")),
         ] {
             platform.files.write(path, text.as_bytes()).expect("the simulated file system writes");
@@ -609,7 +609,7 @@ mod tests {
         let core = loaded.files[0].file;
         assert!(!queries::is_outlined(&loaded.database, core), "the command names the file, so it is read whole");
         let operators = queries::file_operators(&loaded.database, core);
-        assert!(operators.entries.len() > 100, "std/core read whole holds its operators: {}", operators.entries.len());
+        assert!(operators.entries.len() > 100, "the prelude holds its operators: {}", operators.entries.len());
         for entry in &operators.entries {
             let signature = queries::declaration_signature(&loaded.database, entry.declaration);
             let SignatureKind::Operator(operator) = &signature.kind else { continue };
@@ -622,10 +622,11 @@ mod tests {
     /// The keys are those of the outline, which hashes a name as it is written, whatever parts a use gives it in.
     #[test]
     fn a_key_of_parts_is_the_key_of_the_whole_name() {
-        let core = outline_read(include_bytes!("../../../../lib/std/core.nl")).expect("std/core has an outline");
+        let core =
+            outline_read(include_bytes!("../../../../lib/language/core.nl")).expect("language/core has an outline");
         let text = |range: [u32; 2]| {
             let range = range[0] as usize..range[1] as usize;
-            std::str::from_utf8(&include_bytes!("../../../../lib/std/core.nl")[range]).expect("a name is text")
+            std::str::from_utf8(&include_bytes!("../../../../lib/language/core.nl")[range]).expect("a name is text")
         };
         let mut binary_count = 0;
         for entry in core.entries.iter().filter(|entry| entry.operator && entry.owner_end > entry.name[0]) {
@@ -637,7 +638,7 @@ mod tests {
                 binary_count += 1;
             }
         }
-        assert!(binary_count > 100, "std/core attaches its binary operators: {binary_count}");
+        assert!(binary_count > 100, "language/core attaches its binary operators: {binary_count}");
         assert_eq!(attached_key("Row", ["make", "", ""]), name_key([b"Row.make".as_slice()]));
         assert_eq!(attached_key("Row", ["_", "", ""]), name_key([b"Row.(_)".as_slice()]));
         assert_eq!(attached_key("", ["_", "..", "_"]), name_key([b"(_ .. _)".as_slice()]));

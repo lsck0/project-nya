@@ -25,8 +25,8 @@ use crate::{BENCH_PACKAGE, RowBench, cargo_stdout, target_directory};
 
 /// The kept counts, one JSON object of bench id to its key and count.
 const KEPT_FILE: &str = "bench_counts.json";
-/// The checkout's directory the gate benches read while they run, which their executables' hashes do not cover.
-const RUN_TIME_INPUTS: &str = "lib/std";
+/// The checkout's directories the gate benches read while they run, which their executables' hashes do not cover.
+const RUN_TIME_INPUTS: [&str; 2] = ["lib/std", "lib/language"];
 /// gungraun reads its options from these variables too.
 const OPTION_PREFIX: &str = "GUNGRAUN_";
 
@@ -182,8 +182,8 @@ struct SharedInputs {
     xtask: PathBuf,
     valgrind: PathBuf,
     runner: PathBuf,
-    /// The directory the benches read while they run.
-    inputs: PathBuf,
+    /// The directories the benches read while they run.
+    inputs: Vec<PathBuf>,
     /// The options gungraun takes from the environment.
     options: BTreeMap<OsString, OsString>,
 }
@@ -197,7 +197,13 @@ impl SharedInputs {
         let options = std::env::vars_os()
             .filter(|(name, _)| name.as_encoded_bytes().starts_with(OPTION_PREFIX.as_bytes()))
             .collect();
-        Ok(Self { xtask, valgrind, runner: runner.to_path_buf(), inputs: RUN_TIME_INPUTS.into(), options })
+        Ok(Self {
+            xtask,
+            valgrind,
+            runner: runner.to_path_buf(),
+            inputs: RUN_TIME_INPUTS.map(PathBuf::from).into(),
+            options,
+        })
     }
 
     /// Of valgrind its version and where it is installed, which in Nix's store names one build of it.
@@ -211,7 +217,9 @@ impl SharedInputs {
         hash_field_add(&mut hasher, installed.as_os_str().as_encoded_bytes());
         hash_field_add(&mut hasher, &file_bytes(&self.runner)?);
         let mut files = Vec::new();
-        files_list(&self.inputs, &mut files)?;
+        for directory in &self.inputs {
+            files_list(directory, &mut files)?;
+        }
         files.sort();
         for file in files {
             hash_field_add(&mut hasher, file.as_os_str().as_encoded_bytes());
@@ -396,7 +404,7 @@ mod tests {
             xtask: root.join("xtask"),
             valgrind: root.join("valgrind"),
             runner: root.join("runner"),
-            inputs: root.join("std"),
+            inputs: vec![root.join("std")],
             options: BTreeMap::new(),
         };
         let runs = AtomicUsize::new(0);

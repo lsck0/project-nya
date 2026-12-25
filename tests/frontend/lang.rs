@@ -5,7 +5,9 @@ use std::path::Path;
 use fuzz::targets::LanguageItemOracle;
 use harness::sim::{Platform, Random, Seed, SeededTest, seeded_run};
 
-use super::check::{SOURCE_PATH, STD_PATH, assert_one_error, check_run, platform_with_std, project_check_on};
+use super::check::{
+    CORE_PATH, LIBRARY_PATH, SOURCE_PATH, STD_PATH, assert_one_error, check_run, platform_with_std, project_check_on,
+};
 
 const INPUT_LENGTH_MAX: u64 = 64;
 
@@ -104,16 +106,15 @@ fn r401_native_widen_and_relations_keep_their_laws_on_generated_types() {
     );
 }
 
-const CORE_FILE: &str = "core.nl";
 const PROGRAM_WITHOUT_ITEMS: &[u8] = b"scope main;\n\nconst main := fn() {};\n";
 
-/// A platform whose `std/core.nl` is the checkout's with `mark` taken off its one declaration when `unmark` holds,
+/// A platform whose `language/core.nl` is the checkout's with `mark` taken off its one declaration when `unmark` holds,
 /// and `appended` after it, with the line of `appended`'s first line in the edited file.
 fn platform_with_core_edited(mark: &str, unmark: bool, appended: &str) -> (Platform, u64) {
     let platform = platform_with_std(Seed(0));
-    let path = Path::new(STD_PATH).join(CORE_FILE);
-    let core = String::from_utf8(platform.files.read(&path).expect("std/core.nl reads")).expect("std is UTF-8");
-    assert_eq!(core.matches(mark).count(), 1, "`std/core.nl` marks exactly one declaration `{mark}`");
+    let path = Path::new(CORE_PATH);
+    let core = String::from_utf8(platform.files.read(path).expect("language/core.nl reads")).expect("std is UTF-8");
+    assert_eq!(core.matches(mark).count(), 1, "`language/core.nl` marks exactly one declaration `{mark}`");
     let mut edited = if unmark { core.replacen(mark, "", 1) } else { core };
     if !edited.ends_with('\n') {
         edited.push('\n');
@@ -121,19 +122,18 @@ fn platform_with_core_edited(mark: &str, unmark: bool, appended: &str) -> (Platf
     edited.push('\n');
     let line = edited.bytes().filter(|byte| *byte == b'\n').count() as u64 + 1;
     edited.push_str(appended);
-    platform.files.write(&path, edited.as_bytes()).expect("the simulated file system writes");
+    platform.files.write(path, edited.as_bytes()).expect("the simulated file system writes");
     (platform, line)
 }
 
-/// Checks a program declaring no item over a `std/core.nl` edited as `platform_with_core_edited` does, and asserts
-/// one error, at the appended declaration in `std/core.nl`, naming `row`.
+/// Checks a program declaring no item over a `language/core.nl` edited as `platform_with_core_edited` does, and asserts
+/// one error, at the appended declaration in `language/core.nl`, naming `row`.
 fn item_error_at_appended_declaration(mark: &str, unmark: bool, appended: &str, row: &str, case: &str) {
     let (platform, line) = platform_with_core_edited(mark, unmark, appended);
     let (_, code, diagnostics) = check_run(&platform, PROGRAM_WITHOUT_ITEMS);
     assert_eq!((code, diagnostics.len()), (1, 1), "{case} is one error: {diagnostics:?}");
     let span = &diagnostics[0]["spans"][0];
-    let core_path = format!("{STD_PATH}/{CORE_FILE}");
-    assert_eq!(span["file"].as_str(), Some(core_path.as_str()), "{case}: the error is in std/core.nl");
+    assert_eq!(span["file"].as_str(), Some(CORE_PATH), "{case}: the error is in language/core.nl");
     assert_eq!(span["line"].as_u64(), Some(line), "{case}: the error is at the declaration");
     let message = diagnostics[0]["message"].as_str().unwrap_or_default();
     assert!(message.contains(row), "{case}: the error names the row `{row}`: {message}");
@@ -191,10 +191,10 @@ fn uses_literal_struct(code: &str) -> bool {
     code.contains(".{")
 }
 
-/// Checks `program` over a `std/core.nl` with `mark` taken off, and asserts one error naming `row` where the compiler
-/// first needs the item. `std` may need it before the program does, once a `std` signature writes a use of it: the
-/// error is then at a line of a `std` file whose code `uses` holds, outside the precedence literal, and otherwise at
-/// `program_line` of the program.
+/// Checks `program` over a `language/core.nl` with `mark` taken off, and asserts one error naming `row` where the
+/// compiler first needs the item. `std` may need it before the program does, once a `std` signature writes a use of it:
+/// the error is then at a line of a `std` file whose code `uses` holds, outside the precedence literal, and otherwise
+/// at `program_line` of the program.
 fn missing_item_error_at_first_need(mark: &str, program: &[u8], program_line: u64, uses: fn(&str) -> bool, row: &str) {
     let (platform, _) = platform_with_core_edited(mark, true, "");
     let (platform, code, diagnostics) = check_run(&platform, program);
@@ -205,7 +205,7 @@ fn missing_item_error_at_first_need(mark: &str, program: &[u8], program_line: u6
     if file == SOURCE_PATH {
         assert_eq!(line, program_line, "a missing `{row}` is reported at the program's first use");
     } else {
-        assert!(file.starts_with(STD_PATH), "a missing `{row}` is reported in the program or in `std`: {file}");
+        assert!(file.starts_with(LIBRARY_PATH), "a missing `{row}` is reported in the program or in `std`: {file}");
         let text = String::from_utf8(platform.files.read(Path::new(file)).expect("the span's file reads"))
             .expect("std is UTF-8");
         assert!(!precedence_declaration_lines(&text).contains(&line), "`{file}:{line}` is in the precedence literal");

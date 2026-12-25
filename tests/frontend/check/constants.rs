@@ -9,7 +9,7 @@ use frontend::loader::{Layout, Library, Loaded, load};
 use harness::jobs::SimulatedExecutor;
 use harness::sim::Seed;
 
-use super::super::check::{LIBRARY_PATH, STD_PATH, check_error_text, check_run, codes_and_lines, platform_with_std};
+use super::super::check::{CORE_PATH, LIBRARY_PATH, check_error_text, check_run, codes_and_lines, platform_with_std};
 
 const TYPES: &str = "scope main;
 
@@ -584,12 +584,12 @@ fn a_constant_within_a_constant_is_no_cycle() {
 #[test]
 fn a_scalar_type_has_the_constants_of_the_prelude() {
     let platform = platform_with_std(Seed(0));
-    let core = Path::new(STD_PATH).join("core.nl");
-    let mut text = platform.files.read(&core).expect("the prelude reads");
+    let core = Path::new(CORE_PATH);
+    let mut text = platform.files.read(core).expect("the prelude reads");
     text.extend_from_slice(
         b"\npub const u32.maximum: u32 = 4294967295;\npub const u8.maximum := 255;\nconst u32.own: u32 = 1;\n",
     );
-    platform.files.write(&core, &text).expect("the prelude writes");
+    platform.files.write(core, &text).expect("the prelude writes");
     let run = |rest: &str| {
         let (_, code, diagnostics) = check_run(&platform, format!("{TYPES}{rest}").as_bytes());
         (code, diagnostics)

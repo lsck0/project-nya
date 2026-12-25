@@ -153,13 +153,13 @@ const FIXTURES: &[Fixture] = &[
 const CORE_PROSE: &[&str] = &["R-327", "R-330", "R-277", "R-328", "R-329", "R-326", "R-121", "R-333", "R-325"];
 /// The scalars of R-335's value domain, R-030 to R-045, by number.
 const SCALAR_PROSE: std::ops::RangeInclusive<u32> = 30..=45;
-/// Where R-267's list of core forms ends and the `std/core` forms over it begin.
-const CORE_FORMS_END: &str = "Everything else is `std/core` code over it";
+/// Where R-267's list of core forms ends and the `language/core` forms over it begin.
+const CORE_FORMS_END: &str = "Everything else is `language/core` code over it";
 
 /// The ids `R-NNN` R-267 cites for its core forms, the text from its `**R-267**` to `CORE_FORMS_END`, in order.
 fn core_form_ids(specification: &str) -> Vec<String> {
     let start = specification.find("**R-267**").expect("LANGUAGE_SPEC holds R-267") + "**R-267**".len();
-    let length = specification[start..].find(CORE_FORMS_END).expect("R-267 names where the std/core forms begin");
+    let length = specification[start..].find(CORE_FORMS_END).expect("R-267 names where the language/core forms begin");
     let forms = &specification[start..start + length];
     let mut ids = Vec::new();
     for (offset, _) in forms.match_indices("R-") {

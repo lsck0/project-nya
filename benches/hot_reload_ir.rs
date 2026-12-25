@@ -24,8 +24,7 @@ use watch_session::{GENERATION_PROGRAM, program};
 
 const SEED: Seed = Seed(0x686f_7472);
 const ENTRY_PATH: &str = "/bench/main.nl";
-const STD_PATH: &str = "/toolchain/std";
-/// The `lib/` it stands in.
+/// Where the toolchain's `lib/` stands.
 const LIBRARY_PATH: &str = "/toolchain";
 const SAVE_NS: u64 = 100_000_000;
 const EXIT_NS: u64 = 300_000_000;
@@ -50,7 +49,7 @@ fn session_platform() -> Platform {
         Platform { console: Arc::new(SimulatedConsole::new()), environment: Arc::new(environment), ..platform };
     let source = program(GENERATION_PROGRAM, 1);
     for (path, bytes) in std_reached(&[source.as_bytes()]) {
-        platform.files.write(&Path::new(STD_PATH).join(path), bytes).expect("the std file is written");
+        platform.files.write(&Path::new(LIBRARY_PATH).join(path), bytes).expect("the std file is written");
     }
     platform.files.write(Path::new(ENTRY_PATH), source.as_bytes()).expect("written");
     platform

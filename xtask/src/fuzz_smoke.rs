@@ -42,7 +42,7 @@ const FUZZ_RUSTC_VERSION: &str = "rustc 1.103.0-nightly";
 const MANIFEST_PATH: &str = "fuzz/Cargo.toml";
 const TARGETS_PATH: &str = "crates/fuzz/src/targets.rs";
 const WRAPPERS_PATH: &str = "fuzz/fuzz_targets";
-const SEED_CORPUS_PATHS: &[&str] = &["examples", "lib/std"];
+const SEED_CORPUS_PATHS: &[&str] = &["examples", "lib/std", "lib/language"];
 const SOURCE_EXTENSION: &str = "nl";
 /// The targets that read an input as a generator's seed and shape, or `memory`'s as a list of steps: a source file is
 /// one more random input to them, at the cost of a run, so none of `SEED_CORPUS_PATHS` is read for them.

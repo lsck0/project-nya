@@ -1090,7 +1090,8 @@ fn r402_headless_every_example_and_std_file_parses_and_diagnostics_equal_check()
     parser_built();
     let platform = Platform::real();
     let root = checkout(&platform);
-    let listed = process_run(&platform, Path::new("git"), &["ls-files", "examples", "lib/std"], Vec::new());
+    let listed =
+        process_run(&platform, Path::new("git"), &["ls-files", "examples", "lib/std", "lib/language"], Vec::new());
     assert_eq!(listed.code, Some(0));
     let paths: Vec<PathBuf> = String::from_utf8(listed.stdout)
         .expect("git lists UTF-8 paths")

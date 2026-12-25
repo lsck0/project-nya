@@ -1,5 +1,5 @@
 //! Built-in vectors and square matrices, R-045: their literals, lanes, swizzles, columns and operators. An operator
-//! over lanes is the lane type's own intrinsic, R-116, applied lane by lane, so `std/core` declares each once.
+//! over lanes is the lane type's own intrinsic, R-116, applied lane by lane, so `language/core` declares each once.
 
 use super::generics::instance_function;
 use super::integers::Operand;
@@ -152,7 +152,7 @@ impl BodyChecker<'_> {
         self.push_at(Expression::Intrinsic { intrinsic, arguments }, written, site)
     }
 
-    /// The intrinsic `std/core` declares an operator of the lane type as.
+    /// The intrinsic `language/core` declares an operator of the lane type as.
     fn lane_intrinsic(&self, symbol: &str, lane: Type) -> Option<Intrinsic> {
         let (found, _) = operators_find(self.db, symbol, lane, lane);
         let (declaration, _) = found.first.filter(|_| found.count == 1)?;

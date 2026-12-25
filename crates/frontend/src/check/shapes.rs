@@ -291,8 +291,8 @@ impl<'database> Membership<'database> {
         is_public || self.files.contains(&attached.file(self.db))
     }
 
-    /// The files whose attachments make `member` meet `shape`, R-222: the one that declares the type, `std/core` for a
-    /// built-in one, and the shape's.
+    /// The files whose attachments make `member` meet `shape`, R-222: the one that declares the type, `language/core`
+    /// for a built-in one, and the shape's.
     fn member_files(&self, member: Type, shape: Declaration) -> Vec<SourceFile> {
         let declaring = match member.as_declared(self.db) {
             Some((declared, _)) => Some(declared.file(self.db)),

@@ -1183,7 +1183,7 @@ fn expand_schedules() {
         if outcome != reference {
             return Err(format!("the expansion differs under schedule {seed:?}: {outcome:?}"));
         }
-        // A file that failed to read has no line, and without `std/core` the forms stay as written.
+        // A file that failed to read has no line, and without `language/core` the forms stay as written.
         let faulted = written(std_write(Platform::simulated(seed, Faults::STANDARD)));
         failed += usize::from(expand_outcome(&faulted, seed) != reference);
         Ok(())

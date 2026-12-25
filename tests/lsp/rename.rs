@@ -38,7 +38,7 @@ pub const twice := fn(value: u64) -> u64 {
     return value + value;
 };
 ";
-/// `..` and `..=` have a body in `std/core`, while `+` of an integer is the machine's and `and` a word.
+/// `..` and `..=` have a body in `language/core`, while `+` of an integer is the machine's and `and` a word.
 const OPERATORS: &str = "scope main;
 
 const ranges := fn(at: u64) -> u64 {
@@ -334,12 +334,12 @@ fn a_rename_is_refused_while_a_file_reached_through_one_without_the_name_uses_it
     assert_eq!(answer, Err(refusal_of("/project/inner/user.nl")));
 }
 
-/// `std/core` and `std/meta` need no import, so nothing leads from them to the programs that use a name of theirs.
+/// `language/core` and `std/meta` need no import, so nothing leads from them to the programs that use a name of theirs.
 #[test]
 fn a_rename_of_what_every_file_sees_without_an_import_is_refused() {
     let platform = script_platform(&[("shapes.nl", SHAPES)]);
     let text = |path: &str| String::from_utf8(platform.files.read(Path::new(path)).expect("it reads")).expect("UTF-8");
-    let [core, meta] = ["/toolchain/std/core.nl", "/toolchain/std/meta.nl"].map(text);
+    let [core, meta] = ["/toolchain/language/core.nl", "/toolchain/std/meta.nl"].map(text);
     let asked = |uri: &str, text: &str, context: &str, name: &str| {
         let mut script = Script::new();
         script.open(uri, 1, text);
@@ -351,8 +351,9 @@ fn a_rename_of_what_every_file_sees_without_an_import_is_refused() {
     let reason = |name: &str, scope: &str| {
         Err(format!("`{name}` is declared in {scope} without an import, and no rename looks into every program"))
     };
-    let core_uri = "file:///toolchain/std/core.nl";
-    let [every_file, every_template] = ["`std/core`, which every file sees", "`std/meta`, which every template sees"];
+    let core_uri = "file:///toolchain/language/core.nl";
+    let [every_file, every_template] =
+        ["`language/core`, which every file sees", "`std/meta`, which every template sees"];
     assert_eq!(asked(core_uri, &core, "const c_char :=", "c_char"), reason("c_char", every_file));
     assert_eq!(
         asked(core_uri, &core, "start: *u8;\n    count: u64;\n};", "count"),
@@ -366,7 +367,7 @@ fn a_rename_of_what_every_file_sees_without_an_import_is_refused() {
         "{core}\nconst Hidden := struct {{\n    depth_of_it: u32;\n}};\n\npub const hid := fn() -> Hidden {{\n    \
          return Hidden.{{ depth_of_it = 1 }};\n}};\n"
     );
-    file_write(&platform, "/toolchain/std/core.nl", &handing_private);
+    file_write(&platform, "/toolchain/language/core.nl", &handing_private);
     assert_eq!(
         asked(core_uri, &handing_private, "depth_of_it: u32", "depth_of_it"),
         reason("depth_of_it", every_file),
@@ -374,9 +375,9 @@ fn a_rename_of_what_every_file_sees_without_an_import_is_refused() {
     );
 
     let handing_on = format!("{core}\npub const .{{ twice }} := scope \"std/shapes\";\n");
-    file_write(&platform, "/toolchain/std/core.nl", &handing_on);
+    file_write(&platform, "/toolchain/language/core.nl", &handing_on);
     file_write(&platform, "/toolchain/std/shapes.nl", SHAPES);
-    let handed_on = "`/toolchain/std/shapes.nl`, which `std/core` can hand to every file";
+    let handed_on = "`/toolchain/std/shapes.nl`, which `language/core` can hand to every file";
     for [context, name] in [["twice := fn", "twice"], ["width: u32", "width"]] {
         let answer = asked("file:///toolchain/std/shapes.nl", SHAPES, context, name);
         assert_eq!(answer, reason(name, handed_on));

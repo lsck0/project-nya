@@ -405,7 +405,7 @@ fn sibling_signature_edit_executes_no_code_of_a_function_that_reads_nothing_of_i
     assert!(counts["declaration_lowers"] > 1, "each declaration's question is asked again: {counts:?}");
 }
 
-const CORE_PATH: &str = "/toolchain/std/core.nl";
+const CORE_PATH: &str = "/toolchain/language/core.nl";
 const EXTRA_PATH: &str = "/toolchain/std/extra.nl";
 /// A mismatched argument whose parameter `shapes.nl` declares, and a language item `extra.nl` declares after `core.nl`.
 const NAMING_MAIN: &str = "scope main;
@@ -466,7 +466,7 @@ fn a_line_above_a_declaration_a_diagnostic_names_moves_its_span_and_checks_nothi
         loaded.database.apply_edit(&paths, texts.into());
         after = check_diagnostics(&loaded.database);
     });
-    // `std/core` is read by its outline, so only the project's file is listed whole again.
+    // `language/core` is read by its outline, so only the project's file is listed whole again.
     let expected = BTreeMap::from([("scope_declarations", 1), ("declaration_signature", 0), ("body_check", 0)]);
     assert_eq!(counts, expected, "no check executes again");
     assert_eq!(after, check_diagnostics(&load(&core, &shapes).database), "a fresh database's diagnostics");
@@ -577,7 +577,7 @@ fn a_file_that_leaves_and_comes_back_checks_only_what_names_its_items_and_operat
         platform.files.write(Path::new(path), text.as_bytes()).expect("the simulated file system writes");
     };
     let with_extra = format!("{LONE}\nconst extra := scope \"std/extra\";\n");
-    write(CORE_PATH, include_str!("../lib/std/core.nl"));
+    write(CORE_PATH, include_str!("../lib/language/core.nl"));
     write("/toolchain/std/meta.nl", include_str!("../lib/std/meta.nl"));
     write(EXTRA_PATH, DECLARING_EXTRA);
     write(LONE_PATH, &with_extra);
@@ -622,7 +622,7 @@ fn a_syntax_error_in_one_signature_expands_no_other_declaration() {
     let mut database = Database::new(layout, 1, spirv_compile);
     let files = [
         (MAIN_PATH, source("count: u32")),
-        (CORE_PATH, include_str!("../lib/std/core.nl").to_owned()),
+        (CORE_PATH, include_str!("../lib/language/core.nl").to_owned()),
         ("/toolchain/std/meta.nl", include_str!("../lib/std/meta.nl").to_owned()),
     ];
     let (paths, texts): (Vec<PathBuf>, Vec<SourceText>) =

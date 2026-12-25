@@ -1,6 +1,6 @@
-//! Numbers as text and back, R-209, R-234. `std/core` attaches these to each scalar as `format`, `parse`, `parse_with`
-//! and `parse_prefix`, which is how a program calls them. What `format` writes with no options, `parse` reads back to
-//! the same bits, but for the sign and the payload of a NaN.
+//! Numbers as text and back, R-209, R-234. `language/core` attaches these to each scalar as `format`, `parse`,
+//! `parse_with` and `parse_prefix`, which is how a program calls them. What `format` writes with no options, `parse`
+//! reads back to the same bits, but for the sign and the payload of a NaN.
 scope number;
 
 const bits := scope "std/bits";
