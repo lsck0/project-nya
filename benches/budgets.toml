@@ -390,12 +390,12 @@ instructions = 285883
 # The `check` row's program over a `std/core` of ten times the size, so what a declaration no program names costs.
 [bench.check_grown_std]
 bench = "compile_frontend::check_grown_std"
-instructions_per_byte = 341
+instructions_per_byte = 332
 
 # `nya check` whole over the generated program of 84,305 lines the compiler's speed is measured with, on one worker.
 [bench.check_program]
 bench = "compile_frontend::check_program"
-instructions = 3439289037
+instructions = 3362560421
 
 # The lowering that hashes each function, beside the `lower` row, over ten files of that program.
 [bench.lower_hash]
