@@ -696,7 +696,7 @@ pub fn results_read(stdout: &str) -> BTreeMap<String, bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::change::scratch::{Scratch, git_in, write};
+    use crate::change::scratch::{Scratch, directory_create, git_in, write};
 
     fn failed(id: &str, name: &str) -> FailedTest {
         FailedTest { id: id.to_owned(), function: function("cli", name) }
@@ -1054,9 +1054,7 @@ mod tests {
     #[test]
     fn nya_build_script_watches_no_ref_but_the_checked_out_branch() {
         let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-        let root = checkout.join("target/xtask-tests").join(format!("build-script-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(&root).expect("the scratch directory is made");
+        let root = directory_create("build-script");
         let scratch = Scratch(root.clone());
         let script = root.join("build-script");
         let compiled = Command::new("rustc")

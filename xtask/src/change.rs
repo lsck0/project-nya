@@ -539,12 +539,7 @@ pub mod scratch {
     impl Scratch {
         /// A fresh repository holding no commit.
         pub fn new(name: &str) -> Self {
-            let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../target/xtask-tests")
-                .join(format!("{name}-{}", std::process::id()));
-            let _ = fs::remove_dir_all(&root);
-            fs::create_dir_all(&root).expect("the scratch directory is made");
-            let scratch = Self(root);
+            let scratch = Self(directory_create(name));
             scratch.git(&["init", "--quiet", "--initial-branch=master", "--template="]);
             // The calls under test read the user's configuration; the repository's own keeps its hooks from them.
             scratch.git(&["config", "core.hooksPath", "/dev/null"]);
@@ -562,14 +557,34 @@ pub mod scratch {
         }
     }
 
+    /// An empty directory of this process under `target/xtask-tests/`.
+    pub fn directory_create(name: &str) -> PathBuf {
+        let shared = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/xtask-tests");
+        let root = shared.join(format!("{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).expect("the scratch directory is made");
+        root
+    }
+
     impl Drop for Scratch {
+        /// The directory around it stays: another test may be about to make its own there.
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
-            // The shared directory goes once no other scratch repository is left in it.
-            if let Some(parent) = self.0.parent() {
-                let _ = fs::remove_dir(parent);
-            }
         }
+    }
+
+    /// Tests run side by side, so one may begin while another ends.
+    #[test]
+    fn scratch_directories_come_and_go_side_by_side() {
+        std::thread::scope(|scope| {
+            for thread in 0..4 {
+                scope.spawn(move || {
+                    for _ in 0..20_000 {
+                        drop(Scratch(directory_create(&format!("side-by-side-{thread}"))));
+                    }
+                });
+            }
+        });
     }
 
     /// Git as no user's configuration or hook changes it, in a repository of a scratch directory.
