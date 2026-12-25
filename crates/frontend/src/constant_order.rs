@@ -162,6 +162,16 @@ struct LeveledConstant {
 
 const _: () = assert!(size_of::<LeveledConstant>() == 8);
 
+/// The evaluation of a constant whose reads of others ask their queries.
+pub(crate) fn constant_value_build(db: Db<'_>, constant: Instance) -> Evaluation {
+    harness::counter!("interpret.constants", 1);
+    let progress = queries::constant_run(db, &FunctionsForConstant { db }, constant, Limits::BUILD).advance();
+    let Progress::Ended(evaluation) = progress else {
+        panic!("each constant's query gives its value or that it has none");
+    };
+    evaluation
+}
+
 /// Every declaration of a file that has one body, a function's or a constant's.
 fn file_bodies(db: Db<'_>, file: SourceFile) -> Vec<Instance> {
     // What the program reaches of an outlined file, the bodies of the others lead to.
@@ -414,6 +424,20 @@ impl Functions for SuspendingFunctions<'_> {
             return Code::Broken;
         }
         queries::function_bytecode(self.db, instance)
+    }
+}
+
+/// The program's functions and constants, each through its query.
+struct FunctionsForConstant<'database> {
+    db: Db<'database>,
+}
+
+impl Functions for FunctionsForConstant<'_> {
+    fn code(&self, instance: Instance) -> Code {
+        if !is_constant(self.db, instance.declaration(self.db)) {
+            return queries::function_bytecode(self.db, instance);
+        }
+        queries::constant_code(queries::constant_value(self.db, instance))
     }
 }
 

@@ -80,7 +80,7 @@ mod vectors;
 pub use clauses::Requirement;
 pub(crate) use clauses::clause_diagnostics;
 pub(crate) use dead_arms::live_body_build;
-pub(crate) use depth::{deep_calls_diagnostic, is_row_reported};
+pub(crate) use depth::{callees_own, deep_calls_diagnostic, is_row_reported};
 pub(crate) use dump::declaration_item;
 pub use enums::{EnumSignature, EnumValue};
 pub(crate) use enums::{enum_value_names_build, has_enum_value};
@@ -122,7 +122,7 @@ pub use signatures::{
     SignatureKind, TypeArgument, VariantSignature,
 };
 pub(crate) use signatures::{c_symbol_written, import_literal_error, names_function_type, signature_build};
-pub(crate) use types::{NameWriting, type_text};
+pub(crate) use types::{NameWriting, levels_shown, type_text};
 pub use types::{Type, TypeKey, TypeList, type_name, type_pool_new, type_symbol};
 
 /// The database a query body reads.

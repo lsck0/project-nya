@@ -452,7 +452,7 @@ fn generic_value(view: &View<'_>) -> Option<NodeIndex> {
 }
 
 /// The names of the compile time parameters that a copy's own struct or union declares, `struct(T: type, N: u64)`.
-fn type_parameter_names<'syntax>(view: &View<'syntax>) -> impl Iterator<Item = &'syntax str> {
+pub(super) fn type_parameter_names<'syntax>(view: &View<'syntax>) -> impl Iterator<Item = &'syntax str> {
     let parameters = generic_value(view).and_then(|generic| view.slot(generic, 0));
     let parameters = parameters.into_iter().flat_map(|list| view.tree.children(list));
     parameters.filter_map(|parameter| view.slot(parameter, 0)).map(|name| view.token_text(name))

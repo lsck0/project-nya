@@ -488,7 +488,9 @@ const STACK_EMPTY := Stack(u32, 8).{};
 - [ ] **R-025** Every function has a stable symbol, identical across builds, so a reloaded image resolves the same
       names: `<scope path>.<name>(<parameter types>) -> <return type>`, with `/` turned into `.`, the parameter types
       separated by `, `, `-> void` written out for a function returning nothing, and each type written as its own stable
-      symbol, an anonymous struct, R-213, by its key of R-311 and never by its place. The path of a file under `vendor/`
+      symbol, an anonymous struct, R-213, by its key of R-311 and never by its place. A type built of more than 256
+      types writes each part that stands in it again by its number, `&3` for the third part written that is itself
+      built of others, so no symbol doubles at each level of a tuple. The path of a file under `vendor/`
       is written `vendor:` and what follows `vendor/`, without an `@` part, `vendor:github.com.x.y.f() -> void`, so it
       never meets the symbol of a project's own `github/com/x/y`. Every function carries its signature, overloaded or
       not, R-186, so adding an overload renames nothing, and a changed signature is a changed symbol to hot reload,
@@ -4336,7 +4338,8 @@ requires T: Ordered
       What multiplies has a bound as well: where a call's arguments are written over the arguments of the instance it
       stands in, the call grows them, and the instances of functions, or the entries of clauses, that one instance leads
       to by such calls alone are over at most 4,096 lists of arguments. Calls with arguments of their own add up and
-      count for nothing, and so whether a program is accepted never depends on the order of its declarations. Each cause
+      count for nothing, also where such a type is by chance one of the instance's arguments, `take(held)` after
+      `let held: ?*u8 = .none` in an instance over `u8`, and so whether a program is accepted never depends on the order of its declarations. Each cause
       is one error, functions that call one another without end being one, beside every other error of the program,
       R-142. A type constructor whose members, by value or behind a pointer, hold it over an argument written over its
       own parameter never ends, so it is an error at the member that grows it, used or not, the first to be named where

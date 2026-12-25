@@ -276,17 +276,20 @@ impl Drop for NestedBuild {
     }
 }
 
-/// The declared types whose layouts a part's own needs, in order: the part, what an array holds, the parts of a tuple,
-/// what the variants of a union written in place carry and what a literal captures. An instance nested past
-/// `INSTANCE_DEPTH_MAX`, which has no layout, is left out.
-fn part_types(db: Db<'_>, part: Type) -> Vec<Type> {
+/// The declared types a struct or a union holds by value, those of one part after another, each once: the part, what an
+/// array holds, the parts of a tuple, what the variants of a union written in place carry and what a literal captures.
+/// An instance nested past `INSTANCE_DEPTH_MAX`, which has no layout, is left out.
+pub(crate) fn types_held(db: Db<'_>, written: Type) -> Vec<Type> {
     let mut declared = Vec::new();
-    let mut open = vec![part];
+    let mut met = BTreeSet::new();
+    let mut open = parts_of(&members_of(db, written));
+    open.reverse();
     while let Some(part) = open.pop() {
+        let Some(part) = part.filter(|part| part.as_scalar().is_none() && met.insert(part.index())) else { continue };
         match part.key(db) {
-            TypeKey::Storage { element, .. } => open.push(*element),
+            TypeKey::Storage { element, .. } => open.push(Some(*element)),
             TypeKey::Tuple(_) | TypeKey::Union(_) | TypeKey::KnownFunction(_) => {
-                open.extend(parts_of(&members_of(db, part)).into_iter().rev().flatten());
+                open.extend(parts_of(&members_of(db, part)).into_iter().rev());
             }
             _ => {
                 if let Some((_, arguments)) = part.as_declared(db)
@@ -301,17 +304,10 @@ fn part_types(db: Db<'_>, part: Type) -> Vec<Type> {
     declared
 }
 
-/// The declared types a struct or a union holds by value, those of one part after another, one as often as it is held.
-pub(crate) fn types_held(db: Db<'_>, written: Type) -> Vec<Type> {
-    parts_of(&members_of(db, written)).into_iter().flatten().flat_map(|part| part_types(db, part)).collect()
-}
-
-/// `types_held` of an instance as instances, each once.
+/// `types_held` of an instance as instances.
 fn instances_held(db: Db<'_>, instance: Instance) -> Vec<Instance> {
-    let mut met = BTreeSet::new();
     let held = types_held(db, Type::declared(db, instance.declaration(db), instance.arguments(db)));
-    let declared =
-        held.into_iter().filter(|written| met.insert(written.index())).filter_map(|held| held.as_declared(db));
+    let declared = held.into_iter().filter_map(|held| held.as_declared(db));
     declared.map(|(declaration, arguments)| Instance::new(db, declaration, arguments.to_vec(db))).collect()
 }
 

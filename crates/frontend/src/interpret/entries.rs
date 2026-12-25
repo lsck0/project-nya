@@ -25,8 +25,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use super::{Code, ConstantRun, Functions, Limits, Progress};
-use crate::check::{self, Db, is_clause_circular, is_clause_entry, is_constant};
-use crate::database::{self as queries, Declaration, Instance, declaration_index, instance_index};
+use crate::check::{self, CheckedBody, Db, is_clause_circular, is_clause_entry, is_constant};
+use crate::database::{self as queries, Declaration, Instance, Kept, declaration_index, instance_index};
 use crate::instances::{
     ARGUMENTS_GROWN_MAX, ARGUMENTS_NESTED_MAX, arguments_index, arguments_nest_past, is_written_over,
 };
@@ -110,7 +110,10 @@ impl EntriesKept {
     }
 }
 
-fn table_with<Answer>(db: Db<'_>, read: impl FnOnce(&mut EntriesKept) -> Answer) -> Answer {
+fn table_with<Answer, Read>(db: Db<'_>, read: Read) -> Answer
+where
+    Read: FnOnce(&mut EntriesKept) -> Answer,
+{
     let mut table = queries::entry_table(db).kept.lock().expect("no thread panics while it holds the table");
     table.revision_set(db);
     read(&mut table)
@@ -156,14 +159,13 @@ pub(crate) struct BodyAsks {
 }
 const _: () = assert!(size_of::<BodyAsks>() == 2);
 
-/// What an evaluator takes: an entry, a constant or a function's body, or all that a signature or a declared type's
-/// layout needs.
+/// What an evaluator takes: the value of an entry or a constant, the check of a body, which stands on a circle apart
+/// from its value, or all that a signature or a declared type's layout needs.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Subject {
     Value(Instance),
     Signature(Declaration),
     Layout(Instance),
-    /// The check of a body, which stands on a circle apart from its value.
     Body(Instance),
 }
 const _: () = assert!(size_of::<Subject>() == 8);
@@ -186,6 +188,30 @@ impl Subject {
             Self::Layout(instance) => SubjectKey::Layout(instance_index(instance)),
             Self::Body(instance) => SubjectKey::Body(instance_index(instance)),
         }
+    }
+
+    /// Asks the subject's query. A body that is only looked at for what it needs asks none that is not known yet: it goes
+    /// on with the answer of one `in_error`.
+    pub(crate) fn query_ask<Answer, Ask>(self, db: Db<'_>, in_error: fn() -> Answer, ask: Ask) -> Kept<Arc<Answer>>
+    where
+        Ask: FnOnce() -> Kept<Arc<Answer>>,
+    {
+        if subject_foresee(db, self) { Ok(Arc::new(in_error())) } else { queries::salsa_ask(ask) }
+    }
+
+    /// Runs the body of the subject's query. A member of a circle gives `cyclic`, as salsa has it where the circle closes
+    /// over queries alone, R-198: one met before, or met by an evaluation within `build`.
+    pub(crate) fn query_run<Answer, Build>(self, db: Db<'_>, cyclic: fn() -> Answer, build: Build) -> Kept<Arc<Answer>>
+    where
+        Build: FnOnce() -> Kept<Arc<Answer>>,
+    {
+        if is_circular(db, self) {
+            return Ok(Arc::new(cyclic()));
+        }
+        let asking = Asking::begin(self);
+        let kept = build();
+        drop(asking);
+        if is_circular(db, self) { Ok(Arc::new(cyclic())) } else { kept }
     }
 
     /// What is looked at first for what the subject needs: of a value the body that gives it.
@@ -261,7 +287,7 @@ pub(crate) fn is_foreseeing() -> bool {
 
 /// Notes for a body that is looked at that it needs `subject`; `false` where the asker asks its query: outside such a
 /// look, for one that is known, and for a declaration of an outlined file, which needs nothing of the program.
-pub(crate) fn subject_foresee(db: Db<'_>, subject: Subject) -> bool {
+fn subject_foresee(db: Db<'_>, subject: Subject) -> bool {
     if !is_foreseeing() {
         return false;
     }
@@ -440,6 +466,7 @@ struct ForeseenBody {
     asked: Vec<Instance>,
     wanted: Vec<Subject>,
     refusal: Option<EntryRefusal>,
+    body: Option<CheckedBody>,
 }
 
 /// The state of a thread around a body looked at, which it has again when this is dropped.
@@ -475,15 +502,17 @@ impl Drop for ForeseenCheck {
 fn body_foresee(db: Db<'_>, subject: Subject, foresees: Foresees) -> ForeseenBody {
     harness::counter!("interpret.entries_looked_at", 1);
     let _check = ForeseenCheck::begin(foresees);
+    let mut checked = None;
     let _ = queries::supported(|| match subject {
         Subject::Signature(declaration) => drop(queries::declaration_signature_build(db, declaration)),
-        Subject::Value(body) | Subject::Body(body) => drop(check::body_build(db, body)),
+        Subject::Value(body) | Subject::Body(body) => checked = Some(check::body_build(db, body)),
         Subject::Layout(instance) => drop(layout::declaration_layout_build(db, instance)),
     });
     THREAD_ENTRIES.with_borrow_mut(|entries| ForeseenBody {
         asked: std::mem::take(&mut entries.asked),
         wanted: std::mem::take(&mut entries.wanted),
         refusal: BODY_ASKS.get().refusal,
+        body: checked,
     })
 }
 
@@ -501,7 +530,8 @@ impl Functions for Unevaluated {
 /// An entry in evaluation, or a constant or a signature that one reads; one that `is_possible` may turn out not to be
 /// needed. `looked_at` is the body to look at next, its own or that of a function it calls, and `wanted` what this body
 /// needs, the first last, which it needs in any case while `wants_first`. `run` is `None` before all that its own body
-/// needs is known, and waits for the constant `needed`.
+/// needs is known, and waits for the constant `needed`. `lists_own` are the lists of arguments, each by its index and in
+/// their order, that the body looked at last calls over and that follow from no argument of its own.
 struct RunningEntry<'run> {
     subject: Subject,
     is_possible: bool,
@@ -509,22 +539,21 @@ struct RunningEntry<'run> {
     run: Option<ConstantRun<'run>>,
     looked_at: Option<Subject>,
     wanted: Vec<Subject>,
+    lists_own: Vec<u32>,
     needed: Option<Instance>,
     grown: Option<GrownLists>,
 }
 
-/// The subjects that wait for one another, each needed by the one before it.
+/// The subjects that wait for one another in `running`, each needed by the one before it. `asking_around` are those whose
+/// queries are under way around this evaluator, where it takes all that a body needs: none of these may be asked again.
+/// `circular` are the possible subjects that closed a circle, each with the one around it that closed it, `None` for one
+/// that needs itself: while that is in evaluation they do so again. All of `running` hold `grown_held` lists.
 struct EntryEvaluator<'run> {
     db: Db<'run>,
     foresees: Foresees,
     running: Vec<RunningEntry<'run>>,
-    /// The subjects whose queries are under way around this evaluator, where it takes all that a body needs: none of
-    /// these queries may be asked again.
     asking_around: BTreeSet<SubjectKey>,
-    /// The possible subjects that closed a circle, each with the one around it that closed it: while that is in
-    /// evaluation they do so again. `None` for one that needs itself.
     circular: BTreeMap<SubjectKey, Option<Subject>>,
-    /// How many lists all of `running` hold.
     grown_held: usize,
 }
 
@@ -563,7 +592,8 @@ impl<'run> EntryEvaluator<'run> {
             } else if let Some(looked_at) = running.looked_at.take() {
                 self.body_look(looked_at);
             } else if let Some(needed) = running.needed.take() {
-                self.needed_give(needed, self.constant_code(needed));
+                let code = queries::constant_code(queries::constant_value(self.db, needed));
+                self.needed_give(needed, code);
             } else {
                 self.last_run_advance();
             }
@@ -603,6 +633,7 @@ impl<'run> EntryEvaluator<'run> {
             run: None,
             looked_at: Some(subject.looked_at()),
             wanted: Vec::new(),
+            lists_own: Vec::new(),
             needed: None,
             grown: Some(Arc::new([])),
         });
@@ -623,6 +654,7 @@ impl<'run> EntryEvaluator<'run> {
         let asked = foreseen.asked.iter().map(|&asked| Subject::Value(asked));
         let mut wanted: Vec<Subject> = asked.filter(|&asked| !self.is_evaluated(asked)).collect();
         wanted.append(&mut foreseen.wanted);
+        self.lists_own_find(body, &foreseen, &wanted);
         let Some(&first) = wanted.first() else {
             if self.grown_add(&foreseen.asked) {
                 return self.last_end(Some(EntryRefusal::Count));
@@ -640,6 +672,39 @@ impl<'run> EntryEvaluator<'run> {
         running.wanted = wanted;
         running.wants_first = true;
         running.looked_at = Some(body);
+    }
+
+    /// Finds which lists are the body's own, where one that it needs is written over the entry's without being the same.
+    fn lists_own_find(&mut self, body: Subject, foreseen: &ForeseenBody, wanted: &[Subject]) {
+        let db = self.db;
+        let Some(running) = self.running.last_mut() else { return };
+        let (Subject::Value(entry), Subject::Body(caller), Some(checked)) = (running.subject, body, &foreseen.body)
+        else {
+            return;
+        };
+        running.lists_own.clear();
+        let wanted =
+            wanted.iter().filter_map(|&wanted| if let Subject::Value(needed) = wanted { Some(needed) } else { None });
+        let is_over =
+            |needed: Instance| needed.arguments(db) != entry.arguments(db) && is_written_over(db, entry, needed);
+        if !foreseen.asked.iter().copied().chain(wanted).any(is_over) {
+            return;
+        }
+        let own = check::callees_own(db, caller, checked);
+        let is_own =
+            |callee: &Instance| own.binary_search_by_key(&instance_index(*callee), |&own| instance_index(own)).is_ok();
+        let lists = |callees: Vec<Instance>| {
+            callees.into_iter().map(|callee| arguments_index(db, callee)).collect::<BTreeSet<u32>>()
+        };
+        let (own, following): (Vec<Instance>, Vec<Instance>) = checked.callees.iter().copied().partition(is_own);
+        running.lists_own.extend(lists(own).difference(&lists(following)));
+    }
+
+    /// Whether what a running subject needs has arguments that follow from those of the entry it is.
+    fn is_grown(&self, asking: &RunningEntry<'_>, needed: Instance) -> bool {
+        let Subject::Value(entry) = asking.subject else { return false };
+        is_written_over(self.db, entry, needed)
+            && asking.lists_own.binary_search(&arguments_index(self.db, needed)).is_err()
     }
 
     /// Ends each member of the circle that a body closes with `start`, which is in evaluation, unless it is only possibly
@@ -707,10 +772,11 @@ impl<'run> EntryEvaluator<'run> {
 
     /// Adds the lists of the entries that the last one needs to its own, and tells whether they are too many.
     fn grown_add(&mut self, asked: &[Instance]) -> bool {
+        let Some(running) = self.running.last() else { return false };
+        let asked: Vec<Instance> = asked.iter().copied().filter(|&needed| self.is_grown(running, needed)).collect();
         let Some(running) = self.running.last_mut() else { return false };
-        let Subject::Value(entry) = running.subject else { return false };
         self.grown_held -= grown_count(&running.grown);
-        for &needed in asked.iter().filter(|&&needed| is_written_over(self.db, entry, needed)) {
+        for needed in asked {
             let lists = known_find(self.db, needed).and_then(|known| known.grown);
             let own: GrownLists = Arc::new([arguments_index(self.db, needed)]);
             running.grown = running.grown.take().zip(lists).map(|(grown, lists)| {
@@ -754,11 +820,6 @@ impl<'run> EntryEvaluator<'run> {
         }
     }
 
-    fn constant_code(&self, constant: Instance) -> Code {
-        let evaluation = queries::constant_value(self.db, constant);
-        if evaluation.outcome.is_ok() { Code::Constant(evaluation) } else { Code::Broken }
-    }
-
     /// Ends the last subject, and with it one that needs it whose arguments have grown too often.
     fn last_end(&mut self, refusal: Option<EntryRefusal>) {
         let Some(ended) = self.running.pop() else { return };
@@ -766,8 +827,8 @@ impl<'run> EntryEvaluator<'run> {
         THREAD_ENTRIES.with_borrow_mut(|entries| entries.evaluating.last_end(1));
         let entry = match ended.subject {
             Subject::Value(entry) => entry,
-            subject => {
-                table_with(self.db, |table| table.checked.insert(subject.key()));
+            Subject::Signature(_) | Subject::Layout(_) | Subject::Body(_) => {
+                table_with(self.db, |table| table.checked.insert(ended.subject.key()));
                 return;
             }
         };
@@ -790,8 +851,8 @@ impl<'run> EntryEvaluator<'run> {
         let mut all: GrownLists = Arc::new([]);
         for place in (0..self.running.len()).rev() {
             let running = &self.running[place];
-            let is_carried = match self.running.get(place + 1).map(|needed| (running.subject, needed.subject)) {
-                Some((Subject::Value(entry), Subject::Value(needed))) => is_written_over(self.db, entry, needed),
+            let is_carried = match self.running.get(place + 1).map(|needed| needed.subject) {
+                Some(Subject::Value(needed)) => self.is_grown(running, needed),
                 Some(_) => false,
                 None => true,
             };
@@ -826,7 +887,10 @@ impl<'run> EntryEvaluator<'run> {
 }
 
 /// Keeps the members of a circle, so that the query of each gives what stands for one.
-fn circular_keep(db: Db<'_>, members: impl Iterator<Item = SubjectKey>) {
+fn circular_keep<Members>(db: Db<'_>, members: Members)
+where
+    Members: Iterator<Item = SubjectKey>,
+{
     table_with(db, |table| table.circular.extend(members));
     queries::entry_table(db).has_circles.store(true, Ordering::Relaxed);
 }

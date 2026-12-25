@@ -83,6 +83,39 @@ fn calls_of_their_own_arguments_are_no_growth() {
     }
 }
 
+/// An argument that a body or a clause writes of a type of its own is no growth over the body's argument of the same
+/// type, and one that follows from it is, R-311.
+#[test]
+fn an_argument_of_the_same_type_by_chance_is_no_growth() {
+    // Types of `*` and `?` over `base`, each another one.
+    let types = |base: &str, count: usize| -> Vec<String> {
+        let wraps = |index: usize| (0..13).map(move |bit| if index >> bit & 1 == 1 { '*' } else { '?' });
+        (0..count).map(|index| format!("?{}{base}", wraps(index).collect::<String>())).collect()
+    };
+    let calls = |base: &str| -> String {
+        let call = |(index, written): (usize, String)| format!("let a{index}: {written} = .none; take(a{index}); ");
+        types(base, 4_200).into_iter().enumerate().map(call).collect()
+    };
+    let called =
+        |base: &str| format!("const take := fn(value: $T) {{ }};\nconst all := fn(value: $T) {{ {} }};", calls(base));
+    let clause = |base: &str| {
+        format!(
+            "const take := fn(value: ?$T) requires ok(T) {{ }};\nconst ok := fn(T: type) -> b8 {{ return true; }};\n\
+             const all := fn(value: $T) requires big(T) {{ }};\nconst big := fn(T: type) -> b8 {{ {} return true; }};",
+            calls(base)
+        )
+    };
+    for given in ["true", "u8.(1)"] {
+        for declarations in [called("u8"), clause("u8")] {
+            assert_eq!(checked(&program(&declarations, &format!("all({given});"))).errors, [], "{given}");
+        }
+        for (declarations, code) in [(called("T"), "N0050"), (clause("T"), "N0012")] {
+            let refused = checked(&program(&declarations, &format!("all({given});")));
+            assert_eq!(refused.errors, [(code.to_owned(), "all".to_owned())], "{given}: {:?}", refused.messages);
+        }
+    }
+}
+
 /// Functions without end hide no error that is independent of them, and are one error for each cause, R-142.
 #[test]
 fn endless_functions_leave_the_other_errors_of_the_program() {

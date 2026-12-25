@@ -25,3 +25,22 @@ fn a_row_of_instances_takes_linear_work() {
         assert_eq!(third - second, 2 * (second - first), "{name}: {first}, {second}, {third}");
     }
 }
+
+/// Functions that a body calls one by one and that all lead to one long row take linear work too, whichever stands
+/// first, also past the 4,096 instances from which on their lists of arguments are counted, R-311.
+#[test]
+fn functions_that_share_a_long_row_take_linear_work() {
+    let shared = |count: usize, next_of: &dyn Fn(usize) -> String| {
+        let functions = (0..count).map(|index| format!("const q{index} := fn(value: $T) {{ {} }};\n", next_of(index)));
+        let calls: String = (0..count).map(|index| format!("q{index}(true); ")).collect();
+        program(&format!("{}{}", row_of_calls(count), functions.collect::<String>()), &calls)
+    };
+    let row = |count: usize| shared(count, &|_| "h0(value);".to_owned());
+    let before = |index: usize| if index == 0 { String::new() } else { format!("q{}(value);", index - 1) };
+    let one_another = |count: usize| shared(count, &before);
+    let shapes: [(&str, &dyn Fn(usize) -> String); 2] = [("row", &row), ("one_another", &one_another)];
+    for (name, source_of) in shapes {
+        let [below, above] = [1_500, 6_000].map(|count| checked(&source_of(count)).work);
+        assert!(above < 6 * below, "{name}: {below}, {above}");
+    }
+}

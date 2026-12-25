@@ -39,9 +39,7 @@ use crate::expand::{
     TemplateTable,
 };
 use crate::instances::{self, GrowingTypes, HeldBy, ProgramInstances};
-use crate::interpret::{
-    self, Asking, BodyAsks, Bytecode, ConstantRun, EntryTable, Evaluation, Functions, Limits, Subject,
-};
+use crate::interpret::{self, BodyAsks, Bytecode, ConstantRun, EntryTable, Evaluation, Functions, Limits, Subject};
 use crate::lang;
 use crate::layout::{self, TypeLayout};
 use crate::loader::Layout;
@@ -514,7 +512,7 @@ pub(crate) fn entry_table(db: &dyn salsa::Database) -> &EntryTable {
 /// What a query keeps: its answer, or the phase of the form of a later phase that stopped it. Every query keeps one or
 /// the other, so no such form leaves a query as a panic: a query that panicked has no memo, a thread that waited for it
 /// is told only that it panicked, and salsa would record nothing of what it had read.
-type Kept<Answer> = Result<Answer, &'static str>;
+pub(crate) type Kept<Answer> = Result<Answer, &'static str>;
 
 /// Runs the body of a query to its answer or to the phase of the form that stopped it. Any other panic goes on. What
 /// the body allocates counts for `owner`, what salsa does around it for salsa.
@@ -609,41 +607,9 @@ queries_asked! {
     function_code = function_code_or_phase(instance: Instance) -> Option<FunctionCode>;
 }
 
-/// Asks one of the queries that an evaluation may stand in. A body that is only looked at for what it needs,
-/// `interpret/entries.rs`, asks none of them that is not known yet: it goes on with the answer of one `in_error`.
-fn evaluating_ask<Answer>(
-    db: &dyn salsa::Database,
-    subject: Subject,
-    in_error: fn() -> Answer,
-    ask: impl FnOnce() -> Kept<Arc<Answer>>,
-) -> Kept<Arc<Answer>> {
-    if interpret::subject_foresee(db, subject) {
-        return Ok(Arc::new(in_error()));
-    }
-    salsa_ask(ask)
-}
-
-/// Runs the body of a query of `subject` that an evaluation may stand in. A member of a circle gives `cyclic`, as salsa
-/// has it where the circle closes over queries alone, R-198: one met before, or met by an evaluation within `build`.
-fn circular_or<Answer>(
-    db: &dyn salsa::Database,
-    subject: Subject,
-    cyclic: fn() -> Answer,
-    build: impl FnOnce() -> Kept<Arc<Answer>>,
-) -> Kept<Arc<Answer>> {
-    if interpret::is_circular(db, subject) {
-        return Ok(Arc::new(cyclic()));
-    }
-    let asking = Asking::begin(subject);
-    let kept = build();
-    drop(asking);
-    if interpret::is_circular(db, subject) { Ok(Arc::new(cyclic())) } else { kept }
-}
-
 /// `declaration_signature` for code that goes on where the signature waits for a later phase.
 pub(crate) fn signature_kept(db: &dyn salsa::Database, declaration: Declaration) -> Kept<Arc<Signature>> {
-    let subject = Subject::Signature(declaration);
-    evaluating_ask(db, subject, Signature::error, || declaration_signature_or_phase(db, declaration))
+    Subject::Signature(declaration).query_ask(db, Signature::error, || declaration_signature_or_phase(db, declaration))
 }
 
 pub(crate) fn declaration_signature(db: &dyn salsa::Database, declaration: Declaration) -> Arc<Signature> {
@@ -652,17 +618,17 @@ pub(crate) fn declaration_signature(db: &dyn salsa::Database, declaration: Decla
 
 pub(crate) fn declaration_layout(db: &dyn salsa::Database, instance: Instance) -> Arc<TypeLayout> {
     let subject = Subject::Layout(instance);
-    answer_or_raise(evaluating_ask(db, subject, TypeLayout::cyclic, || declaration_layout_or_phase(db, instance)))
+    answer_or_raise(subject.query_ask(db, TypeLayout::cyclic, || declaration_layout_or_phase(db, instance)))
 }
 
 pub(crate) fn constant_value(db: &dyn salsa::Database, constant: Instance) -> Arc<Evaluation> {
     let (subject, in_error) = (Subject::Value(constant), constant_order::evaluation_cyclic);
-    answer_or_raise(evaluating_ask(db, subject, in_error, || constant_value_or_phase(db, constant)))
+    answer_or_raise(subject.query_ask(db, in_error, || constant_value_or_phase(db, constant)))
 }
 
 pub(crate) fn constant_count_value(db: &dyn salsa::Database, constant: Instance) -> Arc<Evaluation> {
     let (subject, in_error) = (Subject::Value(constant), constant_order::evaluation_cyclic);
-    answer_or_raise(evaluating_ask(db, subject, in_error, || constant_count_value_or_phase(db, constant)))
+    answer_or_raise(subject.query_ask(db, in_error, || constant_count_value_or_phase(db, constant)))
 }
 
 /// `constant_body_or_phase` as other code asks it. One that is only looked at is read apart, as what asks for it is.
@@ -1222,7 +1188,7 @@ fn is_language_item_or_phase(db: &dyn salsa::Database, declaration: Declaration)
 #[salsa::tracked(returns(clone), cycle_result = declaration_signature_cyclic)]
 fn declaration_signature_or_phase(db: &dyn salsa::Database, declaration: Declaration) -> Kept<Arc<Signature>> {
     let _span = harness::probe!("declaration_signature");
-    circular_or(db, Subject::Signature(declaration), signature_cyclic, || {
+    Subject::Signature(declaration).query_run(db, signature_cyclic, || {
         answer_or_phase(Owner::Check, || declaration_signature_build(db, declaration))
     })
 }
@@ -1307,7 +1273,7 @@ fn shape_functions_or_phase(db: &dyn salsa::Database, shape: Declaration) -> Kep
 fn declaration_layout_or_phase(db: &dyn salsa::Database, instance: Instance) -> Kept<Arc<TypeLayout>> {
     let _span = harness::probe!("declaration_layout");
     harness::counter!("check.layouts", 1);
-    circular_or(db, Subject::Layout(instance), TypeLayout::cyclic, || {
+    Subject::Layout(instance).query_run(db, TypeLayout::cyclic, || {
         answer_or_phase(Owner::Layout, || Arc::new(layout::declaration_layout_build(db, instance)))
     })
 }
@@ -1517,9 +1483,8 @@ fn expression_fold_or_phase(db: &dyn salsa::Database, declaration: Declaration) 
 #[salsa::tracked(returns(clone), cycle_result = body_check_cyclic)]
 pub(crate) fn body_check_or_phase(db: &dyn salsa::Database, instance: Instance) -> Kept<Arc<CheckedBody>> {
     let _span = harness::probe!("body_check");
-    circular_or(db, Subject::Body(instance), check_cyclic, || {
-        answer_or_phase(Owner::Check, || Arc::new(body_check_build(db, instance)))
-    })
+    Subject::Body(instance)
+        .query_run(db, check_cyclic, || answer_or_phase(Owner::Check, || Arc::new(body_check_build(db, instance))))
 }
 
 fn body_check_build(db: &dyn salsa::Database, instance: Instance) -> CheckedBody {
@@ -1702,16 +1667,8 @@ fn evaluation_or_phase(db: &dyn salsa::Database, invocation: Invocation) -> Kept
 #[salsa::tracked(returns(clone), cycle_result = constant_value_cyclic)]
 pub(crate) fn constant_value_or_phase(db: &dyn salsa::Database, instance: Instance) -> Kept<Arc<Evaluation>> {
     let _span = harness::probe!("constant_value");
-    circular_or(db, Subject::Value(instance), constant_order::evaluation_cyclic, || {
-        answer_or_phase(Owner::Constants, || {
-            harness::counter!("interpret.constants", 1);
-            let functions = FunctionsForConstant { db };
-            let progress = constant_run(db, &functions, instance, Limits::BUILD).advance();
-            let interpret::Progress::Ended(evaluation) = progress else {
-                panic!("each constant's query gives its value or that it has none");
-            };
-            Arc::new(evaluation)
-        })
+    Subject::Value(instance).query_run(db, constant_order::evaluation_cyclic, || {
+        answer_or_phase(Owner::Constants, || Arc::new(constant_order::constant_value_build(db, instance)))
     })
 }
 
@@ -1782,21 +1739,7 @@ fn file_constants_failed_or_phase(db: &dyn salsa::Database, file: SourceFile) ->
     answer_or_phase(Owner::Constants, || Arc::new(constant_order::file_constants_evaluate(db, file)))
 }
 
-/// The program's functions and constants, each through its query, for the evaluation of a constant.
-struct FunctionsForConstant<'database> {
-    db: &'database dyn salsa::Database,
-}
-
-impl Functions for FunctionsForConstant<'_> {
-    fn code(&self, instance: Instance) -> interpret::Code {
-        if !check::is_constant(self.db, instance.declaration(self.db)) {
-            return function_bytecode(self.db, instance);
-        }
-        constant_code(constant_value(self.db, instance))
-    }
-}
-
-/// The same for the evaluation of a call, which no constant's evaluation asks for, so that it may ask for all of them.
+/// The program's functions and constants, each through its query, for the evaluation of a call, which no constant's evaluation asks for, so that it may ask for all of them.
 struct FunctionsForCall<'database> {
     db: &'database dyn salsa::Database,
 }
@@ -1818,7 +1761,7 @@ fn program_constant_value(db: &dyn salsa::Database, constant: Instance) -> Arc<E
     constant_value(db, constant)
 }
 
-fn constant_code(evaluation: Arc<Evaluation>) -> interpret::Code {
+pub(crate) fn constant_code(evaluation: Arc<Evaluation>) -> interpret::Code {
     if evaluation.outcome.is_err() {
         return interpret::Code::Broken;
     }

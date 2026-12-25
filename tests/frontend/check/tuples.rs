@@ -203,3 +203,15 @@ fn a_switch_past_the_coverage_budget_is_one_error() {
     let body = columns_switch((HOLES + 1) * HOLES, &arms, "", "");
     one_error(&body, "N0035", "`switch` needs more than 10000000 coverage rows");
 }
+
+/// Tuples that hold the one before twice, by pointer or by value, are walked once for each type and not once for each
+/// place it stands in, of which 60 levels have 2^60.
+#[test]
+fn a_tuple_that_doubles_at_each_level_is_checked_by_its_types() {
+    use super::depth::{checked, program};
+    for (pair, levels) in [("(&v, &v)", 60), ("(v, v)", 24)] {
+        let level = |index: usize| format!("const t{index} := fn(v: $T) {{ let t := {pair}; t{}(t); }};\n", index + 1);
+        let row = (0..levels).map(level).collect::<String>() + &format!("const t{levels} := fn(v: $T) {{ }};\n");
+        assert_eq!(checked(&program(&row, "t0(true);")).messages, Vec::<String>::new(), "{pair}");
+    }
+}

@@ -5,18 +5,21 @@
 //!    arguments. The walk over the program's instances gives the row of calls that leads there, and
 //!    `deep_calls_diagnostic` reports it at the call that grows an argument.
 //! 3. A type written deeper than its constructor allows, `deep_type_diagnostic`.
+//!
+//! `callees_own` tells the walk which calls of a body have arguments of their own.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::generics::{INSTANCE_DEPTH_MAX, instance_function};
-use super::names::{Scope, path_names, path_texts, path_walk};
+use super::names::{Found, Scope, name_find, path_names, path_texts, path_walk};
+use super::scopes::type_parameter_names;
 use super::types::{NESTED_NAMES_SHOWN, type_name_shown};
 use super::{
-    Db, Expression, Type, View, constant_type, declaration_name_span, declared_parameters_named, file_is_std,
-    is_constant, token_span_from, type_name,
+    CheckedBody, Db, Expression, Type, View, constant_type, declaration_name_span, declared_parameters_named,
+    file_is_std, is_constant, token_span_from, type_name,
 };
 use crate::database::{
-    self as queries, Declaration, Instance, Program, declaration_index, declaration_name, name_text,
+    self as queries, Declaration, Instance, Program, declaration_index, declaration_name, instance_index, name_text,
 };
 use crate::diagnostic::{Code, Diagnostic, Span};
 use crate::instances::{
@@ -88,6 +91,93 @@ fn held_name_find(db: Db<'_>, growing: &GrowingType) -> Option<WrittenInstance> 
     // An alias of the type or a constant beside it writes the argument.
     let grown = declared_parameters_named(db, type_name(db, growing.grown), growing.declaration);
     Some(WrittenInstance { name: view.span(written), argument: grown })
+}
+
+// ------------------------------------------------------------------------------------------- calls of own arguments
+
+/// The instances that a body calls over types which follow from no argument of its own, sorted by `instance_index`.
+/// `take(held)` after `let held: ?*u8 = .none` is such a call, also in an instance over `u8`: only the text tells it
+/// from `take(value)` where `value: ?*T`. A name about which it does not tell counts as one that follows.
+pub(crate) fn callees_own(db: Db<'_>, caller: Instance, body: &CheckedBody) -> Vec<Instance> {
+    let declaration = caller.declaration(db);
+    let Some(syntax) = queries::declaration_syntax(db, declaration) else { return Vec::new() };
+    let view = View::new(&syntax);
+    let literal = view.declaration().and_then(|node| view.slot(node, 2));
+    let Some(block) = literal.and_then(|literal| view.slot(literal, 5)) else { return Vec::new() };
+    let mut names = OwnNames { db, view: &view, scope: Scope::around(db, declaration), lets: BTreeMap::new() };
+    let mut calls = Vec::new();
+    let mut open = vec![block];
+    while let Some(node) = open.pop() {
+        open.extend(view.children(node).into_iter().rev());
+        if view.kind(node) == NodeKind::Declaration {
+            names.let_add(node);
+        } else if view.kind(node) == NodeKind::Call {
+            calls.push(node);
+        }
+    }
+    // Two calls may start at one byte, `f(a)(b)`.
+    let mut calls_own: BTreeMap<u32, bool> = BTreeMap::new();
+    for call in calls {
+        let is_own = names.are_own(call);
+        calls_own.entry(view.start(call)).and_modify(|known| *known &= is_own).or_insert(is_own);
+    }
+    let mut callees_own: BTreeMap<u32, bool> = BTreeMap::new();
+    for (expression, site) in body.expressions.iter().zip(&body.sites) {
+        let Expression::Call { callee, .. } = *expression else { continue };
+        let is_own = calls_own.get(site).copied().unwrap_or(false);
+        callees_own.entry(callee).and_modify(|known| *known &= is_own).or_insert(is_own);
+    }
+    let own = callees_own.into_iter().filter(|&(_, is_own)| is_own);
+    let mut own: Vec<Instance> = own.map(|(callee, _)| body.callees[callee as usize]).collect();
+    own.sort_unstable_by_key(|&callee| instance_index(callee));
+    own
+}
+
+/// The names of a function's copy, and of each `let` whether its type follows from no compile time parameter.
+struct OwnNames<'names> {
+    db: Db<'names>,
+    view: &'names View<'names>,
+    scope: Scope,
+    lets: BTreeMap<&'names str, bool>,
+}
+
+impl OwnNames<'_> {
+    /// Adds the name of a `let` by its type where one is written, else by its value. Of several under one name none is
+    /// own unless all are.
+    fn let_add(&mut self, statement: NodeIndex) {
+        let Some(name) = self.view.slot(statement, 0) else { return };
+        if self.view.kind(name) != NodeKind::Identifier {
+            return;
+        }
+        let gives_type = self.view.slot(statement, 1).or_else(|| self.view.slot(statement, 2));
+        let is_own = gives_type.is_some_and(|node| self.are_own(node));
+        self.lets.entry(self.view.token_text(name)).and_modify(|known| *known &= is_own).or_insert(is_own);
+    }
+
+    /// Whether every name in `node` is one of a `let` that is own, or of a declaration outside the body.
+    fn are_own(&self, node: NodeIndex) -> bool {
+        let mut open = vec![node];
+        while let Some(node) = open.pop() {
+            if self.view.kind(node) == NodeKind::Identifier && !self.is_own(self.view.token_text(node)) {
+                return false;
+            }
+            if self.view.kind(node) == NodeKind::Member {
+                // The name after the dot follows from what stands before it.
+                open.extend(self.view.slot(node, 0));
+            } else {
+                open.extend(self.view.children(node));
+            }
+        }
+        true
+    }
+
+    fn is_own(&self, name: &str) -> bool {
+        if let Some(&is_own) = self.lets.get(name) {
+            return is_own;
+        }
+        let is_parameter = type_parameter_names(self.view).any(|parameter| parameter == name);
+        !is_parameter && !matches!(name_find(self.db, self.scope, name), Found::Nothing { .. })
+    }
 }
 
 // ----------------------------------------------------------------------------------------------------- deep calls

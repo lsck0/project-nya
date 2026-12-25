@@ -13,7 +13,9 @@ mod growth;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use crate::check::{CheckedBody, Db, declaration_kind, file_broken, is_row_reported, program_files, stable_key};
+use crate::check::{
+    CheckedBody, Db, callees_own, declaration_kind, file_broken, is_row_reported, program_files, stable_key,
+};
 use crate::database::{
     self as queries, Declaration, DeclarationKind, Instance, SourceFile, declaration_index, instance_index,
 };
@@ -175,10 +177,25 @@ const _: () = assert!(size_of::<WalkedInstance>() == 16);
 
 const CALLER_NONE: u32 = u32::MAX;
 
+/// A walked instance, by its place, whose arguments a body writes anew, and the walk that it begins.
+struct WrittenInstance {
+    place: u32,
+    walk: u32,
+}
+
+const _: () = assert!(size_of::<WrittenInstance>() == 8);
+
+const WALK_WAITS: u32 = u32::MAX;
+const LISTS_MAX: u32 = 1 << 12;
+const _: () = assert!(ARGUMENTS_GROWN_MAX == 1 << 12);
+
 /// A walk over the instances that bodies name. `walked` is what the declaration it is at leads to, itself first, and
 /// `open` the places there of those whose callees are looked at next, the last first: depth first, so that an argument
 /// that grows passes the bound after as many steps as it nests, whatever other ways it grows in. `written` are the
-/// places of those whose arguments a body writes anew, each looked at with all it grows before the next. `endless` has
+/// places of those whose arguments a body writes anew, each looked at with all it grows before the next: a walk of
+/// `grown_walk`. `walk_of` has the walk that each instance is of, by the numbers of `known`, `lists_led_to` over how
+/// many lists of arguments, or fewer, each walk led to instances, `WALK_WAITS` before it ends, and `walks_met` the
+/// earlier walks whose instances `walk`, the one under way, meets. `endless` has
 /// the `declaration_index` of the functions found to grow one another without end, whose grown calls of one another the
 /// walk goes past.
 struct InstancesWalk<'walk, BodyOf> {
@@ -188,7 +205,11 @@ struct InstancesWalk<'walk, BodyOf> {
     reached: Vec<(SourceFile, Instance)>,
     walked: Vec<WalkedInstance>,
     open: Vec<u32>,
-    written: Vec<u32>,
+    written: Vec<WrittenInstance>,
+    walk_of: Vec<u32>,
+    lists_led_to: Vec<u32>,
+    walks_met: Vec<u32>,
+    walk: u32,
     endless: BTreeSet<u32>,
     endless_met: BTreeSet<u32>,
     deep: Vec<DeepCalls>,
@@ -207,6 +228,10 @@ where
             walked: Vec::new(),
             open: Vec::new(),
             written: Vec::new(),
+            walk_of: Vec::new(),
+            lists_led_to: Vec::new(),
+            walks_met: Vec::new(),
+            walk: 0,
             endless: BTreeSet::new(),
             endless_met: BTreeSet::new(),
             deep: Vec::new(),
@@ -223,7 +248,8 @@ where
             self.walked.clear();
             let instance = Instance::of(self.db, start);
             self.walked.push(WalkedInstance { instance, start_file: start.file(self.db), caller: CALLER_NONE });
-            self.written.push(0);
+            let walk = self.walk_add();
+            self.written.push(WrittenInstance { place: 0, walk });
             while let Some(written) = self.written.pop() {
                 self.grown_walk(written);
             }
@@ -231,12 +257,19 @@ where
         harness::counter!("check.instances_met", u64::from(self.known.count));
     }
 
-    /// Walks an instance whose arguments a body writes and all whose arguments are written over them. Where they are
-    /// many, their lists of arguments are counted each time they are twice as many.
-    fn grown_walk(&mut self, written: u32) {
-        let mut met = 0;
-        let mut counted_at = ARGUMENTS_GROWN_MAX;
-        self.open.push(written);
+    /// Walks an instance whose arguments a body writes and all whose arguments are written over them, unless another
+    /// one led to it since. Where they are many, their lists of arguments are counted each time they are twice as many.
+    fn grown_walk(&mut self, written: WrittenInstance) {
+        let WrittenInstance { place, walk } = written;
+        let number = self.known.number_find(self.walked[place as usize].instance);
+        if number.is_some_and(|number| self.walk_of[number as usize] != walk) {
+            return;
+        }
+        let mut met: u32 = 0;
+        let mut counted_at = LISTS_MAX;
+        self.walk = walk;
+        self.walks_met.clear();
+        self.open.push(place);
         while let Some(caller) = self.open.pop() {
             let Some(body) = (self.body_of)(self.walked[caller as usize].instance) else { continue };
             for &callee in body.callees.iter().chain(&body.shader_entries) {
@@ -245,14 +278,46 @@ where
             met += 1;
             if met > counted_at {
                 counted_at *= 2;
-                if self.grows_past_max(written) {
-                    return self.count_refuse(written);
+                if self.grows_past_max(place) {
+                    return self.count_refuse(place);
                 }
             }
         }
-        // Those that another one led to first count here too.
-        if self.known.count as usize > ARGUMENTS_GROWN_MAX && self.grows_past_max(written) {
-            self.count_refuse(written);
+        // What an earlier walk met first counts here too, and led to no more lists than that walk counted.
+        self.walks_met.sort_unstable();
+        self.walks_met.dedup();
+        let earlier = self.walks_met.iter().map(|&walk| self.lists_led_to[walk as usize]);
+        let mut lists = earlier.fold(met, u32::saturating_add);
+        if lists > LISTS_MAX && self.known.count > LISTS_MAX {
+            if let Some(counted) = self.lists_count(place, |_, _| Vec::new()) {
+                lists = counted;
+            } else if self.grows_past_max(place) {
+                return self.count_refuse(place);
+            }
+        }
+        self.lists_led_to[walk as usize] = lists;
+    }
+
+    /// Numbers a walk that has not begun.
+    fn walk_add(&mut self) -> u32 {
+        self.lists_led_to.push(WALK_WAITS);
+        number_of(self.lists_led_to.len() - 1)
+    }
+
+    /// Takes an instance that the program's already have into a walk that leads to it: into this one where its own has
+    /// not begun, so that no instance is walked twice.
+    fn known_visit(&mut self, caller: u32, callee: Instance, number: u32) {
+        let WalkedInstance { instance, start_file, .. } = self.walked[caller as usize];
+        let known_walk = self.walk_of[number as usize];
+        if known_walk == self.walk || !is_written_over(self.db, instance, callee) {
+            return;
+        }
+        if self.lists_led_to[known_walk as usize] == WALK_WAITS {
+            self.walk_of[number as usize] = self.walk;
+            self.open.push(number_of(self.walked.len()));
+            self.walked.push(WalkedInstance { instance: callee, start_file, caller });
+        } else {
+            self.walks_met.push(known_walk);
         }
     }
 
@@ -262,9 +327,11 @@ where
     fn callee_visit(&mut self, caller: u32, callee: Instance) {
         let arguments = callee.arguments(self.db);
         let own_file = callee.declaration(self.db).file(self.db);
-        if arguments.is_empty() && !queries::is_outlined(self.db, own_file) || self.known.number_find(callee).is_some()
-        {
+        if arguments.is_empty() && !queries::is_outlined(self.db, own_file) {
             return;
+        }
+        if let Some(number) = self.known.number_find(callee) {
+            return self.known_visit(caller, callee, number);
         }
         let WalkedInstance { instance, start_file, .. } = self.walked[caller as usize];
         let is_grown = is_written_over(self.db, instance, callee);
@@ -281,9 +348,16 @@ where
         }
         self.known.number_add(callee);
         self.reached.push((if arguments.is_empty() { own_file } else { start_file }, callee));
-        let index = number_of(self.walked.len());
+        let place = number_of(self.walked.len());
         self.walked.push(WalkedInstance { instance: callee, start_file, caller });
-        if is_grown { self.open.push(index) } else { self.written.push(index) }
+        if is_grown {
+            self.walk_of.push(self.walk);
+            self.open.push(place);
+        } else {
+            let walk = self.walk_add();
+            self.walk_of.push(walk);
+            self.written.push(WrittenInstance { place, walk });
+        }
     }
 
     fn is_endless(&self, instance: Instance) -> bool {
@@ -291,29 +365,42 @@ where
     }
 
     /// Whether the instances that a walked one leads to by arguments written over its own have more lists of arguments
-    /// than `ARGUMENTS_GROWN_MAX`. Their own number does not count: a row of calls may pass one list on.
+    /// than `ARGUMENTS_GROWN_MAX`, those left out that a body writes of types of its own, which only here are told apart.
     fn grows_past_max(&self, written: u32) -> bool {
+        self.lists_count(written, |caller, body| callees_own(self.db, caller, body)).is_none()
+    }
+
+    /// How many lists of arguments the instances have that a walked one leads to by arguments written over its own,
+    /// without those `own_of` gives of a body in their order; `None` past `ARGUMENTS_GROWN_MAX`. Their own number does
+    /// not count: a row of calls may pass one list on.
+    fn lists_count<OwnOf>(&self, written: u32, own_of: OwnOf) -> Option<u32>
+    where
+        OwnOf: Fn(Instance, &CheckedBody) -> Vec<Instance>,
+    {
         let mut met = InstanceNumbers::default();
         let mut lists = BTreeSet::new();
         let mut open = vec![self.walked[written as usize].instance];
         while let Some(caller) = open.pop() {
             let Some(body) = (self.body_of)(caller) else { continue };
+            harness::counter!("check.instances_counted", 1);
+            let own = own_of(caller, &body);
             for &callee in &body.callees {
                 if self.known.number_find(callee).is_none()
                     || met.number_find(callee).is_some()
                     || !is_written_over(self.db, caller, callee)
+                    || own.binary_search_by_key(&instance_index(callee), |&own| instance_index(own)).is_ok()
                 {
                     continue;
                 }
                 met.number_add(callee);
                 lists.insert(arguments_index(self.db, callee));
                 if lists.len() > ARGUMENTS_GROWN_MAX {
-                    return true;
+                    return None;
                 }
                 open.push(callee);
             }
         }
-        false
+        Some(number_of(lists.len()))
     }
 
     fn depth_refuse(&mut self, caller: u32, callee: Instance) {

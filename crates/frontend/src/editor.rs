@@ -17,7 +17,7 @@ use crate::database::{
 use crate::layout::LayoutKind;
 use crate::loader::import_text;
 use crate::query::{self, DeclarationNames, Holder, Location, Name, Target};
-use crate::syntax::{NESTING_MAX, NodeIndex, NodeKind, SyntaxTree, TokenIndex, TokenKind, Tokens, stem_is_identifier};
+use crate::syntax::{NodeIndex, NodeKind, SyntaxTree, TokenIndex, TokenKind, Tokens, stem_is_identifier};
 
 // ------------------------------------------------------------------------------------------------------------- hover
 
@@ -679,8 +679,8 @@ pub fn type_spelled(database: &Database, file: SourceFile, written: Type) -> Typ
         writable.set(false);
         declaration_name(database, known.declaration(database)).to_owned()
     };
-    let names = NameWriting { declared: &named, function: &function };
-    let text = check::type_text(database, written, NESTING_MAX, &names);
+    let names = NameWriting { declared: &named, function: &function, numbers_repeated: false };
+    let text = check::type_text(database, written, check::levels_shown(database, written), &names);
     // A type deeper than a program may write is cut there, and a storage is written through an import of `meta` that
     // the file may lack.
     if text.contains("...") || text.contains("meta.storage(") {

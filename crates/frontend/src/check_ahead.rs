@@ -340,8 +340,7 @@ impl AheadWorker {
     fn declaration_ask(&mut self, ahead: DeclarationAhead) {
         let database = &self.database;
         let declaration = ahead.instance.declaration(database);
-        let signature = salsa_ask(|| queries::declaration_signature_or_phase(database, declaration));
-        let Ok(signature) = signature else { return };
+        let Ok(signature) = queries::signature_kept(database, declaration) else { return };
         let _ = supported(|| check::clause_diagnostics(database, &signature).len());
         if ahead.is_walked {
             if check::is_constant(database, declaration) {

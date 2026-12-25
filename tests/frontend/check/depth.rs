@@ -70,7 +70,7 @@ fn endless_calls_are_one_error_at_the_call_that_grows() {
 }
 
 /// What a check of a program came to: each error's code with the text its primary label marks, and as `work` how many
-/// queries ran, instances were met, bodies were searched for constants and steps lead from one type's parameter to
+/// queries ran, instances were met or counted again, bodies were searched for constants and steps lead from one type's parameter to
 /// another's, which is what a check that grows with its instances spends its time on.
 pub struct Checked {
     pub errors: Vec<(String, String)>,
@@ -78,7 +78,8 @@ pub struct Checked {
     pub work: u64,
 }
 
-const WORK_COUNTERS: [&str; 3] = ["check.instances_met", "check.bodies_searched", "check.growth_steps"];
+const WORK_COUNTERS: [&str; 4] =
+    ["check.instances_met", "check.instances_counted", "check.bodies_searched", "check.growth_steps"];
 
 pub fn checked(source: &str) -> Checked {
     const TRACE_PATH: &str = "trace.json";

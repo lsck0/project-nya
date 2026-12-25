@@ -10756,3 +10756,39 @@ Requirement ids point to where the rule lives now.
   whole or in parts; and the stack left as the measure, which has the second fault too. Open: types whose instances
   double at each level and end, `struct(T: type) { l: Next(?T); r: Next(*T); }` in 30 levels, have no bound yet,
   `docs/TODO.md`.
+- 2026-12-25, one worklist for all that is evaluated before the program's constants have an order, decided by the agent
+  under the principles of R-070, R-084 and R-198. The count of a type, a constant, the clause of a call, the signature
+  or the layout that holds one and the body that asks may need each other in any mixture. Two evaluators, one for
+  clauses and one for counts, each kept their own kind off the stack and started the other within themselves, so 2,100
+  links of both ended the process. And what a body needs was guessed from its names, which refused valid programs: a
+  pointer to a type of the row before it needs nothing.
+
+  Now eight evaluations may stand in each other, as in nearly every program. From the ninth on `interpret/entries.rs`
+  takes over: a body, a signature or a layout is looked at apart from its query, and each query that an evaluation may
+  stand in notes what is not known yet instead of running. So what is needed is what the check itself asks for. A
+  circle ends all its members at once, also those whose queries are under way around the evaluator, and each then gives
+  what salsa gives for one. Of several circles that share a member, which one is reported depends on where the first is
+  met, as before. A debug build asserts that no more than 32 evaluations nest, so a new way in that notes nothing is
+  found by the first test through it.
+
+  Rejected: a fixed depth with an error, which refuses programs that end; the search over the names of a body, for the
+  reason above; one flag for the thread that ends a circle, which salsa loses where it runs a query again.
+- 2026-12-25, the bound of 4,096 lists of arguments, R-311, counts by where a type came from, decided by the agent under
+  the principles of R-311. A comparison of finished types told a call that writes `u8` from one that writes `T` only
+  where `T` was another type, so one program was accepted over `b8` and refused over `u8`. Where the count would refuse,
+  the text of the body now tells which calls have arguments of their own: those whose names are declared outside the
+  body, or by a `let` of which the same is true. A name it does not tell counts as grown. An instance that several
+  others lead to is counted once and its number kept, so 8,000 functions that share a row take linear time. Rejected:
+  the origin of each type kept in every checked body, which every program would pay for.
+- 2026-12-25, the symbol of a type of more than 256 parts, R-025, decided by the agent under the principles of R-311: a
+  tuple that holds the one before twice has a symbol of 2^n names at n levels, and 24 levels took 8.7 s in a debug build. Such a type
+  writes a part that stands in it again by its number. Every other symbol stays as it was. Rejected: a hash, which says
+  nothing in a stack trace.
+- 2026-12-25, the walk over the program's instances counts as interpreter, decided by the agent under the principles of
+  Line budgets. `instances.rs` had its row there already, since its walk serves the constants, compile time evaluation
+  and the build loop. The search for types and calls that grow, 422 lines of code of `check/depth.rs` and
+  `check/scopes.rs`, moved to `instances/growth.rs` and `instances/graph.rs` beside it: the walk, the clauses and the
+  layouts ask the same rule, and the errors alone stayed in `check/depth.rs`. The basis of the row names 0.7k for the
+  walk, whose limit of 16k stays. The checker is left with fewer than 200 lines below its limit of 24k. Rejected: raising
+  that limit, which no measurement of the checker's own parts asks for; and the search in the checker with its other
+  parts moved out, which nothing beside it calls for.

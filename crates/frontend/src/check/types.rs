@@ -2,7 +2,7 @@
 //! pool, so two types are equal exactly when their ids are, and a key names other types by id. The error type and the
 //! scalars are the pool's seeds, whose ids are constants, so asking a type for its scalar reads no pool.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use harness::intern::{NameId, TypeId, TypePool};
 
@@ -244,7 +244,7 @@ impl Type {
 
     /// Whether it is written over an error, `*Absent`, or is one.
     pub(super) fn holds_error(self, db: Db<'_>) -> bool {
-        self.is_error() || self.parts(db).any(|part| part.holds_error(db))
+        self.any_part(db, &|part| part.is_error())
     }
 
     pub fn as_scalar(self) -> Option<Scalar> {
@@ -362,16 +362,45 @@ impl Type {
 
     /// Whether the type names a compile time parameter, as a generic signature's does.
     pub fn is_generic(self, db: Db<'_>) -> bool {
-        let mut is_generic = false;
-        self.parts_visit(db, &mut |part| is_generic |= matches!(part.key(db), TypeKey::Parameter(_)));
-        is_generic
+        self.any_part(db, &|part| matches!(part.key(db), TypeKey::Parameter(_)))
     }
 
     /// Whether the type is `part` or written over it.
     pub(crate) fn names(self, db: Db<'_>, part: Type) -> bool {
-        let mut is_named = false;
-        self.parts_visit(db, &mut |other| is_named |= other == part);
-        is_named
+        self.any_part(db, &|other| other == part)
+    }
+
+    /// Whether the type or one that it is written over `is_wanted`. One of many parts, which may stand in it at each
+    /// level twice, is looked at once.
+    fn any_part(self, db: Db<'_>, is_wanted: &dyn Fn(Type) -> bool) -> bool {
+        if let Some(is_found) = self.any_part_within(db, &mut { TYPE_PARTS_MAX }, is_wanted) {
+            return is_found;
+        }
+        let mut met = BTreeSet::new();
+        let mut open = vec![self];
+        while let Some(part) = open.pop() {
+            if is_wanted(part) {
+                return true;
+            }
+            if met.insert(part.index()) {
+                open.extend(part.parts(db));
+            }
+        }
+        false
+    }
+
+    /// `any_part` by one look at each part, `None` once more than are `left`.
+    fn any_part_within(self, db: Db<'_>, left: &mut usize, is_wanted: &dyn Fn(Type) -> bool) -> Option<bool> {
+        *left = left.checked_sub(1)?;
+        if is_wanted(self) {
+            return Some(true);
+        }
+        for part in self.parts(db) {
+            if part.any_part_within(db, left, is_wanted)? {
+                return Some(true);
+            }
+        }
+        Some(false)
     }
 
     /// Calls `visit` with the type and all it is written over, each before its own parts, up to `TYPE_PARTS_MAX` and one
@@ -647,9 +676,24 @@ impl Type {
         if self == to || self.widens_to(to) || self.narrows_to(db, to) {
             return true;
         }
-        let (TypeKey::Tuple(from), TypeKey::Tuple(to)) = (self.key(db), to.key(db)) else { return false };
-        from.types(db).count() == to.types(db).count()
-            && from.types(db).zip(to.types(db)).all(|(from, to)| from.converts_to(db, to))
+        let Some(parts) = self.tuple_parts_beside(db, to) else { return false };
+        let mut open: Vec<(Type, Type)> = parts.collect();
+        let mut met = BTreeSet::new();
+        while let Some((from, to)) = open.pop() {
+            if from == to || from.widens_to(to) || from.narrows_to(db, to) || !met.insert((from.index(), to.index())) {
+                continue;
+            }
+            let Some(parts) = from.tuple_parts_beside(db, to) else { return false };
+            open.extend(parts);
+        }
+        true
+    }
+
+    /// Each part of a tuple beside that of another of as many, `None` for any other two types.
+    fn tuple_parts_beside(self, db: Db<'_>, other: Type) -> Option<impl Iterator<Item = (Type, Type)>> {
+        let (TypeKey::Tuple(parts), TypeKey::Tuple(others)) = (self.key(db), other.key(db)) else { return None };
+        let has_as_many = parts.types(db).count() == others.types(db).count();
+        has_as_many.then(|| parts.types(db).zip(others.types(db)))
     }
 
     /// Whether this is a pointer and `to` what reading it gives, R-283: the `T` it points to.
@@ -720,11 +764,13 @@ fn type_list_push(parts: &mut Vec<TypePart>, types: &[Type], depth: u32) {
     }
 }
 
-/// How the names in a type are written.
+/// How the names in a type are written. Where `numbers_repeated`, a type that is written over others is written once and
+/// by its number where it stands again, `&1` for the first of them.
 pub(crate) struct NameWriting<'writing> {
     pub(crate) declared: &'writing dyn Fn(Declaration) -> String,
     /// A function known at compile time.
     pub(crate) function: &'writing dyn Fn(Instance) -> String,
+    pub(crate) numbers_repeated: bool,
 }
 
 /// The type as it is written, its names as `names` writes them, and `...` for what stands under `depth_max` others: a
@@ -732,6 +778,7 @@ pub(crate) struct NameWriting<'writing> {
 pub(crate) fn type_text(db: Db<'_>, written: Type, depth_max: u32, names: &NameWriting<'_>) -> String {
     let mut text = String::new();
     let mut parts = vec![TypePart::Type(written, 0)];
+    let mut numbers: BTreeMap<u32, usize> = BTreeMap::new();
     while let Some(part) = parts.pop() {
         let (written, depth) = match part {
             TypePart::Text(part) => {
@@ -749,6 +796,14 @@ pub(crate) fn type_text(db: Db<'_>, written: Type, depth_max: u32, names: &NameW
             }
             TypePart::Type(written, depth) => (written, depth + 1),
         };
+        if names.numbers_repeated && written.parts(db).next().is_some() {
+            let next = numbers.len() + 1;
+            let number = *numbers.entry(written.index()).or_insert(next);
+            if number < next {
+                text.push_str(&format!("&{number}"));
+                continue;
+            }
+        }
         match written.key(db) {
             TypeKey::Error => text.push_str("{error}"),
             TypeKey::Scalar(scalar) => text.push_str(scalar.name()),
@@ -815,7 +870,12 @@ pub(crate) fn type_text(db: Db<'_>, written: Type, depth_max: u32, names: &NameW
 /// The type as a diagnostic writes it: `u8`, `*mut u8`, `String`. Past the depth a program may write, `NESTING_MAX`,
 /// it is cut with `...`.
 pub fn type_name(db: Db<'_>, written: Type) -> String {
-    type_name_shown(db, written, levels_named(db, written).max(NESTED_NAMES_SHOWN))
+    type_name_shown(db, written, levels_shown(db, written))
+}
+
+/// Under how many others a type's parts are written where it is shown: any that a program may write.
+pub(crate) fn levels_shown(db: Db<'_>, written: Type) -> u32 {
+    levels_named(db, written).max(NESTED_NAMES_SHOWN)
 }
 
 /// How many levels of a type, `NESTING_MAX` at most, have no more than `TYPE_PARTS_MAX` parts together: one written
@@ -845,12 +905,14 @@ pub(super) const NESTED_NAMES_SHOWN: u32 = 4;
 pub(super) fn type_name_shown(db: Db<'_>, written: Type, depth_max: u32) -> String {
     let declared = |declaration: Declaration| declaration_name(db, declaration).to_owned();
     let function = |known: Instance| declared(known.declaration(db));
-    type_text(db, written, depth_max, &NameWriting { declared: &declared, function: &function })
+    let names = NameWriting { declared: &declared, function: &function, numbers_repeated: false };
+    type_text(db, written, depth_max, &names)
 }
 
 /// The type as a stable symbol writes it, R-025: a declared type by its scope path, `language.core.String`, one of the
-/// language's own that `language/core` declares, `void` and `noreturn`, R-210, by its name alone, and whole, since two
-/// types have two symbols.
+/// language's own that `language/core` declares, `void` and `noreturn`, R-210, by its name alone, and whole, since two types
+/// have two symbols: one of more than `TYPE_PARTS_MAX` parts, which may double at each level, has the repeated ones by
+/// their numbers.
 pub fn type_symbol(db: Db<'_>, written: Type) -> String {
     let declared = |declaration: Declaration| {
         let name = declaration_name(db, declaration);
@@ -860,7 +922,8 @@ pub fn type_symbol(db: Db<'_>, written: Type) -> String {
         }
     };
     let function = |known: Instance| instance_symbol(db, known);
-    type_text(db, written, u32::MAX, &NameWriting { declared: &declared, function: &function })
+    let numbers_repeated = written.is_too_large(db);
+    type_text(db, written, u32::MAX, &NameWriting { declared: &declared, function: &function, numbers_repeated })
 }
 
 #[cfg(test)]
