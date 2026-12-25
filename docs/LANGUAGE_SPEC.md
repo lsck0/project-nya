@@ -5362,11 +5362,12 @@ const main := fn() {
       for that are the files whose imports can name it from a directory around it, up to the home directory: those of a
       project there, and in no project those directly in it; and for a file of the toolchain those of `lib/`'s other
       folders. The files in `out/`, `vendor/` and hidden directories, which are no files of the project, are among them,
-      `.git/` alone left out. The answer never depends on which files are open. A public name of `std/core` or
-      `std/meta`, which files use without an import, R-258, R-268, is not renamed. A form of a later phase that could
-      hide a use refuses references and a rename, and the reason names the file and the place that holds it. Neither
-      answers for a text that has changed: an edit or a cancel ends it at any time until its answer is sent, and a
-      client that takes `documentChanges` gets with each open document's edits the version they are for.
+      `.git/` alone left out. The answer never depends on which files are open. What files use without an import, R-258,
+      R-268, is not renamed: a public name of `std/core`, of a file it imports or of `std/meta`, and a field of any type
+      declared in one of them, which a public function may hand out. A form of a later phase that could hide a use
+      refuses references and a rename, and the reason names the file and the place that holds it. Neither answers for a
+      text that has changed: an edit or a cancel ends it at any time until its answer is sent, and a client that takes
+      `documentChanges` gets with each open document's edits the version they are for.
 - [ ] **R-006** `nya doc <symbol>` prints a declaration's signature, `///` comment and examples as text, and `nya doc
       +html` writes one HTML page per module from the `///` comments on exported declarations.
 - [ ] **R-007** A tree-sitter grammar, whose queries are R-402's, parses every file under `lib/std/` and `examples/`

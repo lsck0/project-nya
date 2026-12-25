@@ -351,11 +351,43 @@ fn a_rename_of_what_every_file_sees_without_an_import_is_refused() {
     let code = asked("file:///toolchain/std/meta.nl", &meta, "pub const Code: type", "Code");
     assert_eq!(code, reason("Code", every_template));
 
+    let handing_private = format!(
+        "{core}\nconst Hidden := struct {{\n    depth_of_it: u32;\n}};\n\npub const hid := fn() -> Hidden {{\n    \
+         return Hidden.{{ depth_of_it = 1 }};\n}};\n"
+    );
+    file_write(&platform, "/toolchain/std/core.nl", &handing_private);
+    assert_eq!(
+        asked(core_uri, &handing_private, "depth_of_it: u32", "depth_of_it"),
+        reason("depth_of_it", every_file),
+        "a field of a type that is not public, which a public function hands out"
+    );
+
     let handing_on = format!("{core}\npub const .{{ twice }} := scope \"std/shapes\";\n");
     file_write(&platform, "/toolchain/std/core.nl", &handing_on);
     file_write(&platform, "/toolchain/std/shapes.nl", SHAPES);
-    let handed_on = asked("file:///toolchain/std/shapes.nl", SHAPES, "twice := fn", "twice");
-    assert_eq!(handed_on, reason("twice", every_file), "a pattern in `std/core` hands it on");
+    let handed_on = "`/toolchain/std/shapes.nl`, which `std/core` can hand to every file";
+    for [context, name] in [["twice := fn", "twice"], ["width: u32", "width"]] {
+        let answer = asked("file:///toolchain/std/shapes.nl", SHAPES, context, name);
+        assert_eq!(answer, reason(name, handed_on));
+    }
+}
+
+/// The entry of a `build.nl` is its `main`, R-008, and any other function there is an ordinary one.
+#[test]
+fn a_rename_of_the_entry_of_a_build_file_is_refused() {
+    let build = "scope build;\n\nconst main := fn() {\n};\n\nconst build := fn() {\n};\n";
+    let platform = script_platform(&[]);
+    file_write(&platform, "/project/build.nl", build);
+    let uri = "file:///project/build.nl";
+    let mut script = Script::new();
+    script.open(uri, 1, build);
+    let refused = script.rename(document_place(uri, build, byte(build, "main :=", "main")), "start");
+    let renamed = script.rename(document_place(uri, build, byte(build, "build := fn", "build")), "other");
+    let transcript = script.run(&platform, Seed(0));
+    transcript.crash_free();
+    let reason = "a program starts with its root file's `main`, which is found by that name";
+    assert_eq!(transcript.response(refused), Err(reason));
+    assert!(transcript.response(renamed).is_ok());
 }
 
 /// Nothing but the form itself says why a program that holds it cannot be renamed in, so its place is named.

@@ -18,7 +18,7 @@ use std::ops::Range;
 
 use crate::check::{self, Implementation, SignatureKind};
 use crate::completion::is_written_name;
-use crate::database::{Database, Declaration, DeclarationKind, SourceFile, name_text, supported};
+use crate::database::{Database, Declaration, DeclarationKind, ScopeTarget, SourceFile, name_text, supported};
 use crate::editor::{is_public, shown_place};
 use crate::lang;
 use crate::query::{self, Location, Name, Target, TargetAnswer, supported_at};
@@ -71,9 +71,7 @@ fn renamable_find(database: &Database, file: SourceFile, offset: u32) -> Result<
     if !path.starts_with(&database.layout().project) {
         return Err(format!("`{name}` is declared outside the project, in `{}`", path.display()));
     }
-    if let Target::Declaration(declaration) | Target::Field { owner: declaration, .. } = target {
-        implicit_use_check(database, declaration, &name)?;
-    }
+    implicit_use_check(database, target, &name)?;
     Ok(Some(Renamable { target, name, location: named.location }))
 }
 
@@ -184,7 +182,7 @@ fn unresolved_reason(database: &Database, name: &str, place: Location) -> String
     format!("what `{name}` means at {at} is not known, so it could be left behind")
 }
 
-/// The function that a program's root file declares for its start.
+/// The function that a program's root file declares for its start, a project's `build.nl` among them, R-008.
 const ENTRY_NAME: &str = "main";
 
 /// Refuses a declaration whose name is an operator's, an attached function's, a C function's or the program's entry.
@@ -208,24 +206,50 @@ fn own_name_check(database: &Database, declaration: Declaration, name: &str) -> 
 }
 
 /// Refuses what `std/core` gives every file, and `std/meta` every template, R-258, R-268: a use of it needs no import,
-/// so no search from the declaring file finds the programs that hold one.
-fn implicit_use_check(database: &Database, declaration: Declaration, name: &str) -> Result<(), String> {
+/// so no search from the declaring file finds the programs that hold one. A field is given with each value of its type,
+/// and a public function may hand out one of a type that is not public or of another file.
+fn implicit_use_check(database: &Database, target: Target, name: &str) -> Result<(), String> {
+    let (Target::Declaration(declaration) | Target::Field { owner: declaration, .. }) = target else { return Ok(()) };
     let mut outermost = declaration;
     while let Some(around) = outermost.owner(database) {
         outermost = around;
     }
+    if !matches!(target, Target::Field { .. }) && !is_public(database, outermost) {
+        return Ok(());
+    }
     let file = outermost.file(database);
     let scope = if check::prelude(database) == Some(file) {
-        "`std/core`, which every file sees"
+        "`std/core`, which every file sees".to_owned()
     } else if check::is_meta(database, file) {
-        "`std/meta`, which every template sees"
+        "`std/meta`, which every template sees".to_owned()
+    } else if is_imported_by_prelude(database, file) {
+        format!("`{}`, which `std/core` can hand to every file", database.path(file).display())
     } else {
         return Ok(());
     };
-    if !is_public(database, outermost) {
-        return Ok(());
-    }
     Err(format!("`{name}` is declared in {scope} without an import, and no rename looks into every program"))
+}
+
+/// Whether the imports of `std/core`, or those of what it imports, lead to a file.
+fn is_imported_by_prelude(database: &Database, file: SourceFile) -> bool {
+    let mut reached: Vec<SourceFile> = check::prelude(database).into_iter().collect();
+    let mut read = 0;
+    while let Some(&importer) = reached.get(read) {
+        read += 1;
+        for (path, _) in database.file_head(importer).imports {
+            let imported = match check::import_scope(database, &path) {
+                Some(ScopeTarget::File(imported)) => vec![imported],
+                Some(ScopeTarget::Directory(directory)) => {
+                    let is_below = |&&file: &&SourceFile| database.path(file).starts_with(directory.path(database));
+                    database.files().iter().filter(is_below).copied().collect()
+                }
+                None => Vec::new(),
+            };
+            let new: Vec<SourceFile> = imported.into_iter().filter(|imported| !reached.contains(imported)).collect();
+            reached.extend(new);
+        }
+    }
+    reached.contains(&file)
 }
 
 /// Whether a declaration is a function that no other declaration holds, as the one a program starts with is.
@@ -376,7 +400,7 @@ fn declaration_places(database: &Database, origin: Declaration) -> Result<Vec<Lo
     while let Some(&declaration) = of_name.get(read) {
         read += 1;
         // A pattern in `std/core` that hands the name on gives every file its new one.
-        implicit_use_check(database, declaration, &check::written_as(database, declaration))?;
+        implicit_use_check(database, Target::Declaration(declaration), &check::written_as(database, declaration))?;
         for place in references(database, Target::Declaration(declaration))? {
             if !named_at(database, place).any(|named| named == declaration) {
                 continue;
