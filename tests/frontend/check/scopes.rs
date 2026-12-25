@@ -265,6 +265,74 @@ fn a_cycle_beside_a_form_of_a_later_phase_is_one_error_that_names_its_steps() {
     }
 }
 
+/// The search for needs reads what a generic holds from its syntax: its signature asks for that search again.
+#[test]
+fn a_generic_type_that_a_constant_leads_back_to_is_a_cycle_and_no_internal_error() {
+    let message = "`L` needs itself to be computed: `L` needs `Row`, `Row` needs `L`";
+    for constant in ["Slice(*Row(u8))", "*Row(u8)", "Row(u8)[2]"] {
+        for later_phase in ["", " id: Holder(u8);"] {
+            let source = format!(
+                "scope main;\nconst L := {constant};\nconst Row := struct(X: type) {{ h: L;{later_phase} }};\n\
+                 const Z := struct {{ r: Row(u8); }};\nconst Holder := struct(T: type) {{ v: T[]; }};\n"
+            );
+            let (_, _, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
+            let messages: Vec<&serde_json::Value> = diagnostics.iter().map(|found| &found["message"]).collect();
+            assert_eq!(messages, [message], "{constant}{later_phase}");
+        }
+    }
+}
+
+#[test]
+fn a_generic_type_over_a_long_row_of_counts_is_accepted_in_either_order() {
+    let uses = "const Row := struct(X: type) { x: X; h: u8[c40]; };\nconst Z := struct { r: Row(u8); };\n";
+    let row = (1..=40).map(|link| format!("const c{link}: u64 = c{};\n", link - 1)).collect::<String>();
+    let source = format!("scope main;\n\nconst c0: u64 = 1;\n{row}{uses}");
+    assert_eq!(errors(&source), []);
+    assert_eq!(errors(&reversed(&source)), []);
+}
+
+/// Each link holds the one before it in a storage: two structs that do so are a cycle and a long row is too long.
+#[test]
+fn types_held_in_a_storage_count_among_the_needs() {
+    let itself = "scope main;\nconst meta := scope \"std/meta\";\nconst Row := struct { h: meta.storage(Row, 2); };\n";
+    assert_eq!(errors(itself), [("N0041".to_owned(), 3)]);
+    let each_other = "scope main;\nconst A := struct { h: Array(B, 2); };\nconst B := struct { h: Array(A, 3); };\n";
+    assert_eq!(errors(each_other), [("N0041".to_owned(), 2)]);
+    let links = (1..=300).map(|link| format!("const c{link} := struct {{ h: Array(c{}, 1); }};\n", link - 1));
+    let row = format!("scope main;\n\nconst c0 := struct {{ v: u8; }};\n{}", links.collect::<String>());
+    for source in [reversed(&row), row] {
+        let codes: Vec<String> = errors(&source).into_iter().map(|(code, _)| code).collect();
+        assert_eq!(codes, ["N0043"]);
+    }
+}
+
+/// A generic holds an argument by value or not through the generics it holds, however these name each other.
+#[test]
+fn a_generic_type_holds_an_argument_through_other_generics() {
+    let rows = [
+        ("const A := struct(T: type) { b: B(T); };\nconst B := struct(U: type) { u: ?U; };", true),
+        ("const A := struct(T: type) { b: B(T); };\nconst B := struct(U: type) { u: *U; };", false),
+        ("const A := struct(T: type) { b: B(u8, T); };\nconst B := struct(U: type, V: type) { u: *U; v: V; };", true),
+        ("const A := struct(T: type) { b: B(T, u8); };\nconst B := struct(U: type, V: type) { u: *U; v: V; };", false),
+        ("const A := struct(T: type) { b: *B(T); };\nconst B := struct(U: type) { a: A(U); u: U; };", false),
+    ];
+    // `meta.storage` writes no members and holds the values it is room for.
+    let of_storage = [
+        ("const A := struct(T: type) { h: meta.storage(T, 2); };", true),
+        ("const A := struct(T: type) { h: Array(T, 2); };", true),
+        ("const A := struct(T: type) { h: (u8, meta.storage(T[2], 2)); };", true),
+        ("const room := meta.storage;\nconst A := struct(T: type) { h: room(T, 2); };", true),
+        ("const A := struct(T: type) { h: Array(*T, 2); };", false),
+    ];
+    for (generics, is_held) in rows.into_iter().chain(of_storage) {
+        let found = errors(&format!(
+            "scope main;\nconst Z := struct {{ a: A(Z); }};\nconst meta := scope \"std/meta\";\n{generics}\n"
+        ));
+        let expected = if is_held { vec![("N0041".to_owned(), 2)] } else { Vec::new() };
+        assert_eq!(found, expected, "{generics}");
+    }
+}
+
 #[test]
 fn a_chain_of_counts_written_from_its_end_never_takes_the_stack() {
     let form_check = |(form, first, next): LinkForm| {

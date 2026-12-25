@@ -16,16 +16,16 @@ use super::names::{
     scope_bound, target_walk, type_members,
 };
 use super::operators::attached_named;
-use super::signatures::names_function_type;
+use super::signatures::{names_function_type, string_value};
 use super::tags::declaration_tags;
 use super::{
-    Db, FunctionSignature, INSTANCE_DEPTH_MAX, Implementation, Members, NEEDS_MAX, SignatureKind, Type, TypeArgument,
-    TypeKey, View, binding_spans, declaration_kind, declaration_name_span, declaration_table, file_at,
-    is_held_constant, layout, members_of, prelude, program_files, scope_path,
+    Db, FunctionSignature, Implementation, NEEDS_MAX, SignatureKind, Type, TypeArgument, View, binding_spans,
+    declaration_kind, declaration_name_span, declaration_table, file_at, is_held_constant, layout, marks, prelude,
+    program_files, scope_path,
 };
 use crate::database::{
-    self as queries, BodySummary, Declaration, DeclarationKind, DeclarationTable, DirectoryEntry, DirectoryTable,
-    Instance, LITERAL_NAME, NameEntry, Program, ScopeTarget, SourceDirectory, SourceFile, SyntaxFault,
+    self as queries, BodySummary, Declaration, DeclarationKind, DeclarationSyntax, DeclarationTable, DirectoryEntry,
+    DirectoryTable, Instance, LITERAL_NAME, NameEntry, Program, ScopeTarget, SourceDirectory, SourceFile, SyntaxFault,
     declaration_file_id, declaration_index, declaration_name,
 };
 use crate::diagnostic::{Code, Diagnostic, FileId, Span};
@@ -394,8 +394,8 @@ pub(crate) fn name_diagnostics(db: Db<'_>, file: SourceFile, names: &Declaration
 type Use = (Declaration, Span);
 
 /// The types that a type written out of others holds by value: a union's payloads in place, what `?` stands before,
-/// what `[n]` stands after, a tuple's elements and the arguments a generic holds; `None` for a name or any other type.
-fn held_parts(db: Db<'_>, scope: Scope, view: &View<'_>, written: NodeIndex) -> Option<Vec<NodeIndex>> {
+/// what `[n]` stands after and a tuple's elements; `None` for a name, an instance or any other type.
+fn held_parts(view: &View<'_>, written: NodeIndex) -> Option<Vec<NodeIndex>> {
     let is_optional = |operator: NodeIndex| view.token_text(operator).bytes().all(|symbol| symbol == b'?');
     match view.kind(written) {
         NodeKind::Paren => Some(view.slot(written, 0).into_iter().collect()),
@@ -413,9 +413,16 @@ fn held_parts(db: Db<'_>, scope: Scope, view: &View<'_>, written: NodeIndex) -> 
             [ref operators @ .., held] if operators.iter().all(|&operator| is_optional(operator)) => Some(vec![held]),
             _ => None,
         },
-        NodeKind::Call => generic_held_parts(db, scope, view, written),
         _ => None,
     }
+}
+
+/// The types that the fields of a struct or the variants of a union, `value`, write by value, in source order.
+fn members_written(view: &View<'_>, value: NodeIndex) -> Vec<NodeIndex> {
+    let members = view.slot(value, 2).map(|list| view.children(list)).unwrap_or_default();
+    let fields = members.into_iter().filter_map(|member| view.unmarked(member));
+    let fields = fields.filter(|&member| view.kind(member) == NodeKind::Field);
+    fields.filter_map(|field| view.slot(field, 1)).collect()
 }
 
 /// What an instance `Generic(A, B)` holds by value: the generic itself, and each argument that it holds one of.
@@ -434,35 +441,131 @@ fn generic_held_parts(db: Db<'_>, scope: Scope, view: &View<'_>, instance: NodeI
     Some(parts)
 }
 
-/// The compile time parameters whose types a value of the generic holds by value, by index. A type on the way that a
-/// form of a later phase stops holds none: whoever holds the generic keeps its other needs, its own cycle among them.
-fn held_parameters(db: Db<'_>, generic: Declaration) -> Vec<u32> {
-    let mut open = vec![Type::declared(db, generic, &[])];
-    let mut seen: BTreeSet<u32> = BTreeSet::new();
-    let mut held = Vec::new();
-    while let Some(written) = open.pop() {
-        if !seen.insert(written.index()) || written.nests_past(db, INSTANCE_DEPTH_MAX) {
-            continue;
+/// The compile time parameters whose types a value of the generic holds by value, by index: read from the syntax of the
+/// generic and of those it holds, since the search for needs asks this, and a signature may ask for that search. Each
+/// type written in one is looked at once, however the generics hold each other.
+fn held_parameters(db: Db<'_>, generic: Declaration) -> BTreeSet<u32> {
+    let mut search = HeldSearch::default();
+    let first = search.generic_open(db, generic);
+    while let Some(part) = search.open.pop() {
+        search.part_look(db, part);
+    }
+    let of_first = search.held.into_iter().filter(|held| held.generic == first);
+    of_first.map(|held| held.parameter).collect()
+}
+
+/// A search for what generics hold by value, `held_parameters`. An argument given for a parameter that is not known to
+/// be held stands in `waiting` until it is.
+#[derive(Default)]
+struct HeldSearch {
+    generics: Vec<GenericSyntax>,
+    generic_by_declaration: BTreeMap<u32, u32>,
+    open: Vec<HeldPart>,
+    held: BTreeSet<HeldParameter>,
+    waiting: BTreeMap<HeldParameter, Vec<HeldPart>>,
+}
+
+/// A generic and what it writes, `None` for one that does not parse and for what declares no members.
+struct GenericSyntax {
+    declaration: Declaration,
+    syntax: Option<Arc<DeclarationSyntax>>,
+}
+
+/// A type written in the generic of that index, which a value of it holds.
+#[derive(Clone, Copy)]
+struct HeldPart {
+    generic: u32,
+    written: NodeIndex,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct HeldParameter {
+    generic: u32,
+    parameter: u32,
+}
+
+impl HeldSearch {
+    /// The index of a generic, whose members are open from the first time it is met.
+    fn generic_open(&mut self, db: Db<'_>, declaration: Declaration) -> u32 {
+        let next = u32::try_from(self.generics.len()).expect("declarations have u32 indices");
+        let generic = *self.generic_by_declaration.entry(declaration_index(declaration)).or_insert(next);
+        if generic != next {
+            return generic;
         }
-        let waits_for_phase = |declaration: Declaration| {
-            queries::salsa_ask(|| queries::declaration_signature_or_phase(db, declaration)).is_err()
-        };
-        if written.as_declared(db).is_some_and(|(declaration, _)| waits_for_phase(declaration)) {
-            continue;
+        let syntax = queries::signature_syntax(db, declaration).filter(|syntax| syntax.fault == SyntaxFault::None);
+        if let Some(syntax) = &syntax {
+            let view = View::new(syntax);
+            let members = generic_value(&view).map(|value| members_written(&view, value)).unwrap_or_default();
+            self.open.extend(members.into_iter().map(|written| HeldPart { generic, written }));
+            if is_storage(&view) {
+                self.held.insert(HeldParameter { generic, parameter: STORAGE_ELEMENT });
+            }
         }
-        match *written.key(db) {
-            TypeKey::Parameter(index) => held.push(index),
-            TypeKey::Storage { element, .. } => open.push(element),
-            _ => match members_of(db, written) {
-                Members::Fields(fields) | Members::Overlaid(fields) => {
-                    open.extend(fields.iter().map(|field| field.field_type))
-                }
-                Members::Variants(variants) => open.extend(variants.iter().filter_map(|variant| variant.payload)),
-                Members::Values(_) | Members::Error | Members::None => {}
-            },
+        self.generics.push(GenericSyntax { declaration, syntax });
+        generic
+    }
+
+    fn part_look(&mut self, db: Db<'_>, part: HeldPart) {
+        let GenericSyntax { declaration, syntax } = &self.generics[part.generic as usize];
+        let (declaration, Some(syntax)) = (*declaration, syntax.clone()) else { return };
+        let view = View::new(&syntax);
+        if view.kind(part.written) == NodeKind::Call {
+            return self.instance_look(db, &view, Scope::of(db, declaration), part);
+        }
+        if let Some(parts) = held_parts(&view, part.written) {
+            self.open.extend(parts.into_iter().map(|written| HeldPart { written, ..part }));
+            return;
+        }
+        if let Some(parameter) = parameter_named(&view, part.written) {
+            let held = HeldParameter { generic: part.generic, parameter };
+            self.held.insert(held);
+            self.open.extend(self.waiting.remove(&held).unwrap_or_default());
         }
     }
-    held
+
+    /// Opens each argument of an instance that its generic holds; any other waits until that is known.
+    fn instance_look(&mut self, db: Db<'_>, view: &View<'_>, scope: Scope, instance: HeldPart) {
+        let path = view.slot(instance.written, 0).and_then(|callee| path_names(view, callee));
+        let Some(path) = path.filter(|path| !scope.is_function_parameter(db, path[0].text)) else { return };
+        let Some(callee) = path_walk(db, scope, &path_texts(&path)).found.declaration() else { return };
+        let generic = self.generic_open(db, callee);
+        let arguments = view.slot(instance.written, 1).map(|list| view.children(list)).unwrap_or_default();
+        for (parameter, written) in (0..).zip(arguments) {
+            let argument = HeldPart { written, ..instance };
+            let asked = HeldParameter { generic, parameter };
+            match self.held.contains(&asked) {
+                true => self.open.push(argument),
+                false => self.waiting.entry(asked).or_default().push(argument),
+            }
+        }
+    }
+}
+
+/// The parameter of `meta.storage(T, count)` whose values it is room for, R-277.
+const STORAGE_ELEMENT: u32 = 0;
+
+/// Whether the declaration is `meta.storage`, the one generic type that holds an argument and writes no members.
+fn is_storage(view: &View<'_>) -> bool {
+    marks(view).iter().filter(|mark| mark.name == "intrinsic").any(|mark| {
+        let name = mark.arguments.first().and_then(|&argument| string_value(view, argument));
+        name.and_then(|name| Primitive::parse(&name)) == Some(Primitive::Storage)
+    })
+}
+
+/// The struct or union that a generic's declaration writes.
+fn generic_value(view: &View<'_>) -> Option<NodeIndex> {
+    let value = view.slot(view.declaration()?, 2)?;
+    matches!(view.kind(value), NodeKind::Struct | NodeKind::Union).then_some(value)
+}
+
+/// The compile time parameter of the generic of `view` that a type names, by index.
+fn parameter_named(view: &View<'_>, written: NodeIndex) -> Option<u32> {
+    let path = path_names(view, written)?;
+    let [named] = &path[..] else { return None };
+    let parameters = view.children(view.slot(generic_value(view)?, 0)?);
+    let is_named =
+        |parameter: NodeIndex| view.slot(parameter, 0).is_some_and(|name| view.token_text(name) == named.text);
+    (0..).zip(parameters).find(|&(_, parameter)| is_named(parameter)).map(|(index, _)| index)
 }
 
 /// The declarations a constant's value or a type's layout needs, in source order, each once: the names of an alias's
@@ -517,13 +620,14 @@ fn declaration_uses(db: Db<'_>, declaration: Declaration) -> Vec<Use> {
             paths.into_iter().for_each(&mut path_add);
         }
         DeclarationKind::Type => {
-            let members = value.and_then(|value| view.slot(value, 2)).map(|list| view.children(list));
-            let fields = members.unwrap_or_default().into_iter().filter_map(|member| view.unmarked(member));
-            let fields = fields.filter(|&member| view.kind(member) == NodeKind::Field);
-            let mut held: Vec<NodeIndex> = fields.filter_map(|field| view.slot(field, 1)).collect();
+            let mut held = value.map(|value| members_written(&view, value)).unwrap_or_default();
             held.reverse();
             while let Some(written) = held.pop() {
-                match held_parts(db, scope, &view, written) {
+                let parts = match view.kind(written) {
+                    NodeKind::Call => generic_held_parts(db, scope, &view, written),
+                    _ => held_parts(&view, written),
+                };
+                match parts {
                     Some(parts) => held.extend(parts.into_iter().rev()),
                     None => path_add(written),
                 }
