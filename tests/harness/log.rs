@@ -1,6 +1,8 @@
 //! `crates/harness/src/log.rs`: leveled log events, texts and counters in the trace's rings, log events filtered
 //! by the session's level, counters at every level, R-378.
 
+use std::cell::Cell;
+
 use harness::log::Level;
 use harness::trace::EventKind;
 
@@ -58,4 +60,31 @@ fn log_outside_session_records_nothing() {
     harness::counter!("log.test.outside_counter", 1);
     let session = session_counting(Level::Trace, None);
     assert!(session.end().events.is_empty());
+}
+
+/// An event below the session's level, or outside a session, makes neither its text nor its arguments.
+#[test]
+fn log_makes_text_and_arguments_only_for_a_recorded_level() {
+    let made = Cell::new(0);
+    let text = || {
+        made.set(made.get() + 1);
+        "made"
+    };
+    let argument = || {
+        made.set(made.get() + 1);
+        made.get()
+    };
+    harness::log!(Level::Error, "log.test.lazy_text", text = text());
+    harness::log!(Level::Error, "log.test.lazy_arguments", argument(), 0);
+    assert_eq!(made.get(), 0, "outside a session");
+
+    let session = session_counting(Level::Info, None);
+    harness::log!(Level::Debug, "log.test.lazy_text", text = text());
+    harness::log!(Level::Debug, "log.test.lazy_arguments", argument(), argument());
+    assert_eq!(made.get(), 0, "below the session's level");
+    harness::log!(Level::Info, "log.test.lazy_text", text = text());
+    harness::log!(Level::Info, "log.test.lazy_arguments", argument(), argument());
+    let trace = session.end();
+    assert_eq!(trace.text(&trace.events[0]), Some("made"));
+    assert_eq!((trace.events.len(), trace.events[1].arguments), (2, [2, 3]));
 }

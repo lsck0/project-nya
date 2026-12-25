@@ -2,7 +2,7 @@
 //!
 //! `log!` and `counter!` register their name once per call site and call `event_record`, `event_text_record` or
 //! `counter_add`, which hand the event to the calling thread's ring in `trace.rs`. A log event is a level, a static
-//! name and two `u64` arguments; text beyond that goes to the ring's text.
+//! name and two `u64` arguments; text beyond that goes to the ring's text. `log!` asks `trace::level_is_recorded` first.
 
 use crate::trace::{self, TraceName};
 
@@ -55,16 +55,24 @@ pub fn counter_add(name: TraceName, value: u64) {
     trace::counter_record(name, value);
 }
 
-/// `log!(Level::Info, "lex.file", a, b)` or `log!(Level::Warn, "load.read", text = message)`.
+/// `log!(Level::Info, "lex.file", a, b)` or `log!(Level::Warn, "load.read", text = message)`. The text and the arguments
+/// are made only when the calling thread's session takes the level, so an event that is not recorded formats nothing.
 #[macro_export]
 macro_rules! log {
     ($level:expr, $name:literal, text = $text:expr) => {{
         static NAME: ::std::sync::OnceLock<$crate::trace::TraceName> = ::std::sync::OnceLock::new();
-        $crate::log::event_text_record($level, *NAME.get_or_init(|| $crate::trace::name_register($name)), $text)
+        let level = $level;
+        if $crate::trace::level_is_recorded(level) {
+            $crate::log::event_text_record(level, *NAME.get_or_init(|| $crate::trace::name_register($name)), $text)
+        }
     }};
     ($level:expr, $name:literal, $first:expr, $second:expr) => {{
         static NAME: ::std::sync::OnceLock<$crate::trace::TraceName> = ::std::sync::OnceLock::new();
-        $crate::log::event_record($level, *NAME.get_or_init(|| $crate::trace::name_register($name)), [$first, $second])
+        let level = $level;
+        if $crate::trace::level_is_recorded(level) {
+            let arguments = [$first, $second];
+            $crate::log::event_record(level, *NAME.get_or_init(|| $crate::trace::name_register($name)), arguments)
+        }
     }};
 }
 
