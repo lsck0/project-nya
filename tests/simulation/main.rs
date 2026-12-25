@@ -12,6 +12,7 @@ use std::io;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use backend::bind::header_bind;
@@ -681,7 +682,10 @@ fn format_command_schedules() {
         project(&simulated);
         let (code, _, error) = format_command_run(&simulated, seed);
         let write_failed = fault_first(&simulated, &CHANGE_ERRORS).is_some();
-        if (code == 3) != write_failed || !matches!(code, 1 | 3) {
+        // A file that is not read again right before its rename is not written either.
+        let read_failures = [FaultKind::ReadError, FaultKind::ReadShort, FaultKind::FileMissing];
+        let read_failed = fault_first(&simulated, &read_failures).is_some();
+        if !matches!(code, 1 | 3) || write_failed && code != 3 || code == 3 && !write_failed && !read_failed {
             return Err(format!("exit {code} with a failed write {write_failed} under {seed:?}: {error}"));
         }
         for ((path, original), (now, wanted)) in files.iter().zip(texts(&simulated).iter().zip(&wanted)) {
@@ -771,6 +775,101 @@ fn format_command_ended_at_every_change_leaves_whole_files() {
             Ok(())
         }
     });
+}
+
+/// Files among which someone else saves `path` right before the read or write numbered `at`.
+struct SavedDuringRun {
+    files: Arc<dyn FileSystem>,
+    at: u64,
+    path: &'static str,
+    operations: AtomicU64,
+}
+
+impl SavedDuringRun {
+    fn operation_count(&self) -> io::Result<()> {
+        if self.operations.fetch_add(1, Ordering::Relaxed) == self.at {
+            self.files.write(Path::new(self.path), SAVED.as_bytes())?;
+        }
+        Ok(())
+    }
+}
+
+impl FileSystem for SavedDuringRun {
+    fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
+        self.operation_count()?;
+        self.files.read(path)
+    }
+
+    fn write(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        self.operation_count()?;
+        self.files.write(path, bytes)
+    }
+
+    fn read_dir(&self, path: &Path) -> io::Result<Vec<PathBuf>> {
+        self.files.read_dir(path)
+    }
+
+    fn exists(&self, path: &Path) -> bool {
+        self.files.exists(path)
+    }
+
+    fn remove_file(&self, path: &Path) -> io::Result<()> {
+        self.files.remove_file(path)
+    }
+
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.files.rename(from, to)
+    }
+}
+
+/// What someone else saves, and its formatted form for a save made before the run reads the file.
+const SAVED: &str = "scope saved;\nconst saved:=4;\n";
+const SAVED_FORMATTED: &str = "scope saved;\nconst saved := 4;\n";
+
+/// One of the files is saved at a moment of the run the seed draws: the save stands, as it was or formatted, the run
+/// exits 3 and names the file when it had read it before, the other files are formatted, and nothing stays beside them.
+#[test]
+fn format_command_keeps_a_save_made_between_the_read_and_the_rename() {
+    const OPERATIONS: u64 = 3 * FORMAT_FILES.len() as u64;
+    let test = SeededTest::new(
+        "simulation",
+        "format_command_keeps_a_save_made_between_the_read_and_the_rename",
+        8 * OPERATIONS,
+    );
+    let mut refused = 0;
+    seeded_run(&test, |seed| {
+        let platform = Platform::simulated(seed, Faults::NONE);
+        for (path, before, _) in FORMAT_FILES {
+            platform.files.write(Path::new(path), before.as_bytes()).expect("the simulated file system writes");
+        }
+        let mut random = Random::from_seed(seed);
+        let (saved_path, _, _) = FORMAT_FILES[random.below(FORMAT_FILES.len() as u64) as usize];
+        let at = random.below(OPERATIONS);
+        let files =
+            SavedDuringRun { files: platform.files.clone(), at, path: saved_path, operations: AtomicU64::new(0) };
+        let (code, output, _) = format_command_run(&Platform { files: Arc::new(files), ..platform.clone() }, seed);
+        let output = String::from_utf8_lossy(&output);
+        let told = output.contains(&format!("`{saved_path}` was not written: it changed during the run"));
+        if code != if told { 3 } else { 0 } {
+            return Err(format!("exit {code} where {saved_path} is saved at {at}: {output}"));
+        }
+        refused += u64::from(told);
+        for (path, _, after) in FORMAT_FILES {
+            let text = platform.files.read(Path::new(path)).map_err(|error| error.to_string())?;
+            let is_right = if path == saved_path {
+                text == SAVED.as_bytes() || !told && text == SAVED_FORMATTED.as_bytes()
+            } else {
+                text == after.as_bytes()
+            };
+            if !is_right {
+                let text = String::from_utf8_lossy(&text);
+                return Err(format!("{path} holds {text:?} where {saved_path} is saved at {at}: {output}"));
+            }
+        }
+        let count = platform.files.read_dir(Path::new("/project")).map_err(|error| error.to_string())?.len();
+        if count == FORMAT_FILES.len() { Ok(()) } else { Err(format!("{count} files stand in /project")) }
+    });
+    assert!(refused > 0 || seeds_pick(&test, &RealEnvironment::new()).len() == 1, "no seed saves a file already read");
 }
 
 const FORMAT_FILES: [(&str, &str, &str); 3] = [

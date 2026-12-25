@@ -1,8 +1,9 @@
 //! `nya format`, R-004, R-001: every file its paths name, and every source file under a directory among them, formatted
 //! in place or, under `+check`, compared; no path is the current directory, and `-` alone formats standard input to
 //! standard output. Each file is one job, which reads, parses, formats and replaces it in one step, so a run that fails
-//! leaves every file as it was or formatted whole; the directories are synced once, when every job is done. A file with syntax errors is left as it is and its diagnostics name
-//! it, exit 1, COMPILER_SPEC, Failure modes; its imports are never read.
+//! leaves every file as it was or formatted whole; the directories are synced once, when every job is done. A file with
+//! syntax errors is left as it is and its diagnostics name it, exit 1, COMPILER_SPEC, Failure modes; its imports are
+//! never read. One saved while its job runs keeps the save, exit 3.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -15,7 +16,7 @@ use frontend::syntax::parse;
 use harness::crash::panic_resume;
 use harness::jobs::{Executor, map};
 use harness::log::Level;
-use harness::sim::{Console, FileSystem, Platform, ProcessStream, directories_sync};
+use harness::sim::{Console, FileSystem, Platform, ProcessStream, Replacement, directories_sync, file_replace};
 use serde_json::Map;
 
 use crate::commands::Invocation;
@@ -155,17 +156,19 @@ fn file_format(files: &dyn FileSystem, path: &Path, shown: &Path, check: bool, k
     let kept = keep.then(|| source.clone());
     let mut replaced = None;
     let formatted = match source_format(source, &file_stem(shown)) {
-        Ok((source, text)) => {
-            let difference = difference_find(&source, &text);
+        Ok((before, after)) => {
+            let difference = difference_find(&before, &after);
+            let replacement = Replacement { path: path.to_path_buf(), before, after };
             match difference {
-                Some(_) if !check => match files.replace(path, &text) {
+                Some(_) if !check => match file_replace(files, &replacement) {
                     Ok(stands) => {
                         replaced = Some(stands);
                         Formatted::Done(difference)
                     }
-                    Err(error) => {
-                        let diagnostics = vec![Diagnostic::write_failed(FileId(0), &shown.to_string_lossy(), &error)];
-                        Formatted::Erroneous { source, diagnostics, exit_code: EXIT_ENVIRONMENT }
+                    Err(failed) => {
+                        let shown = shown.to_string_lossy();
+                        let diagnostics = vec![Diagnostic::write_failed(FileId(0), &shown, &failed.error)];
+                        Formatted::Erroneous { source: replacement.before, diagnostics, exit_code: EXIT_ENVIRONMENT }
                     }
                 },
                 _ => Formatted::Done(difference),

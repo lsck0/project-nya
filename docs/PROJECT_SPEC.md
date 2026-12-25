@@ -10419,6 +10419,13 @@ Requirement ids point to where the rule lives now.
     versions, and the old texts beside the files are the one way back. Their hidden names must therefore be on the disk
     before the first rename, and the renames before any old text goes: each directory is synced twice in a run, however
     many files it holds. Its texts are staged as one job each, since a serial loop waits for the disk once per file.
+  - A source file that someone saves while either command runs keeps the save: each file is compared with what the run
+    read, after its new text is staged and right before its rename, by one function for both, `unchanged_check`. `nya
+    fix` then writes no file, `nya format` leaves that one and formats the others, both with exit 3. `file_replace`
+    takes the old text too and stands in place of `FileSystem::replace`, so no caller can leave the comparison out; `nya
+    bind` replaces its files by it as well. What is left is the moment between the comparison and the rename. Rejected:
+    a lock on the file (an editor asks for none), and the comparison before the staging, whose sync is most of the time
+    in which a save can fall.
   - A file is synced through the handle that wrote it, as Windows asks. A directory that cannot be synced, because it
     does not list or its file system refuses, is logged and is no error, since the new texts stand; a disk that fails
     or is full is one, exit 3.

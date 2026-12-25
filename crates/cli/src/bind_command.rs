@@ -7,7 +7,7 @@ use std::path::Path;
 use backend::bind::{Binding, INTERFACE_DIRECTORY, INTERFACE_EXTENSION, TARGETS, WRAPPERS_EXTENSION, header_bind};
 use frontend::diagnostic::{Format, LineIndex, Severity, SourceView};
 use harness::jobs::Executor;
-use harness::sim::Platform;
+use harness::sim::{Platform, Replacement, file_replace};
 
 use crate::commands::Invocation;
 use crate::{EXIT_ENVIRONMENT, EXIT_PROGRAM, EXIT_SUCCESS, EXIT_USAGE, Output, diagnostic_render, dump_event};
@@ -84,12 +84,15 @@ fn diagnostics_write(binding: &Binding, current: &Path, output: &Output<'_>) {
 fn interfaces_write(binding: &Binding, directory: &Path, platform: &Platform, output: &Output<'_>) -> u8 {
     for interface in &binding.interfaces {
         let path = directory.join(&interface.file_name);
-        let bytes = interface.text.as_bytes();
-        // `replace` is for a file that exists.
+        let after = interface.text.as_bytes().to_vec();
+        // `file_replace` is for a file that exists.
         let written = if platform.files.exists(&path) {
-            platform.files.replace(&path, bytes).map(drop)
+            platform.files.read(&path).and_then(|before| {
+                let replacement = Replacement { path: path.clone(), before, after };
+                file_replace(platform.files.as_ref(), &replacement).map(drop).map_err(|failed| failed.error)
+            })
         } else {
-            platform.files.write_synced(&path, bytes)
+            platform.files.write_synced(&path, &after)
         };
         if let Err(error) = written {
             output.error(&format!("nya bind: `{}` was not written: {error}", path.display()));

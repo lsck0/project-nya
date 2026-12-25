@@ -11,8 +11,8 @@ use harness::sim::{
     GATE_SEED_FACTOR, KEPT_SEEDS, KeptSeed, Platform, ProcessCommand, ProcessOutput, Random, RealEnvironment,
     RealFileSystem, Replacement, SIMULATED_CURRENT_DIRECTORY, ScheduledEnd, Seed, SeededTest, SimulatedClock,
     SimulatedConsole, SimulatedEntropy, SimulatedEnvironment, SimulatedFileSystem, SimulatedProcesses, ci_budget,
-    ci_full, ci_gate, directories_sync, directory_copy, directory_files, draw_hash, files_remove, files_replace,
-    seeded_run, seeded_run_parallel, seeds_order, seeds_pick, wall_time_clause_runs,
+    ci_full, ci_gate, directories_sync, directory_copy, directory_files, draw_hash, file_replace, files_remove,
+    files_replace, seeded_run, seeded_run_parallel, seeds_order, seeds_pick, wall_time_clause_runs,
 };
 use harness::trace::{SessionOptions, chrome_counter_total, session_begin};
 
@@ -604,7 +604,13 @@ fn file_systems_resolve_a_relative_path_against_the_current_directory() {
     }
 }
 
-/// `replace` gives a file its new contents and leaves nothing beside it on the simulated and the real file system
+/// Replaces the file at `path`, which holds `before`, by `after`.
+fn file_replaced(files: &dyn FileSystem, path: &Path, [before, after]: [&[u8]; 2]) -> io::Result<PathBuf> {
+    let replacement = Replacement { path: path.to_path_buf(), before: before.to_vec(), after: after.to_vec() };
+    file_replace(files, &replacement).map_err(|failed| failed.error)
+}
+
+/// `file_replace` gives a file its new contents and leaves nothing beside it on the simulated and the real file system
 /// alike; what cannot be replaced stays as it was, a missing file missing.
 #[test]
 fn file_systems_replace_a_file_and_leave_nothing_beside_it() {
@@ -614,19 +620,22 @@ fn file_systems_replace_a_file_and_leave_nothing_beside_it() {
     for (files, root) in [&real as &dyn FileSystem, &simulated].into_iter().zip(directories) {
         let path = root.join("main.nl");
         files.write(&path, b"old").expect("the file writes");
-        files.replace(&path, b"new").expect("the file is replaced");
+        file_replaced(files, &path, [b"old", b"new"]).expect("the file is replaced");
         assert_eq!(files.read(&path).ok(), Some(b"new".to_vec()));
         assert_eq!(files.read_dir(root).ok(), Some(vec![path.clone()]));
-        assert!(files.replace(Path::new("/"), b"new").is_err(), "a directory is no file");
+        assert!(file_replaced(files, Path::new("/"), [b"old", b"new"]).is_err(), "a directory is no file");
         files.remove_file(&path).expect("the file is removed");
-        let missing = files.replace(&path, b"new").map_err(|error| error.kind());
+        let missing = file_replaced(files, &path, [b"old", b"new"]).map_err(|error| error.kind());
         assert_eq!(missing, Err(io::ErrorKind::NotFound), "a missing file is not replaced");
         assert!(!files.exists(&path), "nor is it created");
-        // The hidden file writes and its rename onto the directory fails.
+        // The hidden file writes and the directory does not read.
         let beside = root.with_file_name("harness_replace_held");
         let (directory, held) = (beside.join("held"), beside.join("held/main.nl"));
         files.write(&held, b"old").expect("the held file writes");
-        assert!(files.replace(&directory, b"new").is_err(), "a directory holding a file is not replaced");
+        assert!(
+            file_replaced(files, &directory, [b"old", b"new"]).is_err(),
+            "a directory holding a file is not replaced"
+        );
         assert_eq!(files.read(&held).ok(), Some(b"old".to_vec()), "a refused replace leaves its target");
         assert_eq!(files.read_dir(&beside).ok(), Some(vec![directory]), "the hidden file is removed");
         files.remove_file(&held).expect("the held file is removed");
@@ -660,7 +669,7 @@ fn real_file_system_syncs_each_file_and_each_directory_once() {
     };
     let replaced = synced(&|| {
         for path in &paths {
-            files.replace(path, b"new").expect("the file is replaced");
+            file_replaced(files.as_ref(), path, [b"old", b"new"]).expect("the file is replaced");
         }
     });
     assert_eq!(replaced, [FILES, 0, 0]);
@@ -684,7 +693,8 @@ fn real_file_system_syncs_each_file_and_each_directory_once() {
     };
     mode_set("300");
     let written = synced(&|| {
-        files.replace(&paths[0], b"last").expect("a directory that does not list takes a new text");
+        file_replaced(files.as_ref(), &paths[0], [b"later", b"last"])
+            .expect("a directory that does not list takes a new text");
         directories_sync(files.as_ref(), paths[..1].iter()).expect("nor is its sync an error");
     });
     mode_set("700");
@@ -729,7 +739,7 @@ fn file_systems_replace_the_longest_file_name_and_refuse_a_longer_one() {
     for (files, directory) in [&real as &dyn FileSystem, &simulated].into_iter().zip(directories) {
         let longest = directory.join("n".repeat(255));
         files.write(&longest, b"old").expect("the longest name writes");
-        files.replace(&longest, b"new").expect("the longest name is replaced");
+        file_replaced(files, &longest, [b"old", b"new"]).expect("the longest name is replaced");
         assert_eq!(files.read(&longest).ok(), Some(b"new".to_vec()));
         assert_eq!(files.read_dir(directory).ok(), Some(vec![longest.clone()]), "nothing stays beside it");
         for name in ["n".repeat(256), "\u{e9}".repeat(128)] {
@@ -742,7 +752,7 @@ fn file_systems_replace_the_longest_file_name_and_refuse_a_longer_one() {
                 files.remove_file(&long),
                 files.rename(&longest, &long),
                 files.rename(&long, &longest),
-                files.replace(&long, b"new").map(drop),
+                file_replaced(files, &long, [b"old", b"new"]).map(drop),
                 files.canonicalize(&long).map(|_| ()),
             ];
             for (index, refusal) in refusals.into_iter().enumerate() {

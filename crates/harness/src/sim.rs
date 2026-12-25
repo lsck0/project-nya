@@ -526,22 +526,10 @@ pub trait FileSystem: Send + Sync {
     fn directory_sync(&self, _directory: &Path) -> io::Result<()> {
         Ok(())
     }
-    /// Gives the existing file at `path` the contents `bytes` in one step, so a failed or cut write, a process that ends
-    /// and a power loss leave the file as it was or hold the new contents whole, and a reader meets one of the two: a
-    /// hidden file beside it, synced and renamed onto it. A missing file is a `NotFound` error and is not created. Gives
-    /// the path the file stands at, links followed, whose directory a run syncs once when its files are all replaced:
-    /// until then a power loss may bring the old contents back.
-    fn replace(&self, path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
-        let staged = self.replace_stage(path, bytes)?;
-        let replaced = self.rename(&staged.beside, &staged.path);
-        if replaced.is_err() {
-            let _absent = self.remove_file(&staged.beside);
-        }
-        replaced.map(|()| staged.path)
-    }
-    /// `replace`'s first half: writes and syncs the hidden file, which a rename onto the staged path then puts in place,
-    /// and leaves none behind when it fails. A file system without an entropy source counts its digits up from the hash of
-    /// `path`, so files replaced at once in one directory draw different names.
+    /// Writes and syncs `bytes` into a hidden file beside the existing one at `path`, which a rename onto the staged
+    /// path then puts in place, and leaves none behind when it fails. A missing file is a `NotFound` error. A file
+    /// system without an entropy source counts its digits up from the hash of `path`, so files replaced at once in one
+    /// directory draw different names.
     fn replace_stage(&self, path: &Path, bytes: &[u8]) -> io::Result<Staged> {
         file_names_check(path)?;
         let mut digits = xxhash_rust::xxh3::xxh3_64(path.as_os_str().as_encoded_bytes());
@@ -608,7 +596,7 @@ pub trait Watch: Send {
     fn window_ns(&self) -> u64;
 }
 
-/// The hidden path beside `path` that `FileSystem::replace` writes first, `.<digits>.replace` with 16 hexadecimal
+/// The hidden path beside `path` that `FileSystem::replace_stage` writes, `.<digits>.replace` with 16 hexadecimal
 /// digits: `path`'s own name may be as long as a file name can be, so the name holds none of it.
 fn path_beside(path: &Path, digits: u64) -> io::Result<PathBuf> {
     if path.file_name().is_none() {
@@ -617,7 +605,7 @@ fn path_beside(path: &Path, digits: u64) -> io::Result<PathBuf> {
     Ok(path.with_file_name(format!(".{digits:016x}.replace")))
 }
 
-/// One file of `files_replace`: its path, the contents it has and the contents it gets.
+/// One file that is replaced: its path, the contents it has and the contents it gets.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Replacement {
     pub path: PathBuf,
@@ -627,8 +615,8 @@ pub struct Replacement {
 
 const _: () = assert!(size_of::<Replacement>() == 72);
 
-/// Why `files_replace` replaced nothing: the file that failed and its error, and each file replaced that could not be
-/// given its old contents back, with the file beside it that holds them.
+/// Why nothing was replaced: the file that failed and its error, and each file replaced that could not be given its old
+/// contents back, with the file beside it that holds them.
 #[derive(Debug)]
 pub struct ReplaceError {
     pub path: PathBuf,
@@ -640,6 +628,21 @@ impl ReplaceError {
     fn new(path: &Path, error: io::Error) -> Self {
         Self { path: path.to_path_buf(), error, unrestored: Vec::new() }
     }
+}
+
+/// Gives one file its new contents in one step, so a failed or cut write, a process that ends and a power loss leave it
+/// as it was or hold the new contents whole, and a reader meets one of the two. A file saved since `before` was read is
+/// an error and keeps the save. Gives the path the file stands at, links followed, whose directory a run syncs once
+/// when its files are all replaced: until then a power loss may bring the old contents back.
+pub fn file_replace(files: &dyn FileSystem, replacement: &Replacement) -> Result<PathBuf, ReplaceError> {
+    let failure = |error| ReplaceError::new(&replacement.path, error);
+    let staged = files.replace_stage(&replacement.path, &replacement.after).map_err(failure)?;
+    let unchanged = unchanged_check(files, replacement);
+    let replaced = unchanged.and_then(|()| files.rename(&staged.beside, &staged.path).map_err(failure));
+    if replaced.is_err() {
+        staged_discard(files, std::slice::from_ref(&staged));
+    }
+    replaced.map(|()| staged.path)
 }
 
 /// Replaces every file or none: all new contents and all old ones stand beside their files before the first rename, and
@@ -712,8 +715,8 @@ struct RenameFailure {
 
 /// Renames each new file into place, its directory synced before the first rename, for the hidden names of the old
 /// contents beside it, and after the last. Every file is compared before the first rename, so an early save needs no
-/// undo, and again before its own. A directory that does not sync undoes them all, since the old
-/// contents beside the files are the only ones the disk is known to hold.
+/// undo, and again before its own. A directory that does not sync undoes them all, since the old contents beside the
+/// files are the only ones the disk is known to hold.
 fn staged_rename(files: &dyn FileSystem, replacements: &[Replacement], new: &[Staged]) -> Result<(), RenameFailure> {
     let failure = |renames_tried, error| RenameFailure { renames_tried, error };
     directories_sync(files, new.iter().map(|next| &next.path)).map_err(|error| failure(0, error))?;

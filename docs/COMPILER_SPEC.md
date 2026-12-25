@@ -2207,6 +2207,7 @@ with `restart`. A test's own reads and writes, outside a trace session, draw not
 | failed write          | `EIO` before the write, after a first part of its bytes, or `ENOSPC` and no room until a file goes | an error naming the file, exit 3; a source file keeps its old text |
 | failed rename         | `EIO`, half of them after the rename took effect | the same, the renames before it undone       |
 | failed or lying sync  | `EIO`, or success with nothing synced | the first as a failed write; the second shows only at a power loss |
+| save during a run     | someone else's write before a seeded read or write of `nya format`, a chosen one of `nya fix` | the save stands, exit 3 |
 | end of the process    | at a seeded or a chosen change of the files, a write it is at torn | every source file whole, as it was or as it was to be; the next run ends the work |
 | power loss            | the same, and of what no sync wrote each name old or new, each file empty, cut or whole | the same |
 | clock jump            | up to an hour at a read or a change | same output                                     |
