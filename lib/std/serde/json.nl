@@ -9,6 +9,7 @@ const .{
     Input,
     Stopped,
     is_whitespace,
+    integer_write,
     output_restore,
     read_finish,
     write_finish,
@@ -33,6 +34,9 @@ const .{
 } := scope "std/serde/walk";
 
 const JSON_INDENT: u64 = 2;
+
+/// The longest indentation written in one piece: 64 spaces.
+const SPACES := "                                                                ";
 
 const REDACTED_JSON := "\"<redacted>\"";
 
@@ -313,7 +317,7 @@ pub const JsonReader.raw_read := fn(reader: *mut JsonReader) -> Result(String, S
 pub const raw_check := fn(held: String, input: *mut Input) -> Result(void, Stopped) {
     let mut reader: JsonReader = .{
         input = .{
-            memory = context.temporary,
+            memory = input.scratch(),
             bytes = held.bytes(),
             is_text = true,
             depth = input.depth,
@@ -488,9 +492,11 @@ pub const JsonWriter.raw_write := fn(writer: *mut JsonWriter, value: String) -> 
 /// 128 bits go as text, since most peers keep a number in an `f64`.
 pub const JsonWriter.integer_write := fn(writer: *mut JsonWriter, value: $N) -> Result(void, Stopped) {
     if N == u128 or N == s128 {
-        writer.write(f"\"{value}\"")!;
+        writer.write("\"")!;
+        integer_write(writer.out, value)!;
+        writer.write("\"")!;
     } else {
-        writer.write(f"{value}")!;
+        integer_write(writer.out, value)!;
     }
 };
 
@@ -506,7 +512,8 @@ pub const JsonWriter.string_write := fn(writer: *mut JsonWriter, value: String) 
 };
 
 pub const JsonWriter.character_write := fn(writer: *mut JsonWriter, value: char) -> Result(void, Stopped) {
-    writer.string_write(f"{value}")!;
+    let encoded := text.encode(value);
+    writer.string_write(text.from_utf8(encoded.bytes[..encoded.count]).or(""))!;
 };
 
 pub const JsonWriter.name_write := fn(writer: *mut JsonWriter, name: String) -> Result(void, Stopped) {
@@ -552,8 +559,11 @@ pub const JsonWriter.element_begin := fn(writer: *mut JsonWriter, container: *mu
 const JsonWriter.line_begin := fn(writer: *mut JsonWriter) -> Result(void, Stopped) {
     if writer.options.pretty {
         writer.write("\n")!;
-        for _ in 0 .. writer.input.depth * JSON_INDENT {
-            writer.write(" ")!;
+        let mut left := writer.input.depth * JSON_INDENT;
+        while left > 0 limit iterations CALLS_MAX {
+            let run := math.min(left, SPACES.count);
+            writer.write(SPACES[..run])!;
+            left -= run;
         }
     }
 };

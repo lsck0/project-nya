@@ -2,7 +2,7 @@
 //! place gives it a type, R-261, R-411.
 scope exact;
 
-const .{ arena, convert, math, meta } := scope "std";
+const .{ arena, bits, convert, math, meta } := scope "std";
 
 pub const BITS_MAX: u64 = 2048;
 
@@ -92,15 +92,37 @@ const Natural.bits := fn(value: *Natural) -> u64 {
     if value.count == 0 {
         return 0;
     }
-    return value.count * 32 - leading_zeros(value.limbs[value.count - 1]);
+    return value.count * 32 - u64.(bits.leading_zeros(value.limbs[value.count - 1]));
 };
 
-const leading_zeros := fn(limb: u32) -> u64 {
-    let mut count: u64 = 0;
-    while count < 32 and (limb >> (31 - count)) == 0 limit iterations 32 {
-        count += 1;
+/// The value, where it has `limbs_max` limbs or fewer, at most two, which is what a `u64` holds.
+const Natural.low := fn(value: *Natural, limbs_max: u64) -> ?u64
+requires limbs_max <= 2
+{
+    if value.count > limbs_max {
+        return .none;
     }
-    return count;
+    let mut made: u64 = 0;
+    for index in 0 .. value.count {
+        made |= u64.(value.limbs[index]) << (32 * index);
+    }
+    return .some(made);
+};
+
+/// The value, where it has four limbs or fewer, which is what a `u128` holds.
+const Natural.wide := fn(value: *Natural) -> ?u128 {
+    if value.count > 4 {
+        return .none;
+    }
+    let mut made: u128 = 0;
+    for index in 0 .. value.count {
+        made |= u128.(value.limbs[index]) << (32 * index);
+    }
+    return .some(made);
+};
+
+const Natural.is_one := fn(value: *Natural) -> b8 {
+    return value.count == 1 and value.limbs[0] == 1;
 };
 
 const Natural.compare := fn(left: *Natural, right: *Natural) -> Order {
@@ -225,7 +247,7 @@ requires right.count > 0
     }
 
     // With the divisor's top bit set, a digit guessed from two limbs is at most two too large.
-    let shift := leading_zeros(right.limbs[right.count - 1]);
+    let shift := u64.(bits.leading_zeros(right.limbs[right.count - 1]));
     let divisor := right.shift_left(shift);
     let mut rest := left.shift_left(shift);
     let places := right.count;
@@ -314,8 +336,27 @@ const natural_fill := fn(value: *mut Natural, limbs: Slice(*u32)) {
     value.count = limbs.count;
 };
 
-/// `.none` past `BITS_MAX`.
+/// `.none` past `BITS_MAX`. A number of 128 bits or less is reduced in a `u128`, and one over 1 is not reduced at all.
 const Rational.make := fn(form: Form, is_negative: b8, numerator: Natural, denominator: Natural) -> ?Rational {
+    if denominator.is_one() {
+        if numerator.bits() > BITS_MAX {
+            return .none;
+        }
+        let is_signed := is_negative and (numerator.count > 0 or form != .integer);
+        return .some(.{ form, is_negative = is_signed, numerator, denominator });
+    }
+    if let .some(top) := numerator.wide() and let .some(bottom) := denominator.wide() {
+        let divisor := divisor_greatest(top, bottom);
+        let is_signed := is_negative and (top > 0 or form != .integer);
+        return .some(
+            .{
+                form,
+                is_negative = is_signed,
+                numerator = Natural.from(top / divisor),
+                denominator = Natural.from(bottom / divisor),
+            },
+        );
+    }
     let mut divisor := denominator;
     let mut rest := numerator;
     while rest.count > 0 limit none {
@@ -330,6 +371,18 @@ const Rational.make := fn(form: Form, is_negative: b8, numerator: Natural, denom
     }
     let is_signed := is_negative and (top.count > 0 or form != .integer);
     return .some(.{ form, is_negative = is_signed, numerator = top, denominator = bottom });
+};
+
+/// Euclid's algorithm on `u128`s: the greatest number that divides both, `denominator` where the numerator is zero.
+const divisor_greatest := fn(numerator: u128, denominator: u128) -> u128 {
+    let mut divisor := denominator;
+    let mut rest := numerator;
+    while rest > 0 limit iterations 256 {
+        let remainder := divisor % rest;
+        divisor = rest;
+        rest = remainder;
+    }
+    return divisor;
 };
 
 pub const Rational.is_zero := fn(value: *Rational) -> b8 {
@@ -352,8 +405,60 @@ const form_of := fn(left: *Rational, right: *Rational) -> Form {
     return if left.form == .integer and right.form == .integer { .integer } else { .decimal };
 };
 
+/// The sum where every part is a limb, so that no product or sum passes a `u128`; `.none` where one is wider. Of one
+/// sign the terms add, else the lesser leaves the greater, and two that cancel give +0, as rounding to nearest does.
+const Rational.add_small := fn(left: *Rational, right: *Rational, form: Form) -> ?Rational {
+    let .some(left_top) := left.numerator.low(1) else {
+        return .none;
+    };
+    let .some(left_bottom) := left.denominator.low(1) else {
+        return .none;
+    };
+    let .some(right_top) := right.numerator.low(1) else {
+        return .none;
+    };
+    let .some(right_bottom) := right.denominator.low(1) else {
+        return .none;
+    };
+    let ours := u128.(left_top) * right_bottom;
+    let theirs := u128.(right_top) * left_bottom;
+    let denominator := Natural.from(u128.(left_bottom) * right_bottom);
+    if left.is_negative == right.is_negative {
+        return Rational.make(form, left.is_negative, Natural.from(ours + theirs), denominator);
+    }
+    if ours == theirs {
+        return Rational.make(form, false, .{}, denominator);
+    }
+    if ours > theirs {
+        return Rational.make(form, left.is_negative, Natural.from(ours - theirs), denominator);
+    }
+    return Rational.make(form, right.is_negative, Natural.from(theirs - ours), denominator);
+};
+
+/// The product where every part is at most two limbs, so that none passes a `u128`; `.none` where one is wider.
+const Rational.multiply_small := fn(left: *Rational, right: *Rational, is_negative: b8) -> ?Rational {
+    let .some(left_top) := left.numerator.low(2) else {
+        return .none;
+    };
+    let .some(left_bottom) := left.denominator.low(2) else {
+        return .none;
+    };
+    let .some(right_top) := right.numerator.low(2) else {
+        return .none;
+    };
+    let .some(right_bottom) := right.denominator.low(2) else {
+        return .none;
+    };
+    let top := Natural.from(u128.(left_top) * right_top);
+    let bottom := Natural.from(u128.(left_bottom) * right_bottom);
+    return Rational.make(form_of(left, right), is_negative, top, bottom);
+};
+
 pub const Rational.add := fn(left: *Rational, right: *Rational) -> ?Rational {
     let form := form_of(left, right);
+    if let .some(small) := Rational.add_small(left, right, form) {
+        return small;
+    }
     let ours := left.numerator.multiply(&right.denominator);
     let theirs := right.numerator.multiply(&left.denominator);
     let denominator := left.denominator.multiply(&right.denominator);
@@ -369,9 +474,13 @@ pub const Rational.add := fn(left: *Rational, right: *Rational) -> ?Rational {
 };
 
 pub const Rational.multiply := fn(left: *Rational, right: *Rational) -> ?Rational {
+    let is_negative := left.is_negative != right.is_negative;
+    if let .some(small) := Rational.multiply_small(left, right, is_negative) {
+        return small;
+    }
     return Rational.make(
         form_of(left, right),
-        left.is_negative != right.is_negative,
+        is_negative,
         left.numerator.multiply(&right.numerator),
         left.denominator.multiply(&right.denominator),
     );
@@ -411,6 +520,14 @@ pub const Rational.compare := fn(left: *Rational, right: *Rational) -> Order {
     let is_other_below := right.is_negative and not right.is_zero();
     if is_below != is_other_below {
         return if is_below { .less } else { .greater };
+    }
+    // Whole numbers compare by their numerators alone.
+    if left.denominator.is_one() and right.denominator.is_one() {
+        return if is_below {
+            right.numerator.compare(&left.numerator)
+        } else {
+            left.numerator.compare(&right.numerator)
+        };
     }
     let ours := left.numerator.multiply(&right.denominator);
     let theirs := right.numerator.multiply(&left.denominator);

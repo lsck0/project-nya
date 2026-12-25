@@ -32,7 +32,7 @@ const HELD: u64 = 4;
 const INSERTED: u64 = 5;
 
 const POOL_NUMBERS: live.Number[6] = .{
-    .{ name = "values" },
+    .{ name = "values", measured_only = true },
     .{ name = "slots" },
     .{ name = "retired slots" },
     .{ name = "stale handles met" },
@@ -73,6 +73,11 @@ pub const Pool := struct(T: type) {
     /// The pool's entry in `context.live`.
     listed: live.Listed = .{};
     retired_count: u64 = 0;
+    /// One past the highest slot that holds a value, or more where values were freed since: a walk reads no slot from
+    /// here on, so a pool that peaked and drained does not walk its peak. `walk` lowers it.
+    live_end: u64 = 0;
+    /// How many walks stand on a value, the sum of the slots' `walks`, so that no copy or digest looks at every slot.
+    walks_count: u64 = 0;
 } requires first_generation > 0;
 
 pub const PoolOptions := struct {
@@ -192,9 +197,10 @@ pub const Pool.insert := fn(
     entry.value = value;
     entry.live = true;
     pool.count += 1;
+    pool.live_end = math.max(pool.live_end, u64.(slot) + 1);
     pool.generation_highest = math.max(pool.generation_highest, entry.generation);
     inserted_at(&mut entry.sites, site);
-    pool.listed.set(VALUES, pool.count);
+    pool.values_list();
     if live.IS_MEASURING {
         pool.listed.add(INSERTED);
     }
@@ -216,8 +222,9 @@ pub const Pool.reserve := fn(
 
 /// Makes `target` answer as `source` does: each handle reaches the same value in both or is stale in both, and the next
 /// insertions into either give the same handles, so a simulation that goes on from the copy repeats. Values are copied
-/// as they stand, and what a pointer in one reaches is shared. Allocates only where `target` has room for fewer slots;
-/// where that fails, `target` is as it was.
+/// as they stand, and what a pointer in one reaches is shared; the value of a free slot is dead and is not copied, so a
+/// pool that peaked and drained copies its slots' state and no value. Allocates only where `target` has room for fewer
+/// slots; where that fails, `target` is as it was.
 ///
 /// What `target` held is gone without a warning, and its generations are those of `source` from here on. So after going
 /// back to an earlier copy, a handle given out since may reach another value: whoever goes back drops those handles.
@@ -235,15 +242,32 @@ pub const Pool.copy_from := fn(
     let slots := source.slots.items;
     target.slots_reserve(slots.count, site)!;
     target.slots.clear();
-    target.slots.append(slots, site)!;
+    let room := target.slots.extend_uninitialized(slots.count, site)!;
+    for position in 0 .. slots.count {
+        slot_copy(&mut room[position], &slots[position]);
+    }
     target.count = source.count;
     target.first_generation = source.first_generation;
     target.free_slot = source.free_slot;
     target.generation_highest = source.generation_highest;
     target.is_spent = source.is_spent;
     target.retired_count = source.retired_count;
-    target.listed.set(VALUES, target.count);
+    target.live_end = source.live_end;
+    target.values_list();
     target.listed.set(RETIRED, target.retired_count);
+};
+
+/// Writes `source` into `target`, its value only where it is live: a free slot's value is dead.
+const slot_copy := fn(target: *mut Slot($T), source: *Slot(T)) {
+    if source.live {
+        *target = *source;
+        return;
+    }
+    target.generation = source.generation;
+    target.live = false;
+    target.free_next = source.free_next;
+    target.walks = source.walks;
+    target.sites = source.sites;
 };
 
 /// Writes all that the handles of later insertions depend on, and no value: two pools that write the same give the same
@@ -277,7 +301,7 @@ pub const Pool.free := fn(pool: *mut Pool($T), handle: Handle(T), site: meta.Loc
     freed_at(&mut freed.sites, site);
     freed.live = false;
     pool.count -= 1;
-    pool.listed.set(VALUES, pool.count);
+    pool.values_list();
     if freed.generation == u32.maximum {
         // For good, instead of letting the counter wrap to a handle once given out.
         freed.generation = GENERATION_RETIRED;
@@ -355,7 +379,12 @@ pub const Pool.verify := fn(pool: *Pool($T)) -> Result(void, union { broken: lis
             return .error(.broken(.{ rule = "a slot's generation is below the first", position }));
         }
         switch state.use {
-            case .live { live_count += 1; }
+            case .live {
+                if position >= pool.live_end {
+                    return .error(.broken(.{ rule = "a pool's live end is below a value", position }));
+                }
+                live_count += 1;
+            }
             case .held { held_count += 1; }
             case .retired { retired_count += 1; }
             case .free {}
@@ -410,6 +439,7 @@ requires T: Formattable
 /// or ends. A `for` ends the walk however it is left; whoever calls `next` by hand writes `defer walk.end();`, or the
 /// slot it stood on is lost. Not both: a walk that has begun and is then given to a `for` is the `for`'s to end.
 pub const Pool.walk := fn(pool: *mut Pool($T)) -> Walk(T) {
+    pool.live_end_lower();
     return .{ pool };
 };
 
@@ -426,12 +456,13 @@ pub const Walk.Item := (Handle(T), *mut T);
 pub const Walk.next := fn(walk: *mut Walk($T)) -> ?(Handle(T), *mut T) {
     let pool := walk.pool;
     walk.end();
-    while walk.position < pool.slots.items.count limit none {
+    while walk.position < pool.live_end limit none {
         let slot := convert.truncate(u32, walk.position);
         walk.position += 1;
         let entry := &mut pool.slots.items[slot];
         if entry.live {
             entry.walks += 1;
+            pool.walks_count += 1;
             let handle: Handle(T) = .{ generation = entry.generation, slot };
             walk.on = .some(handle);
             return .some((handle, &mut entry.value));
@@ -463,6 +494,7 @@ pub const Walk.end := fn(walk: *mut Walk($T)) {
         meta.trap(.assert, f"a walk stood on {handle}, and a copy of it moved on or its pool was destroyed");
     }
     entry.walks -= 1;
+    pool.walks_count -= 1;
     if entry.walks == 0 and not entry.live and entry.generation != GENERATION_RETIRED {
         pool.held_count -= 1;
         pool.listed.set(HELD, pool.held_count);
@@ -471,12 +503,22 @@ pub const Walk.end := fn(walk: *mut Walk($T)) {
 };
 
 const Pool.has_walks := fn(pool: *Pool($T)) -> b8 {
-    for slot in pool.slots.items {
-        if slot.walks > 0 {
-            return true;
-        }
+    return pool.walks_count > 0;
+};
+
+/// Takes `live_end` down to just above the highest value that stands, so the walk that begins reads no dead tail.
+const Pool.live_end_lower := fn(pool: *mut Pool($T)) {
+    while pool.live_end > 0 and not pool.slots.items[pool.live_end - 1].live limit none {
+        pool.live_end -= 1;
     }
-    return false;
+};
+
+/// Tells `context.live` how many values stand, in the builds that measure: an insertion or a free on a hot path takes
+/// no atomic addition otherwise.
+const Pool.values_list := fn(pool: *Pool($T)) {
+    if live.IS_MEASURING {
+        pool.listed.set(VALUES, pool.count);
+    }
 };
 
 const Pool.slots_reserve := fn(

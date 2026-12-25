@@ -353,9 +353,39 @@ const two_sum := fn(left: f64, right: f64) -> Double {
     return .{ high, low = (left - (high - right_kept)) + (right - right_kept) };
 };
 
+/// `left * right` as the rounded product and the exact error that rounding made. With the instruction it is one fused
+/// multiply-add; without it, Dekker's product of Veltkamp's halves, 17 plain operations that give the same bits, while
+/// the operands and the product keep clear of overflow and of the underflow that would round the error. At the edges
+/// of the range it is the software `multiply_add`.
 const two_product := fn(left: f64, right: f64) -> Double {
     let high := left * right;
-    return .{ high, low = multiply_add(left, right, -high) };
+    if HAS_FUSED {
+        return .{ high, low = multiply_add_instruction(left, right, -high) };
+    }
+    // Written so that a NaN fails every comparison and takes the software path with an infinity.
+    let are_halves_exact := left > -SPLIT_OPERAND_MAX and left < SPLIT_OPERAND_MAX and
+        right > -SPLIT_OPERAND_MAX and right < SPLIT_OPERAND_MAX and
+        (high >= SPLIT_PRODUCT_MIN or high <= -SPLIT_PRODUCT_MIN);
+    if not are_halves_exact {
+        return .{ high, low = multiply_add_software(left, right, -high) };
+    }
+    let left_split := split_halves(left);
+    let right_split := split_halves(right);
+    let large := left_split.high * right_split.high - high;
+    let middle := left_split.high * right_split.low + left_split.low * right_split.high;
+    return .{ high, low = (large + middle) + left_split.low * right_split.low };
+};
+
+/// The operands of Veltkamp's split, which multiplies by 2^27 + 1, stay below 2^995, and the product above 2^-916 so
+/// that the product of the two low halves, 2^-106 of it, is a normal number.
+const SPLIT_OPERAND_MAX: f64 = 1.0e299;
+const SPLIT_PRODUCT_MIN: f64 = 1.0e-250;
+
+/// `value` as two floats of 26 bits each that add up to it exactly, Veltkamp's split.
+const split_halves := fn(value: f64) -> Double {
+    let scaled := 134217729.0 * value;
+    let high := scaled - (scaled - value);
+    return .{ high, low = value - high };
 };
 
 @precedence(.add)

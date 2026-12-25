@@ -3,6 +3,7 @@
 //! is cryptographic; that is `std/crypto`.
 scope hash;
 
+const bits := scope "std/bits";
 const convert := scope "std/convert";
 
 const WYHASH_SECRET: u64[4] = .{ 0x2D358DCCAA6C78A5, 0x8BB84B93962EACC9, 0x4B33A62ED433D4A3, 0x4D5A2DA51DE1AA47 };
@@ -58,6 +59,10 @@ const CRC8_TABLE := crc8_table();
 const CRC16_TABLE := crc16_table();
 const CRC32_TABLE := crc32_table();
 const CRC64_TABLE := crc64_table();
+
+/// The eight tables of slicing-by-8, end to end: table `k` gives the state of a byte that is followed by `k` zero bytes.
+const CRC32_SLICES: u32[2048] = crc32_slices();
+const CRC64_SLICES: u64[2048] = crc64_slices();
 
 /// The `context.hash_key` of a simulation, a test and code that runs while compiling, so that each repeats exactly.
 /// Anyone can read it, so it holds against nobody.
@@ -239,19 +244,52 @@ pub const crc16 := fn(bytes: Slice(*u8)) -> u16 {
     return state;
 };
 
-/// CRC-32/ISO-HDLC, the one of gzip, PNG and Ethernet.
+/// Where table `table_number` of `CRC32_SLICES` or `CRC64_SLICES` holds the entry of `byte`.
+const slices_index := fn(table_number: u64, byte: u64) -> u64 {
+    return table_number * 256 + byte;
+};
+
+/// CRC-32/ISO-HDLC, the one of gzip, PNG and Ethernet: eight bytes per step through eight tables, the tail bytewise.
 pub const crc32 := fn(bytes: Slice(*u8)) -> u32 {
     let mut state: u32 = 0xFFFFFFFF;
-    for byte in bytes {
+    let mut offset: u64 = 0;
+    while bytes.count - offset >= 8 limit none {
+        let word := word_read(bytes, offset, 8);
+        let low := u64.(state) ^ (word & 0xFFFFFFFF);
+        let high := word >> 32;
+        state = CRC32_SLICES[slices_index(7, low & 0xFF)]
+            ^ CRC32_SLICES[slices_index(6, (low >> 8) & 0xFF)]
+            ^ CRC32_SLICES[slices_index(5, (low >> 16) & 0xFF)]
+            ^ CRC32_SLICES[slices_index(4, low >> 24)]
+            ^ CRC32_SLICES[slices_index(3, high & 0xFF)]
+            ^ CRC32_SLICES[slices_index(2, (high >> 8) & 0xFF)]
+            ^ CRC32_SLICES[slices_index(1, (high >> 16) & 0xFF)]
+            ^ CRC32_SLICES[high >> 24];
+        offset += 8;
+    }
+    for byte in bytes[offset .. bytes.count] {
         state = (state >> 8) ^ CRC32_TABLE[(state ^ *byte) & 0xFF];
     }
     return ~state;
 };
 
-/// CRC-64/XZ: the ECMA-182 polynomial, reflected.
+/// CRC-64/XZ: the ECMA-182 polynomial, reflected; eight bytes per step as `crc32`.
 pub const crc64 := fn(bytes: Slice(*u8)) -> u64 {
     let mut state: u64 = 0xFFFFFFFFFFFFFFFF;
-    for byte in bytes {
+    let mut offset: u64 = 0;
+    while bytes.count - offset >= 8 limit none {
+        let word := word_read(bytes, offset, 8) ^ state;
+        state = CRC64_SLICES[slices_index(7, word & 0xFF)]
+            ^ CRC64_SLICES[slices_index(6, (word >> 8) & 0xFF)]
+            ^ CRC64_SLICES[slices_index(5, (word >> 16) & 0xFF)]
+            ^ CRC64_SLICES[slices_index(4, (word >> 24) & 0xFF)]
+            ^ CRC64_SLICES[slices_index(3, (word >> 32) & 0xFF)]
+            ^ CRC64_SLICES[slices_index(2, (word >> 40) & 0xFF)]
+            ^ CRC64_SLICES[slices_index(1, (word >> 48) & 0xFF)]
+            ^ CRC64_SLICES[word >> 56];
+        offset += 8;
+    }
+    for byte in bytes[offset .. bytes.count] {
         state = (state >> 8) ^ CRC64_TABLE[(state ^ *byte) & 0xFF];
     }
     return ~state;
@@ -473,11 +511,7 @@ const xxh64_avalanche := fn(value: u64) -> u64 {
 };
 
 const bytes_reversed := fn(value: u64) -> u64 {
-    let mut reversed: u64 = 0;
-    for index in u64.(0) .. 8 {
-        reversed = (reversed << 8) | ((value >> (8 * index)) & 0xFF);
-    }
-    return reversed;
+    return bits.swap_bytes(value);
 };
 
 /// The 128-bit product as its low and its high word.
@@ -495,7 +529,8 @@ const rotate_left := fn(word: u64, count: u64) -> u64 {
     return (word << count) | (word >> (64 - count));
 };
 
-/// `count` bytes from `offset` as a little-endian word, the missing high ones 0.
+/// `count` bytes from `offset` as a little-endian word, the missing high ones 0, put together one by one. One copy into
+/// the word's bytes waits for `memory.copy` to reach `memcpy`, which needs `meta.in_shader` in the compiler, R-095.
 const word_read := fn(bytes: Slice(*u8), offset: u64, count: u64) -> u64
 requires count <= 8
 {
@@ -552,4 +587,35 @@ const crc64_table := fn() -> u64[256] {
         table[value] = state;
     }
     return table;
+};
+
+/// Table `k` of the eight is table `k - 1` with one more zero byte shifted through the CRC.
+const crc32_slices := fn() -> u32[2048] {
+    let base := crc32_table();
+    let mut slices: u32[2048] = .{};
+    for value in 0 .. base.count {
+        slices[value] = base[value];
+    }
+    for table_number in u64.(1) .. 8 {
+        for value in 0 .. base.count {
+            let previous := slices[slices_index(table_number - 1, value)];
+            slices[slices_index(table_number, value)] = (previous >> 8) ^ base[previous & 0xFF];
+        }
+    }
+    return slices;
+};
+
+const crc64_slices := fn() -> u64[2048] {
+    let base := crc64_table();
+    let mut slices: u64[2048] = .{};
+    for value in 0 .. base.count {
+        slices[value] = base[value];
+    }
+    for table_number in u64.(1) .. 8 {
+        for value in 0 .. base.count {
+            let previous := slices[slices_index(table_number - 1, value)];
+            slices[slices_index(table_number, value)] = (previous >> 8) ^ base[previous & 0xFF];
+        }
+    }
+    return slices;
 };

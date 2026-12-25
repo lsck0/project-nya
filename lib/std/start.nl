@@ -30,6 +30,7 @@ const process := scope "std/process";
 const profile := scope "std/profile";
 const random := scope "std/random";
 const runner := scope "std/test/run";
+const set := scope "std/set";
 const slice := scope "std/slice";
 const terminal := scope "std/terminal";
 const text := scope "std/text";
@@ -228,6 +229,9 @@ const environment_read := fn(
             executable = if executable.count > 0 { executable } else { called },
             working_directory,
             process_id = if build.target.os == .windows { windows.process_id() } else { linux.process_id() },
+            // Windows has no such number: `.none` there. Read once: `is_owned` of `std/file` is against this user, so a
+            // program that changes its user afterwards sets `user_id` again.
+            user_id = if build.target.os == .windows { .none } else { .some(linux.user_id()) },
             platform = .{
                 os = build.target.os,
                 arch = build.target.arch,
@@ -443,7 +447,7 @@ const MODULES := modules_order();
 
 const modules_order := fn() -> Slice(*String) {
     let mut found := list.DynamicArray(String).create(meta.arena());
-    let mut seen := list.DynamicArray(String).create(meta.arena());
+    let mut seen: set.Set(String) = .create(meta.arena());
     module_visit(meta.root(), &mut found, &mut seen).or({});
     return found.items;
 };
@@ -451,15 +455,15 @@ const modules_order := fn() -> Slice(*String) {
 const module_visit := fn(
     module: meta.Scope,
     found: *mut list.DynamicArray(String),
-    seen: *mut list.DynamicArray(String),
+    seen: *mut set.Set(String),
 ) -> Result(void, arena.OutOfMemory)
 limit depth 1024
 {
     // Two modules may import each other, and then the one reached first runs last.
-    if seen.items |> iter.any(fn[module](path) path == module.path) {
+    let is_first_visit := seen.insert(module.path)!;
+    if not is_first_visit {
         return;
     }
-    seen.push(module.path)!;
     let imports := (meta.imports(module) |> iter.map(fn(edge) edge.target) |> iter.collect(meta.arena()))!;
     slice.sort_by(imports, fn(left, right) left.path < right.path);
     for imported in imports {

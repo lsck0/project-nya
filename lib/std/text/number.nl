@@ -9,6 +9,7 @@ const error := scope "std/error";
 const io := scope "std/io";
 const math := scope "std/math";
 const meta := scope "std/meta";
+const storage := scope "std/memory";
 const text := scope "std/text";
 
 // Padding
@@ -80,9 +81,25 @@ const padding_of := fn(options: text.Options, count: u64, default: text.Alignmen
     };
 };
 
+/// The bytes of one run of padding written at once.
+const FILL_BLOCK_BYTES: u64 = 64;
+
 const fill_write := fn(out: *mut io.Writer, fill: char, count: u64) -> Result(void, error.Error) {
-    for _ in 0 .. count {
-        out.write(fill)!;
+    let scalar := fill.value();
+    if scalar >= 0x80 {
+        for _ in 0 .. count {
+            out.write(fill)!;
+        }
+        return .{};
+    }
+    // An ASCII fill is one byte, so a run of it is written in as few calls as the width needs.
+    let mut run: u8[FILL_BLOCK_BYTES] = .{};
+    storage.fill(run[..], convert.truncate(u8, scalar));
+    let mut left := count;
+    while left > 0 limit iterations count / FILL_BLOCK_BYTES + 1 {
+        let step := math.min(left, FILL_BLOCK_BYTES);
+        out.write(run[..step])!;
+        left -= step;
     }
 };
 
@@ -290,6 +307,7 @@ const SHIFT_MAX := 59;
 
 /// The number 0.d1d2d3... times 10 to the `point`, without zeros at its end.
 const Decimal := struct {
+    /// Only the first `count` are written, and every reader stops there.
     digits: u8[DIGITS_MAX] = .{};
     count: u64 = 0;
     point: s64 = 0;
@@ -400,21 +418,30 @@ requires places <= SHIFT_MAX
         value.digits[index] = convert.truncate(u8, carry % 10);
         carry = carry / 10;
     }
-    let mut front: u8[INTEGER_BYTES_MAX] = .{};
     if carry > 0 {
-        let start := digits_fill(carry, false, front[..]);
-        let added := front.count - start;
-        let shifted := *value;
-        value.count = 0;
-        value.point += convert.exact(s64, added);
-        for at in start .. front.count {
-            value.push(front[at] - '0');
-        }
-        for at in 0 .. shifted.count {
-            value.push(shifted.digits[at]);
-        }
+        value.front_insert(carry);
     }
     value.trim();
+};
+
+/// Puts the digits of `carry` before the digits that stand, and counts them in. What no longer fits is cut off, and
+/// `is_cut` says if it was more than zeros.
+const Decimal.front_insert := fn(value: *mut Decimal, carry: u64) {
+    let mut front: u8[INTEGER_BYTES_MAX] = .{};
+    let start := digits_fill(carry, false, front[..]);
+    let added := front.count - start;
+    let kept := math.min(value.count, DIGITS_MAX - added);
+    for at in kept .. value.count {
+        if value.digits[at] > 0 {
+            value.is_cut = true;
+        }
+    }
+    storage.move(value.digits[..], 0 .. kept, added);
+    for at in 0 .. added {
+        value.digits[at] = front[start + at] - '0';
+    }
+    value.count = added + kept;
+    value.point += convert.exact(s64, added);
 };
 
 /// Keeps `kept` digits. `rounds_up` adds one to the last of them.
@@ -568,28 +595,29 @@ const digits_apart := fn(F: type) -> u64 {
     return if F == f64 { 15 } else { 6 };
 };
 
-/// `value` as an integer over a small power of ten, which most floats a program writes down are.
-const shortest_quick := fn(value: $F, parts: Unpacked) -> ?Decimal {
+/// `value` as an integer over a small power of ten, which most floats a program writes down are. It writes `found` and
+/// says so, and leaves it alone otherwise.
+const shortest_quick := fn(value: $F, parts: Unpacked, found: *mut Decimal) -> b8 {
     if F == f16 {
-        return .none;
+        return false;
     } else {
         let magnitude := convert.exact(f64, value) * (if parts.is_negative { -1.0 } else { 1.0 });
         let places_max := digits_apart(F);
         for places in 0 ..= places_max {
             let scaled := magnitude * POWERS[places];
             if scaled >= POWERS[places_max] {
-                return .none;
+                return false;
             }
             let whole := convert.round_nearest(u64, scaled);
             // Both sides of the division are exact in `F`, so it rounds once, as reading the text does.
             let read := convert.round_nearest(F, whole) / convert.round_nearest(F, POWERS[places]);
             if convert.exact(f64, read) == magnitude {
-                let mut found := Decimal.from(whole);
+                *found = Decimal.from(whole);
                 found.point -= if found.count > 0 { convert.exact(s64, places) } else { 0 };
-                return found;
+                return true;
             }
         }
-        return .none;
+        return false;
     }
 };
 
@@ -613,8 +641,8 @@ requires is_float(F) and options.form != .hexadecimal
         digits.round_places(precision);
         places = precision;
     } else {
-        digits = shortest_quick(value, parts).or(.{});
-        if digits.count == 0 and parts.significand != 0 {
+        let is_quick := shortest_quick(value, parts, &mut digits);
+        if not is_quick and parts.significand != 0 {
             digits = shortest(parts);
         }
         places = convert.saturate(u64, math.max(convert.exact(s64, digits.count) - digits.point, 1));
@@ -644,6 +672,22 @@ const is_unbounded := fn(value: $F) -> b8 {
     return (value.to_bits() & field) == field;
 };
 
+/// The digits of `digits` from the `from`th up to the `to`th as characters, a chunk at a time.
+const digits_write := fn(out: *mut io.Writer, digits: *Decimal, from: u64, to: u64) -> Result(void, error.Error) {
+    let mut chunk: u8[DIGIT_CHUNK_BYTES] = .{};
+    let mut at := from;
+    while at < to limit iterations DIGITS_MAX / DIGIT_CHUNK_BYTES + 1 {
+        let step := math.min(to - at, DIGIT_CHUNK_BYTES);
+        for index in 0 .. step {
+            chunk[index] = digits.digits[at + index] + '0';
+        }
+        out.write(chunk[..step])!;
+        at += step;
+    }
+};
+
+const DIGIT_CHUNK_BYTES: u64 = 32;
+
 /// `digits` with `places` of them behind the point.
 const positional_write := fn(
     out: *mut io.Writer,
@@ -662,19 +706,15 @@ const positional_write := fn(
         out.write('-')!;
     }
 
-    let mut written: u8[DIGITS_MAX] = digits.digits;
-    for index in 0 .. digits.count {
-        written[index] += '0';
-    }
     let whole_digits := math.min(before, digits.count);
-    out.write(written[..whole_digits])!;
+    digits_write(out, digits, 0, whole_digits)!;
     zeros_write(out, whole - whole_digits)!;
     if places > 0 {
         out.write('.')!;
         let zeros := math.min(convert.saturate(u64, -digits.point), places);
         zeros_write(out, zeros)!;
         let rest := math.min(digits.count - whole_digits, places - zeros);
-        out.write(written[whole_digits .. whole_digits + rest])!;
+        digits_write(out, digits, whole_digits, whole_digits + rest)!;
         zeros_write(out, places - zeros - rest)!;
     }
     return fill_write(out, options.fill, padding.after);
@@ -725,6 +765,7 @@ const FIVES_POWER: u64 = 27;
 
 /// A whole number, its lowest word first and its highest one not 0.
 const Whole := struct {
+    /// Only the first `count` are written, and every reader stops there.
     words: u64[WORDS_MAX] = .{};
     count: u64 = 0;
 };

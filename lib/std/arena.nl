@@ -9,6 +9,7 @@ const math := scope "std/math";
 const meta := scope "std/meta";
 const page := scope "std/os/page";
 const raw := scope "std/os/raw";
+const storage := scope "std/memory";
 const thread := scope "std/thread";
 
 /// The capacity of the second scratch arena, which each thread reserves when it first needs one.
@@ -40,6 +41,10 @@ pub const Options := struct {
     /// traps in a build that counts allocations. Without it an arena may go from thread to thread, which its number
     /// `handovers` counts, but two threads that change it at once trap there all the same.
     is_one_thread: b8 = false;
+    /// The committed bytes a `reset` leaves backed at most: past them it hands the pages above the live bytes back to the
+    /// system, as `trim` does. Without it a reset keeps what the arena's peak backed, which is right for an arena that
+    /// peaks every frame and wrong for one that peaked once, on a level load.
+    trim_above_bytes: ?u64 = .none;
 };
 
 pub const Arena := struct {
@@ -53,6 +58,8 @@ pub const Arena := struct {
     /// `position` at the last reset. Everything before it is already back.
     reset_position: u64;
     committed_bytes: u64;
+    /// `Options.trim_above_bytes`.
+    trim_above_bytes: ?u64;
     /// Its place in `context.live`.
     listing: allocation.Listing;
     /// The last arena this one took over, and goes back with.
@@ -117,6 +124,7 @@ pub const Arena.create_early := fn(options: Options) -> Result(Arena, OutOfMemor
         position = 0,
         reset_position = 0,
         committed_bytes = 0,
+        trim_above_bytes = options.trim_above_bytes,
         listing = .{},
         pushes = meta.default(allocation.Tracked(allocation.Pushes)),
     };
@@ -364,10 +372,24 @@ pub const Arena.push_slice := fn(
     site: meta.Location = meta.caller(),
 ) -> Result(Slice(*mut T), OutOfMemory) {
     let start := memory.place(T, count, site)!;
-    for index in 0 .. count {
-        *meta.element(start, index) = meta.default(T);
+    let pushed := Slice(*mut T).{ start, count };
+    if default_is_zero(T) {
+        raw.fill(raw.typed(u8, start), 0, count * meta.size_of(T));
+        return pushed;
     }
-    return Slice(*mut T).{ start, count };
+    storage.fill(pushed, meta.default(T));
+    return pushed;
+};
+
+/// Whether `meta.default(T)` is all zero bytes, which a fill writes with one `memset`. Known where `T` is.
+pub const default_is_zero := fn(T: type) -> b8 {
+    let value := meta.default(T);
+    for byte in meta.bytes(&value) {
+        if *byte != 0 {
+            return false;
+        }
+    }
+    return true;
 };
 
 /// `push_slice` without the fill, for a caller that writes every value before it reads one, R-328.
@@ -390,10 +412,37 @@ pub const Arena.copy := fn(
     site: meta.Location = meta.caller(),
 ) -> Result(Slice(*mut T), OutOfMemory) {
     let copied := memory.push_uninitialized(T, values.count, site)!;
-    for index in 0 .. values.count {
-        copied[index] = values[index];
-    }
+    raw.copy(raw.typed(u8, copied.start), raw.typed_read(u8, values.start), values.count * meta.size_of(T));
     return copied;
+};
+
+/// A run of `count` values of `T` that begins with the first `kept_count` values of `run`, a run this arena pushed,
+/// `run.count` being the count it was pushed with. The slots after the kept ones are unwritten, R-328. Where `run`
+/// is the arena's last push it grows where it stands: only the new bytes are taken, nothing is copied, and the result
+/// starts where `run` did. Otherwise it is a push of `count` slots and a copy of the kept ones, and `run` stays
+/// behind until the arena gives it back. So a pointer into `run` is dead after the call, whichever way it went.
+/// Fails with `.out_of_memory` where the arena has no room for the run.
+#pure(.{ trusted = true })
+pub const Arena.grow := fn(
+    memory: *mut Arena,
+    run: Slice(*mut $T),
+    kept_count: u64,
+    count: u64,
+    site: meta.Location = meta.caller(),
+) -> Result(Slice(*mut T), OutOfMemory) {
+    assert kept_count <= run.count and run.count <= count;
+    let grown_bytes := math.multiply_saturate(count - run.count, meta.size_of(T));
+    if let .some(extension) := memory.extension_of(run, grown_bytes) {
+        return memory.extend(run, count, extension, site);
+    }
+    let moved := memory.push_uninitialized(T, count, site)!;
+    raw.copy(raw.typed(u8, moved.start), raw.typed_read(u8, run.start), kept_count * meta.size_of(T));
+    return moved;
+};
+
+/// Whether `run` is the last push of the arena, so that `grow` extends it in place.
+pub const Arena.is_last_push := fn(memory: *Arena, run: Slice(*$T)) -> b8 {
+    return memory.extension_of(run, 0) is .some;
 };
 
 /// Formats into `memory`: `arena.print(memory, f"{count} of {total}")!`, R-209.
@@ -441,11 +490,30 @@ pub const Arena.reset := fn(memory: *mut Arena, site: meta.Location = meta.calle
     let kept_bytes := memory.own_bytes();
     memory.give_back(kept_bytes, math.max(memory.reset_position, kept_bytes), kept_bytes);
     memory.reset_position = memory.position;
+    if let .some(limit_bytes) := memory.trim_above_bytes {
+        if memory.committed_bytes > limit_bytes {
+            memory.uncommit_unused();
+        }
+    }
     if allocation.IS_TRACKED {
         let kept_count: u32 = if kept_bytes > 0 { 1 } else { 0 };
         let place: allocation.Place = .{ runs_count = kept_count, run_pushes_count = kept_count };
         allocation.rewound(&mut memory.pushes, .reset, kept_bytes, &place, site);
     }
+};
+
+/// Hands the pages above the live bytes back to the system, which a release build's `reset` and `scope_end` never do:
+/// they only move the position, so one oversized frame leaves its peak resident for the life of the process. What is
+/// pushed there next is backed again, a page fault at a time. Nothing live moves.
+pub const Arena.trim := fn(memory: *mut Arena, site: meta.Location = meta.caller()) {
+    let is_entered := memory.enter(site);
+    defer memory.leave(is_entered);
+    memory.uncommit_unused();
+};
+
+const Arena.uncommit_unused := fn(memory: *mut Arena) {
+    memory.committed_bytes = raw.uncommit(&memory.reservation, memory.committed_bytes, memory.position);
+    memory.listing.committed(memory.committed_bytes);
 };
 
 /// What no reset gives back: the `Child` that stands first in an arena made by `child` and describes the arena itself.
@@ -566,6 +634,92 @@ const Arena.take := fn(memory: *mut Arena, T: type, count: u64, site: meta.Locat
     return raw.typed(T, bytes);
 };
 
+/// Where the last push of the arena ends, and where the position stands after it grows by `grown_bytes`.
+const Extension := struct {
+    run_end: u64;
+    position: u64;
+};
+
+/// Where `run` ends and the position stands once it grows by `grown_bytes` bytes where it stands. `.none` where it is
+/// not the last push, is none at all, or the arena has no room for the bytes.
+const Arena.extension_of := fn(memory: *Arena, run: Slice(*$T), grown_bytes: u64) -> ?Extension {
+    let size_bytes := run.count * meta.size_of(T);
+    if size_bytes == 0 {
+        return .none;
+    }
+    let base := meta.address(memory.reservation.bytes.start);
+    let address := meta.address(run.start);
+    if address < base or address - base >= memory.reservation.bytes.count {
+        return .none;
+    }
+    let run_end := address - base + size_bytes;
+    let is_close := memory.position == run_end;
+    let is_spread := raw.IS_SANITIZED and memory.position == raw.up_to(run_end, POISON_BYTES) + REDZONE_BYTES;
+    if not is_close and not is_spread {
+        return .none;
+    }
+    if grown_bytes > memory.capacity_bytes - memory.used_bytes {
+        return .none;
+    }
+    let grown_end := run_end + grown_bytes;
+    if is_close {
+        return .some(.{ run_end, position = grown_end });
+    }
+    let position := raw.up_to(grown_end, POISON_BYTES) + REDZONE_BYTES;
+    // Where the redzone no longer fits, the run ends the arena's position as close as in a release build, as `span` does
+    // for a push, so that an arena fills at the same push in every build.
+    if not memory.fits_behind(position, memory.used_bytes + grown_bytes) {
+        return .some(.{ run_end, position = grown_end });
+    }
+    return .some(.{ run_end, position });
+};
+
+/// `grow` where `extension_of` found `extension`: takes the bytes behind `run` as a push does, and counts them as one.
+const Arena.extend := fn(
+    memory: *mut Arena,
+    run: Slice(*mut $T),
+    count: u64,
+    extension: Extension,
+    site: meta.Location = meta.caller(),
+) -> Result(Slice(*mut T), OutOfMemory) {
+    let is_entered := memory.enter(site);
+    defer memory.leave(is_entered);
+    let grown_bytes := (count - run.count) * meta.size_of(T);
+    if allocation.IS_TRACKED {
+        allocation.pusher_check(&memory.pushes, site);
+    }
+    if allocation.IS_FAULTED {
+        if grown_bytes > 0 and allocation.is_refused_in(&memory.pushes, grown_bytes, site) {
+            return .error(memory.refused(grown_bytes, site));
+        }
+    }
+    if extension.position > memory.committed_bytes {
+        let .some(committed_bytes) := raw.commit_poisoned(
+            &memory.reservation,
+            memory.committed_bytes,
+            extension.position,
+        ) else {
+            return .error(memory.refused(grown_bytes, site));
+        };
+        memory.committed_bytes = committed_bytes;
+        memory.listing.committed(committed_bytes);
+    }
+    // A partly poisoned run of eight bytes stands where the run ends, so the unpoisoning begins at its start.
+    let unpoisoned_start := extension.run_end - extension.run_end % POISON_BYTES;
+    let unpoisoned_bytes := extension.run_end + grown_bytes - unpoisoned_start;
+    raw.unpoison(meta.element(memory.reservation.bytes.start, unpoisoned_start), unpoisoned_bytes);
+    let grown_start := raw.typed(u8, meta.element(run.start, run.count));
+    if FILLS_UNWRITTEN and grown_bytes > 0 {
+        raw.fill(grown_start, UNWRITTEN, grown_bytes);
+    }
+    memory.position = extension.position;
+    memory.used_bytes += grown_bytes;
+    if allocation.IS_TRACKED {
+        allocation.pushed(&mut memory.pushes, memory.used_bytes, grown_bytes, meta.address(grown_start), site);
+    }
+    return Slice(*mut T).{ start = run.start, count };
+};
+
 /// Where a push stands in the reservation, and where the next one may. A sanitized build spreads pushes apart with
 /// redzones for as long as what is left of the capacity still fits behind them without any, so `capacity_bytes` is
 /// always reached.
@@ -614,6 +768,8 @@ const Arena.give_back := fn(memory: *mut Arena, used_bytes: u64, from: u64, rewo
 /// which one snapshot after another is taken.
 pub const Snapshot := struct {
     reservation: page.Reservation;
+    /// What `reservation` may grow to, as `Snapshot.remap` makes it: the whole of `create`'s capacity, or less.
+    limit_bytes: u64;
     committed_bytes: u64;
     /// Where the arena's bytes stand, `.none` while nothing is held.
     start: ?*mut u8;
@@ -645,14 +801,49 @@ const Run := struct {
 /// How deep adopted arenas may stand inside one another, as groups of threads do.
 const ADOPTED_DEPTH_MAX: u64 = 64;
 
-/// `capacity_bytes` is what the arenas it is for may hold, together with all they adopted.
+/// `capacity_bytes` is what the arenas it is for may hold, together with all they adopted. All of it is reserved at once.
 pub const Snapshot.create := fn(capacity_bytes: u64) -> Result(Snapshot, OutOfMemory) {
-    // At worst every byte is a push, which takes a run and eight bytes.
-    let runs_bytes := if raw.IS_SANITIZED { capacity_bytes * (meta.size_of(Run) + POISON_BYTES) } else { 0 };
-    let .value(reservation) := page.reserve(capacity_bytes + runs_bytes + raw.PAGE_BYTES) else {
+    return Snapshot.create_growing(capacity_bytes, capacity_bytes);
+};
+
+/// As `create`, but only room for `first_bytes` is reserved, and the reservation is remapped as `take` or `load` need
+/// more, up to `capacity_bytes`: the address space of an image is what its arena held, not what it may hold. A remap
+/// reserves the new space, copies what the snapshot holds, and releases the old, so a `view` is dead after a `take`.
+pub const Snapshot.create_growing := fn(first_bytes: u64, capacity_bytes: u64) -> Result(Snapshot, OutOfMemory) {
+    let limit_bytes := Snapshot.reservation_bytes(capacity_bytes);
+    let .value(reservation) := page.reserve(math.min(Snapshot.reservation_bytes(first_bytes), limit_bytes)) else {
         return .error(.out_of_memory);
     };
-    return Snapshot.{ reservation, committed_bytes = 0, start = .none, count = 0 };
+    return Snapshot.{ reservation, limit_bytes, committed_bytes = 0, start = .none, count = 0 };
+};
+
+/// What a snapshot of arenas holding `capacity_bytes` reserves.
+const Snapshot.reservation_bytes := fn(capacity_bytes: u64) -> u64 {
+    // At worst every byte is a push, which takes a run and eight bytes.
+    let runs_bytes: u64 = if raw.IS_SANITIZED { capacity_bytes * (meta.size_of(Run) + POISON_BYTES) } else { 0 };
+    return capacity_bytes + runs_bytes + raw.PAGE_BYTES;
+};
+
+/// Remaps the reservation to hold `needed_bytes`, at least twice what it held where the limit allows, copying what the
+/// snapshot holds. Fails past the limit or when the system has no memory, and the snapshot is then as it was.
+const Snapshot.remap := fn(snapshot: *mut Snapshot, needed_bytes: u64) -> Result(void, OutOfMemory) {
+    if needed_bytes > snapshot.limit_bytes {
+        return .error(.out_of_memory);
+    }
+    let wanted_bytes := math.min(math.max(needed_bytes, snapshot.reservation.bytes.count * 2), snapshot.limit_bytes);
+    let .value(reservation) := page.reserve(wanted_bytes) else {
+        return .error(.out_of_memory);
+    };
+    let mut grown := reservation;
+    let committed := raw.commit(&grown, 0, snapshot.count);
+    let .some(committed_bytes) := committed else {
+        grown.release();
+        return .error(.out_of_memory);
+    };
+    raw.copy(grown.bytes.start, snapshot.reservation.bytes.start, snapshot.count);
+    snapshot.reservation.release();
+    snapshot.reservation = grown;
+    snapshot.committed_bytes = committed_bytes;
 };
 
 #resource.Release
@@ -710,6 +901,9 @@ limit depth ADOPTED_DEPTH_MAX
 /// Room for `size_bytes` more, and where the next bytes then stand.
 const Snapshot.extend := fn(snapshot: *mut Snapshot, size_bytes: u64) -> Result(u64, OutOfMemory) {
     let end := raw.up_to(snapshot.count + size_bytes, meta.type_info(Section).alignment);
+    if end > snapshot.reservation.bytes.count {
+        snapshot.remap(end)!;
+    }
     let committed := raw.commit(&snapshot.reservation, snapshot.committed_bytes, end);
     snapshot.committed_bytes = committed.or_error(.out_of_memory)!;
     snapshot.count = end;
@@ -731,8 +925,12 @@ pub const Snapshot.load := fn(
     bytes: Slice(*u8),
 ) -> Result(void, union { malformed; out_of_memory; }) {
     snapshot.start = .none;
-    if bytes.count < meta.size_of(Section) or bytes.count > snapshot.reservation.bytes.count {
+    snapshot.count = 0;
+    if bytes.count < meta.size_of(Section) or bytes.count > snapshot.limit_bytes {
         return .error(.malformed);
+    }
+    if bytes.count > snapshot.reservation.bytes.count and snapshot.remap(bytes.count) is .error(_) {
+        return .error(.out_of_memory);
     }
     let committed := raw.commit(&snapshot.reservation, snapshot.committed_bytes, bytes.count);
     snapshot.committed_bytes = committed.or_error(.out_of_memory)!;
@@ -999,10 +1197,10 @@ pub const Snapshot.difference := fn(left: *Snapshot, right: *Snapshot) -> ?u64 {
             }
             let shared_bytes := math.min(left_run.size_bytes, right_run.size_bytes);
             let bytes_start := offset + meta.size_of(Run);
-            for index in bytes_start .. bytes_start + shared_bytes {
-                if left.reservation.bytes[index] != right.reservation.bytes[index] {
-                    return .some(passed_bytes + left_position + index - bytes_start);
-                }
+            let left_bytes := left.reservation.bytes[bytes_start .. bytes_start + shared_bytes];
+            let right_bytes := right.reservation.bytes[bytes_start .. bytes_start + shared_bytes];
+            if let .some(index) := bytes_first_difference(left_bytes, right_bytes) {
+                return .some(passed_bytes + left_position + index);
             }
             if left_run.size_bytes != right_run.size_bytes {
                 return .some(passed_bytes + left_position + shared_bytes);
@@ -1022,6 +1220,28 @@ pub const Snapshot.difference := fn(left: *Snapshot, right: *Snapshot) -> ?u64 {
     }
     // One of them adopted an arena more.
     return if left.count == right.count { .none } else { .some(passed_bytes) };
+};
+
+/// Where two runs of one length first differ, `.none` where they do not: eight bytes per compare, and the bytes of the
+/// first word that differs one by one.
+const bytes_first_difference := fn(left: Slice(*u8), right: Slice(*u8)) -> ?u64 {
+    let mut offset: u64 = 0;
+    while left.count - offset >= 8 limit none {
+        let mut left_word: u64 = 0;
+        let mut right_word: u64 = 0;
+        storage.copy(meta.bytes_mut(&mut left_word)[0 .. 8], left[offset .. offset + 8]);
+        storage.copy(meta.bytes_mut(&mut right_word)[0 .. 8], right[offset .. offset + 8]);
+        if left_word != right_word {
+            break;
+        }
+        offset += 8;
+    }
+    for index in offset .. left.count {
+        if left[index] != right[index] {
+            return .some(index);
+        }
+    }
+    return .none;
 };
 
 const Snapshot.byte := fn(snapshot: *Snapshot, offset: u64) -> *mut u8 {

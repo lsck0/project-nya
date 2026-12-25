@@ -11,6 +11,7 @@ const hole_literals := scope "std/text/hole";
 const io := scope "std/io";
 const math := scope "std/math";
 const meta := scope "std/meta";
+const storage := scope "std/memory";
 
 /// The most bytes UTF-8 spends on one character.
 pub const CHARACTER_BYTES_MAX := 4;
@@ -99,7 +100,20 @@ pub const plain_write := fn(
     has_lines: b8 = false,
 ) -> Result(void, error.Error) {
     out.write(if is_quoted { "\"" } else { "" })!;
+    // What needs no spelling is written as one run, from `run_start` to the character that does.
+    let mut run_start: u64 = 0;
+    let mut at: u64 = 0;
     for character in words {
+        let scalar := character.value();
+        let size := encoded_count(scalar);
+        let is_quote_mark := is_quoted and (character == '"' or character == '\\');
+        if not is_unprintable(scalar) and not is_quote_mark {
+            at += size;
+            continue;
+        }
+        if at > run_start {
+            out.write(words[run_start .. at])!;
+        }
         switch character {
             case '\n' { out.write(if has_lines { "\n" } else { "\\n" })!; }
             case '\t' { out.write(if has_lines { "\t" } else { "\\t" })!; }
@@ -108,14 +122,13 @@ pub const plain_write := fn(
                 out.write("\\")!;
                 out.write(character)!;
             }
-            case _ {
-                if is_unprintable(character.value()) {
-                    message_write(out, f"\\u{{{character.value():x}}}")!;
-                } else {
-                    out.write(character)!;
-                }
-            }
+            case _ { message_write(out, f"\\u{{{scalar:x}}}")!; }
         }
+        at += size;
+        run_start = at;
+    }
+    if at > run_start {
+        out.write(words[run_start .. at])!;
     }
     out.write(if is_quoted { "\"" } else { "" })!;
 };
@@ -193,6 +206,11 @@ pub const Encoded := struct {
     count: u64 = 0;
 };
 
+/// How many bytes UTF-8 spends on the character `scalar`.
+pub const encoded_count := fn(scalar: u32) -> u64 {
+    return if scalar < 0x80 { 1 } else if scalar < 0x800 { 2 } else if scalar < 0x10000 { 3 } else { 4 };
+};
+
 pub const encode := fn(character: char) -> Encoded {
     let scalar := character.value();
     let mut encoded: Encoded = .{};
@@ -201,7 +219,7 @@ pub const encode := fn(character: char) -> Encoded {
         encoded.count = 1;
         return encoded;
     }
-    encoded.count = if scalar < 0x800 { 2 } else if scalar < 0x10000 { 3 } else { 4 };
+    encoded.count = encoded_count(scalar);
     // The lead byte opens with one set bit for each byte of the sequence, and every later byte holds six bits.
     let last := encoded.count - 1;
     let lead_mark: u32 = (u32.(0xF00) >> encoded.count) & 0xFF;
@@ -277,10 +295,29 @@ requires bytes.count > 0
     return .{ count, state = .valid };
 };
 
+const LOW_BITS: u64 = 0x0101010101010101;
+const HIGH_BITS: u64 = 0x8080808080808080;
+
+/// The eight bytes from `at` as one word, `at + 8 <= bytes.count`.
+const word_read := fn(bytes: Slice(*u8), at: u64) -> u64 {
+    let mut word: u64 = 0;
+    storage.copy(meta.bytes_mut(&mut word)[..], bytes[at .. at + 8]);
+    return word;
+};
+
 /// How many leading bytes are valid UTF-8, all of them or the offset of the first bad one.
 const valid_count := fn(bytes: Slice(*u8)) -> u64 {
     let mut at: u64 = 0;
     while at < bytes.count limit iterations bytes.count {
+        // ASCII is most of the text there is: eight bytes at a step while all their high bits are clear, then one.
+        if bytes.count - at >= 8 and (word_read(bytes, at) & HIGH_BITS) == 0 {
+            at += 8;
+            continue;
+        }
+        if bytes[at] < 0x80 {
+            at += 1;
+            continue;
+        }
         let sequence := sequence_read(bytes[at..]);
         if not (sequence.state is .valid) {
             return at;
@@ -366,9 +403,7 @@ pub const c_string := fn(
 ) -> Result(*u8, arena.OutOfMemory) {
     let bytes := value.bytes();
     let copied := memory.push_uninitialized(u8, bytes.count + 1, site)!;
-    for index in 0 .. bytes.count {
-        copied[index] = bytes[index];
-    }
+    storage.copy(copied[0 .. bytes.count], bytes);
     copied[bytes.count] = 0;
     let start: *u8 = copied.start;
     return start;
@@ -405,16 +440,58 @@ const bytes_equal := fn(left: Slice(*u8), right: Slice(*u8), ignore_ascii_case: 
     return true;
 };
 
+/// The offset of the first `byte` at or after `from`, `from <= haystack.count`: eight bytes at a step while a word holds
+/// none of it, then the byte itself.
+const byte_find := fn(haystack: Slice(*u8), byte: u8, from: u64) -> ?u64
+requires from <= haystack.count
+{
+    let pattern := u64.(byte) * LOW_BITS;
+    let mut at := from;
+    while haystack.count - at >= 8 limit iterations haystack.count / 8 + 1 {
+        // A byte of `differences` is zero where the word holds `byte`, and only then does its high bit rise here.
+        let differences := word_read(haystack, at) ^ pattern;
+        if ((differences -% LOW_BITS) & ~differences & HIGH_BITS) != 0 {
+            break;
+        }
+        at += 8;
+    }
+    while at < haystack.count limit iterations haystack.count + 1 {
+        if haystack[at] == byte {
+            return at;
+        }
+        at += 1;
+    }
+    return .none;
+};
+
 /// The offset in `haystack` of the first `needle` at or after `from`. An empty needle is found where the search starts.
-/// It compares at every offset, so its time is the product of both sizes at worst: a needle from outside gets a limit.
+/// It looks for the needle's first byte and compares only there, so a one byte needle is one scan; the time is the
+/// product of both sizes at worst, so a needle from outside gets a limit.
 pub const find_with := fn(haystack: Slice(*u8), needle: Slice(*u8), options: FindOptions) -> ?u64 {
     if options.from > haystack.count or needle.count > haystack.count - options.from {
         return .none;
     }
-    for at in options.from ..= haystack.count - needle.count {
-        if bytes_equal(haystack[at .. at + needle.count], needle, options.ignore_ascii_case) {
-            return at;
+    if needle.count == 0 {
+        return options.from;
+    }
+    let last := haystack.count - needle.count;
+    if options.ignore_ascii_case {
+        for at in options.from ..= last {
+            if bytes_equal(haystack[at .. at + needle.count], needle, true) {
+                return at;
+            }
         }
+        return .none;
+    }
+    // Only offsets up to `last` can hold the needle whole.
+    let starts := haystack[0 .. last + 1];
+    let mut at := options.from;
+    while at <= last limit iterations haystack.count + 1 {
+        let found := byte_find(starts, needle[0], at)?;
+        if bytes_equal(haystack[found .. found + needle.count], needle, false) {
+            return found;
+        }
+        at = found + 1;
     }
     return .none;
 };
@@ -437,9 +514,13 @@ pub const find_last := fn(haystack: Slice(*u8), needle: Slice(*u8)) -> ?u64 {
         return .none;
     }
     let last := haystack.count - needle.count;
+    if needle.count == 0 {
+        return last;
+    }
+    let first := needle[0];
     for back in 0 ..= last {
         let at := last - back;
-        if bytes_equal(haystack[at .. at + needle.count], needle, false) {
+        if haystack[at] == first and bytes_equal(haystack[at .. at + needle.count], needle, false) {
             return at;
         }
     }
@@ -640,11 +721,20 @@ requires separator.count > 0
 };
 
 const cut_last_at := fn(value: String, separator: Separator) -> ?(String, String) {
-    let mut last := separator_find(value, separator, 0)?;
-    while let .some(found) := separator_find(value, separator, last.end) limit none {
-        last = found;
+    switch separator {
+        case .character(character) {
+            let encoded := encode(character);
+            let start := find_last(value.bytes(), encoded.bytes[..encoded.count])?;
+            return (value[..start], value[start + encoded.count..]);
+        }
+        case .text(needle) {
+            let mut last := separator_find(value, separator, 0)?;
+            while let .some(found) := separator_find(value, separator, last.end) limit none {
+                last = found;
+            }
+            return (value[..last.start], value[last.end..]);
+        }
     }
-    return (value[..last.start], value[last.end..]);
 };
 
 /// The walk of `split`.
@@ -760,7 +850,8 @@ pub const Buffer := struct {
 pub const BufferStatistics := struct {
     size_bytes: u64;
     capacity_bytes: u64;
-    /// How often the text moved to larger storage. Each growth leaves the old storage in the arena until it is reset.
+    /// How often the text grew. A growth leaves the old storage in the arena until it is reset, unless the storage was
+    /// the arena's last push, which `Arena.grow` extends where it stands.
     growths: u64;
     /// The call of `create`, `.none` in the builds that do not measure, R-259.
     created_at: ?meta.Location;
@@ -832,10 +923,7 @@ pub const Buffer.reserve := fn(
     }
     let doubled := math.max(math.multiply_saturate(buffer.storage.count, 2), BUFFER_CAPACITY_MIN);
     let capacity := math.max(needed, math.min(doubled, bytes_max));
-    let grown := buffer.allocator.push_uninitialized(u8, capacity, site)!;
-    for index in 0 .. buffer.count {
-        grown[index] = buffer.storage[index];
-    }
+    let grown := buffer.allocator.grow(buffer.storage, buffer.count, capacity, site)!;
     // The first storage is no growth: nothing moved.
     buffer.growths += if buffer.storage.count > 0 { 1 } else { 0 };
     buffer.storage = grown;
@@ -848,9 +936,7 @@ const Buffer.append := fn(
     site: meta.Location,
 ) -> Result(void, arena.OutOfMemory) {
     buffer.reserve(bytes.count, site)!;
-    for index in 0 .. bytes.count {
-        buffer.storage[buffer.count + index] = bytes[index];
-    }
+    storage.copy(buffer.storage[buffer.count .. buffer.count + bytes.count], bytes);
     buffer.count += bytes.count;
 };
 
@@ -874,6 +960,45 @@ pub const Buffer.write := fn(
 /// The text so far, valid until the buffer grows or is reset.
 pub const Buffer.view := fn(buffer: *Buffer) -> String {
     return string_of(buffer.storage[..buffer.count]);
+};
+
+/// Takes back everything from `count` on, a mark read from `view().count` before, so it stands between two characters.
+pub const Buffer.truncate := fn(buffer: *mut Buffer, count: u64)
+requires count <= buffer.count
+{
+    buffer.count = count;
+};
+
+/// Replaces the bytes of `range` by `added`, which may be longer or shorter: the text after `range` moves once. `range`
+/// stands between two characters of the view, or it traps with kind `assert`. Where the text grows, the room is made
+/// first, and a failure leaves the buffer as it was.
+pub const Buffer.splice := fn(
+    buffer: *mut Buffer,
+    range: Range(u64),
+    added: String,
+    site: meta.Location = meta.caller(),
+) -> Result(void, arena.OutOfMemory) {
+    assert range.start <= range.end and range.end <= buffer.count;
+    let held := buffer.view();
+    assert held.is_boundary(range.start) and held.is_boundary(range.end);
+    let removed_count := range.end - range.start;
+    if added.count > removed_count {
+        buffer.reserve(added.count - removed_count, site)!;
+    }
+    storage.move(buffer.storage, range.end .. buffer.count, range.start + added.count);
+    storage.copy(buffer.storage[range.start .. range.start + added.count], added.bytes());
+    buffer.count = buffer.count - removed_count + added.count;
+};
+
+/// Writes `bytes` over the bytes from `at`, as many as `bytes` has: for a text whose head holds what is only known once
+/// the rest is written, a checksum of it. Both ends stand between two characters of the view and `bytes` is valid
+/// UTF-8, or it traps with kind `assert`, so what the buffer holds stays valid.
+pub const Buffer.overwrite := fn(buffer: *mut Buffer, at: u64, bytes: Slice(*u8)) {
+    assert at <= buffer.count and bytes.count <= buffer.count - at;
+    let held := buffer.view();
+    assert held.is_boundary(at) and held.is_boundary(at + bytes.count);
+    assert valid_count(bytes) == bytes.count;
+    storage.copy(buffer.storage[at .. at + bytes.count], bytes);
 };
 
 /// Empties the buffer and keeps its storage and its cap.

@@ -118,11 +118,16 @@ pub const Step := struct {
 /// The path, each name cut to `name_bytes_max`, or none of it where memory is full: the error it is for matters more.
 pub const path_text := fn(path: ?*Step, to: *mut arena.Arena, name_bytes_max: u64 = u64.maximum) -> String {
     let mut out := text.Buffer.create(to);
-    return if path_write(&mut out, path, name_bytes_max) is .error(_) { "" } else { out.view() };
+    return if path_write(&mut out, path, name_bytes_max, arena.scratch(to)) is .error(_) { "" } else { out.view() };
 };
 
-const path_write := fn(out: *mut text.Buffer, path: ?*Step, name_bytes_max: u64) -> Result(void, arena.OutOfMemory) {
-    let mut steps := list.DynamicArray(*Step).create(context.temporary);
+const path_write := fn(
+    out: *mut text.Buffer,
+    path: ?*Step,
+    name_bytes_max: u64,
+    scratch: *mut arena.Arena,
+) -> Result(void, arena.OutOfMemory) {
+    let mut steps := list.DynamicArray(*Step).create(scratch);
     let mut place := path;
     while let .some(step) := place limit iterations CALLS_MAX {
         _ = steps.push(step)!;
@@ -237,6 +242,12 @@ pub const Unlisted := struct {
     temporary: ?arena.Mark;
 };
 
+/// The arena for working data that the result does not keep: the thread's scratch, which is never the arena `memory`
+/// that the result goes into, R-189.
+pub const Input.scratch := fn(input: *Input) -> *mut arena.Arena {
+    return arena.scratch(input.memory);
+};
+
 /// A place to come back to.
 pub const Mark := struct {
     position: u64;
@@ -260,6 +271,25 @@ pub const Input.mark := fn(input: *Input) -> Mark {
         depth = input.depth,
         place = .{ path = input.path, secret = input.secret, is_hidden = input.is_hidden },
     };
+};
+
+/// Where a binary walk stood before an element. A `Mark` holds more, but nothing else of it moves in such a walk, and
+/// the steps of a failed element have ended by the time `mark_from` asks.
+pub const Rewind := struct {
+    position: u64;
+    depth: u32;
+};
+
+pub const Input.rewind_mark := fn(input: *Input) -> Rewind {
+    return .{ position = input.position, depth = input.depth };
+};
+
+/// The mark of the place a `Rewind` was taken at, for an element that failed.
+pub const Input.mark_from := fn(input: *Input, rewind: Rewind) -> Mark {
+    let mut mark := input.mark();
+    mark.position = rewind.position;
+    mark.depth = rewind.depth;
+    return mark;
 };
 
 pub const Input.restore := fn(input: *mut Input, mark: Mark) {
@@ -329,7 +359,7 @@ const Cursor.advance := fn(place: *mut Cursor, bytes: Slice(*u8), end: u64) {
 
 pub const Input.cursor_at := fn(input: *mut Input, offset: u64) -> Cursor {
     if input.cursors.count == 0 {
-        input.cursors = cursors_make(input.bytes).or(.{});
+        input.cursors = cursors_make(input.bytes, input.scratch()).or(.{});
     }
     let end := math.min(offset, input.bytes.count);
     let index := end / CURSOR_STEP;
@@ -339,8 +369,8 @@ pub const Input.cursor_at := fn(input: *mut Input, offset: u64) -> Cursor {
     return place;
 };
 
-const cursors_make := fn(bytes: Slice(*u8)) -> Result(Slice(*Cursor), arena.OutOfMemory) {
-    let room := context.temporary.push_uninitialized(Cursor, bytes.count / CURSOR_STEP + 1)!;
+const cursors_make := fn(bytes: Slice(*u8), scratch: *mut arena.Arena) -> Result(Slice(*Cursor), arena.OutOfMemory) {
+    let room := scratch.push_uninitialized(Cursor, bytes.count / CURSOR_STEP + 1)!;
     let mut place: Cursor = .{};
     for index in 0 .. room.count {
         place.advance(bytes, index * CURSOR_STEP);
@@ -485,7 +515,7 @@ pub const Input.lost_key_room := fn(
         }
         return .value(.none);
     };
-    let mut known := input.lost_keys.or(set.Set((String, String)).create(context.temporary));
+    let mut known := input.lost_keys.or(set.Set((String, String)).create(input.scratch()));
     let is_new := known.insert((words, name))!;
     input.lost_keys = .some(known);
     log.count("serde.read.skipped", if is_new { 1 } else { 0 });
@@ -586,23 +616,24 @@ pub const Input.error := fn(input: *mut Input, stopped: Stopped) -> Error {
 };
 
 /// Names met in one object, each once. A handful are compared, and past them they are hashed, so that no name costs
-/// more the more there are. Both lie in `context.temporary`, since every struct being read has one of these on the
-/// stack, `FRAMES_MAX`.
+/// more the more there are. The room of the handful is the parser's, one for each object that is open at once, since
+/// every struct being read has one of these on the stack, `FRAMES_MAX`; the hash set lies in the scratch arena.
 pub const Names := struct {
     few: Slice(*mut String) = .{};
     count: u64 = 0;
     many: ?*mut set.Set(String) = .none;
 };
 
-const NAMES_FEW: u64 = 8;
+/// The names that `Names.few` compares before it hashes.
+pub const NAMES_FEW: u64 = 8;
 
-/// Whether the name is new.
-pub const Names.add := fn(names: *mut Names, name: String) -> Result(b8, arena.OutOfMemory) {
+/// Whether the name is new. A `Names` without room takes its handful from the scratch arena at the first name.
+pub const Names.add := fn(names: *mut Names, name: String, scratch: *mut arena.Arena) -> Result(b8, arena.OutOfMemory) {
     if let .some(many) := names.many {
         return many.insert(name);
     }
     if names.few.count == 0 {
-        names.few = context.temporary.push_uninitialized(String, NAMES_FEW)!;
+        names.few = scratch.push_uninitialized(String, NAMES_FEW)!;
     }
     for known in names.few[..names.count] {
         if *known == name {
@@ -614,8 +645,8 @@ pub const Names.add := fn(names: *mut Names, name: String) -> Result(b8, arena.O
         names.count += 1;
         return .value(true);
     }
-    let room := context.temporary.push_uninitialized(set.Set(String), 1)!;
-    room[0] = .create(context.temporary);
+    let room := scratch.push_uninitialized(set.Set(String), 1)!;
+    room[0] = .create(scratch);
     names.many = .some(&mut room[0]);
     for known in names.few {
         _ = room[0].insert(*known)!;
@@ -667,6 +698,17 @@ pub const write_finish := fn(
         log.debug("a value was not written", .{ form, type_name = meta.type_info(T).name, failure });
         return .error(failure);
     }
+};
+
+/// Longest spelling of an integer: the sign and the 39 digits of a 128 bit one.
+const INTEGER_BYTES_MAX: u64 = 40;
+
+/// The decimal digits of an integer, written to `out` from a room on the stack, so that no text is made for them.
+pub const integer_write := fn(out: *mut text.Buffer, value: $N) -> Result(void, arena.OutOfMemory) {
+    let mut room: u8[INTEGER_BYTES_MAX] = .{};
+    let mut digits := io.Writer.over(room[..]);
+    _ = text.message_write(&mut digits, f"{value}");
+    return out.write(digits.written());
 };
 
 pub const is_whitespace := fn(byte: u8) -> b8 {
@@ -797,10 +839,27 @@ pub const Escapes := enum {
     interpolated;
 };
 
+/// The bytes from `start` to the quote that ends the string, or the end of the document. No decoded string is longer:
+/// an escape is two bytes or more and stands for one of at most four, and `{{` is two for one.
+const quoted_bound := fn(bytes: Slice(*u8), start: u64, escapes: Escapes) -> u64 {
+    let mut end := start;
+    while end < bytes.count limit none {
+        let byte := bytes[end];
+        let is_hole := byte == '{' and escapes == .interpolated;
+        let is_brace := is_hole and text.starts_with(bytes[end..], "{{".bytes());
+        if byte == '"' or (is_hole and not is_brace) {
+            break;
+        }
+        end += if byte == '\\' or is_brace { 2 } else { 1 };
+    }
+    return math.min(end, bytes.count) - start;
+};
+
 /// The text from after the opening quote to the closing one, which it takes: a view of the document where it holds no
-/// escape, else built in `context.temporary`.
+/// escape, else decoded into one run of the scratch arena that `quoted_bound` sizes.
 pub const Input.quoted_read := fn(input: *mut Input, escapes: Escapes) -> Result(String, Stopped) {
-    let mut out := text.Buffer.create(context.temporary);
+    let mut room: Slice(*mut u8) = .{};
+    let mut written: u64 = 0;
     let mut is_built := false;
     let mut start := input.position;
     loop limit none {
@@ -811,7 +870,8 @@ pub const Input.quoted_read := fn(input: *mut Input, escapes: Escapes) -> Result
             }
             input.position += 1;
         }
-        let run := switch text.from_utf8(input.bytes[start .. input.position]) {
+        let run_bytes := input.bytes[start .. input.position];
+        let run := switch text.from_utf8(run_bytes) {
             case .value(run) { run }
             case .error(.invalid_utf8(at)) {
                 input.position = start + at;
@@ -826,22 +886,34 @@ pub const Input.quoted_read := fn(input: *mut Input, escapes: Escapes) -> Result
             if not is_built {
                 return .value(run);
             }
-            out.write(run)!;
-            return .value(out.view());
+            written += run_place(room, written, run_bytes);
+            return .value(.{ start = room.start, count = written });
         }
         if byte != '\\' and not is_brace {
             return .error(input.stop_syntax("the rest of a string", input.front_words()));
         }
-        out.write(run)!;
-        is_built = true;
+        if not is_built {
+            room = input.scratch().push_uninitialized(u8, quoted_bound(input.bytes, start, escapes))!;
+            is_built = true;
+        }
+        written += run_place(room, written, run_bytes);
         if is_brace {
-            out.write('{')!;
+            room[written] = '{';
+            written += 1;
             input.position += 2;
         } else {
-            out.write(input.escape_read(escapes)!)!;
+            let encoded := text.encode(input.escape_read(escapes)!);
+            copy(room[written .. written + encoded.count], encoded.bytes[..encoded.count]);
+            written += encoded.count;
         }
         start = input.position;
     }
+};
+
+/// Copies a run of the document into the decoded string at `at`, and says how many bytes it was.
+const run_place := fn(room: Slice(*mut u8), at: u64, run: Slice(*u8)) -> u64 {
+    copy(room[at .. at + run.count], run);
+    return run.count;
 };
 
 const Input.escape_read := fn(input: *mut Input, escapes: Escapes) -> Result(char, Stopped) {

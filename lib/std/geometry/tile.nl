@@ -48,6 +48,28 @@ const ROOT_3 := 1.7320508075688772935274463415058723669428;
 /// The six cells around a hexagon, counter-clockwise from the right where y points down.
 const HEX_STEPS: Cell[6] = .{ .{ 1, 0 }, .{ 1, -1 }, .{ 0, -1 }, .{ -1, 0 }, .{ -1, 1 }, .{ 0, 1 } };
 
+/// The corners of a hexagon of side 1 around its centre, counter-clockwise from the right where y points down: the
+/// cosine and sine of the angles, which `Grid.corners` would otherwise ask the maths library for at each call.
+/// A pointy one starts at -30 degrees.
+const HEX_POINTY_CORNERS: f32x2[6] = .{
+    .{ 0.8660254037844386, -0.5 },
+    .{ 0.8660254037844386, 0.5 },
+    .{ 0.0, 1.0 },
+    .{ -0.8660254037844386, 0.5 },
+    .{ -0.8660254037844386, -0.5 },
+    .{ 0.0, -1.0 },
+};
+
+/// A flat one starts at 0 degrees.
+const HEX_FLAT_CORNERS: f32x2[6] = .{
+    .{ 1.0, 0.0 },
+    .{ 0.5, 0.8660254037844386 },
+    .{ -0.5, 0.8660254037844386 },
+    .{ -1.0, 0.0 },
+    .{ -0.5, -0.8660254037844386 },
+    .{ 0.5, -0.8660254037844386 },
+};
+
 /// The four that share an edge with a square, then the four at its corners.
 const SQUARE_STEPS: Cell[8] = .{
     .{ 1, 0 },
@@ -149,10 +171,11 @@ pub const Grid.corners := fn(grid: Grid, cell: Cell) -> list.Fixed(f32x2, 6) {
         }
         case .hex_pointy, .hex_flat {
             corners.count = 6;
-            let start: f32 = if grid.kind == .hex_pointy { -30.0 } else { 0.0 };
+            let offsets: Slice(*f32x2) = if grid.kind == .hex_pointy { HEX_POINTY_CORNERS[..] } else { HEX_FLAT_CORNERS[
+                ..
+            ] };
             for index in u64.(0) .. 6 {
-                let angle := math.radians(start + 60.0 * convert.round_nearest(f32, index));
-                corners[index] = center + f32x2.{ math.cos(angle), math.sin(angle) } * grid.size;
+                corners[index] = center + offsets[index] * grid.size;
             }
         }
         case .triangle {
@@ -196,10 +219,22 @@ pub const Grid.neighbours := fn(grid: Grid, cell: Cell) -> list.Fixed(Cell, 8) {
     return cells;
 };
 
-/// The fewest steps from neighbour to neighbour.
+/// The fewest steps from neighbour to neighbour, in closed form for each kind: the sum of the steps of each of the ways
+/// `moves` makes of the way between two cells, which is also its length.
 pub const Grid.distance := fn(grid: Grid, from: Cell, to: Cell) -> u64 {
-    let moves := grid.moves(from, to);
-    return convert.exact(u64, moves[0].count + moves[1].count + moves[2].count);
+    let across := s64.(to.x) - from.x;
+    let down := s64.(to.y) - from.y;
+    let steps: s64 = switch grid.kind {
+        case .square { math.abs(across) + math.abs(down) }
+        case .square_diagonal { math.max(math.abs(across), math.abs(down)) }
+        case .hex_pointy, .hex_flat { (math.abs(across) + math.abs(down) + math.abs(across + down)) / 2 }
+        case .triangle {
+            let start := bands_of(from);
+            let end := bands_of(to);
+            math.abs(end.x - start.x) + math.abs(end.y - start.y) + math.abs(end.z - start.z)
+        }
+    };
+    return convert.exact(u64, steps);
 };
 
 /// The cells along the straight line between two centres, both ends among them, each a neighbour of the last. There are

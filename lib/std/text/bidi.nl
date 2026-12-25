@@ -10,6 +10,7 @@ const convert := scope "std/convert";
 const iter := scope "std/iter";
 const list := scope "std/list";
 const math := scope "std/math";
+const meta := scope "std/meta";
 const text := scope "std/text";
 const .{ BRACKETS, CLASS_RANGES } := scope "std/text/bidi_table";
 
@@ -193,6 +194,8 @@ const bracket_canonical := fn(character: u32) -> u32 {
 const Line := struct {
     characters: Slice(*u32);
     paragraph: u8 = 0;
+    /// Of the arrays that follow, all but `resolved` hold nothing from `characters.count` on, and each is written below
+    /// that before the rule that reads it runs.
     initial: Class[CHARACTERS_MAX] = .{};
     /// What the rules made of them.
     classes: Class[CHARACTERS_MAX] = .{};
@@ -201,6 +204,7 @@ const Line := struct {
     resolved: u8[CHARACTERS_MAX] = .{};
     /// The other end of an isolate.
     partners: ?u16[CHARACTERS_MAX] = .{};
+    /// The run each character that rule X9 keeps stands in.
     run_of: u16[CHARACTERS_MAX] = .{};
 };
 
@@ -261,6 +265,9 @@ const Line.paragraph_level := fn(line: *Line, range: Range(u64)) -> u8 {
 
 const Line.isolates_match := fn(line: *mut Line) {
     let mut open: list.Fixed(u16, CHARACTERS_MAX) = .{};
+    for index in 0 .. line.characters.count {
+        line.partners[index] = .none;
+    }
     for index in 0 .. line.characters.count {
         let class := line.initial[index];
         if class.is_isolate() {
@@ -387,8 +394,8 @@ const Line.explicit_resolve := fn(line: *mut Line) {
 
 /// Rule X10 and BD13: the runs of one level, joined over the isolates between them.
 const Line.sequences_resolve := fn(line: *mut Line) {
-    let mut starts: u16[CHARACTERS_MAX] = .{};
-    let mut lasts: u16[CHARACTERS_MAX] = .{};
+    let mut starts := meta.unwritten(u16[CHARACTERS_MAX]);
+    let mut lasts := meta.unwritten(u16[CHARACTERS_MAX]);
     let mut run_count: u64 = 0;
     for index in 0 .. line.characters.count {
         if line.initial[index].is_removed() {
@@ -457,7 +464,7 @@ const Line.sequence_resolve := fn(line: *mut Line, sequence: Slice(*u16)) {
     let edge_start := direction_of(math.max(level_before, level));
     let edge_end := direction_of(math.max(level_after, level));
 
-    let mut classes: Class[CHARACTERS_MAX] = .{};
+    let mut classes := meta.unwritten(Class[CHARACTERS_MAX]);
     for at in 0 .. count {
         classes[at] = line.classes[u64.(sequence[at])];
     }
@@ -709,14 +716,16 @@ pub const has_right_to_left := fn(value: String, direction: Direction = .automat
 };
 
 const Text := struct {
+    /// Both arrays hold nothing from `count` on, which `characters_read` leaves so.
     characters: u32[CHARACTERS_MAX] = .{};
     /// Where each begins, and after them where the last one ends.
     offsets: u64[CHARACTERS_MAX + 1] = .{};
     count: u64 = 0;
 };
 
-const characters_of := fn(value: String) -> Text {
-    let mut read: Text = .{};
+/// The characters of `value` that fit a line, into the `read` that `Text` made: it is too big to be returned.
+const characters_read := fn(value: String, read: *mut Text) {
+    read.offsets[0] = 0;
     for character in value {
         if read.count == CHARACTERS_MAX {
             break;
@@ -725,7 +734,6 @@ const characters_of := fn(value: String) -> Text {
         read.offsets[read.count + 1] = read.offsets[read.count] + text.encode(character).count;
         read.count += 1;
     }
-    return read;
 };
 
 /// Whether a line reads from the right, which says at which end it goes on.
@@ -733,13 +741,15 @@ pub const is_paragraph_leftward := fn(value: String, direction: Direction = .aut
     if direction != .automatic or not has_right_to_left(value) {
         return direction == .right_to_left;
     }
-    let read := characters_of(value);
+    let mut read: Text = .{};
+    characters_read(value, &mut read);
     return levels_of(read.characters[..read.count], direction).paragraph == 1;
 };
 
 /// The runs of one line from left to right, so laying them out is a walk that puts each after the one before.
 pub const runs_of := fn(value: String, direction: Direction = .automatic) -> Runs {
-    let read := characters_of(value);
+    let mut read: Text = .{};
+    characters_read(value, &mut read);
     let resolved := levels_of(read.characters[..read.count], direction);
     let mut runs: Runs = .{};
     let mut end: u64 = 0;

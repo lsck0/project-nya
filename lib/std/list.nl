@@ -10,6 +10,7 @@ const convert := scope "std/convert";
 const error := scope "std/error";
 const io := scope "std/io";
 const live := scope "std/live";
+const storage := scope "std/memory";
 const meta := scope "std/meta";
 const indices := scope "std/index";
 const text := scope "std/text";
@@ -86,11 +87,11 @@ pub const DynamicArray.reserve := fn(
         @trace("std.list.grow") {
             let memory := if let .some(held) := list.allocator { held } else { context.allocator };
             let count := list.items.count;
-            let .value(room) := memory.push_uninitialized(T, capacity, site) else {
+            let old_run: Slice(*mut T) = .{ start = list.items.start, count = list.capacity };
+            let .value(room) := memory.grow(old_run, count, capacity, site) else {
                 growth_refuse(&mut list.measured, count, capacity, site);
                 return .error(.out_of_memory);
             };
-            elements_move(room.start, list.items.start, count);
             list.items.start = room.start;
             list.capacity = capacity;
             list.allocator = memory;
@@ -254,6 +255,19 @@ pub const DynamicArray.walk := fn(list: *DynamicArray($T)) -> Walk(*T) {
 
 pub const DynamicArray.walk := fn(list: *mut DynamicArray($T)) -> Walk(*mut T) {
     return .{ items = list.items, changes = &list.changes, changes_expected = list.changes };
+};
+
+/// Grows to hold `added` more values and counts them in, unwritten: the caller writes every one before it reads it. The
+/// result is the new slots; a pointer into the list from before is dead where the list grew. The read of a file or a
+/// pipe straight into the list is the use: `truncate` takes back what the read did not fill.
+pub const DynamicArray.extend_uninitialized := fn(
+    list: *mut DynamicArray($T),
+    added: u64,
+    site: meta.Location = meta.caller(),
+) -> Result(Slice(*mut T), arena.OutOfMemory) {
+    let position := list.items.count;
+    list.extend_by(added, site)!;
+    return .value(list.items[position..]);
 };
 
 /// Grows to hold `added` more values and counts them in, unwritten: every caller writes them before it returns.
@@ -460,11 +474,9 @@ pub const Walk.walk := fn(walk: Walk($P)) -> Walk(P) {
     return walk;
 };
 
-/// Copies `count` elements between two runs that do not overlap.
+/// Copies `count` elements between two runs that do not overlap, with one `memcpy`, `std/memory`.
 const elements_move := fn(target: *mut $T, source: *T, count: u64) {
-    for offset in 0 .. count {
-        *meta.element(target, offset) = *meta.element(source, offset);
-    }
+    storage.copy(Slice(*mut T).{ start = target, count }, Slice(*T).{ start = source, count });
 };
 
 const insert_check := fn(position: u64, count: u64) {
@@ -475,11 +487,7 @@ const insert_check := fn(position: u64, count: u64) {
 
 /// Moves the values from `position` to `count` up by one, leaving the slot at `position` free to write.
 const gap_open := fn(items: Slice(*mut $T), position: u64, count: u64) {
-    let mut slot := count;
-    while slot > position limit none {
-        items[slot] = items[slot - 1];
-        slot -= 1;
-    }
+    storage.move(items, position .. count, position + 1);
 };
 
 /// Moves the values behind `range` down over it.
@@ -487,10 +495,7 @@ const gap_close := fn(items: Slice(*mut $T), range: Range(u64)) {
     if range.start > range.end or range.end > items.count {
         meta.trap(.bounds, f"range {range.start}..{range.end} past count {items.count}");
     }
-    let removed := range.end - range.start;
-    for position in range.end .. items.count {
-        items[position - removed] = items[position];
-    }
+    storage.move(items, range.end .. items.count, range.start);
 };
 
 /// Moves the values `keep` accepts to the front, in order, and returns how many there are.

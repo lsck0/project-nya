@@ -74,6 +74,45 @@ const attached_end := fn(walk: *mut $W) {
     walk.end();
 };
 
+/// How many entries a walk has left, where its type attaches `size_hint`, exactly and without pulling one, and `.none`
+/// for another.
+@trace(false)
+const walk_size_hint := fn(walk: *$W) -> ?u64 {
+    if meta.is_attached(W, "size_hint") {
+        return attached_size_hint(walk);
+    }
+    return .none;
+};
+
+/// Apart, so that no instance exists for a walk without `size_hint`.
+@trace(false)
+const attached_size_hint := fn(walk: *$W) -> ?u64 {
+    return walk.size_hint();
+};
+
+/// Skips up to `count` entries and returns how many it skipped, fewer where the walk ends first. A walk whose type
+/// attaches `advance` does it in one step, and another pulls one entry at a time.
+@trace(false)
+const walk_advance := fn(walk: *mut $W, count: u64) -> u64 {
+    if meta.is_attached(W, "advance") {
+        return attached_advance(walk, count);
+    }
+    let mut skipped: u64 = 0;
+    while skipped < count limit iterations count {
+        if walk.next() is .none {
+            break;
+        }
+        skipped += 1;
+    }
+    return skipped;
+};
+
+/// Apart, so that no instance exists for a walk without `advance`.
+@trace(false)
+const attached_advance := fn(walk: *mut $W, count: u64) -> u64 {
+    return walk.advance(count);
+};
+
 // Adapters.
 
 pub const Map := struct(W: type, U: type, each: fn(item: W.Item) -> U) {
@@ -81,6 +120,11 @@ pub const Map := struct(W: type, U: type, each: fn(item: W.Item) -> U) {
 };
 
 pub const Map.Item := U;
+
+/// The source's count: `each` is not run.
+pub const Map.size_hint := fn(walk: *Map($W, $U, $each)) -> ?u64 {
+    return walk_size_hint(&walk.source);
+};
 
 pub const Map.next := fn(walk: *mut Map($W, $U, $each)) -> ?U {
     return .some(each(walk.source.next()?));
@@ -204,6 +248,16 @@ pub const Enumerate.next := fn(walk: *mut Enumerate($W)) -> ?(u64, W.Item) {
     return .some((index, item));
 };
 
+pub const Enumerate.size_hint := fn(walk: *Enumerate($W)) -> ?u64 {
+    return walk_size_hint(&walk.source);
+};
+
+pub const Enumerate.advance := fn(walk: *mut Enumerate($W), count: u64) -> u64 {
+    let skipped := walk_advance(&mut walk.source, count);
+    walk.position += skipped;
+    return skipped;
+};
+
 pub const Enumerate.end := fn(walk: *mut Enumerate($W)) {
     walk_end(&mut walk.source);
 };
@@ -228,6 +282,12 @@ pub const Zip.next := fn(walk: *mut Zip($A, $B)) -> ?(A.Item, B.Item) {
     let left := walk.first.next()?;
     let right := walk.second.next()?;
     return .some((left, right));
+};
+
+pub const Zip.size_hint := fn(walk: *Zip($A, $B)) -> ?u64 {
+    let first := walk_size_hint(&walk.first)?;
+    let second := walk_size_hint(&walk.second)?;
+    return .some(math.min(first, second));
 };
 
 pub const Zip.end := fn(walk: *mut Zip($A, $B)) {
@@ -262,6 +322,12 @@ pub const Chain.next := fn(walk: *mut Chain($A, $B)) -> ?A.Item {
     return walk.second.next();
 };
 
+pub const Chain.size_hint := fn(walk: *Chain($A, $B)) -> ?u64 {
+    let first := if walk.is_first_done { 0 } else { walk_size_hint(&walk.first)? };
+    let second := walk_size_hint(&walk.second)?;
+    return .some(first + second);
+};
+
 pub const Chain.end := fn(walk: *mut Chain($A, $B)) {
     walk_end(&mut walk.second);
     walk_end(&mut walk.first);
@@ -292,6 +358,17 @@ pub const Take.next := fn(walk: *mut Take($W)) -> ?W.Item {
     return walk.source.next();
 };
 
+pub const Take.size_hint := fn(walk: *Take($W)) -> ?u64 {
+    let source := walk_size_hint(&walk.source)?;
+    return .some(math.min(source, walk.left));
+};
+
+pub const Take.advance := fn(walk: *mut Take($W), count: u64) -> u64 {
+    let skipped := walk_advance(&mut walk.source, math.min(count, walk.left));
+    walk.left -= skipped;
+    return skipped;
+};
+
 pub const Take.end := fn(walk: *mut Take($W)) {
     walk_end(&mut walk.source);
 };
@@ -313,11 +390,19 @@ pub const Skip := struct(W: type) {
 pub const Skip.Item := W.Item;
 
 pub const Skip.next := fn(walk: *mut Skip($W)) -> ?W.Item {
-    while walk.left > 0 limit iterations walk.left {
-        walk.left -= 1;
-        _ = walk.source.next()?;
+    if walk.left > 0 {
+        let wanted := walk.left;
+        walk.left = 0;
+        if walk_advance(&mut walk.source, wanted) < wanted {
+            return .none;
+        }
     }
     return walk.source.next();
+};
+
+pub const Skip.size_hint := fn(walk: *Skip($W)) -> ?u64 {
+    let source := walk_size_hint(&walk.source)?;
+    return .some(if source > walk.left { source - walk.left } else { 0 });
 };
 
 pub const Skip.end := fn(walk: *mut Skip($W)) {
@@ -404,10 +489,8 @@ pub const Step := struct(W: type) {
 pub const Step.Item := W.Item;
 
 pub const Step.next := fn(walk: *mut Step($W)) -> ?W.Item {
-    if walk.is_begun {
-        for _ in 0 .. walk.between {
-            _ = walk.source.next()?;
-        }
+    if walk.is_begun and walk_advance(&mut walk.source, walk.between) < walk.between {
+        return .none;
     }
     walk.is_begun = true;
     return walk.source.next();
@@ -570,12 +653,11 @@ requires size > 0
 
 // Consumers.
 
+/// A walk over a slice or a range has its count without a pull; any other is pulled to its end.
 pub const count := fn(walked: $T) -> u64 {
-    let mut total: u64 = 0;
-    for _ in walked {
-        total += 1;
-    }
-    return total;
+    let mut walk := walked.walk();
+    defer walk_end(&mut walk);
+    return walk_advance(&mut walk, u64.maximum);
 };
 
 /// A type's own value where the entries are pointers, as a slice's are.
@@ -671,9 +753,19 @@ pub const first := fn(walked: $T) -> ?KeptOf(T) {
     return walk.next();
 };
 
+/// A walk that knows how many entries are left skips to the last in one `advance` where its type attaches it.
 pub const last := fn(walked: $T) -> ?KeptOf(T) {
+    let mut walk := walked.walk();
+    defer walk_end(&mut walk);
+    if let .some(left) := walk_size_hint(&walk) {
+        if left == 0 {
+            return .none;
+        }
+        _ = walk_advance(&mut walk, left - 1);
+        return walk.next();
+    }
     let mut found: ?KeptOf(T) = .none;
-    for item in walked {
+    while let .some(item) := walk.next() limit none {
         found = .some(item);
     }
     return found;
@@ -726,14 +818,20 @@ pub const for_each := fn(walked: $T, $each: fn(item: ItemOf(T))) {
     }
 };
 
-/// The entries in `memory`, the values themselves where the walk gives pointers to them.
+/// The entries in `memory`, the values themselves where the walk gives pointers to them. A walk that knows its count,
+/// a slice, a range or an adapter over one, is given room for all of it at once.
 pub const collect := fn(
     walked: $T,
     memory: *mut arena.Arena,
     site: meta.Location = meta.caller(),
 ) -> Result(Slice(*mut ValueOf(ItemOf(T))), arena.OutOfMemory) {
     let mut kept := list.DynamicArray(ValueOf(ItemOf(T))).create(memory, site);
-    for item in walked {
+    let mut walk := walked.walk();
+    defer walk_end(&mut walk);
+    if let .some(expected) := walk_size_hint(&walk) {
+        kept.reserve(expected, site)!;
+    }
+    while let .some(item) := walk.next() limit none {
         kept.push(item, site)!;
     }
     return .value(kept.items);
@@ -749,7 +847,8 @@ requires ValueOf(ItemOf(T)): Hashable + Equatable
 {
     let mut totals := map_module.Map(ValueOf(ItemOf(T)), u64).create(memory, site);
     for item in walked {
-        totals.put(item, totals.get(item).or(0) + 1, site)!;
+        let ensured := totals.ensure(item, 0, site)!;
+        *ensured.value += 1;
     }
     return .value(totals);
 };
@@ -765,13 +864,11 @@ requires ValueOf(K): Hashable + Equatable
 {
     const V := ValueOf(ItemOf(T));
     let mut growing := map_module.Map(ValueOf(K), list.DynamicArray(V)).create(memory, site);
+    let members_none := list.DynamicArray(V).create(memory, site);
     for item in walked {
         let item_key: ValueOf(K) = key(item);
-        let members_none := list.DynamicArray(V).create(memory, site);
-        if not growing.contains(item_key) {
-            growing.put(item_key, members_none, site)!;
-        }
-        growing.get_or_put(item_key, members_none, site).push(item, site)!;
+        let ensured := growing.ensure(item_key, members_none, site)!;
+        ensured.value.push(item, site)!;
     }
     let mut groups := map_module.Map(ValueOf(K), Slice(*V)).create(memory, site);
     groups.reserve(growing.count, site)!;
@@ -799,6 +896,9 @@ const MEMO_MISSES: u64 = 2;
 const MEMO_REFUSED: u64 = 3;
 const MEMO_HITS: u64 = 4;
 
+/// How many answers a memo keeps unless its options say otherwise.
+const MEMO_ENTRIES_DEFAULT: u64 = 1 << 16;
+
 /// What a memoized function did so far.
 pub const MemoStatistics := struct {
     hits: u64 = 0;
@@ -811,8 +911,10 @@ pub const MemoStatistics := struct {
 };
 
 pub const MemoOptions := struct {
-    /// Past it, as with a full arena, an answer is given and not kept.
-    entries_max: u64 = u64.maximum;
+    /// Past it, as with a full arena, an answer is given and not kept. A function over an open set of arguments, a
+    /// position or a string, would otherwise fill the arena and then work out every answer again at the cost of the
+    /// copy that fails.
+    entries_max: u64 = MEMO_ENTRIES_DEFAULT;
 };
 
 /// Belongs to one thread.
@@ -845,12 +947,12 @@ requires meta.require(is_pure(function), PURE_HELP) and A: Hashable + Equatable
 };
 
 pub const Memo.get := fn(memo: *mut Memo($A, $B, $function), item: A, site: meta.Location = meta.caller()) -> B {
-    if let .some(answer) := memo.answers.get(item) {
+    if let .some(answer) := memo.answers.get_pointer(item) {
         memo.numbers.hits += 1;
         if live.IS_MEASURING {
             memo.listed.add(MEMO_HITS);
         }
-        return answer;
+        return *answer;
     }
     memo.numbers.misses += 1;
     memo.listed.add(MEMO_MISSES);
@@ -914,6 +1016,10 @@ pub const ParallelOptions := struct {
     name: String = "parallel";
     /// As many as the processor runs at once without it, and never more than there are items.
     workers: ?u64 = .none;
+    /// The fewest items a worker is started for: there are never more workers than the items hold of it, so that a run
+    /// of cheap items stays on the calling thread, which thread creation would outweigh. 1 starts a worker for every
+    /// item, as the slow items of a few pieces want.
+    grain: u64 = 1;
     /// What the steps find in `context`, `context.for_thread(.{})` without it. It names no `allocator`: each worker has
     /// an arena of its own, which the caller takes over.
     context: ?contexts.Context = .none;
@@ -957,7 +1063,8 @@ const Piece := struct {
 };
 
 const workers_count_of := fn(items_count: u64, options: *ParallelOptions) -> u64 {
-    return math.max(1, math.min(options.workers.or(cpu.logical_count()), items_count));
+    let workers_by_grain := items_count / math.max(1, options.grain);
+    return math.max(1, math.min(options.workers.or(cpu.logical_count()), workers_by_grain));
 };
 
 /// Runs `work` over every piece, the pieces in order and each one a run of the items in order. A single worker is the

@@ -11,6 +11,7 @@ scope casing;
 
 const arena := scope "std/arena";
 const convert := scope "std/convert";
+const math := scope "std/math";
 const meta := scope "std/meta";
 const text := scope "std/text";
 const .{ CASED, CASE_IGNORABLE, FOLD, FOLD_LONG, LOWER, MARKS_NOT_ABOVE, UPPER, UPPER_LONG } :=
@@ -21,6 +22,8 @@ const SIGMA_CAPITAL: u32 = 0x3A3;
 const SIGMA_FINAL: u32 = 0x3C2;
 const I_CAPITAL_DOTTED: u32 = 0x130;
 const I_SMALL_DOTLESS: u32 = 0x131;
+/// Below it no character is in `MARKS_NOT_ABOVE`.
+const MARKS_FIRST: u32 = 0x300;
 
 /// Past every character, where `character_at` puts a byte that is part of none.
 const BYTE_FIRST: u32 = 0x110000;
@@ -85,8 +88,27 @@ pub const to_folded := fn(
 
 /// Whether both have one folded form. It takes no memory.
 pub const equal_ignore_case := fn(left: String, right: String, rules: CaseRules = .standard) -> b8 {
+    if left == right {
+        return true;
+    }
     let mut left_folded := folded(left, rules);
     let mut right_folded := folded(right, rules);
+    // A run of ASCII that differs in case at most folds the same under the standard rules, and is skipped.
+    if rules == .standard {
+        let left_bytes := left.bytes();
+        let right_bytes := right.bytes();
+        let common := math.min(left_bytes.count, right_bytes.count);
+        let mut same: u64 = 0;
+        while same < common limit iterations common {
+            let byte := left_bytes[same];
+            if byte >= 0x80 or text.to_ascii_lower(byte) != text.to_ascii_lower(right_bytes[same]) {
+                break;
+            }
+            same += 1;
+        }
+        left_folded.at = same;
+        right_folded.at = same;
+    }
     loop limit none {
         let .some(character) := left_folded.next() else {
             return right_folded.next() is .none;
@@ -195,7 +217,7 @@ const converted := fn(
             written = after;
         }
         if conversion == .lower {
-            before.step(read.value);
+            before.step(read.value, rules);
         }
         at = after;
     }
@@ -283,13 +305,17 @@ const Before := struct {
     is_after_i: b8 = false;
 };
 
-const Before.step := fn(before: *mut Before, character: u32) {
+/// Only the Turkic rules read `is_after_i`, so it is kept for them alone, and no mark stands below U+0300.
+const Before.step := fn(before: *mut Before, character: u32, rules: CaseRules) {
     if not is_ignorable(character) {
         before.is_in_word = is_cased(character);
     }
+    if rules != .turkic {
+        return;
+    }
     if character == 'I' {
         before.is_after_i = true;
-    } else if not is_in(MARKS_NOT_ABOVE[..], character) {
+    } else if character < MARKS_FIRST or not is_in(MARKS_NOT_ABOVE[..], character) {
         before.is_after_i = false;
     }
 };
@@ -377,6 +403,12 @@ pub const Folded.next := fn(walk: *mut Folded) -> ?u32 {
     if walk.given == walk.mapped.count {
         if walk.at == walk.bytes.count {
             return .none;
+        }
+        let byte := walk.bytes[walk.at];
+        // ASCII folds to its small letter, but for the dotless `ı` of an `I` under the Turkic rules.
+        if byte < 0x80 and not (walk.rules == .turkic and byte == 'I') {
+            walk.at += 1;
+            return u32.(text.to_ascii_lower(byte));
         }
         let read := character_at(walk.bytes, walk.at);
         walk.at += read.count;

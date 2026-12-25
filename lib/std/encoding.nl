@@ -30,9 +30,18 @@ pub const base64_encode := fn(
     bytes: Slice(*u8),
     site: meta.Location = meta.caller(),
 ) -> Result(String, arena.OutOfMemory) {
-    let digits := BASE64_DIGITS.bytes();
     let group_count := math.div_ceil(bytes.count, GROUP_BYTES);
     let encoded := memory.push_uninitialized(u8, group_count * GROUP_DIGITS, site)!;
+    base64_encode_into(encoded, bytes);
+    return string_of(encoded);
+};
+
+/// The padded digits of `bytes` written over `out`, which holds exactly `div_ceil(bytes.count, 3) * 4` of them, for a
+/// caller that has room of its own, such as a buffer's storage. The two runs do not overlap.
+pub const base64_encode_into := fn(out: Slice(*mut u8), bytes: Slice(*u8)) {
+    let digits := BASE64_DIGITS.bytes();
+    let group_count := math.div_ceil(bytes.count, GROUP_BYTES);
+    assert out.count == group_count * GROUP_DIGITS;
     for group in 0 .. group_count {
         let source := bytes[group * GROUP_BYTES .. math.min(bytes.count, (group + 1) * GROUP_BYTES)];
         let mut packed: u32 = 0;
@@ -42,10 +51,9 @@ pub const base64_encode := fn(
         for index in 0 .. u64.(GROUP_DIGITS) {
             // A group of n bytes fills n + 1 digits.
             let digit: u8 = if index <= source.count { digits[(packed >> (18 - 6 * index)) & 0x3F] } else { '=' };
-            encoded[group * GROUP_DIGITS + index] = digit;
+            out[group * GROUP_DIGITS + index] = digit;
         }
     }
-    return string_of(encoded);
 };
 
 const base64_digit_value := fn(digit: u8) -> ?u8 {

@@ -19,7 +19,7 @@ const slice := scope "std/slice";
 /// Whether a `T` is a `U` with the same bits, so that converting it emits nothing.
 @lang(.subtype)
 pub const subtype := fn(T: type, U: type) -> b8 {
-    return subtype_within(T, U, .{});
+    return subtype_within(T, U, .none);
 };
 
 /// Two types on the way to one another: a recursive type meets its own pair again.
@@ -28,22 +28,22 @@ const Pair := struct {
     to: type;
 };
 
-const is_assumed := fn(from: type, to: type, assumed: Slice(*Pair)) -> b8 {
-    for pair in assumed {
-        if pair.from == from and pair.to == to {
-            return true;
-        }
-    }
-    return false;
+/// The pairs on the way, the newest first. Each frame of a check holds its own link on its stack, so a check takes no
+/// memory, and a chain is as long as the check is deep.
+const Chain := struct {
+    pair: Pair;
+    previous: ?*Chain;
 };
 
-const with_pair := fn(assumed: Slice(*Pair), from: type, to: type) -> Slice(*Pair) {
-    let mut pairs: Pair[] = .create(meta.arena());
-    for pair in assumed {
-        pushed(&mut pairs, *pair);
+const is_assumed := fn(from: type, to: type, assumed: ?*Chain) -> b8 {
+    let mut link := assumed;
+    while let .some(held) := link limit none {
+        if held.pair.from == from and held.pair.to == to {
+            return true;
+        }
+        link = held.previous;
     }
-    pushed(&mut pairs, .{ from, to });
-    return pairs.items;
+    return false;
 };
 
 const pushed := fn(items: *mut $T[], item: T) {
@@ -52,14 +52,14 @@ const pushed := fn(items: *mut $T[], item: T) {
     }
 };
 
-const subtype_within := fn(T: type, U: type, assumed: Slice(*Pair)) -> b8 {
+const subtype_within := fn(T: type, U: type, assumed: ?*Chain) -> b8 {
     if T == U or T == noreturn or is_assumed(T, U, assumed) {
         return true;
     }
-    let next := with_pair(assumed, T, U);
+    let next: Chain = .{ pair = .{ from = T, to = U }, previous = assumed };
     if let .some(from) := meta.pointer(T) and let .some(to) := meta.pointer(U) {
         // Writing through `U` could store what the owner of a `T` never holds, so its target stays the same type.
-        return not to.is_mutable and subtype_within(from.target, to.target, next);
+        return not to.is_mutable and subtype_within(from.target, to.target, .some(&next));
     }
     if not is_same_generic(T, U) {
         return false;
@@ -68,9 +68,11 @@ const subtype_within := fn(T: type, U: type, assumed: Slice(*Pair)) -> b8 {
     let wanted := meta.argument_types(U);
     for index in 0 .. given.count {
         let is_free := meta.covariant(meta.generic(T), index);
-        if given[index] != wanted[index] and not (is_free and subtype_within(given[index], wanted[index], next)) {
-            return false;
-        }
+        if given[index] != wanted[index] and
+            not (is_free and subtype_within(given[index], wanted[index], .some(&next)))
+            {
+                return false;
+            }
     }
     return true;
 };
@@ -97,14 +99,15 @@ const are_same_values := fn(left: Slice(*meta.Any), right: Slice(*meta.Any)) -> 
 /// Whether a `T` converts into a `U` where one is expected.
 @lang(.converts)
 pub const converts := fn(T: type, U: type) -> b8 {
-    return converts_within(T, U, .{});
+    return converts_within(T, U, .none);
 };
 
-const converts_within := fn(T: type, U: type, assumed: Slice(*Pair)) -> b8 {
+const converts_within := fn(T: type, U: type, assumed: ?*Chain) -> b8 {
     if subtype(T, U) or is_assumed(T, U, assumed) {
         return true;
     }
-    return switch route(T, U, with_pair(assumed, T, U)) {
+    let next: Chain = .{ pair = .{ from = T, to = U }, previous = assumed };
+    return switch route(T, U, .some(&next)) {
         case .none { false }
         case _ { true }
     };
@@ -125,7 +128,7 @@ const Route := union {
     variants;
 };
 
-const route := fn(T: type, U: type, assumed: Slice(*Pair)) -> Route {
+const route := fn(T: type, U: type, assumed: ?*Chain) -> Route {
     if is_widening(T, U) {
         return .number;
     }
@@ -195,7 +198,7 @@ const variant_find := fn(U: type, name: String) -> ?u64 {
     return .none;
 };
 
-const arguments_convert := fn(T: type, U: type, assumed: Slice(*Pair)) -> b8 {
+const arguments_convert := fn(T: type, U: type, assumed: ?*Chain) -> b8 {
     let given := meta.argument_types(T);
     let wanted := meta.argument_types(U);
     for index in 0 .. given.count {
@@ -208,7 +211,7 @@ const arguments_convert := fn(T: type, U: type, assumed: Slice(*Pair)) -> b8 {
 };
 
 /// Two tuples of one length, or two structs written in place with the same names in the same order, R-213.
-const parts_convert := fn(T: type, U: type, assumed: Slice(*Pair)) -> b8 {
+const parts_convert := fn(T: type, U: type, assumed: ?*Chain) -> b8 {
     let are_tuples := meta.kind(T) is .tuple and meta.kind(U) is .tuple;
     let are_structs := meta.kind(T) is .struct and meta.kind(U) is .struct and
         meta.is_structural(T) and meta.is_structural(U);
@@ -231,7 +234,7 @@ const parts_convert := fn(T: type, U: type, assumed: Slice(*Pair)) -> b8 {
 };
 
 /// The one `@implicit` variant that takes a `T`: the payload that is one, else the only one it converts into, R-120.
-const wrap_route := fn(T: type, U: type, assumed: Slice(*Pair)) -> Route {
+const wrap_route := fn(T: type, U: type, assumed: ?*Chain) -> Route {
     let variants := meta.variants(U);
     let mut found: Route = .none;
     for index in 0 .. variants.count {
@@ -266,7 +269,7 @@ requires converts(T, U)
     } else if subtype(T, U) {
         return *meta.cast(*U, &value);
     } else {
-        const ROUTE := route(T, U, .{});
+        const ROUTE := route(T, U, .none);
         return switch ROUTE {
             case .number { U.(value) }
             case .error_top { error.Error.from_union(value, site) }
@@ -346,10 +349,20 @@ const is_zero := fn(count: Count) -> b8 {
     return if let .finite(value) := count { value == 0 } else { false };
 };
 
+/// By squaring: one multiplication for each bit of `exponent` and one for each bit that is set, where a loop over the
+/// exponent would multiply that many times over a growing width.
 const power := fn(base: meta.Integer, exponent: u64) -> meta.Integer {
     let mut result: meta.Integer = 1;
-    for _ in 0 .. exponent {
-        result = result * base;
+    let mut factor := base;
+    let mut remaining := exponent;
+    while remaining > 0 limit iterations 64 {
+        if (remaining & 1) == 1 {
+            result = result * factor;
+        }
+        remaining = remaining >> 1;
+        if remaining > 0 {
+            factor = factor * factor;
+        }
     }
     return result;
 };
@@ -962,7 +975,7 @@ const HoleOther := struct {};
 /// Pair(B)`, which maps each `A` the type holds by value, from the first field to the last. One behind a pointer or in
 /// a slice needs memory for its copy, which `traverse_derive` takes, and a function over the parameter is refused.
 pub const map_derive := fn($C: fn(T: type) -> type) -> fn(value: C($A), $transform: fn(item: A) -> $B) -> C(B) {
-    refuse_unmapped(C(Hole), C(HoleOther), meta.type_info(C(Hole)).name, .{}, false);
+    refuse_unmapped(C(Hole), C(HoleOther), meta.type_info(C(Hole)).name, .none, false);
     return fn(value, $transform) part_mapped(C(Hole), C(HoleOther), C(B), value, transform);
 };
 
@@ -973,19 +986,19 @@ pub const map_derive := fn($C: fn(T: type) -> type) -> fn(value: C($A), $transfo
 pub const traverse_derive := fn(
     $C: fn(T: type) -> type,
 ) -> fn(items: C($A), $transform: fn(item: *A) -> $F($B), memory: *mut arena.Arena) -> F(C(B)) {
-    refuse_unmapped(C(Hole), C(HoleOther), meta.type_info(C(Hole)).name, .{}, true);
+    refuse_unmapped(C(Hole), C(HoleOther), meta.type_info(C(Hole)).name, .none, true);
     return fn(items, $transform, memory) traversed(C(Hole), C(HoleOther), C(B), &items, transform, memory);
 };
 
 /// Fails the build at the first part that holds the parameter in a way nothing maps.
-const refuse_unmapped := fn(P: type, Q: type, name: String, within: Slice(*Pair), is_copied: b8) {
+const refuse_unmapped := fn(P: type, Q: type, name: String, within: ?*Chain, is_copied: b8) {
     if P == Q or P == Hole {
         return;
     }
     if is_assumed(P, Q, within) {
         meta.fail_at_value(name, f"`{name}` leads back to its own type, which only `fold_derive` walks");
     }
-    let next := with_pair(within, P, Q);
+    let next: Chain = .{ pair = .{ from = P, to = Q }, previous = within };
     if let .some(pointer) := meta.pointer(if meta.generic(P) == Slice { meta.argument_types(P)[0] } else { P }) {
         if not is_copied {
             meta.fail_at_value(name, f"`{name}` holds the items behind a pointer; `traverse_derive` copies them");
@@ -993,7 +1006,7 @@ const refuse_unmapped := fn(P: type, Q: type, name: String, within: Slice(*Pair)
         if pointer.is_mutable {
             meta.fail_at_value(name, f"`{name}` may be written through, and a copy would be another place");
         }
-        refuse_unmapped(pointer.target, meta.element_of(Q), name, next, is_copied);
+        refuse_unmapped(pointer.target, meta.element_of(Q), name, .some(&next), is_copied);
         return;
     }
     if meta.kind(P) is .function {
@@ -1005,7 +1018,7 @@ const refuse_unmapped := fn(P: type, Q: type, name: String, within: Slice(*Pair)
     }
     for (index, part) in parts |> iter.enumerate() {
         let place := if meta.kind(P) is .array { name } else { part.name };
-        refuse_unmapped(part.type, parts_of(Q)[index].type, place, next, is_copied);
+        refuse_unmapped(part.type, parts_of(Q)[index].type, place, .some(&next), is_copied);
     }
 };
 
@@ -1597,6 +1610,8 @@ pub const Comparison.order := fn($comparison: Comparison($A), left: *A, right: *
     return CODE(left, right);
 };
 pub const Comparison.contramap := fn($value: Comparison($A), $transform: fn(item: $B) -> A) -> Comparison(B) {
+    // Each comparison makes the keys of both sides, so a sort by it makes them O(n log n) times: `slice.sort_by_key`
+    // makes each once.
     return .from(
         fn(left: *B, right: *B) -> Order {
             let mapped_left := transform(*left);

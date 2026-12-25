@@ -78,6 +78,18 @@ pub const held_types := fn(Root: type) -> Slice(*type) {
     return found.items;
 };
 
+/// Where `T` stands in `held_types(Root)`, `u64.maximum` where it does not.
+pub const held_index := fn(Root: type, T: type) -> u64 {
+    let mut position: u64 = 0;
+    for Named in held_types(Root) {
+        if *Named == T {
+            return position;
+        }
+        position += 1;
+    }
+    return u64.maximum;
+};
+
 /// The number type under a distinct type or itself, `void` for another.
 pub const number_under := fn(T: type) -> type {
     return switch shape_of(T) {
@@ -346,8 +358,12 @@ limit depth CALLS_MAX
         bytes = strings_bytes(&base);
     } else if SHAPE == .array {
         for index in 0 .. array_count(T) {
-            let element: stored(element_of(T)) = (*value)[index];
-            bytes += strings_bytes(&element);
+            if stored(element_of(T)) == element_of(T) {
+                bytes += strings_bytes(&(*value)[index]);
+            } else {
+                let element: stored(element_of(T)) = (*value)[index];
+                bytes += strings_bytes(&element);
+            }
         }
     } else if SHAPE == .structure or SHAPE == .tuple {
         unroll for field in meta.fields(T) {

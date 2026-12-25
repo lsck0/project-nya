@@ -37,9 +37,8 @@ pub const Set.insert := fn(
     member: K,
     site: meta.Location = meta.caller(),
 ) -> Result(b8, arena.OutOfMemory) {
-    let count_before := members.entries.count;
-    members.entries.put(member, .{}, site)!;
-    return members.entries.count > count_before;
+    let ensured := members.entries.ensure(member, .{}, site)!;
+    return ensured.is_new;
 };
 
 pub const Set.contains := fn(members: *Set($K), member: K) -> b8 {

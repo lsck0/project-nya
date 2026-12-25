@@ -5,8 +5,9 @@ scope fixed;
 const error := scope "std/error";
 const hash := scope "std/hash";
 const io := scope "std/io";
-const iter := scope "std/iter";
 const memory := scope "std/memory";
+const meta := scope "std/meta";
+const raw := scope "std/os/raw";
 const text := scope "std/text";
 
 /// At most `capacity` bytes, without an allocator. Copying one copies its text. It is written by whole characters, so it
@@ -29,9 +30,10 @@ pub const Fixed.view := fn(value: *Fixed($capacity)) -> String {
 /// in `name.set(text.trim(name.view()))`.
 pub const Fixed.set := fn(value: *mut Fixed($capacity), words: String) {
     let kept := text.truncate(words, capacity);
-    // A view of `value` starts no earlier than its bytes do, so from the front each byte is read before it is written.
-    for (index, byte) in kept.bytes() |> iter.enumerate() {
-        value.bytes[index] = *byte;
+    let target := value.bytes[..];
+    // A view of `value` that starts where its bytes do is already in place, and `raw.move` takes two addresses only.
+    if meta.address(kept.start) != meta.address(target.start) {
+        raw.move(target.start, kept.start, kept.count);
     }
     value.count = kept.count;
 };

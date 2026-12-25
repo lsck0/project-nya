@@ -6,7 +6,7 @@ scope nc_parser;
 const .{ convert, iter, list, map, meta, text } := scope "std";
 const exact := scope "std/serde/exact";
 
-const .{ Input, Names, Stopped, is_whitespace, is_word, CALLS_MAX } := scope "std/serde/input";
+const .{ Input, Names, Stopped, is_whitespace, is_word, CALLS_MAX, NAMES_FEW } := scope "std/serde/input";
 const .{ Held } := scope "std/serde/nc_value";
 const .{ name_find, scopes_drop } := scope "std/serde/type";
 const .{ Member } := scope "std/serde/walk";
@@ -71,10 +71,6 @@ pub const Expression := struct {
     /// The name, the text, or the token of a number.
     name: String = "";
     members: Slice(*Member) = .{};
-    /// Of what stands in a literal without a type: its value, once a name asked for it, and what a branch not taken
-    /// knows of it.
-    held: ?Held = .none;
-    outline: ?Held = .none;
 };
 
 /// An operator and its right operand.
@@ -134,6 +130,21 @@ pub const NcParser := struct {
     declarations: list.DynamicArray(Declaration);
     /// The position of each declaration, by its name.
     names: map.Map(String, u32);
+    /// The room for the names of each object open at once, which `Names` compares: taken the first time a depth is
+    /// reached and used again by every object after it, so no object takes room of its own.
+    name_rooms: list.DynamicArray(Slice(*mut String));
+    names_open: u64 = 0;
+};
+
+/// The room for the names of the object being read, which `names_open` counts until it is read.
+const NcParser.name_room := fn(parser: *mut NcParser) -> Result(Slice(*mut String), Stopped) {
+    let level := parser.names_open;
+    if level == parser.name_rooms.items.count {
+        let room := parser.input.scratch().push_uninitialized(String, NAMES_FEW)!;
+        _ = parser.name_rooms.push(room)!;
+    }
+    parser.names_open += 1;
+    return .value(parser.name_rooms.items[level]);
 };
 
 const NcParser.space := fn(parser: *mut NcParser) -> Result(void, Stopped) {
@@ -222,7 +233,7 @@ const NcParser.type_read := fn(parser: *mut NcParser) -> Result(String, Stopped)
         }
         input.position += 1;
     }
-    return .value(scopes_drop(text.from_utf8(input.bytes[start .. input.position]).or(""), context.temporary)!);
+    return .value(scopes_drop(text.from_utf8(input.bytes[start .. input.position]).or(""), input.scratch())!);
 };
 
 /// The counted calls a level of nesting stands for: `value`, `expression`, `operand` and `parenthesized`, or `chosen` and
@@ -313,18 +324,22 @@ const NcParser.expression := fn(parser: *mut NcParser) -> Result(u32, Stopped)
 limit depth CALLS_MAX
 {
     let input := parser.input;
-    let mut sides := list.DynamicArray(Link).create(context.temporary);
+    let mut sides := list.DynamicArray(Link).create(input.scratch());
+    // Most expressions are one operand, so room for that one first: a list's own first room is 16 links, 384 bytes of a
+    // memory that is kept for the whole read.
+    sides.reserve(1)!;
     // The first operand has no operator, and nothing reads the one it says.
     let mut joint: Operator = .both;
     let mut joint_offset := input.position;
     loop limit none {
-        let mut inversions := list.DynamicArray(u64).create(context.temporary);
+        let mut inversions := list.DynamicArray(u64).create(input.scratch());
         while parser.has_word("not") limit none {
             _ = inversions.push(input.position)!;
             _ = input.word_read();
             parser.space()!;
         }
-        let mut terms := list.DynamicArray(Link).create(context.temporary);
+        let mut terms := list.DynamicArray(Link).create(input.scratch());
+        terms.reserve(1)!;
         let mut operator: Operator = .add;
         let mut offset := input.position;
         loop limit none {
@@ -377,7 +392,8 @@ const NcParser.terms_group := fn(parser: *mut NcParser, operands: Slice(*mut Lin
             }
             let mut term := terms[index];
             if end - index > 1 {
-                let mut links := list.DynamicArray(Link).create(context.temporary);
+                let mut links := list.DynamicArray(Link).create(parser.input.scratch());
+                links.reserve(end - index - 1)!;
                 links.append(terms[index + 1 .. end])!;
                 term.value = parser.chain_push(term.value, links.items)!;
             }
@@ -403,7 +419,7 @@ const NcParser.operand := fn(parser: *mut NcParser) -> Result(u32, Stopped)
 limit depth CALLS_MAX
 {
     let input := parser.input;
-    let mut signs := list.DynamicArray(u64).create(context.temporary);
+    let mut signs := list.DynamicArray(u64).create(input.scratch());
     while input.front() == '-' limit none {
         _ = signs.push(input.position)!;
         input.position += 1;
@@ -513,7 +529,7 @@ limit depth CALLS_MAX
 {
     let input := parser.input;
     let start := input.position;
-    let mut members := list.DynamicArray(Member).create(context.temporary);
+    let mut members := list.DynamicArray(Member).create(input.scratch());
     let mut has_comma := false;
     input.position += 1;
     loop limit none {
@@ -543,8 +559,9 @@ limit depth CALLS_MAX
 {
     let input := parser.input;
     let start := input.position;
-    let mut members := list.DynamicArray(Member).create(context.temporary);
-    let mut names: Names = .{};
+    let mut members := list.DynamicArray(Member).create(input.scratch());
+    let mut names: Names = .{ few = parser.name_room()! };
+    defer parser.names_open -= 1;
     let mut has_names := false;
     input.position += 2;
     loop limit none {
@@ -565,7 +582,7 @@ limit depth CALLS_MAX
         let mut name := "";
         if is_named {
             name = parser.name("a field's name")!;
-            if not names.add(name)! {
+            if not names.add(name, input.scratch())! {
                 input.position = offset;
                 return .error(input.stop_syntax("each field once", f"{name} again"));
             }
@@ -589,7 +606,7 @@ limit depth CALLS_MAX
 {
     let input := parser.input;
     let start := input.position;
-    let mut members := list.DynamicArray(Member).create(context.temporary);
+    let mut members := list.DynamicArray(Member).create(input.scratch());
     input.position += 2;
     loop limit none {
         let name := input.quoted_read(.interpolated)!;

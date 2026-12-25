@@ -13,19 +13,24 @@ const .{ secret } := scope "std/text";
 
 pub const REDACTED := "<redacted>";
 
+/// The limit of no string cut, `u64.maximum`.
+const STRING_BYTES_UNLIMITED: u64 = 18446744073709551615;
+
 /// How much of a value is written. What is left out leaves a mark, `...` or how many elements more there are.
 pub const Limits := struct {
     /// Of each array and slice.
     elements: u64 = 16;
     /// Of values inside values.
     depth: u64 = 8;
+    /// Of each string; a longer one is cut at a whole character, and says how many bytes it leaves out. Unlimited unless set.
+    string_bytes: u64 = STRING_BYTES_UNLIMITED;
 };
 
 pub const debug_write := fn(out: *mut io.Writer, item: *$T, limits: Limits = .{}) -> Result(void, error.Error) {
     if meta.tag_find(T, secret) is .some(_) {
         return out.write(REDACTED);
     } else if T == String {
-        return quoted_write(out, *item);
+        return quoted_write(out, *item, limits.string_bytes);
     } else if T == char {
         out.write('\'')!;
         escaped_write(out, *item, '\'')!;
@@ -68,12 +73,35 @@ pub const type_name_write := fn(out: *mut io.Writer, T: type) -> Result(void, er
     out.write(name[word..])!;
 };
 
-const quoted_write := fn(out: *mut io.Writer, content: String) -> Result(void, error.Error) {
+const quoted_write := fn(out: *mut io.Writer, content: String, bytes_max: u64) -> Result(void, error.Error) {
+    let shown := text.truncate(content, bytes_max);
     out.write('"')!;
-    for character in content {
+    // What needs no spelling is written as one run, from `run_start` to the character that does.
+    let mut run_start: u64 = 0;
+    let mut at: u64 = 0;
+    for character in shown {
+        let scalar := character.value();
+        let size := text.encoded_count(scalar);
+        if not text.is_unprintable(scalar) and character != '"' and character != '\\' {
+            at += size;
+            continue;
+        }
+        if at > run_start {
+            out.write(shown[run_start .. at])!;
+        }
         escaped_write(out, character, '"')!;
+        at += size;
+        run_start = at;
+    }
+    if at > run_start {
+        out.write(shown[run_start .. at])!;
     }
     out.write('"')!;
+    if shown.count < content.count {
+        out.write("... ")!;
+        (content.count - shown.count).format(out, .{})!;
+        out.write(" more bytes")!;
+    }
 };
 
 /// `character` as a literal between two of `quote` spells it, R-106.
@@ -255,5 +283,5 @@ const locals_write := fn(out: *mut io.Writer, values: *$T, limits: Limits) -> Re
 const Limits.inner := fn(limits: Limits) -> Limits
 requires limits.depth > 0
 {
-    return .{ elements = limits.elements, depth = limits.depth - 1 };
+    return .{ elements = limits.elements, depth = limits.depth - 1, string_bytes = limits.string_bytes };
 };

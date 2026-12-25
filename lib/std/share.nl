@@ -37,7 +37,12 @@ requires places_max > 0
 {
     let mut drawn: u64[2] = .{};
     secrets.entropy_fill(meta.bytes_mut(&mut drawn))!;
-    return .value(.{ key = (drawn[0], drawn[1]), entries = memory.push_slice(Entry, places_max * 2, site)! });
+    // A power of two, so that a place is a mask of the holder and no probe divides.
+    let mut slots_count: u64 = 1;
+    while slots_count < places_max * 2 limit iterations 64 {
+        slots_count <<= 1;
+    }
+    return .value(.{ key = (drawn[0], drawn[1]), entries = memory.push_slice(Entry, slots_count, site)! });
 };
 
 /// The number a holder is counted under, never 0.
@@ -47,10 +52,11 @@ pub const Shares.holder_of := fn(shares: *Shares, name: Slice(*u8)) -> u64 {
 
 /// Where the holder stands, or the free place it would take.
 const Shares.place_of := fn(shares: *Shares, holder: u64) -> u64 {
-    let mut place := holder % shares.entries.count;
+    let mask := shares.entries.count - 1;
+    let mut place := holder & mask;
     while shares.entries[place].holder != 0 and shares.entries[place].holder != holder
         limit iterations shares.entries.count {
-            place = (place + 1) % shares.entries.count;
+            place = (place + 1) & mask;
         }
     return place;
 };
@@ -72,6 +78,7 @@ pub const Shares.remove := fn(shares: *mut Shares, holder: u64, amount: u64 = 1)
         return;
     }
     let count := shares.entries.count;
+    let mask := count - 1;
     let mut hole := shares.place_of(holder);
     if shares.entries[hole].count > amount {
         shares.entries[hole].count -= amount;
@@ -79,17 +86,17 @@ pub const Shares.remove := fn(shares: *mut Shares, holder: u64, amount: u64 = 1)
     }
     shares.entries[hole] = .{};
     // Those behind it move up, so that a search still finds them without a gap.
-    let mut next := (hole + 1) % count;
+    let mut next := (hole + 1) & mask;
     while shares.entries[next].holder != 0 limit iterations count {
-        let home := shares.entries[next].holder % count;
-        let distance_now := (next + count - home) % count;
-        let distance_hole := (next + count - hole) % count;
+        let home := shares.entries[next].holder & mask;
+        let distance_now := (next -% home) & mask;
+        let distance_hole := (next -% hole) & mask;
         if distance_now >= distance_hole {
             shares.entries[hole] = shares.entries[next];
             shares.entries[next] = .{};
             hole = next;
         }
-        next = (next + 1) % count;
+        next = (next + 1) & mask;
     }
 };
 

@@ -418,7 +418,7 @@ limit depth CALLS_MAX
     let mut container := reader.record_open(type_words(T))!;
     while let .some(member) := reader.member_next(&mut container)! limit none {
         let .some(index) := name_find(NAMES, member.name, hint) else {
-            unknown_read(T, reader, member, unknown.add(member.name)!)!;
+            unknown_read(T, reader, member, unknown.add(member.name, input.scratch())!)!;
             continue;
         };
         if filled[index] {
@@ -725,27 +725,45 @@ pub const attached_text := fn(value: *$T, input: *mut Input) -> Result(String, S
     return .value(out.written());
 };
 
+/// What a sorted entry holds of its value: where it stands in the map, and nothing for a set's.
+pub const entry_value := fn(V: type) -> type {
+    return if V == void { void } else { *V };
+};
+
 /// The entries of a map or a set by the text of their keys, that of JSON or that of `.ns`, which the binary form sorts
-/// by too, so that one value has one document.
+/// by too, so that one value has one document. Each entry is the text, where its key stands in the map and where its
+/// value does, so none is copied, and both hold until the map is next inserted into.
 pub const entries_sorted := fn(
     entries: *$M,
     K: type,
     V: type,
     input: *mut Input,
     $is_json: b8,
-) -> Result(Slice(*(String, K, V)), Stopped) {
-    let mut sorted := list.DynamicArray((String, K, V)).create(context.temporary);
+) -> Result(Slice(*(String, *K, entry_value(V))), Stopped) {
+    let mut sorted := list.DynamicArray((String, *K, entry_value(V))).create(context.temporary);
     if V == void {
+        sorted.reserve(entries.count())!;
         for member in *entries {
-            _ = sorted.push((entry_words(member, input, is_json)!, *member, .{}))!;
+            _ = sorted.push((entry_words(member, input, is_json)!, member, .{}))!;
         }
     } else {
+        sorted.reserve(entries.count)!;
         for (key, value) in *entries {
-            _ = sorted.push((entry_words(key, input, is_json)!, *key, *value))!;
+            _ = sorted.push((entry_words(key, input, is_json)!, key, value))!;
         }
     }
     slice.sort_unstable_by(sorted.items, fn(left, right) left.0.compare(&right.0) is .less);
     return .value(sorted.items);
+};
+
+/// Gives `context.temporary` back to `before` once a map or a set is written, if nothing was pushed there since
+/// `sorted_end`, a mark taken after its entries were sorted: a writer that keeps its text in that arena has pushed some,
+/// and a release would cut it.
+const temporary_release := fn(before: arena.Mark, sorted_end: arena.Mark) {
+    let now := context.temporary.scope_begin();
+    if now.used_bytes == sorted_end.used_bytes and now.position == sorted_end.position {
+        context.temporary.scope_end(before);
+    }
 };
 
 const entry_words := fn(key: *$K, input: *mut Input, $is_json: b8) -> Result(String, Stopped) {
@@ -812,7 +830,12 @@ limit depth CALLS_MAX
     } else if SHAPE == .string {
         writer.string_write(*value)!;
     } else if SHAPE == .text {
-        writer.string_write(attached_text(value, input)!)!;
+        // The text is dead once it is written, which a release gives back unless the writer pushed beside it.
+        let before := context.temporary.scope_begin();
+        let words := attached_text(value, input)!;
+        let made := context.temporary.scope_begin();
+        writer.string_write(words)!;
+        temporary_release(before, made);
     } else if SHAPE == .raw {
         raw_check(value.text, input)!;
         writer.raw_write(value.text)!;
@@ -865,8 +888,13 @@ limit depth CALLS_MAX
         for index in 0 .. array_count(T) {
             let step: Step = .{ above, index = .some(index) };
             writer.element_begin(&mut container)!;
-            let held: E = (*value)[index];
-            child_write(writer, &held, .some(&step), secrecy_of(E))!;
+            if E == element_of(T) {
+                // Written where it stands. Only a `b1` is widened, which no pointer reaches.
+                child_write(writer, &(*value)[index], .some(&step), secrecy_of(E))!;
+            } else {
+                let held: E = (*value)[index];
+                child_write(writer, &held, .some(&step), secrecy_of(E))!;
+            }
         }
         writer.list_close(&mut container)!;
     } else if SHAPE == .list {
@@ -881,32 +909,44 @@ limit depth CALLS_MAX
     } else if SHAPE == .set {
         const E := element_of(T);
         let mut container := writer.list_open(list_style(E))!;
-        for (index, entry) in entries_sorted(value, E, void, input, false)! |> iter.enumerate() {
+        let before := context.temporary.scope_begin();
+        let sorted := entries_sorted(value, E, void, input, false)!;
+        let sorted_end := context.temporary.scope_begin();
+        for (index, entry) in sorted |> iter.enumerate() {
             let step: Step = .{ above, index = .some(index) };
             writer.element_begin(&mut container)!;
-            child_write(writer, &entry.1, .some(&step), secrecy_of(E))!;
+            child_write(writer, entry.1, .some(&step), secrecy_of(E))!;
         }
         writer.list_close(&mut container)!;
+        temporary_release(before, sorted_end);
     } else if SHAPE == .map {
         const K := meta.argument_types(T)[0];
         const V := meta.argument_types(T)[1];
         if W.MAPS_ARE_OBJECTS {
             let mut container := writer.record_open()!;
-            for entry in entries_sorted(value, K, V, input, true)! {
+            let before := context.temporary.scope_begin();
+            let sorted := entries_sorted(value, K, V, input, true)!;
+            let sorted_end := context.temporary.scope_begin();
+            for entry in sorted {
                 let step: Step = .{ above, name = entry.0 };
                 writer.member_begin(&mut container, entry.0)!;
-                child_write(writer, &entry.2, .some(&step), secrecy_of(V))!;
+                child_write(writer, entry.2, .some(&step), secrecy_of(V))!;
             }
             writer.record_close(&mut container)!;
+            temporary_release(before, sorted_end);
         } else {
             let mut container := writer.list_open(.inline)!;
-            for (index, entry) in entries_sorted(value, K, V, input, false)! |> iter.enumerate() {
+            let before := context.temporary.scope_begin();
+            let sorted := entries_sorted(value, K, V, input, false)!;
+            let sorted_end := context.temporary.scope_begin();
+            for (index, entry) in sorted |> iter.enumerate() {
                 let step: Step = .{ above, index = .some(index) };
                 writer.element_begin(&mut container)!;
-                let pair := (entry.1, entry.2);
+                let pair := (*entry.1, *entry.2);
                 child_write(writer, &pair, .some(&step), secrecy_of((K, V)))!;
             }
             writer.list_close(&mut container)!;
+            temporary_release(before, sorted_end);
         }
     } else {
         let name := variant_name(value);
@@ -957,8 +997,21 @@ limit depth CALLS_MAX
         }
         return .value(false);
     } else if SHAPE == .map {
-        let entries := entries_sorted(value, meta.argument_types(F)[0], meta.argument_types(F)[1], input, true)!;
-        return .value(entries.count > 0 and entries[0].0 == "some");
+        // Whether the smallest key is `some`, as the sorted entries would say: found in one pass without sorting, and the
+        // key texts it makes are given back, since only the answer is kept.
+        let before := context.temporary.scope_begin();
+        let mut has_smallest: b8 = false;
+        let mut smallest: String = "";
+        for (key, _) in *value {
+            let words := key_text(key, input)!;
+            if not has_smallest or words.compare(&smallest) is .less {
+                smallest = words;
+                has_smallest = true;
+            }
+        }
+        let is_some := has_smallest and smallest == "some";
+        context.temporary.scope_end(before);
+        return .value(is_some);
     } else if SHAPE == .raw {
         return .value(raw_begins_option(value.text));
     } else {
@@ -1106,27 +1159,19 @@ pub const float_spelled := fn(value: $F) -> String {
     let positional := f"{value}";
     let is_negative := positional.bytes()[0] == '-';
     let magnitude := if is_negative { positional[1..] } else { positional };
-    let mut digits := text.Buffer.create(context.temporary);
-    // The zeros seen and not yet known to have a digit behind them.
-    let mut zeros: u64 = 0;
+    let bytes := magnitude.bytes();
+    // The first and the last digit that is not 0, and where the point stands.
     let mut point := magnitude.count;
     let mut first: ?u64 = .none;
-    for index in 0 .. magnitude.count {
-        let byte := magnitude.bytes()[index];
-        if byte == '.' {
+    let mut last: u64 = 0;
+    for index in 0 .. bytes.count {
+        if bytes[index] == '.' {
             point = index;
-        } else if byte == '0' {
-            zeros += 1;
-        } else {
+        } else if bytes[index] != '0' {
             if first is .none {
                 first = .some(index);
-                zeros = 0;
             }
-            for _ in 0 .. zeros {
-                _ = digits.write('0');
-            }
-            zeros = 0;
-            _ = digits.write(magnitude[index ..= index]);
+            last = index;
         }
     }
     let .some(start) := first else {
@@ -1140,11 +1185,21 @@ pub const float_spelled := fn(value: $F) -> String {
     if -5 <= exponent and exponent < 16 {
         return positional;
     }
+    // The digits from the first to the last, the point left out: the run before it and the run after it.
+    let mut digits := text.Buffer.create(context.temporary);
+    if start < point {
+        _ = digits.write(magnitude[start .. math.min(point, last + 1)]);
+    }
+    if last > point {
+        _ = digits.write(magnitude[math.max(point + 1, start) .. last + 1]);
+    }
     let shown := digits.view();
     let rest := if shown.count > 1 { shown[1..] } else { "0" };
     let sign := if is_negative { "-" } else { "" };
     return f"{sign}{shown[..1]}.{rest}e{exponent}";
 };
+
+const HEXADECIMAL := "0123456789abcdef";
 
 pub const quoted_write := fn(
     out: *mut text.Buffer,
@@ -1175,12 +1230,21 @@ pub const quoted_write := fn(
                 out.write("\\t")!;
             }
             case _ {
+                let high := u64.(byte >> 4);
+                let low := u64.(byte & 15);
                 if escapes == .json {
-                    out.write(f"\\u{byte:0>4x}")!;
+                    out.write("\\u00")!;
+                    out.write(HEXADECIMAL[high ..= high])!;
+                    out.write(HEXADECIMAL[low ..= low])!;
                 } else if byte == 0 {
                     out.write("\\0")!;
                 } else {
-                    out.write(f"\\u{{{byte:x}}")!;
+                    out.write("\\u{")!;
+                    if high > 0 {
+                        out.write(HEXADECIMAL[high ..= high])!;
+                    }
+                    out.write(HEXADECIMAL[low ..= low])!;
+                    out.write("}")!;
                 }
             }
         }

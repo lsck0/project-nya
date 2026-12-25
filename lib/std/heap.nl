@@ -1,6 +1,7 @@
 //! A freeing allocator, R-318, for values whose lifetimes nest in no order; everything else belongs in an arena. Free
 //! blocks merge with their neighbours and stand in lists by size, eight to each doubling, so `allocate` and `free` take
-//! the same time however many blocks there are.
+//! the same time however many blocks there are, but for one case: a request that no larger list can serve walks the free
+//! blocks of its own list. `trim` gives the memory behind the last block back to the system.
 scope heap;
 
 const allocation := scope "std/allocation";
@@ -12,6 +13,7 @@ const math := scope "std/math";
 const meta := scope "std/meta";
 const page := scope "std/os/page";
 const raw := scope "std/os/raw";
+const storage := scope "std/memory";
 
 /// Every block is a multiple of this and stands on one.
 const GRANULE_BYTES: u64 = 16;
@@ -245,10 +247,13 @@ const Heap.take := fn(
     let bytes := meta.element(heap.reservation.bytes.start, offset + HEADER_BYTES);
     raw.unpoison(bytes, size_bytes);
     let start := raw.typed(T, bytes);
-    for index in 0 .. count {
-        *meta.element(start, index) = meta.default(T);
+    let taken := Slice(*mut T).{ start, count };
+    if arena.default_is_zero(T) {
+        raw.fill(bytes, 0, size_bytes);
+        return taken;
     }
-    return Slice(*mut T).{ start, count };
+    storage.fill(taken, meta.default(T));
+    return taken;
 };
 
 /// Frees a slice `allocate` returned, whole. A second free, a longer slice and an address no live block begins at trap
@@ -297,6 +302,13 @@ pub const Heap.free := fn(heap: *mut Heap, values: Slice(*mut $T), site: meta.Lo
     } else {
         heap.block_release(offset);
     }
+};
+
+/// Hands the pages behind the last block back to the system, which a heap never does as it frees: the blocks it gave
+/// back to its end stay backed. A free of an address in what was handed back traps as one this heap never allocated.
+pub const Heap.trim := fn(heap: *mut Heap) {
+    heap.committed_bytes = raw.uncommit(&heap.reservation, heap.committed_bytes, heap.end);
+    heap.listing.committed(heap.committed_bytes);
 };
 
 /// Whether the header is one of a block that stands at `offset`, and not a value in the bytes of another: the blocks on

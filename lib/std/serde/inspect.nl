@@ -2,7 +2,7 @@
 //! its type, and `differences` for the paths at which two values differ. A `#secret` value shows in none of them.
 scope inspect;
 
-const .{ arena, iter, list, math, meta, text } := scope "std";
+const .{ arena, iter, list, math, meta, slice, text } := scope "std";
 const .{ copy } := scope "std/memory";
 
 const .{
@@ -53,8 +53,10 @@ const .{
 const .{
     document_read,
     entries_sorted,
+    entry_value,
     has_json_keys,
     is_json_key,
+    is_nan,
     list_items,
     value_spelled,
 } := scope "std/serde/walk";
@@ -129,10 +131,10 @@ const dump_write := fn(out: *mut text.Buffer, reader: *mut BinaryReader) -> Resu
     let input := &mut reader.input;
     let count := input.bytes.count;
     let bytes_max := math.add_saturate(math.multiply_saturate(count, DUMP_BYTES_MAX), DUMP_BYTES_FREE);
-    let mut writer := NsWriter.create(context.temporary);
+    let mut writer := NsWriter.create(input.scratch());
     writer.layouts_max = math.add_saturate(math.multiply_saturate(count, DUMP_LAYOUTS_MAX), DUMP_LAYOUTS_FREE);
-    writer.body = text.Buffer.create_capped(context.temporary, bytes_max);
-    let mut content := text.Buffer.create_capped(context.temporary, bytes_max);
+    writer.body = text.Buffer.create_capped(input.scratch(), bytes_max);
+    let mut content := text.Buffer.create_capped(input.scratch(), bytes_max);
     if let .error(stopped) := content_dump(&mut content, &mut writer, reader) {
         if writer.is_full or writer.body.refused_bytes() is .some(_) or content.refused_bytes() is .some(_) {
             let expected := f"at most {DUMP_BYTES_MAX} bytes and {DUMP_LAYOUTS_MAX} parts of a text for each byte";
@@ -484,9 +486,33 @@ limit depth CALLS_MAX
 
 /// Two NaNs are spelled alike, and so are equal here, and `-0.0` and `0.0` are not.
 const spellings_compare := fn(walk: *mut DifferenceWalk, left: *$T, right: *T) -> Result(void, Stopped) {
-    if value_spelled(left, &mut walk.input)! != value_spelled(right, &mut walk.input)! {
+    if not leaves_are_equal(walk, left, right)! {
         values_note(walk, left, right)!;
     }
+};
+
+/// Whether two leaves are one value. A number, a boolean, a character and a string are compared as they are, a float
+/// by its bits but for the NaNs, which are all one; they are spelled only where they differ, for the note, and any
+/// other leaf is spelled to be compared.
+const leaves_are_equal := fn(walk: *mut DifferenceWalk, left: *$T, right: *T) -> Result(b8, Stopped) {
+    const SHAPE := shape_of(T);
+    if SHAPE == .boolean or SHAPE == .integer or SHAPE == .character or SHAPE == .string {
+        return .value(*left == *right);
+    } else if SHAPE == .float {
+        return .value((is_nan(*left) and is_nan(*right)) or slice.equal(meta.bytes(left), meta.bytes(right)));
+    }
+    return spellings_are_equal(walk, left, right);
+};
+
+/// The spellings are of no use once compared, so they are returned before the note that may follow is written.
+const spellings_are_equal := fn(walk: *mut DifferenceWalk, left: *$T, right: *T) -> Result(b8, Stopped) {
+    let mark := context.temporary.scope_begin();
+    let spelled_left := value_spelled(left, &mut walk.input)!;
+    let spelled_right := value_spelled(right, &mut walk.input)!;
+    let is_equal := spelled_left == spelled_right;
+    // Not on a failure, whose text stands in the error.
+    context.temporary.scope_end(mark);
+    return .value(is_equal);
 };
 
 const values_compare := fn(walk: *mut DifferenceWalk, left: *$T, right: *T) -> Result(void, Stopped)
@@ -515,9 +541,13 @@ limit depth CALLS_MAX
         const E := stored(element_of(T));
         for index in 0 .. array_count(T) {
             let step: Step = .{ above, index = .some(index) };
-            let before: E = (*left)[index];
-            let after: E = (*right)[index];
-            step_compare(walk, .some(&step), &before, &after, secrecy_of(E))!;
+            if element_of(T) == E {
+                step_compare(walk, .some(&step), &(*left)[index], &(*right)[index], secrecy_of(E))!;
+            } else {
+                let before: E = (*left)[index];
+                let after: E = (*right)[index];
+                step_compare(walk, .some(&step), &before, &after, secrecy_of(E))!;
+            }
         }
     } else if SHAPE == .list {
         const E := element_of(T);
@@ -538,6 +568,8 @@ limit depth CALLS_MAX
         // A key is its name in the path, `volumes.music`, and its `.ns` text where it has none.
         entries_compare(
             walk,
+            K,
+            V,
             entries_sorted(left, K, V, input, is_json_key(K))!,
             entries_sorted(right, K, V, input, is_json_key(K))!,
         )!;
@@ -572,8 +604,10 @@ limit depth CALLS_MAX
 /// here.
 const entries_compare := fn(
     walk: *mut DifferenceWalk,
-    left: Slice(*(String, $K, $V)),
-    right: Slice(*(String, K, V)),
+    K: type,
+    V: type,
+    left: Slice(*(String, *K, entry_value(V))),
+    right: Slice(*(String, *K, entry_value(V))),
 ) -> Result(void, Stopped)
 limit depth CALLS_MAX
 {
@@ -600,9 +634,9 @@ limit depth CALLS_MAX
                 )!;
             }
         } else if order is .equal {
-            step_compare(walk, .some(&step), &left[before].2, &right[after].2, secrecy_of(V))!;
+            step_compare(walk, .some(&step), left[before].2, right[after].2, secrecy_of(V))!;
         } else {
-            lone_note(walk, &step, &entry.2, order is .less, secrecy_of(V))!;
+            lone_note(walk, &step, entry.2, order is .less, secrecy_of(V))!;
         }
         before += if order is .greater { 0 } else { 1 };
         after += if order is .less { 0 } else { 1 };

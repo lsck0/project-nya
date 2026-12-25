@@ -16,6 +16,10 @@ scope wire;
 const convert := scope "std/convert";
 const math := scope "std/math";
 const meta := scope "std/meta";
+const storage := scope "std/memory";
+
+/// The bytes of the word that `fixed` widens a value to.
+const WORD_BYTES: u64 = 8;
 
 /// The most bytes `unsigned` and `signed` write.
 pub const VARINT_BYTES_MAX: u64 = 10;
@@ -56,9 +60,7 @@ pub const Writer.append := fn(writer: *mut Writer, values: Slice(*u8)) {
         writer.is_full = true;
         return;
     }
-    for index in 0 .. values.count {
-        writer.bytes[writer.count + index] = values[index];
-    }
+    storage.copy(writer.bytes[writer.count .. writer.count + values.count], values);
     writer.count += values.count;
 };
 
@@ -72,14 +74,22 @@ pub const Writer.text := fn(writer: *mut Writer, value: String) {
     writer.block(value.bytes());
 };
 
-/// All bytes of `value`, lowest first.
+/// All bytes of `value`, lowest first: every target is little-endian, so they are the first bytes of the widened value.
 pub const Writer.fixed := fn(writer: *mut Writer, value: $T)
 requires T: Unsigned
 {
-    let wide := convert.truncate(u64, value);
-    for index in 0 .. meta.size_of(T) {
-        writer.byte(convert.truncate(u8, wide >> (index * 8)));
+    let size := meta.size_of(T);
+    if writer.room() < size {
+        writer.is_full = true;
+        return;
     }
+    let wide := convert.truncate(u64, value);
+    let copied := math.min(size, WORD_BYTES);
+    storage.copy(writer.bytes[writer.count .. writer.count + copied], meta.bytes(&wide)[0 .. copied]);
+    writer.count += copied;
+    // A value wider than a word has nothing above its word, as it is widened to one.
+    storage.fill(writer.bytes[writer.count .. writer.count + (size - copied)], 0);
+    writer.count += size - copied;
 };
 
 /// Seven bits a byte, so a value below 128 takes one.
@@ -181,9 +191,12 @@ pub const Reader.block := fn(reader: *mut Reader, count_max: u64) -> Slice(*u8) 
 pub const Reader.fixed := fn(reader: *mut Reader, T: type) -> T
 requires T: Unsigned
 {
+    let size := meta.size_of(T);
+    let taken := reader.take(size);
     let mut wide: u64 = 0;
-    for index in 0 .. meta.size_of(T) {
-        wide = wide | (u64.(reader.byte()) << (index * 8));
+    if not reader.is_broken {
+        let copied := math.min(size, WORD_BYTES);
+        storage.copy(meta.bytes_mut(&mut wide)[0 .. copied], taken[0 .. copied]);
     }
     return convert.truncate(T, wide);
 };

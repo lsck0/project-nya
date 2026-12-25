@@ -16,6 +16,7 @@ scope keyed;
 
 const convert := scope "std/convert";
 const io := scope "std/io";
+const iter := scope "std/iter";
 const meta := scope "std/meta";
 const text := scope "std/text";
 const error := scope "std/error";
@@ -76,7 +77,9 @@ pub const Walk.walk := fn(walk: Walk($Key, $Pointer)) -> Walk(Key, Pointer) {
     return walk;
 };
 
-/// Where `key` stands among the values its enum declares.
+/// Where `key` stands among the values its enum declares. An enum whose integers are the positions needs no search; for
+/// another the search is unrolled into one comparison for each value, which the code generator turns into a jump or a
+/// lookup, so a lookup costs the same whichever the enum.
 pub const position_of := fn(key: $Key) -> u64
 requires Key: Enumeration
 {
@@ -84,9 +87,8 @@ requires Key: Enumeration
     if COUNTS_UP {
         return convert.exact(u64, meta.enum_value(key));
     }
-    let keys := meta.values(Key);
-    for position in 0 .. keys.count {
-        if keys[position] == key {
+    unroll for (position, value) in meta.values(Key) |> iter.enumerate() {
+        if value == key {
             return position;
         }
     }

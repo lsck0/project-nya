@@ -167,7 +167,7 @@ pub const Spline.closest := fn(spline: *Spline($V), point: V) -> struct { along:
     let mut nearest: u64 = 0;
     let mut square: f32 = f32.infinity;
     for sample in 0 ..= samples {
-        let offset := spline.position(convert.round_nearest(f32, sample) * SAMPLE_STEP) - point;
+        let offset := spline.sample_position(sample) - point;
         if math.dot(offset, offset) < square {
             nearest = sample;
             square = math.dot(offset, offset);
@@ -251,6 +251,10 @@ const Spline.parameter_bound := fn(spline: *Spline($V), parameter: f32) -> f32 {
 /// Into 0 to `end`, around a closed curve, whose end is its start, and held at the ends of an open one. What is no
 /// number, as an infinity is on a closed one, is the start.
 const bound := fn(place: f32, end: f32, is_closed: b8) -> f32 {
+    // A place inside the curve, as one is that an earlier call bounded, is its own bound: no `fmod` for it.
+    if place > 0.0 and place < end {
+        return place;
+    }
     let rest := if is_closed { math.fmod(place, end) } else { place };
     let bounded := if is_closed and rest < 0.0 { rest + end } else { rest };
     if not (bounded > 0.0) or (is_closed and bounded == end) {
@@ -268,6 +272,15 @@ const Spline.segment_at := fn(spline: *Spline($V), parameter: f32) -> struct { c
 const Spline.position := fn(spline: *Spline($V), parameter: f32) -> V {
     let .{ cubic, place } := spline.segment_at(parameter);
     return position_of(cubic, place);
+};
+
+/// The place of sample `sample`, 0 to `sample_count` for the curve's end, by its segment and the place in it, with no
+/// bound to find them by. The end of a closed curve is its start.
+const Spline.sample_position := fn(spline: *Spline($V), sample: u64) -> V {
+    let at := if spline.is_closed and sample == spline.sample_count() { 0 } else { sample };
+    let segment := math.min(at / SAMPLES_PER_SEGMENT, spline.segment_count - 1);
+    let place := convert.round_nearest(f32, at - segment * SAMPLES_PER_SEGMENT) * SAMPLE_STEP;
+    return position_of(&spline.coefficients[segment], place);
 };
 
 const Spline.velocity := fn(spline: *Spline($V), parameter: f32) -> V {
@@ -429,7 +442,7 @@ pub const Frame := struct {
 pub const Rail.create := fn(spline: Spline(f32x3), up: f32x3 = UP) -> Rail {
     let mut rail: Rail = .{ spline };
     let samples := spline.sample_count();
-    let mut tangents: f32x3[SAMPLES_MAX] = .{};
+    let mut tangents: f32x3[SAMPLES_MAX] = meta.unwritten(f32x3[SAMPLES_MAX]);
     let mut position := spline.position(0.0);
     let mut tangent := spline.direction(0.0);
     tangents[0] = tangent;

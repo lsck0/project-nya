@@ -23,6 +23,7 @@ const list := scope "std/list";
 const live := scope "std/live";
 const log := scope "std/log";
 const meta := scope "std/meta";
+const storage := scope "std/memory";
 const text := scope "std/text";
 
 const CAPACITY_FIRST: u64 = 8;
@@ -49,11 +50,17 @@ pub const Map := struct(K: type, V: type) {
     hash_key: (u64, u64) = (0, 0);
 } requires K: Hashable + Equatable;
 
+/// A removed entry stands as a gap until the run is packed: its fingerprint is `FINGERPRINT_GAP`, a value no key is given.
 const Entry := struct(K: type, V: type) {
     key: K;
     value: V;
     fingerprint: u32;
-    live: b8 = true;
+};
+
+const FINGERPRINT_GAP: u32 = 4294967295;
+
+const entry_is_live := fn(entry: *Entry($K, $V)) -> b8 {
+    return entry.fingerprint != FINGERPRINT_GAP;
 };
 
 const Bucket := struct {
@@ -89,15 +96,18 @@ pub const Map.reserve := fn(
     }
 };
 
-/// Overwrites the value of a key the map holds, which keeps its place in the order.
+/// Overwrites the value of a key the map holds, which keeps its place in the order. The key is hashed once, and a new
+/// one has its value written once.
 pub const Map.put := fn(
     map: *mut Map($K, $V),
     key: K,
     value: V,
     site: meta.Location = meta.caller(),
 ) -> Result(void, arena.OutOfMemory) {
-    let entry := map.entry_ensure(key, value, site)!;
-    entry.value = value;
+    let ensured := map.ensure(key, value, site)!;
+    if not ensured.is_new {
+        *ensured.value = value;
+    }
 };
 
 pub const Map.get := fn(map: *Map($K, $V), key: K) -> ?V {
@@ -107,8 +117,25 @@ pub const Map.get := fn(map: *Map($K, $V), key: K) -> ?V {
     return .some(map.entries.items[map.buckets[bucket].entry].value);
 };
 
+/// Where the value of `key` stands, `.none` where the map holds none: one hash and one search, and no copy of the value,
+/// so it is the lookup for a value that is read in place or updated. The pointer lives until the next insertion.
+pub const Map.get_pointer := fn(map: *Map($K, $V), key: K) -> ?*V {
+    let .some(bucket) := map.bucket_find(&key) else {
+        return .none;
+    };
+    let entry: *Entry(K, V) = &map.entries.items[map.buckets[bucket].entry];
+    return .some(&entry.value);
+};
+
+pub const Map.get_pointer := fn(map: *mut Map($K, $V), key: K) -> ?*mut V {
+    let .some(bucket) := map.bucket_find(&key) else {
+        return .none;
+    };
+    return .some(&mut map.entries.items[map.buckets[bucket].entry].value);
+};
+
 /// The value of `key`, inserted as `default` first where the map holds none. Traps with kind `out_of_memory` when the
-/// insertion fails; `put` is the form that returns the failure.
+/// insertion fails; `ensure` is the form that returns the failure.
 @allocates
 pub const Map.get_or_put := fn(
     map: *mut Map($K, $V),
@@ -116,10 +143,52 @@ pub const Map.get_or_put := fn(
     default: V,
     site: meta.Location = meta.caller(),
 ) -> *mut V {
-    return switch map.entry_ensure(key, default, site) {
-        case .value(entry) { &mut entry.value }
-        case .error(.out_of_memory) { meta.trap(.out_of_memory, f"a map of {map.count} entries could not grow") }
-    };
+    return map.ensure_or_trap(key, default, site).value;
+};
+
+/// What `ensure` found or made: where the value stands, and whether the key was new, so that a caller writes the value
+/// of a key that was there and leaves the one it has just made.
+pub const Ensured := struct(V: type) {
+    value: *mut V;
+    is_new: b8;
+};
+
+/// The value of `key`, inserted as `default` first where the map holds none, and whether it was inserted. The key is
+/// hashed once. The pointer lives until the next insertion. Fails with `.out_of_memory` where the map cannot grow.
+pub const Map.ensure := fn(
+    map: *mut Map($K, $V),
+    key: K,
+    default: V,
+    site: meta.Location = meta.caller(),
+) -> Result(Ensured(V), arena.OutOfMemory) {
+    let hash_key := map.hash_key;
+    let mut fingerprint: u32 = 0;
+    if map.count > 0 {
+        fingerprint = map.fingerprint(&key);
+        if let .some(bucket) := map.bucket_find_hashed(&key, fingerprint) {
+            return .value(.{ value = &mut map.entries.items[map.buckets[bucket].entry].value, is_new = false });
+        }
+    }
+    let held := map.entries.items.count;
+    if held == map.entries.capacity {
+        // A quarter of gaps is room enough: packing then costs less than the insertions that filled it.
+        if held > 0 and held - map.count >= (held + 3) >> 2 {
+            map.pack();
+            list.growth_pack(&mut map.entries.measured);
+        } else {
+            map.grow(if held == 0 { CAPACITY_FIRST } else { held * 2 }, site)!;
+        }
+    }
+    // An empty map has not hashed the key yet, and a growth files the keys again under the context's key where it
+    // differs from the map's, so the hash made above holds only if neither happened.
+    if map.count == 0 or map.hash_key != hash_key {
+        fingerprint = map.fingerprint(&key);
+    }
+    let position := convert.truncate(u32, map.entries.items.count);
+    _ = map.entries.push(.{ key, value = default, fingerprint }, site)!;
+    bucket_insert(map.buckets, .{ entry = position, fingerprint });
+    map.count += 1;
+    return .value(.{ value = &mut map.entries.items[position].value, is_new = true });
 };
 
 pub const Map.contains := fn(map: *Map($K, $V), key: K) -> b8 {
@@ -132,34 +201,59 @@ pub const Map.remove := fn(map: *mut Map($K, $V), key: K) -> ?V {
     };
     let entry := &mut map.entries.items[map.buckets[bucket].entry];
     let value := entry.value;
-    entry.live = false;
+    entry.fingerprint = FINGERPRINT_GAP;
     bucket_remove(map.buckets, bucket);
     map.count -= 1;
     map.entries.changes = map.entries.changes +% 1;
-    let mut held := map.entries.items.count;
-    while held > 0 and not map.entries.items[held - 1].live limit none {
-        held -= 1;
-    }
-    map.entries.truncate(held);
+    map.trim_gaps();
     return .some(value);
 };
 
-/// Drops the entries `keep` rejects. An entry is what a walk yields, the key and the value.
+/// Drops the entries `keep` rejects. An entry is what a walk yields, the key and the value. A map that rejects nothing
+/// is only read; one that rejects a few unfiles each of them; one that rejects more than an eighth of its entries is
+/// packed once at the end, which files all of them anew.
 pub const Map.retain := fn(map: *mut Map($K, $V), $keep: fn(entry: (*K, *V)) -> b8) {
-    for entry in map.entries.items {
-        if entry.live and not keep((&entry.key, &entry.value)) {
-            entry.live = false;
-            map.count -= 1;
+    let unfile_max := (map.entries.items.count >> 3) + 1;
+    let mut rejected_count: u64 = 0;
+    for position in 0 .. map.entries.items.count {
+        let entry := &mut map.entries.items[position];
+        if not entry_is_live(entry) or keep((&entry.key, &entry.value)) {
+            continue;
         }
+        if rejected_count < unfile_max {
+            bucket_remove(map.buckets, bucket_find_entry(map.buckets, entry.fingerprint, position));
+        }
+        entry.fingerprint = FINGERPRINT_GAP;
+        map.count -= 1;
+        rejected_count += 1;
     }
-    map.pack();
+    if rejected_count == 0 {
+        return;
+    }
+    if rejected_count > unfile_max {
+        map.pack();
+        return;
+    }
+    map.entries.changes = map.entries.changes +% 1;
+    map.trim_gaps();
 };
 
-/// Keeps the capacity.
+/// Keeps the capacity. A map that holds few entries unfiles each of them, one that holds many fills the buckets once,
+/// so a map cleared every frame costs what it holds and not what it once held.
 pub const Map.clear := fn(map: *mut Map($K, $V)) {
+    if map.count > 0 and map.count <= map.buckets.count >> 4 {
+        for position in 0 .. map.entries.items.count {
+            let entry := &map.entries.items[position];
+            if entry_is_live(entry) {
+                bucket_remove(map.buckets, bucket_find_entry(map.buckets, entry.fingerprint, position));
+            }
+        }
+    } else if map.count > 0 {
+        let empty: Bucket = .{};
+        storage.fill(map.buckets, empty);
+    }
     map.entries.clear();
     map.count = 0;
-    map.pack();
 };
 
 pub const Map.copy := fn(
@@ -169,8 +263,25 @@ pub const Map.copy := fn(
 ) -> Result(Map(K, V), arena.OutOfMemory) {
     let mut copied := Map(K, V).create(.{ memory = .some(memory), hashing = map.hashing }, site);
     copied.reserve(map.count, site)!;
-    for (key, value) in map {
-        copied.put(*key, *value, site)!;
+    if map.count == map.entries.items.count {
+        copied.entries.append(map.entries.items, site)!;
+    } else {
+        for entry in map.entries.items {
+            if entry_is_live(entry) {
+                _ = copied.entries.push(*entry, site)!;
+            }
+        }
+    }
+    copied.count = map.count;
+    // The keys keep their fingerprints, and no key is hashed, unless the context's key has changed since the original
+    // was last grown.
+    let is_rekeyed := copied.hash_key != map.hash_key;
+    for position in 0 .. copied.entries.items.count {
+        let entry := &mut copied.entries.items[position];
+        if is_rekeyed {
+            entry.fingerprint = copied.fingerprint(&entry.key);
+        }
+        bucket_insert(copied.buckets, .{ entry = convert.truncate(u32, position), fingerprint = entry.fingerprint });
     }
     return copied;
 };
@@ -250,7 +361,7 @@ pub const Map.verify := fn(map: *Map($K, $V)) -> Result(void, union { broken: li
     let mut live_count: u64 = 0;
     for position in 0 .. map.entries.items.count {
         let entry := &map.entries.items[position];
-        if entry.live {
+        if entry_is_live(entry) {
             live_count += 1;
             if entry.fingerprint != map.fingerprint(&entry.key) {
                 return .error(.broken(.{ rule = "a key no longer hashes as when it was inserted", position }));
@@ -301,7 +412,10 @@ pub const Map.(_[_]) := fn(map: *Map($K, $V), key: K) -> ?V {
 
 @allocates
 pub const Map.(_[_] = _) := fn(map: *mut Map($K, $V), key: K, value: V, site: meta.Location = meta.caller()) {
-    *map.get_or_put(key, value, site) = value;
+    let ensured := map.ensure_or_trap(key, value, site);
+    if not ensured.is_new {
+        *ensured.value = value;
+    }
 };
 
 pub const Map.walk := fn(map: *Map($K, $V)) -> Walk(K, V) {
@@ -321,7 +435,7 @@ pub const Walk.Item := (*K, *V);
 
 pub const Walk.next := fn(walk: *mut Walk($K, $V)) -> ?(*K, *V) {
     while let .some(entry) := walk.entries.next() limit none {
-        if entry.live {
+        if entry_is_live(entry) {
             return .some((&entry.key, &entry.value));
         }
     }
@@ -340,7 +454,7 @@ pub const WalkMut.Item := (*K, *mut V);
 
 pub const WalkMut.next := fn(walk: *mut WalkMut($K, $V)) -> ?(*K, *mut V) {
     while let .some(entry) := walk.entries.next() limit none {
-        if entry.live {
+        if entry_is_live(entry) {
             return .some((&entry.key, &mut entry.value));
         }
     }
@@ -351,32 +465,12 @@ pub const WalkMut.walk := fn(walk: WalkMut($K, $V)) -> WalkMut(K, V) {
     return walk;
 };
 
-/// The entry of `key`, appended with `value` where the map holds none.
-const Map.entry_ensure := fn(
-    map: *mut Map($K, $V),
-    key: K,
-    value: V,
-    site: meta.Location,
-) -> Result(*mut Entry(K, V), arena.OutOfMemory) {
-    if let .some(bucket) := map.bucket_find(&key) {
-        return .value(&mut map.entries.items[map.buckets[bucket].entry]);
-    }
-    let held := map.entries.items.count;
-    if held == map.entries.capacity {
-        // A quarter of gaps is room enough: packing then costs less than the insertions that filled it.
-        if held > 0 and held - map.count >= (held + 3) >> 2 {
-            map.pack();
-            list.growth_pack(&mut map.entries.measured);
-        } else {
-            map.grow(if held == 0 { CAPACITY_FIRST } else { held * 2 }, site)!;
-        }
-    }
-    let fingerprint := map.fingerprint(&key);
-    let position := convert.truncate(u32, map.entries.items.count);
-    _ = map.entries.push(.{ key, value, fingerprint }, site)!;
-    bucket_insert(map.buckets, .{ entry = position, fingerprint });
-    map.count += 1;
-    return .value(&mut map.entries.items[position]);
+/// `ensure`, trapping with kind `out_of_memory` where it fails.
+const Map.ensure_or_trap := fn(map: *mut Map($K, $V), key: K, default: V, site: meta.Location) -> Ensured(V) {
+    return switch map.ensure(key, default, site) {
+        case .value(ensured) { ensured }
+        case .error(.out_of_memory) { meta.trap(.out_of_memory, f"a map of {map.count} entries could not grow") }
+    };
 };
 
 /// Moves the map into room for `capacity` entries and drops the gaps. A failure leaves the map as it was.
@@ -389,7 +483,8 @@ const Map.grow := fn(map: *mut Map($K, $V), capacity: u64, site: meta.Location) 
     @trace("std.map.grow") {
         let memory := if let .some(given) := map.entries.allocator { given } else { context.allocator };
         // At most three quarters full, so every search meets an empty bucket.
-        let .value(buckets) := memory.push_slice(Bucket, capacity + capacity / 3 + 1, site) else {
+        // `pack` below files every bucket, so none needs the fill of `push_slice`.
+        let .value(buckets) := memory.push_uninitialized(Bucket, capacity + capacity / 3 + 1, site) else {
             list.growth_refuse(&mut map.entries.measured, held, capacity, site);
             return .error(.out_of_memory);
         };
@@ -401,7 +496,7 @@ const Map.grow := fn(map: *mut Map($K, $V), capacity: u64, site: meta.Location) 
             map.hash_key = hash_key;
             for entry in map.entries.items {
                 // A removed key may point to what is gone.
-                if entry.live {
+                if entry_is_live(entry) {
                     entry.fingerprint = map.fingerprint(&entry.key);
                 }
             }
@@ -418,31 +513,47 @@ const Map.grow := fn(map: *mut Map($K, $V), capacity: u64, site: meta.Location) 
 
 /// Closes the gaps in the entries and files every one of them anew.
 const Map.pack := fn(map: *mut Map($K, $V)) {
-    map.entries.retain(fn(entry) entry.live);
-    for bucket in map.buckets {
-        *bucket = .{};
+    if map.entries.items.count != map.count {
+        map.entries.retain(fn(entry) entry_is_live(entry));
     }
+    let empty: Bucket = .{};
+    storage.fill(map.buckets, empty);
     for position in 0 .. map.entries.items.count {
         let fingerprint := map.entries.items[position].fingerprint;
         bucket_insert(map.buckets, .{ entry = convert.truncate(u32, position), fingerprint });
     }
 };
 
+/// Gives back the room of the removed entries that end the run, as `remove` does.
+const Map.trim_gaps := fn(map: *mut Map($K, $V)) {
+    let mut held := map.entries.items.count;
+    while held > 0 and not entry_is_live(&map.entries.items[held - 1]) limit none {
+        held -= 1;
+    }
+    map.entries.truncate(held);
+};
+
+/// Never `FINGERPRINT_GAP`: a key that hashes to it is filed as the value before it, which only costs a key comparison.
 const Map.fingerprint := fn(map: *Map($K, $V), key: *K) -> u32 {
-    return convert.truncate(
+    let fingerprint := convert.truncate(
         u32,
         switch map.hashing {
             case .keyed { hash.of_keyed(key, map.hash_key) }
             case .fast { hash.of_seeded(key, map.hash_key.0) }
         },
     );
+    return if fingerprint == FINGERPRINT_GAP { FINGERPRINT_GAP - 1 } else { fingerprint };
 };
 
 const Map.bucket_find := fn(map: *Map($K, $V), key: *K) -> ?u64 {
     if map.count == 0 {
         return .none;
     }
-    let fingerprint := map.fingerprint(key);
+    return map.bucket_find_hashed(key, map.fingerprint(key));
+};
+
+/// `bucket_find` for a key whose fingerprint is known, in a map that holds an entry, so that it has buckets.
+const Map.bucket_find_hashed := fn(map: *Map($K, $V), key: *K, fingerprint: u32) -> ?u64 {
     let mut position := bucket_home(fingerprint, map.buckets.count);
     while map.buckets[position].entry != BUCKET_EMPTY limit none {
         let bucket := map.buckets[position];
@@ -460,6 +571,16 @@ const bucket_insert := fn(buckets: Slice(*mut Bucket), bucket: Bucket) {
         position = bucket_after(position, buckets.count);
     }
     buckets[position] = bucket;
+};
+
+/// Where the bucket of the entry at `position` stands, which files it under `fingerprint`: no key is compared. The
+/// entry must be filed.
+const bucket_find_entry := fn(buckets: Slice(*Bucket), fingerprint: u32, position: u64) -> u64 {
+    let mut found := bucket_home(fingerprint, buckets.count);
+    while u64.(buckets[found].entry) != position limit none {
+        found = bucket_after(found, buckets.count);
+    }
+    return found;
 };
 
 /// Empties the bucket at `removed` and shifts back those a search would no longer reach over the hole.

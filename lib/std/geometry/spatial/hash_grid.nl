@@ -23,18 +23,28 @@ const HASH_GRID: live.Kind = .{ name = "spatial hash grid", numbers = search.NUM
 /// Its cell on each axis, 0 on one the vector does not have.
 const Cell := s32[3];
 
+/// What a walk along a bucket reads of each item: 16 bytes, so four items to a cache line.
+const Link := struct {
+    cell: Cell;
+    next: u32;
+};
+
 /// `V` is `f32x2` or `f32x3`.
 pub const HashGrid := struct(V: type) {
     cell_size: f32;
     count: u32 = 0;
-    /// Half the size of the largest item since `clear`, on each axis.
+    /// Half the size of the largest item since `clear`, on each axis. It comes down again where the last item that had it
+    /// is removed, so one huge item that left does not widen every later search.
     reach: V = meta.zero(V);
+    /// How many items have exactly `reach` for their half size, on each axis, so that a removal knows whether the reach
+    /// is still held.
+    reach_holders: u32[3] = .{ 0, 0, 0 };
     /// Around every item since `clear`.
     extent: Box(V) = .{};
     boxes: Slice(*mut Box(V));
-    cells: Slice(*mut Cell);
-    /// The items of one bucket are a list, so one is taken out without a search.
-    next: Slice(*mut u32);
+    /// Each item's cell and the next item of its bucket, so that a step along a bucket's list reads one place. The items
+    /// of one bucket are a list, so one is taken out without a search.
+    links: Slice(*mut Link);
     previous: Slice(*mut u32);
     /// The items it holds side by side, `count` of them, so that looking at each costs nothing for the rest.
     held: Slice(*mut u32);
@@ -63,8 +73,7 @@ pub const HashGrid.create := fn(
     let mut grid: HashGrid(V) = .{
         cell_size = options.cell_size,
         boxes = memory.push_uninitialized(Box(V), options.capacity, site)!,
-        cells = memory.push_uninitialized(Cell, options.capacity, site)!,
-        next = memory.push_uninitialized(u32, options.capacity, site)!,
+        links = memory.push_uninitialized(Link, options.capacity, site)!,
         previous = memory.push_uninitialized(u32, options.capacity, site)!,
         held = memory.push_uninitialized(u32, options.capacity, site)!,
         places = memory.push_uninitialized(u32, options.capacity, site)!,
@@ -88,11 +97,12 @@ pub const HashGrid.close := fn(grid: *mut HashGrid($V), site: meta.Location = me
 
 pub const HashGrid.clear := fn(grid: *mut HashGrid($V)) {
     for id in grid.held[..grid.count] {
-        grid.buckets[grid.bucket_of(grid.cells[*id])] = NONE;
+        grid.buckets[grid.bucket_of(grid.links[*id].cell)] = NONE;
         grid.places[*id] = NONE;
     }
     grid.count = 0;
     grid.reach = meta.zero(V);
+    grid.reach_holders = .{ 0, 0, 0 };
     grid.extent = .{};
     search.count_report(grid.object, search.ITEMS, 0);
 };
@@ -134,12 +144,13 @@ requires id < grid.boxes.count and not grid.contains(id)
 pub const HashGrid.remove := fn(grid: *mut HashGrid($V), id: u32)
 requires grid.contains(id)
 {
-    let next := grid.next[id];
+    let next := grid.links[id].next;
+    let removed := grid.boxes[id];
     let previous := grid.previous[id];
     if previous == NONE {
-        grid.buckets[grid.bucket_of(grid.cells[id])] = next;
+        grid.buckets[grid.bucket_of(grid.links[id].cell)] = next;
     } else {
-        grid.next[previous] = next;
+        grid.links[previous].next = next;
     }
     if next != NONE {
         grid.previous[next] = previous;
@@ -151,6 +162,7 @@ requires grid.contains(id)
     grid.held[place] = last;
     grid.places[last] = place;
     grid.places[id] = NONE;
+    grid.reach_release(removed);
     search.count_report(grid.object, search.ITEMS, grid.count);
 };
 
@@ -161,9 +173,12 @@ requires grid.contains(id)
     if box.is_empty() {
         return .error(.box_empty(id));
     }
-    if grid.cells[id] == grid.cell_at(box.center()) {
+    if grid.links[id].cell == grid.cell_at(box.center()) {
+        let before := grid.boxes[id];
         grid.boxes[id] = box;
+        // The new box first, so that a walk over the items for the reach that `before` leaves meets it.
         grid.bounds_grow(box);
+        grid.reach_release(before);
         return;
     }
     grid.remove(id);
@@ -379,7 +394,7 @@ pub const HashGrid.statistics := fn(grid: *HashGrid($V)) -> Statistics {
         let mut id := *head;
         while id != NONE limit none {
             chain += 1;
-            id = grid.next[id];
+            id = grid.links[id].next;
         }
         result.buckets_used += if chain > 0 { 1 } else { 0 };
         result.chain_longest = math.max(result.chain_longest, chain);
@@ -395,11 +410,10 @@ requires not box.is_empty()
     let bucket := grid.bucket_of(cell);
     let head := grid.buckets[bucket];
     grid.boxes[id] = box;
-    grid.cells[id] = cell;
+    grid.links[id] = .{ cell, next = head };
     grid.held[grid.count] = id;
     grid.places[id] = grid.count;
     grid.previous[id] = NONE;
-    grid.next[id] = head;
     grid.buckets[bucket] = id;
     if head != NONE {
         grid.previous[head] = id;
@@ -414,9 +428,44 @@ const HashGrid.bounds_grow := fn(grid: *mut HashGrid($V), box: Box(V)) {
         // Asked for what is larger, so a box whose sides are the same infinity, a NaN apart, reaches nowhere.
         if half[axis] > grid.reach[axis] {
             grid.reach[axis] = half[axis];
+            grid.reach_holders[axis] = 1;
+        } else if half[axis] == grid.reach[axis] {
+            grid.reach_holders[axis] += 1;
         }
     }
     grid.extent = grid.extent.hull(box);
+};
+
+/// Takes back what `bounds_grow` counted of a box that no longer stands: where the last item to have the reach on an axis
+/// goes, the reach is that of the largest left, found by a walk over the items. A reach of 0 has nothing to come down to.
+const HashGrid.reach_release := fn(grid: *mut HashGrid($V), box: Box(V)) {
+    let half := box.size() * 0.5;
+    for axis in 0 .. math.lanes_count(V) {
+        if half[axis] != grid.reach[axis] or grid.reach[axis] <= 0.0 {
+            continue;
+        }
+        grid.reach_holders[axis] -= 1;
+        if grid.reach_holders[axis] == 0 {
+            grid.reach_rescan(axis);
+        }
+    }
+};
+
+/// The reach on one axis from the items held now, and how many have it.
+const HashGrid.reach_rescan := fn(grid: *mut HashGrid($V), axis: u64) {
+    let mut reach: f32 = 0.0;
+    let mut holders: u32 = 0;
+    for id in grid.held[..grid.count] {
+        let half := grid.boxes[*id].size()[axis] * 0.5;
+        if half > reach {
+            reach = half;
+            holders = 1;
+        } else if half == reach {
+            holders += 1;
+        }
+    }
+    grid.reach[axis] = reach;
+    grid.reach_holders[axis] = holders;
 };
 
 const HashGrid.cell_along := fn(grid: *HashGrid($V), coordinate: f32) -> s32 {
@@ -487,8 +536,9 @@ const HashGrid.items_of := fn(grid: *HashGrid($V), cell: Cell) -> CellItems(V) {
 const CellItems.next := fn(items: *mut CellItems($V)) -> ?u32 {
     while items.id != NONE limit none {
         let id := items.id;
-        items.id = items.grid.next[id];
-        if items.grid.cells[id] == items.cell {
+        let link := items.grid.links[id];
+        items.id = link.next;
+        if link.cell == items.cell {
             return .some(id);
         }
     }

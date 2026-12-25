@@ -23,6 +23,7 @@ scope allocation;
 
 const arena := scope "std/arena";
 const atomic := scope "std/atomic";
+const bits := scope "std/bits";
 const build := scope "std/build";
 const convert := scope "std/convert";
 const error := scope "std/error";
@@ -175,20 +176,29 @@ const Tally.by := fn(tally: *Tally, order: Ranking) -> u64 {
 pub const Ledger := struct {
     rows: Row[ROWS_MAX] = .{};
     rows_count: atomic.Atomic(u32) = .{};
+    /// A bit for each row that was claimed, so a reader visits those and not every one of the sparse table. Row 0, which
+    /// is no place, is always read.
+    claimed: atomic.Atomic(u64)[CLAIMED_WORDS] = .{};
     /// How often an allocation found no row for its place.
     unplaced_count: atomic.Atomic(u64) = .{};
 };
 
+const CLAIMED_WORDS: u64 = ROWS_MAX / 64;
+
+/// The numbers every push moves stand first, on a line of their own: threads that allocate at one place write them all
+/// at once, and the lookup of a row, which only reads the rest, is not to wait for them.
+@align(64)
 const Row := struct {
-    state: atomic.Atomic(u32) = .{};
-    key: Key = .{};
-    /// 1 once a row of one stack counts into this one.
-    is_split: atomic.Atomic(u32) = .{};
     live_bytes: atomic.Atomic(u64) = .{};
     live_count: atomic.Atomic(u64) = .{};
     peak_bytes: atomic.Atomic(u64) = .{};
     total_bytes: atomic.Atomic(u64) = .{};
     total_count: atomic.Atomic(u64) = .{};
+    @align(64)
+    state: atomic.Atomic(u32) = .{};
+    key: Key = .{};
+    /// 1 once a row of one stack counts into this one.
+    is_split: atomic.Atomic(u32) = .{};
     leaked_bytes: atomic.Atomic(u64) = .{};
     leaked_count: atomic.Atomic(u64) = .{};
     refused_count: atomic.Atomic(u64) = .{};
@@ -209,13 +219,21 @@ const Key := struct {
 const Key.hash := fn(key: *Key) -> u64 {
     let mut mixed: u64 = (u64.(key.site.line) << 32) | u64.(key.site.column);
     mixed = mix(mixed, (key.site.file.count << 8) | key.name.count);
-    for index in 0 .. key.name.count {
-        mixed = mix(mixed, key.name.bytes[index]);
+    // The name a word at a time, the bytes past its count being zero.
+    for word in 0 .. NAME_BYTES_MAX / 8 {
+        mixed = mix(mixed, name_word(&key.name, word));
     }
     for index in 0 .. key.stack.count {
         mixed = mix(mixed, key.stack.frames[index]);
     }
     return mixed;
+};
+
+/// Eight bytes of a name as one number, the first in the lowest.
+const name_word := fn(name: *Name, word: u64) -> u64 {
+    let mut value: u64 = 0;
+    memory.copy(meta.bytes_mut(&mut value)[0 .. 8], name.bytes[word * 8 .. word * 8 + 8]);
+    return value;
 };
 
 /// One round of a multiplicative hash, whose good bits are the high ones, brought down for the next.
@@ -263,7 +281,7 @@ const Ledger.row_find := fn(ledger: *Ledger, key: *Key) -> u32 {
             }
             // As a look, so that a simulated run cannot stop the thread between the two, whose key the others would wait
             // for without end.
-            state = thread.looking(fn[row, key]() row.claim(key));
+            state = thread.looking(fn[ledger, row, key, number]() ledger.row_claim(row, number, key));
             if state == ROW_EMPTY {
                 _ = ledger.rows_count.add(1, .relaxed);
                 return number;
@@ -281,6 +299,37 @@ const Ledger.row_find := fn(ledger: *Ledger, key: *Key) -> u32 {
     }
     _ = ledger.unplaced_count.add(1, .relaxed);
     return 0;
+};
+
+/// `Row.claim` of the row `number`, which also marks it in `claimed` once the row is ready, in the same look.
+const Ledger.row_claim := fn(ledger: *Ledger, row: *mut Row, number: u32, key: *Key) -> u32 {
+    let state := row.claim(key);
+    if state == ROW_EMPTY {
+        _ = ledger.claimed[number / 64].or(u64.(1) << (number % 64), .release);
+    }
+    return state;
+};
+
+/// The first row at or after `from` that was claimed, the rows of no place first among them: row 0 is always there.
+const Ledger.row_claimed := fn(ledger: *Ledger, from: u32) -> ?u32 {
+    if from >= ROWS_MAX {
+        return .none;
+    }
+    let mut word := u64.(from / 64);
+    let mut pending := ledger.claimed_word(word) & (u64.maximum << (from % 64));
+    while pending == 0 limit none {
+        word += 1;
+        if word >= CLAIMED_WORDS {
+            return .none;
+        }
+        pending = ledger.claimed_word(word);
+    }
+    return .some(convert.truncate(u32, word * 64 + bits.trailing_zeros(pending)));
+};
+
+const Ledger.claimed_word := fn(ledger: *Ledger, word: u64) -> u64 {
+    let claimed := ledger.claimed[word].load(.acquire);
+    return if word == 0 { claimed | 1 } else { claimed };
 };
 
 /// Makes an empty row the one of `key`, and returns the state it was found in.
@@ -389,7 +438,9 @@ pub const Ledger.sites := fn(
     order: Ranking = .live_bytes,
 ) -> Slice(*mut Tally) {
     let mut written: u64 = 0;
-    for number in 0 .. ROWS_MAX {
+    let mut next: u32 = 0;
+    while let .some(number) := ledger.row_claimed(next) limit iterations ROWS_MAX {
+        next = number + 1;
         if let .some(tally) := ledger.tally(number) {
             if tally.is_whole and tally.by(order) > 0 {
                 written = memory.ranked_insert(
@@ -418,7 +469,9 @@ pub const Totals := struct {
 
 pub const Ledger.totals := fn(ledger: *Ledger) -> Totals {
     let mut totals: Totals = .{ unplaced_count = ledger.unplaced_count.load(.relaxed) };
-    for number in 0 .. ROWS_MAX {
+    let mut next: u32 = 0;
+    while let .some(number) := ledger.row_claimed(next) limit iterations ROWS_MAX {
+        next = number + 1;
         if let .some(tally) := ledger.tally(number) {
             if not tally.is_whole {
                 continue;
@@ -498,8 +551,12 @@ pub const Size.format := fn(size: *Size, out: *mut io.Writer, options: text.Opti
 
 // TWO POINTS IN TIME
 
-/// Every row at one moment, for a comparison with a later one.
+/// Every row at one moment, for a comparison with a later one: the rows claimed then, in ascending order, so a snapshot
+/// takes room for the places there are and not for all `ROWS_MAX`. A row claimed since stood at nothing.
 pub const Snapshot := struct {
+    /// The numbers of the claimed rows, ascending.
+    numbers: Slice(*mut u32);
+    /// `counts[index]` is the row `numbers[index]`.
     counts: Slice(*mut Counts);
 };
 
@@ -527,27 +584,95 @@ const Counts.of := fn(tally: *Tally) -> Counts {
     };
 };
 
-/// Lives in `into`, whose own push is the last thing the snapshot does not hold yet.
+/// Lives in `into`, whose own pushes are the last things the snapshot does not hold yet.
 pub const Ledger.snapshot := fn(
     ledger: *Ledger,
     into: *mut arena.Arena,
     site: meta.Location = meta.caller(),
 ) -> Result(Snapshot, arena.OutOfMemory) {
-    let counts := into.push_slice(Counts, ROWS_MAX, site)!;
-    for number in 0 .. ROWS_MAX {
-        if let .some(tally) := ledger.tally(number) {
-            counts[number] = Counts.of(&tally);
-        }
+    // The pushes may claim a row or two of their own, so there is room for those. Rows that other threads claim while
+    // the snapshot is read can outnumber that: it is then read again with room for every row there can be.
+    let room := ledger.claimed_count() + SNAPSHOT_ROWS_SPARE;
+    let first := ledger.snapshot_read(
+        into.push_uninitialized(u32, room, site)!,
+        into.push_uninitialized(Counts, room, site)!,
+    );
+    if first.is_whole {
+        return first.snapshot;
     }
-    return .{ counts };
+    let numbers := into.push_uninitialized(u32, ROWS_MAX, site)!;
+    let counts := into.push_uninitialized(Counts, ROWS_MAX, site)!;
+    return ledger.snapshot_read(numbers, counts).snapshot;
 };
 
+/// Rooms for rows beyond those claimed when a snapshot begins.
+const SNAPSHOT_ROWS_SPARE: u64 = 16;
+
+const SnapshotRead := struct {
+    snapshot: Snapshot;
+    /// False where more rows stood than `room` held, and the snapshot is cut short.
+    is_whole: b8;
+};
+
+/// How many rows are claimed now.
+const Ledger.claimed_count := fn(ledger: *Ledger) -> u64 {
+    let mut count: u64 = 0;
+    for word in 0 .. CLAIMED_WORDS {
+        count += bits.count_ones(ledger.claimed_word(word));
+    }
+    return count;
+};
+
+/// The claimed rows, as many as `numbers` holds, written into the two runs.
+const Ledger.snapshot_read := fn(
+    ledger: *Ledger,
+    numbers: Slice(*mut u32),
+    counts: Slice(*mut Counts),
+) -> SnapshotRead {
+    let room := numbers.count;
+    let mut written: u64 = 0;
+    let mut is_whole := true;
+    let mut next: u32 = 0;
+    while let .some(number) := ledger.row_claimed(next) limit iterations ROWS_MAX {
+        if written == room {
+            is_whole = false;
+            break;
+        }
+        next = number + 1;
+        let mut held: Counts = .{};
+        if let .some(tally) := ledger.tally(number) {
+            held = Counts.of(&tally);
+        }
+        numbers[written] = number;
+        counts[written] = held;
+        written += 1;
+    }
+    return .{ snapshot = .{ numbers = numbers[0 .. written], counts = counts[0 .. written] }, is_whole };
+};
+
+/// What the row `number` held when the snapshot was taken, nothing where it was not claimed yet or there is no snapshot.
 const Snapshot.at := fn(snapshot: ?*Snapshot, number: u32) -> Counts {
     let .some(taken) := snapshot else {
         return .{};
     };
-    return taken.counts[number];
+    let mut low: u64 = 0;
+    let mut high := taken.numbers.count;
+    while low < high limit iterations ROWS_BISECTIONS_MAX {
+        let middle := low + (high - low) / 2;
+        if taken.numbers[middle] < number {
+            low = middle + 1;
+        } else {
+            high = middle;
+        }
+    }
+    if low < taken.numbers.count and taken.numbers[low] == number {
+        return taken.counts[low];
+    }
+    return .{};
 };
+
+/// Halving the rows takes at most this many steps.
+const ROWS_BISECTIONS_MAX: u64 = 64;
 
 /// What one place came to hold between two snapshots.
 pub const Growth := struct {
@@ -570,11 +695,13 @@ pub const Ledger.growth := fn(
     after: ?*Snapshot = .none,
 ) -> Slice(*mut Growth) {
     let mut written: u64 = 0;
-    for number in 0 .. ROWS_MAX {
+    let mut next: u32 = 0;
+    while let .some(number) := ledger.row_claimed(next) limit iterations ROWS_MAX {
+        next = number + 1;
         let .some(tally) := ledger.tally(number) else {
             continue;
         };
-        let first := before.counts[number];
+        let first := Snapshot.at(.some(before), number);
         let last := if after is .some { Snapshot.at(after, number) } else { Counts.of(&tally) };
         let growth: Growth = .{
             tally,
@@ -646,6 +773,8 @@ pub const Leaks := struct {
     since: ?*Snapshot;
     /// Each row is asked for each kind.
     step: u32 = 0;
+    /// The row `step` stands in, read once for its three kinds.
+    row: Tally = .{};
 };
 
 pub const Leaks.Item := Leak;
@@ -653,18 +782,16 @@ pub const Leaks.Item := Leak;
 pub const Leaks.next := fn(leaks: *mut Leaks) -> ?Leak {
     while leaks.step < ROWS_MAX * 3 limit none {
         let number := leaks.step / 3;
+        if leaks.step % 3 == 0 and not leaks.row_begin(number) {
+            continue;
+        }
         let kind: LeakKind = switch leaks.step % 3 {
             case 0 { .unfreed }
             case 1 { .undestroyed }
             case _ { .over_budget }
         };
         leaks.step += 1;
-        let .some(tally) := leaks.ledger.tally(number) else {
-            continue;
-        };
-        if tally.is_split {
-            continue;
-        }
+        let tally: *Tally = &leaks.row;
         let before := Snapshot.at(leaks.since, number);
         let held_count := tally.live_count + tally.leaked_count;
         let held_bytes := tally.live_bytes + tally.leaked_bytes;
@@ -677,17 +804,40 @@ pub const Leaks.next := fn(leaks: *mut Leaks) -> ?Leak {
                         math.subtract_saturate(held_bytes, before.live_bytes + before.leaked_bytes),
                     )
                 } else {
-                    (0, 0)
+                    (u64.(0), u64.(0))
                 }
             }
-            case .undestroyed { (math.subtract_saturate(tally.open_count, before.open_count), 0) }
-            case .over_budget { (tally.overrun_count - before.overrun_count, 0) }
+            case .undestroyed { (math.subtract_saturate(tally.open_count, before.open_count), u64.(0)) }
+            case .over_budget { (tally.overrun_count - before.overrun_count, u64.(0)) }
         };
         if count > 0 {
-            return .some(.{ kind, count, bytes, tally });
+            return .some(.{ kind, count, bytes, tally = *tally });
         }
     }
     return .none;
+};
+
+/// Reads the row `number`, the first of its three steps, into `leaks.row`. Where no row of a place is there, or one that a
+/// row of its stacks counts into, the steps of it are passed, and so are those of the rows that no one claimed.
+const Leaks.row_begin := fn(leaks: *mut Leaks, number: u32) -> b8 {
+    let .some(claimed) := leaks.ledger.row_claimed(number) else {
+        leaks.step = ROWS_MAX * 3;
+        return false;
+    };
+    if claimed != number {
+        leaks.step = claimed * 3;
+        return false;
+    }
+    let .some(tally) := leaks.ledger.tally(number) else {
+        leaks.step += 3;
+        return false;
+    };
+    if tally.is_split {
+        leaks.step += 3;
+        return false;
+    }
+    leaks.row = tally;
+    return true;
 };
 
 /// Prints each leak with its stack to standard error, R-318, and returns how many there were.
@@ -1366,19 +1516,23 @@ const Pushes.push := fn(pushes: *mut Pushes, used_bytes: u64, size_bytes: u64, a
     pushes.pusher_index = context.thread.index;
     pushes.gaps_bytes += used_bytes - before_bytes - size_bytes;
     record.listing.set(USED, used_bytes);
-    record.listing.set(GAPS, pushes.gaps_bytes);
+    if used_bytes - before_bytes != size_bytes {
+        record.listing.set(GAPS, pushes.gaps_bytes);
+    }
     record.listing.add(ALLOCATIONS, 1);
     let .some(ledger) := record.ledger else {
         pushes.run_add(pushes.run_ready(0), used_bytes);
         return;
     };
 
-    // The place of the last push is most often the place of this one.
+    // The place of one of the last two pushes is most often the place of this one: a loop that alternates two places
+    // finds both here.
     let mut row: u32 = 0;
-    if pushes.runs_count > 0 {
-        let last := pushes.run(pushes.runs_count - 1).row;
-        if last != 0 and ledger.rows[last].key.is_at(.arena, &record.name, &site) {
-            row = last;
+    for back in 1 ..= math.min(pushes.runs_count, 2) {
+        let recent := pushes.run(pushes.runs_count - back).row;
+        if recent != 0 and ledger.rows[recent].key.is_at(.arena, &record.name, &site) {
+            row = recent;
+            break;
         }
     }
     if row == 0 {

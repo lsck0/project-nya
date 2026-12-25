@@ -380,9 +380,18 @@ limit depth CALLS_MAX
         const E := element_of(T);
         input.enter()!;
         let mut items := meta.unwritten(T);
-        for index in 0 .. array_count(T) {
-            let step: Step = .{ above, index = .some(index), offset = input.position };
-            items[index] = binary_child_read(E, reader, .some(&step), secrecy_of(E), is_equal, entry.element)!;
+        // The memory of a packed array is its encoding, as that of a packed list is.
+        const IS_PACKED := is_packed(T) and (is_equal or shape_of(E) == .integer or shape_of(E) == .float);
+        if IS_PACKED and (is_equal or not reader.is_left_out(entry.element, false)) {
+            const SIZE := meta.type_info(T).size;
+            const ELEMENT_SIZE := meta.type_info(E).size;
+            copy(meta.bytes_mut(&mut items), input.take(SIZE, f"{array_count(T)} elements of {ELEMENT_SIZE} bytes")!);
+            input.values += array_count(T);
+        } else {
+            for index in 0 .. array_count(T) {
+                let step: Step = .{ above, index = .some(index), offset = input.position };
+                items[index] = binary_child_read(E, reader, .some(&step), secrecy_of(E), is_equal, entry.element)!;
+            }
         }
         input.leave();
         return .value(items);
@@ -429,9 +438,8 @@ limit depth CALLS_MAX
     if IS_PACKED and is_whole {
         let bytes := input.take(count * SIZE, f"{count} elements of {SIZE} bytes")!;
         let room := input.memory.push_uninitialized(E, count)!;
-        for index in 0 .. count {
-            copy(meta.bytes_mut(&mut room[index]), bytes[index * SIZE .. (index + 1) * SIZE]);
-        }
+        let room_bytes: Slice(*mut u8) = .{ start = meta.cast(*mut u8, room.start), count = count * SIZE };
+        copy(room_bytes, bytes);
         input.values += count;
         items.items = room;
         items.capacity = count;
@@ -441,12 +449,13 @@ limit depth CALLS_MAX
         items.reserve(math.min(count, fitting))!;
         for index in 0 .. count {
             let step: Step = .{ above = input.path, index = .some(index), offset = input.position };
-            let mark := input.mark();
+            let rewind := input.rewind_mark();
             switch binary_child_read(E, reader, .some(&step), secrecy_of(E), is_equal, number) {
                 case .value(item) {
                     _ = items.push(item)!;
                 }
                 case .error(stopped) {
+                    let mark := input.mark_from(rewind);
                     unknown_skip(reader, stopped, mark, &step, secrecy_of(E), type_words(E), number)!;
                 }
             }
@@ -487,7 +496,7 @@ limit depth CALLS_MAX
         unroll for (field_index, field) in FIELDS |> iter.enumerate() {
             if index == field_index {
                 const SECRECY := part_secrecy(field);
-                let mark := input.mark();
+                let rewind := input.rewind_mark();
                 let read := binary_child_read(
                     field.type,
                     reader,
@@ -505,6 +514,7 @@ limit depth CALLS_MAX
                         let .some(value) := default_of(field) else {
                             return .error(stopped);
                         };
+                        let mark := input.mark_from(rewind);
                         unknown_skip(
                             reader,
                             stopped,
@@ -641,7 +651,9 @@ pub const binary_write := fn(writer: *mut BinaryWriter, value: *$T, options: NsO
     let out := writer.out;
     let start := out.items.count;
     let own := own_of(T);
-    out.reserve(BINARY_HEADER_BYTES + own.bytes.count)!;
+    // The header and the schema are known, and so is the least that the value takes, which is what a list of numbers
+    // takes in all: `out` grows once for it, and no block of an arena is left behind by each doubling.
+    out.reserve(start + BINARY_HEADER_BYTES + own.bytes.count + body_bytes_least(value))!;
     out.append(BINARY_MAGIC[..])!;
     number_push(out, NS_VERSION)!;
     number_push(out, if writer.redacts { FLAG_REDACTED } else { u16.(0) })!;
@@ -654,6 +666,15 @@ pub const binary_write := fn(writer: *mut BinaryWriter, value: *$T, options: NsO
         let checksum := hash.xxh3(out.items[start + BINARY_HEADER_BYTES..]);
         copy(out.items[start + 16 .. start + BINARY_HEADER_BYTES], meta.bytes(&checksum));
     }
+};
+
+/// The fewest bytes a value takes in the binary form behind its schema: the count and the elements of a list, where the
+/// elements take at least `encoded_bytes_min` each, and what `encoded_bytes_min` says of any other type.
+const body_bytes_least := fn(value: *$T) -> u64 {
+    if shape_of(T) == .list {
+        return 4 + list_items(value).count * encoded_bytes_min(element_of(T));
+    }
+    return encoded_bytes_min(T);
 };
 
 const BinaryWriter.count_write := fn(writer: *mut BinaryWriter, count: u64) -> Result(void, Stopped) {
@@ -698,24 +719,45 @@ const holds_nan := fn(value: *$T) -> b8 {
     if SHAPE == .float {
         return is_nan(*value);
     } else if SHAPE == .array {
+        if not has_float(T) {
+            return false;
+        }
         for index in 0 .. array_count(T) {
-            let held := (*value)[index];
-            if holds_nan(&held) {
+            if holds_nan(&(*value)[index]) {
                 return true;
             }
         }
         return false;
     } else if SHAPE == .structure or SHAPE == .tuple {
         unroll for field in meta.fields(T) {
-            let held := meta.field_get(*value, field);
-            if holds_nan(&held) {
-                return true;
+            if has_float(field.type) {
+                let held := meta.field_get(*value, field);
+                if holds_nan(&held) {
+                    return true;
+                }
             }
         }
         return false;
     } else {
         return false;
     }
+};
+
+/// Whether a value of the type has a float anywhere in it, and so a NaN to write as the canonical one.
+const has_float := fn(T: type) -> b8 {
+    return switch shape_of(T) {
+        case .float { true }
+        case .array { has_float(element_of(T)) }
+        case .structure, .tuple {
+            for field in meta.fields(T) {
+                if has_float(field.type) {
+                    return true;
+                }
+            }
+            false
+        }
+        case _ { false }
+    };
 };
 
 const binary_value_write := fn(writer: *mut BinaryWriter, value: *$T) -> Result(void, Stopped)
@@ -775,10 +817,20 @@ limit depth CALLS_MAX
         input.leave();
     } else if SHAPE == .array {
         input.enter()!;
-        for index in 0 .. array_count(T) {
-            let step: Step = .{ above, index = .some(index) };
-            let held: stored(element_of(T)) = (*value)[index];
-            binary_child_write(writer, &held, .some(&step), secrecy_of(element_of(T)))!;
+        // The memory of a packed array is its encoding, but for the NaNs, which go as the canonical one.
+        if is_packed(T) and not (has_float(T) and holds_nan(value)) {
+            writer.out.append(meta.bytes(value))!;
+            input.values += array_count(T);
+        } else {
+            for index in 0 .. array_count(T) {
+                let step: Step = .{ above, index = .some(index) };
+                if stored(element_of(T)) == element_of(T) {
+                    binary_child_write(writer, &(*value)[index], .some(&step), secrecy_of(element_of(T)))!;
+                } else {
+                    let held: stored(element_of(T)) = (*value)[index];
+                    binary_child_write(writer, &held, .some(&step), secrecy_of(element_of(T)))!;
+                }
+            }
         }
         input.leave();
     } else if SHAPE == .list {
@@ -796,9 +848,9 @@ limit depth CALLS_MAX
         for (index, entry) in entries |> iter.enumerate() {
             let step: Step = .{ above, index = .some(index) };
             if IS_SET {
-                binary_child_write(writer, &entry.1, .some(&step), secrecy_of(K))!;
+                binary_child_write(writer, entry.1, .some(&step), secrecy_of(K))!;
             } else {
-                let pair := (entry.1, entry.2);
+                let pair := (*entry.1, *entry.2);
                 binary_child_write(writer, &pair, .some(&step), secrecy_of((K, V)))!;
             }
         }
@@ -824,11 +876,11 @@ limit depth CALLS_MAX
     let above := writer.input.path;
     writer.count_write(items.count)!;
     if is_packed(E) {
-        if not (items |> iter.any(fn(item) holds_nan(item))) {
-            writer.out.reserve(items.count * meta.type_info(E).size)!;
-            for item in items {
-                writer.out.append(meta.bytes(item))!;
-            }
+        // The memory of a packed list is its encoding, but for the NaNs, which go as the canonical one.
+        if not has_float(E) or not (items |> iter.any(fn(item) holds_nan(item))) {
+            let size := items.count * meta.type_info(E).size;
+            let bytes: Slice(*u8) = .{ start = meta.cast(*u8, items.start), count = size };
+            writer.out.append(bytes)!;
             writer.input.values += items.count;
             return .{};
         }

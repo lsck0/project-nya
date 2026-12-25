@@ -31,6 +31,7 @@ const .{
     exact_of,
     has_count,
     held_equal,
+    held_index,
     held_order,
     held_types,
     held_words,
@@ -131,8 +132,9 @@ requires T: Serializable
         steps_max = options.steps_max,
         bytes_max = options.bytes_max,
         sites = options.sites,
-        names = map.Map(String, u32).create(context.temporary),
-        running = list.DynamicArray(u32).create(context.temporary),
+        names = map.Map(String, u32).create(input.scratch()),
+        literals = map.Map(u32, LiteralHeld).create(input.scratch()),
+        running = list.DynamicArray(u32).create(input.scratch()),
         is_secret = secrecy_of(T) == .secret,
     };
     let read := nc_read(T, &mut reader, options.base);
@@ -142,6 +144,12 @@ requires T: Serializable
 
 // Evaluating
 
+/// What stands in a literal without a type: its value, once a name asked for it, and what a branch not taken knows of it.
+const LiteralHeld := struct {
+    held: ?Held = .none;
+    outline: ?Held = .none;
+};
+
 /// The reader of `.nc` for the walk over a type, and the evaluator behind it.
 const NcReader := struct(Root: type) {
     input: Input;
@@ -149,6 +157,9 @@ const NcReader := struct(Root: type) {
     declarations: Slice(*mut Declaration) = .{};
     /// The position of each declaration, by its name.
     names: map.Map(String, u32);
+    /// What stands in each literal without a type that a name asked for, by the expression's number: kept apart from
+    /// the expressions, which most of are no such literal, so that an expression stays small.
+    literals: map.Map(u32, LiteralHeld);
     lower: ?*Root = .none;
     /// The declarations being evaluated, for the path of a cycle.
     running: list.DynamicArray(u32);
@@ -174,7 +185,7 @@ const nc_read := fn(T: type, reader: *mut NcReader($Root), base: ?*T) -> Result(
     // The caller's list may hold the errors of another file.
     let start := if let .some(findings) := reader.input.findings { findings.items.count } else { 0 };
     if let .some(lower) := base {
-        reader.lower = .some(root_find(Root, lower)!);
+        reader.lower = .some(root_find(Root, lower, reader.input.scratch())!);
     }
     let read := document_read(T, reader);
     let .some(findings) := reader.input.findings else {
@@ -189,17 +200,17 @@ const nc_read := fn(T: type, reader: *mut NcReader($Root), base: ?*T) -> Result(
     return read;
 };
 
-const root_find := fn(Root: type, value: *$T) -> Result(*Root, arena.OutOfMemory)
+const root_find := fn(Root: type, value: *$T, lower_scratch: *mut arena.Arena) -> Result(*Root, arena.OutOfMemory)
 limit depth CALLS_MAX
 {
     if T == Root {
         return .value(value);
     } else if shape_of(T) == .pointer {
-        return root_find(Root, *value);
+        return root_find(Root, *value, lower_scratch);
     } else {
-        let room := context.temporary.push_uninitialized(element_of(T), 1)!;
+        let room := lower_scratch.push_uninitialized(element_of(T), 1)!;
         room[0] = base_get(value);
-        return root_find(Root, &room[0]);
+        return root_find(Root, &room[0], lower_scratch);
     }
 };
 
@@ -219,9 +230,10 @@ pub const NcReader.begin := fn(reader: *mut NcReader($Root), _: type) -> Result(
     }
     let mut parser: NcParser = .{
         input = &mut reader.input,
-        expressions = list.DynamicArray(Expression).create(context.temporary),
-        declarations = list.DynamicArray(Declaration).create(context.temporary),
-        names = map.Map(String, u32).create(context.temporary),
+        expressions = list.DynamicArray(Expression).create(reader.input.scratch()),
+        declarations = list.DynamicArray(Declaration).create(reader.input.scratch()),
+        names = map.Map(String, u32).create(reader.input.scratch()),
+        name_rooms = list.DynamicArray(Slice(*mut String)).create(reader.input.scratch()),
     };
     parser.declarations_read()!;
     reader.names = parser.names;
@@ -499,7 +511,7 @@ limit depth CALLS_MAX
     let .some(value) := read! else {
         return .value(.none);
     };
-    let room := reader.input.memory.push_uninitialized(T, 1)!;
+    let room := reader.input.scratch().push_uninitialized(T, 1)!;
     room[0] = value;
     declaration.held = .place(meta.any(&room[0]));
     return .value(.some(&room[0]));
@@ -672,20 +684,24 @@ limit depth CALLS_MAX
 const NcReader.member_evaluate := fn(reader: *mut NcReader($Root), index: u32) -> Result(Held, Stopped)
 limit depth CALLS_MAX
 {
-    let expression := &mut reader.expressions[index];
-    if let .some(held) := expression.held {
+    let expression := &reader.expressions[index];
+    let cached := reader.literals.get(index).or(.{});
+    if let .some(held) := cached.held {
         return .value(held);
     }
     let is_quiet := reader.input.is_quiet;
-    if let .some(held) := expression.outline and is_quiet {
+    if let .some(held) := cached.outline and is_quiet {
         return .value(held);
     }
     let held := reader.defaulted(&reader.evaluate(index)!, expression.start)!;
+    // The evaluation may have cached other literals, so the entry is read again.
+    let mut kept := reader.literals.get(index).or(.{});
     if is_quiet {
-        expression.outline = .some(held);
+        kept.outline = .some(held);
     } else {
-        expression.held = .some(held);
+        kept.held = .some(held);
     }
+    reader.literals.put(index, kept)!;
     return .value(held);
 };
 
@@ -723,7 +739,7 @@ limit depth CALLS_MAX
 
 const NcReader.place_make := fn(reader: *mut NcReader($Root), value: $T, offset: u64) -> Result(Held, Stopped) {
     reader.charge(offset, 0, meta.type_info(T).size)!;
-    let room := reader.input.memory.push_uninitialized(T, 1)!;
+    let room := reader.input.scratch().push_uninitialized(T, 1)!;
     room[0] = value;
     return .value(.place(meta.any(&room[0])));
 };
@@ -798,7 +814,7 @@ limit depth CALLS_MAX
         if number.form != .integer or unused.form == .integer {
             return .value(held);
         }
-        let room := context.temporary.push_uninitialized(exact.Kept, 1)!;
+        let room := reader.input.scratch().push_uninitialized(exact.Kept, 1)!;
         room[0] = .{
             form = unused.form,
             is_negative = number.is_negative,
@@ -816,7 +832,7 @@ limit depth CALLS_MAX
 const NcReader.interpolate := fn(reader: *mut NcReader($Root), expression: *Expression) -> Result(Held, Stopped)
 limit depth CALLS_MAX
 {
-    let mut out := text.Buffer.create(context.temporary);
+    let mut out := text.Buffer.create(reader.input.scratch());
     let mut is_whole := true;
     for member in expression.members {
         out.write(member.name)!;
@@ -941,7 +957,7 @@ limit depth CALLS_MAX
             if field.name == expression.name {
                 const F := stored(field.type);
                 reader.charge(expression.start, 0, meta.type_info(F).size)!;
-                let room := reader.input.memory.push_uninitialized(F, 1)!;
+                let room := reader.input.scratch().push_uninitialized(F, 1)!;
                 room[0] = meta.field_get(*lower, field);
                 return .value(reached_make(F, .some(&room[0]), reader.guarded(part_secrecy(field))));
             }
@@ -953,7 +969,7 @@ limit depth CALLS_MAX
 
 /// `a, b, a`.
 const NcReader.stop_cycle := fn(reader: *mut NcReader($Root), expression: *Expression, index: u32) -> Stopped {
-    let mut path := text.Buffer.create(context.temporary);
+    let mut path := text.Buffer.create(reader.input.scratch());
     let mut is_inside := false;
     for running in reader.running.items {
         is_inside = is_inside or *running == index;
@@ -1071,7 +1087,7 @@ limit depth CALLS_MAX
                     return .value(reached_make(F, .none, reader.guarded(part_secrecy(field))));
                 };
                 reader.charge(expression.start, 0, meta.type_info(F).size)!;
-                let room := reader.input.memory.push_uninitialized(F, 1)!;
+                let room := reader.input.scratch().push_uninitialized(F, 1)!;
                 room[0] = meta.field_get(*whole, field);
                 return .value(reached_make(F, .some(&room[0]), reader.guarded(part_secrecy(field))));
             }
@@ -1118,7 +1134,7 @@ limit depth CALLS_MAX
                     if 0 <= wanted and wanted < count {
                         let at := convert.exact(u64, wanted);
                         reader.charge(expression.start, 0, meta.type_info(E).size)!;
-                        let room := reader.input.memory.push_uninitialized(E, 1)!;
+                        let room := reader.input.scratch().push_uninitialized(E, 1)!;
                         room[0] = if SHAPE == .array { (*value)[at] } else { list_items(value)[at] };
                         return .value(reached_make(E, .some(&room[0]), reader.guarded(secrecy_of(E))));
                     }
@@ -1501,8 +1517,8 @@ const NcReader.number_make := fn(
         let failure := reader.input.failure_at(offset, f"a number of at most {exact.BITS_MAX} bits", "a longer one");
         return .error(reader.input.stop(.limit_exceeded(failure)));
     };
-    let room := context.temporary.push_uninitialized(exact.Kept, 1)!;
-    room[0] = number.keep(context.temporary)!;
+    let room := reader.input.scratch().push_uninitialized(exact.Kept, 1)!;
+    room[0] = number.keep(reader.input.scratch())!;
     reader.charge(offset, 0, room[0].bytes())!;
     return .value(.number(&room[0]));
 };
@@ -1680,18 +1696,29 @@ limit depth CALLS_MAX
 {
     let held := reader.evaluate(expression.left)!;
     let start := reader.expressions[expression.left].start;
-    unroll for Named in held_types(Root) {
-        if type_words(*Named) == expression.name {
-            unroll for Wrapped in held_types(Root) {
-                if shape_of(*Wrapped) == .distinct_value and element_of(*Wrapped) == *Named {
-                    if is_held(*Wrapped, &held) {
-                        let .some(value) := value_in(*Wrapped, &held) else {
-                            return .value(unknown_of(*Named));
-                        };
-                        return reader.place_make(base_get(value), start);
-                    }
-                }
+    // Each of the three walks over the types is one pass, so the code grows with the types and not with their squares.
+    let mut chosen: ?u64 = .none;
+    unroll for (index, Named) in held_types(Root) |> iter.enumerate() {
+        if chosen is .none and type_words(*Named) == expression.name {
+            chosen = .some(index);
+        }
+    }
+    let .some(found) := chosen else {
+        let failure := reader.input.failure_at(expression.start, "a type the root reaches", expression.name);
+        return .error(reader.input.stop(.unknown_name(failure)));
+    };
+    unroll for Wrapped in held_types(Root) {
+        if shape_of(*Wrapped) == .distinct_value and held_index(Root, element_of(*Wrapped)) == found {
+            if is_held(*Wrapped, &held) {
+                let .some(value) := value_in(*Wrapped, &held) else {
+                    return .value(unknown_of(element_of(*Wrapped)));
+                };
+                return reader.place_make(base_get(value), start);
             }
+        }
+    }
+    unroll for (index, Named) in held_types(Root) |> iter.enumerate() {
+        if index == found {
             if held is .unknown(_) {
                 reader.unknown_fit(*Named, &held, start)!;
                 return .value(unknown_of(*Named));
@@ -1702,8 +1729,7 @@ limit depth CALLS_MAX
             return reader.place_make(value, start);
         }
     }
-    let failure := reader.input.failure_at(expression.start, "a type the root reaches", expression.name);
-    return .error(reader.input.stop(.unknown_name(failure)));
+    unreachable;
 };
 
 // The calls of the walk over a type, for the literals it goes into
@@ -1794,7 +1820,7 @@ pub const NcReader.record_open := fn(reader: *mut NcReader($Root), expected: Str
     reader.input.enter()!;
     if reader.is_at_root {
         reader.is_at_root = false;
-        let mut members := list.DynamicArray(Member).create(context.temporary);
+        let mut members := list.DynamicArray(Member).create(reader.input.scratch());
         for (index, declaration) in reader.declarations |> iter.enumerate() {
             if not declaration.is_let {
                 let value := convert.exact(u32, index);

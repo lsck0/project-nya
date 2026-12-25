@@ -3,7 +3,7 @@
 //! nothing. Items larger than the world or outside it stay at the root, where every search looks at them.
 scope loose_tree;
 
-const .{ arena, live, math, meta } := scope "std";
+const .{ arena, convert, live, math, meta } := scope "std";
 const .{ Box, Ray } := scope "std/geometry";
 const search := scope "std/geometry/spatial/search";
 const .{ BoxError, Hit, NONE } := search;
@@ -111,6 +111,9 @@ pub const LooseTree.create := fn(
         previous = memory.push_uninitialized(u32, options.capacity, site)!,
     };
     tree.nodes[ROOT] = .{ center, half_size };
+    for node in tree.item_node {
+        *node = NONE;
+    }
     tree.clear();
     tree.object = context.live.open(&LOOSE_TREE, options.name, site);
     context.live.capacity_set(tree.object, search.ITEMS, options.capacity);
@@ -123,18 +126,35 @@ pub const LooseTree.close := fn(tree: *mut LooseTree($V), site: meta.Location = 
     context.live.close(tree.object, site);
 };
 
-/// Holds nothing afterwards, over the same world.
+/// Holds nothing afterwards, over the same world. It frees the items by the lists of the nodes in use, so a tree made for
+/// many that holds few pays for the few.
 pub const LooseTree.clear := fn(tree: *mut LooseTree($V)) {
+    for index in 0 .. tree.node_count {
+        let mut id := tree.nodes[index].first_item;
+        while id != NONE limit none {
+            tree.item_node[id] = NONE;
+            id = tree.next[id];
+        }
+    }
     let root := &mut tree.nodes[ROOT];
     *root = .{ center = root.center, half_size = root.half_size };
-    for node in tree.item_node {
-        *node = NONE;
-    }
     tree.count = 0;
     tree.node_count = 1;
     tree.node_live = 1;
     tree.node_free = NONE;
     tree.counts_report();
+};
+
+/// Holds `boxes` and nothing else, item 0 the first of them.
+pub const LooseTree.build := fn(tree: *mut LooseTree($V), boxes: Slice(*Box(V))) -> Result(void, BoxError) {
+    if boxes.count > tree.boxes.count {
+        return .error(.count_differs);
+    }
+    search.boxes_check(boxes)!;
+    tree.clear();
+    for id in 0 .. boxes.count {
+        tree.add(convert.exact(u32, id), boxes[id])!;
+    }
 };
 
 pub const LooseTree.contains := fn(tree: *LooseTree($V), id: u32) -> b8 {
@@ -282,18 +302,16 @@ pub const LooseTree.raycast := fn(tree: *LooseTree($V), ray: Ray(V), within: f32
             }
             id = tree.next[id];
         }
-        let mut children: search.Visit[8] = .{};
-        let mut child_count: u64 = 0;
+        let mut children: search.Stack(8) = .{};
         for child in node.children {
             if *child == NONE {
                 continue;
             }
             if let .some(key) := ray.entry(tree.nodes[*child].reach(tree.rounding), first.within) {
-                children[child_count] = .{ node = *child, key };
-                child_count += 1;
+                children.push(.{ node = *child, key });
             }
         }
-        stack.push_nearest_last(children[..child_count]);
+        stack.push_nearest_last(children.view());
     }
     work.report(tree.object);
     return first.hit;
@@ -319,19 +337,17 @@ pub const LooseTree.nearest := fn(tree: *LooseTree($V), point: V, hits: Slice(*m
             nearest.offer(.{ id, distance = tree.boxes[id].distance_squared(point) });
             id = tree.next[id];
         }
-        let mut children: search.Visit[8] = .{};
-        let mut child_count: u64 = 0;
+        let mut children: search.Stack(8) = .{};
         for child in node.children {
             if *child == NONE {
                 continue;
             }
             let key := tree.nodes[*child].reach(tree.rounding).distance_squared(point);
             if key <= nearest.bound() {
-                children[child_count] = .{ node = *child, key };
-                child_count += 1;
+                children.push(.{ node = *child, key });
             }
         }
-        stack.push_nearest_last(children[..child_count]);
+        stack.push_nearest_last(children.view());
     }
     work.report(tree.object);
     return nearest.finish();

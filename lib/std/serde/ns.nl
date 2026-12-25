@@ -79,6 +79,9 @@ requires T: Serializable and meta.require(are_secrets_settled(T, secrets), SECRE
     write_finish(T, "ns text", &mut writer.input, out.count - start, written)!;
 };
 
+/// The binary form, appended to `out`. The header, the schema and the least the value takes are reserved at once, but
+/// what a growing value takes past that grows `out` in its arena, which leaves each old block behind unless `out` is
+/// the last thing the arena holds: write into a list of a scratch arena and copy the bytes out once for a large value.
 pub const ns_write_binary := fn(
     out: *mut list.DynamicArray(u8),
     value: $T,
@@ -162,7 +165,7 @@ pub const ns_header_read := fn(input: *mut Input) -> Result(Header, Stopped) {
     input.byte_expect('\n')!;
     let content := input.bytes[input.position..];
     if stated != "0" {
-        let actual := hash.xxh3(if has_returns { returns_drop(content)! } else { content });
+        let actual := hash.xxh3(if has_returns { returns_drop(content, input.scratch())! } else { content });
         if f"{actual:0>16x}" != stated {
             input.overlook(checksum_stop(input, checksum_at))!;
         }
@@ -176,8 +179,8 @@ const checksum_stop := fn(input: *mut Input, offset: u64) -> Stopped {
 };
 
 /// A copy in which every CRLF is an LF.
-const returns_drop := fn(bytes: Slice(*u8)) -> Result(Slice(*u8), arena.OutOfMemory) {
-    let kept_bytes := context.temporary.push_uninitialized(u8, bytes.count)!;
+const returns_drop := fn(bytes: Slice(*u8), scratch: *mut arena.Arena) -> Result(Slice(*u8), arena.OutOfMemory) {
+    let kept_bytes := scratch.push_uninitialized(u8, bytes.count)!;
     let mut count: u64 = 0;
     for index in 0 .. bytes.count {
         if bytes[index] == 0x0D and index + 1 < bytes.count and bytes[index + 1] == '\n' {

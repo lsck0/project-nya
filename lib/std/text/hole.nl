@@ -298,7 +298,9 @@ pub const value_write := fn(out: *mut io.Writer, value: $T, options: text.Option
 requires T: Formattable
 {
     if options.form == .debug {
-        return number.padded_write(out, options, fn[value](into) debug_form.debug_write(into, &value));
+        // The closure takes where the value stands, not a second copy of it.
+        let place := &value;
+        return number.padded_write(out, options, fn[place](into) debug_form.debug_write(into, place));
     }
     return value.format(out, options);
 };

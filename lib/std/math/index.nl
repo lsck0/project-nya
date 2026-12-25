@@ -806,11 +806,25 @@ requires V: Vector and V.Lane: Float
     return direction_of(vector).or(fallback);
 };
 
-/// Whether the vector's length is 1 to within `tolerance`.
+/// The same direction with length 1 for a vector that is known to have one: one dot, one square root and one product.
+/// A zero vector gives NaN lanes and one whose square overflows or vanishes gives an infinite or a zero length, where
+/// `normalize` traps; use it for a vector that is a direction already, such as the lanes of a rotation.
+pub const normalize_unchecked := fn(vector: $V) -> V
+requires V: Vector and V.Lane: Float
+{
+    return vector * (1 / length(vector));
+};
+
+/// Whether the vector's length is 1 to within `tolerance`. It compares the square of the length, `dot`, with the
+/// squares of the two ends of the range, so no square root is taken; a length within a rounding of an end may answer
+/// the other way than the root would.
 pub const is_unit := fn(vector: $V, tolerance: V.Lane = 1e-3) -> b8
 requires V: Vector and V.Lane: Float
 {
-    return abs(length(vector) - 1) <= tolerance;
+    let squared := dot(vector, vector);
+    let shortest: V.Lane = if tolerance < 1 { (1 - tolerance) * (1 - tolerance) } else { 0 };
+    let longest := (1 + tolerance) * (1 + tolerance);
+    return squared >= shortest and squared <= longest;
 };
 
 /// The unit direction `azimuth` radians around up, from +x toward +z, and `elevation` above the xz plane.

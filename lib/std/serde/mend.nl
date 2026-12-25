@@ -399,7 +399,7 @@ limit depth CALLS_MAX
     } else if SHAPE == .structure {
         return structure_mend(T, mender, default);
     } else if SHAPE == .list {
-        return list_make(T, elements_mend(element_of(T), type_words(T), mender)!, input);
+        return list_mend(T, mender);
     } else if SHAPE == .set {
         return set_mend(T, mender);
     } else if SHAPE == .map {
@@ -558,7 +558,7 @@ const clause_mend := fn(T: type, mender: *mut Mender($R), parts: *mut $P, defaul
                 false
             };
             if broken {
-                let mut used := text.Buffer.create(context.temporary);
+                let mut used := text.Buffer.create(input.scratch());
                 unroll for (index, field) in meta.fields(T) |> iter.enumerate() {
                     if name_find(entry.names, field.name) is .some(_) {
                         if let .some(value) := field_fallback(field, default) {
@@ -578,12 +578,27 @@ const clause_mend := fn(T: type, mender: *mut Mender($R), parts: *mut $P, defaul
     }
 };
 
+/// The elements of a list, collected in the scratch arena: where the result is a growing list or a slice, they are
+/// copied once into the arena of the result with the count known, and where it holds its elements itself none is.
+const list_mend := fn(T: type, mender: *mut Mender($R)) -> Result(T, Stopped) {
+    const E := element_of(T);
+    let input := &mut mender.reader.input;
+    let collected := elements_mend(E, type_words(T), mender)!;
+    if meta.generic(T) != Slice and meta.generic(T) != list.DynamicArray {
+        return list_make(T, collected, input);
+    }
+    let mut kept := list.DynamicArray(E).create(input.memory);
+    kept.reserve(collected.items.count)!;
+    kept.append(collected.items)!;
+    return list_make(T, kept, input);
+};
+
 const elements_mend := fn(E: type, expected: String, mender: *mut Mender($R)) -> Result(list.DynamicArray(E), Stopped)
 limit depth CALLS_MAX
 {
     let input := &mut mender.reader.input;
     let above := input.path;
-    let mut items := list.DynamicArray(E).create(input.memory);
+    let mut items := list.DynamicArray(E).create(input.scratch());
     let mut group: Group = .{ container = mender.reader.list_open(false, expected)!, is_list = true };
     let mut index: u64 = 0;
     while part_next(mender, &mut group)! is .some(_) limit none {

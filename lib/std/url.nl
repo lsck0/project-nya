@@ -10,7 +10,6 @@ const arena := scope "std/arena";
 const convert := scope "std/convert";
 const error := scope "std/error";
 const io := scope "std/io";
-const list := scope "std/list";
 const meta := scope "std/meta";
 const text := scope "std/text";
 
@@ -166,50 +165,118 @@ pub const Url.resolve := fn(
     let path_end := end_find(bytes, host_end, "?#");
     let named := reference[host_end .. path_end];
     let kept := parts.path[..text.find_last(parts.path, "/").or(0)];
-    let path := if has_host or text.starts_with(named, "/") {
-        dots_removed(named, memory)!
-    } else if named.count == 0 {
-        parts.path
-    } else {
-        dots_removed(text.join_array(memory, .{ kept, "/", named })!, memory)!
-    };
+    let query := if path_end == 0 and not text.starts_with(reference, "?") { parts.query } else { .none };
+    let authority_bytes_max := if has_host { host_end } else { parts.host.count + HOST_PORT_EXTRA_BYTES };
+    let query_bytes := if let .some(own) := query { own.count + 1 } else { 0 };
 
-    let port := if let .some(port) := parts.port { f":{port}" } else { "" };
-    let authority := if has_host {
-        reference[2 .. host_end]
-    } else if parts.host_kind == .ipv6 {
-        f"[{parts.host}]{port}"
+    // One buffer holds the whole URL, written in order, so the text is made once.
+    let mut buffer := text.Buffer.create(memory);
+    buffer.reserve(
+        parts.scheme.name().count + 3 + authority_bytes_max + parts.path.count + named.count + 1 + query_bytes +
+            (reference.count - path_end),
+    )!;
+    buffer.write(parts.scheme.name())!;
+    buffer.write("://")!;
+    if has_host {
+        buffer.write(reference[2 .. host_end])!;
     } else {
-        f"{parts.host}{port}"
-    };
-    let query := if path_end == 0 and not text.starts_with(reference, "?") and parts.query is .some(own) {
-        f"?{own}"
-    } else {
-        ""
-    };
-    return text.join_array(memory, .{ parts.scheme.name(), "://", authority, path, query, reference[path_end..] });
-};
-
-/// `path` without its `.` and `..`, RFC 3986 section 5.2.4: each `..` takes the segment before it along, and one with
-/// nothing before it is dropped.
-const dots_removed := fn(path: String, memory: *mut arena.Arena) -> Result(String, arena.OutOfMemory) {
-    let mut kept := list.DynamicArray(String).create(memory);
-    let mut ends_open := false;
-    for segment in text.split(path, "/") {
-        ends_open = segment == "." or segment == "..";
-        if segment == ".." {
-            // The first segment is the empty one before the first `/`.
-            if kept.items.count > 1 {
-                kept.pop();
-            }
-        } else if segment != "." {
-            kept.push(segment)!;
+        if parts.host_kind == .ipv6 {
+            buffer.write("[")!;
+        }
+        buffer.write(parts.host)!;
+        if parts.host_kind == .ipv6 {
+            buffer.write("]")!;
+        }
+        if let .some(port) := parts.port {
+            buffer.write(":")!;
+            port_write(&mut buffer, port)!;
         }
     }
-    if ends_open {
-        kept.push("")!;
+    if has_host or text.starts_with(named, "/") {
+        path_write(&mut buffer, .{ named })!;
+    } else if named.count == 0 {
+        buffer.write(parts.path)!;
+    } else {
+        path_write(&mut buffer, .{ named, before = kept })!;
     }
-    return text.join(memory, kept.items, "/");
+    if let .some(own) := query {
+        buffer.write("?")!;
+        buffer.write(own)!;
+    }
+    buffer.write(reference[path_end..])!;
+    return buffer.view();
+};
+
+/// The bytes after the host that a port and the brackets of an address take: `[`, `]`, `:` and five digits.
+const HOST_PORT_EXTRA_BYTES := 8;
+
+const DIGITS := "0123456789";
+
+/// The digits of `port` without leading zeros.
+const port_write := fn(buffer: *mut text.Buffer, port: u16) -> Result(void, arena.OutOfMemory) {
+    let mut place: u64 = 10_000;
+    let mut has_started := false;
+    loop limit iterations PORT_DIGITS_MAX {
+        let digit := (u64.(port) / place) % 10;
+        if digit > 0 or has_started or place == 1 {
+            buffer.write(DIGITS[digit ..= digit])!;
+            has_started = true;
+        }
+        if place == 1 {
+            break;
+        }
+        place = place / 10;
+    }
+};
+
+/// The path of a reference: `before`, then a `/` and `named`, when `before` is given.
+const PathParts := struct {
+    named: String;
+    before: ?String = .none;
+};
+
+/// Writes the path without its `.` and `..`, RFC 3986 section 5.2.4: each `..` takes the segment before it along, and
+/// one with nothing before it is dropped. Each segment is written as it comes, and a `..` cuts the buffer back to the
+/// `/` before the last one written.
+const path_write := fn(buffer: *mut text.Buffer, parts: PathParts) -> Result(void, arena.OutOfMemory) {
+    let path_start := buffer.view().count;
+    let mut segments: u64 = 0;
+    let mut ends_open := false;
+    if let .some(before) := parts.before {
+        dots_write(buffer, path_start, &mut segments, &mut ends_open, before)!;
+    }
+    dots_write(buffer, path_start, &mut segments, &mut ends_open, parts.named)!;
+    // A last `.` or `..` leaves the path ending in a `/`.
+    if ends_open and segments > 0 {
+        buffer.write("/")!;
+    }
+};
+
+/// The segments of `path`, which a `before` and `named` of `PathParts` continue where the one before stopped.
+const dots_write := fn(
+    buffer: *mut text.Buffer,
+    path_start: u64,
+    segments: *mut u64,
+    ends_open: *mut b8,
+    path: String,
+) -> Result(void, arena.OutOfMemory) {
+    for segment in text.split(path, "/") {
+        *ends_open = segment == "." or segment == "..";
+        if segment == ".." {
+            // The first segment is the empty one before the first `/`.
+            if *segments > 1 {
+                let last_slash := text.find_last(buffer.view()[path_start..], "/").or(0);
+                buffer.truncate(path_start + last_slash);
+                *segments -= 1;
+            }
+        } else if segment != "." {
+            if *segments > 0 {
+                buffer.write("/")!;
+            }
+            buffer.write(segment)!;
+            *segments += 1;
+        }
+    }
 };
 
 /// The target of an HTTP request in RFC 9112's origin form, an absolute path and maybe a query, that passed

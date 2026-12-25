@@ -42,6 +42,8 @@ pub const BoundsTree := struct(V: type) {
     /// The items, those of a leaf side by side.
     order: Slice(*mut u32);
     boxes: Slice(*mut Box(V));
+    /// The boxes in the order of `order`, so that a leaf's boxes lie side by side and a search reads them in a row.
+    leaf_boxes: Slice(*mut Box(V));
     /// Read only by `build`.
     centers: Slice(*mut V);
     object: live.Object = .{};
@@ -61,6 +63,7 @@ pub const BoundsTree.create := fn(
         nodes = memory.push_uninitialized(Node(V), node_capacity, site)!,
         order = memory.push_uninitialized(u32, options.capacity, site)!,
         boxes = memory.push_uninitialized(Box(V), options.capacity, site)!,
+        leaf_boxes = memory.push_uninitialized(Box(V), options.capacity, site)!,
         centers = memory.push_uninitialized(V, options.capacity, site)!,
     };
     tree.object = context.live.open(&BOUNDS_TREE, options.name, site);
@@ -95,23 +98,31 @@ pub const BoundsTree.build := fn(tree: *mut BoundsTree($V), boxes: Slice(*Box(V)
     // The key of a visit is the node's depth here.
     while let .some(.{ node as index, key as depth }) := stack.pop() limit none {
         let node := &mut tree.nodes[index];
-        node.box = tree.leaf_bounds(*node);
+        // A node that a split made has its box already; the root and those of a cut in half do not.
+        if node.box.is_empty() {
+            node.box = tree.leaf_bounds(*node);
+        }
         if node.count <= LEAF_ITEMS or depth + 1.0 >= DEPTH_MAX {
             continue;
         }
-        let left_count := tree.split(*node);
-        if left_count == 0 {
+        let split := tree.split(*node);
+        if split.left_count == 0 {
             continue;
         }
         let left := tree.node_count;
         tree.node_count += 2;
-        tree.nodes[left] = .{ first = node.first, count = left_count };
-        tree.nodes[left + 1] = .{ first = node.first + left_count, count = node.count - left_count };
+        tree.nodes[left] = .{ box = split.left_box, first = node.first, count = split.left_count };
+        tree.nodes[left + 1] = .{
+            box = split.right_box,
+            first = node.first + split.left_count,
+            count = node.count - split.left_count,
+        };
         node.first = left;
         node.count = 0;
         stack.push(.{ node = left, key = depth + 1.0 });
         stack.push(.{ node = left + 1, key = depth + 1.0 });
     }
+    tree.leaf_boxes_fill();
     search.count_report(tree.object, search.ITEMS, tree.count);
     search.count_report(tree.object, search.NODES, tree.node_count);
 };
@@ -123,11 +134,12 @@ pub const BoundsTree.refit := fn(tree: *mut BoundsTree($V), boxes: Slice(*Box(V)
         return .error(.count_differs);
     }
     tree.boxes_take(boxes)!;
+    tree.leaf_boxes_fill();
     // Children come after their parent, so going backward each is done before it.
     for step in 0 .. tree.node_count {
         let node := &mut tree.nodes[tree.node_count - 1 - step];
         node.box = if node.count > 0 {
-            tree.leaf_bounds(*node)
+            tree.leaf_bounds_filled(*node)
         } else {
             tree.nodes[node.first].box.hull(tree.nodes[node.first + 1].box)
         };
@@ -159,10 +171,12 @@ pub const BoundsTree.query := fn(tree: *BoundsTree($V), region: $R, found: Slice
             stack.push(.{ node = node.first });
             continue;
         }
-        for id in tree.items_of(*node) {
+        let ids := tree.items_of(*node);
+        let boxes := tree.boxes_of(*node);
+        for place in 0 .. ids.count {
             work.tests += 1;
-            if region.overlaps(tree.boxes[*id]) {
-                matches.add(*id);
+            if region.overlaps(boxes[place]) {
+                matches.add(ids[place]);
             }
         }
     }
@@ -186,21 +200,21 @@ pub const BoundsTree.raycast := fn(tree: *BoundsTree($V), ray: Ray(V), within: f
         }
         let node := &tree.nodes[visit.node];
         if node.count == 0 {
-            let mut children: search.Visit[2] = .{};
-            let mut child_count: u64 = 0;
+            let mut children: search.Stack(2) = .{};
             for child in node.first .. node.first + 2 {
                 if let .some(key) := ray.entry(tree.nodes[child].box, first.within) {
-                    children[child_count] = .{ node = child, key };
-                    child_count += 1;
+                    children.push(.{ node = child, key });
                 }
             }
-            stack.push_nearest_last(children[..child_count]);
+            stack.push_nearest_last(children.view());
             continue;
         }
-        for id in tree.items_of(*node) {
+        let ids := tree.items_of(*node);
+        let boxes := tree.boxes_of(*node);
+        for place in 0 .. ids.count {
             work.tests += 1;
-            if let .some(distance) := ray.entry(tree.boxes[*id], first.within) {
-                first.offer(.{ id = *id, distance });
+            if let .some(distance) := ray.entry(boxes[place], first.within) {
+                first.offer(.{ id = ids[place], distance });
             }
         }
     }
@@ -222,16 +236,18 @@ pub const BoundsTree.nearest := fn(tree: *BoundsTree($V), point: V, hits: Slice(
         }
         let node := &tree.nodes[visit.node];
         if node.count == 0 {
-            let mut children: search.Visit[2] = .{};
+            let mut children: search.Stack(2) = .{};
             for child in node.first .. node.first + 2 {
-                children[child - node.first] = .{ node = child, key = tree.nodes[child].box.distance_squared(point) };
+                children.push(.{ node = child, key = tree.nodes[child].box.distance_squared(point) });
             }
-            stack.push_nearest_last(children[..]);
+            stack.push_nearest_last(children.view());
             continue;
         }
-        for id in tree.items_of(*node) {
+        let ids := tree.items_of(*node);
+        let boxes := tree.boxes_of(*node);
+        for place in 0 .. ids.count {
             work.tests += 1;
-            nearest.offer(.{ id = *id, distance = tree.boxes[*id].distance_squared(point) });
+            nearest.offer(.{ id = ids[place], distance = boxes[place].distance_squared(point) });
         }
     }
     work.report(tree.object);
@@ -290,10 +306,31 @@ const BoundsTree.items_of := fn(tree: *BoundsTree($V), leaf: Node(V)) -> Slice(*
     return tree.order[leaf.first .. leaf.first + leaf.count];
 };
 
+/// The boxes of `items_of`, in the same order.
+const BoundsTree.boxes_of := fn(tree: *BoundsTree($V), leaf: Node(V)) -> Slice(*Box(V)) {
+    return tree.leaf_boxes[leaf.first .. leaf.first + leaf.count];
+};
+
+/// Copies each item's box to its place in `order`, so a leaf's boxes lie side by side.
+const BoundsTree.leaf_boxes_fill := fn(tree: *mut BoundsTree($V)) {
+    for place in 0 .. tree.count {
+        tree.leaf_boxes[place] = tree.boxes[tree.order[place]];
+    }
+};
+
 const BoundsTree.leaf_bounds := fn(tree: *BoundsTree($V), leaf: Node(V)) -> Box(V) {
     let mut bounds: Box(V) = .{};
     for id in tree.items_of(leaf) {
         bounds = bounds.hull(tree.boxes[*id]);
+    }
+    return bounds;
+};
+
+/// `leaf_bounds` once `leaf_boxes_fill` has run.
+const BoundsTree.leaf_bounds_filled := fn(tree: *BoundsTree($V), leaf: Node(V)) -> Box(V) {
+    let mut bounds: Box(V) = .{};
+    for box in tree.boxes_of(leaf) {
+        bounds = bounds.hull(*box);
     }
     return bounds;
 };
@@ -312,9 +349,16 @@ const Bin.cost := fn(bin: Bin($V)) -> f32 {
     return bin.box.surface() * search.count_float(bin.count);
 };
 
-/// Sorts the items of a leaf to be split into those of its left child and then those of its right one, and returns how
-/// many go left, 0 when it is better left whole.
-const BoundsTree.split := fn(tree: *mut BoundsTree($V), leaf: Node(V)) -> u32 {
+/// How a leaf divides: how many items go to the left child, 0 where it is better left whole, and the boxes of the two
+/// children where the cut that chose them has them. Where it has not, they are empty and `build` takes them from the items.
+const Split := struct(V: type) {
+    left_count: u32 = 0;
+    left_box: Box(V) = .{};
+    right_box: Box(V) = .{};
+};
+
+/// Sorts the items of a leaf to be split into those of its left child and then those of its right one.
+const BoundsTree.split := fn(tree: *mut BoundsTree($V), leaf: Node(V)) -> Split(V) {
     let mut centers: Box(V) = .{};
     for id in tree.items_of(leaf) {
         let center := tree.centers[*id];
@@ -328,7 +372,7 @@ const BoundsTree.split := fn(tree: *mut BoundsTree($V), leaf: Node(V)) -> u32 {
         }
     }
     // No plane goes between items whose centres are in one place, so a large run of them is cut in half as it lies.
-    let halved := if leaf.count > LEAF_ITEMS_FORCED { leaf.count / 2 } else { 0 };
+    let halved: Split(V) = .{ left_count = if leaf.count > LEAF_ITEMS_FORCED { leaf.count / 2 } else { 0 } };
     if not (size[axis] > 0.0) {
         return halved;
     }
@@ -347,6 +391,7 @@ const BoundsTree.split := fn(tree: *mut BoundsTree($V), leaf: Node(V)) -> u32 {
     let mut left: Bin(V) = .{};
     let mut cut: u64 = 0;
     let mut cut_cost: f32 = f32.infinity;
+    let mut cut_left: Bin(V) = .{};
     for bin in u64.(1) .. BINS {
         left = left.joined(bins[bin - 1]);
         if left.count == 0 or rights[bin].count == 0 {
@@ -356,6 +401,7 @@ const BoundsTree.split := fn(tree: *mut BoundsTree($V), leaf: Node(V)) -> u32 {
         if cost < cut_cost {
             cut = bin;
             cut_cost = cost;
+            cut_left = left;
         }
     }
     if cut == 0 {
@@ -364,7 +410,7 @@ const BoundsTree.split := fn(tree: *mut BoundsTree($V), leaf: Node(V)) -> u32 {
     // Split, a line that meets the node is tested against its box once more.
     let surface := leaf.box.surface();
     if surface + cut_cost >= surface * search.count_float(leaf.count) and leaf.count <= LEAF_ITEMS_FORCED {
-        return 0;
+        return .{};
     }
     let mut low := leaf.first;
     let mut high := leaf.first + leaf.count;
@@ -376,7 +422,7 @@ const BoundsTree.split := fn(tree: *mut BoundsTree($V), leaf: Node(V)) -> u32 {
             slice.swap(tree.order, low, high);
         }
     }
-    return low - leaf.first;
+    return .{ left_count = low - leaf.first, left_box = cut_left.box, right_box = rights[cut].box };
 };
 
 /// The bin of a centre. A NaN, the centre of an endless box, is in the first.

@@ -58,13 +58,17 @@ requires V: Vector and V.Lane: Unsigned
     return lanes_mapped(value, fn(lane) trailing_zeros(lane));
 };
 
-/// The bytes in the opposite order.
+/// The bytes in the opposite order: the two halves swap, then the two halves of each half, down to single bytes, so a
+/// word takes as many steps as it has doublings of bytes, not bytes.
 pub const swap_bytes := fn(value: $T) -> T
 requires T: Unsigned
 {
-    let mut swapped := T.zero;
-    for index in 0 .. T.bits / 8 {
-        swapped = swapped | (((value >> (index * 8)) & 0xFF) << (T.bits - 8 - index * 8));
+    let mut swapped := value;
+    let mut half: u32 = T.bits / 2;
+    while half >= 8 limit iterations 6 {
+        let low_halves := T.maximum / ((T.(1) << half) + 1);
+        swapped = ((swapped >> half) & low_halves) | ((swapped & low_halves) << half);
+        half /= 2;
     }
     return swapped;
 };

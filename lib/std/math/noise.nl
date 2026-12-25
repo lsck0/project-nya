@@ -15,12 +15,18 @@ scope noise;
 
 const .{ arena, convert, io, math, random, text } := scope "std";
 const error := scope "std/error";
+const storage := scope "std/memory";
 
 /// How many lattice cells pass before the noise repeats along an axis.
 pub const PERIOD: u32 = 256;
 
 /// Cells either way of the position's own that a feature point is looked for in. The nearest is under two cells off.
 const CELL_REACH: s32 = 2;
+
+/// The offsets of those cells along an axis, the position's own first and then by their distance, so that the nearest
+/// feature points are found first. Of `-CELL_REACH ..= CELL_REACH`, which is why it holds five.
+const CELL_ORDER: s32[5] = .{ 0, -1, 1, -2, 2 };
+const CELL_ORDER_COUNT: u64 = 5;
 
 /// Mixed into the seed for the second and the third coordinate of a feature point, so the three do not follow another.
 const CELL_SALT_Y: u32 = 0x9E3779B9;
@@ -127,8 +133,32 @@ requires period_x >= 1 and period_x <= PERIOD and period_y >= 1 and period_y <= 
     return math.lerp(at_low, at_high, fade(y));
 };
 
+/// The value alone, which `perlin_with_gradient` also makes but with all that a curl noise reads besides: what `fractal`,
+/// `ridged` and `turbulence` over a position in 3D call once for each octave.
 pub const Noise.perlin := fn(noise: *Noise, position: f32x3) -> f32 {
-    return noise.perlin_with_gradient(position).value;
+    let start: f32x3 = .{ math.floor(position.x), math.floor(position.y), math.floor(position.z) };
+    let within := position - start;
+    let share: f32x3 = .{ fade(within.x), fade(within.y), fade(within.z) };
+    let hashes := corner_hashes(
+        noise,
+        lattice_of_floor(start.x, PERIOD),
+        lattice_of_floor(start.y, PERIOD),
+        lattice_of_floor(start.z, PERIOD),
+    );
+    let mut values: f32[8] = .{};
+    for corner in u32.(0) .. 8 {
+        let corner_at: f32x3 = .{
+            convert.exact(f32, corner & 1),
+            convert.exact(f32, (corner >> 1) & 1),
+            convert.exact(f32, corner >> 2),
+        };
+        values[corner] = math.dot(GRADIENTS[hashes[corner] % 16], within - corner_at);
+    }
+    return math.lerp(
+        blend(.{ values[0], values[1], values[2], values[3] }, share.x, share.y),
+        blend(.{ values[4], values[5], values[6], values[7] }, share.x, share.y),
+        share.z,
+    );
 };
 
 /// The value and how fast it changes along each axis: exact, where the difference of two samples loses its digits far
@@ -138,20 +168,23 @@ pub const Noise.perlin_with_gradient := fn(noise: *Noise, position: f32x3) -> st
     let within := position - start;
     let share: f32x3 = .{ fade(within.x), fade(within.y), fade(within.z) };
     let share_slope: f32x3 = .{ fade_slope(within.x), fade_slope(within.y), fade_slope(within.z) };
-    let cell_x := lattice(position.x, PERIOD);
-    let cell_y := lattice(position.y, PERIOD);
-    let cell_z := lattice(position.z, PERIOD);
+    let hashes := corner_hashes(
+        noise,
+        lattice_of_floor(start.x, PERIOD),
+        lattice_of_floor(start.y, PERIOD),
+        lattice_of_floor(start.z, PERIOD),
+    );
 
     // The corner's place is x in bit 0, y in bit 1 and z in bit 2.
     let mut values: f32[8] = .{};
     let mut gradients: f32x3[8] = .{};
     for corner in u32.(0) .. 8 {
-        let x: u32 = corner & 1;
-        let y: u32 = (corner >> 1) & 1;
-        let z: u32 = corner >> 2;
-        let hash := noise.at(noise.at(noise.at(cell_x + x) + cell_y + y) + cell_z + z);
-        let corner_at: f32x3 = .{ convert.exact(f32, x), convert.exact(f32, y), convert.exact(f32, z) };
-        gradients[corner] = GRADIENTS[hash % 16];
+        let corner_at: f32x3 = .{
+            convert.exact(f32, corner & 1),
+            convert.exact(f32, (corner >> 1) & 1),
+            convert.exact(f32, corner >> 2),
+        };
+        gradients[corner] = GRADIENTS[hashes[corner] % 16];
         values[corner] = math.dot(gradients[corner], within - corner_at);
     }
 
@@ -192,9 +225,33 @@ const blend := fn(corners: $T[4], first: f32, second: f32) -> T {
     return math.lerp(math.lerp(corners[0], corners[1], first), math.lerp(corners[2], corners[3], first), second);
 };
 
+/// The hash of each corner of a cell, the corner's place being x in bit 0, y in bit 1 and z in bit 2. The table is read
+/// 2 + 4 + 8 times, each lookup that corners share made once.
+const corner_hashes := fn(noise: *Noise, cell_x: u32, cell_y: u32, cell_z: u32) -> u32[8] {
+    let mut hashes: u32[8] = .{};
+    for x in u32.(0) .. 2 {
+        let along_x := noise.at(cell_x + x);
+        for y in u32.(0) .. 2 {
+            let along_y := noise.at(along_x + cell_y + y);
+            for z in u32.(0) .. 2 {
+                hashes[x + y * 2 + z * 4] = noise.at(along_y + cell_z + z);
+            }
+        }
+    }
+    return hashes;
+};
+
 /// The lattice cell a coordinate lies in, wrapped into `0 .. period`, below zero too.
 const lattice := fn(coordinate: f32, period: u32) -> u32 {
-    let cell := convert.saturate(s64, math.floor(coordinate));
+    return lattice_of_floor(math.floor(coordinate), period);
+};
+
+/// `lattice` of a coordinate whose floor is known. `PERIOD` is a power of two, so wrapping into it keeps the low bits.
+const lattice_of_floor := fn(floor: f32, period: u32) -> u32 {
+    let cell := convert.saturate(s64, floor);
+    if period == PERIOD {
+        return convert.truncate(u32, cell) & (PERIOD - 1);
+    }
     return convert.exact(u32, math.rem_floor(cell, s64.(period)));
 };
 
@@ -309,17 +366,30 @@ requires math.is_finite(position.x) and math.is_finite(position.y) and math.is_f
     let mut nearest := f32.maximum;
     let mut second := f32.maximum;
     let mut id: u32 = 0;
-    for z in -reach_z ..= reach_z {
-        let gap_z := if reach_z == 0 { 0.0 } else { gap(z, within.z) };
-        for y in -CELL_REACH ..= CELL_REACH {
-            let gap_y := gap(y, within.y);
-            for x in -CELL_REACH ..= CELL_REACH {
+    // The cell the position lies in first, then those around it, so that `second` is tight after a few and the rest
+    // fall to the test of their gap.
+    let mut gaps_x: f32[CELL_ORDER_COUNT] = .{};
+    let mut gaps_y: f32[CELL_ORDER_COUNT] = .{};
+    let mut gaps_z: f32[CELL_ORDER_COUNT] = .{};
+    for order in 0 .. CELL_ORDER_COUNT {
+        gaps_x[order] = gap(CELL_ORDER[order], within.x);
+        gaps_y[order] = gap(CELL_ORDER[order], within.y);
+        gaps_z[order] = gap(CELL_ORDER[order], within.z);
+    }
+    let orders_z: u64 = if reach_z == 0 { 1 } else { CELL_ORDER_COUNT };
+    for order_z in 0 .. orders_z {
+        let z := CELL_ORDER[order_z];
+        let gap_z := gaps_z[order_z];
+        for order_y in 0 .. CELL_ORDER_COUNT {
+            let y := CELL_ORDER[order_y];
+            let gap_y := gaps_y[order_y];
+            for order_x in 0 .. CELL_ORDER_COUNT {
                 // A cell that begins past the second nearest point holds neither of the two. Most of a space's 125 do.
-                let gap_x := gap(x, within.x);
+                let gap_x := gaps_x[order_x];
                 if gap_x * gap_x + gap_y * gap_y + gap_z * gap_z >= second {
                     continue;
                 }
-
+                let x := CELL_ORDER[order_x];
                 let at_x := cell_x +% convert.truncate(u32, x);
                 let at_y := cell_y +% convert.truncate(u32, y);
                 let at_z := cell_z +% convert.truncate(u32, z);
@@ -455,12 +525,13 @@ pub const scatter_with_density := fn(
     let columns := math.max(convert.exact(u32, columns_wanted), 1);
     let rows := math.max(convert.exact(u32, rows_wanted), 1);
 
-    // As many points as squares is the most there can be.
+    // As many points as squares is the most there can be. The points are placed in scratch, and the ones that were
+    // placed are copied into `memory` once the run is over, so that the room for the rest does not stay in it.
     let count_max := math.min(options.count_max, columns * rows);
-    let points := memory.push_slice(f32x2, count_max)!;
     let working := arena.scratch(memory);
     let mark := working.scope_begin();
     defer working.scope_end(mark);
+    let points := working.push_uninitialized(f32x2, count_max)!;
     let mut run: Scatter = .{
         minimum = options.minimum,
         side,
@@ -473,9 +544,11 @@ pub const scatter_with_density := fn(
         ),
         squares = working.push_slice(u32, columns * rows)!,
         points,
-        distances = working.push_slice(f32, count_max)!,
+        // Read only at the points that were placed, and each one is written as it is.
+        distances = working.push_uninitialized(f32, count_max)!,
     };
-    let active := working.push_slice(u32, count_max)!;
+    // Read only below `active_count`, and each is written as it is counted in.
+    let active := working.push_uninitialized(u32, count_max)!;
     let mut active_count: u32 = 0;
     let mut candidates: u64 = 0;
 
@@ -521,7 +594,9 @@ pub const scatter_with_density := fn(
             active[chosen] = active[active_count];
         }
     }
-    return .value(.{ points = points[..run.count], candidates, is_full = active_count > 0 and run.count == count_max });
+    let placed := memory.push_uninitialized(f32x2, run.count)!;
+    storage.copy(placed, points[0 .. run.count]);
+    return .value(.{ points = placed, candidates, is_full = active_count > 0 and run.count == count_max });
 };
 
 /// The points so far, and in a grid over the region which of them each square holds.

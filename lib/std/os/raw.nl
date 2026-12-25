@@ -113,6 +113,14 @@ pub const typed := fn(T: type, pointer: *mut $P) -> *mut T {
     return same_address(pointer, 0, 0);
 };
 
+/// `pointer` as the pointer to the `T` that stands at its address, for reading only: `typed` for a `*P`.
+pub const typed_read := fn(T: type, pointer: *$P) -> *T {
+    @c_import(.{ library = "c", symbol = "memset" })
+    #pure(.{ trusted = true })
+    const same_address: fn(start: *P, value: s32, count: u64) -> *T;
+    return same_address(pointer, 0, 0);
+};
+
 /// The pointer to an address that was kept as a number, by the same declaration of `memset`.
 pub const at := fn(address: u64) -> *mut u8 {
     @c_import(.{ library = "c", symbol = "memset" })
@@ -132,6 +140,15 @@ pub const frame_describe := fn(address: u64, into: Slice(*mut u8)) {
 /// Copies bytes that do not overlap.
 pub const copy := fn(target: *mut u8, source: *u8, size_bytes: u64) {
     _ = memcpy(target, source, size_bytes);
+};
+
+/// Copies `size_bytes` bytes that may overlap, between two different addresses: the alias check of R-087 refuses one
+/// pointer twice, and a run moved onto itself has nothing to write.
+pub const move := fn(target: *mut $P, source: *P, size_bytes: u64) {
+    @c_import(.{ library = "c", symbol = "memmove" })
+    #pure(.{ trusted = true })
+    const move_bytes: fn(target: *mut P, source: *P, count: u64);
+    move_bytes(target, source, size_bytes);
 };
 
 pub const fill := fn(start: *mut u8, value: u8, size_bytes: u64) {

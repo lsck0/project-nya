@@ -3,10 +3,10 @@
 //! The text form of `.ns`, R-408: a header line and one nya literal.
 scope ns_text;
 
-const .{ arena, convert, list, text } := scope "std";
+const .{ arena, convert, list, math, text } := scope "std";
 const hash := scope "std/hash";
 
-const .{ Input, Stopped, CALLS_MAX, REDACTED } := scope "std/serde/input";
+const .{ Input, Stopped, integer_write, CALLS_MAX, REDACTED } := scope "std/serde/input";
 const .{ raw_check } := scope "std/serde/json";
 const .{ NsOptions, ns_header_read, version_check, NS_MAGIC, NS_VERSION } := scope "std/serde/ns";
 const .{ Secrets, document_of, secrecy_of, type_words } := scope "std/serde/type";
@@ -27,6 +27,9 @@ const .{
 
 const NS_INDENT: u64 = 4;
 const NS_COLUMNS: u64 = 120;
+
+/// The longest indentation written in one piece: 64 spaces.
+const SPACES := "                                                                ";
 
 pub const NsReader := struct {
     input: Input;
@@ -320,23 +323,25 @@ limit depth CALLS_MAX
     }
 };
 
-/// A place in the text of an `.ns` value where a line may break.
+/// A place in the text of an `.ns` value where a line may break. Every part and every open and close of a value is one,
+/// so the record stays small: 40 bytes, the fields that need no room of their own packed behind those that do.
 const Layout := struct {
+    /// The bytes of the text before it, and the columns with all on one line.
+    at: u64;
+    width: u64;
+    /// Of an `open`: the index of its `close`, which the group around it needs to know to lay out.
+    end: u32 = 0;
+    /// The `open` of its group.
+    group: u32;
+    /// Of an `open`: the group around it.
+    above: ?u32 = .none;
     kind: enum {
         open;
         part;
         close;
     };
-    /// The bytes of the text before it, and the columns with all on one line.
-    at: u64;
-    width: u64;
-    /// The `open` of its group.
-    group: u32;
     /// Of a `part`.
     is_first: b8 = false;
-    /// Of an `open`: its `close`, and the group around it.
-    end: u64 = 0;
-    above: ?u32 = .none;
     /// On one line, a space stands inside its braces.
     has_space: b8 = false;
     /// One line per part, however short.
@@ -361,10 +366,12 @@ pub const NsWriter := struct {
 pub const NsWriter.MAPS_ARE_OBJECTS: b8 = false;
 
 pub const NsWriter.create := fn(memory: *mut arena.Arena) -> NsWriter {
+    // The body and the layouts grow side by side, so each takes an arena of its own, and each is then the last thing
+    // pushed into it and grows where it stands.
     return .{
         input = .{ memory },
         body = text.Buffer.create(memory),
-        layouts = list.DynamicArray(Layout).create(memory),
+        layouts = list.DynamicArray(Layout).create(arena.scratch(memory)),
     };
 };
 
@@ -405,7 +412,10 @@ pub const NsWriter.raw_write := fn(writer: *mut NsWriter, value: String) -> Resu
 };
 
 pub const NsWriter.integer_write := fn(writer: *mut NsWriter, value: $N) -> Result(void, Stopped) {
-    writer.write(f"{value}")!;
+    let start := writer.body.count;
+    integer_write(&mut writer.body, value)!;
+    // Digits and a sign are one column each.
+    writer.width += writer.body.count - start;
 };
 
 pub const NsWriter.float_write := fn(writer: *mut NsWriter, value: $F) -> Result(void, Stopped) {
@@ -427,19 +437,38 @@ pub const NsWriter.string_write := fn(writer: *mut NsWriter, value: String) -> R
 
 pub const NsWriter.character_write := fn(writer: *mut NsWriter, value: char) -> Result(void, Stopped) {
     let number := value.value();
-    let spelled := switch value {
-        case '\'' { "\\'" }
-        case '\\' { "\\\\" }
-        case '\n' { "\\n" }
-        case '\t' { "\\t" }
-        case '\0' { "\\0" }
-        case _ { if number < 0x20 { f"\\u{{{number:x}}" } else { f"{value}" } }
-    };
-    writer.write(f"'{spelled}'")!;
+    writer.write("'")!;
+    switch value {
+        case '\'' {
+            writer.write("\\'")!;
+        }
+        case '\\' {
+            writer.write("\\\\")!;
+        }
+        case '\n' {
+            writer.write("\\n")!;
+        }
+        case '\t' {
+            writer.write("\\t")!;
+        }
+        case '\0' {
+            writer.write("\\0")!;
+        }
+        case _ {
+            if number < 0x20 {
+                writer.write(f"\\u{{{number:x}}")!;
+            } else {
+                writer.body.write(value)!;
+                writer.width += 1;
+            }
+        }
+    }
+    writer.write("'")!;
 };
 
 pub const NsWriter.name_write := fn(writer: *mut NsWriter, name: String) -> Result(void, Stopped) {
-    writer.write(f".{name}")!;
+    writer.write(".")!;
+    writer.write(name)!;
 };
 
 pub const NsWriter.none_write := fn(writer: *mut NsWriter) -> Result(void, Stopped) {
@@ -509,13 +538,14 @@ pub const NsWriter.member_begin := fn(
     name: String,
 ) -> Result(void, Stopped) {
     writer.element_begin(container)!;
-    writer.write(f"{name} = ")!;
+    writer.write(name)!;
+    writer.write(" = ")!;
 };
 
 pub const NsWriter.list_close := fn(writer: *mut NsWriter, container: *mut Container) -> Result(void, Stopped) {
     writer.input.leave();
     let group := container.group;
-    let end := writer.layouts.items.count;
+    let end := convert.exact(u32, writer.layouts.items.count);
     writer.layout_push(.{ kind = .close, at = writer.body.count, width = writer.width, group })!;
     let opened := &mut writer.layouts.items[group];
     opened.end = end;
@@ -537,7 +567,9 @@ pub const NsWriter.record_close := fn(writer: *mut NsWriter, container: *mut Con
 
 pub const NsWriter.variant_open := fn(writer: *mut NsWriter, name: String) -> Result(void, Stopped) {
     writer.input.enter()!;
-    writer.write(f".{name}(")!;
+    writer.write(".")!;
+    writer.write(name)!;
+    writer.write("(")!;
 };
 
 pub const NsWriter.variant_close := fn(writer: *mut NsWriter) -> Result(void, Stopped) {
@@ -575,8 +607,11 @@ pub const NsWriter.lay_out := fn(
             let is_close := layout.kind == .close;
             indent -= if is_close { NS_INDENT } else { 0 };
             out.write(if layout.is_first { "\n" } else { ",\n" })!;
-            for _ in 0 .. indent {
-                out.write(' ')!;
+            let mut left := indent;
+            while left > 0 limit iterations NS_COLUMNS {
+                let run := math.min(left, SPACES.count);
+                out.write(SPACES[..run])!;
+                left -= run;
             }
             column = indent;
         } else {
@@ -597,22 +632,28 @@ pub const ns_text_write := fn(
     options: NsOptions,
     secrets: Secrets,
 ) -> Result(void, Stopped) {
-    // The text stands twice before it reaches `out`, and neither copy may outgrow what `out` takes in the end.
-    let bytes_left := out.bytes_left();
+    // The text stands once before it reaches `out`, in the writer's body, and is laid out into `out` behind its header,
+    // whose checksum is filled in once the rest is there. Neither may outgrow what `out` takes in the end.
     writer.secrets = secrets;
-    writer.body = text.Buffer.create_capped(context.temporary, bytes_left);
-    let mut content := text.Buffer.create_capped(context.temporary, bytes_left);
-    if let .error(stopped) := content_write(&mut content, writer, value) {
+    writer.body = text.Buffer.create_capped(context.temporary, out.bytes_left());
+    let start := out.view().count;
+    let checksum := if options.checksum { CHECKSUM_PLACEHOLDER } else { "0" };
+    let header := f"{NS_MAGIC}{NS_VERSION} {document_of(T).version} {checksum}\n";
+    out.write(header)!;
+    let content_at := out.view().count;
+    if let .error(stopped) := content_write(out, writer, value) {
         refusal_pass(out, &writer.body);
-        refusal_pass(out, &content);
+        out.truncate(start);
         return .error(stopped);
     }
-    let checksum := if options.checksum { f"{hash.xxh3(content.view().bytes()):0>16x}" } else { "0" };
-    let header := f"{NS_MAGIC}{NS_VERSION} {document_of(T).version} {checksum}\n";
-    out.reserve(header.count + content.count)!;
-    out.write(header)!;
-    out.write(content.view())!;
+    if options.checksum {
+        let digits := f"{hash.xxh3(out.view().bytes()[content_at..]):0>16x}";
+        out.overwrite(content_at - 1 - CHECKSUM_PLACEHOLDER.count, digits.bytes());
+    }
 };
+
+/// The sixteen digits of a checksum, before it is known.
+const CHECKSUM_PLACEHOLDER: String = "0000000000000000";
 
 const content_write := fn(content: *mut text.Buffer, writer: *mut NsWriter, value: *$T) -> Result(void, Stopped) {
     child_write(writer, value, .none, secrecy_of(T))!;

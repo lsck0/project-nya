@@ -86,7 +86,7 @@ const unsupported_help := fn(T: type) -> String {
         if shape_of(*Part) != .unsupported {
             continue;
         }
-        let path := reached.paths[index];
+        let path := types_located(T).paths[index];
         let place := if path == "" { "the value" } else { f"`{path}`" };
         let union_help := convert.union_help(*Part);
         if union_help != "" {
@@ -344,7 +344,17 @@ const ReachedTypes := struct {
     paths: Slice(*String);
 };
 
+/// The types alone, which every call asks for: their `paths` are all empty.
 pub const types_of := fn(T: type) -> ReachedTypes {
+    return types_reach(T, false);
+};
+
+/// The same types in the same order, each with its path, for an error that names where it was met.
+pub const types_located := fn(T: type) -> ReachedTypes {
+    return types_reach(T, true);
+};
+
+const types_reach := fn(T: type, has_paths: b8) -> ReachedTypes {
     let mut found := list.DynamicArray(type).create(meta.arena());
     let mut paths := list.DynamicArray(String).create(meta.arena());
     type_reach(&mut found, &mut paths, T, "");
@@ -362,13 +372,13 @@ pub const types_of := fn(T: type) -> ReachedTypes {
             }
             case .structure, .tuple {
                 for field in meta.fields(Part) {
-                    type_reach(&mut found, &mut paths, field.type, path_join(path, field.name));
+                    type_reach(&mut found, &mut paths, field.type, path_join(path, field.name, has_paths));
                 }
             }
             case .alternatives {
                 for variant in meta.variants(Part) {
                     if variant.type != void {
-                        type_reach(&mut found, &mut paths, variant.type, path_join(path, variant.name));
+                        type_reach(&mut found, &mut paths, variant.type, path_join(path, variant.name, has_paths));
                     }
                 }
             }
@@ -386,7 +396,11 @@ pub const type_reach := fn(found: *mut type[], paths: *mut String[], T: type, pa
     }
 };
 
-const path_join := fn(path: String, name: String) -> String {
+/// Only the paths of `types_located` are built: a path is a string made in the compiler's arena for each type.
+const path_join := fn(path: String, name: String, has_paths: b8) -> String {
+    if not has_paths {
+        return "";
+    }
     return if path.count == 0 { name } else { kept(f"{path}.{name}".copy(meta.arena())) };
 };
 
@@ -407,8 +421,26 @@ pub const enum_names := fn(E: type) -> Slice(*String) {
     return names.items;
 };
 
+/// Whether the values of `E` are 0, 1, 2 and so on in the order of their names, so that a value is its own index.
+const are_values_dense := fn(E: type) -> b8 {
+    for (index, known) in meta.values(E) |> iter.enumerate() {
+        let .some(number) := convert.checked(u64, meta.enum_value(*known)) else {
+            return false;
+        };
+        if number != index {
+            return false;
+        }
+    }
+    return true;
+};
+
 pub const enum_name := fn(value: $E) -> ?String {
     const NAMES := enum_names(E);
+    const IS_DENSE := are_values_dense(E);
+    if IS_DENSE {
+        let at := convert.checked(u64, meta.enum_value(value))?;
+        return if at < NAMES.count { .some(NAMES[at]) } else { .none };
+    }
     for (index, known) in meta.values(E) |> iter.enumerate() {
         if *known == value {
             return .some(NAMES[index]);

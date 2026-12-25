@@ -254,7 +254,15 @@ pub const Quaternion.damp := fn(current: Quaternion, target: Quaternion, rate: f
 };
 
 pub const Quaternion.to_matrix := fn(rotation: Quaternion) -> f32x3x3 {
-    let q := rotation.normalize().lanes;
+    return rotation.normalize().to_matrix_unit();
+};
+
+/// `to_matrix` for a rotation that is a unit quaternion already, which `rotate` and `slerp` also require: it does not
+/// normalize.
+pub const Quaternion.to_matrix_unit := fn(rotation: Quaternion) -> f32x3x3
+requires rotation.is_unit()
+{
+    let q := rotation.lanes;
     let square := q.xyz * q.xyz * 2.0;
     let mixed := q.xxy * q.yzz * 2.0;
     let turned := q.xyz * q.w * 2.0;

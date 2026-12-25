@@ -83,29 +83,33 @@ pub const surface := fn(
     samples.check(normals.count, curvatures.count)!;
     let .{ heights, z, step_x, border_rows } := samples;
     let columns := z.count;
-    for index in 0 .. normals.count {
-        let column := index % columns;
-        let place := index + border_rows * columns;
-        let here := heights[place];
-        let before := heights[place - columns];
-        let after := heights[place + columns];
-        let is_first := column == 0;
-        let is_last := column + 1 == columns;
-        let left: u64 = if is_first { 0 } else { 1 };
-        let right: u64 = if is_last { 0 } else { 1 };
-        let left_height := heights[place - left];
-        let right_height := heights[place + right];
-        let left_z := z[column - left];
-        let right_z := z[column + right];
-        let slope_x := (after - before) / (2.0 * step_x);
-        let slope_z := (right_height - left_height) / (right_z - left_z);
-        let mut bend := (after - 2.0 * here + before) / (step_x * step_x);
-        if not is_first and not is_last {
-            let rise := (right_height - here) / (right_z - z[column]);
-            let rise_before := (here - left_height) / (z[column] - left_z);
-            bend += 2.0 * (rise - rise_before) / (right_z - left_z);
+    let two_steps := 2.0 * step_x;
+    let step_square := step_x * step_x;
+    for row in 0 .. normals.count / columns {
+        for column in 0 .. columns {
+            let index := row * columns + column;
+            let place := index + border_rows * columns;
+            let here := heights[place];
+            let before := heights[place - columns];
+            let after := heights[place + columns];
+            let is_first := column == 0;
+            let is_last := column + 1 == columns;
+            let left: u64 = if is_first { 0 } else { 1 };
+            let right: u64 = if is_last { 0 } else { 1 };
+            let left_height := heights[place - left];
+            let right_height := heights[place + right];
+            let left_z := z[column - left];
+            let right_z := z[column + right];
+            let slope_x := (after - before) / two_steps;
+            let slope_z := (right_height - left_height) / (right_z - left_z);
+            let mut bend := (after - 2.0 * here + before) / step_square;
+            if not is_first and not is_last {
+                let rise := (right_height - here) / (right_z - z[column]);
+                let rise_before := (here - left_height) / (z[column] - left_z);
+                bend += 2.0 * (rise - rise_before) / (right_z - left_z);
+            }
+            normals[index] = math.normalize_or(f32x3.{ -slope_x, 1.0, -slope_z }, UP);
+            curvatures[index] = if math.is_finite(bend) { bend } else { 0.0 };
         }
-        normals[index] = math.normalize_or(f32x3.{ -slope_x, 1.0, -slope_z }, UP);
-        curvatures[index] = if math.is_finite(bend) { bend } else { 0.0 };
     }
 };

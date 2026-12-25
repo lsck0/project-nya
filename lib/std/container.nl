@@ -19,6 +19,7 @@ const log := scope "std/log";
 const map := scope "std/map";
 const meta := scope "std/meta";
 const slice := scope "std/slice";
+const storage := scope "std/memory";
 const text := scope "std/text";
 
 const CAPACITY_FIRST: u64 = 16;
@@ -262,15 +263,13 @@ pub const Queue.reserve := fn(
     if capacity > queue.slots.count {
         @trace("std.queue.grow") {
             let memory := if let .some(held) := queue.allocator { held } else { context.allocator };
-            let .value(room) := memory.push_uninitialized(T, capacity, site) else {
+            let old_slots := queue.slots;
+            let .value(room) := memory.grow(old_slots, old_slots.count, capacity, site) else {
                 list.growth_refuse(&mut queue.measured, queue.count, capacity, site);
                 return .error(.out_of_memory);
             };
-            for position in 0 .. queue.count {
-                room[position] = queue.slots[slot_at(queue.head, position, queue.slots.count)];
-            }
             queue.slots = room;
-            queue.head = 0;
+            queue.slots_unwrap(old_slots.count);
             queue.allocator = memory;
             queue.changes = queue.changes +% 1;
             list.growth_step(&mut queue.measured, queue.count, capacity, site);
@@ -279,6 +278,24 @@ pub const Queue.reserve := fn(
             queue.listed.set(SLOTS, capacity);
         }
     }
+};
+
+/// Makes the values that stood in the first `old_count` slots, which `grow` kept where they were, a run again in the
+/// slots that there are now: the part that wrapped round to the first slots goes behind the old last one where it fits,
+/// and otherwise the part from `head` on goes to the end of the new slots. Each is one `memcpy` or `memmove`.
+const Queue.slots_unwrap := fn(queue: *mut Queue($T), old_count: u64) {
+    if queue.head + queue.count <= old_count {
+        return;
+    }
+    let wrapped_count := queue.head + queue.count - old_count;
+    if wrapped_count <= queue.slots.count - old_count {
+        storage.copy(queue.slots[old_count .. old_count + wrapped_count], queue.slots[0 .. wrapped_count]);
+        return;
+    }
+    let head_count := old_count - queue.head;
+    let head := queue.slots.count - head_count;
+    storage.move(queue.slots, queue.head .. old_count, head);
+    queue.head = head;
 };
 
 pub const Queue.push := fn(
@@ -634,21 +651,23 @@ pub const Cache.put := fn(
     tag: u64 = 0,
     site: meta.Location = meta.caller(),
 ) -> Result(?Dropped(K, V), union { full; }) {
-    if let .some(node) := cache.places.get(key) {
-        let held := &mut cache.nodes.items[node];
-        let replaced := held.value;
-        held.value = value;
-        held.tag = tag;
-        cache.touch(node);
-        cache.listed.add(REPLACED);
-        return .value(.some(.replaced(replaced)));
-    }
-    let mut dropped: ?(K, V) = .none;
-    if cache.places.count == cache.capacity {
-        if cache.eviction == .refuse {
+    let is_full := cache.places.count == cache.capacity;
+    if is_full and cache.eviction == .refuse {
+        let .some(node) := cache.places.get(key) else {
             cache.refuse(site);
             return .error(.full);
-        }
+        };
+        return .value(.some(.replaced(cache.replace(node, value, tag))));
+    }
+    // Within the room `create` reserved, so it cannot fail. A full cache that evicts holds one more entry until then.
+    let .value(ensured) := cache.places.ensure(key, NODE_NONE, site) else {
+        meta.trap(.out_of_memory, "a cache's map had no room for an entry");
+    };
+    if not ensured.is_new {
+        return .value(.some(.replaced(cache.replace(*ensured.value, value, tag))));
+    }
+    let mut dropped: ?(K, V) = .none;
+    if is_full {
         dropped = cache.take_oldest();
         cache.listed.add(EVICTIONS);
     }
@@ -661,7 +680,7 @@ pub const Cache.put := fn(
         cache.unused = cache.nodes.items[node].older;
         cache.nodes.items[node] = .{ key, value, tag };
     }
-    _ = cache.places.put(key, node, site);
+    *ensured.value = node;
     cache.link_newest(node);
     if dropped is .none {
         cache.counted();
@@ -672,6 +691,17 @@ pub const Cache.put := fn(
             case .none { .none }
         },
     );
+};
+
+/// Puts `value` and `tag` in the entry at `node`, which becomes the newest, and returns the value it held.
+const Cache.replace := fn(cache: *mut Cache($K, $V), node: u32, value: V, tag: u64) -> V {
+    let held := &mut cache.nodes.items[node];
+    let replaced := held.value;
+    held.value = value;
+    held.tag = tag;
+    cache.touch(node);
+    cache.listed.add(REPLACED);
+    return replaced;
 };
 
 /// The value of `key` made from `tag`, which becomes the newest entry. The pointer lives until the entry is dropped.

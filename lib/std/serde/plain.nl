@@ -421,6 +421,35 @@ const float_read := fn(F: type, reader: *mut wire.Reader) -> ?F {
     return if bits != 0 and is_finite(item) { .some(item) } else { .none };
 };
 
+/// Whether a copy of a `T` is more than its bytes: it holds a text or a list, which `plain_copy` copies again.
+const has_parts_to_copy := fn(T: type) -> b8
+limit depth DEPTH_MAX
+{
+    if T == String or meta.generic(T) == Slice {
+        return true;
+    } else if T == char or meta.generic(T) == flags.Flags or meta.generic(T) == text.Fixed {
+        return false;
+    }
+    return switch meta.kind(T) {
+        case .struct, .tuple {
+            let mut has := false;
+            unroll for field in meta.fields(T) {
+                has = has or has_parts_to_copy(field.type);
+            }
+            has
+        }
+        case .union {
+            let mut has := false;
+            unroll for variant in meta.variants(T) {
+                has = has or (variant.type != void and has_parts_to_copy(variant.type));
+            }
+            has
+        }
+        case .array, .distinct, .vector { has_parts_to_copy(meta.part_types(T)[0]) }
+        case _ { false }
+    };
+};
+
 /// `item` with its texts and lists copied into `into`, so it outlives what it came from.
 pub const plain_copy := fn(item: *$T, into: *mut arena.Arena) -> Result(T, arena.OutOfMemory)
 requires meta.require(is_plain(T, .sent), plain_help(T))
@@ -430,11 +459,16 @@ limit depth DEPTH_MAX
         return arena.print(into, *item);
     } else if meta.generic(T) == Slice {
         let items := into.push_uninitialized(T.Item, item.count)!;
+        if not has_parts_to_copy(T.Item) {
+            memory.copy(items, *item);
+            return .value(items);
+        }
         for index in 0 .. item.count {
             items[index] = plain_copy(&(*item)[index], into)!;
         }
         return .value(items);
-    } else if T == char or meta.generic(T) == flags.Flags or meta.generic(T) == text.Fixed {
+    } else if not has_parts_to_copy(T) {
+        // Plain bytes all the way down: one copy.
         return .value(*item);
     }
     let mut copied := *item;

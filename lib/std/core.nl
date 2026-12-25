@@ -1071,6 +1071,19 @@ pub const SliceWalk.next := fn(walk: *mut SliceWalk($P)) -> Option(P) {
     return .some(value);
 };
 
+/// How many entries are left, exactly.
+pub const SliceWalk.size_hint := fn(walk: *SliceWalk($P)) -> Option(u64) {
+    return .some(walk.left);
+};
+
+/// Skips up to `count` entries in one step and returns how many it skipped, fewer where the walk ends first.
+pub const SliceWalk.advance := fn(walk: *mut SliceWalk($P), count: u64) -> u64 {
+    let skipped := if count < walk.left { count } else { walk.left };
+    walk.at = meta.element(walk.at, skipped);
+    walk.left = walk.left - skipped;
+    return skipped;
+};
+
 /// A range of integers walks itself, from its start up.
 pub const Range.walk := fn(range: Range($T)) -> Range(T)
 requires T: Integer
@@ -1085,6 +1098,46 @@ requires T: Integer
     let value := range.start;
     range.start = value + 1;
     return .some(value);
+};
+
+/// How many values the range has left, `.none` where it starts below zero over a 128-bit type, and at most the largest
+/// `u64` where a 128-bit range holds more. A narrower one is exact: the difference is taken in the type where `start` is
+/// not negative, and from the magnitudes of its ends where it is, which a `u64` holds.
+const Range.remaining := fn(range: *Range($T)) -> Option(u64)
+requires T: Integer
+{
+    switch range.start < range.end {
+        case true {}
+        case false { return .some(0); }
+    }
+    switch range.start < T.(0) {
+        case false { return .some((range.end - range.start).offset()); }
+        case true {}
+    }
+    switch meta.size_of(T) > 8 {
+        case true { return .none; }
+        case false {}
+    }
+    let below := offset_magnitude(range.start);
+    return switch range.end < T.(0) {
+        case true { .some(below - offset_magnitude(range.end)) }
+        case false { .some(below + range.end.offset()) }
+    };
+};
+
+/// How far below zero a negative integer of at most 64 bits is: `offset` holds it as the `u64` that is 2^64 less than
+/// that.
+const offset_magnitude := fn(value: $T) -> u64
+requires T: Integer
+{
+    return (18446744073709551615 - value.offset()) + 1;
+};
+
+/// How many values are left, exactly, where `Range.remaining` knows it.
+pub const Range.size_hint := fn(range: *Range($T)) -> Option(u64)
+requires T: Integer
+{
+    return range.remaining();
 };
 
 /// The walk of a range whose end is in it, which stops at the end without passing it, so `0..=255` ends over a `u8`.

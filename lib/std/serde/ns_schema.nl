@@ -4,7 +4,7 @@
 //! A program reaches `ns_difference` through `std/serde`; the rest is shared by the files of that directory.
 scope ns_schema;
 
-const .{ arena, convert, iter, list, math, meta, slice, text } := scope "std";
+const .{ arena, convert, iter, list, math, meta, set, slice, text } := scope "std";
 const .{ copy } := scope "std/memory";
 
 const .{
@@ -406,7 +406,7 @@ const entry_read := fn(input: *mut Input, types_count: u16) -> Result(Entry, Sto
             for _ in 0 .. parts_count {
                 let place := input.position;
                 let mut part: EntryPart = .{ name = name_take(input)! };
-                if not names.add(part.name)! {
+                if not names.add(part.name, input.scratch())! {
                     input.position = place;
                     return .error(input.stop_syntax("each name once", f"{part.name} again"));
                 }
@@ -677,8 +677,9 @@ const Comparison := struct {
     out: ?*mut text.Buffer = .none;
     count: u32 = 0;
     pairs: list.DynamicArray(Pair);
-    /// A bit per pair of numbers already met.
-    met: Slice(*mut u64);
+    /// The pairs of numbers already met, each as its file number and its own, 16 bits each. No more are held than are
+    /// reached, so a file that states many types and reaches few costs few bytes.
+    met: set.Set(u32);
 };
 
 pub const comparison_run := fn(
@@ -688,15 +689,14 @@ pub const comparison_run := fn(
     input: *mut Input,
     out: ?*mut text.Buffer,
 ) -> Result(u32, Stopped) {
-    let words := (file.count * own.entries.count + 63) / 64;
     let mut comparison: Comparison = .{
         file,
         own,
         version,
         input,
         out,
-        pairs = list.DynamicArray(Pair).create(context.temporary),
-        met = context.temporary.push_slice(u64, words)!,
+        pairs = list.DynamicArray(Pair).create(input.scratch()),
+        met = set.Set(u32).create(input.scratch()),
     };
     comparison.reach(.{ file = 0, own = 0 })!;
     let mut index: u64 = 0;
@@ -708,10 +708,8 @@ pub const comparison_run := fn(
 };
 
 const Comparison.reach := fn(comparison: *mut Comparison, pair: Pair) -> Result(void, Stopped) {
-    let bit := u64.(pair.file) * comparison.own.entries.count + pair.own;
-    let mask := u64.(1) << (bit % 64);
-    if (comparison.met[bit / 64] & mask) == 0 {
-        comparison.met[bit / 64] |= mask;
+    let key := (u32.(pair.file) << 16) | u32.(pair.own);
+    if comparison.met.insert(key)! {
         _ = comparison.pairs.push(pair)!;
     }
 };

@@ -68,8 +68,8 @@ pub const Bound.to_f64 := fn(bound: Bound) -> f64 {
 pub const Bound.format := fn(bound: *Bound, out: *mut io.Writer, options: text.Options) -> Result(void, error.Error) {
     _ = options;
     switch *bound {
-        case .whole(whole) { out.write(f"{whole}")!; }
-        case .real(real) { out.write(f"{real}")!; }
+        case .whole(whole) { whole.format(out, .{})!; }
+        case .real(real) { real.format(out, .{})!; }
     }
 };
 
@@ -120,7 +120,7 @@ pub const Broken := struct {
 /// Calls `found` for every rule that `value` or something in it breaks. The texts lie in `context.temporary`.
 pub const visit := fn(value: *$T, $found: fn(broken: Broken)) {
     @trace("validate") {
-        visit_in(value, &.{}, .{}, false, 0, found);
+        _ = visit_in(value, &.{}, .{}, false, 0, found, false);
     }
 };
 
@@ -138,9 +138,13 @@ limit depth DEPTH_MAX
     if meta.generic(T) == Option {
         return if let .some(given) := value { problem(given, rules, is_hidden) } else { .none };
     } else if is_text(T) {
-        let mut count: u64 = 0;
-        for _ in words_of(value) {
-            count += 1;
+        if rules.length_min == 0 and rules.length_max is .none {
+            return .none;
+        }
+        let mut count := characters_count(value, characters_stop(rules));
+        // A text that is too long says how long it is, which only the whole of it tells.
+        if let .some(most) := rules.length_max and count > most {
+            count = characters_count(value, u64.maximum);
         }
         return length_problem(count, "characters", rules, is_hidden);
     } else if is_list(T) {
@@ -166,6 +170,32 @@ limit depth DEPTH_MAX
     } else {
         return .none;
     }
+};
+
+/// How many characters of a text `problem` has to count to know every length rule: one past the longest allowed, or the
+/// shortest allowed, whichever is more.
+const characters_stop := fn(rules: Field) -> u64 {
+    let .some(most) := rules.length_max else {
+        return rules.length_min;
+    };
+    return math.max(rules.length_min, math.add_saturate(most, 1));
+};
+
+/// The characters of a text, counted up to `stop`: the bytes that do not continue a character, since a `String` is valid
+/// UTF-8, so nothing is decoded.
+const characters_count := fn(value: *$T, stop: u64) -> u64
+requires is_text(T)
+{
+    let mut count: u64 = 0;
+    for byte in words_of(value).bytes() {
+        if (*byte & 0xC0) != 0x80 {
+            count += 1;
+            if count >= stop {
+                break;
+            }
+        }
+    }
+    return count;
 };
 
 /// What `mend` changed. `found` and `used` are empty for what is or holds a `#secret` and for a struct that was replaced
@@ -206,26 +236,29 @@ limit depth DEPTH_MAX + 1
     }
     let is_hidden := is_secret or meta.tag_find(T, secret) is .some(_);
     let mut parts := *meta.cast(*convert.Parts(T), value);
-    let plain := *meta.cast(*convert.Parts(T), defaults);
+    let plain := meta.cast(*convert.Parts(T), defaults);
     unroll for field in meta.fields(convert.Parts(T)) {
         const RULES := rules_of(field);
         let step: Step = .{ around = .some(at), name = field.name };
         let is_field_hidden := is_hidden or meta.tag_find(field, secret) is .some(_);
-        let held := meta.field_get(parts, field);
-        let default := meta.field_get(plain, field);
+        // Read in place: the field is written only after what is wanted of it is taken.
+        let held := meta.field_pointer(&parts, field);
+        let default := meta.field_pointer(plain, field);
         if has_fields(field.type) and convert.has_parts(field.type) {
-            meta.field_set(&mut parts, field, mended_of(&held, &default, &step, is_field_hidden, depth + 1, note));
-        } else if let .some(met) := first_in(&held, &step, RULES, is_field_hidden, depth + 1) {
-            let nearer := nearest(held, RULES);
+            let mended := mended_of(held, default, &step, is_field_hidden, depth + 1, note);
+            meta.field_set(&mut parts, field, mended);
+        } else if let .some(met) := first_in(held, &step, RULES, is_field_hidden, depth + 1) {
+            let nearer := nearest(*held, RULES);
             let is_mended := first_in(&nearer, &step, RULES, is_field_hidden, depth + 1) is .none;
-            let used := if is_mended { nearer } else { default };
-            meta.field_set(&mut parts, field, used);
+            let used := if is_mended { nearer } else { *default };
             let is_shown := not is_field_hidden and not meta.holds_secret(field.type);
+            let found_text := if is_shown { f"{*held:?}" } else { "" };
+            meta.field_set(&mut parts, field, used);
             note(
                 .{
                     path = met.path,
                     message = met.message,
-                    found = if is_shown { f"{held:?}" } else { "" },
+                    found = found_text,
                     used = if is_shown { f"{used:?}" } else { "" },
                 },
             );
@@ -240,17 +273,16 @@ limit depth DEPTH_MAX + 1
 
 const first_in := fn(value: *$T, at: *Step, rules: Field, is_secret: b8, depth: u32) -> ?Broken {
     let mut kept: ?Broken = .none;
-    visit_in(
+    _ = visit_in(
         value,
         at,
         rules,
         is_secret,
         depth,
         fn[mut kept](broken) {
-            if kept is .none {
-                kept = .some(broken);
-            }
+            kept = .some(broken);
         },
+        true,
     );
     return kept;
 };
@@ -275,62 +307,87 @@ limit depth DEPTH_MAX + 2
     return if before == "" { step.name } else { f"{before}.{step.name}" };
 };
 
-/// Holds one value to its own rules and then what is inside to theirs.
-const visit_in := fn(value: *$T, at: *Step, rules: Field, is_secret: b8, depth: u32, $found: fn(broken: Broken))
+/// Holds one value to its own rules and then what is inside to theirs. Answers whether the walk goes on: with
+/// `IS_FIRST` it stops after the first rule that is broken, and the rest of the value is not looked at.
+const visit_in := fn(
+    value: *$T,
+    at: *Step,
+    rules: Field,
+    is_secret: b8,
+    depth: u32,
+    $found: fn(broken: Broken),
+    $IS_FIRST: b8,
+) -> b8
 limit depth DEPTH_MAX + 1
 {
     if depth == DEPTH_MAX {
         found(.{ path = at.path(), message = "is nested too deep" });
-        return;
+        return not IS_FIRST;
     }
     let is_hidden := is_secret or meta.tag_find(T, secret) is .some(_);
     // What only wraps another value hands its rules on to it.
     if meta.generic(T) == Option {
         if let .some(given) := value {
-            visit_in(given, at, rules, is_hidden, depth + 1, found);
+            return visit_in(given, at, rules, is_hidden, depth + 1, found, IS_FIRST);
         }
-        return;
+        return true;
     } else if meta.kind(T) is .distinct {
         let base := meta.part_types(T)[0].(*value);
-        visit_in(&base, at, rules, is_hidden, depth + 1, found);
-        return;
+        return visit_in(&base, at, rules, is_hidden, depth + 1, found, IS_FIRST);
     } else if meta.kind(T) is .pointer {
-        visit_in(*value, at, rules, is_hidden, depth + 1, found);
-        return;
+        return visit_in(*value, at, rules, is_hidden, depth + 1, found, IS_FIRST);
     }
 
     if let .some(message) := problem(value, rules, is_hidden) {
         found(.{ path = at.path(), message });
+        if IS_FIRST {
+            return false;
+        }
     }
     if is_list(T) {
         for (index, item) in items_of(value) |> iter.enumerate() {
-            visit_in(item, &.{ around = .some(at), index = .some(index) }, .{}, is_hidden, depth + 1, found);
+            let step: Step = .{ around = .some(at), index = .some(index) };
+            if not visit_in(item, &step, .{}, is_hidden, depth + 1, found, IS_FIRST) {
+                return false;
+            }
         }
     } else if meta.generic(T) == map.Map {
         // By their order, for a key is a stranger's text and may be of any length.
         for (index, (key, item)) in value |> iter.enumerate() {
             let step: Step = .{ around = .some(at), index = .some(index) };
-            visit_in(key, &step, .{}, is_hidden, depth + 1, found);
-            visit_in(item, &step, .{}, is_hidden, depth + 1, found);
+            if not visit_in(key, &step, .{}, is_hidden, depth + 1, found, IS_FIRST) {
+                return false;
+            }
+            if not visit_in(item, &step, .{}, is_hidden, depth + 1, found, IS_FIRST) {
+                return false;
+            }
         }
     } else if meta.generic(T) == set.Set {
         for (index, member) in value |> iter.enumerate() {
-            visit_in(member, &.{ around = .some(at), index = .some(index) }, .{}, is_hidden, depth + 1, found);
+            let step: Step = .{ around = .some(at), index = .some(index) };
+            if not visit_in(member, &step, .{}, is_hidden, depth + 1, found, IS_FIRST) {
+                return false;
+            }
         }
     } else if meta.kind(T) is .tuple {
         let mut index: u64 = 0;
         unroll for part in meta.fields(T) {
-            let held := meta.field_get(*value, part);
-            visit_in(&held, &.{ around = .some(at), index = .some(index) }, .{}, is_hidden, depth + 1, found);
+            let step: Step = .{ around = .some(at), index = .some(index) };
+            let held := meta.field_pointer(value, part);
+            if not visit_in(held, &step, .{}, is_hidden, depth + 1, found, IS_FIRST) {
+                return false;
+            }
             index += 1;
         }
     } else if has_fields(T) {
         unroll for field in meta.fields(T) {
             const RULES := rules_of(field);
-            let held := meta.field_get(*value, field);
             let step: Step = .{ around = .some(at), name = field.name };
             let is_tagged := meta.tag_find(field, secret) is .some(_);
-            visit_in(&held, &step, RULES, is_hidden or is_tagged, depth + 1, found);
+            let held := meta.field_pointer(value, field);
+            if not visit_in(held, &step, RULES, is_hidden or is_tagged, depth + 1, found, IS_FIRST) {
+                return false;
+            }
         }
     } else if meta.kind(T) is .union {
         unroll for variant in meta.variants(T) {
@@ -339,11 +396,14 @@ limit depth DEPTH_MAX + 1
                 if let .some(payload) := meta.variant_get(value, variant) {
                     let step: Step = .{ around = .some(at), name = variant.name };
                     let is_tagged := meta.tag_find(variant, secret) is .some(_);
-                    visit_in(payload, &step, RULES, is_hidden or is_tagged, depth + 1, found);
+                    if not visit_in(payload, &step, RULES, is_hidden or is_tagged, depth + 1, found, IS_FIRST) {
+                        return false;
+                    }
                 }
             }
         }
     }
+    return true;
 };
 
 const is_text := fn(T: type) -> b8 {

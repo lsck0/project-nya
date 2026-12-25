@@ -34,6 +34,7 @@
 scope html;
 
 const arena := scope "std/arena";
+const convert := scope "std/convert";
 const error := scope "std/error";
 const io := scope "std/io";
 const iter := scope "std/iter";
@@ -93,11 +94,15 @@ pub const String.render := fn(value: *String) -> Safe {
     return escaped(*value);
 };
 
-/// What prints without a character of HTML: numbers, booleans and a character, which is escaped.
+/// What prints without a character of HTML: numbers and booleans, which are digits, `-`, `.` and letters, and a
+/// character, which is escaped.
 pub const Render.induced := fn(value: *$T) -> Safe
 requires (T: Numeric or T == b8 or T == char)
 {
-    return escaped(f"{*value}");
+    if T == char {
+        return escaped(f"{*value}");
+    }
+    return .{ source = f"{*value}" };
 };
 
 /// One rendering for each item, one after the other: of HTML, of attributes or of CSS.
@@ -174,23 +179,51 @@ pub const css_address := fn(address: url.Target) -> Css {
 /// What could end the text or the element is written as `%XX`, and a `&`, which the address needs and an `svg` would
 /// read as the start of `&quot;`, as CSS writes it.
 const css_url := fn(address: String) -> Css {
+    let bytes := address.bytes();
     let mut out := io.Writer.into(context.temporary);
     append(&mut out, "url(\"");
-    for character in address {
-        let scalar := character.value();
-        if scalar <= 0x20 or scalar == 0x7F or text.contains("\"'\\<>()", f"{character}") {
-            append(&mut out, f"%{scalar:0>2x}");
-        } else if character == '&' {
-            append(&mut out, "\\26 ");
-        } else {
-            append(&mut out, f"{character}");
+    let mut start: u64 = 0;
+    for index in 0 .. bytes.count {
+        let byte := bytes[index];
+        let is_percent_form := switch byte {
+            case '"', '\'', '\\', '<', '>', '(', ')', 0x7F { true }
+            case _ { byte <= 0x20 }
+        };
+        if not is_percent_form and byte != '&' {
+            continue;
         }
+        // Each byte that is changed is ASCII, so both ends of the run lie between two characters.
+        append(&mut out, address[start .. index]);
+        if is_percent_form {
+            let high := convert.exact(u64, byte / 16);
+            let low := convert.exact(u64, byte % 16);
+            append(&mut out, "%");
+            append(&mut out, HEX_DIGITS[high .. high + 1]);
+            append(&mut out, HEX_DIGITS[low .. low + 1]);
+        } else {
+            append(&mut out, "\\26 ");
+        }
+        start = index + 1;
     }
+    append(&mut out, address[start..]);
     append(&mut out, "\")");
     return .{ source = out.written() };
 };
 
+const HEX_DIGITS := "0123456789abcdef";
+
 const code_of := fn(literal: meta.Literal, $language: Language) -> meta.Code {
+    let writes := writes_of(literal, language);
+    return quote {
+        let mut page := io.Writer.into(context.temporary);
+        $writes;
+        Written($language).{ source = page.written() }
+    };
+};
+
+/// The writes of one literal into the writer called `page`. A hole that is itself a literal of the language its place
+/// takes is written into the same `page`, so a nested page is one buffer and one pass.
+const writes_of := fn(literal: meta.Literal, language: Language) -> meta.Code {
     let source := literal.text;
     let mut writes := meta.Code.empty(.statements);
     let mut position := Position.{
@@ -206,10 +239,28 @@ const code_of := fn(literal: meta.Literal, $language: Language) -> meta.Code {
         position = part_read(&mut writes, source, start, hole.offset, language, position);
         let value := meta.parse_expression(literal, hole.offset + 1, hole.end() - 1);
         switch hole_place(&mut position, source, hole.offset) {
-            case .text { writes.append(quote { append(&mut page, rendered($value).source); }); }
+            case .text {
+                if let .some(inner) := value.prefixed("html") {
+                    writes.append(writes_of(inner, .html));
+                } else {
+                    writes.append(quote { append(&mut page, rendered($value).source); });
+                }
+            }
             case .address { writes.append(quote { append(&mut page, address_of($value).source); }); }
-            case .attributes { writes.append(quote { append(&mut page, attributes_of($value).source); }); }
-            case .css { writes.append(quote { append(&mut page, css_of($value).source); }); }
+            case .attributes {
+                if let .some(inner) := value.prefixed("attributes") {
+                    writes.append(writes_of(inner, .attributes));
+                } else {
+                    writes.append(quote { append(&mut page, attributes_of($value).source); });
+                }
+            }
+            case .css {
+                if let .some(inner) := value.prefixed("css") {
+                    writes.append(writes_of(inner, .css));
+                } else {
+                    writes.append(quote { append(&mut page, css_of($value).source); });
+                }
+            }
             case .css_quoted { writes.append(quote { append(&mut page, escaped(css_of($value).source).source); }); }
             case .script { writes.append(quote { append(&mut page, script_of($value).source); }); }
         }
@@ -234,11 +285,7 @@ const code_of := fn(literal: meta.Literal, $language: Language) -> meta.Code {
             "this literal ends in another place than it began, as in an open tag, a quote or a `style`",
         );
     }
-    return quote {
-        let mut page := io.Writer.into(context.temporary);
-        $writes;
-        Written($language).{ source = page.written() }
-    };
+    return writes;
 };
 
 /// Writes the text between two holes and returns the position behind it.
@@ -298,19 +345,18 @@ const append := fn(page: *mut io.Writer, part: String) {
     }
 };
 
+/// The text with `& < > " '` replaced. A text with none of them is its own escape, so it is returned as it stands and
+/// no writer is made.
 const escaped := fn(source: String) -> Safe {
     let bytes := source.bytes();
+    let first := replacement_first(bytes);
+    if first == bytes.count {
+        return .{ source };
+    }
     let mut page := io.Writer.into(context.temporary);
     let mut start: u64 = 0;
-    for index in 0 .. bytes.count {
-        let replacement := switch bytes[index] {
-            case '&' { "&amp;" }
-            case '<' { "&lt;" }
-            case '>' { "&gt;" }
-            case '"' { "&quot;" }
-            case '\'' { "&#39;" }
-            case _ { "" }
-        };
+    for index in first .. bytes.count {
+        let replacement := replacement_of(bytes[index]);
         if replacement.count > 0 {
             // Each of the five is one byte, so both ends of the slice lie between two characters.
             append(&mut page, source[start .. index]);
@@ -320,6 +366,28 @@ const escaped := fn(source: String) -> Safe {
     }
     append(&mut page, source[start..]);
     return .{ source = page.written() };
+};
+
+/// What stands for a byte in escaped text, empty for a byte that needs none.
+const replacement_of := fn(byte: u8) -> String {
+    return switch byte {
+        case '&' { "&amp;" }
+        case '<' { "&lt;" }
+        case '>' { "&gt;" }
+        case '"' { "&quot;" }
+        case '\'' { "&#39;" }
+        case _ { "" }
+    };
+};
+
+/// The index of the first byte that needs a replacement, `bytes.count` when none does.
+const replacement_first := fn(bytes: Slice(*u8)) -> u64 {
+    for index in 0 .. bytes.count {
+        if replacement_of(bytes[index]).count > 0 {
+            return index;
+        }
+    }
+    return bytes.count;
 };
 
 // Reading the literals
