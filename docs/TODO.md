@@ -276,8 +276,16 @@ this file:
 - `.git/findings-2026-12-25/review-project-root.md`: 6 findings.
 - `.git/findings-2026-12-25/review-batch-and-log.md`: 4 findings, B1, B2, S1 and S2.
 - `.git/findings-2026-12-25/review-codegen-and-constants.md`: 1 finding, K1.
+- `.git/findings-2026-12-25/review-simulation-2.md`: 8 findings, 7 fixed; the fifth is the entry after this list.
 - `.git/findings-2026-12-25/branches.md`: the verdicts on 35 old branches.
 - `.git/findings-2026-12-25/fix-calls-programs/`: 25 programs that show findings of the audit.
+
+- `nya fix` under two faults at once, in the simulator's model alone: the last sync of a directory fails with `EIO`, the
+  run renames the old texts back and syncs nothing after that, and a loss of power may then leave a file with its new
+  text and no old one beside it, in a program of two versions. 4 of 2,921 ended runs showed it, among them seed 81 ended
+  at change 22 with `SyncError` at 120 in a thousand. Each file stays whole, and the model loses each name by itself,
+  which a file system that keeps the renames of a directory in order does not. To decide: a sync after the undo, or the
+  old texts left beside the files when that sync fails too.
 
 Left by answers of the designer, PROJECT_SPEC, Decisions, 2026-12-24 where no other date stands:
 
