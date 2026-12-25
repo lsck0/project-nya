@@ -57,7 +57,7 @@ that no test holds yet is reported to the designer at once.
 Implementation makes no decisions. Where a spec is silent, unclear or contradicted by a measurement:
 
 - A fix that follows from the specs' principles and drops or contradicts no requirement goes into the spec in the same
-  change, with a dated Decisions entry, "decided by the agent, needs confirmation, under the principles of ...".
+  change, with a dated Decisions entry, "decided by the agent, under the principles of ...".
 - One that would drop, reverse or contradict a requirement, or change a budget, a phase order or a public syntax, goes
   under `## Questions` with the options and a recommendation. Work on something else meanwhile, and never guess.
 

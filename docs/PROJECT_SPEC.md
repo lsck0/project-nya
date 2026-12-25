@@ -1733,9 +1733,9 @@ ported from, R-191.
 Every design decision, dated, newest last. Each entry states the decision, what it reversed and what was rejected, with
 the reason. An entry is never merged, shortened or removed: the change that reverses all or part of it adds one clause
 to it, `Since <date>: <what holds now>, <subject of the later entry>.` A decision taken by the designer is plain; one
-the agent proposed says "decided by the agent, needs confirmation" until the designer confirms it, and then names what
-confirmed it; an older one says only that the agent decided it. An entry that names the coordinator, or the agent that
-coordinates the work, was decided by an agent. Requirement ids point to where the rule lives now.
+the agent took says "decided by the agent, under the principles of ..." and holds as it stands until the designer
+changes it. An entry that names the coordinator, or the agent that coordinates the work, was decided by an agent.
+Requirement ids point to where the rule lives now.
 
 - 2026-12-18: statements and declarations end with `;`, as in Jai. First `;` followed Zig's rule, after every
   declaration but never after a function body; since 2026-12-18 it follows every declaration, functions included,
@@ -9841,5 +9841,5 @@ coordinates the work, was decided by an agent. Requirement ids point to where th
   - Rules of the designer that stood only in agent memory are written here in their words: inspectability as the point
     of the language, the program of one file as a measure of success, `defer` without a block for one statement,
     failures passed on with `!` and `?`, ports and compiler tested by each other, features before tests.
-  - An agent's decision is marked as needing confirmation. Rejected for now: marking the older entries, whose list goes
-    to the designer first.
+  - An agent's decision holds as it stands: "keep agents' decisions as face value for now. I will intervene later on."
+    Rejected: a mark that asks for confirmation, and a list of all of them for the designer.
