@@ -72,7 +72,9 @@ The layout is fixed from the first commit, decided 2026-12-19: a new file needs 
 tests mirror the source tree, each `crates/<crate>/src/<part>.rs` but a crate root, `lib.rs`, `main.rs` or a file under
 `bin/`, tested by `tests/<crate>/<part>.rs` beside the cross-cutting suites listed; a crate root's items are tested
 through the parts that call them, `cli::run` in `tests/cli/commands.rs`, and `crates/nya_native` through its callers:
-the LLVM facade, `memory.rs` and the meter through `tests/backend/`, `memory.rs` also through unit tests that Miri runs,
+the LLVM facade, `memory.rs` and the meter through `tests/backend/`, `memory.rs` also through unit tests that Miri
+runs, LLVM's arena through unit tests of its own, `tests/backend/` for a binary without it and the real `nya` in
+`tests/determinism.rs`,
 the signal handler through `tests/cli/executable.rs` and the grammar's parser through `tests/fuzz/grammar.rs`. Unit
 tests of private items stay in a `#[cfg(test)] mod tests` beside the code; each `tests/<crate>/` is one integration
 target, `tests/<crate>/main.rs` holding `mod <part>;`, and the root package sets `autotests = false` and declares every
@@ -337,6 +339,11 @@ crates/
     src/c_abi.rs c_abi.cpp  C signatures classified by clang into flat tables, behind the `clang` feature, R-303
     src/clang.rs clang.cpp  a C header read by clang into flat tables, behind the `clang` feature, R-304
     src/memory.rs           the compiler's memory: units of reserved address space, scratch columns, kept answers
+    src/llvm_arena.rs llvm_arena.cpp
+                            behind `arena`, LLVM's arena: the C malloc family answered from a slice while a codegen
+                            part runs, the doors of the state LLVM keeps, its counters, R-378
+    arena_counts.rs         the arena's counters as one struct of named fields, outside `src/`: `build.rs` reads its
+                            size to hold the C++ struct to it, and `llvm_arena.rs` includes it, R-378
 lib/                        all the code of the language, in nya, shipped along with it as this one folder
   language/                 what the language itself is made of, which no program has to import
     core.nl                 the prelude, `language/core`, R-258: groups, control templates, `void`, `noreturn`, Array,
@@ -387,6 +394,7 @@ vendor/                     the headers, stubs and libraries nya ships to every 
   ufbx/ lua/ luajit/ monocypher/ lz4/   [P8] and these
 tests/
   harness/ frontend/ backend/ lsp/ documentation/ cli/ fuzz/   one <part>.rs per source file of that crate, and main.rs
+  backend/llvm_arena.rs     a binary that does not name LLVM's arena has none and cannot turn it on, R-378
   backend/triangle.rs       the shaders of examples/hello_sdl on lavapipe, and its SDL declarations and those of
                             SDL's binding against the headers, by clang
   backend/ir/frame.rs       which values share a stack slot, and that no path reads one after another value took it

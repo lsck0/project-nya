@@ -428,7 +428,8 @@ No stage allocates per item, R-378. Four types hold many items, and nothing else
 | `OwnedColumn<T>` | as long as its owner, a worker or a build | the output of a build, never one per file or function |
 | `Span` | as long as its owner | raw units: the text of names, the trace rings, a large evaluation |
 
-All of their `unsafe` stands in `crates/nya_native/src/memory.rs`, and LLVM's arena in `memory.cpp` beside it. Miri runs
+All of their `unsafe` stands in `crates/nya_native/src/memory.rs`, and LLVM's arena in `llvm_arena.rs` and
+`llvm_arena.cpp` beside it. Miri runs
 over the tests of `memory.rs`, a model test compares it with `Vec`, and the file's own unit tests fill a freed unit and
 the scratch of an ended scope with a pattern; the tests of other crates do not. A simulated platform patterns the first
 line of each unit it hands out.
@@ -465,19 +466,65 @@ nothing is decoded. One `append` writes it when a query ends, under the lock of 
 query. Two are equal by content, so salsa backdates an unchanged answer. Units lie apart by how long their content
 lives, a file, a declaration or the session. The last handle gives the bytes back, and there is no collection pass.
 
-**LLVM.** LLVM is not patched and still calls `malloc`. The C `malloc` family is defined in `memory.cpp` and answers
-from an arena between the start and the end of a module's part, which is reset when the part ends. Its slices of 256 MiB
-lie in one range apart from the block, so `free` knows its memory by one comparison. There are as many as the executor
-has threads, and one for the calling thread: 8 GiB of address space at 32 threads and 64 GiB at the 255 that
-`-compiler_threads` allows, reserved and not used. A thread that finds no slice is counted, and the gate wants 0. A full
-slice spills to the system's allocator. The target machine is made once inside a slice, and its image is copied back
-after each reset. What LLVM makes once and keeps, statics, `pthread_once` and thread-local destructors, goes to the
-normal allocator. ORC gets finished objects, never a module of IR, which its compile layer would compile outside a part.
-The arena is off under AddressSanitizer, so the fuzz builds still see each free. Tests make a used slice unreadable, so
-that a pointer that survives a reset faults at once. The arena lands with LLVM's own teardown kept: what LLVM frees
-today it still frees. The teardown goes, and with it most of the arena's gain left to take, once a test has shown that
-the output without it is equal byte for byte. The spike came first and its output was equal; had it failed, LLVM would
-keep `mimalloc`, through the crate's `override` feature, and join the exemptions below by name.
+**LLVM.** LLVM is not patched and still calls `malloc`. The C `malloc` family is defined in `llvm_arena.cpp` and answers
+from an arena between the start and the end of a module's part, which is reset when the part ends; every other call goes
+to glibc under its internal names. Its slices of 256 MiB lie in one range apart from the block, so `free` knows its
+memory by one comparison. There are as many as the run has workers, `-compiler_threads` or the host's count, and one for
+the calling thread, twice that under `protect`: 8 GiB of address space at 32 threads and 64 GiB at the 255 that
+`-compiler_threads` allows, reserved and not used. A thread that finds no slice runs its part on the system's allocator
+and is counted, `no_slice`, and the gate wants 0. A full slice spills to the system's allocator, `spilled_calls`. The
+target machine is made once inside a slice, and its image, only the bytes in use, is copied back after each reset. What
+LLVM makes once and keeps, statics, `pthread_once` and thread-local destructors, goes to the normal allocator through
+three doors that pause the arena, counted as `guards`, `once_calls` and `thread_exits`; LLVM's two pass timer groups
+have no door and are made before the first arena opens. ORC gets finished objects, never a module of IR, which its
+compile layer would compile outside a part.
+
+Only a binary that asks for the arena has it, since its `malloc` answers every call of the process and costs a binary
+that does not use it a tenth or more of the instructions of its allocator-heavy benches. `llvm_arena.cpp` is the one
+member of an archive that no Rust symbol names: `crates/nya` links it by a `-u` of its table, `nya_arena_functions`,
+from its build script, as do the unit tests of `nya_native` under its `arena` feature; every other binary, the benches
+among them, has glibc's `malloc` unchanged. Rust finds the table by `dlsym`, so a binary without it runs every part on
+the system's allocator. `crates/nya`'s `main` then turns the arena on with `arena_enable` before any thread runs: its
+Rust allocator is mimalloc, and a block of Rust's made during a part would lie in its slice, so the fuzz builds under
+AddressSanitizer never have the arena, and the unit tests that run a part do so over glibc's internal names,
+`GlibcAllocator`. The words of `NYA_LLVM_ARENA` choose how it runs: `off` leaves LLVM on the system's allocator,
+`protect` makes a closed slice unreadable until its next turn and aborts on the free or the realloc of a block that
+outlived its part, `forget` leaves LLVM's teardown undone, `stats` prints the counters to standard error at the end.
+
+Its counters are events as every stage's are, Observability: after each build `nya` adds what the arena counted to the
+trace as the counters `arena.parts`, `arena.slices`, `arena.no_slice`, `arena.spilled_calls`, `arena.spilled_bytes`,
+`arena.foreign_frees`, `arena.foreign_reallocs`, `arena.peak_pages`, `arena.images`, `arena.image_bytes`,
+`arena.guards`, `arena.once_calls`, `arena.thread_exits` and `arena.refused`, and logs `codegen.arena` at `warn` where a
+part found no slice, spilled, freed or grew a block of a part that was over, or the arena was refused. `nya` also prints
+a line to standard error when `arena_enable` fails, and the run goes on over the system's allocator. `nya query
+compiler-stats`, P2, reads the same counters from the trace. A free of a block that lies past what its slice has taken
+is one of an earlier part of the slice and is counted as `foreign_frees` and dropped, in a build without `protect` too;
+one that lies inside what the part has taken since is not told from its own, which `protect` catches by making the slice
+unreadable between parts, and which the corpus test holds absent. The counters are one struct, `ArenaCounts`, of named
+fields in `arena_counts.rs`, which the C++ side fills whole with what each gained since the last call: `build.rs` tells
+the C++ compiler the struct's size and a `static_assert` holds its own to it, so a counter added on one side only does
+not compile, and the order of the fields is held by a unit test, which asks the C++ side for the offset of each counter
+by name and compares it with `offset_of!` of the Rust field, so a swap fails even among counters that stay 0; the corpus
+test takes the names to compare from the line `stats` prints.
+
+A thread-local object that LLVM made inside a part would keep a block of its slice past the reset, and its destructor's
+registration passes the third door, counted as `thread_exits`: the corpus test holds that count 0, so LLVM makes none
+while a part runs, and a version of it that did would fail the test.
+
+Tests: the arena's calls over random sizes and alignments, a pointer that survives a reset being unreadable, a function
+static made once by a hundred jobs, and a worker that changes targets and writes the objects of a thread that does
+nothing else, as unit tests of `nya_native`, whose slices are sized from the threads libtest runs; that a binary which
+does not name the table, `tests/backend`, has no arena and cannot turn it on; and a generated corpus built by the real
+`nya` in `debug` and `release` with the arena off, on, protected and without the teardown, which must give one
+executable byte for byte, with no part short of a slice, no block freed after its part, no thread-local object made in a
+part, and the arena's counters in the trace equal to those `stats` prints,
+`r378_build_is_byte_equal_with_llvm_arena_on_off_protected_and_without_teardown`.
+
+The arena lands with LLVM's own teardown kept: what LLVM frees today it still frees. The test above holds that the
+output without it, `forget`, is equal byte for byte, and the spike measured that leaving it out saves about one more
+point of the build's instructions in `debug`; the teardown goes when the designer takes it, R-378. The spike came first
+and its output was equal; had it failed, LLVM would keep `mimalloc`, through the crate's `override` feature, and join
+the exemptions below by name.
 
 **What stays with the allocator**, exempt from R-378 by name, each with a counted row of its own that only falls:
 

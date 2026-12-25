@@ -7,6 +7,9 @@ publish.workspace = true
 [features]
 # The LLVM facade, which `crates/backend` takes.
 llvm = ["dep:inkwell", "dep:llvm-sys"]
+# LLVM's arena, `src/llvm_arena.cpp`: its object is linked only into a binary that names its table, `crates/nya` and the
+# tests of this crate.
+arena = ["llvm", "dep:cc"]
 # The crash funnel's signal handler, `src/signal.c`, which `crates/cli` takes.
 signal = ["dep:cc"]
 # The clang facade, which `crates/backend` takes: the headers of `nya bind` and the C signatures of R-303, C++ shims

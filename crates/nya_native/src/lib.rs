@@ -11,7 +11,12 @@ pub mod memory;
 pub mod meter;
 
 #[cfg(feature = "llvm")]
+mod llvm_arena;
+
+#[cfg(feature = "llvm")]
 pub use llvm::*;
+#[cfg(feature = "llvm")]
+pub use llvm_arena::{ArenaCounts, ArenaPart, ArenaSettings, SLICES_PER_THREAD, arena_counters_take, arena_enable};
 #[cfg(feature = "signal")]
 pub use signal::*;
 
@@ -98,8 +103,11 @@ mod llvm {
     use std::cell::Cell;
     use std::ffi::{CStr, c_char, c_void};
     use std::fmt;
+    use std::mem::ManuallyDrop;
     use std::num::NonZeroU32;
     use std::sync::{LazyLock, Once};
+
+    use crate::llvm_arena::{ArenaPart, SLICES_PER_THREAD};
 
     use inkwell::attributes::{Attribute, AttributeLoc};
     use inkwell::basic_block::BasicBlock;
@@ -692,7 +700,30 @@ mod llvm {
                     std::ptr::null(),
                 );
             }
+            timer_groups_make();
         });
+    }
+
+    /// Has LLVM make the timer groups of its pass manager, two entries of a process-wide table that the first pass run
+    /// fills and every later one reads, behind no door `llvm_arena.cpp` holds: so before any arena opens.
+    fn timer_groups_make() {
+        let context = Context::create();
+        let module = context.create_module("timers");
+        // SAFETY: the module lives, the passes are named by a C string, LLVM takes a null machine, and the options and
+        // an error are each disposed once.
+        unsafe {
+            let options = llvm_sys::transforms::pass_builder::LLVMCreatePassBuilderOptions();
+            let error = llvm_sys::transforms::pass_builder::LLVMRunPasses(
+                module.as_mut_ptr(),
+                c"verify".as_ptr(),
+                std::ptr::null_mut(),
+                options,
+            );
+            if !error.is_null() {
+                llvm_sys::error::LLVMConsumeError(error);
+            }
+            llvm_sys::transforms::pass_builder::LLVMDisposePassBuilderOptions(options);
+        }
     }
 
     fn llvm_error(step: &str, error: &LLVMString) -> NativeError {
@@ -760,6 +791,15 @@ mod llvm {
         /// The thread's last TargetMachine: a module for the same target and optimization reuses it, and the subtarget
         /// it built, R-069. It is out of the slot while a module uses it, so one that fails leaves none behind.
         static MACHINE: Cell<Option<KeptMachine>> = const { Cell::new(None) };
+        /// The same of each of the thread's slices, whose image holds the machine: it is forgotten, never dropped.
+        static SLICE_MACHINES: Cell<[Option<ManuallyDrop<KeptMachine>>; SLICES_PER_THREAD]> =
+            const { Cell::new([None, None]) };
+    }
+
+    impl KeptMachine {
+        fn serves(&self, target: &TargetOptions, optimization: Optimization) -> bool {
+            self.triple == target.triple && self.optimization == optimization
+        }
     }
 
     /// Writes one module through `write` and generates its object for `target`; the module's identifier and source file
@@ -773,12 +813,33 @@ mod llvm {
     where
         Write: FnOnce(&mut ModuleWriter<'_>) -> Result<(), NativeError>,
     {
-        let kept =
-            MACHINE.take().filter(|kept| kept.triple == target.triple && kept.optimization == options.optimization);
-        let machine_reused = kept.is_some();
-        let kept = match kept {
-            Some(kept) => kept,
-            None => target_machine_create(target, options.optimization)?,
+        targets_initialize();
+        // The first local, so the last dropped: everything of the part is gone or forgotten when its slice is reset.
+        let mut arena = ArenaPart::open();
+        let mut machine_reused = false;
+        let kept = match arena.as_ref() {
+            Some(part) => {
+                let mut machines = SLICE_MACHINES.take();
+                let machine = machines[part.turn].take();
+                SLICE_MACHINES.set(machines);
+                match machine.filter(|kept| part.image_stands && kept.serves(target, options.optimization)) {
+                    Some(kept) => {
+                        machine_reused = true;
+                        ManuallyDrop::into_inner(kept)
+                    }
+                    None => {
+                        part.empty();
+                        let kept = target_machine_create(target, options.optimization)?;
+                        part.image_save();
+                        kept
+                    }
+                }
+            }
+            None => {
+                let kept = MACHINE.take().filter(|kept| kept.serves(target, options.optimization));
+                machine_reused = kept.is_some();
+                kept.map_or_else(|| target_machine_create(target, options.optimization), Ok)?
+            }
         };
         // Declared before the context, whose handler points at it, so it outlives it.
         let mut diagnostics =
@@ -853,7 +914,22 @@ mod llvm {
             return Err(NativeError::new(format!("LLVM code generation: {error}")));
         }
         let fallbacks = gathered.fallbacks_with(writer.tail_calls);
-        MACHINE.set(Some(kept));
+        if arena.as_ref().is_some_and(|part| part.forgets) {
+            writer.llvm_forget();
+            std::mem::forget(context);
+        } else {
+            drop(writer);
+            drop(context);
+        }
+        match &mut arena {
+            Some(part) => {
+                part.image_keep();
+                let mut machines = SLICE_MACHINES.take();
+                machines[part.turn] = Some(ManuallyDrop::new(kept));
+                SLICE_MACHINES.set(machines);
+            }
+            None => MACHINE.set(Some(kept)),
+        }
         Ok(Emitted { object, text, fallbacks, passes, machine_reused })
     }
 
@@ -996,6 +1072,11 @@ mod llvm {
     }
 
     impl<'context> ModuleWriter<'context> {
+        /// Leaves LLVM's part of the writer to the reset of its slice. Its tables are Rust's memory, and go.
+        fn llvm_forget(self) {
+            std::mem::forget((self.builder, self.slot_builder, self.module));
+        }
+
         fn integer_type(&self, bits: u32) -> Result<IntType<'context>, NativeError> {
             match NonZeroU32::new(bits) {
                 Some(width) if bits <= INTEGER_BITS_MAX => {
@@ -2341,6 +2422,10 @@ mod llvm {
 
     #[cfg(test)]
     mod tests {
+        use std::sync::{Arc, Mutex};
+
+        use harness::jobs::{Executor, ThreadExecutor, lock};
+
         use super::*;
 
         fn host_emit(write: impl FnOnce(&mut ModuleWriter<'_>) -> Result<(), NativeError>) -> Emitted {
@@ -2390,6 +2475,66 @@ mod llvm {
                         writer.return_value(None)
                     });
                     assert_eq!(emitted.err(), None, "{triple} at {optimization:?}");
+                }
+            }
+        }
+
+        /// With LLVM's arena on, a worker that goes from target to target and level to level, some of its modules
+        /// refused, writes each object as a thread that does nothing else.
+        #[test]
+        fn a_thread_that_changes_targets_writes_equal_objects() {
+            crate::llvm_arena::arena_test_enable();
+            const TRIPLES: [&str; 9] = [
+                "x86_64-unknown-linux-gnu",
+                "aarch64-unknown-linux-gnu",
+                "riscv64-unknown-linux-gnu",
+                "aarch64-unknown-linux-android",
+                "x86_64-unknown-linux-android",
+                "riscv64-unknown-linux-android",
+                "x86_64-w64-windows-gnu",
+                "aarch64-w64-windows-gnu",
+                "wasm64-unknown-unknown",
+            ];
+            let emit = |triple: &str, optimization: Optimization, refuses: bool| {
+                let options = EmitOptions { verify: true, optimization, ..EmitOptions::default() };
+                let target = TargetOptions { triple: triple.to_owned() };
+                let word = ValueType::Integer(64);
+                let wide = ValueType::Vector(Lane::Float(32), 4);
+                object_emit("facade_test", &target, options, |writer| {
+                    let sum = writer.function_declare("sum", &[word, word], Some(word))?;
+                    let lanes = writer.function_declare("lanes", &[wide], Some(wide))?;
+                    writer.function_body_begin(sum)?;
+                    let (left, right) = (writer.parameter(0)?, writer.parameter(1)?);
+                    let product = writer.integer_binary(IntegerOperation::Multiply, left, right)?;
+                    let total = writer.integer_binary(IntegerOperation::Add, product, right)?;
+                    writer.return_value(Some(total))?;
+                    if refuses {
+                        return Err(NativeError::new("refused"));
+                    }
+                    writer.function_body_begin(lanes)?;
+                    let lane = writer.parameter(0)?;
+                    writer.return_value(Some(lane))
+                })
+            };
+            for round in 0..4 {
+                for triple in TRIPLES {
+                    for optimization in [Optimization::None, Optimization::Default] {
+                        if round == 2 {
+                            assert!(emit(triple, optimization, true).is_err());
+                        }
+                        for _ in 0..=round {
+                            let here = emit(triple, optimization, false).expect("the module emits").object;
+                            let slot = Arc::new(Mutex::new(None));
+                            let kept = slot.clone();
+                            ThreadExecutor::new(1).run(Box::new(move |spawner| {
+                                spawner.spawn(Box::new(move |_| {
+                                    *lock(&kept) = Some(emit(triple, optimization, false));
+                                }));
+                            }));
+                            let alone = lock(&slot).take().expect("the thread ran");
+                            assert!(here == alone.expect("the module emits").object, "{triple} at {optimization:?}");
+                        }
+                    }
                 }
             }
         }

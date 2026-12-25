@@ -69,7 +69,7 @@ arena raised it to 5,850, which the designer confirmed: "allowed to raise."
 Every branch that was open on 2026-12-25 is on `master`, and the designer ordered a stop there. Next, each after a
 review that passes and a gate:
 
-1. The parked branches with open work: `net`, `lower-local`, `llvm-arena-trial`, then `resolver` with
+1. The parked branches with open work: `net`, `lower-local`, then `resolver` with
    what is left of `fix-calls` written anew over it, and `fix-stack` last.
 2. The refactor's next waves, its lane of the type checker once every branch that touches the checker has landed.
 3. The report of the speedup to the designer, measured on a quiet machine, allocations and threads apart.
@@ -93,8 +93,6 @@ what one holds.
   `tests/properties.rs` of the parked `wip/p2-resolver` are worth a look meanwhile.
 - `refactor/lower-local`, 39% fewer instructions and 44% fewer allocator calls in the lowering: `product` needs
   `#[inline(never)]`, and the labels in `FunctionBuilder::finish`. Then rebase, bench, and lower the budgets.
-- `refactor/llvm-arena-trial`: its output is byte-equal and it saves 1 to 3%. It lands with the teardown kept; that the
-  output stays equal without it is still to be proven.
 
 A branch whose content landed, was replaced or waits for a later phase is a ref under `refs/parked/<old name>`, kept
 local. `git for-each-ref refs/parked` lists them, and `.git/findings-2026-12-25/branches.md` holds the verdict on each.
@@ -205,9 +203,13 @@ Wave 1, local fixes, side by side:
   - [ ] The clone, drop and append of `Rows` under `shuttle`, from P4, when the harness has it.
   - [ ] The mapping calls of another host, `mod pages`: the file refuses to compile for any but 64-bit Linux, and
     `harness` needs it, before a compiler for Windows, R-301.
-- [ ] The spike of LLVM's arena, done on its branch and passed but for the teardown: whether the output stays equal and
-  no pointer survives a reset over the whole corpus. More than three kept states without a known way out end it, and
-  LLVM stops at `mimalloc`.
+- [x] The spike of LLVM's arena: the output is equal with it on, protected and without the teardown over a generated
+  corpus in `debug` and `release`,
+  `tests/determinism.rs::r378_build_is_byte_equal_with_llvm_arena_on_off_protected_and_without_teardown`, and a
+  pointer that survives a reset is unreadable, `llvm_arena::tests`. Kept states without a known way out: one, LLVM's
+  two pass timer groups, which are made before the first arena opens. The test builds one corpus of 40,000 lines under
+  4 settings in 2 modes; a run by hand of 4 seeds of 60,000 lines at 1, 8 and 32 threads in both modes gave equal
+  executables too. The 529 programs of the trial's corpus were not run again.
 - [ ] A `cycle_result` for `variant_order`, if a cycle is found that its head is met at: the cycle tests of eight real
   threads over a union and an enum pass without one.
 - [ ] Measure: after wave 1.
@@ -248,7 +250,7 @@ Wave 5, kept answers, by lane, the last two in order:
 
 - [ ] The file and its copies; the lookup tables; signatures and bodies; fold and templates; constants; `ProgramIr`; the
   tables of code generation.
-- [ ] LLVM's arena, if its spike passed.
+- [x] LLVM's arena, landed with LLVM's teardown kept, behind `NYA_LLVM_ARENA`.
 - [ ] One lowering in a build, after `ProgramIr`. First a test, before any change: a function nothing reaches with too
   large a frame, one nothing reaches whose lowering raises a phase, and both beside a missing `main`.
 - [ ] The rows of diagnostics, last.
@@ -389,7 +391,8 @@ writes its new hash.
   has such uses.
 - P3's probe, R-191: `tests/fuzz/oracle.rs::r191_arena_and_pool_probe_equals_its_c_twin_for_100_seeds` moves to P5 in
   `tests/requirements.toml`, and P3 gets a test that ports a small file of the mathematics.
-- LLVM's arena without the teardown: a test that both outputs are equal, then the teardown goes, R-378.
+- LLVM's arena without the teardown: the test that both outputs are equal stands and passes, `forget`; the teardown
+  goes when the designer takes it, R-378, for about one more point of the build's instructions in `debug`.
 - Parsing: `{`, `;` and `}` as space, R-257; `pub` on a forward declaration, R-256; the place of `//!`, R-122; a field's
   initializer, R-219; the name of a `OneOf` payload, R-120.
 - `nya format`: a list whose last item holds a block keeps its first line, R-004, with golden cases and

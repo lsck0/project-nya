@@ -10,6 +10,7 @@ publish.workspace = true
 cli.workspace = true
 harness.workspace = true
 mimalloc.workspace = true
+nya_native = { workspace = true, features = ["arena"] }
 
 [lints]
 workspace = true

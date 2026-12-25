@@ -91,6 +91,9 @@ fn main() -> Result<(), String> {
         }
     };
     let mode = std::env::var("PROFILE").map_err(|error| format!("Cargo set no PROFILE: {error}"))?;
+    // The table of LLVM's arena, so that this binary links its `malloc`, which the archive holds as one member and no
+    // other binary names, COMPILER_SPEC, The memory system.
+    println!("cargo::rustc-link-arg-bins=-Wl,-u,nya_arena_functions,--export-dynamic-symbol=nya_arena_functions");
     println!("cargo::rustc-env=NYA_BUILD_COMMIT={commit}");
     println!("cargo::rustc-env=NYA_BUILD_DIRTY={dirty}");
     println!("cargo::rustc-env=NYA_BUILD_TIMESTAMP={}", rfc3339(timestamp));

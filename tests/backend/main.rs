@@ -16,6 +16,7 @@ mod ir;
 #[path = "../lines.rs"]
 mod lines;
 mod link;
+mod llvm_arena;
 mod lower;
 mod macro_native;
 mod memory;

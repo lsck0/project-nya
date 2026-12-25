@@ -53,6 +53,37 @@ mod llvm {
     }
 }
 
+/// The counters of LLVM's arena, the struct `src/llvm_arena.rs` also includes.
+#[cfg(feature = "arena")]
+#[path = "arena_counts.rs"]
+#[allow(dead_code, reason = "the build reads the struct's size alone")]
+mod arena_counts;
+
+/// LLVM's arena, behind the `arena` feature.
+#[cfg(feature = "arena")]
+mod arena {
+    /// Compiles LLVM's arena, the C malloc family and its doors, as C++ and not Rust, since fat LTO may make a Rust
+    /// `malloc` internal to the executable.
+    pub fn arena_build() -> Result<(), String> {
+        const ARENA: &str = "src/llvm_arena.cpp";
+        println!("cargo::rerun-if-changed={ARENA}");
+        let mut build = cc::Build::new();
+        build.cpp(true).compiler("clang++").std("c++17").debug(false).opt_level(2);
+        for name in ["malloc", "calloc", "realloc", "free"] {
+            build.flag(format!("-fno-builtin-{name}"));
+        }
+        // The size of the Rust struct of the counters, which the C++ one is held equal to.
+        let counts_bytes = std::mem::size_of::<super::arena_counts::ArenaCounts>();
+        build.define("NYA_ARENA_COUNTS_BYTES", counts_bytes.to_string().as_str());
+        build.flag("-fno-threadsafe-statics").flag("-fno-strict-aliasing").file(ARENA);
+        build.try_compile("nya-llvm-arena").map_err(|error| format!("{ARENA} does not compile: {error}"))?;
+        // The archive's one member is taken by a reference, so only a binary that names its table has the arena: the
+        // tests of this crate, which run parts, here, and `nya`, in its own build script.
+        println!("cargo::rustc-link-arg=-Wl,-u,nya_arena_functions,--export-dynamic-symbol=nya_arena_functions");
+        Ok(())
+    }
+}
+
 /// The C++ declarations of the tables that cross between Rust and the shims, written from the Rust ones.
 #[cfg(feature = "clang")]
 mod tables {
@@ -373,6 +404,8 @@ fn main() -> Result<(), String> {
     println!("cargo::rerun-if-changed=build.rs");
     #[cfg(all(feature = "llvm", not(feature = "clang")))]
     llvm::version_check();
+    #[cfg(feature = "arena")]
+    arena::arena_build()?;
     #[cfg(feature = "signal")]
     signal::handler_build()?;
     #[cfg(feature = "clang")]

@@ -326,6 +326,7 @@ pub fn modules_generate(
     let jobs = jobs_list(split.parts, sharings, can_trap && trap_report(options).is_some());
     let generated = jobs_generate(executor, jobs, options);
     generated_count(&generated);
+    arena_record();
     generated.into_iter().map(|generated| generated.map(|generated| generated.object)).collect()
 }
 
@@ -339,8 +340,49 @@ pub fn module_generate(module: &Arc<Module>, options: &CodegenOptions) -> Result
     let is_output = true;
     let generated = [part_generate(&part, &PartSharing::default(), options, trap_report(options).as_ref(), is_output)];
     generated_count(&generated);
+    arena_record();
     let [generated] = generated;
     generated.map(|generated| generated.object)
+}
+
+/// Puts what LLVM's arena counted since the last build into the trace, as counters, `arena.*`, and a warning where a part
+/// found no slice, spilled, freed or grew a block of a part that was over, or where the arena was refused: R-378's counters
+/// of the arena are events in the trace, as the other stages', and not only the line `NYA_LLVM_ARENA=stats` prints. All
+/// 0 in a binary without the arena. The log is `debug`, and `warn` where one of those happened.
+fn arena_record() {
+    let nya_native::ArenaCounts {
+        parts,
+        slices,
+        no_slice,
+        spilled_calls,
+        spilled_bytes,
+        foreign_frees,
+        foreign_reallocs,
+        peak_pages,
+        images,
+        image_bytes,
+        guards,
+        once_calls,
+        thread_exits,
+        refused,
+    } = nya_native::arena_counters_take();
+    harness::counter!("arena.parts", parts);
+    harness::counter!("arena.slices", slices);
+    harness::counter!("arena.no_slice", no_slice);
+    harness::counter!("arena.spilled_calls", spilled_calls);
+    harness::counter!("arena.spilled_bytes", spilled_bytes);
+    harness::counter!("arena.foreign_frees", foreign_frees);
+    harness::counter!("arena.foreign_reallocs", foreign_reallocs);
+    harness::counter!("arena.peak_pages", peak_pages);
+    harness::counter!("arena.images", images);
+    harness::counter!("arena.image_bytes", image_bytes);
+    harness::counter!("arena.guards", guards);
+    harness::counter!("arena.once_calls", once_calls);
+    harness::counter!("arena.thread_exits", thread_exits);
+    harness::counter!("arena.refused", refused);
+    let wrong = no_slice + spilled_calls + foreign_frees + foreign_reallocs + refused;
+    let level = if wrong > 0 { Level::Warn } else { Level::Debug };
+    harness::log!(level, "codegen.arena", no_slice + refused, wrong);
 }
 
 // ------------------------------------------------------------------------------------------- a module and its order

@@ -1541,9 +1541,13 @@ mod tests {
     //! --package nya_native`.
 
     use super::*;
+    #[cfg(feature = "llvm")]
+    use crate::llvm_arena::GlibcAllocator as Backing;
     use harness::jobs::{Executor, ThreadExecutor};
     use harness::sim::{Platform, ProcessCommand, Random, Seed};
-    use std::alloc::{GlobalAlloc, Layout, System};
+    #[cfg(not(feature = "llvm"))]
+    use std::alloc::System as Backing;
+    use std::alloc::{GlobalAlloc, Layout};
     use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
     use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
     use std::sync::atomic::AtomicUsize;
@@ -1551,7 +1555,8 @@ mod tests {
     const SEEDS: u64 = if cfg!(miri) { 3 } else { 300 };
     const THREADS: usize = 4;
 
-    /// The system's allocator, which counts the calls of each thread.
+    /// The system's allocator, which counts the calls of each thread: glibc's under its internal names where the
+    /// arena of LLVM is built in, which answers `malloc` for the part of a thread that has one open.
     struct CountingAllocator;
 
     thread_local! {
@@ -1567,13 +1572,13 @@ mod tests {
         unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
             allocator_call_count();
             // SAFETY: the caller's promise.
-            unsafe { System.alloc(layout) }
+            unsafe { Backing.alloc(layout) }
         }
 
         unsafe fn dealloc(&self, block: *mut u8, layout: Layout) {
             allocator_call_count();
             // SAFETY: the caller's promise.
-            unsafe { System.dealloc(block, layout) }
+            unsafe { Backing.dealloc(block, layout) }
         }
     }
 
