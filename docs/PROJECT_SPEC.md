@@ -2476,7 +2476,7 @@ Requirement ids point to where the rule lives now.
     TPDE once its trial passes, whatever that gate gives, the compiler's speed and memory. Drops the `Backend` trait
     gate. Rejected: a P4 gate for Cranelift or a hand-written backend.
   - Line budgets: the table scaled to 100k for v1, the type checker largest, then less 2.5k for the dropped flow checks,
-    97.5k, then 100.5k, 102.5k and 110.5k since 2026-12-20. Since 2026-12-20: the total rises in steps, 148.9k on
+    97.5k, then 100.5k, 102.5k and 110.5k since 2026-12-20. Since 2026-12-20: the total rises in steps, 149.4k on
     2026-12-25, Line budgets holding the current one. Rejected: budgets set only after each phase gate (never a target).
   - LLVM: `inkwell` on one LLVM major, the newest at P1a, C++ shims for its gaps, `llvm-sys` only where it blocks,
     R-069. Rejected: `llvm-sys` alone (more `unsafe` to own).
@@ -2707,7 +2707,7 @@ Requirement ids point to where the rule lives now.
   fails CI when passed, Line budgets. First the 102.5k table stood, decided by the designer; then the total rises to
   110.5k since 2026-12-20 for what moved into v1: the SPIR-V backend 4k, the debug adapter with record and replay 3k,
   and 1k more for linking and targets. The designer accepted the agent's proposal. Since 2026-12-20: 130k, line budgets
-  after the research, and raised in steps to 148.9k by 2026-12-25, Line budgets holding the current one.
+  after the research, and raised in steps to 149.4k by 2026-12-25, Line budgets holding the current one.
 - 2026-12-20, the review's decisions. The designer decided each of these on the second full review:
   - Running on other targets: `nya run`, `nya watch`, `nya test` and `nya debug` start a non-host target through a
     runner per target, `qemu-user`, `qemu-system` for `none`, Wine, `adb` and a headless browser; hot reload patches
@@ -3282,7 +3282,7 @@ Requirement ids point to where the rule lives now.
     `crates/fuzz/src/model.rs`, and from P1a a C twin built by nya's pinned clang; the brute-force overload resolver
     stays a permanent fuzz target; the interpreter and the lowering are briefed as separate agent tasks, R-346. The
     generator's Line budgets row rises from 4k to 5.5k and the total from 130k to 131.5k. Rejected: a second independent
-    checker (a second front end for one oracle). Since 2026-12-22: the total is raised further, 148.9k on 2026-12-25,
+    checker (a second front end for one oracle). Since 2026-12-22: the total is raised further, 149.4k on 2026-12-25,
     Line budgets holding the current one.
   - A6. nya IR gets one opcode table, meaning, operands and traps per opcode, and an IR verifier after every lowering in
     debug and fuzz builds, R-347; an IR interpreter only if P3's failures cannot be placed, so the 2026-12-18 tree
@@ -10300,8 +10300,12 @@ Requirement ids point to where the rule lives now.
   counter of allocator calls, `meter.rs`, and with it the total from 147.72k to 148.9k, COMPILER_SPEC, Line budgets. No
   other row rises. Measured on 2026-12-25, `memory.rs` has 1,026 lines and `meter.rs` 149, and the code generation's
   buffers added 226 to the crate the same day. Together it has 5,055 lines, 155 over the limit, and nothing is left for
-  the 250 of LLVM's arena or the shims of ORC, lld and TPDE, TODO.md, Questions. Rejected: a higher limit by the agent,
-  since the designer set it.
+  the 250 of LLVM's arena or the shims of ORC, lld and TPDE. Rejected: a higher limit by the agent, since the designer
+  set it. Since the same day: the entry below.
+- 2026-12-25, the line budget of `nya_native` a second time, set by the designer: "Raise to 5,400".
+  `component.nya_native` rises from 4,900 to 5,400 lines and the total from 148.9k to 149.4k, for the 5,055 lines
+  measured in the entry above and LLVM's arena, about 250. The shims of ORC, lld and TPDE are not measured yet and may
+  need a decision of their own. Rejected: 5,100 now and a second raise with the arena.
 - 2026-12-25, the memory system after its review, decided by the agent under the principles of R-378. The growths of all
   threads are summed in the counts of their `Memory`, the first one of a column made without room among them, since such
   a column was not sized from its input. A reseed makes each thread ask for its scratch again. The guard of
