@@ -282,12 +282,11 @@ impl Type {
 
     /// The spelling an attachment names the type by, R-185: a scalar's or a declaration's name, empty for a type
     /// nothing attaches to.
-    pub(super) fn owner(self, db: Db<'_>) -> String {
-        match (self.as_scalar(), self.as_declared(db)) {
-            (Some(scalar), _) => scalar.name().to_owned(),
-            (None, Some((declaration, _))) => declaration_name(db, declaration).to_owned(),
-            (None, None) => String::new(),
+    pub(super) fn owner(self, db: Db<'_>) -> &str {
+        if let Some(scalar) = self.as_scalar() {
+            return scalar.name();
         }
+        self.as_declared(db).map_or("", |(declaration, _)| declaration_name(db, declaration))
     }
 
     /// A compile time argument's value, R-051.

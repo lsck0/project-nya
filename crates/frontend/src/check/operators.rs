@@ -171,16 +171,16 @@ fn outlined_operators_visit(
     mut visit: impl FnMut(Declaration, Type),
 ) -> bool {
     let name = match symbol {
-        "" => "_".to_owned(),
-        prefix if prefix.ends_with('_') => prefix.to_owned(),
-        symbol => format!("_{symbol}_"),
+        "" => ["_", "", ""],
+        prefix if prefix.ends_with('_') => [prefix, "", ""],
+        symbol => ["_", symbol, "_"],
     };
     let mut is_mistaken = false;
     let owner = left.owner(db);
     // A conversion is its target's.
     let other = Some(right.owner(db)).filter(|other| !symbol.is_empty() && *other != owner);
     for owner in [Some(owner), other].into_iter().flatten().filter(|owner| !owner.is_empty()) {
-        let outlined = queries::outlined_attached(db, Program::get(db), attached_key(&owner, &name));
+        let outlined = queries::outlined_attached(db, Program::get(db), attached_key(owner, name));
         for attached in outlined.iter().filter(|attached| files.contains(&attached.declaration.file(db))) {
             let signature = queries::declaration_signature(db, attached.declaration);
             is_mistaken |= signature.is_mistaken();
@@ -282,12 +282,15 @@ impl Attachments {
     }
 }
 
-/// The key of what `owner.name` finds in an outline: a member's name is a word, an operator's stands in parentheses.
-fn attached_key(owner: &str, name: &str) -> u64 {
-    let is_word = name != "_" && name.bytes().all(|byte| byte == b'_' || byte.is_ascii_alphanumeric());
+/// The key of what `owner.name` finds in an outline, the name given in parts: a member's is a word, an operator's stands
+/// in parentheses.
+fn attached_key(owner: &str, name: [&str; 3]) -> u64 {
+    let is_word_byte = |byte: u8| byte == b'_' || byte.is_ascii_alphanumeric();
+    let is_word = name != ["_", "", ""] && name.iter().all(|part| part.bytes().all(is_word_byte));
     let dot = if owner.is_empty() { "" } else { "." };
     let [open, close] = if is_word { ["", ""] } else { ["(", ")"] };
-    name_key([owner, dot, open, name, close].map(str::as_bytes))
+    let [first, second, third] = name;
+    name_key([owner, dot, open, first, second, third, close].map(str::as_bytes))
 }
 
 /// The functions `owner.name`, a free operator's owner empty, that a call in `around` finds, R-222: those of the scope
@@ -363,7 +366,7 @@ pub(super) fn attached_in(db: Db<'_>, files: &[SourceFile], owner: Owner, name: 
         let named = attachments.find(name).filter(|&(spelled, attached)| is_owners(spelled, attached));
         found.extend(named.map(|(_, attached)| attached));
     }
-    let outlined = queries::outlined_attached(db, Program::get(db), attached_key(&written, name));
+    let outlined = queries::outlined_attached(db, Program::get(db), attached_key(&written, [name, "", ""]));
     let named = outlined.iter().copied().filter(|attached| files.contains(&attached.declaration.file(db)));
     found.extend(named.filter(|&attached| is_owners(&written, attached)));
     found
@@ -384,7 +387,7 @@ pub(super) fn has_literal_hook(db: Db<'_>, declared: Declaration) -> bool {
     const LITERAL_HOOK: &str = ".{_}";
     let (file, owner) = (declared.file(db), declaration_name(db, declared));
     if queries::is_outlined(db, file) {
-        let outlined = queries::outlined_attached(db, Program::get(db), attached_key(owner, LITERAL_HOOK));
+        let outlined = queries::outlined_attached(db, Program::get(db), attached_key(owner, [LITERAL_HOOK, "", ""]));
         return outlined.iter().any(|attached| attached.declaration.file(db) == file);
     }
     queries::file_attachments(db, file).find(LITERAL_HOOK).any(|(spelled, _)| spelled == owner)
@@ -393,7 +396,7 @@ pub(super) fn has_literal_hook(db: Db<'_>, declared: Declaration) -> bool {
 /// The type operators `type.(...)` of `std/core` under a name, R-034.
 pub(super) fn type_operators(db: Db<'_>, core: SourceFile, name: &str) -> Vec<Declaration> {
     if queries::is_outlined(db, core) {
-        let outlined = queries::outlined_attached(db, Program::get(db), attached_key("type", name));
+        let outlined = queries::outlined_attached(db, Program::get(db), attached_key("type", [name, "", ""]));
         let declared = outlined.iter().map(|attached| attached.declaration);
         return declared.filter(|declaration| declaration.file(db) == core).collect();
     }
@@ -572,6 +575,7 @@ mod tests {
 
     use super::*;
     use crate::loader::{Layout, Library, load};
+    use crate::outline::outline_read;
 
     /// An operator of an outlined file is found by the types of its use, so `std/` attaches each to one of its
     /// operands'.
@@ -601,5 +605,29 @@ mod tests {
                 assert!(parameters.contains(&operator.owner), "{}: {entry:?}", operators.symbol(entry));
             }
         }
+    }
+
+    /// The keys are those of the outline, which hashes a name as it is written, whatever parts a use gives it in.
+    #[test]
+    fn a_key_of_parts_is_the_key_of_the_whole_name() {
+        let core = outline_read(include_bytes!("../../../../lib/std/core.nl")).expect("std/core has an outline");
+        let text = |range: [u32; 2]| {
+            let range = range[0] as usize..range[1] as usize;
+            std::str::from_utf8(&include_bytes!("../../../../lib/std/core.nl")[range]).expect("a name is text")
+        };
+        let mut binary_count = 0;
+        for entry in core.entries.iter().filter(|entry| entry.operator && entry.owner_end > entry.name[0]) {
+            let owner = text([entry.name[0], entry.owner_end]);
+            let name = operator_name_key(text([entry.owner_end + 1, entry.name[1]]));
+            assert_eq!(attached_key(owner, [&name, "", ""]), entry.key, "{owner}.({name})");
+            if let Some(symbol) = name.strip_prefix('_').and_then(|rest| rest.strip_suffix('_')) {
+                assert_eq!(attached_key(owner, ["_", symbol, "_"]), entry.key, "{owner}.({name})");
+                binary_count += 1;
+            }
+        }
+        assert!(binary_count > 100, "std/core attaches its binary operators: {binary_count}");
+        assert_eq!(attached_key("Row", ["make", "", ""]), name_key([b"Row.make".as_slice()]));
+        assert_eq!(attached_key("Row", ["_", "", ""]), name_key([b"Row.(_)".as_slice()]));
+        assert_eq!(attached_key("", ["_", "..", "_"]), name_key([b"(_ .. _)".as_slice()]));
     }
 }
