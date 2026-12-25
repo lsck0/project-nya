@@ -422,14 +422,17 @@ it counts as refused. A take above 256 MiB, each trace ring, 33 MiB a thread, an
 have a mapping of their own. A `Platform` owns one `Memory`, so a process has one block however many databases it opens,
 as the language server and `nya fix` do. A simulated platform makes its own, with its own `Budget`, or tests running
 side by side would move the take at which a seed refuses. Once it is reseeded, each thread gives back the span its
-scratch kept and asks for it again, so that the new seed's refusals are met. A `Memory` of the process serves only a
-thread without a platform, a unit test that calls `Database::new`.
+scratch kept and asks for it again, so that the new seed's refusals are met, as on a new platform if no other thread
+holds units. A `Memory` of the process serves only a thread without a platform, a unit test that calls `Database::new`.
 
 **Growth.** Each holder's first reservation is sized from its input, so a program of up to 10,000 lines grows none of
 them. From 50,000 lines on an arena or a column may grow at most twice in a build, each time by a larger reservation
-than the one before, and between the two sizes at most once. The gate `reservation` counts the growths at the sizes: a
-`Memory` sums those of the scratch, its columns and the owned columns of all threads in its counts. This is the one
-middle ground between a fixed reservation and a growing one; an allocation per item stays forbidden at every size.
+than the one before, and between the two sizes at most once. The gate `reservation` counts the growths at the sizes. A
+`Memory` counts, for the scratch and for the owned columns of all threads, a refused growth among them, the sum of the
+growths and the most that one column had. A sum of zero shows that nothing grew, and a most of two that no column grew
+three times. Neither names the column, nor tells whether one column grew twice or each of two once, and a column made
+anew for each item counts anew, so the sum is held to a bound too. This is the one middle ground between a fixed
+reservation and a growing one; an allocation per item stays forbidden at every size.
 
 **Scratch.** `scratch_with(|scratch| ..)` opens a scope of the thread's arena and resets it to its mark at the end. It
 takes a closure, so nothing of the scope leaves it, and a query asked inside a query opens a scope above its caller's. A
@@ -2635,7 +2638,7 @@ it the total to 148.9k: about 700 lines for The memory system, which measures 1,
 which measures 149, 250 for LLVM's arena, and the shims of ORC, lld and TPDE. The designer's second of the same day
 raises it to 5.4k and the total to 149.4k, for what was measured and LLVM's arena. The refactor of R-378 raises the
 harness as counted; the change that brings the code writes its count into the row below and into `benches/budgets.toml`.
-The memory system brought it from 4,000 to 4,087 lines and the total to 149.49k.
+The memory system brought it from 4,000 to 4,108 lines and the total to 149.51k.
 
 Each row is calibrated against the prototypes' code lines per component, counted by `tokei` over `src/`, code only,
 set against how much of that component's v1 scope they cover, then the v1 scope bottom-up (design repo:
@@ -2646,7 +2649,7 @@ unmeasured is reset at its first measurement, P3's spikes or P10.
 | component | paths | lines | basis |
 | :-- | :-- | --: | :-- |
 | CLI and driver: commands, output forms, query table, `nya mcp`, `nya-sim` | `crates/cli/src/{lib,commands,queries,format_command,fix_command,bind_command}.rs`, `crates/cli/src/bin/**`, `crates/nya/src/main.rs` | 4.5k | measured 250 to 820 for 7 to 8 commands without JSON; v1 has about 30 commands with R-178's flag forms, help and completions 0.8k, dispatch 1k, R-336's three forms and R-341's trust section 0.5k, R-351's query table generating four surfaces 0.6k, `nya mcp` 0.4k, the warm database attach 0.3k, test and fuzz orchestration 0.5k, `nya-sim` 0.3k |
-| harness: simulation, executor, interners, tracing, logger and counters, crash funnel | `crates/harness/src/**` | 4.09k | measured 0.72 to 0.99k with interner, both executors, trace, crash, log and simulated files; adds the lock-free `TypeId` pool 0.4k, `GitRemote` and its seeded remote 0.5k, the watcher with its polling fallback 0.3k, the five traits of processes, environment, sockets, terminal and entropy 0.4k, the shuttle facade, `Budget` and fault probes 0.3k |
+| harness: simulation, executor, interners, tracing, logger and counters, crash funnel | `crates/harness/src/**` | 4.11k | measured 0.72 to 0.99k with interner, both executors, trace, crash, log and simulated files; adds the lock-free `TypeId` pool 0.4k, `GitRemote` and its seeded remote 0.5k, the watcher with its polling fallback 0.3k, the five traits of processes, environment, sockets, terminal and entropy 0.4k, the shuttle facade, `Budget` and fault probes 0.3k |
 | lexer, parser, tree, fold, precedence and shape families | `crates/frontend/src/{syntax,precedence}.rs` | 6k | measured 1.1 to 1.5k for the P1a grammar, about a third of v1's; 4.5k for the grammar and tree, 1k for the group graph, families and import rules, 0.5k for recovery, dumps and asserts; Zig's tokenizer, parser and AST are about 8k for a larger grammar |
 | formatter | `crates/frontend/src/format.rs` | 2.5k | measured 307 for a slice without width breaking; R-004's 120-column list and pipeline breaking, clause placement and kept comments over the whole grammar; Zig's `render.zig` is about 3k; its own row, since the formatter is a deliverable with its own users |
 | scopes, modules, packages, `.ni` | `crates/frontend/src/{loader,checkout,summary,interface,outline}.rs` | 6k | measured 0.06 to 0.36k without packages; summaries and scope tables 1.5k, the loader fixpoint and import graph 1k, fetch, repository keys, R-291 and `nya update` 1.2k, the checkout writer about 1k, `.ni` 0.8k, `file.embed` and R-306 0.3k |
@@ -2668,14 +2671,14 @@ unmeasured is reset at its first measurement, P3's spikes or P10.
 | language server | `crates/lsp/src/**`, frontend `completion.rs`, `editor.rs` | 7k | measured 0.17 to 0.26k for diagnostics and hover; completion with speculative expansion, definition, references, rename, symbols, semantic tokens, formatting, code actions, the custom requests, cancellation, the macro host |
 | `nya doc` | `crates/documentation/src/**` | 1.5k | unmeasured |
 | generator with its typed model, fuzzer, reducer, brute-force oracles | `crates/fuzz/src/**` | 12k | measured 0.26 to 1.29k, 1.2k for the P1a slice's generator and model; this repository's P1a generator without its model 2.06k, 2026-12-22; the generator and model grow with every phase to the whole language, 5k; the brute-force resolver, the exhaustiveness enumerator and the reference scope-set resolver 1.2k; 20 target bodies 1k; reducer and mutator 0.8k; measured 8.18k on 2026-12-23 with the generator of the interpreter's bodies, about 10k estimated with the generators of the open work |
-| total, Rust and C++ | | 149.49k | |
+| total, Rust and C++ | | 149.51k | |
 | Neovim plugin, R-402 | `editors/nvim/**` | 1k | filetype, parser build and registration, `vim.lsp.config`, format on save and the `:Nya` commands with the quickfix list, about 0.55k of Lua; highlight, injection, fold and text object queries about 0.3k, the text objects' Lua about 0.1k; its headless test outside |
 
 R-378's per-stage dumps, probes, log events and counters are inside each stage's row, about 5% of it. `std`, the
 tree-sitter grammar, `xtask`, the checklist test and every other test stand outside the budget; the executor side of hot
 reload, `std/hot`, is nya and counts under `std`.
 
-The total aims at 100k lines; a little past it is fine, and 149.49k of Rust and C++ with 1k for the Neovim plugin is
+The total aims at 100k lines; a little past it is fine, and 149.51k of Rust and C++ with 1k for the Neovim plugin is
 accepted. A component past its own budget still fails CI until a dated decision raises that budget.
 
 ## Security
