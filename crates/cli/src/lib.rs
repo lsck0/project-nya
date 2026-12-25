@@ -532,6 +532,12 @@ fn invocation_run(
         }
     };
     let target = target_find(invocation, platform, &current);
+    let own_program = build_program_directory(invocation, &target, &current)
+        .is_some_and(|directory| platform.files.exists(&directory.join(BUILD_PROGRAM)));
+    if !own_program && let Err(usage) = invocation.words_check() {
+        output.error(&usage.0);
+        return EXIT_USAGE;
+    }
     let root = match &target {
         Target::File { project, .. } => project.clone(),
         _ => current,
@@ -644,6 +650,9 @@ fn dump_stages(command: &str) -> &'static [&'static str] {
     }
 }
 
+/// The file of a project's build program, R-440.
+const BUILD_PROGRAM: &str = "build.nl";
+
 /// What a run's first positional, or `nya query`'s `-at`, names, found once for both the crash context's
 /// root and the command.
 enum Target {
@@ -706,6 +715,20 @@ fn target_find(invocation: &Invocation, platform: &Platform, current: &Path) -> 
     }
 }
 
+/// The directory whose own build program, if it holds one, reads the line in place of the default one, R-440: the
+/// current one without a path, `None` for a file or a path that is missing.
+fn build_program_directory<'path>(
+    invocation: &'path Invocation,
+    target: &Target,
+    current: &'path Path,
+) -> Option<&'path Path> {
+    match target {
+        Target::Nothing => Some(current),
+        Target::Directory => Some(invocation.positionals.first().map_or(current, Path::new)),
+        Target::Missing | Target::File { .. } => None,
+    }
+}
+
 fn command_run(
     invocation: &Invocation,
     target: &Target,
@@ -717,6 +740,11 @@ fn command_run(
     let name = invocation.command.name;
     harness::log!(Level::Info, "cli.command", text = name);
     if let Some(phase) = invocation.phase_needed() {
+        harness::not_supported(phase);
+    }
+    // The words of a directory are its build program's to read, which comes at P5 with every directory.
+    let is_file = matches!(target, Target::File { .. });
+    if is_file && let Some(phase) = invocation.word_phase_needed() {
         harness::not_supported(phase);
     }
     if let Some(stage) = invocation.text("compiler_dump")
@@ -1003,7 +1031,7 @@ fn build(
     let modules = lower::modules_lower(&loaded, &root, &reached, |path| target.path_shown(path));
     assert!(modules.iter().any(|module| module.entry.is_some()), "the `main` of a program that checked lowers");
     let llvm_stage = invocation.text("compiler_dump").filter(|stage| matches!(*stage, "llvm" | "llvm_passes"));
-    let mode = match invocation.text("mode") {
+    let mode = match invocation.kind_named() {
         Some("release") => CodegenOptions::release(),
         _ => CodegenOptions::host(),
     };

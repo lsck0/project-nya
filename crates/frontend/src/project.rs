@@ -154,8 +154,8 @@ fn entries_asked(directory: &Path, asked: &Path) -> impl Iterator<Item = PathBuf
     })
 }
 
-/// Whether `directory` is a folder of the toolchain's `lib/`. It is a project by its place: `lib/std/build.nl` is a
-/// module of `std` and no project's.
+/// Whether `directory` is a folder of the toolchain's `lib/`. It is a project by its place: `lib/std/build/index.nl`
+/// is a module of `std` and no project's.
 fn is_library_folder(library: &Path, directory: &Path) -> bool {
     directory.parent() == Some(library) && !library.as_os_str().is_empty()
 }

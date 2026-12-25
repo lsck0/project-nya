@@ -91,6 +91,7 @@ pub const QUERIES: &[Query] = &[
     },
     later("layout", "<type>", "P5"),
     later("effects", "<symbol or module>", "P5"),
+    later("context", "[symbol]", "P5"),
     later("tagged", "<Tag>", "P5"),
     later("expand", AT, "P5"),
     later("instances", "[symbol]", "P5"),
