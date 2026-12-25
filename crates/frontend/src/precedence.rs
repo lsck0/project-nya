@@ -1618,7 +1618,8 @@ impl FoldRef {
 
     /// An operand written as one node, which is no tree's root, `ABSENT`'s index.
     pub fn syntax(node: NodeIndex) -> Self {
-        assert!(node != SyntaxTree::ROOT && node.0 < Self::OPERATOR_BIT, "an operand stands below its declaration");
+        assert!(node != SyntaxTree::ROOT, "an operand stands below its declaration");
+        assert!(node.0 < Self::OPERATOR_BIT, "an operand's index leaves the operator bit clear");
         Self(node.0)
     }
 

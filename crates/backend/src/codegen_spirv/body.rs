@@ -334,7 +334,7 @@ impl<'shader> Emitter<'shader> {
     }
 
     fn label_begin(&mut self, label: u32) {
-        debug_assert!(!self.body.is_open, "a block begins in another");
+        assert!(!self.body.is_open, "a block begins in another");
         let label = dr::Instruction::new(Op::Label, None, Some(label), Vec::new());
         self.body.blocks.push(dr::Block { label: Some(label), instructions: Vec::new() });
         self.body.is_open = true;
@@ -1151,7 +1151,7 @@ impl<'shader> Emitter<'shader> {
         let function = self.body.function;
         let block = function.blocks[index as usize];
         if block.cleanup_of != CLEANUP_NONE && block.argument_count > 0 {
-            debug_assert!(index > 0, "a cleanup begins no function");
+            assert!(index > 0, "a cleanup begins no function");
         }
         if index > 0 {
             for argument in block.arguments_start..block.arguments_start + block.argument_count {

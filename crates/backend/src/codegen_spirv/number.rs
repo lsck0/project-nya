@@ -265,7 +265,7 @@ impl Emitter<'_> {
             Opcode::CompareGreater => [Op::FOrdGreaterThan, Op::Nop, Op::SGreaterThan, Op::UGreaterThan],
             _ => [Op::FOrdGreaterThanEqual, Op::Nop, Op::SGreaterThanEqual, Op::UGreaterThanEqual],
         };
-        debug_assert!(kind != FLOAT || class.is_float());
+        assert!(kind != FLOAT || class.is_float());
         if rows[kind] == Op::Nop {
             return Err("a boolean has no order".to_owned());
         }

@@ -79,7 +79,8 @@ const _: () = assert!(size_of::<NameId>() == 4);
 const _: () = assert!(size_of::<Entry>() == 16);
 const _: () = assert!(size_of::<Slot>() == 24);
 const _: () = assert!(CHUNK_COUNT == 23);
-const _: () = assert!(SHARD_COUNT.is_power_of_two() && SHARD_COUNT.ilog2() + SHARD_SHIFT <= 57);
+const _: () = assert!(SHARD_COUNT.is_power_of_two());
+const _: () = assert!(SHARD_COUNT.ilog2() + SHARD_SHIFT <= 57);
 
 /// The chunk holding the id `index` and the id's slot in it.
 fn chunk_locate(index: u32) -> (usize, usize) {

@@ -160,7 +160,7 @@ where
     /// Replays `self.candidate`, a sequence before `self.choices` in shortlex order, and keeps it when its program
     /// still fails.
     fn candidate_keep(&mut self) -> Result<bool, Exhausted> {
-        debug_assert!(shortlex_less(&self.candidate, &self.choices));
+        assert!(shortlex_less(&self.candidate, &self.choices));
         self.budget.spend()?;
         let Some(program) = (self.replay)(&self.candidate) else { return Ok(false) };
         if !(self.fails)(&program) {

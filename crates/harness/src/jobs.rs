@@ -62,7 +62,8 @@ pub(crate) struct CacheAligned<Value> {
     value: Value,
 }
 
-const _: () = assert!(align_of::<CacheAligned<u8>>() == 128 && size_of::<CacheAligned<u8>>() == 128);
+const _: () = assert!(align_of::<CacheAligned<u8>>() == 128);
+const _: () = assert!(size_of::<CacheAligned<u8>>() == 128);
 
 impl<Value> CacheAligned<Value> {
     pub(crate) const fn new(value: Value) -> Self {

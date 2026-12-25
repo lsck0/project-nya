@@ -830,7 +830,8 @@ fn loaded_check(
             let labels = diagnostic.labels.iter().map(|label| label.span);
             for span in labels.chain(diagnostic.edits.iter().map(|edit| edit.span)) {
                 let length = database.text(database.diagnostic_file(file, span.file)).bytes().len() as u32;
-                assert!(span.start <= span.end && span.end <= length, "{diagnostic:?}");
+                assert!(span.start <= span.end, "a span ends before it starts: {diagnostic:?}");
+                assert!(span.end <= length, "a span leaves its file: {diagnostic:?}");
             }
             let has_help = diagnostic.notes.iter().any(|note| note.kind == NoteKind::Help);
             assert!(diagnostic.edits.is_empty() || has_help, "an edit without a help: {diagnostic:?}");
@@ -999,7 +1000,8 @@ fn query_run(loaded: &loader::Loaded, bytes: &[u8]) {
     let Some(file) = database.file(Path::new(CHECK_PATH)) else { return };
     let within = |location: query::Location| {
         let length = database.text(location.file).bytes().len() as u32;
-        assert!(location.start <= location.end && location.end <= length, "{location:?} leaves its file");
+        assert!(location.start <= location.end, "{location:?} ends before it starts");
+        assert!(location.end <= length, "{location:?} leaves its file");
     };
     let mut places = Vec::new();
     for offset in 0..=bytes.len() as u32 {
