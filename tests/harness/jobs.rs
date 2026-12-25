@@ -1,4 +1,5 @@
-//! The executors, `jobs::batch_run`, `jobs::map` and `jobs::watched_run` of `crates/harness/src/jobs.rs`.
+//! The executors, `jobs::batch_run`, `jobs::map`, `jobs::watched_run` and `jobs::deep_stack_run` of
+//! `crates/harness/src/jobs.rs`.
 
 use std::any::Any;
 use std::cell::RefCell;
@@ -11,7 +12,7 @@ use std::thread::ThreadId;
 use harness::crash::{NotSupported, PanicRecord, not_supported};
 use harness::jobs::{
     BatchItems, Claims, Executor, Mapped, SimulatedExecutor, Spawner, THREAD_COUNT_MAX, ThreadExecutor, WatchedPanic,
-    batch_run, context_hook_set, lock, map, watched_run,
+    batch_run, context_hook_set, deep_stack_run, lock, map, watched_run,
 };
 #[cfg(shuttle)]
 use harness::jobs::{ShuttleFailure, ShuttleScenario, shuttle_explore};
@@ -1285,4 +1286,19 @@ fn r015_shuttle_explores_the_pool_and_replays_a_failing_schedule_from_its_seed()
     let replay = shuttle_explore(Seed(failure.seed), 1, SHUTTLE_THREADS, order)
         .expect_err("the failure's seed replays its schedule");
     assert_eq!(replay, ShuttleFailure { seed: failure.seed, schedule: 0, message: failure.message.clone() });
+}
+
+/// A process's main work has a worker's stack, gives its answer and passes its panic on.
+#[test]
+fn deep_stack_run_holds_what_a_first_thread_does_not() {
+    /// Nests `depth` calls of at least 4 KiB each.
+    fn nested(depth: usize) -> usize {
+        let block = black_box([depth; 512]);
+        if depth == 0 { 0 } else { nested(depth - 1) + block[0] / depth }
+    }
+    const CALLS: usize = 4 * 1024;
+    assert_eq!(deep_stack_run(|| nested(CALLS)), CALLS);
+    let panicked = catch_unwind(AssertUnwindSafe(|| deep_stack_run(|| panic!("the work ends"))));
+    let payload = panicked.expect_err("the panic goes on in the caller");
+    assert_eq!(payload.downcast_ref::<&str>(), Some(&"the work ends"));
 }

@@ -4,6 +4,7 @@
 use std::process::ExitCode;
 
 use cli::BuildMetadata;
+use harness::jobs::deep_stack_run;
 use harness::sim::Platform;
 
 #[global_allocator]
@@ -17,5 +18,5 @@ const BUILD: BuildMetadata = BuildMetadata {
 };
 
 fn main() -> ExitCode {
-    ExitCode::from(cli::process_run(&Platform::real(), &BUILD))
+    ExitCode::from(deep_stack_run(|| cli::process_run(&Platform::real(), &BUILD)))
 }

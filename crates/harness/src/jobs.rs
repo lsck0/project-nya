@@ -21,8 +21,9 @@
 //!
 //! `ThreadExecutor` runs on a persistent work-stealing pool, `SimulatedExecutor` on one thread with a seeded order.
 //!
-//! Two threads run no jobs: `watched_run` makes a run of calls on a thread of its own and ends it when one hangs, for
-//! the fuzz mutator, and `detached_thread_start` starts the thread that waits for a crash signal.
+//! Three threads run no jobs: `deep_stack_run` gives a process's main work a worker's stack, `watched_run` makes a run
+//! of calls on a thread of its own and ends it when one hangs, for the fuzz mutator, and `detached_thread_start` starts
+//! the thread that waits for a crash signal.
 
 #![allow(
     clippy::disallowed_methods,
@@ -42,7 +43,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use crossbeam_deque::{Injector, Steal, Stealer, Worker};
+use crossbeam_deque::{Injector, Stealer, Worker};
 
 use crate::crash::{
     Caught, NotSupported, PanicRecord, context_panic_catch, panic_catch, panic_message_or_phase, panic_resume,
@@ -519,21 +520,10 @@ impl Pool {
             return Some(task);
         }
         loop {
-            let mut retry = false;
-            match self.injector.steal_batch_and_pop(deque) {
-                Steal::Success(task) => return Some(task),
-                Steal::Retry => retry = true,
-                Steal::Empty => {}
-            }
-            for stealer in &self.stealers {
-                match stealer.steal() {
-                    Steal::Success(task) => return Some(task),
-                    Steal::Retry => retry = true,
-                    Steal::Empty => {}
-                }
-            }
-            if !retry {
-                return None;
+            let own = self.injector.steal_batch_and_pop(deque);
+            let found = own.or_else(|| self.stealers.iter().map(Stealer::steal).collect());
+            if !found.is_retry() {
+                return found.success();
             }
         }
     }
@@ -1088,6 +1078,17 @@ where
     }
     let panics = std::mem::take(&mut *lock(&shared.panics));
     Ok(Watched { panics, hang, slowest_ns })
+}
+
+/// Runs `work` on a thread with a worker's stack and waits for it: a process's first thread has the stack the system
+/// gives it, 8 MB, and runs jobs like the workers. A panic of `work` goes on in the caller, and where the system
+/// refuses the thread the caller runs `work` itself.
+pub fn deep_stack_run<Answer: Send>(work: impl Fn() -> Answer + Sync) -> Answer {
+    std::thread::scope(|scope| {
+        let builder = std::thread::Builder::new().name("nya-main".to_owned()).stack_size(WORKER_STACK_BYTES);
+        let Ok(running) = builder.spawn_scoped(scope, &work) else { return work() };
+        running.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    })
 }
 
 /// Starts `work` on a thread of its own that nothing joins, for work that waits as long as the process lives: the crash

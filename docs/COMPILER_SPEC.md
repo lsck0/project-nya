@@ -844,17 +844,18 @@ work-stealing pool over `crossbeam-deque`, and `SimulatedExecutor`, one OS threa
 of a run holds one database clone, salsa's handle for a reader: salsa's database is `Send` and not `Sync`, so no
 `&Database` crosses a thread, and the calling thread clones it once per worker, the step a prototype that checked its
 files serially lacked (design repo: `experiments/mini-d/`). Worker threads run with 64 MB stacks, since a 10 000-deep
-query chain overflows 8 MB. Every phase calls `batch_run` on one persistent pool. It gives each worker a cursor over
-ranges of indexes, 64 at a time unless a measurement says otherwise, so a run allocates for each worker and never for an
-item. A worker builds its state in its own scratch, The memory system, and drops it and its clone before the run
-returns. Results are stored by index, never in completion order, so a phase's output order is its input order whatever
-thread ran it, and objects are sorted by module name before the link. A run of few items wakes nobody and runs on the
-caller. A counter that several threads write has a cache line of its own. The `Executor` also runs a long-lived task,
-the build loop's, and two priorities, the language server's open files first. A long-lived task is resumable: the build
-loop suspends at each `next` with its frames in the interpreter's arena, so `SimulatedExecutor` steps it as one more job
-in its seeded queue and the real executor gives it its own thread. Measured 2026-12-22 (design repo:
-`experiments/mini-a/`): 3.6 times on parse, 4.9 on check and 7.2 on codegen at 8 threads, and byte-identical executables
-over 1, 2 and 8 threads and four simulated orders on the first run.
+query chain overflows 8 MB, and so does the process's main work, which `deep_stack_run` starts on a thread of its own.
+Every phase calls `batch_run` on one persistent pool. It gives each worker a cursor over ranges of indexes, 64 at a time
+unless a measurement says otherwise, so a run allocates for each worker and never for an item. A worker builds its state
+in its own scratch, The memory system, and drops it and its clone before the run returns. Results are stored by index,
+never in completion order, so a phase's output order is its input order whatever thread ran it, and objects are sorted
+by module name before the link. A run of few items wakes nobody and runs on the caller. A counter that several threads
+write has a cache line of its own. The `Executor` also runs a long-lived task, the build loop's, and two priorities, the
+language server's open files first. A long-lived task is resumable: the build loop suspends at each `next` with its
+frames in the interpreter's arena, so `SimulatedExecutor` steps it as one more job in its seeded queue and the real
+executor gives it its own thread. Measured 2026-12-22 (design repo: `experiments/mini-a/`): 3.6 times on parse, 4.9 on
+check and 7.2 on codegen at 8 threads, and byte-identical executables over 1, 2 and 8 threads and four simulated orders
+on the first run.
 
 | phase               | work                                 | waits on                         |
 | :------------------ | :----------------------------------- | :------------------------------- |
