@@ -339,6 +339,59 @@ fn type_pool_seeds_take_the_first_ids_and_count_with_the_rest() {
     assert!(totals["intern.type_bytes"] < pool.bytes(), "the bytes count the roots beside the chunks");
 }
 
+/// The recorded counts of `intern.types` in `trace`, one per event.
+fn type_counts_recorded(trace: &Trace) -> Vec<u64> {
+    let counters = trace.events.iter().filter(|event| event.kind == EventKind::Counter);
+    let types = counters.filter(|event| trace.name(event) == "intern.types");
+    types.map(|event| event.arguments[0]).collect()
+}
+
+/// Racing workers count each linked type once between them, and a job records its count as one event, however many types
+/// it linked.
+#[test]
+fn type_pool_workers_record_their_types_once_per_job() {
+    for threads in [2, 8] {
+        let session = session_counting(Level::Info, None);
+        let executor = ThreadExecutor::new(threads);
+        let pool = Arc::new(TypePool::new([]));
+        let shared = pool.clone();
+        let work = Arc::new(move |job: usize| {
+            keys_intern(&shared, Seed(job as u64 / 2), VOCABULARY_SIZE);
+        });
+        for result in map(&executor, (0..RACE_JOB_COUNT).collect(), work) {
+            result.expect("no job panics");
+        }
+        let counts = type_counts_recorded(&session.end());
+        assert_eq!(counts.iter().sum::<u64>(), pool.type_count(), "{threads} threads count each type once");
+        assert!(pool.type_count() > RACE_JOB_COUNT as u64, "the jobs link more types than the bound allows events");
+        assert!(counts.len() <= RACE_JOB_COUNT, "{threads} threads record {} events", counts.len());
+    }
+}
+
+#[test]
+fn type_counts_reach_only_the_session_they_were_made_in() {
+    let pool = TypePool::new((0..3).map(Key::Leaf));
+    let outer = session_counting(Level::Info, None);
+    pool.intern(Key::Leaf(3));
+    let nested = session_counting(Level::Info, None);
+    for leaf in 0..6 {
+        pool.intern(Key::Leaf(leaf));
+    }
+    let nested_trace = nested.end();
+    for leaf in 0..10 {
+        pool.intern(Key::Leaf(leaf));
+    }
+    let outer_trace = outer.end();
+    assert_eq!(type_counts_recorded(&nested_trace), [2], "the nested session's types alone");
+    assert_eq!(type_counts_recorded(&outer_trace), [1, 4], "the outer session's types before and after the nested one");
+
+    pool.intern(Key::Leaf(10));
+    let later = session_counting(Level::Info, None);
+    pool.intern(Key::Leaf(0));
+    assert!(type_counts_recorded(&later.end()).is_empty(), "a type made outside every session is in none");
+    assert_eq!(pool.type_count(), 11);
+}
+
 #[test]
 #[should_panic(expected = "TypeId 7 was never returned by this pool")]
 fn type_pool_key_of_an_id_not_returned_panics() {

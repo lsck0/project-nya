@@ -190,7 +190,7 @@ tests = ["tests/harness/intern.rs", "tests/simulation/main.rs::intern_schedules"
 infrastructure = true
 sources = ["crates/harness/src/intern.rs"]
 bench = "compile_frontend::type_intern"
-instructions = 14967800
+instructions = 14682607
 tests = ["tests/harness/intern.rs", "tests/simulation/main.rs::type_pool_schedules"]
 
 [stage.driver]

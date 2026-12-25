@@ -264,14 +264,15 @@ impl NameInterner {
 // ---------------------------------------------------------------------------------------------------- thread cache
 
 /// The counts a thread made in its current trace session, or outside every session, and has not yet recorded:
-/// `intern.cache_hits`, `intern.cache_misses`, `intern.names` and `intern.bytes`, the names' bytes, which never shrink
-/// while the interner lives, so their sum is its peak.
+/// `intern.cache_hits`, `intern.cache_misses`, `intern.names`, `intern.bytes`, the names' bytes, which never shrink while
+/// the interner lives, so their sum is its peak, and `intern.types`, the keys linked in any `TypePool`.
 #[derive(Clone, Copy, Default)]
 struct ThreadCounts {
     cache_hits: u64,
     cache_misses: u64,
     names: u64,
     bytes: u64,
+    types: u64,
 }
 
 /// A thread's names of one interner, kept across files and jobs, so a name it has seen takes no lock; it is emptied
@@ -289,7 +290,7 @@ impl ThreadCache {
         Self {
             serving: None,
             table: HashTable::new(),
-            counts: ThreadCounts { cache_hits: 0, cache_misses: 0, names: 0, bytes: 0 },
+            counts: ThreadCounts { cache_hits: 0, cache_misses: 0, names: 0, bytes: 0, types: 0 },
         }
     }
 
@@ -362,6 +363,9 @@ pub(crate) fn thread_counts_record() {
     if counts.names > 0 {
         crate::counter!("intern.names", counts.names);
         crate::counter!("intern.bytes", counts.bytes);
+    }
+    if counts.types > 0 {
+        crate::counter!("intern.types", counts.types);
     }
 }
 
@@ -462,7 +466,7 @@ impl<Key: Hash + Eq> TypePool<Key> {
     fn key_node_link(&self, link: &AtomicU32, id: TypeId) -> Result<(), u32> {
         link.compare_exchange(0, id.0 + 1, Ordering::AcqRel, Ordering::Acquire)?;
         self.linked.fetch_add(1, Ordering::Relaxed);
-        crate::counter!("intern.types", 1u64);
+        thread_cache_with(|cache| cache.counts.types += 1);
         Ok(())
     }
 
