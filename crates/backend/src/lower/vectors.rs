@@ -274,6 +274,8 @@ impl Lowerer<'_, '_> {
     }
 
     /// The matrix product, R-045: each sum adds its products first to last, every step rounded, never fused.
+    // Its lanes stay out of the frame of `value_before_conversion`, which a chain of operators recurses through.
+    #[inline(never)]
     pub(super) fn product(&mut self, shape: Shape, left: u32, right: u32, site: u32) -> Option<Value> {
         let shapes = [left, right].map(|side| self.wanted_shape(side));
         let (left, right) = (self.expression(left)?, self.expression(right)?);
