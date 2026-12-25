@@ -972,12 +972,11 @@ fn budgets_text_set(text: &str, write: &BudgetWrite) -> String {
 // ----------------------------------------------------------------------------------------------------------- structure
 
 /// The files that may lift the disallowed lists, each by one file-level `#![allow]`, beside every `build.rs`: the
-/// harness's three and the gate benches, whose `main!` gungraun expands, COMPILER_SPEC, Deterministic simulation with
+/// harness's two and the gate benches, whose `main!` gungraun expands, COMPILER_SPEC, Deterministic simulation with
 /// seeds and faults.
 const DISALLOWED_EXEMPT: &[&str] = &[
     "crates/harness/src/sim.rs",
     "crates/harness/src/jobs.rs",
-    "crates/harness/src/log.rs",
     "benches/compile_frontend_ir.rs",
     "benches/hot_reload_ir.rs",
 ];
@@ -1645,7 +1644,6 @@ mod tests {
         for exempt in [
             "crates/harness/src/sim.rs",
             "crates/harness/src/jobs.rs",
-            "crates/harness/src/log.rs",
             "benches/compile_frontend_ir.rs",
             "benches/hot_reload_ir.rs",
             "crates/nya_native/build.rs",
@@ -1653,7 +1651,13 @@ mod tests {
         ] {
             assert!(disallowed_exempt(exempt), "{exempt}");
         }
-        for checked in ["crates/harness/src/trace.rs", "crates/cli/src/lib.rs", "benches/inputs.rs", "rebuild.rs"] {
+        for checked in [
+            "crates/harness/src/log.rs",
+            "crates/harness/src/trace.rs",
+            "crates/cli/src/lib.rs",
+            "benches/inputs.rs",
+            "rebuild.rs",
+        ] {
             assert!(!disallowed_exempt(checked), "{checked}");
         }
     }
