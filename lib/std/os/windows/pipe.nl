@@ -124,8 +124,7 @@ pub const endpoint := fn(
 /// One pipe that waits for a client. The user owns it, and not the administrators a raised token would name, so that a
 /// client can check. Without a list of who gets in there is no pipe, since by default everybody may read one.
 const instance_create := fn(place: *interprocess.Endpoint, is_first: b8) -> Result(u64, code.Refused) {
-    let user := security.user()!;
-    let mut descriptor := security.Descriptor.from(f"O:{user}D:P(A;;GA;;;SY)(A;;GA;;;{user})")!;
+    let mut descriptor := security.Descriptor.pipe()!;
     defer descriptor.release();
     let attributes := descriptor.attributes();
     let handle := pipe_create(
@@ -234,6 +233,9 @@ pub const connect := fn(
 
 /// A name proves nothing where any account may take it, so the pipe itself is asked who owns it.
 const owner_check := fn(handle: u64) -> Result(void, interprocess.Error) {
+    let memory := context.temporary;
+    let mark := memory.scope_begin();
+    defer memory.scope_end(mark);
     let .value(theirs) := security.owner(handle, security.KERNEL_OBJECT) else {
         return .error(.not_private);
     };

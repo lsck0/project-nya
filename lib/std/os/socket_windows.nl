@@ -3,9 +3,7 @@ scope socket_windows;
 
 const build := scope "std/build";
 const convert := scope "std/convert";
-const iter := scope "std/iter";
 const log := scope "std/log";
-const math := scope "std/math";
 const meta := scope "std/meta";
 const net := scope "std/net";
 const socket := scope "std/os/socket";
@@ -161,6 +159,12 @@ const polled_allocate: fn(bytes: u64) -> ?*mut PollEntry;
 
 @c_import(.{ library = "c", symbol = "free" })
 const polled_free: fn(polled: *mut PollEntry);
+
+@c_import(.{ library = "c", symbol = "calloc" })
+const places_allocate: fn(count: u64, bytes: u64) -> ?*mut u32;
+
+@c_import(.{ library = "c", symbol = "free" })
+const places_free: fn(places: *mut u32);
 
 const HANDLE_NONE: u64 = u64.maximum;
 const HANDLE_INHERITED: u32 = 1;
@@ -471,17 +475,19 @@ const entries_wait := fn(entries: *mut PollEntry, count: u64, timeout_millisecon
 };
 
 const wait := fn(watches: Slice(*mut net.Watch), timeout_milliseconds: s32) -> Result(u64, s32) {
-    let mut entries: PollEntry[net.WAIT_COUNT_MAX] = .{};
+    // Only the first `watches.count` entries are written, and the rest of the room never is.
+    let mut room := meta.unwritten(meta.storage(PollEntry, net.WAIT_COUNT_MAX));
+    let entries := meta.storage_start(&mut room);
     for index in 0 .. watches.count {
         let watch := &mut watches[index];
         watch.ready = .{};
-        entries[index] = poll_entry(socket.handle_of(watch.socket), watch.interest);
+        *meta.element(entries, index) = poll_entry(socket.handle_of(watch.socket), watch.interest);
     }
 
-    let count := entries_wait(entries[..].start, watches.count, timeout_milliseconds)!;
+    let count := entries_wait(entries, watches.count, timeout_milliseconds)!;
     if count > 0 {
         for index in 0 .. watches.count {
-            watches[index].ready = ready_of(&entries[index]);
+            watches[index].ready = ready_of(meta.element(entries, index));
         }
     }
     return count;
@@ -496,21 +502,121 @@ const Entry := struct {
 const Watched := struct {
     entries: Slice(*mut Entry);
     count: u64 = 0;
-    /// A thread is in a wait, which read the list before it slept. One at most: `polled` is its own.
+    /// A thread is in a wait, which holds `polled` for the system to write the answers in. One at most.
     is_waiting: b8 = false;
+    /// `entries` changed while a thread waited, so `polled` is made anew when the wait is over.
+    is_dirty: b8 = false;
+    /// Where each handle stands in `entries`, plus one, in a table with linear probing at least twice as large as the
+    /// entries are many; 0 is a free place. It is how a handle is found without a look at every entry.
+    places: Slice(*mut u32);
+};
+
+/// Where the probe for `handle` starts. Handles are multiples of four and some bits above, so they are folded down to
+/// spread over the table.
+const Watched.home := fn(watched: *Watched, handle: u64) -> u64 {
+    return ((handle ^ (handle >> 16)) >> 2) & (watched.places.count - 1);
+};
+
+/// Whether `place` holds an entry that is not `handle`'s.
+const Watched.is_other := fn(watched: *Watched, place: u64, handle: u64) -> b8 {
+    let stored := watched.places[place];
+    return stored != 0 and watched.entries[u64.(stored) - 1].handle != handle;
+};
+
+/// The place of `handle` in `places`: where it stands, or the free one it would take.
+const Watched.place := fn(watched: *Watched, handle: u64) -> u64 {
+    let mask := watched.places.count - 1;
+    let mut place := watched.home(handle);
+    while watched.is_other(place, handle) limit iterations watched.places.count {
+        place = (place + 1) & mask;
+    }
+    return place;
 };
 
 const Watched.find := fn(watched: *Watched, handle: u64) -> ?u64 {
-    return watched.entries[..watched.count] |> iter.position(fn[handle](entry) entry.handle == handle);
+    let stored := watched.places[watched.place(handle)];
+    return if stored == 0 { .none } else { .some(u64.(stored) - 1) };
 };
 
-/// The host keeps no set of its own that tells readiness, so this is a list polled whole.
+/// Frees the place and moves the ones behind it up where their own place is before it, so that a probe never meets a hole
+/// that it would stop at.
+const Watched.place_free := fn(watched: *mut Watched, place: u64) {
+    let mask := watched.places.count - 1;
+    let mut hole := place;
+    let mut next := (place + 1) & mask;
+    while watched.places[next] != 0 limit iterations watched.places.count {
+        let home := watched.home(watched.entries[u64.(watched.places[next]) - 1].handle);
+        // Where `next` stands, counted back from it to its home, and to the hole.
+        if ((next + watched.places.count - home) & mask) >= ((next + watched.places.count - hole) & mask) {
+            watched.places[hole] = watched.places[next];
+            hole = next;
+        }
+        next = (next + 1) & mask;
+    }
+    watched.places[hole] = 0;
+};
+
+/// Adds `handle` or changes what it is watched for, and gives the place of its entry; `.none` where all are taken.
+const Watched.put := fn(watched: *mut Watched, entry: Entry) -> ?u64 {
+    let place := watched.place(entry.handle);
+    if watched.places[place] != 0 {
+        let index := u64.(watched.places[place]) - 1;
+        watched.entries[index] = entry;
+        return .some(index);
+    }
+    if watched.count == watched.entries.count {
+        return .none;
+    }
+    let index := watched.count;
+    watched.entries[index] = entry;
+    watched.places[place] = convert.exact(u32, index + 1);
+    watched.count += 1;
+    return .some(index);
+};
+
+/// Takes `handle` out and gives where its entry stood and the entry that took its place, the last, if it was not itself.
+const Watched.remove := fn(watched: *mut Watched, handle: u64) -> ?Removed {
+    let place := watched.place(handle);
+    if watched.places[place] == 0 {
+        return .none;
+    }
+    let index := u64.(watched.places[place]) - 1;
+    watched.place_free(place);
+    let last := watched.count - 1;
+    if index != last {
+        let moved := watched.entries[last];
+        watched.entries[index] = moved;
+        watched.places[watched.place(moved.handle)] = convert.exact(u32, index + 1);
+    }
+    watched.count = last;
+    return .some(.{ index, last });
+};
+
+/// Where an entry stood that `Watched.remove` took out, and the last entry, which took its place.
+const Removed := struct {
+    index: u64;
+    last: u64;
+};
+
+/// The row of `polled` for each entry, the waker's row first, made anew.
+const Watched.polled_make := fn(watched: *Watched, polled: Slice(*mut PollEntry)) {
+    for index in 0 .. watched.count {
+        let entry := &watched.entries[index];
+        polled[index + 1] = poll_entry(entry.handle, entry.interest);
+    }
+};
+
+/// The host keeps no set of its own that tells readiness, so this is a list polled whole. It is polled where it stands:
+/// `polled` has a row for each entry, kept up as entries come and go, and a thread that waits passes it to the system
+/// as it is. A change that comes while a thread waits is made on the entries only, ends the wait, and the rows are made
+/// anew once, when the wait is over.
 @synchronizes
 const Watcher := struct {
     watched: thread.Mutex(Watched);
     /// A datagram socket connected to itself, always polled: a byte sent to it ends a wait the list changed under.
     waker: u64;
-    /// The waiting thread's own, the waker first.
+    /// The rows the system polls, the waker's first. Only the thread that waits reads them while `is_waiting` is set, and
+    /// only a thread that holds the lock writes them while it is not.
     polled: Slice(*mut PollEntry);
 };
 
@@ -540,16 +646,24 @@ const watcher_from := fn(watcher: meta.Any) -> *Watcher {
 
 const watcher_open := fn(capacity: u32) -> Result(meta.Any, net.Error) {
     let count := u64.(capacity);
+    // At least twice as many places as entries, a power of two, so a probe always meets a free one.
+    let mut places_count: u64 = 2;
+    while places_count < count * 2 limit iterations 64 {
+        places_count *= 2;
+    }
     let watcher := watcher_allocate(meta.size_of(Watcher)).or_error(.out_of_memory)!;
     defer(.error) watcher_free(watcher);
     let entries := entries_allocate(count * meta.size_of(Entry)).or_error(.out_of_memory)!;
     defer(.error) entries_free(entries);
     let polled := polled_allocate((count + 1) * meta.size_of(PollEntry)).or_error(.out_of_memory)!;
     defer(.error) polled_free(polled);
+    // Zeroed, since a 0 is a free place.
+    let places := places_allocate(places_count, meta.size_of(u32)).or_error(.out_of_memory)!;
+    defer(.error) places_free(places);
     let waker := waker_open().map_error(fn(code) error_from(.watch, code))!;
     defer(.error) close(waker);
 
-    let list: Watched = .{ entries = .{ start = entries, count } };
+    let list: Watched = .{ entries = .{ start = entries, count }, places = .{ start = places, count = places_count } };
     let .value(watched) := thread.Mutex.create(Watched, list) else {
         return .error(.out_of_memory);
     };
@@ -566,7 +680,12 @@ const watcher_condition := fn(watcher: meta.Any) -> net.WatcherCondition {
 
 const watcher_close := fn(watcher: meta.Any) {
     let state := watcher_from(watcher);
-    state.watched.locked(fn(watched) { entries_free(watched.entries.start); });
+    state.watched.locked(
+        fn(watched) {
+            entries_free(watched.entries.start);
+            places_free(watched.places.start);
+        },
+    );
     state.watched.destroy();
     close(state.waker);
     polled_free(state.polled.start);
@@ -575,18 +694,22 @@ const watcher_close := fn(watcher: meta.Any) {
 
 const watcher_watch := fn(watcher: meta.Any, handle: u64, key: u64, interest: net.Interest) -> Result(void, net.Error) {
     let state := watcher_from(watcher);
+    let polled := state.polled;
     let mut has_room: b8 = true;
     let mut is_waiting: b8 = false;
     state.watched.locked(
-        fn[mut has_room, mut is_waiting, handle, key, interest](watched) {
-            let index := watched.find(handle).or(watched.count);
-            if index == watched.entries.count {
+        fn[mut has_room, mut is_waiting, polled, handle, key, interest](watched) {
+            let .some(index) := watched.put(.{ handle, key, interest }) else {
                 has_room = false;
                 return;
-            }
-            watched.entries[index] = .{ handle, key, interest };
-            watched.count = math.max(watched.count, index + 1);
+            };
             is_waiting = watched.is_waiting;
+            if is_waiting {
+                // The system holds `polled` for now; the wait that ends makes it anew.
+                watched.is_dirty = true;
+                return;
+            }
+            polled[index + 1] = poll_entry(handle, interest);
         },
     );
     if not has_room {
@@ -600,11 +723,19 @@ const watcher_watch := fn(watcher: meta.Any, handle: u64, key: u64, interest: ne
 };
 
 const watcher_unwatch := fn(watcher: meta.Any, handle: u64) {
-    watcher_from(watcher).watched.locked(
-        fn[handle](watched) {
-            if let .some(index) := watched.find(handle) {
-                watched.count -= 1;
-                watched.entries[index] = watched.entries[watched.count];
+    let state := watcher_from(watcher);
+    let polled := state.polled;
+    state.watched.locked(
+        fn[polled, handle](watched) {
+            let .some(removed) := watched.remove(handle) else {
+                return;
+            };
+            if watched.is_waiting {
+                watched.is_dirty = true;
+                return;
+            }
+            if removed.index != removed.last {
+                polled[removed.index + 1] = polled[removed.last + 1];
             }
         },
     );
@@ -619,13 +750,9 @@ const watcher_wait := fn(
     let polled := state.polled;
     let mut polled_count: u64 = 0;
     state.watched.locked(
-        fn[mut polled_count, polled](watched) {
+        fn[mut polled_count](watched) {
             // One thread at a time waits.
             assert not watched.is_waiting;
-            for index in 0 .. watched.count {
-                let entry := &watched.entries[index];
-                polled[index + 1] = poll_entry(entry.handle, entry.interest);
-            }
             polled_count = watched.count;
             watched.is_waiting = true;
         },
@@ -643,23 +770,26 @@ const watcher_wait := fn(
     state.watched.locked(
         fn[mut count, polled, polled_count, ready_count, events](watched) {
             watched.is_waiting = false;
-            if ready_count == 0 {
-                return;
+            if ready_count > 0 {
+                for index in 0 .. polled_count {
+                    let found := &polled[index + 1];
+                    if found.ready == 0 {
+                        continue;
+                    }
+                    if count == events.count {
+                        break;
+                    }
+                    let is_in_place := index < watched.count and watched.entries[index].handle == found.handle;
+                    let place := if is_in_place { .some(index) } else { watched.find(found.handle) };
+                    if let .some(at) := place {
+                        events[count] = .{ key = watched.entries[at].key, ready = ready_of(found) };
+                        count += 1;
+                    }
+                }
             }
-            for index in 0 .. polled_count {
-                let found := &polled[index + 1];
-                if found.ready == 0 {
-                    continue;
-                }
-                if count == events.count {
-                    break;
-                }
-                let is_in_place := index < watched.count and watched.entries[index].handle == found.handle;
-                let place := if is_in_place { .some(index) } else { watched.find(found.handle) };
-                if let .some(at) := place {
-                    events[count] = .{ key = watched.entries[at].key, ready = ready_of(found) };
-                    count += 1;
-                }
+            if watched.is_dirty {
+                watched.polled_make(polled);
+                watched.is_dirty = false;
             }
         },
     );

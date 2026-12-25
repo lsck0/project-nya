@@ -27,6 +27,7 @@ const time := scope "std/time";
 const windows_host := scope "std/os/windows/host";
 const windows_keyring := scope "std/os/windows/keyring";
 const windows_pipe := scope "std/os/windows/pipe";
+const windows_security := scope "std/os/windows/security";
 const windows_signal := scope "std/os/windows/signal";
 
 // What each target can do.
@@ -259,7 +260,13 @@ pub const Table := struct {
     /// The handler is installed, which it stays.
     signals_are_handled: atomic.Atomic(b8) = .{};
     keyring_state: atomic.Atomic(u32) = .{};
+    /// Who the program runs as on Windows, and the descriptors made from it, asked once.
+    user: windows_security.Known = .{};
     times_started: ProcessorTimes = .{};
+    /// Sleeps until `connection` has bytes to receive or has lost its other side, or `timeout_milliseconds` pass; a
+    /// signal ends it early. It reads nothing, and the next `receive` tells what ended it. `.none` where the platform has
+    /// no such wait and a caller looks again after a short sleep of its own, as a simulated table does.
+    receive_wait: ?fn(table: *mut Table, connection: interprocess.Handle, timeout_milliseconds: s32) = .none;
     /// The table this one wraps.
     inner: ?*mut Table = .none;
     /// What a table that stands in for the system's keeps, as a simulated one of `std/sim`.
@@ -288,6 +295,7 @@ pub const system := fn() -> Table {
                 unlisten = linux_socket.unlisten,
                 connect = linux_socket.connect,
                 receive = linux_socket.receive,
+                receive_wait = .some(linux_socket.receive_wait),
                 send = linux_socket.send,
                 close = linux_socket.close,
                 names = linux_socket.names,

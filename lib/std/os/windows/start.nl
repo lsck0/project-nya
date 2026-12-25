@@ -7,6 +7,7 @@ const environment := scope "std/environment";
 const math := scope "std/math";
 const meta := scope "std/meta";
 const processor := scope "std/os/processor";
+const storage := scope "std/memory";
 const text := scope "std/text";
 
 /// The longest path the wide calls take, its terminator included, and what `std/start` keeps of one.
@@ -44,6 +45,14 @@ const command_split: fn(line: *u16, count: *mut s32) -> ?**u16;
 @c_import(.{ library = "kernel32", symbol = "GetEnvironmentStringsW" })
 const environment_strings: fn() -> ?*u16;
 
+/// The block `environment_strings` gave goes back to the system.
+@c_import(.{ library = "kernel32", symbol = "FreeEnvironmentStringsW" })
+const environment_strings_release: fn(strings: *u16) -> s32;
+
+/// The list `command_split` gave is one allocation of the system's, which `LocalFree` takes back.
+@c_import(.{ library = "kernel32", symbol = "LocalFree" })
+const split_release: fn(split: **u16) -> u64;
+
 @c_import(.{ library = "kernel32", symbol = "GetModuleFileNameW" })
 const module_path: fn(module: ?*u8, into: *mut u16, count: u32) -> u32;
 
@@ -61,6 +70,7 @@ pub const arguments := fn(memory: *mut arena.Arena) -> Result(Slice(*String), ar
     let .some(split) := command_split(command_line(), &mut count) else {
         return .error(.out_of_memory);
     };
+    defer split_release(split);
     let read := memory.push_uninitialized(String, math.max(count, 0))!;
     for index in 0 .. read.count {
         read[index] = wide_copy(memory, units_of(*meta.element(split, index)))!;
@@ -73,6 +83,7 @@ pub const variables := fn(memory: *mut arena.Arena) -> Result(Slice(*environment
     let .some(strings) := environment_strings() else {
         return .error(.out_of_memory);
     };
+    defer environment_strings_release(strings);
     let mut entry_count: u64 = 0;
     let mut at := strings;
     while *at != 0 limit none {
@@ -138,7 +149,13 @@ const units_of := fn(start: *u16) -> Slice(*u16) {
 };
 
 const wide_copy := fn(memory: *mut arena.Arena, units: Slice(*u16)) -> Result(String, arena.OutOfMemory) {
-    let bytes := memory.push_uninitialized(u8, units.count * UNIT_BYTES_MAX)!;
-    let count := code.wide_read(units, bytes);
+    // The room for the longest it could be is scratch, and only the bytes it came to are kept.
+    let scratch := arena.scratch(memory);
+    let mark := scratch.scope_begin();
+    defer scratch.scope_end(mark);
+    let wide := scratch.push_uninitialized(u8, units.count * UNIT_BYTES_MAX)!;
+    let count := code.wide_read(units, wide);
+    let bytes := memory.push_uninitialized(u8, count)!;
+    storage.copy(bytes, wide[..count]);
     return .value(.{ start = bytes.start, count });
 };

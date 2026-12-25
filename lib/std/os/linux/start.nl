@@ -63,6 +63,11 @@ pub const process_id := fn() -> u32 {
     return convert.exact(u32, getpid());
 };
 
+/// The user the process acts as, for `Environment.user_id`.
+pub const user_id := fn() -> u32 {
+    return file.user_effective();
+};
+
 pub const page_bytes := fn() -> u64 {
     return convert.checked(u64, sysconf(PAGE_BYTES)).or(4096);
 };

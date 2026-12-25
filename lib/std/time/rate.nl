@@ -19,6 +19,7 @@ const live := scope "std/live";
 const log := scope "std/log";
 const math := scope "std/math";
 const meta := scope "std/meta";
+const storage := scope "std/memory";
 const text := scope "std/text";
 const time := scope "std/time";
 
@@ -146,10 +147,7 @@ const Key.create := fn(name: String) -> Key
 requires name.count <= KEY_BYTES_MAX
 {
     let mut key: Key = .{ count = name.count };
-    let bytes := name.bytes();
-    for index in 0 .. bytes.count {
-        key.bytes[index] = bytes[index];
-    }
+    storage.copy(key.bytes[0 .. name.count], name.bytes());
     return key;
 };
 
@@ -218,8 +216,7 @@ pub const Limiter.close := fn(limiter: *mut Limiter, site: meta.Location = meta.
     context.live.close(limiter.object, site);
 };
 
-const Limiter.find := fn(limiter: *mut Limiter, key: String) -> ?*mut Bucket {
-    let known := key_fit(key);
+const Limiter.find := fn(limiter: *mut Limiter, known: String) -> ?*mut Bucket {
     for index in 0 .. limiter.bucket_count {
         if limiter.buckets[index].key.name() == known {
             return .some(&mut limiter.buckets[index]);
@@ -230,7 +227,8 @@ const Limiter.find := fn(limiter: *mut Limiter, key: String) -> ?*mut Bucket {
 
 /// The key's bucket, a full one if it is new, or `.none` when `KEYS_MAX` others are all in use.
 const Limiter.bucket := fn(limiter: *mut Limiter, key: String, now: time.Duration) -> ?*mut Bucket {
-    if let .some(found) := limiter.find(key) {
+    let known := key_fit(key);
+    if let .some(found) := limiter.find(known) {
         return .some(found);
     }
     let mut place: ?u64 = .none;
@@ -256,19 +254,24 @@ const Limiter.bucket := fn(limiter: *mut Limiter, key: String, now: time.Duratio
     let .some(index) := place else {
         return .none;
     };
-    limiter.buckets[index] = .{ key = Key.create(key_fit(key)), tokens = TokenBucket.create(limiter.burst, now) };
+    limiter.buckets[index] = .{ key = Key.create(known), tokens = TokenBucket.create(limiter.burst, now) };
     return .some(&mut limiter.buckets[index]);
 };
 
-const Limiter.wait_of := fn(limiter: *Limiter, bucket: *Bucket, now: time.Duration) -> time.Duration {
+const Limiter.wait_of := fn(
+    limiter: *Limiter,
+    held_until: time.Duration,
+    tokens: *TokenBucket,
+    now: time.Duration,
+) -> time.Duration {
     // The server's word goes first: it is the one that knows.
-    if bucket.held_until > now {
-        return bucket.held_until - now;
+    if held_until > now {
+        return held_until - now;
     }
-    if bucket.tokens.tokens >= 1.0 {
+    if tokens.tokens >= 1.0 {
         return ZERO;
     }
-    let missing := (1.0 - bucket.tokens.tokens) / limiter.per_second;
+    let missing := (1.0 - tokens.tokens) / limiter.per_second;
     // A microsecond more, since a moment too early is a try for nothing.
     return time.Duration.from_seconds(missing).or(WAIT_MAX) + time.microseconds(1);
 };
@@ -285,7 +288,7 @@ pub const Limiter.take := fn(limiter: *mut Limiter, key: String) -> Result(void,
         return .error(.wait_for(time.milliseconds(1)));
     };
     bucket.tokens.refill(now, limiter.per_second, limiter.burst);
-    let wait := limiter.wait_of(bucket, now);
+    let wait := limiter.wait_of(bucket.held_until, &bucket.tokens, now);
     if wait > ZERO {
         context.live.add(limiter.object, LIMITER_REFUSED);
         return .error(.wait_for(wait));
@@ -355,19 +358,23 @@ pub const LimiterKey := struct {
 /// The key at `index` of `bucket_count`, nothing spent.
 pub const Limiter.key_at := fn(limiter: *Limiter, index: u64) -> LimiterKey {
     let now := context.clock.elapsed();
-    let mut bucket := limiter.buckets[index];
-    bucket.tokens.refill(now, limiter.per_second, limiter.burst);
-    let name := limiter.buckets[index].key.name();
-    return .{ name, tokens = bucket.tokens.tokens, wait = limiter.wait_of(&bucket, now) };
+    // Only the tokens are copied, to be refilled for the answer; the bucket with its 256 byte key stays where it is.
+    let bucket := &limiter.buckets[index];
+    let mut tokens := bucket.tokens;
+    tokens.refill(now, limiter.per_second, limiter.burst);
+    return .{
+        name = bucket.key.name(),
+        tokens = tokens.tokens,
+        wait = limiter.wait_of(bucket.held_until, &tokens, now),
+    };
 };
 
 /// How long `take` would ask to wait now, nothing spent.
 pub const Limiter.wait_for := fn(limiter: *Limiter, key: String) -> time.Duration {
     let known := key_fit(key);
     for index in 0 .. limiter.bucket_count {
-        let found := limiter.key_at(index);
-        if found.name == known {
-            return found.wait;
+        if limiter.buckets[index].key.name() == known {
+            return limiter.key_at(index).wait;
         }
     }
     return ZERO;
@@ -439,7 +446,11 @@ pub const Breaker.close := fn(breaker: *mut Breaker, site: meta.Location = meta.
 };
 
 const Breaker.find := fn(breaker: *mut Breaker, key: String) -> ?*mut Circuit {
-    let known := key_fit(key);
+    return breaker.find_fitted(key_fit(key));
+};
+
+/// `find` for a key that `key_fit` has made.
+const Breaker.find_fitted := fn(breaker: *mut Breaker, known: String) -> ?*mut Circuit {
     for index in 0 .. breaker.circuit_count {
         if breaker.circuits[index].key.name() == known {
             return .some(&mut breaker.circuits[index]);
@@ -450,7 +461,8 @@ const Breaker.find := fn(breaker: *mut Breaker, key: String) -> ?*mut Circuit {
 
 /// The key's circuit, a closed one if it is new, or `.none` when none of `KEYS_MAX` others is closed.
 const Breaker.circuit := fn(breaker: *mut Breaker, key: String, now: time.Duration) -> ?*mut Circuit {
-    if let .some(found) := breaker.find(key) {
+    let known := key_fit(key);
+    if let .some(found) := breaker.find_fitted(known) {
         return .some(found);
     }
     let mut place: ?u64 = .none;
@@ -474,7 +486,7 @@ const Breaker.circuit := fn(breaker: *mut Breaker, key: String, now: time.Durati
     let .some(index) := place else {
         return .none;
     };
-    breaker.circuits[index] = .{ key = Key.create(key_fit(key)), changed = now };
+    breaker.circuits[index] = .{ key = Key.create(known), changed = now };
     return .some(&mut breaker.circuits[index]);
 };
 

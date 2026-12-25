@@ -100,7 +100,11 @@ pub const load := fn(name: String, memory: *mut arena.Arena) -> Result(Zone, Err
     if not name_is_valid(name) {
         return .error(.invalid_name);
     }
-    return load_file(name, f"{DIRECTORY}/{name}", memory);
+    // The path is only for opening the file.
+    let scratch := arena.scratch(memory);
+    let mark := scratch.scope_begin();
+    defer scratch.scope_end(mark);
+    return load_file(name, text.join_array(scratch, .{ DIRECTORY, "/", name })!, memory);
 };
 
 /// The zone this machine is set to: what `TZ` names or spells out, else `/etc/localtime`, else UTC.
@@ -131,8 +135,12 @@ pub const local := fn(memory: *mut arena.Arena) -> Result(Zone, Error) {
 pub const load_file := fn(name: String, path: String, memory: *mut arena.Arena) -> Result(Zone, Error) {
     let mut opened := file.File.open(path)!;
     defer opened.close();
-    // One byte more than fits, so a file that is too large differs from one that just fits.
-    let bytes := arena.scratch(memory).push_uninitialized(u8, FILE_BYTES_MAX + 1)!;
+    // One byte more than fits, so a file that is too large differs from one that just fits. The room is scratch for this
+    // call alone: a zone file is a few KiB, and the zone keeps a copy of what was read.
+    let scratch := arena.scratch(memory);
+    let mark := scratch.scope_begin();
+    defer scratch.scope_end(mark);
+    let bytes := scratch.push_uninitialized(u8, FILE_BYTES_MAX + 1)!;
     let mut count: u64 = 0;
     while count < bytes.count limit iterations bytes.count {
         let taken := opened.read(bytes[count..])!;

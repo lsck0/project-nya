@@ -2,12 +2,22 @@
 scope security;
 
 const code := scope "std/os/windows/code";
+const atomic := scope "std/atomic";
 const convert := scope "std/convert";
 const meta := scope "std/meta";
 const raw := scope "std/os/raw";
+const storage := scope "std/memory";
 const text := scope "std/text";
+const thread := scope "std/os/windows/thread";
 
 const TERMINATOR := "\0";
+
+/// The text of an identity is at most 184 bytes.
+const IDENTITY_TEXT_BYTES_MAX: u64 = 184;
+
+const KNOWN_UNASKED: u32 = 0;
+const KNOWN_ASKING: u32 = 1;
+const KNOWN_READY: u32 = 2;
 
 /// Stands for this program's token, as long as it runs.
 const OWN_TOKEN: u64 = 0xFFFFFFFFFFFFFFFC;
@@ -177,19 +187,81 @@ pub const text_of := fn(identity: *u8) -> Result(String, code.Refused) {
     return f"{shown}";
 };
 
-/// Who this program runs as.
-pub const user := fn() -> Result(String, code.Refused) {
-    let mut room: TokenIdentity = .{};
-    return text_of(own_identity(TOKEN_USER, &mut room)!);
+/// What the system says about this user, which is the same for the life of the process: its identity as text and the
+/// two descriptors made from it. `platform.Table` holds one, and it is filled by the first call that needs it, so
+/// every later pipe, file and child starts with no token query and no parse of a descriptor.
+pub const Known := struct {
+    state: atomic.Atomic(u32) = .{};
+    identity: u8[IDENTITY_TEXT_BYTES_MAX] = .{};
+    identity_count: u64 = 0;
+    /// The descriptor `Descriptor.private` hands out, parsed once and never released.
+    private_start: ?*mut u8 = .none;
+    /// The descriptor of the pipes that wait for a client, parsed once and never released.
+    pipe_start: ?*mut u8 = .none;
 };
 
-/// Who may do what with something that is about to be made.
+/// The table's `Known`, asked on the first call. A thread that finds another one asking waits for it to finish; where
+/// the asking fails, the next call asks again.
+const known_ready := fn() -> Result(*mut Known, code.Refused) {
+    let table := context.platform;
+    let known := &mut table.user;
+    loop limit none {
+        let state := known.state.load(.acquire);
+        if state == KNOWN_READY {
+            return known;
+        }
+        if state == KNOWN_ASKING {
+            thread.yield();
+            continue;
+        }
+        let .value(_) := known.state.compare_exchange(KNOWN_UNASKED, KNOWN_ASKING, .acquire) else {
+            continue;
+        };
+        if let .error(refused) := known_ask(known) {
+            known.state.store(KNOWN_UNASKED, .release);
+            return .error(refused);
+        }
+        known.state.store(KNOWN_READY, .release);
+        return known;
+    }
+};
+
+/// Fills `known`: the identity as text first, then the descriptors that name it.
+const known_ask := fn(known: *mut Known) -> Result(void, code.Refused) {
+    let memory := context.temporary;
+    let mark := memory.scope_begin();
+    defer memory.scope_end(mark);
+    let mut room: TokenIdentity = .{};
+    let shown := text_of(own_identity(TOKEN_USER, &mut room)!)!;
+    if shown.count > IDENTITY_TEXT_BYTES_MAX {
+        return .error(.refused(code.INVALID_PARAMETER));
+    }
+    storage.copy(known.identity[0 .. shown.count], shown.bytes());
+    known.identity_count = shown.count;
+    let private := Descriptor.from(f"D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;{shown})")!;
+    let pipe := Descriptor.from(f"O:{shown}D:P(A;;GA;;;SY)(A;;GA;;;{shown})")!;
+    known.private_start = .some(private.start);
+    known.pipe_start = .some(pipe.start);
+};
+
+/// Who this program runs as, as text that stays for the life of the process.
+pub const user := fn() -> Result(String, code.Refused) {
+    let known := known_ready()!;
+    return text.from_utf8(known.identity[0 .. known.identity_count]).or("");
+};
+
+/// Who may do what with something that is about to be made. One that `Descriptor.private` or `Descriptor.pipe` gives is
+/// shared by every caller and `release` leaves it, since it lives as long as the process.
 pub const Descriptor := struct {
     start: *mut u8;
+    is_shared: b8 = false;
 };
 
 /// `rules` are in the system's own language for them, as `D:P(A;;FA;;;SY)`.
 pub const Descriptor.from := fn(rules: String) -> Result(Descriptor, code.Refused) {
+    let memory := context.temporary;
+    let mark := memory.scope_begin();
+    defer memory.scope_end(mark);
     let mut out: ?*mut u8 = .none;
     let terminated := f"{rules}{TERMINATOR}";
     code.done(descriptor_parse(terminated.start, DESCRIPTOR_REVISION, &mut out, .none))!;
@@ -202,12 +274,27 @@ pub const Descriptor.from := fn(rules: String) -> Result(Descriptor, code.Refuse
 /// This user and the system may do anything, and nobody else gets in, neither by the directory's own list. What is made
 /// in a directory of this kind is of it too. Without it a file under `C:\ProgramData` is there for every user to read.
 pub const Descriptor.private := fn() -> Result(Descriptor, code.Refused) {
-    let this_user := user()!;
-    return Descriptor.from(f"D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;{this_user})");
+    let known := known_ready()!;
+    let .some(start) := known.private_start else {
+        return .error(.refused(code.INVALID_PARAMETER));
+    };
+    return .{ start, is_shared = true };
+};
+
+/// What a pipe that waits for a client has: this user owns it, and the system and this user may do anything with it.
+pub const Descriptor.pipe := fn() -> Result(Descriptor, code.Refused) {
+    let known := known_ready()!;
+    let .some(start) := known.pipe_start else {
+        return .error(.refused(code.INVALID_PARAMETER));
+    };
+    return .{ start, is_shared = true };
 };
 
 #resource.Release
 pub const Descriptor.release := fn(descriptor: *mut Descriptor) {
+    if descriptor.is_shared {
+        return;
+    }
     local_release(descriptor.start);
 };
 

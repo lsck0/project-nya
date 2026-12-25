@@ -438,21 +438,23 @@ pub const ready_of := fn(found: u32) -> net.Ready {
 };
 
 const wait := fn(watches: Slice(*mut net.Watch), timeout_milliseconds: s32) -> Result(u64, s32) {
-    let mut entries: PollEntry[net.WAIT_COUNT_MAX] = .{};
+    // Only the first `watches.count` entries are written, and the rest of the room never is.
+    let mut room := meta.unwritten(meta.storage(PollEntry, net.WAIT_COUNT_MAX));
+    let entries := meta.storage_start(&mut room);
     for index in 0 .. watches.count {
         let watch := &mut watches[index];
         watch.ready = .{};
-        entries[index] = .{
+        *meta.element(entries, index) = .{
             descriptor = descriptor_of(socket.handle_of(watch.socket)),
             interest = convert.exact(s16, bits_of(watch.interest)),
         };
     }
 
-    let answer := poll_wait(entries[..].start, watches.count, timeout_milliseconds);
+    let answer := poll_wait(entries, watches.count, timeout_milliseconds);
     let count := early_as_none(answer)!;
     if count > 0 {
         for index in 0 .. watches.count {
-            watches[index].ready = ready_of(convert.exact(u32, entries[index].ready));
+            watches[index].ready = ready_of(convert.exact(u32, meta.element(entries, index).ready));
         }
     }
     return count;
@@ -591,14 +593,17 @@ const watcher_wait := fn(
         case .epoll(kept) { kept }
     };
 
-    let mut found: u32[net.WATCHER_EVENTS_MAX * 4] = .{};
+    // The system writes the first `count` events, and the rest of the room is never touched.
+    let mut room := meta.unwritten(meta.storage(u32, net.WATCHER_EVENTS_MAX * EPOLL_EVENT_WORDS));
+    let found := meta.storage_start(&mut room);
     let wanted := convert.exact(s32, events.count);
     let milliseconds := socket.timeout_milliseconds(timeout);
-    let count := early_as_none(epoll_wait(epoll.descriptor, found[..].start, wanted, milliseconds))!;
+    let count := early_as_none(epoll_wait(epoll.descriptor, found, wanted, milliseconds))!;
     for index in 0 .. count {
         let first := index * EPOLL_EVENT_WORDS;
         let key_word := first + EPOLL_KEY_WORD;
-        events[index] = .{ key = (u64.(found[key_word + 1]) << 32) | found[key_word], ready = ready_of(found[first]) };
+        let key := (u64.(*meta.element(found, key_word + 1)) << 32) | *meta.element(found, key_word);
+        events[index] = .{ key, ready = ready_of(*meta.element(found, first)) };
     }
     return count;
 };

@@ -22,6 +22,8 @@ const PEER_CREDENTIALS: s32 = 17;
 
 const SEND_WITHOUT_SIGNAL: s32 = 0x4000;
 
+const POLL_READABLE: u16 = 0x1;
+
 const ADDRESS_IN_USE: s32 = 98;
 const CONNECTION_ABORTED: s32 = 103;
 const CONNECTION_REFUSED: s32 = 111;
@@ -48,6 +50,13 @@ const Credentials := struct {
     group: u32 = 0;
 };
 
+@c_layout
+const PollEntry := struct {
+    descriptor: s32 = -1;
+    wanted: u16 = 0;
+    ready: u16 = 0;
+};
+
 @c_import(.{ library = "c", symbol = "socket" })
 const socket_open: fn(family: s32, kind: s32, protocol: s32) -> s32;
 
@@ -68,6 +77,9 @@ const getsockopt: fn(socket: s32, level: s32, option: s32, value: *mut Credentia
 
 @c_import(.{ library = "c", symbol = "recv" })
 const socket_receive: fn(socket: s32, into: *mut u8, count: u64, flags: s32) -> s64;
+
+@c_import(.{ library = "c" })
+const poll: fn(entries: *mut PollEntry, count: u64, timeout_milliseconds: s32) -> s32;
 
 @c_import(.{ library = "c", symbol = "send" })
 const socket_send: fn(socket: s32, bytes: *u8, count: u64, flags: s32) -> s64;
@@ -292,6 +304,12 @@ pub const receive := fn(_: *mut platform.Table, connection: interprocess.Handle,
     }
     // A stream that gives nothing without a failure has ended.
     return if count == 0 { .none } else { .some(convert.exact(u64, count)) };
+};
+
+pub const receive_wait := fn(_: *mut platform.Table, connection: interprocess.Handle, timeout_milliseconds: s32) {
+    let mut entry: PollEntry = .{ descriptor = descriptor_of(connection), wanted = POLL_READABLE };
+    // Bytes, a hang-up and an error all end the wait; a signal ends it early. The next `receive` tells which.
+    _ = poll(&mut entry, 1, timeout_milliseconds);
 };
 
 pub const send := fn(_: *mut platform.Table, connection: interprocess.Handle, bytes: Slice(*u8)) -> ?u64 {

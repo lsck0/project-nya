@@ -203,7 +203,7 @@ const wide_next := fn(units: Slice(*u16), position: *mut u64) -> u32 {
 /// UTF-16 units as bytes in `memory`. They are UTF-8 unless a unit is half a pair: that one becomes the three bytes its
 /// number would have, which no UTF-8 holds, so `text.from_utf8` refuses them and two names never become one.
 pub const wide_bytes := fn(memory: *mut arena.Arena, units: Slice(*u16)) -> Result(Slice(*mut u8), Refused) {
-    let bytes := pushed(memory.push_uninitialized(u8, units.count * 3))!;
+    let bytes := pushed(memory.push_uninitialized(u8, wide_bytes_count(units)))!;
     let mut position: u64 = 0;
     let mut count: u64 = 0;
     while position < units.count limit iterations units.count {
@@ -221,7 +221,18 @@ pub const wide_bytes := fn(memory: *mut arena.Arena, units: Slice(*u16)) -> Resu
             count += 3;
         }
     }
-    return bytes[..count];
+    return bytes;
+};
+
+/// How many bytes `wide_bytes` writes for `units`, so that it takes exactly that much of its arena.
+const wide_bytes_count := fn(units: Slice(*u16)) -> u64 {
+    let mut position: u64 = 0;
+    let mut count: u64 = 0;
+    while position < units.count limit iterations units.count {
+        let number := wide_next(units, &mut position);
+        count += if let .some(character) := char.from(number) { text.encode(character).count } else { 3 };
+    }
+    return count;
 };
 
 /// Writes UTF-16 units as UTF-8 into `into`, U+FFFD for half a pair, and returns the bytes of the whole characters that

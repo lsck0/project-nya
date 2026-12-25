@@ -66,11 +66,22 @@ pub const LIST_MAX: u64 = 32;
 
 pub const FRAME_HEADER_BYTES: u64 = 4;
 
+const NANOSECONDS_PER_MILLISECOND: s64 = 1000000;
+
 /// The longest message whose frame a connection queues whole.
 pub const FRAME_BYTES_MAX: u64 = BUFFER_BYTES - FRAME_HEADER_BYTES;
 
 /// How long a client sleeps between two tries at a listener that is not looking.
 const RETRY_STEP: time.Duration = time.milliseconds(1);
+
+/// How many first tries give up the time slice and no more, since a reader that is only a moment behind makes room
+/// sooner than a sleep, which on Windows lasts to the next tick of the scheduler if it is not a precise one.
+const RETRIES_YIELDED: u64 = 4;
+
+/// Waits for the next try, the `attempt`th after the first.
+const retry_wait := fn(attempt: u64) {
+    context.clock.sleep(if attempt < RETRIES_YIELDED { time.nanoseconds(0) } else { RETRY_STEP });
+};
 
 /// The system's own number for one end of a connection, or for a listener.
 pub const Handle := distinct u64;
@@ -263,8 +274,10 @@ const Connection := struct {
     sent_bytes: u64 = 0;
     object: live.Object = .{};
     received: u8[BUFFER_BYTES] = .{};
-    /// Queued by `send`, taken by the peer as it reads.
+    /// Queued by `send`, taken by the peer as it reads: `queued_count` bytes from `queued_head`. What the peer takes
+    /// moves the head, and what is left moves to the front only where a send finds no room behind it.
     queued: u8[BUFFER_BYTES] = .{};
+    queued_head: u64 = 0;
     queued_count: u64 = 0;
 };
 
@@ -305,7 +318,17 @@ pub const Listener.create := fn(
 requires options.connections_max > 0 and options.connections_max <= CONNECTIONS_MAX
 {
     let state := options.memory.push_uninitialized(ListenerState, 1, site)!;
-    let connections := options.memory.push_slice(Connection, options.connections_max, site)!;
+    // The two buffers of a connection need no clearing, so only what a free slot is read for is written.
+    let connections := options.memory.push_uninitialized(Connection, options.connections_max, site)!;
+    for index in 0 .. connections.count {
+        let connection := &mut connections[index];
+        connection.stage = .free;
+        connection.peer = .{};
+        connection.handle = 0;
+        connection.is_send_closed = false;
+        connection.queued_head = 0;
+        connection.queued_count = 0;
+    }
     let shown := name.text();
     @trace("interprocess.listen") {
         let endpoint := switch context.platform.endpoint(name) {
@@ -459,7 +482,9 @@ pub const Listener.send := fn(listener: *mut Listener, peer: Peer, bytes: Slice(
         log.warn("a local peer is not reading", .{ name, peer = peer.generation, queued = connection.queued_count });
         return .error(.not_reading(room));
     }
-    storage.copy(connection.queued[connection.queued_count .. connection.queued_count + bytes.count], bytes);
+    connection.queue_make_room(bytes.count);
+    let end := connection.queued_head + connection.queued_count;
+    storage.copy(connection.queued[end .. end + bytes.count], bytes);
     connection.queued_count += bytes.count;
     connection.flush();
     if connection.is_send_closed {
@@ -511,6 +536,19 @@ const connection_end := fn(state: *mut ListenerState, index: u64, reason: String
     context.live.subtract(state.object, LISTENER_CONNECTED);
     connection.stage = if connection.stage == .connected { .ended } else { .free };
     connection.queued_count = 0;
+    connection.queued_head = 0;
+};
+
+/// Moves what is queued to the front where the room behind it is too short for `added` more bytes, which `send` has
+/// found to fit in the buffer as a whole.
+const Connection.queue_make_room := fn(connection: *mut Connection, added: u64) {
+    if connection.queued_head + connection.queued_count + added <= BUFFER_BYTES {
+        return;
+    }
+    let kept := connection.queued_head .. connection.queued_head + connection.queued_count;
+    let queue := &mut connection.queued;
+    storage.move(queue[..], kept, 0);
+    connection.queued_head = 0;
 };
 
 /// Hands the system what it takes of the queue, and drops the queue once the peer takes nothing more.
@@ -518,9 +556,16 @@ const Connection.flush := fn(connection: *mut Connection) {
     if connection.queued_count == 0 or connection.is_send_closed {
         return;
     }
-    if let .some(taken) := context.platform.send(connection.handle, connection.queued[..connection.queued_count]) {
-        storage.move(connection.queued[..], taken .. connection.queued_count, 0);
+    let head := connection.queued_head;
+    if let .some(taken) := context.platform.send(
+        connection.handle,
+        connection.queued[head .. head + connection.queued_count],
+    ) {
+        connection.queued_head += taken;
         connection.queued_count -= taken;
+        if connection.queued_count == 0 {
+            connection.queued_head = 0;
+        }
         if taken > 0 {
             connection.moved = context.clock.elapsed();
         }
@@ -531,6 +576,7 @@ const Connection.flush := fn(connection: *mut Connection) {
         log.debug("a local peer takes nothing more", .{ dropped_bytes = connection.queued_count });
         connection.is_send_closed = true;
         connection.queued_count = 0;
+        connection.queued_head = 0;
     }
     context.live.set(connection.object, CONNECTION_QUEUED, connection.queued_count);
 };
@@ -575,7 +621,7 @@ const accept_pending := fn(state: *mut ListenerState) {
         context.live.link_set(object, CONNECTION_ACCEPTED_BY, state.object);
         context.live.set(object, CONNECTION_PROCESS, accepted.process_id.or(0));
         let connection := &mut state.connections[index];
-        // Field by field, since the two buffers need no clearing.
+        // Field by field, since the two buffers need no clearing, as when the listener made them.
         connection.peer = .{ index = convert.exact(u32, index), generation = state.generation };
         connection.handle = accepted.handle;
         connection.process_id = accepted.process_id;
@@ -586,6 +632,7 @@ const accept_pending := fn(state: *mut ListenerState) {
         connection.moved = connection.opened;
         connection.received_bytes = 0;
         connection.sent_bytes = 0;
+        connection.queued_head = 0;
         connection.queued_count = 0;
         context.live.add(state.object, LISTENER_CONNECTED);
         context.live.add(state.object, LISTENER_ACCEPTED);
@@ -639,8 +686,10 @@ const connect_to := fn(endpoint: Endpoint, timeout: time.Duration, site: meta.Lo
     let mut result: Result(Connected, Error) = .error(.not_listening);
     @trace("interprocess.connect") {
         result = context.platform.connect(&endpoint);
+        let mut attempt: u64 = 0;
         while result is .error(.busy) and context.clock.elapsed() - started < timeout limit none {
-            context.clock.sleep(RETRY_STEP);
+            retry_wait(attempt);
+            attempt += 1;
             result = context.platform.connect(&endpoint);
         }
     }
@@ -699,6 +748,7 @@ pub const Client.send := fn(
     }
     let started := context.clock.elapsed();
     let mut sent: u64 = 0;
+    let mut waits: u64 = 0;
     @trace("interprocess.send") {
         while sent < bytes.count limit none {
             let .some(taken) := context.platform.send(handle, bytes[sent..]) else {
@@ -706,14 +756,17 @@ pub const Client.send := fn(
                 return .error(.closed);
             };
             sent += taken;
-            if taken == 0 {
-                if context.clock.elapsed() - started >= timeout {
-                    let endpoint := client.endpoint.text();
-                    log.warn("a local program is not reading", .{ endpoint, sent, count = bytes.count });
-                    return .error(.not_reading(sent));
-                }
-                context.clock.sleep(RETRY_STEP);
+            if taken > 0 {
+                waits = 0;
+                continue;
             }
+            if context.clock.elapsed() - started >= timeout {
+                let endpoint := client.endpoint.text();
+                log.warn("a local program is not reading", .{ endpoint, sent, count = bytes.count });
+                return .error(.not_reading(sent));
+            }
+            retry_wait(waits);
+            waits += 1;
         }
     }
     context.live.add(client.object, CONNECTION_SENT, bytes.count);
@@ -733,6 +786,35 @@ requires into.count > 0
     context.live.add(client.object, CONNECTION_RECEIVED, count);
     log.count("interprocess.received_bytes", count);
     return count;
+};
+
+/// Whether the platform can wait for bytes, so that `Client.receive_wait` sleeps. Where it cannot, it only looks.
+pub const can_wait := fn() -> b8 {
+    return context.platform.receive_wait is .some(_);
+};
+
+/// `receive`, after a sleep of at most `timeout` that the first byte, the other side's leaving or a signal ends. 0 when
+/// the time passed with nothing. Where `can_wait` is false it is `receive`, and the caller sleeps in its own way.
+pub const Client.receive_wait := fn(
+    client: *mut Client,
+    into: Slice(*mut u8),
+    timeout: time.Duration,
+) -> Result(u64, Error)
+requires into.count > 0
+{
+    let .some(handle) := client.handle else {
+        return .error(.closed);
+    };
+    if let .some(wait) := context.platform.receive_wait {
+        // Rounded up, so that the last wait does not turn into many of zero.
+        let nanoseconds := if timeout.nanoseconds() < 0 { 0 } else { timeout.nanoseconds() };
+        let milliseconds := convert.saturate(
+            s32,
+            (nanoseconds + NANOSECONDS_PER_MILLISECOND - 1) / NANOSECONDS_PER_MILLISECOND,
+        );
+        wait(context.platform, handle, milliseconds);
+    }
+    return client.receive(into);
 };
 
 // The names in use.

@@ -161,6 +161,16 @@ const fcntl: fn(file: s32, command: s32, record: *mut RangeRecord) -> s32;
 const fsync: fn(file: s32) -> s32;
 
 @c_import(.{ library = "c" })
+const copy_file_range: fn(
+    source: s32,
+    source_offset: ?*mut s64,
+    target: s32,
+    target_offset: ?*mut s64,
+    count: u64,
+    flags: u32,
+) -> s64;
+
+@c_import(.{ library = "c" })
 const statx: fn(directory: s32, path: *u8, flags: s32, wanted: u32, record: *mut StatusRecord) -> s32;
 
 @c_import(.{ library = "c" })
@@ -208,32 +218,31 @@ const closedir: fn(listing: *mut u8) -> s32;
 @c_import(.{ library = "c" })
 const dirfd: fn(listing: *mut u8) -> s32;
 
-/// A path as C reads it. The kernel refuses a longer one itself, so the room is no bound of this module's own.
-const Name := struct {
-    bytes: u8[PATH_BYTES_MAX] = .{};
-};
+/// Room for a path as C reads it, left unwritten: `path_write` writes the bytes of the path and a zero behind them, and
+/// nothing else of the room is touched, where a zeroed `u8[PATH_BYTES_MAX]` would be written whole at every call.
+pub const PathRoom := meta.storage(u8, PATH_BYTES_MAX);
 
-/// One that holds a zero byte is refused: C would stop there and act on another file.
-const Name.from := fn(path: String) -> Result(Name, code.Refused) {
+/// Writes `path` and a zero after it into `room` and gives where it starts. One that holds a zero byte is refused: C
+/// would stop there and act on another file.
+const path_write := fn(room: *mut PathRoom, path: String) -> Result(*u8, code.Refused) {
     if path.count >= PATH_BYTES_MAX {
         return .error(.refused(code.NAME_TOO_LONG));
     }
     if 0 in path.bytes() {
         return .error(.refused(code.INVALID));
     }
-    let mut name: Name = .{};
-    memory.copy(name.bytes[..path.count], path.bytes());
-    return name;
-};
-
-const Name.start := fn(name: *Name) -> *u8 {
-    return &name.bytes[0];
+    let start := meta.storage_start(room);
+    let target: Slice(*mut u8) = .{ start, count = path.count };
+    memory.copy(target, path.bytes());
+    *meta.element(start, path.count) = 0;
+    return start;
 };
 
 /// `flags` is a union of the constants above and `mode` the permission bits of a file it creates.
 pub const open := fn(path: String, flags: u32, mode: u32) -> Result(s32, code.Refused) {
-    let name := Name.from(path)!;
-    return open_at(WORKING_DIRECTORY, name.start(), flags, mode);
+    let mut room := meta.unwritten(PathRoom);
+    let start := path_write(&mut room, path)!;
+    return open_at(WORKING_DIRECTORY, start, flags, mode);
 };
 
 const open_at := fn(directory: s32, path: *u8, flags: u32, mode: u32) -> Result(s32, code.Refused) {
@@ -349,6 +358,23 @@ pub const sync := fn(file: s32) -> Result(void, code.Refused) {
     return code.done(fsync(file));
 };
 
+/// Copies up to `count` bytes from where `source` stands to where `target` stands in the kernel, moving both, and gives
+/// how many; 0 at the end of `source`.
+pub const range_copy := fn(source: s32, target: s32, count: u64) -> Result(u64, code.Refused) {
+    return code.counted(copy_file_range(source, .none, target, .none, count, 0));
+};
+
+/// Whether a refusal of `range_copy` says that this kernel, or these two files, cannot be copied so, which asks for a
+/// copy through a buffer, and not that the copy failed.
+pub const range_copy_is_unsupported := fn(number: s32) -> b8 {
+    return number == code.OTHER_DEVICE
+        or number == code.NO_SUCH_CALL
+        or number == code.INVALID
+        or number == code.NOT_SUPPORTED
+        or number == code.BAD_DESCRIPTOR
+        or number == code.NOT_PERMITTED;
+};
+
 /// Puts the names in a directory on the disk, which makes a rename inside it survive a power cut. A file system that has
 /// no such step says so with `INVALID`, and is as safe as it gets.
 pub const directory_sync := fn(path: String) -> Result(void, code.Refused) {
@@ -368,6 +394,7 @@ pub const Status := struct {
     modified: StatusTime;
     /// `.none` where the file system keeps no birth time.
     created: ?StatusTime;
+    /// Whether the file is the effective user's that `status_at` was given, which `std/start` read once at the start.
     is_owned: b8;
     user: u32;
     group: u32;
@@ -376,18 +403,26 @@ pub const Status := struct {
     inode: u64;
 };
 
-pub const status := fn(path: String, follows_links: b8) -> Result(Status, code.Refused) {
-    let name := Name.from(path)!;
-    return status_at(WORKING_DIRECTORY, name.start(), if follows_links { 0 } else { AT_FOLLOW_NOT });
+/// `user` is the one the process acts as, where the caller knows it, so that no system call asks for it: `.none` asks.
+pub const status := fn(path: String, follows_links: b8, user: ?u32 = .none) -> Result(Status, code.Refused) {
+    let mut room := meta.unwritten(PathRoom);
+    let start := path_write(&mut room, path)!;
+    return status_at(WORKING_DIRECTORY, start, if follows_links { 0 } else { AT_FOLLOW_NOT }, user);
 };
 
-pub const file_status := fn(file: s32) -> Result(Status, code.Refused) {
-    return status_at(file, "", AT_EMPTY_PATH);
+pub const file_status := fn(file: s32, user: ?u32 = .none) -> Result(Status, code.Refused) {
+    return status_at(file, "", AT_EMPTY_PATH, user);
 };
 
-const status_at := fn(directory: s32, path: *u8, flags: u32) -> Result(Status, code.Refused) {
+/// The user the process acts as, which `status` takes to tell what is its own. A call of the system each time.
+pub const user_effective := fn() -> u32 {
+    return geteuid();
+};
+
+const status_at := fn(directory: s32, path: *u8, flags: u32, user: ?u32) -> Result(Status, code.Refused) {
     let mut record: StatusRecord = .{};
     code.done(statx(directory, path, convert.exact(s32, flags), STATUS_WANTED, &mut record))!;
+    let effective := if let .some(known) := user { known } else { user_effective() };
     return .{
         kind = record.mode & MODE_KIND,
         permissions = record.mode & MODE_PERMISSIONS,
@@ -395,7 +430,7 @@ const status_at := fn(directory: s32, path: *u8, flags: u32) -> Result(Status, c
         accessed = record.accessed,
         modified = record.modified,
         created = if (record.mask & STATUS_BIRTH) != 0 { .some(record.created) } else { .none },
-        is_owned = record.user == geteuid(),
+        is_owned = record.user == effective,
         user = record.user,
         group = record.group,
         device = (u64.(record.device_numbers[2]) << 32) | record.device_numbers[3],
@@ -404,8 +439,9 @@ const status_at := fn(directory: s32, path: *u8, flags: u32) -> Result(Status, c
 };
 
 pub const permissions_set := fn(path: String, permissions: u16) -> Result(void, code.Refused) {
-    let name := Name.from(path)!;
-    return code.done(chmod(name.start(), permissions & MODE_PERMISSIONS));
+    let mut room := meta.unwritten(PathRoom);
+    let start := path_write(&mut room, path)!;
+    return code.done(chmod(start, permissions & MODE_PERMISSIONS));
 };
 
 pub const file_permissions_set := fn(file: s32, permissions: u16) -> Result(void, code.Refused) {
@@ -418,15 +454,28 @@ pub const file_owner_set := fn(file: s32, user: u32, group: u32) -> Result(void,
 
 /// Follows links, and leaves the contents and the time of the last read alone.
 pub const modified_set := fn(path: String, seconds: s64, nanoseconds: u32) -> Result(void, code.Refused) {
-    let name := Name.from(path)!;
+    let mut room := meta.unwritten(PathRoom);
+    let start := path_write(&mut room, path)!;
     let times: Moment[2] = .{ .{ nanoseconds = TIME_OMIT }, .{ seconds, nanoseconds } };
-    return code.done(utimensat(WORKING_DIRECTORY, name.start(), &times[0], 0));
+    return code.done(utimensat(WORKING_DIRECTORY, start, &times[0], 0));
 };
 
 /// Resolves links and relative parts; the length of what it wrote.
 pub const absolute := fn(path: String, into: *mut u8[PATH_BYTES_MAX]) -> Result(u64, code.Refused) {
-    let name := Name.from(path)!;
-    let .some(resolved) := realpath(name.start(), &mut into[0]) else {
+    return absolute_write(path, &mut into[0]);
+};
+
+/// `absolute` into room that is not written first: the bytes of the answer are all that are.
+pub const absolute_room := fn(path: String, into: *mut PathRoom) -> Result(Slice(*u8), code.Refused) {
+    let start := meta.storage_start(into);
+    let count := absolute_write(path, start)!;
+    return .{ start, count };
+};
+
+const absolute_write := fn(path: String, into: *mut u8) -> Result(u64, code.Refused) {
+    let mut room := meta.unwritten(PathRoom);
+    let start := path_write(&mut room, path)!;
+    let .some(resolved) := realpath(start, into) else {
         return .error(.refused(code.last()));
     };
     return terminated_count(resolved, PATH_BYTES_MAX);
@@ -434,27 +483,42 @@ pub const absolute := fn(path: String, into: *mut u8[PATH_BYTES_MAX]) -> Result(
 
 /// Replaces what `destination` names in one step, on one volume.
 pub const rename := fn(source: String, destination: String) -> Result(void, code.Refused) {
-    let from := Name.from(source)!;
-    let to := Name.from(destination)!;
-    return code.done(c_rename(from.start(), to.start()));
+    let mut from_room := meta.unwritten(PathRoom);
+    let mut to_room := meta.unwritten(PathRoom);
+    let from := path_write(&mut from_room, source)!;
+    let to := path_write(&mut to_room, destination)!;
+    return code.done(c_rename(from, to));
 };
 
 /// Removes a file, a link itself, or an empty directory.
 pub const remove := fn(path: String) -> Result(void, code.Refused) {
-    let name := Name.from(path)!;
-    if unlinkat(WORKING_DIRECTORY, name.start(), 0) != 0 {
+    let mut room := meta.unwritten(PathRoom);
+    let start := path_write(&mut room, path)!;
+    if unlinkat(WORKING_DIRECTORY, start, 0) != 0 {
         let number := code.last();
         if number != code.IS_DIRECTORY {
             return .error(.refused(number));
         }
-        return directory_remove(WORKING_DIRECTORY, name.start());
+        return directory_remove(WORKING_DIRECTORY, start);
     }
 };
 
 /// Where a link points; the length of what it wrote.
 pub const link_read := fn(path: String, into: *mut u8[PATH_BYTES_MAX]) -> Result(u64, code.Refused) {
-    let name := Name.from(path)!;
-    let count := code.counted(readlink(name.start(), &mut into[0], PATH_BYTES_MAX))!;
+    return link_write(path, &mut into[0]);
+};
+
+/// `link_read` into room that is not written first: the bytes of the answer are all that are.
+pub const link_read_room := fn(path: String, into: *mut PathRoom) -> Result(Slice(*u8), code.Refused) {
+    let start := meta.storage_start(into);
+    let count := link_write(path, start)!;
+    return .{ start, count };
+};
+
+const link_write := fn(path: String, into: *mut u8) -> Result(u64, code.Refused) {
+    let mut room := meta.unwritten(PathRoom);
+    let start := path_write(&mut room, path)!;
+    let count := code.counted(readlink(start, into, PATH_BYTES_MAX))!;
     // The kernel cuts a target to the room without saying so, and a full buffer is the one sign of it.
     if count == PATH_BYTES_MAX {
         return .error(.refused(code.NAME_TOO_LONG));
@@ -463,14 +527,17 @@ pub const link_read := fn(path: String, into: *mut u8[PATH_BYTES_MAX]) -> Result
 };
 
 pub const link_create := fn(path: String, target: String) -> Result(void, code.Refused) {
-    let name := Name.from(path)!;
-    let points_at := Name.from(target)!;
-    return code.done(symlink(points_at.start(), name.start()));
+    let mut room := meta.unwritten(PathRoom);
+    let mut target_room := meta.unwritten(PathRoom);
+    let start := path_write(&mut room, path)!;
+    let points_at := path_write(&mut target_room, target)!;
+    return code.done(symlink(points_at, start));
 };
 
 pub const directory_create := fn(path: String, permissions: u16) -> Result(void, code.Refused) {
-    let name := Name.from(path)!;
-    return code.done(mkdir(name.start(), permissions));
+    let mut room := meta.unwritten(PathRoom);
+    let start := path_write(&mut room, path)!;
+    return code.done(mkdir(start, permissions));
 };
 
 /// A directory being read. `next` gives a name that lives until the next call.
@@ -494,6 +561,26 @@ const listing_of := fn(directory: s32) -> Result(Listing, code.Refused) {
 
 /// The next name but `.` and `..`, with a zero byte after its last.
 pub const Listing.next := fn(listing: *mut Listing) -> Result(?Slice(*u8), code.Refused) {
+    let .some(record) := listing.next_record()! else {
+        return .value(.none);
+    };
+    return .value(.some(record.name));
+};
+
+/// What a directory record says of an entry: its name, and its kind as the system numbers kinds, `KIND_UNKNOWN` where
+/// the file system does not fill it.
+pub const ListedName := struct {
+    name: Slice(*u8);
+    kind: u8;
+};
+
+pub const KIND_UNKNOWN: u8 = 0;
+pub const KIND_DIRECTORY: u8 = 4;
+pub const KIND_REGULAR: u8 = 8;
+pub const KIND_LINK: u8 = 10;
+
+/// `next` with the kind the record tells.
+pub const Listing.next_record := fn(listing: *mut Listing) -> Result(?ListedName, code.Refused) {
     loop limit none {
         // The end and a failure are both a missing record, told apart by the number alone.
         code.clear();
@@ -510,7 +597,7 @@ pub const Listing.next := fn(listing: *mut Listing) -> Result(?Slice(*u8), code.
         let start := &record.name[0];
         let name: Slice(*u8) = .{ start, count = terminated_count(start, record.length - RECORD_NAME) };
         if not is_self_or_parent(name) {
-            return .value(.some(name));
+            return .value(.some(.{ name, kind = record.kind }));
         }
     }
 };
@@ -557,15 +644,16 @@ pub const tree_remove := fn(path: String) -> Result(void, code.Refused) {
     if is_self_or_parent(bytes[start .. end]) {
         return .error(.refused(code.INVALID));
     }
-    let name := Name.from(path[..end])!;
-    let root := switch open_at(WORKING_DIRECTORY, name.start(), READ | DIRECTORY_ONLY | FOLLOW_NOT, 0) {
+    let mut room := meta.unwritten(PathRoom);
+    let root_path := path_write(&mut room, path[..end])!;
+    let root := switch open_at(WORKING_DIRECTORY, root_path, READ | DIRECTORY_ONLY | FOLLOW_NOT, 0) {
         case .value(opened) { opened }
         case .error(.refused(number)) {
             return .error(.refused(if number == code.LINK_LOOP { code.INVALID } else { number }));
         }
     };
     let emptied := directory_empty(root, 0);
-    let removed := directory_remove(WORKING_DIRECTORY, name.start());
+    let removed := directory_remove(WORKING_DIRECTORY, root_path);
     emptied!;
     return removed;
 };

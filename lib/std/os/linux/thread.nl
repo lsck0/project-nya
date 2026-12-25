@@ -328,10 +328,12 @@ pub const stack_read := fn(into: Slice(*mut u64)) -> u64 {
 /// `backtrace`, and takes no lock and allocates nothing, so a signal handler calls it too. It ends at the first function
 /// compiled without a frame pointer, whose caller may be missing or wrong.
 pub const frames_follow := fn(innermost: u64, into: Slice(*mut u64)) -> u64 {
+    // The process id is read once, since each frame asks the system and C does not keep it.
+    let process := getpid();
     let mut frame := innermost;
     let mut count: u64 = 0;
     while count < into.count and frame != 0 and frame % 8 == 0 limit iterations into.count {
-        let .some(link) := link_read(frame) else {
+        let .some(link) := link_read_in(process, frame) else {
             break;
         };
         if link.return_address == 0 {
@@ -350,10 +352,15 @@ pub const frames_follow := fn(innermost: u64, into: Slice(*mut u64)) -> u64 {
 
 /// The two words at an address, `.none` where nothing can be read.
 pub const link_read := fn(address: u64) -> ?FrameLink {
+    return link_read_in(getpid(), address);
+};
+
+/// `link_read` in the process `process`, which a caller that reads many has asked for once.
+const link_read_in := fn(process: s32, address: u64) -> ?FrameLink {
     let mut link: FrameLink = .{};
     let room: Room = .{ address = meta.address(&mut link), bytes = meta.size_of(FrameLink) };
     let source: Room = .{ address, bytes = room.bytes };
-    if memory_read(CALL_MEMORY_READ, getpid(), &room, 1, &source, 1, 0) != convert.exact(s64, meta.size_of(FrameLink)) {
+    if memory_read(CALL_MEMORY_READ, process, &room, 1, &source, 1, 0) != convert.exact(s64, meta.size_of(FrameLink)) {
         return .none;
     }
     return .some(link);

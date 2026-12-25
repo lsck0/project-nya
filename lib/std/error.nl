@@ -8,6 +8,7 @@ const io := scope "std/io";
 const math := scope "std/math";
 const meta := scope "std/meta";
 const raw := scope "std/os/raw";
+const storage := scope "std/memory";
 const text := scope "std/text";
 const thread := scope "std/os/linux/thread";
 
@@ -32,6 +33,9 @@ pub const HAS_STACKS: b8 = switch build.mode {
 
 /// How many errors of a thread keep their stack. The oldest are overwritten.
 const STACKS_MAX: u64 = 64;
+
+/// How many traces of a thread have the place of their newest step remembered, each by its index.
+const HEADS_MAX: u64 = 64;
 
 /// How much of a line `Located` shows before its mark and from it on, since one may be a whole file long.
 const SHOWN_BEFORE_MAX: u64 = 80;
@@ -408,6 +412,8 @@ pub const Ring := struct {
     count: u64 = 0;
     /// The stacks of the newest errors, each at its trace's index.
     stacks: Made[if HAS_STACKS { STACKS_MAX } else { 0 }] = .{};
+    /// Where the newest step of a trace stands, at the trace's index, so that a step does not look for it.
+    heads: Head[HEADS_MAX] = .{};
     text: u8[TEXT_BYTES] = .{};
     /// The text bytes ever written, the ones skipped at the ring's end included.
     text_count: u64 = 0;
@@ -420,6 +426,13 @@ const Entry := struct {
     kind: StepKind = .created;
     site: meta.Location = NOWHERE;
     note: Words = .{};
+};
+
+/// The newest step of `trace`, as `record` wrote it.
+const Head := struct {
+    trace: Trace = .{};
+    sequence: u64 = 0;
+    position: u32 = 0;
 };
 
 const Made := struct {
@@ -448,6 +461,7 @@ const record := fn(trace: Trace, kind: StepKind, site: meta.Location, note: Word
         position = ring.position_next(trace);
     }
     ring.entries[sequence % SITES_MAX] = .{ trace = own, position, kind, site, note };
+    ring.heads[own.index % HEADS_MAX] = .{ trace = own, sequence, position };
     ring.count = sequence + 1;
     return own;
 };
@@ -477,7 +491,13 @@ const Ring.first_kept := fn(ring: *Ring, trace: Trace) -> u64 {
     return math.min(math.max(first, oldest), ring.count);
 };
 
+/// The number of the step that follows the newest of `trace`: the head remembers it, and only a trace whose head another
+/// one took the place of, or whose newest step was overwritten, is looked for in the ring.
 const Ring.position_next := fn(ring: *Ring, trace: Trace) -> u32 {
+    let head := &ring.heads[trace.index % HEADS_MAX];
+    if head.trace == trace and head.sequence >= math.subtract_saturate(ring.count, SITES_MAX) {
+        return head.position + 1;
+    }
     let first := ring.first_kept(trace);
     for back in 1 ..= ring.count - first {
         let entry := &ring.entries[(ring.count - back) % SITES_MAX];
@@ -498,9 +518,7 @@ const Ring.text_write := fn(ring: *mut Ring, words: String) -> Words {
     // A run never wraps, so that it reads back as one `String`.
     let left := TEXT_BYTES - ring.text_count % TEXT_BYTES;
     let start := if count > left { ring.text_count + left } else { ring.text_count };
-    for offset in 0 .. count {
-        ring.text[start % TEXT_BYTES + offset] = bytes[offset];
-    }
+    storage.copy(ring.text[start % TEXT_BYTES .. start % TEXT_BYTES + count], bytes[..count]);
     ring.text_count = start + count;
     return .{ start, count };
 };
@@ -540,18 +558,24 @@ const variant_name := fn(failure: *$U) -> String {
 /// for a bare variant, whose name says it all. A value without an attached `format` prints as its debug form does,
 /// R-209.
 const payload_describe := fn(failure: *$U) -> (String, u8) {
-    let debug := f"{*failure:?}";
-    let whole := f"{*failure}";
     unroll for variant in meta.variants(U) {
         if variant.type != void {
             if let .some(payload) := meta.variant_get(failure, variant) {
-                let own := f"{*payload}";
-                let is_own := own != f"{*payload:?}";
-                return (if whole == debug and is_own { own } else { whole }, exit_code_of(payload));
+                return (payload_words(failure, payload), exit_code_of(payload));
             }
         }
     }
-    return (if whole == debug { "" } else { whole }, 1);
+    // Whether the union attaches a `format` is known at compile time, so nothing is formatted to find out.
+    return (if meta.is_attached(U, "format") { f"{*failure}" } else { "" }, 1);
+};
+
+/// The union's own `format`, else its payload's where it has one, else the variant with its payload. Each is known at
+/// compile time, so the words are made once, by the one that is meant.
+const payload_words := fn(failure: *$U, payload: *$P) -> String {
+    if not meta.is_attached(U, "format") and meta.is_attached(P, "format") {
+        return f"{*payload}";
+    }
+    return f"{*failure}";
 };
 
 const exit_code_of := fn(payload: *$P) -> u8

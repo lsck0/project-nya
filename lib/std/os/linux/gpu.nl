@@ -5,14 +5,20 @@ scope gpu;
 const code := scope "std/os/linux/code";
 const file := scope "std/os/linux/file";
 const math := scope "std/math";
+const meta := scope "std/meta";
 const process := scope "std/os/linux/process";
 const text := scope "std/text";
+const time := scope "std/os/linux/time";
 
 /// How many clients of the driver are followed, one for each device a process opened.
 pub const CLIENTS_MAX: u64 = 8;
 
 /// A client's file is about 1 KiB, a line for each engine and each region of memory.
 const CLIENT_BYTES_MAX: u64 = 4096;
+
+/// How long a search that found no client counts for: until then a sample answers `NO_DEVICE` without listing
+/// `/proc/self/fd` again.
+const SEARCH_RETRY_NANOSECONDS: s64 = 5000000000;
 
 const KIBIBYTE: u64 = 1024;
 
@@ -41,6 +47,9 @@ pub const Monitor := struct {
     clients: Client[CLIENTS_MAX] = .{};
     client_count: u64 = 0;
     generation: u32 = 0;
+    /// When the last search for clients found none, which is the answer for a driver that tells nothing, and one that
+    /// does not change until a device is opened.
+    searched_empty_at: ?s64 = .none;
 };
 
 /// Fails with `NO_DEVICE` where no driver tells, as NVIDIA's own or a software device.
@@ -48,7 +57,11 @@ pub const Monitor.sample := fn(monitor: *mut Monitor) -> Result(Usage, code.Refu
     // Looked for again when a device was closed or opened anew since the last time.
     for attempt in 0 .. 2 {
         if attempt == 1 or monitor.client_count == 0 {
+            if attempt == 0 and not monitor.is_search_due() {
+                break;
+            }
             monitor.clients_find()!;
+            monitor.searched_empty_at = if monitor.client_count == 0 { .some(time.monotonic()) } else { .none };
         }
         if monitor.client_count == 0 {
             break;
@@ -66,6 +79,14 @@ pub const Monitor.close := fn(monitor: *mut Monitor) {
         file.close(monitor.clients[index].file);
     }
     monitor.client_count = 0;
+};
+
+/// Whether a search is due: there was none that found nothing, or it was `SEARCH_RETRY_NANOSECONDS` ago.
+const Monitor.is_search_due := fn(monitor: *Monitor) -> b8 {
+    let .some(searched) := monitor.searched_empty_at else {
+        return true;
+    };
+    return time.monotonic() - searched >= SEARCH_RETRY_NANOSECONDS;
 };
 
 /// `.none` when a kept file ended or tells of another client now.
@@ -91,7 +112,7 @@ const Monitor.clients_find := fn(monitor: *mut Monitor) -> Result(void, code.Ref
     monitor.generation += 1;
     let mut listing := file.Listing.open("/proc/self/fd")!;
     defer listing.close();
-    let mut target: u8[file.PATH_BYTES_MAX] = .{};
+    let mut room := meta.unwritten(file.PathRoom);
     while monitor.client_count < CLIENTS_MAX limit none {
         let .some(name) := listing.next()! else {
             break;
@@ -101,10 +122,10 @@ const Monitor.clients_find := fn(monitor: *mut Monitor) -> Result(void, code.Ref
             continue;
         };
         // One look at the link rules out every file that is no graphics device before its own file is read.
-        let .value(count) := file.link_read(f"/proc/self/fd/{number}", &mut target) else {
+        let .value(target) := file.link_read_room(f"/proc/self/fd/{number}", &mut room) else {
             continue;
         };
-        if not text.starts_with(target[..count], "/dev/dri/".bytes()) {
+        if not text.starts_with(target, "/dev/dri/".bytes()) {
             continue;
         }
         let .value(opened) := file.open(f"/proc/self/fdinfo/{number}", file.READ, 0) else {
@@ -131,14 +152,42 @@ const Monitor.follows := fn(monitor: *Monitor, id: u64) -> b8 {
 };
 
 const client_read := fn(opened: s32) -> ?(u64, Usage) {
-    if file.seek(opened, 0, 0) is .error(_) {
-        return .none;
-    }
-    let mut bytes: u8[CLIENT_BYTES_MAX] = .{};
-    let .value(count) := process.descriptor_read(opened, bytes[..]) else {
+    let mut room := meta.unwritten(ClientRoom);
+    let bytes := client_room_whole(&mut room);
+    let .value(count) := client_bytes_read(opened, bytes) else {
         return .none;
     };
     return client_parse(bytes[..count]);
+};
+
+/// Room for one client's file that is not filled before it is read into.
+const ClientRoom := meta.storage(u8, CLIENT_BYTES_MAX);
+
+const client_room_whole := fn(room: *mut ClientRoom) -> Slice(*mut u8) {
+    return .{ meta.storage_start(room), count = CLIENT_BYTES_MAX };
+};
+
+/// Fills `into` from the start of the file, less at its end, and leaves where the file stands alone: one call of the
+/// system for each read, where a seek back to the start would be one more.
+const client_bytes_read := fn(opened: s32, into: Slice(*mut u8)) -> Result(u64, code.Refused) {
+    let mut filled: u64 = 0;
+    // `/proc` gives a page at a time at most, so one read is not always the whole.
+    while filled < into.count limit none {
+        switch file.read_at(opened, into[filled..], filled) {
+            case .value(count) {
+                if count == 0 {
+                    break;
+                }
+                filled += count;
+            }
+            case .error(.refused(number)) {
+                if number != code.INTERRUPTED {
+                    return .error(.refused(number));
+                }
+            }
+        }
+    }
+    return filled;
 };
 
 /// One client's id and usage from the text of its file, whatever machine it was read on. `.none` when it is no client's

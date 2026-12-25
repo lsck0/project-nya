@@ -16,6 +16,8 @@ const STACK_GUARANTEE_BYTES: u32 = 65536;
 
 const WAIT_FOREVER: u32 = u32.maximum;
 const WAIT_DONE: u32 = 0;
+/// Up to this many waiters wake by a call each, more by one call that wakes them all.
+const WAKE_SINGLES_MAX: u32 = 8;
 
 /// `SYNCHRONIZE`.
 const MAY_BE_WAITED_FOR: u32 = 0x00100000;
@@ -140,13 +142,16 @@ pub const wait := fn(word: *atomic.Atomic(u32), expected: u32, timeout_nanosecon
     return false;
 };
 
-/// Without a span, since the handler of the console calls it on a thread of the system's own.
+/// Without a span, since the handler of the console calls it on a thread of the system's own. `count` waiters wake, or
+/// all of them where it is more than the few that a call each is cheaper than the herd for.
 @trace(false)
 pub const wake := fn(word: *atomic.Atomic(u32), count: u32) {
-    if count == 1 {
-        wake_by_address_single(&word.value);
-    } else {
+    if count > WAKE_SINGLES_MAX {
         wake_by_address_all(&word.value);
+        return;
+    }
+    for _ in 0 .. count {
+        wake_by_address_single(&word.value);
     }
 };
 

@@ -62,8 +62,9 @@ pub const READY_MAX: u64 = math.min(linux.ENDS_MAX / (OUTPUT_COUNT + 1), windows
 /// How long a sleep lasts at most that a program without pipes can end unnoticed in.
 const READY_STEP_MILLISECONDS: s32 = 1;
 
-/// What one read takes from a pipe, and one write gives: a pipe that is ready takes this much without a wait.
-const PIPE_BYTES: u64 = 4096;
+/// What one read takes from a pipe, and one write gives: a pipe that is ready takes this much without a wait. The system
+/// keeps 64 KiB in a pipe, so a quarter of it is a few rounds of waiting for a program that writes a lot.
+const PIPE_BYTES: u64 = 16384;
 
 const NANOSECONDS_PER_MILLISECOND: u64 = 1000000;
 
@@ -132,6 +133,14 @@ const answer := fn(result: Result($T, code.Refused), process: String, operation:
         case .value(value) { .value(value) }
         case .error(.refused(number)) { .error(.failed(.{ process, operation, code = number })) }
     };
+};
+
+/// `answer` for a process that `id` names; the name is made only for a failure.
+const answer_id := fn(result: Result($T, code.Refused), id: u32, operation: Operation) -> Result(T, Error) {
+    if result is .value(_) {
+        return answer(result, "", operation);
+    }
+    return answer(result, f"{id}", operation);
 };
 
 const pushed := fn(result: Result($T, arena.OutOfMemory), process: String, operation: Operation) -> Result(T, Error) {
@@ -577,7 +586,8 @@ pub const Process := struct {
     started: time.Duration = .{};
     /// Its place in `context.live`.
     object: live.Object = .{};
-    /// The system's handles for it and for its group, on Windows, where an id alone keeps nothing; -1 for none.
+    /// The system's handles for it and for its group, on Windows, where an id alone keeps nothing; -1 for none. On Linux
+    /// `handle` is the descriptor from `pidfd_open`, closed by `reap`.
     handle: s64 = -1;
     group: s64 = -1;
 };
@@ -725,35 +735,49 @@ pub const find := fn(program: String, memory: *mut arena.Arena) -> Result(?Strin
     if program.count == 0 {
         return .value(.none);
     }
+    // Every directory is tried in scratch, and only the one that has the program is copied into `memory`.
+    let scratch := arena.scratch(memory);
+    let mark := scratch.scope_begin();
+    defer scratch.scope_end(mark);
     for directory in text.split(context.environment.variable("PATH").or(""), ":") {
         if paths.is_absolute(directory) {
-            if let .some(path) := program_in(directory, program, memory)! {
+            if let .some(path) := program_in(directory, program, scratch, memory)! {
                 return .value(.some(path));
             }
         }
     }
     if let .some(home) := context.environment.variable("HOME") {
         if paths.is_absolute(home) {
-            if let .some(path) := program_in(f"{home}/.local/bin", program, memory)! {
+            let directory := text.join_array(scratch, .{ home, "/.local/bin" })!;
+            if let .some(path) := program_in(directory, program, scratch, memory)! {
                 return .value(.some(path));
             }
         }
     }
     for index in 0 .. PROGRAM_DIRECTORIES.count {
-        if let .some(path) := program_in(PROGRAM_DIRECTORIES[index], program, memory)! {
+        if let .some(path) := program_in(PROGRAM_DIRECTORIES[index], program, scratch, memory)! {
             return .value(.some(path));
         }
     }
-    return program_in(f"/opt/{program}/bin", program, memory);
+    let optional := text.join_array(scratch, .{ "/opt/", program, "/bin" })!;
+    return program_in(optional, program, scratch, memory);
 };
 
+/// The path of `program` in `directory`, in `memory`, where there is such a program. The candidate is made in
+/// `scratch` and goes again with the mark that this takes, so a directory without it leaves nothing in `memory`.
 const program_in := fn(
     directory: String,
     program: String,
+    scratch: *mut arena.Arena,
     memory: *mut arena.Arena,
 ) -> Result(?String, arena.OutOfMemory) {
-    let path := paths.join(memory, directory, program)!;
-    return .value(if is_program(path) { .some(path) } else { .none });
+    let mark := scratch.scope_begin();
+    defer scratch.scope_end(mark);
+    let candidate := paths.join(scratch, directory, program)!;
+    if not is_program(candidate) {
+        return .value(.none);
+    }
+    return .value(.some(candidate.copy(memory)!));
 };
 
 const is_program := fn(path: String) -> b8 {
@@ -776,7 +800,7 @@ pub const name := fn(id: u32, memory: *mut arena.Arena) -> Result(String, Error)
 /// What process `id` has cost until now, `context.environment.process_id` for this program. Two calls and the time
 /// between them give its share of the processor.
 pub const usage := fn(id: u32) -> Result(Usage, Error) {
-    return answer(context.processes.usage(id), f"{id}", .information);
+    return answer_id(context.processes.usage(id), id, .information);
 };
 
 /// The usage told by the texts of a Linux process's `stat` and `status` files, wherever they were read, as a phone's
@@ -875,7 +899,14 @@ const Deadline.milliseconds := fn(deadline: Deadline) -> s32 {
     if deadline.nanoseconds is .none {
         return -1;
     }
-    let rest := deadline.rest();
+    return deadline.milliseconds_for(deadline.rest());
+};
+
+/// `milliseconds` for a `rest` that was just asked, so that a pass over the pipes reads the clock once.
+const Deadline.milliseconds_for := fn(deadline: Deadline, rest: u64) -> s32 {
+    if deadline.nanoseconds is .none {
+        return -1;
+    }
     return if rest == 0 { 0 } else { convert.saturate(s32, rest / NANOSECONDS_PER_MILLISECOND + 1) };
 };
 
@@ -982,7 +1013,7 @@ const Process.capture_drain := fn(
             late_count += 1;
         }
         let ready := answer(
-            @trace("process.pipes_wait") { capture.wait(deadline.milliseconds()) },
+            @trace("process.pipes_wait") { capture.wait(deadline.milliseconds_for(rest)) },
             process.program,
             .wait,
         )!;
@@ -1031,17 +1062,28 @@ const Process.capture_read := fn(process: *mut Process, capture: *mut Capture, i
     let .some(reader) := capture.readers[index] else {
         return;
     };
-    let mut room: u8[PIPE_BYTES] = .{};
-    switch capture.read(reader, index, room[..]) {
+    let output := &mut capture.contents[index];
+    let position := output.items.count;
+    let room := pushed(output.extend_uninitialized(PIPE_BYTES), process.program, .read)!;
+    // What the read did not fill is taken back, in every case below.
+    switch capture.read(reader, index, room) {
         case .value(.some(bytes)) {
             // The three numbers stand in the order of the pipes.
             context.live.add(process.object, PROGRAM_OUTPUT + index, bytes.count);
-            pushed(capture.contents[index].append(bytes), process.program, .read)!;
+            if meta.address(bytes.start) == meta.address(room.start) {
+                output.truncate(position + bytes.count);
+                return;
+            }
+            // A simulated pipe hands out its own bytes, which are copied behind what was captured.
+            output.truncate(position);
+            pushed(output.append(bytes), process.program, .read)!;
         }
         case .value(.none) {
+            output.truncate(position);
             capture.reader_close(index);
         }
         case .error(.refused(number)) {
+            output.truncate(position);
             if not code.is_interrupted(number) {
                 return answer(.error(.refused(number)), process.program, .read);
             }
@@ -1184,6 +1226,7 @@ const settings_read := fn(
     scratch: *mut arena.Arena,
 ) -> Result(Slice(*String), Error) {
     let mut settings := list.DynamicArray(String).create(scratch);
+    pushed(settings.reserve(context.environment.variables.count + options.environment.count), program, .start)!;
     for variable in context.environment.variables {
         let is_own := variable.name != CHANNEL_VARIABLE;
         if is_own and environment.variable_find(options.environment, variable.name) is .none {
@@ -1248,6 +1291,10 @@ const Process.reap := fn(process: *mut Process) -> Result(End, Error) {
         }
         return end_of(reaped.exit_code, reaped.processor_nanoseconds, reaped.resident_bytes_max);
     }
+    if process.handle >= 0 {
+        linux_file.close(convert.exact(s32, process.handle));
+        process.handle = -1;
+    }
     let reaped := answer(linux.reap(process.id), process.program, .wait)!;
     return end_of(reaped.exit_code, reaped.processor_nanoseconds, reaped.resident_bytes_max);
 };
@@ -1284,8 +1331,16 @@ const linux_spawn := fn(
     _ = pushed(texts.push(.none), program, .start)!;
 
     let mut settings := list.DynamicArray(?*u8).create(scratch);
-    for setting in settings_read(&options, program, scratch)! {
-        c_text_push(&mut settings, *setting, program, scratch)!;
+    let settings_count := context.environment.variables.count + options.environment.count + 2;
+    pushed(settings.reserve(settings_count), program, .start)!;
+    for variable in context.environment.variables {
+        let is_own := variable.name != CHANNEL_VARIABLE;
+        if is_own and environment.variable_find(options.environment, variable.name) is .none {
+            c_setting_push(&mut settings, variable.name, variable.value, program, scratch)!;
+        }
+    }
+    for variable in options.environment {
+        c_setting_push(&mut settings, variable.name, variable.value, program, scratch)!;
     }
     if streams[3] is .some(_) {
         c_text_push(&mut settings, f"{CHANNEL_VARIABLE}={linux.CHANNEL}", program, scratch)!;
@@ -1314,7 +1369,10 @@ const linux_spawn := fn(
         program,
         .start,
     )!;
-    return .{ program, id, is_group = options.is_group };
+    // A descriptor that is readable once the child has ended, so a wait for many children sleeps without a look at each.
+    // A kernel or a sandbox without `pidfd_open` leaves -1, and that child is looked at every `READY_STEP_MILLISECONDS`.
+    let handle: s64 = if let .value(descriptor) := linux.pidfd_open(id) { convert.exact(s64, descriptor) } else { -1 };
+    return .{ program, id, is_group = options.is_group, handle };
 };
 
 const c_text_push := fn(
@@ -1324,6 +1382,21 @@ const c_text_push := fn(
     scratch: *mut arena.Arena,
 ) -> Result(void, Error) {
     _ = pushed(texts.push(.some(c_text(value, program, scratch)!)), program, .start)!;
+};
+
+/// `name=value` and its zero byte, written once into `scratch`, and pushed as the C text of one variable.
+const c_setting_push := fn(
+    settings: *mut list.DynamicArray(?*u8),
+    name: String,
+    value: String,
+    program: String,
+    scratch: *mut arena.Arena,
+) -> Result(void, Error) {
+    if 0 in name.bytes() or 0 in value.bytes() {
+        return .error(.failed(.{ process = program, operation = .start, code = code.INVALID }));
+    }
+    let setting := pushed(text.join_array(scratch, .{ name, "=", value, "\0" }), program, .start)!;
+    _ = pushed(settings.push(.some(setting.start)), program, .start)!;
 };
 
 /// One that holds a zero byte is refused: the program would read a shorter one.
@@ -1339,7 +1412,7 @@ const linux_wait_ready := fn(
     processes: Slice(**Process),
     timeout: ?time.Duration,
 ) -> Result(void, Error) {
-    let mut ends: linux.PipeEnd[linux.ENDS_MAX] = .{};
+    let mut ends := meta.unwritten(linux.PipeEnd[linux.ENDS_MAX]);
     let mut count: u64 = 0;
     let mut has_running := false;
     let mut has_silent := false;
@@ -1349,6 +1422,10 @@ const linux_wait_ready := fn(
         }
         has_running = true;
         let before := count;
+        if processes[index].handle >= 0 {
+            ends[count] = .{ descriptor = convert.exact(s32, processes[index].handle) };
+            count += 1;
+        }
         if let .some(capture) := processes[index].capture {
             for side in 0 .. capture.readers.count {
                 if let .some(reader) := capture.readers[side] {
@@ -1362,7 +1439,7 @@ const linux_wait_ready := fn(
                 count += 1;
             }
         }
-        // The end of one without an open pipe wakes nobody, so the sleep is kept short.
+        // The end of one with neither a pidfd nor an open pipe wakes nobody, so the sleep is kept short.
         has_silent = has_silent or count == before;
     }
     if not has_running {
@@ -1499,8 +1576,12 @@ const hexadecimal_read := fn(digits: String) -> ?u64 {
 
 const linux_name := fn(_: *mut Table, id: u32, memory: *mut arena.Arena) -> Result(String, Error) {
     let mut bytes: u8[linux_file.PATH_BYTES_MAX] = .{};
-    let count := answer(linux.name(id, &mut bytes), f"{id}", .information)!;
-    return pushed(text.from_utf8_lossy(memory, bytes[..count]), f"{id}", .information);
+    let count := answer_id(linux.name(id, &mut bytes), id, .information)!;
+    let name := text.from_utf8_lossy(memory, bytes[..count]);
+    if name is .value(_) {
+        return pushed(name, "", .information);
+    }
+    return pushed(name, f"{id}", .information);
 };
 
 const linux_usage := fn(_: *mut Table, id: u32) -> Result(Usage, code.Refused) {
@@ -1599,12 +1680,18 @@ const windows_find := fn(
         return .value(.none);
     }
     let is_spelled := text.contains(program, "/") or text.contains(program, "\\") or text.contains(program, ":");
+    let scratch := arena.scratch(memory);
+    let mark := scratch.scope_begin();
+    defer scratch.scope_end(mark);
     if is_spelled {
-        return windows_program_at(program, memory);
+        return windows_program_at(program, scratch, memory);
     }
     for directory in text.split(path, ";") {
         if paths.is_absolute(directory) {
-            if let .some(found) := windows_program_at(paths.join(memory, directory, program)!, memory)! {
+            let candidate_mark := scratch.scope_begin();
+            defer scratch.scope_end(candidate_mark);
+            let candidate := paths.join(scratch, directory, program)!;
+            if let .some(found) := windows_program_at(candidate, scratch, memory)! {
                 return .value(.some(found));
             }
         }
@@ -1612,13 +1699,21 @@ const windows_find := fn(
     return .value(.none);
 };
 
-/// `path`, or `path.exe`. What follows the last dot need not be an extension, as in `python3.11`.
-const windows_program_at := fn(path: String, memory: *mut arena.Arena) -> Result(?String, arena.OutOfMemory) {
+/// `path`, or `path.exe`, in `memory`. The `.exe` is tried in `scratch`. What follows the last dot need not be an
+/// extension, as in `python3.11`.
+const windows_program_at := fn(
+    path: String,
+    scratch: *mut arena.Arena,
+    memory: *mut arena.Arena,
+) -> Result(?String, arena.OutOfMemory) {
     if paths.extension(path).count > 0 and windows_is_program(path) {
         return .value(.some(path.copy(memory)!));
     }
-    let whole := text.join_array(memory, .{ path, ".exe" })!;
-    return .value(if windows_is_program(whole) { .some(whole) } else { .none });
+    let whole := text.join_array(scratch, .{ path, ".exe" })!;
+    if not windows_is_program(whole) {
+        return .value(.none);
+    }
+    return .value(.some(whole.copy(memory)!));
 };
 
 /// Windows has no mark for what may run, so any file may be tried.
@@ -1673,8 +1768,12 @@ const windows_list := fn(_: *mut Table, memory: *mut arena.Arena) -> Result(Slic
 };
 
 const windows_name := fn(_: *mut Table, id: u32, memory: *mut arena.Arena) -> Result(String, Error) {
-    let bytes := answer(windows.name(id, memory), f"{id}", .information)!;
-    return pushed(text.from_utf8_lossy(memory, bytes), f"{id}", .information);
+    let bytes := answer_id(windows.name(id, memory), id, .information)!;
+    let name := text.from_utf8_lossy(memory, bytes);
+    if name is .value(_) {
+        return pushed(name, "", .information);
+    }
+    return pushed(name, f"{id}", .information);
 };
 
 const windows_usage := fn(_: *mut Table, id: u32) -> Result(Usage, code.Refused) {

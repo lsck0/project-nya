@@ -6,6 +6,7 @@ const build := scope "std/build";
 const convert := scope "std/convert";
 const file := scope "std/os/linux/file";
 const math := scope "std/math";
+const meta := scope "std/meta";
 const platform := scope "std/platform";
 const process := scope "std/os/linux/process";
 const processor := scope "std/os/processor";
@@ -109,8 +110,9 @@ const distribution_name := fn(into: Slice(*mut u8)) -> u64 {
         count += property_read("ro.product.model\0", into[count..]);
         return count + processor.text_write(")".bytes(), into[count..]);
     }
-    let mut bytes: u8[FILE_BYTES_MAX] = .{};
-    let read := bytes[..file_read("/etc/os-release", bytes[..])];
+    let mut room := meta.unwritten(meta.storage(u8, FILE_BYTES_MAX));
+    let bytes: Slice(*mut u8) = .{ meta.storage_start(&mut room), count = FILE_BYTES_MAX };
+    let read := bytes[..file_read("/etc/os-release", bytes)];
     if let .some(position) := process.field_find(read, "PRETTY_NAME=") {
         // The format asks for quotes and not every file has them.
         let start := if position < read.count and read[position] == QUOTE { position + 1 } else { position };

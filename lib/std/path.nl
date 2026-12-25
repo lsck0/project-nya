@@ -165,6 +165,8 @@ pub const normalize := fn(memory: *mut arena.Arena, path: String) -> Result(Stri
 
     let is_rooted := is_absolute(path);
     let mut parts := list.DynamicArray(String).create(scratch);
+    // A part holds at least one byte and a separator stands before each but the first.
+    _ = parts.reserve((path.count + 1) / 2 + 1)!;
     let bytes := path.bytes();
     let drive_count: u64 = if has_drive(path) { 2 } else { 0 };
     let mut start := drive_count;
@@ -192,6 +194,8 @@ pub const normalize := fn(memory: *mut arena.Arena, path: String) -> Result(Stri
 
     let head := if is_share(path) { "//" } else if is_rooted { SEPARATOR } else { "" };
     let mut result := text.Buffer.create(memory);
+    // Never longer than the path, but for the `.` that an empty result becomes.
+    result.reserve(path.count + 1)!;
     result.write(path[..drive_count])!;
     result.write(head)!;
     for index in 0 .. parts.items.count {

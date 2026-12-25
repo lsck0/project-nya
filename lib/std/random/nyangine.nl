@@ -156,6 +156,16 @@ pub const Nyangine.byte := fn(generator: *mut Nyangine) -> u8 {
 
 /// The next eight bytes, the first the lowest, wherever the cursor stands.
 pub const Nyangine.next := fn(generator: *mut Nyangine) -> u64 {
+    // Where a word begins, as it does for every caller that draws words only, it is the word of `words` as it stands.
+    if generator.cursor % WORD_BYTES == 0 {
+        if generator.cursor == WORDS * WORD_BYTES {
+            generator.refill();
+            generator.cursor = 0;
+        }
+        let word := generator.words[generator.cursor / WORD_BYTES];
+        generator.cursor += WORD_BYTES;
+        return word;
+    }
     let mut word: u64 = 0;
     for index in 0 .. WORD_BYTES {
         word |= u64.(generator.byte()) << (index * 8);

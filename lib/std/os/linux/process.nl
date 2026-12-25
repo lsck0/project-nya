@@ -7,6 +7,7 @@ const code := scope "std/os/linux/code";
 const convert := scope "std/convert";
 const file := scope "std/os/linux/file";
 const math := scope "std/math";
+const meta := scope "std/meta";
 const slice := scope "std/slice";
 const storage := scope "std/memory";
 const text := scope "std/text";
@@ -43,8 +44,15 @@ const WAIT_EXITED: s32 = 4;
 const WAIT_KEEP: s32 = 0x1000000;
 const WAIT_ONE_PROCESS: s32 = 1;
 
-/// How long a timed wait sleeps between two looks, since the wait calls take no timeout.
+/// How long a timed wait that has no `pidfd_open` sleeps between its first two looks, since the wait calls take no
+/// timeout. The step doubles up to `WAIT_STEP_NANOSECONDS_MAX`, so a long wait wakes up a few times a second and not a
+/// thousand.
 const WAIT_STEP_NANOSECONDS: u64 = 1000000;
+const WAIT_STEP_NANOSECONDS_MAX: u64 = 50000000;
+const NANOSECONDS_PER_MILLISECOND: u64 = 1000000;
+
+/// `pidfd_open`, which every architecture numbers alike.
+const CALL_PIDFD_OPEN: s64 = 434;
 
 /// What a shell and nyangine add to a signal's number for the exit code of a process it ended.
 const EXIT_CODE_SIGNAL: u32 = 128;
@@ -127,6 +135,10 @@ const unsetenv: fn(name: *u8) -> s32;
 
 @c_import(.{ library = "c" })
 const poll: fn(entries: *mut PollEntry, count: u64, timeout_milliseconds: s32) -> s32;
+
+// C reads every argument of `syscall` as a whole `long`, so none is given as less.
+@c_import(.{ library = "c", symbol = "syscall" })
+const pidfd_open_call: fn(number: s64, process: s64, flags: s64) -> s64;
 
 @c_import(.{ library = "c" })
 const posix_spawn: fn(
@@ -277,12 +289,14 @@ pub const PipeEnd := struct {
 pub const ends_wait := fn(ends: Slice(*PipeEnd), timeout_milliseconds: s32) -> Result(void, code.Refused)
 requires ends.count <= ENDS_MAX
 {
-    let mut entries: PollEntry[ENDS_MAX] = .{};
+    // Only the first `ends.count` entries are written, and the rest of the room never is.
+    let mut room := meta.unwritten(meta.storage(PollEntry, ENDS_MAX));
+    let entries := meta.storage_start(&mut room);
     for index in 0 .. ends.count {
         let wanted := if ends[index].is_writer { POLL_WRITABLE } else { POLL_READABLE };
-        entries[index] = .{ descriptor = ends[index].descriptor, wanted };
+        *meta.element(entries, index) = .{ descriptor = ends[index].descriptor, wanted };
     }
-    if poll(&mut entries[0], ends.count, timeout_milliseconds) < 0 {
+    if poll(entries, ends.count, timeout_milliseconds) < 0 {
         let number := code.last();
         if number != code.INTERRUPTED {
             return .error(.refused(number));
@@ -348,25 +362,87 @@ const answered := fn(number: s32) -> Result(void, code.Refused) {
     }
 };
 
-/// Whether child `child` has ended, waiting up to `timeout_nanoseconds`. It is still there to be reaped.
+/// A descriptor that is readable once child `child` has ended, whose end `poll` then waits for without a look at it every
+/// millisecond. Closed with `file.close`. A kernel before 5.3 and a sandbox that refuses the call fail it.
+pub const pidfd_open := fn(child: u32) -> Result(s32, code.Refused) {
+    let opened := pidfd_open_call(CALL_PIDFD_OPEN, convert.exact(s64, child), 0);
+    if opened < 0 {
+        return .error(.refused(code.last()));
+    }
+    return convert.exact(s32, opened);
+};
+
+/// Whether child `child` has ended, waiting up to `timeout_nanoseconds`. It is still there to be reaped. The wait is a
+/// `poll` of a descriptor of the child, which wakes the thread once, when the child ends; a kernel that has none gets
+/// a look every `WAIT_STEP_NANOSECONDS`, growing.
 pub const has_ended := fn(child: u32, timeout_nanoseconds: u64) -> Result(b8, code.Refused) {
     let started := time.monotonic();
+    if child_looked(child)! {
+        return true;
+    }
+    if timeout_nanoseconds == 0 {
+        return false;
+    }
+    let .value(descriptor) := pidfd_open(child) else {
+        // A kernel before 5.3, or a sandbox that refuses the call.
+        return has_ended_polled(child, timeout_nanoseconds, started);
+    };
+    defer file.close(descriptor);
+    return has_ended_awaited(child, descriptor, timeout_nanoseconds, started);
+};
+
+/// One look, without waiting: whether the child has ended. A signal that cut the look short counts as no.
+const child_looked := fn(child: u32) -> Result(b8, code.Refused) {
+    let mut information: SignalInformation = .{};
+    if waitid(WAIT_ONE_PROCESS, child, &mut information, WAIT_EXITED | WAIT_KEEP | WAIT_NOW) != 0 {
+        let number := code.last();
+        if number != code.INTERRUPTED {
+            return .error(.refused(number));
+        }
+    }
+    return information.number != 0;
+};
+
+const has_ended_awaited := fn(
+    child: u32,
+    descriptor: s32,
+    timeout_nanoseconds: u64,
+    started: s64,
+) -> Result(b8, code.Refused) {
     loop limit none {
-        let mut information: SignalInformation = .{};
-        if waitid(WAIT_ONE_PROCESS, child, &mut information, WAIT_EXITED | WAIT_KEEP | WAIT_NOW) != 0 {
+        let waited := convert.exact(u64, time.monotonic() - started);
+        if waited >= timeout_nanoseconds {
+            return child_looked(child);
+        }
+        // Rounded up, so that the wait is never over before the time is.
+        let remaining := timeout_nanoseconds - waited;
+        let milliseconds := (remaining + NANOSECONDS_PER_MILLISECOND - 1) / NANOSECONDS_PER_MILLISECOND;
+        let mut entry: PollEntry = .{ descriptor, wanted = POLL_READABLE };
+        if poll(&mut entry, 1, convert.saturate(s32, milliseconds)) < 0 {
             let number := code.last();
             if number != code.INTERRUPTED {
                 return .error(.refused(number));
             }
+            continue;
         }
-        if information.number != 0 {
+        if child_looked(child)! {
             return true;
         }
+    }
+};
+
+const has_ended_polled := fn(child: u32, timeout_nanoseconds: u64, started: s64) -> Result(b8, code.Refused) {
+    let mut step := WAIT_STEP_NANOSECONDS;
+    loop limit none {
         let waited := convert.exact(u64, time.monotonic() - started);
         if waited >= timeout_nanoseconds {
             return false;
         }
-        time.sleep(math.min(WAIT_STEP_NANOSECONDS, timeout_nanoseconds - waited));
+        time.sleep(math.min(step, timeout_nanoseconds - waited));
+        if child_looked(child)! {
+            return true;
+        }
+        step = math.min(step * 2, WAIT_STEP_NANOSECONDS_MAX);
     }
 };
 
@@ -434,12 +510,21 @@ pub const Usage := struct {
     thread_count: u32;
 };
 
+/// Room for one file of `/proc` that is not filled before it is read into.
+const ProcRoom := meta.storage(u8, PROC_BYTES_MAX);
+
+const proc_room_whole := fn(room: *mut ProcRoom) -> Slice(*mut u8) {
+    return .{ meta.storage_start(room), count = PROC_BYTES_MAX };
+};
+
 /// What process `process` has used until now. A process that ended and waits to be reaped counts as gone.
 pub const usage := fn(process: u32) -> Result(Usage, code.Refused) {
-    let mut stat: u8[PROC_BYTES_MAX] = .{};
-    let mut status: u8[PROC_BYTES_MAX] = .{};
-    let stat_count := proc_read(process, "stat", stat[..])!;
-    let status_count := proc_read(process, "status", status[..])!;
+    let mut stat_room := meta.unwritten(ProcRoom);
+    let mut status_room := meta.unwritten(ProcRoom);
+    let stat := proc_room_whole(&mut stat_room);
+    let status := proc_room_whole(&mut status_room);
+    let stat_count := proc_read(process, "stat", stat)!;
+    let status_count := proc_read(process, "status", status)!;
     return usage_parse(stat[..stat_count], status[..status_count]);
 };
 
@@ -527,21 +612,29 @@ pub const descriptor_read := fn(opened: s32, into: Slice(*mut u8)) -> Result(u64
     return filled;
 };
 
-/// The whole of `/proc/self/smaps`, each mapping of this process with its numbers, in `memory`.
+/// The whole of `/proc/self/smaps`, each mapping of this process with its numbers, in `memory`. The text grows in the
+/// scratch arena of `memory`, so `memory` takes the bytes read and nothing else.
 pub const maps_read := fn(memory: *mut arena.Arena) -> Result(Slice(*u8), code.Refused) {
     let opened := file.open("/proc/self/smaps", file.READ, 0)!;
     defer file.close(opened);
+    let scratch := arena.scratch(memory);
+    let mark := scratch.scope_begin();
+    defer scratch.scope_end(mark);
     let mut capacity := MAPS_BYTES_FIRST;
-    let mut bytes := maps_room(memory, capacity)!;
+    let mut bytes := maps_room(scratch, capacity)!;
     let mut count: u64 = 0;
     loop limit none {
         count += descriptor_read(opened, bytes[count..])!;
         if count < capacity {
-            return bytes[..count];
+            let .value(kept) := memory.copy(bytes[..count]) else {
+                return .error(.refused(code.NO_MEMORY));
+            };
+            return kept;
         }
         capacity *= 2;
-        let larger := maps_room(memory, capacity)!;
-        storage.copy(larger[..count], bytes);
+        let .value(larger) := scratch.grow(bytes, count, capacity) else {
+            return .error(.refused(code.NO_MEMORY));
+        };
         bytes = larger;
     }
 };

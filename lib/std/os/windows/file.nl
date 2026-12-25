@@ -23,6 +23,9 @@ const PATH_UNITS_MAX: u64 = 32767;
 /// The longest one it takes without the form for long ones, the zero at its end not counted.
 const PLAIN_UNITS_MAX: u64 = 259;
 
+/// The units of room the first call of `full_path` gets: what `MAX_PATH` holds, which nearly every path fits.
+const FULL_PATH_UNITS_FIRST: u32 = 260;
+
 /// A name another program holds for a moment, as a scanner of new files does, is tried again after 1 ms, 2 ms and so on
 /// up to 64 ms, 127 ms in all.
 const RENAME_ATTEMPTS_MAX: u32 = 8;
@@ -288,12 +291,10 @@ const Name.make := fn(path: String, memory: *mut arena.Arena, plain_units_max: u
         return .error(.refused(code.INVALID_NAME));
     }
 
-    // The working directory may be moved between the two calls, so the room is asked for until it is enough.
-    let mut room := full_path(given.start, 0, .none, .none);
+    // The working directory may be moved between the calls, so the room is asked for again if it was not enough. A path of
+    // an ordinary length, which is nearly every one, takes a single call.
+    let mut room: u32 = FULL_PATH_UNITS_FIRST;
     loop limit none {
-        if room == 0 {
-            return .error(.refused(code.last()));
-        }
         let units := code.pushed(memory.push_uninitialized(u16, VERBATIM_SHARE.count + room))!;
         let whole := units[VERBATIM_SHARE.count..];
         let count := full_path(given.start, room, .some(whole.start), .none);
@@ -680,25 +681,28 @@ pub const Status := struct {
     index: u64 = 0;
 };
 
-pub const status := fn(path: String, follows_links: b8) -> Result(Status, code.Refused) {
+/// `reads_access` is set when the caller wants `rights`: who may use the file takes an access list to read, and a file of
+/// another user may tell of itself and not of that. Without it, `rights` is empty.
+pub const status := fn(path: String, follows_links: b8, reads_access: b8 = true) -> Result(Status, code.Refused) {
     let mut name := Name.from(path, context.temporary)!;
     defer name.release();
     let flags := if follows_links { 0 } else { FLAG_LINK_ITSELF };
+    let wanted := if reads_access { READ_ATTRIBUTES | READ_CONTROL } else { READ_ATTRIBUTES };
     // A file of another user may tell of itself and not of who may use it.
-    let file := switch named_open(&name, READ_ATTRIBUTES | READ_CONTROL, SHARE_ALL, flags) {
+    let file := switch named_open(&name, wanted, SHARE_ALL, flags) {
         case .value(handle) { handle }
         case .error(.refused(number)) {
-            if number != code.ACCESS_DENIED {
+            if number != code.ACCESS_DENIED or not reads_access {
                 return .error(.refused(number));
             }
             named_open(&name, READ_ATTRIBUTES, SHARE_ALL, flags)!
         }
     };
     defer close(file);
-    return file_status(file);
+    return file_status(file, reads_access);
 };
 
-pub const file_status := fn(file: u64) -> Result(Status, code.Refused) {
+pub const file_status := fn(file: u64, reads_access: b8 = true) -> Result(Status, code.Refused) {
     if file_kind(file) != KIND_DISK {
         return .value(.{});
     }
@@ -714,7 +718,7 @@ pub const file_status := fn(file: u64) -> Result(Status, code.Refused) {
             modified = moment_of(&found.modified),
             // On a directory it means nothing to the system.
             is_read_only = kind == .file and (found.attributes & ATTRIBUTE_READ_ONLY) != 0,
-            rights = security.rights(file),
+            rights = if reads_access { security.rights(file) } else { .{} },
             volume = found.volume,
             index = (u64.(found.index_high) << 32) | found.index_low,
         },

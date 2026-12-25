@@ -111,6 +111,9 @@ pub const read := fn(
     site: meta.Location = meta.caller(),
 ) -> Result(environment.Secret, Error) {
     check(key)!;
+    // A key that is not there, or whose secret does not hold, leaves nothing of the room in the caller's arena.
+    let mark := memory.scope_begin();
+    defer(.error) memory.scope_end(mark);
     let bytes := memory.push_slice(u8, SECRET_BYTES_MAX, site)!;
     let mut found: Result(?u64, platform.Failure) = .value(.none);
     @trace("keyring.read") {

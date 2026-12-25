@@ -5,6 +5,10 @@
 //! is a span of its name, `file.read`, counts into the metrics `file.calls`, `file.errors`, `file.interrupted`,
 //! `file.bytes_read`, `file.bytes_written` and `file.wait_nanoseconds`, and logs its failure with path and cause.
 //!
+//! An open file adds up its calls and bytes itself and gives them to `context.live` and the metrics every
+//! `FILE_PUBLISH_CALLS` calls, at a failure and at `close`: what `context.live` shows of an open file lags by fewer
+//! than that many calls and is exact once it is closed. `file.wait_nanoseconds` records every wait.
+//!
 //! ```nya
 //! let source := file.read_all("notes.txt", memory)!;
 //! file.write("copy.txt", source)!;
@@ -47,13 +51,21 @@ const REPLACEMENT_SUFFIX_BYTES: u64 = 1 + NAME_DIGITS + REPLACEMENT_ENDING.count
 /// the end of any file and apart from what `lock` takes, since the target has it for a moment after the rename.
 const REPLACEMENT_LOCK: ByteRange = .{ start = 0x7FFFFFFFFFFFFFFD, count = 1 };
 
-/// How many directories and targets are remembered as free of leftovers. Two that share a place are looked at in turn.
-const SETTLED_MAX: u64 = 64;
+/// How many directories and targets are remembered as free of leftovers, in pairs of places: a key has the two places
+/// `place` and `place ^ 1`, so two keys that share one do not push each other out. Even, so that a pair is whole.
+const SETTLED_MAX: u64 = 256;
 
 /// The first buffer for a file that does not say how long it is, as a pipe or one of `/proc`.
 const UNKNOWN_BYTES_FIRST: u64 = 4096;
 
-const COPY_BYTES: u64 = 16384;
+/// The buffer of a copy that the system does not make itself, taken from `context.temporary` and not filled first.
+const COPY_BYTES: u64 = 262144;
+
+/// What one `copy_range` asks for. A file system may take less, and the call ends at the end of the source.
+const COPY_RANGE_BYTES: u64 = 1073741824;
+
+/// How many calls of an open file are added up before they go to `context.live` and the metrics.
+const FILE_PUBLISH_CALLS: u64 = 64;
 
 /// How many directories without permissions are told of once each; one past them is told of each time.
 const UNGUARDED_MAX: u64 = 32;
@@ -256,7 +268,52 @@ const Call.end := fn(call: Call, result: Result($T, Error)) -> Result(T, Error) 
     context.live.state_set(call.object, FILE_IDLE);
     context.live.add(call.object, FILE_CALLS);
     context.live.add(call.object, FILE_WAITED, convert.saturate(u64, waited.nanoseconds()));
-    switch &result {
+    call.result_tell(&result, waited);
+    return result;
+};
+
+/// Records a call of `file`, one of the many of a loop that reads or writes, and hands its result on. What it adds to
+/// the file's numbers waits in the file until `File.publish`, which runs every `FILE_PUBLISH_CALLS` calls, at a failure
+/// and at `close`: the live numbers of an open file lag by fewer calls than that and are exact once it is closed. The
+/// wait of every call is recorded.
+const File.call_end := fn(file: *mut File, call: Call, result: Result($T, Error)) -> Result(T, Error) {
+    let waited := context.clock.elapsed() - call.started;
+    context.live.state_set(call.object, FILE_IDLE);
+    file.unpublished.calls += 1;
+    file.unpublished.waited_nanoseconds += convert.saturate(u64, waited.nanoseconds());
+    log.histogram("file.wait_nanoseconds", waited.nanoseconds());
+    // Before a failure is logged, which shows the file with its numbers.
+    if result is .error(_) or file.unpublished.calls >= FILE_PUBLISH_CALLS {
+        file.publish();
+    }
+    call.result_tell(&result, waited);
+    return result;
+};
+
+/// Gives `context.live` and the metrics what the file's calls added up to since the last time. `close` does it too, so
+/// nothing is lost.
+const File.publish := fn(file: *mut File) {
+    let pending := file.unpublished;
+    file.unpublished = .{};
+    if pending.calls == 0 {
+        return;
+    }
+    log.count("file.calls", pending.calls);
+    context.live.add(file.object, FILE_CALLS, pending.calls);
+    context.live.add(file.object, FILE_WAITED, pending.waited_nanoseconds);
+    if pending.bytes_read > 0 {
+        log.count("file.bytes_read", pending.bytes_read);
+        context.live.add(file.object, FILE_READ, pending.bytes_read);
+    }
+    if pending.bytes_written > 0 {
+        log.count("file.bytes_written", pending.bytes_written);
+        context.live.add(file.object, FILE_WRITTEN, pending.bytes_written);
+    }
+};
+
+/// What came of a call: nothing to tell, an ordinary question, an interruption, or a failure to log.
+const Call.result_tell := fn(call: Call, result: *Result($T, Error), waited: time.Duration) {
+    switch result {
         case .value(_) {}
         case .error(.not_found(missing)) {
             // Whether a path is there is an ordinary question.
@@ -267,7 +324,6 @@ const Call.end := fn(call: Call, result: Result($T, Error)) -> Result(T, Error) 
             call.refused(refusal, waited);
         }
     }
-    return result;
 };
 
 const Call.refused := fn(call: Call, refusal: *Failure, waited: time.Duration) {
@@ -295,13 +351,12 @@ const Call.refused := fn(call: Call, refusal: *Failure, waited: time.Duration) {
     );
 };
 
-/// Bytes that went through `file`, for its numbers and the metrics.
-const File.moved := fn(file: *File, number: u64, count: u64) {
-    context.live.add(file.object, number, count);
+/// Bytes that went through `file`, for its numbers and the metrics once they are published.
+const File.moved := fn(file: *mut File, number: u64, count: u64) {
     if number == FILE_READ {
-        log.count("file.bytes_read", count);
+        file.unpublished.bytes_read += count;
     } else {
-        log.count("file.bytes_written", count);
+        file.unpublished.bytes_written += count;
     }
 };
 
@@ -391,9 +446,16 @@ pub const Table := struct {
     /// told of once. Those of the innermost table count.
     unguarded: atomic.Atomic(u64)[UNGUARDED_MAX] = .{};
     /// The hashes of the directories in which this program found no replacement that a crash had left or may yet leave,
-    /// and of the targets it found none of, each at the place its hash gives, so that not every write lists its
-    /// directory. Those of the innermost table count.
+    /// and of the targets it found none of, each at one of the two places its hash gives, so that not every write lists
+    /// its directory. Those of the innermost table count.
     settled: atomic.Atomic(u64)[SETTLED_MAX] = .{};
+    /// As `list`, with what the system knows of each name's kind without asking for it, as the directory record of Linux
+    /// holds one. `.none` where the system does not, and a walk then asks `information` of each name.
+    list_kinds: ?fn(table: *mut Table, path: String, memory: *mut arena.Arena) -> Result(Slice(*Listed), Error) = .none;
+    /// Copies up to `count` bytes from where `source` stands to where `target` stands without them passing through the
+    /// program, and moves both. It gives how many, 0 at the end of `source`, and `.none` where the system cannot copy so,
+    /// as between two file systems; the copy then goes through a buffer. `.none` for a table that has no such call.
+    copy_range: ?fn(table: *mut Table, target: *mut File, source: *mut File, count: u64) -> Result(?u64, Error) = .none;
     /// The table this one wraps.
     inner: ?*mut Table = .none;
     /// What a table that stands in for the system's keeps, as a simulated one of `std/sim`.
@@ -443,6 +505,8 @@ pub const system := fn() -> Table {
                 directory_create = linux_directory_create,
                 directory_flush = linux_directory_flush,
                 list = linux_list,
+                list_kinds = .some(linux_list_kinds),
+                copy_range = .some(linux_copy_range),
             }
         }
         case .windows {
@@ -500,6 +564,21 @@ pub const File := struct {
     /// moves, which is Windows. Linux keeps both itself.
     position: u64 = 0;
     appends: b8 = false;
+    /// Whether `position` is behind the end of the file that the last write at the end made, and has to be read again
+    /// before it is used. Windows only.
+    is_position_stale: b8 = false;
+    /// Whether the handle was found to be a file with a position, which a pipe is not. Windows only.
+    is_seekable: b8 = false;
+    /// What its calls added since `File.publish`.
+    unpublished: Unpublished = .{};
+};
+
+/// What the calls of one open file added to its numbers and the metrics, and `File.publish` has not given yet.
+const Unpublished := struct {
+    calls: u64 = 0;
+    waited_nanoseconds: u64 = 0;
+    bytes_read: u64 = 0;
+    bytes_written: u64 = 0;
 };
 
 /// `site` stands in `context.live` as the place the file was opened at; a function that opens one for its caller passes
@@ -534,6 +613,7 @@ pub const File.create := fn(path: String, site: meta.Location = meta.caller()) -
 pub const File.close := fn(file: *mut File, site: meta.Location = meta.caller()) {
     // A second close, through a copy as well, would end whatever file got the number since. `file` keeps its place in
     // `context.live`, so the second one is told with both places.
+    file.publish();
     if not context.live.close(file.object, site) {
         return;
     }
@@ -545,7 +625,8 @@ pub const File.close := fn(file: *mut File, site: meta.Location = meta.caller())
 pub const File.read := fn(file: *mut File, into: Slice(*mut u8)) -> Result(u64, Error) {
     loop limit none {
         let call := call_begin(.read, file.path, file.object);
-        let count := call.end(@trace("file.read") { context.files.read(file, into) });
+        let result := @trace("file.read") { context.files.read(file, into) };
+        let count := file.call_end(call, result);
         if not is_interrupted(&count) {
             if let .value(taken) := count {
                 file.moved(FILE_READ, taken);
@@ -560,7 +641,8 @@ pub const File.read := fn(file: *mut File, into: Slice(*mut u8)) -> Result(u64, 
 pub const File.read_at := fn(file: *mut File, into: Slice(*mut u8), offset: u64) -> Result(u64, Error) {
     loop limit none {
         let call := call_begin(.read, file.path, file.object);
-        let count := call.end(@trace("file.read_at") { context.files.read_at(file, into, offset) });
+        let result := @trace("file.read_at") { context.files.read_at(file, into, offset) };
+        let count := file.call_end(call, result);
         if not is_interrupted(&count) {
             if let .value(taken) := count {
                 file.moved(FILE_READ, taken);
@@ -645,13 +727,12 @@ const File.write_whole := fn(file: *mut File, bytes: Slice(*u8), offset: ?u64) -
     while written < bytes.count limit none {
         let call := call_begin(.write, file.path, file.object);
         let rest := bytes[written..];
-        let count := call.end(
-            if let .some(start) := offset {
-                @trace("file.write_at") { context.files.write_at(file, rest, math.add_saturate(start, written)) }
-            } else {
-                @trace("file.write") { context.files.write(file, rest) }
-            },
-        );
+        let result := if let .some(start) := offset {
+            @trace("file.write_at") { context.files.write_at(file, rest, math.add_saturate(start, written)) }
+        } else {
+            @trace("file.write") { context.files.write(file, rest) }
+        };
+        let count := file.call_end(call, result);
         if is_interrupted(&count) {
             continue;
         }
@@ -695,7 +776,8 @@ pub const File.position := fn(file: *mut File) -> Result(u64, Error) {
 /// Moves by `offset` from `origin` and gives the new position.
 pub const File.seek := fn(file: *mut File, offset: s64, origin: Origin = .start) -> Result(u64, Error) {
     let call := call_begin(.seek, file.path, file.object);
-    return call.end(@trace("file.seek") { context.files.seek(file, offset, origin) });
+    let result := @trace("file.seek") { context.files.seek(file, offset, origin) };
+    return file.call_end(call, result);
 };
 
 /// Cuts the file to `size_bytes`, or fills it up with zeros. Where it stands does not move.
@@ -808,6 +890,11 @@ pub const WriteOptions := struct {
     takes_over: b8 = false;
     /// Of the file that is taken over.
     permissions: ?u16 = .none;
+    /// The contents are on the disk before the name is, and the name before the call returns, so a power cut finds the
+    /// old file or the new one. Without it the write is still one step to every reader and to a crash of the program,
+    /// but a power cut may leave the new name with less than the new contents, or the old name: for what a program
+    /// can make again, as a cache, a build's output or a save it keeps beside the last.
+    is_durable: b8 = true;
 } requires (permissions is .none or (takes_over and is_private == false));
 
 /// Replaces the whole of `path` in one step: a reader, a crash and a power cut find the old file or the new one, never a
@@ -840,27 +927,44 @@ pub const write := fn(
     return write(path, value.bytes(), options, site);
 };
 
+/// `write` of the parts one after the other, in one step all the same: the old file or the new one, never a part. The
+/// parts need not stand in one run of memory first.
+pub const write_parts := fn(
+    path: String,
+    parts: Slice(*Slice(*u8)),
+    options: WriteOptions = .{},
+    site: meta.Location = meta.caller(),
+) -> Result(void, Error) {
+    let mark := context.temporary.scope_begin();
+    defer context.temporary.scope_end(mark);
+    return named(replace_parts_with(path, parts, options, site), path);
+};
+
 const replace_with := fn(
     path: String,
     bytes: Slice(*u8),
     options: WriteOptions,
     site: meta.Location,
 ) -> Result(void, Error) {
-    let successor: Successor = if options.is_private or (options.takes_over and options.permissions is .none) {
-        .private
-    } else if options.takes_over {
-        .taken
-    } else {
-        .kept
-    };
-    let permissions := if successor == .kept { PERMISSIONS_FILE } else { PERMISSIONS_FILE_PRIVATE };
-    let mut replacement := Replacement.open(path, permissions, successor, site)!;
+    let mut replacement := Replacement.start(path, options, site)!;
     defer replacement.file.close();
     defer(.error) replacement.abandon();
-    if options.permissions is .some(_) {
-        replacement.permissions = options.permissions;
-    }
     replacement.file.write(bytes)!;
+    replacement.finish()!;
+};
+
+const replace_parts_with := fn(
+    path: String,
+    parts: Slice(*Slice(*u8)),
+    options: WriteOptions,
+    site: meta.Location,
+) -> Result(void, Error) {
+    let mut replacement := Replacement.start(path, options, site)!;
+    defer replacement.file.close();
+    defer(.error) replacement.abandon();
+    for part in parts {
+        replacement.file.write(*part)!;
+    }
     replacement.finish()!;
 };
 
@@ -880,36 +984,108 @@ pub const append := fn(path: String, value: String, site: meta.Location = meta.c
 pub const CopyOptions := struct {
     /// The new file is this user's, whoever had the old one, as with `WriteOptions.takes_over`.
     takes_over: b8 = false;
+    /// As `WriteOptions.is_durable`. `copy_tree` puts the contents of each file on the disk and the names of each
+    /// directory once all is copied, and with this unset puts nothing on the disk itself.
+    is_durable: b8 = true;
 };
 
 /// Replaces `destination` with the contents and the permissions of `source`, in one step as `write` does and with the
-/// owner and the group of the file that was there. Setuid, setgid and the sticky bit are never copied.
+/// owner and the group of the file that was there. Setuid, setgid and the sticky bit are never copied. Where the system
+/// can copy the bytes itself, they do not pass through the program.
 pub const copy := fn(
     source: String,
     destination: String,
     options: CopyOptions = .{},
     site: meta.Location = meta.caller(),
 ) -> Result(void, Error) {
+    return file_copy(source, destination, options.takes_over, if options.is_durable { .full } else { .none }, site);
+};
+
+const file_copy := fn(
+    source: String,
+    destination: String,
+    takes_over: b8,
+    durability: Durability,
+    site: meta.Location,
+) -> Result(void, Error) {
     let mut from := File.open(source, .{}, site)!;
     defer from.close();
     let mark := context.temporary.scope_begin();
     defer context.temporary.scope_end(mark);
 
-    let permissions := from.information()!.permissions;
-    let successor: Successor = if options.takes_over { .taken } else { .kept };
+    let status := from.information()!;
+    let successor: Successor = if takes_over { .taken } else { .kept };
     let opened := Replacement.open(destination, PERMISSIONS_FILE_PRIVATE, successor, site);
     let mut replacement := named(opened, destination)!;
     defer replacement.file.close();
     defer(.error) replacement.abandon();
-    replacement.permissions = permissions;
-    let mut chunk: u8[COPY_BYTES] = .{};
-    loop limit none {
-        let count := from.read(chunk[..])!;
-        if count == 0 {
-            return named(replacement.finish(), destination);
+    replacement.permissions = status.permissions;
+    replacement.durability = durability;
+    // What a file that says nothing of its length may still hold, as one of `/proc`, goes through the buffer.
+    let size_bytes := if status.kind == .file { status.size_bytes } else { 0 };
+    from.copy_to(&mut replacement.file, size_bytes, destination)!;
+    return named(replacement.finish(), destination);
+};
+
+/// The rest of `from` into `target`, by the system where it can and else through a buffer. A failure of reading is the
+/// source's, and one of writing is `destination`'s.
+const File.copy_to := fn(
+    from: *mut File,
+    target: *mut File,
+    size_bytes: u64,
+    destination: String,
+) -> Result(void, Error) {
+    let range := if size_bytes > 0 { context.files.copy_range } else { .none };
+    if let .some(copy_range) := range {
+        loop limit none {
+            let copied := named(target.range_copy(from, copy_range), destination)!;
+            let .some(count) := copied else {
+                break;
+            };
+            if count == 0 {
+                return;
+            }
         }
-        named(replacement.file.write(chunk[..count]), destination)!;
     }
+    let chunk := pushed(context.temporary.push_uninitialized(u8, COPY_BYTES), from.path, .read)!;
+    loop limit none {
+        let count := from.read(chunk)!;
+        if count == 0 {
+            return;
+        }
+        named(target.write(chunk[..count]), destination)!;
+    }
+};
+
+/// One `copy_range` of the system, and `.none` where it cannot copy so.
+const File.range_copy := fn(
+    target: *mut File,
+    source: *mut File,
+    copy_range: fn(table: *mut Table, target: *mut File, source: *mut File, count: u64) -> Result(?u64, Error),
+) -> Result(?u64, Error) {
+    loop limit none {
+        let call := call_begin(.write, target.path, target.object);
+        let result := @trace("file.copy_range") { copy_range(context.files, target, source, COPY_RANGE_BYTES) };
+        let copied := target.call_end(call, result);
+        if is_interrupted(&copied) {
+            continue;
+        }
+        if let .value(.some(count)) := copied {
+            target.moved(FILE_WRITTEN, count);
+            source.moved(FILE_READ, count);
+        }
+        return copied;
+    }
+};
+
+/// What `Replacement.finish` puts on the disk before it returns.
+const Durability := enum u8 {
+    /// The contents and then the name.
+    full;
+    /// The contents; whoever asks flushes the directory once for all that it put there.
+    contents;
+    /// Nothing.
+    none;
 };
 
 /// What a new file has of the one it replaces.
@@ -923,7 +1099,7 @@ const Successor := enum u8 {
 };
 
 /// A file written beside the one it takes the place of. Its texts are in `context.temporary`.
-const Replacement := struct {
+pub const Replacement := struct {
     file: File;
     target: String;
     /// Set once the contents are there, since what the process masks would thin those given at the opening. `.none` leaves
@@ -931,6 +1107,57 @@ const Replacement := struct {
     permissions: ?u16;
     /// Written in place, as a device or a pipe is, which a rename would put a plain file over.
     is_direct: b8;
+    /// What `finish` puts on the disk, which the caller sets once the replacement is open.
+    durability: Durability = .full;
+};
+
+/// Opens the file beside `path` that `options` ask for, as `write` does before its first byte.
+const Replacement.start := fn(path: String, options: WriteOptions, site: meta.Location) -> Result(Replacement, Error) {
+    let successor: Successor = if options.is_private or (options.takes_over and options.permissions is .none) {
+        .private
+    } else if options.takes_over {
+        .taken
+    } else {
+        .kept
+    };
+    let permissions := if successor == .kept { PERMISSIONS_FILE } else { PERMISSIONS_FILE_PRIVATE };
+    let mut replacement := Replacement.open(path, permissions, successor, site)!;
+    replacement.durability = if options.is_durable { .full } else { .none };
+    if options.permissions is .some(_) {
+        replacement.permissions = options.permissions;
+    }
+    return .value(replacement);
+};
+
+/// `write` in pieces: the file that will take the place of `path`, which `Replacement.write` fills and
+/// `Replacement.commit` puts there, with the guarantees of `write`: the old file or the new one, never a part. One
+/// that is neither committed nor cancelled leaves the new file beside the old one, as a crash does. Its texts are in
+/// `context.temporary`, so no scope of it may end before `commit` or `cancel`.
+pub const Replacement.begin := fn(
+    path: String,
+    options: WriteOptions = .{},
+    site: meta.Location = meta.caller(),
+) -> Result(Replacement, Error) {
+    return named(Replacement.start(path, options, site), path);
+};
+
+/// All of `bytes` after what was written before.
+pub const Replacement.write := fn(replacement: *mut Replacement, bytes: Slice(*u8)) -> Result(void, Error) {
+    return named(replacement.file.write(bytes), replacement.target);
+};
+
+/// Puts the new file in the place of the old, and closes it. After a failure the new file is taken away, the old one is
+/// untouched, and the replacement is closed all the same.
+pub const Replacement.commit := fn(replacement: *mut Replacement) -> Result(void, Error) {
+    defer replacement.file.close();
+    defer(.error) replacement.abandon();
+    return named(replacement.finish(), replacement.target);
+};
+
+/// Takes the new file away and closes it; the old one is untouched.
+pub const Replacement.cancel := fn(replacement: *mut Replacement) {
+    replacement.abandon();
+    replacement.file.close();
 };
 
 /// `permissions_new` are those of a file that replaces none.
@@ -1058,7 +1285,7 @@ const leftovers_remove := fn(target: String, owner: ?Owner) {
     let directory_key := math.max(hash.wyhash(directory.bytes()), 1);
     let target_key := math.max(hash.wyhash(target.bytes()), 1);
     for key in .{ directory_key, target_key } {
-        if table.settled[key % SETTLED_MAX].load(.relaxed) == key {
+        if table.settled_has(key) {
             return;
         }
     }
@@ -1081,9 +1308,31 @@ const leftovers_remove := fn(target: String, owner: ?Owner) {
         }
     }
     if not is_written {
-        let key := if has_others { target_key } else { directory_key };
-        table.settled[key % SETTLED_MAX].store(key, .relaxed);
+        table.settled_add(if has_others { target_key } else { directory_key });
     }
+};
+
+/// Whether `key` stands at one of its two places.
+const Table.settled_has := fn(table: *Table, key: u64) -> b8 {
+    let first := key % SETTLED_MAX;
+    return table.settled[first].load(.relaxed) == key or table.settled[first ^ 1].load(.relaxed) == key;
+};
+
+/// Puts `key` at a free one of its two places, and else at one of them that a bit of the key picks, so that two keys
+/// that share a pair keep both while a third comes.
+const Table.settled_add := fn(table: *mut Table, key: u64) {
+    let first := key % SETTLED_MAX;
+    let second := first ^ 1;
+    let place := if table.settled[first].load(.relaxed) == 0 {
+        first
+    } else if table.settled[second].load(.relaxed) == 0 {
+        second
+    } else if ((key / SETTLED_MAX) & 1) == 0 {
+        first
+    } else {
+        second
+    };
+    table.settled[place].store(key, .relaxed);
 };
 
 /// What stands behind the target's name in that of a replacement, `.none` for any other file.
@@ -1201,17 +1450,26 @@ const target_find := fn(path: String) -> Result(String, Error) {
 /// Puts the file in the target's place, the contents on the disk before the name is.
 const Replacement.finish := fn(replacement: *mut Replacement) -> Result(void, Error) {
     if replacement.is_direct {
-        return;
+        return .value(.{});
     }
     // By the open file, since its name may be another's by now, and before the flush, so that they are on the disk too.
     if let .some(permissions) := replacement.permissions {
         replacement.file.permissions_set(permissions)!;
     }
-    replacement.file.flush()!;
+    if replacement.durability != .none {
+        replacement.file.flush()!;
+    }
     rename(replacement.file.path, replacement.target)!;
-    let parent := paths.directory(replacement.target);
-    let call := call_begin(.flush, parent);
-    call.end(@trace("file.flush") { context.files.directory_flush(parent) })!;
+    if replacement.durability != .full {
+        return .value(.{});
+    }
+    directory_flush(paths.directory(replacement.target))!;
+};
+
+/// Puts the names in the directory on the disk, which makes a rename inside it survive a power cut.
+const directory_flush := fn(directory: String) -> Result(void, Error) {
+    let call := call_begin(.flush, directory);
+    return call.end(@trace("file.flush") { context.files.directory_flush(directory) });
 };
 
 const Replacement.abandon := fn(replacement: *mut Replacement) {
@@ -1255,7 +1513,8 @@ pub const Information := struct {
     /// and the administrators, the owner writes unless the file is marked for reading only, and only a directory has
     /// an execute bit.
     permissions: u16;
-    /// Whether it belongs to the user this process acts as.
+    /// Whether it belongs to the user this process acts as: the one `Environment.user_id` holds, which is the effective
+    /// user at the start of the program. A program that changes its user must set `user_id` again, or this is stale.
     is_owned: b8;
     /// `.none` on Windows, which has no numbers for them.
     owner: ?Owner;
@@ -1273,6 +1532,11 @@ pub const Information.is_writable_by_others := fn(status: *Information) -> b8 {
 pub const InformationOptions := struct {
     /// Tells of what a link points at and not of the link.
     follows_links: b8 = true;
+    /// Reads who may use the file: `permissions` and `is_owned`. Windows keeps them in an access list that takes a few
+    /// calls to read, so a caller that wants the kind, the size or the times asks without. Then `permissions` is what
+    /// the kind and the mark for reading only say, as if nobody else had access, and `is_owned` is `false`: neither is
+    /// to be trusted. Linux reads them with the rest and ignores this.
+    reads_access: b8 = true;
 };
 
 pub const information := fn(path: String, options: InformationOptions = .{}) -> Result(Information, Error) {
@@ -1396,18 +1660,15 @@ pub const Directory.create := fn(path: String, options: DirectoryOptions = .{}) 
     defer context.temporary.scope_end(mark);
     let whole := pushed(paths.normalize(context.temporary, path), path, .directory_create)!;
     let root_count := paths.root(whole).count;
-    for position in math.min(root_count + 1, whole.count) .. whole.count {
-        if whole.bytes()[position] == paths.SEPARATOR.bytes()[0] {
-            let created := directory_make(whole[..position], PERMISSIONS_DIRECTORY);
-            if not is_taken(&created) {
-                named(created, path)!;
-            }
-        }
-    }
 
     if whole.count > root_count {
         let permissions := if options.is_private { PERMISSIONS_DIRECTORY_PRIVATE } else { PERMISSIONS_DIRECTORY };
-        let created := directory_make(whole, permissions);
+        let mut created := directory_make(whole, permissions);
+        if is_not_found(&created) {
+            // A directory above is missing, which is the one case that needs a call for each of them.
+            parents_create(whole, root_count, path)!;
+            created = directory_make(whole, permissions);
+        }
         if not is_taken(&created) {
             named(created, path)!;
             if not options.is_private {
@@ -1532,6 +1793,26 @@ const directory_make := fn(path: String, permissions: u16) -> Result(void, Error
     return call.end(@trace("file.directory_create") { context.files.directory_create(path, permissions) });
 };
 
+/// Whether the path names nothing, or runs through something that is no directory.
+const is_not_found := fn(result: *Result($T, Error)) -> b8 {
+    return switch result {
+        case .error(.not_found(_)) { true }
+        case _ { false }
+    };
+};
+
+/// Makes each directory above `whole`, from its root down, that is not there; `path` is what an error names.
+const parents_create := fn(whole: String, root_count: u64, path: String) -> Result(void, Error) {
+    for position in math.min(root_count + 1, whole.count) .. whole.count {
+        if whole.bytes()[position] == paths.SEPARATOR.bytes()[0] {
+            let created := directory_make(whole[..position], PERMISSIONS_DIRECTORY);
+            if not is_taken(&created) {
+                named(created, path)!;
+            }
+        }
+    }
+};
+
 /// Makes a private directory of its own in the system's place for temporary files and gives its path. The caller
 /// removes it, with `remove_tree`.
 pub const Directory.create_temporary := fn(name: String, memory: *mut arena.Arena) -> Result(String, Error) {
@@ -1566,9 +1847,15 @@ pub const Entry := struct {
     depth: u32;
 };
 
+/// A name in a directory with the kind the system said it has, `.none` when it said nothing.
+pub const Listed := struct {
+    name: Slice(*u8);
+    kind: ?Kind;
+};
+
 const Level := struct {
     path: String;
-    names: Slice(*Slice(*u8));
+    names: Slice(*Listed);
 };
 
 /// All under a directory, each directory before what is in it. An entry it cannot read is an error item, and the walk
@@ -1612,6 +1899,63 @@ pub const Walk.skip := fn(entries: *mut Walk) {
 };
 
 pub const Walk.next := fn(entries: *mut Walk) -> ?Result(Entry, TreeError) {
+    let .some(item) := entries.advance(true) else {
+        return .none;
+    };
+    let visited := switch item {
+        case .value(found) { found }
+        case .error(reason) { return .some(.error(reason)); }
+    };
+    return .some(
+        switch visited.status() {
+            case .value(status) { .value(.{ path = visited.path, information = status, depth = visited.depth }) }
+            case .error(reason) { .error(reason) }
+        },
+    );
+};
+
+/// What `Walk.next_visit` gives: the kind of an entry, which the listing of its directory often tells, so that nothing
+/// is asked of the system for it.
+pub const Visit := struct {
+    /// From the path the walk started at.
+    path: String;
+    /// Of a link itself, which the walk does not follow.
+    kind: Kind;
+    /// 0 for what lies in the root itself.
+    depth: u32;
+};
+
+/// `next` for a walk that needs no more of an entry than its path and kind, as a search by name.
+pub const Walk.next_visit := fn(entries: *mut Walk) -> ?Result(Visit, TreeError) {
+    let .some(item) := entries.advance(false) else {
+        return .none;
+    };
+    return .some(
+        switch item {
+            case .value(found) { .value(.{ path = found.path, kind = found.kind, depth = found.depth }) }
+            case .error(reason) { .error(reason) }
+        },
+    );
+};
+
+/// An entry the walk came to. `information` is there when the walk had to ask for it.
+const Visited := struct {
+    path: String;
+    kind: Kind;
+    information: ?Information;
+    depth: u32;
+};
+
+/// What the system says of the entry itself, asked for only if the walk did not.
+const Visited.status := fn(visited: *Visited) -> Result(Information, TreeError) {
+    if let .some(known) := visited.information {
+        return known;
+    }
+    return information(visited.path, .{ follows_links = false })!;
+};
+
+/// The next entry, with its information when `wants_information` is set and else with what the listing told.
+const Walk.advance := fn(entries: *mut Walk, wants_information: b8) -> ?Result(Visited, TreeError) {
     if let .some(directory) := entries.entered {
         entries.entered = .none;
         if entries.enter(directory) is .error(reason) {
@@ -1621,9 +1965,9 @@ pub const Walk.next := fn(entries: *mut Walk) -> ?Result(Entry, TreeError) {
     }
     while entries.levels.items.count > 0 limit none {
         let level := &mut entries.levels[entries.levels.items.count - 1];
-        if let .some((name, rest)) := slice.split_first(level.names) {
+        if let .some((listed, rest)) := slice.split_first(level.names) {
             level.names = rest;
-            let entry := entries.read(level.path, *name);
+            let entry := entries.read(level.path, *listed, wants_information);
             if entry is .value(_) {
                 context.live.add(entries.object, WALK_ENTRIES);
             } else {
@@ -1641,22 +1985,49 @@ const Walk.enter := fn(entries: *mut Walk, path: String) -> Result(void, Error) 
     if entries.levels.items.count >= TREE_DEPTH_MAX {
         return .error(failure(path, .list, code.LINK_LOOP));
     }
-    let names := names_list(path, entries.memory)!;
+    let names := listed_read(path, entries.memory)!;
     _ = pushed(entries.levels.push(.{ path, names }), path, .list)!;
     context.live.set(entries.object, WALK_DEPTH, entries.levels.items.count);
 };
 
-const Walk.read := fn(entries: *mut Walk, directory: String, name: Slice(*u8)) -> Result(Entry, TreeError) {
-    let leaf := switch name_read(name) {
+const Walk.read := fn(
+    entries: *mut Walk,
+    directory: String,
+    listed: Listed,
+    wants_information: b8,
+) -> Result(Visited, TreeError) {
+    let leaf := switch name_read(listed.name) {
         case .value(found) { found }
         case .error(reason) { return .error(.not_utf8(reason)); }
     };
     let path := pushed(paths.join(entries.memory, directory, leaf), directory, .list)!;
-    let status := information(path, .{ follows_links = false })!;
+    let depth := convert.exact(u32, entries.levels.items.count - 1);
+    if let .some(kind) := listed.kind and not wants_information {
+        if kind == .directory {
+            entries.entered = .some(path);
+        }
+        return .{ path, kind, information = .none, depth };
+    }
+    let status := information(path, .{ follows_links = false, reads_access = wants_information })!;
     if status.kind == .directory {
         entries.entered = .some(path);
     }
-    return .{ path, information = status, depth = convert.exact(u32, entries.levels.items.count - 1) };
+    let kept: ?Information = if wants_information { .some(status) } else { .none };
+    return .{ path, kind = status.kind, information = kept, depth };
+};
+
+/// The names in `path` with their kinds where the table knows them, read whole into `memory`.
+const listed_read := fn(path: String, memory: *mut arena.Arena) -> Result(Slice(*Listed), Error) {
+    if let .some(list_kinds) := context.files.list_kinds {
+        let call := call_begin(.list, path);
+        return call.end(@trace("file.list") { list_kinds(context.files, path, memory) });
+    }
+    let names := names_list(path, memory)!;
+    let listed := pushed(memory.push_uninitialized(Listed, names.count), path, .list)!;
+    for index in 0 .. names.count {
+        listed[index] = .{ name = names[index], kind = .none };
+    }
+    return listed;
 };
 
 /// Where the work on a whole tree ended before its end.
@@ -1697,39 +2068,84 @@ const Sweep.stopped := fn(sweep: *Sweep, reason: TreeError) -> SweepError {
     return .stopped(.{ entry_count = sweep.entry_count, last = sweep.last, reason });
 };
 
+/// `stopped` for a failure of a single call, and not of the walk.
+const Sweep.stopped_by := fn(sweep: *Sweep, reason: Error) -> SweepError {
+    return switch reason {
+        case .not_found(missing) { sweep.stopped(.not_found(missing)) }
+        case .failed(refusal) { sweep.stopped(.failed(refusal)) }
+    };
+};
+
+/// `value` copied into `memory`, or empty where it does not fit.
+const text_keep := fn(value: String, memory: *mut arena.Arena) -> String {
+    return value.copy(memory).or("");
+};
+
+/// `reason` with its path in `memory`, for a failure that outlives the arena it was made in.
+const TreeError.keep := fn(reason: TreeError, memory: *mut arena.Arena) -> TreeError {
+    return switch reason {
+        case .not_found(missing) {
+            .not_found(.{ path = text_keep(missing.path, memory), operation = missing.operation, code = missing.code })
+        }
+        case .failed(refusal) {
+            .failed(
+                .{
+                    path = text_keep(refusal.path, memory),
+                    operation = refusal.operation,
+                    code = refusal.code,
+                    cause = refusal.cause,
+                },
+            )
+        }
+        case .not_utf8(name) { .not_utf8(.{ bytes = memory.copy(name.bytes).or(.{}) }) }
+    };
+};
+
+/// `stopped` for the failure `reason` of a walk that listed and named in an arena `memory` does not hold: what the
+/// stop tells of is copied into `memory` first.
+const Sweep.stopped_kept := fn(sweep: *mut Sweep, reason: TreeError, memory: *mut arena.Arena) -> SweepError {
+    sweep.last = text_keep(sweep.last, memory);
+    return sweep.stopped(reason.keep(memory));
+};
+
 /// The files under `path` whose names end in one of `suffixes`, sorted, so two machines give one order. What goes while
-/// this runs is passed over, and any other failure stops it.
+/// this runs is passed over, and any other failure stops it. The walk lists and names in the scratch arena of `memory`,
+/// which holds the paths found and nothing else once this returns.
 pub const find := fn(
     path: String,
     suffixes: Slice(*String),
     memory: *mut arena.Arena,
     site: meta.Location = meta.caller(),
 ) -> Result(Slice(*String), SweepError) {
+    let scratch := arena.scratch(memory);
+    let mark := scratch.scope_begin();
+    defer scratch.scope_end(mark);
     let mut found := list.DynamicArray(String).create(memory);
     let mut sweep: Sweep = .{ root = path };
-    let mut entries := walk(path, memory, site)!;
+    let mut entries := walk(path, scratch, site)!;
     defer entries.close();
-    while let .some(item) := entries.next() limit none {
-        let entry := switch item {
+    while let .some(item) := entries.next_visit() limit none {
+        let visit := switch item {
             case .value(there) { there }
             case .error(.not_found(missing)) {
                 log.debug("an entry went while its tree was searched", .{ root = path, path = missing.path });
                 continue;
             }
-            case .error(reason) { return .error(sweep.stopped(reason)); }
+            case .error(reason) { return .error(sweep.stopped_kept(reason, memory)); }
         };
-        sweep.done(entry.path);
-        if entry.information.kind != .file {
+        sweep.done(visit.path);
+        if visit.kind != .file {
             continue;
         }
         for suffix in suffixes {
-            if text.ends_with(entry.path, *suffix) {
-                _ = pushed(found.push(entry.path), path, .list)!;
+            if text.ends_with(visit.path, *suffix) {
+                let kept := pushed(visit.path.copy(memory), path, .list)!;
+                _ = pushed(found.push(kept), path, .list)!;
                 break;
             }
         }
     }
-    slice.sort(found.items);
+    slice.sort(found.items, .some(scratch));
     return found.items;
 };
 
@@ -1739,9 +2155,41 @@ const Closed := struct {
     permissions: u16;
 };
 
+/// What `copy_tree` keeps while it copies.
+const Copying := struct {
+    closed: list.DynamicArray(Closed);
+    /// The directories that got a file, in the order they got them, each noted once for a run of files.
+    parents: list.DynamicArray(String);
+    takes_over: b8;
+    durability: Durability;
+};
+
+/// Notes that a file was made in `directory`, for `directories_flush`.
+const Copying.parent_note := fn(copying: *mut Copying, directory: String) -> Result(void, arena.OutOfMemory) {
+    let count := copying.parents.items.count;
+    if count > 0 and copying.parents.items[count - 1] == directory {
+        return;
+    }
+    _ = copying.parents.push(directory)!;
+};
+
+/// Puts the names in each directory that got files on the disk, once each.
+const Copying.directories_flush := fn(copying: *mut Copying) -> Result(void, Error) {
+    slice.sort(copying.parents.items);
+    for index in 0 .. copying.parents.items.count {
+        let directory := copying.parents.items[index];
+        if index > 0 and copying.parents.items[index - 1] == directory {
+            continue;
+        }
+        directory_flush(directory)!;
+    }
+};
+
 /// Copies a file, a link itself, or a directory with all under it, over what `destination` holds already and beside what
 /// it holds else. A directory it makes is closed to others until the whole copy is there, and has the permissions of its
-/// source from then on; one that was there keeps its own, so a private tree is private only in a new place.
+/// source from then on; one that was there keeps its own, so a private tree is private only in a new place. Each file
+/// is copied as `copy` does it; a tree puts the names of each directory on the disk once at its end, and not after each
+/// file.
 ///
 /// It stops at the first failure, whose path is in `memory` as `walk`'s are, and tells how far it came. What it copied
 /// until then stays, in directories that are still closed. A copy of a directory into itself is refused.
@@ -1749,18 +2197,27 @@ pub const copy_tree := fn(
     source: String,
     destination: String,
     memory: *mut arena.Arena,
+    options: CopyOptions = .{},
     site: meta.Location = meta.caller(),
 ) -> Result(void, SweepError) {
-    let mut closed := list.DynamicArray(Closed).create(memory);
+    let mut copying: Copying = .{
+        closed = .create(memory),
+        parents = .create(memory),
+        takes_over = options.takes_over,
+        durability = if options.is_durable { .full } else { .none },
+    };
     let status := information(source, .{ follows_links = false })!;
     Directory.create(paths.directory(destination))!;
     if status.kind != .directory {
-        entry_copy(source, destination, &status, &mut closed, memory, site)!;
+        entry_copy(source, destination, &status, &mut copying, memory, site)!;
         return;
+    }
+    if options.is_durable {
+        copying.durability = .contents;
     }
 
     let from := absolute(source, memory)!;
-    directory_copy(destination, status.permissions, &mut closed)!;
+    directory_copy(destination, status.permissions, &mut copying)!;
     let to := absolute(destination, memory)!;
     if paths.contains(from, to) {
         let cause := "a directory cannot be copied into itself";
@@ -1771,18 +2228,21 @@ pub const copy_tree := fn(
     let mut entries := walk(from, memory, site)!;
     defer entries.close();
     while let .some(item) := entries.next() limit none {
-        switch item_copy(item, from, to, &mut closed, memory, site) {
+        switch item_copy(item, from, to, &mut copying, memory, site) {
             case .value(path) { sweep.done(path); }
             case .error(reason) { return .error(sweep.stopped(reason)); }
         }
     }
+    if options.is_durable {
+        if copying.directories_flush() is .error(reason) {
+            return .error(sweep.stopped_by(reason));
+        }
+    }
     // The deepest first, since the source may be one that not even its owner may write.
-    for index in 0 .. closed.items.count {
-        let directory := &closed.items[closed.items.count - 1 - index];
-        switch permissions_set(directory.path, directory.permissions) {
-            case .value(_) {}
-            case .error(.not_found(missing)) { return .error(sweep.stopped(.not_found(missing))); }
-            case .error(.failed(refusal)) { return .error(sweep.stopped(.failed(refusal))); }
+    for index in 0 .. copying.closed.items.count {
+        let directory := &copying.closed.items[copying.closed.items.count - 1 - index];
+        if permissions_set(directory.path, directory.permissions) is .error(reason) {
+            return .error(sweep.stopped_by(reason));
         }
     }
 };
@@ -1792,7 +2252,7 @@ const item_copy := fn(
     item: Result(Entry, TreeError),
     from: String,
     to: String,
-    closed: *mut list.DynamicArray(Closed),
+    copying: *mut Copying,
     memory: *mut arena.Arena,
     site: meta.Location,
 ) -> Result(String, TreeError) {
@@ -1800,7 +2260,7 @@ const item_copy := fn(
     // The root of a drive ends in the separator that every other directory lacks.
     let skipped := if text.ends_with(from, paths.SEPARATOR) { from.count } else { from.count + 1 };
     let target := pushed(paths.join(memory, to, entry.path[skipped..]), entry.path, .directory_create)!;
-    entry_copy(entry.path, target, &entry.information, closed, memory, site)!;
+    entry_copy(entry.path, target, &entry.information, copying, memory, site)!;
     return .value(entry.path);
 };
 
@@ -1808,16 +2268,20 @@ const entry_copy := fn(
     source: String,
     destination: String,
     status: *Information,
-    closed: *mut list.DynamicArray(Closed),
+    copying: *mut Copying,
     memory: *mut arena.Arena,
     site: meta.Location,
 ) -> Result(void, Error) {
     switch status.kind {
         case .file {
-            return copy(source, destination, .{}, site);
+            file_copy(source, destination, copying.takes_over, copying.durability, site)!;
+            if copying.durability == .contents {
+                pushed(copying.parent_note(paths.directory(destination)), destination, .directory_create)!;
+            }
+            return .value(.{});
         }
         case .directory {
-            return directory_copy(destination, status.permissions, closed);
+            return directory_copy(destination, status.permissions, copying);
         }
         case .link {
             let target := link_read(source, memory)!;
@@ -1836,15 +2300,11 @@ const entry_copy := fn(
 };
 
 /// Makes a directory for the copy of one with `permissions`, or takes the one that is there.
-const directory_copy := fn(
-    path: String,
-    permissions: u16,
-    closed: *mut list.DynamicArray(Closed),
-) -> Result(void, Error) {
+const directory_copy := fn(path: String, permissions: u16, copying: *mut Copying) -> Result(void, Error) {
     let created := directory_make(path, PERMISSIONS_DIRECTORY_PRIVATE);
     if not is_taken(&created) {
         created!;
-        _ = pushed(closed.push(.{ path, permissions }), path, .directory_create)!;
+        _ = pushed(copying.closed.push(.{ path, permissions }), path, .directory_create)!;
         return;
     }
     if information(path)!.kind != .directory {
@@ -1953,11 +2413,13 @@ const linux_flush := fn(_: *mut Table, file: *mut File) -> Result(void, Error) {
 };
 
 const linux_file_information := fn(_: *mut Table, file: *mut File) -> Result(Information, Error) {
-    return linux_status_read(answer(linux.file_status(linux_handle(file)), file.path, .information)!);
+    let status := linux.file_status(linux_handle(file), context.environment.user_id);
+    return linux_status_read(answer(status, file.path, .information)!);
 };
 
 const linux_information := fn(_: *mut Table, path: String, options: InformationOptions) -> Result(Information, Error) {
-    return linux_status_read(answer(linux.status(path, options.follows_links), path, .information)!);
+    let status := linux.status(path, options.follows_links, context.environment.user_id);
+    return linux_status_read(answer(status, path, .information)!);
 };
 
 const linux_status_read := fn(status: linux.Status) -> Information {
@@ -2004,15 +2466,15 @@ const linux_modified_set := fn(_: *mut Table, path: String, modified: time.Insta
 };
 
 const linux_absolute := fn(_: *mut Table, path: String, memory: *mut arena.Arena) -> Result(String, Error) {
-    let mut bytes: u8[linux.PATH_BYTES_MAX] = .{};
-    let count := answer(linux.absolute(path, &mut bytes), path, .absolute)!;
-    return path_copy(bytes[..count], path, .absolute, memory);
+    let mut room := meta.unwritten(linux.PathRoom);
+    let bytes := answer(linux.absolute_room(path, &mut room), path, .absolute)!;
+    return path_copy(bytes, path, .absolute, memory);
 };
 
 const linux_link_read := fn(_: *mut Table, path: String, memory: *mut arena.Arena) -> Result(String, Error) {
-    let mut bytes: u8[linux.PATH_BYTES_MAX] = .{};
-    let count := answer(linux.link_read(path, &mut bytes), path, .link_read)!;
-    return path_copy(bytes[..count], path, .link_read, memory);
+    let mut room := meta.unwritten(linux.PathRoom);
+    let bytes := answer(linux.link_read_room(path, &mut room), path, .link_read)!;
+    return path_copy(bytes, path, .link_read, memory);
 };
 
 const path_copy := fn(
@@ -2048,15 +2510,112 @@ const linux_directory_flush := fn(_: *mut Table, path: String) -> Result(void, E
     return answer(linux.directory_sync(path), path, .flush);
 };
 
-const linux_list := fn(_: *mut Table, path: String, memory: *mut arena.Arena) -> Result(Slice(*Slice(*u8)), Error) {
+/// The names of a directory as the system gave them, kept in an arena that does not outlive the call.
+const Collected := struct {
+    names: list.DynamicArray(Slice(*u8));
+    /// What the system numbers each kind as, one for each name.
+    kinds: list.DynamicArray(u8);
+    /// What all the names come to.
+    bytes_count: u64;
+};
+
+const linux_collect := fn(path: String, scratch: *mut arena.Arena) -> Result(Collected, Error) {
     let mut listing := answer(linux.Listing.open(path), path, .list)!;
     defer listing.close();
-    let mut names := list.DynamicArray(Slice(*u8)).create(memory);
-    while let .some(name) := answer(listing.next(), path, .list)! limit none {
-        let kept := pushed(memory.copy(name), path, .list)!;
-        _ = pushed(names.push(kept), path, .list)!;
+    let mut collected: Collected = .{ names = .create(scratch), kinds = .create(scratch), bytes_count = 0 };
+    while let .some(record) := answer(listing.next_record(), path, .list)! limit none {
+        let kept := pushed(scratch.copy(record.name), path, .list)!;
+        _ = pushed(collected.names.push(kept), path, .list)!;
+        _ = pushed(collected.kinds.push(record.kind), path, .list)!;
+        collected.bytes_count += kept.count;
     }
-    return names.items;
+    return collected;
+};
+
+/// Copies the names one behind the other into one block of `memory`, and sets `kept` to where each stands.
+const Collected.names_keep := fn(
+    collected: *Collected,
+    kept: Slice(*mut Slice(*u8)),
+    memory: *mut arena.Arena,
+    path: String,
+) -> Result(void, Error) {
+    let bytes := pushed(memory.push_uninitialized(u8, collected.bytes_count), path, .list)!;
+    let mut offset: u64 = 0;
+    for index in 0 .. collected.names.items.count {
+        let name := collected.names.items[index];
+        let target := bytes[offset .. offset + name.count];
+        storage.copy(target, name);
+        kept[index] = target;
+        offset += name.count;
+    }
+};
+
+/// The names as one array in `memory`, with the bytes of all of them in one block behind it.
+const Collected.names_array := fn(
+    collected: *Collected,
+    memory: *mut arena.Arena,
+    path: String,
+) -> Result(Slice(*Slice(*u8)), Error) {
+    let count := collected.names.items.count;
+    if count == 0 {
+        let none: Slice(*Slice(*u8)) = .{};
+        return none;
+    }
+    let names := pushed(memory.push_uninitialized(Slice(*u8), count), path, .list)!;
+    collected.names_keep(names, memory, path)!;
+    return names;
+};
+
+const linux_list := fn(_: *mut Table, path: String, memory: *mut arena.Arena) -> Result(Slice(*Slice(*u8)), Error) {
+    let scratch := arena.scratch(memory);
+    let mark := scratch.scope_begin();
+    defer scratch.scope_end(mark);
+    let collected := linux_collect(path, scratch)!;
+    return collected.names_array(memory, path);
+};
+
+const linux_list_kinds := fn(_: *mut Table, path: String, memory: *mut arena.Arena) -> Result(Slice(*Listed), Error) {
+    let scratch := arena.scratch(memory);
+    let mark := scratch.scope_begin();
+    defer scratch.scope_end(mark);
+    let collected := linux_collect(path, scratch)!;
+    let count := collected.names.items.count;
+    if count == 0 {
+        let none: Slice(*Listed) = .{};
+        return none;
+    }
+    let kept := pushed(scratch.push_uninitialized(Slice(*u8), count), path, .list)!;
+    collected.names_keep(kept, memory, path)!;
+    let listed := pushed(memory.push_uninitialized(Listed, count), path, .list)!;
+    for index in 0 .. count {
+        listed[index] = .{ name = kept[index], kind = linux_kind(collected.kinds.items[index]) };
+    }
+    return listed;
+};
+
+/// The kind a directory record names, `.none` where the file system left it out.
+const linux_kind := fn(number: u8) -> ?Kind {
+    return switch number {
+        case linux.KIND_UNKNOWN { .none }
+        case linux.KIND_DIRECTORY { .some(.directory) }
+        case linux.KIND_REGULAR { .some(.file) }
+        case linux.KIND_LINK { .some(.link) }
+        case _ { .some(.other) }
+    };
+};
+
+const linux_copy_range := fn(_: *mut Table, target: *mut File, source: *mut File, count: u64) -> Result(?u64, Error) {
+    let copied := answer(linux.range_copy(linux_handle(source), linux_handle(target), count), target.path, .write);
+    switch copied {
+        case .value(taken) { return .value(.some(taken)); }
+        case .error(.failed(refusal)) {
+            if linux.range_copy_is_unsupported(refusal.code) {
+                return .value(.none);
+            }
+            return .error(.failed(refusal));
+        }
+        case .error(reason) { return .error(reason); }
+    }
 };
 
 // Windows.
@@ -2088,17 +2647,30 @@ const windows_close := fn(_: *mut Table, file: *mut File) -> Result(void, Error)
 };
 
 const windows_read := fn(_: *mut Table, file: *mut File, into: Slice(*mut u8)) -> Result(u64, Error) {
+    position_resolve(file)!;
     let count := answer(windows.read(windows_handle(file), into, file.position), file.path, .read)!;
     file.position += count;
     return count;
 };
 
+/// Reads the end of the file as the position, after a write at the end left it behind. A file that is not appended to
+/// never needs it.
+const position_resolve := fn(file: *mut File) -> Result(void, Error) {
+    if not file.is_position_stale {
+        return .value(.{});
+    }
+    file.position = answer(windows.size(windows_handle(file)), file.path, .seek)!;
+    file.is_position_stale = false;
+};
+
 const windows_write := fn(_: *mut Table, file: *mut File, bytes: Slice(*u8)) -> Result(u64, Error) {
     let offset := if file.appends { windows.AT_END } else { file.position };
     let count := answer(windows.write(windows_handle(file), bytes, offset), file.path, .write)!;
-    file.position += count;
-    if file.appends and let .value(end) := windows.size(windows_handle(file)) {
-        file.position = end;
+    // Where the end is now another's writes may have moved, so it is asked for when the position is, if ever.
+    if file.appends {
+        file.is_position_stale = true;
+    } else {
+        file.position += count;
     }
     return count;
 };
@@ -2122,8 +2694,16 @@ const offset_check := fn(file: *File, offset: u64, operation: Operation) -> Resu
 };
 
 const windows_seek := fn(_: *mut Table, file: *mut File, offset: s64, origin: Origin) -> Result(u64, Error) {
-    // Asked for every origin, since a pipe has no position and this is what says so.
-    let end := answer(windows.size(windows_handle(file)), file.path, .seek)!;
+    // A pipe has no position, and the size is what says so. It is asked once for the origins that need no end, and for
+    // `.end` each time, since the end moves.
+    let mut end: u64 = 0;
+    if origin == .end or not file.is_seekable {
+        end = answer(windows.size(windows_handle(file)), file.path, .seek)!;
+        file.is_seekable = true;
+    }
+    if origin == .current {
+        position_resolve(file)!;
+    }
     let start := switch origin {
         case .start { 0 }
         case .current { file.position }
@@ -2137,6 +2717,7 @@ const windows_seek := fn(_: *mut Table, file: *mut File, offset: s64, origin: Or
         return .error(failure(file.path, .seek, code.INVALID));
     }
     file.position = convert.exact(u64, position);
+    file.is_position_stale = false;
     return file.position;
 };
 
@@ -2183,7 +2764,9 @@ const windows_information := fn(
     path: String,
     options: InformationOptions,
 ) -> Result(Information, Error) {
-    return windows_status_read(answer(windows.status(path, options.follows_links), path, .information)!);
+    return windows_status_read(
+        answer(windows.status(path, options.follows_links, options.reads_access), path, .information)!,
+    );
 };
 
 const windows_status_read := fn(status: windows.Status) -> Information {
@@ -2281,10 +2864,12 @@ const windows_list := fn(_: *mut Table, path: String, memory: *mut arena.Arena) 
     defer scratch.scope_end(mark);
     let mut listing := answer(windows.Listing.open(path, scratch), path, .list)!;
     defer listing.close();
-    let mut names := list.DynamicArray(Slice(*u8)).create(memory);
+    // Windows tells no kinds here, so `kinds` stays empty.
+    let mut collected: Collected = .{ names = .create(scratch), kinds = .create(scratch), bytes_count = 0 };
     while let .some(name) := answer(listing.next(), path, .list)! limit none {
-        let kept := answer(windows_code.wide_bytes(memory, name), path, .list)!;
-        _ = pushed(names.push(kept), path, .list)!;
+        let kept := answer(windows_code.wide_bytes(scratch, name), path, .list)!;
+        _ = pushed(collected.names.push(kept), path, .list)!;
+        collected.bytes_count += kept.count;
     }
-    return names.items;
+    return collected.names_array(memory, path);
 };

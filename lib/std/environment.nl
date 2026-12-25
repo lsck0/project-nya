@@ -36,6 +36,10 @@ pub const Environment := struct {
     working_directory: String;
     process_id: u32;
     platform: Platform;
+    /// The user the process acts as, where the system has users and whoever started the program found it out. `std/file`
+    /// tells what belongs to this user with it, and asks the system, one call for each file looked at, when it is
+    /// `.none`.
+    user_id: ?u32 = .none;
 };
 
 /// The longest secret `Environment.secret` reads, a newline at its end included.

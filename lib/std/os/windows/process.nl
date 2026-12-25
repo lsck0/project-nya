@@ -76,7 +76,7 @@ const GENERIC_WRITE: u32 = 0x40000000;
 const OPEN_EXISTING: u32 = 3;
 
 /// What one read takes from a pipe, and one write gives.
-const PIPE_BYTES: u64 = 4096;
+const PIPE_BYTES: u64 = 16384;
 
 const FILE_DISK: u32 = 1;
 const FILE_DEVICE: u32 = 2;
@@ -494,6 +494,12 @@ const Attributes.delete := fn(attributes: *mut Attributes) {
 /// The one line that a program's C library takes apart into `arguments` again.
 const line_make := fn(arguments: Slice(*String), memory: *mut arena.Arena) -> Result(String, code.Refused) {
     let mut line := text.Buffer.create(memory);
+    // At most twice an argument's bytes with its quotes, and the space before it.
+    let mut bytes_total: u64 = 0;
+    for index in 0 .. arguments.count {
+        bytes_total += arguments[index].count * 2 + 3;
+    }
+    code.pushed(line.reserve(bytes_total))!;
     for index in 0 .. arguments.count {
         if 0 in arguments[index].bytes() {
             return .error(.refused(code.INVALID_PARAMETER));
@@ -548,6 +554,12 @@ const variables_make := fn(
     memory: *mut arena.Arena,
 ) -> Result(String, code.Refused) {
     let mut whole := text.Buffer.create(memory);
+    // Each variable and its zero, the added one, and the last zero.
+    let mut bytes_total: u64 = added.count + 3;
+    for variable in variables {
+        bytes_total += variable.count + 1;
+    }
+    code.pushed(whole.reserve(bytes_total))!;
     for variable in variables {
         if 0 in variable.bytes() {
             return .error(.refused(code.INVALID_PARAMETER));

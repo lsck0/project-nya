@@ -173,15 +173,42 @@ const data_codewords := fn(version: u32, correction: Correction) -> u32 {
     return raw_codewords(version) - block_correction * table_read(&BLOCK_COUNT, version, correction);
 };
 
-const field_multiply := fn(left: u8, right: u8) -> u8 {
-    let mut product: u32 = 0;
-    for step in u32.(0) .. 8 {
-        product = (product << 1) ^ ((product >> 7) * FIELD_POLYNOMIAL);
-        if ((right >> (7 - step)) & 1) != 0 {
-            product ^= left;
+/// The powers of 2 in GF(256) and the logarithms to base 2, so a product is two lookups and a sum.
+const FieldTables := struct {
+    /// `exponent[i]` is 2^i, for `i` below 510: the sum of two logarithms needs no reduction.
+    exponent: u8[510];
+    /// `logarithm[x]` for `x` from 1 to 255, and 0 for the 0 that has none.
+    logarithm: u8[256];
+};
+
+const FIELD := field_tables_make();
+
+/// Compile time: the tables of GF(256) under `FIELD_POLYNOMIAL`.
+const field_tables_make := fn() -> FieldTables {
+    let mut exponent: u8[510] = .{};
+    let mut logarithm: u8[256] = .{};
+    let mut power: u32 = 1;
+    for index in u64.(0) .. 255 {
+        let slot: u64 = power;
+        exponent[index] = convert.truncate(u8, power);
+        exponent[index + 255] = convert.truncate(u8, power);
+        logarithm[slot] = convert.truncate(u8, index);
+        power <<= 1;
+        if power >= 256 {
+            power ^= FIELD_POLYNOMIAL;
         }
     }
-    return convert.truncate(u8, product);
+    return .{ exponent, logarithm };
+};
+
+const field_multiply := fn(left: u8, right: u8) -> u8 {
+    if left == 0 or right == 0 {
+        return 0;
+    }
+    let left_at: u64 = left;
+    let right_at: u64 = right;
+    let sum: u64 = u64.(FIELD.logarithm[left_at]) + u64.(FIELD.logarithm[right_at]);
+    return FIELD.exponent[sum];
 };
 
 /// The product of `x - 2^i` for every `i` below the slice's count, highest coefficient first, the leading 1 left out.

@@ -166,15 +166,20 @@ const OPERATION_POLL_REMOVE: u8 = 7;
 const SUBMISSIONS_OFFSET: s64 = 0x1000_0000;
 
 const ACCESS_READ_WRITE: s32 = 3;
-/// Shared, and backed at once.
-const MAP_RING: s32 = 0x8001;
+/// Shared, and not backed at once: the kernel has the pages of a ring from the setup call on, and a ring of a watcher for
+/// a few sockets is a few pages.
+const MAP_RING: s32 = 0x0001;
 /// Private, of no file, and backed only where it is touched.
 const MAP_TABLE: s32 = 0x4022;
 
-/// Submissions written between two waits before some are handed over early, 256 KiB.
-const SUBMISSION_COUNT: u32 = 4096;
-/// Completions the kernel holds for one wait, 1 MiB. Past it they wait in a list of its own.
-const COMPLETION_COUNT: u32 = 65536;
+/// The least and the most submissions written between two waits before some are handed over early. A ring holds the
+/// least power of two that holds the sockets it was asked for, 256 KiB at most.
+const SUBMISSION_COUNT_MIN: u32 = 64;
+const SUBMISSION_COUNT_MAX: u32 = 4096;
+/// The least and the most completions the kernel holds for one wait, which is room for two for each socket: 1 MiB at
+/// most. Past it they wait in a list of its own.
+const COMPLETION_COUNT_MIN: u32 = 128;
+const COMPLETION_COUNT_MAX: u32 = 65536;
 /// The descriptors a table holds where nothing bounds them, 80 MiB of address space.
 const DESCRIPTORS_UNBOUNDED: u64 = 1 << 22;
 
@@ -232,6 +237,15 @@ const is_unmapped := fn(start: *$T) -> b8 {
     return meta.address(start) == u64.maximum;
 };
 
+/// The least power of two from `least` that is `wanted` or more, and at most `most`, a power of two itself.
+const ring_size := fn(wanted: u64, least: u32, most: u32) -> u32 {
+    let mut size := u64.(least);
+    while size < wanted and size < u64.(most) limit iterations 32 {
+        size *= 2;
+    }
+    return convert.exact(u32, math.min(size, u64.(most)));
+};
+
 pub const OpenError := union {
     /// An old kernel, or a container or a setting that forbids it.
     unsupported;
@@ -251,10 +265,11 @@ pub const open := fn(capacity: u32, descriptors_most: ?u64) -> Result(Ring, Open
     }
 
     let mut parameters: Parameters = .{
-        completion_count = COMPLETION_COUNT,
+        completion_count = ring_size(2 * u64.(capacity), COMPLETION_COUNT_MIN, COMPLETION_COUNT_MAX),
         flags = SETUP_COMPLETION_COUNT | SETUP_CLAMP,
     };
-    let opened := ring_setup(CALL_SETUP, SUBMISSION_COUNT, &mut parameters);
+    let submission_count := ring_size(u64.(capacity), SUBMISSION_COUNT_MIN, SUBMISSION_COUNT_MAX);
+    let opened := ring_setup(CALL_SETUP, submission_count, &mut parameters);
     if opened < 0 {
         let code := linux.last_code();
         let is_exhausted := switch code {
@@ -567,7 +582,7 @@ const State.reap := fn(state: *mut State, events: Slice(*mut net.Event)) -> u64 
     let mut head := state.word(offsets.head).load(.relaxed);
     let mut count: u64 = 0;
 
-    while head != end and count < events.count limit iterations COMPLETION_COUNT {
+    while head != end and count < events.count limit iterations COMPLETION_COUNT_MAX {
         let first := offsets.entries + (head & mask) * 16;
         head = head +% 1;
         let descriptor := state.word(first).load(.relaxed);

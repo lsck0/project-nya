@@ -15,8 +15,10 @@
 scope random;
 
 const .{ bits, convert, entropy, hash, io, live, math, meta, slice, text } := scope "std";
+const arena := scope "std/arena";
 const error := scope "std/error";
 const nyangine := scope "std/random/nyangine";
+const storage := scope "std/memory";
 
 pub const Nyangine := nyangine.Nyangine;
 pub const nyangine_seed_parse := nyangine.seed_parse;
@@ -50,10 +52,13 @@ pub const ChaCha8 := struct {
     key: u64[KEY_WORDS];
     /// Which block under the present key `words` holds.
     block_index: u32 = 0;
-    /// Of the next word in `words`.
+    /// Of the next word in `words`, or `WORDS_UNFILLED` for a generator that has drawn nothing: `words` is made by the
+    /// first draw, so one that never draws, as a `child` made for its seed alone, does no block's work.
     cursor: u64 = 0;
     words: u64[BLOCK_WORDS];
-} requires block_index < BLOCKS_PER_KEY and cursor <= BLOCK_WORDS;
+} requires block_index < BLOCKS_PER_KEY and (cursor <= BLOCK_WORDS or cursor == WORDS_UNFILLED);
+
+const WORDS_UNFILLED: u64 = BLOCK_WORDS + 1;
 
 const Source := union {
     chacha8: ChaCha8;
@@ -126,7 +131,9 @@ pub const create := fn(options: struct { seed_words: u64[KEY_WORDS]; name: Strin
     return .{
         name = options.name,
         seed = options.seed_words,
-        source = .chacha8(.{ key = options.seed_words, words = chacha8_block(options.seed_words, 0) }),
+        source = .chacha8(
+            .{ key = options.seed_words, cursor = WORDS_UNFILLED, words = meta.unwritten(u64[BLOCK_WORDS]) },
+        ),
     };
 };
 
@@ -180,7 +187,9 @@ pub const Generator.state := fn(generator: *Generator) -> State {
         draws = generator.draws,
         position = switch generator.source {
             case .chacha8(source) {
-                .chacha8(.{ key = source.key, block_index = source.block_index, cursor = source.cursor })
+                // A generator that has drawn nothing is at the start of its first block.
+                let cursor := if source.cursor == WORDS_UNFILLED { 0 } else { source.cursor };
+                .chacha8(.{ key = source.key, block_index = source.block_index, cursor })
             }
             case .nyangine(source) { .nyangine(source) }
         },
@@ -267,9 +276,13 @@ const Generator.word := fn(generator: *mut Generator) -> u64 {
     generator.count(1);
     return switch &mut generator.source {
         case .chacha8(source) {
-            if source.cursor == words_in(source.block_index) {
-                source.advance();
-                context.live.set(generator.object, DRAWS, generator.draws);
+            if source.cursor >= words_in(source.block_index) {
+                if source.cursor == WORDS_UNFILLED {
+                    source.fill();
+                } else {
+                    source.advance();
+                    context.live.set(generator.object, DRAWS, generator.draws);
+                }
             }
             let word := source.words[source.cursor];
             source.cursor += 1;
@@ -281,19 +294,29 @@ const Generator.word := fn(generator: *mut Generator) -> u64 {
 
 /// Little-endian words, the last one cut where `bytes` ends.
 pub const Generator.fill := fn(generator: *mut Generator, bytes: Slice(*mut u8)) {
+    let word_count := bytes.count / 8;
+    let whole_count := word_count * 8;
     if let .nyangine(source) := &mut generator.source {
-        for byte in bytes {
-            *byte = source.byte();
+        for index in 0 .. word_count {
+            let word := source.next();
+            storage.copy(bytes[index * 8 .. index * 8 + 8], meta.bytes(&word));
+        }
+        for index in whole_count .. bytes.count {
+            bytes[index] = source.byte();
         }
         generator.count(math.div_ceil(bytes.count, 8));
         return;
     }
-    let mut word: u64 = 0;
-    for index in 0 .. bytes.count {
-        if index % 8 == 0 {
-            word = generator.word();
+    // Every word is eight bytes at once, low first on every target, R-012, and only the last may be cut.
+    for index in 0 .. word_count {
+        let word := generator.word();
+        storage.copy(bytes[index * 8 .. index * 8 + 8], meta.bytes(&word));
+    }
+    if whole_count < bytes.count {
+        let word := generator.word();
+        for index in whole_count .. bytes.count {
+            bytes[index] = convert.truncate(u8, word >> ((index - whole_count) * 8));
         }
-        bytes[index] = convert.truncate(u8, word >> (index % 8 * 8));
     }
 };
 
@@ -440,20 +463,7 @@ pub const WeightError := union {
 pub const Generator.pick_weighted := fn(generator: *mut Generator, weights: Slice(*$T)) -> Result(u64, WeightError)
 requires T: Float
 {
-    let mut total: f64 = 0.0;
-    for index in 0 .. weights.count {
-        let weight := weights[index];
-        if not (weight >= T.zero and math.is_finite(weight)) {
-            return .error(.invalid(.{ index, weight }));
-        }
-        total += weight;
-    }
-    if total <= 0.0 {
-        return .error(.empty);
-    }
-    if not math.is_finite(total) {
-        return .error(.overflow);
-    }
+    let total := weights_total(weights)!;
 
     // The last weight above zero stands for a draw that rounding put on the total.
     let drawn := generator.unit(f64) * total;
@@ -469,6 +479,85 @@ requires T: Float
         }
     }
     return .value(picked);
+};
+
+/// The sum of `weights`, floats, as `f64`, each of them checked.
+const weights_total := fn(weights: Slice(*$T)) -> Result(f64, WeightError) {
+    let mut total: f64 = 0.0;
+    for index in 0 .. weights.count {
+        let weight := weights[index];
+        if not (weight >= T.zero and math.is_finite(weight)) {
+            return .error(.invalid(.{ index, weight }));
+        }
+        total += weight;
+    }
+    if total <= 0.0 {
+        return .error(.empty);
+    }
+    if not math.is_finite(total) {
+        return .error(.overflow);
+    }
+    return .value(total);
+};
+
+pub const WeightedTableError := union {
+    weights: WeightError;
+    out_of_memory;
+};
+
+/// Weights that were checked once, with the sum up to each, for a table that is drawn from many times: a draw is one
+/// `unit(f64)` and a search in the sums, as `pick_weighted` makes of the same weights, and it gives the same index.
+pub const WeightedTable := struct {
+    /// For each index, the sum of its weight and every weight before it.
+    sums: Slice(*f64);
+    total: f64;
+    /// The last weight above zero, for a draw that rounding put on the total.
+    last: u64;
+};
+
+/// The table holds `weights.count` numbers in `memory`; `weights` itself is not kept.
+pub const WeightedTable.create := fn(
+    memory: *mut arena.Arena,
+    weights: Slice(*$T),
+    site: meta.Location = meta.caller(),
+) -> Result(WeightedTable, WeightedTableError)
+requires T: Float
+{
+    let total := switch weights_total(weights) {
+        case .value(summed) { summed }
+        case .error(invalid) { return .error(.weights(invalid)); }
+    };
+    let sums := switch memory.push_uninitialized(f64, weights.count, site) {
+        case .value(pushed) { pushed }
+        case .error(.out_of_memory) { return .error(.out_of_memory); }
+    };
+    let mut reached: f64 = 0.0;
+    let mut last: u64 = 0;
+    for index in 0 .. weights.count {
+        if weights[index] > T.zero {
+            last = index;
+            reached += weights[index];
+        }
+        sums[index] = reached;
+    }
+    return .value(.{ sums, total, last });
+};
+
+/// An index in proportion to its weight, as `pick_weighted` draws it, in the time of a binary search.
+pub const Generator.pick := fn(generator: *mut Generator, table: *WeightedTable) -> u64 {
+    let drawn := generator.unit(f64) * table.total;
+    // The first index whose sum is past the draw: a weight of zero repeats the sum before it, so it is never that one.
+    let mut low: u64 = 0;
+    let mut high := table.sums.count;
+    while low < high limit iterations 64 {
+        let middle := low + (high - low) / 2;
+        if table.sums[middle] > drawn {
+            high = middle;
+        } else {
+            low = middle + 1;
+        }
+    }
+    return if low < table.sums.count { low } else { table.last };
 };
 
 // DISTRIBUTIONS
@@ -786,6 +875,12 @@ const words_in := fn(block_index: u32) -> u64 {
     return if block_index == BLOCKS_PER_KEY - 1 { LAST_BLOCK_WORDS } else { BLOCK_WORDS };
 };
 
+/// Makes the block that `words` is to hold, for a generator that has drawn nothing.
+const ChaCha8.fill := fn(source: *mut ChaCha8) {
+    source.words = chacha8_block(source.key, source.block_index);
+    source.cursor = 0;
+};
+
 const ChaCha8.advance := fn(source: *mut ChaCha8) {
     let is_key_spent := source.block_index + 1 == BLOCKS_PER_KEY;
     let block_index: u32 = if is_key_spent { 0 } else { source.block_index + 1 };
@@ -806,7 +901,8 @@ const ChaCha8.advance := fn(source: *mut ChaCha8) {
 /// a mark and the child's key there, so no draw ever shows it.
 const chacha8_block := fn(key: u64[KEY_WORDS], index: u32, child: ?u64 = .none) -> u64[BLOCK_WORDS] {
     let first := u32x4.{ 0, 1, 2, 3 };
-    let mut rows: u32x4[16] = .{};
+    // Every row is written below, so none is cleared first.
+    let mut rows := meta.unwritten(u32x4[16]);
     for word in u64.(0) .. 4 {
         rows[word] = lanes_of(CHACHA_CONSTANTS[word]);
         rows[4 + 2 * word] = lanes_of(convert.truncate(u32, key[word]));
@@ -817,19 +913,26 @@ const chacha8_block := fn(key: u64[KEY_WORDS], index: u32, child: ?u64 = .none) 
         rows[13] = lanes_of(1);
         rows[14] = lanes_of(convert.truncate(u32, child_key));
         rows[15] = lanes_of(convert.truncate(u32, child_key >> 32));
+    } else {
+        rows[13] = lanes_of(0);
+        rows[14] = lanes_of(0);
+        rows[15] = lanes_of(0);
     }
     let start := rows;
 
+    // The rows of each quarter round are constants, so that every one stays in a register.
     for _ in 0 .. 4 {
-        for column in u64.(0) .. 4 {
-            quarter_round(&mut rows, column, 4 + column, 8 + column, 12 + column);
-        }
-        for column in u64.(0) .. 4 {
-            quarter_round(&mut rows, column, 4 + (column + 1) % 4, 8 + (column + 2) % 4, 12 + (column + 3) % 4);
-        }
+        quarter_round(&mut rows, 0, 4, 8, 12);
+        quarter_round(&mut rows, 1, 5, 9, 13);
+        quarter_round(&mut rows, 2, 6, 10, 14);
+        quarter_round(&mut rows, 3, 7, 11, 15);
+        quarter_round(&mut rows, 0, 5, 10, 15);
+        quarter_round(&mut rows, 1, 6, 11, 12);
+        quarter_round(&mut rows, 2, 7, 8, 13);
+        quarter_round(&mut rows, 3, 4, 9, 14);
     }
 
-    let mut words: u64[BLOCK_WORDS] = .{};
+    let mut words := meta.unwritten(u64[BLOCK_WORDS]);
     for place in u64.(0) .. 16 {
         let row := if 4 <= place and place < 12 { rows[place] +% start[place] } else { rows[place] };
         words[2 * place] = u64.(row.x) | (u64.(row.y) << 32);
@@ -842,7 +945,7 @@ const lanes_of := fn(value: u32) -> u32x4 {
     return .{ value, value, value, value };
 };
 
-const quarter_round := fn(rows: *mut u32x4[16], a: u64, b: u64, c: u64, d: u64) {
+const quarter_round := fn(rows: *mut u32x4[16], $a: u64, $b: u64, $c: u64, $d: u64) {
     rows[a] = rows[a] +% rows[b];
     rows[d] = rotated_left(rows[d] ^ rows[a], 16);
     rows[c] = rows[c] +% rows[d];

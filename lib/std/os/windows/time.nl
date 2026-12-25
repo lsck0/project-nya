@@ -43,6 +43,29 @@ const get_thread_times: fn(
 @c_import(.{ library = "kernel32", symbol = "Sleep" })
 const sleep: fn(milliseconds: u32);
 
+const TIMER_HIGH_RESOLUTION: u32 = 2;
+const TIMER_ALL_ACCESS: u32 = 0x1F0003;
+const WAIT_FOREVER: u32 = 0xFFFFFFFF;
+
+@c_import(.{ library = "kernel32", symbol = "CreateWaitableTimerExW" })
+const timer_create: fn(attributes: ?*u8, name: ?*u16, flags: u32, access: u32) -> u64;
+
+@c_import(.{ library = "kernel32", symbol = "SetWaitableTimer" })
+const timer_set: fn(
+    timer: u64,
+    due: *s64,
+    period_milliseconds: s32,
+    completion: ?*u8,
+    argument: ?*u8,
+    is_resumed: s32,
+) -> s32;
+
+@c_import(.{ library = "kernel32", symbol = "WaitForSingleObject" })
+const timer_wait: fn(timer: u64, milliseconds: u32) -> u32;
+
+@c_import(.{ library = "kernel32", symbol = "CloseHandle" })
+const timer_close: fn(timer: u64) -> s32;
+
 pub const intervals := fn(moment: *FileTime) -> u64 {
     return (u64.(moment.high) << 32) | moment.low;
 };
@@ -85,8 +108,13 @@ pub const thread_processor := fn() -> s64 {
     return convert.exact(s64, (intervals(&kernel) + intervals(&user)) * INTERVAL_NANOSECONDS);
 };
 
-/// Waits at least `nanoseconds`, rounded up to the scheduler's tick; zero gives up the rest of the time slice.
+/// Waits at least `nanoseconds`. A timer that the system runs at its finest resolution does it where there is one, since
+/// `Sleep` lasts to the next tick of the scheduler, 15.6 milliseconds, however short the wait; elsewhere it is rounded up
+/// to that tick. Zero gives up the rest of the time slice.
 pub const sleep := fn(nanoseconds: u64) {
+    if nanoseconds > 0 and sleep_precise(nanoseconds) {
+        return;
+    }
     let mut left := math.div_ceil(nanoseconds, NANOSECONDS_PER_MILLISECOND);
     loop limit none {
         let step := math.min(left, SLEEP_MILLISECONDS_MAX);
@@ -96,4 +124,19 @@ pub const sleep := fn(nanoseconds: u64) {
             return;
         }
     }
+};
+
+/// Whether the wait was made on a high resolution timer, which only systems from Windows 10 (1803) have.
+const sleep_precise := fn(nanoseconds: u64) -> b8 {
+    let timer := timer_create(.none, .none, TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+    if timer == 0 {
+        return false;
+    }
+    defer timer_close(timer);
+    // A negative time is one from now.
+    let due: s64 = -convert.saturate(s64, math.div_ceil(nanoseconds, INTERVAL_NANOSECONDS));
+    if timer_set(timer, &due, 0, .none, .none, 0) == 0 {
+        return false;
+    }
+    return timer_wait(timer, WAIT_FOREVER) == 0;
 };

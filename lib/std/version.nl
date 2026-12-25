@@ -84,5 +84,9 @@ pub const Version.format := fn(
     options: text.Options,
 ) -> Result(void, error.Error) {
     _ = options;
-    out.write(f"{version.major}.{version.minor}.{version.patch}")!;
+    version.major.format(out, .{})!;
+    out.write(".")!;
+    version.minor.format(out, .{})!;
+    out.write(".")!;
+    version.patch.format(out, .{})!;
 };
