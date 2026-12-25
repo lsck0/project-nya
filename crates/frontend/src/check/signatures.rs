@@ -2063,7 +2063,8 @@ pub(super) fn signature_copy_read<'read>(
         }
         (None, Some((members, NodeKind::Enum))) => reader.enum_signature_read(members, marks.enumeration),
         (None, Some((import, NodeKind::ScopeImport))) => {
-            if reader.view.slot(import, 1).is_some() {
+            // Without a path it is the type `scope`, R-238.
+            if reader.view.slot(import, 0).is_none() || reader.view.slot(import, 1).is_some() {
                 harness::not_supported("P5");
             }
             match import_path_error(&reader.view, import) {

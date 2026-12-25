@@ -460,6 +460,17 @@ fn a_parameter_of_the_function_around_a_body_constant_waits_for_its_phase() {
     }
 }
 
+/// `scope` without a path is the type of a scope, R-238, P5's as a value, and no import that found nothing.
+#[test]
+fn the_type_scope_as_a_value_waits_for_its_phase() {
+    for value in ["scope", "scope.member"] {
+        let source = format!("scope main;\nconst io := {value};\nconst main := fn() {{ io.println(); }};\n");
+        let (code, errors) = check_error_text(&platform_with_std(Seed(0)), source.as_bytes());
+        assert_eq!(code, 2, "{value}: {errors}");
+        assert!(errors.starts_with("nya check: not supported yet: P5"), "{value}: {errors}");
+    }
+}
+
 /// A function's own body reads its compile time parameters by their arguments, also where a block declares a constant
 /// or a literal.
 #[test]
