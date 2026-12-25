@@ -669,7 +669,7 @@ them for the C++ shims, the signal handlers and the tree-sitter grammar's loader
 | P6 | unions, patterns, absence, return-type overloads | R-034 (rest), R-160 (a declaration's signature, and `meta.pointer` over its unbound variables, which R-217 asks), R-330 (tuples), R-186 (return types), R-258 (rest), R-268 (`?` in a block operand), R-282 (return types), R-408 (the text writer, for `build.write_data`, over the types up to here), R-177 (a writer's refusal of a secret, over the types up to here), R-037, R-046 (rest), R-060 (a tuple that holds it), R-230 (the tuple binding), R-276 (the coverage check), R-061, R-064, R-210 (`const _`), R-087, R-120 (rest), R-143, R-193 (part), R-194 (part), R-211 (rest), R-212 (rest), R-213 to R-215, R-217 (part), R-218, R-219, R-223, R-256 (shape requirements), R-086 (enums), R-373, R-226 (`Hashable`, `Equatable`, `hash.of`), R-231 (part), R-056 (a failure dropped with `_ =`), R-107 (`text.cut`), R-108 (`Hashable`), R-110 (`String.hash` and the induced `==`), R-236 (rest), R-237 (but `Sendable`, `Parseable`, `Serializable` for reading, `Semigroup`, `Monoid` and the coinductive clause), R-030 (`Equatable`, `Hashable`), R-239, R-253 (rest but the trace, P10), R-121 (the `checks = .off` table), R-277 (the uninitialized trap, the index check under `checks = .off`), R-348, R-279 (tuples and anonymous structs), R-313 (untyped literals), R-275 (the `defer` of `for`, and `unroll for` ending its walk), R-390 (when a `defer` counts as live) | exhaustiveness differential against a brute-force enumerator, generated generic switches included, return-type overload fuzzer, a property test over `std` that `a == b` implies equal hashes for every induced and attached pair | `examples/algebraic/`, overview's part through P6, type checks with 0 diagnostics; Lippert's 3-SAT program in nya is the postponed-argument error and a generated nest of 30 literals checks in linear time by the query counters, R-313; a member writing through `*mut` fails to meet a reading requirement, and operator resolution on concrete types never iterates every shape by the counters, R-223; a switch over 30 boolean columns finishes inside the coverage budget, R-046; the hash property holds; a test of the backend finds no `noalias` or `nocapture` attribute on a nya function in any emitted module, R-087; `let start: Transform = origin();` resolves and `let start := origin();` errors; the port probe of a nyangine file with tagged unions matches its C twin for 100 seeds; a program built with checks on and off gives equal output on inputs that pass every check, and no emitted module holds an `llvm.assume` from a clause, R-121; `benches/compile_body` reports `for` with the `defer` of R-194 beside P1b's number, and P2's body check budget holds with it; the backend attribute test of R-348 passes on every module the examples hand to LLVM, at every level, before any pass; a `build.nl` fixture's `build.write_data` gives the same `.ns` bytes, checksum included, in two builds and at 1 and 8 threads, R-408 | inferred error unions over recursion need fixed points |
 | P7 | the language's own test, simulation and check libraries, and the basic-CLI `std` | R-001 (rest, `test +affected`, `watch +test`), R-032 and R-045 (the run time lane a vector trap names), R-018 (`nya test +affected`'s mark, `#program.Startup`, invariant and check failures naming their revision), R-017 (the instrumentation in the cache key), R-009, R-130, R-132 to R-135, R-140 (`nya explain`'s texts), R-138, R-166 to R-168, R-178 (part), R-420 to R-429 (but what R-178's P10 part gives), R-317 (part: the streams `io.output` and `io.input`, output that a trap or an exit never loses, the short-write loop of `io.println` and `io.print` and their own exits 141 and 74), R-204, R-206, R-207, R-216, R-341 (the counts of holes and allowlists), R-193 (a `std` map's entries, the trap of a full allocator and `std/check`'s `allocations_forbidden`), R-194 (maps and sets), R-217 (`counts` and `group`), R-231 (`retain` on a map and a set), R-277 (`_` as an index), R-224, R-228, R-233, R-234, R-259, R-264, R-265 (but the level and the logger across threads, P9), R-432 (but the list across threads, P9, and in the crash report, P10), R-319 to R-322, R-334, R-338, R-340 (`holes`, `tests`), R-351 (`+affected`), R-240 (clauses on stores through `*mut`, rejection only on clauses a draw meets directly), R-121 (`assert`, `meta.check`, the trap kinds the earlier rows leave and the handler's API), R-188 (trap kind `memory` from AddressSanitizer), R-375 to R-377, R-226 (rest), R-237 (`Parseable`, `Semigroup`, `Monoid`), R-392, R-400, R-371, R-372, R-019 (comparators) | `nya test` and `nya fuzz` on `std` itself; `std/fuzz` over SanitizerCoverage, with `testing.Source` behind every generator; one conformance suite per effect table, run against the real and the simulated table; `std/cli`, `std/error`, `std/io`, `std/file`, `std/process`, `std/text`, `std/list`, `std/map`, `std/set`, `std/slice`, `std/math`, `std/random`, `std/time`, `std/geometry`, `std/parse` and `std/persistent`, single-threaded, tested through `testing.main` | every `std` module tests itself under `nya test`; the summary's trust section counts holes and allowlists and flags a rise, R-341; a simulated-platform program replays a seed byte for byte; a planted bug behind a 32-bit magic comparison is found by `nya fuzz` within 10^7 executions on one core; a failing property shrinks to its known minimum; the mailbox model runs coverage guided under `nya fuzz`; a function breaking its result entry on one return path of five traps on that path, the function named, R-319; `testing.contract` finds a planted off-by-one in a `std` function with a result entry within the CI seed budget and shrinks it to a case meeting every entry clause, R-320; R-321 names, for each trusted part, the test or oracle that watches it or none; the conformance suites of `context.files`, `context.clock` and `context.threads` pass on `linux`, real and simulated, each divergence fixed or listed as a model limit, R-322; a write through a stored `*mut` breaking a clause is reported by `sim.run` at the next step, and a property test pushing past capacity reports a finding, not a rejection, R-240; a test file with one failing `assert` among ten reports one failure and nine passes, a trapping property shrinks in one process, and a `fault` restarts the child and the run goes on, R-334; a property or fuzz failure and a failing test's event each carry a `repro` command and an `artifact` path, R-338; `nya test +affected` runs only the tests the edit reaches, and `nya watch +test` reruns them on save, R-351; a CLI tool over `std/cli`, `std/file` and `std/io` run through `testing.main` exits 0 and 64 on a usage error with the closest flag from inside `cli.parse`, R-178 (part); `io.println` over the simulated file system finishes a short write and exits 141 on a broken pipe and 74 on another failed write, R-317; `std/persistent`'s containers pass their model properties with every older version unchanged, and `benches/persistent` reports each against its model, R-392 | the hooks of R-259 leak compiler knowledge into `std` |
 | P8 | linking, C libraries, every target, bare metal, JIT, runners | R-021 (a project's own scope under the name of a binding or of `engine`, refused where nothing imports either), R-011 to R-013, R-042 (`wasm64-web`), R-080 (other targets' sizes), R-018 (the restart on `none` and `wasm64-web`, `.nc` and `.ns` clauses), R-017 (the target in the cache key), R-058, R-086 (constants and `@c_layout` structs), R-154 (its fuzz gate), R-177, R-408 (rest), R-409 to R-411, R-430, R-431, R-412 (but its release tracking, crash report and `exit_code`), R-007 (`.nc` and `.ns` files), R-237 (`Serializable` for reading), R-180 to R-182, R-201, R-227, R-241, R-221 (rest), R-285, R-287, R-288, R-300 to R-302, R-304, R-403 to R-405, R-407, R-057 (rest), R-305, R-308, R-317 (rest: the signal disposition, `io.eprint` and `io.eprintln` among it), R-178 (part: the quiet exit 141 on a closed output pipe, over R-317), R-019 (the `c_fn` trampoline), R-340 (`data`), R-353 (the named pipe and the Android port, on their runners) | the capability table generated from `std/capability`, R-308, every example through each runner, a refused spawn of a runner among them, R-287, cross-target differential with a float corpus of NaN-producing and denormal inputs under `qemu-user` on all three architectures, R-042, `tests/c_abi/` under every runner, `tests/bind/` checking each `.ni` against `clang -fsyntax-only` with a `_Static_assert` of every `offsetof`, `apksigner verify` from pinned build-tools as a CI-only oracle, containers of the oldest and newest supported distribution, the effect tables' conformance suites under each runner; `benches/serde`, R-409; the `nc_expression` fuzz target, R-411; `ns_parse` and `nc_parse` over mutated files and `plain_read` over mutated messages under `nya fuzz`; the simulated writer of R-412 | examples build for every target and run through each runner available, `qemu-user`, `qemu-system`, Wine, `adb` and a headless browser, with `nya watch` restarting on `none` and web and patching elsewhere, and on `wasm64-web` in both Chromium and Firefox; a `none` kernel, built in `debug` and `release` for all three architectures, boots under `qemu-system`; a link of every example lists no undefined builtin; a program calls SDL3 through `scope "sdl"` with nothing but its grant in `build.nl`, R-130, a project holding its own `sdl.nl` at its root fails with the error naming both places, imported or not, R-021, and one compiles a C library of its own from source, R-013; every shipped library's test program links and runs on each target its row names, and every archive rebuilds to the recorded hash, R-403, R-404; `nya` runs with no system `cc` on the machine; a windowed program linked against the glibc stubs runs on both distribution containers; an `.apk` built on a Linux host with no Android SDK installs and starts on an emulator and passes `apksigner verify`; a Windows build in a 300-character directory succeeds; the same seed gives the same state hash on `x86_64`, `aarch64` and `riscv64` under `qemu-user` and on `wasm64-web`; a linked executable is byte-identical across 1 and 8 threads; a Linux program becomes a dynamic ELF exactly when it first reaches a function of a shipped library without a musl archive or names a library through `build.link_optional`, R-011; a stand-in shared library that `build.nl` names as optional lies beside the executable, loads when present and is reported absent when removed, R-233, R-405; `wasm64-web`'s speed against the native build on `benches/runtime_release` and the browsers that load it are recorded as a dated measurement; an SDL audio callback registered inside a simulated block reads the simulated clock; a thread C created exits 10k times without growing memory; `#traps(.stack)` and `#traps(.fault)` tests pass on Linux, Windows and Android; a trap on a worker thread prints its report on the terminal and exits 101, and a program's own `@crash_handler` runs in the default's place, R-121; `curl` finds the system's certificates and refuses without them, R-407; capability-dependent tests are skipped only where the table says so, the skip printed; the conformance suites of R-322 pass on `windows` and `android` under their runners; R-390's tail cycle runs on every target, `wasm64-web` in both browsers; P7's CLI tool over `std/cli`, `std/file` and `std/io` exits 141 quietly on a closed output pipe, R-178, R-317; every generated value of 10k seeds reads back equal from both forms of `.ns`, `nya fuzz` over a struct of predicated fields filled by `std/config` never traps, R-154, no mutated `.ns` or `.nc` file or plain message traps, a plain message that reads writes back as the same bytes, R-431, `nc_expression` finds no difference on 10k seeds, and a watched `.nc` file holds R-412's two properties under 100 seeds of torn and failing writes | lld and clang make `nya` slower to build and audit |
-| P9 | threads, context, allocators | R-433, R-010 (rest), R-041, R-054, R-139, R-187, R-188 (rest), R-194 (a handle pool), R-231 (a handle pool), R-189, R-202, R-235, R-250, R-265 (the level and the logger across threads), R-432 (the list across threads), R-237 (`Sendable`, the coinductive clause), R-297, R-314, R-318 (`#resource.Release`), R-412 (its release tracking), R-323, R-332, R-333, R-339, R-316, R-200 (the per-thread split), R-067 (per-process counters), R-350 (rest), R-390 (the stack report), R-019 (workers of `thread.group` and pools) | simulated thread schedule of one baton under PCT with virtual time, the happens-before race detector, per-location atomic store histories and the litmus suite, AddressSanitizer driven by `std/arena`, native `aarch64` CI for threaded tests, a racy-program corpus and a corpus of the five stale-pointer classes, `sim.run` drawing every choice from `testing.Source`, mutation testing over `meta.body` | threaded `std` tests replay exactly from a seed in `test` builds; the port probe of nyangine's job system matches its C twin for 100 seeds; the racy corpus, an escaped mutex pointer, an unsynchronized flag, a publish without release, a double-checked init and a misused `split_at_mut`, is found on every program within 16 seeds and no race-free `std` test reports; the instrumented `test` build stays within 10x of the uninstrumented one on `benches/runtime_release`; the litmus suite and the `aarch64` run pass before `std/thread`'s job system is written; the stale-pointer corpus traps under `nya test` on Linux, Windows and wasm64 in a host engine, each with its allocating and freeing stack; a 24-hour soak of a `debug` frame loop stays inside its address space budget; each leak kind has a failing fixture, a `File` never closed, its `close` tagged `#resource.Release`, among them, and a simulated server growing one arena per request is reported; a spin-wait on a plain flag is reported, not hung; a timeout fires in virtual time; a loop of `context.random` draws and arena pushes stays within 1.1x of the same loop calling the functions directly on `benches/runtime_release`, R-224; the mailbox model with a planted reordering bug shrinks to at most 10 named steps on 100 seeds, written out as a `sim.replay` test, R-339; one seed gives one digest in `debug`, `test` and `fuzz`, and a regression seed re-derives after a compiler change that moves instrumentation, R-332, R-350; the litmus suite's fence variants of message passing and store buffering pass, a weak CAS loop passes with spurious failures injected, and a lock-order inversion reports a deadlock within 16 seeds, R-333; shutdown reports a thread never joined, R-316; two workers' first draws differ and are equal across runs of one seed in any start order, and `limit calls 1` traps on the second worker's call, R-067, R-200; under `nya test +mutants` every mutant of a seeded set of 200 over `std/slice`'s sort and `std/hash` is killed or listed, R-323 | the race detector's instrumentation passes its 10x budget, or the weak memory model misses an outcome real `aarch64` shows |
+| P9 | threads, context, allocators | R-433, R-010 (rest), R-041, R-054, R-139, R-187, R-188 (rest), R-194 (a handle pool), R-231 (a handle pool), R-189, R-202, R-235, R-250, R-265 (the level and the logger across threads), R-432 (the list across threads), R-237 (`Sendable`, the coinductive clause), R-297, R-314, R-318 (`#resource.Release`), R-412 (its release tracking), R-323, R-332, R-333, R-339, R-316, R-200 (the per-thread split), R-067 (per-process counters), R-350 (rest), R-390 (the stack report), R-019 (workers of `thread.group` and pools) | simulated thread schedule of one baton under PCT with virtual time, the happens-before race detector, per-location atomic store histories and the litmus suite, AddressSanitizer driven by `std/arena`, a local run of the threaded tests on an `aarch64` device that the reference machine drives, which device being open until P9, a racy-program corpus and a corpus of the five stale-pointer classes, `sim.run` drawing every choice from `testing.Source`, mutation testing over `meta.body` | threaded `std` tests replay exactly from a seed in `test` builds; the port probe of nyangine's job system matches its C twin for 100 seeds; the racy corpus, an escaped mutex pointer, an unsynchronized flag, a publish without release, a double-checked init and a misused `split_at_mut`, is found on every program within 16 seeds and no race-free `std` test reports; the instrumented `test` build stays within 10x of the uninstrumented one on `benches/runtime_release`; the litmus suite and the `aarch64` run pass before `std/thread`'s job system is written; the stale-pointer corpus traps under `nya test` on Linux, Windows and wasm64 in a host engine, each with its allocating and freeing stack; a 24-hour soak of a `debug` frame loop stays inside its address space budget; each leak kind has a failing fixture, a `File` never closed, its `close` tagged `#resource.Release`, among them, and a simulated server growing one arena per request is reported; a spin-wait on a plain flag is reported, not hung; a timeout fires in virtual time; a loop of `context.random` draws and arena pushes stays within 1.1x of the same loop calling the functions directly on `benches/runtime_release`, R-224; the mailbox model with a planted reordering bug shrinks to at most 10 named steps on 100 seeds, written out as a `sim.replay` test, R-339; one seed gives one digest in `debug`, `test` and `fuzz`, and a regression seed re-derives after a compiler change that moves instrumentation, R-332, R-350; the litmus suite's fence variants of message passing and store buffering pass, a weak CAS loop passes with spurious failures injected, and a lock-order inversion reports a deadlock within 16 seeds, R-333; shutdown reports a thread never joined, R-316; two workers' first draws differ and are equal across runs of one seed in any start order, and `limit calls 1` traps on the second worker's call, R-067, R-200; under `nya test +mutants` every mutant of a seeded set of 200 over `std/slice`'s sort and `std/hash` is killed or listed, R-323 | the race detector's instrumentation passes its 10x budget, or the weak memory model misses an outcome real `aarch64` shows |
 | P10 | debugging, the debugger and replay, traces, type construction, shaders, ThinLTO release | R-018 (the rerun), R-029, R-330 (anonymous unions), R-090 to R-097, R-163, R-165, R-069 (ThinLTO units through fat LTO objects on ELF and COFF, `wasm64` without), R-160 (rest), R-161, R-162, R-164, R-170, R-185 (the struct-of-arrays receiver), R-198 (types constructed at compile time), R-171, R-208 (rest), R-036 (the trace), R-253 (the trace), R-217 (the debugger's steps into its literal), R-242, R-412 (its crash report and `exit_code`), R-432 (in the crash report), R-178 (rest: exits by an error's `exit_code`, over R-242, and `cli.Diagnostics`'s `replay`, over R-165), R-252, R-352 (crash reports, trace frames and `nya crash`), R-273 (DWARF policy), R-335 (`nya test +reference` in CI), R-349 (judge), R-406 | interpreter, LLVM `-O0` and `-O2` differential judged by the interpreter's reference mode, which discards a program hitting illegal behaviour, with a generator mode that aliases through stored pointers and the context and one emitting argument expressions with effects and traps; DAP session simulation; a fault-injection harness that kills the process at every step of the crash capture; an LLVM upgrade rehearsal, the next major built in a branch, R-069; `std/hot`'s executor replacing `OrcTargetProcess`, gated by one patch sequence giving one memory image through both | the 3-way differential holds on 10k seeds and on P3's edge-value corpus at `-O2`; on 10k aliasing seeds `-O2` with R-087's scoped alias metadata equals `-O2` without it; the share of locals located at `-O2` over the generated corpus, per frame depth, is recorded in `benches/budgets.toml` and may not regress, R-208; `nya crash` opens whatever a capture killed at any step wrote; a trap on a worker thread has written its report file before the default or the program's own handler runs, R-121, R-208; a run with a deliberate address-dependent sort reports divergence at the right crossing, R-165; a shader fixture whose CPU run equals its GPU run only under the wrap rule passes, R-095; every shim compiles against the rehearsal's LLVM and its 3-way differential holds; every shader of `overview.nl` passes `spirv-val`, naga and SPIRV-Cross, R-094; a crash in a patched function prints the right frames on Linux and Windows; `perf` names hot reloaded functions; a scripted `nya debug` session sets a breakpoint and a probe without a restart; a recorded run replays byte for byte under `nya debug -replay`; `nya test +reference` runs `std`'s suite in CI within 100x of `test` speed, R-335, R-349; a layout change under `nya watch` reruns `main` with `context.state` kept; `examples/overview.nl` type checks with 0 diagnostics, shaders included; a shader's SPIR-V passes `spirv-val` and its GPU run equals its CPU run in every integer and is within R-090's bounds in every float operation; gdb names 20 000 JIT functions registered one object per revision; `OrcTargetProcess` is gone from `crates/nya_native`; P7's CLI tool run through `testing.main` exits 65 on bad data, 66 on a missing file and 64 on the `cli.Usage` that `cli.parse_from` returns from `main`, each by its error's `exit_code`, R-178, R-242; SDL's GPU API creates and runs every example shader and pipeline on a software Vulkan device, R-406 | LLVM's pin and build cost |
 | P11 | nyangine `std`, and `net`, `http`, `db` and `workflow` of its `core`, written anew in nya, the v1 gate | R-190, R-191 (std, those of core), R-196 (their passes), R-205, R-293, R-434 to R-436 | P3's oracle of `tests/oracle/` extended to every file of theirs, running the C nyangine's tests from its own repository at each file's pinned commit; per-seed comparison of typed values; a check refusing a C build without `-ffp-contract=off`, R-191 | every module of the std side, The standard library, passes its tests, ported with it, under `nya test`, and their outputs per seed equal the C nyangine's for 100 seeds, drawn from `random.Nyangine` with maps compared as entry sets, floats fixed as R-042, with `nya build` of the ported modules under the cold and warm gates scaled by line count, with equal digests on Linux and Windows hosts; a dated decision fixes the form of the language edition, R-293 | the port finds forms the spec lacks, fewer of them after the probes of P1b to P9 |
 | P12 | the engine: `window`, the GPU device, `audio`, `input`, the rest of `core`, renderer, ui, lib, app and gnyame in nya | R-094 (the renderer's shaders), R-191 (rest) | frame hashes from the headless backend, `screen_walk` transcripts, gnyame's state hash per seed | gnyame, written anew in nya, runs a scripted 10-minute input recording with no trap and its state hash equal to C's; its headless simulation, drawing from `random.Nyangine`, gives the C build's state hash per seed over `simulation_seeds.txt` and 100 generated seeds, and its frame hashes equal C's | SDL3 GPU and shader files at the C boundary |
@@ -1315,20 +1315,20 @@ xtask ci full` at a finished feature, every few hours of work and at each gate, 
 simulation, fuzz and bench tiers against it, since optimizations expose bugs only the shipped build has. `cargo xtask
 ci` alone, or with any other argument, prints `usage: cargo xtask ci fast | cargo xtask ci full` and exits 2. A run
 takes nothing from the calling shell that steers a test or a build: `cargo xtask ci` first clears every `NYA_*` variable
-it inherits but the devenv's own and its own re-entry's `NYA_FENCED` and `NYA_CI_DEVENV`, `NYA_SEED`,
-which cuts each seed budget to one seed, and `NYA_BLESS` among them; every `CARGO_*` variable but `CARGO_HOME`,
-`CARGO_INSTALL_ROOT` and `CARGO_TARGET_DIR`; every flag, wrapper and test setting that rustc, rustdoc, clippy, libtest,
-divan, gungraun, valgrind, the sanitizers and `rg` read from a variable; those that point git at another repository or
-index; `SOURCE_DATE_EPOCH`; and `LD_LIBRARY_PATH`, which the cargo that runs xtask sets for it. The one wrapper its
-builds run through is the devenv's compiler cache, COMPILER_SPEC, Dependencies, which it sets itself. It then resolves
-the change's parent commit before a step can write a tracked file, the `xtask` alias passing `--locked` so that building
-the command writes none, prints it, `ci: parent <commit>`, and hands it to every check of the change. `cargo xtask ci
-fast` runs, in this order: `cargo fmt --check`; the line budgets through `cargo xtask lines`; the budgets the change
-loosens, `cargo xtask budgets`: an `instructions`, `instructions_per_byte`, `lines`, `gate_ms`, `budget_ms`, `target_ms`
-or `survivors` of `benches/budgets.toml` raised or dropped, a measured count reset to 0 or a `one_mutation_pass_rate` or
-`speedup_8` lowered or dropped fails unless a dated Decisions entry the change adds, or a line it adds to one, names its
-row, `stage.lex`; the honesty checks below, frozen gate hashes and the `harness::not_supported` calls a search finds
-under `crates/` and in the files of the listed gate tests, where a stub stands, a test of the mechanism itself living in
+it inherits but the devenv's own and its own re-entry's `NYA_FENCED` and `NYA_CI_DEVENV`, `NYA_SEED`, which cuts each
+seed budget to one seed, and `NYA_BLESS` among them; every `CARGO_*` variable but `CARGO_HOME`, `CARGO_INSTALL_ROOT` and
+`CARGO_TARGET_DIR`; every flag, wrapper and test setting that rustc, rustdoc, clippy, libtest, divan, gungraun,
+valgrind, the sanitizers and `rg` read from a variable; those that point git at another repository or index;
+`SOURCE_DATE_EPOCH`; and `LD_LIBRARY_PATH`, which the cargo that runs xtask sets for it. The one wrapper its builds run
+through is the devenv's compiler cache, COMPILER_SPEC, Dependencies, which it sets itself. It then resolves the change's
+parent commit before a step can write a tracked file, the `xtask` alias passing `--locked` so that building the command
+writes none, prints it, `ci: parent <commit>`, and hands it to every check of the change. `cargo xtask ci fast` runs, in
+this order: `cargo fmt --check`; the line budgets through `cargo xtask lines`; the budgets the change loosens, `cargo
+xtask budgets`: an `instructions`, `instructions_per_byte`, `lines`, `gate_ms`, `budget_ms`, `target_ms` or `survivors`
+of `benches/budgets.toml` raised or dropped, a measured count reset to 0 or a `one_mutation_pass_rate` or `speedup_8`
+lowered or dropped fails unless a dated Decisions entry the change adds, or a line it adds to one, names its row,
+`stage.lex`; the honesty checks below, frozen gate hashes and the `harness::not_supported` calls a search finds under
+`crates/` and in the files of the listed gate tests, where a stub stands, a test of the mechanism itself living in
 neither; the temporary markers below; the tool versions of `[tools]` on `PATH`; the structure checks of `cargo xtask
 structure`: LLVM crates only in `crates/nya_native` from P1a, salsa's macros only in `crates/frontend/src/database.rs`
 from P2, with the refactor of R-378 no owned container in a stored type and a size assert on each, every version in
@@ -1367,7 +1367,7 @@ of a cargo that named no finding stand the last twelve lines it wrote to standar
 <line>`, which count as no failure, and for a listed target that does not build they stand before its tests' lines, `ci:
 open` ones too; and the last lines print the timebox's days remaining from `TODO.md`, `ci: took <s>` with each part of
 the run that took a second or more, the longest first, and `ci: PASS` or `ci: FAIL <count>`; the exit code is 0 only on
-`PASS`. No hosted runner runs it: every check runs on this machine. A few runs work at once on a
+`PASS`. No hosted runner runs it: every check runs locally, from the reference machine. A few runs work at once on a
 machine, one for every ten of its cores and at least one, over every checkout of the user, since runs that share the
 cores each take as long as all of them; the others wait in the order they came. A run's ticket is a file under
 `XDG_RUNTIME_DIR` which it holds locked from its first step that builds to its end, so the kernel frees it however the
@@ -2939,10 +2939,10 @@ Requirement ids point to where the rule lives now.
      `mutex.locked`. Rejected: the per-scope record (blind to a pointer passed through a channel, a payload, a queue or
      the context), lockset detection as Eraser does (false positives on fork-join and handoff), TSan on real threads
      alone (outside the seeded schedule).
-  2. C11 weak memory for `Atomic` under `std/sim`: a history of 8 stores per location and a seeded read-from choice,
-     a litmus suite and native `aarch64` CI, R-202. Reverses nothing; an interleaving scheduler showed only
-     sequentially consistent runs. Rejected: exhaustive model checking as GenMC does (cost), x86 CI alone (TSO hides
-     most reorderings).
+  2. C11 weak memory for `Atomic` under `std/sim`: a history of 8 stores per location and a seeded read-from choice, a
+     litmus suite and native `aarch64` CI, R-202, since 2026-12-25 a local run on an `aarch64` device that the reference
+     machine drives. Reverses nothing; an interleaving scheduler showed only sequentially consistent runs. Rejected:
+     exhaustive model checking as GenMC does (cost), x86 CI alone (TSO hides most reorderings).
   3. The backend never emits LLVM's `noalias`, `nocapture` or another unaliased-pointer parameter attribute on a nya
      pointer; R-087 becomes scoped `!alias.scope` and `!noalias` metadata among the checked `*mut` and `Slice(*mut T)`
      arguments of a function, calls inside carrying none, held by a P10 differential against `-O2` without it and a
@@ -3723,33 +3723,33 @@ Requirement ids point to where the rule lives now.
   `AGENTS.md`, `CLAUDE.md` with `@AGENTS.md`, the tree-sitter grammar's sources, hello with its expected output and the
   prototype's golden tests as a reference, every spec line naming a copy from the design repository now naming the
   bundle, and `notes/`, `experiments/`, the prototype and `overview.nl` background only until the designer brings
-  `overview.nl` before P6; the gate is a local `./ci`, fenced, with one `ci: FAIL` line per failure, a deterministic
-  10% `sample` mode and a `nightly` mode, run before every commit, a hosted runner at most mirroring it, and "CI" in the
-  specs means it; development links the machine's LLVM, clang and lld, the devenv's since the devenv entry below, while
-  `llvm-config --version` is exactly 23.1.7, checked at build, and the pinned static build is required from P8 and for
-  any `nya` built for someone else, so week 1 links with the machine's `ld.lld` and needs no LLVM. After the audit, as
-  it recommends: the trunk is local with no remote or push until the designer adds one, no tags; the reference machine
-  is the development desktop, P0's gate 2 CPU hours and its timebox 28 days, in a `TODO.md` header `./ci` reads;
-  `budgets.toml` and `requirements.toml` have a schema, gate hashes xxh3-128, tools pinned in `[tools]`; a stage is a
-  `[stage.<name>]` row, R-378; week 1 is ordered so `check`, the fuzz target and the bench run over the lexer until week
-  2's parser; P0's `main` is `fn() {}` exiting 0, R-242's `Result` forms coming at P6; the determinism lists are one
-  `clippy.toml` with `disallowed-macros`, `FxHashMap` allowed, exempting only `sim.rs`, `jobs.rs`, `log.rs`, `xtask/`
-  and build scripts, the loader listing through `FileSystem::read_dir`; phase ticks split where a requirement outruns
-  its phase, R-025 (vendor paths at P5), R-186 and R-282 (return types at P6), R-258 (rest at P6), R-283 (rest at P2),
-  R-336 (trust section at P5), R-230 and R-185 short of their open questions, R-276 (guards) at P1b, R-010 (commit and
-  dirty flag) at P0, R-337 (declared commands exit 2) at P0; P1a's empty context struct, integer intrinsics in the
-  header form, literal default `s32`, non-generic unions, and P1b's templates in the core `quote` form; R-122 states the
-  lexical structure and reserved words, R-145 the `N` code scheme, R-336 the JSON fields, R-140 1-based byte columns,
-  R-004 keeps what it does not fix, R-025 the symbol grammar, R-014 the body-check gate from P2, R-001 the hidden
-  commands and four flags; pins `rspirv` and `spirv` with `+sdk-1.4.341.0`, `tree-sitter` 0.27.3 for tests,
-  `rustls-platform-verifier` 0.7.1, edition 2024, `nightly-2026-12-19`; `boxcar`, `proptest` and `loom` are not
-  dependencies; the corpus comes from the generator; `out/crash/` splits into `compiler/` and `program/`; tests of
-  private items stay beside the code, and `tests/<crate>/` is one target; AGENTS.md reads Plan whole and Decisions on
-  demand, allows rustup's pinned toolchains, none since the devenv entry below, briefs reviewers with the diff, the
-  R-ids and AGENTS.md for a `PASS` or `FAIL`, and takes the next unblocked item when only questions remain. Since
-  2026-12-22: the trunk has its remote `origin`, each landed change is pushed and `CLAUDE.md` is dropped, editor layout.
-  Rejected: a hosted CI before code exists, a project-local devenv for LLVM, adopted by the devenv entry below, writing
-  the grammar anew, and the prototype's files as reading the agent must do.
+  `overview.nl` before P6; the gate is a local `./ci`, fenced, with one `ci: FAIL` line per failure, a deterministic 10%
+  `sample` mode and a `nightly` mode, run before every commit, a hosted runner at most mirroring it (since 2026-12-25:
+  no hosted runner), and "CI" in the specs means it; development links the machine's LLVM, clang and lld, the devenv's
+  since the devenv entry below, while `llvm-config --version` is exactly 23.1.7, checked at build, and the pinned static
+  build is required from P8 and for any `nya` built for someone else, so week 1 links with the machine's `ld.lld` and
+  needs no LLVM. After the audit, as it recommends: the trunk is local with no remote or push until the designer adds
+  one, no tags; the reference machine is the development desktop, P0's gate 2 CPU hours and its timebox 28 days, in a
+  `TODO.md` header `./ci` reads; `budgets.toml` and `requirements.toml` have a schema, gate hashes xxh3-128, tools
+  pinned in `[tools]`; a stage is a `[stage.<name>]` row, R-378; week 1 is ordered so `check`, the fuzz target and the
+  bench run over the lexer until week 2's parser; P0's `main` is `fn() {}` exiting 0, R-242's `Result` forms coming at
+  P6; the determinism lists are one `clippy.toml` with `disallowed-macros`, `FxHashMap` allowed, exempting only
+  `sim.rs`, `jobs.rs`, `log.rs`, `xtask/` and build scripts, the loader listing through `FileSystem::read_dir`; phase
+  ticks split where a requirement outruns its phase, R-025 (vendor paths at P5), R-186 and R-282 (return types at P6),
+  R-258 (rest at P6), R-283 (rest at P2), R-336 (trust section at P5), R-230 and R-185 short of their open questions,
+  R-276 (guards) at P1b, R-010 (commit and dirty flag) at P0, R-337 (declared commands exit 2) at P0; P1a's empty
+  context struct, integer intrinsics in the header form, literal default `s32`, non-generic unions, and P1b's templates
+  in the core `quote` form; R-122 states the lexical structure and reserved words, R-145 the `N` code scheme, R-336 the
+  JSON fields, R-140 1-based byte columns, R-004 keeps what it does not fix, R-025 the symbol grammar, R-014 the
+  body-check gate from P2, R-001 the hidden commands and four flags; pins `rspirv` and `spirv` with `+sdk-1.4.341.0`,
+  `tree-sitter` 0.27.3 for tests, `rustls-platform-verifier` 0.7.1, edition 2024, `nightly-2026-12-19`; `boxcar`,
+  `proptest` and `loom` are not dependencies; the corpus comes from the generator; `out/crash/` splits into `compiler/`
+  and `program/`; tests of private items stay beside the code, and `tests/<crate>/` is one target; AGENTS.md reads Plan
+  whole and Decisions on demand, allows rustup's pinned toolchains, none since the devenv entry below, briefs reviewers
+  with the diff, the R-ids and AGENTS.md for a `PASS` or `FAIL`, and takes the next unblocked item when only questions
+  remain. Since 2026-12-22: the trunk has its remote `origin`, each landed change is pushed and `CLAUDE.md` is dropped,
+  editor layout. Rejected: a hosted CI before code exists, a project-local devenv for LLVM, adopted by the devenv entry
+  below, writing the grammar anew, and the prototype's files as reading the agent must do.
 - 2026-12-22, the type checker prototype, from `experiments/types-impl/REPORT.md`, a Rust checker core run over the
   `std/types` tower, 25 issue programs, generated laws and benchmarks. By the designer, as recommended: `types.subtype`
   lifts through an instance of one generic only in arguments the layout uses covariantly, inferred per parameter and
@@ -3990,9 +3990,9 @@ Requirement ids point to where the rule lives now.
   `cargo run` and `$NYA_BIN`. Calls go through R-019's slot from P4. `meta.same` is the one address comparison and
   `meta.address_order` orders pointers. Rejected: week 4's items landing together (one large change, no commit before it
   shows LLVM working), `fuzz-smoke` printing open targets as `ci: open` (the honesty rule widened to a second runner),
-  gate tests never calling a fuzz target (reverses round 5's start, marked with a star), week 4's checker refusing integer operators
-  (moves a closed R-id between phases), the `check` target skipping successes the IR cannot lower (a lowering gap the
-  target cannot see). Options in `notes/2026-12-22-final-review/DECISIONS-round6-compiler.md`.
+  gate tests never calling a fuzz target (reverses round 5's start, marked with a star), week 4's checker refusing
+  integer operators (moves a closed R-id between phases), the `check` target skipping successes the IR cannot lower (a
+  lowering gap the target cannot see). Options in `notes/2026-12-22-final-review/DECISIONS-round6-compiler.md`.
 - 2026-12-22, automatic self tail calls, by the designer: a function's call to itself as a `return` operand is a tail
   call without `tail` whenever R-390's rules allow it, in every mode and executor; `tail` stays the promise, and a
   call through other functions still needs it. Every other call is `notail` and `-O2` runs no `tailcallelim`, so no
@@ -4213,34 +4213,34 @@ Requirement ids point to where the rule lives now.
   sample mode read, is no longer passed; a wall-time clause runs only under `full` on the idle reference machine, which
   `./ci full` alone decides from the host's CPU and from no other session's `fence` job running, the scopes `fence`
   starts, and exports as `NYA_REFERENCE=1`, skipping the clauses on any other host and wherever the user's service
-  manager cannot list those jobs, so a hosted runner adds no step, load that bypasses `fence` being the operator's to
-  keep off; nightly's other work moves to `./ci full`, `cargo-mutants` from P2 and `cargo xtask fuzz-smoke`, while its
-  hour of fuzzing and its larger seed budgets have no mode, `TODO.md`, Questions; `cargo xtask bench --check` runs in
-  `./ci full` alone, as the designer listed it, so instruction counts no longer gate each commit: a regression may land
-  between two full runs and fails the next one, which a finished feature or a gate needs. Red on the parent measures
-  against `HEAD` while the tree holds the change and `HEAD^` once committed, and runs an added test against the parent's
-  code with the change's `tests/` laid over it, a unit test inside a source file having no parent to run against; a
-  vacuous test prints `ci: vacuous <test>` and does not fail the run, as the second honesty rule says it is reported,
-  whether it should fail being `TODO.md`, Questions; a test counts as added only when no parent test of its target has
-  the last segment of its name and none has its body's token hash, so renaming or moving a test is no new test.
-  Traceability fails an id no spec defines or one defined twice, a test tagged with a phase whose row does not close its
-  requirement, a requirement closed up to the current phase with no test of that phase, and a gate up to the current
-  phase naming a bench, test, fuzz target or xtask command that a later row's harness adds; under `./ci fast` a tick
-  held by a full-tier test, which did not run, prints `ci: skip trace` and is checked by `./ci full`, and a tick is
-  judged by its tests' results in the run alone, whatever phase they are tagged with. The honesty step searches
-  `crates/` and the files of the listed gate tests, where the first rule's stubs stand, for `harness::not_supported`
-  calls naming a passed phase, so a test of the mechanism itself, under `tests/harness/`, never trips it; the fifth rule
-  is left to P1a's backend test over emitted IR, the mechanism its harness column names. At twice the timebox `./ci`
-  fails until `TODO.md`'s header carries the dated decision as `timebox_decision: YYYY-MM-DD`, dated on or after the day
-  twice the timebox was reached, so the stop the timebox orders is mechanical and a decision that cuts or splits the
-  phase, changing neither `started` nor `timebox_days`, still turns it green. Rejected: a `tier` key per test in
-  `tests/requirements.toml` (it lists gate tests only, while a tier holds every test of a target), classing a target by
-  its name (a new target spawning `NYA_BIN` would land fast unnoticed), a vacuous check that runs the parent's own tests
-  (a test the change adds does not exist there, so it would never be vacuous), failing `./ci full` off the reference
-  machine (a hosted runner could never pass it), and a word search for poison flags before the backend test lands (a
-  stand-in for the named mechanism, blind to inkwell's `build_int_nsw_add`). Since 2026-12-22: the hour of fuzzing and
-  the larger seed budgets run in a gate's `full` run, the long run at a gate, and a vacuous test fails a change that
-  also touches sources outside `tests/`, vacuous tests.
+  manager cannot list those jobs, so a hosted runner adds no step (since 2026-12-25: no hosted runner), load that
+  bypasses `fence` being the operator's to keep off; nightly's other work moves to `./ci full`, `cargo-mutants` from P2
+  and `cargo xtask fuzz-smoke`, while its hour of fuzzing and its larger seed budgets have no mode, `TODO.md`,
+  Questions; `cargo xtask bench --check` runs in `./ci full` alone, as the designer listed it, so instruction counts no
+  longer gate each commit: a regression may land between two full runs and fails the next one, which a finished feature
+  or a gate needs. Red on the parent measures against `HEAD` while the tree holds the change and `HEAD^` once committed,
+  and runs an added test against the parent's code with the change's `tests/` laid over it, a unit test inside a source
+  file having no parent to run against; a vacuous test prints `ci: vacuous <test>` and does not fail the run, as the
+  second honesty rule says it is reported, whether it should fail being `TODO.md`, Questions; a test counts as added
+  only when no parent test of its target has the last segment of its name and none has its body's token hash, so
+  renaming or moving a test is no new test. Traceability fails an id no spec defines or one defined twice, a test tagged
+  with a phase whose row does not close its requirement, a requirement closed up to the current phase with no test of
+  that phase, and a gate up to the current phase naming a bench, test, fuzz target or xtask command that a later row's
+  harness adds; under `./ci fast` a tick held by a full-tier test, which did not run, prints `ci: skip trace` and is
+  checked by `./ci full`, and a tick is judged by its tests' results in the run alone, whatever phase they are tagged
+  with. The honesty step searches `crates/` and the files of the listed gate tests, where the first rule's stubs stand,
+  for `harness::not_supported` calls naming a passed phase, so a test of the mechanism itself, under `tests/harness/`,
+  never trips it; the fifth rule is left to P1a's backend test over emitted IR, the mechanism its harness column names.
+  At twice the timebox `./ci` fails until `TODO.md`'s header carries the dated decision as `timebox_decision:
+  YYYY-MM-DD`, dated on or after the day twice the timebox was reached, so the stop the timebox orders is mechanical and
+  a decision that cuts or splits the phase, changing neither `started` nor `timebox_days`, still turns it green.
+  Rejected: a `tier` key per test in `tests/requirements.toml` (it lists gate tests only, while a tier holds every test
+  of a target), classing a target by its name (a new target spawning `NYA_BIN` would land fast unnoticed), a vacuous
+  check that runs the parent's own tests (a test the change adds does not exist there, so it would never be vacuous),
+  failing `./ci full` off the reference machine (a hosted runner could never pass it), and a word search for poison
+  flags before the backend test lands (a stand-in for the named mechanism, blind to inkwell's `build_int_nsw_add`).
+  Since 2026-12-22: the hour of fuzzing and the larger seed budgets run in a gate's `full` run, the long run at a gate,
+  and a vacuous test fails a change that also touches sources outside `tests/`, vacuous tests.
 
 - 2026-12-22, ./ci entering the devenv, decided by the agent under the principles of the devenv entry and
   Development: `./ci fast` and `./ci full` from a shell where `DEVENV_ROOT` or `LLVM_SYS_231_PREFIX` is unset re-run
@@ -4573,20 +4573,26 @@ Requirement ids point to where the rule lives now.
 - 2026-12-22, P2's gate surfaces, decided by the agent under the principles of COMPILER_SPEC, LSP and the tool surface
   (one table generating every query surface), Tracing (query execution counts are counters), and R-014, R-081, R-381:
   the server's custom requests generated from `crates/cli/src/queries.rs` are named `nya/<query>`, their params an
-  object whose fields are the query's flags by name with the values the command line takes, `nya/type`'s
-  `{ "at": "<file:line:column>" }`, and their result the answer `nya query <query> -format json` prints before its
-  summary, without its `event` field; `nya/compiler-stats` and `nya query compiler-stats` carry each tracked query's
-  counters as `queries.<name>.executions` and `queries.<name>.hits`, an execution being a span the query's probe
-  opened, so a memo hit adds only to `hits`; after `didOpen` and after every `didChange` the server publishes the
-  diagnostics of every open document once the revision's checks, `function_code` among them as in `nya check`, have
-  finished, each publish carrying its document's version, so a client knows when a revision is settled. R-014's
-  frontend is held by the stage rows `lex`, `parse`, `load` and `summary`, the last `summary.rs`'s declarations and
-  signatures, and the body check by the `check` row, each row's bench input the 1M-line `nya develop corpus` at P1b's
-  mix, its count gated by `cargo xtask bench --check`; the trace's span sums under `nya check` are the
-  reference-machine wall clauses alone. `[mutants.frontend]` names the sources it mutates in `files`, and
-  `[diagnostics]` holds R-309's `one_mutation_pass_rate` budget and its tracked `rename_candidate_rate`. Rejected:
-  hover markup as the type a server reports (its format is no query's answer), differencing the counters of whole
-  replayed scripts (an edit queued behind a running check cancels it, and the re-execution counts twice).
+  object whose fields are the query's flags by name with the values the command line takes, `nya/type`'s `{ "at":
+  "<file:line:column>" }`, and their result the answer `nya query <query> -format json` prints before its summary,
+  without its `event` field; `nya/compiler-stats` and `nya query compiler-stats` carry each tracked query's counters as
+  `queries.<name>.executions` and `queries.<name>.hits`, an execution being a span the query's probe opened, so a memo
+  hit adds only to `hits`; after `didOpen` and after every `didChange` the server publishes the diagnostics of every
+  open document once the revision's checks, `function_code` among them as in `nya check`, have finished, each publish
+  carrying its document's version, so a client knows when a revision is settled. Since 2026-12-25: the server may
+  publish a document twice for one version, its own errors first and those that need the whole program with the second,
+  which alone settles the revision. What takes the first publish of a version as the settled one, and changes with the
+  server: `Awaited::Published` of `tests/session.rs` and so every test that runs `lsp_session`, among them
+  `r003_language_server_and_check_share_queries_and_diagnostics` and
+  `r381_body_edit_executes_one_body_check_and_no_signature`; `settle` of `tests/simulation/session.rs`, under its
+  `r081_` and `r381_` tests; and `Client::diagnostics` of `tests/lsp/language_server.rs`. R-014's frontend is held by
+  the stage rows `lex`, `parse`, `load` and `summary`, the last `summary.rs`'s declarations and signatures, and the body
+  check by the `check` row, each row's bench input the 1M-line `nya develop corpus` at P1b's mix, its count gated by
+  `cargo xtask bench --check`; the trace's span sums under `nya check` are the reference-machine wall clauses alone.
+  `[mutants.frontend]` names the sources it mutates in `files`, and `[diagnostics]` holds R-309's
+  `one_mutation_pass_rate` budget and its tracked `rename_candidate_rate`. Rejected: hover markup as the type a server
+  reports (its format is no query's answer), differencing the counters of whole replayed scripts (an edit queued behind
+  a running check cancels it, and the re-execution counts twice).
 
 - 2026-12-22, P2's gate commit, decided by the agent under the principles of the Plan (a clause lands with the
   requirement it needs, as P0's paragraph lands `main`'s `Result` forms at P6), COMPILER_SPEC, Fuzzing (every target a
@@ -5179,12 +5185,14 @@ Requirement ids point to where the rule lives now.
   before P2 (a crate holds code only with its first row, which joins with its first stage at P2).
 
 - 2026-12-22, the publish after a save's loop in `nya lsp`, decided by the agent under the principles of R-081, the
-  editor computing what the build computes, and R-312, the open file's diagnostics timed to their arrival: once the
-  loop a save runs ends, the server publishes each open file's diagnostics at its current version, changed or not, so
-  a save is answered by one publish after the change's own, COMPILER_SPEC, The message loop (compiler side). The P5
-  gate times a subscribed body edit from the save to that publish. Rejected: publishing only changed diagnostics (a
-  client cannot tell a loop that found nothing new from one still running, and R-312's clause would have no end to time
-  to), a custom notification for the loop's end (a request of our own for what the protocol's publish already
+  editor computing what the build computes, and R-312, the open file's diagnostics timed to their arrival: once the loop
+  a save runs ends, the server publishes each open file's diagnostics at its current version, changed or not, so a save
+  is answered by one publish after the change's own, COMPILER_SPEC, The message loop (compiler side). Since 2026-12-25
+  the change's own may be two, so the save's is the third of its version, and
+  `r312_body_edit_with_build_loop_subscribed_to_every_declaration_under_50_ms`, which times the second, counts them so.
+  The P5 gate times a subscribed body edit from the save to that publish. Rejected: publishing only changed diagnostics
+  (a client cannot tell a loop that found nothing new from one still running, and R-312's clause would have no end to
+  time to), a custom notification for the loop's end (a request of our own for what the protocol's publish already
   carries).
 
 - 2026-12-22, a redirect that only respells a repository's key, decided by the agent, under the principles of R-291,
@@ -9827,7 +9835,8 @@ Requirement ids point to where the rule lives now.
 - 2026-12-25, how far an arena may grow, decided by the designer, by voice: "look for a sane middle ground. So the arena
   should not grow on normal sized project. However, if you're going be like, okay, let's compile 50,000 lines of code,
   it's okay to grow like once or twice. That's not gonna kill the performance." COMPILER_SPEC, The memory system, R-378.
-  Rejected: no growth at any size, which would reserve for the largest program in every run.
+  That a normal project is one of up to 10,000 lines is the agent's reading, held by the gate `reservation`. Rejected:
+  no growth at any size, which would reserve for the largest program in every run.
 
 - 2026-12-25, where checks run and what proofs are for, decided by the designer, by voice: "We won't have hosted CI.
   Everything will run locally on the machine, and you can add" Kani "and Flux, but only if it actually makes sense."
@@ -9837,11 +9846,11 @@ Requirement ids point to where the rule lives now.
 
 - 2026-12-25, speed before strict checking inside the compiler, decided by the designer, by voice: "Since it's a
   compiler, it's not that security critical. I'm more concerned with the performance here." and an occasional bug is
-  fine "if we [...] gain like 25% performance because we're not following strict rules". Decided by the agent under it: a
-  runtime assertion, an overflow check or a verifier stays in release where it costs no budget row more than 1% of its
-  instructions, and otherwise runs in the debug, simulation and fuzz builds. Rejected: a rule that every function of a
-  hot loop asserts in release, and code shaped for a prover at the cost of speed. What the compiler generates for a
-  user's program keeps its checks, R-121.
+  fine "if we [...] gain like 25% performance because we're not following strict rules". Decided by the agent under it:
+  a run time assertion or an explicit overflow check stays in `release` where it costs no budget row more than 1% of its
+  instructions, and otherwise runs in the debug and fuzz builds and in `nya-sim`, COMPILER_SPEC, the two profiles.
+  Rejected: a rule that every function of a hot loop asserts in release, and code shaped for a prover at the cost of
+  speed. What the compiler generates for a user's program keeps its checks, R-121.
 
 - 2026-12-25, a finished compiler first, decided by the designer, by voice: "you're gonna focus on the speed and safety
   of the compiler. Because of course, like crashes like that are unacceptable and they need to be fixed. This is what
@@ -9849,13 +9858,15 @@ Requirement ids point to where the rule lives now.
   The agent decides what is open; the designer reviews the finished compiler. A crash of the compiler is fixed before
   any other work. Decided by the agent under it, in the principles of R-015, R-337 and R-378:
   - The opcode table gains rows for a scalar constant and for an address, before the columns of the whole program's IR
-    are laid out, so those are sized once. Rejected: adding them later, which would lay the columns out twice.
+    are laid out, so those are sized once. They join R-347's table in the change that adds them. Rejected: adding them
+    later, which would lay the columns out twice.
   - The language server may publish an open file's own errors first and those that need the whole program after them,
     both for one version. Rejected: one publish that waits for the whole program, which breaks the 50 ms of R-312.
   - A panic unwinds, so the language server ends one check and answers the next request, and the crash file is written.
     Rejected: `panic = "abort"`, which ends the server with the editor's session.
   - Recursion stays where its depth is bounded and a test holds the bound; a depth the input decides is a loop over a
-    stack of its own. Rejected: no recursion at all, which costs readability where nothing can overflow.
+    stack of its own, COMPILER_SPEC, The memory system. Rejected: no recursion at all, which costs readability where
+    nothing can overflow.
   - `cc` is found through `PATH` until P8 brings our own linking. Rejected: a pinned path, which no other machine has.
 
 - 2026-12-25, the documents follow the skills, decided by the designer, by voice: "update all documentations, agent

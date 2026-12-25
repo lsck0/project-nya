@@ -421,10 +421,11 @@ language server and `nya fix` do. A simulated platform makes its own, with its o
 side would move the take at which a seed refuses. A `Memory` of the process serves only a thread without a platform, a
 unit test that calls `Database::new`.
 
-**Growth.** Each holder's first reservation is sized from its input, so a project of normal size grows none of them. At
-50,000 lines an arena or a column may grow once or twice in a build, never more. A test counts the growths at both
-sizes. This is the one middle ground between a fixed reservation and a growing one; an allocation per item stays
-forbidden at every size.
+**Growth.** Each holder's first reservation is sized from its input, so a program of up to 10,000 lines grows none of
+them. From 50,000 lines on an arena or a column may grow at most twice in a build, each time by a larger reservation
+than the one before, and between the two sizes at most once. The gate `reservation` counts the growths at the sizes.
+This is the one middle ground between a fixed reservation and a growing one; an allocation per item stays forbidden at
+every size.
 
 **Scratch.** `scratch_with(|scratch| ..)` opens a scope of the thread's arena and resets it to its mark at the end. It
 takes a closure, so nothing of the scope leaves it, and a query asked inside a query opens a scope above its caller's. A
@@ -466,6 +467,9 @@ GB, Speed and memory budgets. While all threads evaluate ahead, Checking on all 
 second is given up and evaluated again by the serial walk. No evaluation ever waits for another's memory, since the
 thread that holds it could wait in salsa for the one that wants it, and nothing would break the circle. On one thread
 and in the language server each takes its mapping without a permit.
+
+**Depth.** A recursion stays where its depth is bounded and a test holds the bound, as the parser's 256 levels are. A
+depth that the input decides is a loop over a stack of its own, in the scratch of its scope.
 
 **When the machine refuses memory** the check or build ends in an internal error that names the bytes asked for and
 those held, exit 4, Failure modes 9. The refusal unwinds as a crash does and is never kept as a constant's value. The
@@ -583,15 +587,17 @@ speed: `incremental`, `codegen-units = 256`, `split-debuginfo = "unpacked"`, `de
 crates, `opt-level = 1` and `debug = false` for dependencies, `opt-level = 3` for build scripts and proc macros through
 `build-override`, and no `-Zthreads`; `test` inherits it at `opt-level = 1`, keeping debug assertions and overflow
 checks. `release` is built for the compiler's own speed: `opt-level = 3`, `lto = "fat"`, `codegen-units = 1`, `panic =
-"unwind"` for the crash funnel, `debug = "line-tables-only"` for crash reports, and no `target-cpu=native`.
-`.cargo/config.toml` links both through clang 23.1.7 driving mold, `linker = "clang"` and `-Clink-arg=-fuse-ld=mold`,
-both from the devenv, Dependencies; the programs `nya` builds still link through lld 23.1.7, R-011. Measured
-2026-12-22 on a skeleton of the workspace with its dependencies (design repo: `notes/2026-12-22-spikes/tooling.md`): a
-one-crate edit plus link 0.5 to 0.7 s with lld or mold, 1.8 s with debug info in dependencies; `-Zthreads=8` made the
-cold build 58% slower; the cold build takes 52 s, rspirv, `aws-lc-sys` and `salsa-macros` its slowest units. Measured
-2026-12-22 on the week 1 workspace: the tests build and run in 11.0 s at `opt-level = 1` against 17.1 s at 0; `release`
-builds clean in 6.87 s and after an edit in 3.22 s with fat LTO against 1.90 s with thin, and fat is kept. Cranelift
-for the compiler's own builds is untested.
+"unwind"` for the crash funnel, `debug = "line-tables-only"` for crash reports, and no `target-cpu=native`. A run time
+assertion or an explicit overflow check of the compiler stays in `release` where it costs no row of
+`benches/budgets.toml` more than 1% of its instructions; any other runs in the debug and fuzz builds and, behind the
+`simulation` feature, in `nya-sim`. The IR verifier runs where R-347 says. `.cargo/config.toml` links both through clang
+23.1.7 driving mold, `linker = "clang"` and `-Clink-arg=-fuse-ld=mold`, both from the devenv, Dependencies; the programs
+`nya` builds still link through lld 23.1.7, R-011. Measured 2026-12-22 on a skeleton of the workspace with its
+dependencies (design repo: `notes/2026-12-22-spikes/tooling.md`): a one-crate edit plus link 0.5 to 0.7 s with lld or
+mold, 1.8 s with debug info in dependencies; `-Zthreads=8` made the cold build 58% slower; the cold build takes 52 s,
+rspirv, `aws-lc-sys` and `salsa-macros` its slowest units. Measured 2026-12-22 on the week 1 workspace: the tests build
+and run in 11.0 s at `opt-level = 1` against 17.1 s at 0; `release` builds clean in 6.87 s and after an edit in 3.22 s
+with fat LTO against 1.90 s with thin, and fat is kept. Cranelift for the compiler's own builds is untested.
 
 ## Incremental model and queries
 
@@ -1959,17 +1965,18 @@ relinks the executable 16 to 22.5 ms, a relink growing with the objects; compili
 at start, serially, 1.18 s, hence a session start lazy per file, budgeted as hot session start under Compile speed.
 
 - [ ] **R-352** The compiler side of R-018's revisions, whose events and messages LANGUAGE_SPEC.md states: every save
-  that checks starts a numbered revision, and the session keeps the revision running and the revision of the source;
-  each event carries the patched symbols with file and line and the milliseconds taken or waited, in the `watch` event's
-  fields, R-336; a `held` event is written once the patch has waited 1000 ms and names the held threads. A deleted
-  function's slot is pointed at a generated stub that traps with kind `hole`; an old revision's constant data stays
-  mapped for the session; pending revisions coalesce into one patch at the safe point. Crash reports and trace frames
-  under `nya watch` carry the revision, and `nya crash` reads that revision's debug info, which ORC registers per
-  revision. P4: one fixture per rule of R-018 and of this requirement in the simulated session suite, but crash reports,
-  trace frames and `nya crash`, which land at P10 with R-208 and R-242, their fixture tagged P10. The event is
-  `{"nya":1,"event":"watch","kind":"applied","revision":15,"symbols":[...],"time_ms":3.0,"rebuild_ms":null,"caller":null,"threads":null}`,
-  its fields those of R-336, each symbol an object of `symbol`, `file` and `line`, and the human line of R-336 renders
-  from it; fixtures compare the JSON.
+      that checks starts a numbered revision, and the session keeps the revision running and the revision of the source;
+      each event carries the patched symbols with file and line and the milliseconds taken or waited, in the `watch`
+      event's fields, R-336; a `held` event is written once the patch has waited 1000 ms and names the held threads. A
+      deleted function's slot is pointed at a generated stub that traps with kind `hole`; an old revision's constant
+      data stays mapped for the session; pending revisions coalesce into one patch at the safe point. Crash reports and
+      trace frames under `nya watch` carry the revision, and `nya crash` reads that revision's debug info, which ORC
+      registers per revision. P4: one fixture per rule of R-018 and of this requirement in the simulated session suite,
+      but crash reports, trace frames and `nya crash`, which land at P10 with R-208 and R-242, their fixture tagged P10.
+      The event is
+      `{"nya":1,"event":"watch","kind":"applied","revision":15,"symbols":[...],"time_ms":3.0,"rebuild_ms":null,"caller":null,"threads":null}`,
+      its fields those of R-336, each symbol an object of `symbol`, `file` and `line`, and the human line of R-336
+      renders from it; fixtures compare the JSON.
 - [ ] **R-353** The agent's socket is owner-only: a Unix socket under `out/` with mode 0600, on Windows a named pipe
       with an owner-only ACL, and on Android a port bound to localhost on the device that `adb forward` maps. Every
       connection presents a random token `nya watch` writes beside the socket with the same permissions; a connection
@@ -2038,9 +2045,11 @@ from `RequestId` to token, since `lsp-server` tracks no cancellation. Measured 2
 `RequestCanceled` 0.10 to 0.14 ms after a cancel (design repo: `notes/2026-12-22-spikes/tooling.md`). Every request runs
 under `catch_unwind` and reports through the crash funnel instead of dying.
 
-Diagnostics for open files run at priority zero, the rest of the program at priority one. Compile time code runs with
-the same budgets as in a build, so a runaway constant is a diagnostic, never a hung editor, and `Builder` requests are
-never carried out, R-081. Tests drive the server through `lsp_server::Connection::memory()`, in process, with no stdio.
+Diagnostics for open files run at priority zero, the rest of the program at priority one. An open file's own errors may
+be published first and those that need the whole program after them, both for one version of the document; the revision
+is settled at the second publish. Compile time code runs with the same budgets as in a build, so a runaway constant is a
+diagnostic, never a hung editor, and `Builder` requests are never carried out, R-081. Tests drive the server through
+`lsp_server::Connection::memory()`, in process, with no stdio.
 
 `catch_unwind` does not catch a signal, so native macros, R-274, never run in the server's process: one child, `nya`
 started as a macro host, runs them over a pipe and is restarted after a crash, which becomes a diagnostic at the use,
@@ -2300,6 +2309,7 @@ today's numbers, so that no step makes a stage worse in silence.
 | salsa's fence | no salsa macro outside `database.rs`, and a `cycle_result` on every query that can stand on a cycle, checked over recorded spans and held by tests with two real threads, since the simulated executor has one | `fast` |
 | overlap | two items of each parallel stage are open at once, by a meeting point and never a clock | `fast` |
 | growth | the counters grow in line with the input, and instructions at most 2.2 times for twice the input | `fast`, instructions `full` |
+| reservation | how often each arena and column of The memory system grows in one build: never up to 10,000 lines, at most once below 50,000 and at most twice from there on | `fast`, the largest corpus `full` |
 | cache | cycles and last level misses as callgrind models them, beside the instruction counts | `full` |
 | ceilings | R-014's three, against C and `clang`, by wall time on the reference machine, each program for itself | `full` |
 | the gates | a planted break fails each of the others | `fast` |
