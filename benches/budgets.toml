@@ -37,6 +37,7 @@ dump = "tokens"
 [stage.load]
 sources = [
     "crates/frontend/src/loader.rs",
+    "crates/frontend/src/project.rs",
     "crates/frontend/src/database.rs",
     "crates/frontend/src/summary.rs",
     "crates/frontend/src/laws.rs",
@@ -278,8 +279,9 @@ lines = 2500
 paths = ["crates/frontend/src/format.rs"]
 [component.scopes]              # Line budgets: scopes, modules, packages, .ni
 lines = 6000
-paths = ["crates/frontend/src/loader.rs", "crates/frontend/src/outline.rs", "crates/frontend/src/checkout.rs",
-         "crates/frontend/src/summary.rs", "crates/frontend/src/interface.rs", "crates/frontend/src/laws.rs"]
+paths = ["crates/frontend/src/loader.rs", "crates/frontend/src/project.rs", "crates/frontend/src/outline.rs",
+         "crates/frontend/src/checkout.rs", "crates/frontend/src/summary.rs", "crates/frontend/src/interface.rs",
+         "crates/frontend/src/laws.rs"]
 [component.type_checker]        # Line budgets: type checker
 lines = 24000
 paths = ["crates/frontend/src/check.rs", "crates/frontend/src/lang.rs", "crates/frontend/src/layout.rs",
@@ -901,6 +903,26 @@ rename_candidate_rate = 0.0
 "tests/fuzz/targets.rs::r271_hygiene_target_finds_a_planted_capture_of_a_caller_name" = "3572aad1ea09be35e8719cfb1ccf38e6"
 
 [gate.P2.tests]
+"tests/lsp/projects.rs::r442_an_open_loose_file_is_checked_over_itself_beside_its_importer" = "fdcce7cdbdad9a7476cc3c6b07db17af"
+"tests/lsp/projects.rs::r442_a_file_of_the_toolchain_is_answered_over_its_own_folder" = "dd88da1b954650fd563a7cd1a1a96f7e"
+"tests/cli/commands.rs::r442_a_trap_outside_the_root_files_directory_names_the_projects_file" = "6c398855b6abfb422f642568dd3d9e46"
+"tests/lsp/projects.rs::r442_a_file_in_vendor_finds_the_uses_beside_it" = "915ba591eeea7739a7c7293e975df2de"
+"tests/lsp/projects.rs::r442_a_file_behind_a_link_is_of_the_project_the_link_leads_into" = "dd84c402255dbd4306c53f589174b58a"
+"tests/lsp/projects.rs::r442_a_build_nl_alone_makes_a_project" = "8b9048b0fc88fa280ccd90102385e766"
+"tests/lsp/projects.rs::r442_the_command_line_takes_the_same_project" = "34ba809f60ce6c98dfe533351b9773b5"
+"tests/lsp/projects.rs::r442_an_unknown_name_outside_any_project_is_not_looked_for_in_the_projects_below" = "81a72daa21bf014e3c4c1c7daec704e9"
+"tests/lsp/projects.rs::r442_an_imported_file_of_another_project_is_checked_in_its_own" = "4a4d687ce00a3787e3b3e79f9fe97150"
+"tests/lsp/projects.rs::r442_a_walk_enters_no_link_and_no_other_project" = "81533ac157c1846ddfb5b6a5b648dced"
+"tests/lsp/projects.rs::r442_a_project_in_a_project_is_its_own" = "585aed0184e40fc12cee410e1be3cecd"
+"tests/lsp/projects.rs::r442_a_file_outside_any_project_is_offered_the_toolchain_alone" = "cb0e15f8168d39e15711dbb805e109e9"
+"tests/lsp/projects.rs::r442_a_file_outside_any_project_is_a_program_of_its_own" = "ca670d63ba74cbda10297eed8b6678c0"
+"tests/lsp/projects.rs::r442_a_file_deep_in_a_project_resolves_and_is_offered_its_projects_files" = "1488805d3b72e1402cd4d4f5b0faab9d"
+"tests/lsp/projects.rs::r442_a_directory_that_does_not_list_is_left_out_of_what_is_offered" = "46d911720d8a772a1fe53143b61b2187"
+"tests/lsp/projects.rs::r442_a_build_nl_that_comes_makes_the_project_of_an_open_file" = "da0ae5fce4938c7eeaae08eb2d352d99"
+"tests/frontend/project.rs::r442_a_repository_alone_makes_no_project" = "5db3e4e0bd7e0a0cb8c9cf807340dc95"
+"tests/frontend/project.rs::r442_a_folder_of_the_toolchain_is_a_project_by_its_place" = "585921523e2d0258fa2c4281a552f434"
+"tests/frontend/project.rs::r442_a_file_is_among_the_files_of_its_own_project_alone" = "1cf433e11f52e3ebf5aee2dc68e56bc4"
+"tests/cli/queries.rs::r442_queries_of_a_place_and_of_the_program_share_the_projects_root" = "90fb96e005aee820c028e68f56e33bf1"
 "tests/backend/lower/calls.rs::r063_a_default_is_evaluated_after_the_arguments_and_reads_each_once" = "24928c0e4914db6fdf69869bd05412a1"
 "tests/backend/lower/calls.rs::r063_a_trap_in_a_default_names_the_call" = "e7b25617f7d5235225a917a2f8b12a9b"
 "tests/frontend/check/calls.rs::r063_a_call_gives_from_the_plain_parameters_to_every_one" = "dbaa94c184b5219c4520fe75aab2bb21"
@@ -928,7 +950,7 @@ rename_candidate_rate = 0.0
 "tests/lsp/hints.rs::r437_a_hint_leads_to_the_declaration_of_its_type" = "f49fc2527bc8f802b8c3b81493b3d888"
 "tests/lsp/completion.rs::r439_variants_arguments_and_fields_stand_where_they_go" = "792e800a53af8ed4cd9ae53a814b44f5"
 "tests/lsp/completion.rs::r439_the_names_in_scope_come_with_the_wanted_type_first" = "c47133bda0bb674b2433c456aac0f92f"
-"tests/lsp/completion.rs::r439_an_imports_path_offers_directories_and_files" = "e52fb45f4fbd221596a937e3110b3cfb"
+"tests/lsp/completion.rs::r439_an_imports_path_offers_directories_and_files" = "50824e71376c514365acaacf1b00d36f"
 "tests/lsp/completion.rs::r439_a_scopes_public_names_stand_after_its_dot" = "00c13190f7ccfba607945b025ce0c8b0"
 "tests/lsp/completion.rs::r439_a_later_name_is_not_in_scope" = "deb6aaa73d506ee64a06ab4eaba86fd3"
 "tests/lsp/completion.rs::r438_every_scope_with_the_name_is_offered_and_no_private_name" = "41c29196de4266c3dd570b4fb291e932"

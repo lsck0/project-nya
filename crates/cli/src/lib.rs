@@ -32,6 +32,7 @@ use frontend::format::{self, Refusal};
 use frontend::interpret;
 use frontend::laws::{FrontendState, LawRead, labels_check};
 use frontend::loader::{self, Layout, Library, Loaded};
+use frontend::project::Projects;
 use frontend::query::names_dump;
 use frontend::syntax::SyntaxTree;
 use fuzz::generate::Corpus;
@@ -471,8 +472,12 @@ fn checkout_directory(name: &str) -> PathBuf {
 
 /// The toolchain's `lib/`: beside the executable, or else the checkout's.
 fn library(platform: &Platform) -> Library {
-    let root = loader::library_directory(platform, &library_checkout());
-    Library::listed(platform.files.as_ref(), root)
+    Library::listed(platform.files.as_ref(), library_directory(platform))
+}
+
+/// The toolchain's `lib/`, its folders not listed.
+fn library_directory(platform: &Platform) -> PathBuf {
+    loader::library_directory(platform, &library_checkout())
 }
 
 /// The checkout's `lib/`.
@@ -640,25 +645,43 @@ enum Target {
     Nothing,
     Missing,
     Directory,
-    /// A single file: its project root, its directory made absolute, and its path from there, R-021.
+    /// A single file: the directory its imports resolve from, R-442, and its own path, both absolute.
     File {
         project: PathBuf,
         root: PathBuf,
-        /// The project root as the command line wrote it, empty for a bare file name.
+        /// The file as the command line wrote it.
         written: PathBuf,
     },
 }
 
 impl Target {
-    /// The path a trap names a loaded file by, R-121: the command line's for the root file, so a file
-    /// under its directory starts as it does, and any other file's own.
+    /// The path a trap names a loaded file by, R-121: the command line's for the root file, so a file under its
+    /// directory starts as it does, and so does one of its project where the command line wrote the way from there.
+    /// Any other file is named by its own.
     fn path_shown(&self, path: &Path) -> String {
         let shown = match self {
-            Target::File { project, written, .. } => path.strip_prefix(project).ok().map(|rest| written.join(rest)),
+            Target::File { project, root, written } => {
+                let directories = root.parent().into_iter().chain([project.as_path()]);
+                let mut shown = directories.filter_map(|directory| {
+                    let below = path.strip_prefix(directory).ok()?;
+                    Some(directory_as_written(directory, root, written)?.join(below))
+                });
+                shown.next()
+            }
             _ => None,
         };
         shown.as_deref().unwrap_or(path).to_string_lossy().into_owned()
     }
+}
+
+/// `directory` as the command line, which wrote `root` as `written`, would write it; `None` where it did not write the
+/// way from there.
+fn directory_as_written<'written>(directory: &Path, root: &Path, written: &'written Path) -> Option<&'written Path> {
+    let root_below = root.strip_prefix(directory).ok()?;
+    if !written.ends_with(root_below) {
+        return None;
+    }
+    written.ancestors().nth(root_below.components().count())
 }
 
 fn target_find(invocation: &Invocation, platform: &Platform, current: &Path) -> Target {
@@ -671,9 +694,9 @@ fn target_find(invocation: &Invocation, platform: &Platform, current: &Path) -> 
         Some(path) if !platform.files.exists(path) => Target::Missing,
         Some(path) if platform.files.read_dir(path).is_ok() => Target::Directory,
         Some(path) => {
-            let (project, root) = loader::project_root(platform.files.as_ref(), path, current);
-            let written = path.parent().map(Path::to_path_buf).unwrap_or_default();
-            Target::File { project, root, written }
+            let library = library_directory(platform);
+            let place = Projects::new(platform.files.as_ref(), &library).file_place(path, current);
+            Target::File { project: place.directory, root: place.file, written: path.to_path_buf() }
         }
     }
 }

@@ -703,7 +703,10 @@ fn an_edit_reads_no_file_of_std_again_whatever_is_wrong_there() {
             outlines(&session.events)
         });
         assert_eq!(edited, opened, "three edits of main.nl beside {added}");
-        assert_eq!(opened, files_outlined(&platform, MAIN_PATH), "the program opened beside {added}");
+        // The session then opens `core`, `io` and `meta` of `std/`, which are read over their own folder, R-442:
+        // `core` alone, and `io` with what it imports, `meta` among it.
+        let read = [MAIN_PATH, "/toolchain/std/core.nl", OF_STD].map(|path| files_outlined(&platform, path));
+        assert_eq!(opened, read.iter().sum::<usize>(), "{read:?} opened beside {added}");
     }
 }
 

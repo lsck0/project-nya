@@ -2173,3 +2173,27 @@ tests = [
     { test = "tests/lsp/completion.rs::r439_the_preludes_forms_are_offered", phase = "P2" },
     { test = "tests/lsp/completion.rs::r439_variants_arguments_and_fields_stand_where_they_go", phase = "P2" },
 ]
+
+[R-442]
+tests = [
+    { test = "tests/cli/commands.rs::r442_a_trap_outside_the_root_files_directory_names_the_projects_file", phase = "P2" },
+    { test = "tests/cli/queries.rs::r442_queries_of_a_place_and_of_the_program_share_the_projects_root", phase = "P2" },
+    { test = "tests/frontend/project.rs::r442_a_file_is_among_the_files_of_its_own_project_alone", phase = "P2" },
+    { test = "tests/frontend/project.rs::r442_a_folder_of_the_toolchain_is_a_project_by_its_place", phase = "P2" },
+    { test = "tests/frontend/project.rs::r442_a_repository_alone_makes_no_project", phase = "P2" },
+    { test = "tests/lsp/projects.rs::r442_a_build_nl_alone_makes_a_project", phase = "P2" },
+    { test = "tests/lsp/projects.rs::r442_a_build_nl_that_comes_makes_the_project_of_an_open_file", phase = "P2" },
+    { test = "tests/lsp/projects.rs::r442_a_directory_that_does_not_list_is_left_out_of_what_is_offered", phase = "P2" },
+    { test = "tests/lsp/projects.rs::r442_a_file_behind_a_link_is_of_the_project_the_link_leads_into", phase = "P2" },
+    { test = "tests/lsp/projects.rs::r442_a_file_deep_in_a_project_resolves_and_is_offered_its_projects_files", phase = "P2" },
+    { test = "tests/lsp/projects.rs::r442_a_file_in_vendor_finds_the_uses_beside_it", phase = "P2" },
+    { test = "tests/lsp/projects.rs::r442_a_file_of_the_toolchain_is_answered_over_its_own_folder", phase = "P2" },
+    { test = "tests/lsp/projects.rs::r442_a_file_outside_any_project_is_a_program_of_its_own", phase = "P2" },
+    { test = "tests/lsp/projects.rs::r442_a_file_outside_any_project_is_offered_the_toolchain_alone", phase = "P2" },
+    { test = "tests/lsp/projects.rs::r442_a_project_in_a_project_is_its_own", phase = "P2" },
+    { test = "tests/lsp/projects.rs::r442_a_walk_enters_no_link_and_no_other_project", phase = "P2" },
+    { test = "tests/lsp/projects.rs::r442_an_imported_file_of_another_project_is_checked_in_its_own", phase = "P2" },
+    { test = "tests/lsp/projects.rs::r442_an_open_loose_file_is_checked_over_itself_beside_its_importer", phase = "P2" },
+    { test = "tests/lsp/projects.rs::r442_an_unknown_name_outside_any_project_is_not_looked_for_in_the_projects_below", phase = "P2" },
+    { test = "tests/lsp/projects.rs::r442_the_command_line_takes_the_same_project", phase = "P2" },
+]

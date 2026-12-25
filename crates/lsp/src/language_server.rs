@@ -3,8 +3,8 @@
 //! definition and references, over the database `nya check` reads and the answers `nya query` gives,
 //! `frontend::query`, so each pair says the same, R-081, R-351.
 //!
-//! The server holds one `Program` per open file that no other open file's program reaches: what `nya check` on that
-//! file loads, with the open documents' texts over the files on disk. A message is handled on one thread, which alone
+//! The server holds one `Program` per open file, what `nya check` on that file loads, with the open documents' texts
+//! over the files on disk; one serves every open file of its project that it reaches, R-442. A message is handled on one thread, which alone
 //! writes the databases, and gives back jobs, each a reader over a database clone of its own: the checks that publish
 //! diagnostics, and the requests. A write unwinds the readers of the revision before it, `ReadStop::Edited`, and
 //! `$/cancelRequest` one reader. An edit writes the changed text alone; the program's imports are followed again over
@@ -22,12 +22,15 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use frontend::check::PRELUDE_FILE;
 use frontend::completion::{Outside, OutsideScope};
-use frontend::database::{Database, FileHead, ReadStop, ReadToken, ShaderCompiler, SourceFile, SourceText};
+use frontend::database::{
+    Database, FileHead, ReadStop, ReadToken, ScopeTarget, ShaderCompiler, SourceFile, SourceText,
+};
 use frontend::diagnostic::{self, Applicability, Code, Diagnostic, FileId, Severity};
 use frontend::editor::HintKinds;
 use frontend::format::tree_format;
 use frontend::laws::{FrontendState, LawRead, labels_check};
 use frontend::loader::{self, ImportPath, Layout, Library, Loaded};
+use frontend::project::{BUILD_FILE, FilePlace, Projects, is_project_mark};
 use frontend::syntax::{NodeIndex, NodeKind, SyntaxTree, parse};
 use harness::crash::{self, Crash, CrashContext, CrashesReported};
 use harness::invariant::{Broken, Law, LawCheck, MEMORY_LAWS, Sample};
@@ -502,6 +505,7 @@ struct LanguageServer {
     documents: Documents,
     /// By root, the order in which a file takes its diagnostics from the first program that holds it.
     programs: BTreeMap<PathBuf, Program>,
+    file_places: BTreeMap<PathBuf, FilePlace>,
     /// Counts the messages that started checks, so a later check's publish is never followed by an earlier one's.
     generation: u64,
 }
@@ -534,6 +538,7 @@ impl LanguageServer {
             hint_kinds: hints::kinds_of(&Value::Null),
             documents: Documents::new(),
             programs: BTreeMap::new(),
+            file_places: BTreeMap::new(),
             generation: 0,
         }
     }
@@ -730,8 +735,12 @@ impl LanguageServer {
             _ => Ok(BTreeSet::new()),
         };
         match changed {
-            Ok(changed) if changed.is_empty() => Vec::new(),
             Ok(changed) => {
+                // A save can tell of a `build.nl` that came or went although no program reads one.
+                let has_moved = self.file_places_follow(&method, &changed);
+                if changed.is_empty() && !has_moved {
+                    return Vec::new();
+                }
                 self.shared.public_names.files_changed(&changed);
                 let updated = self.programs_update(&changed);
                 self.checks_start(&updated)
@@ -833,8 +842,9 @@ impl LanguageServer {
         let is_library_relisted = self.library_relist();
         let mut updated = BTreeSet::new();
         for (root, mut program) in std::mem::take(&mut self.programs) {
-            // One loaded over a `lib/` that did not list loads again below.
-            if is_library_relisted || !self.documents.contains_key(&root) {
+            // One loaded over a `lib/` that did not list, or before its project came or went, loads again below.
+            let is_moved = self.file_places.get(&root).is_none_or(|place| place.directory != program.directory());
+            if is_library_relisted || is_moved || !self.documents.contains_key(&root) {
                 program.close();
                 continue;
             }
@@ -854,26 +864,81 @@ impl LanguageServer {
             self.programs.insert(root, program);
         }
         let open: Vec<PathBuf> = self.documents.keys().cloned().collect();
-        for path in &open {
-            if !self.programs.values().any(|program| program.holds(path)) {
-                let program = Program::load(&self.shared, &platform, self.executor.as_ref(), &self.library, path);
+        for (path, place) in &self.file_places {
+            if !self.programs.values().any(|program| self.answers_for(program, path)) {
+                let program = Program::load(&self.shared, &platform, self.executor.as_ref(), &self.library, place);
                 self.programs.insert(path.clone(), program);
                 updated.insert(path.clone());
             }
         }
         let roots: Vec<PathBuf> = self.programs.keys().rev().cloned().collect();
         for root in roots {
-            let held_elsewhere =
-                |path: &PathBuf| self.programs.iter().any(|(other, program)| *other != root && program.holds(path));
+            let held_elsewhere = |path: &PathBuf| {
+                self.programs.iter().any(|(other, program)| *other != root && self.answers_for(program, path))
+            };
             let superseded = self
                 .programs
                 .get(&root)
-                .is_some_and(|program| open.iter().filter(|path| program.holds(path)).all(held_elsewhere));
+                .is_some_and(|program| open.iter().filter(|path| self.answers_for(program, path)).all(held_elsewhere));
             if superseded && let Some(mut program) = self.programs.remove(&root) {
                 program.close();
             }
         }
         updated
+    }
+
+    /// Brings `file_places` to what the notification told; whether a document's project moved.
+    fn file_places_follow(&mut self, method: &str, changed: &BTreeSet<PathBuf>) -> bool {
+        let has_mark = changed.iter().any(|path| is_project_mark(path));
+        match method {
+            "textDocument/didOpen" | "textDocument/didClose" if !has_mark => self.file_places_of_documents(),
+            "textDocument/didOpen" | "textDocument/didClose" | "workspace/didChangeWatchedFiles" => {
+                return self.file_places_find(has_mark);
+            }
+            "textDocument/didSave" if !self.client.watch_registration => return self.file_places_find(has_mark),
+            // An edit moves no file.
+            _ => {}
+        }
+        false
+    }
+
+    /// Finds the project of a document that opened, which moves no other, and forgets that of one that closed.
+    fn file_places_of_documents(&mut self) {
+        self.file_places.retain(|path, _| self.documents.contains_key(path));
+        let files = self.platform_overlaid().files;
+        let projects = Projects::new(files.as_ref(), &self.library.root);
+        for path in self.documents.keys() {
+            if !self.file_places.contains_key(path) {
+                self.file_places.insert(path.clone(), projects.file_place(path, Path::new("/")));
+            }
+        }
+    }
+
+    /// Finds the project of every open document again and has the index list its directories again where one of them
+    /// moved or a `build.nl` came or went, `has_mark`. Whether a document moved.
+    fn file_places_find(&mut self, has_mark: bool) -> bool {
+        let before = std::mem::take(&mut self.file_places);
+        self.file_places_of_documents();
+        let is_moved = |(path, place): (&PathBuf, &FilePlace)| before.get(path).is_some_and(|before| before != place);
+        let has_moved = self.file_places.iter().any(is_moved);
+        if has_moved || has_mark {
+            self.shared.public_names.directories_forget();
+        }
+        has_moved
+    }
+
+    /// Whether `program` answers for the file at `path`. An open one is answered over its own program, as `nya check`
+    /// of it is, R-442: a program of its project, or the one it is the root of where it stands alone. What imports it
+    /// from elsewhere has no say.
+    fn answers_for(&self, program: &Program, path: &Path) -> bool {
+        if !program.holds(path) {
+            return false;
+        }
+        let Some(place) = self.file_places.get(path) else { return true };
+        if !place.is_in_project {
+            return program.root == path;
+        }
+        place.directory == program.directory()
     }
 
     /// Lists `lib/` again where a folder of it did not list before; whether it does now.
@@ -909,7 +974,7 @@ impl LanguageServer {
             let mut imported_outlined = Vec::new();
             let mut documents_outlined = Vec::new();
             for path in program.files() {
-                if checked.contains_key(&path) {
+                if checked.contains_key(&path) || !self.answers_for(program, &path) {
                     continue;
                 }
                 let earlier = before.remove(&path);
@@ -1005,7 +1070,7 @@ impl LanguageServer {
         uri_path(uri)
             .filter(|path| self.documents.contains_key(path))
             .and_then(|path| {
-                let program = self.programs.values().find(|program| program.holds(&path))?;
+                let program = self.programs.values().find(|program| self.answers_for(program, &path))?;
                 Some((path, program.reader()))
             })
             .ok_or_else(|| (ErrorCode::InvalidParams, format!("`{}` is not open", uri.as_str())))
@@ -1174,16 +1239,17 @@ impl LanguageServer {
     }
 
     fn names_reading(&self) -> NamesReading {
-        NamesReading { shared: self.shared.clone(), files: self.platform_overlaid().files }
+        NamesReading { shared: self.shared.clone(), platform: self.platform_overlaid() }
     }
 
     /// `answer`, then the reading of the public names it had no time for, in the background.
     fn names_filled_after(&self, answer: Job) -> Job {
-        let NamesReading { shared, files } = self.names_reading();
+        let NamesReading { shared, platform } = self.names_reading();
         let library = self.library.clone();
         Box::new(move |spawner| {
             answer(spawner);
             let names = shared.public_names.clone();
+            let files = platform.files;
             let scope_read = move |path: &Path, text| shared.scope_read(&library, path, text);
             let filling = Filling { names, files, scope_read };
             filling.start(spawner);
@@ -1198,10 +1264,10 @@ impl LanguageServer {
         })
     }
 
-    /// Every use in the project directory the document's program is checked in, as `nya query references` finds them
-    /// there: the importers of the document need not be open, so the project's files load into a database of this
-    /// request's own. The job lets go of the server's database first, and an edit or a cancel ends its search at once
-    /// and its load when that is done.
+    /// Every use in the project the document's program is checked in, as `nya query references` finds them there, and
+    /// for a file outside any project in that program alone, R-442. The importers of the document need not be open, so
+    /// the project's files load into a database of this request's own. The job lets go of the server's database first,
+    /// and an edit or a cancel ends its search at once and its load when that is done.
     fn references(&self, id: RequestId, params: Value) -> Result<Job, (ErrorCode, String)> {
         let params = request_params::<request::References>(params)?;
         let place = params.text_document_position;
@@ -1216,10 +1282,10 @@ impl LanguageServer {
             revision: self.shared.revision.load(Ordering::Acquire),
         };
         Ok(self.request_job(id, reader, move |shared, reader| {
-            let Reader::Loaded(Loaded { database, .. }) = reader else { return Ok(Value::Null) };
+            let Reader::Loaded(Loaded { database, roots, .. }) = reader else { return Ok(Value::Null) };
             let layout = database.layout().clone();
             drop(database);
-            let found = search.run(shared, layout, |database, file, offset| {
+            let found = search.run(shared, DocumentProgram { layout, roots }, |database, file, offset| {
                 answers::references(database, file, offset, params.context.include_declaration, &search.places)
             })?;
             Ok(json!(found))
@@ -1235,8 +1301,8 @@ impl LanguageServer {
 /// The public names a request offers to import, read as it needs them.
 struct NamesReading {
     shared: Arc<Shared>,
-    /// They hold the open documents' texts.
-    files: Arc<dyn FileSystem>,
+    /// Its files hold the open documents' texts.
+    platform: Platform,
 }
 
 impl NamesReading {
@@ -1244,7 +1310,7 @@ impl NamesReading {
     fn paths(&self, database: &Database) -> Vec<PathBuf> {
         let layout = database.layout();
         let mut paths = self.directories_listed(layout, |directories| self.shared.public_names.paths(directories));
-        let clashing = loader::scopes_clashing(self.files.as_ref(), layout);
+        let clashing = loader::scopes_clashing(self.platform.files.as_ref(), layout);
         paths.retain(|path| !clashing.iter().any(|place| path.starts_with(place)));
         paths
     }
@@ -1255,23 +1321,28 @@ impl NamesReading {
         let names = &self.shared.public_names;
         let mut scopes = self.directories_listed(layout, |directories| {
             let scope_read = |path: &Path, text| self.shared.scope_read(&layout.library, path, text);
-            names.files_read(self.files.as_ref(), scope_read, public_names::REQUEST_BYTES_MAX);
+            names.files_read(self.platform.files.as_ref(), scope_read, public_names::REQUEST_BYTES_MAX);
             names.scopes(directories)
         });
-        let clashing = loader::scopes_clashing(self.files.as_ref(), layout);
+        let clashing = loader::scopes_clashing(self.platform.files.as_ref(), layout);
         scopes.retain(|scope| !clashing.iter().any(|place| scope.path.starts_with(place)));
         scopes
     }
 
     /// What `read` gives of the directories whose files are offered, listed, in the order their names are read: the
-    /// project's, then those of the toolchain's `lib/`, `std/` and `bindings/` before its other scopes.
+    /// project's, none for a file outside any, R-442, then those of the toolchain's `lib/`, `std/` and `bindings/`
+    /// before its other scopes.
     fn directories_listed<Answer>(&self, layout: &Layout, read: impl FnOnce(&[&Path]) -> Answer) -> Answer {
         let library = &layout.library;
-        let mut directories = vec![layout.project.clone(), library.std(), library.bindings()];
+        let projects = Projects::new(self.platform.files.as_ref(), &library.root);
+        let mut project = layout.project.clone();
+        let is_project = projects.is_project(&mut project);
+        let mut directories: Vec<PathBuf> = is_project.then_some(project).into_iter().collect();
+        directories.extend([library.std(), library.bindings()]);
         let others = library.scopes.iter().filter(|&scope| scope != loader::STD_DIRECTORY);
         directories.extend(others.map(|scope| library.root.join(scope)));
         let directories: Vec<&Path> = directories.iter().map(PathBuf::as_path).collect();
-        self.shared.public_names.directories_list(self.files.as_ref(), &directories);
+        self.shared.public_names.directories_list(projects, &directories);
         read(&directories)
     }
 }
@@ -1289,19 +1360,28 @@ struct ProjectSearch {
     revision: u64,
 }
 
+/// The program a document is answered over.
+struct DocumentProgram {
+    layout: Layout,
+    roots: Vec<PathBuf>,
+}
+
 impl ProjectSearch {
     /// `answer` over a database of every file of the project.
     fn run<Answer>(
         &self,
         shared: &Shared,
-        layout: Layout,
+        program: DocumentProgram,
         answer: impl Fn(&Database, SourceFile, u32) -> Answer,
     ) -> Result<Answer, Stop> {
         let found = shared.catch_job(|| {
             self.wanted(shared)?;
-            let roots = self.roots(shared, &layout.project)?;
+            let DocumentProgram { layout, roots: program_roots } = &program;
+            let mut roots = self.project_files(shared, layout)?;
+            // The program of the document, which may lie where no walk goes.
+            roots.extend(program_roots.iter().chain([&self.path]).cloned());
             self.wanted(shared)?;
-            let mut loaded = loaded_empty(shared, layout, self.executor.as_ref(), &roots);
+            let mut loaded = loaded_empty(shared, layout.clone(), self.executor.as_ref(), &roots);
             loaded.refresh(&self.platform, self.executor.as_ref());
             let project = loaded.database;
             if let Some(running) = lock(&shared.requests).get_mut(&self.request) {
@@ -1329,18 +1409,29 @@ impl ProjectSearch {
         Ok(())
     }
 
-    /// The project's files, the documents never saved, which are in no directory, and the document asked about, which
-    /// may lie where no walk goes.
-    fn roots(&self, shared: &Shared, project: &Path) -> Result<Vec<PathBuf>, Stop> {
-        let mut roots = loader::project_sources(self.platform.files.as_ref(), project)
+    /// The project's files and the documents of it never saved, which are in no directory; none outside a project. A
+    /// document behind a symbolic link has a second path, by which the project's files name it, so its uses are not
+    /// looked for.
+    fn project_files(&self, shared: &Shared, layout: &Layout) -> Result<Vec<PathBuf>, Stop> {
+        let projects = Projects::new(self.platform.files.as_ref(), &layout.library.root);
+        let own = projects.file_place(&self.path, Path::new("/"));
+        if own.is_in_project
+            && own.directory == layout.project
+            && let Some(stands) = projects.place_behind_link(&layout.project, &self.path)
+        {
+            let (path, stands) = (self.path.display(), stands.display());
+            return Err(Stop::Failed(format!("`{path}` is reached through a symbolic link: open `{stands}` instead")));
+        }
+        let mut found = projects
+            .sources(&layout.project, &self.path)
             .map_err(|(path, error)| Stop::Failed(format!("`{}` cannot be read: {error}", path.display())))?;
-        for open in self.places.uris.keys() {
-            if open.starts_with(project) && !shared.platform.files.exists(open) {
-                roots.push(open.clone());
+        for open in self.places.uris.keys().filter(|open| !shared.platform.files.exists(open)) {
+            let place = projects.file_place(open, Path::new("/"));
+            if place.is_in_project && place.directory == layout.project {
+                found.push(open.clone());
             }
         }
-        roots.push(self.path.clone());
-        Ok(roots)
+        Ok(found)
     }
 }
 
@@ -1455,10 +1546,16 @@ struct Failed {
 }
 
 impl Program {
-    /// The program `nya check <root>` loads.
-    fn load(shared: &Shared, platform: &Platform, executor: &dyn Executor, library: &Library, root: &Path) -> Self {
-        let (project, root) = loader::project_root(platform.files.as_ref(), root, Path::new("/"));
-        let layout = Layout { library: library.clone(), project };
+    /// The program `nya check` loads for the file at `place`.
+    fn load(
+        shared: &Shared,
+        platform: &Platform,
+        executor: &dyn Executor,
+        library: &Library,
+        place: &FilePlace,
+    ) -> Self {
+        let root = place.file.clone();
+        let layout = Layout { library: library.clone(), project: place.directory.clone() };
         let loaded = loaded_empty(shared, layout, executor, std::slice::from_ref(&root));
         let mut program = Self { root, loaded, unfiled: BTreeSet::new(), failure: None };
         program.follow(shared, platform, executor);
@@ -1491,6 +1588,11 @@ impl Program {
             self.loaded.database.files().len() as u64,
             self.unfiled.len() as u64
         );
+    }
+
+    /// The directory its imports resolve from.
+    fn directory(&self) -> &Path {
+        &self.loaded.database.layout().project
     }
 
     /// Whether it shows the file at `path`.
@@ -1552,25 +1654,58 @@ impl Program {
     fn would_read(&self, files: &dyn FileSystem, path: &PathBuf) -> bool {
         let is_imported = || {
             let mut unfiled = self.unfiled_naming(path);
-            unfiled.any(|import| loader::import_files(files, import.clone()).contains(path))
+            unfiled.any(|import| loader::import_files(self.projects(files), import.clone()).contains(path))
         };
         self.loaded.database.file(path).is_none() && (is_imported() || self.prelude() == *path && files.exists(path))
     }
 
-    /// Every path whose change on disk changes it: the files it read, and those a load would read now.
+    fn projects<'files>(&'files self, files: &'files dyn FileSystem) -> Projects<'files> {
+        Projects::new(files, &self.loaded.database.layout().library.root)
+    }
+
+    /// The directories that stand as scopes in the scope of another, R-021.
+    fn directories_inner(&self) -> impl Iterator<Item = &PathBuf> {
+        let database = &self.loaded.database;
+        let held = database.directories().iter().flat_map(|directory| directory.held(database));
+        held.filter_map(|target| match target {
+            ScopeTarget::Directory(inner) => Some(inner.path(database)),
+            ScopeTarget::File(_) => None,
+        })
+    }
+
+    /// Whether the file at `path`, whose text is given, is a `build.nl` that came to a directory whose files stand in
+    /// the scope of one above it, or one that went from below such a scope: the project it makes takes its files out of
+    /// the scope, R-442. An edit of its text moves none.
+    fn scope_moves(&self, path: &Path, text: Option<&SourceText>) -> bool {
+        if !is_project_mark(path) {
+            return false;
+        }
+        match text {
+            Some(_) => self.directories_inner().any(|directory| path.parent() == Some(directory)),
+            None => self.may_name(path),
+        }
+    }
+
+    /// Every path whose change on disk changes it: the files it read, those a load would read now, and each `build.nl`
+    /// that takes a directory out of a scope it read.
     fn paths(&self, files: &dyn FileSystem) -> BTreeSet<PathBuf> {
         let mut paths: BTreeSet<PathBuf> =
             self.paths_read().chain([&self.root]).cloned().chain([self.prelude()]).collect();
-        paths.extend(self.unfiled.iter().flat_map(|import| loader::import_files(files, import.clone())));
+        let projects = self.projects(files);
+        paths.extend(self.unfiled.iter().flat_map(|import| loader::import_files(projects, import.clone())));
+        let inner_projects = self.directories_inner().filter(|&directory| projects.is_project(&mut directory.clone()));
+        paths.extend(inner_projects.map(|directory| directory.join(BUILD_FILE)));
         paths
     }
 
     /// Writes the changed files it holds into its database, which ends the readers of the revision before, and
-    /// follows its imports again when a file names others, one it missed or of its directories appeared or one it held
-    /// went, COMPILER_SPEC, Packages and the loader. False when no text it holds changed.
+    /// follows its imports again when a file names others, one it missed or of its directories appeared, one it held
+    /// went or a project in its directories came or went, COMPILER_SPEC, Packages and the loader. False when no text it
+    /// holds changed.
     fn edit(&mut self, shared: &Shared, platform: &Platform, executor: &dyn Executor, changed: &Texts) -> bool {
         let is_new = |path: &PathBuf| self.would_read(platform.files.as_ref(), path);
-        let mut follow = self.failure.is_some() || changed.keys().any(is_new);
+        let has_scope_moved = changed.iter().any(|(path, text)| self.scope_moves(path, text.as_ref()));
+        let mut follow = self.failure.is_some() || has_scope_moved || changed.keys().any(is_new);
         let database = &mut self.loaded.database;
         let mut files = Vec::new();
         let mut paths = Vec::new();
@@ -1628,7 +1763,7 @@ impl Program {
                 database: self.loaded.database.clone(),
                 files: Vec::new(),
                 imports_refused: self.loaded.imports_refused.clone(),
-                roots: Vec::new(),
+                roots: vec![self.root.clone()],
             }),
             Some(failed) => Reader::Failed(failed.clone()),
         }
@@ -2391,6 +2526,51 @@ mod tests {
         }
     }
 
+    /// A client that watches no files tells of a `build.nl` that went by its next save alone. Until then an open file
+    /// stays in its project, though the program that answered for it ends, and from then on it stands alone.
+    #[test]
+    fn a_build_file_gone_from_the_disk_moves_the_open_files_at_the_next_save() {
+        let importing = |name: &str, scope: &str| format!("scope {name};\n\nconst found := scope \"{scope}\";\n");
+        let (a, b) = (importing("a", "src/b"), importing("b", "helper"));
+        let build = Path::new("/p/build.nl");
+        let platform = platform(&[
+            ("/p/build.nl", "scope build;\n"),
+            ("/p/a.nl", &a),
+            ("/p/src/b.nl", &b),
+            ("/p/helper.nl", "scope helper;\n"),
+        ]);
+        let (server, client) = Connection::memory();
+        let executor: Arc<dyn Executor> = Arc::new(SimulatedExecutor::new(Seed(0)));
+        let mut server = LanguageServer::new(Arc::new(server), &platform, executor.clone(), settings());
+        let mut step = |message| {
+            let jobs = server.handle(message);
+            executor.run(Box::new(move |spawner| jobs.into_iter().for_each(|job| spawner.spawn(job))));
+            client.receiver.try_iter().collect::<Vec<_>>()
+        };
+        let (a_uri, b_uri) = ("file:///p/a.nl", "file:///p/src/b.nl");
+        for message in initialize(json!({})).into_iter().chain([open(a_uri, &a), open(b_uri, &b)]) {
+            step(message);
+        }
+        let hover = json!({ "textDocument": { "uri": b_uri }, "position": { "line": 2, "character": 7 } });
+        let found_of_b = |sent: &[Message]| {
+            let shown = publishes(sent).into_iter().rfind(|(uri, ..)| uri == b_uri);
+            shown.map(|(.., found)| found.len())
+        };
+        let saved = || notify("textDocument/didSave", json!({ "textDocument": { "uri": b_uri } }));
+
+        platform.files.remove_file(build).expect("the file is removed");
+        step(notify("textDocument/didClose", json!({ "textDocument": { "uri": a_uri } })));
+        let answered = response(&step(ask(1, "textDocument/hover", hover.clone())), 1).expect("`b.nl` is open");
+        assert!(!answered.is_null(), "`found` has a hover");
+        assert_eq!(found_of_b(&step(replace(b_uri, 2, &format!("{b}\n")))), Some(0), "an edit is published");
+        assert_eq!(found_of_b(&step(saved())), Some(1), "alone, `b.nl` has no `helper.nl` beside it");
+        let answered = response(&step(ask(2, "textDocument/hover", hover)), 2).expect("`b.nl` is open");
+        assert!(!answered.is_null(), "`found` has a hover");
+        // Of a program with one file, itself open, a save finds nothing on disk that changed.
+        platform.files.write(build, b"scope build;\n").expect("the file writes");
+        assert_eq!(found_of_b(&step(saved())), Some(0), "the project is back and `helper` in it");
+    }
+
     /// A `lib/` that did not list when the server started is listed again, and the programs over it load again.
     #[test]
     fn a_library_that_did_not_list_is_listed_again() {
@@ -2407,7 +2587,8 @@ mod tests {
         let unread = Library::listed(&files, PathBuf::from("/toolchain"));
         let root = PathBuf::from("/project/main.nl");
         platform.files.write(&root, main.as_bytes()).expect("the file writes");
-        let program = Program::load(&server.shared, &platform, executor.as_ref(), &unread, &root);
+        let place = Projects::new(platform.files.as_ref(), Path::new("/toolchain")).file_place(&root, Path::new("/"));
+        let program = Program::load(&server.shared, &platform, executor.as_ref(), &unread, &place);
         assert_eq!(program.loaded.imports_refused.len(), 1, "what `engine` names is not known");
         server.programs.insert(root, program);
         server.library = unread;
@@ -2803,6 +2984,39 @@ mod tests {
         assert!(shown.iter().any(|(uri, _, found)| uri == ENEMY && found.len() == 1), "{shown:?}");
     }
 
+    /// A `build.nl` below an imported directory takes its directory out of the scope as it comes and gives it back as it
+    /// goes, R-442, for a client that watches files and for one that only saves. Typing in it loads nothing again.
+    #[test]
+    fn a_build_file_below_an_imported_directory_moves_its_files_out_of_the_scope_and_back() {
+        let main = "scope main;\n\nconst game := scope \"game\";\n\nconst two := fn() -> u8 {\n    return game.tool.maker.one();\n};\n";
+        let maker = "scope maker;\n\npub const one := fn() -> u8 {\n    return 1;\n};\n";
+        let build = "file:///project/game/tool/build.nl";
+        let build_path = Path::new("/project/game/tool/build.nl");
+        for (capabilities, told) in [(watches(), created(build)), (json!({}), saved(MAIN))] {
+            let platform =
+                platform(&[("/project/game/world.nl", "scope world;\n"), ("/project/game/tool/maker.nl", maker)]);
+            let mut steps = Steps::start(&platform, capabilities);
+            let found_of_main = |shown: &[(String, Option<i64>, Vec<String>)]| {
+                let main = shown.iter().rfind(|(uri, ..)| uri == MAIN);
+                main.map(|(.., found)| found.len())
+            };
+            assert_eq!(found_of_main(&steps.step(open(MAIN, main))), Some(0));
+            for _ in 0..2 {
+                platform.files.write(build_path, b"scope build;\n").expect("the file writes");
+                assert_eq!(found_of_main(&steps.step(told.clone())), Some(1), "`tool` left the scope");
+                platform.files.remove_file(build_path).expect("the file is removed");
+                assert_eq!(found_of_main(&steps.step(told.clone())), Some(0), "`tool` is back");
+            }
+            assert_eq!(
+                found_of_main(&steps.step(open(build, "scope build;\n"))),
+                Some(1),
+                "one never saved counts too"
+            );
+            let executed = queries_executed(|| drop(steps.step(replace(build, 2, "scope build;\n\n"))));
+            assert_eq!(executed["lsp.load"], 0, "typing moves no file");
+        }
+    }
+
     #[test]
     fn a_directory_created_after_its_import_is_found() {
         let platform = platform(&[]);
@@ -2818,7 +3032,8 @@ mod tests {
     /// A file made in the editor joins the program that names its directory before it is on disk, and stays once saved.
     #[test]
     fn a_file_not_saved_yet_joins_the_directory_it_is_made_in() {
-        let platform = platform(&[("/project/game/world.nl", "scope world;\n")]);
+        let platform =
+            platform(&[("/project/build.nl", "scope build;\n"), ("/project/game/world.nl", "scope world;\n")]);
         let mut steps = Steps::start(&platform, watches());
         steps.step(open(MAIN, DIRECTORY_IMPORTER));
         let shown = steps.step(open(ENEMY, ENEMY_WRONG));
@@ -2918,8 +3133,8 @@ mod tests {
         assert!(shown.iter().any(|(uri, _, found)| uri == OTHER && found.len() == 1), "{shown:?}");
     }
 
-    /// Every declaration behind `B` reads its layout, which a later phase brings: each names the phase, not the first one
-    /// alone.
+    /// Every declaration behind `B` reads its layout, which a later phase brings: each names the phase, not the first
+    /// one alone.
     #[test]
     fn a_later_phase_behind_a_layout_is_named_by_every_declaration_that_reads_it() {
         let platform = platform(&[]);
@@ -2992,7 +3207,7 @@ mod tests {
     fn files_importing_each_other_are_one_program() {
         let other = "scope other;\n\nconst main := scope \"main\";\n\nconst one := fn() -> u8 {\n    return 300;\n};\n";
         let (_, sent) = simulated(
-            &platform(&[]),
+            &platform(&[("/project/build.nl", "scope build;\n")]),
             vec![initialize(json!({})), vec![open(MAIN, IMPORTER), open(OTHER, other)], end()],
         );
         let shown = publishes(&sent);
@@ -3118,7 +3333,7 @@ mod tests {
     fn references_during(act: impl FnOnce(&Arc<Shared>) + Send + 'static) -> Result<Value, i32> {
         let user =
             "scope user;\n\nconst main := scope \"main\";\n\nconst two := fn() -> u8 {\n    return main.one();\n};\n";
-        let plain = platform(&[("/project/main.nl", PUBLIC), (USER, user)]);
+        let plain = platform(&[("/project/main.nl", PUBLIC), (USER, user), ("/project/build.nl", "scope build;\n")]);
         let files = Arc::new(WatchedFiles { files: plain.files.clone(), at_read: Mutex::new(None) });
         let watched = Platform { files: files.clone(), ..plain };
         let (connection, client) = Connection::memory();

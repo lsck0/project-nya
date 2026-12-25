@@ -19,9 +19,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use backend::lower::spirv_compile;
 use frontend::database::SourceText;
 use frontend::diagnostic::Code;
-use frontend::loader::{
-    LIBRARY_VARIABLE, Layout, Library, Loaded, RefusedImport, library_directory, load, project_root,
-};
+use frontend::loader::{LIBRARY_VARIABLE, Layout, Library, Loaded, RefusedImport, library_directory, load};
+use frontend::project::{FilePlace, Projects};
 use harness::jobs::{Executor, SimulatedExecutor, ThreadExecutor};
 use harness::log::Level;
 use harness::sim::{
@@ -2160,8 +2159,10 @@ fn the_library_is_the_variable_then_beside_the_executable_then_the_checkout() {
     assert_eq!(library_directory(&platform, checkout), Path::new("/tests/lib"));
     let relative = simulated(vec![(LIBRARY_VARIABLE.to_owned(), "tests/lib".to_owned())]);
     let current = relative.environment.current_directory().expect("the simulated current directory");
-    let (project, root) = project_root(relative.files.as_ref(), Path::new("tests/lib/std/core.nl"), &current);
     let library = library_directory(&relative, checkout);
+    let place =
+        Projects::new(relative.files.as_ref(), &library).file_place(Path::new("tests/lib/std/core.nl"), &current);
+    let FilePlace { directory: project, file: root, .. } = place;
     assert_eq!(
         library.join("std"),
         project,
@@ -2179,9 +2180,14 @@ fn the_library_is_the_variable_then_beside_the_executable_then_the_checkout() {
 }
 
 #[test]
-fn a_single_file_is_its_own_directory_project() {
-    let files = platform(&[]).files;
-    let root = |file: &str, current: &str| project_root(files.as_ref(), Path::new(file), Path::new(current));
+fn a_file_outside_any_project_resolves_from_its_own_directory() {
+    let platform = platform(&[]);
+    let root = |file: &str, current: &str| {
+        let place = Projects::new(platform.files.as_ref(), Path::new("/toolchain"))
+            .file_place(Path::new(file), Path::new(current));
+        assert!(!place.is_in_project, "{file}");
+        (place.directory, place.file)
+    };
     assert_eq!(root("/project/main.nl", "/elsewhere"), (PathBuf::from("/project"), PathBuf::from("/project/main.nl")));
     assert_eq!(root("main.nl", "/current"), (PathBuf::from("/current"), PathBuf::from("/current/main.nl")));
     let nested = (PathBuf::from("/current/game"), PathBuf::from("/current/game/main.nl"));
@@ -2200,9 +2206,10 @@ fn a_std_file_reached_through_dots_loads_once() {
         let environment = Arc::new(SimulatedEnvironment::new(Vec::new(), variables, 1));
         let platform = Platform { environment, ..platform(&[]) };
         let current = platform.environment.current_directory().expect("the simulated current directory");
-        let (project, root) = project_root(platform.files.as_ref(), Path::new(named), &current);
-        platform.files.write(&root, b"scope core;\n").expect("the simulated file system writes");
         let library = library_directory(&platform, checkout);
+        let place = Projects::new(platform.files.as_ref(), &library).file_place(Path::new(named), &current);
+        let FilePlace { directory: project, file: root, .. } = place;
+        platform.files.write(&root, b"scope core;\n").expect("the simulated file system writes");
         assert_eq!(library.join("std"), project, "NYA_LIB={variable:?} and {named} name one directory");
         let loaded = load(
             &platform,
@@ -2259,7 +2266,8 @@ impl FileSystem for Linked {
 #[test]
 fn a_parent_of_a_linked_directory_is_its_target_s() {
     let files = Linked(platform(&[]).files);
-    let root = |file: &str| project_root(&files, Path::new(file), Path::new("/current")).1;
+    let projects = Projects::new(&files, Path::new("/toolchain"));
+    let root = |file: &str| projects.file_place(Path::new(file), Path::new("/current")).file;
     assert_eq!(root("link/../main.nl"), Path::new("/real/main.nl"));
     assert_eq!(root("link/deep/../main.nl"), Path::new("/current/link/main.nl"), "a link passed through stays");
     assert_eq!(root("dangling/../main.nl"), Path::new("/current/main.nl"), "a link to nothing has no other parent");
@@ -2271,7 +2279,9 @@ fn a_bare_root_named_back_by_an_import_loads_once() {
         ("/current/main.nl", "const a := scope \"a\";\n"),
         ("/current/a.nl", "scope a;\nconst main := scope \"main\";\n"),
     ]);
-    let (project, root) = project_root(platform.files.as_ref(), Path::new("main.nl"), Path::new("/current"));
+    let place = Projects::new(platform.files.as_ref(), Path::new("/toolchain"))
+        .file_place(Path::new("main.nl"), Path::new("/current"));
+    let FilePlace { directory: project, file: root, .. } = place;
     let layout = Layout { library: Library::of_scopes("/toolchain", &["engine", "std"]), project };
     let loaded = load(&platform, &SimulatedExecutor::new(Seed(4)), layout, &root, spirv_compile);
     assert_eq!(loaded.files.len(), 2, "the cycle back to the root names the root's own path");

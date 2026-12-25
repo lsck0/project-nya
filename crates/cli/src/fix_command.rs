@@ -17,7 +17,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use backend::{codegen_llvm, lower};
 use frontend::database::{Database, SourceText};
 use frontend::diagnostic::{Applicability, Code, Diagnostic, Edit, FileId, LineIndex, Severity, SourceView, Span};
-use frontend::loader::{self, FileKind, Layout, Loaded, SOURCE_EXTENSION, VENDOR_DIRECTORY, file_kind};
+use frontend::loader::{self, Layout, Loaded, SOURCE_EXTENSION, VENDOR_DIRECTORY};
+use frontend::project::{FileKind, file_kind};
 use harness::crash::{self, NotSupported};
 use harness::jobs::Executor;
 use harness::log::Level;
@@ -249,8 +250,7 @@ impl Round {
     }
 
     /// The round's edits by file, each real file once, however many paths name it, and none of a `kept` one. A file is
-    /// foreign by the path shown or by the one its links end at. Any `vendor/` counts, since a file named inside one
-    /// makes its own directory the project root.
+    /// foreign by the path shown or by the one its links end at, below any `vendor/`, one above the project too.
     fn fixes(&self, layout: &Layout, root: &Path, held: &HeldFiles, kept: &BTreeSet<PathBuf>) -> Vec<Fix> {
         let database = &self.loaded.database;
         let named = held.key(root);

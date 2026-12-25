@@ -4172,10 +4172,18 @@ struct RunResult {
 /// Writes `source` to `target/cli/<name>/main.nl` on the real platform and runs it; returns that path and the result.
 fn run_program(name: &str, source: &str) -> (String, RunResult) {
     let path = format!("target/cli/{name}/main.nl");
+    let result = run_files(&path, &[(&path, source)]);
+    (path, result)
+}
+
+/// Writes `files`, each a path and its text, on the real platform and runs the program at `path`.
+fn run_files(path: &str, files: &[(&str, &str)]) -> RunResult {
     let console = Arc::new(SimulatedConsole::new());
     let platform = Platform { console: console.clone(), ..crate::process::platform_limited() };
-    platform.files.write(Path::new(&path), source.as_bytes()).expect("the program writes");
-    let code = cli::run(&arguments(&["run", &path, "-format", "json"]), &platform);
+    for (file, text) in files {
+        platform.files.write(Path::new(file), text.as_bytes()).expect("the program writes");
+    }
+    let code = cli::run(&arguments(&["run", path, "-format", "json"]), &platform);
     let output = String::from_utf8(console.output()).expect("json lines are UTF-8");
     let stream = |name: &str| -> String {
         output
@@ -4185,8 +4193,7 @@ fn run_program(name: &str, source: &str) -> (String, RunResult) {
             .filter_map(|event| event["text"].as_str().map(str::to_owned))
             .collect()
     };
-    let result = RunResult { code, stdout: stream("stdout"), stderr: stream("stderr") };
-    (path, result)
+    RunResult { code, stdout: stream("stdout"), stderr: stream("stderr") }
 }
 
 /// The 1-based line of `source` holding `needle` and the 1-based columns its first occurrence spans there.
@@ -4222,6 +4229,37 @@ fn assert_traps(name: &str, source: &str, kind: &str, needle: &str) {
     assert!(file.ends_with(&path), "{name} names its file: {first}");
     assert_eq!(line, expected_line, "{name} traps on the line of `{needle}`: {first}");
     assert!(columns.contains(&column), "{name} traps inside `{needle}`, columns {columns:?}: {first}");
+}
+
+/// A trap in a file of the project outside the root file's directory names it as the command line would have written it,
+/// and by its absolute path where the command line did not write the way from the project's directory.
+#[test]
+fn r442_a_trap_outside_the_root_files_directory_names_the_projects_file() {
+    const PROJECT: &str = "target/cli/r442_project";
+    let main = format!("{PROJECT}/src/main.nl");
+    let divide = format!("{PROJECT}/shared/divide.nl");
+    let divide_source =
+        "scope divide;\n\npub const apply := fn(left: u32, right: u32) -> u32 {\n    return left / right;\n};\n";
+    let files = [
+        (format!("{PROJECT}/build.nl"), "scope build;\n"),
+        (format!("{PROJECT}/src/inner/kept.nl"), "scope kept;\n"),
+        (
+            main.clone(),
+            "scope main;\n\nconst divide := scope \"shared/divide\";\n\nconst main := fn() {\n    let result := divide.apply(10, 0);\n};\n",
+        ),
+        (divide.clone(), divide_source),
+    ];
+    let files = files.each_ref().map(|(path, text)| (path.as_str(), *text));
+    let current = Platform::real().environment.current_directory().expect("the current directory reads");
+    let absolute = current.join(&divide).to_string_lossy().into_owned();
+    let (line, columns) = needle_place(divide_source, "left / right");
+    for (written, shown) in [(main, divide), (format!("{PROJECT}/src/inner/../main.nl"), absolute)] {
+        let result = run_files(&written, &files);
+        assert_eq!(result.code, EXIT_TRAP, "{written} traps: {}", result.stderr);
+        let place = result.stderr.lines().next().and_then(|first| first.strip_prefix("trap: division at "));
+        let places: Vec<String> = columns.clone().map(|column| format!("{shown}:{line}:{column}")).collect();
+        assert!(place.is_some_and(|place| places.iter().any(|named| named == place)), "{written}: {}", result.stderr);
+    }
 }
 
 const OPERATORS: &str = r#"const main := fn() {

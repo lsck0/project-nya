@@ -70,6 +70,17 @@ fn format_walks_directories_past_generated_vendored_and_hidden_entries() {
     }
 }
 
+/// A project below the directory is formatted with it: what belongs to a project, R-442, is no question of its layout.
+#[test]
+fn format_walks_into_the_projects_below_a_directory() {
+    let nested = "tools/maker/maker.nl";
+    let platform =
+        project(&[("tools/build.nl", FORMATTED), ("tools/maker/build.nl", FORMATTED), (nested, UNFORMATTED)]);
+    assert_eq!(nya(&platform, &["format", "+check"], "").code, 1);
+    assert_eq!(nya(&platform, &["format", "tools"], "").code, 0);
+    assert_eq!(text_of(&platform, nested), FORMATTED);
+}
+
 #[test]
 fn format_reaches_a_skipped_path_that_is_named() {
     let platform = project(&[("vendor/host/library.nl", UNFORMATTED), ("out/generated.nl", UNFORMATTED)]);

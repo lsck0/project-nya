@@ -391,6 +391,7 @@ tests/
   backend/codegen_spirv/run.c  runs a shader through SDL's GPU API without a window, on lavapipe, R-406
   device.rs                 builds run.c and runs it on lavapipe, included by backend/ and shaders.rs, no target
   frontend/std_sources.rs   std's sources lexed, their items, operators, conversions and groups held to the specs
+  lsp/projects.rs           the files a session finds and answers over, in a project, outside one and in lib/, R-442
   cli/executable.rs         the part of crates/nya/src/main.rs: the nya executable through NYA_BIN, the full tier
   determinism.rs            one seed, one event sequence
   determinism/cycle.expected  [P1a] R-198's cycle diagnostic, rendered human, blessed by NYA_BLESS=1 as diagnostics/ are
@@ -8523,39 +8524,39 @@ Requirement ids point to where the rule lives now.
   actions, and advertises nothing else until it lands. A program is what `nya check <file>` loads for an open file, one
   for each open file no other open file's program holds, so an importer opened after its import takes it over, narrowed
   2026-12-25 to the files of one project, R-442; a file two programs hold takes its diagnostics from the first by its
-  root's path. A load reads through a `FileSystem` over the open documents, so the loader knows no editor. An edit goes through `apply_edit` alone while the file names the
-  same imports; when they changed, when a file that an import names appears or one it holds goes, and at every change
-  after a load that failed, `Loaded::refresh` runs the loader's fixpoint again over the same database, reads only the
-  files it does not hold, and takes out those no import reaches, whose inputs a later import takes up again, so the
-  memory follows the files ever named and not the edits. Only a parser that crashed gives a program a new database. What
-  a later phase brings is one error, `not supported yet: P<n>`, on the line of the declaration that reached it, or on
-  the file's first line when the load or a check of the whole file did, beside every diagnostic `nya check` reports; a
-  body's value that waits for a later phase, `phase_awaited`, is that error at each declaration holding one, and a
-  declaration that uses what crashed before says that it was not checked; a panic is the same with its crash report, one
-  for each message and place in a session, however many edits meet it. A message of `nya check` stays as it is, its
-  labels and notes being related information for a client that shows it. The server lowers nothing, COMPILER_SPEC,
-  Pipeline and data structures, so it does not show what `nya check` reports only from the lowered code, `N0026` and a
-  later phase's construct the lowering meets; whether it should is the open question on `function_code` in `TODO.md`.
-  Since 2026-12-25: the server lowers nothing and `nya check` alone shows them, R-081, five texts corrected. Files on
-  disk are read again when the client's watcher names them, and at each `didSave` for a client that registers none or
-  refuses to, files added to a directory whose scope is named among them; a file whose text is the same is not checked
-  again. An open file's check and the requests are `Spawner::spawn`'s jobs, a program's other files
-  `spawn_background`'s, one job a file, COMPILER_SPEC, Parallelism. Positions are UTF-8 for a client that offers it,
-  else UTF-16. `nya lsp` reads and writes its frames through `Console`, a reader and a writer thread beside the server's
-  executor, and not through `Connection::stdio`, which would take threads and streams past the harness, nor through
-  `Message::read`, which allocates whatever length a header names: `frame_read` takes a content of at most 256 MiB,
-  answers one that is no message with `ParseError` or `InvalidRequest` under its id, or `null` where none can be read,
-  and ends the session at a header after which no frame can be found; its summary, R-336, follows the last frame only
-  when the line gives `-format`, since the protocol owns the output. A client that initialized the server and ends its
-  input without `shutdown` ends it with 1, as the protocol asks of `exit`; one that never initialized it ends it with 0.
-  A message checks again only the programs it changed and the files that pass from one program to another. A
-  diagnostic's certain edits are one code action, as `nya fix` applies them together, each suggested edit its own. The
-  checker's queries stop through `Database::read_catch`, `read_token` and `readers_cancel`, so no crate but `frontend`
-  names salsa. Its instruction budget is the count measured when it landed, 49 134 577. A program that names a
-  directory's scope, R-021, lists it again at every follow, an open document not saved yet among its files, and a file
-  added to it, or a directory made after its import, is followed; a file the scope leaves out, one beside an `index.nl`,
-  is not. Rejected: one database for every open file (its imports resolve from one project root, R-021, and `nya check`
-  on a second root would differ), and stopping the server at a construct not supported.
+  root's path. A load reads through a `FileSystem` over the open documents, so the loader knows no editor. An edit goes
+  through `apply_edit` alone while the file names the same imports; when they changed, when a file that an import names
+  appears or one it holds goes, and at every change after a load that failed, `Loaded::refresh` runs the loader's
+  fixpoint again over the same database, reads only the files it does not hold, and takes out those no import reaches,
+  whose inputs a later import takes up again, so the memory follows the files ever named and not the edits. Only a
+  parser that crashed gives a program a new database. What a later phase brings is one error, `not supported yet: P<n>`,
+  on the line of the declaration that reached it, or on the file's first line when the load or a check of the whole file
+  did, beside every diagnostic `nya check` reports; a body's value that waits for a later phase, `phase_awaited`, is
+  that error at each declaration holding one, and a declaration that uses what crashed before says that it was not
+  checked; a panic is the same with its crash report, one for each message and place in a session, however many edits
+  meet it. A message of `nya check` stays as it is, its labels and notes being related information for a client that
+  shows it. The server lowers nothing, COMPILER_SPEC, Pipeline and data structures, so it does not show what `nya check`
+  reports only from the lowered code, `N0026` and a later phase's construct the lowering meets; whether it should is the
+  open question on `function_code` in `TODO.md`. Since 2026-12-25: the server lowers nothing and `nya check` alone shows
+  them, R-081, five texts corrected. Files on disk are read again when the client's watcher names them, and at each
+  `didSave` for a client that registers none or refuses to, files added to a directory whose scope is named among them;
+  a file whose text is the same is not checked again. An open file's check and the requests are `Spawner::spawn`'s jobs,
+  a program's other files `spawn_background`'s, one job a file, COMPILER_SPEC, Parallelism. Positions are UTF-8 for a
+  client that offers it, else UTF-16. `nya lsp` reads and writes its frames through `Console`, a reader and a writer
+  thread beside the server's executor, and not through `Connection::stdio`, which would take threads and streams past
+  the harness, nor through `Message::read`, which allocates whatever length a header names: `frame_read` takes a content
+  of at most 256 MiB, answers one that is no message with `ParseError` or `InvalidRequest` under its id, or `null` where
+  none can be read, and ends the session at a header after which no frame can be found; its summary, R-336, follows the
+  last frame only when the line gives `-format`, since the protocol owns the output. A client that initialized the
+  server and ends its input without `shutdown` ends it with 1, as the protocol asks of `exit`; one that never
+  initialized it ends it with 0. A message checks again only the programs it changed and the files that pass from one
+  program to another. A diagnostic's certain edits are one code action, as `nya fix` applies them together, each
+  suggested edit its own. The checker's queries stop through `Database::read_catch`, `read_token` and `readers_cancel`,
+  so no crate but `frontend` names salsa. Its instruction budget is the count measured when it landed, 49 134 577. A
+  program that names a directory's scope, R-021, lists it again at every follow, an open document not saved yet among
+  its files, and a file added to it, or a directory made after its import, is followed; a file the scope leaves out, one
+  beside an `index.nl`, is not. Rejected: one database for every open file (its imports resolve from one project root,
+  R-021, and `nya check` on a second root would differ), and stopping the server at a construct not supported.
 - 2026-12-23, which diagnostics the editor test compares, decided by the agent under the words of R-402, "the
   diagnostics it receives equal `nya check -format json`'s for that file": `nya check <file>` prints those of the whole
   program, each with its file, and the server publishes each file's under that file's URI. So the gate test
@@ -9924,7 +9925,8 @@ Requirement ids point to where the rule lives now.
   random somewhere, it finds significantly more than just a standard library. Like it found other projects that it
   shouldn't." A file's own directory was its project and was walked to any depth, so a loose file in `~/projects` was
   offered, and searched for references, the files of every project below it. Decided by the designer: a file's project
-  is the nearest directory above it that holds a `build.nl`, and without one the file stands alone, R-442.
+  is the nearest directory above it that holds a `build.nl`, and without one the file stands alone, R-442. Rejected:
+  nothing.
 - 2026-12-25, the compiler's memory and threads, twelve answers for the refactor of R-378, decided by the designer over
   the design the agent wrote and the eleven recommendations in it: "Yes, I approve all of that. No, go land the branches
   and start with that." COMPILER_SPEC holds the design: The memory system, What the queries keep, Parallelism, One

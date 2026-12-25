@@ -3,14 +3,17 @@
 //! which the language server calls too. `nya query` is generated from it here.
 //!
 //! A query of a place reads the program `nya check` reads for its file. One of the whole program, which names no file,
-//! reads every source file under the current directory, the project root, as `nya format` finds them, in one database.
+//! reads every source file of the project the current directory is in, R-442, in one database, and outside a project
+//! those below the current directory.
 
+use std::io;
 use std::path::{Path, PathBuf};
 
 use backend::{codegen_llvm, lower};
 use frontend::database::{Database, SourceFile};
 use frontend::diagnostic::{Diagnostic, Event, LineIndex};
 use frontend::loader::{self, Layout, Loaded};
+use frontend::project::Projects;
 use frontend::query::{self, Answer};
 use harness::jobs::Executor;
 use harness::log::Level;
@@ -18,7 +21,10 @@ use harness::sim::Platform;
 use serde_json::Map;
 
 use crate::commands::Invocation;
-use crate::{EXIT_ENVIRONMENT, EXIT_SUCCESS, EXIT_USAGE, Output, Target, libraries_shipped, library, program_report};
+use crate::{
+    EXIT_ENVIRONMENT, EXIT_SUCCESS, EXIT_USAGE, Output, Target, libraries_shipped, library, library_directory,
+    program_report,
+};
 
 /// How a query is asked and answered; `Err` names what an argument that means nothing named.
 #[derive(Clone, Copy)]
@@ -158,12 +164,15 @@ pub(crate) fn query(
             }
         }
         (Ask::Program(ask), None, [argument]) => {
-            let (project, roots) = match sources_find(platform, output) {
-                Ok(found) => found,
+            let asked = match sources_find(platform, output) {
+                Ok(asked) => asked,
                 Err(exit_code) => return exit_code,
             };
-            let loaded = program_load(platform, executor, project, &roots);
-            ambiguous = loaded.imports_ambiguous(platform.files.as_ref());
+            let loaded = program_load(platform, executor, asked.directory, &asked.sources);
+            // In a project every import resolves from its root, whatever command reads it.
+            if !asked.is_project {
+                ambiguous = loaded.imports_ambiguous(platform.files.as_ref());
+            }
             let answer = ambiguous.is_empty().then(|| ask(&loaded.database, argument));
             match answer.transpose() {
                 Ok(answer) => (loaded, answer),
@@ -201,22 +210,37 @@ fn program_load(platform: &Platform, executor: &dyn Executor, project: PathBuf, 
     loaded
 }
 
-/// The current directory and every source file under it; an exit code after its message when it does not list.
-fn sources_find(platform: &Platform, output: &Output<'_>) -> Result<(PathBuf, Vec<PathBuf>), u8> {
-    let current = platform.environment.current_directory().and_then(|current| platform.files.canonicalize(&current));
-    let found = current.map_err(|error| (PathBuf::from("."), error)).and_then(|current| {
-        let sources = loader::project_sources(platform.files.as_ref(), &current)?;
-        Ok((current, sources))
-    });
-    let (current, sources) = found.map_err(|(path, error)| {
+/// The files a query of the whole program reads, and the directory their imports resolve from.
+struct ProgramAsked {
+    directory: PathBuf,
+    is_project: bool,
+    sources: Vec<PathBuf>,
+}
+
+/// The project of the current directory, R-442, and outside any the source files below that directory; an exit code
+/// after its message when it does not list.
+fn sources_find(platform: &Platform, output: &Output<'_>) -> Result<ProgramAsked, u8> {
+    let unread = |path: &Path, error: io::Error| {
         output.error(&format!("nya query: `{}` cannot be read: {error}", path.display()));
         EXIT_ENVIRONMENT
-    })?;
+    };
+    let current = platform.environment.current_directory().and_then(|current| platform.files.canonicalize(&current));
+    let current = current.map_err(|error| unread(Path::new("."), error))?;
+    let library = library_directory(platform);
+    let projects = Projects::new(platform.files.as_ref(), &library);
+    let project = projects.project_above(&current);
+    let is_project = project.is_some();
+    let found = match &project {
+        Some(directory) => projects.sources(directory, &current),
+        None => projects.sources_below(&current),
+    };
+    let sources = found.map_err(|(path, error)| unread(&path, error))?;
+    let directory = project.unwrap_or(current);
     if sources.is_empty() {
-        output.error("nya query: no source file stands under the current directory");
+        output.error(&format!("nya query: no source file stands under `{}`", directory.display()));
         return Err(EXIT_USAGE);
     }
-    Ok((current, sources))
+    Ok(ProgramAsked { directory, is_project, sources })
 }
 
 /// Reports each file that did not read or parse, each import in error and each of `ambiguous`, in path order, and

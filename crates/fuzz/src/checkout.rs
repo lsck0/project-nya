@@ -10,6 +10,7 @@ use std::sync::OnceLock;
 use frontend::check::PRELUDE_FILE;
 use frontend::database::{Database, ShaderCompiler, SourceText};
 use frontend::loader::{Layout, Library, SOURCE_EXTENSION, STD_DIRECTORY, import_files, import_resolve};
+use frontend::project::Projects;
 use harness::sim::{FileSystem, RealFileSystem, directory_files};
 
 /// What the shaders of a fuzzed or generated program compile with, R-093: the back end, where the build links it.
@@ -88,7 +89,9 @@ fn std_imported(source: &[u8]) -> Vec<&'static Path> {
     database.apply_edit(std::slice::from_ref(&path), vec![SourceText::read(source.to_vec())]);
     let summary = database.file_summary(database.file(&path).expect("the edit added the file"));
     let paths = summary.imports.iter().filter_map(|import| import_resolve(&layout, summary.import_path(import)).ok());
-    let files = paths.flat_map(|path| import_files(&RealFileSystem::new(), path));
+    let disk = RealFileSystem::new();
+    let projects = Projects::new(&disk, &layout.library.root);
+    let files = paths.flat_map(|path| import_files(projects, path));
     files
         .filter_map(|file| Some(std_files().get_key_value(file.strip_prefix(layout.library.std()).ok()?)?.0.as_path()))
         .collect()

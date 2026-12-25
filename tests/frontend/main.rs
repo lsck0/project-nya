@@ -24,6 +24,7 @@ mod outline;
 mod precedence;
 #[path = "../process.rs"]
 mod process;
+mod project;
 mod query;
 mod resolve;
 mod schedule;

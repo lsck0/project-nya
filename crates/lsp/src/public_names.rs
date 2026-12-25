@@ -6,6 +6,7 @@
 //!    directories first; `Filling` reads the rest in the background.
 //! 3. `PublicNames::paths` gives every file listed and `PublicNames::scopes` the names read so far.
 //! 4. `PublicNames::files_changed` marks files whose text changed as unread; their old names stand until then.
+//!    `PublicNames::directories_forget` has the directories listed again once their projects moved, R-442.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -13,7 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use frontend::completion::OutsideScope;
-use frontend::loader;
+use frontend::project::{self, Projects, ScopeRange};
 use harness::jobs::{Spawner, lock};
 use harness::sim::FileSystem;
 
@@ -36,7 +37,8 @@ pub struct PublicNames {
 /// holds the toolchain's directories.
 #[derive(Default)]
 struct IndexedFiles {
-    listed: BTreeSet<PathBuf>,
+    listed: BTreeMap<PathBuf, ScopeRange>,
+    listed_outdated: BTreeSet<PathBuf>,
     /// The directories of the last request, whose files are read first and in this order.
     asked: Vec<PathBuf>,
     scopes: BTreeMap<PathBuf, Arc<OutsideScope>>,
@@ -54,14 +56,20 @@ impl IndexedFiles {
     /// Where the file at `path` stands in the order of reading: by the last directory asked for that holds it, since a
     /// project may hold the toolchain, and after them all where none does.
     fn reading_place(&self, path: &Path) -> usize {
-        let holding = self.asked.iter().rposition(|directory| loader::is_scope_file_of(directory, path));
+        let holding = self.asked.iter().rposition(|directory| self.is_listed(directory, path));
         holding.unwrap_or(self.asked.len())
     }
-}
 
-/// Whether one of `directories` lists the file at `path`.
-fn is_listed(directories: &[&Path], path: &Path) -> bool {
-    directories.iter().any(|directory| loader::is_scope_file_of(directory, path))
+    /// Whether `directory` is to be listed now. It is outdated no more from here on, so that a project that moves
+    /// during the listing outdates it again.
+    fn listing_begin(&mut self, directory: &Path) -> bool {
+        self.listed_outdated.remove(directory) || !self.listed.contains_key(directory)
+    }
+
+    /// Whether `directory`, which is listed, lists the file at `path`.
+    fn is_listed(&self, directory: &Path, path: &Path) -> bool {
+        self.listed.get(directory).is_some_and(|range| range.holds(path))
+    }
 }
 
 /// An unread file taken for reading.
@@ -78,15 +86,15 @@ impl PublicNames {
 
     /// Lists the files of `directories` unless they are listed, and has them read before any other's. A directory that
     /// does not list has no names.
-    pub fn directories_list(&self, files: &dyn FileSystem, directories: &[&Path]) {
+    pub fn directories_list(&self, projects: Projects<'_>, directories: &[&Path]) {
         for &directory in directories {
-            if self.lock().listed.contains(directory) {
+            if !self.lock().listing_begin(directory) {
                 continue;
             }
-            let paths = loader::scope_files(files, directory).unwrap_or_default();
+            let found = project::scope_files(projects, directory);
             let mut indexed = self.lock();
-            indexed.listed.insert(directory.to_path_buf());
-            for path in paths {
+            indexed.listed.insert(directory.to_path_buf(), found.range);
+            for path in found.files {
                 if !indexed.scopes.contains_key(&path) && !indexed.unread.contains_key(&path) {
                     indexed.unread_add(path);
                 }
@@ -95,11 +103,18 @@ impl PublicNames {
         self.lock().asked = directories.iter().map(|directory| directory.to_path_buf()).collect();
     }
 
+    /// Has every directory listed again when it is next asked for, since a project below it came or went. The names
+    /// read stay.
+    pub fn directories_forget(&self) {
+        let mut indexed = self.lock();
+        indexed.listed_outdated = indexed.listed.keys().cloned().collect();
+    }
+
     /// Marks files as unread, a new one among them. One that no directory would list, as in `out/`, stays out.
     pub fn files_changed(&self, paths: &BTreeSet<PathBuf>) {
         let mut indexed = self.lock();
         for path in paths {
-            if indexed.listed.iter().any(|directory| loader::is_scope_file_of(directory, path)) {
+            if indexed.listed.values().any(|range| range.holds(path)) {
                 indexed.unread_add(path.clone());
             }
         }
@@ -155,13 +170,15 @@ impl PublicNames {
     pub fn paths(&self, directories: &[&Path]) -> Vec<PathBuf> {
         let indexed = self.lock();
         let held: BTreeSet<&PathBuf> = indexed.scopes.keys().chain(indexed.unread.keys()).collect();
-        held.into_iter().filter(|path| is_listed(directories, path)).cloned().collect()
+        let is_asked = |path: &&PathBuf| directories.iter().any(|directory| indexed.is_listed(directory, path));
+        held.into_iter().filter(is_asked).cloned().collect()
     }
 
     /// The names read of the files in `directories`.
     pub fn scopes(&self, directories: &[&Path]) -> Vec<Arc<OutsideScope>> {
         let indexed = self.lock();
-        let held = indexed.scopes.iter().filter(|(path, _)| is_listed(directories, path));
+        let is_asked = |path: &Path| directories.iter().any(|directory| indexed.is_listed(directory, path));
+        let held = indexed.scopes.iter().filter(|(path, _)| is_asked(path));
         held.map(|(_, scope)| scope.clone()).collect()
     }
 

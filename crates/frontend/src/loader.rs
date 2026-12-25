@@ -11,7 +11,6 @@
 //! the calling file's repository does not own.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::OsStr;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -26,6 +25,7 @@ use harness::sim::{FileSystem, Platform};
 use crate::database::{CheckRun, Database, EmbedContent, EmbedKey, FileHead, ShaderCompiler, SourceFile, SourceText};
 use crate::diagnostic::{Code, Diagnostic, FileId, Span};
 use crate::laws::FrontendState;
+use crate::project::Projects;
 
 /// The variable that names the toolchain's `lib/` for tests, over both other places.
 pub const LIBRARY_VARIABLE: &str = "NYA_LIB";
@@ -159,7 +159,7 @@ pub struct Layout {
 /// `path` joined onto `current` without `.` and `..`, so two spellings of one file are one path. A `..` takes back the
 /// name before it, but after a symbolic link it is the parent of the directory the link leads to, the file the operating
 /// system opens; any other link stays as written, so an error names the path the user knows.
-fn path_normalize(files: &dyn FileSystem, current: &Path, path: &Path) -> PathBuf {
+pub(crate) fn path_normalize(files: &dyn FileSystem, current: &Path, path: &Path) -> PathBuf {
     let mut normal = PathBuf::new();
     for component in current.join(path).components() {
         match component {
@@ -180,8 +180,8 @@ fn path_normalize(files: &dyn FileSystem, current: &Path, path: &Path) -> PathBu
 
 /// The toolchain's `lib/`: `NYA_LIB` when set, else `<directory of the nya executable>/../lib` when `std/` stands in
 /// it, since a system has a `lib/` of its own there, else the `lib/` of the checkout the executable was built from,
-/// `checkout`. It is normalized onto the current directory as `project_root` is, so a file of it given as the root is
-/// the one file an import of it names.
+/// `checkout`. It is normalized onto the current directory as `Projects::file_place` is, so a file of it given as the
+/// root is the one file an import of it names.
 pub fn library_directory(platform: &Platform, checkout: &Path) -> PathBuf {
     toolchain_directory(platform, LIBRARY_VARIABLE, LIBRARY_DIRECTORY, Some(STD_DIRECTORY), checkout)
 }
@@ -205,14 +205,6 @@ pub fn toolchain_directory(
     let directory = named.or_else(beside).unwrap_or_else(|| checkout.to_path_buf());
     let current = environment.current_directory().unwrap_or_default();
     path_normalize(platform.files.as_ref(), &current, &directory)
-}
-
-/// A single file's project root, its directory normalized onto `current`, so it is absolute whenever `current` is, and
-/// the file's path from that root, the one form an import naming the file resolves to, so a cycle back to it loads it
-/// once.
-pub fn project_root(files: &dyn FileSystem, file: &Path, current: &Path) -> (PathBuf, PathBuf) {
-    let root = path_normalize(files, current, file);
-    (root.parent().unwrap_or(&root).to_path_buf(), root)
 }
 
 /// Why an import names no file.
@@ -289,23 +281,24 @@ pub fn import_resolve(layout: &Layout, text: &str) -> Result<ImportPath, ImportP
 
 /// What the project's root has at `directory`, a path without an extension: the file of that name, else the directory
 /// where it holds a file.
-fn project_scope_find(files: &dyn FileSystem, file: &Path, directory: &Path) -> Option<PathBuf> {
-    if files.exists(file) {
+fn project_scope_find(projects: Projects<'_>, file: &Path, directory: &Path) -> Option<PathBuf> {
+    if projects.files.exists(file) {
         return Some(file.to_path_buf());
     }
-    let holds_files = directory_list(files, directory).is_ok_and(|held| !held.files.is_empty());
+    let holds_files = directory_list(projects, directory).is_ok_and(|held| !held.files.is_empty());
     holds_files.then(|| directory.to_path_buf())
 }
 
 /// Refuses a path into a scope of the toolchain's `lib/` where the project's root has one of that name, R-021. In a
 /// project whose root is `lib/` itself both are one directory and so one scope.
-fn shipped_check(files: &dyn FileSystem, path: &ImportPath) -> Result<(), ImportProblem> {
+fn shipped_check(projects: Projects<'_>, path: &ImportPath) -> Result<(), ImportProblem> {
     let Some(ShippedPlaces { shipped, own }) = &path.shipped else { return Ok(()) };
+    let files = projects.files;
     let is_one = |own: &Path| files.canonicalize(own).is_ok_and(|own| files.canonicalize(shipped).ok() == Some(own));
     if shipped == own || is_one(own) {
         return Ok(());
     }
-    match project_scope_find(files, &own.with_extension(SOURCE_EXTENSION), own) {
+    match project_scope_find(projects, &own.with_extension(SOURCE_EXTENSION), own) {
         Some(other) => Err(ImportProblem::Twice(shipped.clone(), other)),
         None => Ok(()),
     }
@@ -313,9 +306,10 @@ fn shipped_check(files: &dyn FileSystem, path: &ImportPath) -> Result<(), Import
 
 /// The binding an import names, `None` where it names something else. A name the project's root has too is refused,
 /// R-021: a file, or a directory holding one.
-fn binding_find(files: &dyn FileSystem, path: &ImportPath) -> Result<Option<PathBuf>, ImportProblem> {
-    let Some(binding) = path.binding.as_ref().filter(|binding| files.exists(binding)) else { return Ok(None) };
-    match project_scope_find(files, &path.file, &path.directory) {
+fn binding_find(projects: Projects<'_>, path: &ImportPath) -> Result<Option<PathBuf>, ImportProblem> {
+    let binding = path.binding.as_ref().filter(|binding| projects.files.exists(binding));
+    let Some(binding) = binding else { return Ok(None) };
+    match project_scope_find(projects, &path.file, &path.directory) {
         Some(other) => Err(ImportProblem::Twice(binding.clone(), other)),
         None => Ok(Some(binding.clone())),
     }
@@ -341,9 +335,10 @@ fn is_absent(error: &io::Error) -> bool {
 }
 
 /// Lists a directory's scope, `index.nl` alone where it has one, else its files and, in turn, each directory in it; an
-/// entry whose name starts with a dot and a symbolic link are no part of it. The error is the first directory's that
-/// did not list.
-fn directory_list(files: &dyn FileSystem, directory: &Path) -> Result<DirectoryFiles, (PathBuf, io::Error)> {
+/// entry whose name starts with a dot, a symbolic link and a project of its own, R-442, are no part of it. The error is
+/// the first directory's that did not list.
+fn directory_list(projects: Projects<'_>, directory: &Path) -> Result<DirectoryFiles, (PathBuf, io::Error)> {
+    let files = projects.files;
     let entries = files.read_dir(directory).map_err(|error| (directory.to_path_buf(), error))?;
     let mut found = DirectoryFiles::default();
     let mut open = vec![(directory.to_path_buf(), entries)];
@@ -355,11 +350,12 @@ fn directory_list(files: &dyn FileSystem, directory: &Path) -> Result<DirectoryF
             continue;
         }
         let mut held_here = Vec::new();
-        for entry in entries {
+        for mut entry in entries {
             if is_hidden(&entry) || files.is_symlink(&entry) {
                 continue;
             }
             match files.read_dir(&entry) {
+                Ok(_) if projects.is_project(&mut entry) => {}
                 Ok(held) => {
                     held_here.push(entry.clone());
                     open.push((entry, held));
@@ -380,19 +376,19 @@ fn directory_list(files: &dyn FileSystem, directory: &Path) -> Result<DirectoryF
 
 /// The files an import's path names, as a load reads them: the file where one stands, a shipped library's binding, else
 /// those of the directory's scope, R-021, none where nothing is there.
-pub fn import_files(files: &dyn FileSystem, path: ImportPath) -> Vec<PathBuf> {
-    if files.exists(&path.file) {
+pub fn import_files(projects: Projects<'_>, path: ImportPath) -> Vec<PathBuf> {
+    if projects.files.exists(&path.file) {
         return vec![path.file];
     }
-    if let Ok(Some(binding)) = binding_find(files, &path) {
+    if let Ok(Some(binding)) = binding_find(projects, &path) {
         return vec![binding];
     }
-    directory_list(files, &path.directory).map(|listed| listed.files).unwrap_or_default()
+    directory_list(projects, &path.directory).map(|listed| listed.files).unwrap_or_default()
 }
 
 /// The name of the scope a file of the toolchain's `bindings/` is, R-403; `None` for one of a single platform,
 /// `sdl.x86_64-windows.ni`, which is part of the scope `sdl`, and for any other file.
-fn binding_name(path: &Path) -> Option<&str> {
+pub(crate) fn binding_name(path: &Path) -> Option<&str> {
     let is_interface = path.extension()? == INTERFACE_EXTENSION;
     path.file_stem()?.to_str().filter(|name| is_interface && !name.contains('.'))
 }
@@ -400,13 +396,14 @@ fn binding_name(path: &Path) -> Option<&str> {
 /// The files and directories that the toolchain's `lib/` and the project's root have under one name: an import of
 /// either is an error, R-021.
 pub fn scopes_clashing(files: &dyn FileSystem, layout: &Layout) -> Vec<PathBuf> {
+    let projects = Projects::new(files, &layout.library.root);
     let bindings = files.read_dir(&layout.library.bindings()).unwrap_or_default();
     let mut names: Vec<&str> = bindings.iter().filter_map(|path| binding_name(path)).collect();
     names.extend(layout.library.scopes.iter().map(String::as_str));
     let mut clashing = Vec::new();
     for name in names {
         let Ok(path) = import_resolve(layout, name) else { continue };
-        let checked = shipped_check(files, &path).and_then(|()| binding_find(files, &path));
+        let checked = shipped_check(projects, &path).and_then(|()| binding_find(projects, &path));
         if let Err(ImportProblem::Twice(shipped, own)) = checked {
             clashing.extend([shipped, own]);
         }
@@ -658,6 +655,8 @@ impl Loaded {
         let _owner = owner_enter(Owner::Load);
         let _span = harness::probe!("load");
         let database = &mut self.database;
+        let library = database.layout().library.root.clone();
+        let projects = Projects::new(platform.files.as_ref(), &library);
         let prelude = database.layout().library.std_file(crate::check::PRELUDE_FILE);
         let mut files: Vec<LoadedFile> = Vec::new();
         let mut directories: BTreeMap<PathBuf, Vec<PathBuf>> = BTreeMap::new();
@@ -720,7 +719,7 @@ impl Loaded {
                 if !absent.contains(&file) {
                     continue;
                 }
-                match directory_list(platform.files.as_ref(), &directory) {
+                match directory_list(projects, &directory) {
                     Ok(listed) => {
                         directories.extend(listed.directories);
                         let added = listed.files.into_iter().filter(|path| known.insert(path.clone()));
@@ -748,8 +747,8 @@ impl Loaded {
                 }
                 for (text, _) in &head.imports {
                     let resolved = import_resolve(database.layout(), text).and_then(|path| {
-                        shipped_check(platform.files.as_ref(), &path)?;
-                        Ok((binding_find(platform.files.as_ref(), &path)?, path))
+                        shipped_check(projects, &path)?;
+                        Ok((binding_find(projects, &path)?, path))
                     });
                     match resolved {
                         Ok((Some(binding), _)) => {
@@ -829,119 +828,6 @@ struct WaitingImport {
 }
 
 const _: () = assert!(size_of::<WaitingImport>() == 72);
-
-/// The directories no walk enters, R-228's layout: what `nya` generates and the dependencies' own checkouts.
-const DIRECTORIES_SKIPPED: &[&str] = &["out", VENDOR_DIRECTORY];
-/// The file kinds of LANGUAGE_SPEC, The nya command, that a later phase brings, R-086, R-410 and R-408.
-const EXTENSIONS_LATER: &[(&str, &str)] = &[("ni", "P5"), ("nc", "P8"), ("ns", "P8")];
-
-/// The files of a walk, in path order, each once, by its canonical path, with the path that reached it first, which
-/// messages show and whose stem and extension count.
-pub type Sources = BTreeMap<PathBuf, PathBuf>;
-
-/// What a file is by its path's extension.
-pub enum FileKind {
-    Source,
-    /// Of nya's, but not before its phase.
-    Later(&'static str),
-    Other,
-}
-
-pub fn file_kind(path: &Path) -> FileKind {
-    let extension = path.extension().and_then(|extension| extension.to_str()).unwrap_or_default();
-    match EXTENSIONS_LATER.iter().find(|(known, _)| *known == extension) {
-        Some((_, phase)) => FileKind::Later(phase),
-        None if extension == SOURCE_EXTENSION => FileKind::Source,
-        None => FileKind::Other,
-    }
-}
-
-/// Adds the source file at the canonical `path`, or each one under it in path order, and to `later` each file of a kind
-/// a later phase brings; `false` for a file of no kind of nya's. A walk enters no `out/`, no `vendor/`, no hidden entry
-/// and no symbolic link, though a path given names any of them.
-pub fn sources_walk(
-    files: &dyn FileSystem,
-    path: &Path,
-    shown: &Path,
-    sources: &mut Sources,
-    later: &mut Vec<(PathBuf, &'static str)>,
-) -> Result<bool, (PathBuf, io::Error)> {
-    let entries = match files.read_dir(path) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotADirectory => {
-            match file_kind(shown) {
-                FileKind::Source => {
-                    sources.entry(path.to_path_buf()).or_insert_with(|| shown.to_path_buf());
-                }
-                FileKind::Later(phase) => later.push((shown.to_path_buf(), phase)),
-                FileKind::Other => return Ok(false),
-            }
-            return Ok(true);
-        }
-        Err(error) => return Err((shown.to_path_buf(), error)),
-    };
-    for entry in entries {
-        let Some(name) = entry.file_name() else { continue };
-        if !walk_enters(name) || files.is_symlink(&entry) {
-            continue;
-        }
-        match sources_walk(files, &entry, &shown.join(name), sources, later) {
-            // An entry removed since its directory was listed is no file of the walk.
-            Err((_, error)) if error.kind() == io::ErrorKind::NotFound => {}
-            result => {
-                result?;
-            }
-        }
-    }
-    Ok(true)
-}
-
-/// Whether a walk enters an entry of this name.
-fn walk_enters(name: &OsStr) -> bool {
-    let text = name.to_string_lossy();
-    !text.starts_with('.') && !DIRECTORIES_SKIPPED.contains(&text.as_ref())
-}
-
-/// Whether `scope_files` of `directory` lists the file at `path` once it is there, symbolic links aside.
-pub fn is_scope_file_of(directory: &Path, path: &Path) -> bool {
-    let relative = path.strip_prefix(directory);
-    let is_source = matches!(file_kind(path), FileKind::Source);
-    let is_below = relative.is_ok_and(|relative| relative.iter().all(walk_enters));
-    (is_source && is_below) || (path.parent() == Some(directory) && binding_name(path).is_some())
-}
-
-/// Every file in `directory` that an import may name a scope by, in path order: its source files and those below it,
-/// and, as in the toolchain's `bindings/`, the interface files in it.
-pub fn scope_files(files: &dyn FileSystem, directory: &Path) -> Result<Vec<PathBuf>, (PathBuf, io::Error)> {
-    let mut found = source_files(files, directory)?;
-    let entries = files.read_dir(directory).map_err(|error| (directory.to_path_buf(), error))?;
-    found.extend(entries.into_iter().filter(|path| binding_name(path).is_some()));
-    found.sort();
-    Ok(found)
-}
-
-/// Every source file in `directory` and below it, in path order, whatever phase builds them.
-fn source_files(files: &dyn FileSystem, directory: &Path) -> Result<Vec<PathBuf>, (PathBuf, io::Error)> {
-    let mut sources = Sources::new();
-    sources_walk(files, directory, Path::new(""), &mut sources, &mut Vec::new())?;
-    Ok(sources.into_keys().collect())
-}
-
-/// Every source file of the project in `directory`, in path order: what a query of the whole program and the language
-/// server's references read. A project with a `build.nl` is what its loop builds, R-008, and an interface file's
-/// declarations are its own, R-086, both later phases'. The error names the path that does not list.
-pub fn project_sources(files: &dyn FileSystem, directory: &Path) -> Result<Vec<PathBuf>, (PathBuf, io::Error)> {
-    let mut sources = Sources::new();
-    let mut later = Vec::new();
-    sources_walk(files, directory, Path::new(""), &mut sources, &mut later)?;
-    if let Some((_, phase)) = later.first() {
-        harness::not_supported(phase);
-    }
-    if files.exists(&directory.join("build.nl")) {
-        harness::not_supported("P5");
-    }
-    Ok(sources.into_keys().collect())
-}
 
 /// Loads the program of one root file, `load_roots` with that file alone.
 pub fn load(

@@ -16,6 +16,7 @@ mod language_server;
 #[path = "../process.rs"]
 #[allow(dead_code, reason = "this target starts its processes itself, not through `cli::run`")]
 mod process;
+mod projects;
 mod public_names;
 
 use std::collections::BTreeMap;
@@ -52,7 +53,8 @@ pub fn platform_with_std_faulted(seed: Seed, faults: Faults) -> Platform {
 }
 
 /// A simulated platform for `fuzz::session::Script`: three files of the checkout's `std/` where its sessions expect it,
-/// so few that the first completion reads the names of all, and `files`, by their paths under the project directory.
+/// so few that the first completion reads the names of all, and `files`, by their paths under the project directory,
+/// which a `build.nl` makes one, R-442.
 pub fn script_platform(files: &[(&str, &str)]) -> Platform {
     let platform = Platform::simulated(Seed(0), Faults::NONE);
     for name in ["core.nl", "io.nl", "meta.nl"] {
@@ -60,7 +62,7 @@ pub fn script_platform(files: &[(&str, &str)]) -> Platform {
         let written = platform.files.write(&Path::new(SESSION_STD_PATH).join(name), &bytes);
         written.expect("the simulated file system writes");
     }
-    for (path, text) in files {
+    for (path, text) in files.iter().chain([&("build.nl", "scope build;\n")]) {
         let written = platform.files.write(&Path::new("/project").join(path), text.as_bytes());
         written.expect("the simulated file system writes");
     }

@@ -11,7 +11,8 @@ use std::sync::Arc;
 
 use frontend::diagnostic::{Diagnostic, Event, FileId, LineIndex, Position, SourceView};
 use frontend::format::{Refusal, tree_format};
-use frontend::loader::{SOURCE_EXTENSION, Sources, sources_walk};
+use frontend::loader::SOURCE_EXTENSION;
+use frontend::project::{SourceWalk, Sources};
 use frontend::syntax::parse;
 use harness::crash::panic_resume;
 use harness::jobs::{Executor, map};
@@ -104,8 +105,7 @@ fn sources_find(platform: &Platform, paths: &[String], output: &Output<'_>) -> R
         output.error(&format!("nya format: the current directory cannot be read: {error}"));
         EXIT_ENVIRONMENT
     })?;
-    let mut sources = Sources::new();
-    let mut later = Vec::new();
+    let mut walk = SourceWalk::whole(platform.files.as_ref());
     let mut exit_code = EXIT_SUCCESS;
     let whole = [String::new()];
     for shown in if paths.is_empty() { &whole } else { paths } {
@@ -118,7 +118,7 @@ fn sources_find(platform: &Platform, paths: &[String], output: &Output<'_>) -> R
         };
         let walked = found
             .map_err(|error| (PathBuf::from(shown), error))
-            .and_then(|path| sources_walk(platform.files.as_ref(), &path, Path::new(shown), &mut sources, &mut later));
+            .and_then(|path| walk.path_add(&path, Path::new(shown)));
         match walked {
             Ok(true) => {}
             Ok(false) => {
@@ -135,11 +135,11 @@ fn sources_find(platform: &Platform, paths: &[String], output: &Output<'_>) -> R
             }
         }
     }
-    for (path, phase) in later {
+    for (path, phase) in walk.later {
         output.error(&format!("nya format: `{}`: not supported yet: {phase}", path.display()));
         exit_code = exit_code.max(EXIT_USAGE);
     }
-    if exit_code == EXIT_SUCCESS { Ok(sources) } else { Err(exit_code) }
+    if exit_code == EXIT_SUCCESS { Ok(walk.sources) } else { Err(exit_code) }
 }
 
 /// One file's job.

@@ -598,7 +598,7 @@ fn r439_a_scopes_public_names_stand_after_its_dot() {
 #[test]
 fn r439_an_imports_path_offers_directories_and_files() {
     let offered = |path: &str| paths_offered(FILES, path);
-    assert_eq!(offered(""), ["alpha", "inner/", "middle", "omega", "std/"]);
+    assert_eq!(offered(""), ["alpha", "build", "inner/", "middle", "omega", "std/"]);
     assert_eq!(offered("inner/"), ["shapes"]);
     assert_eq!(offered("std/i"), ["io"]);
 }

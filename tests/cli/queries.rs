@@ -1046,3 +1046,30 @@ fn query_of_a_program_rooted_in_the_current_directory_answers_beside_like_named_
     assert_eq!(answered["answer"]["uses"].as_array().map(Vec::len), Some(2), "{answered}");
     assert_eq!(run_json(&platform, &["query", "symbols", "one"]).0, EXIT_SUCCESS);
 }
+
+/// In a project every command resolves an import from its root, R-442, so the symbol `definition` answers is the one
+/// `references` finds from anywhere in it, and a file of the same name beside the importer is no second meaning.
+#[test]
+fn r442_queries_of_a_place_and_of_the_program_share_the_projects_root() {
+    let helper = "scope helper;\n\npub const one := fn() -> u32 {\n    return 1;\n};\n";
+    let main = "scope main;\n\nconst helper := scope \"helper\";\n\n\
+        const main := fn() {\n    let count := helper.one();\n};\n";
+    let build = "scope build;\n";
+    let platform = platform_with(&[
+        ("/project/build.nl", build),
+        ("/project/helper.nl", helper),
+        ("/project/src/helper.nl", helper),
+        ("/project/src/main.nl", main),
+        ("/project/tools/build.nl", build),
+        ("/project/tools/main.nl", main),
+    ]);
+    let (code, events) = run_json(&platform, &["query", "definition", "-at", "/project/src/main.nl:6:25"]);
+    assert_eq!(code, EXIT_SUCCESS, "{events:?}");
+    let defined = events.iter().find(|event| event["event"] == "query").expect("the query answers");
+    let symbol = defined["answer"]["symbol"].as_str().expect("the definition has a symbol");
+    assert_eq!(symbol, "helper.one() -> u32", "{defined}");
+    let (code, events) = run_json(&platform, &["query", "references", symbol]);
+    assert_eq!(code, EXIT_SUCCESS, "{events:?}");
+    let found = events.iter().find(|event| event["event"] == "query").expect("the query answers");
+    assert_eq!(found["answer"]["uses"].as_array().map(Vec::len), Some(1), "`tools/` is a project of its own: {found}");
+}

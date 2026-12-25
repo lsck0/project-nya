@@ -20,6 +20,8 @@ use frontend::diagnostic::{Format, LineIndex, Severity, SourceView, diagnostic_r
 #[cfg(feature = "backend")]
 use frontend::loader::{self, Layout, Library, Loaded};
 #[cfg(feature = "backend")]
+use frontend::project::Projects;
+#[cfg(feature = "backend")]
 use harness::NotSupported;
 #[cfg(feature = "backend")]
 use harness::jobs::{Executor, SimulatedExecutor};
@@ -96,9 +98,10 @@ pub fn program_load(
 ) -> Result<CheckedProgram, String> {
     let current = platform.environment.current_directory();
     let current = current.map_err(|error| format!("the current directory cannot be read: {error}"))?;
-    let (project, root) = loader::project_root(platform.files.as_ref(), source_path, &current);
     let library = loader::library_directory(platform, Path::new(LIBRARY_CHECKOUT));
-    let layout = Layout { library: Library::listed(platform.files.as_ref(), library), project };
+    let place = Projects::new(platform.files.as_ref(), &library).file_place(source_path, &current);
+    let root = place.file;
+    let layout = Layout { library: Library::listed(platform.files.as_ref(), library), project: place.directory };
     let mut loaded = loader::load(platform, executor, layout, &root, SHADER_COMPILER);
     loaded.database.code_hasher_install(function_hash);
     let mut errors = String::new();

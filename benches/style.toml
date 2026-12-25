@@ -363,7 +363,7 @@
 "crates/frontend/src/interpret/scalar.rs" = 2
 "crates/frontend/src/lang.rs" = 34
 "crates/frontend/src/layout.rs" = 11
-"crates/frontend/src/loader.rs" = 10
+"crates/frontend/src/loader.rs" = 9
 "crates/frontend/src/outline.rs" = 31
 "crates/frontend/src/precedence.rs" = 54
 "crates/frontend/src/query.rs" = 11
@@ -644,7 +644,7 @@
 "crates/frontend/src/interpret/report.rs" = 1
 "crates/frontend/src/interpret/scalar.rs" = 8
 "crates/frontend/src/lang.rs" = 1
-"crates/frontend/src/loader.rs" = 6
+"crates/frontend/src/loader.rs" = 5
 "crates/frontend/src/outline.rs" = 2
 "crates/frontend/src/precedence.rs" = 7
 "crates/frontend/src/query.rs" = 4

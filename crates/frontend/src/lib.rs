@@ -17,6 +17,7 @@ pub mod layout;
 pub mod loader;
 pub mod outline;
 pub mod precedence;
+pub mod project;
 pub mod query;
 pub mod summary;
 pub mod syntax;

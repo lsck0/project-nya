@@ -4,7 +4,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use frontend::loader::project_sources;
+use frontend::project::Projects;
 use fuzz::session::{Script, Transcript, position};
 use harness::sim::{FileSystem, RealFileSystem, Seed};
 use lsp::document::{Documents, Overlay};
@@ -159,7 +159,8 @@ fn a_projects_files_leave_out_symbolic_links() {
     for (link, target) in links.iter().zip([&main, &project]) {
         std::os::unix::fs::symlink(target, link).expect("the link is made");
     }
-    let found = project_sources(&Overlay::new(files.clone(), &Documents::new()), &project);
+    let overlay = Overlay::new(files.clone(), &Documents::new());
+    let found = Projects::new(&overlay, Path::new("/toolchain")).sources_below(&project);
     for path in links.iter().chain([&main]) {
         files.remove_file(path).expect("the file is removed");
     }
