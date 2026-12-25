@@ -295,8 +295,9 @@ function M.parser_build(on_done)
     {
       line = { 'tree-sitter', '--version' },
       check = function(printed)
-        if vim.split(vim.trim(printed), '%s+')[2] ~= pinned then
-          return ('benches/budgets.toml pins %s'):format(pinned)
+        local found = vim.split(vim.trim(printed), '%s+')[2]
+        if found ~= pinned then
+          return ('tree-sitter %s found, benches/budgets.toml pins %s'):format(found or 'of no version', pinned)
         end
       end,
     },
@@ -351,13 +352,13 @@ local function command_dispatch(options)
   local command = options.fargs[1]
   local path = vim.api.nvim_buf_get_name(0)
   if not vim.list_contains(commands, command) then
-    vim.notify(('unknown command: Nya %s'):format(command), levels.ERROR)
+    vim.notify(('unknown command: Nya %s, one of %s'):format(command, table.concat(commands, ', ')), levels.ERROR)
   elseif #options.fargs > 1 then
     vim.notify(('Nya %s takes no argument'):format(command), levels.ERROR)
   elseif command == 'parser' then
     M.parser_build()
   elseif path == '' then
-    vim.notify(('Nya %s: the buffer has no file'):format(command), levels.ERROR)
+    vim.notify(('Nya %s: the buffer has no file, save it first'):format(command), levels.ERROR)
   elseif command == 'watch' then
     M.watch_start({ path })
   else

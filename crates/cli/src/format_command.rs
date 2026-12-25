@@ -118,7 +118,7 @@ fn sources_find(platform: &Platform, paths: &[String], output: &Output<'_>) -> R
                 exit_code = exit_code.max(EXIT_USAGE);
             }
             Err((_, error)) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => {
-                output.error(&format!("nya format: `{shown}` does not exist"));
+                output.path_missing("format", shown, platform);
                 exit_code = exit_code.max(EXIT_USAGE);
             }
             Err((path, error)) => {

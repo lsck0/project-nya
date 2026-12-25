@@ -2667,9 +2667,9 @@ path in front and is capped at 1 KiB, and program and test output is an `output`
 7. A message loop handler reports an error: the build fails before the executable is written, R-260.
 8. A file read fails: a diagnostic naming the file, no crash.
 9. An internal panic, memory the machine refuses, The memory system, a module LLVM fails on, or a signal in LLVM or,
-   from P8, in the lld linked into `nya`: an internal error on stderr with a crash report under `out/crash/compiler/`
-   and the replay command, the summary its only event, exit 4, R-336, R-337. After a panic the other jobs finish; after
-   a signal they run on until the report is written, which ends the process.
+   from P8, in the lld linked into `nya`: an internal error on stderr with a crash report under `out/crash/compiler/`,
+   the replay command and where to send both, the summary its only event, exit 4, R-336, R-337. After a panic the other
+   jobs finish; after a signal they run on until the report is written, which ends the process.
 10. The hot reload agent's socket drops mid-patch: the program keeps its old code and `nya watch` reconnects.
 11. A layout change hits live data under hot reload: `main` reruns with the context kept, printing each field carried
     over, added or dropped, R-029.

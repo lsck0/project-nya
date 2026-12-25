@@ -276,7 +276,9 @@ for _, command in ipairs({ 'build', 'check', 'run', 'test', 'watch' }) do
 end
 vim.cmd.enew()
 vim.cmd.Nya('check')
-check_equal('command without a file', messages[#messages], 'Nya check: the buffer has no file')
+check_equal('command without a file', messages[#messages], 'Nya check: the buffer has no file, save it first')
+vim.cmd.Nya('chekc')
+check_equal('unknown command', vim.startswith(messages[#messages], 'unknown command: Nya chekc, one of '), true)
 vim.wait(200)
 check_equal('refused commands run nothing', vim.fn.filereadable(lines_path), 0)
 

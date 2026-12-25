@@ -44,7 +44,7 @@ local function server_start(dispatchers, config)
   local function receive(body)
     local ok, message = pcall(vim.json.decode, body)
     if not ok or type(message) ~= 'table' then
-      return problem_report(ok and 'a message that is no object' or message)
+      return problem_report(ok and 'the server sent a message that is no object, restart it with :lsp restart' or message)
     end
     if type(message.method) == 'string' and message.id ~= nil then
       vim.schedule(coroutine.wrap(function()

@@ -10197,3 +10197,7 @@ Requirement ids point to where the rule lives now.
   enums and `u8` and `u32` constants of `clang.rs` and `c_abi.rs`, and both shims include it. The enum of C type kinds
   had 10 variants in Rust and 9 in C++, which no assert saw. Rejected: an offset assert for each field on both sides,
   which keeps the second copy it guards.
+
+- 2026-12-25, an error says what to do next, decided by the agent, under the principles of LANGUAGE_SPEC on
+  diagnostics: an internal error also names where its report and replay line go, Failure modes 9; a path that does not
+  exist names the directory it was read from; `-compiler_dump` with an unknown stage lists those of the command.

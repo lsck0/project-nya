@@ -55,6 +55,8 @@ pub const EXIT_INTERNAL: u8 = 4;
 /// none stand beside the executable, PROJECT_SPEC, Week 4.
 const CRATE_DIRECTORY: &str = env!("CARGO_MANIFEST_DIR");
 
+const ISSUES_URL: &str = "https://github.com/lsck0/project-nya/issues";
+
 /// The log level without `-compiler_log` or `NYA_COMPILER_LOG`.
 pub const LOG_LEVEL_DEFAULT: Level = Level::Info;
 
@@ -686,7 +688,11 @@ fn command_run(
     if let Some(stage) = invocation.text("compiler_dump")
         && !dump_stages(name).contains(&stage)
     {
-        output.error(&format!("nya {name}: runs no stage `{stage}` to dump"));
+        let known = match dump_stages(name) {
+            [] => "none".to_owned(),
+            stages => stages.join(", "),
+        };
+        output.error(&format!("nya {name}: runs no stage `{stage}` to dump, it dumps {known}"));
         return EXIT_USAGE;
     }
     match name {
@@ -734,7 +740,7 @@ fn check(
         Target::Nothing | Target::Directory => harness::not_supported("P5"),
         Target::Missing => {
             let path_text = invocation.positionals.first().map_or("", String::as_str);
-            output.error(&format!("nya {name}: `{path_text}` does not exist"));
+            output.path_missing(name, path_text, platform);
             return (EXIT_USAGE, None);
         }
         Target::File { project, root, .. } => (project.clone(), root),
@@ -1758,10 +1764,23 @@ impl<'console> Output<'console> {
         self.console.error_write(format!("{line_start}{message}\n").as_bytes());
     }
 
-    /// The compiler's own fault, Failure modes 9: what failed, its report and the line that replays it.
+    /// A path the command line names that nothing stands at, with the directory a relative one is read from.
+    fn path_missing(&self, command: &str, path: &str, platform: &Platform) {
+        let place = match platform.environment.current_directory() {
+            Ok(current) if Path::new(path).is_relative() => format!(": it is read from `{}`", current.display()),
+            _ => String::new(),
+        };
+        self.error(&format!("nya {command}: `{path}` does not exist{place}"));
+    }
+
+    /// The compiler's own fault, Failure modes 9: what failed, its report, the line that replays it and where to send
+    /// them.
     fn internal_error(&self, name: &str, message: &str, report: &Path, replay: &str) {
         let report = report.display();
-        self.error(&format!("{name}: internal error: {message}\nthe crash report: {report}\nreplay: nya {replay}"));
+        self.error(&format!(
+            "{name}: internal error: {message}\nthe crash report: {report}\nreplay: nya {replay}\n\
+             send both to {ISSUES_URL}"
+        ));
     }
 }
 

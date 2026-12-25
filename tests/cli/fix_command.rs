@@ -166,6 +166,8 @@ fn fix_of_no_file_is_a_usage_error_and_of_a_project_a_later_phase() {
     let platform = project(&[("main.nl", BROKEN)]);
     let missing = nya(&platform, &["fix", "/project/absent.nl"]);
     assert_eq!((missing.code, missing.stderr.as_str()), (2, "nya fix: `/project/absent.nl` does not exist\n"));
+    let relative = nya(&platform, &["fix", "absent.nl"]);
+    assert_eq!(relative.stderr, "nya fix: `absent.nl` does not exist: it is read from `/project`\n");
     for words in [&["fix"][..], &["fix", "/project"]] {
         let later = nya(&platform, words);
         assert_eq!(later.code, 2, "{words:?}");

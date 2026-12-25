@@ -42,7 +42,7 @@ pub(crate) fn fix(
         Target::Nothing | Target::Directory => harness::not_supported("P5"),
         Target::Missing => {
             let path = invocation.positionals.first().map_or("", String::as_str);
-            output.error(&format!("nya fix: `{path}` does not exist"));
+            output.path_missing("fix", path, platform);
             return EXIT_USAGE;
         }
         Target::File { project, root, .. } => (project, root),

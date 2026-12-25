@@ -51,7 +51,8 @@ use crate::public_names::{self, Filling, PublicNames};
 const EXIT_SUCCESS: u8 = 0;
 /// How often a read that another job's crash ended is asked again.
 const READS_MAX: usize = 8;
-const ECHO_MESSAGE: &str = "not checked: something it uses could not be checked";
+const ECHO_MESSAGE: &str =
+    "not checked: the compiler crashed on something it uses, whose own file names the crash report";
 /// `exit` or the input's end before `shutdown`, as the protocol asks.
 const EXIT_WITHOUT_SHUTDOWN: u8 = 1;
 const EXIT_INTERNAL: u8 = 4;

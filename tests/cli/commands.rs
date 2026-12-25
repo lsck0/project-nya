@@ -380,8 +380,15 @@ fn check_dumps_one_event_per_token() {
     assert_eq!(dumps.len(), tokens.count() as usize, "one dump event per token, eof included");
     assert!(dumps.iter().all(|dump| dump["stage"] == "tokens"));
     assert_eq!(dumps[0]["kind"], "keyword_scope");
-    let (platform, _) = platform_simulated();
-    assert_eq!(cli::run(&arguments(&["version", "-compiler_dump", "tokens"]), &platform), EXIT_USAGE);
+    for (command, expected) in [
+        ("version", "nya version: runs no stage `tokens` to dump, it dumps none\n"),
+        ("format", "nya format: runs no stage `load` to dump, it dumps tokens, syntax, format\n"),
+    ] {
+        let (platform, console) = platform_simulated();
+        let stage = if command == "version" { "tokens" } else { "load" };
+        assert_eq!(cli::run(&arguments(&[command, "-compiler_dump", stage]), &platform), EXIT_USAGE);
+        assert_eq!(String::from_utf8(console.error()).expect("the error is UTF-8"), expected);
+    }
 }
 
 /// The `dump` events of one `nya check` of `source` at `/project/main.nl` dumping `stage`, and its exit code.
@@ -584,6 +591,7 @@ fn compiler_fault_in_a_job_writes_its_report_at_any_thread_count() {
             let error = String::from_utf8(console.error()).expect("the error is UTF-8");
             assert!(error.contains(&format!("fault injected at probe {probe}")), "{error}");
             assert!(error.contains("\nreplay: nya ") && error.contains("the crash report: "), "{error}");
+            assert!(error.ends_with("\nsend both to https://github.com/lsck0/project-nya/issues\n"), "{error}");
 
             let reports = platform.files.read_dir(&directory.join("out/crash/compiler")).expect("a report is written");
             assert_eq!(reports.len(), 1, "{line:?} writes one report");

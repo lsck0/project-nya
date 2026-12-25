@@ -162,10 +162,13 @@ fn format_of_standard_input_fails_when_its_output_does_not_write() {
 #[test]
 fn format_usage_errors_name_every_path_and_write_nothing() {
     let cases: &[(&[&str], &str)] = &[
-        (&["main.nl", "gone.nl", "lost"], "nya format: `gone.nl` does not exist\nnya format: `lost` does not exist\n"),
-        (&["main.nl", ""], "nya format: `` does not exist\n"),
-        (&[""], "nya format: `` does not exist\n"),
-        (&["main.nl", "main.nl/x.nl"], "nya format: `main.nl/x.nl` does not exist\n"),
+        (
+            &["main.nl", "gone.nl", "lost"],
+            "nya format: `gone.nl` does not exist: it is read from `/project`\nnya format: `lost` does not exist: it is read from `/project`\n",
+        ),
+        (&["main.nl", ""], "nya format: `` does not exist: it is read from `/project`\n"),
+        (&[""], "nya format: `` does not exist: it is read from `/project`\n"),
+        (&["main.nl", "main.nl/x.nl"], "nya format: `main.nl/x.nl` does not exist: it is read from `/project`\n"),
         (&["main.nl", "notes.txt"], "nya format: `notes.txt` is no `.nl` file\n"),
         (&["main.nl", "-"], "nya format: `-`, standard input, stands alone\n"),
         (&["main.nl", "c.ni"], "nya format: `c.ni`: not supported yet: P5\n"),
