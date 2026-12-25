@@ -80,10 +80,16 @@ impl Natural {
         }
     }
 
-    /// The value of digits in `radix`, each below it.
-    fn from_digits(digits: impl Iterator<Item = u8>, radix: u32) -> Self {
+    /// The value of `count` digits in `radix`, each below it.
+    fn from_digits<Digits>(digits: Digits, count: usize, radix: u32) -> Self
+    where
+        Digits: Iterator<Item = u8>,
+    {
+        if radix.is_power_of_two() {
+            return Self::from_bit_groups(digits, count, u64::from(radix.trailing_zeros()));
+        }
         let radix = u64::from(radix);
-        let mut value = Self::default();
+        let mut value = Self { limbs: Vec::with_capacity(decimal_limbs_max(count)) };
         // As many digits as one limb holds are gathered before each pass over the limbs.
         let (mut gathered, mut scale) = (0u64, 1u64);
         for digit in digits {
@@ -98,9 +104,30 @@ impl Natural {
         Self::from_limbs(value.limbs)
     }
 
+    /// The value of `count` digits of `digit_bits` bits each, every one put where its bits lie.
+    fn from_bit_groups<Digits>(digits: Digits, count: usize, digit_bits: u64) -> Self
+    where
+        Digits: Iterator<Item = u8>,
+    {
+        let mut position = count as u64 * digit_bits;
+        let mut limbs = vec![0u64; position.div_ceil(LIMB_BITS) as usize];
+        for digit in digits {
+            position -= digit_bits;
+            let index = (position / LIMB_BITS) as usize;
+            let shift = position % LIMB_BITS;
+            limbs[index] |= u64::from(digit) << shift;
+            // An octal digit may lie across two limbs.
+            if shift + digit_bits > LIMB_BITS {
+                limbs[index + 1] |= u64::from(digit) >> (LIMB_BITS - shift);
+            }
+        }
+        Self::from_limbs(limbs)
+    }
+
     /// `self` times 10 to `exponent`.
     fn scale_decimal(mut self, exponent: u64) -> Self {
         const DIGITS: u32 = 19;
+        self.limbs.reserve(decimal_limbs_max(exponent as usize));
         for _ in 0..exponent / u64::from(DIGITS) {
             self.multiply_add(10u64.pow(DIGITS), 0);
         }
@@ -113,7 +140,9 @@ impl Natural {
             return Self::default();
         }
         let shift = (bits % LIMB_BITS) as u32;
-        let mut limbs = vec![0; (bits / LIMB_BITS) as usize];
+        let whole = (bits / LIMB_BITS) as usize;
+        let mut limbs = Vec::with_capacity(whole + self.limbs.len() + 1);
+        limbs.resize(whole, 0);
         let mut carry = 0;
         for limb in &self.limbs {
             limbs.push(limb << shift | carry);
@@ -209,6 +238,14 @@ impl Natural {
         let division = self.divide_whole(divisor);
         Some((division.quotient.as_u128()?, division.remainder))
     }
+}
+
+/// The bits a thousand decimal digits take at most, a thousand times the binary logarithm of ten rounded up.
+const DECIMAL_DIGITS_THOUSAND_BITS: usize = 3_322;
+
+/// The most limbs a number of `count` decimal digits takes.
+fn decimal_limbs_max(count: usize) -> usize {
+    count * DECIMAL_DIGITS_THOUSAND_BITS / (LIMB_BITS as usize * 1_000) + 1
 }
 
 /// How often `divisor`, of two limbs or more and its highest bit set, goes into `window`, which has one limb more and
@@ -347,118 +384,137 @@ impl FloatFormat {
     }
 }
 
-/// The digits of a literal's run from `start`, without its `_`, and where the run ends.
-fn digits_read(text: &[u8], start: usize, radix: u32) -> (Vec<u8>, usize) {
-    let mut digits = Vec::new();
-    let mut end = start;
-    while let Some(&byte) = text.get(end) {
-        match char::from(byte).to_digit(radix) {
-            Some(value) => digits.push(value as u8),
-            None if byte == b'_' => {}
-            None => break,
-        }
-        end += 1;
-    }
-    (digits, end)
+/// The digits a literal's text starts with, read where they stand.
+struct WrittenDigits<'text> {
+    /// From the first digit to the last, their `_` and the point among them.
+    text: &'text [u8],
+    radix: u32,
+    has_point: bool,
+    /// How many digits there are from the first that is not zero.
+    significant: usize,
+    /// How many digits stand after the point.
+    fraction: usize,
 }
 
-/// `digits` cut to its first `count` and, when a digit past them is not zero, a 1 after those: a number strictly
-/// between the same two of `count` digits.
-fn digits_cut(digits: &[u8], count: usize) -> Cow<'_, [u8]> {
-    match digits.split_at_checked(count) {
-        Some((kept, rest)) if rest.iter().any(|&digit| digit != 0) => Cow::Owned([kept, &[1]].concat()),
-        Some((kept, _)) => Cow::Borrowed(kept),
-        None => Cow::Borrowed(digits),
+/// The value of a literal's first digits and how many of them it has.
+struct CutDigits {
+    value: Natural,
+    count: usize,
+}
+
+impl<'text> WrittenDigits<'text> {
+    /// The digits from the start of `text` to its exponent or its end.
+    fn read(text: &'text [u8], radix: u32) -> Self {
+        let mut written = Self { text, radix, has_point: false, significant: 0, fraction: 0 };
+        for (index, &byte) in text.iter().enumerate() {
+            match char::from(byte).to_digit(radix) {
+                Some(digit) => {
+                    written.significant += usize::from(digit != 0 || written.significant > 0);
+                    written.fraction += usize::from(written.has_point);
+                }
+                None if byte == b'_' => {}
+                None if byte == b'.' => written.has_point = true,
+                None => {
+                    written.text = &text[..index];
+                    break;
+                }
+            }
+        }
+        written
     }
+
+    /// The digits from the first that is not zero.
+    fn significant_digits(&self) -> impl Iterator<Item = u8> {
+        let digits = self.text.iter().filter_map(|&byte| char::from(byte).to_digit(self.radix));
+        digits.map(|digit| digit as u8).skip_while(|&digit| digit == 0)
+    }
+
+    /// The value of the significant digits.
+    fn value(&self) -> Natural {
+        Natural::from_digits(self.significant_digits(), self.significant, self.radix)
+    }
+
+    /// The value of the first `count_max` significant digits and, when a digit past them is not zero, of a 1 after
+    /// those: a number strictly between the same two of `count_max` digits.
+    fn value_cut(&self, count_max: usize) -> CutDigits {
+        if self.significant <= count_max {
+            return CutDigits { value: self.value(), count: self.significant };
+        }
+        let drops_value = self.significant_digits().skip(count_max).any(|digit| digit != 0);
+        let digits = self.significant_digits().take(count_max).chain(drops_value.then_some(1));
+        let count = count_max + usize::from(drops_value);
+        CutDigits { value: Natural::from_digits(digits, count, self.radix), count }
+    }
+}
+
+/// The exponent of a literal, `text` from its letter on, 0 for a literal without one.
+fn exponent_read(text: &[u8]) -> i64 {
+    let digits = text.iter().filter(|byte| byte.is_ascii_digit());
+    // Far past every bound and far from the edge of an `i64`, whatever number of digits is added to it.
+    let magnitude = digits.fold(0i64, |value, digit| (value * 10 + i64::from(digit - b'0')).min(1 << 48));
+    if text.get(1) == Some(&b'-') { -magnitude } else { magnitude }
+}
+
+/// The whole part of a magnitude and whether it is all of it.
+struct WholePart {
+    quotient: u128,
+    is_exact: bool,
 }
 
 impl Number {
     /// The value of a number token under a `-` when `negative`, R-262: an integer in base 10, 16, 8 or 2, a decimal
     /// float or a hexadecimal one with its binary exponent; or the fraction `text` wrote.
     pub fn parse(text: &[u8], negative: bool) -> Result<Self, NumberFault> {
-        if let Some(fraction) = Self::fraction_parse(text, negative) {
-            return fraction;
-        }
         if number_fault(text).is_some() {
-            return Err(NumberFault::Malformed);
+            return Self::fraction_parse(text, negative).ok_or(NumberFault::Malformed);
         }
         let (radix, start) = number_radix(text);
-        let (mut digits, mut end) = digits_read(text, start, radix);
-        let mut fraction_digits = 0;
-        let has_fraction = text.get(end) == Some(&b'.');
-        if has_fraction {
-            let (fraction, fraction_end) = digits_read(text, end + 1, radix);
-            fraction_digits = fraction.len() as i64;
-            digits.extend(fraction);
-            end = fraction_end;
-        }
+        let digits = WrittenDigits::read(&text[start..], radix);
         // Only an exponent stands behind the digits of a literal.
-        let has_exponent = end < text.len();
-        let mut exponent = 0i64;
-        if has_exponent {
-            let sign = text.get(end + 1).filter(|byte| matches!(byte, b'+' | b'-'));
-            let (exponent_digits, _) = digits_read(text, end + 1 + usize::from(sign.is_some()), 10);
-            for digit in exponent_digits {
-                // Far past every bound and far from the edge of an `i64`, whatever number of digits is added to it.
-                exponent = (exponent * 10 + i64::from(digit)).min(1 << 48);
-            }
-            if sign == Some(&b'-') {
-                exponent = -exponent;
-            }
+        let exponent = &text[start + digits.text.len()..];
+        if !digits.has_point && exponent.is_empty() {
+            return Self::integer_of(&digits, negative);
         }
-        let leading_zeros = digits.iter().take_while(|digit| **digit == 0).count();
-        let digits = &digits[leading_zeros..];
-        if !has_fraction && !has_exponent {
-            return Self::integer_of(digits, radix, negative);
-        }
-        let form = if radix == 10 { Form::DecimalFloat } else { Form::HexadecimalFloat };
-        Self::float_of(digits, form, exponent, fraction_digits, negative)
+        Self::float_of(&digits, exponent_read(exponent), negative)
     }
 
-    fn integer_of(digits: &[u8], radix: u32, negative: bool) -> Result<Self, NumberFault> {
+    fn integer_of(digits: &WrittenDigits, negative: bool) -> Result<Self, NumberFault> {
         let past = NumberFault::PastBound(Form::Integer);
-        let digits_max = if radix == 10 { INTEGER_DIGITS_MAX } else { INTEGER_BITS_MAX as usize };
-        if digits.len() > digits_max {
+        let digits_max = if digits.radix == 10 { INTEGER_DIGITS_MAX } else { INTEGER_BITS_MAX as usize };
+        if digits.significant > digits_max {
             return Err(past);
         }
-        let numerator = Natural::from_digits(digits.iter().copied(), radix);
+        let numerator = digits.value();
         if numerator.bit_length() > INTEGER_BITS_MAX {
             return Err(past);
         }
         Ok(Self { form: Form::Integer, negative, numerator, denominator: Natural::from_limbs(vec![1]) })
     }
 
-    /// The value, read in time linear in the digits: `digits` without leading zeros, the last `fraction_digits` of them
-    /// after the point, times the form's base of an exponent to `exponent`.
-    fn float_of(
-        digits: &[u8],
-        form: Form,
-        exponent: i64,
-        fraction_digits: i64,
-        negative: bool,
-    ) -> Result<Self, NumberFault> {
+    /// The value of a float's digits times its base of an exponent to `exponent`, read in time linear in the digits.
+    fn float_of(digits: &WrittenDigits, exponent: i64, negative: bool) -> Result<Self, NumberFault> {
+        let form = if digits.radix == 10 { Form::DecimalFloat } else { Form::HexadecimalFloat };
         let one = Natural::from_limbs(vec![1]);
-        if digits.is_empty() {
+        if digits.significant == 0 {
             return Ok(Self { form, negative, numerator: Natural::default(), denominator: one });
         }
+        let whole_digits = digits.significant as i64 - digits.fraction as i64;
         let past = NumberFault::PastBound(form);
         // The magnitude is judged from the digits alone first, so an exponent past the bound is never raised to.
         let (numerator, denominator) = if form == Form::DecimalFloat {
-            let magnitude = digits.len() as i64 + exponent - fraction_digits;
+            let magnitude = whole_digits + exponent;
             if !(-DECIMAL_EXPONENT_MAX..=DECIMAL_EXPONENT_MAX + 1).contains(&magnitude) {
                 return Err(past);
             }
             let beside_bound = magnitude.abs() >= DECIMAL_EXPONENT_MAX - 1;
-            let digits = digits_cut(digits, if beside_bound { BOUND_DIGITS_MAX } else { FLOAT_DIGITS_MAX });
-            let scale = magnitude - digits.len() as i64;
-            let value = Natural::from_digits(digits.iter().copied(), 10);
+            let CutDigits { value, count } =
+                digits.value_cut(if beside_bound { BOUND_DIGITS_MAX } else { FLOAT_DIGITS_MAX });
+            let scale = magnitude - count as i64;
             let power = scale.unsigned_abs();
             if scale < 0 { (value, one.scale_decimal(power)) } else { (value.scale_decimal(power), one) }
         } else {
-            let digits_scale = digits.len() as i64 - fraction_digits;
-            let digits = digits_cut(digits, FLOAT_DIGITS_MAX);
-            let scale = exponent + 4 * (digits_scale - digits.len() as i64);
-            let value = Natural::from_digits(digits.iter().copied(), 16);
+            let CutDigits { value, count } = digits.value_cut(FLOAT_DIGITS_MAX);
+            let scale = exponent + 4 * (whole_digits - count as i64);
             let magnitude = value.bit_length() as i64 + scale;
             if magnitude.unsigned_abs() > EXPONENT_MAX + 1 {
                 return Err(past);
@@ -496,9 +552,9 @@ impl Number {
             (true, true) => minimum.magnitude,
             (true, false) => 0,
         };
-        match self.numerator.divide(&self.denominator) {
-            Some((quotient, remainder)) if remainder.is_zero() && quotient <= bound => Ok(signed(quotient)),
-            Some((quotient, _)) if quotient < bound => {
+        match self.whole_part() {
+            Some(WholePart { quotient, is_exact: true }) if quotient <= bound => Ok(signed(quotient)),
+            Some(WholePart { quotient, .. }) if quotient < bound => {
                 let (near, far) = (signed(quotient).to_string(), signed(quotient + 1).to_string());
                 let (below, above) = if self.negative { (far, near) } else { (near, far) };
                 Err(NumberFault::Inexact { below, above })
@@ -507,12 +563,19 @@ impl Number {
         }
     }
 
+    /// The magnitude rounded down, `None` when that passes 128 bits.
+    fn whole_part(&self) -> Option<WholePart> {
+        if self.form == Form::Integer {
+            return self.numerator.as_u128().map(|quotient| WholePart { quotient, is_exact: true });
+        }
+        let (quotient, remainder) = self.numerator.divide(&self.denominator)?;
+        Some(WholePart { quotient, is_exact: remainder.is_zero() })
+    }
+
     /// The value of an integer literal of at most 128 bits, as an untyped constant keeps it, R-261.
     pub fn integer_untyped(&self) -> Option<Integer> {
-        let limbs = self.numerator.limbs();
-        let holds = self.form == Form::Integer && limbs.len() <= 2;
-        let magnitude = limbs.iter().rev().fold(0u128, |value, limb| value << LIMB_BITS | u128::from(*limb));
-        holds.then(|| if self.negative { Integer::negative(magnitude) } else { Integer::positive(magnitude) })
+        let magnitude = self.numerator.as_u128().filter(|_| self.form == Form::Integer)?;
+        Some(if self.negative { Integer::negative(magnitude) } else { Integer::positive(magnitude) })
     }
 
     /// The bits of the value as one of the float type `scalar`, R-262: a decimal float rounds to nearest even, an
@@ -730,8 +793,8 @@ impl Number {
         format!("{sign}{}/{}{form}", digits(&self.numerator), digits(&self.denominator))
     }
 
-    /// `text`'s fraction, `None` for a token's text, which has no `/`.
-    fn fraction_parse(text: &[u8], negative: bool) -> Option<Result<Self, NumberFault>> {
+    /// The fraction `text` wrote, `None` for a token's text, which has no `/`.
+    fn fraction_parse(text: &[u8], negative: bool) -> Option<Self> {
         let text = std::str::from_utf8(text).ok()?;
         let (numerator, rest) = text.split_once('/')?;
         let (denominator, form) = match rest.strip_suffix(FRACTION_HEXADECIMAL) {
@@ -740,10 +803,9 @@ impl Number {
         };
         let digits = |text: &str| {
             let (digits, radix) = text.strip_prefix("0x").map_or((text, 10), |digits| (digits, 16));
-            let (digits, _) = digits_read(digits.as_bytes(), 0, radix);
-            Natural::from_digits(digits.into_iter(), radix)
+            WrittenDigits::read(digits.as_bytes(), radix).value()
         };
-        Some(Ok(Self::new(form, negative, digits(numerator), digits(denominator))))
+        Some(Self::new(form, negative, digits(numerator), digits(denominator)))
     }
 
     /// The form of an operator's result: a float beside a float, and one that rounds into its type beside a decimal
@@ -833,9 +895,16 @@ impl Number {
     }
 
     fn product(&self, other: &Self) -> Result<Self, FoldFault> {
+        let form = self.form_joined(other);
+        // A product has the bits of both factors or one less, so one far past the bound is never computed.
+        let bits_min = (self.numerator.bit_length() + other.numerator.bit_length()).saturating_sub(1);
+        let is_zero = self.numerator.is_zero() || other.numerator.is_zero();
+        if form == Form::Integer && !is_zero && bits_min > INTEGER_BITS_MAX {
+            return Err(FoldFault::PastBound(form));
+        }
         let numerator = self.numerator.multiply(&other.numerator);
         let denominator = self.denominator.multiply(&other.denominator);
-        Self::new(self.form_joined(other), self.negative != other.negative, numerator, denominator).bounded()
+        Self::new(form, self.negative != other.negative, numerator, denominator).bounded()
     }
 
     /// The exact quotient, or of two integers the one truncated toward zero.
@@ -1065,6 +1134,58 @@ mod tests {
         assert_eq!(fault("0x1p-150", Scalar::F32), inexact("0.0", "1e-45"));
         for (text, scalar) in [("1e39", Scalar::F32), ("0x1p128", Scalar::F32), ("1e309", Scalar::F64)] {
             assert!(matches!(fault(text, scalar), NumberFault::OutOfRange { .. }), "{text}");
+        }
+    }
+
+    /// `digits` written in `radix`, a `_` and leading zeros strewn in; a `0` leads only where one may.
+    fn digits_written(random: &mut Random, digits: u128, radix: u32) -> String {
+        let mut text = match radix {
+            16 => format!("{digits:x}"),
+            8 => format!("{digits:o}"),
+            2 => format!("{digits:b}"),
+            _ => format!("{digits}"),
+        };
+        if radix != 10 {
+            text.insert_str(0, &"0".repeat(random.below(40) as usize));
+        }
+        let mut position = text.len();
+        while position > 1 {
+            position -= 1 + random.below(position as u64) as usize;
+            if position > 0 && random.below(3) == 0 {
+                text.insert(position, '_');
+            }
+        }
+        text
+    }
+
+    #[test]
+    fn a_number_is_its_digits_however_they_are_written() {
+        let mut random = Random::from_seed(Seed(0x4449_4749));
+        for _ in 0..20_000 {
+            let digits = (u128::from(random.next_u64()) << 64 | u128::from(random.next_u64()))
+                >> random.below(u128::BITS as u64);
+            for (radix, prefix) in [(10, ""), (16, "0x"), (8, "0o"), (2, "0b")] {
+                let text = format!("{prefix}{}", digits_written(&mut random, digits, radix));
+                assert_eq!(
+                    parse(&text),
+                    Number::new(Form::Integer, false, Natural::of(digits), Natural::of(1)),
+                    "{text}"
+                );
+            }
+            // The digits after the point, the exponent moving it anywhere: `value` times 10, or 16, to `scale`.
+            let fraction = u128::from(random.next_u64());
+            let fraction = digits_written(&mut random, fraction, 10);
+            let fraction_digits = fraction.bytes().filter(|&byte| byte != b'_').count() as u32;
+            let whole = u128::from(random.below(1 << 40));
+            let value = whole * 10u128.pow(fraction_digits.min(19)) * if fraction_digits > 19 { 10 } else { 1 }
+                + fraction.replace('_', "").parse::<u128>().expect("decimal digits");
+            let exponent = random.below(80) as i64 - 40;
+            let text = format!("{}.{fraction}e{exponent}", digits_written(&mut random, whole, 10));
+            let scale = exponent - i64::from(fraction_digits);
+            let scaled = Natural::of(if scale < 0 { 1 } else { value }).scale_decimal(scale.unsigned_abs());
+            let (numerator, denominator) =
+                if scale < 0 { (Natural::of(value), scaled) } else { (scaled, Natural::of(1)) };
+            assert_eq!(parse(&text), Number::new(Form::DecimalFloat, false, numerator, denominator), "{text}");
         }
     }
 
