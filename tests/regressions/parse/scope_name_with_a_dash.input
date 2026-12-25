@@ -1,0 +1,2 @@
+scope my-file;
+const a := 1;

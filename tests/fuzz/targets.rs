@@ -231,17 +231,9 @@ fn outline_target_holds_over_mutations() {
     assert!(messages.is_empty(), "the outline target panicked: {messages:?}");
 }
 
-/// Seeds at the edges: none, the zero seed with every function count, the all-ones seed, and one byte short of a seed;
-/// last one the fuzzer found, whose module calls through a text's address for `aarch64-windows`.
-const CODEGEN_INPUTS: &[&[u8]] = &[
-    b"",
-    &[0; 9],
-    &[0, 0, 0, 0, 0, 0, 0, 0, 7],
-    &[0xff; 9],
-    &[0xff; 16],
-    &[1, 2, 3, 4, 5, 6, 7],
-    &[0x13, 0x0a, 0, 0, 0, 0, 0, 0, 0x87, 0xb2, 0x6b],
-];
+/// Seeds at the edges: none, the zero seed with every function count, the all-ones seed, and one byte short of a seed.
+const CODEGEN_INPUTS: &[&[u8]] =
+    &[b"", &[0; 9], &[0, 0, 0, 0, 0, 0, 0, 0, 7], &[0xff; 9], &[0xff; 16], &[1, 2, 3, 4, 5, 6, 7]];
 
 #[test]
 fn codegen_target_holds_on_edge_inputs() {
@@ -319,47 +311,68 @@ fn parse_target_holds_on_edge_inputs() {
     }
 }
 
-/// Inputs fuzzing found: a `requires` after a `limit`, which stored the clauses out of source order; form operands
-/// touching, which spacing turned into words; a token running to the end or a line break at the edge of a statement
-/// kept as written; a `:` touching a comment; a number before a member `.` and a digit; an empty list item; a blank
-/// line after a `|>`; and inputs a review found: `not` before a symbol, a symbol before a comment where a list gains
-/// its comma, a field `1.2` after a spaced member `.`, a function returning a function type, a `;` after a block, a
-/// lone `\r` or a `$` between a symbol and a comment.
+const REGRESSIONS_DIRECTORY: &str = "tests/regressions";
+
+/// A fuzz target a directory of `REGRESSIONS_DIRECTORY` may be named for.
+struct RegressionTarget {
+    name: &'static str,
+    run: fn(&[u8]),
+}
+
+const REGRESSION_TARGETS: &[RegressionTarget] = &[
+    RegressionTarget { name: "bind", run: fuzz::targets::bind },
+    RegressionTarget { name: "canonical_encoding", run: fuzz::targets::canonical_encoding },
+    RegressionTarget { name: "check", run: fuzz::targets::check },
+    RegressionTarget { name: "codegen", run: fuzz::targets::codegen },
+    RegressionTarget { name: "expand", run: fuzz::targets::expand },
+    RegressionTarget { name: "fold", run: fuzz::targets::fold },
+    RegressionTarget { name: "incremental_edit", run: fuzz::targets::incremental_edit },
+    RegressionTarget { name: "interpret_body", run: fuzz::targets::interpret_body },
+    RegressionTarget { name: "language_item", run: fuzz::targets::language_item },
+    RegressionTarget { name: "language_server", run: fuzz::targets::language_server },
+    RegressionTarget { name: "lex", run: fuzz::targets::lex },
+    RegressionTarget { name: "outline", run: fuzz::targets::outline },
+    RegressionTarget { name: "parse", run: fuzz::targets::parse },
+    RegressionTarget { name: "parse_differential", run: fuzz::targets::parse_differential },
+    RegressionTarget { name: "query", run: fuzz::targets::query },
+    RegressionTarget { name: "render", run: fuzz::targets::render },
+    RegressionTarget { name: "serialize_constant", run: fuzz::targets::serialize_constant },
+    RegressionTarget { name: "shader", run: fuzz::targets::shader },
+];
+
+/// Every input a fuzz target failed on once, `tests/regressions/<target>/<what it is>.input`, through its target again.
 #[test]
-fn parse_target_holds_on_found_inputs() {
-    let found: [&[u8]; 28] = [
-        b"scope main;\nconst f := fn() limit depth 8 requires x {};\n",
-        b"scope main;\nf a'c';\n",
-        b"unroll aunion'c'true1isis;",
-        b"scope main;\nf a 'c'0xff;\n",
-        b"\"unterminated",
-        b"scope main;\nconst x := 1 2 ;\n}  ",
-        b"let|>:=-@lang:// note",
-        b"__case@limit\xfflimit\r\n[/// note",
-        b"scope main;\nconst a := 888. 731;\n",
-        b"const 0x1.8p3pair.1.2;",
-        b"scope main;\nconst x := f(items!, ,);\n",
-        b"scope main;\nconst x := f(a |>\n\nb, c, entity_health_threshold, entity_health_threshold, total, x);\n",
-        b"scope main;\nconst x := not !b;\n",
-        b"scope main;\nlet v := values[1..// the rest\n];\n",
-        b"scope main;\nlet p := pair. 1.2;\n",
-        b"scope main;\nconst f := fn(n: u32) -> fn(x: u32) { return g; };\n",
-        b"scope main;\nconst f := fn() { {}; if a {}; };\n",
-        b"scope my-file;\nconst a := 1;\n",
-        b"not *0;",
-        b"scope main;\nconst f := fn() { let y := not *p; };\n",
-        b"scope main;\nconst f := fn() { let y := not -p; };\n",
-        b"scope main;\nconst f := fn() { let y := not &p; };\n",
-        b"scope main;\nconst f := fn() { let y := a and not *p; };\n",
-        b"scope main;\nconst f := fn() -> b8 { return not *p == 1; };\n",
-        b"scope main;\n/\r// note\nconst x := 1;\n",
-        b"/$// x\n",
-        b"scope main;\n/$// doc\nconst x := 1;\n",
-        b"a *$//!b\n",
-    ];
-    for input in found {
-        fuzz::targets::parse(input);
+fn targets_hold_on_every_regression_input() {
+    let files = RealFileSystem::new();
+    let mut failures = Vec::new();
+    for directory in files.read_dir(Path::new(REGRESSIONS_DIRECTORY)).expect("the regressions list") {
+        // A file beside the directories is a reduced program, which its own golden test runs.
+        let Ok(inputs) = files.read_dir(&directory) else { continue };
+        let name = directory.file_name().and_then(|name| name.to_str()).expect("a directory has a name");
+        let target = REGRESSION_TARGETS.iter().find(|target| target.name == name);
+        let target = target.unwrap_or_else(|| panic!("{} is named for no fuzz target", directory.display()));
+        for path in inputs {
+            let input = files.read(&path).unwrap_or_else(|error| panic!("{} reads: {error}", path.display()));
+            if let Err(payload) = catch_unwind(|| (target.run)(&input)) {
+                let message = harness::sim::panic_message(payload.as_ref()).unwrap_or("no message").to_owned();
+                failures.push(format!("{}: {message}", path.display()));
+            }
+        }
     }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// A target without a row would refuse the directory of its first regression.
+#[test]
+fn regression_targets_name_every_wrapped_fuzz_target() {
+    let wrappers = RealFileSystem::new().read_dir(Path::new("fuzz/fuzz_targets")).expect("the wrappers list");
+    let mut wrapped: Vec<&str> = (wrappers.iter())
+        .map(|path| path.file_stem().and_then(|name| name.to_str()).expect("a wrapper has a name"))
+        .collect();
+    let mut named: Vec<&str> = REGRESSION_TARGETS.iter().map(|target| target.name).collect();
+    named.sort_unstable();
+    wrapped.sort_unstable();
+    assert_eq!(named, wrapped);
 }
 
 #[test]

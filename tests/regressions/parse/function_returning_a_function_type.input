@@ -1,0 +1,2 @@
+scope main;
+const f := fn(n: u32) -> fn(x: u32) { return g; };

@@ -6,10 +6,10 @@ use std::sync::{Arc, Mutex};
 
 use harness::log::Level;
 use harness::sim::{
-    Clock, Console, DIRECTORY_DEPTH_MAX, Faults, FileSystem, GATE_INPUT_FACTOR, GATE_SEED_FACTOR, Platform,
-    ProcessCommand, Random, RealEnvironment, RealFileSystem, SIMULATED_CURRENT_DIRECTORY, Seed, SeededTest,
+    Clock, Console, DIRECTORY_DEPTH_MAX, Faults, FileSystem, GATE_INPUT_FACTOR, GATE_SEED_FACTOR, KEPT_SEEDS, KeptSeed,
+    Platform, ProcessCommand, Random, RealEnvironment, RealFileSystem, SIMULATED_CURRENT_DIRECTORY, Seed, SeededTest,
     SimulatedClock, SimulatedConsole, SimulatedEnvironment, SimulatedFileSystem, ci_budget, ci_full, ci_gate,
-    directory_copy, directory_files, draw_hash, files_remove, seeded_run, seeded_run_parallel, seeds_pick,
+    directory_copy, directory_files, draw_hash, files_remove, seeded_run, seeded_run_parallel, seeds_order, seeds_pick,
     wall_time_clause_runs,
 };
 use harness::trace::{SessionOptions, session_begin};
@@ -661,6 +661,35 @@ fn seeded_run_panics_with_the_replay_line() {
     assert!(message.contains("fails"), "{message}");
     assert!(message.contains("cargo test --test harness seeded_run_case"), "{message}");
     assert!(message.contains("NYA_SEED="), "{message}");
+}
+
+#[test]
+fn seeds_order_puts_the_kept_seeds_of_the_test_first_and_each_once() {
+    let kept = |test, seed| KeptSeed { target: "harness", test, seed: Seed(seed), found: "a lost write" };
+    let rows = [kept("seeds_order_case", 4242), kept("another_case", 3), kept("seeds_order_case", 1)];
+    let test = SeededTest { target: "harness", name: "seeds_order_case", seeds_full: 4 };
+    assert_eq!(seeds_order(&rows, &test, 4), [4242, 1, 0, 2, 3].map(Seed));
+    let elsewhere = SeededTest { target: "fuzz", name: "seeds_order_case", seeds_full: 2 };
+    assert_eq!(seeds_order(&rows, &elsewhere, 2), [0, 1].map(Seed));
+}
+
+/// A row whose test was renamed or removed would run nowhere and tell nobody.
+#[test]
+fn kept_seeds_each_name_a_seeded_test() {
+    let files = RealFileSystem::new();
+    for KeptSeed { target, test, seed, .. } in KEPT_SEEDS {
+        let directory = PathBuf::from("tests").join(target);
+        let sources = match directory_files(&files, &directory) {
+            Ok(sources) => sources,
+            Err(_) => vec![directory.with_extension("rs")],
+        };
+        let named = format!("\"{test}\"");
+        let holds = |path: &PathBuf| {
+            let source = files.read(path).unwrap_or_else(|error| panic!("{} reads: {error}", path.display()));
+            String::from_utf8_lossy(&source).contains(&named)
+        };
+        assert!(sources.iter().any(holds), "seed {} is kept for {target} {test}, which is no test", seed.0);
+    }
 }
 
 /// The text `run` panics with.

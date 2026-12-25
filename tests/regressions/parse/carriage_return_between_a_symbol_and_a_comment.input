@@ -1,0 +1,3 @@
+scope main;
+/// note
+const x := 1;

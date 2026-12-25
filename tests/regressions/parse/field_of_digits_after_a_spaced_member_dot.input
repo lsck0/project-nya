@@ -1,0 +1,2 @@
+scope main;
+let p := pair. 1.2;

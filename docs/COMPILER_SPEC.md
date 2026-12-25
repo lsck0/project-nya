@@ -2206,13 +2206,15 @@ deterministic too, so two traces diff. A seeded test reads `NYA_SEED=<n>`, else 
 mode of `NYA_CI`, Development, and judges every seed of it. A failure lists the seeds that failed and, of the first,
 `NYA_SEED=<n> cargo test --test <t> <name>`, the build it failed in, commit and dirty flag, the last lines of its log
 and the path of its trace, `out/crash/tests/<target>-<name>-<seed>.json`. Every trace file names the build and the seed
-in its `otherData`. The `nya` binary takes the hidden flag `-compiler_seed <n>`, which runs the command on the
-`SimulatedExecutor` from seed `n` and seeds the fault points from `n`. Without it, a real platform runs on the
-`ThreadExecutor` and a simulated one on the `SimulatedExecutor` from the platform's own seed. `-compiler_threads <n>`
-sets the `ThreadExecutor`'s worker count, the host's thread count read through `Environment` by default, 1 running every
-job on the calling thread and 255 the most, what one trace session records beside the calling thread, and
-`-compiler_fault <probe>` panics at that probe for the crash-funnel test. Simulated editor sessions, a seeded sequence
-of edits, opens and requests, check every incremental answer against what a fresh database computes from the same files.
+in its `otherData`. A seed that failed is kept as a row of `KEPT_SEEDS` in `sim.rs`, target, test, seed and what it
+found, and runs before the test's range from then on. The `nya` binary takes the hidden flag `-compiler_seed <n>`, which
+runs the command on the `SimulatedExecutor` from seed `n` and seeds the fault points from `n`. Without it, a real
+platform runs on the `ThreadExecutor` and a simulated one on the `SimulatedExecutor` from the platform's own seed.
+`-compiler_threads <n>` sets the `ThreadExecutor`'s worker count, the host's thread count read through `Environment` by
+default, 1 running every job on the calling thread and 255 the most, what one trace session records beside the calling
+thread, and `-compiler_fault <probe>` panics at that probe for the crash-funnel test. Simulated editor sessions, a
+seeded sequence of edits, opens and requests, check every incremental answer against what a fresh database computes from
+the same files.
 
 Our own concurrency code, the executor, the reorder buffer and the request queue, uses a `sync` facade. Under
 `--cfg shuttle` it maps to the `shuttle` crate, which explores real thread interleavings by seed. The pool's deques are
@@ -2408,29 +2410,30 @@ again in the same commit.
 
 Each fuzz target is a function over bytes in `crates/fuzz/src/targets.rs`, and `command_line(input, run)` also takes the
 function that runs a command line, `cli::run`, since `crates/cli` depends on `crates/fuzz`; `cargo test` on the stable
-toolchain runs it over a seeded generator and mutator for a fixed count, which the R-378 checklist runs, and
-`fuzz/fuzz_targets/<name>.rs` wraps the same function for `cargo fuzz`. A wrapper is added in the change that gives its
-target a body, never over an open gate stub, and `cargo xtask fuzz-smoke` runs every wrapper under `fuzz/fuzz_targets/`
-with the features it requires, failing a target with a body and no wrapper and a wrapper whose features are not its
-body's. `cargo-fuzz` drives them with libFuzzer, from `fuzz/`, the package `nya-fuzz` outside the workspace, which
-depends on `crates/fuzz` by path, its bodies reaching the backend or tree-sitter under `#[cfg(feature = "backend")]` and
-`#[cfg(feature = "tree_sitter")]`, each such binary's `required-features` naming them, so a target that reaches no
-backend builds without LLVM: measured 2026-12-22, 19 s for such a fuzz build (design repo: `experiments/mini-a/`).
-`cargo xtask ci full` runs `cargo xtask fuzz-smoke`, every wrapper at once, one process each and four for each of
-`check`, `expand` and `query`, which share its seeds, each given 30 s and longer where its seeds alone take more,
-counted as one heavy process, so none bitrots, the fate of rust-analyzer's fuzz targets. A wrapper stands for each
-target with a body. Measured 2026-12-24 on 16 threads of the loaded reference machine: 26 processes for 17 targets took
-81 s and 14.0 GiB. Fuzzing uses the pinned nightly, `nightly-2026-12-19`, 1.103.0, with cargo-fuzz's flags,
+toolchain runs it over a seeded generator and mutator for a fixed count, which the R-378 checklist runs, and over every
+file of `tests/regressions/<name>/`, the inputs that once broke it: a finding is kept by laying its input there under a
+name that says what it found. `fuzz/fuzz_targets/<name>.rs` wraps the same function for `cargo fuzz`. A wrapper is added
+in the change that gives its target a body, never over an open gate stub, and `cargo xtask fuzz-smoke` runs every
+wrapper under `fuzz/fuzz_targets/` with the features it requires, failing a target with a body and no wrapper and a
+wrapper whose features are not its body's. `cargo-fuzz` drives them with libFuzzer, from `fuzz/`, the package `nya-fuzz`
+outside the workspace, which depends on `crates/fuzz` by path, its bodies reaching the backend or tree-sitter under
+`#[cfg(feature = "backend")]` and `#[cfg(feature = "tree_sitter")]`, each such binary's `required-features` naming them,
+so a target that reaches no backend builds without LLVM: measured 2026-12-22, 19 s for such a fuzz build (design repo:
+`experiments/mini-a/`). `cargo xtask ci full` runs `cargo xtask fuzz-smoke`, every wrapper at once, one process each and
+four for each of `check`, `expand` and `query`, which share its seeds, each given 30 s and longer where its seeds alone
+take more, counted as one heavy process, so none bitrots, the fate of rust-analyzer's fuzz targets. A wrapper stands for
+each target with a body. Measured 2026-12-24 on 16 threads of the loaded reference machine: 26 processes for 17 targets
+took 81 s and 14.0 GiB. Fuzzing uses the pinned nightly, `nightly-2026-12-19`, 1.103.0, with cargo-fuzz's flags,
 SanitizerCoverage and AddressSanitizer, and an explicit `--target` that keeps them out of build scripts, reached only
 through `cargo xtask fuzz` and `cargo xtask fuzz-smoke`; everything else builds on the devenv's stable 1.100.1, edition
 2024. The parser's input is raw bytes, seeded from sources, and is to become `arbitrary`'s enum of raw bytes or
-      token-shaped pieces, not written yet, so that most inputs reach deep parser states. `check`, `query` and `expand`
-      keep one loaded `std/` a process, over which the target has run once before the first input, and exchange the
-      input's file in it, as the language server does: a panic there runs again over a program loaded for that input
-      alone, and one that needs the inputs before it is a finding of its own kind, a fault of the incremental database,
-      whose last 4,096 inputs `cargo xtask fuzz <target> <directory>` replays in one process. LeakSanitizer looks at
-      these three once, at the process's end, when their program is freed. Measured 2026-12-22: three absent-child bugs
-      found within seconds, then 35k executions/s without ASan, 13k with it.
+token-shaped pieces, not written yet, so that most inputs reach deep parser states. `check`, `query` and `expand` keep
+one loaded `std/` a process, over which the target has run once before the first input, and exchange the input's file in
+it, as the language server does: a panic there runs again over a program loaded for that input alone, and one that needs
+the inputs before it is a finding of its own kind, a fault of the incremental database, whose last 4,096 inputs `cargo
+xtask fuzz <target> <directory>` replays in one process. LeakSanitizer looks at these three once, at the process's end,
+when their program is freed. Measured 2026-12-22: three absent-child bugs found within seconds, then 35k executions/s
+without ASan, 13k with it.
 
 A grammar-aware generator of well-typed programs from a seed, in the manner of Csmith and YARPGen, grows with each
 phase's features. Its programs run three ways, through the interpreter, the `debug` build and the `release` build, and

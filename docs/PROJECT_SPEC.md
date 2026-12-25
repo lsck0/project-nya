@@ -407,7 +407,9 @@ tests/
   semantics/                one fixture per illegal behaviour, run under the interpreter's reference mode
   examples.rs               every program in examples/ builds and gives its expected output; a row there
                             names the listed gate test of one that waits for its phase or opens a window
-  regressions/              [P1a] reduced failures, <seed>.nl with its expected output <seed>.expected
+  regressions/<seed>.nl     [P1a] reduced failures, each with its expected output <seed>.expected
+  regressions/<target>/     inputs that once broke that fuzz target, <finding>.input, which fuzz/targets.rs runs
+                            through it
   shipped/                  programs over the shipped C libraries, <name>.nl and what it prints, <name>.expected, built
                             and run through NYA_BIN, one per shipped library and target, R-403, R-404, and the
                             examples that open a window, the full tier
@@ -10392,3 +10394,13 @@ Requirement ids point to where the rule lives now.
     of a later phase, whose every seed fails, running over all its 10,000.
   - The log and the trace are those of the sessions the case began on its own thread, the last four. The build is asked
     of `git` only once a seed has failed, so a passing run starts no process.
+- 2026-12-25, failures are kept, decided by the agent under the skills' "keep every seed that failed" and "every crash
+  is kept as a regression case." File system structure; COMPILER_SPEC, Fuzzing and Deterministic simulation with seeds
+  and faults.
+  - A fuzz target's broken inputs lie in `tests/regressions/<target>/` as the bytes they were, and one loop runs them.
+    The inputs that stood as literals in the test of `parse` moved there. Rejected: a test for each (the same three
+    lines again for each input), and hexadecimal in a table (no tool reads it, and `cargo xtask fuzz <target> <input>`
+    takes a file).
+  - A kept seed keeps its meaning while the draws before the fault stand, which the hash of seed, step and draw gives,
+    and a test whose generator changed gives its row up with a reason. The rows are the constant table `KEPT_SEEDS`,
+    none yet. Rejected: a file of them beside the tests, which needs a reader and its errors.

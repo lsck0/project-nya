@@ -1,0 +1,2 @@
+scope main;
+const f := fn() -> b8 { return not *p == 1; };

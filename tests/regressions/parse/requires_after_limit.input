@@ -1,0 +1,2 @@
+scope main;
+const f := fn() limit depth 8 requires x {};

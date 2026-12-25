@@ -2047,15 +2047,41 @@ pub fn ci_budget(full: u64, environment: &dyn Environment) -> u64 {
     if ci_gate(environment) { full.saturating_mul(GATE_INPUT_FACTOR) } else { full }
 }
 
-/// The seeds a test runs: `NYA_SEED` alone when set, else `0..seeds_full` in either mode and `GATE_SEED_FACTOR`
-/// times as many at a phase gate. Panics on an `NYA_SEED` that is no decimal or `0x` hexadecimal `u64`.
+/// The seeds a test runs: `NYA_SEED` alone when set, else those `KEPT_SEEDS` holds for it, then `0..seeds_full` in
+/// either mode and `GATE_SEED_FACTOR` times as many at a phase gate, each once. Panics on an `NYA_SEED` that is no decimal
+/// or `0x` hexadecimal `u64`.
 pub fn seeds_pick(test: &SeededTest, environment: &dyn Environment) -> Vec<Seed> {
     if let Some(text) = environment.variable("NYA_SEED") {
         return vec![seed_parse(text.trim())];
     }
     let factor = if ci_gate(environment) { GATE_SEED_FACTOR } else { 1 };
-    (0..test.seeds_full.saturating_mul(factor)).map(Seed).collect()
+    seeds_order(KEPT_SEEDS, test, test.seeds_full.saturating_mul(factor))
 }
+
+/// The seeds `kept` holds for the test, then those of `0..range` it does not hold.
+pub fn seeds_order(kept: &[KeptSeed], test: &SeededTest, range: u64) -> Vec<Seed> {
+    let own = kept.iter().filter(|row| row.target == test.target && row.test == test.name);
+    let mut seeds: Vec<Seed> = own.map(|row| row.seed).collect();
+    let kept_count = seeds.len();
+    for seed in (0..range).map(Seed) {
+        if !seeds[..kept_count].contains(&seed) {
+            seeds.push(seed);
+        }
+    }
+    seeds
+}
+
+/// One seed a test failed on, kept in the change that fixed it, by `SeededTest`'s target and name.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct KeptSeed {
+    pub target: &'static str,
+    pub test: &'static str,
+    pub seed: Seed,
+    pub found: &'static str,
+}
+
+/// The seeds that failed once, which their test runs before its range from then on.
+pub const KEPT_SEEDS: &[KeptSeed] = &[];
 
 fn seed_parse(text: &str) -> Seed {
     let parsed = match text.strip_prefix("0x") {
