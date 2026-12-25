@@ -2401,7 +2401,7 @@ today's numbers, so that no step makes a stage worse in silence.
 
 | gate | it holds | `cargo xtask ci` |
 | :--- | :------- | :--------------- |
-| scaling | allocator calls per 1,000 added items, for each owner, over eleven inputs at n and 2n items; a missing row in `benches/budgets.toml` means 0, and a number only falls. The calls that do not grow, `calls_fixed`, are printed and held under a bound, a constant and a constant per worker, set when `batch_run` lands | `fast` |
+| scaling | allocator calls per 1,000 added items, for each owner, over twelve inputs at n and 2n items; a missing row in `benches/budgets.toml` means 0, and a number only falls. The calls that do not grow, `calls_fixed`, are printed and held under a bound, a constant and a constant per worker, set when `batch_run` lands | `fast` |
 | stored types | no owned container in a stored type, no stored type without a size assert, no glob that matches nothing, by `cargo xtask structure` | `fast` |
 | salsa's fence | no salsa macro outside `database.rs`, and a `cycle_result` on every query that can stand on a cycle, checked over recorded spans and held by tests with two real threads, since the simulated executor has one | `fast` |
 | overlap | two items of each parallel stage are open at once, by a meeting point and never a clock | `fast` |

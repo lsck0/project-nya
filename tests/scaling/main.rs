@@ -216,6 +216,16 @@ fn calls_of_files_stay_in_their_rows() {
 }
 
 #[test]
+fn calls_of_nested_counts_stay_in_their_rows() {
+    axis_hold("nested_counts");
+}
+
+#[test]
+fn calls_of_held_generics_stay_in_their_rows() {
+    axis_hold("held_generics");
+}
+
+#[test]
 fn calls_of_instances_stay_in_their_rows() {
     axis_hold("instances");
 }

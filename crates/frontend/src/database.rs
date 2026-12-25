@@ -1944,9 +1944,8 @@ struct OutlinedReads {
     form_reached: Option<Arc<Option<NotSupported>>>,
 }
 
-/// The names a program reads of its outlined files. `mistakes` are by the file that declares the names, `functions` are
-/// those that the names' constants in error alone reach, the shader entries these take among them, and `form` is the
-/// first form of a later phase that the search passed over.
+/// The names a program reads of its outlined files, the first form of a later phase that the search passed over, and
+/// what `Database::declarations_held` gives.
 struct NamesFound {
     /// By file and key.
     keys: BTreeSet<(u32, u64)>,

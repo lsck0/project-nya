@@ -50,6 +50,8 @@ pub const AXES: &[Axis] = &[
     Axis { kind: "instances", count: 200, on_workers: true, run: instances_build },
     Axis { kind: "captures", count: 200, on_workers: true, run: captures_build },
     Axis { kind: "signature_constants", count: 200, on_workers: true, run: signature_constants_build },
+    Axis { kind: "nested_counts", count: 200, on_workers: true, run: nested_counts_build },
+    Axis { kind: "held_generics", count: 200, on_workers: true, run: held_generics_build },
     Axis { kind: "shaders", count: 50, on_workers: false, run: shaders_generate },
     Axis { kind: "errors", count: 200, on_workers: true, run: errors_check },
     Axis { kind: "headers", count: 200, on_workers: true, run: header_bind },
@@ -172,6 +174,58 @@ const first_{index} := fn(values: u32[COUNT_{index}]) -> u32 {{
 "
         ));
     }
+    build_prepare(size, vec![("main.nl".to_owned(), main)])
+}
+
+/// Per item a constant whose function holds an array of the next constant's length and names a type that leads to the
+/// types of all items after it, so that each evaluation stands in the one before.
+fn nested_counts_build(size: RunSize) -> Prepared {
+    let mut main = "scope main;
+
+const meta := scope \"std/meta\";
+"
+    .to_owned();
+    for index in 0..size.items {
+        let next = index + 1;
+        main.push_str(&format!(
+            "
+const COUNT_{index}: u64 = counted_{index}();
+
+const counted_{index} := fn() -> u64 {{
+    let size: u64 = meta.size_of(*Row_{index});
+    let bytes: u8[COUNT_{next}] = .{{}};
+    if size != 8 {{
+        return 0;
+    }}
+    return bytes.count;
+}};
+
+const Row_{index} := struct {{
+    next: ?*Row_{next};
+    value: u8;
+}};
+"
+        ));
+    }
+    let last = size.items;
+    main.push_str(&format!("\nconst COUNT_{last}: u64 = 1;\n\nconst Row_{last} := struct {{\n    value: u8;\n}};\n"));
+    main.push_str(&main_text(size, |index| format!("COUNT_{index}")).replace("sum: u32", "sum: u64"));
+    build_prepare(size, vec![("main.nl".to_owned(), main)])
+}
+
+/// Per item a struct that holds an instance of the first of 24 generic types, each of which holds the next.
+fn held_generics_build(size: RunSize) -> Prepared {
+    const LINKS: usize = 24;
+    let mut main = "scope main;\n\nconst meta := scope \"std/meta\";\n".to_owned();
+    for link in 0..LINKS {
+        let next = link + 1;
+        main.push_str(&format!("\nconst Link_{link} := struct(T: type) {{\n    next: Link_{next}(T);\n}};\n"));
+    }
+    main.push_str(&format!("\nconst Link_{LINKS} := struct(T: type) {{\n    value: T;\n}};\n"));
+    for index in 0..size.items {
+        main.push_str(&format!("\nconst Holder_{index} := struct {{\n    link: Link_0(u32);\n}};\n"));
+    }
+    main.push_str(&main_text(size, |index| format!("meta.size_of(Holder_{index})")).replace("sum: u32", "sum: u64"));
     build_prepare(size, vec![("main.nl".to_owned(), main)])
 }
 

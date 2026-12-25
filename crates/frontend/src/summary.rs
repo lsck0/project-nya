@@ -684,7 +684,10 @@ pub(crate) fn path_tokens(tree: &SyntaxTree, node: NodeIndex) -> Option<Vec<Toke
 }
 
 /// Gives `found` the tokens of a path, the last first; `false` where the node is no path, with some of them given.
-pub(crate) fn path_tokens_walk(tree: &SyntaxTree, node: NodeIndex, mut found: impl FnMut(TokenIndex)) -> bool {
+pub(crate) fn path_tokens_walk<Take>(tree: &SyntaxTree, node: NodeIndex, mut found: Take) -> bool
+where
+    Take: FnMut(TokenIndex),
+{
     let mut at = node;
     while let (NodeKind::Paren, Some(inner)) = (tree.kind(at), tree.slot(at, 0)) {
         at = inner;

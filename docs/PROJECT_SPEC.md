@@ -10419,12 +10419,6 @@ Requirement ids point to where the rule lives now.
   part of the fall of `scaling.lower` for shaders is no saving: the shader queries count for the check, which runs them.
   From here on a row only falls. Rejected: the rises of the stages written into their rows, which spends the gate on the
   first day; a margin of a few calls for salsa's tables, which would hide the first call of a new cause.
-- 2026-12-25, `scaling.salsa`'s `instances` goes to 91,770 from 91,765, decided by the agent under the principles of
-  R-378 and R-142. A mistake in a constant or a type that the body of a function of `std/` declares ended the compiler
-  with an internal error, so the check now reads these declarations, `declarations_held`. The program of the row has 200
-  items more in its second run, and the rise is one call over all of them and none for each: without that reading it is
-  gone, and what is read are the same few functions of `std/` in both runs. It is a table that doubles at another count,
-  as in the entry before. Rejected: the reading left out, which brings the internal error back.
 - 2026-12-25, every random draw is a hash, decided by the agent under the skills' "Determinism by
   counter hash, never a stateful RNG" and the designer's "focus on fixing all mismatches to the skills." Phases, P0's
   harness; Week 1; COMPILER_SPEC, Deterministic simulation with seeds and faults.
@@ -10667,10 +10661,19 @@ Requirement ids point to where the rule lives now.
   day that moved the work: `r015_body_checks_run_in_parallel_with_one_output_at_each_thread_count` of
   `tests/determinism.rs` and `r015_body_checks_give_one_output_under_100_schedule_seeds` of `tests/simulation/main.rs`.
   Their text is as it was, and both pass. Rejected: leaving them at P2, where no gate of P0 holds what P0 brought.
-- 2026-12-25, the line budget of the queries, decided by the agent under the principles of R-378, whose Line budgets let
-  the refactor raise it as counted. `component.queries` rises from 3,500 to 3,550 lines, those counted with the checks
-  on all threads and the queries of a rename, and the total from 149.9k to 149.95k. Rejected: a limit above the count,
-  which leaves room nobody decided on.
+- 2026-12-25, a row of the scaling gate for nested counts, decided by the agent under the principles of R-378: an
+  evaluation walked again what the one before it had read, so 800 constants whose functions hold an array of the next
+  one's length took 11.6 s. The axis `nested_counts` holds such a program, and its first values are rows of
+  `scaling.salsa`, `scaling.harness`, `scaling.load`, `scaling.syntax`, `scaling.names`, `scaling.fold`,
+  `scaling.expand`, `scaling.check`, `scaling.constants`, `scaling.layout`, `scaling.lower`, `scaling.codegen`,
+  `scaling.link` and `scaling.assertion`. Rejected: a benchmark alone, whose budget one slow size passes.
+- 2026-12-25, a row of the scaling gate for the generic types that others hold, decided by the agent under the
+  principles of R-378: each use of a chain of generics walked the whole chain again, 264 allocator calls of the name
+  search for each struct over 24 generics in place of 124. `held_parameters` now follows 16 generics for one alone and
+  asks the one pass over the program, `generics_held`, for a longer chain. The axis `held_generics` holds such a
+  program, and its first values are rows of `scaling.salsa`, `scaling.harness`, `scaling.load`, `scaling.syntax`,
+  `scaling.names`, `scaling.expand`, `scaling.check`, `scaling.layout`, `scaling.lower`, `scaling.codegen` and
+  `scaling.assertion`. Rejected: an answer kept for each generic, a query that would nest as deep as the chain is.
 - 2026-12-25, the prelude leaves `std`, decided by the designer: "take the language extensions out of std and put them
   into Prelude or language in lib" and "the core of the language moved out of std core into lib/language".
   `lib/std/core.nl` is `lib/language/core.nl`, its scope path `language/core`, R-021, R-258, and `lib/` holds

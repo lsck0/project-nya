@@ -102,7 +102,7 @@ pub(crate) use operators::{
 };
 pub(crate) use patterns::variant_order_build;
 pub(crate) use scopes::{
-    Cycles, GenericsHeld, Needs, counts_read, cycles_build, declaration_needs_build, directory_diagnostics,
+    CountsGraph, CountsRead, Cycles, GenericsHeld, Needs, cycles_build, declaration_needs_build, directory_diagnostics,
     directory_scopes_build, generics_held_build, import_scope, import_scope_find, imported_files,
     instance_cycle_diagnostic, is_name_of_every_file, name_diagnostics, needs_past_build, needs_too_long_build,
     outlined_cycles_build, scope_diagnostics_build, scope_path_diagnostics, scope_paths_build,

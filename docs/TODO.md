@@ -477,6 +477,8 @@ Parser, names and constants:
   7. the error for a named argument, with its help to take an options struct, R-117.
 - Two functions that only their `requires` tell apart, R-186, as `text_give` and `data_give` of
   `lib/std/console/call.nl`, are N0030: `function_duplicated` compares parameter and result types alone.
+- `const u8.zed := fn(a: u8) -> s32 { ... };` written twice in one file is accepted, R-186, which wants N0030: a scalar
+  is no declaration whose members `function_duplicated` looks up.
 - A forward declaration, R-256, is `N0019`, and a body of one expression, R-219, is not supported yet, P6. Pattern
   names: an `as` in a user's form or in a call that is no variant, and `.width = w`, are not judged yet.
 - A statement that may not stand at file scope, `let k := 1;`, is two `N0003` at one byte, and the declaration before it
@@ -573,8 +575,6 @@ Types, calls and generics:
 - Codegen still calls the allocator about 53 times for an added function, 64 for an instance and 52 for a file, R-378:
   `aggregates_passed_without_copy`, the new data blocks, `writes` of a tail call, `edge_argument_blocks_create` and
   `edges_required` in `codegen_llvm.rs`.
-- `held_parameters` keeps no answer, so each use of a chain of generics walks the chain again: 1.6 s in a debug build
-  for 1,500 structs over a chain of 200.
 - Macros, R-255, P5. A call waits that runs code, that has a default, that is attached to a type, or that is declared in
   a body or in the prelude, and with it the notes of R-272 and R-274. The order of the work: a body that returns
   `meta.Code` is checked as any other; the interpreter holds a tree as an allocation of its own kind, keyed by its
@@ -949,6 +949,14 @@ that is missing is no mistake of the file that imports it: `nya check` over `cry
 `crypto/password`, `crypto/signature` or `db/database` alone ends in N0007 for `tomcrypt`, `monocypher` or `sqlite`.
 A body the test meets a later phase's form in gives none of its mistakes, where another program that imports `std/` may:
 `orm/schema.nl:186`, `:193` and `:198`, `or` on an `Option` of a pointer and the index of a `String`.
+
+Two mistakes known of these files:
+
+- 60 files write `#resource.Release` before a type, and nothing in `lib/` declares a scope or a value `resource`. Where
+  a form of a later phase stops the check of the type first, the N0008 stays hidden, so files that
+  are not named above, those of a password and of a signature among them, get one once that form is built.
+- `memory.nl`, line 22, writes `assert target.count == source.count;`, with one argument, N0003: no form `(assert _)` is
+  declared.
 
 One of them is right and waits for what the compiler or `std` lacks: `u32.maximum` in `geometry/spatial/search.nl`.
 

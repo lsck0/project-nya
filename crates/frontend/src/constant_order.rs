@@ -23,7 +23,8 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use crate::check::{
-    CheckedBody, Db, INSTANCE_DEPTH_MAX, counts_read, declares_body, file_broken, is_constant, program_files,
+    CheckedBody, CountsGraph, CountsRead, Db, INSTANCE_DEPTH_MAX, declares_body, file_broken, is_constant,
+    program_files,
 };
 use crate::database::{
     self as queries, Declaration, Instance, SourceFile, declaration_index, declaration_name, instance_index,
@@ -102,14 +103,37 @@ fn constants_evaluate(db: Db<'_>, bodies: &[Instance]) -> ConstantFailures {
 /// takes up to 45 KiB of stack in a debug build, where a thread may have 2 MiB.
 const COUNTS_NESTED_MAX: usize = 8;
 
-/// What this thread evaluates in `constant_evaluate`. It chooses the order in which counts are asked for and never what
-/// one gives.
+/// What this thread evaluates in `constant_evaluate`: the constants in evaluation, each within the one before it, those
+/// that ended since the first of them began, whose queries have their values, and what the declarations met since then
+/// lead to. It chooses the order in which counts are asked for and never what one gives.
 #[derive(Default)]
 struct CountsAsked {
-    /// The constants in evaluation, each within the one before it.
     nested: Vec<Declaration>,
-    /// Those that ended since the first of `nested` began: their queries have their values.
     ended: BTreeSet<u32>,
+    graph: CountsGraph,
+}
+
+impl CountsAsked {
+    /// The counts of an instance without a value. The search asks queries, so none of this is borrowed meanwhile.
+    fn counts_read(db: Db<'_>, instance: Instance) -> CountsRead {
+        let (mut graph, ended) =
+            COUNTS_ASKED.with_borrow_mut(|asked| (std::mem::take(&mut asked.graph), std::mem::take(&mut asked.ended)));
+        let read = graph.counts_read(db, instance, &ended);
+        COUNTS_ASKED.with_borrow_mut(|asked| {
+            asked.graph = graph;
+            asked.ended = ended;
+        });
+        read
+    }
+
+    /// Notes what the counts of an evaluation gave, where each has its value.
+    fn counts_end(read: &CountsRead) {
+        COUNTS_ASKED.with_borrow_mut(|asked| {
+            if read.counts.iter().all(|&count| asked.ended.contains(&declaration_index(count))) {
+                asked.graph.parts_end(read);
+            }
+        });
+    }
 }
 
 thread_local! {
@@ -132,6 +156,7 @@ impl Drop for CountInEvaluation {
             asked.nested.pop();
             if asked.nested.is_empty() {
                 asked.ended.clear();
+                asked.graph = CountsGraph::default();
             }
         });
     }
@@ -438,10 +463,10 @@ impl GroupSearch<'_> {
 
 // ------------------------------------------------------------------------------------------------------ the evaluation
 
-/// The program's functions, and none of its constants, so that an evaluation is suspended where it reads one.
+/// The program's functions, and none of its constants, so that an evaluation is suspended where it reads one. With
+/// `counts_first` it is suspended where it calls a function too, whose body is asked for after its counts.
 struct SuspendingFunctions<'database> {
     db: Db<'database>,
-    /// Whether an evaluation is suspended where it calls a function too, whose body is asked for after its counts.
     counts_first: bool,
 }
 
@@ -480,14 +505,29 @@ enum State {
 
 const _: () = assert!(size_of::<State>() == 8);
 
+/// An evaluation that has begun. It has no `run` before the counts that the constant's own body reads are evaluated;
+/// `counts` are those to evaluate before it goes on, begun from the last on, `None` once each was begun and none runs.
 struct RunningEvaluation<'program> {
     constant: Instance,
-    /// None before the counts that the constant's own body reads are evaluated.
     run: Option<ConstantRun<'program>>,
     /// The constant whose read it is suspended at, or the function whose call, `SuspendingFunctions::counts_first`.
     needed: Option<Instance>,
-    /// The counts to evaluate before it goes on, `counts_read`.
-    counts: Vec<Declaration>,
+    counts: Option<CountsRead>,
+    counts_begun: u32,
+}
+
+impl RunningEvaluation<'_> {
+    /// Takes the next count to begin; the counts are over after the last.
+    fn count_next(&mut self) -> Option<Declaration> {
+        let read = self.counts.as_ref()?;
+        let next = read.counts.iter().rev().nth(self.counts_begun as usize).copied();
+        self.counts_begun += 1;
+        if next.is_none() {
+            CountsAsked::counts_end(read);
+            (self.counts, self.counts_begun) = (None, 0);
+        }
+        next
+    }
 }
 
 impl<'program> ConstantEvaluator<'program> {
@@ -546,7 +586,7 @@ impl<'program> ConstantEvaluator<'program> {
         }
         self.evaluation_start(constant);
         while let Some(running) = self.running.last_mut() {
-            if let Some(count) = running.counts.pop() {
+            if let Some(count) = running.count_next() {
                 self.count_evaluate(count);
                 continue;
             }
@@ -595,9 +635,9 @@ impl<'program> ConstantEvaluator<'program> {
         if self.is_ended(constant) {
             return self.count_query(constant);
         }
-        let counts = if self.functions.counts_first { counts_read(self.db, constant) } else { Vec::new() };
+        let counts = self.functions.counts_first.then(|| CountsAsked::counts_read(self.db, constant));
         self.state_set(constant, State::Running(self.running.len() as u32));
-        self.running.push(RunningEvaluation { constant, run: None, needed: None, counts });
+        self.running.push(RunningEvaluation { constant, run: None, needed: None, counts, counts_begun: 0 });
     }
 
     /// Creates the run of the last evaluation. A constant whose body names nothing reads no constant, so its query
@@ -627,7 +667,7 @@ impl<'program> ConstantEvaluator<'program> {
             Progress::Suspended(needed) => {
                 running.needed = Some(needed);
                 if !is_constant(self.db, needed.declaration(self.db)) {
-                    running.counts = counts_read(self.db, needed);
+                    running.counts = Some(CountsAsked::counts_read(self.db, needed));
                 }
             }
             Progress::Ended(evaluation) => {

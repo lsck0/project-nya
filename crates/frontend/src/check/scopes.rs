@@ -1090,58 +1090,141 @@ fn runs_past(graph: &NeedsGraph) -> BTreeSet<u32> {
     (0..count).filter(is_past).map(|index| declaration_index(graph.declarations[index])).collect()
 }
 
-/// Which part of a declaration is read.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+/// Which part of a declaration is read: all of a constant or a type and a function with its body, or what
+/// `declaration_signature` reads, a function's parameters and result, a constant's type or else its value.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 enum PartRead {
-    /// All of a constant or a type, a function with its body.
     Whole,
-    /// What `declaration_signature` reads: a function's parameters and result, a constant's type or else its value.
     Signature,
 }
 
-/// The counts that the check and the bytecode of an instance may read before any of it runs, in no order of theirs: the
-/// constants that stand as a size or an argument of a type in its text, in the signatures its text names and in the
-/// types it names. It asks for no signature, which would read the counts itself, so it only foresees: a count it does
-/// not find is read all the same, within the query that needs it, and one it finds may never be read.
-pub(crate) fn counts_read(db: Db<'_>, instance: Instance) -> Vec<Declaration> {
-    let mut search = CountsSearch { db, looked: BTreeSet::new(), open: Vec::new(), counts: Vec::new() };
-    search.part_open(instance.declaration(db), PartRead::Whole);
-    for &argument in instance.arguments(db) {
-        search.argument_open(argument);
-    }
-    while let Some((declaration, part)) = search.open.pop() {
-        search.part_look(declaration, part);
-    }
-    search.counts
+/// A part of a declaration with the last search that met it.
+struct CountsPart {
+    declaration: Declaration,
+    part: PartRead,
+    state: PartState,
+    last_search: u32,
+}
+const _: () = assert!(size_of::<CountsPart>() == 32);
+
+/// What is known of a part: nothing yet, the parts it names, in `CountsGraph::parts_named`, with the counts it writes,
+/// in `CountsGraph::counts_written`, or that every count it leads to has its value.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PartState {
+    Unread,
+    Read { parts: [u32; 2], counts: [u32; 2] },
+    Ended,
 }
 
+/// What the parts of declarations lead to, each read once however many evaluations ask.
+#[derive(Default)]
+pub(crate) struct CountsGraph {
+    parts: Vec<CountsPart>,
+    numbers: BTreeMap<(u32, PartRead), u32>,
+    parts_named: Vec<u32>,
+    counts_written: Vec<Declaration>,
+    searches: u32,
+}
+
+/// What `CountsGraph::counts_read` finds: counts, and the parts that lead to no other count without a value.
+pub(crate) struct CountsRead {
+    pub counts: Vec<Declaration>,
+    parts: Vec<u32>,
+}
+
+impl CountsGraph {
+    /// The counts that the check and the bytecode of an instance may read before any of it runs, but those of `ended`,
+    /// in no order of theirs: the constants that stand as a size or an argument of a type in its text, in the
+    /// signatures its text names and in the types it names. It asks for no signature, which would read the counts
+    /// itself, so it only foresees: a count it does not find is read all the same, within the query that needs it, and
+    /// one it finds may never be read.
+    pub(crate) fn counts_read(&mut self, db: Db<'_>, instance: Instance, ended: &BTreeSet<u32>) -> CountsRead {
+        self.searches += 1;
+        let mut open = Vec::new();
+        open.extend(self.part_number(db, instance.declaration(db), PartRead::Whole));
+        for &argument in instance.arguments(db) {
+            self.argument_open(db, argument, &mut open);
+        }
+        let mut found = CountsRead { counts: Vec::new(), parts: Vec::new() };
+        let mut counts_met: BTreeSet<u32> = BTreeSet::new();
+        while let Some(number) = open.pop() {
+            let met = &mut self.parts[number as usize];
+            if met.state == PartState::Ended || met.last_search == self.searches {
+                continue;
+            }
+            met.last_search = self.searches;
+            if met.state == PartState::Unread {
+                self.part_read(db, number);
+            }
+            let PartState::Read { parts, counts } = self.parts[number as usize].state else { continue };
+            found.parts.push(number);
+            for &count in &self.counts_written[counts[0] as usize..counts[1] as usize] {
+                let index = declaration_index(count);
+                if !ended.contains(&index) && counts_met.insert(index) {
+                    found.counts.push(count);
+                }
+            }
+            open.extend(&self.parts_named[parts[0] as usize..parts[1] as usize]);
+        }
+        found
+    }
+
+    /// Notes that every count of a search has its value, so that no other search follows its parts.
+    pub(crate) fn parts_end(&mut self, read: &CountsRead) {
+        for &number in &read.parts {
+            self.parts[number as usize].state = PartState::Ended;
+        }
+    }
+
+    /// `None` for one of `std`, which reads no constant of the program.
+    fn part_number(&mut self, db: Db<'_>, declaration: Declaration, part: PartRead) -> Option<u32> {
+        if queries::is_outlined(db, declaration.file(db)) {
+            return None;
+        }
+        let next = row_number(self.parts.len());
+        let number = *self.numbers.entry((declaration_index(declaration), part)).or_insert(next);
+        if number == next {
+            self.parts.push(CountsPart { declaration, part, state: PartState::Unread, last_search: 0 });
+        }
+        Some(number)
+    }
+
+    /// Opens the declared types within an argument of the instance.
+    fn argument_open(&mut self, db: Db<'_>, argument: Type, open: &mut Vec<u32>) {
+        if let Some((declaration, _)) = argument.as_declared(db) {
+            open.extend(self.part_number(db, declaration, PartRead::Whole));
+        }
+        for part in argument.parts(db) {
+            self.argument_open(db, part, open);
+        }
+    }
+
+    fn part_read(&mut self, db: Db<'_>, number: u32) {
+        let CountsPart { declaration, part, .. } = self.parts[number as usize];
+        let mut search = CountsSearch { db, parts: Vec::new(), counts: Vec::new() };
+        search.part_look(declaration, part);
+        let parts_start = row_number(self.parts_named.len());
+        for (declaration, part) in search.parts {
+            let named = self.part_number(db, declaration, part);
+            self.parts_named.extend(named);
+        }
+        let counts_start = row_number(self.counts_written.len());
+        self.counts_written.extend(search.counts);
+        self.parts[number as usize].state = PartState::Read {
+            parts: [parts_start, row_number(self.parts_named.len())],
+            counts: [counts_start, row_number(self.counts_written.len())],
+        };
+    }
+}
+
+/// The search of one part's text, for the parts it names and the counts it writes.
 struct CountsSearch<'search> {
     db: Db<'search>,
-    looked: BTreeSet<(u32, PartRead)>,
-    open: Vec<(Declaration, PartRead)>,
+    parts: Vec<(Declaration, PartRead)>,
     counts: Vec<Declaration>,
 }
 
 impl CountsSearch<'_> {
-    fn part_open(&mut self, declaration: Declaration, part: PartRead) {
-        // No declaration of `std` reads a constant of the program.
-        if !queries::is_outlined(self.db, declaration.file(self.db))
-            && self.looked.insert((declaration_index(declaration), part))
-        {
-            self.open.push((declaration, part));
-        }
-    }
-
-    /// Opens the declared types within an argument of the instance.
-    fn argument_open(&mut self, argument: Type) {
-        if let Some((declaration, _)) = argument.as_declared(self.db) {
-            self.part_open(declaration, PartRead::Whole);
-        }
-        for part in argument.parts(self.db) {
-            self.argument_open(part);
-        }
-    }
-
     fn part_look(&mut self, declaration: Declaration, part: PartRead) {
         let syntax = queries::declaration_syntax(self.db, declaration);
         let Some(syntax) = syntax.filter(|syntax| syntax.fault == SyntaxFault::None) else { return };
@@ -1158,27 +1241,25 @@ impl CountsSearch<'_> {
         let body = queries::body_summary(self.db, declaration);
         while let Some(node) = nodes.pop() {
             if let Some((inner, _)) = declared_in_body(&view, &body, node).filter(|&(inner, _)| inner != declaration) {
-                self.part_open(inner, PartRead::Signature);
+                self.parts.push((inner, PartRead::Signature));
                 continue;
             }
             self.node_look(&view, declaration, node);
-            match view.kind(node) {
-                NodeKind::Function => nodes.extend(signature_nodes(&view, node)),
-                _ => nodes.extend(view.children(node)),
+            if view.kind(node) == NodeKind::Function {
+                nodes.extend(signature_nodes(&view, node));
+            } else {
+                nodes.extend(view.children(node));
             }
         }
     }
 
     fn node_look(&mut self, view: &View<'_>, declaration: Declaration, node: NodeIndex) {
-        match view.kind(node) {
-            NodeKind::Index | NodeKind::Call => self.sizes_look(view, declaration, node),
-            NodeKind::Identifier | NodeKind::Member => {
-                for (found, _) in declarations_found(self.db, view, Scope::of(self.db, declaration), node) {
-                    let is_type = declaration_kind(self.db, found) == Some(DeclarationKind::Type);
-                    self.part_open(found, if is_type { PartRead::Whole } else { PartRead::Signature });
-                }
-            }
-            _ => {}
+        if matches!(view.kind(node), NodeKind::Index | NodeKind::Call) {
+            return self.sizes_look(view, declaration, node);
+        }
+        for (found, _) in declarations_found(self.db, view, Scope::of(self.db, declaration), node) {
+            let is_type = declaration_kind(self.db, found) == Some(DeclarationKind::Type);
+            self.parts.push((found, if is_type { PartRead::Whole } else { PartRead::Signature }));
         }
     }
 
@@ -1187,17 +1268,15 @@ impl CountsSearch<'_> {
         let Some(sizes) = view.slot(node, 1).filter(|_| self.is_type_node(view, declaration, node)) else { return };
         let mut open = view.children(sizes);
         while let Some(size) = open.pop() {
-            match view.kind(size) {
-                NodeKind::Chain | NodeKind::Paren => open.extend(view.children(size)),
-                NodeKind::Identifier | NodeKind::Member => {
-                    for (found, _) in declarations_found(self.db, view, Scope::of(self.db, declaration), size) {
-                        let is_constant = declaration_kind(self.db, found) == Some(DeclarationKind::Constant);
-                        if is_constant && found.owner(self.db).is_none() && !self.counts.contains(&found) {
-                            self.counts.push(found);
-                        }
-                    }
+            if matches!(view.kind(size), NodeKind::Chain | NodeKind::Paren) {
+                open.extend(view.children(size));
+                continue;
+            }
+            for (found, _) in declarations_found(self.db, view, Scope::of(self.db, declaration), size) {
+                let is_constant = declaration_kind(self.db, found) == Some(DeclarationKind::Constant);
+                if is_constant && found.owner(self.db).is_none() {
+                    self.counts.push(found);
                 }
-                _ => {}
             }
         }
     }

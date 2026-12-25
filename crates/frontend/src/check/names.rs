@@ -127,16 +127,16 @@ impl Scope {
     }
 }
 
-/// Whether a function declares `$name` or `name: type` in its signature, from its syntax alone: the needs of what its body declares are
-/// read while a signature is, and may be while this one is.
+/// Whether a function declares `$name` or `name: type` in its signature, from its syntax alone: the needs of what its
+/// body declares are read while a signature is, and may be while this one is.
 fn declares_parameter(db: Db<'_>, function: Declaration, name: &str) -> bool {
     let Some(syntax) = queries::signature_syntax(db, function) else { return false };
     let view = View::new(&syntax);
-    let nodes = (0..syntax.tree.kinds.len() as u32).map(NodeIndex);
-    let mut declared = nodes.filter(|&node| match view.kind(node) {
-        NodeKind::CompileTime => true,
-        NodeKind::Parameter => view.slot(node, 1).is_some_and(|written| view.text(written) == "type"),
-        _ => false,
+    let nodes = (0..scopes::row_number(syntax.tree.kinds.len())).map(NodeIndex);
+    let is_type = |node: NodeIndex| view.slot(node, 1).is_some_and(|written| view.text(written) == "type");
+    let mut declared = nodes.filter(|&node| {
+        let kind = view.kind(node);
+        kind == NodeKind::CompileTime || kind == NodeKind::Parameter && is_type(node)
     });
     declared.any(|node| view.slot(node, 0).is_some_and(|written| view.token_text(written) == name))
 }
@@ -710,10 +710,8 @@ pub(super) fn path_walk(db: Db<'_>, scope: Scope, names: &[&str]) -> Walk {
 
 /// Whether a declaration is an enum in error, or names one: a name it lacks may be one that the error lost.
 fn enum_is_in_error(db: Db<'_>, named: Declaration) -> bool {
-    let named = match declaration_kind(db, named) {
-        Some(DeclarationKind::Alias) => queries::alias_target(db, named).declaration(),
-        _ => Some(named),
-    };
+    let is_alias = declaration_kind(db, named) == Some(DeclarationKind::Alias);
+    let named = if is_alias { queries::alias_target(db, named).declaration() } else { Some(named) };
     named.filter(|&named| is_declared_as(db, named, NodeKind::Enum)).is_some_and(|named| {
         queries::needs_too_long(db, named) || queries::declaration_signature(db, named).kind == SignatureKind::Error
     })
@@ -725,7 +723,10 @@ pub(super) fn written_walk(db: Db<'_>, scope: Scope, names: &[PathName<'_>]) -> 
     texts_walk(db, scope, names.iter().map(|name| name.text))
 }
 
-fn texts_walk<'name>(db: Db<'_>, scope: Scope, mut names: impl Iterator<Item = &'name str>) -> Walk {
+fn texts_walk<'name, Names>(db: Db<'_>, scope: Scope, mut names: Names) -> Walk
+where
+    Names: Iterator<Item = &'name str>,
+{
     let first = names.next().map_or(Found::Nothing { silent: true }, |name| name_declared(db, scope, name));
     Walk::over(db, scope.file, first, names, true)
 }
