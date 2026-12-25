@@ -1,11 +1,13 @@
 //! The frontend's live invariants, COMPILER_SPEC, Live invariants, read by `harness::invariant::Invariants` at the
 //! quiet points of a load, a check and an edit.
 
+use std::fmt::Display;
+
 use harness::invariant::{Broken, Law, LawCheck, Sample};
 
 use crate::database::{self, Database, Instance, SourceFile};
-use crate::diagnostic::Diagnostic;
-use crate::syntax::NodeIndex;
+use crate::diagnostic::{Diagnostic, FileId};
+use crate::syntax::SyntaxTree;
 
 /// What the laws read between two changes of the database: `files` are those read or edited last, whose trees and
 /// summaries are still held, `trees_before` the most trees held when their reads began, and `instances` the bodies
@@ -34,19 +36,37 @@ impl<'run> FrontendState<'run> {
         self.files.iter().copied().filter(|&file| !self.database.is_outlined(file))
     }
 
-    fn shown(&self, file: SourceFile) -> String {
-        self.database.path(file).display().to_string()
+    fn shown(&self, file: SourceFile) -> std::path::Display<'run> {
+        self.database.path(file).display()
     }
 }
 
-/// What one label breaks of `Diagnostic`'s spans over `length` bytes, `None` for one that stands inside them.
-pub fn label_outside(diagnostic: &Diagnostic, index: usize, length: Option<usize>) -> Option<String> {
-    let span = diagnostic.labels[index].span;
-    let is_inside = length.is_some_and(|length| span.start <= span.end && span.end as usize <= length);
-    (!is_inside).then(|| {
-        let length = length.map_or_else(|| "no file".to_owned(), |length| format!("{length} bytes"));
-        format!("label {index} of {} at {}..{} of {length}", diagnostic.code, span.start, span.end)
-    })
+/// One read of a law: the items it takes of what `shown` names, and where it notes the broken ones.
+pub struct LawRead<'read> {
+    pub shown: &'read dyn Display,
+    pub sample: &'read Sample,
+    pub broken: &'read mut Broken,
+}
+
+/// Names each label of `diagnostics` that breaks `Diagnostic`'s spans: `length_of` gives the bytes of the file it
+/// indexes, `None` for one that is not known.
+pub fn labels_check<LengthOf>(diagnostics: &[Diagnostic], length_of: LengthOf, read: LawRead<'_>)
+where
+    LengthOf: Fn(FileId) -> Option<usize>,
+{
+    let LawRead { shown, sample, broken } = read;
+    for diagnostic in sample.take(diagnostics.iter()) {
+        for (index, label) in diagnostic.labels.iter().enumerate() {
+            let (span, length) = (label.span, length_of(label.span.file));
+            if length.is_some_and(|length| span.start <= span.end && span.end as usize <= length) {
+                continue;
+            }
+            broken.item(|| {
+                let length = length.map_or_else(|| "no file".to_owned(), |length| format!("{length} bytes"));
+                format!("{shown}: label {index} of {} at {}..{} of {length}", diagnostic.code, span.start, span.end)
+            });
+        }
+    }
 }
 
 /// An eviction leaves `Database::trees_cap` at most, and the files read since add one each. A check reads the trees it
@@ -62,17 +82,20 @@ fn trees_held(state: &FrontendState<'_>, _: &Sample, broken: &mut Broken) {
 fn tokens_cover(state: &FrontendState<'_>, sample: &Sample, broken: &mut Broken) {
     for file in state.files_whole() {
         let parsed = database::file_parse(state.database, file);
-        let starts = &parsed.tree().tokens.starts;
         let length = state.database.text(file).bytes().len();
-        if starts.first() != Some(&0) || starts.last().map(|&end| end as usize) != Some(length) {
-            broken.item(|| {
-                format!("{}: tokens from {:?} to {:?} of {length}", state.shown(file), starts.first(), starts.last())
-            });
-        }
-        for token in sample.indices(starts.len().saturating_sub(1)) {
-            if starts[token] > starts[token + 1] {
-                broken.item(|| format!("{}: token {token} ends before it starts", state.shown(file)));
-            }
+        tokens_check(&parsed.tree().tokens.starts, length, LawRead { shown: &state.shown(file), sample, broken });
+    }
+}
+
+/// `starts` begins at 0, ends at the file's `length` and never falls.
+fn tokens_check(starts: &[u32], length: usize, read: LawRead<'_>) {
+    let LawRead { shown, sample, broken } = read;
+    if starts.first() != Some(&0) || starts.last().map(|&end| end as usize) != Some(length) {
+        broken.item(|| format!("{shown}: tokens from {:?} to {:?} of {length}", starts.first(), starts.last()));
+    }
+    for token in sample.take(0..starts.len().saturating_sub(1)) {
+        if starts[token] > starts[token + 1] {
+            broken.item(|| format!("{shown}: token {token} ends before it starts"));
         }
     }
 }
@@ -80,14 +103,18 @@ fn tokens_cover(state: &FrontendState<'_>, sample: &Sample, broken: &mut Broken)
 fn nodes_inside(state: &FrontendState<'_>, sample: &Sample, broken: &mut Broken) {
     for file in state.files_whole() {
         let parsed = database::file_parse(state.database, file);
-        let tree = parsed.tree();
-        let tokens = tree.tokens.count();
-        for index in sample.indices(tree.kinds.len()) {
-            let node = NodeIndex(u32::try_from(index).expect("a tree counts its nodes in 32 bits"));
-            let (main, last) = (tree.main_token(node).0, tree.last_token(node).0);
-            if main >= tokens || last >= tokens {
-                broken.item(|| format!("{}: node {index} at tokens {main} and {last} of {tokens}", state.shown(file)));
-            }
+        nodes_check(parsed.tree(), LawRead { shown: &state.shown(file), sample, broken });
+    }
+}
+
+/// Each node's tokens are among the file's.
+fn nodes_check(tree: &SyntaxTree, read: LawRead<'_>) {
+    let LawRead { shown, sample, broken } = read;
+    let tokens = tree.tokens.count();
+    for index in sample.take(0..tree.kinds.len()) {
+        let (main, last) = (tree.main_token[index], tree.last_token[index]);
+        if main >= tokens || last >= tokens {
+            broken.item(|| format!("{shown}: node {index} at tokens {main} and {last} of {tokens}"));
         }
     }
 }
@@ -96,41 +123,40 @@ fn names_below(state: &FrontendState<'_>, sample: &Sample, broken: &mut Broken) 
     let count = database::name_interner(state.database).name_count();
     for file in state.files_whole() {
         let summary = database::file_summary(state.database, file);
-        for index in sample.indices(summary.declarations.len()) {
-            let name = summary.declarations[index].name(state.database).0;
-            if u64::from(name) >= count {
-                broken.item(|| format!("{}: declaration {index} has the name {name} of {count}", state.shown(file)));
-            }
-        }
+        let names = summary.declarations.iter().map(|declaration| declaration.name(state.database).0);
+        ids_check(names, count, LawRead { shown: &state.shown(file), sample, broken });
+    }
+}
+
+/// Every id a table holds is below the `count` of the pool it indexes.
+fn ids_check<Ids>(ids: Ids, count: u64, read: LawRead<'_>)
+where
+    Ids: Iterator<Item = u32>,
+{
+    let LawRead { shown, sample, broken } = read;
+    for id in sample.take(ids).filter(|&id| u64::from(id) >= count) {
+        broken.item(|| format!("{shown}: the id {id} of {count}"));
     }
 }
 
 fn types_below(state: &FrontendState<'_>, sample: &Sample, broken: &mut Broken) {
     let count = database::type_pool(state.database).type_count();
-    for index in sample.indices(state.instances.len()) {
-        let (file, instance) = state.instances[index];
+    for &(file, instance) in sample.take(state.instances.iter()) {
         let body = database::body_check(state.database, instance);
-        for held in body.types.iter().chain(&body.converted).chain(&body.place_types).chain(&body.pattern_types) {
-            if u64::from(held.index()) >= count {
-                broken.item(|| {
-                    let type_index = held.index();
-                    format!("{}: body {index} has the type {type_index} of {count}", state.shown(file))
-                });
-            }
-        }
+        let held = body.types.iter().chain(&body.converted).chain(&body.place_types).chain(&body.pattern_types);
+        ids_check(
+            held.map(|held| held.index()),
+            count,
+            LawRead { shown: &state.shown(file), sample: &Sample::WHOLE, broken },
+        );
     }
 }
 
-fn diagnostics_inside(state: &FrontendState<'_>, _: &Sample, broken: &mut Broken) {
+fn diagnostics_inside(state: &FrontendState<'_>, sample: &Sample, broken: &mut Broken) {
     for file in state.files_whole() {
         let length = state.database.text(file).bytes().len();
-        for diagnostic in &*database::file_diagnostics(state.database, file) {
-            for index in 0..diagnostic.labels.len() {
-                if let Some(outside) = label_outside(diagnostic, index, Some(length)) {
-                    broken.item(|| format!("{}: {outside}", state.shown(file)));
-                }
-            }
-        }
+        let diagnostics = database::file_diagnostics(state.database, file);
+        labels_check(&diagnostics, |_| Some(length), LawRead { shown: &state.shown(file), sample, broken });
     }
 }
 
@@ -140,4 +166,70 @@ fn file_has_a_tree(state: &FrontendState<'_>) -> bool {
 
 fn file_has_an_outline(state: &FrontendState<'_>) -> bool {
     state.files.iter().any(|&file| state.database.is_outlined(file))
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::diagnostic::{Code, Span};
+    use crate::syntax::parse;
+
+    use super::*;
+
+    const TEXT: &[u8] = b"scope main;\n\nconst one := 1;\n";
+
+    fn read_whole(broken: &mut Broken) -> LawRead<'_> {
+        LawRead { shown: &"main.nl", sample: &Sample::WHOLE, broken }
+    }
+
+    fn diagnostic(start: u32, end: u32) -> Diagnostic {
+        Diagnostic::error(Code::EnvironmentFailed, "a message".to_owned())
+            .with_primary(Span { file: FileId(0), start, end }, "a label")
+    }
+
+    /// One row for each fault a law of the files names: the check over sound arrays, then over the same with that fault
+    /// alone.
+    #[test]
+    fn each_law_of_a_file_names_what_breaks_it() {
+        let sound = parse(TEXT, FileId(0), "main");
+        let starts = &sound.tokens.starts;
+        let tokens = sound.tokens.count();
+        let tokens_of = |change: fn(&mut Vec<u32>)| {
+            let mut changed = starts.clone();
+            change(&mut changed);
+            move |broken: &mut Broken| tokens_check(&changed, TEXT.len(), read_whole(broken))
+        };
+        let nodes_of = |change: fn(&mut SyntaxTree, u32)| {
+            let mut changed = parse(TEXT, FileId(0), "main");
+            change(&mut changed, tokens);
+            move |broken: &mut Broken| nodes_check(&changed, read_whole(broken))
+        };
+        let ids_of = |ids: [u32; 3]| move |broken: &mut Broken| ids_check(ids.into_iter(), 3, read_whole(broken));
+        let labels_of = |start, end, length: Option<usize>| {
+            move |broken: &mut Broken| {
+                labels_check(&[diagnostic(start, end)], |_| length, read_whole(broken));
+            }
+        };
+        type Check = Box<dyn Fn(&mut Broken)>;
+        let rows: [(&str, Check, u64); 14] = [
+            ("the tokens as parsed", Box::new(tokens_of(|_| {})), 0),
+            ("a first token past the start", Box::new(tokens_of(|starts| starts[0] = 1)), 1),
+            ("a last token before the end", Box::new(tokens_of(|starts| *starts.last_mut().unwrap() -= 1)), 1),
+            ("a token that starts past the next", Box::new(tokens_of(|starts| starts.swap(1, 2))), 1),
+            ("no token", Box::new(tokens_of(Vec::clear)), 1),
+            ("the nodes as parsed", Box::new(nodes_of(|_, _| {})), 0),
+            ("a main token past the last", Box::new(nodes_of(|tree, tokens| tree.main_token[1] = tokens)), 1),
+            ("a last token past the last", Box::new(nodes_of(|tree, tokens| tree.last_token[1] = tokens)), 1),
+            ("ids below the pool's count", Box::new(ids_of([0, 1, 2])), 0),
+            ("an id at the pool's count", Box::new(ids_of([0, 3, 2])), 1),
+            ("a label to the file's end", Box::new(labels_of(4, 9, Some(9))), 0),
+            ("a label past the file's end", Box::new(labels_of(4, 9, Some(8))), 1),
+            ("a label that ends before it starts", Box::new(labels_of(5, 4, Some(9))), 1),
+            ("a label of no file", Box::new(labels_of(4, 9, None)), 1),
+        ];
+        for (fault, check, count) in rows {
+            let mut broken = Broken::default();
+            check(&mut broken);
+            assert_eq!(broken.count, count, "{fault}: {broken:?}");
+        }
+    }
 }

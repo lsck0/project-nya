@@ -10,7 +10,7 @@ mod session;
 
 use std::io;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -29,6 +29,7 @@ use frontend::database::{Database, Declaration, Instance, SourceText};
 use frontend::diagnostic::{Code, FileId, Label, Severity};
 use frontend::format::{Refusal, format};
 use frontend::interpret::{Cause, Code as FunctionCode, Evaluation, arguments_join};
+use frontend::laws::FrontendState;
 use frontend::loader::{self, Layout, Library};
 use frontend::query::names_dump;
 use frontend::syntax::{SyntaxTree, Tokens, lex, parse};
@@ -38,6 +39,7 @@ use fuzz::generate_ir::module_halves;
 use fuzz::generate_shader::{DEPTH_DRIVEN, shader_random};
 use fuzz::session::{Script, Transcript};
 use harness::intern::{NameId, NameInterner, TypeId, TypePool};
+use harness::invariant::LawCheck;
 use harness::jobs::{Executor, SimulatedExecutor, ThreadExecutor, map};
 use harness::log::Level;
 use harness::sim::{
@@ -47,6 +49,7 @@ use harness::sim::{
     seeded_run, seeds_pick, wall_time_clause_runs,
 };
 use harness::trace::{SessionOptions, session_begin};
+use lsp::language_server::ServerState;
 use serde_json::{Value, json};
 
 const FILE_COUNT: u64 = 16;
@@ -3461,7 +3464,14 @@ fn lsp_shown(transcript: &Transcript) -> LspReported {
 #[test]
 fn language_server_schedules() {
     let test = SeededTest::new("simulation", "language_server_schedules", 60);
-    let mut laws_unmet: Vec<Vec<&str>> = Vec::new();
+    // Every one of the tables at first, so one that no run read is named too.
+    let once = |name, is_once: bool| is_once.then_some(name);
+    let server_laws =
+        ServerState::LAWS.iter().filter_map(|law| once(law.name, matches!(law.check, LawCheck::Sometimes(_))));
+    let loaded_laws =
+        FrontendState::LAWS.iter().filter_map(|law| once(law.name, matches!(law.check, LawCheck::Sometimes(_))));
+    let mut never_met: BTreeSet<&str> = server_laws.chain(loaded_laws).collect();
+    let mut runs = 0;
     seeded_run(&test, |seed| {
         let saved = LSP_HELPER_TEXTS[seed.0 as usize % LSP_HELPER_TEXTS.len()];
         let session = |seed| {
@@ -3483,7 +3493,8 @@ fn language_server_schedules() {
         if messages(&session(seed).0.0) != messages(&transcript) {
             return Err(format!("two sessions of {seed:?} differ"));
         }
-        laws_unmet.push(platform.invariants.laws_unmet());
+        runs += 1;
+        never_met.retain(|name| !platform.invariants.laws_met().contains(name));
         let faulted = std_write(Platform::simulated(seed, Faults::STANDARD));
         let _written = faulted.files.write(Path::new(LSP_HELPER_PATH), saved.as_bytes());
         let mut script = Script::new();
@@ -3494,8 +3505,6 @@ fn language_server_schedules() {
         script.run(&faulted, seed).crash_free();
         Ok(())
     });
-    let mut never_met = laws_unmet.first().cloned().unwrap_or_default();
-    never_met.retain(|law| laws_unmet.iter().all(|unmet| unmet.contains(law)));
     // A run of fewer seeds than the budget, a replay, may miss one.
-    assert!(laws_unmet.len() < test.seeds_full as usize || never_met.is_empty(), "never held: {never_met:?}");
+    assert!(runs < test.seeds_full as usize || never_met.is_empty(), "never held: {never_met:?}");
 }

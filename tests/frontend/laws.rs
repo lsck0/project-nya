@@ -1,8 +1,7 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 
-use frontend::diagnostic::{Code, Diagnostic, FileId, Span};
-use frontend::laws::{FrontendState, label_outside};
+use frontend::laws::FrontendState;
 use frontend::loader::{Layout, Library, load};
 use fuzz::checkout::SHADER_COMPILER;
 use harness::invariant::Invariants;
@@ -43,15 +42,4 @@ fn trees_held_past_the_cap_break_their_law() {
     let message = payload.downcast_ref::<String>().expect("the panic has a message");
     assert!(message.contains("frontend.trees_held_within_the_cap"), "{message}");
     assert!(message.contains("1 kept and 1 read"), "{message}");
-}
-
-#[test]
-fn a_label_outside_its_file_is_named() {
-    let diagnostic = Diagnostic::error(Code::EnvironmentFailed, "a message".to_owned())
-        .with_primary(Span::new(FileId(0), 4, 9), "a label");
-    assert_eq!(label_outside(&diagnostic, 0, Some(9)), None);
-    let outside = label_outside(&diagnostic, 0, Some(8)).expect("the label ends past the file");
-    assert!(outside.ends_with("at 4..9 of 8 bytes"), "{outside}");
-    let unknown = label_outside(&diagnostic, 0, None).expect("the label is of no file");
-    assert!(unknown.ends_with("at 4..9 of no file"), "{unknown}");
 }

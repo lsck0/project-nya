@@ -10,7 +10,7 @@ const ITEM_COUNT: usize = 100;
 const SHARE: u64 = 8;
 
 fn items_positive(items: &Items, sample: &Sample, broken: &mut Broken) {
-    for index in sample.indices(items.len()) {
+    for index in sample.take(0..items.len()) {
         if items[index] < 0 {
             broken.item(|| format!("item {index} is {}", items[index]));
         }
@@ -72,7 +72,7 @@ fn samples_reach_every_item_and_replay_from_the_seed() {
 #[test]
 fn a_sample_reads_its_share_of_the_items() {
     fn items_count(count: &std::cell::Cell<usize>, sample: &Sample, _: &mut Broken) {
-        count.set(count.get() + sample.indices(ITEM_COUNT).count());
+        count.set(count.get() + sample.take(0..ITEM_COUNT).count());
     }
     let read = std::cell::Cell::new(0);
     let laws = [Law { name: "items.counted", check: LawCheck::Always(items_count) }];
@@ -85,16 +85,16 @@ fn a_sample_reads_its_share_of_the_items() {
 }
 
 #[test]
-fn a_law_that_must_hold_once_is_unmet_until_it_does() {
+fn a_law_that_must_hold_once_is_met_once_it_did() {
     let laws = [
         Law { name: "count.ten", check: LawCheck::Sometimes(|count: &u32| *count == 10) },
         Law { name: "count.any", check: LawCheck::Sometimes(|_: &u32| true) },
     ];
     let invariants = Invariants::new(Seed(0), 1);
-    assert!(invariants.laws_unmet().is_empty(), "no law was read");
+    assert!(invariants.laws_met().is_empty(), "no law was read");
     invariants.laws_check("test.point", &9, &laws);
-    assert_eq!(invariants.laws_unmet(), ["count.ten"]);
+    assert_eq!(invariants.laws_met(), ["count.any"].into());
     invariants.laws_check("test.point", &10, &laws);
     invariants.laws_check("test.point", &11, &laws);
-    assert!(invariants.laws_unmet().is_empty(), "it held once");
+    assert_eq!(invariants.laws_met(), ["count.any", "count.ten"].into(), "it held once");
 }

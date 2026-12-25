@@ -2250,8 +2250,8 @@ its laws in const tables of `Law`, `crates/harness/src/invariant.rs`: a name and
 reads a table after each batch of a load, after the lowering of a program that checked, before each report is written or
 published, and after each revision and each message of the language server. An `Always` law is broken by one item at one
 point. The panic names the law, the point, the seed and the broken items and goes through the crash funnel, after which
-the server serves the next message. A `Sometimes` law must hold once in a run, and `laws_unmet` tells a test which did
-not, whose run then proved little.
+the server serves the next message. A `Sometimes` law must hold once in a run, and `laws_met` tells a test which did: a
+run without one of them proved little.
 
 A simulated run and a debug build read every item. A release build reads one of 64, from an offset
 `draw_hash(seed, point, law)` moves, so the points add up to every item; a broken law is read again whole.

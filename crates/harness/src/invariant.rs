@@ -4,10 +4,10 @@
 //! 1. A crate names its laws in one const table of `Law`s.
 //! 2. `Invariants::laws_check` reads the table at a quiet point, each law over the items `Sample` takes there.
 //! 3. A broken law is read again over every item, so the panic, which the crash funnel reports, names them all.
-//! 4. `Invariants::laws_unmet` names, at a run's end, the laws that must hold once and never did: such a run did not
-//!    reach the state the other laws are about.
+//! 4. `Invariants::laws_met` names, at a run's end, the laws that must hold once and did: a run without one of them did
+//!    not reach the state the other laws are about.
 
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -24,7 +24,7 @@ const BROKEN_ITEMS_NAMED: usize = 8;
 #[derive(Debug, Default)]
 pub struct Broken {
     named: Vec<String>,
-    count: u64,
+    pub count: u64,
 }
 
 impl Broken {
@@ -62,20 +62,26 @@ pub struct Sample {
 }
 
 impl Sample {
-    /// The indices it takes of `count` items.
-    pub fn indices(&self, count: usize) -> impl Iterator<Item = usize> + use<> {
-        (self.offset as usize..count).step_by(self.share as usize)
+    /// Every item.
+    pub const WHOLE: Self = Self { offset: 0, share: 1 };
+
+    /// Those it takes of `items`.
+    pub fn take<Items>(&self, items: Items) -> impl Iterator<Item = Items::Item> + use<Items>
+    where
+        Items: Iterator,
+    {
+        items.skip(self.offset as usize).step_by(self.share as usize)
     }
 }
 
-/// The laws' reader for one run, which reads one of `share` items at each quiet point. `met` holds whether each law read
-/// that must hold once did.
+/// The laws' reader for one run, which reads one of `share` items at each quiet point. `met` holds the laws that must
+/// hold once and did.
 #[derive(Debug)]
 pub struct Invariants {
     seed: Seed,
     share: u64,
     points: AtomicU64,
-    met: Mutex<BTreeMap<&'static str, bool>>,
+    met: Mutex<BTreeSet<&'static str>>,
 }
 
 impl Invariants {
@@ -94,8 +100,9 @@ impl Invariants {
             let check = match law.check {
                 LawCheck::Always(check) => check,
                 LawCheck::Sometimes(holds) => {
-                    let is_met = lock(&self.met).get(law.name).is_some_and(|met| *met) || holds(state);
-                    lock(&self.met).insert(law.name, is_met);
+                    if !lock(&self.met).contains(law.name) && holds(state) {
+                        lock(&self.met).insert(law.name);
+                    }
                     continue;
                 }
             };
@@ -106,7 +113,7 @@ impl Invariants {
                 continue;
             }
             let mut every = Broken::default();
-            check(state, &Sample { offset: 0, share: 1 }, &mut every);
+            check(state, &Sample::WHOLE, &mut every);
             crate::log!(Level::Error, "invariant.broken", text = law.name);
             panic!(
                 "the invariant {} is broken at {place}\nquiet point {point} of seed {}, by {}: {}",
@@ -118,8 +125,7 @@ impl Invariants {
         }
     }
 
-    /// The laws read so far that must hold once in a run and have not.
-    pub fn laws_unmet(&self) -> Vec<&'static str> {
-        lock(&self.met).iter().filter(|(_, is_met)| !**is_met).map(|(name, _)| *name).collect()
+    pub fn laws_met(&self) -> BTreeSet<&'static str> {
+        lock(&self.met).clone()
     }
 }

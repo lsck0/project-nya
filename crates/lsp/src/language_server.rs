@@ -26,7 +26,7 @@ use frontend::database::{Database, FileHead, ReadStop, ReadToken, ShaderCompiler
 use frontend::diagnostic::{self, Applicability, Code, Diagnostic, FileId, Severity};
 use frontend::editor::HintKinds;
 use frontend::format::tree_format;
-use frontend::laws::{FrontendState, label_outside};
+use frontend::laws::{FrontendState, LawRead, labels_check};
 use frontend::loader::{self, ImportPath, Layout, Library, Loaded};
 use frontend::syntax::{NodeIndex, NodeKind, SyntaxTree, parse};
 use harness::crash::{self, Crash, CrashContext, CrashesReported};
@@ -1375,13 +1375,13 @@ fn stem(path: &Path) -> String {
 
 /// What the server's live invariants read between two messages, COMPILER_SPEC, Live invariants; it is idle while no job
 /// runs.
-struct ServerState<'run> {
+pub struct ServerState<'run> {
     server: &'run LanguageServer,
     is_idle: bool,
 }
 
 impl<'run> ServerState<'run> {
-    const LAWS: &'run [Law<Self>] = &[
+    pub const LAWS: &'run [Law<Self>] = &[
         Law { name: "lsp.requests_answered_once", check: LawCheck::Always(requests_answered) },
         Law { name: "lsp.documents_held_by_a_program", check: LawCheck::Always(documents_held) },
         Law { name: "lsp.checks_of_this_revision", check: LawCheck::Always(checks_current) },
@@ -1402,8 +1402,8 @@ fn requests_answered(state: &ServerState<'_>, _: &Sample, broken: &mut Broken) {
     }
 }
 
-fn documents_held(state: &ServerState<'_>, _: &Sample, broken: &mut Broken) {
-    for path in state.server.documents.keys() {
+fn documents_held(state: &ServerState<'_>, sample: &Sample, broken: &mut Broken) {
+    for path in sample.take(state.server.documents.keys()) {
         if !state.server.programs.values().any(|program| program.holds(path)) {
             broken.item(|| path.display().to_string());
         }
@@ -1411,8 +1411,8 @@ fn documents_held(state: &ServerState<'_>, _: &Sample, broken: &mut Broken) {
 }
 
 /// Each file the server gives diagnostics of belongs to a program it holds, and no check is of a later revision.
-fn checks_current(state: &ServerState<'_>, _: &Sample, broken: &mut Broken) {
-    for (path, file) in lock(&state.server.shared.checked).iter() {
+fn checks_current(state: &ServerState<'_>, sample: &Sample, broken: &mut Broken) {
+    for (path, file) in sample.take(lock(&state.server.shared.checked).iter()) {
         if !state.server.programs.contains_key(&file.root) || file.generation > state.server.generation {
             broken.item(|| {
                 let (path, root) = (path.display(), file.root.display());
@@ -1793,15 +1793,8 @@ const REPORT_LAWS: &[Law<Report>] =
     &[Law { name: "lsp.diagnostics_inside_their_files", check: LawCheck::Always(report_inside) }];
 
 fn report_inside(report: &Report, sample: &Sample, broken: &mut Broken) {
-    for index in sample.indices(report.diagnostics.len()) {
-        let diagnostic = &report.diagnostics[index];
-        for (label_index, label) in diagnostic.labels.iter().enumerate() {
-            let text = report.named.get(&label.span.file).map_or(&report.text, |named| &named.text);
-            if let Some(outside) = label_outside(diagnostic, label_index, Some(text.len())) {
-                broken.item(|| outside);
-            }
-        }
-    }
+    let length_of = |file| Some(report.named.get(&file).map_or(&report.text, |named| &named.text).len());
+    labels_check(&report.diagnostics, length_of, LawRead { shown: &"the report", sample, broken });
 }
 
 /// Another file a report's diagnostics point into.
@@ -2351,6 +2344,48 @@ mod tests {
         step(refused.into());
         let shown = step(notify("textDocument/didSave", json!({ "textDocument": { "uri": MAIN } })));
         assert!(shown.contains(&(OTHER.to_owned(), None, Vec::new())), "no watcher, so the save reads: {shown:?}");
+    }
+
+    /// Each law of the server over the state a session leaves, then over the same state with the fault it is there for.
+    #[test]
+    fn each_law_of_the_server_names_what_breaks_it() {
+        type Check = fn(&ServerState<'_>, &Sample, &mut Broken);
+        type Plant = fn(&mut LanguageServer);
+        let rows: [(&str, Check, Plant); 6] = [
+            ("a request read and never answered", requests_answered, |server| {
+                server.shared.requests_read.fetch_add(1, Ordering::AcqRel);
+            }),
+            ("a request answered twice", requests_answered, |server| {
+                server.shared.requests_answered.fetch_add(1, Ordering::AcqRel);
+            }),
+            ("an answered request noted as running", requests_answered, |server| {
+                let program = server.programs.values().next().expect("the open document has a program");
+                let running = Running { token: program.loaded.database.read_token(), project: false };
+                lock(&server.shared.requests).insert(1.into(), running);
+            }),
+            ("an open document of no program", documents_held, |server| server.programs.clear()),
+            ("a check of no program", checks_current, |server| server.programs.clear()),
+            ("a check of a later revision", checks_current, |server| server.generation = 0),
+        ];
+        for (fault, check, plant) in rows {
+            let platform = platform(&[]);
+            let (server, client) = Connection::memory();
+            let executor: Arc<dyn Executor> = Arc::new(SimulatedExecutor::new(Seed(0)));
+            let mut server = LanguageServer::new(Arc::new(server), &platform, executor.clone(), settings());
+            for message in [initialize(json!({})), vec![open(MAIN, WRONG)]].concat() {
+                let jobs = server.handle(message);
+                executor.run(Box::new(move |spawner| jobs.into_iter().for_each(|job| spawner.spawn(job))));
+            }
+            let count = |server: &LanguageServer| {
+                let mut broken = Broken::default();
+                check(&ServerState { server, is_idle: true }, &Sample::WHOLE, &mut broken);
+                broken.count
+            };
+            assert_eq!(count(&server), 0, "before {fault}");
+            plant(&mut server);
+            assert_eq!(count(&server), 1, "{fault}");
+            drop(client);
+        }
     }
 
     /// A `lib/` that did not list when the server started is listed again, and the programs over it load again.

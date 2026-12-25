@@ -30,7 +30,7 @@ pub use frontend::diagnostic::{Event, Format, JSON_VERSION};
 use frontend::expand::BodyLayout;
 use frontend::format::{self, Refusal};
 use frontend::interpret;
-use frontend::laws::{FrontendState, label_outside};
+use frontend::laws::{FrontendState, LawRead, labels_check};
 use frontend::loader::{self, Layout, Library, Loaded};
 use frontend::query::names_dump;
 use frontend::syntax::SyntaxTree;
@@ -1516,15 +1516,8 @@ impl<'run> ReportState<'run> {
 }
 
 fn diagnostics_inside(state: &ReportState<'_>, sample: &Sample, broken: &mut Broken) {
-    for index in sample.indices(state.diagnostics.len()) {
-        let diagnostic = &state.diagnostics[index];
-        for (label_index, label) in diagnostic.labels.iter().enumerate() {
-            let length = state.files.get(label.span.file.0 as usize).map(|view| view.source.len());
-            if let Some(outside) = label_outside(diagnostic, label_index, length) {
-                broken.item(|| outside);
-            }
-        }
-    }
+    let length_of = |file: FileId| state.files.get(file.0 as usize).map(|view| view.source.len());
+    labels_check(state.diagnostics, length_of, LawRead { shown: &"the report", sample, broken });
 }
 
 fn diagnostic_written(state: &ReportState<'_>) -> bool {
