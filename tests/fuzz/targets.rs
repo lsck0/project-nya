@@ -331,6 +331,7 @@ const REGRESSION_TARGETS: &[RegressionTarget] = &[
     RegressionTarget { name: "language_item", run: fuzz::targets::language_item },
     RegressionTarget { name: "language_server", run: fuzz::targets::language_server },
     RegressionTarget { name: "lex", run: fuzz::targets::lex },
+    RegressionTarget { name: "memory", run: fuzz::targets::memory },
     RegressionTarget { name: "outline", run: fuzz::targets::outline },
     RegressionTarget { name: "parse", run: fuzz::targets::parse },
     RegressionTarget { name: "parse_differential", run: fuzz::targets::parse_differential },
