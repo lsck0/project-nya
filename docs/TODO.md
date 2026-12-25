@@ -868,9 +868,10 @@ Open, whether the file, `std` or the compiler is to change:
   outside the repository). About 400 findings are fixed whole and about 250 in part; the rest of each waits on one of
   these decisions. The ones across many files:
   - R-077 at compile time: `memory.copy`, `move`, `fill`, `hash.word_read` and `Arena.grow` now reach the C library's
-    `memcpy`, `memmove` and `memset` and `meta.address`, which R-077 and R-327 bar at compile time, as the arena's pushes
-    already reached `raw.fill`. Options: the interpreter implements them natively as R-247 intrinsics (recommended), a
-    `meta.in_interpreter()` beside `meta.in_shader()`, or a table of C functions the interpreter evaluates.
+    `memcpy`, `memmove` and `memset` and `meta.address`, which R-077 and R-327 bar at compile time, as the arena's
+    pushes already reached `raw.fill`. Options: the interpreter implements them natively as R-247 intrinsics
+    (recommended), a `meta.in_interpreter()` beside `meta.in_shader()`, or a table of C functions the interpreter
+    evaluates.
   - `meta.field_pointer`, used by the engine before this pass and now by `std/validate`, `std/job`,
     `std/console/variable` and `engine/ui/form`, is declared in neither `std/meta` nor COMPILER_SPEC's table of
     intrinsics; nor is the read-only field pointer two findings want (`meta.field_ref`).
