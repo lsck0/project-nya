@@ -36,7 +36,9 @@ impl Refusal {
 
 /// Whether a type holds itself by value, so that a walk over its parts never ends.
 pub(super) fn is_cyclic(db: Db<'_>, written: Type) -> bool {
-    type_layout(db, written).kind == LayoutKind::Cyclic
+    // An array holds what its element does, and a scalar holds nothing.
+    let held = if let TypeKey::Storage { element, .. } = *written.key(db) { element } else { written };
+    held.as_scalar().is_none() && type_layout(db, held).kind == LayoutKind::Cyclic
 }
 
 /// Why `written` has no zero, R-117's table, `None` when it has one.

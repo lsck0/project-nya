@@ -185,6 +185,8 @@ struct WrittenInstance {
 
 const _: () = assert!(size_of::<WrittenInstance>() == 8);
 
+/// The walk of each declaration that the walk over all starts from: it has no arguments, so nothing is written over them.
+const WALK_OF_START: u32 = 0;
 const WALK_WAITS: u32 = u32::MAX;
 const LISTS_MAX: u32 = 1 << 12;
 const _: () = assert!(ARGUMENTS_GROWN_MAX == 1 << 12);
@@ -229,7 +231,7 @@ where
             open: Vec::new(),
             written: Vec::new(),
             walk_of: Vec::new(),
-            lists_led_to: Vec::new(),
+            lists_led_to: vec![0],
             walks_met: Vec::new(),
             walk: 0,
             endless: BTreeSet::new(),
@@ -248,8 +250,7 @@ where
             self.walked.clear();
             let instance = Instance::of(self.db, start);
             self.walked.push(WalkedInstance { instance, start_file: start.file(self.db), caller: CALLER_NONE });
-            let walk = self.walk_add();
-            self.written.push(WrittenInstance { place: 0, walk });
+            self.written.push(WrittenInstance { place: 0, walk: WALK_OF_START });
             while let Some(written) = self.written.pop() {
                 self.grown_walk(written);
             }

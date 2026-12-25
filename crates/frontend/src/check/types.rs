@@ -498,7 +498,9 @@ impl Type {
 
     /// Whether the type has more parts than an instantiation may give.
     pub fn is_too_large(self, db: Db<'_>) -> bool {
-        self.all_parts(db).len() > TYPE_PARTS_MAX
+        let mut parts = 0;
+        self.parts_visit(db, &mut |_| parts += 1);
+        parts > TYPE_PARTS_MAX
     }
 
     /// The type with each parameter replaced by its argument; a parameter without one stays.

@@ -152,16 +152,16 @@ Wave 0, ground, in this order:
   `const Counter.N1: u64 = Counter.N0;`.
 - [ ] Types whose instances double at each level and end, R-311: 30 of `const A0 := struct(T: type) { l: A1(?T); r:
   A1(*T); };` do not finish, as each layout is asked for alone. A bound for what one type leads to, as calls have.
-- [ ] Found by the fourth review of the crash stack, `.git/findings-2026-12-25/review-crash-stack-4.md`, inputs beside it, and
-  left for after the landing; the parent is the base it was compared with:
+- [ ] Found by the fourth review of the crash stack, `.git/findings-2026-12-25/review-crash-stack-4.md`, inputs beside
+  it, and left for after the landing; the parent is the base it was compared with:
   - A row of 1,000 functions whose clauses fail one after the other gives a message of 12 KB, `flrow1000.nl`:
     `entry_failure_of` counts "is in error", and the row says "has no value", R-140, R-142.
   - `const f := fn(v: $T) requires f(1) > 0` is two errors, at the clause and at the call, `rc3.nl`, and a circle of
     counts through a clause is N0041 with an N0012 beside it, `rcn1_0.nl`; the parent gives one for the first.
   - 528 calls to the allocator for each clause that needs another, 388 on the parent, `crow100.nl` and `crow200.nl`: a
     list for each entry and each join, three for each body looked at, and tables that are trees.
-  - No axis of the scaling gate and no bench holds clauses that need each other. Those that double and end cost 1.6 times
-    the parent, 4.2 G instructions at 12 levels.
+  - No axis of the scaling gate and no bench holds clauses that need each other. Those that double and end cost 1.6
+    times the parent, 4.2 G instructions at 12 levels.
   - A circle through n types, constants and clauses takes the square of n, `rccl400.nl`: 73 G instructions at 400.
   - In a clause a tuple type of more than 256 parts is refused, and inferred it is not, `tpclfin8.nl`.
   - A conversion of a tuple that doubles at each level, `(u8, u8)` to `(u16, u16)` 28 levels deep, is lowered leaf by

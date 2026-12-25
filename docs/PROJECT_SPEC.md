@@ -10769,7 +10769,9 @@ Requirement ids point to where the rule lives now.
   circle ends all its members at once, also those whose queries are under way around the evaluator, and each then gives
   what salsa gives for one. Of several circles that share a member, which one is reported depends on where the first is
   met, as before. A debug build asserts that no more than 32 evaluations nest, so a new way in that notes nothing is
-  found by the first test through it.
+  found by the first test through it. Two short ways keep the usual program from paying for the second look: once all
+  that the first one noted is evaluated, the outermost evaluator runs the query itself, unless a circle was met; and a
+  signature written with scalar types alone needs nothing, so nothing is noted for it.
 
   Rejected: a fixed depth with an error, which refuses programs that end; the search over the names of a body, for the
   reason above; one flag for the thread that ends a circle, which salsa loses where it runs a query again.
@@ -10781,14 +10783,14 @@ Requirement ids point to where the rule lives now.
   others lead to is counted once and its number kept, so 8,000 functions that share a row take linear time. Rejected:
   the origin of each type kept in every checked body, which every program would pay for.
 - 2026-12-25, the symbol of a type of more than 256 parts, R-025, decided by the agent under the principles of R-311: a
-  tuple that holds the one before twice has a symbol of 2^n names at n levels, and 24 levels took 8.7 s in a debug build. Such a type
-  writes a part that stands in it again by its number. Every other symbol stays as it was. Rejected: a hash, which says
-  nothing in a stack trace.
+  tuple that holds the one before twice has a symbol of 2^n names at n levels, and 24 levels took 8.7 s in a debug
+  build. Such a type writes a part that stands in it again by its number. Every other symbol stays as it was. Rejected:
+  a hash, which says nothing in a stack trace.
 - 2026-12-25, the walk over the program's instances counts as interpreter, decided by the agent under the principles of
   Line budgets. `instances.rs` had its row there already, since its walk serves the constants, compile time evaluation
   and the build loop. The search for types and calls that grow, 422 lines of code of `check/depth.rs` and
   `check/scopes.rs`, moved to `instances/growth.rs` and `instances/graph.rs` beside it: the walk, the clauses and the
   layouts ask the same rule, and the errors alone stayed in `check/depth.rs`. The basis of the row names 0.7k for the
-  walk, whose limit of 16k stays. The checker is left with fewer than 200 lines below its limit of 24k. Rejected: raising
-  that limit, which no measurement of the checker's own parts asks for; and the search in the checker with its other
-  parts moved out, which nothing beside it calls for.
+  walk, whose limit of 16k stays. The checker is left with fewer than 200 lines below its limit of 24k. Rejected:
+  raising that limit, which no measurement of the checker's own parts asks for; and the search in the checker with its
+  other parts moved out, which nothing beside it calls for.

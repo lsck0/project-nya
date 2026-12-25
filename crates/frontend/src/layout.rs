@@ -141,6 +141,13 @@ pub fn type_layout(db: Db<'_>, written: Type) -> Arc<TypeLayout> {
     type_layout_among(db, written, &mut BTreeMap::new())
 }
 
+thread_local! {
+    /// The layouts of a pointer and of each scalar in the order of `Scalar::ALL`, made once for each thread, so that no
+    /// two count their uses in one place.
+    static POINTER_LAYOUT: Arc<TypeLayout> = Arc::new(pointer_layout());
+    static SCALAR_LAYOUTS: Vec<Arc<TypeLayout>> = Scalar::ALL.iter().map(|&scalar| scalar_layout(scalar)).collect();
+}
+
 /// The layouts of the types without a declaration that one is written over, by the type's index: one that holds another
 /// twice at each level lays each out once.
 type LayoutsWithin = BTreeMap<u32, Arc<TypeLayout>>;
@@ -180,15 +187,12 @@ fn type_layout_among(db: Db<'_>, written: Type, within: &mut LayoutsWithin) -> A
             }
             Arc::new(members_layout(db, &members_of(db, written), within))
         }
-        TypeKey::Scalar(scalar) => {
-            let bytes = scalar.bytes();
-            Arc::new(TypeLayout::of(u64::from(bytes), bytes, LayoutKind::Scalar(*scalar)))
-        }
+        TypeKey::Scalar(scalar) => SCALAR_LAYOUTS.with(|layouts| Arc::clone(&layouts[*scalar as usize])),
         TypeKey::Lanes(lanes) => {
             let size = u64::from(lanes.bytes()) * u64::from(lanes.columns);
             Arc::new(TypeLayout::of(size, lanes.bytes(), LayoutKind::Lanes(*lanes)))
         }
-        TypeKey::Pointer { .. } | TypeKey::CFunction(_) => Arc::new(pointer_layout()),
+        TypeKey::Pointer { .. } | TypeKey::CFunction(_) => POINTER_LAYOUT.with(Arc::clone),
         TypeKey::Function { .. } => {
             Arc::new(TypeLayout::of(FUNCTION_BYTES as u64, POINTER_BYTES, LayoutKind::Function))
         }
@@ -353,6 +357,11 @@ pub(crate) fn declaration_layout_build(db: Db<'_>, instance: Instance) -> TypeLa
     members_layout(db, &members, &mut BTreeMap::new())
 }
 
+fn scalar_layout(scalar: Scalar) -> Arc<TypeLayout> {
+    let bytes = scalar.bytes();
+    Arc::new(TypeLayout::of(u64::from(bytes), bytes, LayoutKind::Scalar(scalar)))
+}
+
 fn pointer_layout() -> TypeLayout {
     TypeLayout::of(u64::from(POINTER_BYTES), POINTER_BYTES, LayoutKind::Pointer)
 }
@@ -428,7 +437,13 @@ pub(crate) fn declaration_passes_size_max(db: Db<'_>, instance: Instance) -> boo
 pub(crate) fn type_passes_size_max(db: Db<'_>, written: Type) -> bool {
     match written.key(db) {
         TypeKey::Instance { .. } => return is_too_deep(db, written) || instance_passes_size_max(db, written),
-        TypeKey::Tuple(_) | TypeKey::Union(_) | TypeKey::Storage { .. } => {}
+        TypeKey::Tuple(_) | TypeKey::Union(_) => {}
+        TypeKey::Storage { element, count } => {
+            if let Some(scalar) = element.as_scalar().filter(|&scalar| scalar != Scalar::B1) {
+                let bytes = u64::from(scalar.bytes()).checked_mul(count.as_value(db).unwrap_or(0));
+                return bytes.is_none_or(|bytes| bytes > SIZE_MAX);
+            }
+        }
         _ => return false,
     }
     let _owner = owner_enter(Owner::Layout);

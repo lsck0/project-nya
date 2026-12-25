@@ -1496,23 +1496,11 @@ fn expression_fold_or_phase(db: &dyn salsa::Database, declaration: Declaration) 
 #[salsa::tracked(returns(clone), cycle_result = body_check_cyclic)]
 pub(crate) fn body_check_or_phase(db: &dyn salsa::Database, instance: Instance) -> Kept<Arc<CheckedBody>> {
     let _span = harness::probe!("body_check");
-    Subject::Body(instance)
-        .query_run(db, check_cyclic, || answer_or_phase(Owner::Check, || Arc::new(body_check_build(db, instance))))
+    Subject::Body(instance).query_run(db, check_cyclic, || {
+        answer_or_phase(Owner::Check, || Arc::new(check::body_check_build(db, instance)))
+    })
 }
 
-fn body_check_build(db: &dyn salsa::Database, instance: Instance) -> CheckedBody {
-    let mut body = check::body_build(db, instance);
-    body.refused_entry = interpret::body_asks_set(BodyAsks::default()).refusal;
-    harness::counter!("check.expressions", body.expressions.len() as u64);
-    harness::counter!("check.blocks", body.blocks.len() as u64);
-    harness::counter!("check.arms", body.arms.len() as u64);
-    harness::counter!("check.patterns", body.patterns.len() as u64);
-    harness::counter!("check.guards", body.guards.len() as u64);
-    harness::counter!("check.targets", body.targets.len() as u64);
-    body
-}
-
-/// A body that a constant it reads needs in turn, as `u8[N]` in the function that computes `N`, R-198.
 fn check_cyclic() -> CheckedBody {
     CheckedBody { is_cyclic: true, ..CheckedBody::refused(Vec::new()) }
 }

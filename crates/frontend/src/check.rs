@@ -31,7 +31,7 @@ use crate::database::{
 use crate::diagnostic::{Code, Diagnostic, FileId, Span};
 use crate::expand::{self, Expanded, Expansion};
 use crate::instances::HeldBy;
-use crate::interpret::EntryRefusal;
+use crate::interpret::{BodyAsks, EntryRefusal, body_asks_set};
 use crate::lang::{self, Intrinsic, Scalar, TrapKind};
 use crate::layout::{self, LayoutKind};
 use crate::loader::Layout;
@@ -109,9 +109,9 @@ pub(crate) use patterns::variant_order_build;
 pub(crate) use scopes::{
     Cycles, GenericsHeld, Needs, cycles_build, declaration_needs_build, directory_diagnostics, directory_scopes_build,
     generics_held_build, held_parameters, import_scope, import_scope_find, imported_files, instance_cycle_diagnostic,
-    is_clause_circular, is_name_of_every_file, name_diagnostics, names_told_apart, needs_past_build,
-    needs_too_long_build, outlined_cycles_build, scope_diagnostics_build, scope_path_diagnostics, scope_paths_build,
-    stable_key,
+    is_clause_circular, is_name_of_every_file, is_signature_of_scalars, name_diagnostics, names_told_apart,
+    needs_past_build, needs_too_long_build, outlined_cycles_build, scope_diagnostics_build, scope_path_diagnostics,
+    scope_paths_build, stable_key,
 };
 pub use shaders::{
     SampledTexture, ShaderMark, ShaderPlace, ShaderPlaces, ShaderRefusal, ShaderSignature, ShaderStage, texture_of,
@@ -1458,6 +1458,20 @@ fn body_copy_read<'read>(
     sizes_checked(db, instance, Some(function.result), checker.body)
 }
 
+/// `body_check`'s body: `body_build` with why an entry that the body asked for has no answer.
+pub(crate) fn body_check_build(db: Db<'_>, instance: Instance) -> CheckedBody {
+    let mut body = body_build(db, instance);
+    body.refused_entry = body_asks_set(BodyAsks::default()).refusal;
+    harness::counter!("check.expressions", body.expressions.len() as u64);
+    harness::counter!("check.blocks", body.blocks.len() as u64);
+    harness::counter!("check.arms", body.arms.len() as u64);
+    harness::counter!("check.patterns", body.patterns.len() as u64);
+    harness::counter!("check.guards", body.guards.len() as u64);
+    harness::counter!("check.targets", body.targets.len() as u64);
+    body
+}
+
+/// A body that a constant it reads needs in turn, as `u8[N]` in the function that computes `N`, R-198.
 /// `constant_body`'s body: the value alone, in a block without statements, checked as its declared type; `seen` records
 /// what it names.
 pub(crate) fn constant_body_build(db: Db<'_>, declaration: Declaration, seen: Seen<'_>) -> CheckedBody {

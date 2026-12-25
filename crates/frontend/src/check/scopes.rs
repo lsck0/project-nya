@@ -32,6 +32,7 @@ use crate::database::{
 use crate::diagnostic::{Code, Diagnostic, FileId, Span};
 use crate::instances::{Graph, is_growing_by_value};
 use crate::interpret::Cause;
+use crate::lang::Scalar;
 use crate::lang::{self, Primitive};
 use crate::loader::{self, INDEX_FILE};
 use crate::syntax::{NodeIndex, NodeKind, SyntaxTree};
@@ -472,6 +473,32 @@ impl Scope {
     fn is_parameter_name(self, db: Db<'_>, view: &View<'_>, name: &str) -> bool {
         type_parameter_names(view).any(|parameter| parameter == name) || self.is_function_parameter(db, name)
     }
+}
+
+/// Whether a declaration's signature needs nothing evaluated, by its syntax alone: a constant or a function of a file
+/// whose types are all scalars, `fn(n: u8) -> u64`.
+pub(crate) fn is_signature_of_scalars(db: Db<'_>, declaration: Declaration) -> bool {
+    let Some(syntax) = queries::signature_syntax(db, declaration) else { return false };
+    let view = View::new(&syntax);
+    let node = SyntaxTree::ROOT;
+    if declaration.owner(db).is_some() || view.kind(node) != NodeKind::Declaration || view.slot(node, 3).is_some() {
+        return false;
+    }
+    let is_scalar = |written: NodeIndex| {
+        view.kind(written) == NodeKind::Identifier && Scalar::from_name(view.token_text(written)).is_some()
+    };
+    if let Some(written) = view.slot(node, 1) {
+        return is_scalar(written);
+    }
+    let Some(function) = view.slot(node, 2).filter(|&value| view.kind(value) == NodeKind::Function) else {
+        return false;
+    };
+    let parameters = view.slot(function, 1).map(|list| view.children(list)).unwrap_or_default();
+    let is_plain =
+        |&parameter: &NodeIndex| view.slot(parameter, 2).is_none() && view.slot(parameter, 1).is_some_and(is_scalar);
+    [0, 3, 4].iter().all(|&slot| view.slot(function, slot).is_none())
+        && view.slot(function, 2).is_none_or(is_scalar)
+        && parameters.iter().all(is_plain)
 }
 
 /// The compile time parameters whose types a value of the generic holds by value, by index. A generic that leads to

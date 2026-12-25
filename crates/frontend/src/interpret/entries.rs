@@ -25,7 +25,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use super::{Code, ConstantRun, Functions, Limits, Progress};
-use crate::check::{self, CheckedBody, Db, is_clause_circular, is_clause_entry, is_constant};
+use crate::check::{self, CheckedBody, Db, is_clause_circular, is_clause_entry, is_constant, is_signature_of_scalars};
 use crate::database::{self as queries, Declaration, Instance, Kept, declaration_index, instance_index};
 use crate::instances::{
     ARGUMENTS_GROWN_MAX, ARGUMENTS_NESTED_MAX, arguments_index, arguments_nest_past, is_written_over,
@@ -286,14 +286,19 @@ pub(crate) fn is_foreseeing() -> bool {
 }
 
 /// Notes for a body that is looked at that it needs `subject`; `false` where the asker asks its query: outside such a
-/// look, for one that is known, and for a declaration of an outlined file, which needs nothing of the program.
+/// look, for one that is known, for a declaration of an outlined file, which needs nothing of the program, and for one whose
+/// signature needs nothing at all.
 fn subject_foresee(db: Db<'_>, subject: Subject) -> bool {
     if !is_foreseeing() {
         return false;
     }
     let is_unneeded = match subject {
         Subject::Value(instance) => known_find(db, instance).is_some(),
-        Subject::Signature(declaration) => is_checked(db, subject) || queries::is_outlined(db, declaration.file(db)),
+        Subject::Signature(declaration) => {
+            is_checked(db, subject)
+                || queries::is_outlined(db, declaration.file(db))
+                || is_signature_of_scalars(db, declaration)
+        }
         Subject::Layout(_) | Subject::Body(_) => is_checked(db, subject),
     };
     if !is_unneeded {
@@ -310,6 +315,7 @@ fn is_checked(db: Db<'_>, subject: Subject) -> bool {
 /// phase's end unwinds.
 pub(crate) struct NestedEvaluation {
     foresees: Foresees,
+    is_outermost: bool,
 }
 
 impl NestedEvaluation {
@@ -321,7 +327,10 @@ impl NestedEvaluation {
                 "a query asks for what `body_foresee` did not note"
             );
             let are_few = entries.nested < EVALUATIONS_NESTED_MAX;
-            Self { foresees: if are_few { Foresees::Entries } else { Foresees::All } }
+            Self {
+                foresees: if are_few { Foresees::Entries } else { Foresees::All },
+                is_outermost: entries.nested == EVALUATIONS_NESTED_MAX,
+            }
         })
     }
 }
@@ -528,14 +537,16 @@ impl Functions for Unevaluated {
 }
 
 /// An entry in evaluation, or a constant or a signature that one reads; one that `is_possible` may turn out not to be
-/// needed. `looked_at` is the body to look at next, its own or that of a function it calls, and `wanted` what this body
-/// needs, the first last, which it needs in any case while `wants_first`. `run` is `None` before all that its own body
-/// needs is known, and waits for the constant `needed`. `lists_own` are the lists of arguments, each by its index and in
+/// needed. `looked_at` is the body to look at next, its own or that of a function it calls, which
+/// `is_looked_at` where no second look is wanted, and `wanted` what this body needs, the first last, which it needs in
+/// any case while `wants_first`. `run` is `None` before all that its own body needs is known, and waits for the constant
+/// `needed`. `lists_own` are the lists of arguments, each by its index and in
 /// their order, that the body looked at last calls over and that follow from no argument of its own.
 struct RunningEntry<'run> {
     subject: Subject,
     is_possible: bool,
     wants_first: bool,
+    is_looked_at: bool,
     run: Option<ConstantRun<'run>>,
     looked_at: Option<Subject>,
     wanted: Vec<Subject>,
@@ -551,6 +562,7 @@ struct RunningEntry<'run> {
 struct EntryEvaluator<'run> {
     db: Db<'run>,
     foresees: Foresees,
+    is_outermost: bool,
     running: Vec<RunningEntry<'run>>,
     asking_around: BTreeSet<SubjectKey>,
     circular: BTreeMap<SubjectKey, Option<Subject>>,
@@ -564,7 +576,16 @@ impl<'run> EntryEvaluator<'run> {
             THREAD_ENTRIES.with_borrow(|entries| asking_around.extend(&entries.asking));
         }
         let foresees = nested.foresees;
-        Self { db, foresees, running: Vec::new(), asking_around, circular: BTreeMap::new(), grown_held: 0 }
+        let is_outermost = nested.is_outermost;
+        Self {
+            db,
+            foresees,
+            is_outermost,
+            running: Vec::new(),
+            asking_around,
+            circular: BTreeMap::new(),
+            grown_held: 0,
+        }
     }
 
     fn entry_evaluate(db: Db<'run>, entry: Instance) -> KnownEntry {
@@ -619,7 +640,11 @@ impl<'run> EntryEvaluator<'run> {
     fn wanted_start(&mut self, wanted: Subject, is_possible: bool) {
         let circle = self.circular.get(&wanted.key()).filter(|_| is_possible);
         let is_circular = circle.is_some_and(|circle| circle.is_none_or(|around| self.is_under_way(around)));
-        if !is_circular && !self.is_evaluated(wanted) && !self.is_under_way(wanted) {
+        if is_circular || self.is_under_way(wanted) {
+            if let Some(asking) = self.running.last_mut() {
+                asking.is_looked_at = false;
+            }
+        } else if !self.is_evaluated(wanted) {
             self.subject_start(wanted, is_possible);
         }
     }
@@ -630,18 +655,22 @@ impl<'run> EntryEvaluator<'run> {
             subject,
             is_possible,
             wants_first: false,
+            is_looked_at: false,
             run: None,
             looked_at: Some(subject.looked_at()),
             wanted: Vec::new(),
             lists_own: Vec::new(),
             needed: None,
-            grown: Some(Arc::new([])),
+            grown: Some(GrownLists::default()),
         });
     }
 
-    /// Looks at what a body needs. Its query runs once all of that is known.
+    /// Looks at what a body needs. Its query runs once all of that is known. A second look, which finds what only the
+    /// answers led to, is spared the outermost evaluator that takes all, where no entry is asked for and no circle was
+    /// met: there the query itself may nest one more, whose evaluator looks twice.
     fn body_look(&mut self, body: Subject) {
-        if is_checked(self.db, body) {
+        let is_looked_at = self.running.last_mut().is_some_and(|running| std::mem::take(&mut running.is_looked_at));
+        if is_checked(self.db, body) || is_looked_at && self.circular.is_empty() {
             return self.body_ask(body);
         }
         if self.asking_around.contains(&body.key()) {
@@ -667,10 +696,13 @@ impl<'run> EntryEvaluator<'run> {
         if self.is_under_way(first) {
             return self.circle_meet(body, first);
         }
+        let is_entry = |wanted: &Subject| matches!(wanted, Subject::Value(entry) if is_clause_entry(self.db, entry.declaration(self.db)));
+        let is_looked_at = self.is_outermost && foreseen.asked.is_empty() && !wanted.iter().any(is_entry);
         wanted.reverse();
         let Some(running) = self.running.last_mut() else { return };
         running.wanted = wanted;
         running.wants_first = true;
+        running.is_looked_at = is_looked_at;
         running.looked_at = Some(body);
     }
 
@@ -837,6 +869,7 @@ impl<'run> EntryEvaluator<'run> {
         // The one that needs it looks at its body again, which tells whether the refusal is its own too.
         if refusal.is_some() {
             asking.wanted.clear();
+            asking.is_looked_at = false;
             return;
         }
         self.grown_add(&[entry]);
@@ -848,7 +881,7 @@ impl<'run> EntryEvaluator<'run> {
     /// Ends the last entry whose own needs so far are too many lists of arguments, before all of them are evaluated.
     /// Those above it are left as if nobody had asked for them.
     fn grown_past_max_end(&mut self) {
-        let mut all: GrownLists = Arc::new([]);
+        let mut all = GrownLists::default();
         for place in (0..self.running.len()).rev() {
             let running = &self.running[place];
             let is_carried = match self.running.get(place + 1).map(|needed| needed.subject) {

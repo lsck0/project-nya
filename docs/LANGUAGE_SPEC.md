@@ -4338,15 +4338,15 @@ requires T: Ordered
       What multiplies has a bound as well: where a call's arguments are written over the arguments of the instance it
       stands in, the call grows them, and the instances of functions, or the entries of clauses, that one instance leads
       to by such calls alone are over at most 4,096 lists of arguments. Calls with arguments of their own add up and
-      count for nothing, also where such a type is by chance one of the instance's arguments, `take(held)` after
-      `let held: ?*u8 = .none` in an instance over `u8`, and so whether a program is accepted never depends on the order of its declarations. Each cause
-      is one error, functions that call one another without end being one, beside every other error of the program,
-      R-142. A type constructor whose members, by value or behind a pointer, hold it over an argument written over its
-      own parameter never ends, so it is an error at the member that grows it, used or not, the first to be named where
-      several grow one another: `const Nested := struct(T: type) { inner: ?*Nested(T[2]); };` fails with an error naming
-      64 and the growing argument, and `struct(T: type) { left: Nest(?T); right: Nest(*T); }` is this error and no cycle
-      of R-198, as no two of its instances are one. An error found inside an instance names the 4 innermost
-      instantiations of the chain that reached it and the outermost one.
+      count for nothing, also where such a type is by chance one of the instance's arguments, `take(held)` after `let
+      held: ?*u8 = .none` in an instance over `u8`, and so whether a program is accepted never depends on the order of
+      its declarations. Each cause is one error, functions that call one another without end being one, beside every
+      other error of the program, R-142. A type constructor whose members, by value or behind a pointer, hold it over an
+      argument written over its own parameter never ends, so it is an error at the member that grows it, used or not,
+      the first to be named where several grow one another: `const Nested := struct(T: type) { inner: ?*Nested(T[2]);
+      };` fails with an error naming 64 and the growing argument, and `struct(T: type) { left: Nest(?T); right:
+      Nest(*T); }` is this error and no cycle of R-198, as no two of its instances are one. An error found inside an
+      instance names the 4 innermost instantiations of the chain that reached it and the outermost one.
 - [ ] **R-083** A struct of function literals passed as a `$` parameter is a compile time table. A type constructor that
       takes one builds a type around it, as an OCaml functor builds a module from a module, so a container takes its
       hashing or ordering as a table and two tables give two types. Tables build types and stop there: the structures
