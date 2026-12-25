@@ -43,7 +43,7 @@ then the refactor, the compiler alone.
   on `lib/`, the examples, the ports and shaders is listed below and waits.
 - Crashes "are unacceptable and they need to be fixed": one is fixed before any other work.
 - "Move forward mostly independently, [...] do best effort um, decisions for now." So what is open gets decided.
-- "Yes, I want the README logo centered in the top": the one change of `README.md` that is ordered, on `land/next`. Any
+- "Yes, I want the README logo centered in the top": the one change of `README.md` that is ordered, landed. Any
   other is the designer's own.
 
 At most three `cargo xtask ci` run at once: at a load above 70 a gate took 93 minutes in place of 35. What the designer
@@ -54,16 +54,16 @@ is used yet.
 
 ### Order of work
 
-1. Land `land/next`, then `docs/skills` with `docs/todo`, and the `skills/*` branches.
-2. The crashes: `wip/fix-crashes`, then `04bca04b7` alone from `wip/fix-stack`, a chain of 7,000 operands that ends the
-   compiler, never compiled.
-3. The two parts of `wip/fix-calls` that touch no overload choice, A11 and A22 of the audit.
-4. `wip/project-root`, then `wip/rename` on top of it, then `wip/build-words`, then `wip/sdl-scope`.
-5. `wip/resolver`, then the rest of `wip/fix-calls` written anew over it.
-6. The refactor's branches: `refactor/foundation`, which holds the commits of `refactor/harness-log` and
-   `refactor/gates` and takes their place, and `refactor/memory`, then `batch_run`, then `refactor/net`, the `-local`
-   lanes and `refactor/llvm-arena-trial`. The waves below are the order, but the threads of wave 2 do not wait for
-   `memory.rs`, since their state needs no scratch before wave 4.
+1. Land `land/stack3`, which joins the crash fixes, the gate's checks, the constants, the lookups, the C interop with
+   SDL and the refactor's foundation.
+2. The fourth stack, each branch rebased onto the third by its writer: `wip/fix-crashes` and `wip/crashes2`, then
+   `refactor/threads`, `refactor/codegen-local`, `skills/simulation`, `skills/style-debt`, `wip/project-root` with
+   `wip/rename` on top of it, and this file.
+3. `refactor/memory`, then `refactor/net`, `refactor/lower-local` and `refactor/llvm-arena-trial`. The waves below are
+   the order, but the threads of wave 2 do not wait for `memory.rs`, since their state needs no scratch before wave 4.
+4. The part of `wip/fix-calls` that touches no overload choice, A22 of the audit.
+5. `wip/build-words`.
+6. `wip/resolver`, then the rest of `wip/fix-calls` written anew over it.
 7. The refactor's next waves, its lane of the type checker once every branch that touches the checker has landed.
 8. The report of the speedup to the designer, measured on a quiet machine, allocations and threads apart.
 9. The trial of TPDE for `debug` on Linux, R-294.
@@ -71,82 +71,38 @@ is used yet.
 
 ### Open branches
 
-Only open compiler work stays a branch. Hashes and counts were read on 2026-12-25; a count is of the commits over
-`master` 015a9bfc3. "Reviewed" means that a fresh reviewer answered PASS. All exist on this machine alone;
-`.git/branch-backup-2026-12-25/` holds a bundle. A branch goes once it has landed or the designer dropped it.
+Only open compiler work stays a branch, on this machine alone; `.git/branch-backup-2026-12-25/` holds a bundle. A
+branch goes once it has landed or the designer dropped it. `git log master..<branch>` says what one holds.
 
-| branch                        | hash      | ahead | state            | what is left                                    |
-|-------------------------------|-----------|------:|------------------|-------------------------------------------------|
-| `land/next`                   | 450a51a71 |     7 | ready            | the gate, below                                 |
-| `docs/skills`                 | ef0ca7154 |    15 | ready            | lands with `docs/todo`, whose review is left    |
-| `skills/gate`                 | 10e6ed352 |    20 | being written    | the code's mismatches to the skills             |
-| `skills/simulation`           | e4c2af9ea |     9 | being written    | the same                                        |
-| `skills/small`                | e4c2af9ea |     9 | being written    | the same                                        |
-| `wip/fix-crashes`             | 3ee750f0f |    15 | being written    | below                                           |
-| `wip/crashes`                 | 450a51a71 |     7 | being written    | the crashes of the audit, begun                 |
-| `wip/fix-stack`               | 04bca04b7 |     2 | two parts        | below                                           |
-| `wip/fix-calls`               | 20b0c8f6a |     1 | to write anew    | below                                           |
-| `wip/project-root`            | b5c221ffe |     9 | review again     | rewritten since it was refused, below           |
-| `wip/rename`                  | 72b9ecd06 |     4 | fix, review      | after `wip/project-root`                        |
-| `wip/build-words`             | 011cffc01 |     3 | second review    | suites, clippy, below                           |
-| `wip/sdl-scope`               | 7633c04d8 |     9 | refused          | below                                           |
-| `wip/resolver`                | 5916271fd |    13 | refused          | below                                           |
-| `refactor/foundation`         | a4dd8af95 |    15 | being written    | over `land/next`                                |
-| `refactor/harness-log`        | f9bba3185 |     8 | reviewed         | a rebase; holds most of `refactor/gates`        |
-| `refactor/gates`              | 8b4685a63 |     8 | refused          | below                                           |
-| `refactor/memory`             | 7cf7233cc |     2 | refused          | below                                           |
-| `refactor/batch-run`          | 9df4f04d1 |     5 | refused          | below; `refactor/batch-scratch` holds it        |
-| `refactor/batch-scratch`      | 8227bdc1b |     7 | refused          | below                                           |
-| `refactor/net`                | 53b44c48a |     3 | review again     | a whole run, below; lands alone                 |
-| `refactor/threads`            | 9edd0b93a |     9 | being written    | checks and lowering on all threads              |
-| `refactor/lower-local`        | 089361a28 |     5 | refused          | below                                           |
-| `refactor/codegen-local`      | e3fbce15f |    17 | review again     | the line budget, below                          |
-| `refactor/constants-local`    | 5de20dec1 |    17 | review again     | rewritten since its review, below               |
-| `refactor/resolution-local`   | af2fea1b0 |    11 | being written    | the checker's names, operators and calls        |
-| `refactor/llvm-arena-trial`   | 466d40a78 |     6 | first review     | lands with LLVM's teardown kept                 |
-
-What each needs:
-
-- `land/next` holds `wip/build-speed`, `refactor/harness-local`, `refactor/specs` and the logo, all reviewed; the first
-  three go once it is on `master`. Its gate was cut off after seven minutes. Left: `cargo xtask ci fast`, `cargo xtask
-  bench --check` and the push.
-- `wip/fix-crashes`: written anew over `land/next`. Its review had found a circular constant that is accepted and
-  crashes `nya run`, several `N0050` for one function without end, a limit of 64 that depends on the order of
-  declarations, a false `N0025` and pointers that count as levels. Left: its suites and a fresh review.
-- `wip/fix-stack`: `04bca04b7` lowers a long chain without the stack and lands alone, early. Slot sharing, `b04eb47c0`,
-  is wrong as it stands, `no_path_reads_a_slot_after_another_value_took_it` fails, and it comes last, over the lanes
-  that move the same code. A3, A4 and A7 of the audit still crash.
-- `wip/fix-calls`: A11, the hunk in `lang.rs`, and A22, `converts_into` and `result_span`, which wants a test, are taken
-  apart early. A9, A10, A23, A24, A84 and A85 are written anew over `wip/resolver`: 31 conflicts say write it. The
-  programs that show them are kept in `.git/findings-2026-12-25/fix-calls-programs/`.
-- `wip/project-root`, R-442, new on that branch: refused with findings in `answers_for`, the completion and references
-  of a file of the toolchain, a `build.nl` that comes or goes below an imported directory, a folder of `lib/` inside a
-  project, and a trap's path without a test, `.git/findings-2026-12-25/review-project-root.md`. Rewritten since: review
-  again. It meets `wip/rename` in `language_server.rs`.
-- `wip/rename`: the third finding of its review, then bench. It stands on 7ef79f6b0.
+- `wip/fix-crashes`: refused twice. The second time it refused a valid program beyond 64 instances, hung on constants
+  and walked types in square time, `.git/findings-2026-12-25/review-fix-crashes.md`. It is written anew with one local
+  rule. It lands only after a review that passes.
+- `wip/crashes2`: a mistake in a constant of a `std/` function's body, or in the body of a generic one, that a program
+  reaches ends the compiler with an internal error, exit 4.
+- `refactor/threads`: bodies, constants and files are checked on all threads. Its batches do not name the owner of an
+  allocator call yet, and no wall time was measured on a quiet machine.
+- `refactor/codegen-local`, allocator calls from 13,070 to 3,403 in `debug` and from 23,046 to 13,043 in `release`: a
+  review again, and the 4,900 lines of `nya_native`.
+- `skills/simulation`: a bench seed fixed by a rule, never by its count, and the budget compared with the same seed.
+- `skills/style-debt`: the places that the third stack added to `benches/style.toml`.
+- `wip/project-root`, R-442, and `wip/rename`: six findings, `.git/findings-2026-12-25/review-project-root.md`, and
+  conflicts with the loader of the third stack.
+- `wip/fix-stack`: its first commit landed. Slot sharing, `b04eb47c0`, is wrong as it stands,
+  `no_path_reads_a_slot_after_another_value_took_it` fails, and it comes last.
+- `wip/fix-calls`: A22, `converts_into` and `result_span`, wants a test and is taken apart early. A9, A10, A23, A24, A84
+  and A85 are written anew over `wip/resolver`. The programs that show them are kept in
+  `.git/findings-2026-12-25/fix-calls-programs/`.
 - `wip/build-words`: not compiled since its rebase; `cargo xtask parent` for three tests. The nine questions in its own
   `TODO.md` are decided as it built them, and its own commits state them. It edits R-004, R-081, R-144, R-165, R-166,
-  R-323, R-324, R-336, R-337, R-340 and the table of commands, as `docs/todo` does.
-- `wip/sdl-scope`: two findings are fixed. Left: `N0045` for every import a file declares, the order of "declared here
-  first", an `unwrap_or_default` in `lib.rs`, and its failing tests compared with `master`.
+  R-323, R-324, R-336, R-337, R-340 and the table of commands.
 - `wip/resolver`, overloads in two passes, R-282: eight findings, bench not run, a rebase from 7ef79f6b0. Two tests in
   `tests/properties.rs` of the parked `wip/p2-resolver` are worth a look meanwhile.
-- `refactor/gates`: only four axes, a thread argument without effect, a fallen row that is only printed, rows with
-  `instructions = 0`, and seven checklist failures to confirm.
 - `refactor/memory`: a size overflow in `Column::grow`, lists that `floor_depth` keeps until the batch ends, missing
   shuttle, AddressSanitizer and 2,000-database tests, and a const assert that only Linux passes, R-301. Its run under
-  Miri did not finish. It meets `refactor/gates` in nine files.
-- `refactor/batch-run` and `refactor/batch-scratch`: a panic outside an item in a batch that a worker started hangs it
-  for good, and no test counts the calls, `.git/findings-2026-12-25/review-batch-and-log.md`. The second holds the
-  first, so only its last two commits land, after `refactor/memory`.
+  Miri did not finish.
 - `refactor/net`, `cargo xtask same`, three crash fixes and the cycle tests: `same` never finished a run.
 - `refactor/lower-local`, 39% fewer instructions and 44% fewer allocator calls in the lowering: `product` needs
   `#[inline(never)]`, and the labels in `FunctionBuilder::finish`. Then rebase, bench, and lower the budgets.
-- `refactor/codegen-local`, allocator calls from 13,070 to 3,403 in `debug` and from 23,046 to 13,043 in `release`: 216
-  lines over the line budget. The approved 4,900 leaves about 150 beside the refactor's own rises, so it has to shrink a
-  little. Rewritten since its review, `.git/findings-2026-12-25/review-codegen-and-constants.md`: review again.
-- `refactor/constants-local`, 43% off the check of floats: passed by reading but for its last commit, and was rewritten
-  since: review again.
 - `refactor/llvm-arena-trial`: its output is byte-equal and it saves 1 to 3%. It lands with the teardown kept; that the
   output stays equal without it is still to be proven.
 
@@ -171,7 +127,7 @@ them. On `origin` eight old branches are left beside `master`, to delete once th
 - The rest is replaced by what landed or by a branch above, and may go: `part1-before`, `wip/p2-resolver` 503bcdda5,
   `wip/p3-values`, `wip/p5-char-t33`, `wip/p5-format-land`, `wip/p5-format-scalars`, `wip/p7-gate-assemble`,
   `wip/triangle-frontend`, which is not `wip/triangle-frontend-enums`, `wip/triangle-spirv`, `wip/triangle-sdl`,
-  `wip/triangle-std-by-need`, `worktree-agent-a474f734f93d5f3b5` and, once `land/next` is on `master`, `wip/text-logo`.
+  `wip/triangle-std-by-need`, `worktree-agent-a474f734f93d5f3b5` and `wip/text-logo`.
 
 ### The refactor: no allocation per item, flat data, all threads
 
@@ -306,8 +262,7 @@ this file:
 - `.git/findings-2026-12-25/architecture.md`: 25 rules of the skills broken and 6 in conflict with the specs.
 - `.git/findings-2026-12-25/code-style.md`: 22 broken, 2 in conflict.
 - `.git/findings-2026-12-25/copy.md`, the texts a user reads: 9 broken, 4 in conflict.
-- `.git/findings-2026-12-25/documents.md`: 11 broken, 6 in conflict. The branches `docs/skills` and `docs/todo` answer
-  them.
+- `.git/findings-2026-12-25/documents.md`: 11 broken, 6 in conflict. Answered by what landed.
 - `.git/findings-2026-12-25/testing.md`: 23 broken, 7 in conflict.
 - `.git/findings-2026-12-25/tooling.md`: 15 broken, 4 in conflict.
 - `.git/findings-2026-12-25/data-oriented/`, seven reports on where the code is not data-oriented: 35 findings that no
@@ -602,11 +557,19 @@ Types, calls and generics:
 
 Lowering, code generation and linking:
 
-- C signatures with structs by value, R-303, P3: the back end lowers them; `c_import_types_check` refuses them. Missing:
-  a union's mark and a field's own alignment in `FunctionInput`; the error for a record aligned over 16 bytes or an
-  `f16` C lacks; `variadic` with its promotions, R-057; `@c_export` and `@c_layout`, for `tests/c_abi/aggregate.rs`.
+- C signatures, R-303: `@c_import` takes and gives structs, C unions and callbacks by value and calls variadic
+  functions. Missing: `@c_export` in the checker, for which `tests/c_abi/aggregate.rs` waits; a checker error for `f16`
+  where C has none; the widths of `c_int` and its kin on targets other than `x86_64` Linux.
+- Two imports of one C function that disagree, R-057, `N0045`: every import of a file read whole is compared, and of a
+  binding or a file of `std/` read by its outline those the program names. Decided: it stays so, since reading each
+  import of a binding would parse all of it in every check, and a test reads each shipped binding whole. Left: that
+  test, and R-057's text with its Decisions entry.
+- An import that clang refuses and whose symbol no other import shares is silent in `nya check`.
+- `shared_import_read` and `c_signature_lower` allocate for each import that shares its symbol, R-378.
 - The `tag` trap of R-329 for a closed enum that comes from C, P6: a result and a field are read by
-  `FunctionBuilder::load_validated` over the ranges of `EnumSignature`.
+  `FunctionBuilder::load_validated` over the ranges of `EnumSignature`. Left: an enum read out of a
+  union and an array of `b8`, both refused as not supported; and a `b8` or a closed enum behind a plain pointer, which
+  is loaded unchecked until P3.
 - P4: clang classifies the C signatures of all modules at once, R-015; an edit in one module must not ask for every
   module's.
 - On `wasm64` a module that holds the address of another module's function and never calls it is refused, since nothing
@@ -894,8 +857,6 @@ None. No requirement of the designer is known that cannot be met. Everything els
 
 ## Last stop
 
-2026-12-25. The refactor of R-378 was approved with all its recommendations, and wave 0 and parts of waves 1, 4 and 5
-were written on the `refactor/*` branches while the open branches were being landed. The documents were brought under
-the rules of the skills and hold every decision that was open, with the requirement each one changes. `master` stands at
-015a9bfc3, pushed; `land/next` waits for its gate, which was cut off. No branch of the refactor has landed, so nothing
-was measured after it. The work goes on with the first item of the order under Next.
+2026-12-25. Three stacks of branches landed on `master` one after another: the arenas' order and the logo, then the
+documents under the rules of the skills, then the third stack, first item of Order of work. With it the first wave of
+the refactor stands on `master`, checked for one thread. The work goes on with the fourth stack.
