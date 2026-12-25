@@ -60,6 +60,7 @@ mod input;
 mod integers;
 mod literals;
 mod names;
+mod operator_uses;
 mod operators;
 mod patterns;
 mod places;
@@ -74,6 +75,7 @@ mod tags;
 mod tuples;
 mod types;
 mod union_conversions;
+mod uses;
 mod values;
 mod vectors;
 
@@ -103,7 +105,8 @@ pub(crate) use names::{
 };
 pub use operators::{Attached, Attachments, OperatorEntry, OperatorMatches, Operators};
 pub(crate) use operators::{
-    attached_anywhere, attachments_build, operators_build, outlined_attached_build, shape_functions_build,
+    attached_anywhere, attached_named, attachment_unreached, attachments_build, form_unreached, operator_name_key,
+    operators_build, outlined_attached_build, shape_functions_build,
 };
 pub(crate) use patterns::variant_order_build;
 pub(crate) use scopes::{
@@ -1086,6 +1089,12 @@ struct BodyChecker<'checker> {
     untyped: Vec<folding::FoldedOperator>,
     /// The operators that wait for the type of their place, as `1 << n` does, R-116.
     open_operators: Vec<shifts::OpenOperator>,
+    /// The calls and operators that wait for the type of their place, R-282.
+    uses: Vec<uses::Use>,
+    /// The calls of one function whose arguments hold an error: their type is known, and no choice is made over them.
+    calls_mistaken: BTreeSet<u32>,
+    /// Which owners a program attaches an operator to, by the names of those the body has asked for.
+    operators_attached: BTreeMap<String, Vec<operator_uses::OwnerAsked>>,
     /// Whether a statement or an expression of `noreturn` ended the path being checked, R-060: nothing after it runs.
     /// A call in error that may have been one ends it too, so a missing `return` is no second mistake.
     path_ended: bool,
@@ -1563,6 +1572,9 @@ impl<'checker> BodyChecker<'checker> {
             coverage: coverage::Coverage::default(),
             untyped: Vec::new(),
             open_operators: Vec::new(),
+            uses: Vec::new(),
+            calls_mistaken: BTreeSet::new(),
+            operators_attached: BTreeMap::new(),
             path_ended: false,
             unreached: Vec::new(),
             receivers_written: BTreeSet::new(),
@@ -1838,9 +1850,10 @@ impl BodyChecker<'_> {
         if self.rows_unwritten(|checker| checker.union_convert(checked, span, expected)) {
             return;
         }
-        // A value widening into its place read through a pointer, or a view of one, is P2's.
-        if found.passes_as(self.db, expected) {
-            harness::not_supported("P2");
+        if let Some((pointee, _)) = found.pointee(self.db).filter(|(pointee, _)| pointee.widens_to(expected)) {
+            self.rows_unwritten(|checker| checker.pointee_replace(checked, pointee));
+            self.body.converted[checked as usize] = expected;
+            return;
         }
         if let Some(phase) = self.tuple_conversion_phase(found, expected) {
             harness::not_supported(phase);
@@ -1887,8 +1900,19 @@ impl BodyChecker<'_> {
             NodeKind::Named => self.membership_check(node),
             NodeKind::Mut => self.value_waits("P1a"),
             NodeKind::Form if self.view.is_incomplete() => self.error_expression(),
-            NodeKind::Form => harness::not_supported("P1b"),
-            NodeKind::OperatorName | NodeKind::MemberOperator | NodeKind::Distinct => harness::not_supported("P2"),
+            NodeKind::Form => {
+                let formed = self.form_operand(node);
+                self.operand_place(formed, expected)
+            }
+            NodeKind::OperatorName => self.operator_name_check(node, expected),
+            NodeKind::MemberOperator => match self.functions_named_by(node) {
+                Some(functions) => self.function_name_check(&functions, node, expected),
+                None => {
+                    self.attached_operator_missing_report(node);
+                    self.error_expression()
+                }
+            },
+            NodeKind::Distinct => harness::not_supported("P2"),
             NodeKind::Character => harness::not_supported("P3"),
             NodeKind::Function => self.function_literal_check(node),
             NodeKind::Quote

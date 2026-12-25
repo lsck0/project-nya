@@ -29,33 +29,40 @@ fn overload_choice_keeps_its_arguments_diagnostics() {
     let (_, code, diagnostics) = check_run(&platform, source);
     assert_eq!(code, 1, "{diagnostics:?}");
     let found = codes_and_lines(&diagnostics);
-    assert_eq!(
-        found,
-        [("N0012".to_owned(), 16), ("N0009".to_owned(), 16)],
-        "the choice's error and the argument's, a `u8` widening into neither"
-    );
+    assert_eq!(found, [("N0009".to_owned(), 16)], "the argument's error, and nothing of the choice over it, R-282");
 }
 
+/// Where only a literal tells the overloads apart, it takes its default, R-261.
 #[test]
-fn overloads_a_literal_alone_tells_apart_wait_for_the_parameter_choice() {
-    let platform = platform_with_std(Seed(0));
-    let source = b"scope main;\n\nconst f := fn(value: u8) -> u8 {\n    return value;\n};\n\nconst f := fn(value: s32) -> s32 {\n    return value;\n};\n\nconst main := fn() {\n    let chosen := f(5);\n};\n";
-    let (code, errors) = check_error_text(&platform, source);
-    assert_eq!((code, errors.as_str()), (2, "nya check: not supported yet: P2\n"), "R-186's choice is P2's");
+fn overloads_a_literal_alone_tells_apart_take_its_default() {
+    let called = |types: [&str; 2], wanted: &str| {
+        let overloads: String = types
+            .iter()
+            .map(|value| format!("const f := fn(value: {value}) -> {value} {{\n    return value;\n}};\n\n"))
+            .collect();
+        checked(&format!("scope main;\n\n{overloads}const main := fn() {{\n    let chosen: {wanted} = f(5);\n}};\n"))
+    };
+    assert_eq!(called(["u8", "s32"], "s32"), []);
+    assert_eq!(called(["u8", "u64"], "u8"), [], "the type wanted chooses first");
+    let undecided = "scope main;\n\nconst f := fn(value: u8) {};\nconst f := fn(value: u64) {};\n\n\
+        const main := fn() {\n    f(5);\n};\n";
+    assert_eq!(checked(undecided), [(Code::OverloadAmbiguous.to_string(), 7)], "neither takes the default");
 }
 
+/// An overload that a pointer reaches by being read fits exactly, R-283, and one by a conversion where no other does,
+/// R-282.
 #[test]
-fn an_overload_a_pointer_reaches_by_a_conversion_waits_for_the_parameter_choice() {
-    let platform = platform_with_std(Seed(0));
-    for (parameters, argument) in [("*u32 *u8", "*mut u32"), ("u32 b8", "*u32"), ("u64 b8", "*mut u32")] {
+fn an_overload_a_pointer_reaches_is_chosen() {
+    for (parameters, argument) in
+        [("*u32 *u8", "*mut u32"), ("u32 b8", "*u32"), ("u32 u64", "*u32"), ("u64 b8", "*mut u32")]
+    {
         let overloads: String = parameters
             .split(' ')
             .map(|parameter| format!("const read := fn(p: {parameter}) -> u8 {{\n    return 1;\n}};\n\n"))
             .collect();
         let source =
             format!("scope main;\n\n{overloads}const f := fn(p: {argument}) -> u8 {{\n    return read(p);\n}};\n");
-        let (code, errors) = check_error_text(&platform, source.as_bytes());
-        assert_eq!((code, errors.as_str()), (2, "nya check: not supported yet: P2\n"), "{parameters} {argument}");
+        assert_eq!(checked(&source), [], "{parameters} {argument}");
     }
 }
 
@@ -347,7 +354,7 @@ fn a_receiver_never_converts_into_the_first_parameter() {
              const f := fn(n: u8) {{\n    let y := {call};\n}};\n"
         ))
     };
-    assert_eq!(called("n.wide()"), [(Code::TypeMismatch.to_string(), 6)]);
+    assert_eq!(called("n.wide()"), [(Code::NameUnknown.to_string(), 6)], "associated with `u8`, R-185");
     assert_eq!(called("u8.wide(n)"), [], "through the type it is an argument");
 }
 
@@ -367,27 +374,24 @@ fn converted_call(call: &str) -> (u8, Vec<String>, String) {
 /// A direct call, a method's and a generic one take the same arguments by the same conversions, R-185, R-282.
 #[test]
 fn a_direct_a_method_and_a_generic_call_convert_their_arguments_alike() {
-    const PENDING: &str = "nya check: not supported yet: P2\n";
     let accepted = (0, Vec::new(), String::new());
     let refused = |code: Code| (1, vec![code.to_string()], String::new());
-    let pending = (2, Vec::new(), PENDING.to_owned());
     let table = [
         ("add", "number", accepted.clone()),
         ("add", "n", accepted.clone()),
         ("add", "pointer", accepted.clone()),
         ("add", "writing", accepted.clone()),
-        // A value read and then widened is lowered from P2 on.
-        ("add", "narrow", pending.clone()),
+        ("add", "narrow", accepted.clone()),
         ("add", "big", refused(Code::TypeMismatch)),
         ("add", "truth", refused(Code::TypeMismatch)),
         ("see", "pointer", accepted.clone()),
         ("see", "writing", accepted.clone()),
         ("see", "narrow", refused(Code::TypeMismatch)),
         ("each", "number", accepted.clone()),
-        ("each", "truth", accepted),
-        ("each", "n", pending.clone()),
-        ("each", "pointer", pending.clone()),
-        ("each", "narrow", pending),
+        ("each", "truth", accepted.clone()),
+        ("each", "n", accepted.clone()),
+        ("each", "pointer", accepted.clone()),
+        ("each", "narrow", accepted),
         ("each", "big", refused(Code::ArgumentsInvalid)),
     ];
     for (function, argument, expected) in table {

@@ -6,17 +6,18 @@ use std::sync::Arc;
 
 use super::generics::attached_name;
 use super::names::{Found, OwnMembers, Scope, path_walk, type_members};
-use super::scopes::import_scope;
+use super::scopes::imported_files;
 use super::signatures::operator_written;
 use super::{
-    Db, OperatorSignature, Owner, Signature, SignatureKind, Type, View, declaration_kind, declaration_name, name_lost,
-    prelude, program_files,
+    BodyChecker, Db, OperatorSignature, Owner, Signature, SignatureKind, Type, View, declaration_kind,
+    declaration_name, declaration_name_span, name_lost, prelude, program_files,
 };
 use crate::database::{
-    self as queries, Declaration, DeclarationKind, Expands, NameEntry, Program, ScopeTarget, SourceFile,
+    self as queries, Declaration, DeclarationKind, Expands, NameEntry, Program, SourceFile, name_text,
 };
+use crate::diagnostic::{Code, Diagnostic, FileId, Span};
 use crate::outline::{Outline, OutlineEntry, name_key};
-use crate::syntax::NodeKind;
+use crate::syntax::{NodeKind, TokenKind};
 
 /// An operator or conversion that a file declares, `T.(_ + _)` or `T.(_)`, by what its name says: its symbol, a range
 /// of `Operators::text`, and its owner, `None` where the name alone does not tell it.
@@ -61,8 +62,8 @@ impl OperatorMatches {
 
 /// The operators `symbol` over `left` and `right`, with an empty symbol the conversions into `left` from `right`, or
 /// with a prefix one, `-_`, those over the operand given as both, and whether a syntax error could have lost one. They
-/// stand in `language/core` for the scalars and in the scope of each declared type, R-044, a pointer's its pointee's; a
-/// foreign scope's operators are P2's, R-192, R-222.
+/// stand in `language/core` for the scalars and in the scope of each declared type, R-044, a pointer's its pointee's.
+/// What another scope attaches and the free ones are `attached_find`'s.
 pub(super) fn operators_find(db: Db<'_>, symbol: &str, left: Type, right: Type) -> (OperatorMatches, bool) {
     let declaring = |mut operand: Type| {
         while let Some((pointee, _)) = operand.pointee(db) {
@@ -88,6 +89,31 @@ pub(super) fn operators_find(db: Db<'_>, symbol: &str, left: Type, right: Type) 
     found.mistaken |= is_mistaken;
     let lost = found.count == 0 && files.into_iter().flatten().any(|file| name_lost(db, file, "_"));
     (found, lost)
+}
+
+impl BodyChecker<'_> {
+    /// `operators_find` without an operator that its scope keeps to itself, R-222.
+    pub(super) fn operators_seen(&self, symbol: &str, left: Type, right: Type) -> (OperatorMatches, bool) {
+        let (found, lost) = operators_find(self.db, symbol, left, right);
+        let is_hidden = found.first.is_some_and(|(declaration, _)| self.is_operator_hidden(declaration, symbol));
+        if is_hidden {
+            (OperatorMatches { mistaken: found.mistaken, ..Default::default() }, lost)
+        } else {
+            (found, lost)
+        }
+    }
+
+    fn is_operator_hidden(&self, declaration: Declaration, symbol: &str) -> bool {
+        let file = declaration.file(self.db);
+        if file == self.scope.file || Some(file) == prelude(self.db) {
+            return false;
+        }
+        let signature = queries::declaration_signature(self.db, declaration);
+        let SignatureKind::Operator(operator) = &signature.kind else { return false };
+        let Some(owner) = Owner::of(self.db, operator.owner) else { return false };
+        let attached = attached_in(self.db, &[file], owner, &operator_key(symbol));
+        attached.iter().any(|attached| attached.declaration == declaration && !attached.public)
+    }
 }
 
 /// Gives `visit` the operators of the key that a file read whole declares, each with its result, and says whether one
@@ -297,40 +323,115 @@ fn attached_key(owner: &str, name: [&str; 3]) -> u64 {
     name_key([owner, dot, open, first, second, third, close].map(str::as_bytes))
 }
 
-/// The functions `owner.name`, a free operator's owner empty, that a call in `around` finds, R-222: those of the scope
-/// declaring the owner, `language/core` for a scalar and a free operator, which win over the ones `around` attaches.
-/// One of a scope that `around` imports is P2's.
+/// The functions `owner.name`, a free operator's owner empty, that a use in `around` finds, R-222: those of the scope
+/// declaring the owner, `language/core` for a scalar, which win over what `around` and the scopes that it imports attach to
+/// the type. A free operator is found in `language/core`, in `around` and in the scopes it imports, together, R-192.
 pub(super) fn attached_find(db: Db<'_>, around: SourceFile, owner: Owner, name: &str) -> Vec<Attached> {
-    let seen = |file: SourceFile| {
-        let attached = attached_in(db, &[file], owner, name).into_iter();
-        attached.filter(|entry| entry.public || entry.declaration.file(db) == around).collect::<Vec<Attached>>()
-    };
     let declaring = match owner {
+        // A type of a body has its members in the body.
+        Owner::Declared(declared) if declared.owner(db).is_some() => return body_attached(db, declared, name),
         Owner::Declared(declared) => Some(declared.file(db)),
         Owner::Scalar(_) | Owner::Free => prelude(db),
     };
-    if let Owner::Declared(declared) = owner
-        && declared.owner(db).is_some()
-    {
-        // A type of a body has its members in the body, whose operators are P2's.
-        return body_attached(db, declared, name);
+    let mut found = declaring.map(|file| attached_seen(db, around, &[file], owner, name)).unwrap_or_default();
+    if owner != Owner::Free && (!found.is_empty() || declaring == Some(around)) {
+        return found;
     }
-    let own = declaring.map(seen).unwrap_or_default();
-    if !own.is_empty() || declaring == Some(around) {
-        return own;
+    let mut foreign = vec![around];
+    foreign.extend(&imported_files(db, around).files);
+    foreign.retain(|&file| Some(file) != declaring);
+    found.extend(attached_seen(db, around, &foreign, owner, name));
+    found
+}
+
+/// The functions `owner.name` of `files` that `around` sees: its own, and the `pub` ones of any other.
+fn attached_seen(db: Db<'_>, around: SourceFile, files: &[SourceFile], owner: Owner, name: &str) -> Vec<Attached> {
+    let mut found = attached_in(db, files, owner, name);
+    found.retain(|attached| attached.public || attached.declaration.file(db) == around);
+    found
+}
+
+/// Why no use reaches an attached function: a field of its type has its name, R-185, or the scope that declares its
+/// type attaches one of the name itself, R-222.
+pub(crate) fn attachment_unreached(db: Db<'_>, declaration: Declaration) -> Option<Diagnostic> {
+    let signature = queries::declaration_signature(db, declaration);
+    // One with an error of its own says nothing more.
+    if signature.is_mistaken() {
+        return None;
     }
-    let foreign = seen(around);
-    if foreign.is_empty() {
-        let imports = &queries::file_head(db, around).imports;
-        let imported = imports.iter().filter_map(|(path, _)| match import_scope(db, path)? {
-            ScopeTarget::File(file) => Some(file),
-            ScopeTarget::Directory(_) => None,
-        });
-        if imported.into_iter().any(|file| !seen(file).is_empty()) {
-            harness::not_supported("P2");
+    let (owner, name) = match &signature.kind {
+        SignatureKind::Attached(attached) => (attached.owner, name_text(db, attached.name).to_owned()),
+        SignatureKind::Operator(operator) => {
+            let symbol = name_text(db, operator.operator);
+            // A conversion belongs to either of its types, R-044.
+            if symbol.is_empty() {
+                return None;
+            }
+            (Owner::of(db, operator.owner)?, operator_key(symbol))
         }
+        _ => return None,
+    };
+    let own_name = || {
+        let span = declaration_name_span(db, declaration)?;
+        Some(Span::new(FileId(0), span.start, span.end))
+    };
+    if let Owner::Declared(owner) = owner
+        && struct_fields_named(db, owner, &name)
+    {
+        let message =
+            format!("`{}` has a field `{name}`, which every use of the name means", declaration_name(db, owner));
+        return Some(Diagnostic::error(Code::NameTaken, message).with_primary(own_name()?, "a field's name"));
     }
-    foreign
+    let around: SourceFile = declaration.file(db);
+    let declaring = match owner {
+        Owner::Free => None,
+        Owner::Scalar(_) => prelude(db),
+        Owner::Declared(owner) => Some(owner.file(db)),
+    };
+    let declaring = declaring.filter(|&file| file != around)?;
+    let taken = attached_seen(db, around, &[declaring], owner, &name).first()?.declaration;
+    let message = "the scope that declares this type attaches this name to it, and a use finds that one alone";
+    let error = Diagnostic::error(Code::NameTaken, message.to_owned()).with_primary(own_name()?, "attached again here");
+    Some(error.with_secondary(declaration_name_span(db, taken)?, "attached here"))
+}
+
+/// Whether a declared struct has a field of the name.
+pub(super) fn struct_fields_named(db: Db<'_>, declared: Declaration, name: &str) -> bool {
+    let signature = queries::declaration_signature(db, declared);
+    let SignatureKind::Struct(fields) = &signature.kind else { return false };
+    fields.iter().any(|field| name_text(db, field.name) == name)
+}
+
+/// The name under which `Attachments` hold the operator of a symbol, `_+_` of `+`, `_ in _` of `in` and `-_` of a
+/// prefix one.
+pub(super) fn operator_key(symbol: &str) -> String {
+    if symbol.ends_with('_') { symbol.to_owned() } else { operator_name_key(&format!("(_ {symbol} _)")) }
+}
+
+/// An operator's name as a declaration writes it, `(_ + _)` of `_+_`, from the name `Attachments` hold it by.
+pub(super) fn operator_form(name: &str) -> String {
+    match operator_parts(name)[..] {
+        ["_", symbol, "_"] => format!("(_ {symbol} _)"),
+        _ => format!("({})", name.replace("]=_", "] = _")),
+    }
+}
+
+/// An operator as an error writes it: the symbol between its operands, or its whole form, `(shout _)`.
+pub(super) fn operator_shown(name: &str) -> String {
+    match operator_parts(name)[..] {
+        ["_", symbol, "_"] => symbol.to_owned(),
+        _ => operator_form(name),
+    }
+}
+
+/// The first word or symbol of an operator's name, which every use of it writes: `+` of `_+_` and `[` of `_[_]`.
+pub(super) fn operator_word(name: &str) -> &str {
+    operator_parts(name).into_iter().find(|&part| part != "_").unwrap_or_default()
+}
+
+/// Whether a name that `Attachments` hold is an operator's and no function's.
+pub(super) fn is_operator_name(name: &str) -> bool {
+    operator_parts(name).len() > 1
 }
 
 /// The functions `owner.name` of a type that a function's body declares, which stand in the same block.
@@ -359,6 +460,7 @@ pub(super) fn attached_in(db: Db<'_>, files: &[SourceFile], owner: Owner, name: 
         let signature = queries::declaration_signature(db, attached.declaration);
         match &signature.kind {
             SignatureKind::Attached(found) => found.owner == owner,
+            SignatureKind::Operator(found) => Owner::of(db, found.owner) == Some(owner),
             _ => spelled == written && signature.is_mistaken(),
         }
     };
@@ -385,7 +487,7 @@ pub(crate) fn attached_anywhere(db: Db<'_>, owner: Declaration, name: &str) -> O
 }
 
 /// The functions that the files read whole attach to any type under `name`.
-pub(super) fn attached_named(db: Db<'_>, name: &str) -> Vec<Declaration> {
+pub(crate) fn attached_named(db: Db<'_>, name: &str) -> Vec<Declaration> {
     let mut named = Vec::new();
     for &file in Program::get(db).files(db).iter().filter(|&&file| !queries::is_outlined(db, file)) {
         let attachments = queries::file_attachments(db, file);
@@ -505,10 +607,129 @@ pub(super) fn shape_constants(db: Db<'_>, shape: Declaration) -> Vec<(Declaratio
         .collect()
 }
 
-/// An operator's name without its outer parentheses and spaces, `_[_]=_` of `(_[_] = _)`, so no spelling differs.
-pub(super) fn operator_name_key(written: &str) -> String {
+/// An operator's name without its outer parentheses and spaces, `_[_]=_` of `(_[_] = _)`, so no spelling differs. One
+/// space parts two words, `raise _ by _`.
+pub(crate) fn operator_name_key(written: &str) -> String {
+    let mut key = String::new();
+    let mut follows_word = false;
+    for part in operator_parts(written) {
+        let is_word = !is_symbol(part);
+        if follows_word && is_word {
+            key.push(' ');
+        }
+        key.push_str(part);
+        follows_word = is_word;
+    }
+    key
+}
+
+/// Whether an operator's name joins its parts with words alone, as `(raise _ by _)` does.
+fn is_worded(parts: &[&str]) -> bool {
+    parts.len() > 1 && parts.contains(&"_") && !parts.iter().any(|&part| is_symbol(part))
+}
+
+fn is_symbol(part: &str) -> bool {
+    !part.starts_with(|first: char| first.is_alphanumeric() || first == '_')
+}
+
+/// The words, symbols and `_`s of an operator's name between its parentheses.
+fn operator_parts(written: &str) -> Vec<&str> {
     let inner = written.trim().strip_prefix('(').and_then(|rest| rest.strip_suffix(')')).unwrap_or(written);
-    inner.split_whitespace().collect()
+    let mut parts = Vec::new();
+    for spaced in inner.split_whitespace() {
+        let mut rest = spaced;
+        while !rest.is_empty() {
+            let of_symbol = is_symbol(rest);
+            let end = rest.char_indices().find(|&(index, _)| is_symbol(&rest[index..]) != of_symbol);
+            let (part, after) = rest.split_at(end.map_or(rest.len(), |(index, _)| index));
+            parts.push(part);
+            rest = after;
+        }
+    }
+    parts
+}
+
+/// What is wrong with the name of an operator over `operand_count` operands, R-192, `None` for a right one: a form of
+/// words that no use reaches, R-270, a name that the language keeps, or another count of operands than it marks.
+pub(super) fn operator_name_error(written: &str, operand_count: usize, span: Span) -> Option<Diagnostic> {
+    if let Some(error) = form_unreached(written, span) {
+        return Some(error);
+    }
+    let parts = operator_parts(written);
+    let is_infix_in = matches!(parts[..], ["_", "in", "_"]);
+    let is_kept_infix = matches!(parts[..], ["_", "is" | "and" | "or", "_"]);
+    if is_kept_infix || !is_infix_in && !is_name_declarable(&parts) {
+        let message = format!("no scope declares `{written}`, whose name the language keeps");
+        return Some(Diagnostic::error(Code::OperatorUnknown, message).with_primary(span, "the language's own"));
+    }
+    let marked_count = parts.iter().filter(|&&part| part == "_").count();
+    if marked_count == operand_count {
+        return None;
+    }
+    let message = format!("`{written}` marks {marked_count} operands and its function takes {operand_count}");
+    Some(Diagnostic::error(Code::ArgumentsInvalid, message).with_primary(span, "each `_` is one parameter"))
+}
+
+/// The error of a name of words that no use reaches, R-270, `None` for any other name.
+pub(crate) fn form_unreached(written: &str, span: Span) -> Option<Diagnostic> {
+    let parts = operator_parts(written);
+    let is_infix = matches!(parts[..], ["_", "in" | "is" | "and" | "or", "_"]);
+    let is_unreached = is_worded(&parts) && !is_infix && !is_form_reached(&parts);
+    is_unreached.then(|| form_unreached_error(written, &parts, span))
+}
+
+/// Whether a use reads as a form of words, R-270: it opens at its leading word and takes operands and words by turns, a
+/// reserved word only where one goes on with a form.
+fn is_form_reached(parts: &[&str]) -> bool {
+    parts.iter().enumerate().all(|(index, &part)| {
+        let is_operand_place = index % 2 == 1;
+        let goes_on = index == 0 || matches!(part, "in" | "else" | "with");
+        if is_operand_place { part == "_" } else { part != "_" && (goes_on || !is_keyword(part)) }
+    })
+}
+
+fn is_keyword(word: &str) -> bool {
+    TokenKind::keyword(word.as_bytes()).is_some()
+}
+
+/// `form_unreached`'s error, with the forms that work.
+fn form_unreached_error(written: &str, parts: &[&str], span: Span) -> Diagnostic {
+    let word = parts.iter().copied().find(|&part| part != "_" && !is_keyword(part)).unwrap_or("combine");
+    let operands_after = parts.iter().filter(|&&part| part == "_").count().saturating_sub(1);
+    let symbol_form = if operands_after == 0 { "(_!)" } else { "(_ <+> _)" };
+    let message =
+        format!("no use reaches `{written}`: a form opens at its leading word and takes operands and words by turns");
+    let worded_form = format!("({word} _{})", " to _".repeat(operands_after));
+    Diagnostic::error(Code::OperatorUnknown, message)
+        .with_primary(span, "no form of a use")
+        .with_help(format!("lead with the word, as `{worded_form}`, or name a symbol, as `{symbol_form}`"))
+}
+
+/// Whether a scope may declare an operator of the name, R-192: a form of words behind a word of its own, or one symbol
+/// before, behind or between its operands.
+fn is_name_declarable(parts: &[&str]) -> bool {
+    match *parts {
+        [word, ..] if is_worded(parts) => !is_keyword(word),
+        ["&" | "*", "_"] => false,
+        ["?", "_"] | ["_", "?"] => true,
+        [symbol] | [symbol, "_"] | ["_", symbol] | ["_", symbol, "_"] => is_symbol_declarable(symbol),
+        _ => false,
+    }
+}
+
+/// Whether a scope may declare an operator over a symbol, R-192: `std/core`'s, which any scope overloads, `..` and
+/// `..=`, or characters of its operators, never a symbol that the language keeps.
+fn is_symbol_declarable(symbol: &str) -> bool {
+    const CHARACTERS: &str = "+-*/%<>=!&^|~:";
+    match symbol {
+        ".." | "..=" => true,
+        "=" | ":=" | "->" | "//" | "|>" | ":" => false,
+        // A `$` stands inside a symbol, never at its ends.
+        _ => {
+            let inner = symbol.trim_matches('$').len() == symbol.len();
+            is_symbol(symbol) && inner && symbol.chars().all(|part| part == '$' || CHARACTERS.contains(part))
+        }
+    }
 }
 
 /// `file_attachments`' body.

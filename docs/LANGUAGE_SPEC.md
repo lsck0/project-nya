@@ -2575,8 +2575,9 @@ let query := sql"select t.id, g.name from todos t left join tags g on g.todo_id 
       untyped float operand is exact: `const X := 7 / 2;` is `3`, `-7 / 2` is `-3` and `7 / 2.0` is `3.5`. An operator
       that does not fold, a library's `~=`, takes the one overload of its symbol that fits its untyped operands, so
       `0.1 + 0.2 ~= 0.3` is `f32` where only `f32` attaches `~=`. Calls and operators default alike: where several
-      candidates fit and only untyped arguments tell them apart, those take their defaults below once and the filter
-      runs again, R-282, so `math.sqrt(2.0)` over `f32` and `f64` overloads is the `f64` one. An untyped value takes the
+      candidates fit and only untyped arguments tell them apart, those take their defaults below once, over the whole
+      expression, and the filter runs again, R-282, so `math.sqrt(2.0)` over `f32` and `f64` overloads is the `f64` one.
+      A literal as a receiver has its default type, since its type finds the function, R-185. An untyped value takes the
       type its place expects, R-120, the other operand's type in an operator, R-192, or its parameter's in the one
       overload that fits, R-186. It takes a distinct type wherever it would take the base, in any module, R-033, R-044,
       so `Money(Euro).(250) * 2` is a `Money(Euro)`, and the distinct type's `requires` clause is checked on it while
@@ -3133,10 +3134,10 @@ let port := u16.parse(text)!;
       one is a compile error naming the place. One on `*mut T` takes `&mut` only where the receiver is a `mut` local or
       already a `*mut`, so writing stays visible where the value is declared, R-047. A type may not have a field and an
       attached function of the same name. An attached call that finds no attachment, `corner.origin()` on an associated
-      function or `rat.heal(5)` on a free one, is an error whose primary span is the member name after `.`, as an
-      unresolved name's is, R-140; one whose receiver cannot give the pointer its first parameter takes, a `*mut T` from
-      an immutable local, a call result or a place with no address, has its primary span on the receiver, the value the
-      error names, R-282.
+      function, which the error says is called through the type, or `rat.heal(5)` on a free one, is an error whose
+      primary span is the member name after `.`, as an unresolved name's is, R-140; one whose receiver cannot give the
+      pointer its first parameter takes, a `*mut T` from an immutable local, a call result or a place with no address,
+      has its primary span on the receiver, the value the error names, R-282.
 - [ ] **R-222** A `pub` attachment from the scope that declares a type goes wherever the type goes. A non-`pub` one is
       seen only where the declaring scope's non-`pub` names are, R-022, and makes the type meet a shape only there, for
       a clause that stands there and for a call or a type written there. One from any other scope, a foreign attachment,
@@ -3245,26 +3246,43 @@ const Entity.damage := fn(entity: *mut Entity, amount: u32) {
       parameter type once the earlier arguments bound it, so `port <|> Option.pure(80)` over a `?u32` builds a `?u32`,
       never a `?s32`. Widening never chooses between overloads: it joins an operator's two operand types only where each
       is one known type, into the one operand type the other widens to, R-031, R-192, and the candidate over the wider
-      type is the one that fits; an operand whose set holds several types fits only exactly, so `math.sqrt(2.0) * x`
-      with `x: f32` takes the `f32` overload of `sqrt`. With nothing expected, mixed widths take the wider operand type.
-      The expected type does not reach through an operator to widen its operands: `let t: u64 = a * b` over two `u32`
-      multiplies as `u32`, then the result widens to `u64`, and a program that wants the product in `u64` widens an
-      operand first, `let wide: u64 = a;`. The expected type comes only from the statement the expression stands in,
-      never from a later use, so no later statement types an earlier `let`. Ambiguity counts derivations, not
-      candidates: one candidate reached by two different choices below it is an error naming both, as two candidates
-      are, the error naming the candidates of every node where the derivations differ. A second tier, the conversions of
-      R-279, `widen` and a scope's own `@implicit` functions, is tried at a node only when no candidate fits that node
-      exactly, decided per node, never for the whole expression, so a conversion deep in one argument never changes the
-      choice at the root: `f(3)` over `f(?u32)` and `f(u64)` takes `u64`, while `f(3)` over `f(?u32)` alone takes `u32`
-      and wraps. Calls and operators default literals alike: where the top-down pass leaves several candidates and only
-      untyped arguments tell them apart, those arguments take their defaults of R-261 once and the filter runs again, so
-      `math.sqrt(2.0)` alone takes the `f64` overload. A reading and a writing overload that differ only in pointer
-      mutability, R-278, resolve to the reading one unless the place demands writing; a parameter both members of such a
-      pair fit is an error whose fix is a typed `let`, `let view: Slice(*u32) = values;`, or an explicit writing call,
-      and a `*$T` binds a `*mut U` only through `types.subtype`, R-120. Where the only fit needs a `*mut` the value
-      cannot give, the error names the value, "`values` must be `let mut`", never the candidates. Where both members of
-      a mutability pair fit, the error stands at the argument expression, which a typed `let` replaces; an ambiguous
-      derivation stands at the root call, each node where the choices diverge a secondary span.
+      type is the one that fits. Two scalar operands, each itself or read through its pointer, of two types of which
+      neither widens to the other never widen in the second tier either, so no operator over a third type takes them,
+      R-192, a shift's right operand excepted, R-116; an operator over exactly the two types fits before they join. Any
+      other operands widen there as arguments do: two `u8` over a free `(_ <+> _)` on two `u32` alone take it. An
+      untyped literal has no known type, so an operand beside one converts in the second tier as an argument does,
+      though a shift's left operand always keeps its type, R-116. An operand, a receiver or an argument whose set holds
+      several types fits only exactly, so `math.sqrt(2.0) * x` with `x: f32` takes the `f32` overload of `sqrt`. With
+      nothing expected, mixed widths take the wider operand type. The expected type does not reach through an operator
+      to widen its operands: `let t: u64 = a * b` over two `u32` multiplies as `u32`, then the result widens to `u64`,
+      and a program that wants the product in `u64` widens an operand first, `let wide: u64 = a;`. The expected type
+      comes only from the statement the expression stands in, never from a later use, so no later statement types an
+      earlier `let`. Ambiguity counts derivations, not candidates: one candidate reached by two different choices below
+      it is an error naming both, as two candidates are, the error naming the candidates of every node where the
+      derivations differ. A second tier, the conversions of R-279, `widen` and a scope's own `@implicit` functions, is
+      tried at a node only when no candidate fits that node exactly, decided per node, never for the whole expression,
+      so a conversion deep in one argument never changes the choice at the root: `f(3)` over `f(?u32)` and `f(u64)`
+      takes `u64`, while `f(3)` over `f(?u32)` alone takes `u32` and wraps. Calls and operators default literals alike:
+      where the top-down pass leaves several candidates and only untyped arguments tell them apart, those arguments take
+      their defaults of R-261 once and the filter runs again, so `math.sqrt(2.0)` alone takes the `f64` overload. Once
+      means once over the whole expression: an argument that is itself such a call or operator counts through its own
+      arguments, so `math.sqrt(2.0) + math.sqrt(3.0)` defaults both literals together. Where an argument of a known type
+      tells candidates apart anywhere among them, none defaults, and a defaulted literal then fits its default type
+      exactly or not at all. A reading and a writing overload that differ only in pointer mutability, R-278, resolve to
+      the reading one unless the place demands writing or the value is a `*mut` pointer, which the writing one alone
+      takes exactly, before any literal defaults; where both give one type no place can demand it, so it is the reading
+      one, and of more than two it is the one that reads wherever another writes. A parameter both members of such a
+      pair fit, an operator's or a receiver's included, is an error where their results differ, a `u32` parameter
+      reading through a `*u32` and a `*mut u32` alike, whose fix is a typed `let`, `let view: Slice(*u32) = values;`, or
+      an explicit writing call. Two methods of one name that differ in their receiver's pointer and whose results differ
+      in more than a pointer's mutability are no such pair, and the receiver's place picks, R-194, the writing one on a
+      `mut` place: so a `for` over a `mut` array takes the writing `walk`. A `*$T` binds a `*mut U` only through
+      `types.subtype`, R-120. Where the only fit needs a `*mut` the value cannot give, the error stands at the value and
+      names it, "`values` must be `let mut`", or says that its pointer only reads, never the candidates. Where both
+      members of a mutability pair fit, the error stands at the argument expression, which a typed `let` replaces; an
+      ambiguous derivation stands at the root call, each node where the choices diverge a secondary span. Every node
+      that no candidate fits though each of its arguments resolves is an error of its own, R-142, `(p * c) + (c * p)`
+      two, and a node over one of them says nothing more.
 - [ ] **R-313** A function literal without parameter types, R-219, and a name written as a value, `(_ < _)` or
       `spawn`, R-186, are postponed arguments: they take no part in choosing an overload. The other arguments and the
       expected type must first leave one candidate, or several whose parameter type at that position is the same
@@ -3387,19 +3405,22 @@ pub const (_ and _) := fn(left: b8, $right: meta.Code) -> meta.Code {
       operand, always, so a name reads as the expression it builds and parses without knowing the symbol: `(-_)` is
       prefix, `(_!)` postfix, `(_ in _)` tests membership, `(_[_])` indexes, `(_[_] = _)` writes, `(_ .. _)` builds a
       range and `(for _ in _ {_})` is `for` itself, R-275. A name may be composite and mixfix, with words, `{_}` block
-      operands and pattern operands, R-268, matched by R-270. `T.(x)` calls the operator `T.(_)`, R-044. Written alone
-      the name is that function as a value, `slice.sort_by(releases[..], (_ < _))`, and called by name it takes its
-      operands in order, `(_ + _)(a, b)`. Each operand of an operator use passes as a receiver does, R-185: to a `*T`
-      parameter as `&`, to a `*mut T` parameter as `&mut` only from a `mut` place, otherwise by value, so `value > best`
-      and `5 in span` need no `&`; a call's arguments never get an automatic `&`, `left.major.compare(&right.major)`.
-      The parameters follow operand order, never receiver first. By convention, unchecked, an operator attached to a
-      type takes that type as its first operand, `Price.(_ * _)` over `fn(price: Price, count: s64)`. One whose first
-      operand is another type is free, attached to no type, `const (_ * _) := fn(count: s64, price: Price) -> Price`,
-      and may be generic in that operand, `const (_ in _) := fn(value: $T, span: *Span(T)) -> b8` with
-      `requires T: Ordered`. Each requires what its test uses, so `std`'s `in` over a slice requires only `Equatable`. A
-      free operator, a template of R-268 from P1b among them, is seen like a foreign attachment, R-222, in its scope and
-      the scopes that import it directly, an import that counts as used, R-124; it serves calls and never makes a type
-      meet a shape. `(for _ in _ {_})` is not
+      operands and pattern operands, R-268, matched by R-270. A name of words opens at a leading word and takes operands
+      and words by turns, `(shout _)` or `(raise _ by _)`, as a form does, R-270. A name no use reaches is an error at
+      its declaration that names the forms that work: `(_ plus _)` has no leading word, and in `(plus _ _)` a second
+      operand follows the first, so a scope writes `(plus _ to _)` or names a symbol, `(_ <+> _)`; `(_ in _)` alone is a
+      word between its operands. `T.(x)` calls the operator `T.(_)`, R-044. Written alone the name is that function as a
+      value, `slice.sort_by(releases[..], (_ < _))`, and called by name it takes its operands in order, `(_ + _)(a, b)`.
+      Each operand of an operator use passes as a receiver does, R-185: to a `*T` parameter as `&`, to a `*mut T`
+      parameter as `&mut` only from a `mut` place, otherwise by value, so `value > best` and `5 in span` need no `&`; a
+      call's arguments never get an automatic `&`, `left.major.compare(&right.major)`. The parameters follow operand
+      order, never receiver first. By convention, unchecked, an operator attached to a type takes that type as its first
+      operand, `Price.(_ * _)` over `fn(price: Price, count: s64)`. One whose first operand is another type is free,
+      attached to no type, `const (_ * _) := fn(count: s64, price: Price) -> Price`, and may be generic in that operand,
+      `const (_ in _) := fn(value: $T, span: *Span(T)) -> b8` with `requires T: Ordered`. Each requires what its test
+      uses, so `std`'s `in` over a slice requires only `Equatable`. A free operator, a template of R-268 from P1b among
+      them, is seen like a foreign attachment, R-222, in its scope and the scopes that import it directly, an import
+      that counts as used, R-124; it serves calls and never makes a type meet a shape. `(for _ in _ {_})` is not
       `(_ in _)`: its first `_` is the loop's binding, a pattern operand. Operators overload like any function, R-186,
       and an untyped literal operand takes the type of its parameter in the one overload that fits, so `3 * price`
       resolves to `fn(count: s64, price: Price)`. `(_ != _)` is `Equatable`'s default from `(_ == _)`, and `(_ < _)`,
@@ -3419,14 +3440,18 @@ pub const (_ and _) := fn(left: b8, $right: meta.Code) -> meta.Code {
       decision a struct's equality needs, R-110. An operator use's candidates are the operators attached to its
       operands' types, every operand's and not only the first's, seen as R-222 says, and the free operators visible
       where it stands, an operand of type `*T` or `*mut T` bringing `T`'s attachments as a receiver does, R-185, R-283,
-      and R-186 picks the one that fits. So `count + 1` over a `u32` meets only `u32.(_ + _)`. Two operand types join, a
-      shift's excepted, R-116, into the one operand type the other widens to, R-031, `u8` to `u64` or `s16` to `s32`, an
-      error where neither widens to the other, and widening never chooses between overloads, R-282: so `small + wide`
-      over a `u8` and a `u16` is `u16.(_ + _)`, `total * 10 + digit` over a `u32` and a `u8` resolves, and `let t: u64 =
-      a * b` over two `u32` multiplies as `u32`, then widens; `u8 + s8` widens neither way and is an error, a converted
-      operand picking. A call by name stays exact, R-186. A distinct type inherits its base's attached operators, R-033,
-      never a free one over the base. A free operator over the same operand types as an attached one is legal; a use
-      that sees both cannot choose and is the error of R-186, naming both.
+      and R-186 picks the one that fits. An untyped literal brings the operators attached to the built-in types of its
+      class, which beside an operand of a known type fit exactly or not at all and are never named, so `1 * price` finds
+      a `u32.(_ * _)` over a `u32` and a `Price`, and `count + 1` over a `u32` meets only `u32.(_ + _)`. Two operand
+      types join, a shift's excepted, R-116, into the one operand type the other widens to, R-031, `u8` to `u64` or
+      `s16` to `s32`, an error where neither widens to the other, and widening never chooses between overloads, R-282:
+      so `small + wide` over a `u8` and a `u16` is `u16.(_ + _)`, `total * 10 + digit` over a `u32` and a `u8` resolves,
+      and `let t: u64 = a * b` over two `u32` multiplies as `u32`, then widens; `u8 + s8` widens neither way and is an
+      error, a converted operand picking: no operator over a third type, `(_ + _)` over two `s32`, takes them, only one
+      over exactly a `u8` and an `s8`, while two `u8`, or a `u8` and a `u16`, reach it through the second tier of R-282
+      where none closer takes them. A call by name stays exact, R-186. A distinct type inherits its base's attached
+      operators, R-033, never a free one over the base. A free operator over the same operand types as an attached one
+      is legal; a use that sees both cannot choose and is the error of R-186, naming both.
 - [ ] **R-193** `container[key]` returns what the `(_[_])` operator returns, `?V` for a map. `container[key] = value`
       calls the `(_[_] = _)` operator where the container's family declares it, and otherwise writes through the writing
       `(_[_])`, R-278; the assignment shape takes only the rightmost index, so its left side resolves on its own as a
@@ -3489,22 +3514,24 @@ let ready := (count > 0 and open) or forced;
       shift's right operand never joins its left, R-192: it is any unsigned integer, `std` attaching the shifts over a
       `$U` that requires `Unsigned`, and the result has the left operand's type, so `x << n` with `x: u32` and `n: u64`
       is a `u32`, and a shift by the bit width or more, `n >= 32` there, traps with kind `shift`. An untyped literal
-      right operand takes the left operand's type, so `x << 3` over a `u32` shifts by a `u32`; a negative literal there
-      is a compile error. An untyped literal left operand takes the type the expected type picks among the shifts,
-      R-282, so `let mask: u64 = 1 << n` shifts a `u64`; with nothing expected it is an error whose `certain` help
-      writes `u64.(1)`. `<<` discards the bits shifted out, as Zig's plain `<<` does, and `math.shl_exact` traps with
-      kind `overflow` when a set bit would leave. The compound assignments `+= -= *= /= %= &= |= ^= <<= >>=` are
-      statements: `a op= b` is `a = a op b` with `a` evaluated once, before `b`, R-326. The list is fixed, and any other
-      symbol ending in `=` is an ordinary operator, R-192. `std` attaches each operator to each scalar type it serves,
-      both operands of that type, `@intrinsic("u32.add") const u32.(_ + _): fn(left: u32, right: u32) -> u32;`, R-247,
-      R-256, so the shapes of R-223 see them. A vector with a scalar is the vector's attached `(_ * _)` and a free
-      `(_ * _)` over the scalar first, R-045: `f32x2.(_ * _)` over `(f32x2, f32)` and a free `(_ * _)` over
-      `(f32, f32x2)`, R-192. Prefix `-` is attached to signed integers, floats and their vectors only; on floats it is
-      `float_negate`, flipping the sign, so `-x` of `0.0` is `-0.0`; `-s32.minimum` traps with kind `overflow`. A signed
-      value's bits are reached through `math.bits(x)`, the unsigned of its width, and `math.shift_right_arithmetic(x:
-      $S, n: $U)` keeps the sign, `S` signed and `U` `Unsigned` as a shift's count is, its result of `x`'s type and a
-      count at or past the width trapping with kind `shift`, R-121, so `s32` at a count of 31 gives -1 for a negative
-      `x`.
+      right operand takes the left operand's type where that is an integer, so `x << 3` over a `u32` shifts by a `u32`
+      and `byte << 300` over a `u8` is an error at the literal; a negative literal there is a compile error. Beside any
+      other left operand, a struct whose scope attaches the shift, it takes its parameter's type, R-192. An untyped
+      literal left operand takes the type the expected type picks among the shifts, R-282, so `let mask: u64 = 1 << n`
+      shifts a `u64`; with nothing expected, where the shift is the whole expression and its statement states no type,
+      it is an error naming the shifts that fit, one or several, whose `certain` help writes `u64.(1)`. `<<` discards
+      the bits shifted out, as Zig's plain `<<` does, and `math.shl_exact` traps with kind `overflow` when a set bit
+      would leave. The compound assignments `+= -= *= /= %= &= |= ^= <<= >>=` are statements: `a op= b` is `a = a op b`
+      with `a` evaluated once, before `b`, R-326. The list is fixed, and any other symbol ending in `=` is an ordinary
+      operator, R-192. `std` attaches each operator to each scalar type it serves, both operands of that type,
+      `@intrinsic("u32.add") const u32.(_ + _): fn(left: u32, right: u32) -> u32;`, R-247, R-256, so the shapes of R-223
+      see them. A vector with a scalar is the vector's attached `(_ * _)` and a free `(_ * _)` over the scalar first,
+      R-045: `f32x2.(_ * _)` over `(f32x2, f32)` and a free `(_ * _)` over `(f32, f32x2)`, R-192. Prefix `-` is attached
+      to signed integers, floats and their vectors only; on floats it is `float_negate`, flipping the sign, so `-x` of
+      `0.0` is `-0.0`; `-s32.minimum` traps with kind `overflow`. A signed value's bits are reached through
+      `math.bits(x)`, the unsigned of its width, and `math.shift_right_arithmetic(x: $S, n: $U)` keeps the sign, `S`
+      signed and `U` `Unsigned` as a shift's count is, its result of `x`'s type and a count at or past the width
+      trapping with kind `shift`, R-121, so `s32` at a count of 31 gives -1 for a negative `x`.
 - [ ] **R-101** `and`, `or` and `not` are the boolean operators. They take `b8` only, and `and` and `or` short-circuit:
       they are `language/core` templates whose left operand is eager and right lazy, `$right: meta.Code`, R-268, R-275,
       and still never redefined, R-192. `and` and `or` sit in unrelated groups, so mixing them needs parentheses, R-269.

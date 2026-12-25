@@ -2,7 +2,7 @@
 
 use harness::sim::Seed;
 
-use super::super::check::{SOURCE_PATH, check_error_text, check_events, check_run, codes_and_lines, platform_with_std};
+use super::super::check::{SOURCE_PATH, check_events, check_run, codes_and_lines, platform_with_std};
 use super::places::structs_nested;
 
 const DECLARED: &str = "scope main;
@@ -264,7 +264,7 @@ fn types_nested_deep_convert_in_a_time_that_does_not_double_with_each_level() {
 }
 
 #[test]
-fn an_overload_that_takes_its_argument_by_a_wrap_waits_for_the_parameter_choice() {
+fn an_overload_takes_its_argument_by_a_wrap_where_none_fits_exactly() {
     for argument in ["s", "3"] {
         let source = format!(
             "scope main;\n\n\
@@ -272,8 +272,7 @@ fn an_overload_that_takes_its_argument_by_a_wrap_waits_for_the_parameter_choice(
              const f := fn(x: String) -> u8 {{ return 2; }};\n\
              const g := fn(s: u32) -> u8 {{ return f({argument}); }};\n"
         );
-        let (code, errors) = check_error_text(&platform_with_std(Seed(0)), source.as_bytes());
-        assert_eq!((code, errors.as_str()), (2, "nya check: not supported yet: P2\n"), "{argument}");
+        checks(&source["scope main;\n\n".len()..]);
     }
 }
 

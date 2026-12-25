@@ -13,6 +13,7 @@
 //! helpers the other parts share, `nya run`'s among them.
 
 mod allocations;
+mod attachments;
 mod c_interop;
 mod calls;
 mod captures;
@@ -49,6 +50,7 @@ mod tags;
 mod tuples;
 mod types;
 mod union_conversions;
+mod uses;
 mod values;
 mod vectors;
 

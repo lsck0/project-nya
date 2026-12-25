@@ -183,7 +183,9 @@ crates/
     check/names.rs          names in a body and in scopes, `let`
     check/places.rs         places, fields and pointers
     check/scopes.rs         imports, directories, names bound twice, cycles
-    check/calls.rs          calls and the choice of an overload
+    check/calls.rs          what a callee names, the call of one function, and whether a candidate takes its arguments
+    check/uses.rs           overloads chosen in two passes over an expression, its rows and its one error, R-282
+    check/operator_uses.rs  the operators whose choice their operands' types leave open, and forms of words, R-192
     check/function_values.rs  functions as values: from a name to its address, and calls through it, R-263
     check/control.rs        blocks, statements, labels, `loop` and what each gives its place
     check/dead_arms.rs      the arms of a `switch` over a constant that never run, cut from generated code, R-197
@@ -218,7 +220,6 @@ crates/
     check_ahead.rs          what a check reads, asked on all threads before one reads it in order, R-015
     check_lowered.rs        the functions of a checked program lowered on all threads, and the frames too large, R-330
     exact.rs                exact literal arithmetic: big integers, rationals, correctly rounded floats, R-262, R-310
-    resolve.rs              [P2] two-pass overload and return-type resolution, R-186, R-282
     laws.rs                 the frontend's live invariants: trees, tokens, nodes, names, types and diagnostics
     lang.rs                 language items: the `@lang` table, its checks and native implementations, R-401
     layout.rs               type layouts and niches, R-232, R-239, R-254
@@ -319,12 +320,13 @@ crates/
                             lowering bug, R-042, R-347, R-349
     src/oracle.rs           the oracle of tests/oracle/: each probe against its pinned C twin per seed, R-191; and the
                             brute-force oracles outside the checker: P6's exhaustiveness enumerator over generated
-                            switches, P2's overload resolver and its generated sets, by return type from P6, and
-                            P6's model of std's equal pairs
+                            switches and P6's model of std's equal pairs, beside P2's overload resolver
     src/fuzz.rs             in-tree mutator over examples/, lib/std/ and lib/language/
     src/kept.rs             the program a fuzz target keeps between inputs, and what fails only after others, R-081
     src/port.rs             the port probes' C twins, built from nyangine at their commit until P3's oracle, R-191
     src/reduce.rs           shrinks a failing case into tests/regressions/
+    src/overloads.rs        P2's brute-force overload resolver and its generated sets, by return type from P6, an
+                            oracle written from the requirements alone
     src/grammar.rs          behind `tree_sitter`, the grammar's tree as a flat summary and its comparison with the hand
                             parser's, R-007
     src/session.rs          the scripted language server client the fuzz target, the tests and the bench share, R-005
@@ -1636,8 +1638,7 @@ cpu_hours = 2
 tests = { "tests/diagnostics.rs::r145_runner_reads_every_golden" = "xxh3-128 hex of the test's tokens" }
 [mutants.frontend]
 survivors = 0.0                 # the surviving share, from P2
-files = ["crates/frontend/src/check.rs", "crates/frontend/src/check/*.rs",
-         "crates/frontend/src/resolve.rs"]              # the sources cargo-mutants mutates
+files = ["crates/frontend/src/check.rs", "crates/frontend/src/check/*.rs"] # the sources cargo-mutants mutates
 [diagnostics]                   # R-309's one-mutation suite, from P2
 one_mutation_pass_rate = 0.9    # the pass rate's budget, raised by dated decisions
 rename_candidate_rate = 0.0     # per rename, the share whose candidates hold the original name, tracked
@@ -5910,10 +5911,10 @@ Requirement ids point to where the rule lives now.
   as a type parameter's value is, `.text(_)`, R-046; an ambiguity of derivations names the candidates of every node
   where the derivations differ, R-282; an overload candidate is listed as `<scope path>.<name>: fn(<parameter>:
   <type>, ...) -> <result>`, a core scalar bare, in the message, a note or a label, never only in a span's covered
-  text, R-140; the brute-force resolver of P2 is `overload_resolve` in `crates/fuzz/src/oracle.rs`, its sets drawn by
+  text, R-140; the brute-force resolver of P2 is `overload_resolve` in `crates/fuzz/src/overloads.rs`, its sets drawn by
   `overload_generate`, which P6 extends to return types, and the one exhaustiveness enumerator is `switch_enumerate`
-  beside it, every target and test taking its brute-force answer from these, R-346. The gate's programs that must run
-  go through `$NYA_BIN run` on the real platform, since `nya run` executes out of process and the simulated platform
+  in `oracle.rs`, every target and test taking its brute-force answer from these, R-346. The gate's programs that must
+  run go through `$NYA_BIN run` on the real platform, since `nya run` executes out of process and the simulated platform
   spawns none; `nya check` stays on the simulated one. Rejected: a second resolver for return types or a second
   enumerator (two oracles for one rule, against R-346), the candidate as its stable symbol of R-025 (not source
   syntax, so not ready to paste), the unreachable arm's error at the `switch` (it hides which arm), and an unnamed
@@ -9852,6 +9853,51 @@ Requirement ids point to where the rule lives now.
   is a second name of the value and an error in a `case` in both spellings, `.UP` and `Direction.UP`, whose edit writes
   the value's own name; a free constant, which says what the program means by the value, is not. Rejected: waiting with
   every constant until the body runs, where coverage could no longer count it.
+- 2026-12-24, overloads and operators chosen in two passes, decided by the agent under the principles of R-186 (no
+  candidate wins by fitting more closely), R-192, R-282 (never backtracks) and R-309:
+  - A use's candidates are tried exactly, then with an operator's operands joined, R-031, then through the conversions,
+    since R-192 joins operands and R-282 leaves every other widening to its second tier. Two scalar operands of types
+    that widen neither way are refused whatever is declared, so `u8 + s8` is an error beside an `(_ + _)` over two
+    `s32`, while two `u8` reach a free operator over `u32` as any argument does. An operator that only an integer
+    literal's class brings beside an operand of a known type serves an exact fit alone and is never named, which holds
+    R-192's "`count + 1` over a `u32` meets only `u32.(_ + _)`" together with COMPILER_SPEC's class contributing its
+    scalars' attachments.
+  - A shift's left operand keeps its type, and an untyped count takes it where it is an integer, R-116, so `byte << 300`
+    over a `u8` is the error at the literal whatever count the operator takes; beside a struct the count takes its
+    parameter's. A shift of an untyped literal that is a whole untyped statement is an error with the certain edit
+    `u64.(1)`, one candidate or several, and never the literal's default.
+  - "Only untyped arguments tell them apart" is read position by position: where the remaining candidates' parameters
+    differ at an argument of one known type nothing defaults; else each literal where they differ takes its default. The
+    defaults are taken once, together, over the whole expression, a use counting through its own arguments, so `g(2) +
+    g(3)` over `s32` and `s64` resolves. A literal as a receiver has its default before its functions are found, since
+    its type finds them.
+  - Every use that nothing fits though its arguments resolve is an error of its own, R-142, and a use over one says
+    nothing. Several derivations are one error at the root call, each use where they differ a secondary span and its
+    candidates named. Where a fit needs only a `*mut`, the error stands at the value and names no candidate, a `*T` that
+    only reads included.
+  - A function attached to a type is a method only when its first parameter is the type or a pointer to it, R-185; any
+    other is no candidate of `value.name()`, whose error says to call it through the type. An attached function of a
+    field's name is `N0030` at the attachment, as is one of a name the type's own scope attaches, R-222, and a use that
+    nothing else fits is then silent, so one mistake is one diagnostic.
+  - A reading and writing pair are two functions of one owner whose parameters and results differ only in pointers that
+    one reads and the other writes: the reading one is taken before any default, and a parameter that takes both of two
+    different results is the error at the argument, with the typed `let`. Two methods whose results differ otherwise, as
+    those of `walk` do, are no pair, and the receiver's place picks, R-194.
+  - The choice is no query and no stage of its own: `check/uses.rs` and `check/operator_uses.rs` keep a body's waiting
+    uses in flat lists beside its rows, and the `check` stage's row, bench and dump hold them. The operators of
+    `std/core` over one scalar type take the short way of before, which asks one table. An operator of the program's own
+    is found through the same tables, so a program that declares none pays one lookup per symbol and body.
+    COMPILER_SPEC's cache per body comes with P5, whose instances resolve the same uses again.
+  - The oracle, `crates/fuzz/src/overloads.rs`, was written by an agent that read only R-031, R-116, R-185, R-186,
+    R-192, R-261, R-282 and R-283, and `tests/fuzz/overloads.rs` holds its cases worked out by hand, which both
+    resolvers answer. The target checks each case's program over a prelude without the scalars' own operators, so that a
+    case's candidates are all there are, and compares the candidates that an error names as well as the choice.
+  - A name of words that no use reaches is `N0015` at its declaration and names the forms that work, since the designer
+    keeps R-270's rule that a form opens at its leading word alone, 2026-12-23.
+  - The resolver's two files keep the line budget of their own component inside `check/`, so `cargo xtask lines` counts
+    a file that one row names whole in that row, and not in one whose glob holds it too.
+  - Rejected: trying conversions beside exact fits (R-282), naming all ten integer scalars' operators for `count + 300`,
+    a query per expression, and a tree of the expression built before its rows (the checker's operands already are one).
 - 2026-12-24, a build generates only the functions the program reaches, decided by the designer, asked in chat, "Only
   reachable ones", and again by voice: building always checks every function and everything declared, and what is not
   needed is neither generated nor linked, so that nobody finds out only on first use that code does not compile. R-197

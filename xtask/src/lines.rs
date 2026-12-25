@@ -209,9 +209,14 @@ fn glob_is_counted(glob: &str) -> bool {
     COUNTED_ROOTS.iter().any(|root| path_is_under(glob, root.path)) && !path_is_excluded(glob)
 }
 
-/// The component holding `path`: the one row whose globs match it, or, for a crate's `build.rs` or crate root
-/// `src/lib.rs` that no row names, the first row naming a path of its crate.
+/// The component holding `path`: the one row that names it whole, else the one whose globs match it, or, for a crate's
+/// `build.rs` or crate root `src/lib.rs` that no row names, the first row naming a path of its crate.
 fn component_holding_path(components: &[Component], path: &str) -> Result<usize, String> {
+    let names_path = |component: &Component| component.paths.iter().any(|named| named == path);
+    let mut naming = (0..components.len()).filter(|index| names_path(&components[*index]));
+    if let (Some(index), None) = (naming.next(), naming.next()) {
+        return Ok(index);
+    }
     let holds_path = |component: &Component| component.paths.iter().any(|glob| glob_matches(glob, path));
     let matching: Vec<usize> = (0..components.len()).filter(|index| holds_path(&components[*index])).collect();
     match matching.as_slice() {
@@ -1305,12 +1310,22 @@ mod tests {
     fn a_file_in_two_components_fails() {
         let rows = components(
             "[component.a]\nlines = 9\npaths = [\"crates/a/src/**\"]\n\
-             [component.b]\nlines = 9\npaths = [\"crates/a/src/x.rs\"]\n",
+             [component.b]\nlines = 9\npaths = [\"crates/a/src/*.rs\"]\n",
         );
         let sources = [Source { path: "crates/a/src/x.rs".to_owned(), text: "fn x() {}\n".to_owned() }];
         let mut failures = Failures::default();
         lines_report(&rows, &sources, None, &mut failures);
         assert_eq!(failures.lines, ["ci: FAIL lines crates/a/src/x.rs is in components a and b"]);
+    }
+
+    #[test]
+    fn a_file_named_whole_is_in_that_row_and_not_in_a_globs() {
+        let rows = components(
+            "[component.a]\nlines = 9\npaths = [\"crates/a/src/**\"]\n\
+             [component.b]\nlines = 9\npaths = [\"crates/a/src/x.rs\"]\n",
+        );
+        assert_eq!(component_holding_path(&rows, "crates/a/src/x.rs"), Ok(1));
+        assert_eq!(component_holding_path(&rows, "crates/a/src/y.rs"), Ok(0));
     }
 
     #[test]

@@ -964,8 +964,8 @@ fn whole_files_check(platform: &Platform, files: &[(&str, &str, &str)]) -> Resul
 }
 
 /// Hello and a program of every form week 4 checks, beside the checkout's `std/`, under one seed's schedule: per
-/// file, its path, its diagnostics' codes with every label's file and bytes, and each function's lowering input, or
-/// the crash.
+/// file, its path, its diagnostics' codes with every label's file and bytes, and each function's statements and the
+/// functions it calls, or the crash.
 fn check_outcome(platform: &Platform, schedule: Seed) -> Result<Vec<String>, String> {
     let layout =
         Layout { library: Library::of_scopes(LIBRARY_PATH, &["engine", "std"]), project: PathBuf::from("/project") };
@@ -988,7 +988,9 @@ fn check_outcome(platform: &Platform, schedule: Seed) -> Result<Vec<String>, Str
             }
             for &declaration in &database.file_summary(file).declarations {
                 if let Some(input) = database.function_input(declaration) {
-                    line.push_str(&format!(" | {} {:?}", input.symbol, input.body.statements));
+                    let callees = input.body.callees.iter().map(|&callee| database.instance_symbol(callee));
+                    let callees: Vec<String> = callees.collect();
+                    line.push_str(&format!(" | {} {:?} {callees:?}", input.symbol, input.body.statements));
                 }
             }
             lines.push(line);
@@ -1114,6 +1116,65 @@ fn check_schedules() {
                 return Err(format!("a failed read gives more than its one diagnostic under {seed:?}: {line}"));
             }
         }
+        Ok(())
+    });
+    failed_reads_assert(&test, failed);
+}
+
+const USES_PATHS: [&str; 2] = [ROOT_PATH, "/project/money.nl"];
+const USES_SOURCES: [&str; 2] = [
+    "scope main;\n\nconst money := scope \"money\";\n\n\
+    const (_ * _) := fn(count: u32, price: money.Price) -> money.Price {\n    return price * count;\n};\n\n\
+    const money.Price.half := fn(price: money.Price) -> u8 {\n    return 1;\n};\n\n\
+    const pick := fn(value: u16) -> u8 {\n    return 1;\n};\n\n\
+    const pick := fn(value: b8) -> u64 {\n    return 2;\n};\n\n\
+    const f := fn(price: money.Price, small: u8, wide: u32) -> u64 {\n    \
+    let total := (3 * price) + (price * (wide + small));\n    return pick(total == price) + pick(small);\n};\n\n\
+    const wrong := fn(price: money.Price) -> u8 {\n    return pick(price);\n};\n",
+    "scope money;\n\npub const Price := struct {\n    cents: u32;\n};\n\n\
+    pub const Price.half := fn(price: Price) -> Price {\n    return price;\n};\n\n\
+    pub const Price.(_ + _) := fn(left: Price, right: Price) -> Price {\n    return left;\n};\n\n\
+    pub const Price.(_ * _) := fn(price: Price, count: u32) -> Price {\n    return price;\n};\n\n\
+    pub const Price.(_ == _) := fn(left: Price, right: Price) -> b8 {\n    return left.cents == right.cents;\n};\n",
+];
+
+/// Bodies of overloaded calls and operators over two files, one attaching a name the other's scope already attaches,
+/// give one outcome under every seeded schedule: the choice at each use, one error at the use nothing fits and one at
+/// the attachment no use reaches. Under the standard faults the check never crashes.
+#[test]
+fn uses_schedules() {
+    let written = |platform| {
+        let platform = std_write(platform);
+        for (path, source) in USES_PATHS.iter().zip(USES_SOURCES) {
+            platform.files.write(Path::new(path), source.as_bytes()).expect("the file system writes");
+        }
+        platform
+    };
+    let reference_platform = written(Platform::simulated(Seed(0), Faults::NONE));
+    let reference = check_outcome(&reference_platform, Seed(0)).expect("the fault-free check runs");
+    assert_eq!(reference[0].matches(" | N").count(), 2, "one use and one attachment are errors: {reference:?}");
+    for code in [Code::NameTaken, Code::ArgumentsInvalid] {
+        assert!(reference[0].contains(&format!("{code} ")), "{code}: {reference:?}");
+    }
+    let chosen = [
+        "main.(_ * _)(u32, money.Price) -> money.Price",
+        "money.Price.(_ * _)(money.Price, u32) -> money.Price",
+        "money.Price.(_ + _)(money.Price, money.Price) -> money.Price",
+        "money.Price.(_ == _)(money.Price, money.Price) -> b8",
+        "main.pick(b8) -> u64",
+        "main.pick(u16) -> u8",
+    ];
+    for symbol in chosen {
+        assert!(reference[0].contains(symbol), "`f` calls {symbol}: {reference:?}");
+    }
+    let test = SeededTest::new("simulation", "uses_schedules", 100);
+    let mut failed = 0;
+    seeded_run(&test, |seed| {
+        if check_outcome(&reference_platform, seed)? != reference {
+            return Err(format!("the resolution differs under schedule {seed:?}"));
+        }
+        let faulted = check_outcome(&written(Platform::simulated(seed, Faults::STANDARD)), seed)?;
+        failed += faulted.iter().filter(|line| line.contains(&Code::ReadFailed.to_string())).count();
         Ok(())
     });
     failed_reads_assert(&test, failed);

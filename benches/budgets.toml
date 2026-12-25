@@ -312,7 +312,7 @@ paths = ["crates/frontend/src/check.rs", "crates/frontend/src/check_ahead.rs", "
          "crates/frontend/src/check/**"]
 [component.overload_resolution] # Line budgets: overload resolution
 lines = 3500
-paths = ["crates/frontend/src/resolve.rs"]
+paths = ["crates/frontend/src/check/uses.rs", "crates/frontend/src/check/operator_uses.rs"]
 [component.expansion]           # Line budgets: expansion
 lines = 5000
 paths = ["crates/frontend/src/expand.rs"]
@@ -893,7 +893,7 @@ cpu_hours = 2
 "tests/backend/c_import.rs::r057_c_import_symbol_names_another_and_scalar_calls_match_c" = "07a6569f1fa07ca9001cb38ced5ba5d1"
 [mutants.frontend]
 survivors = 0.0
-files = ["crates/frontend/src/check.rs", "crates/frontend/src/check/*.rs", "crates/frontend/src/resolve.rs"]
+files = ["crates/frontend/src/check.rs", "crates/frontend/src/check/*.rs"]
 [diagnostics]
 one_mutation_pass_rate = 0.9
 rename_candidate_rate = 0.0

@@ -210,7 +210,7 @@ impl BodyChecker<'_> {
 
     /// Whether a literal of a slice type lists elements, R-280, and gives no fields: `.{ first, second }` does unless
     /// both are names of fields, as in `.{ start, count }`.
-    fn is_slice_list(&self, written: Type, fields: &[FieldSignature], items: &[Item]) -> bool {
+    pub(super) fn is_slice_list(&self, written: Type, fields: &[FieldSignature], items: &[Item]) -> bool {
         let Some((declaration, _)) = written.as_declared(self.db) else { return false };
         if queries::language_item(self.db, "slice") != Some(declaration) || items.iter().any(|item| item.name.is_some())
         {

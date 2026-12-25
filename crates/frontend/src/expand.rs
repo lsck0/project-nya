@@ -195,8 +195,10 @@ pub struct Splice {
 /// A macro that is no template of this phase, or a template that is wrong.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Fault {
-    /// The phase that brings what the operator is: a macro that runs code, a plain function.
+    /// The phase that brings what the operator is: a macro that runs code.
     Later(&'static str),
+    /// It is no template but a plain function, R-192, whose uses stay as written for the checker.
+    Function,
     /// Positioned in the declaration's copy: its one report, so its uses stay as written without another.
     Broken(Vec<Diagnostic>),
 }
@@ -289,7 +291,7 @@ impl TemplateTable {
 
     /// The template whose skeleton fits the use, taking the most of its blocks as `{_}`; a form is matched whole, so
     /// the longest skeleton that fits, R-270, is the one of the form's own length.
-    fn template_fitting(&self, used: &Skeleton) -> Option<Declaration> {
+    fn template_fitting(&self, db: Db<'_>, around: SourceFile, used: &Skeleton) -> Option<Declaration> {
         let mut fitting: Option<Declaration> = None;
         let mut most_blocks = 0;
         for table in self.tables() {
@@ -304,8 +306,16 @@ impl TemplateTable {
                 if fitting.is_some() && blocks < most_blocks {
                     continue;
                 }
-                if fitting.is_some() && blocks == most_blocks {
-                    // Two declarations of one shape are overloads or the conflict of two imports, R-270, R-186.
+                if let Some(earlier) = fitting
+                    && blocks == most_blocks
+                {
+                    // Functions of one shape are overloads, among which the checker chooses, R-186, but those of two
+                    // imports are the conflict that two templates are, R-270.
+                    let [first, second] = [earlier, known.declaration].map(|declared| declared.file(db));
+                    let are_imported = first != second && first != around && second != around;
+                    if !are_imported && is_function(db, earlier) && is_function(db, known.declaration) {
+                        continue;
+                    }
                     harness::not_supported("P2");
                 }
                 fitting = Some(known.declaration);
@@ -340,6 +350,13 @@ fn node_text(syntax: &DeclarationSyntax, node: NodeIndex) -> &[u8] {
     syntax.source.get(range.start as usize..range.end as usize).unwrap_or_default()
 }
 
+/// The error of a template's name of words that no use reaches, R-270.
+fn form_unreached(syntax: &DeclarationSyntax, name: NodeIndex) -> Option<Diagnostic> {
+    let range = syntax.tree.byte_range(name);
+    let written = std::str::from_utf8(node_text(syntax, name)).ok()?;
+    check::form_unreached(written, Span::new(FileId(0), range.start, range.end))
+}
+
 fn token_text(syntax: &DeclarationSyntax, token: TokenIndex) -> &[u8] {
     syntax.tree.tokens.text(token, &syntax.source)
 }
@@ -366,6 +383,11 @@ fn skeleton_read(tokens: &Tokens, source: &[u8], inside: Range<u32>) -> Skeleton
 fn skeleton_in_block(tokens: &Tokens, hole: TokenIndex) -> bool {
     let before = (0..hole.0).rev().map(|token| tokens.kind(TokenIndex(token))).find(|kind| !kind.is_trivia());
     before == Some(TokenKind::BraceOpen)
+}
+
+/// Whether a free operator is a plain function, R-192, and no template.
+fn is_function(db: Db<'_>, declaration: Declaration) -> bool {
+    queries::template(db, declaration).is_some_and(|template| template.fault == Some(Fault::Function))
 }
 
 /// The declaration as a template, `None` for any but a free operator's function and one whose result is `meta.Code`.
@@ -472,10 +494,16 @@ impl Template {
         let is_code = |declared: Option<NodeIndex>| {
             declared.and_then(|declared| meta_type(db, file, &syntax, declared)) == Some(b"Code")
         };
-        // A prelude form is redefined only under `@override_syntax`, R-270, which comes with user operators.
+        if !self.skeleton.is_empty() && !is_code(tree.slot(function, 2)) {
+            return Err(Fault::Function);
+        }
+        if let Some(error) = form_unreached(&syntax, name) {
+            return Err(Fault::Broken(vec![error]));
+        }
+        // A prelude form is redefined only under `@override_syntax`, R-270.
         let is_reserved = std::str::from_utf8(self.skeleton.leading())
             .is_ok_and(|word| TokenKind::keyword(word.as_bytes()).is_some() && queries::prelude(db) != Some(file));
-        if !is_code(tree.slot(function, 2)) || is_reserved {
+        if is_reserved {
             return Err(Fault::Later("P2"));
         }
         let is_called = self.skeleton.is_empty();
@@ -1058,7 +1086,7 @@ pub(crate) fn template_diagnostics(db: Db<'_>, declaration: Declaration) -> Vec<
     match queries::template(db, declaration) {
         Some(template) => match &template.fault {
             Some(Fault::Broken(diagnostics)) => diagnostics.clone(),
-            Some(Fault::Later(_)) => Vec::new(),
+            Some(Fault::Later(_) | Fault::Function) => Vec::new(),
             None if template.holds_uses => {
                 let needs = queries::template_needs(db, declaration);
                 if let Some(phase) = needs.awaits {
@@ -1842,7 +1870,7 @@ impl<'syntax, 'db> UseFinder<'syntax, 'db> {
 
     /// The template the use read last is of, by the table of the scope that wrote its word.
     fn template_of_use(&self, table: &TemplateTable) -> Option<TemplateEntry> {
-        let declaration = table.template_fitting(&self.scratch.used)?;
+        let declaration = table.template_fitting(self.db, self.file, &self.scratch.used)?;
         let template = queries::template(self.db, declaration)?;
         Some(TemplateEntry { declaration, template })
     }
@@ -1852,7 +1880,12 @@ impl<'syntax, 'db> UseFinder<'syntax, 'db> {
         let tree = &self.syntax.tree;
         for operator in tree.children(chain).filter(|&node| tree.kind(node) == NodeKind::Operator) {
             let token = tree.main_token(operator);
-            if self.table_at(token).declares_symbol(token_text(self.syntax, token)) {
+            let table = self.table_at(token);
+            let symbol = token_text(self.syntax, token);
+            // A plain function's symbol folds by its group and is the checker's.
+            if table.declares_symbol(symbol)
+                && table.known_by(symbol).any(|known| !is_function(self.db, known.declaration))
+            {
                 self.waits("P1b");
             }
         }
@@ -2052,7 +2085,19 @@ impl<'syntax, 'db> UseFinder<'syntax, 'db> {
             // But a `let` it was handed makes the form another.
             let is_written = !matches!(self.reading, Reading::Again(..));
             let is_missed = is_written || self.lets_handed(piece.node, word);
-            if is_missed && !table.is_unparsed(self.db, used.first_word()) && !form_lost(self.db, self.scope_of(word)) {
+            // A function that some type has attached, R-192, the checker finds by the types of the operands.
+            let written = check::operator_name_key(&used.written());
+            if is_missed && !check::attached_named(self.db, &written).is_empty() {
+                return;
+            }
+            // A form that no use reaches has its error where it is declared.
+            let is_unreached = |known: &DeclaredTemplate| {
+                check::form_unreached(&known.skeleton.written(), Span::new(FileId(0), 0, 0)).is_some()
+            };
+            let is_reported = table.is_unparsed(self.db, used.first_word())
+                || table.known_by(used.first_word()).any(is_unreached)
+                || form_lost(self.db, self.scope_of(word));
+            if is_missed && !is_reported {
                 match self.undeclared(&table, word) {
                     Ok(diagnostic) => self.expansion.diagnostics.push(diagnostic),
                     Err(phase) => self.waits(phase),
@@ -2073,6 +2118,7 @@ impl<'syntax, 'db> UseFinder<'syntax, 'db> {
                 self.waits(phase);
                 return false;
             }
+            Some(Fault::Function) => return false,
             _ if matches!(self.reading, Reading::Quote(_)) => {
                 let range = self.syntax.tree.tokens.range(word);
                 self.needs.push(Need { template: declaration, word: [range.start, range.end] });

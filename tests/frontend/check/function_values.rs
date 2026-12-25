@@ -116,15 +116,19 @@ const f := fn(n: u8, text: String) {
 };
 ";
 
-/// A function's name is blamed only where it alone leaves a call undecided; what else decides is P2's choice.
+/// A function's name is blamed only where it alone leaves a call undecided.
 #[test]
 fn an_overload_choice_blames_a_functions_name_only_where_the_name_is_the_cause() {
     let platform = platform_with_std(Seed(0));
-    for statement in ["let y := converting(one, n);", "let y := literal(one, 5);", "let y: u8 = result(one);"] {
+    for statement in ["let y := converting(one, n);", "let y: u8 = result(one);"] {
         let source = OVERLOADS_WITH_FUNCTIONS.replace("STATEMENT", statement);
-        let (code, errors) = check_error_text(&platform, source.as_bytes());
-        assert_eq!((code, errors.as_str()), (2, "nya check: not supported yet: P2\n"), "{statement}");
+        assert_eq!(checked(&source), [], "{statement}");
     }
+    // Neither overload takes the literal's default, R-261.
+    let literal = OVERLOADS_WITH_FUNCTIONS.replace("STATEMENT", "let y := literal(one, 5);");
+    let (_, _, diagnostics) = check_run(&platform, literal.as_bytes());
+    assert_eq!(codes_and_lines(&diagnostics), [(Code::OverloadAmbiguous.to_string(), 20)]);
+    assert!(!diagnostics[0]["message"].to_string().contains("the function `one`"), "{diagnostics:?}");
     let undecided = OVERLOADS_WITH_FUNCTIONS.replace("STATEMENT", "let y := named(one, n);");
     assert_eq!(checked(&undecided), [(Code::OverloadAmbiguous.to_string(), 20)]);
     let refused = OVERLOADS_WITH_FUNCTIONS.replace("STATEMENT", "let y := converting(one, text);");

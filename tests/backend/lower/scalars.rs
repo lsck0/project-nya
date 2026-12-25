@@ -463,3 +463,24 @@ fn a_chain_ends_at_the_operand_that_does_not_return() {
     let run = source_run("lower_chain_ends", source.as_bytes());
     assert_eq!((run.code, run.stdout.as_str(), run.stderr.as_str()), (0, "ok\n", ""));
 }
+
+const WIDENED: &str = r#"scope main;
+
+const io := scope "std/io";
+
+const sum := fn(narrow: s8, wide: s32) -> s32 {
+    return wide + narrow;
+};
+
+const main := fn() {
+    if sum(-58, 100) == 42 {
+        io.println("the sign extends");
+    }
+};
+"#;
+
+#[test]
+fn a_widened_operand_keeps_its_value() {
+    let run = source_run("widened_operand", WIDENED.as_bytes());
+    assert_eq!((run.code, run.stdout.as_str()), (0, "the sign extends\n"), "R-031: {}", run.stderr);
+}

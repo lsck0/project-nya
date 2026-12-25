@@ -1212,7 +1212,7 @@ pub(crate) fn declaration_signature_build(db: &dyn salsa::Database, declaration:
     let template = template(db, declaration);
     code_macro_refuse(template.as_deref());
     match template.as_deref() {
-        None | Some(Template { fault: Some(Fault::Later(_)), .. }) => {}
+        None | Some(Template { fault: Some(Fault::Later(_) | Fault::Function), .. }) => {}
         // A template has no code of its own: a use's copy is what the checker types, R-268.
         Some(_) => {
             let diagnostics = expand::template_diagnostics(db, declaration);
@@ -1352,7 +1352,7 @@ pub(crate) fn code_macro_refuse(template: Option<&Template>) {
 
 /// Whether the declaration is a template, or was to be one.
 pub(crate) fn is_template(db: &dyn salsa::Database, declaration: Declaration) -> bool {
-    template(db, declaration).is_some_and(|template| !matches!(template.fault, Some(Fault::Later(_))))
+    template(db, declaration).is_some_and(|template| !matches!(template.fault, Some(Fault::Later(_) | Fault::Function)))
 }
 
 /// The templates a template's own quote expands through and what is wrong with its forms.
@@ -3283,9 +3283,13 @@ impl Database {
     }
 
     /// The error of a declaration that duplicates one above it, R-186, at the later name and naming the earlier. It is
-    /// the file's, not the declaration's, whose own result says nothing of its neighbours.
+    /// the file's, not the declaration's, whose own result says nothing of its neighbours. So is that of an attached
+    /// function which a field or its type's own scope hides, R-185, R-222.
     pub fn duplicate_diagnostic(&self, declaration: Declaration) -> Option<Diagnostic> {
-        let earlier = check::function_duplicated(self, declaration)?;
+        let Some(earlier) = check::function_duplicated(self, declaration) else {
+            let unreached = check::attachment_unreached(self, declaration)?;
+            return Some(self.diagnostic_moved(&unreached, self.declaration_start(declaration)?));
+        };
         let own = check::declaration_name_span(self, declaration)?;
         let own = Span::new(FileId(0), own.start, own.end);
         let message = if is_macro(self, declaration) || is_macro(self, earlier) {

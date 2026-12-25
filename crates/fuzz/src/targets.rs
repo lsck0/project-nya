@@ -1,7 +1,8 @@
 //! Every fuzz target's body, one per row of COMPILER_SPEC, Fuzzing: a function over bytes that panics when its
 //! property breaks. `fuzz/fuzz_targets/<name>.rs` wraps the same function for `cargo fuzz`.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Once, OnceLock};
@@ -16,10 +17,13 @@ use backend::codegen_llvm::{
 use backend::codegen_spirv::{Form, shader_generate};
 #[cfg(feature = "backend")]
 use backend::ir::{Module, VerifyError};
-use frontend::check::{CheckedBody, FunctionInput, Implementation, InputMissing, SignatureKind};
+use frontend::check::{
+    CheckedBody, Expression, FunctionInput, Implementation, InputMissing, Place, SignatureKind, Statement,
+};
 use frontend::constant::{ConstantData, DataTarget, EMPTY_ADDRESS};
 use frontend::database::{
-    Database, Declaration, DeclarationEntry, DeclarationKind, DeclarationSyntax, Instance, SourceFile, SourceText,
+    Database, Declaration, DeclarationEntry, DeclarationKind, DeclarationSyntax, Instance, PlacedDeclaration,
+    SourceFile, SourceText,
 };
 use frontend::diagnostic::{
     Applicability, Code, Diagnostic, Edit, FileId, LineIndex, NoteKind, Severity, SourceView, Span, diagnostic_json,
@@ -51,6 +55,7 @@ use crate::generate_header::header_random;
 use crate::generate_ir::{module_halves, module_random, module_random_blocks};
 #[cfg(feature = "backend")]
 use crate::generate_shader::{DEPTH_MAX, naga_accepts, shader_random};
+use crate::overloads::{self, Candidate, OverloadCase, OverloadSet, overload_generate, overload_judge};
 use crate::session::{SESSION_LIBRARY_PATH, Script, document_place, edits_apply};
 
 /// The most functions one `codegen` input's module holds.
@@ -878,6 +883,11 @@ fn chains_fold(folded: &FoldedChains) -> bool {
     folded.chains.iter().chain(&folded.entries).all(|chain| chain.root.is_some())
 }
 
+/// The layout of a program whose toolchain stands at `CHECK_LIBRARY_PATH`.
+pub(crate) fn check_layout() -> Layout {
+    Layout { library: Library::of_scopes(CHECK_LIBRARY_PATH, &["engine", "std"]), project: PathBuf::from("/project") }
+}
+
 /// The input as `CHECK_PATH` beside the files of the checkout's `std/` it reaches, loaded.
 pub(crate) fn input_load(bytes: &[u8]) -> loader::Loaded {
     let platform = Platform::simulated(Seed(0), Faults::NONE);
@@ -889,11 +899,7 @@ pub(crate) fn input_load(bytes: &[u8]) -> loader::Loaded {
     }
     platform.files.write(Path::new(CHECK_PARTS.0), CHECK_PARTS.1.as_bytes()).expect("the simulated file system writes");
     platform.files.write(Path::new(CHECK_PATH), bytes).expect("the simulated file system writes");
-    let layout = Layout {
-        library: Library::of_scopes(CHECK_LIBRARY_PATH, &["engine", "std"]),
-        project: PathBuf::from("/project"),
-    };
-    loader::load(&platform, &SimulatedExecutor::new(Seed(0)), layout, Path::new(CHECK_PATH), SHADER_COMPILER)
+    loader::load(&platform, &SimulatedExecutor::new(Seed(0)), check_layout(), Path::new(CHECK_PATH), SHADER_COMPILER)
 }
 
 /// What one `check` input reached: the declarations of its file, none when the file did not parse, those of them whose
@@ -1284,12 +1290,8 @@ fn modules_verify(modules: Vec<Arc<Module>>, options: &CodegenOptions, source: &
 /// the ninth how deep its regions nest and, by its top bit, whether it holds rows that trap.
 #[cfg(feature = "backend")]
 pub fn shader(bytes: &[u8]) {
-    let mut seed = [0u8; 8];
-    for (slot, byte) in seed.iter_mut().zip(bytes) {
-        *slot = *byte;
-    }
     let shape = bytes.get(8).copied().unwrap_or(0);
-    let mut random = Random::from_seed(Seed(u64::from_le_bytes(seed)));
+    let mut random = random_of(bytes);
     let shader = shader_random(&mut random, "generated", shape >> 7 == 1, u32::from(shape & 0x7f) % (DEPTH_MAX + 1));
     for form in [Form::Combined, Form::Separate] {
         let code = shader_generate(&shader, form).unwrap_or_else(|error| panic!("a generated shader fails: {error}"));
@@ -1413,8 +1415,8 @@ pub struct OverloadVerdict {
 /// included, and the two-pass resolver of R-282 must agree on one solution and its choice, or on an error, R-346.
 /// P2 lands it over parameter types; P6 widens it to return types, R-186: candidates differing in their return types,
 /// some only in them, the brute force keeping each assignment whose result-type sets meet the expected type of each
-/// hole, a hole carrying or lacking one. The brute force is `oracle::overload_resolve` over
-/// `oracle::overload_generate`'s case, the one brute-force overload answer, COMPILER_SPEC, Fuzzing. Panics naming both
+/// hole, a hole carrying or lacking one. The brute force is `overloads::overload_resolve` over
+/// `overloads::overload_generate`'s case, the one brute-force overload answer, COMPILER_SPEC, Fuzzing. Panics naming both
 /// when they disagree; returns the case's verdict.
 pub fn overload(bytes: &[u8]) -> OverloadVerdict {
     match overload_compare(bytes, |resolution| resolution) {
@@ -1425,11 +1427,197 @@ pub fn overload(bytes: &[u8]) -> OverloadVerdict {
 
 /// `overload`'s comparison with the two-pass resolver's result passed through `two_pass_hook` first, so a test plants
 /// a disagreement: the case's verdict, both resolvers agreeing, or the disagreement naming both results.
-pub fn overload_compare(
-    _bytes: &[u8],
-    _two_pass_hook: fn(Resolution) -> Resolution,
-) -> Result<OverloadVerdict, String> {
-    not_supported("P2")
+pub fn overload_compare(bytes: &[u8], two_pass_hook: fn(Resolution) -> Resolution) -> Result<OverloadVerdict, String> {
+    let OverloadCase { set, source, .. } = overload_generate(seed_of(bytes));
+    let judged = overload_judge(&set);
+    let checked = overload_check(&set, &source);
+    if let Some(difference) = names_differ(&set, &judged.resolution, &checked) {
+        return Err(format!("{difference}, {:?}\n{source}", checked.messages));
+    }
+    let without_names = |resolution| match resolution {
+        overloads::Resolution::Unique(choice) => Resolution::Solution { choice },
+        overloads::Resolution::Error { .. } => Resolution::Error,
+    };
+    let brute_force = without_names(judged.resolution);
+    let two_pass = two_pass_hook(without_names(checked.resolution));
+    if brute_force != two_pass {
+        let messages = checked.messages;
+        return Err(format!(
+            "the brute force gives {brute_force:?}, the two-pass resolver {two_pass:?}, {messages:?}\n{source}"
+        ));
+    }
+    Ok(OverloadVerdict {
+        brute_force,
+        two_pass,
+        nodes: set.nodes.len() as u32,
+        widening: judged.joined,
+        literal_class: judged.literal,
+        conversion_tier: judged.converted,
+        return_type_only: false,
+        expected_type_hole: false,
+        hole_missing: false,
+    })
+}
+
+/// The seed an input names: its bytes hashed, FNV-1a, so any bytes are an input and each is one case.
+fn seed_of(bytes: &[u8]) -> Seed {
+    let hash = bytes
+        .iter()
+        .fold(0xcbf2_9ce4_8422_2325, |hash: u64, &byte| (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3));
+    Seed(hash)
+}
+
+/// Where the errors of the brute force and of the checker name other candidates, `None` where they agree. The checker
+/// names the overloads of a name; the one declaration of a name is told by its parameter or not at all, so it counts
+/// only where a name has several. An error of one value, as of a literal out of its type's range, names no candidate,
+/// so those are asked for only where every error is about a choice.
+fn names_differ(set: &OverloadSet, brute: &overloads::Resolution, checked: &OverloadChecked) -> Option<String> {
+    let overloads::Resolution::Error { candidates: expected } = brute else { return None };
+    let overloads::Resolution::Error { candidates: named } = &checked.resolution else { return None };
+    let symbol = |one: &Candidate| one.name.rsplit('.').next().map(str::to_owned);
+    let is_overloaded = |one: &&u32| {
+        let own = symbol(&set.candidates[**one as usize]);
+        set.candidates.iter().filter(|other| symbol(other) == own).count() > 1
+    };
+    let is_missing = expected.iter().filter(is_overloaded).any(|one| !named.contains(one));
+    let is_unexpected = named.iter().filter(is_overloaded).any(|one| !expected.contains(one));
+    (is_missing && checked.is_of_choices || is_unexpected)
+        .then(|| format!("the brute force's error names {expected:?}, the two-pass resolver's {named:?}"))
+}
+
+thread_local! {
+    /// The program a thread checks its cases in, one after another, as an editor's program is edited.
+    static OVERLOAD_PROGRAM: RefCell<Database> = RefCell::new(overload_program());
+}
+
+/// A program of these files, those of the library under `CHECK_LIBRARY_PATH`.
+fn program_of(paths: &[PathBuf], texts: Vec<SourceText>) -> Database {
+    let mut database = Database::new(check_layout(), 1, SHADER_COMPILER);
+    database.apply_edit(paths, texts);
+    database
+}
+
+/// A program of the prelude without the operators and conversions of its scalars, so that a case's candidates are all
+/// there are.
+fn overload_program() -> Database {
+    let (paths, texts) = std_reached(&[])
+        .into_iter()
+        .map(|(path, text)| {
+            let is_prelude = path == library_path("core.nl");
+            let text = if is_prelude { scalar_attachments_drop(text) } else { text.to_vec() };
+            (Path::new(CHECK_LIBRARY_PATH).join(path), SourceText::read(text))
+        })
+        .unzip::<_, _, Vec<_>, Vec<_>>();
+    program_of(&paths, texts)
+}
+
+/// The prelude's text without each declaration attached to a scalar, `u8.(_ + _)`.
+fn scalar_attachments_drop(core: &[u8]) -> Vec<u8> {
+    let core = std::str::from_utf8(core).expect("the prelude is UTF-8");
+    let attaches = |declaration: &&str| {
+        let owners = Scalar::ALL.iter().map(|scalar| format!("pub const {}.(_", scalar.name()));
+        !owners.into_iter().any(|owner| declaration.contains(&owner))
+    };
+    core.split_inclusive(";\n").filter(attaches).collect::<String>().into_bytes()
+}
+
+/// Where the checker's answer to a set differs from the one expected: the candidate each call takes in evaluation
+/// order, or the candidates its errors name.
+pub fn overload_difference(set: &OverloadSet, expected: &overloads::Resolution) -> Option<String> {
+    let checked = overload_check(set, &overloads::program_text(set).0);
+    let are_errors = [expected, &checked.resolution].map(|one| matches!(one, overloads::Resolution::Error { .. }));
+    if are_errors == [true; 2] {
+        return names_differ(set, expected, &checked);
+    }
+    (checked.resolution != *expected)
+        .then(|| format!("{:?}, not {expected:?}, {:?}", checked.resolution, checked.messages))
+}
+
+/// The checker's answer over a case, and what its errors say.
+struct OverloadChecked {
+    resolution: overloads::Resolution,
+    messages: Vec<String>,
+    /// Whether each error is about the choice among overloads, so that it names the candidates.
+    is_of_choices: bool,
+}
+
+fn overload_check(set: &OverloadSet, source: &str) -> OverloadChecked {
+    OVERLOAD_PROGRAM.with_borrow_mut(|database| {
+        let path = PathBuf::from(CHECK_PATH);
+        database.apply_edit(std::slice::from_ref(&path), vec![SourceText::read(source.as_bytes().to_vec())]);
+        let file = database.file(&path).expect("the edit holds the program");
+        let mut functions: Vec<PlacedDeclaration> = database.declarations_placed(file).to_vec();
+        functions.retain(|one| one.kind == DeclarationKind::Function);
+        let (main, candidates) = functions.split_last().expect("a case's program ends in `main`");
+        assert_eq!(candidates.len(), set.candidates.len(), "each candidate is a function\n{source}");
+        let diagnostics = database.declaration_diagnostics(main.declaration);
+        if !diagnostics.is_empty() {
+            let named = candidates_named(&diagnostics, candidates, main);
+            // A call of one function says what is wrong with it, and names no candidate.
+            let is_of_choice = |diagnostic: &Diagnostic| match diagnostic.code {
+                Code::OverloadAmbiguous | Code::OperatorUnknown | Code::TypeUnstated => true,
+                Code::ArgumentsInvalid => diagnostic.message.starts_with("no overload"),
+                // No function of the root gives the type its place wants.
+                Code::TypeMismatch => diagnostic.labels.iter().any(|label| label.text == "not of the type"),
+                _ => false,
+            };
+            return OverloadChecked {
+                resolution: overloads::Resolution::Error { candidates: named },
+                is_of_choices: diagnostics.iter().all(is_of_choice),
+                messages: diagnostics.into_iter().map(|diagnostic| diagnostic.message).collect(),
+            };
+        }
+        let body = database.body_check(main.declaration);
+        let mut callees = Vec::new();
+        callees_collect(&body, statement_value(&body), &mut callees);
+        let candidate = |callee: &u32| {
+            let called = body.callees[*callee as usize].declaration(database);
+            let index = candidates.iter().position(|one| one.declaration == called);
+            index.expect("the program calls its own functions alone") as u32
+        };
+        let taken = callees.iter().map(candidate).collect();
+        OverloadChecked { resolution: overloads::Resolution::Unique(taken), messages: Vec::new(), is_of_choices: false }
+    })
+}
+
+/// The candidates the diagnostics point into, ascending: each stands before `main`, where an error itself stands.
+fn candidates_named(
+    diagnostics: &[Diagnostic],
+    candidates: &[PlacedDeclaration],
+    main: &PlacedDeclaration,
+) -> Vec<u32> {
+    let labels = diagnostics.iter().flat_map(|diagnostic| &diagnostic.labels);
+    let starts = labels.map(|label| label.span.start).filter(|&start| start < main.start);
+    let named: BTreeSet<u32> =
+        starts.map(|start| candidates.partition_point(|one| one.start <= start) as u32 - 1).collect();
+    named.into_iter().collect()
+}
+
+/// The value of the body's last statement, `let chosen := value;`.
+fn statement_value(body: &CheckedBody) -> u32 {
+    let own = body.blocks.last().expect("a body has a block");
+    match body.statements[own.statements[1] as usize - 1] {
+        Statement::Let { value, .. } => value,
+        other => panic!("a case ends in its `let`, not in {other:?}"),
+    }
+}
+
+/// The callees an expression calls, arguments left to right before the call they feed, R-326.
+fn callees_collect(body: &CheckedBody, expression: u32, callees: &mut Vec<u32>) {
+    match body.expressions[expression as usize] {
+        Expression::Call { callee, arguments } => {
+            for &argument in body.list(arguments) {
+                callees_collect(body, argument, callees);
+            }
+            callees.push(callee);
+        }
+        Expression::Read(place) | Expression::Address(place) => {
+            if let Place::Pointee(held) | Place::Value(held) = body.places[place as usize] {
+                callees_collect(body, held, callees);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// A template expanded at a generated caller and at the same caller with its names renamed resolve alike, each name
@@ -1934,17 +2122,11 @@ pub fn fold_compare(bytes: &[u8], plant: Option<Plant>) -> Result<u64, String> {
 }
 
 fn fold_database(core: &str, library: &str, main: SourceText) -> Database {
-    let layout = Layout {
-        library: Library::of_scopes(CHECK_LIBRARY_PATH, &["engine", "std"]),
-        project: PathBuf::from("/project"),
-    };
-    let mut database = Database::new(layout, 1, SHADER_COMPILER);
     let [core_path, meta_path] =
         ["core.nl", "meta.nl"].map(|name| Path::new(CHECK_LIBRARY_PATH).join(library_path(name)));
     let paths = [core_path, meta_path, "/project/ops.nl".into(), CHECK_PATH.into()];
     let [core, meta, library] = [core, "scope meta;\n", library].map(|text| SourceText::read(text.as_bytes().to_vec()));
-    database.apply_edit(&paths, vec![core, meta, library, main]);
-    database
+    program_of(&paths, vec![core, meta, library, main])
 }
 
 /// Puts the relation back that was left out for the bridge it made: where nothing of the program is missing, the table

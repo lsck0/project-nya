@@ -94,10 +94,16 @@ fn a_noreturn_expression_stands_where_any_type_is_wanted() {
         let (_, code, diagnostics) = check_run(&platform, source.as_bytes());
         assert_eq!((code, diagnostics.len()), (0, 0), "{body}{diagnostics:?}");
     }
-    let operator = b"scope main;\n\nconst leave := fn() -> noreturn {\n    leave();\n};\n\n\
-        const f := fn(value: u8) -> u8 {\n    return value + leave();\n};\n";
-    let (code, errors) = check_error_text(&platform, operator);
-    assert_eq!((code, errors.as_str()), (2, "nya check: not supported yet: P2\n"), "the choice of an operator, R-282");
+    for value in
+        ["value + leave()", "leave() + value", "leave() + leave()", "value << leave()", "-leave()", "u8.(leave())"]
+    {
+        let source = format!(
+            "scope main;\n\nconst leave := fn() -> noreturn {{\n    leave();\n}};\n\n\
+             const f := fn(value: u8) -> u8 {{\n    return {value};\n}};\n"
+        );
+        let (_, code, diagnostics) = check_run(&platform, source.as_bytes());
+        assert_eq!((code, diagnostics.len()), (0, 0), "the other operand chooses, R-282: {value}: {diagnostics:?}");
+    }
 }
 
 /// What every body checked through `body_errors` may name.

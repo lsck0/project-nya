@@ -44,11 +44,14 @@ fn typed_integer_constant_has_its_declared_type_and_range() {
 }
 
 #[test]
-fn integer_operands_one_widening_into_the_other_wait_for_the_join() {
+fn integer_operands_join_into_the_type_the_other_widens_to() {
     let platform = platform_with_std(Seed(0));
-    let widening = b"scope main;\n\nconst f := fn(a: u8, b: u16) -> u16 {\n    return a + b;\n};\n";
-    let (code, errors) = check_error_text(&platform, widening);
-    assert_eq!((code, errors.as_str()), (2, "nya check: not supported yet: P2\n"), "R-031's join is P2's");
+    let widening = b"scope main;\n\nconst f := fn(a: u8, b: u16) -> u16 {\n    return a + b * a;\n};\n";
+    let (_, code, diagnostics) = check_run(&platform, widening);
+    assert_eq!((code, diagnostics.len()), (0, 0), "R-031: {diagnostics:?}");
+    let result = b"scope main;\n\nconst f := fn(a: u8, b: u16) -> u8 {\n    return a + b;\n};\n";
+    let (_, _, diagnostics) = check_run(&platform, result);
+    assert_eq!(codes_and_lines(&diagnostics), [("N0009".to_owned(), 4)], "the sum is a `u16`");
     let unrelated = b"scope main;\n\nconst f := fn(a: u8, b: s8) -> s8 {\n    return a + b;\n};\n";
     let (_, code, diagnostics) = check_run(&platform, unrelated);
     assert_eq!(code, 1, "{diagnostics:?}");
@@ -199,8 +202,8 @@ fn a_number_widens_into_the_place_that_wants_a_wider_one() {
         assert_eq!(codes_and_lines(&diagnostics), [("N0009".to_owned(), 4)], "{from} into {to} loses values");
     }
     let chosen = b"scope main;\n\nconst g := fn(value: u64) {};\n\nconst g := fn(value: b8) {};\n\nconst f := fn(value: u32) {\n    g(value);\n};\n";
-    let (code, errors) = check_error_text(&platform, chosen);
-    assert_eq!((code, errors.as_str()), (2, "nya check: not supported yet: P2\n"), "R-282's choice by widening");
+    let (_, code, diagnostics) = check_run(&platform, chosen);
+    assert_eq!((code, diagnostics.len()), (0, 0), "R-282, where no overload fits exactly: {diagnostics:?}");
 }
 
 #[test]
@@ -233,8 +236,8 @@ fn a_pointer_operand_is_read() {
         assert_eq!((code, diagnostics.len()), (0, 0), "R-283: {function}: {diagnostics:?}");
     }
     let joined = b"scope main;\n\nconst f := fn(p: *u32, q: u64) -> u64 {\n    return p + q;\n};\n";
-    let (code, errors) = check_error_text(&platform, joined);
-    assert_eq!((code, errors.as_str()), (2, "nya check: not supported yet: P2\n"), "R-031 joins what is read");
+    let (_, code, diagnostics) = check_run(&platform, joined);
+    assert_eq!((code, diagnostics.len()), (0, 0), "R-031 joins what is read: {diagnostics:?}");
     let none = b"scope main;\n\nconst f := fn(p: *u32, q: *s32) -> u32 {\n    return p + q;\n};\n";
     let (_, code, diagnostics) = check_run(&platform, none);
     assert_eq!(code, 1, "{diagnostics:?}");

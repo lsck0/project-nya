@@ -4504,6 +4504,60 @@ fn r116_wrapping_operators_and_unsigned_division_compute_at_run_time() {
     assert_eq!((result.code, result.stdout.as_str()), (0, OPERATORS_OUTPUT), "wrapping and unsigned division");
 }
 
+/// Operators of words and symbols, and what the operands of overloaded calls print before the call they feed, R-326:
+/// `pick(small("first"))` waits for its literal's type while the operand after it is known.
+const OPERATORS_DECLARED: &str = r#"scope main;
+
+const io := scope "std/io";
+
+const (shout _) := fn(text: String) {
+    io.println(text);
+};
+
+const (_!) := fn(text: String) {
+    io.println(text);
+};
+
+const (~~_) := fn(text: String) -> String {
+    return text;
+};
+
+@precedence(.add)
+const (_ <+> _) := fn(left: String, right: String) -> String {
+    return right;
+};
+
+const told := fn(text: String, value: u8) -> u8 {
+    io.println(text);
+    return value;
+};
+
+const pick := fn(value: u8, other: u8) -> u8 {
+    io.println("pick u8");
+    return value;
+};
+
+const pick := fn(value: u64, other: u8) -> u8 {
+    io.println("pick u64");
+    return other;
+};
+
+const main := fn() {
+    shout "hello world";
+    "hello again"!;
+    shout ~~"prefix";
+    ("left" <+> "right")!;
+    let both: u8 = pick(pick(1, told("first", 2)), told("second", 3)) + told("third", 4);
+};
+"#;
+
+#[test]
+fn a_program_runs_the_operators_it_declares_and_its_operands_in_written_order() {
+    let (_, result) = run_program("declared_operators", OPERATORS_DECLARED);
+    let lines = "hello world\nhello again\nprefix\nright\nfirst\npick u8\nsecond\npick u8\nthird\n";
+    assert_eq!((result.code, result.stdout.as_str()), (0, lines), "{}", result.stderr);
+}
+
 #[test]
 fn r116_division_by_zero_and_a_negated_minimum_trap() {
     let cases = [

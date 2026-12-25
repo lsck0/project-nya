@@ -21,6 +21,7 @@ pub mod grammar;
 pub mod kept;
 pub mod model;
 pub mod oracle;
+pub mod overloads;
 pub mod port;
 pub mod reduce;
 pub mod session;

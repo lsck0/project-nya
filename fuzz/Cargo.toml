@@ -67,6 +67,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "overload"
+path = "fuzz_targets/overload.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "language_server"
 path = "fuzz_targets/language_server.rs"
 test = false

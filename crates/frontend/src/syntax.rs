@@ -4034,6 +4034,18 @@ impl<'source> Parser<'source> {
             && self.text_ahead(position + 1) == b"_"
     }
 
+    /// The count of words and holes from a leading word to the `)`, `None` where another token stands among them.
+    fn words_to_paren_close(&self) -> Option<usize> {
+        if self.kind_ahead(0) != TokenKind::Identifier || self.text_ahead(0) == b"_" {
+            return None;
+        }
+        let mut count = 0;
+        while self.kind_ahead(count) == TokenKind::Identifier || self.kind_ahead(count).is_keyword() {
+            count += 1;
+        }
+        (self.kind_ahead(count) == TokenKind::ParenClose).then_some(count)
+    }
+
     /// `let _ := _ else {_}`, the one operator name that is a statement, R-275, `is_let_of_name` having found it.
     fn let_else_name_read(&mut self) -> u32 {
         let binding = self.let_condition_read();
@@ -4044,9 +4056,16 @@ impl<'source> Parser<'source> {
     }
 
     /// An operator's name, the expression or assignment its use would be with holes for operands, `(_[_] = _)`, R-192:
-    /// read as one, so what no use could match is reported, and kept as one leaf.
+    /// read as one, so what no use could match is reported, and kept as one leaf. A name of words alone is the
+    /// checker's to refuse, with the forms that work.
     fn operator_name_read(&mut self) -> u32 {
         let first = self.token_take();
+        if let Some(count) = self.words_to_paren_close() {
+            for _ in 0..=count {
+                self.token_take();
+            }
+            return self.node_add(NodeKind::OperatorName, first, [0, 0]);
+        }
         let start = self.tree_position();
         let outer = std::mem::replace(&mut self.in_operator_name, true);
         let mut pattern =

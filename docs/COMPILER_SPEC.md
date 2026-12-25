@@ -1368,9 +1368,10 @@ Operators are functions, R-192, so `+` on integers goes through the same resolve
 operators are `@intrinsic` overloads attached in `language/core`. Resolution runs two passes over an expression, as
 Ada's does, R-282, and never backtracks.
 
-- `overload_set(scope, name)` is a query returning a sorted `Arc<[DeclarationId]>`, sorted by stable symbol. It merges
-  the scope's own declarations, the attachments visible on the receiver's type, R-185, R-222, and the free operators
-  visible in the scope, those declared there or imported directly, R-192. The `Arc` is open under R-378, `docs/TODO.md`.
+- A use's overload set is found by its name when the use is checked: a plain name's declarations in
+  `scope_declarations`, a method's attachments on the receiver's type, R-185, R-222, an operator's on each operand's,
+  and the free operators visible in the scope, those declared there or imported directly, R-192. It is no query of its
+  own: each file's attachments are one, sorted by name, and a set of them is a range read from it.
 - An operator's set holds the attachments of every operand's type, R-192, not only the first's, so an attached operator
   whose first operand is another type is still found, and the visible free operators. An operand of type `*T` or `*mut
   T` brings `T`'s attachments as a receiver does, R-185, R-283. An operand that is an untyped literal contributes the
@@ -1391,23 +1392,33 @@ Ada's does, R-282, and never backtracks.
   `types.subtype`, so `Slice(*$T)` binds a `Slice(*mut u32)` with `T` as `u32`, then through a union's implicit payload,
   outer first, and never through `types.converts`, which is checked once `$T` is bound, R-120. Set intersection on
   sorted arrays is linear.
+- A node's fit is tried in tiers, each only when the one before left no candidate: exactly, an argument read through one
+  pointer and a receiver passed by its address included, R-283, R-185; an operator's operands joined; the conversions.
+  Each node that nothing fits is an error of its own, in evaluation order, and a use over an operand already in error
+  says nothing, R-142. An operator that a literal's class alone brings beside an operand of a known type fits exactly or
+  not at all and is never named, so `count + 1` meets only `u32.(_ + _)`. A use with one fit over arguments that are
+  known is the call at once; any other waits for its place, its fits kept.
 - Pass two runs top-down. The expected type, from an annotation, a parameter or a field, picks one result type and with
   it one candidate at each node; it never reaches through an operator to widen its operands, so `let t: u64 = a * b`
   over two `u32` multiplies as `u32`, then widens. With nothing expected, mixed widths take the wider operand type, and
   a reading and writing pair that differ only in pointer mutability takes the reading one unless the place is written or
-  demands `*mut`, R-278. The pass counts derivations, not candidates, so one candidate two choices below it reach is
-  ambiguous. Where several candidates remain and only untyped arguments tell them apart, those arguments take their
-  defaults once and the filter runs again, for calls and operators alike, R-261. A set left with zero, or with two or
-  more, is an error naming the candidates, so `let start := origin();` over two return types fails and `let start:
-  Transform = origin();` resolves; a pair whose members both fit is the error whose fix states the reading type. The
-  expected type comes from the statement alone; no later statement reaches back.
+  demands `*mut`, R-278, before any literal defaults; a parameter that takes the results of both, where they differ, is
+  the error at that argument. The pass counts derivations, not candidates, so one candidate two choices below it reach
+  is ambiguous: the error stands at the expression's root call, each use where the derivations differ a secondary span.
+  Where several candidates remain and only untyped arguments tell them apart, a use among them counting through its own
+  arguments, those arguments take their defaults once over the whole expression and the filter runs again over the fits
+  already found, for calls and operators alike, R-261. A set left with zero, or with two or more, is an error naming the
+  candidates, so `let start := origin();` over two return types fails and `let start: Transform = origin();` resolves; a
+  pair whose members both fit is the error whose fix states the reading type. The expected type comes from the statement
+  alone; no later statement reaches back.
 - Conversion never picks among exact fits. Every implicit conversion is one `@implicit` application, never a chain: the
   prelude's `widen` over `types.converts`, which holds numeric widening, R-031, `*mut` to `*`, R-283, an error union's
   widening, R-253, and the wrap of R-120, or one an imported scope declares, R-279. Once the choice is made it applies
   at R-120's coercion sites. It is also the second tier, tried at a node only when no candidate fits that node exactly,
   decided per node so the brute-force differential can check it locally; there an exact payload wins over a widened one,
-  and two inexact ones are an error naming both. An untyped literal takes its parameter's type in the one overload that
-  fits, so `3 * price` resolves to `fn(count: s64, price: Price)`.
+  and two inexact ones are an error naming both. Two scalar operands of types that join neither way never widen there,
+  R-282, a shift's count excepted, and the value a shift moves keeps its type, R-116. An untyped literal takes its
+  parameter's type in the one overload that fits, so `3 * price` resolves to `fn(count: s64, price: Price)`.
 - Defaulted parameters count in arity: a call leaving out trailing defaults fits every overload whose remaining
   parameters all have defaults, and two such fits are the ordinary error.
 
@@ -1429,8 +1440,8 @@ salsa query per pair. Measured 2026-12-22 over 4M pairs of generated types: a me
 wrap search visit 2^depth unions without the memo, a diamond of depth 16 costing 128M instructions against 93k with it,
 and a recursive `List(*mut u32)` into `List(*u32)` 3400 per site against 2700 (design repo:
 `experiments/types-impl/REPORT.md`). Sets are small; a `std/check` lint warns above 16. A per-body
-`FxHashMap<(OverloadSetId, ArgumentKey), DeclarationId>` caches repeated resolutions, open under R-378, `docs/TODO.md`.
-Return-type overloads land in P6, after parameter overloads in P2, so the overload fuzzer and the frontend budget
+`FxHashMap<(OverloadSetId, ArgumentKey), DeclarationId>` caches repeated resolutions from P5 on, whose instances repeat
+them. Return-type overloads land in P6, after parameter overloads in P2, so the overload fuzzer and the frontend budget
 measure the parameter half first; indexing's reading and writing pair is chosen by place from P1b, Plan.
 
 ## The message loop (compiler side)
@@ -2586,12 +2597,12 @@ executors that agree on it.
       `overload` target's oracle in CI, not only a gate. Beside them stand the hand-written expected output of every
       example, the tree-sitter grammar for the parser, R-007, and the C nyangine per seed, R-191. A new semantic rule
       without an independent oracle names that in its requirement. There is no second checker. There is one brute-force
-      resolver, `overload_resolve` in `crates/fuzz/src/oracle.rs`, drawing its sets from `overload_generate`: P2's
+      resolver, `overload_resolve` in `crates/fuzz/src/overloads.rs`, drawing its sets from `overload_generate`: P2's
       `overload` target holds the two-pass resolver to it, and P6 extends both to return types, R-186, R-282, its gate
       also holding `nya check` and `nya run` over each set's program to its answer. There is one exhaustiveness
-      enumerator, `switch_enumerate` beside it, drawing its switches from `switch_generate`, R-046. Every target and
-      test that needs a brute-force overload answer or a coverage verdict takes it from these, never from a resolver or
-      an enumerator of its own.
+      enumerator, `switch_enumerate` in `crates/fuzz/src/oracle.rs`, drawing its switches from `switch_generate`, R-046.
+      Every target and test that needs a brute-force overload answer or a coverage verdict takes it from these, never
+      from a resolver or an enumerator of its own.
 
 ### The test suite
 
@@ -2713,14 +2724,15 @@ The compiler stays small by rule: each component has a line budget, counted by `
 code: no comment, doc comment or blank line, no `#[cfg(test)]` item, nothing under `tests/`, `benches/`, `fuzz/`,
 `xtask/`, `lib/`, `editors/tree-sitter-nya/`, or `editors/nvim/test/`; Rust and C++ under `crates/`, a crate's
 `build.rs`, and its root `src/lib.rs` when no row names it, in the first row listing a path of its crate, and Lua and
-query files under `editors/nvim/` count. The budgets are kept in `benches/budgets.toml` beside the speed budgets, one
-`[component.<name>]` per row below with the row's paths as its map from source path to component. A change that pushes a
-component past its budget fails CI until a dated decision raises it. The v1 budgets, for a Rust compiler over LLVM and
-its own SPIR-V writer, are the review's table scaled to 100k lines, less the 2.5k the type checker no longer spends on
-move, destroy and alias checks, plus the rows for the LLVM facade and `nya bind` added 2026-12-20, which raised the
-total to 100.5k. Moving control flow, arrays and slices into `std` and adding expansion raise it to 102.5k, and moving
-every target, shaders, bare metal and the debugger into v1 raises it to 110.5k. Writing the five research notes of
-2026-12-20 into the spec raises it to 130k, the generator's typed model of 2026-12-22, R-346, to 131.5k, and its
+query files under `editors/nvim/` count. A file that one row names whole counts there and not in a row whose glob holds
+it. The budgets are kept in `benches/budgets.toml` beside the speed budgets, one `[component.<name>]` per row below with
+the row's paths as its map from source path to component. A change that pushes a component past its budget fails CI
+until a dated decision raises it. The v1 budgets, for a Rust compiler over LLVM and its own SPIR-V writer, are the
+review's table scaled to 100k lines, less the 2.5k the type checker no longer spends on move, destroy and alias checks,
+plus the rows for the LLVM facade and `nya bind` added 2026-12-20, which raised the total to 100.5k. Moving control
+flow, arrays and slices into `std` and adding expansion raise it to 102.5k, and moving every target, shaders, bare metal
+and the debugger into v1 raises it to 110.5k. Writing the five research notes of 2026-12-20 into the spec raises it to
+130k, the generator's typed model of 2026-12-22, R-346, to 131.5k, and its
 re-derivation of 2026-12-22, which added the formatter, Neovim and path map rows, to 143.5k and 1k, and the generator's
 row of 2026-12-23 to 147.5k and `nya_native`'s of the same day to 147.7k, and again on 2026-12-24 to 147.72k. Each raise
 is a dated decision in Decisions. The designer's approval of 2026-12-25 raises `nya_native` from 3.72k to 4.9k and with
@@ -2748,7 +2760,7 @@ unmeasured is reset at its first measurement, P3's spikes or P10.
 | formatter | `crates/frontend/src/format.rs` | 2.5k | measured 307 for a slice without width breaking; R-004's 120-column list and pipeline breaking, clause placement and kept comments over the whole grammar; Zig's `render.zig` is about 3k; its own row, since the formatter is a deliverable with its own users |
 | scopes, modules, packages, `.ni` | `crates/frontend/src/{loader,project,checkout,summary,interface,outline}.rs` | 6k | measured 0.06 to 0.36k without packages; summaries and scope tables 1.5k, the loader fixpoint and import graph 1k, fetch, repository keys, R-291 and `nya update` 1.2k, the checkout writer about 1k, `.ni` 0.8k, `file.embed` and R-306 0.3k |
 | type checker: guards, places, shapes, variance, the conversion memo, layouts and niches, exact literals, language items with native mirrors | `crates/frontend/src/{check,check_ahead,check_lowered,lang,layout,exact}.rs`, `crates/frontend/src/check/**` | 24.45k | types-impl's 4.7k cover about 38% of the static semantics, so 12.5k, times 1.4 for diagnostics with candidates and fixes and the `Error` type, 17.5k; plus Maranget 0.8k, layouts and niches 0.6k, the items and mirrors 0.8k, variance and the per-thread memo 0.4k, `#pure` 0.3k, error-set SCCs 0.3k, exact arithmetic 1k: 21.7k to 23.5k, and one margin |
-| overload resolution | `crates/frontend/src/resolve.rs` | 3.5k | two passes, literal classes, postponed literals, return types, reading and writing pairs, defaults in arity, the per-body cache |
+| overload resolution | `crates/frontend/src/check/{uses,operator_uses}.rs` | 3.5k | two passes, literal classes, postponed literals, return types, reading and writing pairs, defaults in arity, the per-body cache |
 | expansion | `crates/frontend/src/expand.rs` | 5k | measured 391 for copy templates without marks or origins; templates 1.5k, hygiene 1.5k, origins, interning, conflicts and `nya query expand` 0.5k each |
 | compile time interpreter, reflection, macros, message loop | `crates/frontend/src/{interpret,constant,constant_order,instances,meta,build_loop}.rs`, `crates/frontend/src/{interpret,instances}/**` | 16k | a register VM with heap frames, traps, budget and tail measured 1.2k, about 15% of the bytecode scope; bytecode compiler 3k, VM with the Miri memory model 2k, R-349's reference mode 2k, serializer and canonical encoding 1.4k, `meta` primitives and constructed types 2.5k, macros and the host process 0.6k, the loop's reorder buffer, journal, rounds and checkpoints 2k, the interpreter side of tier-up 0.5k, the walk over the program's instances with what grows in it 0.7k: 14.7k to 15.2k, the slack kept for R-349's unmeasured threaded mode |
 | incremental queries, scheduler, on-disk cache | `crates/frontend/src/{database,query,schedule,cache}.rs` | 3.64k | measured 0.16 to 0.44k for about 12 queries; v1 declares about 30 with immortal adapters, `cycle_result` with the rotated backtrace, `file_diagnostics`; the project-owned scheduler and its reverse index 0.6k, the raw-array mapped cache 0.8k |

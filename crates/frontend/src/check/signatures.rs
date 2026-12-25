@@ -18,6 +18,7 @@ use super::names::{
     Bound, Found, PathName, Scope, Walk, attached_type, attachment_unseen, local_named, local_type_error, path_names,
     path_seen, path_texts, path_walk, target_walk,
 };
+use super::operators::operator_name_error;
 use super::scopes::{constants_in_types, import_scope, type_head};
 use super::shaders::{FunctionMarks, GpuMark, ShaderMark, ShaderSignature, ShaderStage};
 use super::union_conversions::implicit_variants;
@@ -2486,6 +2487,28 @@ impl SignatureReader<'_> {
         (self.view.slot(member, 1).unwrap_or(member), implicit)
     }
 
+    /// Whether the name of an operator over `operand_count` operands is refused, with its error. An index and what takes
+    /// a block have names of their own.
+    fn operator_name_refused(&mut self, name: NodeIndex, operand_count: usize) -> bool {
+        let operator = match self.view.kind(name) {
+            NodeKind::OperatorName => Some(name),
+            NodeKind::MemberOperator => self.view.slot(name, 1),
+            _ => None,
+        };
+        let Some(operator) = operator.filter(|_| prelude(self.db) != Some(self.scope.file)) else { return false };
+        let written = self.view.text(operator).trim();
+        if written.contains('{') {
+            harness::not_supported("P2");
+        }
+        if written.contains('[') {
+            return false;
+        }
+        let error = operator_name_error(written, operand_count, self.view.span(operator));
+        let is_refused = error.is_some();
+        self.diagnostics.extend(error);
+        is_refused
+    }
+
     /// An attached function, `T.name`, `T.(_[_])`, `T.(_[_] = _)` or `T.(_!)`, a shape's requirement or a free operator
     /// of the prelude, `(_ .. _)`; any other operator or a conversion of a type is `operator_read`'s.
     fn attached_read(
@@ -2499,24 +2522,25 @@ impl SignatureReader<'_> {
         let SignatureKind::Function(function) = kind else {
             return if kind == SignatureKind::Error { kind } else { harness::not_supported("P2") };
         };
+        if self.operator_name_refused(node, function.parameters.len()) {
+            return SignatureKind::Error;
+        }
         let is_requirement = function.implementation == Implementation::Requirement;
         let is_index = matches!(name.as_str(), "_[_]" | "_[_]=_");
         // `(_!)` and `(_?)`, or any symbol after its one operand, R-036.
         let is_postfix = function.parameters.len() == 1 && name.starts_with('_') && !name.ends_with(['_', ']']);
         let is_function = self.view.kind(node) == NodeKind::Member;
+        // An operator or conversion attached in a body travels no further than the body, R-185, R-192.
+        if self.scope.block.is_some() && !is_function {
+            harness::not_supported("P2");
+        }
         if owner_name.is_empty() {
-            if prelude(self.db) != Some(self.scope.file) {
-                harness::not_supported("P2");
-            }
             let name = name_intern(self.db, &name);
             return SignatureKind::Attached(AttachedSignature { owner: Owner::Free, name, group, function });
         }
-        if !is_requirement && !is_index && !is_postfix && !is_function {
+        let is_symbol = operator_written(&self.view, node).is_some();
+        if !is_requirement && !is_index && !is_postfix && !is_function && is_symbol {
             return self.operator_read(node, SignatureKind::Function(function), group);
-        }
-        // An operator attached in a body travels no further than the body, R-192.
-        if is_index && self.scope.block.is_some() {
-            harness::not_supported("P2");
         }
         let Some(owner_node) = self.view.slot(node, 0) else { return SignatureKind::Error };
         let owner = match path_walk(self.db, self.scope, &[&owner_name]).found {
@@ -2629,8 +2653,8 @@ impl SignatureReader<'_> {
     /// `Owner.(_ + _)` or `Owner.(_)`: the owner's type and the operator over the declared function.
     fn operator_read(&mut self, name: NodeIndex, kind: SignatureKind, group: Option<NameId>) -> SignatureKind {
         let SignatureKind::Function(function) = kind else { harness::not_supported("P1a") };
-        // An operator or conversion attached in a body travels no further than the body, R-185, R-192.
-        if self.scope.block.is_some() {
+        // One attached in a body travels no further than the body, R-185.
+        if self.scope.block.is_some() && self.view.kind(name) == NodeKind::Convert {
             harness::not_supported("P2");
         }
         let Some(owner_node) = self.view.slot(name, 0) else { return SignatureKind::Error };
@@ -2660,11 +2684,6 @@ impl SignatureReader<'_> {
                 }
                 name_intern(self.db, "")
             }
-            // A declaration already in error is reported, not claimed for the phase of user operators, R-192.
-            _ if prelude(self.db) != Some(self.scope.file) && !self.diagnostics.is_empty() => {
-                return SignatureKind::Error;
-            }
-            _ if prelude(self.db) != Some(self.scope.file) => harness::not_supported("P2"),
             _ => {
                 let operator = operator_written(&self.view, name).unwrap_or_else(|| harness::not_supported("P1b"));
                 let operands = if operator.ends_with('_') { 1 } else { 2 };

@@ -35,7 +35,7 @@ use super::{
     Signature, Statement, Type,
 };
 use crate::database::{self as queries, Declaration, DeclarationEntry, Instance, LITERAL_NAME};
-use crate::diagnostic::{Code, Diagnostic};
+use crate::diagnostic::{Code, Diagnostic, Span};
 use crate::precedence::FoldRef;
 use crate::query::Target;
 use crate::syntax::{NodeIndex, NodeKind};
@@ -46,9 +46,35 @@ impl BodyChecker<'_> {
         let functions = match self.view.kind(node) {
             NodeKind::Identifier => self.functions_of_identifier(node)?,
             NodeKind::Member => self.functions_of_member(node)?,
+            NodeKind::MemberOperator => self.type_functions(self.view.slot(node, 0)?, &self.operator_named(node)?),
             _ => return None,
         };
         (!functions.is_empty()).then_some(functions)
+    }
+
+    /// Whether a node is a function's name, a free operator's among them, `(_ < _)`, whose functions its place finds.
+    pub(super) fn names_function(&self, node: NodeIndex) -> bool {
+        self.view.kind(node) == NodeKind::OperatorName || self.functions_named_by(node).is_some()
+    }
+
+    /// A function's name as an error writes it, and where it stands.
+    pub(super) fn function_name_shown(&self, node: NodeIndex) -> (&'_ str, Span) {
+        match self.view.kind(node) {
+            NodeKind::OperatorName | NodeKind::MemberOperator => (self.view.text(node), self.view.span(node)),
+            _ => self.member_name(node),
+        }
+    }
+
+    /// The functions a name declares where its place wants a function of the type `wanted`: those of a free operator are
+    /// the ones that its operands' types find, R-192.
+    fn functions_of_type(&self, node: NodeIndex, wanted: Type) -> Vec<Declaration> {
+        let Some(name) = self.free_operator_named(node) else {
+            return self.functions_named_by(node).unwrap_or_default();
+        };
+        let parameters =
+            wanted.as_function(self.db).map(|(parameters, _)| parameters.to_vec(self.db)).unwrap_or_default();
+        let given: Vec<Vec<Type>> = parameters.into_iter().map(|parameter| vec![parameter]).collect();
+        self.operators_over(&name, &given).into_iter().map(|candidate| candidate.declaration).collect()
     }
 
     fn functions_of_identifier(&self, node: NodeIndex) -> Option<Vec<Declaration>> {
@@ -120,9 +146,27 @@ impl BodyChecker<'_> {
         self.function_chosen_by_type(&candidates, node, wanted)
     }
 
+    /// The value of a free operator's name, `(_ < _)`: the one among the operators over the parameters of the function
+    /// type its place wants, R-192.
+    pub(super) fn operator_name_check(&mut self, node: NodeIndex, wanted: Option<Type>) -> u32 {
+        let functions = self.functions_of_type(node, wanted.unwrap_or(Type::ERROR));
+        if !functions.is_empty() || wanted == Some(Type::ERROR) {
+            return self.function_name_check(&functions, node, wanted);
+        }
+        let (name, span) = self.function_name_shown(node);
+        let (code, message) = match wanted.filter(|wanted| wanted.as_function(self.db).is_some()) {
+            Some(wanted) => (Code::OperatorUnknown, format!("no operator `{name}` is a `{}`", self.name(wanted))),
+            None => {
+                (Code::TypeUnstated, format!("`{name}` is a function of the type that its place wants, which is none"))
+            }
+        };
+        self.error(code, message, span, "an operator's name");
+        self.error_expression()
+    }
+
     /// Records which function a name means, for the editor.
     pub(super) fn function_name_seen(&self, node: NodeIndex, function: Declaration) {
-        self.seen_at(node).uses(self.view.last_token_span(node), Target::Declaration(function));
+        self.seen_at(node).uses(self.function_name_shown(node).1, Target::Declaration(function));
     }
 
     /// The value of a function literal, `fn(n: u32) -> u32 { return n; }`, R-263.
@@ -450,9 +494,10 @@ impl BodyChecker<'_> {
         argument: FoldRef,
         bound: &mut Vec<Option<Type>>,
     ) -> bool {
-        let functions = self.node_named(argument).and_then(|node| self.functions_named_by(node));
+        let Some(node) = self.node_named(argument) else { return false };
+        let functions = self.functions_of_type(node, taken.wanted.substitute_bound(self.db, bound));
         let mut matching = Vec::new();
-        for candidate in self.candidates_of(functions.unwrap_or_default().into_iter()) {
+        for candidate in self.candidates_of(functions.into_iter()) {
             if candidate.is_compile_time() {
                 harness::not_supported("P5");
             }

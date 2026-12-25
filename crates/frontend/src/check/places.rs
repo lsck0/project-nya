@@ -306,7 +306,7 @@ impl BodyChecker<'_> {
         let place = self.place_named(written, named, span);
         let writable = place.is_some_and(|place| self.place_writable(place, span));
         let value = match place {
-            Some(place) if !symbol.is_empty() => self.compound_check(place, assigned.right, symbol, operator, span),
+            Some(place) if !symbol.is_empty() => self.compound_check(place, assigned, symbol, span),
             Some(place) => self.fold_check(assigned.right, Some(self.body.place_types[place as usize])),
             // A target that never returns gives the value no type to take, and one in error takes any without a word.
             None => self.fold_check(assigned.right, (!never).then_some(Type::ERROR)),
@@ -370,12 +370,14 @@ impl BodyChecker<'_> {
     }
 
     /// The value `place op= right` writes: the operator over the place read and `right`, R-116.
-    fn compound_check(&mut self, place: u32, right: FoldRef, symbol: &str, operator: NodeIndex, span: Span) -> u32 {
+    fn compound_check(&mut self, place: u32, assigned: FoldNode, symbol: &str, span: Span) -> u32 {
+        let FoldNode { left, right, operator, .. } = assigned;
         let place_type = self.body.place_types[place as usize];
         let read = self.push(Expression::Read(place), place_type);
-        let right = self.fold_operand(right, None);
-        let right = self.paren_open(right);
-        let joined = self.binary_symbol_check(Operand::Checked(read), right, symbol, operator);
+        let operand = self.fold_operand(right, None);
+        let operand = self.paren_open(operand);
+        let joined = self.binary_symbol_operand([Operand::Checked(read), operand], [left, right], symbol, operator);
+        let joined = self.operand_place(joined, Some(place_type));
         self.coerce_at(joined, span, place_type);
         joined
     }
@@ -533,6 +535,10 @@ impl BodyChecker<'_> {
             if let Some(folded) = self.prefix_operand_fold(symbol, operand, operator, root) {
                 return folded;
             }
+            let operand = self.operand_reach(operand);
+            if let Some(chosen) = self.prefix_symbol_operand(operand, side, symbol, operator) {
+                return chosen;
+            }
             let checked = self.operand_value(operand, None);
             return Operand::Checked(self.prefix_operator_check(checked, symbol, operator));
         }
@@ -584,13 +590,16 @@ impl BodyChecker<'_> {
         if written.is_error() {
             return self.error_expression();
         }
+        if written.is_never(self.db) {
+            return checked;
+        }
         if let Some(checked) = self.lanes_prefix(symbol, checked, operator) {
             return checked;
         }
         let name = format!("{symbol}_");
         let pointee = written.pointee(self.db).map(|(pointee, _)| pointee);
         for read in [Some(written), pointee].into_iter().flatten() {
-            let (found, lost) = operators_find(self.db, &name, read, read);
+            let (found, lost) = self.operators_seen(&name, read, read);
             if lost || found.mistaken {
                 return self.error_expression();
             }
@@ -610,8 +619,12 @@ impl BodyChecker<'_> {
         if !is_declared(self.db, symbol, Fixity::Prefix) {
             return self.undeclared_prefix_refuse(symbol, operator);
         }
-        // The other prefix operators of R-116 and a type's own are P2's.
-        self.value_waits("P2")
+        if let Some(phase) = self.prefix_phase(symbol, written) {
+            return self.value_waits(phase);
+        }
+        let message = format!("no operator `{symbol}` takes `{}`", self.name(written));
+        self.error(Code::OperatorUnknown, message, self.view.token_span(operator), "this operator");
+        self.error_expression()
     }
 
     /// The error of a prefix symbol that no scope declares, `!ready`, which another language's `!` often is, R-101.

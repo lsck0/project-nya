@@ -569,6 +569,14 @@ impl BodyChecker<'_> {
         moved
     }
 
+    /// Makes a checked pointer the value it points to, under the index its parent already holds, for a value that is read
+    /// and then widens, R-283, R-031.
+    pub(super) fn pointee_replace(&mut self, pointer: u32, pointee: Type) {
+        let moved = self.expression_move_to_end(pointer);
+        let place = self.place_push(Place::Pointee(moved), pointee);
+        self.expression_replace(pointer, Expression::Read(place), pointee);
+    }
+
     fn expression_replace(&mut self, expression: u32, replacement: Expression, replacement_type: Type) {
         let index = expression as usize;
         self.body.expressions[index] = replacement;

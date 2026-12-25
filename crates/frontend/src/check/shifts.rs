@@ -47,7 +47,7 @@ impl BodyChecker<'_> {
         let Operand::Node(node) = operand else { return operand };
         let Some(chain) = self.shifting_chain(node) else { return operand };
         match self.chain_operand(chain, None) {
-            Operand::Open(open) => Operand::Open(open),
+            waiting @ (Operand::Open(_) | Operand::Use(_)) => waiting,
             inner => {
                 let checked = self.operand_place(inner, None);
                 Operand::Checked(self.value_place(checked, self.view.span(node), None))
@@ -80,7 +80,7 @@ impl BodyChecker<'_> {
     ) -> Option<Operand> {
         let is_open = |operand: Operand| matches!(operand, Operand::Open(_));
         let waits = if is_shift(symbol) {
-            self.awaits_type(left)
+            self.awaits_type(left) && !self.is_shift_attached(symbol, right)
         } else {
             ONE_TYPE_OPERATORS.contains(&symbol)
                 && (is_open(left) || is_open(right))
@@ -97,7 +97,7 @@ impl BodyChecker<'_> {
     }
 
     /// Whether an operand is an untyped integer or an operator that waits itself.
-    fn awaits_type(&self, operand: Operand) -> bool {
+    pub(super) fn awaits_type(&self, operand: Operand) -> bool {
         match operand {
             Operand::Open(_) => true,
             operand => {
@@ -156,25 +156,30 @@ impl BodyChecker<'_> {
         };
         let first = tree.iter().map(|&index| self.open_operators[index as usize]).find(shifts_number);
         let first = first.expect("an open operator stands over a shift of an untyped number");
-        let symbol = self.view.token_text(first.operator);
-        let message = format!("nothing here gives this `{symbol}` a type: the number it shifts is untyped");
-        let error = Diagnostic::error(Code::TypeUnstated, message)
-            .with_primary(self.view.token_span(first.operator), "of no type");
-        self.body.diagnostics.push(match self.number_typed(first.left) {
-            Some((span, typed)) => error
-                .with_help(format!("write the number's type, `{typed} {symbol} ...`"))
-                .with_edit(Applicability::Certain, span, typed),
-            None => error.with_help(format!("write the number's type, `u64.(1) {symbol} ...`")),
-        });
+        let value = self.operand_untyped_value(first.left).ok();
+        let is_typed = value.and_then(|value| value.number()?.integer(Scalar::U64).ok()).is_some();
+        let written = self.untyped_written(first.left).filter(|_| is_typed);
+        let error = self.shift_untyped_error(first.operator, written);
+        self.body.diagnostics.push(error);
         self.error_expression()
     }
 
-    /// Where an untyped number stands and `u64.(number)` in its place; `None` for one that no `u64` holds.
-    fn number_typed(&self, operand: Operand) -> Option<(Span, String)> {
-        let value = self.operand_untyped_value(operand).ok()?;
-        value.number()?.integer(Scalar::U64).ok()?;
-        let (span, written) = self.untyped_written(operand)?;
-        Some((span, format!("u64.({written})")))
+    /// The error of a shift of an untyped number that nothing gives a type, `written` the number's place and text where
+    /// a `u64` holds it.
+    pub(super) fn shift_untyped_error(&self, operator: NodeIndex, written: Option<(Span, &str)>) -> Diagnostic {
+        let symbol = self.view.token_text(operator);
+        let message = format!("nothing here gives this `{symbol}` a type: the number it shifts is untyped");
+        let error =
+            Diagnostic::error(Code::TypeUnstated, message).with_primary(self.view.token_span(operator), "of no type");
+        let Some((span, number)) = written else {
+            return error.with_help(format!("write the number's type, `u64.(1) {symbol} ...`"));
+        };
+        let typed = format!("u64.({number})");
+        error.with_help(format!("write the number's type, `{typed} {symbol} ...`")).with_edit(
+            Applicability::Certain,
+            span,
+            typed,
+        )
     }
 
     // --------------------------------------------------------------------------------------------------- with a type
@@ -231,6 +236,13 @@ impl BodyChecker<'_> {
         })
     }
 
+    /// Whether a value counts a shift that `std/core` declares: an unsigned integer, itself or read, or one that never
+    /// returns.
+    pub(super) fn is_shift_count(&self, count: Type) -> bool {
+        let scalar = self.scalar_read(count).and_then(Type::as_scalar);
+        count.is_never(self.db) || scalar.is_some_and(|scalar| scalar.is_integer() && !scalar.is_signed())
+    }
+
     /// The types an operand may stand as, its own first, a pointer also as what it points to, R-283.
     fn operand_stands(&self, written: Type) -> impl Iterator<Item = Type> + use<> {
         [written].into_iter().chain(self.operand_reads(written))
@@ -240,6 +252,11 @@ impl BodyChecker<'_> {
     fn lane_type(&self, written: Type) -> Type {
         let lanes = written.as_lanes(self.db).filter(|lanes| !lanes.is_matrix());
         lanes.map_or(written, |lanes| Type::scalar(lanes.lane))
+    }
+
+    /// The error of a count that no shift of `std/core` takes, though it has one for the value.
+    pub(super) fn shift_count_report(&mut self, symbol: String, types: [Type; 2], operator: NodeIndex) {
+        self.shift_error(&symbol, types, Refused::Count, operator);
     }
 
     fn shift_error(&mut self, symbol: &str, types: [Type; 2], refused: Refused, operator: NodeIndex) -> u32 {

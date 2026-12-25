@@ -6,10 +6,11 @@ use std::sync::Arc;
 
 use super::function_values::is_adapter_instance;
 use super::generics::{Members, environment_parameter, instance_function, members_of};
+use super::operators::{is_operator_name, operator_form, operator_key, operator_word};
 use super::signatures::{name_written, prelude_operator_read};
 use super::{
     CheckedBody, Db, Expression, FunctionSignature, Implementation, Owner, SampledTexture, ShaderMark, ShaderSignature,
-    ShaderStage, Signature, SignatureKind, Statement, Type, TypeKey, constant_type, file_broken, file_is_std,
+    ShaderStage, Signature, SignatureKind, Statement, Type, TypeKey, TypeList, constant_type, file_broken, file_is_std,
     is_constant, path_within, scope_path, texture_of, type_symbol,
 };
 use crate::constant::ConstantData;
@@ -221,7 +222,9 @@ pub fn declaration_path_within(db: Db<'_>, scope: &str, declaration: Declaration
         return path_within(db, scope, declaration, name);
     }
     match prelude_operator_read(db, declaration) {
-        Some((owner, operator)) => path_within(db, scope, declaration, &operator_name(db, owner, &operator)),
+        Some((owner, operator)) => {
+            path_within(db, scope, declaration, &operator_name(&type_symbol(db, owner), &operator))
+        }
         None => signature_path(db, scope, declaration),
     }
 }
@@ -243,10 +246,19 @@ fn signature_path(db: Db<'_>, scope: &str, declaration: Declaration) -> String {
                 }
                 Owner::Declared(owner) => format!("{}.", type_symbol(db, Type::named(db, owner))),
             };
-            path_within(db, scope, declaration, &format!("{owner}{}", name_text(db, attached.name)))
+            let name = name_text(db, attached.name);
+            let name = if is_operator_name(name) { operator_form(name) } else { name.to_owned() };
+            path_within(db, scope, declaration, &format!("{owner}{name}"))
         }
         SignatureKind::Operator(operator) => {
-            let name = operator_name(db, operator.owner, name_text(db, operator.operator));
+            // As above, the scope before it is the owner's own.
+            let owner = match operator.owner.as_declared(db) {
+                Some((owner, arguments)) if owner.file(db) == declaration.file(db) && arguments == TypeList::EMPTY => {
+                    declaration_name(db, owner).to_owned()
+                }
+                _ => type_symbol(db, operator.owner),
+            };
+            let name = operator_name(&owner, name_text(db, operator.operator));
             path_within(db, scope, declaration, &name)
         }
         _ => path_within(db, scope, declaration, declaration_name(db, declaration)),
@@ -254,11 +266,10 @@ fn signature_path(db: Db<'_>, scope: &str, declaration: Declaration) -> String {
 }
 
 /// An operator's name after its scope path, `u64.(_ + _)`, and a conversion's, which has no operator, `u64.(_)`.
-fn operator_name(db: Db<'_>, owner: Type, operator: &str) -> String {
-    let owner = type_symbol(db, owner);
+fn operator_name(owner: &str, operator: &str) -> String {
     match operator {
         "" => format!("{owner}.(_)"),
-        symbol => format!("{owner}.(_ {symbol} _)"),
+        symbol => format!("{owner}.{}", operator_form(&operator_key(symbol))),
     }
 }
 
@@ -267,8 +278,11 @@ pub(crate) fn written_as(db: Db<'_>, declaration: Declaration) -> String {
     match &queries::declaration_signature(db, declaration).kind {
         SignatureKind::Operator(operator) => match name_text(db, operator.operator) {
             "" => "(".to_owned(),
-            symbol => symbol.to_owned(),
+            symbol => operator_word(&operator_key(symbol)).to_owned(),
         },
+        SignatureKind::Attached(attached) if is_operator_name(name_text(db, attached.name)) => {
+            operator_word(name_text(db, attached.name)).to_owned()
+        }
         _ => name_last(declaration_name(db, declaration)).to_owned(),
     }
 }

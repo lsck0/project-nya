@@ -259,7 +259,6 @@ fn the_float_types_are_known_and_a_later_type_names_its_phase() {
         ("const P := struct { half: f16; };", "P3"),
         ("const P := struct { position: f16x3; };", "P3"),
         ("const f := fn(letter: char) { };", "P3"),
-        ("const g := fn(x: f32) {};\n\nconst g := fn(x: b8) {};\n\nconst f := fn() { g(1); };", "P3"),
     ] {
         let (code, errors) = check_error_text(&platform, format!("scope main;\n\n{declaration}\n").as_bytes());
         assert_eq!((code, errors), (2, format!("nya check: not supported yet: {phase}\n")), "{declaration}");
@@ -272,6 +271,7 @@ fn the_float_types_are_known_and_a_later_type_names_its_phase() {
         "const f := fn(x: f32) -> f32 { return x + x; };",
         "const f := fn(x: f32) -> f64 { return f64.(x); };",
         "const f := fn(x: f32) -> f64 { return x; };",
+        "const g := fn(x: f32) {};\n\nconst g := fn(x: b8) {};\n\nconst f := fn() { g(1); };",
     ] {
         let (code, errors) = check_error_text(&platform, format!("scope main;\n\n{declaration}\n").as_bytes());
         assert_eq!((code, errors.as_str()), (0, ""), "{declaration}");

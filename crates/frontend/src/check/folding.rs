@@ -287,7 +287,7 @@ impl BodyChecker<'_> {
             Operand::Negated { operator, number } => {
                 prefix_operator_fold("-", &self.untyped_value(number.into())?, operator)
             }
-            Operand::Checked(_) | Operand::Node(_) | Operand::Open(_) => Err(NotFolded::HasType),
+            Operand::Checked(_) | Operand::Node(_) | Operand::Open(_) | Operand::Use(_) => Err(NotFolded::HasType),
         }
     }
 
@@ -295,14 +295,18 @@ impl BodyChecker<'_> {
     pub(super) fn untyped_written(&self, operand: Operand) -> Option<(Span, &str)> {
         match operand {
             Operand::Literal(node) => Some((self.view.span(node), self.view.text(node))),
-            Operand::Folded(folded) => {
-                let tree = self.untyped[folded as usize].tree;
-                let [first, last] = self.folded.edges(tree)?.map(|node| self.view.tree.byte_range(node));
-                let bytes = self.view.source.get(first.start as usize..last.end as usize)?;
-                Some((self.fold_span(tree), std::str::from_utf8(bytes).ok()?))
+            Operand::Folded(folded) => self.tree_written(self.untyped[folded as usize].tree),
+            Operand::Negated { .. } | Operand::Checked(_) | Operand::Node(_) | Operand::Open(_) | Operand::Use(_) => {
+                None
             }
-            Operand::Negated { .. } | Operand::Checked(_) | Operand::Node(_) | Operand::Open(_) => None,
         }
+    }
+
+    /// Where a tree of a folded chain stands and its text.
+    pub(super) fn tree_written(&self, tree: FoldRef) -> Option<(Span, &str)> {
+        let [first, last] = self.folded.edges(tree)?.map(|node| self.view.tree.byte_range(node));
+        let bytes = self.view.source.get(first.start as usize..last.end as usize)?;
+        Some((self.fold_span(tree), std::str::from_utf8(bytes).ok()?))
     }
 
     /// `left symbol right`, the tree `tree`, where both are untyped and the operator folds.

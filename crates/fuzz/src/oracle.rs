@@ -889,77 +889,9 @@ fn value_text(value: &SwitchValue) -> String {
 
 // ------------------------------------------------------------------------------------------- return-type overloads
 
-/// A candidate of an overload set, declared in the case's scope `main`: the name it declares, its parameters by name
-/// and type text, its result type's text, the label its body prints before it returns, and the text an error naming
-/// it gives, R-140: `main.<name>: fn(<parameter>: <type>, ...) -> <result>`, each type declared in `main` written
-/// with its scope path, `main.Transform`, a core scalar bare, `u32`.
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub struct Candidate {
-    pub label: String,
-    pub name: String,
-    pub parameters: Vec<(String, String)>,
-    pub result: String,
-    pub display: String,
-}
-
-/// A node of the expression a statement resolves, by its index in `OverloadSet::nodes`.
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub enum OverloadNode {
-    /// A call of the overload set `name`, its arguments node indices, left to right.
-    Call { name: String, arguments: Vec<u32> },
-    /// A local of `main`, declared before the statement with this type's text.
-    Local { name: String, type_text: String },
-    /// An untyped integer literal, R-261.
-    Literal { value: u64 },
-}
-
-/// The overload sets of a case and the one statement over them: `let chosen: <expected> = <root>;`, or
-/// `let chosen := <root>;` when nothing is expected.
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub struct OverloadSet {
-    pub candidates: Vec<Candidate>,
-    pub nodes: Vec<OverloadNode>,
-    pub root: u32,
-    pub expected: Option<String>,
-}
-
-/// A generated overload case and its complete program: the result types, each candidate printing its label, and
-/// `main` holding the statement on one line.
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub struct OverloadCase {
-    pub set: OverloadSet,
-    pub source: String,
-    /// The 1-based line of the statement.
-    pub statement_line: u32,
-}
-
-/// The brute-force resolver's answer over every assignment of candidates to the call nodes, widening, literal
-/// classes, defaults and the per-node conversion tier of R-282 included.
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub enum Resolution {
-    /// The one derivation: the candidate each call node takes, in evaluation order, arguments left to right before
-    /// the call they feed, R-326, which is the order the program prints the candidates' labels.
-    Unique(Vec<u32>),
-    /// No derivation or several: the candidates the error names, ascending. With none, the candidates of the node
-    /// that fits none; with several, the candidates of every node where two derivations differ, R-282, so one root
-    /// candidate reached by two choices below it names those choices.
-    Error { candidates: Vec<u32> },
-}
-
-/// A case drawn from `seed` whose sets overload by return type, R-186: candidates of one name and one parameter list
-/// that differ in their result, nested calls among them, statements with and without an expected type, expected
-/// types in no member of the root's set, and untyped literal arguments several candidates hold. The `overload` fuzz
-/// target draws its sets here, COMPILER_SPEC, Fuzzing. It lands at P2 over parameter types; the return-type sets
-/// arrive at P6.
-pub fn overload_generate(_seed: Seed) -> OverloadCase {
-    not_supported("P2")
-}
-
-/// P2's brute-force resolver over `set`, enumerating every assignment of candidates to the call nodes, the `overload`
-/// target's oracle, R-346; the result-type sets and the expected type's choice of R-282 arrive at P6.
-pub fn overload_resolve(_set: &OverloadSet) -> Resolution {
-    not_supported("P2")
-}
+pub use crate::overloads::{
+    Candidate, OverloadCase, OverloadNode, OverloadSet, Resolution, overload_generate, overload_resolve,
+};
 
 // -------------------------------------------------------------------------------------------------- equal hashing
 

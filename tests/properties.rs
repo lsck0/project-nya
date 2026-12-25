@@ -1501,6 +1501,44 @@ fn database_of(files: &[(PathBuf, String)]) -> Database {
     database
 }
 
+/// `left + right` over two integer types is the wider one's where one widens into the other, R-031, and one error
+/// where neither does.
+#[test]
+fn operands_join_into_the_type_the_other_widens_to() {
+    let test = SeededTest::new("properties", "operands_join_into_the_type_the_other_widens_to", 300);
+    let mut database = database_with("scope main;\n");
+    seeded_run(&test, |seed| {
+        let mut random = Random::from_seed(seed);
+        let mut draw = || Scalar::INTEGERS[random.below(Scalar::INTEGERS.len() as u64) as usize];
+        let (left, right) = (draw(), draw());
+        let joined = if integer_widens(left, right) {
+            Some(right)
+        } else if integer_widens(right, left) {
+            Some(left)
+        } else {
+            None
+        };
+        let result = joined.unwrap_or(left);
+        let source = format!(
+            "scope main;\n\nconst f := fn(left: {left}, right: {right}) -> {result} {{\n    return left + right;\n}};\n"
+        );
+        let path = PathBuf::from(SOURCE_PATH);
+        database.apply_edit(std::slice::from_ref(&path), vec![SourceText::read(source.clone().into_bytes())]);
+        let diagnostics = database.file_check_diagnostics(database.file(&path).ok_or("the source is held")?);
+        if diagnostics.len() != usize::from(joined.is_none()) {
+            return Err(format!("{source:?} gives {diagnostics:?}"));
+        }
+        Ok(())
+    });
+}
+
+/// R-031: whether every value of `narrow` is one of `wide`, read from the names of the two.
+fn integer_widens(narrow: Scalar, wide: Scalar) -> bool {
+    let is_signed = |scalar: Scalar| scalar.name().starts_with('s');
+    let bits = |scalar: Scalar| scalar.name()[1..].parse::<u32>().expect("an integer scalar's name ends in its width");
+    narrow == wide || bits(narrow) < bits(wide) && (is_signed(wide) || !is_signed(narrow))
+}
+
 /// The most functions, and calls in one body, of a program `calls_generate` writes.
 const CALLED_FUNCTIONS_MAX: u64 = 5;
 const CALLS_MAX: u64 = 4;

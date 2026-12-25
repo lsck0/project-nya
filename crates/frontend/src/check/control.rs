@@ -529,7 +529,7 @@ impl BodyChecker<'_> {
         let start = self.body.expressions.len() as u32;
         let receiver = Receiver { place, node: condition, reached: [start, start], writing: false };
         if !self.receiver_has(receiver, name) {
-            if self.attached_lost(receiver, name) {
+            if self.attached_lost(self.receiver_type(receiver), name) {
                 return;
             }
             let result = self.name(self.result);

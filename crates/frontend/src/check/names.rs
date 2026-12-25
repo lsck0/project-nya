@@ -9,13 +9,13 @@ use harness::intern::NameId;
 
 use super::clauses::is_declared_as;
 use super::generics::{self, CompileTimeKind, Members, ParameterMeaning, members_of};
-use super::operators::is_alike;
+use super::operators::{attached_in, is_alike};
 use super::patterns::variant_find;
-use super::scopes::{self, signature_told};
+use super::scopes::{self, Told, signature_told};
 use super::shaders::GpuMark;
 use super::{
-    BodyChecker, BodyConstants, Db, Expression, Implementation, Local, NEEDS_MAX, Owner, Place, SignatureKind,
-    Statement, Type, View, name_lost, prelude,
+    AttachedSignature, BodyChecker, BodyConstants, Db, Expression, Implementation, Local, NEEDS_MAX, Owner, Place,
+    SignatureKind, Statement, Type, View, name_lost, prelude,
 };
 use super::{declaration_kind, declaration_name_span, declaration_table, scope_name};
 use crate::database::{
@@ -1129,16 +1129,14 @@ pub(super) fn local_type_error(name: &str, span: Span, bound: Span) -> Diagnosti
 /// nothing. A macro and a function of its name duplicate each other whatever their parameters, R-255. Another kind of
 /// declaration of the name is `names_diagnostics`' error.
 pub(crate) fn function_duplicated(db: Db<'_>, declaration: Declaration) -> Option<Declaration> {
-    let known = |declaration: Declaration| {
-        let signature = queries::declaration_signature(db, declaration);
-        let is_defined = signature.function()?.implementation != Implementation::Missing;
-        let owned = !matches!(&signature.kind, SignatureKind::Operator(operator) if operator.owner.is_error());
-        signature_told(db, declaration).filter(|_| is_defined && owned)
-    };
+    let known = |declaration: Declaration| definition_told(db, declaration);
     let name = declaration_name(db, declaration);
     let named = match name {
         "" => {
             let signature = queries::declaration_signature(db, declaration);
+            if let SignatureKind::Attached(attached) = &signature.kind {
+                return attached_duplicated(db, declaration, attached);
+            }
             let SignatureKind::Operator(operator) = &signature.kind else { return None };
             let operators = queries::file_operators(db, declaration.file(db));
             let named = operators.named(name_text(db, operator.operator), &[Owner::of(db, operator.owner)]);
@@ -1155,7 +1153,13 @@ pub(crate) fn function_duplicated(db: Db<'_>, declaration: Declaration) -> Optio
         LITERAL_NAME => return None,
         _ if name.contains('.') => {
             let (_, member) = name.rsplit_once('.')?;
-            let owner = member_owner(db, declaration)?;
+            // A scalar or a type of another scope has its members elsewhere.
+            let owner = member_owner(db, declaration).filter(|owner| owner.file(db) == declaration.file(db));
+            let Some(owner) = owner else {
+                let signature = queries::declaration_signature(db, declaration);
+                let SignatureKind::Attached(attached) = &signature.kind else { return None };
+                return attached_duplicated(db, declaration, attached);
+            };
             let members = type_members(db, owner, member, &|alias| Some(queries::alias_target(db, alias))).ok()?;
             // One that another scope attaches is no member, and `names_diagnostics` says so where it takes a name.
             let is_member = |&position: &u32| members.table.ordered(position as usize).declaration == declaration;
@@ -1182,6 +1186,24 @@ pub(crate) fn function_duplicated(db: Db<'_>, declaration: Declaration) -> Optio
     }
     let told = known(declaration)?;
     above.find(|&other| queries::is_macro(db, other) || known(other).as_ref() == Some(&told))
+}
+
+/// What tells a function from its overloads, `None` for one that duplicates nothing.
+fn definition_told(db: Db<'_>, declaration: Declaration) -> Option<Option<Told>> {
+    let signature = queries::declaration_signature(db, declaration);
+    let is_defined = signature.function()?.implementation != Implementation::Missing;
+    let is_owned = !matches!(&signature.kind, SignatureKind::Operator(operator) if operator.owner.is_error());
+    signature_told(db, declaration).filter(|_| is_defined && is_owned)
+}
+
+/// `function_duplicated` of a free operator, or of a function attached to a type that another scope declares.
+fn attached_duplicated(db: Db<'_>, declaration: Declaration, attached: &AttachedSignature) -> Option<Declaration> {
+    let named = attached_in(db, &[declaration.file(db)], attached.owner, name_text(db, attached.name));
+    let others = named.into_iter().map(|named| named.declaration);
+    let mut above = others.take_while(|&other| other != declaration).peekable();
+    above.peek()?;
+    let told = definition_told(db, declaration)?;
+    above.find(|&other| definition_told(db, other).as_ref() == Some(&told))
 }
 
 /// The error of a name bound twice in one block or one pattern, R-210.
