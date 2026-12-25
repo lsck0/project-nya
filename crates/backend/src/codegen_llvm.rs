@@ -883,6 +883,12 @@ struct PartWriter<'part, 'writer, 'context> {
     /// The module's own fused multiply-add of `f32` and of `f64`, where the target has none.
     multiply_adds: BTreeMap<Class, FunctionId>,
     traps: Traps<'part>,
+    /// The relocations of the constants being written: one starts where the last ends, since an address may be that of a
+    /// block of data, which is written meanwhile.
+    relocations: Vec<(u32, Address)>,
+    /// The bytes of the constant being written, or its lanes.
+    constant_bytes: Vec<u8>,
+    constant_lanes: Vec<u128>,
 }
 
 impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
@@ -907,6 +913,9 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
             data: BTreeMap::new(),
             multiply_adds: BTreeMap::new(),
             traps: Traps::new(options.target.architecture()?, report),
+            relocations: Vec::new(),
+            constant_bytes: Vec::new(),
+            constant_lanes: Vec::new(),
         })
     }
 
@@ -1240,25 +1249,35 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
 
     /// The address of a read-only global holding an aggregate constant.
     fn aggregate_constant_write(&mut self, constant: Constant<'_>, layout: &Layout) -> Result<ValueId, NativeError> {
-        let mut relocations = Vec::with_capacity(constant.relocations.len());
+        let relocations_start = self.relocations.len();
         for (offset, symbol) in constant.relocation_pairs() {
-            relocations.push((offset, self.symbol_address(symbol)?));
+            let address = self.symbol_address(symbol)?;
+            self.relocations.push((offset, address));
         }
-        let bytes: Vec<u8> = constant.bytes().collect();
-        let global = self.writer.constant_global(&bytes, &relocations, layout.align)?;
+        self.constant_bytes_gather(constant);
+        let relocations = &self.relocations[relocations_start..];
+        let global = self.writer.constant_global(&self.constant_bytes, relocations, layout.align)?;
+        self.relocations.truncate(relocations_start);
         self.writer.address(Address::Global(global))
     }
 
     fn vector_constant_write(&mut self, constant: Constant<'_>, vector: Type) -> Result<ValueId, NativeError> {
         let (lane, lanes) = Self::lane_class_and_count(vector)?;
-        let bytes: Vec<u8> = constant.bytes().collect();
-        let mut values = Vec::with_capacity(lanes as usize);
-        for lane_bytes in bytes.chunks(lane.bytes() as usize).take(lanes as usize) {
+        self.constant_bytes_gather(constant);
+        self.constant_lanes.clear();
+        for lane_bytes in self.constant_bytes.chunks(lane.bytes() as usize).take(lanes as usize) {
             let mut value = [0u8; 16];
             value[..lane_bytes.len()].copy_from_slice(lane_bytes);
-            values.push(u128::from_le_bytes(value));
+            self.constant_lanes.push(u128::from_le_bytes(value));
         }
-        self.writer.lanes_constant(value_type(vector), &values)
+        self.writer.lanes_constant(value_type(vector), &self.constant_lanes)
+    }
+
+    fn constant_bytes_gather(&mut self, constant: Constant<'_>) {
+        self.constant_bytes.clear();
+        for (word, used) in constant.chunks() {
+            self.constant_bytes.extend_from_slice(&word[..used]);
+        }
     }
 
     /// The address a relocation names: a string literal's global, a block of data's or a function, declared once by
@@ -1285,10 +1304,10 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         if let Some(global) = self.texts.get(bytes) {
             return Ok(*global);
         }
-        let mut terminated = Vec::with_capacity(bytes.len() + 1);
-        terminated.extend_from_slice(bytes);
-        terminated.push(0);
-        let global = self.writer.constant_global(&terminated, &[], 1)?;
+        self.constant_bytes.clear();
+        self.constant_bytes.extend_from_slice(bytes);
+        self.constant_bytes.push(0);
+        let global = self.writer.constant_global(&self.constant_bytes, &[], 1)?;
         self.texts.insert(bytes, global);
         Ok(global)
     }
@@ -1297,6 +1316,9 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
     /// since their chain has any length.
     fn data_global(&mut self, symbol: SymbolIndex) -> Result<GlobalId, NativeError> {
         let asked = self.data_block(symbol)?;
+        if let Some(global) = self.data.get(&asked.hash) {
+            return Ok(*global);
+        }
         let mut waiting = vec![asked];
         while let Some(&block) = waiting.last() {
             if self.data.contains_key(&block.hash) {
@@ -1327,11 +1349,14 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
 
     /// Writes the global of a block whose targets have theirs.
     fn data_global_write(&mut self, data: Data<'part>) -> Result<GlobalId, NativeError> {
-        let mut relocations = Vec::new();
+        let relocations_start = self.relocations.len();
         for relocation in data.relocations() {
-            relocations.push((relocation.offset, self.data_address(relocation)?));
+            let address = self.data_address(relocation)?;
+            self.relocations.push((relocation.offset, address));
         }
-        let global = self.writer.constant_global(data.bytes, &relocations, data.align)?;
+        let relocations = &self.relocations[relocations_start..];
+        let global = self.writer.constant_global(data.bytes, relocations, data.align)?;
+        self.relocations.truncate(relocations_start);
         self.writer.global_share(global, &data.symbol_name())?;
         Ok(global)
     }

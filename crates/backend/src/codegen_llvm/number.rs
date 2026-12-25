@@ -289,6 +289,16 @@ impl Format {
     }
 }
 
+/// A float a multiply-add takes.
+struct MultiplyAddOperand {
+    value: ValueId,
+    /// Its bits as an integer.
+    raw: ValueId,
+    /// An `i1`, true for an infinity and a NaN.
+    is_infinite: ValueId,
+    is_zero: ValueId,
+}
+
 /// The body being written, its values integers named by their widths.
 struct Bits<'writer, 'context> {
     writer: &'writer mut ModuleWriter<'context>,
@@ -339,6 +349,18 @@ impl Bits<'_, '_> {
         self.writer.block_begin(proceed)
     }
 
+    /// The parameter at `index` of a function of floats of `format`.
+    fn operand_read(&mut self, format: Format, index: u32) -> Result<MultiplyAddOperand, NativeError> {
+        let bits = format.bits;
+        let value = self.writer.parameter(index)?;
+        let raw = self.writer.bit_cast(value, ValueType::Integer(bits))?;
+        let magnitude = self.with_constant(IntegerOperation::And, raw, bits, (1 << (bits - 1)) - 1)?;
+        let is_infinite =
+            self.compare_constant(Predicate::GreaterOrEqualUnsigned, magnitude, bits, format.infinity())?;
+        let is_zero = self.compare_constant(Predicate::Equal, magnitude, bits, 0)?;
+        Ok(MultiplyAddOperand { value, raw, is_infinite, is_zero })
+    }
+
     /// A finite nonzero float's significand, 128 bits wide with its leading one at `fraction`, and its biased
     /// exponent, 64 wide, a subnormal's below one: it is scaled by 2^64 first, which is exact.
     fn unpack(&mut self, format: Format, value: ValueId, raw: ValueId) -> Result<(ValueId, ValueId), NativeError> {
@@ -375,45 +397,33 @@ pub(super) fn float_multiply_add_define(
     let Format { bits, fraction, .. } = format;
     writer.function_body_begin(function)?;
     let mut body = Bits { writer };
-    let mut operands = Vec::with_capacity(3);
-    for index in 0..3 {
-        let value = body.writer.parameter(index)?;
-        let raw = body.writer.bit_cast(value, ValueType::Integer(bits))?;
-        let magnitude = body.with_constant(Do::And, raw, bits, (1 << (bits - 1)) - 1)?;
-        let infinite = body.compare_constant(Predicate::GreaterOrEqualUnsigned, magnitude, bits, format.infinity())?;
-        let zero = body.compare_constant(Predicate::Equal, magnitude, bits, 0)?;
-        operands.push((value, raw, infinite, zero));
-    }
-    let [(left, left_raw, left_infinite, left_zero), (right, right_raw, right_infinite, right_zero), addend_all] =
-        operands[..]
-    else {
-        return Err(invalid("a multiply-add of three operands"));
-    };
-    let (addend, addend_raw, addend_infinite, addend_zero) = addend_all;
+    let left = body.operand_read(format, 0)?;
+    let right = body.operand_read(format, 1)?;
+    let addend = body.operand_read(format, 2)?;
     // A NaN or infinite addend decides alone unless a factor is one too: the product of the finite ones could round
     // to an infinity of the other sign.
-    let factor_infinite = body.with(Do::Or, left_infinite, right_infinite)?;
+    let factor_infinite = body.with(Do::Or, left.is_infinite, right.is_infinite)?;
     let factors_finite = body.with_constant(Do::Xor, factor_infinite, 1, 1)?;
-    let addend_alone = body.with(Do::And, addend_infinite, factors_finite)?;
-    body.return_when(addend_alone, |writer| writer.float_binary(FloatOperation::Add, addend, addend))?;
+    let addend_alone = body.with(Do::And, addend.is_infinite, factors_finite)?;
+    body.return_when(addend_alone, |writer| writer.float_binary(FloatOperation::Add, addend.value, addend.value))?;
     // The product of a zero, an infinity or a NaN is exact.
-    let factor_zero = body.with(Do::Or, left_zero, right_zero)?;
+    let factor_zero = body.with(Do::Or, left.is_zero, right.is_zero)?;
     let product_exact = body.with(Do::Or, factor_infinite, factor_zero)?;
     body.return_when(product_exact, |writer| {
-        let product = writer.float_binary(FloatOperation::Multiply, left, right)?;
-        writer.float_binary(FloatOperation::Add, product, addend)
+        let product = writer.float_binary(FloatOperation::Multiply, left.value, right.value)?;
+        writer.float_binary(FloatOperation::Add, product, addend.value)
     })?;
-    body.return_when(addend_zero, |writer| writer.float_binary(FloatOperation::Multiply, left, right))?;
+    body.return_when(addend.is_zero, |writer| writer.float_binary(FloatOperation::Multiply, left.value, right.value))?;
 
     // From here an exponent `e` gives its 128-bit significand the unit 2^(e - bias - 124).
-    let (left_significand, left_exponent) = body.unpack(format, left, left_raw)?;
-    let (right_significand, right_exponent) = body.unpack(format, right, right_raw)?;
-    let (addend_significand, addend_exponent) = body.unpack(format, addend, addend_raw)?;
+    let (left_significand, left_exponent) = body.unpack(format, left.value, left.raw)?;
+    let (right_significand, right_exponent) = body.unpack(format, right.value, right.raw)?;
+    let (addend_significand, addend_exponent) = body.unpack(format, addend.value, addend.raw)?;
     let product = body.with(Do::Multiply, left_significand, right_significand)?;
     let product = body.with_constant(Do::ShiftLeft, product, 128, u128::from(124 - 2 * fraction))?;
     let product_exponent = body.with(Do::Add, left_exponent, right_exponent)?;
     let product_exponent = body.with_constant(Do::Subtract, product_exponent, 64, u128::from(format.bias()))?;
-    let product_sign = body.with(Do::Xor, left_raw, right_raw)?;
+    let product_sign = body.with(Do::Xor, left.raw, right.raw)?;
     let addend_significand = body.with_constant(Do::ShiftLeft, addend_significand, 128, u128::from(124 - fraction))?;
 
     // The one of the lower exponent is shifted to the other's.
@@ -428,8 +438,8 @@ pub(super) fn float_multiply_add_define(
     let distance = body.writer.integer_resize_unsigned(distance, 128)?;
     let high = body.writer.select(product_low, addend_significand, product)?;
     let low = body.writer.select(product_low, product, addend_significand)?;
-    let high_sign = body.writer.select(product_low, addend_raw, product_sign)?;
-    let low_sign = body.writer.select(product_low, product_sign, addend_raw)?;
+    let high_sign = body.writer.select(product_low, addend.raw, product_sign)?;
+    let low_sign = body.writer.select(product_low, product_sign, addend.raw)?;
     let exponent = body.writer.select(product_low, addend_exponent, product_exponent)?;
     let aligned = body.with(Do::ShiftRightLogical, low, distance)?;
     let restored = body.with(Do::ShiftLeft, aligned, distance)?;
@@ -512,12 +522,13 @@ pub(super) fn float_multiply_add_write(
         writer.call(function, operands)?.ok_or_else(|| invalid("a multiply-add without a value"))
     };
     let ValueType::Vector(lane, lanes) = value_type(operand_type) else { return call(writer, &operands) };
+    let [left, right, addend] = operands;
     let mut result = writer.splat_constant(ValueType::Vector(lane, lanes), 0)?;
     for index in 0..lanes {
-        let mut scalars = Vec::with_capacity(operands.len());
-        for operand in operands {
-            scalars.push(writer.lane_extract(operand, index)?);
-        }
+        let left = writer.lane_extract(left, index)?;
+        let right = writer.lane_extract(right, index)?;
+        let addend = writer.lane_extract(addend, index)?;
+        let scalars = [left, right, addend];
         let value = call(writer, &scalars)?;
         result = writer.lane_insert(result, value, index)?;
     }

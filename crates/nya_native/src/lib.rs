@@ -87,7 +87,8 @@ mod llvm {
     //! atomic exchange of a pointer, a compare exchange that is weak or whose failure ordering is stronger than its
     //! success's, an array type of more than 2^32 elements, and a global's metadata node of one operand. What `inkwell`
     //! copies into memory of its own at every call goes to `llvm_sys` too, from buffers a module's writer keeps: calls,
-    //! addresses, the values of block arguments, function and struct types, assembly and names.
+    //! addresses, the values of block arguments, function and struct types, constants of several values, assembly and
+    //! names.
     //!
     //! A module is written inside `object_emit`'s closure, which owns the LLVM context for its run, so one module per
     //! job of `jobs::map` costs one context and nothing is shared between threads.
@@ -110,7 +111,7 @@ mod llvm {
         CodeModel, FileType, InitializationConfig, RelocMode, Target, TargetMachine, TargetMachineOptions, TargetTriple,
     };
     use inkwell::types::{
-        ArrayType, AsTypeRef, BasicType, BasicTypeEnum, FloatType, FunctionType, IntType, StructType, VectorType,
+        ArrayType, AsTypeRef, BasicType, BasicTypeEnum, FloatType, FunctionType, IntType, StructType,
     };
     use inkwell::values::{
         AnyValue, AsValueRef, BasicValue, BasicValueEnum, CallSiteValue, FunctionValue, GlobalValue, IntValue,
@@ -120,10 +121,10 @@ mod llvm {
     use llvm_sys::comdat::{LLVMGetOrInsertComdat, LLVMSetComdat};
     use llvm_sys::core::{
         LLVMAddFunction, LLVMAddGlobal, LLVMAddIncoming, LLVMBuildCall2, LLVMBuildGEP2, LLVMConstGEP2,
-        LLVMContextSetDiagnosticHandler, LLVMContextSetDiscardValueNames, LLVMDisposeMessage, LLVMFunctionType,
-        LLVMGetDiagInfoDescription, LLVMGetDiagInfoSeverity, LLVMGetInlineAsm, LLVMGetNamedFunction,
-        LLVMGetNamedGlobal, LLVMGlobalSetMetadata, LLVMMDNodeInContext2, LLVMSetSection, LLVMSetValueName2,
-        LLVMStructTypeInContext, LLVMValueAsMetadata,
+        LLVMConstStructInContext, LLVMConstVector, LLVMContextSetDiagnosticHandler, LLVMContextSetDiscardValueNames,
+        LLVMDisposeMessage, LLVMFunctionType, LLVMGetDiagInfoDescription, LLVMGetDiagInfoSeverity, LLVMGetInlineAsm,
+        LLVMGetNamedFunction, LLVMGetNamedGlobal, LLVMGlobalSetMetadata, LLVMMDNodeInContext2, LLVMSetSection,
+        LLVMSetValueName2, LLVMStructTypeInContext, LLVMValueAsMetadata,
     };
     use llvm_sys::prelude::{LLVMDiagnosticInfoRef, LLVMTypeRef, LLVMValueRef};
     use llvm_sys::{LLVMAtomicRMWBinOp, LLVMDiagnosticSeverity, LLVMInlineAsmDialect};
@@ -428,12 +429,6 @@ mod llvm {
         Block(BlockAddressId),
         /// So many bytes from the start of a global, or of the one being made where it names none; it may lie outside.
         Within(Option<GlobalId>, i64),
-    }
-
-    /// A stretch of a constant's bytes, or an address that lies between two of them.
-    enum ConstantPart<'bytes> {
-        Bytes(&'bytes [u8]),
-        Address(Address),
     }
 
     /// The machine an object is generated for: an LLVM target triple, `x86_64-pc-linux-gnu`, its CPU, features and ABI
@@ -810,7 +805,7 @@ mod llvm {
             blocks: Vec::new(),
             arguments: Vec::new(),
             block_addresses: Vec::new(),
-            call_arguments: Vec::new(),
+            operands: Vec::new(),
             member_types: Vec::new(),
             name: Vec::new(),
             current: None,
@@ -891,6 +886,11 @@ mod llvm {
         (table.len() - 1) as u32
     }
 
+    /// The integer constant of `integer_type` whose bits are the low ones of `value`.
+    fn integer_of_bits(integer_type: IntType<'_>, value: u128) -> IntValue<'_> {
+        integer_type.const_int_arbitrary_precision(&[value as u64, (value >> 64) as u64])
+    }
+
     /// The function a body is being written into.
     struct Current<'context> {
         function: FunctionValue<'context>,
@@ -920,9 +920,10 @@ mod llvm {
         blocks: Vec<BasicBlock<'context>>,
         arguments: Vec<PhiValue<'context>>,
         block_addresses: Vec<PointerValue<'context>>,
-        /// The arguments of the call being written, kept so that no call makes a list of its own.
-        call_arguments: Vec<LLVMValueRef>,
-        /// The parameters of the function type or the members of the struct type being made, kept as `call_arguments`.
+        /// The arguments of the call or the members of the constant being written, kept so that none makes a list of its
+        /// own.
+        operands: Vec<LLVMValueRef>,
+        /// The parameters of the function type or the members of the struct type being made, kept as `operands`.
         member_types: Vec<LLVMTypeRef>,
         /// The last name `name_for_c` gave.
         name: Vec<u8>,
@@ -1239,45 +1240,58 @@ mod llvm {
             relocations: &[(u32, Address)],
             align: u32,
         ) -> Result<GlobalId, NativeError> {
-            let mut parts = Vec::with_capacity(relocations.len() * 2 + 1);
+            let pointer = self.context.ptr_type(AddressSpace::default()).as_type_ref();
+            self.member_types.clear();
+            self.operands.clear();
             let mut position = 0usize;
-            for &(offset, target) in relocations {
+            for &(offset, _) in relocations {
                 let offset = offset as usize;
                 let run = bytes.get(position..offset).ok_or_else(|| NativeError::new("a relocation out of order"))?;
                 if !run.is_empty() {
-                    parts.push(ConstantPart::Bytes(run));
+                    self.byte_run_push(run);
                 }
-                parts.push(ConstantPart::Address(target));
+                self.member_types.push(pointer);
+                self.operands.push(std::ptr::null_mut());
                 position = offset + POINTER_BYTES as usize;
             }
             let tail = bytes.get(position..).ok_or_else(|| NativeError::new("a relocation past the constant's end"))?;
-            if !tail.is_empty() || parts.is_empty() {
-                parts.push(ConstantPart::Bytes(tail));
+            if !tail.is_empty() || self.operands.is_empty() {
+                self.byte_run_push(tail);
             }
-            let part_type = |part: &ConstantPart<'_>| -> BasicTypeEnum<'context> {
-                match part {
-                    ConstantPart::Bytes(run) => self.context.i8_type().array_type(run.len() as u32).into(),
-                    ConstantPart::Address(_) => self.context.ptr_type(AddressSpace::default()).into(),
-                }
-            };
-            let types: Vec<_> = parts.iter().map(part_type).collect();
-            // The global stands before its value, which may hold its own address.
-            let global =
-                self.module.add_global(self.context.struct_type(&types, true), Some(AddressSpace::default()), "");
+
+            // The global stands before its addresses, one of which may be its own.
+            let is_packed = true;
+            let global_type = self.struct_type_of_members(is_packed);
+            let global = self.module.add_global(global_type, Some(AddressSpace::default()), "");
             let made = GlobalId(entry_push(&mut self.globals, global));
-            let part_value = |part: &ConstantPart<'_>| -> Result<BasicValueEnum<'context>, NativeError> {
-                match part {
-                    ConstantPart::Bytes(run) => Ok(self.context.const_string(run, false).into()),
-                    ConstantPart::Address(target) => Ok(self.address_pointer(*target)?.into()),
+            let mut targets = relocations.iter().map(|(_, target)| *target);
+            for index in 0..self.operands.len() {
+                if self.operands[index].is_null() {
+                    let target = targets.next().ok_or_else(|| NativeError::new("an address without its target"))?;
+                    self.operands[index] = self.address_pointer(target)?.as_value_ref();
                 }
+            }
+
+            let count = self.operands.len() as u32;
+            // SAFETY: the `count` members are constants of the live context, and LLVM copies the list of them before the
+            // call returns.
+            let value = unsafe {
+                let members = self.operands.as_mut_ptr();
+                StructValue::new(LLVMConstStructInContext(self.context.raw(), members, count, is_packed.into()))
             };
-            let values: Vec<_> = parts.iter().map(part_value).collect::<Result<_, _>>()?;
-            global.set_initializer(&self.context.const_struct(&values, true));
+            global.set_initializer(&value);
             global.set_constant(true);
             global.set_linkage(self.constant_linkage);
             global.set_unnamed_address(UnnamedAddress::Global);
             global.set_alignment(align);
             Ok(made)
+        }
+
+        /// Adds a stretch of a constant's bytes to the members being gathered.
+        fn byte_run_push(&mut self, run: &[u8]) {
+            self.member_types.push(self.bytes_type(run.len() as u64).as_type_ref());
+            let is_terminated = false;
+            self.operands.push(self.context.const_string(run, is_terminated).as_value_ref());
         }
 
         /// Makes a constant global one the linker keeps a single copy of among the objects that hold it, `name` telling
@@ -1480,35 +1494,51 @@ mod llvm {
 
         /// A constant scalar or vector from the bits of each lane, low bits first, a scalar's as its one lane.
         pub fn lanes_constant(&mut self, value_type: ValueType, lanes: &[u128]) -> Result<ValueId, NativeError> {
-            let lane = value_type.lane().ok_or_else(|| NativeError::new("a constant of pointers"))?;
-            let integer_type = self.integer_type(lane.bits())?;
-            let constant =
-                |value: &u128| integer_type.const_int_arbitrary_precision(&[*value as u64, (*value >> 64) as u64]);
-            let bits: BasicValueEnum<'context> = match (value_type, lanes) {
-                (ValueType::Vector(_, count), lanes) if lanes.len() == count as usize => {
-                    let values: Vec<IntValue<'context>> = lanes.iter().map(constant).collect();
-                    VectorType::const_vector(&values).into()
+            let bits = match (value_type, lanes) {
+                (ValueType::Vector(lane, count), lanes) if lanes.len() == count as usize => {
+                    let lane = self.integer_type(lane.bits())?;
+                    self.operands.clear();
+                    for value in lanes {
+                        self.operands.push(integer_of_bits(lane, *value).as_value_ref());
+                    }
+                    self.vector_of_operands()
                 }
                 (ValueType::Vector(..), _) => return Err(NativeError::new("a constant of too few or too many lanes")),
-                (_, [value]) => constant(value).into(),
+                (_, [value]) => return self.splat_constant(value_type, *value),
                 _ => return Err(NativeError::new("a scalar constant of more than one lane")),
             };
-            let value = match lane {
-                Lane::Integer(_) => bits,
-                Lane::Float(_) => {
-                    let target = self.basic_type(value_type)?;
-                    self.builder.build_bit_cast(bits, target, "").map_err(builder_error)?
-                }
-            };
-            Ok(self.value_push(value))
+            self.constant_push(value_type, bits)
         }
 
         /// A constant whose every lane has the bits `value`.
         pub fn splat_constant(&mut self, value_type: ValueType, value: u128) -> Result<ValueId, NativeError> {
-            match value_type {
-                ValueType::Vector(_, lanes) => self.lanes_constant(value_type, &vec![value; lanes as usize]),
-                _ => self.lanes_constant(value_type, &[value]),
-            }
+            let lane = value_type.lane().ok_or_else(|| NativeError::new("a constant of pointers"))?;
+            let bits = integer_of_bits(self.integer_type(lane.bits())?, value);
+            let ValueType::Vector(_, lanes) = value_type else { return self.constant_push(value_type, bits.into()) };
+            self.operands.clear();
+            self.operands.resize(lanes as usize, bits.as_value_ref());
+            let bits = self.vector_of_operands();
+            self.constant_push(value_type, bits)
+        }
+
+        /// The vector whose lanes are the constants `operands` holds.
+        fn vector_of_operands(&mut self) -> BasicValueEnum<'context> {
+            let count = self.operands.len() as u32;
+            // SAFETY: the `count` lanes are constants of one type of the live context, and LLVM copies the list of them
+            // before the call returns.
+            unsafe { BasicValueEnum::new(LLVMConstVector(self.operands.as_mut_ptr(), count)) }
+        }
+
+        /// The constant of `value_type` whose lanes have the bits of the integers `bits`.
+        fn constant_push(
+            &mut self,
+            value_type: ValueType,
+            bits: BasicValueEnum<'context>,
+        ) -> Result<ValueId, NativeError> {
+            let Some(Lane::Float(_)) = value_type.lane() else { return Ok(self.value_push(bits)) };
+            let target = self.basic_type(value_type)?;
+            let value = self.builder.build_bit_cast(bits, target, "").map_err(builder_error)?;
+            Ok(self.value_push(value))
         }
 
         /// The vector's lane at `index`.
@@ -1538,9 +1568,12 @@ mod llvm {
                 return Err(NativeError::new("lanes of no vector"));
             };
             let i32_type = self.context.i32_type();
-            let mask: Vec<IntValue<'context>> =
-                (0..lanes).map(|index| i32_type.const_int(u64::from(index), false)).collect();
-            let (zero, mask) = (vector.get_type().const_zero(), VectorType::const_vector(&mask));
+            self.operands.clear();
+            for index in 0..lanes {
+                self.operands.push(i32_type.const_int(u64::from(index), false).as_value_ref());
+            }
+            let mask = self.vector_of_operands().into_vector_value();
+            let zero = vector.get_type().const_zero();
             let widened = self.builder.build_shuffle_vector(vector, zero, mask, "").map_err(builder_error)?;
             Ok(self.value_push(widened.into()))
         }
@@ -2065,10 +2098,10 @@ mod llvm {
             arguments: &[ValueId],
         ) -> Result<CallSiteValue<'context>, NativeError> {
             self.current()?;
-            self.call_arguments.clear();
+            self.operands.clear();
             for argument in arguments {
                 let argument = self.value(*argument)?;
-                self.call_arguments.push(argument.as_value_ref());
+                self.operands.push(argument.as_value_ref());
             }
             // SAFETY: the builder stands in the body `current` found, the type, the callee and the arguments are the
             // live module's, and LLVM reads the arguments before the call returns; what it gives is a call.
@@ -2077,8 +2110,8 @@ mod llvm {
                     self.builder.as_mut_ptr(),
                     function_type.as_type_ref(),
                     callee,
-                    self.call_arguments.as_mut_ptr(),
-                    self.call_arguments.len() as u32,
+                    self.operands.as_mut_ptr(),
+                    self.operands.len() as u32,
                     c"".as_ptr(),
                 )))
             }
