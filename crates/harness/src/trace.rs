@@ -28,6 +28,9 @@ use crate::sim::Clock;
 pub const RING_CAPACITY: usize = 1 << 20;
 /// The text bytes a thread's ring keeps before it overwrites its oldest.
 pub const TEXT_CAPACITY: usize = 1 << 20;
+/// The open spans a thread's ring has room for before their list grows, past the 10 000 deep chains of queries a worker's
+/// stack holds.
+const OPEN_SPAN_CAPACITY: usize = 1 << 14;
 /// The events the crash funnel writes, the last of every thread's ring.
 pub const CRASH_EVENT_COUNT: usize = 4096;
 /// The threads one session records: `Event::thread` is a `u8`, and a further thread's events are dropped.
@@ -436,16 +439,18 @@ struct ThreadRing {
 }
 
 impl ThreadRing {
+    /// An empty ring with all its memory reserved, so that recording never allocates. The system gives a page of it at
+    /// the first event written there.
     fn new(thread: u8, event_capacity: usize, text_capacity: usize) -> Self {
         Self {
             thread,
             event_capacity,
-            events: Vec::new(),
+            events: Vec::with_capacity(event_capacity),
             events_written: 0,
             text_capacity,
-            text: Vec::new(),
+            text: Vec::with_capacity(text_capacity),
             text_written: 0,
-            open_spans: Vec::new(),
+            open_spans: Vec::with_capacity(OPEN_SPAN_CAPACITY),
         }
     }
 
@@ -743,6 +748,23 @@ mod tests {
         }
         let kept: Vec<u64> = ring.events_ordered().map(|event| event.timestamp_ns).collect();
         assert_eq!(kept, [2, 3, 4, 5]);
+    }
+
+    /// A ring that grew while it recorded would make the allocator calls of a run depend on its events.
+    #[test]
+    fn ring_never_grows_while_it_records() {
+        let mut ring = ThreadRing::new(0, 1000, 1000);
+        let places = |ring: &ThreadRing| (ring.events.as_ptr(), ring.text.as_ptr(), ring.open_spans.as_ptr());
+        let reserved = places(&ring);
+        for timestamp in 0..2000 {
+            ring.event_push(event_at(timestamp));
+            ring.text_push("text");
+        }
+        for _ in 0..10_000 {
+            ring.open_spans.push(TraceName(0));
+        }
+        assert_eq!(places(&ring), reserved);
+        assert_eq!((ring.events.len(), ring.text.len()), (1000, 1000));
     }
 
     #[test]
