@@ -24,9 +24,9 @@ use fuzz::checkout::std_write;
 use harness::jobs::{Executor, Spawner, ThreadExecutor};
 use harness::log::Level;
 use harness::sim::{
-    Child, Clock, Environment, Faults, FileSystem, GitEntry, GitFaults, Platform, ProcessCommand, ProcessOutput,
-    Processes, Random, RealClock, RealEnvironment, RealProcesses, Seed, SeededTest, SimulatedClock, SimulatedConsole,
-    SimulatedEnvironment, SimulatedGitRemote, directory_files, seeded_run, wall_time_clause_runs,
+    Child, Clock, Environment, FaultKind, Faults, FileSystem, GitEntry, GitFaults, Platform, ProcessCommand,
+    ProcessOutput, Processes, Random, RealClock, RealEnvironment, RealProcesses, Seed, SeededTest, SimulatedClock,
+    SimulatedConsole, SimulatedEnvironment, SimulatedGitRemote, directory_files, seeded_run, wall_time_clause_runs,
 };
 use harness::trace::{SessionOptions, session_begin};
 use lsp_server::{Connection, Message, Notification, Request, RequestId};
@@ -947,7 +947,7 @@ fn queries_run(platform: &Platform) -> Vec<(Vec<Value>, Value)> {
 }
 
 /// Slow reads only: they change when an answer comes, never what it is.
-const SLOW_READS: Faults = Faults { read_slow_per_mille: 100, ..Faults::NONE };
+const SLOW_READS: Faults = Faults::NONE.with(FaultKind::ReadSlow, 100);
 
 #[test]
 fn r351_query_attaches_in_seeded_simulated_sessions() {

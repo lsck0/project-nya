@@ -6987,7 +6987,7 @@ Requirement ids point to where the rule lives now.
     someone saved after its rename or whose rename back fails is named with the path of its old text, which stays beside
     it, so no failed read, write or rename loses a text. A rename that reports an error may have taken effect, so what
     stands at its path decides whether it is undone. Nothing is synced to the disk, so a power loss may lose what the
-    system had not written yet.
+    system had not written yet. Replaced on 2026-12-25: each text is synced before its rename and each directory after.
   - The diagnostics left are reported over the fixed text, exit 1 with an error among them, else 0, the summary
     counting `changed` files and the `edits` that changed them.
   Rejected: applying the first of two overlapping edits and dropping the other (the second may still be needed),
@@ -10404,3 +10404,14 @@ Requirement ids point to where the rule lives now.
   - A kept seed keeps its meaning while the draws before the fault stand, which the hash of seed, step and draw gives,
     and a test whose generator changed gives its row up with a reason. The rows are the constant table `KEPT_SEEDS`,
     none yet. Rejected: a file of them beside the tests, which needs a reader and its errors.
+- 2026-12-25, a source file outlasts a crash, decided by the agent under the skills' "Every boundary the simulator owns
+  may lie" and "no acknowledged write is lost." COMPILER_SPEC, Deterministic simulation with seeds and faults. Replaces
+  the entry of 2026-12-23 on `nya fix` where it says that nothing is synced.
+  - `nya format` and `nya fix` sync each new text before the rename that puts it in place, and the file's directory
+    after it. Without the first sync the name can reach the disk before the bytes, which left an empty source file in
+    the simulation. One fault stays out of reach: a disk that says it synced and did not, before the power goes.
+    Rejected: `sync_all` over the file system (it waits for every other program's writes), and a sync of the directory
+    before the rename as well (nothing depends on the hidden name).
+  - Every fault is a rate of one table and none a wrapper of its own, so they appear in one history and replay from one
+    seed. The faults of allocation join with `Memory`, R-378, which gives them their seam. Rejected: failing the global
+    allocator (a `Vec` that cannot grow aborts and leaves nothing to test).

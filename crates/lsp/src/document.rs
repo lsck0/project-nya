@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr as _;
 use std::sync::Arc;
 
-use harness::sim::{FileSystem, Seed, Watch};
+use harness::sim::{FileSystem, Watch};
 use lsp_types::{Position, PositionEncodingKind, Range, TextDocumentContentChangeEvent, Uri};
 
 // -------------------------------------------------------------------------------------------------------- positions
@@ -324,8 +324,8 @@ impl FileSystem for Overlay {
         self.inner.rename(from, to)
     }
 
-    fn fault_points_reseed(&self, seed: Seed) {
-        self.inner.fault_points_reseed(seed);
+    fn sync(&self, path: &Path) -> io::Result<()> {
+        self.inner.sync(path)
     }
 
     fn mode(&self, path: &Path) -> io::Result<u32> {
@@ -380,7 +380,7 @@ pub fn path_uri(path: &Path) -> Option<Uri> {
 
 #[cfg(test)]
 mod tests {
-    use harness::sim::{Faults, Platform, Random};
+    use harness::sim::{Faults, Platform, Random, Seed};
 
     use super::*;
 

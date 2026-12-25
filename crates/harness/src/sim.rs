@@ -3,7 +3,8 @@
 //!
 //! In the order of this file:
 //!
-//! 1. `Seed`, the number a run replays from, `Random`, the draws made from it, and `Faults`, how often a draw fails.
+//! 1. `Seed`, the number a run replays from, `Random`, the draws made from it, `Faults`, the one table of what may go
+//!    wrong and how often, and `FaultPoints`, which draws from it and keeps what fired.
 //! 2. The traits: `FileSystem`, `Clock`, `Environment`, `Console`, `Entropy`, `Processes`, `GitRemote`, `LocalSocket`
 //!    and `AgentLink`, with the functions written on `FileSystem` alone, `files_replace` among them.
 //! 3. The `Real` implementations, over the operating system.
@@ -33,6 +34,7 @@ use std::time::Instant;
 
 use crate::crash::{PanicRecord, panic_resume};
 use crate::jobs::{ThreadExecutor, lock, map};
+use crate::log::Level;
 use crate::meter::{Exemption, Owner, exempt_enter, owner_enter};
 use crate::trace::{SessionsWatched, sessions_watch, traces_chrome_json};
 
@@ -122,33 +124,364 @@ impl Random {
     }
 }
 
-/// The simulated platform's fault rates, each in draws per thousand at its probe point.
+/// What may go wrong on the simulated platform.
+///
+/// A `WriteError` refuses a write before it changed the file. A `WriteTorn` replaces the file with the first part of the
+/// bytes and fails; a `DiskFull` does too, and every write after it is refused until a file is removed. A `RenameError`
+/// is reported by a rename that took effect half of the time. A `SyncLost` reports success and synced nothing. At a
+/// `ProcessEnd`, a signal or a crash, what the process did stays, and a write it was at is torn; a `PowerLoss` also loses
+/// what was not synced, each file and each name by itself.
+#[repr(u8)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum FaultKind {
+    ReadSlow,
+    ReadError,
+    ReadShort,
+    FileMissing,
+    OutputError,
+    WriteError,
+    WriteTorn,
+    DiskFull,
+    RenameError,
+    SyncError,
+    SyncLost,
+    ClockJump,
+    SpawnError,
+    ProcessEnd,
+    PowerLoss,
+}
+
+const _: () = assert!(size_of::<FaultKind>() == 1);
+
+const FAULT_KIND_COUNT: usize = FaultKind::PowerLoss as usize + 1;
+
+impl FaultKind {
+    /// The OS error it gives: `ENOSPC`, `EAGAIN` for the user's processes at their limit, or `EIO`.
+    pub const fn error_code(self) -> i32 {
+        if matches!(self, Self::DiskFull | Self::OutputError) {
+            return DISK_FULL_CODE;
+        }
+        if matches!(self, Self::SpawnError) { SPAWN_ERROR_CODE } else { READ_ERROR_CODE }
+    }
+}
+
+/// Each kind's rate at its probe point, in draws per thousand.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Faults {
-    pub read_slow_per_mille: u16,
-    pub read_error_per_mille: u16,
-    pub read_short_per_mille: u16,
-    pub file_missing_per_mille: u16,
-    pub output_error_per_mille: u16,
+    per_mille: [u16; FAULT_KIND_COUNT],
 }
 
 impl Faults {
-    pub const NONE: Self = Self {
-        read_slow_per_mille: 0,
-        read_error_per_mille: 0,
-        read_short_per_mille: 0,
-        file_missing_per_mille: 0,
-        output_error_per_mille: 0,
-    };
+    pub const NONE: Self = Self { per_mille: [0; FAULT_KIND_COUNT] };
 
-    /// The rates the simulation suites run under.
-    pub const STANDARD: Self = Self {
-        read_slow_per_mille: 100,
-        read_error_per_mille: 20,
-        read_short_per_mille: 20,
-        file_missing_per_mille: 10,
-        output_error_per_mille: 10,
-    };
+    /// The rates the simulation suites run under: everything a run lives through, so neither end of the process.
+    pub const STANDARD: Self = Self::NONE
+        .with(FaultKind::ReadSlow, 100)
+        .with(FaultKind::ReadError, 20)
+        .with(FaultKind::ReadShort, 20)
+        .with(FaultKind::FileMissing, 10)
+        .with(FaultKind::OutputError, 10)
+        .with(FaultKind::WriteError, 20)
+        .with(FaultKind::WriteTorn, 20)
+        .with(FaultKind::DiskFull, 5)
+        .with(FaultKind::RenameError, 20)
+        .with(FaultKind::SyncError, 10)
+        .with(FaultKind::SyncLost, 20)
+        .with(FaultKind::ClockJump, 5)
+        .with(FaultKind::SpawnError, 20);
+
+    /// These rates with `kind` at `per_mille`.
+    pub const fn with(mut self, kind: FaultKind, per_mille: u16) -> Self {
+        self.per_mille[kind as usize] = per_mille;
+        self
+    }
+
+    /// Draws each of `kinds`, at a rate of 0 too, so the rates leave the later draws of the step as they are.
+    fn draw(&self, random: &mut Random, kinds: &[FaultKind]) -> FaultsDrawn {
+        let mut drawn = FaultsDrawn { is_drawn: [false; FAULT_KIND_COUNT] };
+        for &kind in kinds {
+            drawn.is_drawn[kind as usize] = random.happens(self.per_mille[kind as usize]);
+        }
+        drawn
+    }
+}
+
+/// The kinds of one step's draws that happen.
+struct FaultsDrawn {
+    is_drawn: [bool; FAULT_KIND_COUNT],
+}
+
+impl FaultsDrawn {
+    const fn holds(&self, kind: FaultKind) -> bool {
+        self.is_drawn[kind as usize]
+    }
+}
+
+/// One fault that fired, at a path, a rename's target or a program; the console has no name.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct FaultFired {
+    pub kind: FaultKind,
+    pub at: PathBuf,
+}
+
+const _: () = assert!(size_of::<FaultFired>() == 32);
+
+/// How the simulated process ends at a chosen change of the files, counted from 0 since the last restart.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ScheduledEnd {
+    pub change: u64,
+    pub power_loss: bool,
+}
+
+/// The probe points of one simulated platform: every fault is drawn here from the seed, by the rates of one table, and
+/// kept in the order it fired, in the trace's log too. A point outside a trace session, a test arranging or inspecting,
+/// draws nothing and never fails.
+///
+/// Once the process has ended every operation of the run still unwinding fails and changes nothing, until `restart`.
+pub struct FaultPoints {
+    clock: Arc<SimulatedClock>,
+    state: Mutex<FaultState>,
+}
+
+struct FaultState {
+    rates: Faults,
+    reads: Random,
+    outputs: Random,
+    changes: Random,
+    spawns: Random,
+    changes_made: u64,
+    scheduled_end: Option<ScheduledEnd>,
+    is_ended: bool,
+    is_disk_full: bool,
+    fired: Vec<FaultFired>,
+}
+
+/// One change of the files.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Change {
+    Write { length: usize },
+    Rename,
+    Sync,
+    Remove,
+}
+
+impl Change {
+    /// The kinds that may meet it, the first drawn one fires.
+    const fn fault_kinds(self) -> &'static [FaultKind] {
+        match self {
+            Self::Write { .. } => &[FaultKind::WriteError, FaultKind::WriteTorn, FaultKind::DiskFull],
+            Self::Rename => &[FaultKind::RenameError],
+            Self::Sync => &[FaultKind::SyncError, FaultKind::SyncLost],
+            Self::Remove => &[],
+        }
+    }
+}
+
+/// What becomes of a change: `length` is `Some` when it takes effect, the bytes of a write that arrive or 0, `error` is
+/// what its caller is told, and `power_loss` holds the draws of what a power loss right after it leaves.
+struct ChangeFate {
+    length: Option<usize>,
+    error: Option<io::Error>,
+    power_loss: Option<Random>,
+}
+
+/// The longest a clock jump is, an hour: a suspended machine, a thread starved of its core.
+const CLOCK_JUMP_NS_MAX: u64 = 3_600_000_000_000;
+
+impl FaultPoints {
+    pub fn new(seed: Seed, rates: Faults) -> Self {
+        Self { clock: Arc::new(SimulatedClock::new()), state: Mutex::new(FaultState::new(seed, rates)) }
+    }
+
+    /// Draws every fault from `seed` from now on, as `-compiler_seed` asks.
+    pub fn reseed(&self, seed: Seed) {
+        let mut state = lock(&self.state);
+        let FaultState { reads, outputs, changes, spawns, .. } = FaultState::new(seed, state.rates);
+        (state.reads, state.outputs, state.changes, state.spawns) = (reads, outputs, changes, spawns);
+    }
+
+    /// Draws at `rates` from now on: opens a window of faults, or with `Faults::NONE` closes it.
+    pub fn rates_set(&self, rates: Faults) {
+        lock(&self.state).rates = rates;
+    }
+
+    /// Every fault that fired, in order.
+    pub fn fired(&self) -> Vec<FaultFired> {
+        lock(&self.state).fired.clone()
+    }
+
+    pub fn end_schedule(&self, end: ScheduledEnd) {
+        lock(&self.state).scheduled_end = Some(end);
+    }
+
+    pub fn is_ended(&self) -> bool {
+        lock(&self.state).is_ended
+    }
+
+    fn may_lose_power(&self) -> bool {
+        let state = lock(&self.state);
+        state.rates.per_mille[FaultKind::PowerLoss as usize] > 0
+            || state.scheduled_end.is_some_and(|end| end.power_loss)
+    }
+
+    /// Starts the process again over what the last one left, on a disk with room.
+    pub fn restart(&self) {
+        let mut state = lock(&self.state);
+        state.is_ended = false;
+        state.is_disk_full = false;
+        state.scheduled_end = None;
+        state.changes_made = 0;
+    }
+
+    fn change_draw(&self, change: Change, path: &Path) -> ChangeFate {
+        let whole = if let Change::Write { length } = change { length } else { 0 };
+        let fate = |length, error| ChangeFate { length, error, power_loss: None };
+        if !crate::trace::session_is_active() {
+            return fate(Some(whole), None);
+        }
+        let mut guard = lock(&self.state);
+        let state = &mut *guard;
+        if state.is_ended {
+            return fate(None, Some(error_ended()));
+        }
+        let index = state.changes_made;
+        state.changes_made += 1;
+        state.changes.step_next();
+        let random = &mut state.changes;
+        let drawn = state.rates.draw(random, CHANGE_FAULT_KINDS);
+        let jump_ns = random.below(CLOCK_JUMP_NS_MAX);
+        let part = random.below(whole as u64 + 1) as usize;
+        let takes_effect = random.happens(500);
+        let after = random.clone();
+        if drawn.holds(FaultKind::ClockJump) {
+            self.clock.advance(jump_ns);
+            state.fault_add(FaultKind::ClockJump, path);
+        }
+        let is_write = matches!(change, Change::Write { .. });
+        let scheduled = state.scheduled_end.filter(|end| end.change == index);
+        let loses_power = drawn.holds(FaultKind::PowerLoss) || scheduled.is_some_and(|end| end.power_loss);
+        if loses_power || scheduled.is_some() || drawn.holds(FaultKind::ProcessEnd) {
+            state.is_ended = true;
+            state.fault_add(if loses_power { FaultKind::PowerLoss } else { FaultKind::ProcessEnd }, path);
+            // A write is torn, any other change done or not.
+            let length = (takes_effect || is_write).then_some(part);
+            return ChangeFate { length, error: Some(error_ended()), power_loss: loses_power.then_some(after) };
+        }
+        state.is_disk_full &= change != Change::Remove;
+        if is_write && state.is_disk_full {
+            return fate(None, Some(io::Error::from_raw_os_error(DISK_FULL_CODE)));
+        }
+        let Some(&kind) = change.fault_kinds().iter().find(|&&kind| drawn.holds(kind)) else {
+            return fate(Some(whole), None);
+        };
+        state.is_disk_full |= kind == FaultKind::DiskFull;
+        let error = state.fault_add(kind, path);
+        let is_part = matches!(kind, FaultKind::WriteTorn | FaultKind::DiskFull);
+        let is_done = is_part || (kind == FaultKind::RenameError && takes_effect);
+        fate(is_done.then_some(part), (kind != FaultKind::SyncLost).then_some(error))
+    }
+
+    /// The error of a read of `path`, which holds `length` bytes or is no file, or none after the delay drawn.
+    fn read_draw(&self, path: &Path, length: Option<usize>) -> io::Result<()> {
+        let mut guard = lock(&self.state);
+        let state = &mut *guard;
+        if state.is_ended {
+            return Err(error_ended());
+        }
+        state.reads.step_next();
+        let random = &mut state.reads;
+        let drawn = state.rates.draw(random, READ_FAULT_KINDS);
+        let slow_ns = random.below(READ_SLOW_NS_MAX + 1);
+        let jump_ns = random.below(CLOCK_JUMP_NS_MAX);
+        let part = random.below(length.unwrap_or(0).max(1) as u64);
+        if drawn.holds(FaultKind::FileMissing) {
+            state.fault_add(FaultKind::FileMissing, path);
+            return Err(error_not_found(path));
+        }
+        if drawn.holds(FaultKind::ReadError) {
+            return Err(state.fault_add(FaultKind::ReadError, path));
+        }
+        let Some(length) = length else { return Err(error_not_found(path)) };
+        for (kind, passed_ns) in [(FaultKind::ReadSlow, slow_ns), (FaultKind::ClockJump, jump_ns)] {
+            if drawn.holds(kind) {
+                self.clock.advance(passed_ns);
+                state.fault_add(kind, path);
+            }
+        }
+        if drawn.holds(FaultKind::ReadShort) && length > 0 {
+            state.fault_add(FaultKind::ReadShort, path);
+            return Err(error_short_read(path, part, length));
+        }
+        Ok(())
+    }
+
+    /// Why a write to standard output fails.
+    fn output_draw(&self) -> io::Result<()> {
+        lock(&self.state).call_draw(FaultKind::OutputError, Path::new(""))
+    }
+
+    /// Why `program` does not start.
+    fn spawn_draw(&self, program: &Path) -> io::Result<()> {
+        if !crate::trace::session_is_active() {
+            return Ok(());
+        }
+        lock(&self.state).call_draw(FaultKind::SpawnError, program)
+    }
+}
+
+/// The kinds a change of the files draws, in the order it draws them; a new one goes to the end.
+const CHANGE_FAULT_KINDS: &[FaultKind] = &[
+    FaultKind::ProcessEnd,
+    FaultKind::PowerLoss,
+    FaultKind::WriteError,
+    FaultKind::WriteTorn,
+    FaultKind::DiskFull,
+    FaultKind::RenameError,
+    FaultKind::SyncError,
+    FaultKind::SyncLost,
+    FaultKind::ClockJump,
+];
+/// The kinds a read draws, in the order it draws them.
+const READ_FAULT_KINDS: &[FaultKind] =
+    &[FaultKind::FileMissing, FaultKind::ReadError, FaultKind::ReadSlow, FaultKind::ReadShort, FaultKind::ClockJump];
+
+impl FaultState {
+    fn new(seed: Seed, rates: Faults) -> Self {
+        Self {
+            rates,
+            reads: Random::from_seed(seed.stream(STREAM_READS)),
+            outputs: Random::from_seed(seed.stream(STREAM_OUTPUTS)),
+            changes: Random::from_seed(seed.stream(STREAM_CHANGES)),
+            spawns: Random::from_seed(seed.stream(STREAM_SPAWNS)),
+            changes_made: 0,
+            scheduled_end: None,
+            is_ended: false,
+            is_disk_full: false,
+            fired: Vec::new(),
+        }
+    }
+
+    /// Draws the one fault, `kind`, of a call that is no operation on a file.
+    fn call_draw(&mut self, kind: FaultKind, at: &Path) -> io::Result<()> {
+        if self.is_ended {
+            return Err(error_ended());
+        }
+        let random = if kind == FaultKind::SpawnError { &mut self.spawns } else { &mut self.outputs };
+        random.step_next();
+        if self.rates.draw(random, &[kind]).holds(kind) { Err(self.fault_add(kind, at)) } else { Ok(()) }
+    }
+
+    /// Keeps and logs a fault that fires, and gives its OS error.
+    fn fault_add(&mut self, kind: FaultKind, at: &Path) -> io::Error {
+        crate::log!(Level::Info, "fault.fired", text = &format!("{kind:?} {}", at.display()));
+        self.fired.push(FaultFired { kind, at: at.to_path_buf() });
+        io::Error::from_raw_os_error(kind.error_code())
+    }
+}
+
+/// What a run still unwinding is told of anything it asks for after its process ended.
+fn error_ended() -> io::Error {
+    io::Error::other("the simulated process has ended")
 }
 
 /// The longest virtual delay a slow read adds, 500 ms.
@@ -157,10 +490,12 @@ pub const READ_SLOW_NS_MAX: u64 = 500_000_000;
 /// The most bytes a simulated file or directory name holds, `NAME_MAX` of Linux and its file systems.
 pub const FILE_NAME_BYTES_MAX: usize = 255;
 
-/// The OS error a failing simulated read gives, `EIO`.
+/// The OS error of a simulated read, write, rename or sync that fails, `EIO`.
 pub const READ_ERROR_CODE: i32 = 5;
-/// The OS error a failing simulated write to standard output gives, `ENOSPC`.
-pub const OUTPUT_ERROR_CODE: i32 = 28;
+/// The OS error of a simulated write to a full disk or to standard output, `ENOSPC`.
+pub const DISK_FULL_CODE: i32 = 28;
+/// The OS error of a simulated program that does not start, `EAGAIN`.
+pub const SPAWN_ERROR_CODE: i32 = 11;
 
 // ----------------------------------------------------------------------------------------------------------- traits
 
@@ -192,19 +527,24 @@ pub trait FileSystem: Send + Sync {
     /// Moves the file at `from` to `to` in one step, replacing a file at `to` and creating `to`'s parent directories,
     /// so a reader of `to` meets the old file or the new one whole, never a part of either.
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()>;
-    /// Gives the existing file at `path` the contents `bytes` in one step, so a failed or cut write leaves the file as
-    /// it was and a reader meets the old contents or the new ones whole: a hidden file beside it, renamed onto it. A
-    /// missing file is a `NotFound` error and is not created.
+    /// Returns once the file at `path` and its name would outlast a power loss, the file and its directory synced to the
+    /// disk; a file system without a disk has nothing to sync.
+    fn sync(&self, _path: &Path) -> io::Result<()> {
+        Ok(())
+    }
+    /// Gives the existing file at `path` the contents `bytes` in one step, so a failed or cut write, a process that ends
+    /// and a power loss leave the file as it was or hold the new contents whole, and a reader meets one of the two: a
+    /// hidden file beside it, synced and renamed onto it. A missing file is a `NotFound` error and is not created.
     fn replace(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
         let staged = self.replace_stage(path, bytes)?;
         let replaced = self.rename(&staged.beside, &staged.path);
         if replaced.is_err() {
             let _absent = self.remove_file(&staged.beside);
         }
-        replaced
+        replaced.and_then(|()| self.sync(&staged.path))
     }
-    /// `replace`'s first half: writes the hidden file, which a rename onto the staged path then puts in place, and
-    /// leaves none behind when it fails. A file system without an entropy source counts its digits up from the hash of
+    /// `replace`'s first half: writes and syncs the hidden file, which a rename onto the staged path then puts in place,
+    /// and leaves none behind when it fails. A file system without an entropy source counts its digits up from the hash of
     /// `path`, so files replaced at once in one directory draw different names.
     fn replace_stage(&self, path: &Path, bytes: &[u8]) -> io::Result<Staged> {
         file_names_check(path)?;
@@ -217,7 +557,7 @@ pub trait FileSystem: Send + Sync {
         if !self.exists(path) {
             return Err(error_not_found(path));
         }
-        if let Err(error) = self.write(&beside, bytes) {
+        if let Err(error) = self.write(&beside, bytes).and_then(|()| self.sync(&beside)) {
             let _absent = self.remove_file(&beside);
             return Err(error);
         }
@@ -245,9 +585,6 @@ pub trait FileSystem: Send + Sync {
     fn is_symlink(&self, _path: &Path) -> bool {
         false
     }
-    /// Restarts the draws of the fault points from `seed`, as `-compiler_seed` asks; a file system without fault
-    /// points has nothing to reseed.
-    fn fault_points_reseed(&self, _seed: Seed) {}
     /// The entry's `st_mode`, its file type and permission bits, as `stat` gives them: R-353's owner-only socket and
     /// token are `0o140600` and `0o100600`.
     fn mode(&self, _path: &Path) -> io::Result<u32> {
@@ -307,14 +644,14 @@ pub struct ReplaceError {
 /// a file whose rename fails is undone, with those before it, by renames alone. A file that no longer holds its old
 /// contents right before its rename was saved by someone else, which fails the run and leaves the save. No failed read,
 /// write or rename loses contents: old ones that are not seen back in place, their rename failing, the file saved since
-/// or not reading, stay beside it. A process that ends between two of the renames leaves the files before it replaced,
-/// each whole, and all old contents beside them. Nothing is synced to the disk, so a power loss may lose what the
-/// system had not written yet, old and new contents alike.
+/// or not reading, stay beside it. A process that ends, or loses its power, between two of the renames leaves the files
+/// before it replaced, each whole, and all old contents beside them: every hidden file is synced before the first rename
+/// and every file after the last, before any old contents go.
 pub fn files_replace(files: &dyn FileSystem, replacements: &[Replacement]) -> Result<(), ReplaceError> {
     let old = files_stage(files, replacements, |replacement| &replacement.before)?;
     let new = files_stage(files, replacements, |replacement| &replacement.after)
         .inspect_err(|_| staged_discard(files, &old))?;
-    let Err(failure) = staged_rename(files, replacements, &new) else {
+    let Err(failure) = staged_rename(files, replacements, &new).and_then(|()| renamed_sync(files, &new)) else {
         staged_discard(files, &old);
         return Ok(());
     };
@@ -378,6 +715,17 @@ fn staged_rename(files: &dyn FileSystem, replacements: &[Replacement], new: &[St
         }
         if let Err(error) = files.rename(&next.beside, &next.path) {
             return Err(RenameFailure { renames_tried: index + 1, index, error });
+        }
+    }
+    Ok(())
+}
+
+/// Syncs each file once all are in place. One that does not sync undoes them all, since the old contents beside them are
+/// the only ones the disk is known to hold.
+fn renamed_sync(files: &dyn FileSystem, new: &[Staged]) -> Result<(), RenameFailure> {
+    for (index, next) in new.iter().enumerate() {
+        if let Err(error) = files.sync(&next.path) {
+            return Err(RenameFailure { renames_tried: new.len(), index, error });
         }
     }
     Ok(())
@@ -504,9 +852,6 @@ pub trait Console: Send + Sync {
     fn stream_end(&self, stream: ProcessStream) -> Option<StreamEnd> {
         (stream == ProcessStream::Output && self.output_error().is_some()).then_some(StreamEnd::Failed)
     }
-    /// Restarts the draws of the fault points from `seed`, as `-compiler_seed` asks; a console without fault points has
-    /// nothing to reseed.
-    fn fault_points_reseed(&self, _seed: Seed) {}
     /// Reads standard input into `buffer`, `Ok(0)` at its end: what `nya format -` formats and `nya lsp` reads its
     /// client's messages from.
     fn input_read(&self, _buffer: &mut [u8]) -> io::Result<usize> {
@@ -725,6 +1070,17 @@ impl FileSystem for RealFileSystem {
         with_parent_directory(to, || std::fs::rename(from, to))
     }
 
+    fn sync(&self, path: &Path) -> io::Result<()> {
+        std::fs::File::open(path)?.sync_all()?;
+        // Only Unix opens a directory as a file; elsewhere the file system's own journal keeps the names.
+        #[cfg(unix)]
+        {
+            let directory = path.parent().filter(|directory| !directory.as_os_str().is_empty());
+            std::fs::File::open(directory.unwrap_or(Path::new(".")))?.sync_all()?;
+        }
+        Ok(())
+    }
+
     #[cfg(unix)]
     fn symlink(&self, target: &Path, link: &Path) -> io::Result<()> {
         if let Some(parent) = link.parent().filter(|parent| !parent.as_os_str().is_empty()) {
@@ -752,7 +1108,8 @@ impl FileSystem for RealFileSystem {
             }
         };
         let written = file.write_all(bytes).and_then(|()| file.set_permissions(permissions));
-        if let Err(error) = written {
+        drop(file);
+        if let Err(error) = written.and_then(|()| self.sync(&beside)) {
             let _absent = std::fs::remove_file(&beside);
             return Err(error);
         }
@@ -1092,17 +1449,64 @@ impl Clock for SimulatedClock {
     }
 }
 
+/// One file's bytes, and whether they are on the disk rather than in the system's memory alone.
+#[derive(Clone)]
+struct SimulatedFile {
+    bytes: Vec<u8>,
+    is_synced: bool,
+}
+
+/// The files by name. `names_unsynced` holds each name whose directory was not synced since it changed, with the file the
+/// disk still has under it, noted only where the power may go.
 struct SimulatedFiles {
-    files: BTreeMap<PathBuf, Vec<u8>>,
+    files: BTreeMap<PathBuf, SimulatedFile>,
+    names_unsynced: BTreeMap<PathBuf, Option<SimulatedFile>>,
+    faults: Arc<FaultPoints>,
     /// Each symbolic link and the path it names, relative to the link's directory unless it is absolute.
     links: BTreeMap<PathBuf, PathBuf>,
-    random: Random,
 }
 
 /// The most symbolic links one path may follow, Linux's 40; past it the path is a loop.
 const LINKS_FOLLOWED_MAX: u32 = 40;
 
 impl SimulatedFiles {
+    /// Puts `file` under the name `path`, or nothing, and returns what stood there. A test's own arrangement, outside
+    /// every session, is on the disk at once.
+    fn name_set(&mut self, path: PathBuf, file: Option<SimulatedFile>) -> Option<SimulatedFile> {
+        let is_synced = !crate::trace::session_is_active();
+        if is_synced {
+            self.names_unsynced.remove(&path);
+        } else if self.faults.may_lose_power() && !self.names_unsynced.contains_key(&path) {
+            self.names_unsynced.insert(path.clone(), self.files.get(&path).cloned());
+        }
+        match file {
+            Some(file) => self.files.insert(path, file),
+            None => self.files.remove(&path),
+        }
+    }
+
+    /// Leaves what a disk may hold of the changes not synced: each name as it is or as it was, and of each file's bytes
+    /// none, a first part or all.
+    fn power_lose(&mut self, random: &mut Random) {
+        for (path, before) in std::mem::take(&mut self.names_unsynced) {
+            if random.happens(500) {
+                continue;
+            }
+            match before {
+                Some(file) => self.files.insert(path, file),
+                None => self.files.remove(&path),
+            };
+        }
+        for file in self.files.values_mut().filter(|file| !file.is_synced) {
+            match random.below(3) {
+                0 => file.bytes.clear(),
+                1 => file.bytes.truncate(random.below(file.bytes.len() as u64 + 1) as usize),
+                _ => {}
+            }
+            file.is_synced = true;
+        }
+    }
+
     fn is_directory(&self, path: &Path) -> bool {
         let links_after = self.links.range::<Path, _>((Bound::Excluded(path), Bound::Unbounded));
         directory_holds_files(&self.files, path)
@@ -1158,45 +1562,53 @@ impl SimulatedFiles {
     }
 }
 
-/// An in-memory `BTreeMap` of files; a read inside a trace session, the compiler's run, is a fault point and draws
-/// slow reads, `EIO`, short reads and missing files from the seed, while a read outside one, a test inspecting what
-/// the run wrote, draws nothing and so leaves every later fault as it was. Directories are implicit: a path is a
-/// directory while a file lies below it. Every file is held by its absolute path, a relative one resolved against
-/// `SIMULATED_CURRENT_DIRECTORY`.
+/// An in-memory `BTreeMap` of files. A read, write, rename, sync or removal inside a trace session, the compiler's run,
+/// is a probe point of `FaultPoints`; one outside a session, a test arranging or inspecting, draws nothing and so leaves
+/// every later fault as it was. Directories are implicit: a path is a directory while a file lies below it. Every file is
+/// held by its absolute path, a relative one resolved against `SIMULATED_CURRENT_DIRECTORY`.
 pub struct SimulatedFileSystem {
     state: Mutex<SimulatedFiles>,
-    faults: Faults,
-    clock: Arc<SimulatedClock>,
+    faults: Arc<FaultPoints>,
 }
 
 impl SimulatedFileSystem {
     pub fn new(seed: Seed, faults: Faults) -> Self {
-        Self {
-            state: Mutex::new(SimulatedFiles {
-                files: BTreeMap::new(),
-                links: BTreeMap::new(),
-                random: Random::from_seed(seed),
-            }),
-            faults,
-            clock: Arc::new(SimulatedClock::new()),
-        }
+        Self::with_fault_points(Arc::new(FaultPoints::new(seed, faults)))
     }
 
-    /// The virtual clock slow reads advance, which `Platform::simulated` shares as the platform's clock.
+    pub fn with_fault_points(faults: Arc<FaultPoints>) -> Self {
+        let state = SimulatedFiles {
+            files: BTreeMap::new(),
+            names_unsynced: BTreeMap::new(),
+            faults: faults.clone(),
+            links: BTreeMap::new(),
+        };
+        Self { state: Mutex::new(state), faults }
+    }
+
+    /// The virtual clock its slow reads and clock jumps advance, which `Platform::simulated` shares as the platform's.
     pub fn clock(&self) -> Arc<SimulatedClock> {
-        self.clock.clone()
+        self.faults.clock.clone()
+    }
+
+    /// Ends a change of the files: the power goes when its fate says so, and its caller is told the error.
+    fn change_end(state: &mut SimulatedFiles, fate: ChangeFate) -> io::Result<()> {
+        if let Some(mut random) = fate.power_loss {
+            state.power_lose(&mut random);
+        }
+        fate.error.map_or(Ok(()), Err)
     }
 }
 
 /// The files sorted after `path`, those below it first.
 fn files_after<'files>(
-    files: &'files BTreeMap<PathBuf, Vec<u8>>,
+    files: &'files BTreeMap<PathBuf, SimulatedFile>,
     path: &Path,
 ) -> impl Iterator<Item = &'files PathBuf> {
     files.range::<Path, _>((Bound::Excluded(path), Bound::Unbounded)).map(|(file, _)| file)
 }
 
-fn directory_holds_files(files: &BTreeMap<PathBuf, Vec<u8>>, path: &Path) -> bool {
+fn directory_holds_files(files: &BTreeMap<PathBuf, SimulatedFile>, path: &Path) -> bool {
     files_after(files, path).next().is_some_and(|file| file.starts_with(path))
 }
 
@@ -1206,7 +1618,7 @@ fn error_short_read(path: &Path, read: u64, length: usize) -> io::Error {
 }
 
 /// Whether a file may be placed at `path`: no file lies below it and none of its ancestors is a file.
-fn file_place_check(files: &BTreeMap<PathBuf, Vec<u8>>, path: &Path) -> io::Result<()> {
+fn file_place_check(files: &BTreeMap<PathBuf, SimulatedFile>, path: &Path) -> io::Result<()> {
     if directory_holds_files(files, path) {
         return Err(io::Error::new(io::ErrorKind::IsADirectory, format!("{}: is a directory", path.display())));
     }
@@ -1266,34 +1678,15 @@ fn path_resolve(path: &Path) -> io::Result<Cow<'_, Path>> {
 impl FileSystem for SimulatedFileSystem {
     fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
         let _owner = owner_enter(Owner::Harness);
-        let mut guard = lock(&self.state);
-        let state = &mut *guard;
+        let state = lock(&self.state);
+        let file = state.files.get(&state.path_follow(path)?);
         if !crate::trace::session_is_active() {
-            return state.files.get(&state.path_follow(path)?).cloned().ok_or_else(|| error_not_found(path));
+            return file.map(|file| file.bytes.clone()).ok_or_else(|| error_not_found(path));
         }
-        // Each fault draws at every rate, 0 too, so the rates leave the later draws of the read as they are.
-        let faults = self.faults;
-        state.random.step_next();
-        if state.random.happens(faults.file_missing_per_mille) {
-            return Err(error_not_found(path));
-        }
-        if state.random.happens(faults.read_error_per_mille) {
-            return Err(io::Error::from_raw_os_error(READ_ERROR_CODE));
-        }
-        if state.random.happens(faults.read_slow_per_mille) {
-            self.clock.advance(state.random.below(READ_SLOW_NS_MAX + 1));
-        }
-        let short = state.random.happens(faults.read_short_per_mille);
-        let Some(bytes) = state.files.get(&state.path_follow(path)?) else { return Err(error_not_found(path)) };
-        if short && !bytes.is_empty() {
-            return Err(error_short_read(path, state.random.below(bytes.len() as u64), bytes.len()));
-        }
-        crate::trace::input_hash_record(path, bytes);
-        Ok(bytes.clone())
-    }
-
-    fn fault_points_reseed(&self, seed: Seed) {
-        lock(&self.state).random = Random::from_seed(seed);
+        self.faults.read_draw(path, file.map(|file| file.bytes.len()))?;
+        let bytes = file.map(|file| file.bytes.clone()).ok_or_else(|| error_not_found(path))?;
+        crate::trace::input_hash_record(path, &bytes);
+        Ok(bytes)
     }
 
     fn write(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -1301,8 +1694,17 @@ impl FileSystem for SimulatedFileSystem {
         let mut state = lock(&self.state);
         let place = state.path_follow(path)?;
         file_place_check(&state.files, &place)?;
-        state.files.insert(place, bytes.to_vec());
-        Ok(())
+        let fate = self.faults.change_draw(Change::Write { length: bytes.len() }, path);
+        if let Some(length) = fate.length {
+            let is_synced = !crate::trace::session_is_active();
+            let written = SimulatedFile { bytes: bytes[..length].to_vec(), is_synced };
+            match state.files.get_mut(&place) {
+                // The name stays the same file's, whose old bytes are gone from the disk too.
+                Some(file) => *file = written,
+                None => drop(state.name_set(place, Some(written))),
+            }
+        }
+        Self::change_end(&mut state, fate)
     }
 
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
@@ -1316,14 +1718,32 @@ impl FileSystem for SimulatedFileSystem {
             return Ok(());
         }
         file_place_check(&state.files, &target)?;
-        if let Some(bytes) = state.files.remove(&source) {
-            state.links.remove(&target);
-            state.files.insert(target, bytes);
-        } else if let Some(link) = state.links.remove(&source) {
-            state.files.remove(&target);
-            state.links.insert(target, link);
+        let fate = self.faults.change_draw(Change::Rename, to);
+        if fate.length.is_some() {
+            if let Some(link) = state.links.remove(&source) {
+                state.name_set(target.clone(), None);
+                state.links.insert(target, link);
+            } else {
+                let file = state.name_set(source, None);
+                state.links.remove(&target);
+                state.name_set(target, file);
+            }
         }
-        Ok(())
+        Self::change_end(&mut state, fate)
+    }
+
+    fn sync(&self, path: &Path) -> io::Result<()> {
+        let mut state = lock(&self.state);
+        let place = state.path_follow(path)?;
+        if !state.files.contains_key(&place) {
+            return Err(error_not_found(path));
+        }
+        let fate = self.faults.change_draw(Change::Sync, path);
+        if fate.length.is_some() {
+            state.files.get_mut(&place).into_iter().for_each(|file| file.is_synced = true);
+            state.names_unsynced.retain(|name, _| name.parent() != place.parent());
+        }
+        Self::change_end(&mut state, fate)
     }
 
     fn read_dir(&self, path: &Path) -> io::Result<Vec<PathBuf>> {
@@ -1366,10 +1786,14 @@ impl FileSystem for SimulatedFileSystem {
         let _owner = owner_enter(Owner::Harness);
         let mut state = lock(&self.state);
         let entry = state.entry_follow(path)?;
-        if state.links.remove(&entry).is_some() || state.files.remove(&entry).is_some() {
-            return Ok(());
+        if !state.links.contains_key(&entry) && !state.files.contains_key(&entry) {
+            return Err(error_not_found(path));
         }
-        Err(error_not_found(path))
+        let fate = self.faults.change_draw(Change::Remove, path);
+        if fate.length.is_some() && state.links.remove(&entry).is_none() {
+            state.name_set(entry, None);
+        }
+        Self::change_end(&mut state, fate)
     }
 
     fn symlink(&self, target: &Path, link: &Path) -> io::Result<()> {
@@ -1475,8 +1899,8 @@ impl FileSystem for FailingReads {
         self.inner.is_symlink(path)
     }
 
-    fn fault_points_reseed(&self, seed: Seed) {
-        self.inner.fault_points_reseed(seed);
+    fn sync(&self, path: &Path) -> io::Result<()> {
+        self.inner.sync(path)
     }
 }
 
@@ -1488,7 +1912,6 @@ struct ConsoleState {
     input_position: usize,
     /// The first failed write to standard output.
     output_error: Option<String>,
-    random: Random,
 }
 
 /// Captured standard output and error, compared by the test, and the standard input it gives, empty by default. Each
@@ -1496,7 +1919,7 @@ struct ConsoleState {
 /// later write may go through.
 pub struct SimulatedConsole {
     state: Mutex<ConsoleState>,
-    output_error_per_mille: u16,
+    faults: Arc<FaultPoints>,
 }
 
 impl Default for SimulatedConsole {
@@ -1511,15 +1934,18 @@ impl SimulatedConsole {
     }
 
     pub fn with_faults(seed: Seed, faults: Faults) -> Self {
+        Self::with_fault_points(Arc::new(FaultPoints::new(seed, faults)))
+    }
+
+    pub fn with_fault_points(faults: Arc<FaultPoints>) -> Self {
         let state = ConsoleState {
             output: Vec::new(),
             error: Vec::new(),
             input: Vec::new(),
             input_position: 0,
             output_error: None,
-            random: Random::from_seed(seed),
         };
-        Self { state: Mutex::new(state), output_error_per_mille: faults.output_error_per_mille }
+        Self { state: Mutex::new(state), faults }
     }
 
     /// A console whose standard input holds `input`, which a command reading its input, `nya lsp`'s session or `nya
@@ -1542,12 +1968,10 @@ impl SimulatedConsole {
 impl Console for SimulatedConsole {
     fn output_write(&self, bytes: &[u8]) {
         let mut state = lock(&self.state);
-        state.random.step_next();
-        if state.random.happens(self.output_error_per_mille) {
-            state.output_error.get_or_insert_with(|| io::Error::from_raw_os_error(OUTPUT_ERROR_CODE).to_string());
-            return;
+        match self.faults.output_draw() {
+            Ok(()) => state.output.extend_from_slice(bytes),
+            Err(error) => drop(state.output_error.get_or_insert(error.to_string())),
         }
-        state.output.extend_from_slice(bytes);
     }
 
     fn error_write(&self, bytes: &[u8]) {
@@ -1569,10 +1993,6 @@ impl Console for SimulatedConsole {
 
     fn output_error(&self) -> Option<String> {
         lock(&self.state).output_error.clone()
-    }
-
-    fn fault_points_reseed(&self, seed: Seed) {
-        lock(&self.state).random = Random::from_seed(seed);
     }
 }
 
@@ -1644,22 +2064,35 @@ impl Entropy for SimulatedEntropy {
     }
 }
 
-/// Processes that refuse to spawn: the simulated platform runs no program.
-#[derive(Default)]
-pub struct SimulatedProcesses {}
+/// What a scripted program does when it is run.
+pub type ProcessScript = dyn Fn(&ProcessCommand) -> io::Result<ProcessOutput> + Send + Sync;
+
+/// Processes that run a script in the place of every program, and none without one; a run is a probe point.
+pub struct SimulatedProcesses {
+    script: Option<Box<ProcessScript>>,
+    faults: Arc<FaultPoints>,
+}
 
 impl SimulatedProcesses {
-    pub fn new() -> Self {
-        Self {}
+    pub fn new(faults: Arc<FaultPoints>) -> Self {
+        Self { script: None, faults }
+    }
+
+    pub fn scripted(faults: Arc<FaultPoints>, script: Box<ProcessScript>) -> Self {
+        Self { script: Some(script), faults }
     }
 }
 
 impl Processes for SimulatedProcesses {
     fn run(&self, command: &ProcessCommand) -> io::Result<ProcessOutput> {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            format!("{}: the simulated platform spawns no process", command.program.display()),
-        ))
+        let Some(script) = &self.script else {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                format!("{}: the simulated platform spawns no process", command.program.display()),
+            ));
+        };
+        self.faults.spawn_draw(&command.program)?;
+        script(command)
     }
 }
 
@@ -1877,17 +2310,21 @@ fn unreachable_error(url: &str) -> io::Error {
 
 // --------------------------------------------------------------------------------------------------------- platform
 
-const STREAM_FILES: u64 = 1;
+const STREAM_READS: u64 = 1;
 const STREAM_ENTROPY: u64 = 2;
-const STREAM_CONSOLE: u64 = 3;
+const STREAM_OUTPUTS: u64 = 3;
+const STREAM_CHANGES: u64 = 4;
+const STREAM_SPAWNS: u64 = 5;
 
 /// One `Arc` per trait and the seed; a job and the database each hold a clone. The executor is no field: `cli::run`
-/// builds it after parsing its flags.
+/// builds it after parsing its flags. The simulated implementations share the probe points of `faults`, which nothing on
+/// a real platform asks.
 #[derive(Clone)]
 pub struct Platform {
     pub seed: Seed,
     /// Whether the implementations are the seeded ones, so `cli::run` schedules on the `SimulatedExecutor`.
     pub simulated: bool,
+    pub faults: Arc<FaultPoints>,
     pub files: Arc<dyn FileSystem>,
     pub clock: Arc<dyn Clock>,
     pub environment: Arc<dyn Environment>,
@@ -1906,9 +2343,11 @@ impl Platform {
         let entropy = RealEntropy::new();
         let mut seed = [0; 8];
         entropy.fill(&mut seed);
+        let seed = Seed(u64::from_le_bytes(seed));
         Self {
-            seed: Seed(u64::from_le_bytes(seed)),
+            seed,
             simulated: false,
+            faults: Arc::new(FaultPoints::new(seed, Faults::NONE)),
             files: Arc::new(RealFileSystem::new()),
             clock: Arc::new(RealClock::new()),
             environment: Arc::new(RealEnvironment::new()),
@@ -1921,31 +2360,24 @@ impl Platform {
         }
     }
 
-    /// Reseeds every fault point from `seed`, so `-compiler_seed n` draws the faults of `Platform::simulated(Seed(n))`
-    /// over this platform's files, COMPILER_SPEC, Deterministic simulation with seeds and faults.
-    pub fn fault_points_reseed(&self, seed: Seed) {
-        self.files.fault_points_reseed(seed.stream(STREAM_FILES));
-        self.console.fault_points_reseed(seed.stream(STREAM_CONSOLE));
-    }
-
     /// The seeded implementations: files in memory with `faults`, virtual time, a fixed environment of one thread and
     /// no variables, a captured console with `faults`, entropy drawn from the seed, processes that refuse to spawn,
     /// sockets in memory, a program of no steps and a network that no host answers on.
     pub fn simulated(seed: Seed, faults: Faults) -> Self {
-        let files = SimulatedFileSystem::new(seed.stream(STREAM_FILES), faults);
-        let clock = files.clock();
+        let faults = Arc::new(FaultPoints::new(seed, faults));
         Self {
             seed,
             simulated: true,
-            files: Arc::new(files),
-            clock,
+            files: Arc::new(SimulatedFileSystem::with_fault_points(faults.clone())),
+            clock: faults.clock.clone(),
             environment: Arc::new(SimulatedEnvironment::new(Vec::new(), Vec::new(), 1)),
-            console: Arc::new(SimulatedConsole::with_faults(seed.stream(STREAM_CONSOLE), faults)),
+            console: Arc::new(SimulatedConsole::with_fault_points(faults.clone())),
             entropy: Arc::new(SimulatedEntropy::new(seed.stream(STREAM_ENTROPY))),
-            processes: Arc::new(SimulatedProcesses::new()),
+            processes: Arc::new(SimulatedProcesses::new(faults.clone())),
             sockets: Arc::new(SimulatedLocalSocket::new()),
             agent: Arc::new(SimulatedProgram::new(Vec::new())),
             git: Arc::new(UnreachableGitRemote::new()),
+            faults,
         }
     }
 }

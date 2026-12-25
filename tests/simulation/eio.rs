@@ -13,7 +13,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use fuzz::checkout;
 use harness::sim::{
-    Faults, FileSystem, Platform, READ_ERROR_CODE, Seed, SeededTest, SimulatedConsole, SimulatedEnvironment, seeded_run,
+    FaultKind, Faults, FileSystem, Platform, READ_ERROR_CODE, Seed, SeededTest, SimulatedConsole, SimulatedEnvironment,
+    seeded_run,
 };
 
 use super::{PART_COUNT, ROOT_PATH, part_imports, part_path, project_write, std_write};
@@ -31,7 +32,7 @@ const CORE_PATH: &str = "/toolchain/std/core.nl";
 const TALLY: &[u8] =
     b"scope tally;\n\npub const add := fn(left: u32, right: u32) -> u32 {\n    return left + right;\n};\n";
 /// The fault rates of the suite: 30% of reads give `EIO`, 10% of the rest read short, nothing else is injected.
-const FAULTS: Faults = Faults { read_error_per_mille: 300, read_short_per_mille: 100, ..Faults::NONE };
+const FAULTS: Faults = Faults::NONE.with(FaultKind::ReadError, 300).with(FaultKind::ReadShort, 100);
 
 /// The simulated file system of a run, recording the outcome of every read: `None` for a read that gave the file,
 /// the error's text for one that failed.
@@ -72,10 +73,6 @@ impl FileSystem for RecordedReads {
 
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
         self.inner.rename(from, to)
-    }
-
-    fn fault_points_reseed(&self, seed: Seed) {
-        self.inner.fault_points_reseed(seed);
     }
 }
 
@@ -185,8 +182,7 @@ fn project_closure(read: &BTreeSet<PathBuf>) -> BTreeSet<PathBuf> {
 /// Checks one seed and returns how many reads failed and how many imports found no file.
 fn eio_case(seed: Seed) -> Result<[usize; 2], String> {
     let console = Arc::new(SimulatedConsole::new());
-    let faults =
-        Faults { read_error_per_mille: EIO_PER_MILLE, file_missing_per_mille: MISSING_PER_MILLE, ..Faults::NONE };
+    let faults = Faults::NONE.with(FaultKind::ReadError, EIO_PER_MILLE).with(FaultKind::FileMissing, MISSING_PER_MILLE);
     let platform = std_write(Platform { console: console.clone(), ..Platform::simulated(seed, faults) });
     project_write(&platform);
     let arguments = ["check", ROOT_PATH, "-compiler_dump", "load", "-format", "json"].map(str::to_owned);

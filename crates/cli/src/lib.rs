@@ -502,7 +502,7 @@ fn invocation_run(
     let name = invocation.command.name;
     let seed_given = invocation.number("compiler_seed").map(Seed);
     if let Some(seed) = seed_given {
-        platform.fault_points_reseed(seed);
+        platform.faults.reseed(seed);
     }
     let seed = seed_given.unwrap_or(platform.seed);
     let executor = match executor_build(invocation, platform, seed) {

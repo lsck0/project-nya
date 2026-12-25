@@ -10,8 +10,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use fuzz::checkout::std_write;
 use harness::jobs::{Executor, SIMULATED_JOB_NS, THREAD_COUNT_MAX, ThreadExecutor};
 use harness::sim::{
-    Clock, Console, Environment, Faults, FileSystem, LocalSocket, LocalStream, Platform, ProcessCommand, ProcessOutput,
-    ProcessStream, Processes, Random, RealClock, RealEnvironment, RealFileSystem, RealLocalSocket,
+    Clock, Console, Environment, FaultKind, Faults, FileSystem, LocalSocket, LocalStream, Platform, ProcessCommand,
+    ProcessOutput, ProcessStream, Processes, Random, RealClock, RealEnvironment, RealFileSystem, RealLocalSocket,
     SIMULATED_CURRENT_DIRECTORY, Seed, SeededTest, SimulatedConsole, SimulatedEnvironment, StreamReceiver,
     directory_copy, files_remove, seeds_pick,
 };
@@ -354,7 +354,7 @@ fn check_reports_missing_scope_line_and_exits_1() {
 #[test]
 fn check_read_failure_is_one_diagnostic_naming_path_and_os_error() {
     let console = Arc::new(SimulatedConsole::new());
-    let faults = Faults { read_error_per_mille: 1000, ..Faults::NONE };
+    let faults = Faults::NONE.with(FaultKind::ReadError, 1000);
     let platform = Platform { console: console.clone(), ..Platform::simulated(Seed(1), faults) };
     platform.files.write(Path::new(SOURCE_PATH), SOURCE).expect("the simulated file system writes");
     assert_eq!(cli::run(&arguments(&["check", SOURCE_PATH, "-format", "json"]), &platform), 1);
@@ -1698,7 +1698,7 @@ fn an_import_of_a_symbol_c_cannot_define_exits_1_from_check_build_and_run() {
 /// Runs `line` over `SOURCE_PATH` holding `source` on a console whose writes to standard output fail at
 /// `per_mille`, drawn from `seed`.
 fn run_with_output_faults(line: &[&str], source: &[u8], seed: u64, per_mille: u16) -> (u8, Arc<SimulatedConsole>) {
-    let faults = Faults { output_error_per_mille: per_mille, ..Faults::NONE };
+    let faults = Faults::NONE.with(FaultKind::OutputError, per_mille);
     let console = Arc::new(SimulatedConsole::with_faults(Seed(seed), faults));
     let platform = platform_simulated_with_std(console.clone());
     platform.files.write(Path::new(SOURCE_PATH), source).expect("the simulated file system writes");

@@ -6,9 +6,10 @@ use std::sync::{Arc, Mutex};
 
 use harness::log::Level;
 use harness::sim::{
-    Clock, Console, DIRECTORY_DEPTH_MAX, Faults, FileSystem, GATE_INPUT_FACTOR, GATE_SEED_FACTOR, KEPT_SEEDS, KeptSeed,
-    Platform, ProcessCommand, Random, RealEnvironment, RealFileSystem, SIMULATED_CURRENT_DIRECTORY, Seed, SeededTest,
-    SimulatedClock, SimulatedConsole, SimulatedEnvironment, SimulatedFileSystem, ci_budget, ci_full, ci_gate,
+    Clock, Console, DIRECTORY_DEPTH_MAX, DISK_FULL_CODE, Entropy, FaultKind, Faults, FileSystem, GATE_INPUT_FACTOR,
+    GATE_SEED_FACTOR, KEPT_SEEDS, KeptSeed, Platform, ProcessCommand, ProcessOutput, Random, RealEnvironment,
+    RealFileSystem, SIMULATED_CURRENT_DIRECTORY, ScheduledEnd, Seed, SeededTest, SimulatedClock, SimulatedConsole,
+    SimulatedEntropy, SimulatedEnvironment, SimulatedFileSystem, SimulatedProcesses, ci_budget, ci_full, ci_gate,
     directory_copy, directory_files, draw_hash, files_remove, seeded_run, seeded_run_parallel, seeds_order, seeds_pick,
     wall_time_clause_runs,
 };
@@ -130,7 +131,7 @@ fn simulated_file_system_reseeded_draws_the_faults_of_its_new_seed() {
     let reseeded = |platform_seed: Seed, seed: Seed| {
         let platform = Platform::simulated(platform_seed, Faults::STANDARD);
         platform.files.write(Path::new(FAULT_FILE_PATH), FAULT_FILE).expect("the simulated file system writes");
-        platform.fault_points_reseed(seed);
+        platform.faults.reseed(seed);
         let session =
             session_begin(SessionOptions { clock: platform.clock.clone(), fault_probe: None, log_level: Level::Error });
         let outcomes: Vec<ReadOutcome> = (0..FAULT_READ_COUNT)
@@ -162,6 +163,255 @@ fn simulated_file_system_injects_every_fault_kind() {
     assert!(delay_ns > 0, "no slow read advanced the virtual clock");
 }
 
+/// Every fault kind but the two ends of the process, each certain at its probe point.
+const CERTAIN_FAULTS: &[(FaultKind, Faults)] = &[
+    (FaultKind::ReadSlow, Faults::NONE.with(FaultKind::ReadSlow, 1000)),
+    (FaultKind::ReadError, Faults::NONE.with(FaultKind::ReadError, 1000)),
+    (FaultKind::ReadShort, Faults::NONE.with(FaultKind::ReadShort, 1000)),
+    (FaultKind::FileMissing, Faults::NONE.with(FaultKind::FileMissing, 1000)),
+    (FaultKind::OutputError, Faults::NONE.with(FaultKind::OutputError, 1000)),
+    (FaultKind::WriteError, Faults::NONE.with(FaultKind::WriteError, 1000)),
+    (FaultKind::WriteTorn, Faults::NONE.with(FaultKind::WriteTorn, 1000)),
+    (FaultKind::DiskFull, Faults::NONE.with(FaultKind::DiskFull, 1000)),
+    (FaultKind::RenameError, Faults::NONE.with(FaultKind::RenameError, 1000)),
+    (FaultKind::SyncError, Faults::NONE.with(FaultKind::SyncError, 1000)),
+    (FaultKind::SyncLost, Faults::NONE.with(FaultKind::SyncLost, 1000)),
+    (FaultKind::ClockJump, Faults::NONE.with(FaultKind::ClockJump, 1000)),
+    (FaultKind::SpawnError, Faults::NONE.with(FaultKind::SpawnError, 1000)),
+    (FaultKind::ProcessEnd, Faults::NONE.with(FaultKind::ProcessEnd, 1000)),
+    (FaultKind::PowerLoss, Faults::NONE.with(FaultKind::PowerLoss, 1000)),
+];
+const MOVED_PATH: &str = "/project/moved.nl";
+
+/// A platform of `seed` and `faults` holding `FAULT_FILE`, on whose disk every program runs and ends with 0.
+fn platform_faulted(seed: Seed, faults: Faults) -> Platform {
+    let platform = Platform::simulated(seed, faults);
+    platform.files.write(Path::new(FAULT_FILE_PATH), FAULT_FILE).expect("the simulated file system writes");
+    let script = |_: &ProcessCommand| Ok(ProcessOutput { code: Some(0), stdout: Vec::new(), stderr: Vec::new() });
+    let processes = SimulatedProcesses::scripted(platform.faults.clone(), Box::new(script));
+    Platform { processes: Arc::new(processes), ..platform }
+}
+
+/// Runs `work` inside a trace session, where every operation is a probe point, and gives what it logged.
+fn session_logged<Work>(platform: &Platform, work: Work) -> Vec<String>
+where
+    Work: FnOnce(),
+{
+    let session =
+        session_begin(SessionOptions { clock: platform.clock.clone(), fault_probe: None, log_level: Level::Info });
+    work();
+    session.end().log_lines(usize::MAX)
+}
+
+/// One operation of every kind that is a probe point.
+fn every_operation_run(platform: &Platform) {
+    let (path, moved) = (Path::new(FAULT_FILE_PATH), Path::new(MOVED_PATH));
+    let _read = platform.files.read(path);
+    let _written = platform.files.write(path, FAULT_FILE);
+    let _synced = platform.files.sync(path);
+    let _renamed = platform.files.rename(path, moved);
+    platform.console.output_write(b"output");
+    let _ran = platform.processes.run(&ProcessCommand {
+        program: PathBuf::from("/bin/linker"),
+        arguments: Vec::new(),
+        directory: None,
+        environment: Vec::new(),
+    });
+}
+
+/// Each probe point draws at a step of its own: whether the run's `n`th operation meets a fault is one draw of step `n`,
+/// so a draw added to an operation leaves every later operation as it was.
+#[test]
+fn each_operation_draws_its_fault_at_the_next_step() {
+    const OPERATIONS: u64 = 64;
+    const STREAMS: u64 = 8;
+    const STEP_DRAWS: u64 = 16;
+    let path = Path::new(FAULT_FILE_PATH);
+    let operations: [(FaultKind, fn(&Platform, &Path)); 4] = [
+        (FaultKind::ReadError, |platform, path| drop(platform.files.read(path))),
+        (FaultKind::WriteError, |platform, path| drop(platform.files.write(path, FAULT_FILE))),
+        // A console that lost its output draws no more, so each write has its own.
+        (FaultKind::OutputError, |platform, _| {
+            SimulatedConsole::with_fault_points(platform.faults.clone()).output_write(b"output");
+        }),
+        (FaultKind::SpawnError, |platform, path| {
+            drop(platform.processes.run(&ProcessCommand {
+                program: path.to_path_buf(),
+                arguments: Vec::new(),
+                directory: None,
+                environment: Vec::new(),
+            }));
+        }),
+    ];
+    let seed = Seed(5);
+    for (kind, operation) in operations {
+        let platform = platform_faulted(seed, Faults::NONE.with(kind, 500));
+        let mut has_failed = Vec::new();
+        session_logged(&platform, || {
+            for _ in 0..OPERATIONS {
+                let fired_before = platform.faults.fired().len();
+                operation(&platform, path);
+                has_failed.push(platform.faults.fired().len() > fired_before);
+            }
+        });
+        let drawn_by = |stream: u64, draw: u64| {
+            let step_fails = |step| draw_hash(seed.stream(stream), step, draw) % 1000 < 500;
+            (1..=OPERATIONS).map(step_fails).eq(has_failed.iter().copied())
+        };
+        let is_drawn_by_step = (0..STREAMS).any(|stream| (0..STEP_DRAWS).any(|draw| drawn_by(stream, draw)));
+        assert!(is_drawn_by_step, "{kind:?} is no one draw of each operation's step: {has_failed:?}");
+    }
+}
+
+/// `random_draw_added_to_a_step_leaves_the_next_step_as_it_was` for the entropy: a longer fill moves no later one.
+#[test]
+fn entropy_fill_draws_at_the_next_step() {
+    let second_fill = |first_length: usize| {
+        let entropy = SimulatedEntropy::new(Seed(5));
+        entropy.fill(&mut vec![0; first_length]);
+        let mut bytes = [0; 16];
+        entropy.fill(&mut bytes);
+        bytes
+    };
+    assert_eq!(second_fill(8), second_fill(64));
+}
+
+#[test]
+fn fault_table_fires_every_kind_and_names_it_in_the_history_and_the_log() {
+    for (kind, faults) in CERTAIN_FAULTS {
+        let platform = platform_faulted(Seed(1), *faults);
+        let logged = session_logged(&platform, || every_operation_run(&platform));
+        let fired = platform.faults.fired();
+        assert!(!fired.is_empty(), "{kind:?} never fired");
+        assert!(fired.iter().all(|fault| fault.kind == *kind), "{kind:?} alone may fire: {fired:?}");
+        let named = format!("{kind:?} {}", fired[0].at.display());
+        assert!(logged.iter().any(|line| line.contains(&named)), "{named:?} stands in no line of {logged:?}");
+    }
+}
+
+#[test]
+fn fault_table_fires_alike_for_one_seed() {
+    let rates = Faults::STANDARD.with(FaultKind::ProcessEnd, 2);
+    let fired = |seed: u64| {
+        let platform = platform_faulted(Seed(seed), rates);
+        session_logged(&platform, || (0..200).for_each(|_| every_operation_run(&platform)));
+        platform.faults.fired()
+    };
+    for seed in 0..10 {
+        assert_eq!(fired(seed), fired(seed), "seed {seed} fired two ways");
+    }
+    assert_ne!(fired(1), fired(2));
+}
+
+/// Another kind's rate moves no draw, so a seed keeps its faults while the table grows.
+#[test]
+fn fault_rate_of_one_kind_leaves_when_the_others_fire() {
+    let writes_torn = |syncs_lost: u16| -> Vec<usize> {
+        let faults = Faults::NONE.with(FaultKind::WriteTorn, 100).with(FaultKind::SyncLost, syncs_lost);
+        let platform = platform_faulted(Seed(6), faults);
+        let mut torn = Vec::new();
+        session_logged(&platform, || {
+            for index in 0..500 {
+                if platform.files.write(Path::new(FAULT_FILE_PATH), FAULT_FILE).is_err() {
+                    torn.push(index);
+                }
+                platform.files.sync(Path::new(FAULT_FILE_PATH)).expect("a sync that lies reports success");
+            }
+        });
+        torn
+    };
+    let alone = writes_torn(0);
+    assert!(!alone.is_empty(), "no write was torn");
+    assert_eq!(writes_torn(500), alone);
+}
+
+/// A name and bytes the process synced outlast every power loss; those it did not may be gone, cut or whole, and each
+/// of the three happens.
+#[test]
+fn power_loss_keeps_what_was_synced_and_may_cut_what_was_not() {
+    let (synced, unsynced) = (Path::new("/project/synced/a.nl"), Path::new("/project/unsynced/b.nl"));
+    let mut lengths_seen = Vec::new();
+    for seed in 0..60 {
+        let platform = platform_faulted(Seed(seed), Faults::NONE);
+        platform.faults.end_schedule(ScheduledEnd { change: 3, power_loss: true });
+        session_logged(&platform, || {
+            platform.files.write(synced, FAULT_FILE).expect("no fault is drawn");
+            platform.files.sync(synced).expect("no fault is drawn");
+            platform.files.write(unsynced, FAULT_FILE).expect("no fault is drawn");
+            assert!(platform.files.sync(Path::new(FAULT_FILE_PATH)).is_err(), "the power goes at the fourth change");
+        });
+        assert_eq!(platform.files.read(synced).expect("the synced file stays"), FAULT_FILE, "seed {seed}");
+        let left = platform.files.read(unsynced).ok();
+        assert!(left.iter().all(|bytes| FAULT_FILE.starts_with(bytes)), "seed {seed} left {left:?}");
+        lengths_seen.push(left.map(|bytes| bytes.len()));
+    }
+    let has_cut = lengths_seen.iter().flatten().any(|length| (1..FAULT_FILE.len()).contains(length));
+    for (outcome, seen) in [
+        ("gone", lengths_seen.contains(&None)),
+        ("empty", lengths_seen.contains(&Some(0))),
+        ("cut", has_cut),
+        ("whole", lengths_seen.contains(&Some(FAULT_FILE.len()))),
+    ] {
+        assert!(seen, "no seed left the file {outcome}: {lengths_seen:?}");
+    }
+}
+
+/// The bytes a lying sync said were safe go with the power, as on a disk that acknowledges from its cache.
+#[test]
+fn sync_that_lies_leaves_the_file_to_the_power_loss() {
+    let faults = Faults::NONE.with(FaultKind::SyncLost, 1000);
+    let lost = (0..60).filter(|&seed| {
+        let platform = platform_faulted(Seed(seed), faults);
+        let path = Path::new(MOVED_PATH);
+        platform.faults.end_schedule(ScheduledEnd { change: 2, power_loss: true });
+        session_logged(&platform, || {
+            platform.files.write(path, FAULT_FILE).expect("no fault is drawn");
+            platform.files.sync(path).expect("the sync reports success");
+            assert!(platform.files.write(Path::new(FAULT_FILE_PATH), b"").is_err());
+        });
+        platform.files.read(path).ok().as_deref() != Some(FAULT_FILE)
+    });
+    assert!(lost.count() > 0, "every seed kept what no sync wrote");
+}
+
+#[test]
+fn ended_process_changes_nothing_until_its_restart() {
+    let platform = platform_faulted(Seed(2), Faults::NONE);
+    let (path, moved) = (Path::new(FAULT_FILE_PATH), Path::new(MOVED_PATH));
+    platform.faults.end_schedule(ScheduledEnd { change: 0, power_loss: false });
+    session_logged(&platform, || {
+        assert!(platform.files.write(moved, FAULT_FILE).is_err(), "the process ends at its first change");
+        let torn = platform.files.exists(moved);
+        assert!(platform.faults.is_ended());
+        assert!(platform.files.read(path).is_err());
+        assert!(platform.files.write(path, b"later").is_err());
+        assert!(platform.files.remove_file(path).is_err());
+        platform.console.output_write(b"later");
+        assert_eq!(platform.files.exists(moved), torn);
+    });
+    assert_eq!(platform.files.read(path).expect("the file stands"), FAULT_FILE);
+    platform.faults.restart();
+    session_logged(&platform, || {
+        platform.files.write(path, b"later").expect("the next process writes");
+    });
+    assert_eq!(platform.files.read(path).expect("the file stands"), b"later");
+}
+
+#[test]
+fn full_disk_refuses_every_write_until_a_file_is_removed() {
+    let faults = Faults::NONE.with(FaultKind::DiskFull, 1000);
+    let platform = platform_faulted(Seed(3), faults);
+    let (path, moved) = (Path::new(FAULT_FILE_PATH), Path::new(MOVED_PATH));
+    session_logged(&platform, || {
+        let code = |result: io::Result<()>| result.err().and_then(|error| error.raw_os_error());
+        assert_eq!(code(platform.files.write(moved, FAULT_FILE)), Some(DISK_FULL_CODE));
+        platform.faults.rates_set(Faults::NONE);
+        assert_eq!(code(platform.files.write(moved, FAULT_FILE)), Some(DISK_FULL_CODE), "the disk is still full");
+        platform.files.remove_file(path).expect("a removal needs no room");
+        platform.files.write(moved, FAULT_FILE).expect("the removal made room");
+    });
+}
+
 #[test]
 fn simulated_file_system_outside_a_session_draws_no_fault() {
     let files = SimulatedFileSystem::new(Seed(5), Faults::STANDARD);
@@ -175,7 +425,7 @@ fn simulated_file_system_outside_a_session_draws_no_fault() {
 #[test]
 fn simulated_file_system_read_outside_a_session_leaves_the_fault_draws() {
     let outcomes = |outside_reads: usize| -> Vec<bool> {
-        let faults = Faults { read_error_per_mille: 300, ..Faults::NONE };
+        let faults = Faults::NONE.with(FaultKind::ReadError, 300);
         let files = SimulatedFileSystem::new(Seed(3), faults);
         files.write(Path::new(FAULT_FILE_PATH), FAULT_FILE).expect("the simulated file system writes");
         for _ in 0..outside_reads {

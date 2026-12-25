@@ -421,18 +421,19 @@ fn generate_choices_from_bytes_read_little_endian_words() {
     lexes_from_scope_line(&program).unwrap();
 }
 
-/// A job's program source and what the file system gave back for it, or the read's error; the outer error is the job's.
+/// A job's program source and what the file system gave back for it, or the error of the write or the read; the outer
+/// error is the job's.
 type Written = Result<(Vec<u8>, Result<Vec<u8>, String>), String>;
 
 /// Every program a job generates on the simulated executor, written to the simulated file system and read back,
-/// each read a fault point.
+/// each write and each read a fault point.
 fn programs_through_platform(platform: &Platform, schedule: Seed) -> Vec<Written> {
     let files: Arc<dyn FileSystem> = platform.files.clone();
     let work = Arc::new(move |seed: u64| {
         let program = program_generate(Seed(seed), &OPTIONS);
         let path = PathBuf::from(format!("/project/{seed}/{}.nl", scope_name(&program)));
-        files.write(&path, &program.source).map_err(|error| error.to_string())?;
-        let read = files.read(&path).map_err(|error| error.to_string());
+        let written = files.write(&path, &program.source);
+        let read = written.and_then(|()| files.read(&path)).map_err(|error| error.to_string());
         if let Ok(read) = &read
             && lex(read).kinds.iter().any(|kind| kind.is_error())
         {

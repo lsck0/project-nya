@@ -25,7 +25,7 @@ use frontend::loader::{
 use harness::jobs::{Executor, SimulatedExecutor, ThreadExecutor};
 use harness::log::Level;
 use harness::sim::{
-    FailingReads, Faults, FileSystem, GitCommit, GitEntry, GitFailure, GitFaults, Platform, ProcessCommand,
+    FailingReads, FaultKind, Faults, FileSystem, GitCommit, GitEntry, GitFailure, GitFaults, Platform, ProcessCommand,
     ProcessOutput, Processes, Random, ReadFailure, Seed, SeededTest, SimulatedConsole, SimulatedEnvironment,
     SimulatedGitRemote, Submodule, directory_files, git_repository_write, seeded_run, seeds_pick,
 };
@@ -2433,7 +2433,7 @@ fn a_program_followed_again_equals_a_fresh_load() {
 
 #[test]
 fn a_root_that_does_not_read_is_its_one_diagnostic() {
-    let faults = Faults { read_error_per_mille: 1000, ..Faults::NONE };
+    let faults = Faults::NONE.with(FaultKind::ReadError, 1000);
     let platform = platform_faulted(&[("/project/main.nl", "scope main;\nconst a := scope \"a\";\n")], faults);
     let session =
         session_begin(SessionOptions { clock: platform.clock.clone(), fault_probe: None, log_level: Level::Error });

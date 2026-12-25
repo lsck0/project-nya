@@ -28,7 +28,7 @@ Phases, says what each phase closes, and a form of a later phase is a reported e
 | part | stands today | what is missing, and its phase |
 | :--- | :----------- | :----------------------------- |
 | simulation driver | `cli::run` over the simulated platform, in the tests | the `nya-sim` binary and the `simulation` feature, P0, before its gate run; until then `cargo xtask ci full` skips that step, and a failure replays through `NYA_SEED` or `-compiler_seed` |
-| injected faults | slow, failing and short reads, missing files, failed output writes, and a panic at a named probe | each other row of the fault table, with its mechanism: a failed spawn P1a for the linker, P4 for the executor and P8 for a runner; a cancelled request P2; an evaluation past its memory P3; memory the machine refuses, with the refactor of R-378, P0; an edit racing a build, the agent loss and the corrupt cache file P4; the git remote's and the macro host death P5 |
+| injected faults | those of files, the clock, standard output and the linker's spawn, and a panic at a named probe | each other row of the fault table, with its mechanism: a failed spawn P4 for the executor and P8 for a runner; a cancelled request P2; an evaluation past its memory P3; memory the machine refuses, with the refactor of R-378, P0; an edit racing a build, the agent loss and the corrupt cache file P4; the git remote's and the macro host death P5 |
 | schedule exploration | seeded schedules of the `SimulatedExecutor` | the `sync` facade and its runs under `shuttle`, P4 |
 | live invariants | the properties the seeded suites check | the `invariant!` macro, P2, and the reorder buffer's invariant, P5 |
 | parallel stages | parsing and code generation run in jobs, one job per file or module, each with a database clone of its own | work in ranges through `batch_run`, with the declarations, instances, constants, reports and the lowering on all threads, Checking on all threads: the refactor of R-378, P0, moved from P2 and P3 on 2026-12-25 |
@@ -2158,7 +2158,7 @@ only in `sim.rs`.
 
 | source           | trait                    | real implementation         | simulated implementation                      |
 | :--------------- | :----------------------- | :-------------------------- | :-------------------------------------------- |
-| files            | `FileSystem`             | `std::fs`, `notify` watcher debounced 1 ms, polling fallback; `map_read_only(path)` for `out/cache/`, `memmap2` | in-memory `BTreeMap`, seeded latency; `map_read_only` returns the stored bytes |
+| files            | `FileSystem`             | `std::fs`, `notify` watcher debounced 1 ms, polling fallback; `map_read_only(path)` for `out/cache/`, `memmap2` | in-memory `BTreeMap`, each file and name synced or not; seeded latency and faults; `map_read_only` returns the stored bytes |
 | time             | `Clock`                  | `Instant`                   | virtual nanoseconds advanced by the scheduler, 1 us a job |
 | threads          | `Executor`               | `ThreadExecutor`            | `SimulatedExecutor`, seeded ready queue       |
 | editor           | `lsp_server::Connection` | stdio                       | a seeded script of edits and requests         |
@@ -2179,7 +2179,12 @@ each, so a draw added at the end of a step leaves every other step's draws, and 
 were. `Random` carries the seed, the step and the count of draws and nothing a draw returned. Each source draws from a
 stream of its own, `Seed::stream`.
 
-Faults are injected at probe points: every query entry and exit, every file read, every job start.
+Faults are injected at probe points: every query entry and exit, every read and change of a file, every write to
+standard output, every spawn, every job start. Those of the simulated platform are rates of one table, `Faults` of
+`sim.rs`, drawn by its one `FaultPoints`, `Platform::faults`. Each kind that fires is kept in order with the path it hit
+and logged as `fault.fired`, so a failing seed's log tells its faults. A test opens a window of faults with `rates_set`
+and closes it so too, ends the process at a chosen change with `end_schedule`, and starts the next over what is left
+with `restart`. A test's own reads and writes, outside a trace session, draw nothing.
 
 | fault                 | injected as                     | expected outcome                                |
 | :-------------------- | :------------------------------ | :---------------------------------------------- |
@@ -2198,7 +2203,13 @@ Faults are injected at probe points: every query entry and exit, every file read
 | hostile tree          | a hook, symlink or CR path      | checkout refused with a diagnostic, nothing run |
 | corrupt cache file    | a flipped byte in a mapped `out/cache/` file | an xxh3 mismatch, a rebuild, output equal to a cold build |
 | macro host death      | the host process killed at a seeded step | a diagnostic at the use, the host restarted, R-081 |
-| failed spawn          | `Processes` refuses `cc`, a runner or the executor | a diagnostic naming the tool, Failure modes 22 and 33 |
+| failed spawn          | `Processes` refuses `cc`, a runner or the executor, `EAGAIN` | a diagnostic naming the tool, Failure modes 22 and 33 |
+| failed write          | `EIO` before the write, after a first part of its bytes, or `ENOSPC` and no room until a file goes | an error naming the file, exit 3; a source file keeps its old text |
+| failed rename         | `EIO`, half of them after the rename took effect | the same, the renames before it undone       |
+| failed or lying sync  | `EIO`, or success with nothing synced | the first as a failed write; the second shows only at a power loss |
+| end of the process    | at a seeded or a chosen change of the files, a write it is at torn | every source file whole, as it was or as it was to be; the next run ends the work |
+| power loss            | the same, and of what no sync wrote each name old or new, each file empty, cut or whole | the same |
+| clock jump            | up to an hour at a read or a change | same output                                     |
 | failed output write   | `ENOSPC` at a seeded write to stdout, its bytes lost, later ones written | exit 3 unless the command failed already, said on stderr; a summary written names the process's exit code, R-337 |
 
 A failure prints its seed. `nya-sim -replay <seed>` reruns it exactly, and the trace from the virtual clock is

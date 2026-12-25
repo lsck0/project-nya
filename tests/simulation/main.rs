@@ -41,9 +41,10 @@ use harness::intern::{NameId, NameInterner, TypeId, TypePool};
 use harness::jobs::{Executor, SimulatedExecutor, ThreadExecutor, map};
 use harness::log::Level;
 use harness::sim::{
-    Environment, Faults, FileSystem, Platform, ProcessCommand, ProcessOutput, Processes, ProgramObservation,
-    ProgramStep, Random, RealClock, RealEnvironment, Seed, SeededTest, SimulatedConsole, SimulatedEnvironment,
-    SimulatedProgram, failed_reads_assert, files_remove, seeded_run, seeds_pick, wall_time_clause_runs,
+    Environment, FaultFired, FaultKind, Faults, FileSystem, Platform, ProcessCommand, ProcessOutput, ProcessScript,
+    ProgramObservation, ProgramStep, Random, RealClock, RealEnvironment, ScheduledEnd, Seed, SeededTest,
+    SimulatedConsole, SimulatedEnvironment, SimulatedProcesses, SimulatedProgram, failed_reads_assert, files_remove,
+    seeded_run, seeds_pick, wall_time_clause_runs,
 };
 use harness::trace::{SessionOptions, session_begin};
 use serde_json::{Value, json};
@@ -56,16 +57,24 @@ const CODEGEN_MODULE_COUNT: u64 = 12;
 const CODEGEN_FUNCTIONS_MAX: u64 = 5;
 const CODEGEN_OBJECT_DIRECTORY: &str = "/project/out/cache";
 const CODEGEN_EXECUTABLE_PATH: &str = "/project/out/bin/main";
-/// The rate of the seeded write fault the link step meets, in writes per thousand: a link writes 13 files, so about
-/// one link in three meets one.
-const LINK_WRITE_ERROR_PER_MILLE: u16 = 30;
-/// The same rate in a cross-target build of hello, which writes two objects: about half the builds meet one.
-const CROSS_WRITE_ERROR_PER_MILLE: u16 = 300;
+/// What the link step meets: it writes 13 files, renames one and starts one program, so about one link in three meets a
+/// fault.
+const LINK_FAULTS: Faults = Faults::STANDARD
+    .with(FaultKind::WriteError, 12)
+    .with(FaultKind::WriteTorn, 12)
+    .with(FaultKind::DiskFull, 6)
+    .with(FaultKind::RenameError, 60)
+    .with(FaultKind::SpawnError, 60);
+/// What a cross-target build of hello meets, which writes two objects: about half the builds meet one, or every build.
+const CROSS_FAULTS: [Faults; 2] = [
+    Faults::NONE.with(FaultKind::WriteError, 100).with(FaultKind::WriteTorn, 100).with(FaultKind::DiskFull, 100),
+    Faults::NONE.with(FaultKind::WriteError, 1000),
+];
+/// The faults a change of the files reports.
+const CHANGE_ERRORS: [FaultKind; 5] =
+    [FaultKind::WriteError, FaultKind::WriteTorn, FaultKind::DiskFull, FaultKind::RenameError, FaultKind::SyncError];
 /// What a build for a row other than the host's reports at its link.
 const CROSS_LINK_PHASE: &str = "not supported yet: P8";
-/// The OS error a failing simulated write gives, `ENOSPC`.
-const LINK_WRITE_ERROR_CODE: i32 = 28;
-const LINK_FAULT_STREAM: u64 = 0x6c69_6e6b;
 /// The target directory of the `--cfg shuttle` build, apart from the trunk's so neither rebuilds the other.
 const SHUTTLE_TARGET_DIRECTORY: &str = "target/shuttle";
 /// The schedule test the `--cfg shuttle` build alone holds.
@@ -617,11 +626,6 @@ fn format_schedules() {
     failed_reads_assert(&test, failed);
 }
 
-/// The rate of the write faults `nya format` meets beside `Faults::STANDARD`'s reads, in writes and renames per
-/// thousand: a run replaces up to 16 files, a write and a rename each.
-const FORMAT_WRITE_ERROR_PER_MILLE: u16 = 20;
-const FORMAT_FAULT_STREAM: u64 = 0x666f_726d;
-
 /// `nya format` over the corpus and one file that does not parse, from the seed's schedule: its exit code, output and
 /// error text.
 fn format_command_run(platform: &Platform, seed: Seed) -> (u8, Vec<u8>, String) {
@@ -672,15 +676,8 @@ fn format_command_schedules() {
         }
         let simulated = Platform::simulated(seed, Faults::STANDARD);
         project(&simulated);
-        let faulted_files = Arc::new(WriteFaultedFiles {
-            files: simulated.files.clone(),
-            random: Mutex::new(Random::from_seed(seed.stream(FORMAT_FAULT_STREAM))),
-            per_mille: FORMAT_WRITE_ERROR_PER_MILLE,
-            failed: Mutex::new(None),
-        });
-        let faulted = Platform { files: faulted_files.clone(), ..simulated.clone() };
-        let (code, _, error) = format_command_run(&faulted, seed);
-        let write_failed = faulted_files.failed.lock().unwrap_or_else(PoisonError::into_inner).is_some();
+        let (code, _, error) = format_command_run(&simulated, seed);
+        let write_failed = fault_first(&simulated, &CHANGE_ERRORS).is_some();
         if (code == 3) != write_failed || !matches!(code, 1 | 3) {
             return Err(format!("exit {code} with a failed write {write_failed} under {seed:?}: {error}"));
         }
@@ -703,6 +700,87 @@ fn format_command_schedules() {
         }
         Ok(())
     });
+}
+
+/// A command that rewrites files, `nya format` or `nya fix`, whose process ends at a change it makes: `files_check` tells
+/// a file that is neither its old text nor its new one whole, and `finish` runs the command again over what was left.
+struct EndedCommand<'case> {
+    platform_build: &'case dyn Fn() -> Platform,
+    run: &'case dyn Fn(&Platform),
+    files_check: &'case dyn Fn(&Platform) -> Result<(), String>,
+    finish: &'case dyn Fn(&Platform) -> Result<(), String>,
+}
+
+impl EndedCommand<'_> {
+    /// Ends the process, or its power, at each change in turn and gives how many changes the whole run makes.
+    fn every_change_end(&self) -> Result<u64, String> {
+        for change in 0.. {
+            for power_loss in [false, true] {
+                let platform = (self.platform_build)();
+                platform.faults.end_schedule(ScheduledEnd { change, power_loss });
+                (self.run)(&platform);
+                if !platform.faults.is_ended() {
+                    return Ok(change);
+                }
+                let fired = platform.faults.fired();
+                let at = |failure: String| format!("change {change}, {fired:?}: {failure}");
+                (self.files_check)(&platform).map_err(at)?;
+                platform.faults.restart();
+                (self.finish)(&platform).map_err(at)?;
+            }
+        }
+        unreachable!("a run makes finitely many changes")
+    }
+}
+
+/// `nya format` ended at any change it makes, by a signal or with the machine, leaves every file its old text or its
+/// formatted one, and the next run finishes the work.
+#[test]
+fn format_command_ended_at_every_change_leaves_whole_files() {
+    let test = SeededTest::new("simulation", "format_command_ended_at_every_change_leaves_whole_files", 4);
+    seeded_run(&test, |seed| {
+        let platform_build = || {
+            let platform = Platform::simulated(seed, Faults::NONE);
+            for (path, before, _) in FORMAT_FILES {
+                platform.files.write(Path::new(path), before.as_bytes()).expect("the simulated file system writes");
+            }
+            platform
+        };
+        let run = |platform: &Platform| drop(format_command_run(platform, seed));
+        let finish = |platform: &Platform| {
+            let (code, _, error) = format_command_run(platform, seed);
+            let formatted = FORMAT_FILES.iter().all(|(path, _, after)| {
+                platform.files.read(Path::new(path)).is_ok_and(|text| text == after.as_bytes())
+            });
+            if code != 0 || !formatted {
+                return Err(format!("the next run does not finish the work: exit {code}: {error}"));
+            }
+            Ok(())
+        };
+        let files_check = |platform: &Platform| whole_files_check(platform, &FORMAT_FILES);
+        let changes =
+            EndedCommand { platform_build: &platform_build, run: &run, files_check: &files_check, finish: &finish }
+                .every_change_end()?;
+        // A write, its sync, a rename and its sync for each file.
+        if changes != 4 * FORMAT_FILES.len() as u64 { Err(format!("the run makes {changes} changes")) } else { Ok(()) }
+    });
+}
+
+const FORMAT_FILES: [(&str, &str, &str); 3] = [
+    ("/project/first.nl", "scope first;\nconst a:=1;\n", "scope first;\nconst a := 1;\n"),
+    ("/project/second.nl", "scope second;\nconst b:=2;\n", "scope second;\nconst b := 2;\n"),
+    ("/project/third.nl", "scope third;\nconst c:=3;\n", "scope third;\nconst c := 3;\n"),
+];
+
+/// Names a file that holds neither its text before nor the one after, whole.
+fn whole_files_check(platform: &Platform, files: &[(&str, &str, &str)]) -> Result<(), String> {
+    for (path, before, after) in files {
+        let text = platform.files.read(Path::new(path)).map_err(|error| error.to_string())?;
+        if text != before.as_bytes() && text != after.as_bytes() {
+            return Err(format!("{path} holds neither text: {:?}", String::from_utf8_lossy(&text)));
+        }
+    }
+    Ok(())
 }
 
 /// Hello and a program of every form week 4 checks, beside the checkout's `std/`, under one seed's schedule: per
@@ -1073,10 +1151,15 @@ fn query_schedules() {
     failed_reads_assert(&test, failed);
 }
 
-/// The rate of the write faults `nya fix` meets, in writes and renames per thousand: a run over three files makes
-/// nine, so most runs meet one and some fail again while they undo.
-const FIX_WRITE_ERROR_PER_MILLE: u16 = 150;
-const FIX_FAULT_STREAM: u64 = 0x6669_7863;
+/// What `nya fix` meets: a run over three files makes 21 changes, so most runs meet one and some fail again while they
+/// undo.
+const FIX_FAULTS: Faults = Faults::NONE
+    .with(FaultKind::WriteError, 40)
+    .with(FaultKind::WriteTorn, 40)
+    .with(FaultKind::DiskFull, 20)
+    .with(FaultKind::RenameError, 150)
+    .with(FaultKind::SyncError, 30)
+    .with(FaultKind::SyncLost, 30);
 const FIX_FILES: [(&str, &str, &str); 3] = [
     (
         ROOT_PATH,
@@ -1154,20 +1237,13 @@ fn fix_command_schedules() {
         if fix_command_run(&platform, seed) != reference || fixed(&platform, 0, seed)? != [true; 3] {
             return Err(format!("the command's result differs under schedule {seed:?}"));
         }
-        let healthy = project(Platform::simulated(seed, Faults::NONE));
-        let faulted_files = Arc::new(WriteFaultedFiles {
-            files: healthy.files.clone(),
-            random: Mutex::new(Random::from_seed(seed.stream(FIX_FAULT_STREAM))),
-            per_mille: FIX_WRITE_ERROR_PER_MILLE,
-            failed: Mutex::new(None),
-        });
-        let faulted = Platform { files: faulted_files.clone(), ..healthy.clone() };
+        let faulted = project(Platform::simulated(seed, FIX_FAULTS));
         let (code, output, error) = fix_command_run(&faulted, seed);
-        let write_failed = faulted_files.failed.lock().unwrap_or_else(PoisonError::into_inner).is_some();
+        let write_failed = fault_first(&faulted, &CHANGE_ERRORS).is_some();
         if code != if write_failed { 3 } else { 0 } {
             return Err(format!("exit {code} with a failed write {write_failed} under {seed:?}: {error}"));
         }
-        all_or_named(&healthy, code, &output, seed)?;
+        all_or_named(&faulted, code, &output, seed)?;
         let unread = project(Platform::simulated(seed, Faults::STANDARD));
         let (code, output, error) = fix_command_run(&unread, seed);
         match code {
@@ -1175,6 +1251,39 @@ fn fix_command_schedules() {
             1 => fixed(&unread, 0, seed).map(drop),
             _ => Err(format!("exit {code} under failing reads of {seed:?}: {error}")),
         }
+    });
+}
+
+/// `nya fix` ended at any change it makes, by a signal or with the machine, leaves every file its old text or its fixed
+/// one, and the next run finishes the work.
+#[test]
+fn fix_command_ended_at_every_change_leaves_whole_files() {
+    let test = SeededTest::new("simulation", "fix_command_ended_at_every_change_leaves_whole_files", 4);
+    seeded_run(&test, |seed| {
+        let platform_build = || {
+            let platform = std_write(Platform::simulated(seed, Faults::NONE));
+            for (path, before, _) in FIX_FILES {
+                platform.files.write(Path::new(path), before.as_bytes()).expect("the simulated file system writes");
+            }
+            platform
+        };
+        let run = |platform: &Platform| drop(fix_command_run(platform, seed));
+        let finish = |platform: &Platform| {
+            let (code, _, error) = fix_command_run(platform, seed);
+            let fixed = FIX_FILES.iter().all(|(path, _, after)| {
+                platform.files.read(Path::new(path)).is_ok_and(|text| text == after.as_bytes())
+            });
+            if code != 0 || !fixed {
+                return Err(format!("the next run does not finish the work: exit {code}: {error}"));
+            }
+            Ok(())
+        };
+        let files_check = |platform: &Platform| whole_files_check(platform, &FIX_FILES);
+        let changes =
+            EndedCommand { platform_build: &platform_build, run: &run, files_check: &files_check, finish: &finish }
+                .every_change_end()?;
+        // For each file both texts written and synced, a rename and its sync, and the old text removed.
+        if changes != 7 * FIX_FILES.len() as u64 { Err(format!("the run makes {changes} changes")) } else { Ok(()) }
     });
 }
 
@@ -1329,59 +1438,14 @@ fn objects_bytes(results: Vec<Result<Object, backend::codegen_llvm::CodegenError
     results.into_iter().map(|result| result.map_err(|error| error.to_string())).collect()
 }
 
-/// The simulated files with the fault points a writing step meets: each write and each rename fails with `ENOSPC` at
-/// `per_mille`, drawn from the seed, and the first failing path, a rename's target, is kept for the
-/// test to check the error against.
-struct WriteFaultedFiles {
-    files: Arc<dyn FileSystem>,
-    random: Mutex<Random>,
-    per_mille: u16,
-    failed: Mutex<Option<PathBuf>>,
+/// The OS error's text a failed change reports.
+fn fault_text(fault: &FaultFired) -> String {
+    io::Error::from_raw_os_error(fault.kind.error_code()).to_string()
 }
 
-impl WriteFaultedFiles {
-    fn new(files: Arc<dyn FileSystem>, seed: Seed, per_mille: u16) -> Self {
-        let random = Mutex::new(Random::from_seed(seed.stream(LINK_FAULT_STREAM)));
-        Self { files, random, per_mille, failed: Mutex::new(None) }
-    }
-
-    fn failed_path(&self) -> Option<PathBuf> {
-        self.failed.lock().unwrap_or_else(PoisonError::into_inner).clone()
-    }
-}
-
-impl FileSystem for WriteFaultedFiles {
-    fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
-        self.files.read(path)
-    }
-
-    fn write(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
-        if self.random.lock().unwrap_or_else(PoisonError::into_inner).happens(self.per_mille) {
-            self.failed.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert_with(|| path.to_path_buf());
-            return Err(io::Error::from_raw_os_error(LINK_WRITE_ERROR_CODE));
-        }
-        self.files.write(path, bytes)
-    }
-
-    fn read_dir(&self, path: &Path) -> io::Result<Vec<PathBuf>> {
-        self.files.read_dir(path)
-    }
-
-    fn exists(&self, path: &Path) -> bool {
-        self.files.exists(path)
-    }
-
-    fn remove_file(&self, path: &Path) -> io::Result<()> {
-        self.files.remove_file(path)
-    }
-
-    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
-        if self.random.lock().unwrap_or_else(PoisonError::into_inner).happens(self.per_mille) {
-            self.failed.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert_with(|| to.to_path_buf());
-            return Err(io::Error::from_raw_os_error(LINK_WRITE_ERROR_CODE));
-        }
-        self.files.rename(from, to)
-    }
+/// The first of `kinds` that fired.
+fn fault_first(platform: &Platform, kinds: &[FaultKind]) -> Option<FaultFired> {
+    platform.faults.fired().into_iter().find(|fault| kinds.contains(&fault.kind))
 }
 
 /// What the scripted linker does when it is run: `Refused` does not start, `ObjectsRefused` exits 1 over the program's
@@ -1408,18 +1472,12 @@ const LINKER_STDERR: &str = "ld: scripted failure";
 const LAST_EXECUTABLE: &[u8] = b"the last build";
 
 /// A linker that gives `outcome` and, when it succeeds, writes an empty executable at its `-o` path into `files`, as
-/// `cc` does.
-struct ScriptedProcesses {
-    outcome: LinkerOutcome,
-    files: Arc<dyn FileSystem>,
-}
-
-impl Processes for ScriptedProcesses {
-    fn run(&self, command: &ProcessCommand) -> io::Result<ProcessOutput> {
-        let failed =
-            |code| ProcessOutput { code, stdout: Vec::new(), stderr: format!("{LINKER_STDERR}\n").into_bytes() };
+/// `cc` does; a write that fails there fails the linker.
+fn linker_script(outcome: LinkerOutcome, files: Arc<dyn FileSystem>) -> Box<ProcessScript> {
+    let failed = |code| ProcessOutput { code, stdout: Vec::new(), stderr: format!("{LINKER_STDERR}\n").into_bytes() };
+    Box::new(move |command| {
         let control = command.arguments.iter().any(|argument| argument == CONTROL_MAIN);
-        match self.outcome {
+        match outcome {
             LinkerOutcome::ObjectsRefused if control => Ok(failed(Some(0))),
             LinkerOutcome::ObjectsRefused => Ok(failed(Some(1))),
             LinkerOutcome::Refused => Err(io::Error::new(
@@ -1429,38 +1487,50 @@ impl Processes for ScriptedProcesses {
             LinkerOutcome::Exit(0) => {
                 let output = command.arguments.iter().skip_while(|argument| *argument != "-o").nth(1);
                 let output = output.ok_or_else(|| io::Error::other("the linker was given no `-o` path"))?;
-                self.files.write(Path::new(output), &[])?;
+                if files.write(Path::new(output), &[]).is_err() {
+                    return Ok(failed(Some(1)));
+                }
                 Ok(ProcessOutput { code: Some(0), stdout: Vec::new(), stderr: Vec::new() })
             }
             LinkerOutcome::Exit(code) => Ok(failed(Some(code))),
             LinkerOutcome::Signal => Ok(failed(None)),
         }
-    }
+    })
 }
 
-/// Links `objects` on the simulated platform of `seed` whose linker gives `outcome` and whose writes and renames fail
-/// at the seeded rate, and checks the result against the fault met: a failed write or rename is the write error naming
+/// Links `objects` on the simulated platform of `seed` whose linker gives `outcome` and whose writes, renames and starts
+/// of a program fail at the seeded rates, and checks the result against the fault met: a failed write or rename is the write error naming
 /// its path, a linker that did not start or failed is the error naming `cc`, every failure leaves no executable, not
 /// even the last build's, and a link that succeeds wrote every object and left no temporary output beside them.
 fn link_check(seed: Seed, outcome: LinkerOutcome, objects: &[Object]) -> Result<(), String> {
-    let simulated = Platform::simulated(seed, Faults::STANDARD);
-    let files = Arc::new(WriteFaultedFiles::new(simulated.files.clone(), seed, LINK_WRITE_ERROR_PER_MILLE));
-    let platform = Platform {
-        files: files.clone(),
-        processes: Arc::new(ScriptedProcesses { outcome, files: simulated.files.clone() }),
-        ..simulated
-    };
+    let simulated = Platform::simulated(seed, LINK_FAULTS);
+    let script = linker_script(outcome, simulated.files.clone());
+    let processes = Arc::new(SimulatedProcesses::scripted(simulated.faults.clone(), script));
+    let platform = Platform { processes, ..simulated };
     let output = Path::new(CODEGEN_EXECUTABLE_PATH);
-    files.files.write(output, LAST_EXECUTABLE).map_err(|error| error.to_string())?;
+    platform.files.write(output, LAST_EXECUTABLE).map_err(|error| error.to_string())?;
     let session =
         session_begin(SessionOptions { clock: platform.clock.clone(), fault_probe: None, log_level: Level::Error });
     let linked =
         executable_link(&platform, objects, &Libraries::default(), Path::new(CODEGEN_OBJECT_DIRECTORY), output);
     session.end();
-    let failed_write = files.failed_path();
-    let expected = match (&failed_write, outcome) {
-        (Some(path), _) => matches!(&linked, Err(LinkError::Write { path: written, message })
-            if written == path && message.contains(&io::Error::from_raw_os_error(LINK_WRITE_ERROR_CODE).to_string())),
+    let fault = fault_first(&platform, &[&CHANGE_ERRORS[..], &[FaultKind::SpawnError]].concat());
+    let is_failed = |linked: &Result<(), LinkError>| {
+        matches!(linked, Err(LinkError::Failed { code: Some(1), .. } | LinkError::Refused { .. }))
+    };
+    let expected = match (&fault, outcome) {
+        // A linker that failed is asked again, and a start that fails then leaves the first answer.
+        (
+            Some(FaultFired { kind: FaultKind::SpawnError, .. }),
+            LinkerOutcome::ObjectsRefused | LinkerOutcome::Exit(1),
+        ) if is_failed(&linked) => true,
+        (Some(FaultFired { kind: FaultKind::SpawnError, .. }), _) => {
+            matches!(&linked, Err(LinkError::Spawn { tool, .. }) if tool == LINKER)
+        }
+        // The linker's own write, at the name it links under.
+        (Some(fault), _) if fault.at.extension().is_some_and(|extension| extension == "link") => is_failed(&linked),
+        (Some(fault), _) => matches!(&linked, Err(LinkError::Write { path, message })
+            if *path == fault.at && message.contains(&fault_text(fault))),
         (None, LinkerOutcome::Refused) => {
             matches!(&linked, Err(LinkError::Spawn { tool, message }) if tool == LINKER && message.contains(LINKER))
         }
@@ -1475,12 +1545,12 @@ fn link_check(seed: Seed, outcome: LinkerOutcome, objects: &[Object]) -> Result<
             if tool == LINKER && stderr.contains(LINKER_STDERR)),
     };
     if !expected {
-        return Err(format!("a linker giving {outcome:?} with the failed write {failed_write:?} gave {linked:?}"));
+        return Err(format!("a linker giving {outcome:?} with the fault {fault:?} gave {linked:?}"));
     }
     if linked.is_err() == platform.files.exists(output) {
         return Err(format!("a link giving {linked:?} left the executable {}", platform.files.exists(output)));
     }
-    if failed_write.is_none() {
+    if fault.is_none() {
         for object in objects {
             let path = Path::new(CODEGEN_OBJECT_DIRECTORY).join(format!("{}.o", object.name));
             if platform.files.read(&path).ok().as_deref() != Some(object.bytes.as_slice()) {
@@ -1551,23 +1621,22 @@ fn cross_target_write_faults() {
     let source = String::from_utf8(source).expect("hello is UTF-8");
     // The exit code, what both streams said, the objects written and the path whose write failed: a diagnostic goes to
     // standard output, an unsupported phase's end to standard error.
-    let build = |seed: Seed, target: &str, error_per_mille: u16| {
-        let simulated = platform_with(seed, &[(MAIN_PATH, &source)]);
-        let files = Arc::new(WriteFaultedFiles::new(simulated.files.clone(), seed, error_per_mille));
+    let build = |seed: Seed, target: &str, faults: Faults| {
         let console = Arc::new(SimulatedConsole::new());
-        let platform = Platform { files: files.clone(), console: console.clone(), ..simulated };
+        let platform = Platform { console: console.clone(), ..platform_with(seed, &[(MAIN_PATH, &source)]) };
+        platform.faults.rates_set(faults);
         let code = cli::run(&["build", MAIN_PATH, "-target", target].map(str::to_owned), &platform);
         let directory = Path::new(CODEGEN_OBJECT_DIRECTORY).join(target);
         let objects = ["main.o", "std-_io.o"].map(|name| platform.files.read(&directory.join(name)).ok());
         let text = [console.output(), console.error()].concat();
-        (code, String::from_utf8_lossy(&text).into_owned(), objects, files.failed_path())
+        (code, String::from_utf8_lossy(&text).into_owned(), objects, fault_first(&platform, &CHANGE_ERRORS))
     };
     let host = backend::codegen_llvm::Target::host();
     let references: Vec<_> = TARGETS
         .iter()
         .filter(|target| Some(*target) != host)
         .map(|target| {
-            let (code, error, objects, _) = build(Seed(0), target.name, 0);
+            let (code, error, objects, _) = build(Seed(0), target.name, Faults::NONE);
             assert!(code == 2 && error.contains(CROSS_LINK_PHASE), "{} reaches the link: {error}", target.name);
             assert!(objects.iter().all(Option::is_some), "{} writes each object", target.name);
             (target.name, objects)
@@ -1576,18 +1645,21 @@ fn cross_target_write_faults() {
     let test = SeededTest { target: "simulation", name: "cross_target_write_faults", seeds_full: 40 };
     seeded_run(&test, |seed| {
         let (target, reference) = &references[seed.0 as usize % references.len()];
-        for error_per_mille in [CROSS_WRITE_ERROR_PER_MILLE, 1000] {
-            let (code, error, objects, failed) = build(seed, target, error_per_mille);
+        for faults in CROSS_FAULTS {
+            let (code, error, objects, failed) = build(seed, target, faults);
             let expected = match &failed {
-                Some(path) => {
-                    let system = io::Error::from_raw_os_error(LINK_WRITE_ERROR_CODE).to_string();
+                Some(fault) => {
                     code == 3
-                        && path.starts_with(Path::new(CODEGEN_OBJECT_DIRECTORY).join(target))
-                        && error.contains(&format!("{} could not be written: {system}", path.display()))
+                        && fault.at.starts_with(Path::new(CODEGEN_OBJECT_DIRECTORY).join(target))
+                        && error.contains(&format!(
+                            "{} could not be written: {}",
+                            fault.at.display(),
+                            fault_text(fault)
+                        ))
                         && !error.contains(CROSS_LINK_PHASE)
                 }
                 None => {
-                    error_per_mille < 1000 && code == 2 && error.contains(CROSS_LINK_PHASE) && objects == *reference
+                    faults != CROSS_FAULTS[1] && code == 2 && error.contains(CROSS_LINK_PHASE) && objects == *reference
                 }
             };
             if !expected {

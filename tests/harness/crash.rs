@@ -12,8 +12,9 @@ use harness::crash::{Crash, CrashContext, CrashesReported, catch, catch_once, ho
 use harness::jobs::{Executor, SimulatedExecutor, ThreadExecutor, map};
 use harness::log::Level;
 use harness::sim::{
-    AgentLink, Clock, Console, Entropy, Environment, FailingReads, Faults, FileSystem, LocalSocket, LocalStream,
-    Platform, ProcessCommand, ProcessOutput, Processes, ReadFailure, Seed, SimulatedFileSystem, UnreachableGitRemote,
+    AgentLink, Clock, Console, Entropy, Environment, FailingReads, FaultPoints, Faults, FileSystem, LocalSocket,
+    LocalStream, Platform, ProcessCommand, ProcessOutput, Processes, ReadFailure, Seed, SimulatedFileSystem,
+    UnreachableGitRemote,
 };
 use harness::trace::{name_register, span_begin};
 use harness::{not_supported, probe};
@@ -125,6 +126,7 @@ fn platform_with_memory_files() -> (Platform, Arc<MemoryFiles>) {
     let platform = Platform {
         seed: Seed(1),
         simulated: true,
+        faults: Arc::new(FaultPoints::new(Seed(1), Faults::NONE)),
         files: files.clone(),
         clock,
         environment: Arc::new(Unreached),
