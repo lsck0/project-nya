@@ -434,13 +434,20 @@ fn generic_held_parts(db: Db<'_>, scope: Scope, view: &View<'_>, instance: NodeI
     Some(parts)
 }
 
-/// The compile time parameters whose types a value of the generic holds by value, by index.
+/// The compile time parameters whose types a value of the generic holds by value, by index. A type on the way that a
+/// form of a later phase stops holds none: whoever holds the generic keeps its other needs, its own cycle among them.
 fn held_parameters(db: Db<'_>, generic: Declaration) -> Vec<u32> {
     let mut open = vec![Type::declared(db, generic, &[])];
     let mut seen: BTreeSet<u32> = BTreeSet::new();
     let mut held = Vec::new();
     while let Some(written) = open.pop() {
         if !seen.insert(written.index()) || written.nests_past(db, INSTANCE_DEPTH_MAX) {
+            continue;
+        }
+        let waits_for_phase = |declaration: Declaration| {
+            queries::salsa_ask(|| queries::declaration_signature_or_phase(db, declaration)).is_err()
+        };
+        if written.as_declared(db).is_some_and(|(declaration, _)| waits_for_phase(declaration)) {
             continue;
         }
         match *written.key(db) {

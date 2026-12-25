@@ -244,6 +244,28 @@ fn a_chain_beside_a_form_of_a_later_phase_is_too_long_and_never_takes_the_stack(
 }
 
 #[test]
+fn a_cycle_beside_a_form_of_a_later_phase_is_one_error_that_names_its_steps() {
+    let of_itself = "`Row` needs itself to be computed: `Row` needs `Row`";
+    let of_three = "`A` needs itself to be computed: `A` needs `B`, `B` needs `C`, `C` needs `A`";
+    let ring =
+        "const A := struct { b: B; };\nconst B := struct { c: C; id: Holder(u8); };\nconst C := struct { a: A; };";
+    let rows = [
+        ("const Row := struct { h: Row; id: Holder(u8); };", of_itself),
+        ("const Row := struct { h: ?Row; id: Holder(u8); };", of_itself),
+        ("const Row := struct { h: Row[1]; id: Holder(u8); };", of_itself),
+        ("const Row := union { a: Row; b: Holder(u8); };", of_itself),
+        ("const Row := struct { h: Pair(Row); };\nconst Pair := struct(T: type) { v: T; id: Holder(T); };", of_itself),
+        (ring, of_three),
+    ];
+    for (declarations, message) in rows {
+        let source = format!("scope main;\n{declarations}\nconst Holder := struct(T: type) {{ v: T[]; }};\n");
+        let (_, _, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
+        let messages: Vec<&serde_json::Value> = diagnostics.iter().map(|diagnostic| &diagnostic["message"]).collect();
+        assert_eq!(messages, [message], "{declarations}");
+    }
+}
+
+#[test]
 fn a_chain_of_counts_written_from_its_end_never_takes_the_stack() {
     let form_check = |(form, first, next): LinkForm| {
         let source = reversed(&chain(20_000, first, next));
