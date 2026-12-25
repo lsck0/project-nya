@@ -245,7 +245,7 @@ instructions = 1117458
 
 [bench.memory_scope]
 bench = "compile_frontend::memory_scope"
-instructions = 6780662
+instructions = 6708871
 
 [stage.driver]
 infrastructure = true

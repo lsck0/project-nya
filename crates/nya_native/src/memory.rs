@@ -189,15 +189,38 @@ impl fmt::Display for OutOfMemory {
 
 impl std::error::Error for OutOfMemory {}
 
-/// What a `Memory` has mapped and handed out. `units_taken` counts the units of every span, those with a mapping of
-/// their own among them, and `owned_moves` the growths of an `OwnedColumn`, each a copy: a stage that reserves from its
-/// counts has none.
+/// What a `Memory` has mapped and handed out, on all threads together. `units_taken` counts the units of every span,
+/// those with a mapping of their own among them, and `owned_growths` how often an `OwnedColumn` took more units than it
+/// was made with.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct MemoryCounts {
     pub reservations: u32,
     pub units_taken: u32,
     pub units_peak: u32,
-    pub owned_moves: u64,
+    pub owned_growths: u64,
+    pub scratch: ScratchCounts,
+}
+
+/// What the scratch of a memory's threads did in the outermost scopes that have ended: the most bytes one thread had in
+/// use, the spans taken beside the first of a thread, the growths of columns past the capacity they were made with, and
+/// the `moves` among them that copied rows. A stage that sizes its scratch and columns from its input has only the first.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct ScratchCounts {
+    pub peak_bytes: usize,
+    pub further_spans: u64,
+    pub growths: u64,
+    pub moves: u64,
+}
+
+impl ScratchCounts {
+    const NONE: Self = Self { peak_bytes: 0, further_spans: 0, growths: 0, moves: 0 };
+
+    fn add(&mut self, counts: Self) {
+        self.peak_bytes = self.peak_bytes.max(counts.peak_bytes);
+        self.further_spans += counts.further_spans;
+        self.growths += counts.growths;
+        self.moves += counts.moves;
+    }
 }
 
 /// The reservations of one platform. A clone is the same memory. It ends with its last clone, span and kept answer.
@@ -559,7 +582,8 @@ impl Floor {
 /// `top` is the first free byte, in the current span, which goes from `start`, at the position `bytes_before`, to `end`
 /// and is number `span` of the first `span_count` of `spans`, those the thread has. `depth` counts the scopes open on
 /// the thread. `floor` is the innermost one's, which its `ScopeGuard` changes back to that of the scope outside.
-/// `refusals_drawn` is the budget's as the first span was taken.
+/// `refusals_drawn` is the budget's as the first span was taken, and `peak_bytes` the most in use since then. `counts` is
+/// what the open scopes did, which the outermost one's end adds to the memory's.
 struct ScratchCell {
     top: Cell<*mut u8>,
     start: Cell<*mut u8>,
@@ -567,6 +591,7 @@ struct ScratchCell {
     bytes_before: Cell<usize>,
     depth: Cell<u32>,
     floor: Cell<Floor>,
+    peak_bytes: Cell<usize>,
     counts: Cell<ScratchCounts>,
     span: Cell<usize>,
     span_count: Cell<usize>,
@@ -583,27 +608,14 @@ thread_local! {
             bytes_before: Cell::new(0),
             depth: Cell::new(0),
             floor: Cell::new(Floor::NONE),
-            counts: Cell::new(ScratchCounts { peak_bytes: 0, growths: 0, moves: 0 }),
+            peak_bytes: Cell::new(0),
+            counts: Cell::new(ScratchCounts::NONE),
             span: Cell::new(0),
             span_count: Cell::new(0),
             refusals_drawn: Cell::new(0),
             spans: RefCell::new([const { None }; SCRATCH_SPANS_MAX]),
         }
     };
-}
-
-/// What this thread's scratch did since the thread started: the most bytes in use at the end of a scope, the `growths`
-/// of columns past the capacity they were given, of which a stage that sizes each from its input has none, and the
-/// `moves` among them that copied the column.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct ScratchCounts {
-    pub peak_bytes: usize,
-    pub growths: u64,
-    pub moves: u64,
-}
-
-pub fn scratch_counts() -> ScratchCounts {
-    SCRATCH.with(|cell| cell.counts.get())
 }
 
 /// A scope of the thread's scratch, whose columns live until its closure ends, by return or by unwinding.
@@ -714,8 +726,15 @@ impl ScratchCell {
             let first = current().take(SCRATCH_UNITS_FIRST);
             self.spans.borrow_mut()[0] = Some(first);
             self.span_count.set(1);
+            self.peak_bytes.set(0);
             self.span_enter(0);
         }
+    }
+
+    fn counts_add(&self, more: ScratchCounts) {
+        let mut counts = self.counts.get();
+        counts.add(more);
+        self.counts.set(counts);
     }
 
     /// Puts `top` at the start of the span numbered `index`.
@@ -766,6 +785,7 @@ impl ScratchCell {
         let bytes_last = self.spans.borrow()[count - 1].as_ref().map_or(0, Span::bytes);
         let units = u32::try_from(bytes.max(2 * bytes_last).div_ceil(UNIT_BYTES)).unwrap_or(u32::MAX);
         self.spans.borrow_mut()[count] = Some(current().take(units));
+        self.counts_add(ScratchCounts { further_spans: 1, ..ScratchCounts::NONE });
         self.span_count.set(count + 1);
         self.span_enter(count);
     }
@@ -774,8 +794,11 @@ impl ScratchCell {
     /// scope outside takes the floor over only when one further out was written to: what was written to itself, its own
     /// end frees.
     fn scope_leave(&self, mark: usize, floor_outside: Floor) {
-        let counts = self.counts.get();
-        self.counts.set(ScratchCounts { peak_bytes: counts.peak_bytes.max(self.position()), ..counts });
+        let peak_bytes = self.position();
+        if peak_bytes > self.peak_bytes.get() {
+            self.peak_bytes.set(peak_bytes);
+            self.counts_add(ScratchCounts { peak_bytes, ..ScratchCounts::NONE });
+        }
         let depth = self.depth.get();
         self.depth.set(depth - 1);
         let floor = self.floor.get();
@@ -795,15 +818,19 @@ impl ScratchCell {
             unsafe { top.write_bytes(PATTERN, self.top.get().addr() - top.addr()) };
         }
         self.top.set(top);
-        if depth == 1 && self.span_count.get() > 1 {
-            self.further_spans_give_back();
+        if depth == 1 && self.counts.get() != ScratchCounts::NONE {
+            self.outermost_scope_end();
         }
     }
 
-    /// The thread has no scope open and keeps its first span alone.
+    /// Adds what the thread's scopes did to its memory's counts, and keeps the first span alone.
     #[cold]
-    fn further_spans_give_back(&self) {
-        self.spans.borrow_mut()[1..].fill_with(|| None);
+    fn outermost_scope_end(&self) {
+        let mut spans = self.spans.borrow_mut();
+        if let Some(first) = &spans[0] {
+            lock(&first.memory.0.state).counts.scratch.add(self.counts.take());
+        }
+        spans[1..].fill_with(|| None);
         self.span_count.set(1);
     }
 }
@@ -946,10 +973,7 @@ where
         let capacity = capacity_grown(self.capacity, needed);
         let cell = self.cell;
         let bytes = rows_bytes::<T>(cell, capacity);
-        if self.capacity > 0 {
-            let counts = cell.counts.get();
-            cell.counts.set(ScratchCounts { growths: counts.growths + 1, ..counts });
-        }
+        cell.counts_add(ScratchCounts { growths: 1, ..ScratchCounts::NONE });
         let start = self.start.as_ptr().cast::<u8>();
         let is_last = start.wrapping_add(self.capacity as usize * size_of::<T>()) == cell.top.get();
         let fits = cell.end.get().addr().saturating_sub(start.addr()) >= bytes;
@@ -958,8 +982,7 @@ where
         } else {
             let grown = cell.bytes_take(self.depth, bytes, align_of::<T>()).cast::<T>();
             if self.capacity > 0 {
-                let counts = cell.counts.get();
-                cell.counts.set(ScratchCounts { moves: counts.moves + 1, ..counts });
+                cell.counts_add(ScratchCounts { moves: 1, ..ScratchCounts::NONE });
                 // SAFETY: scopes nest: the new place was handed out just now, the old one is the column's until its
                 // scope ends, and `length` rows of it are written.
                 unsafe { grown.copy_from_nonoverlapping(self.start, self.length as usize) };
@@ -982,7 +1005,7 @@ where
 
 /// A growing array in units of its own, at least 64 KiB: for what exists once for each worker or build, never for a
 /// file or function. Growing takes a run of twice the size, copies the rows and is counted in
-/// `MemoryCounts::owned_moves`. `start` is the first row, in `span`, so that a read asks nothing of the span.
+/// `MemoryCounts::owned_growths`. `start` is the first row, in `span`, so that a read asks nothing of the span.
 pub struct OwnedColumn<T>
 where
     T: Copy,
@@ -1028,9 +1051,7 @@ where
         let memory = self.span.as_ref().map_or_else(current, |span| span.memory.clone());
         let mut grown = Self::over(memory.take(units));
         assert!(needed <= grown.capacity(), "a column holds at most u32::MAX rows");
-        if self.span.is_some() {
-            lock(&memory.0.state).counts.owned_moves += 1;
-        }
+        lock(&memory.0.state).counts.owned_growths += 1;
         grown.extend_from_slice(self);
         *self = grown;
     }
@@ -1599,7 +1620,7 @@ mod tests {
         Work: FnOnce() -> Answer,
     {
         let answer = {
-            let _entered = current_replace(Some(&memory));
+            let _entered = current_replace(Some(memory));
             work()
         };
         let _entered = current_replace(Some(&memory_small()));
@@ -2168,20 +2189,49 @@ mod tests {
     #[test]
     fn a_column_fills_its_span_to_the_last_byte_and_grows_in_place_while_it_is_the_last() {
         scratch_over(&memory_small(), || {
-            let moves = scratch_counts().moves;
+            let moves = || SCRATCH.with(|cell| cell.counts.get().moves);
             scratch_with(|scratch| {
                 let mut last = scratch.column::<u64>(1);
                 let start = last.as_ptr();
                 last.resize(SCRATCH_UNITS_FIRST as usize * UNIT_BYTES / 8, 1);
-                assert_eq!((last.as_ptr(), scratch_counts().moves), (start, moves));
+                assert_eq!((last.as_ptr(), moves()), (start, 0));
                 let further = scratch.filled(1, 2u8);
                 last.push(3);
-                assert_eq!((scratch_counts().moves, further[0], last[0]), (moves + 1, 2, 1));
+                assert_eq!((moves(), further[0], last[0]), (1, 2, 1));
                 let empty = scratch.column::<u128>(0);
                 assert_eq!((empty.len(), empty.freeze()), (0, &[][..]));
             });
-            assert!(scratch_counts().peak_bytes >= SCRATCH_UNITS_FIRST as usize * UNIT_BYTES);
         });
+    }
+
+    #[test]
+    fn the_growths_of_every_threads_scratch_are_counted_in_its_memory() {
+        let memory = memory_small();
+        let shared = memory.clone();
+        let first_bytes = SCRATCH_UNITS_FIRST as usize * UNIT_BYTES;
+        // Rows of 16 bytes, so that Miri writes few.
+        let rows = first_bytes / 16;
+        on_threads(move |index| {
+            scratch_over(&shared, || {
+                scratch_with(|scratch| assert_eq!(scratch.filled(rows, 0u128).len(), rows));
+                scratch_with(|scratch| {
+                    let mut unsized_column = scratch.column::<u128>(0);
+                    unsized_column.push(1);
+                    let _further = scratch.column::<u128>(rows);
+                    unsized_column.resize(2 + index, 1);
+                });
+            });
+        });
+        let threads = THREADS as u64;
+        let ScratchCounts { peak_bytes, further_spans, growths, moves } = memory.counts().scratch;
+        assert_eq!((further_spans, growths, moves), (threads, 2 * threads, threads));
+        assert!((2 * first_bytes..3 * first_bytes).contains(&peak_bytes), "one thread's, not {peak_bytes}");
+        let mut owned = OwnedColumn::over(memory.take(1));
+        owned.resize(UNIT_BYTES / 16, 1u128);
+        assert_eq!(memory.counts().owned_growths, 0);
+        scratch_over(&memory, || OwnedColumn::default().push(1u8));
+        owned.push(1);
+        assert_eq!(memory.counts().owned_growths, 2, "one without units grows too");
     }
 
     #[test]
@@ -2264,16 +2314,15 @@ mod tests {
         for (lines, density, growths_max) in [(5_000, 1, 0), (50_000, 1, 0), (50_000, 3, 2)] {
             let memory = memory_small();
             scratch_over(&memory, || {
-                let growths = scratch_counts().growths;
                 scratch_with(|scratch| {
                     let mut column = scratch.column::<u64>(lines * ROWS_PER_LINE);
                     rows_filled(&mut |row| column.push(row), lines, density);
                 });
-                assert_eq!(scratch_counts().growths - growths, growths_max, "scratch, {lines} lines");
             });
+            assert_eq!(memory.counts().scratch.growths, growths_max, "scratch, {lines} lines");
             let mut column = OwnedColumn::<u64>::new(&memory, lines * ROWS_PER_LINE);
             rows_filled(&mut |row| column.push(row), lines, density);
-            assert!(memory.counts().owned_moves <= growths_max, "an owned column, {lines} lines");
+            assert!(memory.counts().owned_growths <= growths_max, "an owned column, {lines} lines");
         }
     }
 
@@ -2295,7 +2344,7 @@ mod tests {
                 }
                 assert!(*column == *model, "seed {seed}");
             }
-            assert!(memory.counts().owned_moves <= 8);
+            assert!(memory.counts().owned_growths <= 8);
             assert_eq!(column.as_ptr().addr() % 16, 0);
             drop(column);
             assert_eq!(memory.counts().units_taken, 0);
@@ -2308,9 +2357,9 @@ mod tests {
         let mut column = OwnedColumn::<u32>::new(&memory, UNIT_BYTES / 4 + 1);
         assert_eq!((column.capacity(), column.len()), (2 * UNIT_BYTES / 4, 0));
         column.resize(column.capacity(), 8);
-        assert_eq!(memory.counts().owned_moves, 0);
+        assert_eq!(memory.counts().owned_growths, 0);
         column.push(9);
-        assert_eq!((memory.counts().owned_moves, memory.counts().units_taken), (1, 4));
+        assert_eq!((memory.counts().owned_growths, memory.counts().units_taken), (1, 4));
         column.clear();
         assert_eq!(memory.counts().units_taken, 4);
         let mut apart = OwnedColumn::over(memory.take_apart(UNIT_BYTES));
