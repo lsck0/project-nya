@@ -97,8 +97,7 @@ impl Database {
         } else {
             self.instances_lower(&instances)
         };
-        let first_in_error = rows.iter().position(|row| row.is_in_error).filter(|_| cfg!(debug_assertions));
-        if let Some(index) = first_in_error {
+        if let Some(index) = rows.iter().position(|row| row.is_in_error) {
             self.body_in_error_panic(instances[index]);
         }
         rows.iter().for_each(InstanceLowered::stop_raise);
@@ -134,9 +133,7 @@ impl Database {
 
     /// Lowers `instances` in their order, up to the first that a form of a later phase stops or that panics.
     fn instances_lower(&self, instances: &[Instance]) -> Vec<InstanceLowered> {
-        if cfg!(debug_assertions) {
-            self.bodies_clean_assert();
-        }
+        self.bodies_clean_assert();
         let lowered = instances.iter().map(|&instance| self.instance_lower(instance));
         lowered.inspect(InstanceLowered::stop_raise).collect()
     }
