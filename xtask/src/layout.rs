@@ -46,10 +46,14 @@ struct LayoutRow {
 
 // ------------------------------------------------------------------------------------------------------------ the check
 
-/// Fails every tracked file without a row and every landed row without a file.
+/// Fails every tracked file without a row and every landed row without a file. A tree git tracks nothing of, as those
+/// the checklist's tests write under `target/`, is no repository and has no layout.
 pub fn layout_check(root: &Path) -> Result<Failures, Failures> {
-    let specification = file_read(PROJECT_SPEC_PATH)?;
-    layout_problems(&specification, &tracked_files_read(root)?)
+    let files = tracked_files_read(root)?;
+    if files.is_empty() {
+        return Ok(Failures::default());
+    }
+    layout_problems(&file_read(PROJECT_SPEC_PATH)?, &files)
 }
 
 /// The tracked files that are there: one deleted and not yet committed is gone.
