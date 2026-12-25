@@ -965,7 +965,7 @@ Checking and evaluation interleave: a constant's type can depend on a call, and 
       language's closed list of illegal behaviour, R-325, that an execution can show, on every host and for wasm and
       `none` code, where ASan does not run. It is the judge of P10's differential: a generated program it finds illegal
       is discarded, as Csmith's must be, and any other disagreement between executors is a compiler bug. `nya test
-      +reference` runs a test suite under it, slowly, as `cargo miri test` does; CI runs `std`'s suite so within 100
+      reference` runs a test suite under it, slowly, as `cargo miri test` does; CI runs `std`'s suite so within 100
       times `test`'s time. The written core semantics is tested by this mode, never proved. P3: it traps on every
       illegal behaviour fixture.
 
@@ -1262,7 +1262,7 @@ and R-115 hold for every struct without fields and every union without variants 
 | `node_kind`       | no file and no name                            | `kind` of a `meta.Node`, R-244                                                            | closed enum of the statement and expression kinds                 | `supplied` |
 | `precedence_group` | no file and no name                           | a group's name in a `meta.precedence_groups` literal and in `@precedence(group)`, R-269   | its members the groups the literals name, `.and`, `.or` and `.not` among them; read by the syntax pass, never evaluated | `supplied` |
 | `boundary`        | `testing.boundary`                             | sound trap target in `test` and `fuzz`, R-334                                             | one function per run                                              | no        |
-| `test`            | `std/test` `testing.Test`                      | doc examples as tests, R-009; tests per function in `nya query tests`, `holes` and the language server, `+affected`, R-216, R-340, R-351 | the tag type | no |
+| `test`            | `std/test` `testing.Test`                      | doc examples as tests, R-009; tests per function in `nya query tests`, `holes` and the language server, `nya test affected`, R-216, R-340, R-351 | the tag type | no |
 | `tag_key`         | `language/core` `tag.Key`                      | stable symbol of `const _`, R-064, R-025                                                  | tag struct without fields                                         | no        |
 | `precedence`      | the `language/core` `const` whose value is a `meta.precedence_groups(.{ ... })` literal | read as data by the syntax pass, R-269 | the literal, never evaluated, resolved or typed: the checker skips this item's value, so `meta.precedence_groups` is no declaration | no |
 | `gpu_*`           | `std/gpu` marks, `@gpu.layout` among them      | the SPIR-V backend reads the resource marks; `@gpu.layout` gives a struct its std140 or std430 layout on the CPU too, computed by `layout_make` of `std/gpu`, private to it, whose result, a `meta.Layout` or the diagnostic at the field, the compiler gives `meta.struct_make`, R-092, R-252 | marks | no |
@@ -2133,8 +2133,11 @@ operand, `timed("x", { player. })`, expands the call once speculatively with a p
 completes from the expansion's scopes, at most one expansion per request, cancelled with it, R-255.
 
 Compile time code in the server polls salsa's cancellation every 4096 steps, interpreted or native, and a cancelled
-result is never memoized, R-081. The server checks one active target, the host's or the project settings', and
-`nya check +all_targets` covers the rest.
+result is never memoized, R-081. The server checks one active target, the one the project's build program states or the
+host's, and `nya check` covers the pairs the program lists beside it. What the server knows of a project's settings is
+the answer of one query, the build program of the nearest `build.nl` or the default one run in the interpreter as `nya
+check` runs it, so an edit to `build.nl` changes them as any edit does and its requests stay data nobody carries out,
+R-081.
 
 The commands are R-001's, in the table under One executable; `-compiler_trace <file>` writes the trace of Tracing,
 below.
@@ -2149,10 +2152,10 @@ server's custom requests are generated from that one table, so a query added the
       it exists and run cold otherwise, also where the socket refuses them, saying which in their summary, R-336.
       Attached, a query answers under 50 ms at p99 and `nya check` reports a one-file body edit's diagnostics under 200
       ms from the command's start, on the 1M-line corpus, R-312's numbers; cold, `nya check` reports its time against
-      the frontend budget of R-014. `nya test +affected` runs the tests whose call graph reaches a function or constant
+      the frontend budget of R-014. `nya test affected` runs the tests whose call graph reaches a function or constant
       whose R-017 hash changed since the last run in this `out/`. `nya eval` runs under the build's budgets and carries
       out no request, R-081. P2 for `type`, `definition`, `references` and `symbols`; P5 for the attached `nya check`;
-      P7 for `+affected`, with `nya test`.
+      P7 for `affected`, with `nya test`.
 
 ## The compiler held to the language's principles
 

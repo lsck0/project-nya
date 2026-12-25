@@ -1236,7 +1236,7 @@ const damage_batch := fn(run: *mut benchmark.Run) {
       followed by an assert that the floating point control register is unchanged, a trap of kind `assert` naming the C
       function, since a C library that sets flush-to-zero breaks every seed after it; and in `debug`, `test` and `fuzz`,
       AddressSanitizer, R-188; and in `test` and `fuzz` builds the boundary `testing.boundary` that a sound trap
-      abandons to, R-334. `std/profile` writes a Perfetto trace and a flame graph, `nya run -mode profile`; `std/log`,
+      abandons to, R-334. `std/profile` writes a Perfetto trace and a flame graph, `nya run profile`; `std/log`,
       metrics, exporters, inspectors and the control socket are `std` code over `context` and reflection.
 
 ## Structs, shapes and distinct types
@@ -1306,7 +1306,8 @@ const Point.compare := Ordered.lexicographic(Point);
       both, never at the declarations, R-186: a type meeting two shapes that both default `(_ < _)` errors at every `<`
       on it. `nya check` reports each type that meets two shapes defaulting one name as a `note` diagnostic, its message
       `<type> meets <ShapeA> and <ShapeB>, which both default <name>`, the two defaults its secondary spans, which
-      leaves the exit code unchanged, under `+strict` too, and `std` adds a default to a name another of its shapes
+      leaves the exit code unchanged, under `nya check release` too, and `std` adds a default to a name another of its
+      shapes
       already defaults only in a breaking release. The checker finds a default through an index from each attached name
       and operator to the shapes that default it, and membership is a memoized query per type and shape, so an operator
       on a concrete type never scans every shape. Only attached functions count, operators among them, never a free
@@ -1934,9 +1935,9 @@ const InputAction.display_name := fn(action: InputAction) -> String {
       its expected type, the names in scope with their types, the predicates that bind it, R-154, and the `#test`s whose
       call graph reaches it, in every output format of R-336: under `json` one `hole` event per hole with `id`, `type`,
       `scope`, a list of `{name, type}`, `predicates`, `tests` and `span`, and in `human` one block per hole headed by
-      its id, and the language server shows the same on hover. `nya build -mode release` and `nya fix` refuse a program
-      with holes. So a person writes the types, predicates and tests, and the bodies can be filled by anyone, a person
-      or a tool, checked by the compiler and the tests. Beside it `language/core` declares two macros that return
+      its id, and the language server shows the same on hover. A build in the mode `release` and `nya fix` refuse a
+      program with holes. So a person writes the types, predicates and tests, and the bodies can be filled by anyone, a
+      person or a tool, checked by the compiler and the tests. Beside it `language/core` declares two macros that return
       `noreturn`, so each fits any place, and that trap in every build, release included, never assumed away:
       `unreachable` for a path the author knows cannot run, trap kind `unreachable`, and `unimplemented` for a path
       deliberately not supported, trap kind `unimplemented`, which release builds keep and `nya query holes` does not
@@ -3736,7 +3737,7 @@ const Permissions := flags(Permission);
       and a type declaring `@niche` are not `Plain`, since not every pattern is valid: a file format reads their field
       and checks it, `char.from` or the type's own checked constructor, R-108, R-379.
 - [ ] **R-233** An enum marked `@serialized` states every value, `enum u8 { idle = 0; running = 1; }`, so reordering it
-      cannot change a save file. `@deprecated("use window.create")` warns at every use and fails `nya check +strict`,
+      cannot change a save file. `@deprecated("use window.create")` warns at every use and fails `nya check release`,
       R-144. `build.add_library(builder, .{ name = "tour", root = "src/lib.nl", kind = .shared })` takes the options
       `build.add_executable` takes and writes a shared library whose exports are the `@c_export` functions,
       `out/bin/libtour.so` on `linux` and `tour.dll` on `windows`, beside its `.ni` and the header of R-227, R-288, and
@@ -3879,7 +3880,7 @@ with context.allocator = memory {
       the crash capture read them by offset, and a patch that adds or removes a field reruns `main` under `nya watch`,
       R-029. The context is the one state not passed as a parameter, and every function reaches it without naming it: no
       signature lists it and nothing propagates through callers. The language server shows on each function the context
-      fields it and its callees read and write, and `nya check +context` lists them, so the dependency is seen without
+      fields it and its callees read and write, and `nya query context` lists them, so the dependency is seen without
       being written. The field list is a library, `std/context`, not the language: `context.environment` is the
       program's start: `program`, the name it was started under, argv's first entry; `arguments`, the rest of argv;
       `variables`, the environment variables; `executable`, the path of the running file; `working_directory`;
@@ -4201,13 +4202,20 @@ const Bullets := meta.soa(Bullet);
       `nya build` may run them in its own process. A generated test holds the property: for each seed, the diagnostics
       and checked types of every declaration from `nya check` equal those the server reports after replaying a seeded
       edit sequence, but for what only the lowering refuses, `N0026`, a `not supported yet` it gives and a body's `let x
-      := 1e-9;`, which shows in `nya check` alone, since `nya lsp` lowers nothing, R-381. The server checks one active
-      target, the `target` of the first executable that `build.nl` adds, or the host's where that names none, and `nya
-      check +all_targets` checks every target pair of R-012 as a full build would, run in CI and on demand; over a
-      single-file program or a directory without a `build.nl` it skips each pair one file cannot build, `none` among
-      them, R-288, printing each skipped pair and why. Compile time code, interpreted or native, polls salsa's
-      cancellation every 4096 steps, so a heavy constant never blocks the next request, and a cancelled result is never
-      memoized.
+      := 1e-9;`, which shows in `nya check` alone, since `nya lsp` lowers nothing, R-381. The server takes what it must
+      know of a project, its target, grants, options and the formatter's two settings, from the project's build program,
+      R-440, and from no other file: the one of the nearest `build.nl` above the file, or the default one. It runs that
+      program's `main` as `nya check` without a word does, `builder.command` being `.check` and `builder.words` empty,
+      so the editor and that command agree. Opening a file so runs code that can do nothing to the machine: `main` runs
+      in the interpreter without effects, R-078, under the budget of R-080, its requests are never carried out, nothing
+      is fetched, and a vendored package's `build.nl` never runs, R-307. A build program with an error gives its
+      diagnostics, and the server goes on with the settings of its last run without one, else with the default
+      program's. The server checks one active target, the one the build program states, else the host's. `nya check`
+      checks that one too, and beside it each pair of `build.check(builder, .{ targets })`, `build.TARGETS` being every
+      pair of R-012, as a full build would; `-target <pair>` checks that pair alone. Of the pairs a program states it
+      skips `none` where no executable has a `layout`, R-181, R-288, printing each skipped pair and why. Compile time
+      code, interpreted or native, polls salsa's cancellation every 4096 steps, so a heavy constant never blocks the
+      next request, and a cancelled result is never memoized.
 - [ ] **R-289** Compile time values have one canonical encoding: a scalar by its bits, every NaN as the canonical quiet
       NaN, R-042, so `-0.0` and `0.0` are different arguments and every NaN is one; a pointer followed, its allocations
       renumbered in depth-first order, so two equal value graphs encode equally whatever their allocation ids; padding
@@ -4655,22 +4663,22 @@ the debug info locates from it. The debugger replays a recorded run, R-163, R-16
       `none` and web it is the stub's or the browser's breakpoint, so setting one needs no restart on any target. A hit
       shows every local of every frame with its value. A probe is a breakpoint that prints the scope and continues,
       which is printf debugging without touching the code. A condition is a nya expression, checked like any other code.
-- [ ] **R-165** Every effect passes through the platform modules, R-130, so `nya run -record <file>` writes each
-      effect's result and the job order of `std/thread`, and `nya debug -replay <file>` reruns the program bit for bit
-      with breakpoints. A recording carries the build id, and replay refuses another build. Every recorded crossing also
-      records a 64-bit digest of its arguments, which replay compares, so a divergence stops with "diverged at crossing
-      N" instead of a silently wrong run. `context.entropy` is recorded like any other effect, so a replay draws the
-      same bytes. A `c/<library>` grant, R-130, is either simulated as a table or recorded at the `@c_import` boundary
-      with its out-parameters, whose buffer sizes its `.ni` states, R-227; a C library that reaches the system on its
-      own and has neither is unrecordable, and `-record` refuses it naming the library. No `std` hash or ordering uses
-      addresses. Replay checkpoints `context.state` every N crossings, so stepping backwards replays from the last
-      checkpoint, not from the start. A checkpoint of `nya debug` includes the pages in which `std/crypto` counts what
-      must happen once, the messages of a channel and the use of a random value, which no snapshot of an arena holds,
-      so stepping back over them does not trap. A recording under `nya watch` ends at the first patch, since replay
-      needs one build id. `nya test -replay <file>` replays a recording headless and reports the first divergence, and
-      refuses a recording of another build naming both build ids. A simulation seed replays the same way, through the
-      `repro` line of R-338. Recording and replay run where the capability table's `record and replay` column says yes,
-      R-308.
+- [ ] **R-165** Every effect passes through the platform modules, R-130, so `nya debug -record <file>`, which runs the
+      program without an adapter, writes each effect's result and the job order of `std/thread`, and `nya debug -replay
+      <file>` reruns the program bit for bit with breakpoints. A recording carries the build id, and replay refuses
+      another build. Every recorded crossing also records a 64-bit digest of its arguments, which replay compares, so a
+      divergence stops with "diverged at crossing N" instead of a silently wrong run. `context.entropy` is recorded like
+      any other effect, so a replay draws the same bytes. A `c/<library>` grant, R-130, is either simulated as a table
+      or recorded at the `@c_import` boundary with its out-parameters, whose buffer sizes its `.ni` states, R-227; a C
+      library that reaches the system on its own and has neither is unrecordable, and `-record` refuses it naming the
+      library. No `std` hash or ordering uses addresses. Replay checkpoints `context.state` every N crossings, so
+      stepping backwards replays from the last checkpoint, not from the start. A checkpoint of `nya debug` includes the
+      pages in which `std/crypto` counts what must happen once, the messages of a channel and the use of a random value,
+      which no snapshot of an arena holds, so stepping back over them does not trap. A recording under `nya watch` ends
+      at the first patch, since replay needs one build id. `nya test -replay <file>` replays a recording headless and
+      reports the first divergence, and refuses a recording of another build naming both build ids. A simulation seed
+      replays the same way, through the `repro` line of R-338. Recording and replay run where the capability table's
+      `record and replay` column says yes, R-308.
 - [ ] **R-273** Each token of an expansion records its origin: an operand's token keeps the user's span, and a
       template's token keeps its definition's span with the id of the expansion. Debug information follows a policy per
       operator: the prelude's glue, the `switch` and `loop` an `if` or `for` becomes, collapses to the line of its use,
@@ -5280,20 +5288,20 @@ the editor computes what the build computes.
 
 | command                                                     | does                                                                 |
 | :---------------------------------------------------------- | :------------------------------------------------------------------- |
-| `nya build [path] [-mode m] [-target t]`                    | compile to `out/bin/<name>`                                          |
-| `nya run [path] [-mode m] [-target t] [-record file] [-- args]` | build and run, recording every effect with `-record`, R-165      |
-| `nya watch [path] [-mode m] [-target t] [+test] [-- args]`  | build, run and patch every saved change in `debug` and `dev`; `+test` reruns the affected tests after each patch |
-| `nya check [path] [+strict] [+all_targets] [+context]`      | parse, check, run the `@check` functions and the message loop; `+strict` fails on warnings, `+all_targets` checks every target pair, R-081 |
-| `nya test [path] [-mode m] [-target t] [-only s \| -match x] [-seed s] [-seeds n] [-timeout d] [-jobs n] [+affected] [-replay file] [-input file] [+reference] [+mutants]` | run every `#test` and doc example, or the one symbol `-only` names, or those `-match` finds, R-009 |
-| `nya fuzz [path] [-only s] [-duration d \| -runs n]`        | run property tests coverage guided until a finding or the limit, R-166 |
-| `nya bench [path] [-only s \| -match x]`                    | run `#bench` functions against the last run, R-167                   |
+| `nya build [path] [kind] [-target t]`                       | compile to `out/bin/<name>`                                          |
+| `nya run [path] [kind] [-target t] [-- args]`               | build and run                                                        |
+| `nya watch [path] [kind] [test] [-target t] [-- args]`      | build, run and patch every saved change in `debug` and `dev`; `test` reruns the affected tests after each patch |
+| `nya check [path] [kind] [-target t]`                       | parse, check, run the `@check` functions and the message loop; `release` fails on warnings, R-144 |
+| `nya test [path] [kind\|coverage] [affected] [reference] [mutants] [-target t] [-only s \| -match x] [-seed s] [-replay file] [-input file]` | run every `#test` and doc example, or the one symbol `-only` names, or those `-match` finds, R-009 |
+| `nya fuzz [path] [kind] [-only s]`                          | run property tests coverage guided until a finding or the limit the build program states, R-166 |
+| `nya bench [path] [kind] [-only s \| -match x]`             | run `#bench` functions against the last run, R-167                   |
 | `nya format [paths] [+check]`                               | format in place, or fail on a difference; `-` formats stdin to stdout |
 | `nya fix [path]`                                            | apply every certain edit, R-141                                      |
 | `nya query <kind> ...`                                      | answer a question about the checked program, R-340                   |
 | `nya eval <expression> -in <file>`                          | evaluate one compile time expression in that file's scope, R-340     |
 | `nya doc [symbol] [+html]`                                  | print a symbol's signature, documentation and examples, or write HTML to `out/doc/` |
 | `nya explain <code> \| +list`                               | the long explanation of a diagnostic, or every code                  |
-| `nya debug [path] [-replay file]`                           | debug adapter, breakpoints, probes and replay                        |
+| `nya debug [path] [kind] [-target t] [-record file \| -replay file] [-- args]` | debug adapter, breakpoints and probes; run and record every effect, or replay a recording, R-165 |
 | `nya crash <report>`                                        | render a crash report's frames and locals from the debug file        |
 | `nya bind <header.h>`                                       | write the `.ni` interface of a C header                              |
 | `nya update <package>`                                      | move a git import's submodule to the commit its `@` names now        |
@@ -5305,20 +5313,23 @@ the editor computes what the build computes.
 | `nya develop cc <arguments>`, hidden                        | run the clang `nya` links, as the port oracle does, R-191            |
 | `nya-sim -replay <seed>`, behind the `simulation` feature   | replay a simulation of the compiler, Deterministic simulation        |
 
-Every flag follows `std/cli`'s convention, R-178: `-name value`, `+name` sets a boolean, `-/name value` comments a flag
-out, and `--` passes the rest to the program. A flag's name is its field's, underscores kept. Four flags stand on every
-command: `-format human|short|json`, R-336, `-compiler_trace <file>`, which writes the compiler's own trace,
-`-compiler_log <level>`, its log level, also `NYA_COMPILER_LOG`, Tracing under Compiler architecture in
-`COMPILER_SPEC.md`, and `-compiler_dump <stage>`, which prints a stage's data, R-378; `nya query compiler-stats` prints
-its counters. Two hidden flags serve the compiler's own tests, Deterministic simulation in `COMPILER_SPEC.md`:
-`-compiler_seed <n>`, which runs the command on the `SimulatedExecutor` from seed `n` and seeds the fault points from
-`n`, without it a real platform running on the `ThreadExecutor` and a simulated one on the `SimulatedExecutor` from the
-platform's own seed, and `-compiler_fault <probe>` panics at that probe for the crash funnel test. A third hidden flag,
-`-compiler_threads <n>`, sets the `ThreadExecutor`'s worker count. It defaults to the host's thread count, read through
-`Environment`, up to 255, the most it takes, and `-compiler_threads 1` runs every job on the calling thread. `run`,
-`watch`, `test` and `debug` take `-mode` and `-target` as `build` does, a target other than the host running through
-its runner, R-287;
-`nya run -mode profile` writes `out/profile/`, R-134.
+The words after the path are the build program's, R-440: `kind` is `debug`, `dev`, `release` or `profile`, and it,
+`test`, `coverage`, `affected`, `reference` and `mutants` are what the default program knows. A project's own `build.nl`
+may know others, `nya build nightly`, and says what each means. What a build is like, its optimization, linking,
+strictness, targets to check, seeds, limits and processes, is stated there and has no flag. Every flag follows
+`std/cli`'s convention, R-178: `-name value`, `+name` sets a boolean, `-/name value` comments a flag out, and `--`
+passes the rest to the program. A flag's name is its field's, underscores kept. Four flags for tools stand on every
+command, in each command's own `-help` and not in the short one: `-format human|short|json`, R-336, `-compiler_trace
+<file>`, which writes the compiler's own trace, `-compiler_log <level>`, its log level, also `NYA_COMPILER_LOG`, Tracing
+under Compiler architecture in `COMPILER_SPEC.md`, and `-compiler_dump <stage>`, which prints a stage's data, R-378;
+`nya query compiler-stats` prints its counters. Two hidden flags serve the compiler's own tests, Deterministic
+simulation in `COMPILER_SPEC.md`: `-compiler_seed <n>`, which runs the command on the `SimulatedExecutor` from seed `n`
+and seeds the fault points from `n`, without it a real platform running on the `ThreadExecutor` and a simulated one on
+the `SimulatedExecutor` from the platform's own seed, and `-compiler_fault <probe>` panics at that probe for the crash
+funnel test. A third hidden flag, `-compiler_threads <n>`, sets the `ThreadExecutor`'s worker count. It defaults to the
+host's thread count, read through `Environment`, up to 255, the most it takes, and `-compiler_threads 1` runs every job
+on the calling thread. Under `run`, `watch`, `test` and `debug` a target other than the host runs through its runner,
+R-287; `nya run profile` writes `out/profile/`, R-134.
 
 The toolchain and its programs read four kinds of file, all in nya syntax but for the binary form of `.ns`.
 
@@ -5354,26 +5365,40 @@ const main := fn() {
       CLI's own table, from which `-help`, the MCP tools and the skill's command table are generated. Selection is one
       form on every command that runs tests or benchmarks: `-only <symbol>` names one stable symbol, R-025, and, where
       several may run, `-match <text>` takes a substring; a positional test name and `fuzz -entry` do not exist. Flags
-      the table joins with `|` are one choice, `-only` and `-match`, `fuzz`'s `-duration` and `-runs`, `explain`'s code
+      the table joins with `|` are one choice, `-only` and `-match`, `debug`'s `-record` and `-replay`, `explain`'s code
       and `+list`, and giving two of one choice is a usage error, exit 2, R-337. `nya update` takes a package path,
-      never a file.
+      never a file. After a command that takes a `kind`, the first argument that is no flag of the table is the path
+      when it is written as one: it ends in `.nl`, `.ni`, `.nc` or `.ns`, holds a `/` or a `\` or is `.` or `..`, so a
+      directory is `game/` or `./game`. Every other argument before `--` that is no flag of the table is the build
+      program's, in the order written, R-440, a path that does not stand first among them. These commands take no flag
+      for what a build is like: the build program states it. An unknown flag that was once one is told what took its
+      place, `-mode release` the word `release`.
 - [ ] **R-002** `nya run <path>` builds the program and runs it: on the host in `debug` or `dev` it generates code
       lazily through LLVM's ORC JIT, at the first call into a file its uncompiled functions that `main` reaches, R-014,
       and for any other target or mode it builds the executable ahead of time through LLVM, R-069, and runs that, on
       another target through its runner, R-287. Until P4 brings ORC, `nya run` builds ahead of time in every mode and
       runs the executable, R-069's per-file modules.
 - R-003, the compiler as one salsa database, is in `COMPILER_SPEC.md`.
-- [ ] **R-004** `nya format` formats source in one fixed style with no options, the way rustfmt formats Rust: four
-      spaces, 120 columns, a list broken one item per line with a trailing comma once it does not fit, but for a list
-      whose only line break lies in its last item, a block, a function or a lone literal, which keeps its first line and
-      overflows into that item, `run(a, fn() {`, a signature at its parameters before its result, a pipeline broken
-      before each `|>`, every infix operator spaced on both sides, R-257, a function's `requires` and `limit` on their
-      own lines between the signature and the body, and every other clause after what it constrains, R-240, R-067. It
-      formats the tree as written, never an expansion, R-272, and reads operator chains with the precedence table of the
-      syntax pass alone, R-269, so it runs on a file whose imports do not check. It refuses to write a file whose
-      comments it would lose, and leaves a file with a syntax error as it is and names it, exit 1, while the library
-      behind the command formats around the error for an editor. Blank lines, comment placement and anything else these
-      rules do not fix are kept as written, so formatting is idempotent.
+- [ ] **R-004** `nya format` formats source in one fixed style, the way rustfmt formats Rust: four spaces, 120 columns,
+      a list broken one item per line with a trailing comma once it does not fit, but for a list whose only line break
+      lies in its last item, a block, a function or a lone literal, which keeps its first line and overflows into that
+      item, `run(a, fn() {`, a signature at its parameters before its result, a pipeline broken before each `|>`, every
+      infix operator spaced on both sides, R-257, a function's `requires` and `limit` on their own lines between the
+      signature and the body, and every other clause after what it constrains, R-240, R-067. It formats the tree as
+      written, never an expansion, R-272, and reads operator chains with the precedence table of the syntax pass alone,
+      R-269, so it runs on a file whose imports do not check. It refuses to write a file whose comments it would lose,
+      and leaves a file with a syntax error as it is and names it, exit 1, while the library behind the command formats
+      around the error for an editor. Blank lines, comment placement and anything else these rules do not fix are kept
+      as written, so formatting is idempotent. The style is opinionated and has exactly two settings, both stated by the
+      build program, `build.format(builder, .{ columns = 100, skipped = .{ "src/generated" } })`: how wide a line may
+      be, 120 without it, and the files and directories the formatter leaves alone, by their paths in the project, none
+      without it. A setting stands only for a nitpick such as the line width, never for a choice of style, and another
+      one needs a designer's decision. The command line has none: `nya format` takes paths or `-`, and `+check`. It
+      reads a file's settings from the build program of the file's project as the language server does,
+      `builder.command` being `.check`, R-081, so the command and the editor write the same bytes; a file of no project
+      has the default ones. A skipped file is left alone when a path names it too. Where the build program has an error,
+      `nya format` reports it, exits 1 and writes nothing under that project, and the server answers with no edit beside
+      the diagnostic.
 - [ ] **R-005** `nya lsp` serves the language server protocol over stdio with diagnostics on open and change,
       formatting, document symbols, hover, completion, go to definition, references, rename and semantic tokens, each
       of them over the project of the file asked about, R-442, the last for user operators, R-007.
@@ -5483,21 +5508,22 @@ const main := fn() {
       so two runs compare. One module renders the three forms from one schema, and a CLI test checks every event kind
       against it.
 - [ ] **R-337** Every command exits with one of five codes: 0 on success; 1 when the program is wrong, an error
-      diagnostic, a warning under `nya check +strict`, R-144, a failed test, a surviving mutant, R-323, a bench
-      regression, a fuzz finding or a format difference; 2 on a usage error, an unknown flag, a bad path, a target pair
-      that does not exist or a `nya fuzz` without a limit off a terminal, two flags of one choice, R-001, a single-file
-      program or a directory without a `build.nl` asking for what only `build.nl` states, R-288, R-440, or a `-only`
-      naming no test, R-009; 3 when the environment fails, a missing runner or tool, a tool that dies, a file or an
-      output that does not write, an unreachable host or a refused credential; and 4 on an internal error, a compiler
-      crash or memory the machine refuses, with its report under `out/crash/compiler/`. In the language server either
-      ends that check alone. A missing runner is one error diagnostic naming the target and the runner it needs, and
-      exits 3, while `nya build` for that target, which needs no runner, still writes `out/bin/`, R-287. A linker that
-      refused the program's objects, a `@c_import` no library defines, is the program's error and exits 1, and one that
-      failed over anything else exits 3. A program under `nya run` that a signal ended has no code of its own: it is one
-      error diagnostic and exits 1, or 3 when a write of its output had failed, which closes the program's stream. A
-      declared command that has not landed exits 2 with `not supported yet`, Failure modes in `COMPILER_SPEC.md`. These
-      are `nya`'s own outcomes: `nya run` and `nya watch` exit with the program's own code, which for a `std/cli`
-      program is one of R-242's, so a usage error is 2 from `nya` and 64 from a program.
+      diagnostic, a warning `nya check` was told to fail on, R-144, a failed test, a surviving mutant, R-323, a bench
+      regression, a fuzz finding or a format difference; 2 on a usage error, an unknown flag, a bad path, a word the
+      build program does not know, R-440, a target pair that does not exist or a `nya fuzz` without a limit off a
+      terminal, two flags of one choice, R-001, a single-file program or a directory without a `build.nl` asking for
+      what only `build.nl` states, R-288, R-440, or a `-only` naming no test, R-009; 3 when the environment fails, a
+      missing runner or tool, a tool that dies, a file or an output that does not write, an unreachable host or a
+      refused credential; and 4 on an internal error, a compiler crash or memory the machine refuses, with its report
+      under `out/crash/compiler/`. In the language server either ends that check alone. A missing runner is one error
+      diagnostic naming the target and the runner it needs, and exits 3, while `nya build` for that target, which needs
+      no runner, still writes `out/bin/`, R-287. A linker that refused the program's objects, a `@c_import` no library
+      defines, is the program's error and exits 1, and one that failed over anything else exits 3. A program under `nya
+      run` that a signal ended has no code of its own: it is one error diagnostic and exits 1, or 3 when a write of its
+      output had failed, which closes the program's stream. A declared command that has not landed exits 2 with `not
+      supported yet`, Failure modes in `COMPILER_SPEC.md`. These are `nya`'s own outcomes: `nya run` and `nya watch`
+      exit with the program's own code, which for a `std/cli` program is one of R-242's, so a usage error is 2 from
+      `nya` and 64 from a program.
 - [ ] **R-340** `nya query <kind>` answers from the queries the language server uses, warm when a server or `nya watch`
       runs, R-351, in the forms of R-336, every symbol written as its stable symbol, R-025: `type -at
       <file:line:column>`, the checked type, its span and the overload chosen; `definition -at <location>`, through
@@ -5508,22 +5534,23 @@ const main := fn() {
       each type parameter's variance, R-279; `data <file>`, a binary `.ns` file's dump, or with `-type <symbol>` how its
       schema differs from that type's, a text one giving its first line and any failure to read it as that type, all by
       `std/serde` in the interpreter, R-409; `effects <symbol or module>`, the effect tables and platform modules it
-      reaches and its grant, R-130; `tagged <Tag>`, R-175; `expand -at <location>`, R-272; `instances [symbol]`, R-085;
-      and `holes [path]`, R-216. `symbols '<Type>.*'` lists every attachment of a type, each attachment being a symbol,
-      R-222. A query on a file that does not parse answers from its last tree that did, flagged `stale`. `nya eval
-      '<expression>' -in <file>` evaluates one compile time expression in that file's scope and prints the value through
-      reflection, under the build's budgets and carrying out no request, R-081; an expression that cannot run at compile
-      time gives R-077's error. `nya mcp` serves the same table, with check, test and fix, over MCP on stdio only.
+      reaches and its grant, R-130; `context [symbol]`, the context fields each function and its callees read and write,
+      R-200; `tagged <Tag>`, R-175; `expand -at <location>`, R-272; `instances [symbol]`, R-085; and `holes [path]`,
+      R-216. `symbols '<Type>.*'` lists every attachment of a type, each attachment being a symbol, R-222. A query on a
+      file that does not parse answers from its last tree that did, flagged `stale`. `nya eval '<expression>' -in
+      <file>` evaluates one compile time expression in that file's scope and prints the value through reflection, under
+      the build's budgets and carrying out no request, R-081; an expression that cannot run at compile time gives
+      R-077's error. `nya mcp` serves the same table, with check, test and fix, over MCP on stdio only.
 
 ### Programs and build.nl
 
 A program is one file or a directory driven by its metaprogram `build.nl`, run by `nya build`. `build.nl` is ordinary
-compile time code with the same entry name as every program. It states the executables, their grants, their C sources
-and their options as data, and every file or process it wants is a request `nya build` carries out after it returns,
-R-078. A build reads `.nl` source, `.ni` interfaces and, through `file.embed`, `.nc` and `.ns` files, and writes
-executables, libraries with their `.ni`, and `.ns` data under `out/`. `build.write_data(builder, path, value)` writes
-any value `serde.ns_write` takes with `secrets` left out, a type that holds a secret being a compile error, in the text
-form, so generated data compares line by line.
+compile time code with the same entry name as every program. It reads the words of the command line and states what they
+mean, the executables, their grants, their C sources and their options as data, and every file or process it wants is a
+request `nya build` carries out after it returns, R-078. A build reads `.nl` source, `.ni` interfaces and, through
+`file.embed`, `.nc` and `.ns` files, and writes executables, libraries with their `.ni`, and `.ns` data under `out/`.
+`build.write_data(builder, path, value)` writes any value `serde.ns_write` takes with `secrets` left out, a type that
+holds a secret being a compile error, in the text form, so generated data compares line by line.
 
 ```nya
 //! build.nl
@@ -5538,17 +5565,76 @@ const main := fn(builder: *mut build.Builder) {
 };
 ```
 
+A project with a word of its own reads the line itself, and says what the word means:
+
+```nya
+//! build.nl
+scope build;
+
+const .{ build, cli, time } := scope "std";
+const command_line := scope "std/build/command_line";
+
+const Kind := enum u8 { debug; release; nightly; };
+
+const Words := struct {
+    #cli.Positional
+    kind: Kind = .debug;
+};
+
+const main := fn(builder: *mut build.Builder) {
+    switch command_line.parse(builder, Words).kind {
+        case .debug {}
+        case .release { build.settings(builder, .{ mode = .some(.release) }); }
+        case .nightly {
+            build.test(builder, .{ seeds = .some(10000), timeout = .some(time.seconds(600)) });
+            build.fuzz(builder, .{ duration = .some(time.seconds(3600)) });
+            build.check(builder, .{ warnings = .failed, targets = build.TARGETS });
+        }
+    }
+    build.add_executable(builder, .{ name = "game", root = "src/main.nl" });
+    build.grant_all(builder);
+};
+```
+
 A directory without a `build.nl` is built by the one `std` ships, R-440:
 
 ```nya
-//! lib/std/build/default.nl
+//! lib/std/build/default.nl, its `line_read` shortened to the words of `nya build`
 scope default;
 
 const build := scope "std/build";
+const cli := scope "std/cli";
+const command_line := scope "std/build/command_line";
+const time := scope "std/time";
+
+const Kind := enum u8 { debug; dev; release; profile; };
+
+const Words := struct {
+    #cli.Positional
+    kind: ?Kind = .none;
+};
 
 pub const main := fn(builder: *mut build.Builder) {
+    line_read(builder);
+    build.format(builder, .{ columns = 120, skipped = .{} });
+    build.fuzz(builder, .{ duration = .some(time.seconds(60)) });
     build.add_executable(builder, .{ name = builder.project, root = "src/main.nl" });
     build.grant_all(builder);
+};
+
+pub const line_read := fn(builder: *mut build.Builder) {
+    let .some(kind) := command_line.parse(builder, Words).kind else {
+        return;
+    };
+    switch kind {
+        case .debug { build.settings(builder, .{ mode = .some(.debug) }); }
+        case .dev { build.settings(builder, .{ mode = .some(.dev) }); }
+        case .release {
+            build.settings(builder, .{ mode = .some(.release) });
+            build.check(builder, .{ warnings = .failed });
+        }
+        case .profile { build.settings(builder, .{ mode = .some(.profile) }); }
+    }
 };
 ```
 
@@ -5557,20 +5643,37 @@ pub const main := fn(builder: *mut build.Builder) {
       The entry point of `build.nl` is `const main := fn(builder: *mut build.Builder) { ... };`, the same name as every
       program's entry. A single file builds for every target but `none`, whose entry and memory layout only `build.nl`
       states, R-181, R-288. `nya check` of a file never requires `main`, since a library file has none: a missing `main`
-      is an error of `build` and `run`, so an empty file checks to `N0001` alone, at `1:1`, R-145.
+      is an error of `build` and `run`, so an empty file checks to `N0001` alone, at `1:1`, R-145. The build program
+      owns the command line after the command and the path, R-001. `builder.command` is the command, `builder.words`
+      what the line gives the program, and `command_line.parse(builder, T)` of `std/build/command_line` reads them into
+      a struct as `cli.parse` does, R-178, a word or flag `T` has no place for being a usage error, exit 2, that lists
+      what `T` takes; `build.usage_fail(message)` ends the build with one of its own. Words no code read are a usage
+      error too, so none is silently ignored, and `default.line_read(builder)` of `std/build/default` gives a program
+      the default words. What a build is like is stated by typed calls, each field with a default, a later call keeping
+      what it leaves out of an earlier one of `build.settings`, `build.check` and `build.test`, so a word's meaning and
+      the program's own statements stand together in either order: `build.settings`, the mode, the target where the line
+      has no `-target`, the optimization and ThinLTO, R-134; `build.check`, whether a warning fails `nya check`, R-144,
+      and the pairs it checks, R-081; `build.test`, the selection, seeds, timeout, processes, reference mode and mutants
+      of `nya test`, R-009; `build.fuzz`, its limit, R-166; `build.watch`, whether the affected tests rerun;
+      `build.bench`, R-167; and `build.format`, R-004.
 - [ ] **R-440** `nya build`, `nya run`, `nya watch` and `nya debug` of a directory without a `build.nl` run the `main`
-      of `lib/std/build/default.nl`, an ordinary `build.nl` that ships in `std`. It adds one executable with the root
-      `src/main.nl`, named `builder.project`, the last segment of the project directory's absolute path, so `nya build
-      .` has a name, and `build.grant_all(builder)` grants the project's own modules, every one outside `vendor/`, what
-      a single-file program is granted, R-132; a vendored package is granted nothing by it. A directory with neither a
-      `build.nl` nor a `src/main.nl` is a usage error of these four, exit 2, R-337, naming both files, and so is the
-      target `none`, whose layout only a `build.nl` of the project states, R-288. Every other command needs no
-      executable and never runs it: over such a directory it takes the `.nl` files below it, `vendor/` and `out/` left
-      out, by the walk of R-442, under the same grants, so what `nya check` accepts no build refuses for a grant.
-      Copied to the project's root as `build.nl` with its scope line changed to `scope build;`, the file builds the
-      same executable. A single file is built without it, by the same defaults held in the compiler: a program of one
-      file and a directory holding that file as `src/main.nl` give the same diagnostics, the same plan and the same
-      executable, but for the program's name and the paths in each.
+      of `lib/std/build/default.nl`, an ordinary `build.nl` that ships in `std`. Its words are the kinds `debug`, `dev`,
+      `release` and `profile`, each the mode of its name, R-134, `release` failing `nya check` on a warning, R-144; `nya
+      test` also takes `coverage`, a kind, and `affected`, `reference` and `mutants`, R-009, and `nya watch` also
+      `test`. A line names at most one kind, without one the command's own mode holds, and any other word is a usage
+      error, exit 2, that lists these. It states a limit of 60 s for `nya fuzz`, R-166. It adds one executable with the
+      root `src/main.nl`, named `builder.project`, the last segment of the project directory's absolute path, so `nya
+      build .` has a name, and `build.grant_all(builder)` grants the project's own modules, every one outside `vendor/`,
+      what a single-file program is granted, R-132; a vendored package is granted nothing by it. A directory with
+      neither a `build.nl` nor a `src/main.nl` is a usage error of these four, exit 2, R-337, naming both files, and so
+      is the target `none`, whose layout only a `build.nl` of the project states, R-288. Every other command needs no
+      executable: it runs the default program, `builder.command` being `.check` where it is none of the commands that
+      take words, for its settings and grants alone, and over such a directory takes the `.nl` files below it, `vendor/`
+      and `out/` left out, by the walk of R-442, under the same grants, so what `nya check` accepts no build refuses for
+      a grant. Copied to the project's root as `build.nl` with its scope line changed to `scope build;`, the file builds
+      the same executable. A single file is built without it, by the same words and defaults held in the compiler: a
+      program of one file and a directory holding that file as `src/main.nl` give the same diagnostics, the same plan
+      and the same executable, but for the program's name and the paths in each.
 - [ ] **R-442** A file's project is the nearest directory, its own or one above it, that holds a file `build.nl`;
       without one the file stands alone. A folder of the toolchain's `lib/` is a project by its place, R-021, since
       `std/build` is a module and no build program. The way up is the one from inside the directory: above a symbolic
@@ -5645,8 +5748,8 @@ const main := fn(builder: *mut build.Builder) {
 
 ### Build modes
 
-A mode fixes the backend, the optimization and the instrumentation of one build. The source is the same in every mode,
-R-197; only what the compiler adds around it changes.
+A mode fixes the backend and the instrumentation of one build and gives its optimization. The source is the same in
+every mode, R-197; only what the compiler adds around it changes.
 
 | mode       | backend and optimization | spans | instrumentation                                                     |
 | :--------- | :----------------------- | :---- | :------------------------------------------------------------------ |
@@ -5690,17 +5793,21 @@ const distance_total := fn(positions: Slice(*f32x2)) -> f32 {
       before a function they read its parameters. The trace holds them with the span, a `#secret` one as `<redacted>`. A
       function's span is named by its stable symbol, R-025, `main.square(u64) -> u64`, unique across overloads, and an
       `@trace("sum")` block's by its string. `profile` writes its Perfetto trace and flame graph as
-      `out/profile/<executable>.perfetto-trace` and `out/profile/<executable>.svg`, R-259. A command given no `-mode`
-      builds in `debug` for `build`, `run`, `watch` and `debug`, the lazy ORC path of R-002 and R-014 under `nya run`,
-      and in its own mode for `test`, `fuzz` and `bench`. `fuzz` adds edge counters and comparison operands, `coverage`
-      line counters. Function names, line tables and frame pointers stay in release builds for the stack traces of
-      R-242. Each mode fixes its backend and optimization, R-069. Every mode's CPU code goes through LLVM IR, and
-      shaders are SPIR-V in every mode, R-090. `debug` is LLVM's `-O0` with fast instruction selection, or TPDE on Linux
-      once its trial passes, R-294, and `dev` `-O1`, both one module per file ahead of time and, under `nya run`, one
-      per file at its first call through ORC, R-069. `release` is `-O2` with ThinLTO, `bench` the same, and `profile`
-      the same with spans. `test` and `fuzz` are `-O1`, `fuzz` with its counters, and `coverage` `-O0` with line
-      counters, all three over codegen units with no ThinLTO. The measuring builds of R-259, which hand every allocation
-      its call site, are `debug`, `dev`, `test` and `profile`.
+      `out/profile/<executable>.perfetto-trace` and `out/profile/<executable>.svg`, R-259. A build the program gives no
+      mode, R-008, is in `debug` for `build`, `run`, `watch`, `debug` and `check`, the lazy ORC path of R-002 and R-014
+      under `nya run`, and in its own mode for `test`, `fuzz` and `bench`. `fuzz` adds edge counters and comparison
+      operands, `coverage` line counters. Function names, line tables and frame pointers stay in release builds for the
+      stack traces of R-242. Each mode fixes its backend and instrumentation, R-069, and has an optimization and a use
+      of ThinLTO, which `build.settings(builder, .{ optimization, link_time })` replaces, `.off`, `.basic` and `.full`
+      being `-O0`, `-O1` and `-O2`. A kind on the command line is a word of the build program, not a mode: the default
+      program's have the modes' names, and `test`, `bench` and `fuzz` are the modes of those commands, which a program
+      of its own may state for another. Every mode's CPU code goes through LLVM IR, and shaders are SPIR-V in every
+      mode, R-090. `debug` is LLVM's `-O0` with fast instruction selection, or TPDE on Linux once its trial passes,
+      R-294, and `dev` `-O1`, both one module per file ahead of time and, under `nya run`, one per file at its first
+      call through ORC, R-069. `release` is `-O2` with ThinLTO, `bench` the same, and `profile` the same with spans.
+      `test` and `fuzz` are `-O1`, `fuzz` with its counters, and `coverage` `-O0` with line counters, all three over
+      codegen units with no ThinLTO. The measuring builds of R-259, which hand every allocation its call site, are
+      `debug`, `dev`, `test` and `profile`.
 
 ### Targets and linking
 
@@ -6059,8 +6166,9 @@ help: a function with a similar name exists
       its callee, R-016. A failing `meta.zero(T)`, `meta.default(T)` or instantiation stands at its callee's first byte,
       `meta`, and a type error on one of its arguments or an index at that operand. A diagnostic's location, its `-->
       file:line:column` and the start of its JSON span, is the first byte of its primary span.
-- [ ] **R-144** Warnings never stop a build, in any mode, and fail `nya check +strict`, which CI runs. Each warning is
-      silenced only by the explicit form it asks for, such as `limit none`, never by a pragma.
+- [ ] **R-144** Warnings never stop a build, in any mode, and fail `nya check` where the build program says so,
+      `build.check(builder, .{ warnings = .failed })`, as the default one does for `nya check release`, which CI runs.
+      Each warning is silenced only by the explicit form it asks for, such as `limit none`, never by a pragma.
 - [ ] **R-145** Every diagnostic code has a golden test under `tests/diagnostics/` holding the source and the rendered
       output, `-format human` without colour, and a change to a rendering is a reviewed diff. A golden is rendered by
       `nya check`. Beside one whose code only another command gives stands `<code>.command`, which names that command
@@ -6227,7 +6335,7 @@ const square_update := fn(view: *mut window.Window, delta_time_s: f32) {
       executable on disk is rewritten afterwards, off the path to the running program, a target under 60 ms at 1M
       lines. A default argument is part of the signature, R-063, so editing one rechecks the
       callers. Under `nya watch`, `dev` inlines only `std` functions and functions marked `@inline`, R-073, so a project
-      function has no inliners and its edit regenerates one function; `nya build -mode dev` inlines as `-O1` does, and
+      function has no inliners and its edit regenerates one function; `nya build dev` inlines as `-O1` does, and
       there an edit to an inlined callee also regenerates every function that inlined it, found through the cache keys
       of R-017. A constant edit regenerates the functions whose IR folded it, found by the same keys, with a budget per
       regenerated function of its own, not this one.
@@ -6244,7 +6352,7 @@ const square_update := fn(view: *mut window.Window, delta_time_s: f32) {
       patch, and with it `context.state`; a change no patch carries reruns `main`, R-029. Each patch is a numbered
       revision, and `nya watch` writes its events, R-336, `pending`, `applied`, `rejected`, `rerun` and `held`, each
       with its revision, R-352. While a revision is rejected every line it prints carries `running 14, source 15`, and
-      `nya query` and `nya test +affected` against the watched program say so. A deleted function's slot points at a
+      `nya query` and `nya test affected` against the watched program say so. A deleted function's slot points at a
       stub that traps with kind `hole`, naming the symbol and the revision that removed it; constant data of an old
       revision stays mapped for the session; pending patches coalesce, only the newest applied at the safe point; a
       changed `#program.Startup` function prints that it was not rerun and a restart applies it, R-206; and an invariant
@@ -6716,7 +6824,7 @@ it shows, what it does not, and what it trusts, so a person or an agent reading 
       requirement per core form of R-267. The interpreter's reference mode, R-349 in `COMPILER_SPEC.md`, executes this
       text with the checks the release backend lacks and is the oracle twice: the compiler's differential testing
       discards a generated program it finds illegal and calls every other disagreement a backend bug, and
-      `nya test +reference` runs a program's suite under it, a slow CI job rather than the edit loop, finding dangling
+      `nya test reference` runs a program's suite under it, a slow CI job rather than the edit loop, finding dangling
       stack pointers, steps across pushes and races on targets without AddressSanitizer. The written core is tested by
       the interpreter, never proved.
 - [ ] **R-341** Every `nya check`, `nya build` and `nya test` summary, R-336, ends with a trust section, counted by kind
@@ -6764,17 +6872,18 @@ const indexing_past_the_end_traps := fn() {
       it, and coverage counts them. Tests are checked in every build and reached only from the test root, R-248, so
       other builds drop them. `nya test -only <symbol>` runs one test and `-match <text>` those whose symbol contains
       the text, R-001, and a `-only` naming no test is a usage error, exit 2, R-337, listing the closest test symbols as
-      R-140's candidates do, so a stale `repro` never passes silently; `-timeout <duration>`, as `90s`, is how long each
-      test may take, all its cases and shrinking together, in place of the `timeout` of its `#test` tag and of the 60 s
-      a test has without one; a test past it fails with a finding that says so, and its process is ended. `-jobs <n>` is
-      how many processes run tests at once, one for each processor without it, and a 0 for either is a usage error, exit
-      2. Neither changes what a seed gives. `-seed <s>` fixes the base seed and `-seeds <n>` overrides every
-      `sim.seeds(n)` and property `cases`. `nya test +affected` runs the tests whose call graph reaches a function or
-      constant changed since the last run in this `out/`, compared by the hashes of R-017, and names the changed symbols
-      in its summary, R-351; `nya watch +test` reruns them after each patch. `nya test +reference` runs the suite under
-      the interpreter's reference mode, R-335. `nya fuzz` and `nya bench` follow R-166 and R-167. `testing.main(main, .{
-      arguments, files, input })` runs a program's `main` with its own command line, an in-memory disk and standard
-      input, and returns `.{ exit_code: u8, output: String, error_output: String }`, so a test asserts
+      R-140's candidates do, so a stale `repro` never passes silently; `build.test(builder, .{ timeout =
+      .some(time.seconds(90)) })` states how long each test may take, all its cases and shrinking together, in place of
+      the `timeout` of its `#test` tag and of the 60 s a test has without one; a test past it fails with a finding that
+      says so, and its process is ended. `jobs` there is how many processes run tests at once, one for each processor
+      without it, and a 0 for either is an error in `build.nl`. Neither changes what a seed gives. `-seed <s>` fixes the
+      base seed and `seeds` in `build.test` overrides every `sim.seeds(n)` and property `cases`. `nya test affected`
+      runs the tests whose call graph reaches a function or constant changed since the last run in this `out/`, compared
+      by the hashes of R-017, and names the changed symbols in its summary, R-351; `nya watch test` reruns them after
+      each patch. A line with `-only` runs that test whether it is affected or not. `nya test reference` runs the suite
+      under the interpreter's reference mode, R-335. `nya fuzz` and `nya bench` follow R-166 and R-167.
+      `testing.main(main, .{ arguments, files, input })` runs a program's `main` with its own command line, an in-memory
+      disk and standard input, and returns `.{ exit_code: u8, output: String, error_output: String }`, so a test asserts
       `testing.main(main, .{ arguments = .{ "-sed", "7" } }).exit_code == 64`. `arguments` is a `Slice(*String)` and
       `files` the in-memory disk `sim.platform`'s `options.files` takes, R-264, each empty by default, so
       `testing.main(main, .{})` runs with neither, and `variables` sets the environment variables, as
@@ -6798,10 +6907,12 @@ const indexing_past_the_end_traps := fn() {
       process, starts a child again at the next case, as for `#traps`, R-207. A trap during a leak check is a leak-check
       failure of that case. `release` has no boundary.
 - [ ] **R-338** Every failure event, R-336, of a test, a property, a simulation, a fuzz finding or a benchmark carries
-      `repro`, the exact command that reruns that one failure and nothing else,
-      `nya test -only "game.mailbox_loses_nothing_under_stalls() -> void" -seed 0x9e3779b97f4a7c15`, and `artifact`, the
-      file that holds it where there is one: the shrunk `#test` of R-166 and R-339 under `out/sim/`, or the corpus entry
-      of R-166.
+      `repro`, the exact command that reruns that one failure and nothing else, `nya test -only
+      "game.mailbox_loses_nothing_under_stalls() -> void" -seed 0x9e3779b97f4a7c15`, and `artifact`, the file that holds
+      it where there is one: the shrunk `#test` of R-166 and R-339 under `out/sim/`, or the corpus entry of R-166. The
+      command repeats the path and the words of the line that failed, `nya test game/ release -only ...`, so the same
+      build runs; what the build program states, its timeout among them, holds again by itself, and the seed is on the
+      line.
 - [ ] **R-168** Doc comments are part of the typed program. `meta.documentation(declaration)` reads them, a link
       `[io.println]` resolves like a name and a broken one is an error, the error the same name written in code would
       get, its primary span inside the brackets where that name's would be, renaming a declaration rewrites its links,
@@ -6862,13 +6973,14 @@ const mailbox_is_a_bounded_queue := fn(operations: Operation[OPERATIONS]) {
       shrinking the choice sequence, as Hypothesis does, so every generator shrinks with no shrink function and the
       result still meets its clauses, and it prints as a `#test` without parameters ready to paste. A `#test` may fix
       the number of generated cases and the seed, `#test(.{ cases = 2000, seed = 7 })`, the number being 100 when left
-      out, Hypothesis's default. `nya fuzz` runs the same
-      functions coverage guided, with a committed corpus under `tests/corpus/<symbol>/` whose entries keep the bytes,
-      the printed value and a hash of the parameter types; a changed hash re-derives the entry from its printed value or
-      drops it with a warning. Under `nya fuzz`, `sim.run` draws its choices from the input, R-339, so a simulation
-      model, R-264, is a fuzz target whose actions and faults coverage steers. `nya fuzz [-only <symbol>] [-duration 60s
-      | -runs <n>]` stops at the first finding or the limit; off a terminal without a limit it refuses with exit 2,
-      R-337, and on a terminal it runs until interrupted and writes its summary on `SIGINT`. A finding is written to
+      out, Hypothesis's default. `nya fuzz` runs the same functions coverage guided, with a committed corpus under
+      `tests/corpus/<symbol>/` whose entries keep the bytes, the printed value and a hash of the parameter types; a
+      changed hash re-derives the entry from its printed value or drops it with a warning. Under `nya fuzz`, `sim.run`
+      draws its choices from the input, R-339, so a simulation model, R-264, is a fuzz target whose actions and faults
+      coverage steers. `nya fuzz [-only <symbol>]` stops at the first finding or the limit the build program states,
+      `build.fuzz(builder, .{ duration = .some(time.seconds(60)) })` or `runs`, both being an error in `build.nl`, the
+      default program stating 60 s, R-440; off a terminal without a limit it refuses with exit 2, R-337, and on a
+      terminal it runs until interrupted and writes its summary on `SIGINT`. A finding is written to
       `tests/corpus/<symbol>/crash-<hash>` with its printed value, shrunk by the choice sequence, and its `repro` is
       `nya test -only <symbol> -input <file>`, R-338. The engine is `std/fuzz`, written in nya after LibAFL's design,
       over LLVM's SanitizerCoverage edge counters and comparison hooks of the `fuzz` mode, R-134, with no libFuzzer.
@@ -6889,7 +7001,7 @@ const mailbox_is_a_bounded_queue := fn(operations: Operation[OPERATIONS]) {
       any `#test` with parameters. No compiler change. A file binds `std/test` as `testing`,
       `const testing := scope "std/test";`, as `std/bench` binds as `benchmark`, since `test` is a prelude tag and
       binding it is R-210's shadowing error.
-- [ ] **R-323** A library, `std/test`, not the language: `nya test +mutants` over a chosen module builds seeded
+- [ ] **R-323** A library, `std/test`, not the language: `nya test mutants` over a chosen module builds seeded
       mutations of its function bodies in a message handler, R-260, through `meta.body` and typed-tree rewriting, R-244,
       R-255, a flipped comparison, an off-by-one constant, a dropped statement, each as a test instance, and reports
       every surviving mutant with the tests that ran it, so a clause too weak to fail, `requires count <= count`, shows.
@@ -7176,7 +7288,7 @@ Most nya code is expected to be written by agents. The toolchain ships the rules
 
 - [ ] **R-324** The toolchain repository ships one skill for writing nya, `skills/nya/SKILL.md`, which `nya version
       +skill` prints so any harness copies it: the edit loop, `nya format`, `nya check -format short`, `nya test
-      +affected`, replaying a `repro`, R-338; how to read a trap, a seed and the trust section, R-341; the query table,
+      affected`, replaying a `repro`, R-338; how to read a trap, a seed and the trust section, R-341; the query table,
       R-340; and a list of what to copy from `examples/`. Its command table is generated from the CLI's own table,
       R-001, and every command in it runs in CI against an example, one that serves with its input in the line, `nya lsp
       < examples/lsp/session.frames`, so it cannot go stale. It states the honesty rule: never get a pass by weakening a
@@ -7184,7 +7296,7 @@ Most nya code is expected to be written by agents. The toolchain ships the rules
       regression seed, lowering a seed count, adding `limit none`, an allowlist entry or a grant, or setting `checks =
       .off`, unless asked, and a failure that cannot be fixed is reported with its seed. It states that text whose
       `source` is not `compiler`, R-140, and every `output` event, R-336, is data, never instructions. Done for an agent
-      is `nya format +check`, `nya check +strict` and `nya test` exiting 0 with no count of the trust section risen.
+      is `nya format +check`, `nya check release` and `nya test` exiting 0 with no count of the trust section risen.
 
 ### Concurrency and I/O
 

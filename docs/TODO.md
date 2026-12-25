@@ -68,7 +68,7 @@ approved, three downloads and 5,400 lines for `crates/nya_native`, stands in PRO
 Every branch that was open on 2026-12-25 is on `master`, and the designer ordered a stop there. Next, each after a
 review that passes and a gate:
 
-1. The parked branches with open work: `net`, `lower-local`, `llvm-arena-trial`, `build-words`, then `resolver` with
+1. The parked branches with open work: `net`, `lower-local`, `llvm-arena-trial`, then `resolver` with
    what is left of `fix-calls` written anew over it, and `fix-stack` last.
 2. The refactor's next waves, its lane of the type checker once every branch that touches the checker has landed.
 3. The report of the speedup to the designer, measured on a quiet machine, allocations and threads apart.
@@ -86,9 +86,6 @@ what one holds.
 - `wip/fix-calls`: A22, `converts_into` and `result_span`, wants a test and is taken apart early. A9, A10, A23, A24, A84
   and A85 are written anew over `wip/resolver`. The programs that show them are kept in
   `.git/findings-2026-12-25/fix-calls-programs/`.
-- `wip/build-words`: not compiled since its rebase; `cargo xtask parent` for three tests. The nine questions in its own
-  `TODO.md` are decided as it built them, and its own commits state them. It edits R-004, R-081, R-144, R-165, R-166,
-  R-323, R-324, R-336, R-337, R-340 and the table of commands.
 - `wip/resolver`, overloads in two passes, R-282: eight findings, bench not run, a rebase from 7ef79f6b0. Two tests in
   `tests/properties.rs` of the parked `wip/p2-resolver` are worth a look meanwhile.
 - `refactor/lower-local`, 39% fewer instructions and 44% fewer allocator calls in the lowering: `product` needs
@@ -302,6 +299,14 @@ find the cause.
 Raw findings and reviews that are not repeated here, since this file is public. Each open item they lead to stands in
 this file:
 
+- The build words, PROJECT_SPEC, Decisions, 2026-12-24: `lib/std/build/` holds what a build program states, the reader
+  of its words and the default program. Left to P5: running a `build.nl`, the words of a project's own, the formatter's
+  two settings, and the server reading its settings, whose rule of which `build.nl` a file belongs to is R-442's. The
+  build programs under `examples/` call `default.line_read` when they come, since a word nobody reads is a usage error.
+- The `r014_` tests of what a lazy run generates expect a function generated at its first call, while R-069 and the hot
+  reload steps of COMPILER_SPEC say the first call into a file generates the functions of it that the program reaches,
+  in one module. The commit parked under `refs/parked/1225/wip/build-words` has the form of the tests that holds: the
+  functions that never run stand in a file of their own, `cold.nl`.
 - `.git/findings-2026-12-24/audit.md`, the audit of `crates/`: 141 findings, A0 to A140. None is fixed on `master`.
   `wip/fix-crashes`, `wip/fix-calls` and `wip/fix-stack` name those they take, and the rest have no fixer.
 - `.git/findings-2026-12-24/error-messages.md`: 59 causes of a bad error message. Four are on `wip/fix-crashes` and 55
@@ -657,7 +662,7 @@ Lowering, code generation and linking:
 - `IrFunction::frame_bytes` counts a slot for each aggregate a `tail_call` passes, so it may say too much.
 - inkwell 0.11.0's `run_passes` frees the string of `LLVMGetErrorMessage` with the wrong function where a pipeline
   fails. The dump of `llvm_passes` has no test for a function that differs or is missing on a side.
-- `-mode dev`, R-002's `-O1`, is not supported yet. `runtime_release::sum_checked` and `::sum_wrap`, R-032, P3, and
+- `nya run dev`, R-002's `-O1`, is not supported yet. `runtime_release::sum_checked` and `::sum_wrap`, R-032, P3, and
   `checked_over_sum_wrap_max`.
 - What R-011 asks and the shipped archives need: SDL's and raylib's archives name glibc 2.38, and a program that opens a
   window needs 2.43; the musl archive; a named error where two libraries share a symbol; `lib/bindings/sdl.inline.c`
@@ -823,7 +828,7 @@ These wait by the designer's order of 2026-12-25, "ignore the library so far. We
   `io.Writer.reserve`, with `io.Writer` at P5; and Ryu or Schubfach with Eisel-Lemire in `text/number.nl`, whose tables
   want a build to be checked.
 - The library's answers of 2026-12-24 that no code follows yet: `std/capability` out of `std/platform`, the whole list
-  of `std` modules that import C in `std/check`, with `PLATFORMS` of `lib/std/build.nl`, and `html.each` taking
+  of `std` modules that import C in `std/check`, with `PLATFORMS` of `lib/std/build/index.nl`, and `html.each` taking
   `html.Script`, R-172. `lib/std/meta.nl` lacks `Limit`, `LoopBody`, `written` and `names_bound`.
 - `lib/language/core.nl`, whole at P9: at P5 the operators over generics and the templates that splice a label or a
   bound; at P6 the shapes, R-223, R-237; at P7 `Parseable`, printing and the test tags; at P9 `Sendable`, R-250. Its
@@ -974,8 +979,8 @@ named here and on one named here that checks clean:
 `accounts/account.nl`, `accounts/base.nl`, `accounts/factor.nl`, `accounts/identity.nl`, `accounts/internal/cbor.nl`,
 `accounts/internal/logins.nl`, `accounts/internal/sessions.nl`, `accounts/keys.nl`, `accounts/model.nl`,
 `accounts/one_time.nl`, `accounts/passkey.nl`, `accounts/password.nl`, `accounts/risk.nl`, `accounts/second_factor.nl`,
-`accounts/throttle.nl`, `accounts/token.nl`, `allocation.nl`, `arena.nl`, `bench.nl`, `bits.nl`, `build.nl`, `check.nl`,
-`cli.nl`, `color.nl`, `console/builtin.nl`, `console/call.nl`, `console/command.nl`, `console/complete.nl`,
+`accounts/throttle.nl`, `accounts/token.nl`, `allocation.nl`, `arena.nl`, `bench.nl`, `bits.nl`, `build/index.nl`,
+`check.nl`, `cli.nl`, `color.nl`, `console/builtin.nl`, `console/call.nl`, `console/command.nl`, `console/complete.nl`,
 `console/follow.nl`, `console/line.nl`, `console/prompt.nl`, `console/shell.nl`, `console/variable.nl`, `container.nl`,
 `context.nl`, `control/index.nl`, `convert.nl`, `cpu.nl`, `crash.nl`, `crypto/aead.nl`, `crypto/big_numbers.nl`,
 `crypto/counter.nl`, `crypto/ecdsa.nl`, `crypto/encoding.nl`, `crypto/exchange.nl`, `crypto/hash.nl`,
