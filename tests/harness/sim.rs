@@ -9,12 +9,13 @@ use harness::jobs::ThreadExecutor;
 use harness::log::Level;
 use harness::memory::{Span, current_replace, scratch_with};
 use harness::sim::{
-    Clock, Console, DIRECTORY_DEPTH_MAX, DISK_FULL_CODE, Entropy, FaultFired, FaultKind, Faults, FileSystem,
-    GATE_INPUT_FACTOR, GATE_SEED_FACTOR, KEPT_SEEDS, KeptSeed, Platform, ProcessCommand, ProcessOutput, Random,
-    RealEnvironment, RealFileSystem, Replacement, SIMULATED_CURRENT_DIRECTORY, ScheduledEnd, Seed, SeededTest,
-    SimulatedClock, SimulatedConsole, SimulatedEntropy, SimulatedEnvironment, SimulatedFileSystem, SimulatedProcesses,
-    ci_budget, ci_full, ci_gate, directories_sync, directory_copy, directory_files, draw_hash, file_replace,
-    files_remove, files_replace, seeded_run, seeded_run_parallel, seeds_order, seeds_pick, wall_time_clause_runs,
+    Clock, Console, DIRECTORY_DEPTH_MAX, DISK_FULL_CODE, DirectoryEntry, Entropy, EntryKind, FaultFired, FaultKind,
+    Faults, FileSystem, GATE_INPUT_FACTOR, GATE_SEED_FACTOR, KEPT_SEEDS, KeptSeed, Platform, ProcessCommand,
+    ProcessOutput, Random, RealEnvironment, RealFileSystem, Replacement, SIMULATED_CURRENT_DIRECTORY, ScheduledEnd,
+    Seed, SeededTest, SimulatedClock, SimulatedConsole, SimulatedEntropy, SimulatedEnvironment, SimulatedFileSystem,
+    SimulatedProcesses, ci_budget, ci_full, ci_gate, directories_sync, directory_copy, directory_files, draw_hash,
+    file_replace, files_remove, files_replace, seeded_run, seeded_run_parallel, seeds_order, seeds_pick,
+    wall_time_clause_runs,
 };
 use harness::trace::{SessionOptions, chrome_counter_total, session_begin};
 
@@ -236,6 +237,7 @@ const CERTAIN_FAULTS: &[(FaultKind, Faults)] = &[
     (FaultKind::ReadError, Faults::NONE.with(FaultKind::ReadError, 1000)),
     (FaultKind::ReadShort, Faults::NONE.with(FaultKind::ReadShort, 1000)),
     (FaultKind::FileMissing, Faults::NONE.with(FaultKind::FileMissing, 1000)),
+    (FaultKind::ListError, Faults::NONE.with(FaultKind::ListError, 1000)),
     (FaultKind::OutputError, Faults::NONE.with(FaultKind::OutputError, 1000)),
     (FaultKind::WriteError, Faults::NONE.with(FaultKind::WriteError, 1000)),
     (FaultKind::WriteTorn, Faults::NONE.with(FaultKind::WriteTorn, 1000)),
@@ -275,6 +277,7 @@ where
 fn every_operation_run(platform: &Platform) {
     let (path, moved) = (Path::new(FAULT_FILE_PATH), Path::new(MOVED_PATH));
     let _read = platform.files.read(path);
+    let _listed = platform.files.read_dir(Path::new(FAULT_DIRECTORY));
     let _written = platform.files.write(path, FAULT_FILE);
     let _synced = platform.files.write_synced(path, FAULT_FILE);
     let _name_synced = platform.files.directory_sync(Path::new(FAULT_DIRECTORY));
@@ -298,8 +301,9 @@ fn each_operation_draws_its_fault_at_the_next_step() {
     const STREAMS: u64 = 8;
     const STEP_DRAWS: u64 = 16;
     let path = Path::new(FAULT_FILE_PATH);
-    let operations: [(FaultKind, Operation); 4] = [
+    let operations: [(FaultKind, Operation); 5] = [
         (FaultKind::ReadError, |platform, path| drop(platform.files.read(path))),
+        (FaultKind::ListError, |platform, _| drop(platform.files.read_dir(Path::new(FAULT_DIRECTORY)))),
         (FaultKind::WriteError, |platform, path| drop(platform.files.write(path, FAULT_FILE))),
         // A console that lost its output draws no more, so each write has its own.
         (FaultKind::OutputError, |platform, _| {
@@ -569,6 +573,16 @@ fn file_systems_follow_symbolic_links() {
         assert_eq!(files.read_dir(&root.join("in/directory")).ok(), Some(vec![root.join("in/directory/kept")]));
         let listed = files.read_dir(&root.join("in")).expect("the directory of links lists");
         assert_eq!(listed, ["directory", "file", "loop"].map(|name| root.join("in").join(name)));
+        for (parent, name, kind) in [("in", "loop", EntryKind::Symlink), ("out", "data", EntryKind::Directory)] {
+            let entry = DirectoryEntry { path: root.join(parent).join(name), kind };
+            assert_eq!(files.entry_kind(&entry.path), Some(kind), "{name}");
+            assert_eq!(files.entries(&root.join(parent)).expect("the directory lists").pop(), Some(entry));
+        }
+        assert_eq!(files.entry_kind(&kept), Some(EntryKind::File));
+        assert_eq!(files.entry_kind(&root.join("absent")), None);
+        let mut bytes = b"of the file before".to_vec();
+        files.read_into(&kept, &mut bytes).expect("the file reads");
+        assert_eq!(bytes, b"kept");
         assert!(files.is_symlink(&root.join("in/file")) && !files.is_symlink(&root.join("in/directory/kept")));
         assert!(files.read(&root.join("in/loop")).is_err(), "a link to itself leads nowhere");
         files.remove_file(&root.join("in/file")).expect("the link is removed");

@@ -141,6 +141,7 @@ pub enum FaultKind {
     ReadError,
     ReadShort,
     FileMissing,
+    ListError,
     OutputError,
     WriteError,
     WriteTorn,
@@ -184,6 +185,7 @@ impl Faults {
         .with(FaultKind::ReadError, 20)
         .with(FaultKind::ReadShort, 20)
         .with(FaultKind::FileMissing, 10)
+        .with(FaultKind::ListError, 20)
         .with(FaultKind::OutputError, 10)
         .with(FaultKind::WriteError, 20)
         .with(FaultKind::WriteTorn, 20)
@@ -256,6 +258,7 @@ pub struct FaultPoints {
 struct FaultState {
     rates: Faults,
     reads: Random,
+    listings: Random,
     outputs: Random,
     changes: Random,
     spawns: Random,
@@ -314,9 +317,9 @@ impl FaultPoints {
     /// Draws every fault from `seed` from now on, as `-compiler_seed` asks.
     pub fn reseed(&self, seed: Seed) {
         let mut state = lock(&self.state);
-        let FaultState { reads, outputs, changes, spawns, memory, .. } = FaultState::new(seed, state.rates);
-        (state.reads, state.outputs, state.changes, state.spawns) = (reads, outputs, changes, spawns);
-        state.memory = memory;
+        let FaultState { reads, listings, outputs, changes, spawns, memory, .. } = FaultState::new(seed, state.rates);
+        (state.reads, state.listings, state.outputs) = (reads, listings, outputs);
+        (state.changes, state.spawns, state.memory) = (changes, spawns, memory);
         self.memory_ceiling_set(state.memory_ceiling_draw());
     }
 
@@ -408,7 +411,8 @@ impl FaultPoints {
         fate(is_done.then_some(part), (kind != FaultKind::SyncLost).then_some(error))
     }
 
-    /// The error of a read of `path`, which holds `length` bytes or is no file, or none after the delay drawn.
+    /// The error of a read of `path`, which holds `length` bytes, or none after the delay drawn; one of no file draws the
+    /// same and is its caller's to refuse.
     fn read_draw(&self, path: &Path, length: Option<usize>) -> io::Result<()> {
         let mut guard = lock(&self.state);
         let state = &mut *guard;
@@ -428,7 +432,7 @@ impl FaultPoints {
         if drawn.holds(FaultKind::ReadError) {
             return Err(state.fault_add(FaultKind::ReadError, path));
         }
-        let Some(length) = length else { return Err(error_not_found(path)) };
+        let Some(length) = length else { return Ok(()) };
         for (kind, passed_ns) in [(FaultKind::ReadSlow, slow_ns), (FaultKind::ClockJump, jump_ns)] {
             if drawn.holds(kind) {
                 self.clock.advance(passed_ns);
@@ -442,14 +446,19 @@ impl FaultPoints {
         Ok(())
     }
 
-    /// Draws `kind`, the one fault of a write to standard output or of the start of the program `at`.
+    /// Draws `kind`, the one fault of a write to standard output, of a listing of the directory `at` or of the start of
+    /// the program `at`.
     fn call_draw(&self, kind: FaultKind, at: &Path) -> io::Result<()> {
         let mut state = lock(&self.state);
         if state.is_ended {
             return Err(error_ended());
         }
         let rates = state.rates;
-        let random = if kind == FaultKind::SpawnError { &mut state.spawns } else { &mut state.outputs };
+        let random = match kind {
+            FaultKind::SpawnError => &mut state.spawns,
+            FaultKind::ListError => &mut state.listings,
+            _ => &mut state.outputs,
+        };
         random.step_next();
         if rates.draw(random, &[kind]).holds(kind) { Err(state.fault_add(kind, at)) } else { Ok(()) }
     }
@@ -476,6 +485,7 @@ impl FaultState {
         Self {
             rates,
             reads: Random::from_seed(seed.stream(STREAM_READS)),
+            listings: Random::from_seed(seed.stream(STREAM_LISTINGS)),
             outputs: Random::from_seed(seed.stream(STREAM_OUTPUTS)),
             changes: Random::from_seed(seed.stream(STREAM_CHANGES)),
             spawns: Random::from_seed(seed.stream(STREAM_SPAWNS)),
@@ -537,10 +547,42 @@ pub trait FileSystem: Send + Sync {
     /// The file's bytes; the real and the simulated file system hash them into the reader's trace session, the crash
     /// report's inputs.
     fn read(&self, path: &Path) -> io::Result<Vec<u8>>;
+    /// `read` into a buffer that the caller keeps for the next file, whose bytes it replaces. After an error the buffer
+    /// holds nothing of use.
+    fn read_into(&self, path: &Path, bytes: &mut Vec<u8>) -> io::Result<()> {
+        *bytes = self.read(path)?;
+        Ok(())
+    }
     /// Writes the whole file, creating its parent directories.
     fn write(&self, path: &Path, bytes: &[u8]) -> io::Result<()>;
     /// The directory's entries, each joined onto `path` as given, sorted by path.
     fn read_dir(&self, path: &Path) -> io::Result<Vec<PathBuf>>;
+    /// `read_dir` with what each entry is, which a directory tells without a look at the entry itself, so a walk over
+    /// many files asks for each directory alone. A file system that cannot tell looks at each entry, and leaves out one
+    /// that is gone by then.
+    fn entries(&self, path: &Path) -> io::Result<Vec<DirectoryEntry>> {
+        let listed = self.read_dir(path)?.into_iter();
+        let entries = listed.filter_map(|path| {
+            let kind = self.entry_kind(&path)?;
+            Some(DirectoryEntry { path, kind })
+        });
+        Ok(entries.collect())
+    }
+    /// What the entry at `path` itself is, found by a look at it; `None` where there is none.
+    fn entry_kind(&self, path: &Path) -> Option<EntryKind> {
+        if self.is_symlink(path) {
+            return Some(EntryKind::Symlink);
+        }
+        if self.is_special(path) {
+            return Some(EntryKind::Special);
+        }
+        match self.read_dir(path) {
+            Err(error) if error.kind() == io::ErrorKind::NotADirectory => Some(EntryKind::File),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            // One that does not list is a directory too.
+            Ok(_) | Err(_) => Some(EntryKind::Directory),
+        }
+    }
     fn exists(&self, path: &Path) -> bool;
     fn remove_file(&self, path: &Path) -> io::Result<()>;
     /// Makes `link` a symbolic link to `target`, creating its parent directories, so a read of `link` reaches
@@ -603,6 +645,11 @@ pub trait FileSystem: Send + Sync {
     fn is_symlink(&self, _path: &Path) -> bool {
         false
     }
+    /// Whether the entry is neither a file nor a directory, links followed, as a pipe is, whose read may never end; a
+    /// file system without such entries has none.
+    fn is_special(&self, _path: &Path) -> bool {
+        false
+    }
     /// The entry's `st_mode`, its file type and permission bits, as `stat` gives them: R-353's owner-only socket and
     /// token are `0o140600` and `0o100600`.
     fn mode(&self, _path: &Path) -> io::Result<u32> {
@@ -617,6 +664,39 @@ pub trait FileSystem: Send + Sync {
         Err(io::Error::new(io::ErrorKind::Unsupported, "not supported yet: P4"))
     }
 }
+
+/// What an entry of a directory is, a link not followed: special is neither a file nor a directory, as a pipe is,
+/// `FileSystem::is_special`.
+#[repr(u8)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum EntryKind {
+    File,
+    Directory,
+    Symlink,
+    Special,
+}
+
+const _: () = assert!(size_of::<EntryKind>() == 1);
+
+impl EntryKind {
+    fn from_type(kind: std::fs::FileType) -> Self {
+        match kind {
+            kind if kind.is_symlink() => Self::Symlink,
+            kind if kind.is_dir() => Self::Directory,
+            kind if kind.is_file() => Self::File,
+            _ => Self::Special,
+        }
+    }
+}
+
+/// An entry of a directory: its path, as `FileSystem::read_dir` gives it, and what it is.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct DirectoryEntry {
+    pub path: PathBuf,
+    pub kind: EntryKind,
+}
+
+const _: () = assert!(size_of::<DirectoryEntry>() == 32);
 
 /// A running watch of `FileSystem::watch`.
 pub trait Watch: Send {
@@ -1078,10 +1158,15 @@ fn with_parent_directory(path: &Path, place: impl Fn() -> io::Result<()>) -> io:
     place()
 }
 
-/// The path of the next entry `listed` holds, which std makes a block for and joins with the directory's.
-fn directory_entry_next(listed: &mut std::fs::ReadDir) -> Option<io::Result<PathBuf>> {
+/// The next entry `listed` holds, which std makes a block for, its path joined with the directory's.
+fn directory_entry_next(listed: &mut std::fs::ReadDir) -> Option<io::Result<DirectoryEntry>> {
     let _exempt = exempt_enter(Exemption::DirectoryEntries);
-    Some(listed.next()?.map(|entry| entry.path()))
+    let entry = match listed.next()? {
+        Ok(entry) => entry,
+        Err(error) => return Some(Err(error)),
+    };
+    // The system gives the type with the entry, and std looks at the entry where a file system does not.
+    Some(entry.file_type().map(|kind| DirectoryEntry { path: entry.path(), kind: EntryKind::from_type(kind) }))
 }
 
 /// Syncs a file through the handle that wrote it: Windows syncs through none that was opened for reading.
@@ -1096,17 +1181,29 @@ impl FileSystem for RealFileSystem {
         Ok(bytes)
     }
 
+    fn read_into(&self, path: &Path, bytes: &mut Vec<u8>) -> io::Result<()> {
+        bytes.clear();
+        // It reserves the file's length.
+        std::fs::File::open(path)?.read_to_end(bytes)?;
+        crate::trace::input_hash_record(path, bytes);
+        Ok(())
+    }
+
     fn write(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
         with_parent_directory(path, || std::fs::write(path, bytes))
     }
 
     fn read_dir(&self, path: &Path) -> io::Result<Vec<PathBuf>> {
+        Ok(self.entries(path)?.into_iter().map(|entry| entry.path).collect())
+    }
+
+    fn entries(&self, path: &Path) -> io::Result<Vec<DirectoryEntry>> {
         let mut entries = Vec::new();
         let mut listed = std::fs::read_dir(path)?;
         while let Some(entry) = directory_entry_next(&mut listed) {
             entries.push(entry?);
         }
-        entries.sort();
+        entries.sort_by(|left, right| left.path.cmp(&right.path));
         Ok(entries)
     }
 
@@ -1187,6 +1284,14 @@ impl FileSystem for RealFileSystem {
 
     fn is_symlink(&self, path: &Path) -> bool {
         path.is_symlink()
+    }
+
+    fn entry_kind(&self, path: &Path) -> Option<EntryKind> {
+        std::fs::symlink_metadata(path).ok().map(|entry| EntryKind::from_type(entry.file_type()))
+    }
+
+    fn is_special(&self, path: &Path) -> bool {
+        std::fs::metadata(path).is_ok_and(|entry| !entry.is_file() && !entry.is_dir())
     }
 }
 
@@ -1542,6 +1647,15 @@ impl SimulatedFiles {
             || links_after.map(|(link, _)| link).next().is_some_and(|link| link.starts_with(path))
     }
 
+    /// The file at `path`, or as the OS says why there is none.
+    fn file_at(&self, path: &Path) -> io::Result<&SimulatedFile> {
+        let entry = self.path_follow(path)?;
+        self.files.get(&entry).ok_or_else(|| match self.is_directory(&entry) {
+            true => error_is_directory(path),
+            false => error_not_found(path),
+        })
+    }
+
     /// Where a path's file is held. Without links that is `path_resolve`'s lexical answer.
     fn path_follow(&self, path: &Path) -> io::Result<PathBuf> {
         match self.links.is_empty() {
@@ -1655,7 +1769,7 @@ fn error_short_read(path: &Path, read: u64, length: usize) -> io::Error {
 /// Whether a file may be placed at `path`: no file lies below it and none of its ancestors is a file.
 fn file_place_check(files: &BTreeMap<PathBuf, SimulatedFile>, path: &Path) -> io::Result<()> {
     if directory_holds_files(files, path) {
-        return Err(io::Error::new(io::ErrorKind::IsADirectory, format!("{}: is a directory", path.display())));
+        return Err(error_is_directory(path));
     }
     if let Some(ancestor) = path.ancestors().skip(1).find(|ancestor| files.contains_key(*ancestor)) {
         return Err(io::Error::new(
@@ -1664,6 +1778,10 @@ fn file_place_check(files: &BTreeMap<PathBuf, SimulatedFile>, path: &Path) -> io
         ));
     }
     Ok(())
+}
+
+fn error_is_directory(path: &Path) -> io::Error {
+    io::Error::new(io::ErrorKind::IsADirectory, format!("{}: is a directory", path.display()))
 }
 
 fn error_not_found(path: &Path) -> io::Error {
@@ -1712,16 +1830,24 @@ fn path_resolve(path: &Path) -> io::Result<Cow<'_, Path>> {
 
 impl FileSystem for SimulatedFileSystem {
     fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        self.read_into(path, &mut bytes)?;
+        Ok(bytes)
+    }
+
+    fn read_into(&self, path: &Path, bytes: &mut Vec<u8>) -> io::Result<()> {
         let _owner = owner_enter(Owner::Harness);
         let state = lock(&self.state);
-        let file = state.files.get(&state.path_follow(path)?);
-        if !crate::trace::session_is_active() {
-            return file.map(|file| file.bytes.clone()).ok_or_else(|| error_not_found(path));
+        let file = state.file_at(path);
+        let is_session = crate::trace::session_is_active();
+        if is_session {
+            self.faults.read_draw(path, file.as_ref().ok().map(|file| file.bytes.len()))?;
         }
-        self.faults.read_draw(path, file.map(|file| file.bytes.len()))?;
-        let bytes = file.map(|file| file.bytes.clone()).ok_or_else(|| error_not_found(path))?;
-        crate::trace::input_hash_record(path, &bytes);
-        Ok(bytes)
+        file?.bytes.clone_into(bytes);
+        if is_session {
+            crate::trace::input_hash_record(path, bytes);
+        }
+        Ok(())
     }
 
     fn write(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -1801,9 +1927,25 @@ impl FileSystem for SimulatedFileSystem {
         if entries.is_empty() {
             return Err(error_not_found(path));
         }
+        if crate::trace::session_is_active() {
+            self.faults.call_draw(FaultKind::ListError, path)?;
+        }
         entries.sort();
         entries.dedup();
         Ok(entries)
+    }
+
+    fn entry_kind(&self, path: &Path) -> Option<EntryKind> {
+        let _owner = owner_enter(Owner::Harness);
+        let state = lock(&self.state);
+        let entry = state.entry_follow(path).ok()?;
+        if state.links.contains_key(&entry) {
+            return Some(EntryKind::Symlink);
+        }
+        if state.files.contains_key(&entry) {
+            return Some(EntryKind::File);
+        }
+        state.is_directory(&entry).then_some(EntryKind::Directory)
     }
 
     fn exists(&self, path: &Path) -> bool {
@@ -1856,7 +1998,8 @@ impl FileSystem for SimulatedFileSystem {
     }
 }
 
-/// How a read of a path that [`FailingReads`] names fails.
+/// How a read of a path that [`FailingReads`] names fails. An `Endless` path is a pipe without a writer, whose read
+/// would never end: a caller asks `is_special` before it reads, and one that does not panics.
 #[repr(u8)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ReadFailure {
@@ -1864,13 +2007,14 @@ pub enum ReadFailure {
     Error,
     /// A short read: half the file's bytes, then `UnexpectedEof`.
     Short,
+    Endless,
 }
 
 const _: () = assert!(size_of::<ReadFailure>() == 1);
 
-/// A file system whose reads and listings of the named paths always fail, a listing with `EIO`, every other call passing
-/// to `inner`: the failing reads of COMPILER_SPEC's fault table at chosen paths, for a test that needs one path to fail
-/// and every other to read.
+/// A file system whose reads of the named files and listings of the named directories always fail, a listing with
+/// `EIO`, every other call passing to `inner`: the failing reads of COMPILER_SPEC's fault table at chosen paths, for a
+/// test that needs one path to fail and every other to read.
 pub struct FailingReads {
     pub inner: Arc<dyn FileSystem>,
     pub failing: Vec<(PathBuf, ReadFailure)>,
@@ -1886,6 +2030,7 @@ impl FileSystem for FailingReads {
                 let length = self.inner.read(path)?.len();
                 Err(error_short_read(path, length as u64 / 2, length))
             }
+            Some((_, ReadFailure::Endless)) => panic!("{}: a read of a pipe never ends", path.display()),
             None => self.inner.read(path),
         }
     }
@@ -1895,10 +2040,13 @@ impl FileSystem for FailingReads {
     }
 
     fn read_dir(&self, path: &Path) -> io::Result<Vec<PathBuf>> {
-        match self.failing.iter().any(|(failing, _)| failing == path) {
-            true => Err(io::Error::from_raw_os_error(READ_ERROR_CODE)),
-            false => self.inner.read_dir(path),
+        let listed = self.inner.read_dir(path);
+        // A named file is no directory still, which is known without a read.
+        let is_file = listed.as_ref().is_err_and(|error| error.kind() == io::ErrorKind::NotADirectory);
+        if !is_file && self.failing.iter().any(|(failing, _)| failing == path) {
+            return Err(io::Error::from_raw_os_error(READ_ERROR_CODE));
         }
+        listed
     }
 
     fn exists(&self, path: &Path) -> bool {
@@ -1931,6 +2079,11 @@ impl FileSystem for FailingReads {
 
     fn directory_sync(&self, directory: &Path) -> io::Result<()> {
         self.inner.directory_sync(directory)
+    }
+
+    fn is_special(&self, path: &Path) -> bool {
+        let is_pipe = self.failing.iter().any(|failing| *failing == (path.to_path_buf(), ReadFailure::Endless));
+        is_pipe || self.inner.is_special(path)
     }
 }
 
@@ -2357,6 +2510,7 @@ const STREAM_OUTPUTS: u64 = 3;
 const STREAM_CHANGES: u64 = 4;
 const STREAM_SPAWNS: u64 = 5;
 const STREAM_MEMORY: u64 = 6;
+const STREAM_LISTINGS: u64 = 7;
 
 /// One `Arc` per trait and the seed; a job and the database each hold a clone. The executor is no field: `cli::run`
 /// builds it after parsing its flags. The simulated implementations share the probe points of `faults`, which nothing on

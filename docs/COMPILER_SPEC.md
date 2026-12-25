@@ -2188,7 +2188,7 @@ each, so a draw added at the end of a step leaves every other step's draws, and 
 were. `Random` carries the seed, the step and the count of draws and nothing a draw returned. Each source draws from a
 stream of its own, `Seed::stream`.
 
-Faults are injected at probe points: every query entry and exit, every read and change of a file, every write to
+Faults are injected at probe points: every query entry and exit, every read, listing and change of a file, every write to
 standard output, every spawn, every job start. Those of the simulated platform are rates of one table, `Faults` of
 `sim.rs`, drawn by its one `FaultPoints`, `Platform::faults`. Each kind that fires is kept in order with the path it hit
 and logged as `fault.fired`, so a failing seed's log tells its faults. A test opens a window of faults with `rates_set`
@@ -2202,6 +2202,7 @@ alone and fires at each refusal.
 | :-------------------- | :------------------------------ | :---------------------------------------------- |
 | slow read             | virtual delay of 0 to 500 ms    | same output, later                              |
 | failing read          | `EIO` or a short read           | one diagnostic per path with the OS error, R-380, no crash |
+| failing listing       | `EIO` of a directory            | the same; a search over a project names the directory it could not list, R-005 |
 | cancelled LSP request | a cancel at a seeded probe      | `ContentModified`; the next answer equals fresh |
 | edit racing a build   | a `FileSystem` write mid-build  | output equals a fresh build of one revision     |
 | worker crash          | a panic in a seeded job         | an internal error, Failure modes 9; other jobs finish |
