@@ -104,6 +104,10 @@ pub(super) fn open_requirement_missed(
     signature: &FunctionSignature,
     arguments: &[Type],
 ) -> Option<Missed> {
+    // A function without compile time parameters leaves no type open.
+    if arguments.is_empty() {
+        return None;
+    }
     let written = signature.parameters.iter().chain([&signature.result]);
     let open = written.flat_map(|written| written.all_parts(db)).filter(|part| part.is_generic(db));
     open.into_iter().find_map(|part| {

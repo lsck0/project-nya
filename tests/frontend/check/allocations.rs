@@ -25,7 +25,7 @@ const ITEMS: &[Item] = &[
     Item { name: "a call by name", program_of: calls_by_name, calls_max: 13 },
     Item { name: "a call of an overload", program_of: calls_of_overload, calls_max: 18 },
     Item { name: "an overload of a called name", program_of: overloads, calls_max: 484 },
-    Item { name: "a method call", program_of: calls_of_method, calls_max: 27 },
+    Item { name: "a method call", program_of: calls_of_method, calls_max: 21 },
 ];
 
 /// The items a row's smaller program holds.
