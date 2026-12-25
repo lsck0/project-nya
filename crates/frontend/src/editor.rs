@@ -8,7 +8,8 @@ use std::fmt::Write as _;
 use std::ops::Range;
 use std::path::Path;
 
-use crate::check::{self, NameWriting, SignatureKind, Type, TypeKey};
+use crate::check::{self, Implementation, NameWriting, SignatureKind, Type, TypeKey};
+use crate::completion::is_written_name;
 use crate::database::{
     Database, Declaration, DeclarationKind, DeclarationSyntax, Instance, ScopeTarget, SourceFile, declaration_name,
     declarations_within, name_text, scope_entries,
@@ -122,9 +123,14 @@ fn declaration_code(syntax: &DeclarationSyntax) -> String {
 }
 
 fn declared_at(database: &Database, declared: Location) -> String {
-    let lines = crate::diagnostic::LineIndex::new(database.text(declared.file).bytes());
-    let position = lines.position(declared.start);
-    format!("declared at {}:{}:{}", shown_path(database, declared.file), position.line, position.column)
+    format!("declared at {}", shown_place(database, declared))
+}
+
+/// `main.nl:8:11`.
+pub(crate) fn shown_place(database: &Database, place: Location) -> String {
+    let lines = crate::diagnostic::LineIndex::new(database.text(place.file).bytes());
+    let position = lines.position(place.start);
+    format!("{}:{}:{}", shown_path(database, place.file), position.line, position.column)
 }
 
 /// A file's path from the project, or whole for one outside it.
@@ -212,7 +218,7 @@ pub fn declaration_written(database: &Database, file: SourceFile, declaration: D
     }
 }
 
-fn is_public(database: &Database, declaration: Declaration) -> bool {
+pub(crate) fn is_public(database: &Database, declaration: Declaration) -> bool {
     let entries = scope_entries(database, declaration.file(database));
     entries.iter().any(|entry| entry.declaration == declaration && entry.is_public)
 }
@@ -448,6 +454,51 @@ pub fn hints(database: &Database, file: SourceFile, range: [u32; 2], kinds: Hint
     harness::counter!("editor.hints", hints.len() as u64);
     hints
 }
+
+// --------------------------------------------------------------------------------------------------- user operators
+
+/// The bytes of each symbol in `range` of a file that stands for an operator whose declaration has a body, by position,
+/// R-007. The machine's operators are left out, and a word like `and`, both of which the grammar colours.
+pub fn user_operators(database: &Database, file: SourceFile, range: [u32; 2]) -> Vec<[u32; 2]> {
+    let _span = harness::probe!("editor.user_operators");
+    if check::file_broken(database, file) {
+        return Vec::new();
+    }
+    let text = database.text(file).text();
+    let summary = database.file_summary(file);
+    let first = summary.declaration_at(range[0]).unwrap_or(0);
+    let mut operators = Vec::new();
+    for (&declaration, entry) in summary.declarations.iter().zip(&summary.entries).skip(first) {
+        if entry.start >= range[1] {
+            break;
+        }
+        let names = database.declaration_names(declaration);
+        for name in names.names.iter().filter(|name| !name.declares) {
+            let Target::Declaration(used) = name.target else { continue };
+            let [start, end] = [entry.start + name.start, entry.start + name.end];
+            let is_symbol = !is_written_name(&text[start as usize..end as usize]);
+            if is_symbol && is_operator_with_body(database, used) {
+                operators.push([start, end]);
+            }
+        }
+    }
+    operators.retain(|&[start, end]| start < range[1] && end > range[0]);
+    operators.sort_unstable();
+    operators
+}
+
+/// Whether a declaration that a symbol names is a function with a body, and no conversion, whose `.(` is no operator.
+fn is_operator_with_body(database: &Database, declaration: Declaration) -> bool {
+    let signature = database.declaration_signature(declaration);
+    if let SignatureKind::Operator(operator) = &signature.kind
+        && name_text(database, operator.operator).is_empty()
+    {
+        return false;
+    }
+    signature.function().is_some_and(|function| function.implementation == Implementation::Body)
+}
+
+// ------------------------------------------------------------------------------------------------- a function's hints
 
 /// A function whose hints are made.
 struct Hinted<'hinted> {

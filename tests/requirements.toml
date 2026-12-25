@@ -2183,6 +2183,7 @@ tests = [
     { test = "tests/frontend/project.rs::r442_a_repository_alone_makes_no_project", phase = "P2" },
     { test = "tests/lsp/projects.rs::r442_a_build_nl_alone_makes_a_project", phase = "P2" },
     { test = "tests/lsp/projects.rs::r442_a_build_nl_that_comes_makes_the_project_of_an_open_file", phase = "P2" },
+    { test = "tests/lsp/projects.rs::r442_a_build_nl_that_comes_takes_its_files_out_of_what_was_offered", phase = "P2" },
     { test = "tests/lsp/projects.rs::r442_a_directory_that_does_not_list_is_left_out_of_what_is_offered", phase = "P2" },
     { test = "tests/lsp/projects.rs::r442_a_file_behind_a_link_is_of_the_project_the_link_leads_into", phase = "P2" },
     { test = "tests/lsp/projects.rs::r442_a_file_deep_in_a_project_resolves_and_is_offered_its_projects_files", phase = "P2" },
@@ -2196,4 +2197,5 @@ tests = [
     { test = "tests/lsp/projects.rs::r442_an_open_loose_file_is_checked_over_itself_beside_its_importer", phase = "P2" },
     { test = "tests/lsp/projects.rs::r442_an_unknown_name_outside_any_project_is_not_looked_for_in_the_projects_below", phase = "P2" },
     { test = "tests/lsp/projects.rs::r442_the_command_line_takes_the_same_project", phase = "P2" },
+    { test = "tests/lsp/projects.rs::r442_references_do_not_depend_on_what_is_open", phase = "P2" },
 ]

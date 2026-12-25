@@ -17,6 +17,7 @@ use std::sync::Arc;
 
 use harness::intern::NameId;
 
+use super::clauses::is_declared_as;
 use super::folding::NotFolded;
 use super::generics::{Members, instance_function, members_of, type_operator};
 use super::integers::{literal_parse, number_literal};
@@ -102,6 +103,11 @@ pub(super) fn declared_enum_signature(db: Db<'_>, declaration: Declaration) -> O
         SignatureKind::Enum(signature) => Some(signature.clone()),
         _ => None,
     }
+}
+
+/// Whether a declaration is an enum with a value of that name. No other declaration's signature is asked for.
+pub(crate) fn has_enum_value(db: Db<'_>, declaration: Declaration, name: &str) -> bool {
+    is_declared_as(db, declaration, NodeKind::Enum) && variant_find(db, declaration, name).is_some()
 }
 
 /// The value an enum gives a name, found by a binary search.

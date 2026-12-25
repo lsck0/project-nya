@@ -369,6 +369,60 @@ fn r442_a_build_nl_that_comes_makes_the_project_of_an_open_file() {
     assert_eq!([before, during, after].map(offers), [set(&[]), set(&["unasked"]), set(&[])]);
 }
 
+/// What the server listed for completions is listed again once a project below comes or goes.
+#[test]
+fn r442_a_build_nl_that_comes_takes_its_files_out_of_what_was_offered() {
+    let platform = home();
+    let (text, at) = with_unknown(DEEP);
+    let place = json!({ "textDocument": { "uri": uri(DEEP) }, "position": position(&text, at) });
+    let build = uri("projects/alpha/tools/checkout/build.nl");
+    let mut script = Script::new();
+    script.open(&uri(DEEP), 1, &text);
+    let ask = |script: &mut Script| {
+        script.request("textDocument/completion", place.clone());
+        script.request("textDocument/completion", place.clone())
+    };
+    let before = ask(&mut script);
+    script.open(&build, 1, "scope build;\n");
+    let during = ask(&mut script);
+    script.close(&build);
+    let after = ask(&mut script);
+    let transcript = run(script, &platform);
+    let is_offered = |asked: i32| {
+        let items = transcript.result(asked)["items"].as_array().expect("completion items");
+        items.iter().any(|item| item["labelDetails"]["description"] == "tools/checkout/theirs")
+    };
+    assert_eq!([before, during, after].map(is_offered), [true, false, true]);
+}
+
+/// References list the files of the project whatever is open: none of `out/`, saved or not, and none of a project below
+/// it, where an unsaved file's import would name a file of this one too.
+#[test]
+fn r442_references_do_not_depend_on_what_is_open() {
+    let platform = home();
+    let parts = text(PARTS);
+    let ask = |opened: &[(&str, String)]| {
+        let mut script = Script::new();
+        for (name, text) in opened {
+            script.open(&uri(name), 1, text);
+        }
+        script.open(&uri(PARTS), 1, &parts);
+        let at = parts.find("shared_parts").expect("it is declared");
+        let [_, _, _, asked] = script.place(&uri(PARTS), &parts, at);
+        run(script, &platform).result(asked).clone()
+    };
+    let alone = ask(&[]);
+    let using = source("made", &["parts"]);
+    for opened in
+        ["projects/alpha/out/generated.nl", "projects/alpha/out/made.nl", "projects/alpha/tools/maker/made.nl"]
+    {
+        let text = if opened.ends_with("generated.nl") { text(opened) } else { using.clone() };
+        assert_eq!(ask(&[(opened, text)]), alone, "beside {opened}");
+    }
+    let of_project = ask(&[("projects/alpha/made.nl", using)]);
+    assert_ne!(of_project, alone, "a file of the project counts before it is saved");
+}
+
 /// Neither what `HOME` names nor a `src/main.nl` decides: the nearest `build.nl` alone does.
 #[test]
 fn r442_a_build_nl_alone_makes_a_project() {

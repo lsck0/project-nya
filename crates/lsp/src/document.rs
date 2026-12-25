@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr as _;
 use std::sync::Arc;
 
-use harness::sim::{FileSystem, Watch};
+use harness::sim::{DirectoryEntry, EntryKind, FileSystem, Watch};
 use lsp_types::{Position, PositionEncodingKind, Range, TextDocumentContentChangeEvent, Uri};
 
 // -------------------------------------------------------------------------------------------------------- positions
@@ -278,19 +278,52 @@ impl FileSystem for Overlay {
         }
     }
 
+    fn read_into(&self, path: &Path, bytes: &mut Vec<u8>) -> io::Result<()> {
+        match self.texts.get(path) {
+            Some(text) => text.as_slice().clone_into(bytes),
+            None => self.inner.read_into(path, bytes)?,
+        }
+        Ok(())
+    }
+
     fn write(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
         self.inner.write(path, bytes)
     }
 
     fn read_dir(&self, path: &Path) -> io::Result<Vec<PathBuf>> {
-        let mut entries = self.entries_open(path);
-        match self.inner.read_dir(path) {
-            Ok(on_disk) => entries.extend(on_disk),
-            // A directory that only documents not saved yet lie in.
-            Err(error) if error.kind() == io::ErrorKind::NotFound && !entries.is_empty() => {}
+        Ok(self.entries(path)?.into_iter().map(|entry| entry.path).collect())
+    }
+
+    /// The entries on disk, and those that only documents not saved yet make.
+    fn entries(&self, path: &Path) -> io::Result<Vec<DirectoryEntry>> {
+        let open = self.entries_open(path);
+        let mut entries = match self.inner.entries(path) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound && !open.is_empty() => Vec::new(),
             Err(error) => return Err(error),
+        };
+        for path in open {
+            let is_document = self.texts.contains_key(&path);
+            match entries.binary_search_by(|entry| entry.path.cmp(&path)) {
+                Ok(place) if is_document && entries[place].kind == EntryKind::Special => {
+                    entries[place].kind = EntryKind::File;
+                }
+                Ok(_) => {}
+                Err(place) => {
+                    let kind = if is_document { EntryKind::File } else { EntryKind::Directory };
+                    entries.insert(place, DirectoryEntry { path, kind });
+                }
+            }
         }
-        Ok(entries.into_iter().collect())
+        Ok(entries)
+    }
+
+    fn entry_kind(&self, path: &Path) -> Option<EntryKind> {
+        let on_disk = self.inner.entry_kind(path);
+        if self.texts.contains_key(path) && on_disk != Some(EntryKind::Symlink) {
+            return Some(EntryKind::File);
+        }
+        on_disk.or_else(|| self.exists(path).then_some(EntryKind::Directory))
     }
 
     fn exists(&self, path: &Path) -> bool {
@@ -310,6 +343,10 @@ impl FileSystem for Overlay {
 
     fn is_symlink(&self, path: &Path) -> bool {
         self.inner.is_symlink(path)
+    }
+
+    fn is_special(&self, path: &Path) -> bool {
+        !self.texts.contains_key(path) && self.inner.is_special(path)
     }
 
     fn remove_file(&self, path: &Path) -> io::Result<()> {

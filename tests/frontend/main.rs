@@ -11,6 +11,7 @@ mod editor;
 mod exact;
 mod expand;
 mod format;
+mod importers;
 mod interface;
 mod interpret;
 mod lang;
@@ -26,6 +27,7 @@ mod precedence;
 mod process;
 mod project;
 mod query;
+mod rename;
 mod resolve;
 mod schedule;
 #[path = "../session.rs"]

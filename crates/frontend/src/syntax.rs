@@ -317,11 +317,23 @@ pub fn lex(source: &[u8]) -> Tokens {
 
 /// The lexer behind `lex`, without its probe.
 pub(crate) fn tokens_scan(source: &[u8]) -> Tokens {
+    let mut tokens = Tokens::default();
+    tokens_scan_into(source, &mut tokens);
+    tokens
+}
+
+/// `tokens_scan` into arrays that the caller keeps for the next text, whose tokens they replace.
+pub(crate) fn tokens_scan_into(source: &[u8], tokens: &mut Tokens) {
+    tokens.kinds.clear();
+    tokens.starts.clear();
     if source.len() > SOURCE_LENGTH_MAX {
-        return Tokens { kinds: vec![TokenKind::TooLarge, TokenKind::Eof], starts: vec![0, u32::MAX] };
+        tokens.kinds.extend([TokenKind::TooLarge, TokenKind::Eof]);
+        tokens.starts.extend([0, u32::MAX]);
+        return;
     }
     let capacity = source.len() * BYTES_PER_TOKEN_NUMERATOR / BYTES_PER_TOKEN_DENOMINATOR + 2;
-    let mut tokens = Tokens { kinds: Vec::with_capacity(capacity), starts: Vec::with_capacity(capacity) };
+    tokens.kinds.reserve(capacity);
+    tokens.starts.reserve(capacity);
     let mut position = 0;
     while position < source.len() {
         let token = token_scan(source, position, &tokens.kinds);
@@ -331,7 +343,6 @@ pub(crate) fn tokens_scan(source: &[u8]) -> Tokens {
     }
     tokens.kinds.push(TokenKind::Eof);
     tokens.starts.push(source.len() as u32);
-    tokens
 }
 
 /// A token as the lexer reads it, from its start to the byte `end`.

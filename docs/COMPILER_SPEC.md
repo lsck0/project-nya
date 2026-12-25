@@ -198,7 +198,7 @@ Sources are read with `read()` into the worker's buffer and appended once to the
 editor truncating a mapped file mid-read raises `SIGBUS`; cold files are read from the executor's threads. An edit
 re-reads the paths the watcher or the editor reported, Packages and the loader, and a text equal to the held one changes
 nothing. The polling fallback of P4 finds changed files by (mtime, size, inode). A scope's directory is listed through
-`FileSystem::read_dir`, never the `ignore` crate: the loader follows imports and the layout is fixed. Measured
+`FileSystem::entries`, never the `ignore` crate: the loader follows imports and the layout is fixed. Measured
 2026-12-22: warm read and hash 3.8 GB/s per core; mmap 40% more CPU per 10 KB file; a cold 10k-file project 58 ms on 16
 threads, 410 ms on one; xxh3 0.15 cycles per byte on 10 KB files, blake3 1.6 (design repo:
 `experiments/bench-io/REPORT.md` 3).
@@ -2391,7 +2391,7 @@ today's numbers, so that no step makes a stage worse in silence.
 
 | gate | it holds | `cargo xtask ci` |
 | :--- | :------- | :--------------- |
-| scaling | allocator calls per 1,000 added items, for each owner, over nine inputs at n and 2n items; a missing row in `benches/budgets.toml` means 0, and a number only falls. The calls that do not grow, `calls_fixed`, are printed and held under a bound, a constant and a constant per worker, set when `batch_run` lands | `fast` |
+| scaling | allocator calls per 1,000 added items, for each owner, over eleven inputs at n and 2n items; a missing row in `benches/budgets.toml` means 0, and a number only falls. The calls that do not grow, `calls_fixed`, are printed and held under a bound, a constant and a constant per worker, set when `batch_run` lands | `fast` |
 | stored types | no owned container in a stored type, no stored type without a size assert, no glob that matches nothing, by `cargo xtask structure` | `fast` |
 | salsa's fence | no salsa macro outside `database.rs`, and a `cycle_result` on every query that can stand on a cycle, checked over recorded spans and held by tests with two real threads, since the simulated executor has one | `fast` |
 | overlap | two items of each parallel stage are open at once, by a meeting point and never a clock | `fast` |
@@ -2671,7 +2671,7 @@ unmeasured is reset at its first measurement, P3's spikes or P10.
 | debug info: the origin policy, inlined frames | `crates/backend/src/debug_info.rs` | 2.5k | unmeasured |
 | debug adapter, record and replay | `crates/backend/src/debug_adapter.rs` | 4k | unmeasured; reset at P10 |
 | hot reload, compiler side | `crates/backend/src/hot.rs` | 2.5k | measured 0.1 to 0.17k for one patch path; revisions, coalescing, deleted-function stubs, signature patches with the caller frame check, the socket and token |
-| language server | `crates/lsp/src/**`, frontend `completion.rs`, `editor.rs` | 7k | measured 0.17 to 0.26k for diagnostics and hover; completion with speculative expansion, definition, references, rename, symbols, semantic tokens, formatting, code actions, the custom requests, cancellation, the macro host |
+| language server | `crates/lsp/src/**`, frontend `completion.rs`, `editor.rs`, `rename.rs`, `importers.rs` | 7k | measured 0.17 to 0.26k for diagnostics and hover; completion with speculative expansion, definition, references, rename, symbols, semantic tokens, formatting, code actions, the custom requests, cancellation, the macro host |
 | `nya doc` | `crates/documentation/src/**` | 1.5k | unmeasured |
 | generator with its typed model, fuzzer, reducer, brute-force oracles | `crates/fuzz/src/**` | 12k | measured 0.26 to 1.29k, 1.2k for the P1a slice's generator and model; this repository's P1a generator without its model 2.06k, 2026-12-22; the generator and model grow with every phase to the whole language, 5k; the brute-force resolver, the exhaustiveness enumerator and the reference scope-set resolver 1.2k; 20 target bodies 1k; reducer and mutator 0.8k; measured 8.18k on 2026-12-23 with the generator of the interpreter's bodies, about 10k estimated with the generators of the open work |
 | total, Rust and C++ | | 149.51k | |

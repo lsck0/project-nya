@@ -19,8 +19,9 @@ use frontend::exact::{Form, Number, NumberFault};
 use frontend::format::{format, print};
 use frontend::lang::{Integer, Scalar};
 use frontend::loader::{Layout, Library};
-use frontend::query::{definition, references, symbol_find};
-use frontend::syntax::{SyntaxTree, TokenKind, lex, number_fault, parse};
+use frontend::query::{definition, name_at, references, symbol_find};
+use frontend::rename::{Replacement, name_renamable, rename_replacements};
+use frontend::syntax::{SyntaxTree, TokenIndex, TokenKind, lex, number_fault, parse};
 use fuzz::checkout::{std_reached, std_write};
 use fuzz::evaluate::{ExpandCounts, LONG_RUN, Stop, USER_FORMS, expand_compare};
 use fuzz::generate::{GenerateOptions, program_generate};
@@ -1483,12 +1484,19 @@ fn fold_keeps_operands_in_order_and_refolds_to_itself() {
 
 /// A database over the checkout's `std/` and `source` as `SOURCE_PATH`.
 fn database_with(source: &str) -> Database {
+    database_of(&[(PathBuf::from(SOURCE_PATH), source.to_owned())])
+}
+
+/// The files of a program, each with its path.
+fn database_of(files: &[(PathBuf, String)]) -> Database {
     let layout =
         Layout { library: Library::of_scopes(LIBRARY_PATH, &["engine", "std"]), project: PathBuf::from("/project") };
     let mut database = Database::new(layout, 1, spirv_compile);
     let (mut paths, mut texts) = std_texts();
-    paths.push(PathBuf::from(SOURCE_PATH));
-    texts.push(SourceText::read(source.as_bytes().to_vec()));
+    for (path, source) in files {
+        paths.push(path.clone());
+        texts.push(SourceText::read(source.as_bytes().to_vec()));
+    }
     database.apply_edit(&paths, texts);
     database
 }
@@ -1549,6 +1557,265 @@ fn query_references_are_the_calls_a_program_was_written_with() {
         }
         Ok(())
     });
+}
+
+/// What a file of a generated program makes public.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Exported {
+    Function,
+    Struct,
+    Enum,
+}
+
+/// A generated file: how an import names it, its text, and its public names.
+struct GeneratedFile {
+    scope: String,
+    source: String,
+    exports: Vec<(String, Exported)>,
+}
+
+/// The most files between the one that declares everything and main.
+const FILES_BETWEEN_MAX: u64 = 2;
+const HANDED_ON_MAX: u64 = 4;
+
+/// The files of a program that checks, main the last of two to four: the first declares functions, one overloaded at
+/// times, a struct and an enum, and each later one takes some of an earlier one's names under few names of its own, by
+/// aliases and by scope patterns, hands them on and uses them.
+fn files_generate(random: &mut Random) -> Vec<(PathBuf, String)> {
+    let mut files = vec![first_file_generate(random)];
+    let between = random.below(FILES_BETWEEN_MAX + 1);
+    for index in 0..=between {
+        let scope = if index == between { "main".to_owned() } else { format!("m{index}") };
+        let from = &files[random.below(files.len() as u64) as usize];
+        let file = later_file_generate(random, scope, from);
+        files.push(file);
+    }
+    files.into_iter().map(|file| (PathBuf::from(format!("/project/{}.nl", file.scope)), file.source)).collect()
+}
+
+fn first_file_generate(random: &mut Random) -> GeneratedFile {
+    let mut source = "scope leaf;\n\npub const f0 := fn(value: u64) -> u64 {\n    return value;\n};\n".to_owned();
+    if random.below(4) == 0 {
+        source.push_str("\npub const f0 := fn(value: b8) -> b8 {\n    return value;\n};\n");
+    }
+    source.push_str("\npub const f1 := fn(value: u64) -> u64 {\n    return f0(value);\n};\n");
+    source.push_str("\npub const T0 := struct {\n    width: u64;\n    height: u64;\n};\n");
+    source.push_str("\npub const T1 := enum u8 {\n    left;\n    right;\n};\n");
+    let exports =
+        [("f0", Exported::Function), ("f1", Exported::Function), ("T0", Exported::Struct), ("T1", Exported::Enum)];
+    let exports = exports.map(|(name, exported)| (name.to_owned(), exported)).to_vec();
+    GeneratedFile { scope: ["leaf", "geo/leaf"][random.below(2) as usize].to_owned(), source, exports }
+}
+
+fn later_file_generate(random: &mut Random, scope: String, from: &GeneratedFile) -> GeneratedFile {
+    let (directory, stem) = from.scope.rsplit_once('/').unwrap_or(("", &from.scope));
+    let path = &from.scope;
+    let import = if directory.is_empty() || random.below(2) == 0 {
+        format!("const {stem} := scope \"{path}\";\n")
+    } else {
+        format!("const .{{ {stem} }} := scope \"{directory}\";\n")
+    };
+    let mut source = format!("scope {scope};\n\n{import}");
+    let mut exports: Vec<(String, Exported)> = Vec::new();
+    for _ in 0..=random.below(HANDED_ON_MAX) {
+        let (name, exported) = &from.exports[random.below(from.exports.len() as u64) as usize];
+        let letter = if *exported == Exported::Function { 'f' } else { 'T' };
+        let own = match random.below(2) {
+            0 => name.clone(),
+            _ => format!("{letter}{}", random.below(3)),
+        };
+        if exports.iter().any(|(taken, _)| *taken == own) {
+            continue;
+        }
+        source.push_str(&match random.below(3) {
+            0 => format!("pub const {own} := {stem}.{name};\n"),
+            _ if own == *name => format!("pub const .{{ {name} }} := scope \"{path}\";\n"),
+            _ => format!("pub const .{{ {name} as {own} }} := scope \"{path}\";\n"),
+        });
+        exports.push((own, *exported));
+    }
+    let of_import = from.exports.iter().map(|(name, exported)| (format!("{stem}.{name}"), *exported));
+    let used: Vec<(String, Exported)> = exports.iter().cloned().chain(of_import).collect();
+    for (index, (name, exported)) in used.iter().enumerate() {
+        source.push_str(&match exported {
+            Exported::Function => format!(
+                "\nconst use{index} := fn(value: u64) -> u64 {{\n    let given := {name}(value);\n    \
+                 return {name}(given);\n}};\n"
+            ),
+            Exported::Struct => format!(
+                "\nconst use{index} := fn(width: u64, held: {name}) -> {name} {{\n    let made := {name}.{{ width, \
+                 height = held.height }};\n    return .{{ width = made.height, height = held.width }};\n}};\n"
+            ),
+            Exported::Enum => format!(
+                "\nconst use{index} := fn(side: {name}) -> {name} {{\n    if side == {name}.left {{\n        \
+                 return .right;\n    }}\n    return switch side {{\n        case .left {{ {name}.right }}\n        \
+                 case .right {{ .left }}\n    }};\n}};\n"
+            ),
+        });
+    }
+    GeneratedFile { scope, source, exports }
+}
+
+/// New names a rename is asked for beside the program's own: free ones, the language's, the prelude's and no name.
+const NEW_NAMES: [&str; 6] = ["renamed", "Renamed", "u32", "Option", "return", "_"];
+/// One rename in this many at least must be done, of the programs of one file and of those of several, or the property
+/// holds of nothing.
+const RENAMED_SHARE: u64 = 10;
+
+/// A file by its index and a byte of it.
+#[derive(Clone, Copy, Debug)]
+struct PlaceInFiles {
+    file: usize,
+    byte: u32,
+}
+
+/// The files of a program and the database that holds them.
+struct FilesLoaded {
+    files: Vec<(PathBuf, String)>,
+    database: Database,
+}
+
+impl FilesLoaded {
+    fn new(files: Vec<(PathBuf, String)>) -> FilesLoaded {
+        let database = database_of(&files);
+        FilesLoaded { files, database }
+    }
+}
+
+/// The files after a rename, and where the first place that ends in the new name then has it.
+fn renames_apply(
+    program: &FilesLoaded,
+    replacements: &[Replacement],
+    new_name: &str,
+) -> (Vec<(PathBuf, String)>, Option<PlaceInFiles>) {
+    let mut first = None;
+    let mut renamed = Vec::new();
+    for (index, (path, source)) in program.files.iter().enumerate() {
+        let is_here = |replacement: &&Replacement| program.database.path(replacement.location.file) == path;
+        let mut ordered: Vec<&Replacement> = replacements.iter().filter(is_here).collect();
+        ordered.sort_by_key(|replacement| replacement.location.start);
+        let mut after = String::new();
+        let mut copied = 0;
+        for Replacement { location, text } in ordered {
+            after.push_str(&source[copied..location.start as usize]);
+            after.push_str(text);
+            copied = location.end as usize;
+            if first.is_none() && text.ends_with(new_name) {
+                let byte = u32::try_from(after.len() - new_name.len()).expect("a generated file is small");
+                first = Some(PlaceInFiles { file: index, byte });
+            }
+        }
+        after.push_str(&source[copied..]);
+        renamed.push((path.clone(), after));
+    }
+    (renamed, first)
+}
+
+/// What a rename at a place of a program writes, after the program checked.
+fn rename_checked(
+    FilesLoaded { files, database }: &FilesLoaded,
+    place: PlaceInFiles,
+    new_name: &str,
+) -> Result<Result<Option<Vec<Replacement>>, String>, String> {
+    let file_of = |path: &Path| database.file(path).expect("the program is loaded");
+    for (path, _) in files {
+        let unread = database.file_diagnostics(file_of(path));
+        let diagnostics = database.file_check_diagnostics(file_of(path));
+        if !unread.is_empty() || !diagnostics.is_empty() {
+            return Err(format!("{unread:?} {diagnostics:?} in {files:#?}"));
+        }
+    }
+    let renamed = name_renamable(database, file_of(&files[place.file].0), place.byte);
+    Ok(renamed.and_then(|found| found.map(|found| rename_replacements(database, &found, new_name)).transpose()))
+}
+
+/// How a refusal ends that names a place without a meaning.
+const REFUSED_BEHIND: [&str; 2] = ["so it could be left behind", "and no rename follows those yet"];
+
+/// Whether a program writes `name` at a place that the checker gave no meaning.
+fn is_written_without_meaning(database: &Database, files: &[(PathBuf, String)], name: &str) -> bool {
+    files.iter().any(|(path, source)| {
+        let file = database.file(path).expect("the program is loaded");
+        let source = source.as_bytes();
+        let tokens = lex(source);
+        // The scope line at the top, `scope main;`, names the file.
+        let below = source.iter().position(|&byte| byte == b';').expect("a generated file starts with its scope");
+        let mut names = (0..tokens.count()).map(TokenIndex).filter(|&token| {
+            tokens.kind(token) == TokenKind::Identifier && tokens.text(token, source) == name.as_bytes()
+        });
+        names.any(|name| {
+            let start = tokens.range(name).start;
+            start as usize > below && name_at(database, file, start).is_none()
+        })
+    })
+}
+
+/// A rename at any name of a program that checks leaves one that checks, whose new name means one thing at as many
+/// places as the old one did, or it is refused, R-005.
+#[test]
+fn a_rename_leaves_a_program_that_checks_or_is_refused() {
+    let test = SeededTest::new("properties", "a_rename_leaves_a_program_that_checks_or_is_refused", 1000);
+    // Of the programs of one file, then of those of several.
+    let (mut asked, mut done) = ([0; 2], [0; 2]);
+    seeded_run(&test, |seed: Seed| {
+        let mut random = Random::from_seed(seed);
+        let of_one = |source: String| vec![(PathBuf::from(SOURCE_PATH), source)];
+        let files = match random.below(4) {
+            0 => of_one(calls_generate(&mut random).0),
+            1 => {
+                let generated = program_generate(Seed(random.next_u64()), &GenerateOptions::STANDARD);
+                of_one(String::from_utf8(generated.source).expect("a generated program is UTF-8"))
+            }
+            _ => files_generate(&mut random),
+        };
+        let name_draw = |random: &mut Random| {
+            let file = random.below(files.len() as u64) as usize;
+            let source = files[file].1.as_bytes();
+            let tokens = lex(source);
+            let is_name = |&token: &TokenIndex| tokens.kind(token) == TokenKind::Identifier;
+            let names: Vec<TokenIndex> = (0..tokens.count()).map(TokenIndex).filter(is_name).collect();
+            let name = names[random.below(names.len() as u64) as usize];
+            let text = String::from_utf8_lossy(tokens.text(name, source)).into_owned();
+            (PlaceInFiles { file, byte: tokens.range(name).start }, text)
+        };
+        let (place, _) = name_draw(&mut random);
+        let new_name = match random.below(3) {
+            0 => name_draw(&mut random).1,
+            1 => NEW_NAMES[0].to_owned(),
+            _ => NEW_NAMES[random.below(NEW_NAMES.len() as u64) as usize].to_owned(),
+        };
+        let kind = usize::from(files.len() > 1);
+        asked[kind] += 1;
+        let asked_for = format!("renaming what stands at {place:?} to `{new_name}` in {files:#?}");
+        let program = FilesLoaded::new(files);
+        let replacements = match rename_checked(&program, place, &new_name)? {
+            Err(_) => return Ok(()),
+            Ok(None) => return Err(format!("{asked_for} finds no name")),
+            Ok(Some(replacements)) if replacements.is_empty() => return Ok(()),
+            Ok(Some(replacements)) => replacements,
+        };
+        done[kind] += 1;
+        let (after, first) = renames_apply(&program, &replacements, &new_name);
+        let Some(first) = first else { return Err(format!("{asked_for} writes the name nowhere")) };
+        let again = rename_checked(&FilesLoaded::new(after), first, "renamed_again")
+            .map_err(|error| format!("{asked_for}: {error}"))?;
+        // Beside a place of the new name that the checker gave no meaning, an enum's value for one, no way leads back.
+        let is_behind = is_written_without_meaning(&program.database, &program.files, &new_name);
+        if is_behind && again.as_ref().is_err_and(|reason| REFUSED_BEHIND.iter().any(|end| reason.ends_with(end))) {
+            return Ok(());
+        }
+        let places = again.map(|places| places.map_or(0, |places| places.len()));
+        if places != Ok(replacements.len()) {
+            return Err(format!("{asked_for} changes {} places, and then {places:?}", replacements.len()));
+        }
+        Ok(())
+    });
+    // A replay of one seed runs that one alone.
+    if asked.iter().sum::<u64>() >= test.seeds_full {
+        let is_enough = |kind: usize| done[kind] * RENAMED_SHARE >= asked[kind];
+        assert!(is_enough(0), "{done:?} of {asked:?} renames are done");
+        assert!(is_enough(1), "{done:?} of {asked:?} renames are done");
+    }
 }
 
 /// A program that checks today, or a generated one of the P1a core, with up to three seeded mutations and at times

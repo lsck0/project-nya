@@ -84,8 +84,8 @@ branch goes once it has landed or the designer dropped it. `git log master..<bra
   and square time, and the `names` bench 15 % over its budget. They land together.
 - `refactor/threads`: bodies, constants and files are checked on all threads. No wall time was measured on a quiet
   machine, and its bounds on calls for each worker want a reviewer's word.
-- `fix/language-server-allocations`: rename and references over a project, R-005, R-442. Refused for two uses that a
-  rename left behind, in a file behind a symbolic link and under an import path with escapes.
+- `land/rename`, once `fix/language-server-allocations`: rename and references over a project, R-005, R-442. The two uses
+  that a rename left behind are found, and it stands on the simulation. A second review reads it.
 - `skills/style-debt`: the places that the third stack added to `benches/style.toml`. It wants a rebase and a review.
 
 The branches from here on stand under `refs/parked/1225/`, each with its name:
@@ -639,9 +639,28 @@ Language server:
 - For a client without a watcher, Neovim on Linux, a file no program holds keeps its old public names, R-438.
 - An error whose place is in another file is shown at that file's lines in the open document, `Report::diagnostic`. It
   wants a place in the open document and the rest as related information.
-- Not advertised: the `nya/*` requests, R-351, and, until `wip/rename` lands, rename and semantic tokens, R-005.
-- A load is not cancelled by the next edit. Of two open files that import each other the first opened is the root, so
-  what shows can depend on the order. The dump shows no documents and programs of the server.
+- Not advertised: the `nya/*` requests, R-351.
+- `r005_rename_rewrites_the_declaration_and_every_use` and `r005_semantic_tokens_mark_user_operators` stay open until a
+  project may declare an operator of its own, which their fixture does: the rename is refused at the first use the
+  checker gives no meaning, and the tokens mark the operators `std/core` writes with a body alone, `a .. b`.
+- A rename refuses six things that it could do: an attached function, `Box.area`, whose uses no query lists by the part
+  of the name after the dot; one of several overloads that a scope pattern or an alias brings by one name, which would
+  have to write both names there; a local of a generic function, whose names the checker reads only for a use's types;
+  an enum's value, for whose uses the checker records no meaning, and with it a declaration named as one; a declaration
+  with the name of a file's scope that a pattern or a path goes through, `shapes` in `.{ shapes = .{ twice } } := scope
+  "geo"` and in `geo.shapes.twice`, since no declaration binds such a scope and the checker's `Walk` records nothing at
+  its name, where a rename of the scope itself is refused as unknown too, not as the file's name; and, for every
+  name but a local, a use in a file that is not read, R-005.
+- A rename misses one importer without a word: a file in a directory that is not around the renamed one and reaches it
+  through a symbolic link of its own, `b/user.nl` over `b/link`, which leads to `a`. Nothing at `a` tells of the link.
+  The same holds for a file that is itself reached only through a linked directory, which no walk enters.
+- References and a rename load the whole project again for each request, which the rows `references` and `renames` of
+  `scaling.*` hold: nearly all calls of both are the load's and salsa's, for each file of the project.
+- `textDocument/prepareRename` answers nothing where a rename is refused, and drops the reason, which the client shows
+  only once the new name is typed. It also asks for no other file, so it can offer a name whose rename is refused.
+- An import that names a pipe reads it, `nya check` and the server alike, and may wait for ever.
+- A load is not cancelled by the next edit. Of two open files of a project that import each other the first opened is
+  the root, so what shows can depend on the order. The dump shows no documents and programs of the server.
 - A form of a later phase in a file of `std/`, met only by an instance or by another file's body, has no note; the
   remedy is one at the declaration passed over, `Database::names_diagnostics`. The same holds for a field's default.
 - `r402_headless_every_example_and_std_file_parses_and_diagnostics_equal_check`, P4, waits for `std/` to check.

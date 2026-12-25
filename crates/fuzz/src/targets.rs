@@ -51,7 +51,7 @@ use crate::generate_header::header_random;
 use crate::generate_ir::{module_halves, module_random, module_random_blocks};
 #[cfg(feature = "backend")]
 use crate::generate_shader::{DEPTH_MAX, naga_accepts, shader_random};
-use crate::session::{SESSION_STD_PATH, Script, edits_apply};
+use crate::session::{SESSION_STD_PATH, Script, document_place, edits_apply};
 
 /// The most functions one `codegen` input's module holds.
 #[cfg(feature = "backend")]
@@ -1165,8 +1165,8 @@ const LANGUAGE_SERVER_PLACES: [[usize; 2]; 3] = [[1, 3], [1, 2], [4, 5]];
 
 /// An edited document answers as a fresh one, R-081: the first byte splits the rest into a document's text before and
 /// after an edit, invalid UTF-8 replaced, since a client sends text. A session that opens the first and changes it by
-/// the ranged change between them publishes, formats, lists symbols, gives hints and offers edits as one that opens the
-/// second; no job panics; and the formatting's edits give `nya format`'s text.
+/// the ranged change between them publishes, formats, lists symbols, gives hints, renames and offers edits as one that
+/// opens the second; no job panics; and the formatting's edits give `nya format`'s text.
 pub fn language_server(bytes: &[u8]) {
     let Some((&split, rest)) = bytes.split_first() else { return };
     let (before, after) = rest.split_at(usize::from(split) * rest.len() / usize::from(u8::MAX));
@@ -1198,15 +1198,19 @@ pub fn language_server_edits<Text: AsRef<str>>(texts: &[Text], seed: Seed) {
             let near = last.len() * numerator / denominator;
             let place = last.floor_char_boundary(near);
             let [hover, completion, definition, references] = script.place(LANGUAGE_SERVER_URI, last, place);
-            [hover, completion, definition, references, script.signature_help(LANGUAGE_SERVER_URI, last, place)]
+            let help = script.signature_help(LANGUAGE_SERVER_URI, last, place);
+            let renamed = script.rename(document_place(LANGUAGE_SERVER_URI, last, place), "renamed_by_the_session");
+            [hover, completion, definition, references, help, renamed]
         });
+        let tokens = script.semantic_tokens(LANGUAGE_SERVER_URI);
         let transcript = script.run(&platform, seed);
         transcript.crash_free();
         let published: Vec<_> = transcript.publishes().filter(|params| params["uri"] == LANGUAGE_SERVER_URI).collect();
         assert_eq!(published.len(), texts.len(), "one publish a version: {published:?}");
         assert_eq!(published[texts.len() - 1]["version"], texts.len(), "the last publish is the last version's");
         // A place in a declaration of a later phase refuses with its name, the same after an edit as after an open.
-        let placed = places.map(|ids| ids.map(|id| transcript.response(id).cloned().map_err(str::to_owned)));
+        let response = |id| transcript.response(id).cloned().map_err(str::to_owned);
+        let placed = (places.map(|ids| ids.map(response)), response(tokens));
         (transcript.diagnostics(LANGUAGE_SERVER_URI), requests.map(|id| transcript.result(id).clone()), placed)
     };
     let texts: Vec<&str> = texts.iter().map(AsRef::as_ref).collect();

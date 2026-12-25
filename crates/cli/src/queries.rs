@@ -13,7 +13,7 @@ use backend::{codegen_llvm, lower};
 use frontend::database::{Database, SourceFile};
 use frontend::diagnostic::{Diagnostic, Event, LineIndex};
 use frontend::loader::{self, Layout, Loaded};
-use frontend::project::Projects;
+use frontend::project::{Projects, SourcesUnread};
 use frontend::query::{self, Answer};
 use harness::jobs::Executor;
 use harness::log::Level;
@@ -234,7 +234,10 @@ fn sources_find(platform: &Platform, output: &Output<'_>) -> Result<ProgramAsked
         Some(directory) => projects.sources(directory, &current),
         None => projects.sources_below(&current),
     };
-    let sources = found.map_err(|(path, error)| unread(&path, error))?;
+    let sources = found.map_err(|reason| match reason {
+        SourcesUnread::Unlisted(path, error) => unread(&path, error),
+        SourcesUnread::Later(_, phase) => harness::not_supported(phase),
+    })?;
     let directory = project.unwrap_or(current);
     if sources.is_empty() {
         output.error(&format!("nya query: no source file stands under `{}`", directory.display()));

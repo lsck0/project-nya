@@ -18,6 +18,7 @@ mod language_server;
 mod process;
 mod projects;
 mod public_names;
+mod rename;
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -56,13 +57,21 @@ pub fn platform_with_std_faulted(seed: Seed, faults: Faults) -> Platform {
 /// so few that the first completion reads the names of all, and `files`, by their paths under the project directory,
 /// which a `build.nl` makes one, R-442.
 pub fn script_platform(files: &[(&str, &str)]) -> Platform {
+    let platform = script_platform_loose(files);
+    let written = platform.files.write(Path::new("/project/build.nl"), b"scope build;\n");
+    written.expect("the simulated file system writes");
+    platform
+}
+
+/// `script_platform` without the `build.nl`, so that each file is a program of its own.
+pub fn script_platform_loose(files: &[(&str, &str)]) -> Platform {
     let platform = Platform::simulated(Seed(0), Faults::NONE);
     for name in ["core.nl", "io.nl", "meta.nl"] {
         let bytes = RealFileSystem::new().read(&Path::new(STD_SOURCE_DIRECTORY).join(name)).expect("a std file reads");
         let written = platform.files.write(&Path::new(SESSION_STD_PATH).join(name), &bytes);
         written.expect("the simulated file system writes");
     }
-    for (path, text) in files.iter().chain([&("build.nl", "scope build;\n")]) {
+    for (path, text) in files {
         let written = platform.files.write(&Path::new("/project").join(path), text.as_bytes());
         written.expect("the simulated file system writes");
     }

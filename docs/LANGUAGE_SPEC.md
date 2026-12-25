@@ -5354,6 +5354,19 @@ const main := fn() {
 - [ ] **R-005** `nya lsp` serves the language server protocol over stdio with diagnostics on open and change,
       formatting, document symbols, hover, completion, go to definition, references, rename and semantic tokens, each
       of them over the project of the file asked about, R-442, the last for user operators, R-007.
+      A rename is never done in part: it edits every use or is refused with the reason, which names the file or the
+      place that stops it. Every path is taken where its symbolic links lead. The rename is refused when a file it would
+      edit is of another project or outside the document's; when the program has a file it would edit under two paths;
+      when a file of the project, or one that has to be looked into for a use, cannot be read; and when a file that is
+      not read with the document holds the name and imports a file it would edit, itself or through others. Looked into
+      for that are the files whose imports can name it from a directory around it, up to the home directory: those of a
+      project there, and in no project those directly in it; and for a file of the toolchain those of `lib/`'s other
+      folders. The files in `out/`, `vendor/` and hidden directories, which are no files of the project, are among them,
+      `.git/` alone left out. The answer never depends on which files are open. A public name of `std/core` or
+      `std/meta`, which files use without an import, R-258, R-268, is not renamed. A form of a later phase that could
+      hide a use refuses references and a rename, and the reason names the file and the place that holds it. Neither
+      answers for a text that has changed: an edit or a cancel ends it at any time until its answer is sent, and a
+      client that takes `documentChanges` gets with each open document's edits the version they are for.
 - [ ] **R-006** `nya doc <symbol>` prints a declaration's signature, `///` comment and examples as text, and `nya doc
       +html` writes one HTML page per module from the `///` comments on exported declarations.
 - [ ] **R-007** A tree-sitter grammar, whose queries are R-402's, parses every file under `lib/std/` and `examples/`
@@ -5530,16 +5543,17 @@ pub const main := fn(builder: *mut build.Builder) {
       link stands the parent of the directory it leads to, as after a `..` in a path. The project's directory is the
       project root of R-021, so a file in `src/world/` resolves its imports from there whichever command names it. A
       file that stands alone is a program of its own: the file, what its imports reach and the toolchain's `lib/`. Its
-      imports resolve from its own directory, so `scope "helper"` written in it names the `helper.nl` beside it, but
-      no answer offers, lists or searches a file that its imports do not reach. A project's files are the `.nl` files
-      below its root, but for those of a project below it, those in `out/` and `vendor/`, and hidden entries and
-      symbolic links; a directory scope of R-021 leaves a project below it out too. Asked for the uses of a name in a
-      file in `out/`, `vendor/` or a hidden directory, the language server also reads the files below that entry, and
-      of a file reached through a link it says so and answers nothing, since the project's files name that file by its
-      other path. The same function finds the project for `nya check`, `nya query` and `nya lsp`, and a client's
-      workspace folder has no part in it. A query of the whole program, R-340, reads the project of the current
-      directory, and outside any the files below that directory that are of no project. `nya format` of a directory
-      formats what is below it, the projects there too.
+      imports resolve from its own directory, so `scope "helper"` written in it names the `helper.nl` beside it, but no
+      answer offers, lists or searches a file that its imports do not reach. A project's files are the `.nl` files below
+      its root, but for those of a project below it, those in `out/` and `vendor/`, and hidden entries and symbolic
+      links; a directory scope of R-021 leaves a project below it out too. Asked for the uses of a name in a file in
+      `out/`, `vendor/` or a hidden directory, the language server also reads the files below that entry, and of a file
+      reached through a link it says so and answers nothing, since the project's files name that file by its other path.
+      References list the uses in the project, whatever other files are open, and refuse, naming it, while a file of the
+      project cannot be read. A pipe is no file of a project. The same function finds the project for `nya check`, `nya
+      query` and `nya lsp`, and a client's workspace folder has no part in it. A query of the whole program, R-340,
+      reads the project of the current directory, and outside any the files below that directory that are of no project.
+      `nya format` of a directory formats what is below it, the projects there too.
 - [ ] **R-307** Only the root project's `build.nl` runs, or without one the default of R-440. A vendored package's
       `build.nl` never runs on its own: its functions run only where the root `build.nl` calls them, and every `Builder`
       request carries the package its code came from. A request from a vendored package to run a process, or to write

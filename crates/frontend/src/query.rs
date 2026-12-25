@@ -30,6 +30,7 @@ use crate::database::{
     outline_declaration, supported,
 };
 use crate::diagnostic::{Diagnostic, FileId, LineIndex, SourceView, Span, span_json};
+use crate::editor::shown_place;
 use crate::loader::{Loaded, SOURCE_EXTENSION};
 use crate::outline::OutlineEntry;
 use crate::syntax::{TokenIndex, TokenKind, tokens_scan};
@@ -106,7 +107,7 @@ impl DeclarationNames {
     }
 
     /// Ends the run at the phase the lists wait for, for an answer that needs all of them or did not find its place.
-    fn whole_require(&self) {
+    pub(crate) fn whole_require(&self) {
         if let Some(phase) = self.waits_for {
             harness::not_supported(phase);
         }
@@ -381,6 +382,23 @@ pub fn name_at(database: &Database, file: SourceFile, offset: u32) -> Option<Tar
     Some(TargetAnswer { target: name.target, location: holder.location(name.start, name.end) })
 }
 
+/// Every name recorded at the bytes of a location: an alias and what it names, or the field and the value of a short
+/// form.
+pub(crate) fn names_at(database: &Database, location: Location) -> impl Iterator<Item = Name> {
+    let holder = Holder::at(database, location.file, location.start);
+    let recorded = holder.map(|holder| (database.declaration_names(holder.declaration), holder));
+    recorded.into_iter().flat_map(move |(recorded, holder)| {
+        let stands_there = move |name: &Name| holder.location(name.start, name.end) == location;
+        // The names are sorted by where they start, `names_build`.
+        let first = recorded.names.partition_point(|name| holder.start + name.start < location.start);
+        let mut read = first..recorded.names.len();
+        std::iter::from_fn(move || {
+            let index = read.find(|&index| stands_there(&recorded.names[index]))?;
+            Some(recorded.names[index])
+        })
+    })
+}
+
 /// What a name alone says about its type.
 enum NameType {
     /// It has none: a scope's name.
@@ -598,6 +616,40 @@ pub fn definition(database: &Database, target: Target) -> Option<Location> {
     Some(holder.location(name.start, name.end))
 }
 
+/// A form of a later phase that stands where an answer needs all there is. Its place is the name of the declaration
+/// that holds it, or the place that was asked about.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct LaterForm {
+    pub phase: &'static str,
+    pub place: Location,
+}
+
+const _: () = assert!(size_of::<LaterForm>() == 32);
+
+impl LaterForm {
+    /// What to say of an answer that it stops.
+    pub fn reason(&self, database: &Database) -> String {
+        format!("not supported yet: {}, which {} needs", self.phase, shown_place(database, self.place))
+    }
+}
+
+/// Runs `work` to its end or to the form of a later phase it meets, which stands at `place`.
+pub(crate) fn supported_at<Place, Work, Answer>(place: Place, work: Work) -> Result<Answer, LaterForm>
+where
+    Place: FnOnce() -> Location,
+    Work: FnOnce() -> Answer,
+{
+    supported(work).map_err(|NotSupported(phase)| LaterForm { phase, place: place() })
+}
+
+/// The name of a declaration, or its start where it has none.
+fn declared_name_place(database: &Database, declaration: Declaration) -> Location {
+    let start = database.declaration_start(declaration).unwrap_or(0);
+    let holder = Holder { declaration, file: declaration.file(database), start };
+    let name = supported(|| check::declaration_name_span(database, declaration)).ok().flatten();
+    name.map_or_else(|| holder.location(0, 0), |name| holder.location(name.start, name.end))
+}
+
 /// A file and all it declares, in source order.
 struct FileDeclarations {
     file: SourceFile,
@@ -608,18 +660,23 @@ const _: () = assert!(size_of::<FileDeclarations>() == 32);
 /// Every use of a target in the program, its declaration left out, by file and position. A declaration that writes
 /// neither the target's name nor that of an alias of it is not checked, since no use can stand in it.
 pub fn references(database: &Database, target: Target) -> Vec<Location> {
+    references_or_form(database, target).unwrap_or_else(|form| harness::not_supported(form.phase))
+}
+
+/// `references`, or the form of a later phase that may hide a use.
+pub fn references_or_form(database: &Database, target: Target) -> Result<Vec<Location>, LaterForm> {
     let _span = harness::probe!("query.references");
     let mut found = Vec::new();
     let mut searched: u64 = 0;
     let mut in_file: Vec<Location> = Vec::new();
     if let Target::Local { function, .. } = target {
-        declaration_uses(database, function, target, &mut found);
-        return found;
+        declaration_uses(database, function, target, &mut found)?;
+        return Ok(found);
     }
     let declared_in = |&file: &SourceFile| FileDeclarations { file, placed: declarations_placed(database, file) };
     let files: Vec<FileDeclarations> = database.files().iter().map(declared_in).collect();
     let written = match target {
-        Target::Declaration(declaration) => written_names(database, &files, declaration),
+        Target::Declaration(declaration) => written_names(database, &files, declaration)?,
         Target::Field { .. } => vec![target_name(database, target)],
         Target::Scope(_) | Target::Local { .. } => Vec::new(),
     };
@@ -631,7 +688,7 @@ pub fn references(database: &Database, target: Target) -> Vec<Location> {
             };
             if may_use {
                 searched += 1;
-                declaration_uses(database, placed.declaration, target, &mut in_file);
+                declaration_uses(database, placed.declaration, target, &mut in_file)?;
             }
         }
         // A body's declarations stand among the uses of their function, and a scope pattern's share their import.
@@ -641,30 +698,43 @@ pub fn references(database: &Database, target: Target) -> Vec<Location> {
     }
     harness::counter!("query.searched", searched);
     harness::log!(Level::Debug, "query.references", searched, found.len() as u64);
-    found
+    Ok(found)
 }
 
 /// The names a use of a declaration may be written by: its own and those of the aliases that name it.
-fn written_names(database: &Database, files: &[FileDeclarations], declaration: Declaration) -> Vec<String> {
+fn written_names(
+    database: &Database,
+    files: &[FileDeclarations],
+    declaration: Declaration,
+) -> Result<Vec<String>, LaterForm> {
     let mut written = vec![check::written_as(database, declaration)];
     let placed = files.iter().flat_map(|file| &file.placed);
     for alias in placed.filter(|placed| placed.kind == DeclarationKind::Alias) {
-        if alias_target(database, alias.declaration).holds(declaration) {
+        let place = || declared_name_place(database, alias.declaration);
+        if supported_at(place, || alias_target(database, alias.declaration).holds(declaration))? {
             written.push(check::written_as(database, alias.declaration));
         }
     }
     written.sort_unstable();
     written.dedup();
-    written
+    Ok(written)
 }
 
-fn declaration_uses(database: &Database, declaration: Declaration, target: Target, found: &mut Vec<Location>) {
-    let Some(start) = database.declaration_start(declaration) else { return };
+fn declaration_uses(
+    database: &Database,
+    declaration: Declaration,
+    target: Target,
+    found: &mut Vec<Location>,
+) -> Result<(), LaterForm> {
+    let Some(start) = database.declaration_start(declaration) else { return Ok(()) };
     let holder = Holder { declaration, file: declaration.file(database), start };
     let names = database.declaration_names(declaration);
-    names.whole_require();
+    if let Some(phase) = names.waits_for {
+        return Err(LaterForm { phase, place: declared_name_place(database, declaration) });
+    }
     let uses = names.names.iter().filter(|name| !name.declares && name.target == target);
     found.extend(uses.map(|name| holder.location(name.start, name.end)));
+    Ok(())
 }
 
 /// Whether a declaration's text holds `written`; one of an outlined file is not parsed for it.
@@ -679,7 +749,7 @@ fn declaration_holds(database: &Database, file: SourceFile, placed: &PlacedDecla
 }
 
 /// Whether `source` holds `written`, compared only where its first byte stands.
-fn holds(source: &[u8], written: &str) -> bool {
+pub(crate) fn holds(source: &[u8], written: &str) -> bool {
     let Some((first, rest)) = written.as_bytes().split_first() else { return true };
     let mut unread = source;
     while let Some(place) = unread.iter().position(|byte| byte == first) {
@@ -789,22 +859,33 @@ pub fn target_symbol(database: &Database, target: Target) -> Option<String> {
 
 /// A target's name as its declaration writes it.
 pub fn target_name(database: &Database, target: Target) -> String {
+    if let Target::Scope(file) = target {
+        return database.scope_path(file);
+    }
+    String::from_utf8_lossy(target_name_bytes(database, target)).into_owned()
+}
+
+/// `target_name` where it stands in the program's text; empty for a scope, whose path no file writes whole.
+pub(crate) fn target_name_bytes(database: &Database, target: Target) -> &[u8] {
     match target {
+        Target::Scope(_) => &[],
         Target::Field { owner, index } => match &database.declaration_signature(owner).kind {
             SignatureKind::Struct(fields) | SignatureKind::CUnion(fields) => {
-                fields.get(index as usize).map_or(String::new(), |field| name_text(database, field.name).to_owned())
+                fields.get(index as usize).map_or(&[], |field| name_text(database, field.name).as_bytes())
             }
-            _ => String::new(),
+            _ => &[],
         },
-        Target::Scope(file) => database.scope_path(file),
         Target::Declaration(_) | Target::Local { .. } => {
-            definition(database, target).map_or(String::new(), |location| {
-                let bytes = database.text(location.file).bytes();
-                let name = bytes.get(location.start as usize..location.end as usize).unwrap_or_default();
-                String::from_utf8_lossy(name).into_owned()
-            })
+            let declared = definition(database, target);
+            declared.map_or(&[], |location| location_text(database, location))
         }
     }
+}
+
+/// The bytes of a file at a location.
+pub(crate) fn location_text(database: &Database, location: Location) -> &[u8] {
+    let text = database.text(location.file).bytes();
+    text.get(location.start as usize..location.end as usize).unwrap_or_default()
 }
 
 /// The byte offset of a 1-based line and byte column, as a diagnostic counts them, R-140; `None` past the line's end.

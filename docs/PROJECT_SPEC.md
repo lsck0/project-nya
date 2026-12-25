@@ -164,6 +164,7 @@ crates/
   frontend/src/             source to the checked program and compile time execution
     loader.rs               reading files, the import graph, fetching git imports, R-021, R-024, R-286, R-291
     project.rs              a file's project, the files of one and the walk that finds them, R-442
+    importers.rs            the files outside a program that could use a name of it, which stop a rename, R-005
     checkout.rs             [P5] writing a fetched tree, `.gitmodules` and the gitlink, refusing unsafe paths, R-292
     syntax.rs               tokens and the flat lossless tree, R-004, R-007
     outline.rs              the declarations of a file of `lib/std/` or a binding by name, kind and place, without a
@@ -232,6 +233,7 @@ crates/
     completion.rs           what may stand at a place, the call around it, an unknown name's scopes, R-438, R-439
     editor.rs               what an editor shows over them: a declaration described, inlay hints, a type and a name as
                             a file writes them with the import they need, R-437 to R-439
+    rename.rs               a rename: the text at every place of a name in the project, or why it is refused, R-005
     schedule.rs             [P4] the project-owned scheduler: the edited files' queries, a changed summary's dependants
     cache.rs                [P4] out/cache/: raw-array files, mapped, xxh3-checked, written by rename, R-017
     format.rs               nya format, R-004
@@ -392,6 +394,7 @@ tests/
   device.rs                 builds run.c and runs it on lavapipe, included by backend/ and shaders.rs, no target
   frontend/std_sources.rs   std's sources lexed, their items, operators, conversions and groups held to the specs
   lsp/projects.rs           the files a session finds and answers over, in a project, outside one and in lib/, R-442
+  lsp/rename.rs             renames and semantic tokens through the scripted client, R-005
   cli/executable.rs         the part of crates/nya/src/main.rs: the nya executable through NYA_BIN, the full tier
   determinism.rs            one seed, one event sequence
   determinism/cycle.expected  [P1a] R-198's cycle diagnostic, rendered human, blessed by NYA_BLESS=1 as diagnostics/ are
@@ -10535,3 +10538,36 @@ Requirement ids point to where the rule lives now.
   directory (a project kept there lost its `build.nl`), a limit on the number of files read (it would leave out
   files of a large project without a word), and one program for a file of the toolchain and the project that imports it
   (it offered that project's names in `std` and missed the uses in `std`).
+- 2026-12-25, a rename is never done in part, R-005 and R-442, decided by the agent, under the principles of R-005 and
+  R-442: a use left behind breaks a program that the user did not look at, and a refusal costs one more step. So a file
+  that is not read with the document stops a rename by being named: one of a project around this one, one in no project
+  above it, one of another folder of `lib/`, or one in `out/`, `vendor/` or a hidden directory. It stops one
+  only if it holds the name in its text and its imports lead to a file the rename edits, since every use writes the
+  name; a comment that holds it stops one too. The search ends at the home directory, above which no user keeps sources,
+  and a file of the toolchain is not looked for in the projects that import it, which no directory tells. A link is
+  followed before a project is looked for, since the files beside the file it leads to import that one. A file under two
+  paths is refused, as the two are two files to the checker, whose uses it keeps apart. References keep to the project
+  and say nothing of the files around it, as R-442 has them. Rejected: the project's files as the whole answer (a file
+  above was left with the old name without a word); a rename that edits the importers of other projects too (they are
+  not open, and one of them may be another's); editing both paths of one file (the client would write the file twice);
+  every importer as a reason, whether it holds the name or not (a build around the project stopped each rename); an
+  unreadable file passed over (its use stays behind); and the uses in open files alone added to the answer (it changed
+  with the tabs of the editor).
+- 2026-12-25, what a rename asks for beyond the project, R-005, decided by the agent, under the principle that a rename
+  is never done in part without a word. A public name of `std/core` or `std/meta` is refused, since every file or
+  template sees it without an import and nothing leads from the declaration to the programs that use it. Files in
+  `out/`, `vendor/` and hidden directories are looked into on disk, not only when open: the reason for a refusal is the
+  file, not the tab. References keep the project's walk, which leaves them out, as R-442 has it. `.git/` is left out of
+  both, because git writes no source there. The edits carry the version of each open document where the client takes
+  `documentChanges`, and the server looks once more for an edit or a cancel after its last read, so an old position is
+  refused by one of the two. A form of a later phase is named with its place, since the phase alone sends the user
+  through every file. The files are read in batches on all threads and only their tokens are looked at, `scope` before a
+  string, so a file that does not parse is followed too; each directory's links are followed once. A file of the project
+  costs three calls of the file system, two of them the project's load, and one in `vendor/` two. The rows `references`
+  and `renames` are new in `scaling.salsa`, `scaling.harness`, `scaling.load`, `scaling.syntax`, `scaling.names`,
+  `scaling.expand`, `scaling.check`, `scaling.driver`, `scaling.language_server` and `scaling.assertion`. They hold what
+  a request allocates for each file of the project, nearly all of it the project's load, whose debt they show and do not
+  excuse; the search for importers adds 0.12 calls for each file it reads. Rejected: a search over every program for a
+  name of the prelude (no directory tells where they are); the project held loaded between requests (it would have to
+  follow every file on disk, and is the load's to solve); a warning beside a rename done in part (the protocol has no
+  place for one, and the edit is applied by then).

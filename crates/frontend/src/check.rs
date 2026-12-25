@@ -77,6 +77,7 @@ pub use clauses::Requirement;
 pub(crate) use clauses::clause_diagnostics;
 pub(crate) use dead_arms::live_body_build;
 pub(crate) use dump::declaration_item;
+pub(crate) use enums::has_enum_value;
 pub use enums::{EnumSignature, EnumValue};
 pub use generics::{CompileTimeKind, CompileTimeParameter, TypeParameters};
 pub(crate) use generics::{
@@ -96,7 +97,9 @@ pub(crate) use names::{
     Found, MacroNames, alias_target_build, function_duplicated, macro_at_build, macro_names_build, scope_bound,
 };
 pub use operators::{Attached, Attachments, OperatorEntry, OperatorMatches, Operators};
-pub(crate) use operators::{attachments_build, operators_build, outlined_attached_build, shape_functions_build};
+pub(crate) use operators::{
+    attached_anywhere, attachments_build, operators_build, outlined_attached_build, shape_functions_build,
+};
 pub(crate) use patterns::variant_order_build;
 pub(crate) use scopes::{
     Cycles, Needs, constants_below, cycles_build, declaration_needs_build, directory_diagnostics,
@@ -531,6 +534,16 @@ pub(crate) fn declaration_name_span(db: Db<'_>, declaration: Declaration) -> Opt
         }
         binding_spans(db, view, node, declaration).map(|binding| binding.name)
     })
+}
+
+/// Whether a scope pattern brings the declaration by the name it has in the scope, `const .{ twice } := scope
+/// "shapes";`, so that one text is the name of both.
+pub(crate) fn is_brought_by_name(db: Db<'_>, declaration: Declaration) -> bool {
+    let shared = declaration_span(db, declaration, |view, node| {
+        let binding = binding_spans(db, view, node, declaration)?;
+        (binding.path.last() == Some(&binding.name)).then_some(binding.name)
+    });
+    shared.is_some()
 }
 
 /// Where a declaration binds its name and the names of the path it stands for, none for one that is no alias.

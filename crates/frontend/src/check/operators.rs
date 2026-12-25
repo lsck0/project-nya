@@ -374,6 +374,16 @@ pub(super) fn attached_in(db: Db<'_>, files: &[SourceFile], owner: Owner, name: 
     found
 }
 
+/// A function `owner.name` that any file attaches to a declared type.
+pub(crate) fn attached_anywhere(db: Db<'_>, owner: Declaration, name: &str) -> Option<Declaration> {
+    let attached = if owner.owner(db).is_some() {
+        body_attached(db, owner, name)
+    } else {
+        attached_in(db, Program::get(db).files(db), Owner::Declared(owner), name)
+    };
+    attached.first().map(|found| found.declaration)
+}
+
 /// The functions that the files read whole attach to any type under `name`.
 pub(super) fn attached_named(db: Db<'_>, name: &str) -> Vec<Declaration> {
     let mut named = Vec::new();

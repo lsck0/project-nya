@@ -38,6 +38,7 @@ dump = "tokens"
 sources = [
     "crates/frontend/src/loader.rs",
     "crates/frontend/src/project.rs",
+    "crates/frontend/src/importers.rs",
     "crates/frontend/src/database.rs",
     "crates/frontend/src/summary.rs",
     "crates/frontend/src/laws.rs",
@@ -171,7 +172,8 @@ counters = ["interpret.steps", "interpret.bytes_peak", "interpret.frames_peak", 
 dump = "interpret"
 
 [stage.editor]
-sources = ["crates/frontend/src/completion.rs", "crates/frontend/src/editor.rs"]
+sources = ["crates/frontend/src/completion.rs", "crates/frontend/src/editor.rs",
+           "crates/frontend/src/rename.rs"]
 bench = "compile_frontend::editor"
 gate = "compile_frontend::editor"
 instructions = 9120135
@@ -335,7 +337,8 @@ lines = 2500
 paths = ["crates/backend/src/hot.rs"]
 [component.language_server]     # Line budgets: language server
 lines = 7000
-paths = ["crates/lsp/src/**", "crates/frontend/src/completion.rs", "crates/frontend/src/editor.rs"]
+paths = ["crates/lsp/src/**", "crates/frontend/src/completion.rs", "crates/frontend/src/editor.rs",
+           "crates/frontend/src/rename.rs", "crates/frontend/src/importers.rs"]
 [component.documentation]       # Line budgets: nya doc
 lines = 1500
 paths = ["crates/documentation/src/**"]
@@ -513,6 +516,8 @@ signature_constants = 54690
 shaders = 19580
 errors = 16460
 requests = 48000
+references = 41490
+renames = 41490
 
 [scaling.exempt]
 requests = 80000
@@ -526,6 +531,8 @@ signature_constants = 2350
 shaders = 1280
 errors = 1245
 requests = 7000
+references = 20150
+renames = 41360
 
 [scaling.load]
 functions = 36350
@@ -536,6 +543,8 @@ signature_constants = 36325
 shaders = 24240
 errors = 24170
 requests = 37000
+references = 77530
+renames = 77650
 
 [scaling.syntax]
 functions = 10
@@ -547,6 +556,8 @@ shaders = 20
 errors = 10
 headers = 30
 requests = 12000
+references = 12000
+renames = 12000
 
 [scaling.names]
 functions = 25010
@@ -557,6 +568,8 @@ signature_constants = 21010
 shaders = 1040
 errors = 1010
 requests = 61000
+references = 46000
+renames = 46000
 
 [scaling.fold]
 functions = 3000
@@ -575,6 +588,8 @@ captures = 1000
 signature_constants = 2000
 shaders = 4000
 errors = 1000
+references = 3000
+renames = 3000
 
 [scaling.check]
 functions = 533590
@@ -585,6 +600,8 @@ signature_constants = 495230
 shaders = 289000
 errors = 70005
 requests = 27000
+references = 11000
+renames = 11000
 
 [scaling.constants]
 functions = 10
@@ -631,9 +648,13 @@ headers = 1207020
 files = 3000
 errors = 2010
 requests = 10065
+references = 10
+renames = 10
 
 [scaling.language_server]
 requests = 162060
+references = 38190
+renames = 66170
 
 [scaling.assertion]
 functions = 94010
@@ -642,6 +663,8 @@ instances = 59010
 captures = 27010
 signature_constants = 17010
 shaders = 29000
+references = 9000
+renames = 9000
 
 [gate.P0]
 cpu_hours = 2
@@ -903,6 +926,8 @@ rename_candidate_rate = 0.0
 "tests/fuzz/targets.rs::r271_hygiene_target_finds_a_planted_capture_of_a_caller_name" = "3572aad1ea09be35e8719cfb1ccf38e6"
 
 [gate.P2.tests]
+"tests/lsp/projects.rs::r442_references_do_not_depend_on_what_is_open" = "0b6c5373f9f511a1ff83f8a6ac5f2ca5"
+"tests/lsp/projects.rs::r442_a_build_nl_that_comes_takes_its_files_out_of_what_was_offered" = "d10845a5b2a34124ec58ae811923692d"
 "tests/lsp/projects.rs::r442_an_open_loose_file_is_checked_over_itself_beside_its_importer" = "fdcce7cdbdad9a7476cc3c6b07db17af"
 "tests/lsp/projects.rs::r442_a_file_of_the_toolchain_is_answered_over_its_own_folder" = "dd88da1b954650fd563a7cd1a1a96f7e"
 "tests/cli/commands.rs::r442_a_trap_outside_the_root_files_directory_names_the_projects_file" = "6c398855b6abfb422f642568dd3d9e46"

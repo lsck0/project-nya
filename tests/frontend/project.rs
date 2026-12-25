@@ -109,3 +109,33 @@ fn r442_a_folder_of_the_toolchain_is_a_project_by_its_place() {
     let import = import_resolve(&layout, "lib").expect("a path of the project");
     assert_eq!(import_files(projects, import), Vec::<PathBuf>::new());
 }
+
+/// What a rename looks into: every source whose imports resolve from the project, wherever it lies below it.
+#[test]
+fn the_files_everywhere_in_a_project_are_those_whose_imports_resolve_from_it() {
+    for seed in 0..SEEDS {
+        let (platform, written) = platform_generated(&mut Random::from_seed(Seed(seed)));
+        let projects = Projects::new(platform.files.as_ref(), Path::new("/toolchain"));
+        let place = |file: &Path| projects.file_place(file, Path::new("/"));
+        for build in written.iter().filter(|path| path.ends_with("build.nl")) {
+            let directory = build.parent().expect("a file stands in a directory");
+            let is_own = |file: &&PathBuf| {
+                file.extension().is_some_and(|extension| extension == "nl") && place(file).directory == directory
+            };
+            let own: Vec<PathBuf> = written.iter().filter(is_own).cloned().collect();
+            let found = projects.sources_everywhere(directory).expect("every directory lists");
+            assert_eq!(found, own, "seed {seed}, {}: {written:?}", directory.display());
+        }
+    }
+}
+
+/// How deep directories nest is the input's to say, so it may use up no stack.
+#[test]
+fn a_walk_goes_down_any_number_of_directories() {
+    const DEPTH: usize = 12_000;
+    let platform = Platform::simulated(Seed(0), Faults::NONE);
+    let deep = Path::new("/home").join("a/".repeat(DEPTH)).join("one.nl");
+    platform.files.write(&deep, b"scope one;\n").expect("the file writes");
+    let projects = Projects::new(platform.files.as_ref(), Path::new("/toolchain"));
+    assert_eq!(projects.sources_below(Path::new("/home")).expect("every directory lists"), [deep]);
+}

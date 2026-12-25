@@ -231,6 +231,16 @@ fn calls_of_requests_stay_in_their_rows() {
     axis_hold("requests");
 }
 
+#[test]
+fn calls_of_references_stay_in_their_rows() {
+    axis_hold("references");
+}
+
+#[test]
+fn calls_of_renames_stay_in_their_rows() {
+    axis_hold("renames");
+}
+
 /// The axes a command builds, the only ones that take `-compiler_threads`.
 #[test]
 fn calls_of_more_workers_stay_in_their_bound() {

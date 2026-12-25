@@ -20,12 +20,15 @@ use harness::invariant::MEMORY_LAWS;
 use harness::jobs::{Executor, map};
 use harness::log::Level;
 use harness::meter::{Owner, owner_enter};
-use harness::sim::{FileSystem, Platform};
+use harness::sim::{DirectoryEntry, EntryKind, FileSystem, Platform};
 
-use crate::database::{CheckRun, Database, EmbedContent, EmbedKey, FileHead, ShaderCompiler, SourceFile, SourceText};
+use crate::database::{
+    CheckRun, Database, EmbedContent, EmbedKey, FileHead, ShaderCompiler, SourceFile, SourceText, supported,
+};
 use crate::diagnostic::{Code, Diagnostic, FileId, Span};
 use crate::laws::FrontendState;
 use crate::project::Projects;
+use crate::query::{LaterForm, Location};
 
 /// The variable that names the toolchain's `lib/` for tests, over both other places.
 pub const LIBRARY_VARIABLE: &str = "NYA_LIB";
@@ -255,7 +258,7 @@ pub fn import_resolve(layout: &Layout, text: &str) -> Result<ImportPath, ImportP
         first if library.holds(first) => (library.root.join(first), &segments[1..]),
         // A package's path holds its host and its repository, so one dotted name is none: a file with its extension.
         first if first.contains('.') && segments.len() == 1 => return Err(ImportProblem::NotAPath),
-        first if first.contains('.') => harness::not_supported("P5"),
+        _ if is_package_path(text) => harness::not_supported("P5"),
         _ => (layout.project.clone(), &segments[..]),
     };
     // Which scopes `lib/` has is not known, so what the name means is not.
@@ -277,6 +280,11 @@ pub fn import_resolve(layout: &Layout, text: &str) -> Result<ImportPath, ImportP
     let shipped = is_shipped
         .then(|| ShippedPlaces { shipped: library.root.join(segments[0]), own: layout.project.join(segments[0]) });
     Ok(ImportPath { file, directory, binding, shipped })
+}
+
+/// Whether an import's path names a package by its repository, `github.com/a/b`, R-286, rather than a file here.
+pub(crate) fn is_package_path(text: &str) -> bool {
+    text.split_once('/').is_some_and(|(host, _)| host.contains('.'))
 }
 
 /// What the project's root has at `directory`, a path without an extension: the file of that name, else the directory
@@ -330,42 +338,45 @@ fn is_hidden(path: &Path) -> bool {
 
 /// Whether a read or a listing found nothing at its path, a path through a file among them, rather than what it could
 /// not read.
-fn is_absent(error: &io::Error) -> bool {
+pub(crate) fn is_absent(error: &io::Error) -> bool {
     matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory)
 }
 
 /// Lists a directory's scope, `index.nl` alone where it has one, else its files and, in turn, each directory in it; an
-/// entry whose name starts with a dot, a symbolic link and a project of its own, R-442, are no part of it. The error is
-/// the first directory's that did not list.
+/// entry whose name starts with a dot, a symbolic link, a pipe and a project of its own, R-442, are no part of it. The
+/// error is the first directory's that did not list.
 fn directory_list(projects: Projects<'_>, directory: &Path) -> Result<DirectoryFiles, (PathBuf, io::Error)> {
     let files = projects.files;
-    let entries = files.read_dir(directory).map_err(|error| (directory.to_path_buf(), error))?;
+    let entries = files.entries(directory).map_err(|error| (directory.to_path_buf(), error))?;
     let mut found = DirectoryFiles::default();
     let mut open = vec![(directory.to_path_buf(), entries)];
     while let Some((path, entries)) = open.pop() {
         let index = path.join(INDEX_FILE);
-        if entries.contains(&index) && !files.is_symlink(&index) {
+        if entries.iter().any(|entry| entry.path == index && entry.kind != EntryKind::Symlink) {
             found.directories.push((path, vec![index.clone()]));
             found.files.push(index);
             continue;
         }
         let mut held_here = Vec::new();
-        for mut entry in entries {
-            if is_hidden(&entry) || files.is_symlink(&entry) {
+        for DirectoryEntry { path: mut entry, kind } in entries {
+            if is_hidden(&entry) {
                 continue;
             }
-            match files.read_dir(&entry) {
-                Ok(_) if projects.is_project(&mut entry) => {}
-                Ok(held) => {
-                    held_here.push(entry.clone());
-                    open.push((entry, held));
-                }
-                Err(error) if !is_absent(&error) => return Err((entry, error)),
-                Err(_) if entry.extension().is_some_and(|extension| extension == SOURCE_EXTENSION) => {
+            match kind {
+                EntryKind::Directory => match files.entries(&entry) {
+                    Ok(held) if projects.is_listed_project(&mut entry, &held) => {}
+                    Ok(held) => {
+                        held_here.push(entry.clone());
+                        open.push((entry, held));
+                    }
+                    Err(error) if is_absent(&error) => {}
+                    Err(error) => return Err((entry, error)),
+                },
+                EntryKind::File if entry.extension().is_some_and(|extension| extension == SOURCE_EXTENSION) => {
                     held_here.push(entry.clone());
                     found.files.push(entry);
                 }
-                Err(_) => {}
+                EntryKind::File | EntryKind::Symlink | EntryKind::Special => {}
             }
         }
         held_here.sort();
@@ -377,13 +388,25 @@ fn directory_list(projects: Projects<'_>, directory: &Path) -> Result<DirectoryF
 /// The files an import's path names, as a load reads them: the file where one stands, a shipped library's binding, else
 /// those of the directory's scope, R-021, none where nothing is there.
 pub fn import_files(projects: Projects<'_>, path: ImportPath) -> Vec<PathBuf> {
+    import_files_read(projects, path).unwrap_or_default()
+}
+
+/// `import_files`, or the directory of the scope that is there and does not list.
+pub(crate) fn import_files_read(
+    projects: Projects<'_>,
+    path: ImportPath,
+) -> Result<Vec<PathBuf>, (PathBuf, io::Error)> {
     if projects.files.exists(&path.file) {
-        return vec![path.file];
+        return Ok(vec![path.file]);
     }
     if let Ok(Some(binding)) = binding_find(projects, &path) {
-        return vec![binding];
+        return Ok(vec![binding]);
     }
-    directory_list(projects, &path.directory).map(|listed| listed.files).unwrap_or_default()
+    match directory_list(projects, &path.directory) {
+        Ok(listed) => Ok(listed.files),
+        Err((_, error)) if is_absent(&error) => Ok(Vec::new()),
+        Err(unread) => Err(unread),
+    }
 }
 
 /// The name of the scope a file of the toolchain's `bindings/` is, R-403; `None` for one of a single platform,
@@ -504,6 +527,7 @@ pub struct Loaded {
     pub files: Vec<LoadedFile>,
     pub imports_refused: Vec<RefusedImport>,
     pub roots: Vec<PathBuf>,
+    pub import_later: Option<LaterForm>,
 }
 
 impl Loaded {
@@ -511,7 +535,7 @@ impl Loaded {
     pub fn new(layout: Layout, threads: usize, roots: &[PathBuf], shader_compiler: ShaderCompiler) -> Self {
         let mut database = Database::new(layout, threads, shader_compiler);
         database.roots_set(roots.to_vec());
-        Self { database, files: Vec::new(), imports_refused: Vec::new(), roots: roots.to_vec() }
+        Self { database, files: Vec::new(), imports_refused: Vec::new(), roots: roots.to_vec(), import_later: None }
     }
 
     /// The refused imports that are errors of the program, one for each path: the first in a file that is read whole,
@@ -654,6 +678,7 @@ impl Loaded {
     pub fn refresh(&mut self, platform: &Platform, executor: &dyn Executor) {
         let _owner = owner_enter(Owner::Load);
         let _span = harness::probe!("load");
+        self.import_later = None;
         let database = &mut self.database;
         let library = database.layout().library.root.clone();
         let projects = Projects::new(platform.files.as_ref(), &library);
@@ -745,8 +770,14 @@ impl Loaded {
                 if !head.embeds.is_empty() {
                     calling_files.push(EmbeddingFile { file, paths: head.embeds });
                 }
-                for (text, _) in &head.imports {
-                    let resolved = import_resolve(database.layout(), text).and_then(|path| {
+                for (text, [start, end]) in &head.imports {
+                    let import = supported(|| import_resolve(database.layout(), text));
+                    let import = import.unwrap_or_else(|NotSupported(phase)| {
+                        let place = Location { file, start: *start, end: *end };
+                        self.import_later = Some(LaterForm { phase, place });
+                        harness::not_supported(phase)
+                    });
+                    let resolved = import.and_then(|path| {
                         shipped_check(projects, &path)?;
                         Ok((binding_find(projects, &path)?, path))
                     });
@@ -1028,7 +1059,7 @@ fn source_read(files: &dyn FileSystem, path: &Path) -> io::Result<Vec<u8>> {
 }
 
 /// The jobs' outputs; a crashed job resumes its panic here, with its record, past the hook that made it.
-fn results<Output>(outputs: Vec<Result<Output, PanicRecord>>) -> Vec<Output> {
+pub(crate) fn results<Output>(outputs: Vec<Result<Output, PanicRecord>>) -> Vec<Output> {
     outputs
         .into_iter()
         .map(|output| match output {

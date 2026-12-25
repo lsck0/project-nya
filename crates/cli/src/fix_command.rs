@@ -22,7 +22,7 @@ use frontend::project::{FileKind, file_kind};
 use harness::crash::{self, NotSupported};
 use harness::jobs::Executor;
 use harness::log::Level;
-use harness::sim::{FileSystem, Platform, ReplaceError, Replacement, files_replace};
+use harness::sim::{DirectoryEntry, FileSystem, Platform, ReplaceError, Replacement, files_replace};
 
 use crate::commands::Invocation;
 use crate::{EXIT_ENVIRONMENT, EXIT_USAGE, Output, Target, libraries_shipped, library, program_report};
@@ -245,7 +245,8 @@ impl Round {
         let texts = paths.iter().map(text_read).collect();
         database.apply_edit(&paths, texts);
         let diagnostics = database.files().iter().map(|&file| database.file_diagnostics(file).to_vec()).collect();
-        let loaded = Loaded { database, files: Vec::new(), imports_refused: Vec::new(), roots: paths };
+        let loaded =
+            Loaded { database, files: Vec::new(), imports_refused: Vec::new(), roots: paths, import_later: None };
         Self { loaded, diagnostics, stopped: Some(phase) }
     }
 
@@ -415,6 +416,10 @@ impl FileSystem for HeldFiles {
         self.files.read_dir(path)
     }
 
+    fn entries(&self, path: &Path) -> io::Result<Vec<DirectoryEntry>> {
+        self.files.entries(path)
+    }
+
     fn exists(&self, path: &Path) -> bool {
         self.files.exists(path)
     }
@@ -433,6 +438,10 @@ impl FileSystem for HeldFiles {
 
     fn is_symlink(&self, path: &Path) -> bool {
         self.files.is_symlink(path)
+    }
+
+    fn is_special(&self, path: &Path) -> bool {
+        self.files.is_special(path)
     }
 }
 

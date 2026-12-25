@@ -134,7 +134,7 @@ fn a_body_of_a_later_phase_answers_for_what_was_checked() {
     let transcript = run(script);
     assert_eq!(transcript.result(hover)["contents"]["value"], "height: u64\n\ndeclared at shapes.nl:5:5");
     assert_eq!(transcript.result(definition)["uri"], SHAPES_URI);
-    assert_eq!(transcript.response(uses), Err("not supported yet: P3"));
+    assert_eq!(transcript.response(uses), Err("not supported yet: P3, which main.nl:5:7 needs"));
     assert_eq!((transcript.result(after), transcript.result(nowhere)), (&Value::Null, &Value::Null));
 }
 

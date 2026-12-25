@@ -4,11 +4,12 @@
 //! `frontend::query`, so each pair says the same, R-081, R-351.
 //!
 //! The server holds one `Program` per open file, what `nya check` on that file loads, with the open documents' texts
-//! over the files on disk; one serves every open file of its project that it reaches, R-442. A message is handled on one thread, which alone
-//! writes the databases, and gives back jobs, each a reader over a database clone of its own: the checks that publish
-//! diagnostics, and the requests. A write unwinds the readers of the revision before it, `ReadStop::Edited`, and
-//! `$/cancelRequest` one reader. An edit writes the changed text alone; the program's imports are followed again over
-//! the same database only when a file names others, when one that an import names appeared, or when one it held went.
+//! over the files on disk; one serves every open file of its project that it reaches, R-442. A message is handled on
+//! one thread, which alone writes the databases, and gives back jobs, each a reader over a database clone of its own:
+//! the checks that publish diagnostics, and the requests. A write unwinds the readers of the revision before it,
+//! `ReadStop::Edited`, and `$/cancelRequest` one reader. An edit writes the changed text alone; the program's imports
+//! are followed again over the same database only when a file names others, when one that an import names appeared, or
+//! when one it held went.
 //!
 //! Something a later phase brings, `harness::not_supported`, is one error where the server met it, and a panic one
 //! error naming its crash report, so an open file never ends the session.
@@ -29,9 +30,13 @@ use frontend::diagnostic::{self, Applicability, Code, Diagnostic, FileId, Severi
 use frontend::editor::HintKinds;
 use frontend::format::tree_format;
 use frontend::laws::{FrontendState, LawRead, labels_check};
+use frontend::importers::{
+    CanonicalFile, CanonicalFiles, ImporterSearch, file_named_twice, importer_find, importers_possible,
+};
 use frontend::loader::{self, ImportPath, Layout, Library, Loaded};
-use frontend::project::{BUILD_FILE, FilePlace, Projects, is_project_mark};
+use frontend::project::{BUILD_FILE, FilePlace, Projects, SourcesUnread, is_project_mark};
 use frontend::syntax::{NodeIndex, NodeKind, SyntaxTree, parse};
+use frontend::{query, rename};
 use harness::crash::{self, Crash, CrashContext, CrashesReported};
 use harness::invariant::{Broken, Law, LawCheck, MEMORY_LAWS, Sample};
 use harness::jobs::{Executor, Job, Spawner, lock};
@@ -43,13 +48,14 @@ use lsp_types::{
     ClientCapabilities, CodeAction, CodeActionKind, CodeActionOptions, CodeActionProviderCapability, CompletionOptions,
     DiagnosticRelatedInformation, DiagnosticSeverity, DidChangeTextDocumentParams, DidOpenTextDocumentParams,
     DocumentSymbol, DocumentSymbolResponse, HoverProviderCapability, Location, MarkupKind, NumberOrString, OneOf,
-    PublishDiagnosticsParams, SaveOptions, ServerCapabilities, SignatureHelpOptions, SymbolInformation, SymbolKind,
+    PublishDiagnosticsParams, RenameOptions, SaveOptions, SemanticTokensFullOptions, SemanticTokensOptions,
+    SemanticTokensServerCapabilities, ServerCapabilities, SignatureHelpOptions, SymbolInformation, SymbolKind,
     TextDocumentPositionParams, TextDocumentSyncCapability, TextDocumentSyncKind, TextDocumentSyncOptions,
-    TextDocumentSyncSaveOptions, TextEdit, Uri, WorkspaceEdit, notification, request,
+    TextDocumentSyncSaveOptions, TextEdit, Uri, WorkDoneProgressOptions, WorkspaceEdit, notification, request,
 };
 use serde_json::{Map, Value, json};
 
-use crate::answers::{self, Places};
+use crate::answers::{self, OpenDocument, Places};
 use crate::completion::{self, UnknownName};
 use crate::document::{Document, Documents, Encoding, Lines, Overlay, path_uri, uri_path};
 use crate::hints;
@@ -68,6 +74,7 @@ const EXIT_INTERNAL: u8 = 4;
 const WATCH_REGISTRATION_ID: &str = "nya/watch";
 const HINT_REFRESH_ID: &str = "nya/hints";
 const WATCH_GLOB: &str = "**/*.nl";
+const HOME_VARIABLE: &str = "HOME";
 /// The `source` of every diagnostic, which an editor shows beside its code.
 const DIAGNOSTIC_SOURCE: &str = "nya";
 /// The most characters of a source text a code action's title quotes.
@@ -226,6 +233,8 @@ struct Client {
     watch_registration: bool,
     hover_markdown: bool,
     hint_refresh: bool,
+    rename_range: bool,
+    versioned_edits: bool,
 }
 
 impl Client {
@@ -235,9 +244,11 @@ impl Client {
         let publish = text_document.and_then(|text_document| text_document.publish_diagnostics.as_ref());
         let symbols = text_document.and_then(|text_document| text_document.document_symbol.as_ref());
         let hover = text_document.and_then(|text_document| text_document.hover.as_ref());
+        let rename = text_document.and_then(|text_document| text_document.rename.as_ref());
         let workspace = capabilities.workspace.as_ref();
         let watched = workspace.and_then(|workspace| workspace.did_change_watched_files);
         let hints = workspace.and_then(|workspace| workspace.inlay_hint.as_ref());
+        let edits = workspace.and_then(|workspace| workspace.workspace_edit.as_ref());
         Self {
             encoding: Encoding::negotiate(encodings),
             related_information: publish.and_then(|publish| publish.related_information).unwrap_or(false),
@@ -249,6 +260,8 @@ impl Client {
                 .and_then(|hover| hover.content_format.as_ref())
                 .is_some_and(|formats| formats.first() == Some(&MarkupKind::Markdown)),
             hint_refresh: hints.and_then(|hints| hints.refresh_support).unwrap_or(false),
+            rename_range: rename.and_then(|rename| rename.prepare_support).unwrap_or(false),
+            versioned_edits: edits.and_then(|edits| edits.document_changes).unwrap_or(false),
         }
     }
 }
@@ -293,7 +306,7 @@ struct Running {
     project: bool,
 }
 
-/// Why a job gives no answer.
+/// Why a job gives no answer. `Refused` holds why what the client asks for would be wrong.
 enum Stop {
     /// `$/cancelRequest` reached it.
     Cancelled,
@@ -303,6 +316,7 @@ enum Stop {
     Later(&'static str),
     /// It panicked.
     Failed(String),
+    Refused(String),
 }
 
 impl Stop {
@@ -310,7 +324,7 @@ impl Stop {
     fn failure(&self) -> Option<String> {
         match self {
             Self::Later(phase) => Some(later_message(phase)),
-            Self::Failed(message) => Some(message.clone()),
+            Self::Failed(message) | Self::Refused(message) => Some(message.clone()),
             Self::Cancelled | Self::Edited => None,
         }
     }
@@ -429,7 +443,7 @@ struct Check {
     failure: Option<String>,
 }
 
-const _: () = assert!(size_of::<Check>() == 272);
+const _: () = assert!(size_of::<Check>() == 304);
 
 impl Check {
     /// Publishes the next target's diagnostics, and goes on in the background, until an edit ends its revision. A
@@ -468,7 +482,7 @@ struct OutlinedChecks {
     imported: Vec<Check>,
 }
 
-const _: () = assert!(size_of::<OutlinedChecks>() == 248);
+const _: () = assert!(size_of::<OutlinedChecks>() == 280);
 
 impl OutlinedChecks {
     /// Finds what the checks share, once and before the first of them, then starts them, those of the imported files in
@@ -639,6 +653,10 @@ impl LanguageServer {
             "textDocument/signatureHelp" => self.signature_help(id.clone(), params).map(Some),
             "textDocument/definition" => self.definition(id.clone(), params).map(Some),
             "textDocument/references" => self.references(id.clone(), params).map(Some),
+            "textDocument/prepareRename" => self.rename_range(id.clone(), params).map(Some),
+            "textDocument/rename" => self.rename(id.clone(), params).map(Some),
+            "textDocument/semanticTokens/full" => self.semantic_tokens(id.clone(), params).map(Some),
+            "textDocument/semanticTokens/range" => self.semantic_tokens_of_range(id.clone(), params).map(Some),
             "textDocument/inlayHint" => self.inlay_hints(id.clone(), params).map(Some),
             _ => Err((ErrorCode::MethodNotFound, format!("`{method}` is no request this server answers"))),
         };
@@ -671,6 +689,22 @@ impl LanguageServer {
                 trigger_characters: Some([".", "\"", "/"].map(str::to_owned).to_vec()),
                 ..CompletionOptions::default()
             }),
+            rename_provider: Some(if self.client.rename_range {
+                OneOf::Right(RenameOptions {
+                    prepare_provider: Some(true),
+                    work_done_progress_options: WorkDoneProgressOptions::default(),
+                })
+            } else {
+                OneOf::Left(true)
+            }),
+            semantic_tokens_provider: Some(SemanticTokensServerCapabilities::SemanticTokensOptions(
+                SemanticTokensOptions {
+                    legend: answers::semantic_legend(),
+                    range: Some(true),
+                    full: Some(SemanticTokensFullOptions::Bool(true)),
+                    ..SemanticTokensOptions::default()
+                },
+            )),
             signature_help_provider: Some(SignatureHelpOptions {
                 trigger_characters: Some(["(", ","].map(str::to_owned).to_vec()),
                 ..SignatureHelpOptions::default()
@@ -1270,7 +1304,74 @@ impl LanguageServer {
     /// and an edit or a cancel ends its search at once and its load when that is done.
     fn references(&self, id: RequestId, params: Value) -> Result<Job, (ErrorCode, String)> {
         let params = request_params::<request::References>(params)?;
-        let place = params.text_document_position;
+        let include_declaration = params.context.include_declaration;
+        self.project_job(id, params.text_document_position, move |database, file, offset, places| {
+            let found = answers::references(database, file, offset, include_declaration, places)?;
+            Ok(ProjectAnswer { value: json!(found), renamed: None })
+        })
+    }
+
+    /// The edits that rename a name in the whole project, found as `references` finds its uses.
+    fn rename(&self, id: RequestId, params: Value) -> Result<Job, (ErrorCode, String)> {
+        let params = request_params::<request::Rename>(params)?;
+        let is_versioned = self.client.versioned_edits;
+        self.project_job(id, params.text_document_position, move |database, file, offset, places| {
+            let Some(renamed) = rename::name_renamable(database, file, offset)? else {
+                return Ok(ProjectAnswer { value: Value::Null, renamed: None });
+            };
+            let replacements = rename::rename_replacements(database, &renamed, &params.new_name)?;
+            let changed: BTreeSet<PathBuf> =
+                replacements.iter().map(|replacement| database.path(replacement.location.file).to_path_buf()).collect();
+            let edits = answers::rename_edits(database, replacements, places)?;
+            let is_seen_elsewhere = !changed.is_empty() && !rename::is_of_local(database, file, offset);
+            let renamed = is_seen_elsewhere.then(|| {
+                let mut program: Vec<PathBuf> =
+                    database.files().iter().map(|&file| database.path(file).to_path_buf()).collect();
+                program.sort();
+                Renamed { name: renamed.name.clone(), changed, program, layout: database.layout().clone() }
+            });
+            Ok(ProjectAnswer { value: answers::workspace_edit(edits, is_versioned), renamed })
+        })
+    }
+
+    fn rename_range(&self, id: RequestId, params: Value) -> Result<Job, (ErrorCode, String)> {
+        let params = request_params::<request::PrepareRenameRequest>(params)?;
+        let encoding = self.client.encoding;
+        self.place_job(id, params, move |database, file, offset| {
+            let renamed = rename::name_renamable(database, file, offset).ok().flatten();
+            json!(renamed.map(|renamed| answers::location_range(database, renamed.location, encoding)))
+        })
+    }
+
+    fn semantic_tokens(&self, id: RequestId, params: Value) -> Result<Job, (ErrorCode, String)> {
+        let params = request_params::<request::SemanticTokensFullRequest>(params)?;
+        let encoding = self.client.encoding;
+        self.document_job(id, &params.text_document.uri, move |database, file| {
+            json!(answers::semantic_tokens(database, query::Location { file, start: 0, end: u32::MAX }, encoding))
+        })
+    }
+
+    fn semantic_tokens_of_range(&self, id: RequestId, params: Value) -> Result<Job, (ErrorCode, String)> {
+        let params = request_params::<request::SemanticTokensRangeRequest>(params)?;
+        let encoding = self.client.encoding;
+        self.document_job(id, &params.text_document.uri, move |database, file| {
+            let start = answers::offset(database, file, params.range.start, encoding);
+            let end = answers::offset(database, file, params.range.end, encoding);
+            json!(answers::semantic_tokens(database, query::Location { file, start, end }, encoding))
+        })
+    }
+
+    /// The job that answers a question about the whole project, asked at one place of an open document. An `answer` in
+    /// error is refused with its reason.
+    fn project_job<Answer>(
+        &self,
+        id: RequestId,
+        place: TextDocumentPositionParams,
+        answer: Answer,
+    ) -> Result<Job, (ErrorCode, String)>
+    where
+        Answer: Fn(&Database, SourceFile, u32, &Places) -> Result<ProjectAnswer, String> + Send + 'static,
+    {
         let (path, reader) = self.document_reader(&place.text_document.uri)?;
         let search = ProjectSearch {
             request: id.clone(),
@@ -1282,19 +1383,23 @@ impl LanguageServer {
             revision: self.shared.revision.load(Ordering::Acquire),
         };
         Ok(self.request_job(id, reader, move |shared, reader| {
-            let Reader::Loaded(Loaded { database, roots, .. }) = reader else { return Ok(Value::Null) };
+            let Reader::Loaded(Loaded { database, .. }) = reader else { return Ok(Value::Null) };
             let layout = database.layout().clone();
             drop(database);
-            let found = search.run(shared, DocumentProgram { layout, roots }, |database, file, offset| {
-                answers::references(database, file, offset, params.context.include_declaration, &search.places)
-            })?;
-            Ok(json!(found))
+            let place_answer = |database: &Database, file, offset| answer(database, file, offset, &search.places);
+            let found = search.run(shared, layout, place_answer)?.map_err(Stop::Refused)?;
+            let checked = found.renamed.map_or(Ok(()), |renamed| search.rename_check(&renamed));
+            // It read files, and an edit or a cancel since then comes before what it says.
+            search.wanted(shared)?;
+            checked.map(|()| found.value)
         }))
     }
 
     fn places(&self) -> Places {
-        let uris = self.documents.iter().map(|(path, document)| (path.clone(), document.uri.clone())).collect();
-        Places { uris, encoding: self.client.encoding }
+        let open = self.documents.iter().map(|(path, document)| {
+            (path.clone(), OpenDocument { uri: document.uri.clone(), version: document.version })
+        });
+        Places { open: open.collect(), encoding: self.client.encoding }
     }
 }
 
@@ -1347,6 +1452,29 @@ impl NamesReading {
     }
 }
 
+/// An answer about the whole project; `renamed` for a rename of a name that another file can use.
+struct ProjectAnswer {
+    value: Value,
+    renamed: Option<Renamed>,
+}
+
+/// A rename of `name` that other files could use: the files it edits, `changed`, and those it looked for uses in, `program`, sorted,
+/// loaded with `layout`.
+struct Renamed {
+    name: String,
+    changed: BTreeSet<PathBuf>,
+    program: Vec<PathBuf>,
+    layout: Layout,
+}
+
+/// The files of a rename's program and those of them that it edits, each sorted.
+struct RenamedFiles<'renamed> {
+    program: &'renamed [CanonicalFile<'renamed>],
+    targets: &'renamed [CanonicalFile<'renamed>],
+}
+
+const _: () = assert!(size_of::<RenamedFiles<'static>>() == 32);
+
 /// A question about the whole project, asked at one place of an open document.
 struct ProjectSearch {
     request: RequestId,
@@ -1360,30 +1488,36 @@ struct ProjectSearch {
     revision: u64,
 }
 
-/// The program a document is answered over.
-struct DocumentProgram {
-    layout: Layout,
-    roots: Vec<PathBuf>,
-}
-
 impl ProjectSearch {
-    /// `answer` over a database of every file of the project.
+    /// `answer` over a database of every file of the project, whatever is open, R-442. One that cannot be read could
+    /// hold a use, so it refuses.
     fn run<Answer>(
         &self,
         shared: &Shared,
-        program: DocumentProgram,
+        layout: Layout,
         answer: impl Fn(&Database, SourceFile, u32) -> Answer,
     ) -> Result<Answer, Stop> {
         let found = shared.catch_job(|| {
             self.wanted(shared)?;
-            let DocumentProgram { layout, roots: program_roots } = &program;
-            let mut roots = self.project_files(shared, layout)?;
-            // The program of the document, which may lie where no walk goes.
-            roots.extend(program_roots.iter().chain([&self.path]).cloned());
+            let mut roots = self.project_files(&layout)?;
+            roots.push(self.path.clone());
             self.wanted(shared)?;
-            let mut loaded = loaded_empty(shared, layout.clone(), self.executor.as_ref(), &roots);
-            loaded.refresh(&self.platform, self.executor.as_ref());
+            let library = layout.library.root.clone();
+            let mut loaded = loaded_empty(shared, layout, self.executor.as_ref(), &roots);
+            let refreshed = shared.catch(|| loaded.refresh(&self.platform, self.executor.as_ref()));
+            if let Some(import) = loaded.import_later {
+                return Err(Stop::Refused(import.reason(&loaded.database)));
+            }
+            refreshed?;
             let project = loaded.database;
+            for &file in project.files() {
+                let path = project.path(file);
+                if let SourceText::Failed(error) = project.text(file)
+                    && (!path.starts_with(&library) || roots.iter().any(|root| root == path))
+                {
+                    return Err(Stop::Failed(format!("`{}` cannot be read: {error}", path.display())));
+                }
+            }
             if let Some(running) = lock(&shared.requests).get_mut(&self.request) {
                 *running = Running { token: project.read_token(), project: true };
             }
@@ -1398,6 +1532,90 @@ impl ProjectSearch {
         found
     }
 
+    /// Refuses a rename that would be done in part, R-005. Every file is taken where its links lead.
+    ///
+    /// 1. `refusal_by_project` finds a file it edits that is no file of the document's project, whose importers were
+    ///    not read.
+    /// 2. `file_named_twice` finds a file it edits that the program has under two paths, whose uses it cannot join.
+    /// 3. `importer_outside` finds a file that was not read and could use the name.
+    fn rename_check(&self, renamed: &Renamed) -> Result<(), Stop> {
+        let files = self.platform.files.as_ref();
+        let library = &renamed.layout.library.root;
+        let library = files.canonicalize(library).unwrap_or_else(|_| library.clone());
+        let projects = Projects::new(files, &library);
+        let mut canonical = CanonicalFiles::new(files);
+        let own = canonical.file(&self.path);
+        let own_project = projects.project_above(canonical.directory_of(&own));
+        let mut program: Vec<CanonicalFile<'_>> = renamed.program.iter().map(|path| canonical.file(path)).collect();
+        let changed = renamed.changed.iter().filter_map(|path| renamed.program.binary_search(path).ok());
+        let mut targets: Vec<CanonicalFile<'_>> = changed.map(|place| program[place].clone()).collect();
+        targets.sort();
+        targets.dedup();
+        let project = OwnProject { projects, directory: own_project.as_deref() };
+        if let Some(reason) = project.refusal(&canonical, &targets) {
+            return Err(Stop::Refused(reason));
+        }
+        if let Some(named) = file_named_twice(&renamed.program, &program, &targets) {
+            let (first, second) = (named.first.display(), named.second.display());
+            let reason = format!("`{first}` and `{second}` are one file, and no rename follows the uses of both paths");
+            return Err(Stop::Refused(reason));
+        }
+        program.sort();
+        let importer =
+            self.importer_outside(&mut canonical, renamed, RenamedFiles { program: &program, targets: &targets });
+        let importer = importer.map_err(|(path, error)| {
+            let path = path.display();
+            Stop::Refused(format!("`{path}` cannot be read, and it could lead to a use of the name: {error}"))
+        })?;
+        let Some(importer) = importer else { return Ok(()) };
+        let importer = importer.display();
+        Err(Stop::Refused(match own_project {
+            Some(own) => format!("`{importer}` could use the name and is no file of the project `{}`", own.display()),
+            None => format!(
+                "`{importer}` could use the name and is not read with this file: a `build.nl` beside it makes them one \
+                 project"
+            ),
+        }))
+    }
+
+    /// A file that is not in the rename's `program` and could use the name as one of the `targets` declares it. An
+    /// import names nothing above the directory it resolves from, so it is a file of a directory around the target, up
+    /// to the home directory, or for a file of the toolchain in another folder of its `lib/`. The error names what is
+    /// there and cannot be read.
+    fn importer_outside(
+        &self,
+        canonical: &mut CanonicalFiles<'_>,
+        renamed: &Renamed,
+        RenamedFiles { program, targets }: RenamedFiles<'_>,
+    ) -> Result<Option<PathBuf>, (PathBuf, io::Error)> {
+        let library = &renamed.layout.library;
+        let projects = Projects::new(self.platform.files.as_ref(), &library.root);
+        let home = self.platform.environment.variable(HOME_VARIABLE).map(PathBuf::from);
+        // A link and what it leads to stand below other directories each.
+        let written = renamed.changed.iter().filter_map(|path| path.parent());
+        let parents: BTreeSet<&Path> =
+            written.chain(targets.iter().map(|target| canonical.directory_of(target))).collect();
+        let mut directories: BTreeSet<PathBuf> =
+            parents.iter().flat_map(|parent| projects.directories_up(parent, home.as_deref())).collect();
+        if parents.iter().any(|parent| parent.starts_with(&library.root)) {
+            directories.extend(library.scopes.iter().map(|scope| library.root.join(scope)));
+        }
+        for directory in directories.into_iter().rev() {
+            let mut starts = importers_possible(projects, &directory)?;
+            starts.retain(|path| renamed.program.binary_search(path).is_err());
+            if starts.is_empty() {
+                continue;
+            }
+            let layout = Layout { project: directory, ..renamed.layout.clone() };
+            let search = ImporterSearch { layout: &layout, starts, program, targets, name: &renamed.name, canonical };
+            let importer = importer_find(&self.platform, self.executor.as_ref(), search)?;
+            if importer.is_some() {
+                return Ok(importer);
+            }
+        }
+        Ok(None)
+    }
+
     /// Whether the client still waits and no text changed since it asked.
     fn wanted(&self, shared: &Shared) -> Result<(), Stop> {
         if !lock(&shared.requests).contains_key(&self.request) {
@@ -1409,10 +1627,10 @@ impl ProjectSearch {
         Ok(())
     }
 
-    /// The project's files and the documents of it never saved, which are in no directory; none outside a project. A
-    /// document behind a symbolic link has a second path, by which the project's files name it, so its uses are not
-    /// looked for.
-    fn project_files(&self, shared: &Shared, layout: &Layout) -> Result<Vec<PathBuf>, Stop> {
+    /// The project's files, among them the documents of it never saved, since `platform` lists them; none outside a
+    /// project. A document behind a symbolic link has a second path, by which the project's files name it, so its uses
+    /// are not looked for.
+    fn project_files(&self, layout: &Layout) -> Result<Vec<PathBuf>, Stop> {
         let projects = Projects::new(self.platform.files.as_ref(), &layout.library.root);
         let own = projects.file_place(&self.path, Path::new("/"));
         if own.is_in_project
@@ -1422,16 +1640,46 @@ impl ProjectSearch {
             let (path, stands) = (self.path.display(), stands.display());
             return Err(Stop::Failed(format!("`{path}` is reached through a symbolic link: open `{stands}` instead")));
         }
-        let mut found = projects
-            .sources(&layout.project, &self.path)
-            .map_err(|(path, error)| Stop::Failed(format!("`{}` cannot be read: {error}", path.display())))?;
-        for open in self.places.uris.keys().filter(|open| !shared.platform.files.exists(open)) {
-            let place = projects.file_place(open, Path::new("/"));
-            if place.is_in_project && place.directory == layout.project {
-                found.push(open.clone());
+        projects.sources(&layout.project, &self.path).map_err(|unread| match unread {
+            SourcesUnread::Unlisted(path, error) => {
+                Stop::Failed(format!("`{}` cannot be read: {error}", path.display()))
             }
+            SourcesUnread::Later(path, phase) => {
+                Stop::Refused(format!("{}, which `{}` needs", later_message(phase), path.display()))
+            }
+        })
+    }
+}
+
+/// The project of the document that a rename is asked in, `None` for one in none.
+struct OwnProject<'files> {
+    projects: Projects<'files>,
+    directory: Option<&'files Path>,
+}
+
+const _: () = assert!(size_of::<OwnProject<'static>>() == 48);
+
+impl OwnProject<'_> {
+    /// Why no rename edits one of the sorted `targets` that is not in this project: other files could import it.
+    fn refusal(&self, canonical: &CanonicalFiles<'_>, targets: &[CanonicalFile<'_>]) -> Option<String> {
+        let same_directory = |left: &CanonicalFile<'_>, right: &CanonicalFile<'_>| {
+            canonical.directory_of(left) == canonical.directory_of(right)
+        };
+        for of_directory in targets.chunk_by(same_directory) {
+            let project = self.projects.project_above(canonical.directory_of(&of_directory[0]));
+            if project.as_deref() == self.directory {
+                continue;
+            }
+            let path = canonical.path(&of_directory[0]);
+            let path = path.display();
+            if let Some(project) = project {
+                let project = project.display();
+                return Some(format!("`{path}` is of the project `{project}`, whose files could use the name too"));
+            }
+            let own = self.directory?.display();
+            return Some(format!("`{path}` is outside the project `{own}`, where other files could use the name"));
         }
-        Ok(found)
+        None
     }
 }
 
@@ -1447,6 +1695,7 @@ fn stop_error(stop: Stop) -> (ErrorCode, String) {
         Stop::Edited => (ErrorCode::ContentModified, "the document changed".to_owned()),
         Stop::Later(phase) => (ErrorCode::InternalError, later_message(phase)),
         Stop::Failed(message) => (ErrorCode::InternalError, message),
+        Stop::Refused(reason) => (ErrorCode::RequestFailed, reason),
     }
 }
 
@@ -1763,7 +2012,8 @@ impl Program {
                 database: self.loaded.database.clone(),
                 files: Vec::new(),
                 imports_refused: self.loaded.imports_refused.clone(),
-                roots: vec![self.root.clone()],
+                import_later: None,
+                roots: Vec::new(),
             }),
             Some(failed) => Reader::Failed(failed.clone()),
         }
@@ -2834,6 +3084,8 @@ mod tests {
             "inlayHintProvider",
             "positionEncoding",
             "referencesProvider",
+            "renameProvider",
+            "semanticTokensProvider",
             "signatureHelpProvider",
             "textDocumentSync",
         ];
@@ -2984,8 +3236,8 @@ mod tests {
         assert!(shown.iter().any(|(uri, _, found)| uri == ENEMY && found.len() == 1), "{shown:?}");
     }
 
-    /// A `build.nl` below an imported directory takes its directory out of the scope as it comes and gives it back as it
-    /// goes, R-442, for a client that watches files and for one that only saves. Typing in it loads nothing again.
+    /// A `build.nl` below an imported directory takes its directory out of the scope as it comes and gives it back as
+    /// it goes, R-442, for a client that watches files and for one that only saves. Typing in it loads nothing again.
     #[test]
     fn a_build_file_below_an_imported_directory_moves_its_files_out_of_the_scope_and_back() {
         let main = "scope main;\n\nconst game := scope \"game\";\n\nconst two := fn() -> u8 {\n    return game.tool.maker.one();\n};\n";
@@ -3292,15 +3544,16 @@ mod tests {
         );
     }
 
-    /// Files that run `at_read` when `USER` is read, which only the load of a references request does.
+    /// Files that run `at_read` when `watched` is read.
     struct WatchedFiles {
         files: Arc<dyn FileSystem>,
+        watched: &'static str,
         at_read: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     }
 
     impl FileSystem for WatchedFiles {
         fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
-            if path == Path::new(USER)
+            if path == Path::new(self.watched)
                 && let Some(act) = lock(&self.at_read).take()
             {
                 act();
@@ -3329,42 +3582,53 @@ mod tests {
         }
     }
 
-    /// The answer to a references request on `one` when `act` runs in the middle of its load.
-    fn references_during(act: impl FnOnce(&Arc<Shared>) + Send + 'static) -> Result<Value, i32> {
+    /// A file that only a rename reads, after the load, to see whether it uses the name.
+    const MADE: &str = "/project/vendor/made.nl";
+
+    /// The answer to a request on `one` when `act` runs in the middle of the read of `watched`, the last of the job for
+    /// `MADE` and one of its load for `USER`.
+    fn answer_during(
+        method: &str,
+        watched: &'static str,
+        act: impl FnOnce(&Arc<Shared>) + Send + 'static,
+    ) -> Result<Value, i32> {
         let user =
             "scope user;\n\nconst main := scope \"main\";\n\nconst two := fn() -> u8 {\n    return main.one();\n};\n";
-        let plain = platform(&[("/project/main.nl", PUBLIC), (USER, user), ("/project/build.nl", "scope build;\n")]);
-        let files = Arc::new(WatchedFiles { files: plain.files.clone(), at_read: Mutex::new(None) });
+        let build = ("/project/build.nl", "scope build;\n");
+        let plain = platform(&[("/project/main.nl", PUBLIC), (USER, user), build, (MADE, "scope made;\n")]);
+        let files = Arc::new(WatchedFiles { files: plain.files.clone(), watched, at_read: Mutex::new(None) });
         let watched = Platform { files: files.clone(), ..plain };
         let (connection, client) = Connection::memory();
         let executor: Arc<dyn Executor> = Arc::new(SimulatedExecutor::new(Seed(0)));
         let mut server = LanguageServer::new(Arc::new(connection), &watched, executor.clone(), settings());
         let place = json!({
             "textDocument": { "uri": MAIN }, "position": { "line": 2, "character": 11 },
-            "context": { "includeDeclaration": false },
+            "context": { "includeDeclaration": false }, "newName": "renamed",
         });
         for message in [initialize(json!({})), vec![open(MAIN, PUBLIC)]].concat() {
             let jobs = server.handle(message);
             executor.run(Box::new(move |spawner| jobs.into_iter().for_each(|job| spawner.spawn(job))));
         }
-        let jobs = server.handle(ask(1, "textDocument/references", place));
+        let jobs = server.handle(ask(1, method, place));
         let shared = server.shared.clone();
         *lock(&files.at_read) = Some(Box::new(move || act(&shared)));
         executor.run(Box::new(move |spawner| jobs.into_iter().for_each(|job| spawner.spawn(job))));
-        assert!(lock(&files.at_read).is_none(), "the load reads the file that is not open");
+        assert!(lock(&files.at_read).is_none(), "the job reads the file that is not open");
         assert!(lock(&server.shared.requests).is_empty(), "an ended request is forgotten");
         response(&client.receiver.try_iter().collect::<Vec<_>>(), 1)
     }
 
     #[test]
-    fn references_end_with_the_cancel_or_the_edit_that_came_during_their_load() {
-        let found = references_during(|_| {}).expect("nothing stops it");
-        assert_eq!(found.as_array().map(Vec::len), Some(1), "the use in the file that is not open: {found}");
-        assert_eq!(
-            references_during(|shared| shared.request_cancel(&1.into())),
-            Err(ErrorCode::RequestCanceled as i32)
-        );
-        assert_eq!(references_during(|shared| shared.projects_outdate()), Err(ErrorCode::ContentModified as i32));
+    fn a_project_request_ends_with_the_cancel_or_the_edit_that_came_during_any_of_its_reads() {
+        let asked = [("textDocument/references", USER), ("textDocument/rename", USER), ("textDocument/rename", MADE)];
+        for (method, watched) in asked {
+            let found = answer_during(method, watched, |_| {}).expect("nothing stops it");
+            assert_ne!(found, Value::Null, "{method} finds the use in the file that is not open");
+            let cancelled = answer_during(method, watched, |shared| shared.request_cancel(&1.into()));
+            assert_eq!(cancelled, Err(ErrorCode::RequestCanceled as i32), "{method}, {watched}");
+            let edited = answer_during(method, watched, |shared| shared.projects_outdate());
+            assert_eq!(edited, Err(ErrorCode::ContentModified as i32), "{method}, {watched}");
+        }
     }
 
     /// The call of a function whose C library is not known has no type, so the field read from its result is found only

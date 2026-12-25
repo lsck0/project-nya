@@ -682,6 +682,7 @@ impl BodyChecker<'_> {
             Some(bound) => bound.local,
             None => self.local_push(written, false),
         };
+        self.seen_at(name).local(self.view.token_span(name), local, written, true);
         names.own.push(BoundName { name, written, local });
         (!written.is_error()).then(|| row(local))
     }

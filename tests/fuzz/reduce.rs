@@ -229,7 +229,7 @@ fn regression_write_failing_program_write_leaves_no_program() {
     let error = regression_write(&files, directory, Seed(6), b"scope main;\n", b"trap\n")
         .expect_err("the program's path is taken");
     assert_eq!(error.kind(), std::io::ErrorKind::IsADirectory);
-    assert_eq!(files.read(&paths.program).expect_err("no program written").kind(), std::io::ErrorKind::NotFound);
+    assert_eq!(files.read(&paths.program).expect_err("no program written").kind(), std::io::ErrorKind::IsADirectory);
     assert_eq!(files.read(&paths.expected).expect("written first"), b"trap\n");
 }
 

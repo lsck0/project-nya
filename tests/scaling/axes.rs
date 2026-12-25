@@ -57,6 +57,8 @@ pub const AXES: &[Axis] = &[
     Axis { kind: "errors", count: 200, on_workers: true, run: errors_check },
     Axis { kind: "headers", count: 200, on_workers: true, run: header_bind },
     Axis { kind: "requests", count: 200, on_workers: false, run: requests_serve },
+    Axis { kind: "references", count: 100, on_workers: false, run: references_serve },
+    Axis { kind: "renames", count: 100, on_workers: false, run: rename_serve },
 ];
 
 const LIBRARY_PATH: &str = "/toolchain";
@@ -292,13 +294,50 @@ fn requests_serve(size: RunSize) -> Prepared {
             serde_json::json!({ "textDocument": { "uri": uri }, "position": { "line": 2, "character": 7 } }),
         );
     }
+    session_prepare(script, vec![("main.nl".to_owned(), text(0))])
+}
+
+/// Per item a file of the project that uses the function whose uses one request asks for.
+fn references_serve(size: RunSize) -> Prepared {
+    project_ask(size, "textDocument/references", serde_json::json!({ "context": { "includeDeclaration": true } }))
+}
+
+/// `references_serve`'s project and, for each item, a file in `vendor/` that does not hold the name, which a rename
+/// alone reads.
+fn rename_serve(size: RunSize) -> Prepared {
+    project_ask(size, "textDocument/rename", serde_json::json!({ "newName": "doubled" }))
+}
+
+/// One request at the function `twice` of the open `main.nl`, asked with `parameters` beside its place.
+fn project_ask(size: RunSize, method: &str, mut parameters: serde_json::Value) -> Prepared {
+    let main = "scope main;\n\npub const twice := fn(value: u32) -> u32 {\n    return value;\n};\n";
+    let mut files = vec![("main.nl".to_owned(), main.to_owned()), ("build.nl".to_owned(), "scope build;\n".to_owned())];
+    for index in 0..size.items {
+        files.push((
+            format!("user_{index}.nl"),
+            format!(
+                "scope user_{index};\n\nconst main := scope \"main\";\n\n\
+                 const user := fn() -> u32 {{\n    return main.twice({index});\n}};\n"
+            ),
+        ));
+        files.push((
+            format!("vendor/made/made_{index}.nl"),
+            format!("scope made_{index};\n\nconst main := scope \"main\";\n\nconst made := {index};\n"),
+        ));
+    }
+    let uri = format!("file://{PROGRAM_PATH}");
+    parameters["textDocument"] = serde_json::json!({ "uri": uri });
+    parameters["position"] = serde_json::json!({ "line": 2, "character": 11 });
+    let mut script = Script::new();
+    script.open(&uri, 0, main);
+    script.request(method, parameters);
+    session_prepare(script, files)
+}
+
+/// The run of the language server over a client's whole session, in a project of `files`.
+fn session_prepare(script: Script, files: Vec<(String, String)>) -> Prepared {
     let seed = ["lsp", "-compiler_seed", "0"].map(str::to_owned);
-    command_prepare(CommandInput {
-        arguments: seed.to_vec(),
-        exit_code: 0,
-        files: vec![("main.nl".to_owned(), text(0))],
-        input: script.frames(),
-    })
+    command_prepare(CommandInput { arguments: seed.to_vec(), exit_code: 0, files, input: script.frames() })
 }
 
 fn build_prepare(size: RunSize, files: Vec<(String, String)>) -> Prepared {

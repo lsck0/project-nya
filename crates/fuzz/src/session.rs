@@ -96,14 +96,24 @@ impl Script {
 
     /// Signature help at the byte `at` of `text`, the document's last.
     pub fn signature_help(&mut self, uri: &str, text: &str, at: usize) -> i32 {
-        let place = json!({ "textDocument": { "uri": uri }, "position": position(text, at) });
-        self.request("textDocument/signatureHelp", place)
+        self.request("textDocument/signatureHelp", document_place(uri, text, at))
+    }
+
+    /// The rename of what stands at a `document_place`.
+    pub fn rename(&mut self, mut place: Value, new_name: &str) -> i32 {
+        place["newName"] = json!(new_name);
+        self.request("textDocument/rename", place)
+    }
+
+    /// The semantic tokens of the whole document.
+    pub fn semantic_tokens(&mut self, uri: &str) -> i32 {
+        self.request("textDocument/semanticTokens/full", json!({ "textDocument": { "uri": uri } }))
     }
 
     /// Asks for hover, completion, definition and references at the byte `at` of `text`, the document's last.
     pub fn place(&mut self, uri: &str, text: &str, at: usize) -> [i32; 4] {
         ["hover", "completion", "definition", "references"].map(|asked| {
-            let mut params = json!({ "textDocument": { "uri": uri }, "position": position(text, at) });
+            let mut params = document_place(uri, text, at);
             if asked == "references" {
                 params["context"] = json!({ "includeDeclaration": true });
             }
@@ -246,6 +256,11 @@ pub fn change_between(before: &str, after: &str) -> Value {
     }
     let range = json!({ "start": position(before, start), "end": position(before, old.len() - end) });
     json!({ "range": range, "text": &after[start..new.len() - end] })
+}
+
+/// The byte `at` of `text`, a document's last, as a request names it.
+pub fn document_place(uri: &str, text: &str, at: usize) -> Value {
+    json!({ "textDocument": { "uri": uri }, "position": position(text, at) })
 }
 
 /// The position of a byte in UTF-16, by a walk over every character before it.
