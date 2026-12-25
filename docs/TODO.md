@@ -237,14 +237,131 @@ landed or the designer dropped it. The gate branches of P5 to P13 are not listed
 - `wip/p5-format-land`, 338120245, and `wip/p5-format-scalars`, bb2b31bcc: `io.Writer` and the default forms of the
   scalars, R-209, the entry below.
 
+### The refactor: no allocation per item, flat data, all threads
+
+Approved by the designer on 2026-12-25, PROJECT_SPEC, Decisions. The design is COMPILER_SPEC's: The memory system, What
+the queries keep, Parallelism, One lowering in a build, and Gates of memory and threads. A step is ticked once it is on
+`master`. A measurement is named after the wave it ends.
+
+Rules. The waves are the order by default and no wall, but for wave 3: a lane that is done goes on with steps that touch
+no border. No feature lands between wave 0 and the end of wave 5. At most three `cargo xtask ci` run at once, and the
+agent that lands tests candidates on top of each other, since two lanes at 6% each pass alone and fail together; it
+alone writes the counts of `benches/budgets.toml`. Every step passes `cargo xtask same --parent` and keeps the seeds,
+fuzz targets and golden tests; one that changes what a seed draws lands alone. A visible order gets its golden test
+before its map goes. A speed step may be dropped if no gate falls, a step against an allocation never. Threads cost at
+most 3% at one thread, or it is a finding. A difference at 8 threads is a bug of the step, never a flaky test.
+
+Lanes, each with files of its own: harness, syntax, names, which owns `database.rs`, fold, check, constants, lowering,
+code generation, and driver.
+
+Wave 0, ground, in this order:
+
+- [ ] Land the open branches.
+- [ ] Each lane finds its findings again, since lines have moved.
+- [x] The decisions entry and the specs.
+- [ ] Two suspected crashes, each with its failing test first: `shape_requirement` can meet itself through a signature
+  and has no `cycle_result`, which salsa answers with a panic, read and not reproduced; and the case at
+  `check/scopes.rs:310`.
+- [ ] The gates with today's numbers, the counting allocator, `cargo xtask same` with its three planted changes, and the
+  bench rows that are missing.
+- [ ] Measure: before the refactor.
+
+Wave 1, local fixes, side by side:
+
+- [ ] All nine lanes: a borrow in place of a clone and one lookup in place of two, with no change of format. The code
+  generation lane takes the vectors of the C ABI shim here.
+- [ ] `memory.rs` with its Miri and model tests, by one agent. It lands without a caller, before wave 2.
+- [ ] The spike of LLVM's arena: whether the output stays equal and no pointer survives a reset over the whole corpus.
+  More than three kept states without a known way out end it, and LLVM stops at `mimalloc`.
+- [ ] The cycle tests with two real threads, and a `cycle_result` for `variant_order`.
+- [ ] Measure: after wave 1.
+
+Wave 2, threads, which needs `memory.rs`, in this order:
+
+- [ ] `batch_run`, with the bound for the calls that do not grow.
+- [ ] Borrowed answers, and cache hits counted for each handle. Measure.
+- [ ] The run ahead over declarations, instances, constants and names, with the serial walk before the first report.
+- [ ] The reports of the files in parallel, with the serial fold of a file's declarations.
+- [ ] Lowering in ranges, and beside it one lowering job for each file.
+- [ ] Measure: after wave 2. It says whether threads wait at the signatures, and gives the first real speedup of checks
+  at 8 threads.
+
+Wave 3, borders, by few hands while the lanes touched wait:
+
+- [ ] The views `TreeView`, `BodyView`, `FunctionRef`, `ModuleRef` and that of values: about 267 uses of the tree, 157
+  of bodies, 81 of functions and 77 of values.
+- [ ] Measure: after wave 3.
+
+Wave 4, scratch, all lanes side by side:
+
+- [ ] Each stage's arrays move into scopes, with the tables of names, lists and types.
+- [ ] Exact numbers, by one agent over the syntax and check lanes.
+- [ ] Measure: after wave 4.
+
+Wave 5, kept answers, by lane, the last two in order:
+
+- [ ] The file and its copies; the lookup tables; signatures and bodies; fold and templates; constants; `ProgramIr`; the
+  tables of code generation.
+- [ ] LLVM's arena, if its spike passed.
+- [ ] One lowering in a build, after `ProgramIr`. First a test, before any change: a function nothing reaches with too
+  large a frame, one nothing reaches whose lowering raises a phase, and both beside a missing `main`.
+- [ ] The rows of diagnostics, last.
+- [ ] Measure: after wave 5. A peak above 1.18 GB at 843,005 lines puts a bounded number of files between lowering and
+  code generation, at the cost of a second lowering.
+
+Wave 6, the rest:
+
+- [ ] `nya fix`, `nya format`, the dumps, the editor's queries, the language server, SPIR-V and the bindings, the macro
+  rounds of `nya bind` among them.
+- [ ] The arena tried around `nya_c_abi_classify`, and whether the language server renews its database, by the seeded
+  long session.
+- [ ] Measure: after wave 6. Every gate test of R-378 passes and P0's exit no longer waits for them.
+
+At each measurement: the time at one thread, for work and allocations, the ratio of one thread to n within one commit,
+for the threads, and their product, on an idle machine with pinned cores, ten runs. The numbers of 2026-12-24 are of
+another tree on a loaded machine: they are quoted, never subtracted from.
+
+Only a measurement can settle: whether the 802,000 allocator calls counted for lowering are one lowering or both; LLVM's
+share of its 1,121,000; the 64 items of a range; whether the counts of shared answers are still felt once answers are
+borrowed; and whether copying the target machine's image beats making a new one.
+
+Left as it is and to be reported apart, since changing it changes behaviour: a receiver checked twice, duplicate rows of
+callees, and what `bits_make` and `elements_make` do.
+
+Open points that later work must settle:
+
+- R-015's gate test `r015_only_the_link_waits_on_the_whole_program`, P4, does not fit a list of ten waits. It needs
+  another content, holding the list of Parallelism, and another name.
+- The two gate tests of R-015 on body checks are listed for P2 in `tests/requirements.toml`, though the work moved to P0
+  on 2026-12-25. The change that lands the checks on all threads moves them to P0 and R-015's part into the requirements
+  column of P0's row with them, since `cargo xtask trace` asks a P0 test of each requirement named there.
+- The machine code cache of P4 needs each function's hash in a build. Either the one lowering gives it, or
+  `function_code` is asked, which would lower twice; R-017 and R-381 are to say which.
+- Salsa's exit criterion first fuses `body_check` into `function_code` for `nya build`, but a build no longer asks
+  `function_code`. COMPILER_SPEC, Salsa, with a fence around it, needs another first step.
+- Modules between jobs and LLVM's arena: the arena is reset at the end of a module's part, while COMPILER_SPEC,
+  Backends, lets modules pass between jobs as LLVM IR in memory. For `debug` and `dev` that sentence is to go or to say
+  that one job makes and compiles a module, from the refactor on. How a unit of `release` reaches ThinLTO without IR
+  that outlives its part is open, P10.
+- The peak of IR memory in a build has no budget: all functions' IR lives at once, 131 MB of instructions at a million
+  lines, the other columns not measured. The measurement after wave 5 sets the row.
+- The 1 GB of memory for one evaluation stands only in COMPILER_SPEC's memory table, while R-080 states the step budget
+  alone. R-080 is to state both.
+
+Left for the rebase after `wip/resolver` and `wip/build-words` have landed:
+
+- Overload resolution, COMPILER_SPEC: the `Arc<[DeclarationId]>` of `overload_set` and the per-body `FxHashMap` over
+  argument keys contradict R-378. `wip/resolver` rewrites both sentences and keeps the map.
+- R-337: memory the machine refuses is exit 4, while exit 3, "when the environment fails", can be read to cover it. One
+  clause settles it.
+
+The ceilings of R-014 are judged for each program by wall time on the reference machine; instruction counts only help to
+find the cause.
+
 ### Open work
 
-- The first new work once the open branches are on `master`, before any feature, ordered by the designer on 2026-12-24:
-  no allocation per item, batches over flat arrays, and checking and lowering in parallel, R-378, R-015, PROJECT_SPEC,
-  Decisions. The design goes to the designer before the code. Its gate tests are not written yet: twice the input makes
-  the same number of allocator calls, an `allocations` budget for each stage, and the ceilings of R-014 against C and
-  `clang`. The speed before and after is measured on a quiet machine and reported, memory and parallel checks apart.
-  After it comes the trial of TPDE for `debug` on Linux, R-294.
+- The first new work once the open branches are on `master`, before any feature, is the refactor of R-378 above. After
+  it comes the trial of TPDE for `debug` on Linux, R-294.
 - Move the language's own part out of `lib/std` into `lib/language`, ordered by the designer on 2026-12-24, so that
   `lib/` holds `language`, `std`, `engine` and `bindings`. It takes what extends the language itself: the prelude and the
   core templates and shapes (`std/core`), and what else the compiler knows by name. Open: which files exactly,
@@ -1562,10 +1679,11 @@ Open, whether the file, `std` or the compiler is to change:
   language server lowers each edited body to hash its IR, the Live invariants' IR hashes, which the measured "an LSP
   open lowering every body, 35% more work" argues against. Recommended: (a), keeping both texts' intent. P2's gate
   counts `body_check` and `declaration_signature` meanwhile, and `function_code` only as 0 after an inserted line, true
-  under every option. Since 2026-12-23 `nya check` also reports from the lowered code, `N0026` and `not supported yet:
-  P<n>`, and R-081 wants the server's diagnostics equal: under (a) and (b) those errors show in `nya check` alone and
-  R-081 has to say so; under (c) the server shows them, at that cost. `nya lsp` lowers nothing until this is decided.
-  Until then it shows no error where only the lowering refuses, as at a body's `let x := 1e-9;`, which checks as `f64`.
+  under every option. Since 2026-12-25 the three texts read as (a), a build left out, since it asks no hash. Since
+  2026-12-23 `nya check` also reports from the lowered code, `N0026` and `not supported yet: P<n>`, and R-081 wants the
+  server's diagnostics equal: under (a) and (b) those errors show in `nya check` alone and R-081 has to say so; under
+  (c) the server shows them, at that cost. `nya lsp` lowers nothing until this is decided. Until then it shows no error
+  where only the lowering refuses, as at a body's `let x := 1e-9;`, which checks as `f64`.
 - The memory budget table's surface. R-003 reports the type pool's and every interned kind's count and bytes in the
   memory budget table, COMPILER_SPEC, Speed and memory budgets, but no spec names where that table is printed: a
   `-compiler_dump` stage, trace counters, or `cargo xtask bench`. Options: (a) trace counters `intern.<kind>.count` and

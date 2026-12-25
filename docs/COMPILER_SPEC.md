@@ -21,17 +21,20 @@ core, R-015. The goal is one million lines per second for a whole debug build, R
 
 This document describes the whole compiler, in the present tense, the parts not written yet among them. The table says
 which stand on 2026-12-24. A part that is not in it stands for the forms of the phases worked on so far, and a row
-leaves the table in the change that lands its part. PROJECT_SPEC, Phases, says what each phase closes, and a form of a
-later phase is a reported error, Failure modes.
+leaves the table in the change that lands its part. The refactor of R-378 was approved on 2026-12-25; `docs/TODO.md`
+holds its steps and which are done, and what the text below says of it is the design, never the state. PROJECT_SPEC,
+Phases, says what each phase closes, and a form of a later phase is a reported error, Failure modes.
 
 | part | stands today | what is missing, and its phase |
 | :--- | :----------- | :----------------------------- |
 | simulation driver | `cli::run` over the simulated platform, in the tests | the `nya-sim` binary and the `simulation` feature, P0, before its gate run; until then `cargo xtask ci full` skips that step, and a failure replays through `NYA_SEED` or `-compiler_seed` |
-| injected faults | slow, failing and short reads, missing files, failed output writes, and a panic at a named probe | each other row of the fault table, with its mechanism: a failed spawn P1a for the linker, P4 for the executor and P8 for a runner; a cancelled request P2; out of memory P3; an edit racing a build, the agent loss and the corrupt cache file P4; the git remote's and the macro host death P5 |
+| injected faults | slow, failing and short reads, missing files, failed output writes, and a panic at a named probe | each other row of the fault table, with its mechanism: a failed spawn P1a for the linker, P4 for the executor and P8 for a runner; a cancelled request P2; an evaluation past its memory P3; memory the machine refuses, with the refactor of R-378, P0; an edit racing a build, the agent loss and the corrupt cache file P4; the git remote's and the macro host death P5 |
 | schedule exploration | seeded schedules of the `SimulatedExecutor` | the `sync` facade and its runs under `shuttle`, P4 |
 | live invariants | the properties the seeded suites check | the `invariant!` macro, P2, and the reorder buffer's invariant, P5 |
-| parallel stages | parsing and code generation run in jobs | checking, hashing, lowering and constants, still on one thread, though R-015 asks for body checks in parallel from P2 |
-| memory | `mimalloc`, a vector for each list | the reserved block and the workers' arenas of R-378, with the `allocations` budgets, P2; until then a debug build of 84 100 lines makes about 4.6 million allocations |
+| parallel stages | parsing and code generation run in jobs, one job per file or module, each with a database clone of its own | work in ranges through `batch_run`, with the declarations, instances, constants, reports and the lowering on all threads, Checking on all threads: the refactor of R-378, P0, moved from P2 and P3 on 2026-12-25 |
+| memory | `mimalloc`; a vector for each list, answers as vectors behind an `Arc`, scratch as vectors kept per thread, `FxHashMap` and `BTreeMap`, a `Box<str>` per name; a debug build of 84 100 lines makes about 4.6 million allocator calls | the four holders of The memory system, the kept forms of What the queries keep, and LLVM's arena: the refactor of R-378, P0 |
+| one lowering in a build | a build lowers each function twice, once to hash it and once for its module | One lowering in a build: the refactor of R-378, P0 |
+| gates of memory and threads | none | every row of Gates of memory and threads, the counting allocator and `cargo xtask same`: the refactor of R-378, P0 |
 | TPDE | none, `debug` through LLVM `-O0` everywhere | `debug` on Linux through TPDE, R-294, after its trial, ahead of P4 |
 | `nya doc` | the command's row | `crates/documentation`, P2 |
 | caches on disk | none, objects written under `out/cache/` for the link alone | the machine code cache of R-017, mapped by `memmap2`, P4 |
@@ -62,7 +65,7 @@ later phase is a reported error, Failure modes.
 | every other `?T`        | an explicit tag unless `T` declares `@niche(value)`, R-330, then that value is `.none`; `.none` is never a zero bit pattern | decided |
 | language items          | `@lang(.name)` in `std`, one table, native mirrors held equal by a differential, R-401 | decided        |
 | tracing                 | the compiler's own per-thread ring of fixed events, not the `tracing` crate           | decided         |
-| threads                 | one `Executor` trait, a work-stealing pool and a seeded simulated one                 | decided         |
+| threads                 | one `Executor` trait, a work-stealing pool and a seeded simulated one; work in ranges of indexes, never a job per item, R-378 | decided |
 | crates                  | `harness`, `frontend`, `backend`, `lsp`, `documentation`, `cli`, `nya` (the binary alone), `fuzz`, and `nya_native` for `unsafe` | decided |
 | precedence              | a graph of named groups in `std/core`, chains parsed flat, a syntax-only fold, R-269  | decided         |
 | syntax extension        | templates copied per operand shape; macros native, a vendored package's interpreted unless granted; code keyed by the IR hash of all it reaches, expansions by that key and the input hash, R-345 | decided |
@@ -72,7 +75,8 @@ later phase is a reported error, Failure modes.
 | IR semantics            | one opcode table, an IR verifier in the compiler's debug and fuzz builds, R-347       | decided         |
 | interning               | our own sharded interners, lock-free reads for names and lock-free interning for the `TypeId` pool, salsa's for keys | decided |
 | on-disk cache           | raw arrays in `out/cache/`, mapped and cast in place, xxh3-checked; no serde          | decided         |
-| memory                  | one block of address space reserved at the start, arenas for each worker, no allocation per item, R-378; `mimalloc` in the `nya` binary for what is left, salsa's own among it, system malloc in tests | decided |
+| memory                  | one block of address space reserved at the start, scratch in scopes, answers in one immutable block each, no allocation per item, The memory system, R-378; an arena of its own for LLVM; `mimalloc` in the `nya` binary for what is left, salsa's own among it, system malloc in tests | decided |
+| lookups                 | an open-addressing table over scratch rows without an iterator; sorted rows wherever an order is visible; no `FxHashMap` and no `BTreeMap` | decided |
 | diagnostics rendering   | the compiler's own renderer over a per-file line index, R-140                         | decided         |
 
 ## The model
@@ -125,7 +129,7 @@ nya <command>
        fetch: each missing git import's commit through `GitRemote`, never in `nya lsp`  R-286 R-291
        checkout: write its tree under vendor/, no hooks, no escaping paths              R-292
   -> database (salsa), names resolved on demand in any order                             R-003 R-198
-       SourceFile, SourceDirectory, EmbeddedFile (inputs) -> file_parse -> SyntaxTree, chains flat, + diagnostics
+       SourceFile, SourceDirectory, EmbeddedFile (inputs) -> file_syntax: one parse, chains flat, + diagnostics
        file_precedence -> precedence_table -> expression_fold per declaration, syntax only  R-269 R-270
        file_summary -> declaration_syntax -> signature_syntax -> declaration_signature -> constant_value
        file_summary -> scope_declarations, names resolved per scope
@@ -145,11 +149,12 @@ so an inserted line leaves every result below it equal and salsa backdates it.
 | stage            | query                                | output data                                                  | parallel grain   |
 | :--------------- | :----------------------------------- | :----------------------------------------------------------- | :--------------- |
 | load             | inputs `SourceFile`, `SourceDirectory`, `EmbeddedFile` | bytes through `FileSystem`, git clones through `GitRemote`   | per file         |
-| lex and parse    | `file_parse(file)`                   | `SyntaxTree`: token and node arrays, `extra: Vec<u32>`       | per file         |
-| summary          | `file_summary(file)`                 | scope line, declaration names and kinds (type, function, constant, import), signature syntax hashes, tags | per file         |
+| lex and parse    | `file_syntax(file)`                  | one parse in scratch, and of it the summary, the diagnostics and a position-free copy of each declaration | per file |
+| whole tree       | `file_parse(file)`                   | `SyntaxTree`: token and node arrays and `extra`, for the formatter, the dumps and the language server alone | per file |
+| summary          | `file_summary(file)`                 | a part of `file_syntax`: scope line, declaration names and kinds (type, function, constant, import), signature syntax hashes, tags | per file         |
 | outline          | `file_outline(file)`, `is_outlined(file)` | of a file of `std/` the command does not name: each top level declaration's name, kind and bytes, without a token or a tree | per file |
 | outlined names   | `outline_keys(file)`, `outline_named(file, key)`, `outlined_attached(program, key)` | the keys of an outlined file's names, which answer for a name it lacks, the `DeclarationTable` of one name, and what the outlined files attach under one name | per file, and per name the program looks up |
-| declaration syntax | `declaration_syntax(declaration)`  | the declaration's tokens and nodes copied out, position-free, R-381, compared by value | per declaration |
+| declaration syntax | `declaration_syntax(declaration)`  | the declaration's tokens and nodes, its part of `file_syntax`, position-free, R-381, compared by value | per declaration |
 | signature syntax | `signature_syntax(declaration)`      | the copy with its body removed, the one input of `declaration_signature`, R-381 | per declaration |
 | scopes and names | `scope_declarations(file)`           | `DeclarationTable` sorted by name, overload sets as ranges   | per file         |
 | body constants   | `body_summary(declaration)`, `body_declarations(declaration)` | the constants a function's body declares and the tags the declaration holds, each a constant without a name, R-073, with their positions in its copy and the locals their types, signatures and values name, R-210, and their `DeclarationTable` with each one's block and locals, position-free | per declaration that holds one |
@@ -177,49 +182,76 @@ so an inserted line leaves every result below it equal and salsa backdates it.
 | expansion        | `expansion(declaration)`             | the uses of templates in it, what each matched, and their diagnostics | per declaration  |
 | template copies  | `template_copy(copy)`                | a template's tree for one operand shape, shared by its uses  | per template and shape |
 | macro code       | `macro_code(definition, target)`, P5 | a macro's native code under `out/cache/macros/`              | per definition   |
-| lowering         | `function_ir(instance)`, a plain function inside `function_code` | `IrFunction`, dropped after hashing and codegen, never memoized | per instance |
+| lowering         | `function_ir(instance)`, a plain function inside `function_code` | `IrFunction`, never memoized; in a build the driver lowers each instance once into `ProgramIr`, One lowering in a build | per instance |
 | whole program    | `call_graph`, `tagged(tag)`, checks, P5 | built from per-instance `callees` and per-file tag lists     | waits, R-015     |
 | build loop       | `build_loop(program)`, P5            | `BuildJournal`                                               | one thread       |
 | lowerable        | `declaration_lowers(declaration)`    | whether its file parsed and it duplicates none above it      | per declaration  |
-| machine code     | `function_code(instance)`            | `CodeHash` of the IR lowered inline, which mode and target join in the cache's key; objects into `out/cache/`, R-017 | per instance, objects per file |
+| machine code     | `function_code(instance)`            | `CodeHash` of the IR lowered inline and the function's frame size, which mode and target join in the cache's key; objects into `out/cache/`, R-017 | per instance, objects per file |
 | shader code      | `shader_code(entry)`, P10            | SPIR-V bytes, `gpu.spirv`'s value, R-090, R-093              | per entry        |
 | link or patch    | outside salsa                        | ELF, PE, wasm, or patches to the agent                       | serial           |
 
 The table holds the queries of the plan and those other text names; `crates/frontend/src/database.rs` lists every one. A
 phase beside a name says when a query not written yet lands.
 
-Sources are read with `read()` into the input's owned buffer, never mapped, since an editor truncating a mapped file
-mid-read raises `SIGBUS`; cold files are read from the executor's threads. An edit re-reads the paths the watcher or the
-editor reported, Packages and the loader, and a text equal to the held one changes nothing. The polling fallback of P4
-finds changed files by (mtime, size, inode). A scope's directory is listed through `FileSystem::read_dir`, never the
-`ignore` crate: the loader follows imports and the layout is fixed. Measured 2026-12-22: warm read and hash 3.8 GB/s per
-core; mmap 40% more CPU per 10 KB file; a cold 10k-file project 58 ms on 16 threads, 410 ms on one; xxh3 0.15 cycles per
-byte on 10 KB files, blake3 1.6 (design repo: `experiments/bench-io/REPORT.md` 3).
+Sources are read with `read()` into the worker's buffer and appended once to the kept rows, never mapped, since an
+editor truncating a mapped file mid-read raises `SIGBUS`; cold files are read from the executor's threads. An edit
+re-reads the paths the watcher or the editor reported, Packages and the loader, and a text equal to the held one changes
+nothing. The polling fallback of P4 finds changed files by (mtime, size, inode). A scope's directory is listed through
+`FileSystem::read_dir`, never the `ignore` crate: the loader follows imports and the layout is fixed. Measured
+2026-12-22: warm read and hash 3.8 GB/s per core; mmap 40% more CPU per 10 KB file; a cold 10k-file project 58 ms on 16
+threads, 410 ms on one; xxh3 0.15 cycles per byte on 10 KB files, blake3 1.6 (design repo:
+`experiments/bench-io/REPORT.md` 3).
 
 Each instance has two back-end queries, `body_check` and `function_code`. `function_code` lowers to nya IR and hashes it
-inline, and the per-file module job lowers its functions again for LLVM, so no IR is memoized and no back-end query
-reads an LRU-bounded result. The check-only path that `nya lsp`, `meta.body` and the call graph read lowers nothing.
-Measured 2026-12-22 at 100k declarations (design repo: `experiments/bench-pipeline/REPORT.md` 3): against a memoized
-`function_ir` with an LRU, one execution fewer per declaration, half the heap, and no LRU trap, where an evicted IR memo
-is rebuilt to verify an unchanged `function_code`; one fused query saves 1.1 µs more per declaration but makes an LSP
-open lower every body, 35% more work. Lowering is 1.2% of debug build CPU, so lowering twice costs little.
+inline, so no IR is memoized and no back-end query reads an LRU-bounded result. `nya check` asks it for the frame size,
+whose limit is an error, R-330, and for a form of a later phase the lowering meets. The hash is computed for the tests,
+`nya watch` and the machine code cache of P4 alone, R-017. The check-only path that `nya lsp`, `meta.body` and the call
+graph read lowers nothing. A build does not ask it: the driver lowers each instance once, below. Measured 2026-12-22 at
+100k declarations (design repo: `experiments/bench-pipeline/REPORT.md` 3): against a memoized `function_ir` with an LRU,
+one execution fewer per declaration, half the heap, and no LRU trap, where an evicted IR memo is rebuilt to verify an
+unchanged `function_code`; one fused query saves 1.1 µs more per declaration but makes an LSP open lower every body, 35%
+more work.
 
-`SyntaxTree` follows Zig's AST. Tokens are `kinds: Vec<TokenKind>`, one byte each, and `starts: Vec<u32>`. Trivia tokens
-stay in the arrays, so the tree is lossless and `nya format` never refuses a file for a comment it cannot place.
-A number literal is one token of R-262's wide shape, one byte-class test per byte as an identifier, and its exact value
-is parsed once per distinct spelling, when the checker first needs it, and interned with the spelling.
-Nodes are `kinds: Vec<NodeKind>`, `main_token: Vec<u32>` and `last_token: Vec<u32>`, a node's first and last
-significant token, and `data: Vec<[u32; 2]>`, with variable-length children in `extra`, a list being a `[start, end]`
-pair there: 17 bytes per node, the 13 measured below and 4 for `last_token`, since an error node and a node's own
-closing tokens, `)`, `}` and `;`, lie past its last child, so its end cannot be derived from its children. `named_items`
-holds the `field = name` items of patterns and literals, 8 bytes each, which the check of pattern names reads. A node is
-a `NodeIndex(u32)`. Node 0 is the root and never a child, so 0 in a child slot means absent, and the one item walker
-never visits it. Nesting deeper than 256 is an error node, so the parser and every recursive walk of the tree are
-bounded; an error node never covers `Eof`. Parsing a file allocates nine vectors, the two token arrays sized from the
-byte count, about one token per 2.5 bytes, the four node arrays and `extra` from the lexed token count, the diagnostics
-and the named items, the last two only where there are any, and nothing per node. The parser's scratch is reused per
-thread, not a bump arena, which measured no faster: two vectors, the indices of the significant tokens and the one stack
-lists build on. Doc comments attach to the declaration that follows them through the token stream.
+### One lowering in a build
+
+A build lowers each function once, in the driver, in this order, and reports what two lowerings reported:
+
+1. Walk from the program's roots, R-197, on one thread, over the callees the checks found: it marks what is reached and
+   places each generic instance with the function that reaches it first.
+2. Lower every instance the program read, not only those the program reaches, R-197, in ranges on all threads, each into
+   its worker's segment of `ProgramIr`.
+3. Write the function's frame size and the phase that refused it, if one did, to the instance's row.
+4. Cut the segment back to its mark if nothing reaches the instance.
+5. Report from the rows: first the refused phase of the lowest index, which ends the run; then the errors of R-330's
+   frame limit in file order, the missing `main`, the dumps, and the phase a checked value waits for.
+6. Give the symbols their program-wide numbers in one serial pass over the sorted names, and join the segments by index.
+
+So an unreached function's frame and refused phase are errors as before. The verifier of R-347 runs on each function
+before step 4. A second lowering costs about 5,500 instructions a line, 6% of a build, an estimate. If the measurement
+after the refactor's fifth wave shows a higher peak than the 1.18 GB of 2026-12-24 at 843k lines, a bounded number of
+files stands between the lowering and code generation. What the modules of a build share must be known before the first
+one is written, so a first lowering then keeps only the rows of that pass, the frame sizes and the phases, and each file
+is lowered again at its turn.
+
+### Trees and bodies
+
+`SyntaxTree` follows Zig's AST. Tokens are two columns, `kinds`, a `TokenKind` of one byte each, and `starts`, `u32`.
+Trivia tokens stay in the arrays, so the tree is lossless and `nya format` never refuses a file for a comment it cannot
+place. A number literal is one token of R-262's wide shape, one byte-class test per byte as an identifier, and its exact
+value is parsed once per distinct spelling, when the checker first needs it, and interned with the spelling. Nodes are
+four columns, `kinds`, one byte, `main_token` and `last_token`, `u32`, a node's first and last significant token, and
+`data`, two `u32`, with variable-length children in `extra`, a list being a `[start, end]` pair there: 17 bytes per
+node, the 13 measured below and 4 for `last_token`, since an error node and a node's own closing tokens, `)`, `}` and
+`;`, lie past its last child, so its end cannot be derived from its children. `named_items` holds the `field = name`
+items of patterns and literals, 8 bytes each, which the check of pattern names reads. A node is a `NodeIndex(u32)`. Node
+0 is the root and never a child, so 0 in a child slot means absent, and the one item walker never visits it. Nesting
+deeper than 256 is an error node, so the parser and every recursive walk of the tree are bounded; an error node never
+covers `Eof`. Parsing a file allocates nothing: the columns of the tree and the parser's own lists, the indices of the
+significant tokens and the one stack lists build on, lie in the job's scope, The memory system, which measured no faster
+than vectors kept per thread and is taken for R-378, the two token columns sized from the byte count, about one token
+per 2.5 bytes, the node columns and `extra` from the lexed token count. The compiler reads a tree, a file's or a
+declaration's copy, through one borrowed view, `TreeView`. Doc comments attach to the declaration that follows them
+through the token stream.
 
 The tree is flat, with no pointer tree beside it, and `CheckedBody` below holds parallel arrays; rowan's green trees are
 not used. The parser, the formatter, the documentation writer and the language server read one structure. A pass that
@@ -302,10 +334,12 @@ the hygiene fuzz target compares the resolver with a reference scope-set resolve
 
 | id              | width | interned by                         | stable key used for any ordering |
 | :-------------- | :---- | :---------------------------------- | :------------------------------- |
-| `NameId`        | u32   | sharded interner in `crates/harness/src/intern.rs`, each shard keeping every name's hash beside it, behind a per-thread cache kept across files; names in append-only chunks of doubling size that never move, a read two acquire loads and no lock | the string |
+| `NameId`        | u32   | sharded interner in `crates/harness/src/intern.rs`, each shard keeping every name's hash beside it, behind a per-thread cache kept across files; names in append-only chunks of doubling size that never move, their bytes in append-only text, a read two acquire loads and no lock | the string |
+| `PathId`        | u32   | the interner of `NameId`, with ids of its own | the path, compared by components |
 | `FileId`        | u32   | salsa input                         | the path                         |
 | `DeclarationId` | u32   | salsa, the immortal adapter below   | its file, the function whose body declares it, its name, for a function its signature syntax hash, for a declaration of `std/` its name's hash, and its ordinal among equals; ordered by path, name, signature and ordinal |
 | `TypeId`        | u32   | hash-consed pool in `crates/harness/src/intern.rs`, the interner of `NameId`, interned lock-free, never behind a mutex | canonical type key |
+| `TypeList`, `OffsetsId` | u32 | `ListPool` in `crates/harness/src/intern.rs`, one append-only pool of lists of types, integers and arguments; equal lists have one id | the keys of its items |
 | `InstanceId`    | u32   | salsa, the immortal adapter below   | symbol plus canonical arguments  |
 | `AllocationId`  | u32   | per evaluation                      | creation step in that evaluation |
 | `TemplateCopyIndex` | u32 | salsa, the immortal adapter below   | template plus operand shape      |
@@ -321,24 +355,24 @@ times fewer than salsa interning or a per-file map, and a deterministic merge in
 core and is not used; salsa's interned storage costs 37% more instructions than our pool in the type relation, an
 ingredient lookup per `data(id)`, and a structural type 25 times the memory and 80 times the cycles per compare.
 
-A reader never locks: a `Vec` that grows moves, so names live in chunks of doubling size, each an
-`OnceLock<Box<[OnceLock<Box<str>>]>>` allocated once and never moved, in safe code. The `&str` a read returns borrows
-the interner: a slot is a `OnceLock<Box<str>>` owning its name's bytes, copied once on the shard miss inserting the
-name, so a name lives as long as its interner, immortal for the session as every interned kind is, and is freed with it,
-however many sessions a process runs. The interner's memory in the budget table of R-003 counts its shards' tables, its
-chunks, the names' bytes and the thread caches serving it. `cargo xtask ci full` gates the parallel parse speedup at 8
-threads as `speedup_8` in `benches/budgets.toml`, written by its first run on the reference machine less 10% and
-ratcheted as instruction budgets are. Measured 2026-12-22 on 110k lines (design repo: `experiments/mini-a/`): `RwLock`
-reads made parsing 132 ms on 8 threads against 148 ms on one; never-moving chunks took 29 ms, 4.5 times faster, 3.6
-times the one-thread speed; another frontend with an `RwLock` beside its shards scaled 1.9 times on 8 cores.
+A reader never locks: a `Vec` that grows moves, so names live in chunks of doubling size, each taken once and never
+moved, and their bytes in append-only text, a `Span` of The memory system that is not moved either. The `&str` a read
+returns borrows the interner: a slot holds where its name's bytes lie, copied once on the shard miss inserting the name,
+with no allocation per name, so a name lives as long as its interner, immortal for the session as every interned kind
+is, and is freed with it, however many sessions a process runs. The interner's memory in the budget table of R-003
+counts its shards' tables, its chunks, the names' bytes and the thread caches serving it. `cargo xtask ci full` gates
+the parallel parse speedup at 8 threads as `speedup_8` in `benches/budgets.toml`, written by its first run on the
+reference machine less 10% and ratcheted as instruction budgets are. Measured 2026-12-22 on 110k lines (design repo:
+`experiments/mini-a/`): `RwLock` reads made parsing 132 ms on 8 threads against 148 ms on one; never-moving chunks took
+29 ms, 4.5 times faster, 3.6 times the one-thread speed; another frontend with an `RwLock` beside its shards scaled 1.9
+times on 8 cores.
 
 The `TypeId` pool interns lock-free as well, since the checker interns from every thread: a type's key is hashed once,
 its slot in a hash trie claimed by compare-and-swap, its node in the same never-moving chunks, and a thread losing the
 race takes the winner's id. A key is its node's bytes and owns no other memory, so the pool's nodes are all it holds,
-R-003: a function type names its parameters as a list, a key of its first type and the list after it, so finding a type
-that is there allocates nothing. Measured 2026-12-22 (design repo: `experiments/types-impl/REPORT.md`): one mutex on
-insert cost 7% more instructions per function at 8 threads, but 30 ms of CPU summed against 7.2 ms on one thread, 4
-times, all contention.
+R-003: a function type names its parameters as a `TypeList`, so finding a type that is there allocates nothing. Measured
+2026-12-22 (design repo: `experiments/types-impl/REPORT.md`): one mutex on insert cost 7% more instructions per function
+at 8 threads, but 30 ms of CPU summed against 7.2 ms on one thread, 4 times, all contention.
 
 A `const`-bound struct's canonical type key is its declaration's stable symbol and its arguments' canonical encoding,
 R-311; an anonymous struct's is its fields in order, each its name, its type's key and whatever else it carries,
@@ -360,13 +394,118 @@ and raw `InstanceId`s in every position across thread counts, while every output
 Instance keys are canonicalized before interning: phantom parameters erased, R-048, and types replaced by their layout
 class, so R-085's sharing happens at the key, where rustc's abandoned polymorphization showed it must.
 
-Query results are owned values, as salsa requires: a few large `Vec`s inside an `Arc`, never a graph of boxes. Scratch
-memory inside a query is the stage's own vectors, kept per thread and reused, never borrowed across a nested query, so a
-nested query never touches its caller's scratch. Maps use `rustc_hash::FxHashMap`, which has no random seed; clippy
-forbids the randomly seeded `HashMap` and `HashSet`, Deterministic simulation with seeds and faults. A key packing two
-ids puts the varying one in the low bits, since Fx clusters keys differing only in their high 32 bits. Measured
-2026-12-22 against foldhash, ahash, wyhash, gxhash and SipHash: Fx and foldhash-fast within 9% of each other and
-fastest, Fx a bijection on dense u32 ids (design repo: `experiments/bench-data/REPORT.md` 2).
+An interned key holds ids alone, never a list or a text of its own: an instance's key is 8 bytes, its declaration and
+its `TypeList`.
+
+### The memory system
+
+No stage allocates per item, R-378. Four types hold many items, and nothing else in the compiler does:
+
+| holder | it lives | it is for |
+| :----- | :------- | :-------- |
+| `Column<'scratch, T>` | until its scope ends | all work inside a query or a job |
+| `Rows<(A, B, ..)>` | until its last handle is dropped | what a query returns or a table keeps |
+| `OwnedColumn<T>` | as long as its owner, a worker or a build | the output of a build, never one per file or function |
+| `Span` | as long as its owner | raw units: the text of names, the trace rings, a large evaluation |
+
+All of their `unsafe` stands in `crates/nya_native/src/memory.rs`, and LLVM's arena in `memory.cpp` beside it. Miri runs
+over the tests of `memory.rs`, a model test compares it with `Vec`, and tests fill a freed unit with a pattern.
+
+**The block.** 1 GB of address space, reserved with `mmap` and `MAP_NORESERVE` at the start and backed by the system on
+first use, so a small program, a test run of many compilers and the language server hold only what they touch. It is
+handed out in units of 64 KiB, the lowest free one first, and taking or returning a unit calls no allocator. It is no
+limit: another block follows when it is full, and a reservation the machine refuses is halved down to 64 MiB before it
+counts as refused. A take above 256 MiB, each trace ring, 33 MiB a thread, and a constant evaluation above 64 MiB have a
+mapping of their own. A `Platform` owns one `Memory`, so a process has one block however many databases it opens, as the
+language server and `nya fix` do. A simulated platform makes its own, with its own `Budget`, or tests running side by
+side would move the take at which a seed refuses. A `Memory` of the process serves only a thread without a platform, a
+unit test that calls `Database::new`.
+
+**Scratch.** `scratch_with(|scratch| ..)` opens a scope of the thread's arena and resets it to its mark at the end. It
+takes a closure, so nothing of the scope leaves it, and a query asked inside a query opens a scope above its caller's. A
+thread's first span is 1 MiB. Rows in scratch may borrow the database. State kept over many items is an outer scope,
+with an inner one for each item. Rejected: slots of vectors kept per thread, which would allocate for each depth of a
+query chain, 10 000 deep at the worst.
+
+**Kept answers.** `Rows` is a handle of 8 bytes to one immutable block, which holds its count and typed columns, so
+nothing is decoded. One `append` writes it when a query ends, under the lock of the worker's own lane and never across a
+query. Two are equal by content, so salsa backdates an unchanged answer. Units lie apart by how long their content
+lives, a file, a declaration or the session. The last handle gives the bytes back, and there is no collection pass.
+
+**LLVM.** LLVM is not patched and still calls `malloc`. The C `malloc` family is defined in `memory.cpp` and answers
+from an arena between the start and the end of a module's part, which is reset when the part ends. Its slices of 256 MiB
+lie in one range apart from the block, so `free` knows its memory by one comparison. There are as many as the executor
+has threads, and one for the calling thread: 8 GiB of address space at 32 threads and 64 GiB at the 255 that
+`-compiler_threads` allows, reserved and not used. A thread that finds no slice is counted, and the gate wants 0. A full
+slice spills to the system's allocator. The target machine is made once inside a slice, and its image is copied back
+after each reset. What LLVM makes once and keeps, statics, `pthread_once` and thread-local destructors, goes to the
+normal allocator. ORC gets finished objects, never a module of IR, which its compile layer would compile outside a part.
+The arena is off under AddressSanitizer, so the fuzz builds still see each free. Tests make a used slice unreadable, so
+that a pointer that survives a reset faults at once. A spike comes first; if it fails, LLVM keeps `mimalloc`, through
+the crate's `override` feature, and joins the exemptions below by name.
+
+**What stays with the allocator**, exempt from R-378 by name, each with a counted row of its own that only falls:
+
+- salsa, which stays unpatched, its keys, memos and dependency edges;
+- the entries of a directory listing and the arguments of a child process, which the standard library allocates;
+- the messages a client sends the language server, read by its protocol crate;
+- clang, once in process for a build with C imports and once for each header under `nya bind`, and from P8 lld, a
+  process of its own until then. Our own calls around clang are not exempt.
+
+The reserved hash tables of the session's interners stay with it too, and are counted. The rows of real errors are not
+exempt; they are the last thing the refactor changes. After LLVM's arena has run for a while it is tried around the one
+call of `nya_c_abi_classify`, and if that holds, clang's exemption shrinks to `nya bind`.
+
+**A large evaluation.** A constant evaluation that passes 64 MiB moves to a mapping of its own, up to its budget of 1
+GB, Speed and memory budgets. While all threads evaluate ahead, Checking on all threads, only one may be that large: a
+second is given up and evaluated again by the serial walk. No evaluation ever waits for another's memory, since the
+thread that holds it could wait in salsa for the one that wants it, and nothing would break the circle. On one thread
+and in the language server each takes its mapping without a permit.
+
+**When the machine refuses memory** the check or build ends in an internal error that names the bytes asked for and
+those held, exit 4, Failure modes 9. The refusal unwinds as a crash does and is never kept as a constant's value. The
+language server ends that check alone and answers the next request. LLVM's arena never unwinds through C++: it falls
+back to the system's allocator. An evaluation over its own budget is the program's error, Failure modes 5.
+
+**The language server** gives the pages of free units back to the system when idle. It renews its database only if the
+seeded long session shows it holding more than twice what is alive plus 64 MiB.
+
+### What the queries keep
+
+The grain is one answer for each declaration and each instance. The work comes in batches, Parallelism, and the memory
+is shared, but never the answer. One answer for a file's bodies would report cycles the program does not have, R-198,
+since two functions that never call each other would share a query, and an edit would check the whole file, estimated at
+9.5 ms against 0.16 ms for the one body.
+
+| answer | form |
+| :----- | :--- |
+| source text | `Rows<(u8,)>` |
+| `file_syntax` | the summary, the diagnostics and the copies of the declarations, from one parse in scratch; `file_summary`, `scope_declarations`, `declaration_syntax` and `file_diagnostics` are thin queries that each pass one part on, so an edit stops where its part is equal |
+| whole tree | from a pool, for the formatter, the dumps and the language server alone |
+| signature | rows with ranges into them, its tree copied without the body |
+| `CheckedBody` | 24 bytes: one block of 19 typed columns, the diagnostics, nothing for a clean body, and flags; a row is 12 to 20 bytes, and types, conversions and sites are columns of their own |
+| `LiveBody` | the decided switches and the callees left, laid over the body; not asked for a body without a `switch`, and its callees read through `live_callees(instance)` alone, which gives the body's own where there is no overlay |
+| layout | 16 bytes by value, its offsets an `OffsetsId` |
+| constant | up to 16 bytes in the value itself, else `Rows`; a function's bytecode is one block |
+| diagnostics | rows of 28 bytes with ranges of labels, notes and edits |
+
+Answers are borrowed, `returns(ref)`. A `Rows` is cloned only to be stored in another answer or to outlive a change of
+the database, since a count that every thread raises is the first thing that stops them from scaling. A query that would
+say nothing is not asked: no fold without a chain, no `LiveBody` without a `switch`.
+
+What one stage hands the next inside a build is borrowed too. `FunctionInput` borrows the checked bodies and the
+constant data and has its own columns in the item's scope. An `InstanceRow` holds an instance's symbol, result and
+flags, made once per build. `ProgramIr` holds the functions, nya IR. The writers of LLVM IR, SPIR-V and the bindings
+read views alone, `ModuleRef`, `FunctionRef`, `BodyView` and `TreeView`.
+
+A lookup by equality is a `RowTable`, open addressing over rows in scratch. It has no iterator, so its order reaches no
+output. Where an order is visible, the rows are sorted. A set of dense ids is an array of bits. `hashbrown` stands only
+inside the session's interners. The maps the refactor has not replaced yet are `rustc_hash::FxHashMap`, which has no
+random seed; clippy forbids the randomly seeded `HashMap` and `HashSet`, Deterministic simulation with seeds and faults.
+A key packing two ids puts the varying one in the low bits, since Fx clusters keys differing only in their high 32 bits.
+Measured 2026-12-22 against foldhash, ahash, wyhash, gxhash and SipHash: Fx and foldhash-fast within 9% of each other
+and fastest, Fx a bijection on dense u32 ids (design repo: `experiments/bench-data/REPORT.md` 2). A table that outlives
+its query would hide a read from salsa, so a table is cleared with its scope.
 
 ### Packages and the loader
 
@@ -377,24 +516,24 @@ is no registry, no lock file beside git and no version solver: the root's import
 the whole program. The path in `scope "..."` is a string literal, so the import graph comes from syntax alone, R-024,
 before any checking. The loader is a fixpoint over the database: it sets the root as an input, reads `file_summary` for
 its imports, or `file_outline` of a file of `std/`, adds each new file as an input and repeats until no import is new,
-so each file parses once, in `file_parse`, and the loader parses nothing itself. An edit re-reads only the paths the watcher reported and runs the
-fixpoint again only when a summary's imports or a directory's listing changed: `Loaded::refresh` lists the directories
-anew, reads what the database does not hold and drops what no import leads to any more, and each import's path is a
-query of its own, so what names neither the directory nor the file executes nothing. Measured 2026-12-22 (design repo:
-`experiments/mini-a/`, `experiments/mini-b/`): a loader parsing on its own took 100 of 250 ms wall at 109k lines and
-read at 110 MB/s, and re-reading every file cost 13 to 15 ms per save at 55k lines against 0.5 ms for the notified
-paths. Every command that loads the graph but the language server fetches what is missing before checking starts:
-`crates/frontend/src/loader.rs` walks the imports, keys each repository by its lowercased host and the path the remote
-reports, and for each one missing under `vendor/` fetches the one commit through `gix` over `rustls`, shallow, behind
-the `GitRemote` trait of `crates/harness`, so the simulated build serves a seeded remote and a compile still replays
-from its seed. An `@` that disagrees with the submodule's recorded commit fails the load; only `nya update` moves it.
-`gix` only fetches: `crates/frontend/src/checkout.rs` writes the working tree from the tree object, refusing what R-292
-refuses before anything reaches disk, which `gix`'s own checkout would not, and writes `.gitmodules` and the gitlink
-itself, about 1k lines under scopes, modules and packages, since `gix` has no submodule editing. The fetch names `HEAD`,
-a full ref or a full commit id, all `gix`'s `with_revision` accepts; the user's credential helpers are read by copying
-only `credential.*` from the user's git config into an isolated open, so no other git config applies. The language
-server reads what is there and reports a missing repository, R-081. A failed fetch leaves no partial clone and is a
-diagnostic at the import, Failure modes.
+so each file parses once, in `file_syntax`, and the loader parses nothing itself. An edit re-reads only the paths the
+watcher reported and runs the fixpoint again only when a summary's imports or a directory's listing changed:
+`Loaded::refresh` lists the directories anew, reads what the database does not hold and drops what no import leads to
+any more, and each import's path is a query of its own, so what names neither the directory nor the file executes
+nothing. Measured 2026-12-22 (design repo: `experiments/mini-a/`, `experiments/mini-b/`): a loader parsing on its own
+took 100 of 250 ms wall at 109k lines and read at 110 MB/s, and re-reading every file cost 13 to 15 ms per save at 55k
+lines against 0.5 ms for the notified paths. Every command that loads the graph but the language server fetches what is
+missing before checking starts: `crates/frontend/src/loader.rs` walks the imports, keys each repository by its
+lowercased host and the path the remote reports, and for each one missing under `vendor/` fetches the one commit through
+`gix` over `rustls`, shallow, behind the `GitRemote` trait of `crates/harness`, so the simulated build serves a seeded
+remote and a compile still replays from its seed. An `@` that disagrees with the submodule's recorded commit fails the
+load; only `nya update` moves it. `gix` only fetches: `crates/frontend/src/checkout.rs` writes the working tree from the
+tree object, refusing what R-292 refuses before anything reaches disk, which `gix`'s own checkout would not, and writes
+`.gitmodules` and the gitlink itself, about 1k lines under scopes, modules and packages, since `gix` has no submodule
+editing. The fetch names `HEAD`, a full ref or a full commit id, all `gix`'s `with_revision` accepts; the user's
+credential helpers are read by copying only `credential.*` from the user's git config into an isolated open, so no other
+git config applies. The language server reads what is there and reports a missing repository, R-081. A failed fetch
+leaves no partial clone and is a diagnostic at the import, Failure modes.
 
 ### Source layout
 
@@ -405,33 +544,34 @@ interpreter), `crates/backend` (nya IR, lowering to LLVM and SPIR-V, linking, ho
 mutator, reducer and every fuzz target's body in `targets.rs`), each tool depending only on what it reads.
 `crates/nya_native` beside them is the only crate where `unsafe_code` is allowed: the safe LLVM facade over `inkwell`,
 `llvm_sys::orc2` and the C++ shims for ORC's out-of-process executor control and `lldMain`, clang for C sources, the
-signal handler, and, behind its `tree_sitter` feature, the loader of the tree-sitter grammar's C parser, R-007; its LLVM
-parts stand behind a feature of their own, so a build that needs only the loader links no LLVM; every other crate is
-`unsafe_code = "forbid"`, and `crates/backend` reaches LLVM only through that facade. No other crate names an LLVM type,
-`inkwell` and `llvm_sys` included, which a CI check over `crates/` holds from P1a, so the facade is the whole diff of an
-LLVM upgrade. ORC's executor side, which maps memory, applies relocations and runs wrapper calls inside the program, is
-`std/hot`, written in nya and speaking ORC's simple remote executor protocol, so a program links no LLVM, R-011; its
-safe points, slot swap and token check are nya from P4, and until P10 its memory mapping and relocation are LLVM's
-`OrcTargetProcess`, Hot reload (compiler side). Each crate holds one file per stage, listed under The toolchain
-repository, in File system structure. The simulation driver is the `nya-sim` binary of `crates/cli`, behind the
-`simulation` feature. `crates/cli` is a library, `src/lib.rs`, with `cli::run(arguments, &Platform) -> u8` over the
-traits of `sim.rs`, which `crates/nya/src/main.rs`, as `process_run`, and `bin/nya-sim.rs` call; `crates/nya` is that
-binary and the build script recording R-010's metadata, a package nothing depends on, so a commit links it alone again;
-tests drive the compiler through `cli::run` in process, real or simulated. A test that needs the process itself, an exit
-code from a panic or a built executable run, spawns `target/<profile>/nya` through `Processes`, which `cargo xtask ci
-fast` builds first with `cargo build --package nya --bin nya` and `cargo xtask ci full` with `--release`, and finds it
-through `NYA_BIN`; such a test's target is of the full tier, PROJECT_SPEC, Development. `Platform`, in
-`crates/harness/src/sim.rs`, is a `Clone` struct of one `Arc<dyn Trait + Send + Sync>` per trait of Deterministic
-simulation's table but the executor, `files`, `clock`, `budget`, `git`, `processes`, `environment`, `sockets`, `agent`,
-`console` and `entropy`, each field joining with its trait and its first user, and the seed; a job and the database each
-hold a clone. The simulated implementations, which run on the `SimulatedExecutor`'s one thread, keep their state behind
-a `Mutex` for the bound. The executor is no field: `cli::run` builds it after parsing its flags, a `SimulatedExecutor`
-seeded by `-compiler_seed` when that flag is given, else by the platform's seed when the platform is simulated, else a
-`ThreadExecutor` of `-compiler_threads` workers, the `Environment`'s thread count by default. `Platform::real()` builds
-the real implementations, and `Platform::simulated(seed, faults)` the seeded ones, both returning an owned platform.
-`main.rs` calls `cli::process_run` on `Platform::real()`, which reads its arguments through `Environment`, and `nya-sim`
-and the tests pass `cli::run` the simulated one; the editor and debugger connections are opened by their commands, never
-held in it. A test that spawns `nya` with `NYA_BIN` unset fails naming the variable.
+signal handler, the four holders and LLVM's arena of The memory system, and, behind its `tree_sitter` feature, the
+loader of the tree-sitter grammar's C parser, R-007; its LLVM parts stand behind a feature of their own, so a build that
+needs only the loader links no LLVM; every other crate is `unsafe_code = "forbid"`, and `crates/backend` reaches LLVM
+only through that facade. No other crate names an LLVM type, `inkwell` and `llvm_sys` included, which a CI check over
+`crates/` holds from P1a, so the facade is the whole diff of an LLVM upgrade. ORC's executor side, which maps memory,
+applies relocations and runs wrapper calls inside the program, is `std/hot`, written in nya and speaking ORC's simple
+remote executor protocol, so a program links no LLVM, R-011; its safe points, slot swap and token check are nya from P4,
+and until P10 its memory mapping and relocation are LLVM's `OrcTargetProcess`, Hot reload (compiler side). Each crate
+holds one file per stage, listed under The toolchain repository, in File system structure. The simulation driver is the
+`nya-sim` binary of `crates/cli`, behind the `simulation` feature. `crates/cli` is a library, `src/lib.rs`, with
+`cli::run(arguments, &Platform) -> u8` over the traits of `sim.rs`, which `crates/nya/src/main.rs`, as `process_run`,
+and `bin/nya-sim.rs` call; `crates/nya` is that binary and the build script recording R-010's metadata, a package
+nothing depends on, so a commit links it alone again; tests drive the compiler through `cli::run` in process, real or
+simulated. A test that needs the process itself, an exit code from a panic or a built executable run, spawns
+`target/<profile>/nya` through `Processes`, which `cargo xtask ci fast` builds first with `cargo build --package nya
+--bin nya` and `cargo xtask ci full` with `--release`, and finds it through `NYA_BIN`; such a test's target is of the
+full tier, PROJECT_SPEC, Development. `Platform`, in `crates/harness/src/sim.rs`, is a `Clone` struct of one `Arc<dyn
+Trait + Send + Sync>` per trait of Deterministic simulation's table but the executor, `files`, `clock`, `budget`, `git`,
+`processes`, `environment`, `sockets`, `agent`, `console` and `entropy`, each field joining with its trait and its first
+user, the seed, and the `Memory` of The memory system; a job and the database each hold a clone. The simulated
+implementations, which run on the `SimulatedExecutor`'s one thread, keep their state behind a `Mutex` for the bound. The
+executor is no field: `cli::run` builds it after parsing its flags, a `SimulatedExecutor` seeded by `-compiler_seed`
+when that flag is given, else by the platform's seed when the platform is simulated, else a `ThreadExecutor` of
+`-compiler_threads` workers, the `Environment`'s thread count by default. `Platform::real()` builds the real
+implementations, and `Platform::simulated(seed, faults)` the seeded ones, both returning an owned platform. `main.rs`
+calls `cli::process_run` on `Platform::real()`, which reads its arguments through `Environment`, and `nya-sim` and the
+tests pass `cli::run` the simulated one; the editor and debugger connections are opened by their commands, never held in
+it. A test that spawns `nya` with `NYA_BIN` unset fails naming the variable.
 
 The compiler's own builds have two profiles in `Cargo.toml`. Development, `dev`, is built for compile time and link
 speed: `incremental`, `codegen-units = 256`, `split-debuginfo = "unpacked"`, `debug = "line-tables-only"` for workspace
@@ -468,17 +608,18 @@ Imports may cycle, R-024: names resolve on demand, so two files that call each o
 type or expansion that needs itself is a cycle, R-198.
 
 Function bodies have no dependants, Zig's property, but for an index operator of `std` and what it calls there, whose
-bodies stand in their callers' code, `index_input`. A body edit changes `file_parse`; `file_summary` and every
+bodies stand in their callers' code, `index_input`. A body edit runs `file_syntax`; `file_summary` and every
 `declaration_syntax` of the file re-execute, and all but one compare equal and are backdated. Only that function's
 `body_check` and `function_code` re-execute, the path R-016 budgets. No query below `declaration_syntax` reads
-`file_parse`, the firewall that keeps the edit local.
+`file_syntax`, the firewall that keeps the edit local.
 
-A declaration is held once. `file_parse` is read only by `file_summary` and `declaration_syntax` and kept under an LRU
-of one file per thread; a checked body keeps only the nodes its expansions added, over the declaration copy, never a
-second copy. Measured 2026-12-22 at 1M generated lines (design repo: `experiments/mini-d/`): a frontend holding each
-declaration three times, in the file tree at 188 bytes per line, its position-free copy at 300 and its expansion inside
-the checked body at 431, spent 920 of its 1 303 accounted bytes per line on them, 70%; one copy saves about 500 bytes
-per line, a 2.2 GB peak to about 1.7 GB.
+A declaration is held once. `file_syntax` parses in scratch and keeps the copies, no tree of the file; `file_parse`, the
+whole tree, is asked by the formatter, the dumps and the language server alone and kept under an LRU of one file per
+thread; a checked body keeps only the nodes its expansions added, over the declaration copy, never a second copy.
+Measured 2026-12-22 at 1M generated lines (design repo: `experiments/mini-d/`): a frontend holding each declaration
+three times, in the file tree at 188 bytes per line, its position-free copy at 300 and its expansion inside the checked
+body at 431, spent 920 of its 1 303 accounted bytes per line on them, 70%; one copy saves about 500 bytes per line, a
+2.2 GB peak to about 1.7 GB.
 
 - [ ] **R-381** The firewall holds only because every query keyed below the file returns position-free values: token and
       node indices, spans and diagnostic locations relative to the declaration's first token, scope problems by name,
@@ -486,16 +627,16 @@ per line, a 2.2 GB peak to about 1.7 GB.
       `declaration_syntax` holds the copy and `signature_syntax` the copy with its body removed;
       `declaration_signature` reads only `signature_syntax`, which a body edit leaves equal, so salsa backdates it.
       The query-counter live invariant of the simulated session suite, Live invariants, is its test: a body edit
-      executes `body_check` once and, in a session that lowers, `nya watch` or a build, `function_code` once, in `nya
-      lsp` never, and both once more for each function whose body holds the edited one, whose text it is part of or, for
-      an index operator of `std` and what it calls there, whose code it is part of, and `declaration_signature` never,
-      and an inserted line above a declaration executes none of its queries past `declaration_syntax`. P0 for the
-      counters, week 4 for the invariant over `declaration_syntax`, P2 for every query. Measured 2026-12-22 (design
-      repo: `experiments/mini-b/`): absolute token ranges in a declaration's syntax made one inserted line re-run 60 of
-      60 bodies, and only the query counters showed it. Measured again 2026-12-22 with the two queries (design repo:
-      `experiments/mini-d/`): a body edit ran 0 signatures, 1 body and 1 `function_ir`; blank lines and a comment above
-      every declaration ran none and left every IR hash equal; one signature part and one body part in a single query
-      cannot backdate apart, since salsa compares a whole result.
+      executes `body_check` once and, in a session that asks for the function's hash, a test or `nya watch`,
+      `function_code` once, in `nya lsp` never, and both once more for each function whose body holds the edited one,
+      whose text it is part of or, for an index operator of `std` and what it calls there, whose code it is part of, and
+      `declaration_signature` never, and an inserted line above a declaration executes none of its queries past
+      `declaration_syntax`. P0 for the counters, week 4 for the invariant over `declaration_syntax`, P2 for every query.
+      Measured 2026-12-22 (design repo: `experiments/mini-b/`): absolute token ranges in a declaration's syntax made one
+      inserted line re-run 60 of 60 bodies, and only the query counters showed it. Measured again 2026-12-22 with the
+      two queries (design repo: `experiments/mini-d/`): a body edit ran 0 signatures, 1 body and 1 `function_ir`; blank
+      lines and a comment above every declaration ran none and left every IR hash equal; one signature part and one body
+      part in a single query cannot backdate apart, since salsa compares a whole result.
 
 Revalidation costs about 200 ns per memo the asked query reaches, so the edit path never asks a whole-program query: a
 body's operators and conversions are looked up in `file_operators(file)` of `std/core` and of the scopes declaring its
@@ -555,16 +696,18 @@ components of the call graph, Tarjan over per-instance `callees`, and one `compo
 iterates each component to its fixed point; salsa's `cycle_fn` is not used, since its fixed point is quadratic in a
 component's size, measured at 4.2 s for a ring of 10 000 functions against 24 ms for the same chain without its back
 edge. Every query that may cycle as an error, `constant_value`, `constant_count_value`, `constant_body`,
-`declaration_signature`, `body_check`, `function_bytecode`, `declaration_lowers` and `declaration_layout`, declares
-`cycle_result`, salsa's immediate fallback, which becomes the diagnostic of R-198; a cycle salsa does not handle would
-panic. A template's own cycle is `template_cycle`'s, and a macro's expansion, P5, will declare `cycle_result`. Name and
-type resolution read a declaration's kind, type, function, constant or import, from its file's summary, never from its
-signature, so `const f := fn(a: f)` never asks `f`'s signature from inside it. Every query user text reaches is acyclic
-by construction or declares `cycle_result`, and the `check` fuzz target gates it: measured 2026-12-22, it found that
-panic in 30 s where the kind came from the signature (design repo: `experiments/mini-a/`). The fallback marks its result
-cyclic, and the steps are the shortest way of names back to it, found by `cycles` and `instance_cycle_diagnostic` over
-what each declaration needs and the names in the bodies; the cycles of constants through their values have their steps
-from the suspended evaluations instead, `constants_failed`, which asks for no constant that needs itself, and
+`declaration_signature`, `body_check`, `function_bytecode`, `declaration_lowers`, `declaration_layout` and, from the
+refactor of R-378 on, `shape_requirement` and `variant_order`, declares `cycle_result`, salsa's immediate fallback,
+which becomes the diagnostic of R-198; a cycle salsa does not handle would panic. Salsa gives the fallback to every
+query on a cycle, whichever thread entered it, as long as each declares one. A template's own cycle is
+`template_cycle`'s, and a macro's expansion, P5, will declare `cycle_result`. Name and type resolution read a
+declaration's kind, type, function, constant or import, from its file's summary, never from its signature, so `const f
+:= fn(a: f)` never asks `f`'s signature from inside it. Every query user text reaches is acyclic by construction or
+declares `cycle_result`, and the `check` fuzz target gates it: measured 2026-12-22, it found that panic in 30 s where
+the kind came from the signature (design repo: `experiments/mini-a/`). The fallback marks its result cyclic, and the
+steps are the shortest way of names back to it, found by `cycles` and `instance_cycle_diagnostic` over what each
+declaration needs and the names in the bodies; the cycles of constants through their values have their steps from the
+suspended evaluations instead, `constants_failed`, which asks for no constant that needs itself, and
 `constant_count_value` for a count, whose own cycle through signatures ends in the fallback. Which query meets a cycle
 first depends on thread timing, so the diagnostic is rotated to start at the step with the smallest stable key and
 reported once per cycle, from whichever query found it, R-198.
@@ -622,9 +765,9 @@ What it blocks. Salsa's internal wait on a query another thread computes uses it
 scheduler unless salsa's `shuttle` feature routes them, Deterministic simulation. So the simulation explores job orders
 on one OS thread, and real interleavings are tested by comparing output hashes across thread counts. Salsa never spawns
 threads itself: its default `rayon` feature is off in `Cargo.toml`, so `salsa::par_map` does not exist. The writer
-waits until every database clone is dropped, idle ones too, so a job drops its clone when it finishes or unwinds, and a
-query that runs long polls `unwind_if_revision_cancelled` every 4096 steps; measured, the writer then waits 34 to 71
-µs.
+waits until every database clone is dropped, idle ones too, so a worker drops its clone before its run returns or when
+it unwinds, and a query that runs long polls `unwind_if_revision_cancelled` every 4096 steps; measured, the writer then
+waits 34 to 71 µs.
 
 `Program` is a `#[salsa::input(singleton)]`, so a tracked function takes `&dyn salsa::Database`, the literal type salsa
 0.29 accepts, and the one-argument queries read as this spec writes them. `Database::apply_edit(paths, texts)` is the
@@ -655,56 +798,94 @@ stall.
 ## Parallelism
 
 `crates/harness/src/jobs.rs` owns every thread. Its `Executor` trait has two implementations: `ThreadExecutor`, a
-work-stealing pool over `crossbeam-deque`, and `SimulatedExecutor`, one OS thread with a seeded ready queue. Each job
-holds a database clone, salsa's handle for a reader: salsa's database is `Send` and not `Sync`, so no `&Database`
-crosses a thread, and `jobs::map` clones it once per job on the calling thread and moves the clone into the job, the
-step a prototype that checked its files serially lacked (design repo: `experiments/mini-d/`). Worker threads run with 64
-MB stacks, since a 10 000-deep query chain overflows 8 MB. Every phase calls `jobs::map(items, job)` on one persistent
-pool: one job per item, each over its own clone, results returned in item order, never in completion order, so a phase's
-output order is its input order whatever thread ran it, and objects are sorted by module name before the link. The
-`Executor` also runs a long-lived task, the build loop's, and two priorities, the language server's open files first. A
-long-lived task is resumable: the build loop suspends at each `next` with its frames in the interpreter's arena, so
-`SimulatedExecutor` steps it as one more job in its seeded queue and the real executor gives it its own thread. Measured
-2026-12-22 (design repo: `experiments/mini-a/`): 3.6 times on parse, 4.9 on check and 7.2 on codegen at 8 threads, and
-byte-identical executables over 1, 2 and 8 threads and four simulated orders on the first run.
+work-stealing pool over `crossbeam-deque`, and `SimulatedExecutor`, one OS thread with a seeded ready queue. Each worker
+of a run holds one database clone, salsa's handle for a reader: salsa's database is `Send` and not `Sync`, so no
+`&Database` crosses a thread, and the calling thread clones it once per worker, the step a prototype that checked its
+files serially lacked (design repo: `experiments/mini-d/`). Worker threads run with 64 MB stacks, since a 10 000-deep
+query chain overflows 8 MB. Every phase calls `batch_run` on one persistent pool. It gives each worker a cursor over
+ranges of indexes, 64 at a time unless a measurement says otherwise, so a run allocates for each worker and never for an
+item. A worker builds its state in its own scratch, The memory system, and drops it and its clone before the run
+returns. Results are stored by index, never in completion order, so a phase's output order is its input order whatever
+thread ran it, and objects are sorted by module name before the link. A run of few items wakes nobody and runs on the
+caller. A counter that several threads write has a cache line of its own. The `Executor` also runs a long-lived task,
+the build loop's, and two priorities, the language server's open files first. A long-lived task is resumable: the build
+loop suspends at each `next` with its frames in the interpreter's arena, so `SimulatedExecutor` steps it as one more job
+in its seeded queue and the real executor gives it its own thread. Measured 2026-12-22 (design repo:
+`experiments/mini-a/`): 3.6 times on parse, 4.9 on check and 7.2 on codegen at 8 threads, and byte-identical executables
+over 1, 2 and 8 threads and four simulated orders on the first run.
 
-| phase               | jobs                                 | waits on                         |
+| phase               | work                                 | waits on                         |
 | :------------------ | :----------------------------------- | :------------------------------- |
 | parse and summarize | one per file                         | nothing                          |
-| signatures, layouts | one per scope                        | the summaries it reads           |
-| constants           | one per constant, demand-driven      | salsa dependencies               |
-| bodies, IR hashes   | one per instance, `body_check` then `function_code` | the signatures it calls |
+| signatures, layouts | with the bodies, one per declaration | the summaries it reads           |
+| bodies              | one per declaration                  | the signatures it calls, through salsa |
+| instances           | one per instance of a wave, sorted   | the wave before, the first the bodies |
+| constants           | one per constant of a level          | the level before                 |
+| outlined names      | one per name a round found           | the round before                 |
+| the walk            | none, one thread over the answers    | every answer above               |
+| reports             | one per file                         | the walk                         |
+| reached functions   | none, one thread over the callees, in a build | the reports             |
+| lowering            | one per instance                     | the reached functions            |
 | C signatures        | one, after one per file module that describes its own | every module to generate, R-303 |
-| codegen             | one per file module, at most 100 functions each | its functions' IR hashes, the C signatures |
+| codegen             | one per file module, at most 100 functions each | its functions' IR, the C signatures |
 | tagged sets, checks | one per check and per tag, consuming the canonical stream | every declaration, R-015 |
 | build loop          | one dedicated thread                 | the messages it consumes, R-260  |
 | link                | one                                  | every function the program reaches |
 
-Six steps wait on the whole program, R-015: a constant whose value reads `meta.tagged`, the `@check` functions of
-R-246, the build loop's `.checked`, R-260, clang's classification of the C signatures, R-303, what the modules of a
-build share, R-069, and the link. The classification waits until each module to generate has described its signatures,
-and code generation waits for it, since clang is opened once for all of them; nothing else happens in that wait. What
-the modules share, Backends, linking and targets, is read from the program's nya IR before the first module is written,
-for `std`'s small instances in every mode and for all functions in `release` until the units join at P10. Its walks run
-in parallel and only the merge of their results is serial. Measured 2026-12-23 on 1M generated lines, 43 208 functions
-in 722 modules, on a loaded machine: in `debug` 30 ms on one thread and 19 ms on 32, in `release` 61 and 20 ms, the
-serial merge 0.1 and 0.8 ms of it. The compiler's own handlers, tag checks and
-`@check` functions, consume the canonical message stream in parallel, and their diagnostics merge by the reorder key;
-the build's loop runs on its own thread. A constant's type may depend on its evaluation, so evaluation is ordered by
-dependency rather than run in one pass, and independent constants run in parallel.
+Ten kinds of step wait on the whole program, R-015. Six are a constant whose value reads `meta.tagged`, the `@check`
+functions of R-246, the build loop's `.checked`, R-260, clang's classification of the C signatures, R-303, what the
+modules of a build share, R-069, and the link. Four are the checks': after the bodies, after each wave of instances,
+after each level of constants and after each round of the names of outlined files. Then one thread walks the finished
+answers and the files report, before a build lowers anything, Checking on all threads. In a build the walk that marks
+what the program reaches, One lowering in a build, follows the reports. It is no further wait, since every check is
+finished by then. The signatures are no fifth, since salsa orders a signature before the bodies that read it; one is
+added only if the measurement after the refactor's second wave shows threads waiting there. The classification waits
+until each module to generate has described its signatures, and code generation waits for it, since clang is opened once
+for all of them; nothing else happens in that wait. What the modules share, Backends, linking and targets, is read from
+the program's nya IR before the first module is written, for `std`'s small instances in every mode and for all functions
+in `release` until the units join at P10. Its walks run in parallel and only the merge of their results is serial.
+Measured 2026-12-23 on 1M generated lines, 43 208 functions in 722 modules, on a loaded machine: in `debug` 30 ms on one
+thread and 19 ms on 32, in `release` 61 and 20 ms, the serial merge 0.1 and 0.8 ms of it. The compiler's own handlers,
+tag checks and `@check` functions, consume the canonical message stream in parallel, and their diagnostics merge by the
+reorder key; the build's loop runs on its own thread. A constant's type may depend on its evaluation, so evaluation is
+ordered by dependency rather than run in one pass, and independent constants run in parallel.
 
 - [ ] **R-015** Files parse in parallel, function bodies check in parallel, and functions generate code in parallel. The
-      whole-program waits are only those that Parallelism, under Compiler architecture, lists. Constants evaluate in
-      parallel in dependency order from P3, and the compiler's own handlers consume the message stream in parallel from
-      P5.
+      whole-program waits are only those that Parallelism, under Compiler architecture, lists. Bodies checked and
+      lowered on all threads, P2's before, and constants evaluated in parallel in dependency order, P3's before, moved
+      on 2026-12-25 to the refactor of R-378, before P0's exit. The compiler's own handlers consume the message stream
+      in parallel from P5.
 
 Each stage is parallel from the phase it lands in, never added later: files parse and functions generate code in
-parallel from P1a, bodies check in parallel from P2, Plan. A stage that lands on one thread is a defect, not a later
-phase's work. Checking and lowering an instance in one job keeps its data in one core's cache. Measured 2026-12-22,
+parallel from P1a, bodies check in parallel with the refactor of R-378, Plan. A stage that lands on one thread is a
+defect, not a later phase's work. A worker's range of bodies keeps its arrays in one core's cache. Measured 2026-12-22,
 parallel file jobs add 0.3% instructions at 8 threads (design repo: `experiments/bench-pipeline/REPORT.md` 1); wall-time
 scaling past 4 threads was not measured on an idle machine. The output is byte-identical across thread counts: functions
 are laid out by symbol, data deduplicated by content hash, and the build timestamp comes from `SOURCE_DATE_EPOCH`,
 R-079.
+
+### Checking on all threads
+
+A check runs in these steps, and its output, diagnostics and their order are those of one thread, byte for byte:
+
+1. Ahead. One run over the declarations asks scope diagnostics, signature, clauses and body. Then the instances run in
+   waves, each wave those the one before found, sorted; then the constants by level; then the rounds of the names used
+   of outlined files.
+2. The answers only fill salsa. Nothing is reported, and no form of a later phase is noted.
+3. The walk. Every worker's clone is dropped, and one thread calls `outlined_reads_find`, which asks the program and the
+   names used of outlined files in their order and finds the answers ready. It runs before the first file is printed.
+4. The depth. If the walk passed an instance beyond the limit of 64, `names_round_begin` starts a new round and the walk
+   runs again without the first step, so that the names noted are only those the walk reads.
+5. The reports. `file_check` runs once per file, in ranges, with folding, shader rules, duplicates and directories
+   inside it. Each returns its diagnostics and the first form of a later phase it met; the caller takes the forms in
+   load order, within a file in the order of the steps, and prints in file order.
+6. A crash. If a worker crashes ahead, the caller begins a revision, and the walk meets the crash at its place. If the
+   walk or a report crashes, the reports of the files before are printed, a revision begins, and the rest is reported
+   one file after the other.
+7. A second evaluation above 64 MiB while one runs ahead or in a report is given up, treated as the crash of the step
+   before, and evaluated by the serial walk, The memory system.
+
+Running ahead changes speed alone: an answer the walk never asks for is reported nowhere.
 
 The project-owned `Executor` with `crossbeam-deque` is used, not rayon. Rayon's global pool cannot be swapped for a
 seeded one, and the simulation needs every spawn to go through one trait.
@@ -790,44 +971,47 @@ macros too. A vendored package's macros run in the interpreter unless the root g
 
 ### nya IR
 
-`IrFunction` is a typed SSA CFG with block arguments. Its parts are `blocks: Vec<Block>`,
-`instructions: Vec<Instruction>`, each an opcode `u16`, a type word `u32` and two `u32` operands, `extra: Vec<u32>`,
-`layouts`, the function's own table of aggregate layouts, `cleanup_scopes`, each scope's parent, and `sites`, the source
-site of each instruction that can trap, beside its symbol, its result type and the C symbol it may have. An
-instruction's type is a machine class, `b1`, `b8`, `u8` to `u128`, `s8` to `s128`, `f16`, `f32`, `f64`, `ptr` or a
-vector of one but `ptr`, or an index into `layouts` for an aggregate, never a `TypeId`. A layout also says what C alone
-reads beside its bytes, R-303: whether it is a C union, and the alignment a field was given by itself. An array is a
-layout of one field repeated to its size. A function C calls, R-058, carries the C symbol it is called by. `f16` is only
-moved and converted, R-199: no arithmetic and no compare takes it. A row over vectors traps when any lane does, before
-any lane's result is used. A compare's predicate is part of the opcode, and a conversion's source type, signedness
-included, is its operand's machine class, since two operand words leave no room for either. nya IR's hash, the R-017
-key, never reads an id value: a `call`'s `InstanceId` hashes as its stable symbol plus canonical arguments and a layout
-as its canonical type key, the keys of Interned ids and arenas, so one function's IR hashes equal in every process.
-Interned ids are first come, first served, so a hash over them would miss the disk cache across processes and could let
-two different IRs hash equal and serve wrong code. A test builds one program in two processes at different thread counts
-and asserts equal IR hashes per function, from P3. An instruction is 16 bytes; variadic operands live in `extra`, never
-an enum with heap payloads or a box per instruction. Measured 2026-12-22 at 1M instructions: struct-of-arrays holds 17%
-less at the same speed on passes reading every field; a 32-byte Rust enum with a `Vec` per call costs 1.9 times the
-memory and 12 times the cycles to scan opcodes; a box per instruction 3 times the memory and 2 times the build (design
-repo: `experiments/bench-data/REPORT.md` 5). Every layout is resolved, every conversion explicit, every `defer` expanded
-into cleanup edges, every overload and operator resolved to one `InstanceId`, every default argument inlined at its
-call. It is the one input of LLVM and SPIR-V, and its hash is the R-017 cache key. The interpreter does not read it, and
-the cost is one more place that expands cleanup edges, which the differential tests cover.
-`crates/frontend/src/interpret.rs` compiles and runs the bytecode; its target is about a hundredth of debug executable
-speed, a target measured at P3 by `benches/compile_time_execution`, and the step and memory budgets are the real guard.
-The speed question is settled at P3 on real work, not at P11: `benches/compile_time_execution` runs a compile time
-corpus taken from nyangine, its books read by a reader the bench writes, since `std/serde` is P8's, its SoA tables, its
-tag sets and one shader, with a budget per item. Memory stays bytes plus masks, never a value per element, which is what
-made Zig's arrays slow. A function tiers up to ORC `-O0`, R-345, once its interpreted steps pass about 1 ms of work,
-twice the measured break-even; `-O1` for compile time code waits for a measured need. Measured 2026-12-22 on four
-kernels and `fib(15)`: the bytecode runs at 3 to 5 ns per operation, 8 to 23 times slower than ORC `-O0`; ORC `-O0`
-costs 0.25 to 0.45 ms of setup per function, so it wins after 100k to 160k interpreted operations; `-O1` costs 6 times
-that setup for 2 to 6 times the speed (design repo: `experiments/bench-pipeline/REPORT.md` 2). Measured again 2026-12-22
-on a register bytecode with heap frames, over a Collatz kernel of 1.15 G steps (design repo: `experiments/mini-d/`): the
-interpreter took 2.32 s, 497 M steps/s, and 244 to 309 M steps/s on generated programs; tier-up at 1 000, 100 000 or 1
-000 000 steps took 0.25 s, 9.3 times faster, its compile 1.27 ms, 1.11 ms of it LLVM; native `-O0` 0.18 s and `-O2` 0.04
-s. A salsa lookup of the callee's bytecode per call cost 16% of interpreter time, so the interpreter caches each
-callee's bytecode per instance.
+`IrFunction` is a typed SSA CFG with block arguments. Its parts are `blocks`, `instructions`, each an opcode `u16`, a
+type word `u32` and two `u32` operands, `extra`, a list of `u32`, `layouts`, the function's own table of aggregate
+layouts, `cleanup_scopes`, each scope's parent, and `sites`, the source site of each instruction that can trap, beside
+its symbol, its result type and the C symbol it may have. An instruction's type is a machine class, `b1`, `b8`, `u8` to
+`u128`, `s8` to `s128`, `f16`, `f32`, `f64`, `ptr` or a vector of one but `ptr`, or an index into `layouts` for an
+aggregate, never a `TypeId`. A layout also says what C alone reads beside its bytes, R-303: whether it is a C union, and
+the alignment a field was given by itself. An array is a layout of one field repeated to its size. A function C calls,
+R-058, carries the C symbol it is called by. `f16` is only moved and converted, R-199: no arithmetic and no compare
+takes it. A row over vectors traps when any lane does, before any lane's result is used. A compare's predicate is part
+of the opcode, and a conversion's source type, signedness included, is its operand's machine class, since two operand
+words leave no room for either. nya IR's hash, the R-017 key, never reads an id value: a `call`'s `InstanceId` hashes as
+its stable symbol plus canonical arguments and a layout as its canonical type key, the keys of Interned ids and arenas,
+so one function's IR hashes equal in every process. Interned ids are first come, first served, so a hash over them would
+miss the disk cache across processes and could let two different IRs hash equal and serve wrong code. A test builds one
+program in two processes at different thread counts and asserts equal IR hashes per function, from P3. An instruction is
+16 bytes; variadic operands live in `extra`, never an enum with heap payloads or a box per instruction. Measured
+2026-12-22 at 1M instructions: struct-of-arrays holds 17% less at the same speed on passes reading every field; a
+32-byte Rust enum with a `Vec` per call costs 1.9 times the memory and 12 times the cycles to scan opcodes; a box per
+instruction 3 times the memory and 2 times the build (design repo: `experiments/bench-data/REPORT.md` 5). Every layout
+is resolved, every conversion explicit, every `defer` expanded into cleanup edges, every overload and operator resolved
+to one `InstanceId`, every default argument inlined at its call. It is the one input of LLVM and SPIR-V, and its hash is
+the R-017 cache key. The interpreter does not read it, and the cost is one more place that expands cleanup edges, which
+the differential tests cover. `crates/frontend/src/interpret.rs` compiles and runs the bytecode; its target is about a
+hundredth of debug executable speed, a target measured at P3 by `benches/compile_time_execution`, and the step and
+memory budgets are the real guard. The speed question is settled at P3 on real work, not at P11:
+`benches/compile_time_execution` runs a compile time corpus taken from nyangine, its books read by a reader the bench
+writes, since `std/serde` is P8's, its SoA tables, its tag sets and one shader, with a budget per item. Memory stays
+bytes plus masks, never a value per element, which is what made Zig's arrays slow. A function tiers up to ORC `-O0`,
+R-345, once its interpreted steps pass about 1 ms of work, twice the measured break-even; `-O1` for compile time code
+waits for a measured need. Measured 2026-12-22 on four kernels and `fib(15)`: the bytecode runs at 3 to 5 ns per
+operation, 8 to 23 times slower than ORC `-O0`; ORC `-O0` costs 0.25 to 0.45 ms of setup per function, so it wins after
+100k to 160k interpreted operations; `-O1` costs 6 times that setup for 2 to 6 times the speed (design repo:
+`experiments/bench-pipeline/REPORT.md` 2). Measured again 2026-12-22 on a register bytecode with heap frames, over a
+Collatz kernel of 1.15 G steps (design repo: `experiments/mini-d/`): the interpreter took 2.32 s, 497 M steps/s, and 244
+to 309 M steps/s on generated programs; tier-up at 1 000, 100 000 or 1 000 000 steps took 0.25 s, 9.3 times faster, its
+compile 1.27 ms, 1.11 ms of it LLVM; native `-O0` 0.18 s and `-O2` 0.04 s. A salsa lookup of the callee's bytecode per
+call cost 16% of interpreter time, so the interpreter caches each callee's bytecode per instance.
+
+In a build the functions lie in `ProgramIr`: those of a range side by side in 12 columns of their worker's segment, each
+function a range in every column, read through `FunctionRef`. Segments are joined by index and no function is copied. A
+symbol is a number, given program-wide over the sorted names, One lowering in a build.
 
 A `defer` begins a cleanup scope, R-056. Each block names the scope it lies in, and each scope the one around it. An
 edge keeps its block's scope, enters one begun in it, or is a cleanup edge: it leaves the scope for a block marked as
@@ -916,15 +1100,15 @@ ask, one more copy of the clauses they ask about, and every other check keeps it
 
 ### Compile time memory
 
-Memory follows Miri. An `Allocation` holds `bytes: Vec<u8>`, an initialization `BitVec` and sorted relocations
-`(offset, AllocationId)`. A pointer is `(AllocationId, u64 offset)`; allocation zero is the null address. An
-allocation's bytes never move once made, and a pointer stored in memory or a frame holds its host address, the
-relocation naming its allocation, so tiered-up code reads the same bytes, R-345; comparing pointers of two allocations
-and casting one to an integer are errors, R-290, so no result reads an address. Sizes,
-alignment and float rules are the target's, R-080. Reading uninitialized bytes is a compile time error naming the
-read. Compile time values, `type`, `scope` and `meta.Code`, are 8-byte handles into the type pool, never raw
-structures. The type pool and every interned kind compile time memory can hold are immortal for the session, R-003, so
-a handle stored in a memoized constant never names a recycled entry.
+Memory follows Miri. An `Allocation` is its bytes, a bit for each that says whether it is initialized, and sorted
+relocations `(offset, AllocationId)`, all ranges in the evaluation's arena, whose chunks never move. A pointer is
+`(AllocationId, u64 offset)`; allocation zero is the null address. An allocation's bytes never move once made, and a
+pointer stored in memory or a frame holds its host address, the relocation naming its allocation, so tiered-up code
+reads the same bytes, R-345; comparing pointers of two allocations and casting one to an integer are errors, R-290, so
+no result reads an address. Sizes, alignment and float rules are the target's, R-080. Reading uninitialized bytes is a
+compile time error naming the read. Compile time values, `type`, `scope` and `meta.Code`, are 8-byte handles into the
+type pool, never raw structures. The type pool and every interned kind compile time memory can hold are immortal for the
+session, R-003, so a handle stored in a memoized constant never names a recycled entry.
 
 Evaluation is on the critical path of checking, because types are built by calls. It runs inside the query that needs
 the value, on that query's worker. Each top-level evaluation counts steps and bytes against its budget, R-080, and
@@ -1067,7 +1251,7 @@ does, R-282, and never backtracks.
 
 - `overload_set(scope, name)` is a query returning a sorted `Arc<[DeclarationId]>`, sorted by stable symbol. It merges
   the scope's own declarations, the attachments visible on the receiver's type, R-185, R-222, and the free operators
-  visible in the scope, those declared there or imported directly, R-192.
+  visible in the scope, those declared there or imported directly, R-192. The `Arc` is open under R-378, `docs/TODO.md`.
 - An operator's set holds the attachments of every operand's type, R-192, not only the first's, so an attached operator
   whose first operand is another type is still found, and the visible free operators. An operand of type `*T` or `*mut
   T` brings `T`'s attachments as a receiver does, R-185, R-283. An operand that is an untyped literal contributes the
@@ -1118,7 +1302,7 @@ over `T` resolve per instance, each within the same O(n · k²) bound. Shape def
 the shapes that default it, and `type_meets(type, shape)` is a memoized query, R-223, a constructor keyed by its generic
 declaration and fixed arguments, R-373. `types.subtype` and `types.converts`, the relations `std/types` writes, R-279,
 run natively as language items, R-401, plain functions over `TypeId`s held equal to their `std` bodies, with an `a == b`
-fast path, then a per-thread `FxHashMap<(TypeId, TypeId), b8>` of (from, to) pairs cleared after each call site's
+fast path, then a scratch table over (from, to) pairs of `TypeId`, What the queries keep, cleared after each call site's
 resolution, coinductive on a pair reaching a recursive named type, charged to the step budget, never a salsa query per
 pair. Measured 2026-12-22 over 4M pairs of generated types: a memo entry costs 109 instructions against 63 to recompute
 a shallow relation, and a salsa memo hit 44 to 284 ns against about 12 ns (design repo:
@@ -1126,9 +1310,9 @@ a shallow relation, and a salsa memo hit 44 to 284 ns against about 12 ns (desig
 wrap search visit 2^depth unions without the memo, a diamond of depth 16 costing 128M instructions against 93k with it,
 and a recursive `List(*mut u32)` into `List(*u32)` 3400 per site against 2700 (design repo:
 `experiments/types-impl/REPORT.md`). Sets are small; a `std/check` lint warns above 16. A per-body
-`FxHashMap<(OverloadSetId, ArgumentKey), DeclarationId>` caches repeated resolutions. Return-type overloads land in P6,
-after parameter overloads in P2, so the overload fuzzer and the frontend budget measure the parameter half first;
-indexing's reading and writing pair is chosen by place from P1b, Plan.
+`FxHashMap<(OverloadSetId, ArgumentKey), DeclarationId>` caches repeated resolutions, open under R-378, `docs/TODO.md`.
+Return-type overloads land in P6, after parameter overloads in P2, so the overload fuzzer and the frontend budget
+measure the parameter half first; indexing's reading and writing pair is chosen by place from P1b, Plan.
 
 ## The message loop (compiler side)
 
@@ -1914,16 +2098,17 @@ Every source of nondeterminism enters through one trait of `crates/harness`, in 
 `std::env::var`, `std::env::vars`, `std::env::args`, `std::env::current_exe`, `std::env::current_dir`,
 `std::env::temp_dir`, the last three behind `Environment`, `std::io::stdout`, `std::io::stderr`, `memmap2::Mmap::map`
 and `notify::recommended_watcher`; `disallowed-types` `std::fs::File`, `std::fs::OpenOptions`, `std::fs::DirBuilder`,
-`std::collections::HashMap` and `std::collections::HashSet` with their `RandomState`, so `FxHashMap` passes;
-`disallowed-macros` `println`, `eprintln`, `print`, `eprint` and `dbg`. Clippy matches no glob, so each path is listed,
-and week 1 plants a call of each entry to test the list. `clippy::iter_over_hash_type` is denied in `[workspace.lints]`,
-so no output depends on a hash map's order. Exempt are `sim.rs` and `jobs.rs` of `crates/harness`, each by one
-file-level `#![allow]`, `xtask/`, by its own `xtask/clippy.toml` without the lists, each `build.rs`, by the same
-`#![allow]`, and `benches/compile_frontend_ir.rs` and `benches/hot_reload_ir.rs`, whose gungraun `main!` expands
-`std::env::args` and `eprintln!`, each by one of `disallowed-methods` and `disallowed-macros`; `cargo xtask structure`
-fails such an `#![allow]` anywhere else: everything else that touches files, tests, benches, the crash funnel, the trace
-and log writers and the fuzz mutator and reducer included, goes through `harness::sim::RealFileSystem`, so the list has
-no other exemption. `getrandom` is used only in `sim.rs`.
+`std::collections::HashMap` and `std::collections::HashSet` with their `RandomState`, so `FxHashMap` passes until the
+refactor of R-378 has replaced the last one; `disallowed-macros` `println`, `eprintln`, `print`, `eprint` and `dbg`.
+Clippy matches no glob, so each path is listed, and week 1 plants a call of each entry to test the list.
+`clippy::iter_over_hash_type` is denied in `[workspace.lints]`, so no output depends on a hash map's order. Exempt are
+`sim.rs` and `jobs.rs` of `crates/harness`, each by one file-level `#![allow]`, `xtask/`, by its own `xtask/clippy.toml`
+without the lists, each `build.rs`, by the same `#![allow]`, and `benches/compile_frontend_ir.rs` and
+`benches/hot_reload_ir.rs`, whose gungraun `main!` expands `std::env::args` and `eprintln!`, each by one of
+`disallowed-methods` and `disallowed-macros`; `cargo xtask structure` fails such an `#![allow]` anywhere else:
+everything else that touches files, tests, benches, the crash funnel, the trace and log writers and the fuzz mutator and
+reducer included, goes through `harness::sim::RealFileSystem`, so the list has no other exemption. `getrandom` is used
+only in `sim.rs`.
 
 | source           | trait                    | real implementation         | simulated implementation                      |
 | :--------------- | :----------------------- | :-------------------------- | :-------------------------------------------- |
@@ -1933,7 +2118,7 @@ no other exemption. `getrandom` is used only in `sim.rs`.
 | editor           | `lsp_server::Connection` | stdio                       | a seeded script of edits and requests         |
 | hot reload agent | `AgentLink`              | local socket, TCP over adb  | an in-memory model of the program             |
 | debugger client  | the DAP connection       | stdio                       | a seeded script of DAP requests               |
-| memory           | `Budget`                 | counted arena bytes         | counted, with a seeded ceiling                |
+| memory           | `Budget`                 | the counted bytes of the platform's `Memory` | counted, with a seeded ceiling per platform |
 | network, git     | `GitRemote`              | `gix` over `rustls`, R-286  | seeded in-memory repositories, tags, commits  |
 | processes        | `Processes`              | `std::process::Command`     | scripted exits, output and spawn failures by seed |
 | environment      | `Environment`            | `std::env` and the host's thread count | a fixed map and a fixed thread count from the scenario |
@@ -1950,7 +2135,8 @@ Faults are injected at probe points: every query entry and exit, every file read
 | cancelled LSP request | a cancel at a seeded probe      | `ContentModified`; the next answer equals fresh |
 | edit racing a build   | a `FileSystem` write mid-build  | output equals a fresh build of one revision     |
 | worker crash          | a panic in a seeded job         | an internal error, Failure modes 9; other jobs finish |
-| out of memory         | the `Budget` ceiling hit        | a budget diagnostic with the call stack         |
+| evaluation past its memory | R-080's budget hit at a seeded lower ceiling | a budget diagnostic with the call stack |
+| memory refused        | the platform's `Budget` refuses a take | an internal error naming the bytes asked for and held, exit 4; in the server the end of that check alone |
 | agent loss            | socket closed mid-patch         | program keeps old code, `nya watch` reconnects  |
 | unreachable host      | `GitRemote` refuses to connect  | a diagnostic at the import naming the host      |
 | missing tag or commit | the remote lacks the `@`'s name | a diagnostic at the import naming the `@`       |
@@ -1994,8 +2180,8 @@ Live invariants run after every simulated step:
 - The incremental answer equals a fresh database built from the same files: diagnostics, hover types, IR hashes,
   constant values.
 - A body edit executes no query outside that body's instance and its file's `file_summary` and `declaration_syntax`,
-  counted per query kind: `body_check` once, `function_code` once in a session that lowers and never in `nya lsp`,
-  `declaration_signature` never, R-381.
+  counted per query kind: `body_check` once, `function_code` once in a session that asks for the hash and never in `nya
+  lsp`, `declaration_signature` never, R-381.
 - Messages leave the reorder buffer in canonical order, R-260.
 - Every request is answered once; no job outlives its revision.
 - The executable hash is equal across seeds and thread counts.
@@ -2026,26 +2212,29 @@ replaying under the seed. The crash file decodes both through the name table.
 - [ ] **R-378** From the first commit, every stage and crate ships with all of these, and a checklist test over
       `crates/` fails CI for a stage lacking one: its data-oriented layout, flat arrays, `u32` ids and no per-node heap
       box, its structures' sizes held by `const` asserts; memory reserved up front, so that the number of its allocator
-      calls does not grow with its input, held by an `allocations` budget in `benches/budgets.toml` and by a test that
-      gives it twice the input and counts the same calls, salsa's own calls counted apart and outside the budget, and
-      LLVM's served by the arena of its job; work in batches over a file's arrays and on every core, no loop over bodies
-      on one thread; hot and cold fields in arrays of their own, element sizes chosen for the 64 byte cache line, and
-      SIMD wherever a loop allows it, both of these and the batches read by the reviewer where no test can hold them; a
-      `divan` bench and a `gungraun` instruction-count gate with its budget in `benches/budgets.toml`; unit, property
-      and simulation tests (a simulation test runs the stage over the simulated `FileSystem` and `SimulatedExecutor` and
-      asserts one output under seeded schedules and faults) and a fuzz target; trace spans at its entry points through
-      the harness probe macro; its log events through the harness logger; its counters; and a view of its data through
-      `-compiler_dump <stage>` from week 1, in the forms of R-336, one `dump` event per item under `-format json`, and
-      `nya query` from P2. A stage is a `[stage.<name>]` row of `benches/budgets.toml` naming its source files, bench,
-      gate, tests, fuzz target, probes, log events, counters and dump, and the checklist test checks that each named
-      item exists, runs the row's bench input once with tracing on, finds every named probe, log event and counter in
-      the trace and the dump's output non-empty, and finds a `const` size assert in each source file that declares a
-      stored array element type. A row may be `infrastructure = true`, naming its sources, a bench and its tests; the
-      harness, the driver and the generator are such rows. Every source file under `crates/` belongs to at least one
-      row, `syntax.rs` to `lex` and `parse`, or the checklist fails; a crate root holding no item but `//!` and module
-      lines belongs to no row, and a crate with no row holds no code. P0: the checklist test passes over every crate,
-      the harness, the driver and the generator as infrastructure rows and each stage hello reaches as a stage row. P2:
-      the clauses on memory and batches, for every stage that stands.
+      calls does not grow with its input, held by a test that builds programs of n and 2n items and compares the calls
+      of each owner with its row in `benches/budgets.toml`, where a missing row means 0 and a number only falls; the
+      exemptions of The memory system, salsa among them, counted in rows of their own, and what LLVM's arena answers no
+      allocator call; work in batches over flat arrays and on every core, no loop over bodies on one thread but the walk
+      of Checking on all threads, held by a test that two items of each parallel stage are open at once; hot and cold
+      fields in arrays of their own, element sizes chosen for the 64 byte cache line, and SIMD wherever a loop allows
+      it, both of these read by the reviewer where no test can hold them; a `divan` bench and a `gungraun`
+      instruction-count gate with its budget in `benches/budgets.toml`; unit, property and simulation tests (a
+      simulation test runs the stage over the simulated `FileSystem` and `SimulatedExecutor` and asserts one output
+      under seeded schedules and faults) and a fuzz target; trace spans at its entry points through the harness probe
+      macro; its log events through the harness logger; its counters; and a view of its data through `-compiler_dump
+      <stage>` from week 1, in the forms of R-336, one `dump` event per item under `-format json`, and `nya query` from
+      P2. A stage is a `[stage.<name>]` row of `benches/budgets.toml` naming its source files, bench, gate, tests, fuzz
+      target, probes, log events, counters and dump, and the checklist test checks that each named item exists, runs the
+      row's bench input once with tracing on, finds every named probe, log event and counter in the trace and the dump's
+      output non-empty, and finds a `const` size assert in each source file that declares a stored array element type. A
+      row may be `infrastructure = true`, naming its sources, a bench and its tests; the harness, the driver and the
+      generator are such rows. Every source file under `crates/` belongs to at least one row, `syntax.rs` to `lex` and
+      `parse`, or the checklist fails; a crate root holding no item but `//!` and module lines belongs to no row, and a
+      crate with no row holds no code. P0: the checklist test passes over every crate, the harness, the driver and the
+      generator as infrastructure rows and each stage hello reaches as a stage row. P0 as well: the clauses on memory
+      and batches, for every stage that stands, by the gates of Gates of memory and threads; their tests stay open until
+      the refactor's last stage is done, and P0's exit with them.
 
 ### Benchmarks and budgets
 
@@ -2093,6 +2282,36 @@ for each of the `std/core` it grows from. The bench prints those bytes, the marg
 total, and a row whose bench prints no bytes, or 0, fails. No program pays for `query`. Every program pays for the
 outline, once per load, and `check`, `names` and `load`, which say what a program pays, keep totals. A comment is as
 good a byte as any other, so long comments in `lib/std/` buy the three rows some room.
+
+### Gates of memory and threads
+
+The memory system and Checking on all threads are held by these gates. Each lands before the code it judges, with
+today's numbers, so that no step makes a stage worse in silence.
+
+| gate | it holds | `cargo xtask ci` |
+| :--- | :------- | :--------------- |
+| scaling | allocator calls per 1,000 added items, for each owner, over four programs at n and 2n items; a missing row in `benches/budgets.toml` means 0, and a number only falls. The calls that do not grow, `calls_fixed`, are printed and held under a bound, a constant and a constant per worker, set when `batch_run` lands | `fast` |
+| stored types | no owned container in a stored type, no stored type without a size assert, no glob that matches nothing, by `cargo xtask structure` | `fast` |
+| salsa's fence | no salsa macro outside `database.rs`, and a `cycle_result` on every query that can stand on a cycle, checked over recorded spans and held by tests with two real threads, since the simulated executor has one | `fast` |
+| overlap | two items of each parallel stage are open at once, by a meeting point and never a clock | `fast` |
+| growth | the counters grow in line with the input, and instructions at most 2.2 times for twice the input | `fast`, instructions `full` |
+| cache | cycles and last level misses as callgrind models them, beside the instruction counts | `full` |
+| ceilings | R-014's three, against C and `clang`, by wall time on the reference machine, each program for itself | `full` |
+| the gates | a planted break fails each of the others | `fast` |
+
+The counting allocator wraps `mimalloc` and stands in one test binary alone. It knows the owner by a tag that the query
+wrapper sets, so salsa's own calls have a row of their own. LLVM's calls are counted by valgrind's DHAT until its arena
+lands and by the arena's counters after that, and clang's over n and 2n distinct C signatures. `calls_fixed` is under a
+bound and not ratcheted, since the refactor adds a fixed number of calls by design, a handle and a state for each
+worker, and an exact number would refuse the steps that remove the growth.
+
+The ceiling of a `debug` program against C, 2.0, is reported and fails nothing until TPDE's trial, R-294, has an answer:
+`debug` was measured at 2.58 in instructions on 2026-12-24.
+
+`cargo xtask same --parent` compares a change with the commit before it, in output, exit codes, dumps, objects and
+interface files, at 1, 8 and 32 threads. Every step of the refactor passes it. It lands before the first step that needs
+it, with three planted changes it must catch. A step that changes what a seed draws lands alone and records the seeds
+again in the same commit.
 
 ### Fuzzing
 
@@ -2216,46 +2435,47 @@ report that takes 30 seconds, one waiting on a lock the stopped thread holds, is
 - Every per-file and per-function structure is a few parallel arrays indexed by `u32`, never a tree of boxes: tokens,
   nodes, checked types, IR instructions.
 - Ids are `u32` and interned; strings appear once, in the interner.
-- Per-node lists are flat item arrays with a start per node, never `Vec<Vec<_>>` or a small-vector type; scratch
-  lists reuse one per-thread `Vec`. There is no `smallvec` or `arrayvec` dependency. Measured 2026-12-22 over 1M nodes:
-  4 times fewer instructions and a quarter of the memory of `Vec<Vec<u32>>`, 30% fewer instructions than
-  `SmallVec<[u32; 4]>`, which is 24 bytes even empty (design repo: `experiments/bench-data/REPORT.md` 6).
-- Scratch memory is the stage's own vectors, kept per thread and reused, Interned ids and arenas, until the workers'
-  arenas below replace them; nothing frees per node.
-- No stage allocates per item, R-378: not per token, node, name, type, function or instruction. At its start the
-  compiler reserves one block of 1 GB of address space, whose pages the system backs on first use, so a small program, a
-  test run of many compilers and the language server hold only what they touch. The workers' arenas are parts of it. It
-  is no limit: a further block follows when it is full, reserved through the harness, so that the simulation can fail
-  it. LLVM's allocations go to an arena of their codegen job, reset when the job ends, and nothing LLVM keeps beyond a
-  job may lie there; a part of LLVM that turns out not to allow it goes to the designer. The parser's scratch, Interned
-  ids and arenas and Overload resolution still describe vectors kept per thread, owned names, results in vectors of
-  their own and an `Arc` for each overload set: that is what stands today, and the refactor that brings this rule
-  changes those texts with the code. salsa stays unpatched.
-- One instance's check and lowering run in one job, so its arrays stay in that core's cache.
-- Work goes in batches, a file's worth at a time where nothing in the work itself forbids it, and equal lookups are done
-  once. How the checker and the lowering batch is designed, and shown to the designer, before it is written.
+- Per-node lists are flat item arrays with a start per node, never `Vec<Vec<_>>` or a small-vector type; a scratch list
+  is a `Column` of its scope. There is no `smallvec` or `arrayvec` dependency. Measured 2026-12-22 over 1M nodes: 4
+  times fewer instructions and a quarter of the memory of `Vec<Vec<u32>>`, 30% fewer instructions than `SmallVec<[u32;
+  4]>`, which is 24 bytes even empty (design repo: `experiments/bench-data/REPORT.md` 6).
+- Scratch memory is a scope of the thread's arena, The memory system; nothing frees per node.
+- No stage allocates per item, R-378: not per token, node, name, type, function or instruction. The memory system says
+  where the memory comes from and what is exempt by name, What the queries keep the form of each answer, and Gates of
+  memory and threads how it is held.
+- A worker's range of bodies runs on one core, so its arrays stay in that core's cache.
+- Work goes in batches of items, Parallelism, and equal lookups are done once: a name, a path, an operator and a
+  signature once per distinct key in a body, and an instance's symbol once per build.
 - Cached results below the file are position-free, so caches survive inserted lines, R-381.
 - Memory budgets per structure are asserted in benchmarks and in the simulated session suite, below.
 - Hot and cold fields lie in arrays of their own, element sizes are chosen for the 64 byte cache line, and a loop over a
-  flat array uses SIMD wherever it can.
+  flat array uses SIMD wherever it can: five safe functions in `crates/frontend/src/blocks.rs`, written for the compiler
+  to vectorize over SSE2, with no choice at run time and no crate for it. It gains at most 2 to 3% of a check, an
+  estimate.
 
 ## Speed and memory budgets
 
 The spec budgets are the table under Compile speed, in Toolchain and build. Its frontend and warm rows are fixed budgets
-and its cold debug row a 3 s target with a 6 s gate, R-014. The ceilings of R-014 against C and `clang` are gates from
-P4; the rest are targets. The stage and memory budgets below are targets from P0 and gates from P4, where the speed
-phase's measurements on the corpus confirm or raise them by dated decisions. R-085's instance counts are reported from
-that phase on. Measured 2026-12-22 on a generated corpus with generics (design repo: `experiments/mini-d/`): 100k lines
-made 6 535 instances, 444 of generic declarations, and instantiated `std/core` 9 times in all, since instances intern by
-declaration and arguments; 830 122 IR instructions, 765 041 bytecode operations, 7.6 MB of `-O0` objects and a 5.9 MB
-executable. 1M lines made 65 620 instances, 8.2 M IR instructions, 76 MB of objects and a 59 MB executable.
+and its cold debug row a 3 s target with a 6 s gate, R-014. The ceilings of R-014 against C and `clang` are gates of
+`cargo xtask ci full` from the refactor of R-378 on, Gates of memory and threads, that of a `debug` program reported
+alone until TPDE's trial has an answer; the rest are targets. The stage and memory budgets below are targets from P0 and
+gates from P4, where the speed phase's measurements on the corpus confirm or raise them by dated decisions. R-085's
+instance counts are reported from that phase on. Measured 2026-12-22 on a generated corpus with generics (design repo:
+`experiments/mini-d/`): 100k lines made 6 535 instances, 444 of generic declarations, and instantiated `std/core` 9
+times in all, since instances intern by declaration and arguments; 830 122 IR instructions, 765 041 bytecode operations,
+7.6 MB of `-O0` objects and a 5.9 MB executable. 1M lines made 65 620 instances, 8.2 M IR instructions, 76 MB of objects
+and a 59 MB executable.
 
 Stage budgets, from which the cold debug build lands between 3 and 6 s for a million lines on 8 cores under LLVM `-O0`,
 R-014's 3 s target as the best case and inside its 6 s gate. The goal of one million lines per second lies past them,
-and TPDE, R-294, the memory of R-378 and parallel checks, R-015, are the way there. Measured 2026-12-24 on the reference
-machine, under load, with checking and lowering on one thread: a debug build of 843k generated lines took 2.71 s, 311k
-lines per second, with a peak of 1.18 GB. Comparable compilers spend 90 to 98 percent of a debug build in LLVM and the
-link, so the codegen and link rows decide it:
+and TPDE, R-294, the memory of R-378 and parallel checks, R-015, are the way there. Of a debug build of 84 100 lines in
+288 ms, 199 ms ran on one thread, measured under load with 32 threads. The refactor is estimated to bring it to 130 to
+190 ms at 8 threads by parallel checks and lowering, its memory to speed up one thread by less than 1.15 times, and to
+save 12,000 to 19,000 of a check's 38,670 instructions a line by doing equal work once, the weakest of the three
+estimates. It does not promise the goal. Measured 2026-12-24 on the reference machine, under load, with checking and
+lowering on one thread: a debug build of 843k generated lines took 2.71 s, 311k lines per second, with a peak of 1.18
+GB. Comparable compilers spend 90 to 98 percent of a debug build in LLVM and the link, so the codegen and link rows
+decide it:
 
 | stage                         | per core               | 100k lines, 1 core | 100k lines, 8 cores | grounding                                        |
 | :---------------------------- | :--------------------- | :----------------- | :------------------ | :----------------------------------------------- |
@@ -2288,9 +2508,9 @@ and P4 sets the peak from it:
 | summaries, tables, signatures | 40 MB  | no positions, no bodies                          |
 | checked bodies                | 120 MB | parallel `TypeId` arrays, the expansion's added nodes only, Incremental model and queries; measured 431 MB with a full expanded copy |
 | expansions and origins        | 60 MB  | interned per use, origins as parallel arrays     |
-| IR                            | in flight only | lowered inside `function_code` and the module job, dropped after hashing and codegen |
+| IR                            | measured | in a build all functions' at once, from the one lowering until the modules are written; 131 MB of instructions, 16 bytes each, the other columns not measured; bounded by files in flight if the peak grows, One lowering in a build |
 | type pool, interned kinds     | listed | immortal per session, count and bytes, R-003     |
-| one compile time evaluation   | 1 GB   | its budget, R-080, an error with the call stack  |
+| one compile time evaluation   | 1 GB   | its budget, R-080, an error with the call stack; above 64 MiB in a mapping of its own, The memory system |
 | machine code in flight        | 100 MB | written to `out/cache/` and dropped              |
 | cold build peak               | 3 GB   | a target until P4 sets it from P0's breakdown, asserted in `benches/compile_cold`, under `mimalloc`, which holds 30 to 55% above the structures' own size on array-heavy phases; a prototype with generics, expansions and `std` but no DWARF peaked at 2.2 GB at 1M lines, 1.9 GB before emission, 1 303 accounted bytes per line, about 1.7 GB expected with one copy per declaration |
 | language server steady state  | 1.2 GB | asserted in the simulated session suite          |
@@ -2311,7 +2531,10 @@ every target, shaders, bare metal and the debugger into v1 raises it to 110.5k. 
 2026-12-20 into the spec raises it to 130k, the generator's typed model of 2026-12-22, R-346, to 131.5k, and its
 re-derivation of 2026-12-22, which added the formatter, Neovim and path map rows, to 143.5k and 1k, and the generator's
 row of 2026-12-23 to 147.5k and `nya_native`'s of the same day to 147.7k, and again on 2026-12-24 to 147.72k. Each raise
-is a dated decision in Decisions.
+is a dated decision in Decisions. The refactor of R-378 raises `nya_native` by about 700 lines for The memory system,
+about 80 for the counting allocator and, only once its spike has passed, about 250 for LLVM's arena, and the harness as
+counted, by the decision of 2026-12-25; the change that brings the code writes its count into the row below and into
+`benches/budgets.toml`.
 
 Each row is calibrated against the prototypes' code lines per component, counted by `tokei` over `src/`, code only,
 set against how much of that component's v1 scope they cover, then the v1 scope bottom-up (design repo:
@@ -2394,10 +2617,10 @@ path in front and is capped at 1 KiB, and program and test output is an `output`
 6. Compile time code reaches what cannot run there: an error at the call naming the path, R-077.
 7. A message loop handler reports an error: the build fails before the executable is written, R-260.
 8. A file read fails: a diagnostic naming the file, no crash.
-9. An internal panic, a module LLVM fails on, or a signal in LLVM or, from P8, in the lld linked into `nya`: an internal
-   error on stderr with a crash report under `out/crash/compiler/` and the replay command, the summary its only event,
-   exit 4, R-336, R-337. After a panic the other jobs finish; after a signal they run on until the report is written,
-   which ends the process.
+9. An internal panic, memory the machine refuses, The memory system, a module LLVM fails on, or a signal in LLVM or,
+   from P8, in the lld linked into `nya`: an internal error on stderr with a crash report under `out/crash/compiler/`
+   and the replay command, the summary its only event, exit 4, R-336, R-337. After a panic the other jobs finish; after
+   a signal they run on until the report is written, which ends the process.
 10. The hot reload agent's socket drops mid-patch: the program keeps its old code and `nya watch` reconnects.
 11. A layout change hits live data under hot reload: `main` reruns with the context kept, printing each field carried
     over, added or dropped, R-029.
@@ -2546,38 +2769,42 @@ too. `benches/budgets.toml [tools]` holds the versions of those it names, which 
 fuzz-smoke` checks the nightly, and `devenv.nix` alone pins Rust, mold, ripgrep and git. They are Rust stable 1.100.1
 with `clippy`, `rustfmt`, `rust-src` and `llvm-tools`, the fuzzing nightly `nightly-2026-12-19` through `cargo xtask
 fuzz` and `cargo xtask fuzz-smoke`, its directory named in `NYA_FUZZ_TOOLCHAIN`, the `tree-sitter` CLI 0.26.9,
-`cargo-fuzz` 0.13.2, `cargo-mutants` 27.1.0, valgrind 3.25.1, which `gungraun` runs under, Neovim 0.13.0, nixpkgs'
-`neovim-unwrapped`, for the plugin's headless test in `cargo xtask ci` from P0, R-402, PROJECT_SPEC, Decisions, sccache
-0.21.0, mold, ripgrep and git. The worktrees of a machine share one compiler cache: `RUSTC_WRAPPER` is the devenv's
-`compiler-cache`, `xtask/src/compiler_cache.rs` over the pinned sccache, on the local disk alone,
-`~/.cache/project-nya/`, at most 10 GiB. It serves the Rust dependencies, never a crate of a checkout, no C or C++, and
-no compile whose outputs take more than 64 MiB compressed. Compiles run in the build that asks for them, and where the
-cache fails the compiler runs without it. Release `nya` under one `SOURCE_DATE_EPOCH` is equal to the byte with cached
-Rust dependencies and without. A cached dependency can hold the path of the checkout that built it, as `serde_core` does
-through `OUT_DIR`, without effect on the program. There is no rustup and no `rust-toolchain.toml`, and no tool comes
-from the machine. For `cargo xtask archives`, R-404, the devenv exports `NYA_ARCHIVE_CLANG`, its clang without Nix's
-wrapper, whose own flags would end in the archives, and `NYA_ARCHIVE_HEADERS`, one prefix joining glibc's headers and
-those of the desktop libraries SDL opens at run time.
+Miri of the same nightly for the tests of `memory.rs`, from the change that brings them, `cargo-fuzz` 0.13.2,
+`cargo-mutants` 27.1.0, valgrind 3.25.1, which `gungraun` runs under, Neovim 0.13.0, nixpkgs' `neovim-unwrapped`, for
+the plugin's headless test in `cargo xtask ci` from P0, R-402, PROJECT_SPEC, Decisions, sccache 0.21.0, mold, ripgrep
+and git. The worktrees of a machine share one compiler cache: `RUSTC_WRAPPER` is the devenv's `compiler-cache`,
+`xtask/src/compiler_cache.rs` over the pinned sccache, on the local disk alone, `~/.cache/project-nya/`, at most 10 GiB.
+It serves the Rust dependencies, never a crate of a checkout, no C or C++, and no compile whose outputs take more than
+64 MiB compressed. Compiles run in the build that asks for them, and where the cache fails the compiler runs without it.
+Release `nya` under one `SOURCE_DATE_EPOCH` is equal to the byte with cached Rust dependencies and without. A cached
+dependency can hold the path of the checkout that built it, as `serde_core` does through `OUT_DIR`, without effect on
+the program. There is no rustup and no `rust-toolchain.toml`, and no tool comes from the machine. For `cargo xtask
+archives`, R-404, the devenv exports `NYA_ARCHIVE_CLANG`, its clang without Nix's wrapper, whose own flags would end in
+the archives, and `NYA_ARCHIVE_HEADERS`, one prefix joining glibc's headers and those of the desktop libraries SDL opens
+at run time.
 
 Further dependencies, pinned exactly at the versions measured 2026-12-22 on rustc 1.100.1: `crossbeam-deque` 0.8.8 for
-the executor; `rustc-hash` 2.1.5 for unseeded maps; `hashbrown` 0.17.2, `default-features = false`, for the interners'
-`HashTable`, the version `salsa` 0.29.0 and `naga` 31.0.1 take, so the tree holds one copy, whose names live in the
-never-moving chunks of Interned ids and arenas, written here; `mimalloc` 0.1.52 as the global allocator of the `nya`
-binary only, set in `crates/nya`, system malloc in tests; `notify` 9.0.1 and `notify-debouncer-full` 0.8.0 for the file
-watcher; `xxhash-rust` 0.8.21 with `xxh3` for content and cache hashes; `memmap2` 0.9.12 and `bytemuck` 1.25.2 for the
-mapped cache; `cc` 1.15.0 as a build-dependency of `crates/nya_native`, for its C and C++ shims and, behind its
-`tree_sitter` feature, `editors/tree-sitter-nya/src/parser.c`; `getrandom` 0.4.4 for the `Entropy` trait, used only in
-`sim.rs`; `object` 0.41.1, `read` and `write`, for C archives and the small objects the backend writes without LLVM;
-`rspirv` `0.13.0+sdk-1.4.341.0` for the shader backend; `naga` 31.0.1 with `wgsl-in`, `wgsl-out`, `spv-in` and `spv-out`
-for WGSL, R-094, both on `spirv` `0.4.0+sdk-1.4.341.0`; `divan` 0.1.21, and `gungraun` 0.20.1 with `gungraun-runner`
-0.20.1, for benchmarks; `libfuzzer-sys` 0.4.13 and `arbitrary` 1.5.0 with `derive` for fuzzing; `shuttle` 0.9.12 behind
-`--cfg shuttle`; `serde_json` 1.0.157 for JSON output; `unicode-width` 0.2.3, `default-features = false`, the table
-rustc underlines by, for the terminal cells of a diagnostic's source text, a dependency of `crates/frontend`; `regex`
-1.13.2, the version the tree already holds, for the golden runner's `~ ` pattern lines, a dev-dependency of `nya-tests`
-alone; and `gix` 0.91.0 with `rustls` 0.23.49 for git imports, R-286: a pure-Rust git client over TLS, so cloning needs
-no system git or OpenSSL. `gix` takes `default-features = false` and `blocking-http-transport-reqwest-rust-tls`, `sha1`
-and `parallel`; `rustls` uses its default provider, `aws-lc-rs`, the faster of its two and the one it maintains first,
-at about 15 s of a cold build of `nya` and none after. Certificates come from the system's store through
+the executor; `rustc-hash` 2.1.5 for the unseeded maps that stand until the refactor of R-378 has replaced them;
+`hashbrown` 0.17.2, `default-features = false`, for the interners' `HashTable`, the version `salsa` 0.29.0 and `naga`
+31.0.1 take, so the tree holds one copy, whose names live in the never-moving chunks of Interned ids and arenas, written
+here, and which stands nowhere else; `mimalloc` 0.1.52 as the global allocator of the `nya` binary only, set in
+`crates/nya`, system malloc in tests but in the one binary that counts allocator calls, Gates of memory and threads,
+where it is a dev-dependency, and with its `override` feature LLVM's allocator too if the spike of its arena fails;
+`notify` 9.0.1 and `notify-debouncer-full` 0.8.0 for the file watcher; `xxhash-rust` 0.8.21 with `xxh3` for content and
+cache hashes; `memmap2` 0.9.12 and `bytemuck` 1.25.2 for the mapped cache; `cc` 1.15.0 as a build-dependency of
+`crates/nya_native`, for its C and C++ shims and, behind its `tree_sitter` feature,
+`editors/tree-sitter-nya/src/parser.c`; `getrandom` 0.4.4 for the `Entropy` trait, used only in `sim.rs`; `object`
+0.41.1, `read` and `write`, for C archives and the small objects the backend writes without LLVM; `rspirv`
+`0.13.0+sdk-1.4.341.0` for the shader backend; `naga` 31.0.1 with `wgsl-in`, `wgsl-out`, `spv-in` and `spv-out` for
+WGSL, R-094, both on `spirv` `0.4.0+sdk-1.4.341.0`; `divan` 0.1.21, and `gungraun` 0.20.1 with `gungraun-runner` 0.20.1,
+for benchmarks; `libfuzzer-sys` 0.4.13 and `arbitrary` 1.5.0 with `derive` for fuzzing; `shuttle` 0.9.12 behind `--cfg
+shuttle`; `serde_json` 1.0.157 for JSON output; `unicode-width` 0.2.3, `default-features = false`, the table rustc
+underlines by, for the terminal cells of a diagnostic's source text, a dependency of `crates/frontend`; `regex` 1.13.2,
+the version the tree already holds, for the golden runner's `~ ` pattern lines, a dev-dependency of `nya-tests` alone;
+and `gix` 0.91.0 with `rustls` 0.23.49 for git imports, R-286: a pure-Rust git client over TLS, so cloning needs no
+system git or OpenSSL. `gix` takes `default-features = false` and `blocking-http-transport-reqwest-rust-tls`, `sha1` and
+`parallel`; `rustls` uses its default provider, `aws-lc-rs`, the faster of its two and the one it maintains first, at
+about 15 s of a cold build of `nya` and none after. Certificates come from the system's store through
 `rustls-platform-verifier` 0.7.1. `tree-sitter` 0.27.3 is a dependency of `crates/nya_native` and `crates/fuzz`, each
 behind its `tree_sitter` feature, for the parser differential, R-007, and `tree-sitter-language` 0.1.9, whose
 `LanguageFn` it takes a language from, of `crates/nya_native` alone. Behind it `crates/nya_native` holds the one `extern

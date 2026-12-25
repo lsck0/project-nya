@@ -6021,11 +6021,11 @@ help: a function with a similar name exists
 
 The frontend is held to a million lines per second per core, a cold debug build has a target and a hard gate, and the
 warm build has a budget that only a dated decision raises. The three ceilings against C and `clang` are requirements
-too, gates from P4. The whole debug build's million lines per second is the goal, and every other row is a target,
-measured at the phase it names or else at P4. Files, bodies and functions are independent work, so they run in parallel,
-and only a few steps wait on the whole program. Debug builds generate code through LLVM, per file ahead of time and,
-under `nya run`, per file at the first call into it, and cache it; ahead of time on Linux, TPDE compiles the same LLVM
-IR once its trial passes, R-294; release builds go through LLVM in parallel units.
+too, gates from the refactor of R-378 on. The whole debug build's million lines per second is the goal, and every other
+row is a target, measured at the phase it names or else at P4. Files, bodies and functions are independent work, so they
+run in parallel, and only a few steps wait on the whole program. Debug builds generate code through LLVM, per file ahead
+of time and, under `nya run`, per file at the first call into it, and cache it; ahead of time on Linux, TPDE compiles
+the same LLVM IR once its trial passes, R-294; release builds go through LLVM in parallel units.
 
 | what                                              | budget              | measured by                    |
 | :------------------------------------------------ | :------------------ | :----------------------------- |
@@ -6066,8 +6066,9 @@ IR once its trial passes, R-294; release builds go through LLVM in parallel unit
       ceilings hold beside it, and a ceiling is no target, since nya aims to be well under each: a `release` program
       takes at most 1.5 times the run time of the same program in C under `clang -O2`, the price of its safety checks; a
       `debug` program at most twice that of a C debug build; and a build at most 1.5 times what `clang` takes for the C
-      twin in the same mode. They are gates from P4, on wall time on the reference machine. The stage and memory budgets
-      under Compiler architecture, in `COMPILER_SPEC.md`, are targets from P0 and gates from P4.
+      twin in the same mode. They are gates from the refactor of R-378 on, on wall time on the reference machine, that
+      of a `debug` program reported alone until TPDE's trial, R-294, has an answer. The stage and memory budgets under
+      Compiler architecture, in `COMPILER_SPEC.md`, are targets from P0 and gates from P4.
 - R-015, parallel parsing, checking and code generation, is in `COMPILER_SPEC.md`.
 - R-017, the machine code and compile time cache under `out/cache/`, is in `COMPILER_SPEC.md`.
 - R-069, LLVM IR as the one lowering for the CPU and LLVM's pinning, is in `COMPILER_SPEC.md`.
