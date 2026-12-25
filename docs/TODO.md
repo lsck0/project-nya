@@ -178,6 +178,8 @@ Wave 0, ground, in this order:
     `circle_meet` reports the circle met first.
   - The bound of 4,096 lists of arguments, R-311, narrows the language: a program of 5,000 calls whose arguments are
     written over `T` ends and is N0050, `grown_refused.nl`, where the parent accepts it. For the designer to know.
+  - `order-code-2.nl`, 17 lines with a circle, takes 1.5 to 4 seconds, where 0.02 did before: the evaluation runs to the
+    limit of 1 GB, N0048, before the circle is reported.
 - [ ] Two suspected crashes, each with its failing test first: `shape_requirement` can meet itself through a signature
   and has no `cycle_result`, which salsa answers with a panic, read and not reproduced; and the case at
   `check/scopes.rs:310`.
