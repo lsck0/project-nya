@@ -124,7 +124,7 @@ fn numbers_drop(answer: &str) -> String {
     let mut kept = parts.next().unwrap_or_default().to_owned();
     for part in parts {
         kept.push_str("Instance");
-        kept.push_str(part.trim_start_matches(|digit: char| digit.is_ascii_digit()).trim_start_matches("))"));
+        kept.push_str(part.trim_start_matches(|digit: char| digit.is_ascii_hexdigit()).trim_start_matches("))"));
     }
     kept
 }
