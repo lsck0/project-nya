@@ -137,7 +137,11 @@ fn rows_without_file_push(rows: &[LayoutRow], files: &[String], failures: &mut F
             failures.push(STEP, &row.path, "has landed, so the `[P<n>]` of its row in PROJECT_SPEC is to go");
         }
         if !has_file && !row.waits_for_phase {
-            failures.push(STEP, &row.path, "is a row of PROJECT_SPEC without a file: mark it `[P<n>]` or delete it");
+            failures.push(
+                STEP,
+                &row.path,
+                "is a row of PROJECT_SPEC without a tracked file: mark it `[P<n>]` or delete it",
+            );
         }
     }
 }
@@ -319,7 +323,7 @@ lib/engine/
     #[test]
     fn layout_problems_fails_a_landed_row_without_a_file_and_a_waiting_one_with_it() {
         let files: Vec<&str> = FILES.iter().copied().filter(|file| *file != "crates/harness/src/sim.rs").collect();
-        let missing = "ci: FAIL structure crates/harness/src/sim.rs is a row of PROJECT_SPEC without a file: mark it \
+        let missing = "ci: FAIL structure crates/harness/src/sim.rs is a row of PROJECT_SPEC without a tracked file: mark it \
                        `[P<n>]` or delete it";
         assert_eq!(problems(&files), [missing]);
         let landed = "ci: FAIL structure crates/harness/src/later.rs has landed, so the `[P<n>]` of its row in \

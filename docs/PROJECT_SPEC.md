@@ -80,8 +80,8 @@ through `tests/fuzz/grammar.rs`. Unit tests of private items stay in a `#[cfg(te
 listed test's id `tests/<dir>/<part>.rs::<function>` runs as `cargo test --test <dir> -- --exact <part>::<function>`.
 Cargo manifests, `lib.rs` and `main.rs` crate roots, lock files, `.gitignore`, `.rustfmt.toml`, `build.rs` and
 `fuzz/fuzz_targets/<target>.rs`, one per row of Fuzzing once its body lands, need no row. A row whose description starts
-with `[P<n>]` waits for that phase, and the mark goes when its file lands; every other row of the repository's tree has a
-file. `cargo xtask structure` compares the trees with the files git tracks, both ways.
+with `[P<n>]` waits for that phase, and the mark goes when its file lands; every other row of the repository's tree has
+a file. `cargo xtask structure` compares the trees with the files git tracks, both ways.
 
 ## The toolchain repository
 
@@ -135,6 +135,7 @@ xtask/                      every project command, cargo xtask <command>, outsid
   src/parent.rs             red on the parent: the parent's worktree under target/, vacuous tests and regressions
   src/queue.rs              the slots of cargo xtask ci: how many runs of a user work at once on a machine
   src/trace.rs              traceability through tests/requirements.toml, the test targets and their tiers
+  src/documents.rs          the width, the characters and the limits of the documents, and what an entry rejected
   src/fuzz_smoke.rs         cargo xtask fuzz, one wrapper by hand, and fuzz-smoke, every fuzz/fuzz_targets/ wrapper at
                             once, on the pinned nightly, each target with a body wrapped with the features it reaches
   archives.toml             the hash of every prebuilt archive per target, R-404; the archives are built, not checked in
@@ -1480,6 +1481,9 @@ The gate also holds the project to the designer's skills, by commands that build
   committed.
 - `cargo xtask structure` compares the files git tracks with the trees of File system structure: a file without a row
   fails, and so do a landed row without a file and a row still marked `[P<n>]` whose file is there.
+- `cargo xtask documents` holds `AGENTS.md` and every page under `docs/` to ASCII but for the letters of Latin names,
+  and to 120 columns outside tables; `AGENTS.md` to 150 lines; `docs/TODO.md` to one dated entry under Last stop and to
+  no `./ci`; and each Decisions entry the change adds to naming what was rejected, or that nothing was.
 
 The reference machine is the development desktop: AMD Ryzen 9 9950X3D, 16 cores and 32 threads, 64 GB, Linux as
 installed, idle, no other session's `fence` job running. P0's gate takes 2 CPU hours; for each of P1a to P4 they are
@@ -10127,10 +10131,13 @@ Requirement ids point to where the rule lives now.
   - No other download is approved. A new one asks the designer first, by its name, source and size.
 
 - 2026-12-25, the gate holds the skills, decided by the designer, by voice: "focus on fixing all mismatches to the
-  skills." PROJECT_SPEC, Development; AGENTS.md. Decided by the agent under it, in the principles of the honesty rules, a
-  rule that no run checks being one that drifts:
+  skills." PROJECT_SPEC, Development; AGENTS.md. Decided by the agent under it, in the principles of the honesty rules,
+  a rule that no run checks being one that drifts:
   - Only unlanded commits are judged for their form. Rejected: the whole history, whose first commits no change can
     reword without a push by force.
   - The layout is the tree people read, with a mark `[P<n>]` on each row that waits for its phase. Rejected: a second
     list of paths for the check, which would drift from the tree; and a warning in place of a failure. The row `notes/`
     goes, since no file ever stood there.
+  - An entry is new by the start of its first line, so wrapping an old one again asks nothing of it. Rejected: judging
+    every entry of the log, whose early ones name their alternatives in other words; and a mark that asks the designer
+    to confirm an entry.
