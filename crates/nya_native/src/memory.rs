@@ -292,8 +292,9 @@ impl Memory {
 
     /// A mapping of its own, whatever its size, unmapped when the span drops. Unwinds with `OutOfMemory`.
     pub fn take_apart(&self, bytes: usize) -> Span {
-        let units = u32::try_from(bytes.max(1).div_ceil(UNIT_BYTES)).unwrap_or(u32::MAX);
-        self.span_take(units, apart_map).unwrap_or_else(|refusal| panic_any(refusal))
+        let span = self.span_take(units_holding(bytes), apart_map).unwrap_or_else(|refusal| panic_any(refusal));
+        assert!(span.bytes() >= bytes, "a span holds what is asked");
+        span
     }
 
     fn span_take(
@@ -385,6 +386,12 @@ fn reservation_map(units: u32, budget: &dyn Budget) -> Option<Reservation> {
         bytes /= 2;
     }
     None
+}
+
+/// The units that hold `bytes`, at least one. What more than `u32::MAX` units would hold is asked for as that many, 256
+/// TiB, which no machine gives.
+fn units_holding(bytes: usize) -> u32 {
+    u32::try_from(bytes.max(1).div_ceil(UNIT_BYTES)).unwrap_or(u32::MAX)
 }
 
 #[inline]
@@ -505,6 +512,7 @@ impl Drop for MemoryShared {
 
 thread_local! {
     static CURRENT: RefCell<Option<Memory>> = const { RefCell::new(None) };
+    static CURRENT_GUARDS: Cell<u32> = const { Cell::new(0) };
     static WORKER_INDEX: Cell<u32> = const { Cell::new(0) };
 }
 
@@ -524,24 +532,32 @@ fn process_memory() -> &'static Memory {
 }
 
 /// Makes `memory` the thread's `current` one until the guard drops; no guard when it is that already, as for a job on
-/// the thread that spawned it.
+/// the thread that spawned it. Guards are dropped in reverse order.
 pub fn current_replace(memory: Option<&Memory>) -> Option<CurrentGuard> {
     let shared_of = |memory: &Memory| Arc::as_ptr(&memory.0);
     let current = CURRENT.with_borrow(|current| current.as_ref().map(shared_of));
     if current == memory.map(shared_of) {
         return None;
     }
-    Some(CurrentGuard { previous: CURRENT.replace(memory.cloned()), _on_this_thread: PhantomData })
+    let guards = CURRENT_GUARDS.get() + 1;
+    CURRENT_GUARDS.set(guards);
+    Some(CurrentGuard { previous: CURRENT.replace(memory.cloned()), guards, _on_this_thread: PhantomData })
 }
 
-/// Restores, when dropped, the memory the thread had before `current_replace`.
+/// Restores, when dropped, the memory the thread had before `current_replace`. `guards` counts it and those of the
+/// thread that were there before it.
 pub struct CurrentGuard {
     previous: Option<Memory>,
+    guards: u32,
     _on_this_thread: PhantomData<*const ()>,
 }
 
 impl Drop for CurrentGuard {
     fn drop(&mut self) {
+        // A thread that unwinds already reports its first panic, and a second one here would end the process.
+        let is_last = CURRENT_GUARDS.get() == self.guards;
+        assert!(is_last || std::thread::panicking(), "the memory entered last is left first");
+        CURRENT_GUARDS.set(self.guards - 1);
         let _entered = CURRENT.replace(self.previous.take());
     }
 }
@@ -783,8 +799,9 @@ impl ScratchCell {
             panic_any(OutOfMemory { wanted_bytes: bytes, taken_bytes: self.position() });
         }
         let bytes_last = self.spans.borrow()[count - 1].as_ref().map_or(0, Span::bytes);
-        let units = u32::try_from(bytes.max(2 * bytes_last).div_ceil(UNIT_BYTES)).unwrap_or(u32::MAX);
-        self.spans.borrow_mut()[count] = Some(current().take(units));
+        let span = current().take(units_holding(bytes.max(2 * bytes_last)));
+        assert!(span.bytes() >= bytes, "a span holds what is asked");
+        self.spans.borrow_mut()[count] = Some(span);
         self.counts_add(ScratchCounts { further_spans: 1, ..ScratchCounts::NONE });
         self.span_count.set(count + 1);
         self.span_enter(count);
@@ -1031,7 +1048,10 @@ where
 {
     /// An empty column with room for at least `capacity` rows. Unwinds with `OutOfMemory`.
     pub fn new(memory: &Memory, capacity: usize) -> Self {
-        Self::over(memory.take(units_holding::<T>(capacity)))
+        let bytes = (row_count(capacity) as usize).saturating_mul(size_of::<T>());
+        let column = Self::over(memory.take(units_holding(bytes)));
+        assert!(column.capacity() >= capacity, "a column holds the rows asked for");
+        column
     }
 
     /// An empty column in the units of `span`, such as one of `Memory::take_apart`.
@@ -1047,10 +1067,8 @@ where
 
     #[cold]
     fn grow(&mut self, needed: usize) {
-        let units = units_holding::<T>(capacity_grown(self.capacity, needed) as usize);
         let memory = self.span.as_ref().map_or_else(current, |span| span.memory.clone());
-        let mut grown = Self::over(memory.take(units));
-        assert!(needed <= grown.capacity(), "a column holds at most u32::MAX rows");
+        let mut grown = Self::new(&memory, capacity_grown(self.capacity, needed) as usize);
         lock(&memory.0.state).counts.owned_growths += 1;
         grown.extend_from_slice(self);
         *self = grown;
@@ -1066,11 +1084,6 @@ where
         let () = row_type_check::<T>();
         Self { start: NonNull::dangling(), span: None, length: 0, capacity: 0 }
     }
-}
-
-fn units_holding<T>(rows: usize) -> u32 {
-    let bytes = rows.saturating_mul(size_of::<T>());
-    u32::try_from(bytes.div_ceil(UNIT_BYTES)).unwrap_or(u32::MAX)
 }
 
 // --------------------------------------------------------------------------------------------------------- kept
@@ -1870,6 +1883,19 @@ mod tests {
         assert!(Arc::ptr_eq(&current().0, &process_memory().0));
     }
 
+    #[test]
+    fn a_memory_left_before_the_one_entered_after_it_is_refused() {
+        let [first, second] = [memory_small(), memory_small()];
+        let first_entered = current_replace(Some(&first));
+        let second_entered = current_replace(Some(&second));
+        let third_entered = current_replace(Some(&first));
+        let refused = catch_unwind(AssertUnwindSafe(|| drop(first_entered)));
+        assert!(refused.is_err(), "though the thread works for the memory that the guard entered");
+        drop((third_entered, second_entered));
+        // The refused guard put nothing back, and another test may follow on this thread.
+        drop(CURRENT.take());
+    }
+
     // -------------------------------------------------------------------------------------------------------- scratch
 
     trait RandomRow: Copy + PartialEq + fmt::Debug {
@@ -2241,6 +2267,7 @@ mod tests {
             assert!(catch_unwind(|| scratch_with(|scratch| scratch.column::<u8>(rows).len())).is_err());
         }
         assert!(catch_unwind(|| OwnedColumn::<u8>::default().resize(rows_max + 1, 0)).is_err());
+        assert!(catch_unwind(|| OwnedColumn::<u8>::new(&memory_small(), rows_max + 1).capacity()).is_err());
     }
 
     /// A row so large that a few of them have more bytes than a `usize` counts.
