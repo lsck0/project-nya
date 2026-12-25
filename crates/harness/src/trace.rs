@@ -505,14 +505,17 @@ impl ThreadRing {
     fn text_push(&mut self, text: &str) -> (u64, u64) {
         let bytes = &text.as_bytes()[..text.floor_char_boundary(self.text_capacity)];
         let offset = self.text_written;
-        for &byte in bytes {
-            if self.text.len() < self.text_capacity {
-                self.text.push(byte);
-            } else {
-                let slot = (self.text_written % self.text_capacity as u64) as usize;
-                self.text[slot] = byte;
-            }
-            self.text_written += 1;
+        let free = self.text_capacity - self.text.len();
+        let (appended, mut rest) = bytes.split_at(bytes.len().min(free));
+        self.text.extend_from_slice(appended);
+        self.text_written += appended.len() as u64;
+        // Twice at most: up to the ring's end, then from its start.
+        while !rest.is_empty() {
+            let slot = (self.text_written % self.text_capacity as u64) as usize;
+            let (copied, after) = rest.split_at(rest.len().min(self.text_capacity - slot));
+            self.text[slot..slot + copied.len()].copy_from_slice(copied);
+            self.text_written += copied.len() as u64;
+            rest = after;
         }
         (offset, bytes.len() as u64)
     }
@@ -788,6 +791,23 @@ mod tests {
         let text = ring.text_ordered();
         assert_eq!(text.offset, 2);
         assert_eq!(text.bytes, b"cdefghij");
+    }
+
+    /// Texts of every length up to the capacity, so that each place where a ring fills, ends and starts again is met.
+    #[test]
+    fn ring_text_is_the_newest_bytes_of_all_texts() {
+        let capacity = 7;
+        let mut ring = ThreadRing::new(0, 4, capacity);
+        let mut written: Vec<u8> = Vec::new();
+        for index in 0..200_usize {
+            let length = index * 5 % (capacity + 1);
+            let text: String = (0..length).map(|place| char::from(b'a' + ((index + place) % 26) as u8)).collect();
+            assert_eq!(ring.text_push(&text), (written.len() as u64, length as u64));
+            written.extend_from_slice(text.as_bytes());
+            let kept = &written[written.len().saturating_sub(capacity)..];
+            let text = ring.text_ordered();
+            assert_eq!((text.offset, text.bytes.as_slice()), ((written.len() - kept.len()) as u64, kept));
+        }
     }
 
     #[test]
