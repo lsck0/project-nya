@@ -1360,8 +1360,23 @@ fn fix_command_schedules() {
     });
 }
 
+/// Names a file of a program of two versions, some files fixed and some not, that is fixed without its old text beside
+/// it, the one way back to the program as it was.
+fn old_texts_check(platform: &Platform, files: &[(&str, &str, &str)]) -> Result<(), String> {
+    let beside = platform.files.read_dir(Path::new("/project")).map_err(|error| error.to_string())?;
+    let texts: Vec<Vec<u8>> = beside.iter().filter_map(|path| platform.files.read(path).ok()).collect();
+    let holds = |text: &str| texts.iter().any(|held| held == text.as_bytes());
+    if files.iter().all(|(_, _, after)| holds(after)) {
+        return Ok(());
+    }
+    match files.iter().find(|(_, before, after)| holds(after) && !holds(before)) {
+        Some((path, _, _)) => Err(format!("{path} is fixed and its old text is gone, the program not fixed whole")),
+        None => Ok(()),
+    }
+}
+
 /// `nya fix` ended at any change it makes, by a signal or with the machine, leaves every file its old text or its fixed
-/// one, and the next run finishes the work.
+/// one, a program of two versions with every old text, and the next run finishes the work.
 #[test]
 fn fix_command_ended_at_every_change_leaves_whole_files() {
     let test = SeededTest::new("simulation", "fix_command_ended_at_every_change_leaves_whole_files", 4);
@@ -1384,7 +1399,10 @@ fn fix_command_ended_at_every_change_leaves_whole_files() {
             }
             Ok(())
         };
-        let files_check = |platform: &Platform| whole_files_check(platform, &FIX_FILES);
+        let files_check = |platform: &Platform| {
+            whole_files_check(platform, &FIX_FILES)?;
+            old_texts_check(platform, &FIX_FILES)
+        };
         let changes =
             EndedCommand { platform_build: &platform_build, run: &run, files_check: &files_check, finish: &finish }
                 .every_change_end()?;
