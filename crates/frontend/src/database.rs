@@ -2374,12 +2374,30 @@ impl Database {
     /// Lowers each function of a program that checked to nya IR and hashes it, on all threads, PROJECT_SPEC, Week 4: the
     /// `function_code` of every declaration and every instance reached. The first of them in load order that a form of a
     /// later phase stops ends the run with its phase; one that panics ends it as one thread does, which lowers them all
-    /// again up to there.
+    /// again up to there. A single thread lowers them through this handle: one of its own would grow its list of the
+    /// questions a query asks anew, by the most that one function asks.
     pub fn functions_lower(&mut self, executor: &dyn Executor) -> FunctionsLowered {
         let _owner = owner_enter(Owner::Lower);
         let _span = harness::probe!("functions_lower");
         let instances: Arc<[Instance]> = self.instances_read().into();
-        let count = item_count(&instances);
+        let rows = if executor.varies_order() {
+            self.instances_lower_ahead(executor, &instances)
+        } else {
+            self.instances_lower(&instances)
+        };
+        let first_in_error = rows.iter().position(|row| row.is_in_error).filter(|_| cfg!(debug_assertions));
+        if let Some(index) = first_in_error {
+            self.body_in_error_panic(instances[index]);
+        }
+        rows.iter().for_each(InstanceLowered::stop_raise);
+        let lowered = FunctionsLowered::new(self, &instances, &rows);
+        harness::counter!("check.functions_lowered", lowered.count);
+        lowered
+    }
+
+    /// Lowers `instances` on all threads, each by its place in them.
+    fn instances_lower_ahead(&mut self, executor: &dyn Executor, instances: &Arc<[Instance]>) -> Vec<InstanceLowered> {
+        let count = item_count(instances);
         let states = vec![self.clone(); batch_worker_count(executor, count, LOWERED_RANGE_ITEMS)];
         let items = BatchItems { states, count, grain: LOWERED_RANGE_ITEMS };
         let work = {
@@ -2393,25 +2411,20 @@ impl Database {
             }
         };
         let mapped = batch_run(executor, items, work);
-        let rows: Vec<InstanceLowered> = match mapped.panics() {
-            [] => mapped.outputs_or_resume().collect(),
-            _ => {
-                self.revision_begin();
-                if cfg!(debug_assertions) {
-                    self.bodies_clean_assert();
-                }
-                let lowered = instances.iter().map(|&instance| self.instance_lower(instance));
-                lowered.inspect(InstanceLowered::stop_raise).collect()
-            }
-        };
-        let first_in_error = rows.iter().position(|row| row.is_in_error).filter(|_| cfg!(debug_assertions));
-        if let Some(index) = first_in_error {
-            self.body_in_error_panic(instances[index]);
+        if mapped.panics().is_empty() {
+            return mapped.outputs_or_resume().collect();
         }
-        rows.iter().for_each(InstanceLowered::stop_raise);
-        let lowered = FunctionsLowered::new(self, &instances, &rows);
-        harness::counter!("check.functions_lowered", lowered.count);
-        lowered
+        self.revision_begin();
+        self.instances_lower(instances)
+    }
+
+    /// Lowers `instances` in their order, up to the first that a form of a later phase stops or that panics.
+    fn instances_lower(&self, instances: &[Instance]) -> Vec<InstanceLowered> {
+        if cfg!(debug_assertions) {
+            self.bodies_clean_assert();
+        }
+        let lowered = instances.iter().map(|&instance| self.instance_lower(instance));
+        lowered.inspect(InstanceLowered::stop_raise).collect()
     }
 
     fn instance_lower(&self, instance: Instance) -> InstanceLowered {
