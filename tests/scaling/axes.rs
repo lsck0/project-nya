@@ -48,6 +48,7 @@ pub const AXES: &[Axis] = &[
     Axis { kind: "functions", count: 200, on_workers: true, run: functions_build },
     Axis { kind: "files", count: 100, on_workers: true, run: files_build },
     Axis { kind: "instances", count: 200, on_workers: true, run: instances_build },
+    Axis { kind: "held_types", count: 100, on_workers: true, run: held_types_build },
     Axis { kind: "captures", count: 200, on_workers: true, run: captures_build },
     Axis { kind: "signature_constants", count: 200, on_workers: true, run: signature_constants_build },
     Axis { kind: "nested_counts", count: 200, on_workers: true, run: nested_counts_build },
@@ -226,6 +227,22 @@ fn held_generics_build(size: RunSize) -> Prepared {
         main.push_str(&format!("\nconst Holder_{index} := struct {{\n    link: Link_0(u32);\n}};\n"));
     }
     main.push_str(&main_text(size, |index| format!("meta.size_of(Holder_{index})")).replace("sum: u32", "sum: u64"));
+    build_prepare(size, vec![("main.nl".to_owned(), main)])
+}
+
+/// Per item a generic type that holds the next one by value over its own argument, in one row of all items.
+fn held_types_build(size: RunSize) -> Prepared {
+    let last = size.items;
+    let mut main = "scope main;\n".to_owned();
+    for index in 0..last {
+        let next = index + 1;
+        main.push_str(&format!(
+            "\nconst Row_{index} := struct(T: type) {{\n    value: T;\n    next: Row_{next}(T);\n}};\n"
+        ));
+    }
+    main.push_str(&format!("\nconst Row_{last} := struct(T: type) {{\n    value: T;\n}};\n\n"));
+    main.push_str("const first := fn(row: Row_0(u32)) -> u32 {\n    return row.value;\n};\n\n");
+    main.push_str(&main_text(size, |index| format!("{index}")));
     build_prepare(size, vec![("main.nl".to_owned(), main)])
 }
 

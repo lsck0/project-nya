@@ -226,6 +226,11 @@ fn calls_of_held_generics_stay_in_their_rows() {
 }
 
 #[test]
+fn calls_of_held_types_stay_in_their_rows() {
+    axis_hold("held_types");
+}
+
+#[test]
 fn calls_of_instances_stay_in_their_rows() {
     axis_hold("instances");
 }

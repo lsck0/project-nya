@@ -10708,6 +10708,12 @@ Requirement ids point to where the rule lives now.
   `std/meta` too, which every program imports by that name; `lib/prelude/`, the designer's other word, since the folder
   may come to hold more of the language than its one prelude; and an alias for the old path, a second name for one
   scope.
+- 2026-12-25, a row of the scaling gate for types that hold one another by value, decided by the agent under the
+  principles of R-378: what a generic type holds was found by passes over every type it leads to until none found more,
+  so a row of n types cost n^2, or n^3 written from its end. The axis `held_types` holds a row of 100 such types, and
+  its first values are rows of `scaling.salsa`, `scaling.harness`, `scaling.load`, `scaling.syntax`, `scaling.names`,
+  `scaling.check`, `scaling.layout`, `scaling.lower`, `scaling.codegen` and `scaling.assertion`. Rejected: a benchmark
+  alone, for the same reason.
 - 2026-12-25, one rule for instances without an end, R-311, decided by the agent, under the principles of R-142 and
   R-198. Whether an instance may be is a number of its own, how many types nest in its arguments, so the answer needs no
   walk to it, holds for functions, clauses and compile time evaluation alike and depends on no order of declarations or
