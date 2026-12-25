@@ -10241,14 +10241,18 @@ Requirement ids point to where the rule lives now.
   parameter around it waits for P5.
 - 2026-12-25, two imports of one C function, decided by the agent, under the principles of R-057 and R-303, that one C
   symbol imported under two types that C would pass differently is an error naming both. The error, `N0045`, comes on
-  every target and not on `wasm64` alone, from `nya check` as from a build, once the program calls both: an import
-  nobody calls passes nothing. Clang classifies the two for the target and the answers are compared: the kind of each
-  parameter and of the result, the LLVM type and the extension of each register, the bytes and the alignment of what is
-  passed by its address, the number of parameters, and whether C reads them as variadic. So `u32` and `c_int` differ
-  where the target extends them differently, two structs of the same registers agree, and a pointer and a `u64` agree
-  but where the object types its imports. An import of a type clang refuses is the error of the code generation.
-  Rejected: a comparison of the nya types (it refuses `write` over two pointers), and one written by hand beside clang's
-  (a second classifier, R-303).
+  every target and not on `wasm64` alone, from `nya check` as from a build, and for every import declared in a file that
+  is read whole, called or not, since the designer's answer of 2026-12-24 states no condition and R-197 checks what
+  nothing calls. This reverses "each called somewhere in the program" of the entry of 2026-12-23 on P1a's targets. Of a
+  file read by its outline, `std/` and the bindings, the imports that the program names are compared; the rest is a
+  question to the designer, `docs/TODO.md`. The error stands at the import that comes later in the program and names the
+  first. Clang classifies the two for the target and the answers are compared: the kind of each parameter and of the
+  result, the LLVM type and the extension of each register, the bytes and the alignment of what is passed by its
+  address, the number of parameters, and whether C reads them as variadic. So `u32` and `c_int` differ where the target
+  extends them differently, two structs of the same registers agree, and a pointer and a `u64` agree but where the
+  object types its imports. An import among them that clang refuses is an error of its own, `N0013` at the import, and
+  the others are compared all the same. Rejected: a comparison of the nya types (it refuses `write` over two pointers),
+  and one written by hand beside clang's (a second classifier, R-303).
 - 2026-12-25, what is checked of a value C wrote, decided by the agent, under the principles of R-329, that a value from
   C is checked where it is first read as its type and no program goes on with one that is none. A `b8` that is a
   function's own result, one in a struct C returns, and one in what `meta.c_union_read` gives, is read by a `validated`

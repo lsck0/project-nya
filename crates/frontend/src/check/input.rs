@@ -980,54 +980,51 @@ impl<'shapes> Shapes<'shapes> {
     }
 }
 
-/// An `@c_import` the program calls, by the type it gives the C function.
-pub struct CalledImport {
+/// An `@c_import` whose C function another import gives another nya type, by the type it gives itself.
+pub struct SharedImport {
     pub declaration: Declaration,
     pub is_variadic: bool,
     /// Its parameters and result with the layouts they need, and no body.
     pub signature: FunctionInput,
 }
 
-/// The imports the program calls whose C function it also calls by another nya type, R-057, those of one function side
-/// by side and in the order the program calls them, `instances` the bodies it reads. A call on a side that never runs
-/// counts, since that side is checked as any other, R-197.
-pub(crate) fn called_imports_shared(db: Db<'_>, instances: &[Instance]) -> Vec<CalledImport> {
-    /// An import and its place among the callees of all bodies.
-    struct Called<'db> {
+/// Those of `declarations` that import a C function to which another of them gives another nya type, R-057, the imports
+/// of one function side by side and in the order of `place_find`, where each stands in the program.
+pub(crate) fn imports_shared<Place>(
+    db: Db<'_>,
+    declarations: impl Iterator<Item = Declaration>,
+    place_find: impl Fn(Declaration) -> Place,
+) -> Vec<SharedImport>
+where
+    Place: Ord,
+{
+    struct Import<'db> {
         symbol: &'db str,
-        order: usize,
         declaration: Declaration,
     }
 
-    let mut callees: Vec<(u32, usize, Declaration)> = Vec::new();
-    for &instance in instances {
-        for &callee in &queries::body_check(db, instance).callees {
-            let declaration = callee.declaration(db);
-            callees.push((declaration_index(declaration), callees.len(), declaration));
-        }
-    }
-    callees.sort_unstable_by_key(|&(index, order, _)| (index, order));
-    callees.dedup_by_key(|&mut (index, _, _)| index);
-
-    let mut called: Vec<Called<'_>> = Vec::new();
-    for (_, order, declaration) in callees {
+    let mut imports: Vec<Import<'_>> = Vec::new();
+    for declaration in declarations {
         let signature = queries::declaration_signature(db, declaration);
         let Some(function) = signature.function() else { continue };
         if let Implementation::CImport { symbol, .. } = &function.implementation {
-            called.push(Called { symbol: name_text(db, *symbol), order, declaration });
+            imports.push(Import { symbol: name_text(db, *symbol), declaration });
         }
     }
-    called.sort_unstable_by_key(|import| (import.symbol, import.order));
+    imports.sort_unstable_by_key(|import| (import.symbol, declaration_index(import.declaration)));
+    imports.dedup_by_key(|import| declaration_index(import.declaration));
 
     let mut shared = Vec::new();
-    for imports in called.chunk_by(|left, right| left.symbol == right.symbol) {
-        let first = queries::declaration_signature(db, imports[0].declaration);
+    for of_symbol in imports.chunk_by_mut(|left, right| left.symbol == right.symbol) {
+        let first = queries::declaration_signature(db, of_symbol[0].declaration);
         let is_same =
-            |import: &Called<'_>| has_same_c_type(&first, &queries::declaration_signature(db, import.declaration));
-        if !imports.iter().all(is_same) {
-            shared
-                .extend(imports.iter().filter_map(|import| called_import_read(db, import.declaration, import.symbol)));
+            |import: &Import<'_>| has_same_c_type(&first, &queries::declaration_signature(db, import.declaration));
+        if of_symbol.iter().all(is_same) {
+            continue;
         }
+        of_symbol.sort_by_cached_key(|import| place_find(import.declaration));
+        let read = |import: &Import<'_>| shared_import_read(db, import.declaration, import.symbol);
+        shared.extend(of_symbol.iter().filter_map(read));
     }
     shared
 }
@@ -1039,7 +1036,7 @@ fn has_same_c_type(left: &Signature, right: &Signature) -> bool {
 }
 
 /// `None` for an import of a type in error or without a size, which has its own error.
-fn called_import_read(db: Db<'_>, declaration: Declaration, symbol: &str) -> Option<CalledImport> {
+fn shared_import_read(db: Db<'_>, declaration: Declaration, symbol: &str) -> Option<SharedImport> {
     let signature = queries::declaration_signature(db, declaration);
     let function = signature.function()?;
     let mut shapes = Shapes::new(db);
@@ -1068,5 +1065,5 @@ fn called_import_read(db: Db<'_>, declaration: Declaration, symbol: &str) -> Opt
         text: String::new(),
     };
     let is_variadic = matches!(convention_of(function), Convention::CVariadic { .. });
-    Some(CalledImport { declaration, is_variadic, signature })
+    Some(SharedImport { declaration, is_variadic, signature })
 }

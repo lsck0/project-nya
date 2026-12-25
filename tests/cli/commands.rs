@@ -1181,9 +1181,9 @@ fn build_and_run_of_a_root_without_main_report_one_counted_error() {
     }
 }
 
-/// Two signatures of one C function that a program calls, and that C would pass differently, are its mistake on every
-/// target: one coded error with both declarations labelled, in one file and across two, R-057, R-140, R-337. An import
-/// no call reaches is in no object.
+/// Two signatures of one C function that C would pass differently are the program's mistake on every target, whether it
+/// calls both, one or none, R-197: one coded error at the later declaration that names the earlier, in one file and
+/// across two, R-057, R-140, R-337.
 #[test]
 fn two_signatures_of_one_c_function_are_one_error_on_every_target() {
     const HELPER_PATH: &str = "/project/helper.nl";
@@ -1196,8 +1196,16 @@ fn two_signatures_of_one_c_function_are_one_error_on_every_target() {
     let calls = "    let first := write(1, \"a\", 1);\n    let second := write_short(1, \"b\", 1);\n";
     let one_file = format!("scope main;\n\n{long}{short}\nconst main := fn() {{\n{calls}}};\n");
     let in_body = format!("scope main;\n\n{long}\nconst main := fn() {{\n    {short}{calls}}};\n");
-    let uncalled =
+    let one_called =
         format!("scope main;\n\n{long}{short}\nconst main := fn() {{\n    let first := write(1, \"a\", 1);\n}};\n");
+    let uncalled = format!("scope main;\n\n{long}{short}\nconst main := fn() {{}};\n");
+    let uncalled_in_body =
+        format!("scope main;\n\n{long}\nconst say := fn() {{\n    {short}}};\n\nconst main := fn() {{}};\n");
+    let later_called_first = format!(
+        "scope main;\n\n{long}{short}\nconst main := fn() {{\n    let second := write_short(1, \"b\", 1);\n    let \
+         first := write(1, \"a\", 1);\n}};\n"
+    );
+    let alike = format!("scope main;\n\n{long}{}\nconst main := fn() {{}};\n", import("write_again", "s64"));
     let two_files = format!(
         "scope main;\n\nconst helper := scope \"helper\";\n{long}\nconst main := fn() {{\n    let first := \
          write(1, \"a\", 1);\n    helper.say();\n}};\n"
@@ -1210,10 +1218,15 @@ fn two_signatures_of_one_c_function_are_one_error_on_every_target() {
         ("wasm64-web", &one_file, Some([labelled(SOURCE_PATH, 4, true), labelled(SOURCE_PATH, 3, false)])),
         ("wasm64-web", &two_files, Some([labelled(SOURCE_PATH, 4, true), labelled(HELPER_PATH, 3, false)])),
         ("wasm64-web", &in_body, Some([labelled(SOURCE_PATH, 6, true), labelled(SOURCE_PATH, 3, false)])),
-        ("wasm64-web", &uncalled, None),
+        ("wasm64-web", &one_called, Some([labelled(SOURCE_PATH, 4, true), labelled(SOURCE_PATH, 3, false)])),
+        ("wasm64-web", &alike, None),
         ("riscv64-linux", &one_file, Some([labelled(SOURCE_PATH, 4, true), labelled(SOURCE_PATH, 3, false)])),
         ("x86_64-windows", &two_files, Some([labelled(SOURCE_PATH, 4, true), labelled(HELPER_PATH, 3, false)])),
-        ("riscv64-linux", &uncalled, None),
+        ("riscv64-linux", &one_called, Some([labelled(SOURCE_PATH, 4, true), labelled(SOURCE_PATH, 3, false)])),
+        ("x86_64-linux", &uncalled, Some([labelled(SOURCE_PATH, 4, true), labelled(SOURCE_PATH, 3, false)])),
+        ("x86_64-linux", &uncalled_in_body, Some([labelled(SOURCE_PATH, 6, true), labelled(SOURCE_PATH, 3, false)])),
+        ("x86_64-linux", &later_called_first, Some([labelled(SOURCE_PATH, 4, true), labelled(SOURCE_PATH, 3, false)])),
+        ("riscv64-linux", &alike, None),
     ];
     for (target, source, expected) in cases {
         let console = Arc::new(SimulatedConsole::new());
@@ -1372,6 +1385,72 @@ fn two_imports_of_one_c_function_agree_where_c_passes_them_alike() {
     let fixed = import("print", "print_text", "(format: *u8)");
     let calls = "    print(\"one\");\n    print_text(\"two\");\n";
     assert_eq!(program_check("x86_64-linux", &(variadic + &fixed), calls), ["N0045"], "a variadic one is another");
+}
+
+/// Of a shipped binding, which is read by the names a program looks up, the imports named are compared, R-057, the
+/// earlier in the binding first, and one that nothing names is not read.
+#[test]
+fn the_imports_a_program_names_of_a_binding_are_compared() {
+    let binding = "scope callee;\n\n@c_import(.{ symbol = \"take\" }) pub const take_whole: fn(value: u32);\n\
+                   @c_import(.{ symbol = \"take\" }) pub const take_real: fn(value: f64);\n";
+    let binding_path = Path::new(LIBRARY_PATH).join("bindings/callee.ni");
+    for (body, is_clashing) in
+        [("", false), ("c.take_whole(1);", false), ("c.take_real(1);\n    let named := c.take_whole;", true)]
+    {
+        let source = format!("scope main;\n\nconst c := scope \"callee\";\n\nconst main := fn() {{\n    {body}\n}};\n");
+        let console = Arc::new(SimulatedConsole::new());
+        let platform = platform_simulated_with_std(console.clone());
+        for (path, text) in [(Path::new(SOURCE_PATH), source.as_str()), (&binding_path, binding)] {
+            platform.files.write(path, text.as_bytes()).expect("the simulated file system writes");
+        }
+        let line = ["check", SOURCE_PATH, "-format", "json"];
+        let code = cli::run(&arguments(&line), &platform);
+        let events = json_run_check(&line, code, &console);
+        let diagnostics = events.iter().filter(|event| event["event"] == "diagnostic");
+        let found: Vec<_> = diagnostics
+            .map(|event| {
+                let lines = [0, 1].map(|span| event["spans"][span]["line"].as_u64());
+                (event["code"].as_str().expect("a code"), lines)
+            })
+            .collect();
+        let expected: &[_] = if is_clashing { &[("N0045", [Some(4), Some(3)])] } else { &[] };
+        assert_eq!(found, expected, "{body}");
+    }
+}
+
+/// An import that clang refuses, here over an array of more elements than it counts, is an error of its own, and hides
+/// no two imports of another C function, or of its own, that C passes differently, R-057, R-303.
+#[test]
+fn an_import_clang_refuses_hides_no_two_imports_that_disagree() {
+    let import = |symbol: &str, name: &str, written: &str| {
+        format!("@c_import(.{{ symbol = \"{symbol}\" }}) const {name}: fn(value: {written});\n")
+    };
+    let imports = [
+        import("halve", "halve", "Vast"),
+        import("halve", "halve_single", "f32"),
+        import("halve", "halve_double", "f64"),
+        import("take", "take", "u32"),
+        import("take", "take_double", "f64"),
+    ];
+    let source = format!(
+        "scope main;\n@c_layout const Vast := struct {{ bytes: u8[4294967296]; }};\n{}\nconst main := fn() {{}};\n",
+        imports.concat()
+    );
+    let console = Arc::new(SimulatedConsole::new());
+    let platform = platform_simulated_with_std(console.clone());
+    platform.files.write(Path::new(SOURCE_PATH), source.as_bytes()).expect("the simulated file system writes");
+    let line = ["check", SOURCE_PATH, "-format", "json"];
+    let code = cli::run(&arguments(&line), &platform);
+    let events = json_run_check(&line, code, &console);
+    let diagnostics = events.iter().filter(|event| event["event"] == "diagnostic");
+    let found: Vec<(&str, u64)> = diagnostics
+        .map(|event| {
+            let line = event["spans"][0]["line"].as_u64().expect("a line");
+            (event["code"].as_str().expect("a code"), line)
+        })
+        .collect();
+    assert_eq!(code, EXIT_PROGRAM, "{found:?}");
+    assert_eq!(found, [("N0013", 3), ("N0045", 5), ("N0045", 7)]);
 }
 
 #[test]

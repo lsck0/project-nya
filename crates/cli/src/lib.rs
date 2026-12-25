@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use backend::c_import::{self, ImportClash};
+use backend::c_import;
 use backend::codegen_llvm::{self, CodegenError, CodegenOptions, Object, REPORT_OBJECT, modules_generate};
 use backend::link::{self, LinkError, executable_link, objects_write};
 use backend::lower;
@@ -830,18 +830,25 @@ fn check(
     (exit_code, Some((loaded, root)))
 }
 
-/// Reports each `@c_import` the program calls that C passes differently than another it calls of the same C function,
-/// R-057, N0045. A type that clang refuses for the target is the error of the code generation that follows.
+/// Reports each `@c_import` of the program that C passes differently than an earlier one of the same C function, R-057,
+/// N0045, and each of those imports that clang refuses for the target, N0013.
 fn c_imports_check(database: &Database, target: &codegen_llvm::Target, output: &Output<'_>) -> u8 {
-    let imports = database.called_imports_shared();
+    let imports = database.imports_shared();
     let _span = harness::probe!("c_imports_check", imports.len() as u64);
-    let clashing = c_import::imports_clashing(&imports, target).unwrap_or_default();
-    let report = |clash: &ImportClash| {
+    let faults = c_import::imports_compare(&imports, target);
+    let mut exit_code = EXIT_SUCCESS;
+    for refusal in &faults.refused {
+        let declaration = imports[refusal.import as usize].declaration;
+        let reason = refusal.error.to_string();
+        let (diagnostic, file) = database.import_refused_diagnostic(declaration, target.name, &reason);
+        exit_code = exit_code.max(files_report(database, &[file], &[diagnostic], output));
+    }
+    for clash in &faults.clashing {
         let [first, second] = [clash.first, clash.second].map(|import| imports[import as usize].declaration);
         let (diagnostic, files) = database.imports_clash_diagnostic(first, second);
-        files_report(database, &files, std::slice::from_ref(&diagnostic), output)
-    };
-    clashing.iter().map(report).fold(EXIT_SUCCESS, u8::max)
+        exit_code = exit_code.max(files_report(database, &files, &[diagnostic], output));
+    }
+    exit_code
 }
 
 /// Writes diagnostics whose spans index `files`.

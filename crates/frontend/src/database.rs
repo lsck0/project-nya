@@ -2600,10 +2600,40 @@ impl Database {
         self.asked(|database| check::error_origin(database, declaration))
     }
 
-    /// The imports the program calls whose C function it also calls by another nya type, those of one function side by
-    /// side: what `c_import::imports_clashing` asks clang about.
-    pub fn called_imports_shared(&self) -> Vec<check::CalledImport> {
-        check::called_imports_shared(self, &self.instances_read())
+    /// The imports the program reads whose C function another of them gives another nya type, those of one function side
+    /// by side and in the order they stand in the program: what `c_import::imports_compare` asks clang about.
+    pub fn imports_shared(&self) -> Vec<check::SharedImport> {
+        let files = self.files();
+        let place_find = |declaration: Declaration| {
+            let file = declaration.file(self);
+            (files.iter().position(|&held| held == file), self.declaration_start(declaration))
+        };
+        check::imports_shared(self, self.import_candidates().into_iter(), place_find)
+    }
+
+    /// Every declaration the program reads that may be an `@c_import`, called or not: the functions without a body of a
+    /// file read whole, and of an outlined file the functions it names and those a reached body there calls. One may be
+    /// listed twice.
+    fn import_candidates(&self) -> Vec<Declaration> {
+        let mut found = Vec::new();
+        for &file in self.files() {
+            let Some(outline) = self.file_outline(file) else {
+                let placed = self.declarations_placed(file).into_iter();
+                found.extend(placed.filter(|placed| placed.is_bodiless).map(|placed| placed.declaration));
+                continue;
+            };
+            for key in self.names_found(file) {
+                let functions = outline.named(key).filter(|entry| entry.kind == DeclarationKind::Function);
+                found.extend(functions.map(|entry| outline_declaration(self, file, entry)));
+            }
+        }
+        for &(_, instance) in self.instances_found().iter() {
+            if is_outlined(self, instance.declaration(self).file(self)) {
+                let body = self.instance_check(instance);
+                found.extend(body.callees.iter().map(|callee| callee.declaration(self)));
+            }
+        }
+        found
     }
 
     /// The error at `second`, which C would pass differently than `first`, an import of the same C function, R-057, with
@@ -2621,7 +2651,7 @@ impl Database {
             Span::new(FileId(index as u32), start, start + length)
         };
         let message = format!(
-            "the C function `{}` is called by two signatures, which C passes differently",
+            "the C function `{}` is declared with two signatures, which C passes differently",
             self.function_symbol(second)
         );
         let diagnostic = Diagnostic::error(Code::ImportSignatures, message)
@@ -2629,6 +2659,23 @@ impl Database {
             .with_secondary(span(first), "declared here first")
             .with_help("declare the function once, with the signature C gives it, and call that declaration");
         (diagnostic, files)
+    }
+
+    /// The error at `declaration`, an import that clang refuses for the target of the name `target` over `reason`, with
+    /// the file its span indexes.
+    pub fn import_refused_diagnostic(
+        &self,
+        declaration: Declaration,
+        target: &str,
+        reason: &str,
+    ) -> (Diagnostic, SourceFile) {
+        let start = self.declaration_start(declaration).unwrap_or(0);
+        let length = self.declaration_syntax(declaration).map_or(0, |syntax| syntax.source.len() as u32);
+        let symbol = self.function_symbol(declaration);
+        let message = format!("C cannot pass the values of the C function `{symbol}` on `{target}`: {reason}");
+        let diagnostic = Diagnostic::error(Code::MarkInvalid, message)
+            .with_primary(Span::new(FileId(0), start, start + length), "declared here");
+        (diagnostic, declaration.file(self))
     }
 
     /// What the lowering reads for a `@shader` entry that checked and all it reaches, `None` for another declaration.

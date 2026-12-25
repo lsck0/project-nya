@@ -3947,8 +3947,9 @@ pub const version_get := fn() -> Version {
       error, since that type could not say it. A C pointer that may be null is `?*T`, R-254, and a string literal
       passes as `*u8` as it is, R-106. One C symbol may be imported under two nya types when both have the same C ABI on
       the target, as `write` over a `*u8` and over a `*Header`; two that C would pass differently, in other registers,
-      in other bytes, or one of them variadic, are an error naming both imports once a program calls both. On
-      `wasm64-web`, R-285, an object types each function it imports, so there a pointer and an integer differ too.
+      in other bytes, or one of them variadic, are an error naming both imports, whether a program calls them or not,
+      R-197. On `wasm64-web`, R-285, an object types each function it imports, so there a pointer and an integer differ
+      too.
       Every `@c_import` is an effect a grant names, those of the `std` modules R-130 lists excepted: a module
       that reaches one is granted its library as `"c/<library>"`, so a simulation lists every C call and swaps or fixes
       it. An `@c_import` is a constant like any other, so `const world_step := box2d.b2World_Step;` names the same

@@ -21,7 +21,7 @@ use nya_native::c_abi::{
 };
 use nya_native::{CParameter, CParameterRole, CPrototype, Extension, Lane, NativeError, ValueType};
 
-use frontend::check::CalledImport;
+use frontend::check::SharedImport;
 
 use crate::codegen_llvm::Target;
 use crate::ir::opcode::Opcode;
@@ -438,17 +438,58 @@ pub struct ImportClash {
 
 const _: () = assert!(size_of::<ImportClash>() == 8);
 
-/// Each import that clang passes differently on `target` than the first of its C function, R-057, `imports` those of
-/// one function side by side. Clang is asked once, and not at all without an import.
-pub fn imports_clashing(imports: &[CalledImport], target: &Target) -> Result<Vec<ImportClash>, NativeError> {
-    let mut describer = Describer::default();
-    let mut rows = Vec::with_capacity(imports.len());
-    for import in imports {
-        describer.layouts.clear();
-        rows.push(describer.function_describe(&c_signature_lower(&import.signature))? as usize);
+/// An `@c_import` that clang refuses for the target, by its place among the imports asked about.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ImportRefusal {
+    pub import: u32,
+    pub error: NativeError,
+}
+
+/// What is wrong among the imports of a program that share a C function, R-057, both in the order of the imports.
+#[derive(Default)]
+pub struct ImportFaults {
+    pub refused: Vec<ImportRefusal>,
+    pub clashing: Vec<ImportClash>,
+}
+
+/// Compares each import with the first of its C function as clang passes the two on `target`, `imports` those of one
+/// function side by side. Clang is asked once, not at all without an import, and once more for each import where it
+/// refuses one.
+pub fn imports_compare(imports: &[SharedImport], target: &Target) -> ImportFaults {
+    let mut faults = ImportFaults::default();
+    if imports.is_empty() {
+        return faults;
     }
-    if rows.is_empty() {
-        return Ok(Vec::new());
+    let mut places: Vec<u32> = (0..imports.len() as u32).collect();
+    if let Ok(clashing) = imports_clashing(imports, &places, target) {
+        faults.clashing = clashing;
+        return faults;
+    }
+    // Clang names no import that it refuses, so each is asked about by itself.
+    places.retain(|&import| match imports_clashing(imports, &[import], target) {
+        Ok(_) => true,
+        Err(error) => {
+            faults.refused.push(ImportRefusal { import, error });
+            false
+        }
+    });
+    let clashing = imports_clashing(imports, &places, target);
+    faults.clashing =
+        clashing.unwrap_or_else(|error| panic!("clang refuses imports together that it takes alone: {error}"));
+    faults
+}
+
+/// Each of the imports at `places` that clang passes differently on `target` than the first there of its C function.
+fn imports_clashing(
+    imports: &[SharedImport],
+    places: &[u32],
+    target: &Target,
+) -> Result<Vec<ImportClash>, NativeError> {
+    let mut describer = Describer::default();
+    let mut rows = Vec::with_capacity(places.len());
+    for &place in places {
+        describer.layouts.clear();
+        rows.push(describer.function_describe(&c_signature_lower(&imports[place as usize].signature))? as usize);
     }
     let classified = SignaturesOfTarget {
         calls: describer.tables.classify(target.triple)?,
@@ -457,14 +498,16 @@ pub fn imports_clashing(imports: &[CalledImport], target: &Target) -> Result<Vec
     };
     let mut clashing = Vec::new();
     let mut first = 0;
-    for (second, import) in imports.iter().enumerate() {
-        if import.signature.symbol != imports[first].signature.symbol {
+    for second in 0..places.len() {
+        let [first_import, second_import] = [first, second].map(|index| &imports[places[index] as usize]);
+        if second_import.signature.symbol != first_import.signature.symbol {
             first = second;
+            continue;
         }
         let is_alike =
-            import.is_variadic == imports[first].is_variadic && classified.passes_alike(rows[first], rows[second]);
+            second_import.is_variadic == first_import.is_variadic && classified.passes_alike(rows[first], rows[second]);
         if !is_alike {
-            clashing.push(ImportClash { first: first as u32, second: second as u32 });
+            clashing.push(ImportClash { first: places[first], second: places[second] });
         }
     }
     Ok(clashing)

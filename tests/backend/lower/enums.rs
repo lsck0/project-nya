@@ -255,7 +255,7 @@ const Event := struct {
 
 @c_import const toupper: fn(character: Letter) -> Letter;
 @c_import const putchar: fn(character: Letter) -> s32;
-@c_import(.{ symbol = \"putchar\" }) const digit_print: fn(character: Digit) -> s32;
+@c_import(.{ symbol = \"putchar_unlocked\" }) const digit_print: fn(character: Digit) -> s32;
 @c_import const calloc: fn(count: u64, size: u64) -> *mut Event;
 @c_import const memset: fn(memory: *mut Event, byte: s32, size: u64) -> *mut Event;
 
