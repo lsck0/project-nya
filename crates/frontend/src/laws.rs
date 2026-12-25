@@ -120,9 +120,9 @@ fn nodes_check(tree: &SyntaxTree, read: LawRead<'_>) {
 }
 
 fn names_below(state: &FrontendState<'_>, sample: &Sample, broken: &mut Broken) {
-    let count = database::name_interner(state.database).name_count();
     for file in state.files_whole() {
         let summary = database::file_summary(state.database, file);
+        let count = database::name_interner(state.database).name_count();
         let mut read = LawRead { shown: &state.shown(file), sample, broken };
         sample.each(&summary.declarations, |_, declaration| {
             id_check(declaration.name(state.database).0, count, &mut read);
@@ -139,9 +139,10 @@ fn id_check(id: u32, count: u64, read: &mut LawRead<'_>) {
 }
 
 fn types_below(state: &FrontendState<'_>, sample: &Sample, broken: &mut Broken) {
-    let count = database::type_pool(state.database).type_count();
     sample.each(state.instances, |_, &(file, instance)| {
         let body = database::body_check(state.database, instance);
+        // After the body, whose check may add types where none was kept.
+        let count = database::type_pool(state.database).type_count();
         let held = body.types.iter().chain(&body.converted).chain(&body.place_types).chain(&body.pattern_types);
         let mut read = LawRead { shown: &state.shown(file), sample, broken };
         for held in held {

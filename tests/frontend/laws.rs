@@ -1,9 +1,10 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 
+use frontend::database::SourceText;
 use frontend::laws::FrontendState;
 use frontend::loader::{Layout, Library, load};
-use fuzz::checkout::SHADER_COMPILER;
+use fuzz::checkout::{SHADER_COMPILER, std_write};
 use harness::invariant::Invariants;
 use harness::jobs::ThreadExecutor;
 use harness::sim::{Faults, Platform, Seed};
@@ -42,4 +43,29 @@ fn trees_held_past_the_cap_break_their_law() {
     let message = payload.downcast_ref::<String>().expect("the panic has a message");
     assert!(message.contains("frontend.trees_held_within_the_cap"), "{message}");
     assert!(message.contains("1 kept and 1 read"), "{message}");
+}
+
+/// A law reads how many types there are after the body it holds to that count: one that no change kept is checked by
+/// the law itself, which adds the types only it names.
+#[test]
+fn a_body_that_a_law_checks_first_holds_no_type_past_the_pool() {
+    let platform = Platform::simulated(Seed(1), Faults::NONE);
+    std_write(platform.files.as_ref(), Path::new("/toolchain/std"));
+    let main = PathBuf::from("/project/main.nl");
+    let text = |held: &str| {
+        let hold = format!("const hold := fn(value: $T) {{\n    let mut held: {held};\n}};\n");
+        format!("scope main;\n\n{hold}\nconst main := fn() {{\n    hold(true);\n}};\n")
+    };
+    platform.files.write(&main, text("T = value").as_bytes()).expect("the simulated file system writes");
+    let layout =
+        Layout { library: Library::of_scopes("/toolchain", &["engine", "std"]), project: PathBuf::from("/project") };
+    let mut loaded = load(&platform, &ThreadExecutor::new(1), layout, &main, SHADER_COMPILER);
+    let instances = loaded.database.program_instances();
+    assert_eq!(instances.reached.len(), 1, "the program reaches one instance of `hold`");
+    loaded
+        .database
+        .apply_edit(std::slice::from_ref(&main), vec![SourceText::read(text("?*T[7] = .none").into_bytes())]);
+    let state =
+        FrontendState { database: &loaded.database, files: &[], trees_before: 0, instances: &instances.reached };
+    Invariants::new(Seed(1), 1).laws_check("test.edited", &state, FrontendState::LAWS);
 }
