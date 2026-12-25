@@ -30,7 +30,7 @@ use frontend::laws::{FrontendState, LawRead, labels_check};
 use frontend::loader::{self, ImportPath, Layout, Library, Loaded};
 use frontend::syntax::{NodeIndex, NodeKind, SyntaxTree, parse};
 use harness::crash::{self, Crash, CrashContext, CrashesReported};
-use harness::invariant::{Broken, Law, LawCheck, Sample};
+use harness::invariant::{Broken, Law, LawCheck, MEMORY_LAWS, Sample};
 use harness::jobs::{Executor, Job, Spawner, lock};
 use harness::log::Level;
 use harness::meter::{Exemption, Owner, exempt_enter, owner_enter};
@@ -595,9 +595,12 @@ impl LanguageServer {
     /// Holds the server to its laws after a message, `is_idle` once the jobs it started have ended.
     fn laws_check(&self, is_idle: bool) {
         let state = ServerState { server: self, is_idle };
-        let invariants = &self.shared.platform.invariants;
+        let Platform { invariants, memory, .. } = &self.shared.platform;
         // A broken law is reported and the server goes on, as after any panic of a message.
-        let _reported = self.shared.catch(|| invariants.laws_check("lsp.message", &state, ServerState::LAWS));
+        let _reported = self.shared.catch(|| {
+            invariants.laws_check("lsp.message", &state, ServerState::LAWS);
+            invariants.laws_check("lsp.message", &memory.account(), MEMORY_LAWS);
+        });
     }
 
     fn request(&mut self, request: Request) -> Vec<Job> {

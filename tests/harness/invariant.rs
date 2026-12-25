@@ -2,7 +2,8 @@ use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use harness::invariant::{Broken, Invariants, Law, LawCheck, Sample};
+use harness::invariant::{Broken, Invariants, Law, LawCheck, MEMORY_LAWS, Sample};
+use harness::memory::{Memory, MemoryAccount, Unlimited, current_replace, scratch_with};
 use harness::sim::Seed;
 
 /// Items, each broken where it is negative.
@@ -117,4 +118,38 @@ fn a_law_that_must_hold_once_is_met_once_it_did() {
     invariants.laws_check("test.point", &10, &laws);
     invariants.laws_check("test.point", &11, &laws);
     assert_eq!(invariants.laws_met(), ["count.any", "count.ten"].into(), "it held once");
+}
+
+/// The first line of what the laws of a memory say of `account`.
+fn memory_law_broken(account: &MemoryAccount) -> Option<String> {
+    let invariants = Invariants::new(Seed(0), 64);
+    let payload = catch_unwind(AssertUnwindSafe(|| invariants.laws_check("test.point", account, MEMORY_LAWS))).err()?;
+    let message = payload.downcast_ref::<String>().expect("the panic has a message");
+    message.lines().next().map(str::to_owned)
+}
+
+#[test]
+fn each_law_of_a_memory_names_what_breaks_it() {
+    let whole = MemoryAccount { units_taken: 5, units_apart: 2, units_flagged: 3, units_unfound: 0, scopes_open: 0 };
+    assert_eq!(memory_law_broken(&whole), None);
+    let named = |law: &str| Some(format!("the invariant memory.{law} is broken at test.point"));
+    assert_eq!(memory_law_broken(&MemoryAccount { units_taken: 6, ..whole }), named("units_add_up"));
+    assert_eq!(memory_law_broken(&MemoryAccount { units_unfound: 1, ..whole }), named("free_units_are_found"));
+    assert_eq!(memory_law_broken(&MemoryAccount { scopes_open: 1, ..whole }), named("no_scope_left_open"));
+}
+
+/// Its laws hold while spans are out, in a reservation and apart, and after they ended; a scope still open is found.
+#[test]
+fn a_memory_in_use_keeps_its_laws_until_a_scope_stays_open() {
+    let memory = Memory::new(Box::new(Unlimited));
+    let _entered = current_replace(Some(&memory));
+    let spans = [memory.take(3), memory.take_apart(1 << 20), memory.take(1)];
+    let account = memory.account();
+    assert_eq!((account.units_taken, account.units_apart, account.units_flagged), (20, 16, 4));
+    assert_eq!(memory_law_broken(&account), None);
+    drop(spans);
+    assert_eq!(memory.account(), MemoryAccount::default());
+    let in_scope = scratch_with(|_| memory_law_broken(&memory.account()));
+    assert_eq!(in_scope.as_deref(), Some("the invariant memory.no_scope_left_open is broken at test.point"));
+    assert_eq!(memory_law_broken(&memory.account()), None);
 }

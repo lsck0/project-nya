@@ -36,7 +36,7 @@ use frontend::query::names_dump;
 use frontend::syntax::SyntaxTree;
 use fuzz::generate::Corpus;
 use harness::crash::{self, Crash, CrashContext, NotSupported};
-use harness::invariant::{Broken, Invariants, Law, LawCheck, Sample};
+use harness::invariant::{Broken, Invariants, Law, LawCheck, MEMORY_LAWS, Sample};
 use harness::jobs::{self, Executor, SimulatedExecutor, THREAD_COUNT_MAX, ThreadExecutor, lock};
 use harness::log::Level;
 use harness::meter::{Owner, owner_enter};
@@ -791,6 +791,7 @@ fn check(
         let instances = loaded.database.program_instances();
         let state = FrontendState { database: &loaded.database, files: &[], trees_before: 0, instances: &instances };
         platform.invariants.laws_check("check.lowered", &state, FrontendState::LAWS);
+        platform.invariants.laws_check("check.lowered", &platform.memory.account(), MEMORY_LAWS);
         exit_code = program_report(&loaded, |file| loaded.database.file_code_diagnostics(file), output);
     }
     if exit_code == EXIT_SUCCESS

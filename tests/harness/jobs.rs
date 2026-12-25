@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, Once};
 use harness::crash::{NotSupported, PanicRecord, not_supported};
 use harness::jobs::{
     Executor, SimulatedExecutor, Spawner, THREAD_COUNT_MAX, ThreadExecutor, WatchedPanic, context_hook_set, map,
-    watched_run, worker_index,
+    watched_run,
 };
 #[cfg(shuttle)]
 use harness::jobs::{ShuttleFailure, ShuttleScenario, shuttle_explore};
@@ -312,7 +312,7 @@ fn a_job_works_in_its_spawners_memory_and_in_a_lane_of_its_worker() {
             (1..=64).collect(),
             Arc::new(|units: u32| {
                 assert!(memory::current().budget().units_patterned());
-                (memory::current().take(units), worker_index())
+                (memory::current().take(units), memory::worker_index())
             }),
         );
         assert_eq!(platform.memory.counts().units_taken, (1..=64).sum::<u32>(), "{name}: every span is the platform's");
@@ -323,7 +323,7 @@ fn a_job_works_in_its_spawners_memory_and_in_a_lane_of_its_worker() {
         drop(spans);
         assert_eq!(platform.memory.counts().units_taken, 0, "{name}");
     }
-    assert_eq!(worker_index(), 0, "this thread is no worker");
+    assert_eq!(memory::worker_index(), 0, "this thread is no worker");
 }
 
 /// 192 frames of 64 KB each, 12 MB in all, past the 8 MB of a default thread stack.

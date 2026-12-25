@@ -33,8 +33,6 @@ use std::time::Duration;
 
 use crossbeam_deque::{Injector, Steal, Stealer, Worker};
 
-pub use crate::memory::worker_index;
-
 use crate::crash::{Caught, NotSupported, PanicRecord, panic_catch, panic_message_or_phase};
 use crate::memory::{self, Memory};
 use crate::meter::{Owned, Owner, OwnerGuard, owned_capture, owned_install, owner_enter};

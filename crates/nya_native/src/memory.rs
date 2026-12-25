@@ -189,12 +189,13 @@ impl fmt::Display for OutOfMemory {
 impl std::error::Error for OutOfMemory {}
 
 /// What a `Memory` has mapped and handed out, on all threads together. `units_taken` counts the units of every span,
-/// those with a mapping of their own among them, and `owned_growths` how often an `OwnedColumn` took more units than it
-/// was made with.
+/// `units_apart` those among them with a mapping of their own, and `owned_growths` how often an `OwnedColumn` took more
+/// units than it was made with.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct MemoryCounts {
     pub reservations: u32,
     pub units_taken: u32,
+    pub units_apart: u32,
     pub units_peak: u32,
     pub owned_growths: u64,
     pub scratch: ScratchCounts,
@@ -220,6 +221,17 @@ impl ScratchCounts {
         self.growths += counts.growths;
         self.moves += counts.moves;
     }
+}
+
+/// What the live invariants of a memory read. Of the units in its reservations, `units_flagged` are flagged as taken, and
+/// `units_unfound` lie free where no take looks. `scopes_open` counts the calling thread's scopes of scratch.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct MemoryAccount {
+    pub units_taken: u32,
+    pub units_apart: u32,
+    pub units_flagged: u32,
+    pub units_unfound: u32,
+    pub scopes_open: u32,
 }
 
 /// The reservations of one platform. A clone is the same memory. It ends with its last clone, span and kept answer.
@@ -330,6 +342,7 @@ impl Memory {
         };
         let start = start.ok_or(refusal)?;
         state.counts.units_taken = taken_after;
+        state.counts.units_apart += if is_apart { units } else { 0 };
         state.counts.units_peak = state.counts.units_peak.max(taken_after);
         Ok(start)
     }
@@ -346,6 +359,19 @@ impl Memory {
 
     pub fn counts(&self) -> MemoryCounts {
         lock(&self.shared.state).counts
+    }
+
+    /// Counts the flags of its reservations beside what its spans took, all at one moment. It reads a byte for each unit
+    /// that was ever handed out.
+    pub fn account(&self) -> MemoryAccount {
+        let scopes_open = SCRATCH.with(|cell| cell.depth.get());
+        let mut state = lock(&self.shared.state);
+        let MemoryCounts { units_taken, units_apart, .. } = state.counts;
+        let mut account = MemoryAccount { units_taken, units_apart, scopes_open, ..MemoryAccount::default() };
+        for reservation in state.mapped() {
+            reservation.account_add(&mut account);
+        }
+        account
     }
 
     pub fn budget(&self) -> &dyn Budget {
@@ -442,6 +468,16 @@ impl Reservation {
         true
     }
 
+    fn account_add(&mut self, account: &mut MemoryAccount) {
+        let (first_free, used_end) = (self.first_free as usize, self.never_used_from as usize);
+        // The first unit holds the flags and is no span's.
+        let used_flags = &self.taken_flags()[1..used_end];
+        let (flags_before, flags_after) = used_flags.split_at(first_free - 1);
+        let taken_before = flags_count(flags_before);
+        account.units_flagged += taken_before + flags_count(flags_after);
+        account.units_unfound += self.first_free - 1 - taken_before;
+    }
+
     /// Returns the pages of its free units but for the first `keep_units`, and how many are left to keep.
     fn free_pages_return(&mut self, mut keep_units: usize) -> usize {
         let used_end = self.never_used_from as usize;
@@ -458,6 +494,10 @@ impl Reservation {
         }
         keep_units
     }
+}
+
+fn flags_count(flags: &[bool]) -> u32 {
+    flags.iter().map(|flag| u32::from(*flag)).sum()
 }
 
 impl Span {
@@ -483,6 +523,7 @@ impl Drop for Span {
         state.counts.units_taken -= self.units;
         let (start, units) = (self.start, self.units);
         let was_shared = state.mapped().iter_mut().any(|reservation| reservation.run_give_back(start, units));
+        state.counts.units_apart -= if was_shared { 0 } else { self.units };
         drop(state);
         if !was_shared {
             // SAFETY: one owner: a span outside every reservation is a mapping of its own.
@@ -1680,6 +1721,26 @@ mod tests {
         drop((memory.take(4), memory.take(3)));
         let _fewer = memory.take(2);
         assert_eq!((memory.counts().units_taken, memory.counts().units_peak), (2, 7));
+    }
+
+    /// An account of the flags of a memory whose spans are at units 1, 3 and 4, sound and with one fault each.
+    #[test]
+    fn an_account_shows_a_flag_that_was_lost_and_a_free_unit_that_no_take_finds() {
+        let memory = memory_small();
+        let spans = [memory.take(1), memory.take(1), memory.take(2)];
+        let [first, second, third] = spans;
+        drop(second);
+        let account = |change: fn(&mut Reservation)| {
+            change(&mut lock(&memory.shared.state).mapped()[0]);
+            let MemoryAccount { units_taken, units_flagged, units_unfound, .. } = memory.account();
+            [units_taken, units_flagged, units_unfound]
+        };
+        assert_eq!(account(|_| {}), [3, 3, 0]);
+        assert_eq!(account(|reservation| reservation.taken_flags()[4] = false), [3, 2, 0]);
+        assert_eq!(account(|reservation| reservation.taken_flags()[4] = true), [3, 3, 0]);
+        assert_eq!(account(|reservation| reservation.first_free = 5), [3, 3, 1]);
+        drop((first, third));
+        assert_eq!(account(|_| {}), [0, 0, 0]);
     }
 
     #[test]

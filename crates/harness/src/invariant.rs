@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::jobs::lock;
 use crate::log::Level;
+use crate::memory::MemoryAccount;
 use crate::sim::{Seed, draw_hash};
 
 /// Of how many items one is read at each quiet point of a real run: all of them but in a release build.
@@ -130,5 +131,34 @@ impl Invariants {
 
     pub fn laws_met(&self) -> BTreeSet<&'static str> {
         lock(&self.met).clone()
+    }
+}
+
+// ------------------------------------------------------------------------------------------------- laws of the memory
+
+/// The laws of a platform's memory, read at a point where the calling thread is in no scope of scratch.
+pub const MEMORY_LAWS: &[Law<MemoryAccount>] = &[
+    Law { name: "memory.units_add_up", check: LawCheck::Always(units_add_up) },
+    Law { name: "memory.free_units_are_found", check: LawCheck::Always(free_units_are_found) },
+    Law { name: "memory.no_scope_left_open", check: LawCheck::Always(no_scope_left_open) },
+];
+
+/// Each unit taken is flagged in a reservation or in a mapping of its own, and is no longer once it was given back.
+fn units_add_up(account: &MemoryAccount, _: &Sample, broken: &mut Broken) {
+    let MemoryAccount { units_taken, units_apart, units_flagged, .. } = *account;
+    if units_taken != units_apart + units_flagged {
+        broken.item(|| format!("{units_taken} units taken, {units_flagged} flagged and {units_apart} apart"));
+    }
+}
+
+fn free_units_are_found(account: &MemoryAccount, _: &Sample, broken: &mut Broken) {
+    if account.units_unfound > 0 {
+        broken.item(|| format!("{} free units that no take finds", account.units_unfound));
+    }
+}
+
+fn no_scope_left_open(account: &MemoryAccount, _: &Sample, broken: &mut Broken) {
+    if account.scopes_open > 0 {
+        broken.item(|| format!("{} scopes open", account.scopes_open));
     }
 }

@@ -160,14 +160,12 @@ const _: () = assert!(size_of::<FaultKind>() == 1);
 const FAULT_KIND_COUNT: usize = FaultKind::MemoryCeiling as usize + 1;
 
 impl FaultKind {
-    /// The OS error it gives: `ENOSPC`, `EAGAIN` for the user's processes at their limit, `ENOMEM`, or `EIO`.
+    /// The OS error it gives: `ENOSPC`, `EAGAIN` for the user's processes at their limit, or `EIO`.
     pub const fn error_code(self) -> i32 {
-        match self {
-            Self::DiskFull | Self::OutputError => DISK_FULL_CODE,
-            Self::SpawnError => SPAWN_ERROR_CODE,
-            Self::MemoryCeiling => MEMORY_ERROR_CODE,
-            _ => READ_ERROR_CODE,
+        if matches!(self, Self::DiskFull | Self::OutputError) {
+            return DISK_FULL_CODE;
         }
+        if matches!(self, Self::SpawnError) { SPAWN_ERROR_CODE } else { READ_ERROR_CODE }
     }
 }
 
@@ -493,7 +491,7 @@ impl FaultState {
     fn memory_ceiling_draw(&mut self) -> u32 {
         self.memory.step_next();
         let drawn = self.rates.draw(&mut self.memory, &[FaultKind::MemoryCeiling]);
-        let ceiling = self.memory.below(u64::from(MEMORY_CEILING_UNITS_MAX)) as u32;
+        let ceiling = u32::try_from(self.memory.below(MEMORY_CEILING_UNITS_MAX)).expect("a ceiling counts units");
         if drawn.holds(FaultKind::MemoryCeiling) { ceiling } else { MEMORY_CEILING_NONE }
     }
 
@@ -522,8 +520,6 @@ pub const READ_ERROR_CODE: i32 = 5;
 pub const DISK_FULL_CODE: i32 = 28;
 /// The OS error of a simulated program that does not start, `EAGAIN`.
 pub const SPAWN_ERROR_CODE: i32 = 11;
-/// `ENOMEM`, a take above the memory's ceiling.
-pub const MEMORY_ERROR_CODE: i32 = 12;
 
 // ----------------------------------------------------------------------------------------------------------- traits
 
@@ -2323,7 +2319,7 @@ fn unreachable_error(url: &str) -> io::Error {
 // ----------------------------------------------------------------------------------------------------------- memory
 
 /// The highest ceiling a simulated run draws, 64 MB: low enough that a run over a few files can meet it.
-const MEMORY_CEILING_UNITS_MAX: u32 = 1024;
+const MEMORY_CEILING_UNITS_MAX: u64 = 1024;
 const MEMORY_CEILING_NONE: u32 = u32::MAX;
 
 /// A machine whose memory ends at the ceiling `faults` drew, if any, and whose units are never zeros.

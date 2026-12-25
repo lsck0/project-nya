@@ -17,6 +17,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use harness::crash::{NotSupported, PanicRecord, panic_resume};
+use harness::invariant::MEMORY_LAWS;
 use harness::jobs::{Executor, map};
 use harness::log::Level;
 use harness::meter::{Owner, owner_enter};
@@ -1091,6 +1092,7 @@ fn files_read(run: &LoadRun<'_>, database: &mut Database, files: &[SourceFile]) 
         read.extend(batch.iter().map(|&index| files[index]));
         let state = FrontendState { database, files: &read, trees_before, instances: &[] };
         run.platform.invariants.laws_check("load.batch", &state, FrontendState::LAWS);
+        run.platform.invariants.laws_check("load.batch", &run.platform.memory.account(), MEMORY_LAWS);
         database.trees_evict();
         trees_before = database.trees_cap();
     }
