@@ -795,7 +795,10 @@ fn format_of_standard_input_to_a_full_device_fails() {
 fn a_form_of_a_later_phase_is_refused_with_its_phase() {
     let output = nya_command_run("check", "later_phase", "scope main;\n\nconst Kind := union u8 { first; };\n");
     let error = String::from_utf8_lossy(&output.stderr).into_owned();
-    assert_eq!((output.code, error.as_str()), (Some(2), "nya check: not supported yet: P6\n"));
+    let path = error.split_once("` at ").map_or("", |(_, place)| place.trim_end());
+    assert!(path.ends_with("main.nl:3:15"), "{error}");
+    let expected = format!("nya check: not supported yet: P6, `union u8 {{ first; }}` at {path}\n");
+    assert_eq!((output.code, error.as_str()), (Some(2), expected.as_str()));
 }
 
 /// A form of a later phase ends the check with its phase wherever the program reaches it: in what a plain function of
@@ -873,7 +876,10 @@ fn assert_later_phase(name: &str, phase: &str, added: &str, source: &str) {
     };
     let output = platform.processes.run(&command).expect("nya runs");
     let error = String::from_utf8_lossy(&output.stderr).into_owned();
-    assert_eq!((output.code, error), (Some(2), format!("nya check: not supported yet: {phase}\n")), "{name}");
+    let refused = format!("nya check: not supported yet: {phase}, `");
+    assert!(output.code == Some(2) && error.starts_with(&refused), "{name}: {error}");
+    let place = error.split_once("` at ").and_then(|(_, place)| place.split_once(".nl:"));
+    assert!(place.is_some(), "{name}: {error}");
 }
 
 /// Pointers that may be absent, `?*T`, in one program: to and from C, in fields and results, through pointers, and

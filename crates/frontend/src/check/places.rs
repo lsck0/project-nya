@@ -8,9 +8,9 @@ use super::names::{Found, type_constant_seen};
 use super::operators::operators_find;
 use super::{Block, BodyChecker, Expression, FieldSignature, Place, SITE_NONE, Statement, Type, scope_path};
 use crate::database::{self as queries, name_text};
-use crate::diagnostic::{Code, Diagnostic, Span};
+use crate::diagnostic::{Applicability, Code, Diagnostic, Span};
 use crate::lang::Scalar;
-use crate::precedence::{FoldNode, FoldRef, Folded};
+use crate::precedence::{FoldNode, FoldRef, Folded, is_declared};
 use crate::query::Target;
 use crate::syntax::{Fixity, NodeIndex, NodeKind, number_fault};
 
@@ -607,8 +607,27 @@ impl BodyChecker<'_> {
         {
             return self.inherited_operator_call(declaration, &[checked], operator);
         }
+        if !is_declared(self.db, symbol, Fixity::Prefix) {
+            return self.undeclared_prefix_refuse(symbol, operator);
+        }
         // The other prefix operators of R-116 and a type's own are P2's.
         self.value_waits("P2")
+    }
+
+    /// The error of a prefix symbol that no scope declares, `!ready`, which another language's `!` often is, R-101.
+    fn undeclared_prefix_refuse(&mut self, symbol: &str, operator: NodeIndex) -> u32 {
+        let span = self.view.token_span(operator);
+        let message = format!("no scope declares a prefix operator `{symbol}`");
+        let error = Diagnostic::error(Code::OperatorUnknown, message).with_primary(span, "this operator");
+        self.body.diagnostics.push(match symbol {
+            "!" => error.with_help("a condition is negated by `not`, `not ready`").with_edit(
+                Applicability::Suggested,
+                span,
+                "not ",
+            ),
+            _ => error,
+        });
+        self.error_expression()
     }
 
     /// The pointer to the place `checked`, written as `named` or an operator's result at `span`, names.

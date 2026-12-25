@@ -68,3 +68,16 @@ fn an_operator_of_a_later_phase_reports_it_in_every_chain() {
         assert_eq!((code, codes_and_lines(&diagnostics)), (1, vec![(expected.to_owned(), 8)]), "`{value}`");
     }
 }
+
+/// A prefix symbol that no scope declares is an error at the symbol, and `!` offers `not`, R-101.
+#[test]
+fn an_undeclared_prefix_operator_is_an_error() {
+    for (value, symbol, edits) in [("!ready", "!", 1), ("~ready", "~", 0), ("!ready and ready", "!", 1)] {
+        let source =
+            format!("scope main;\n\nconst main := fn() {{\n    let ready := false;\n    if {value} {{}}\n}};\n");
+        let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
+        assert_eq!((code, codes_and_lines(&diagnostics)), (1, vec![("N0015".to_owned(), 5)]), "{diagnostics:?}");
+        assert_eq!(diagnostics[0]["message"], format!("no scope declares a prefix operator `{symbol}`"));
+        assert_eq!(diagnostics[0]["edits"].as_array().map_or(0, Vec::len), edits, "{diagnostics:?}");
+    }
+}

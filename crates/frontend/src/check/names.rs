@@ -1386,6 +1386,7 @@ impl<'checker> BodyChecker<'checker> {
             // A `T: type` is known at compile time.
             if self.parameters.iter().any(|parameter| name_text(self.db, parameter.name) == text) {
                 self.body.waits_for.get_or_insert("P3");
+                self.seen.form_waits();
                 continue;
             }
             let [span, bound] = [used.span, used.bound].map(|[start, end]| Span::new(FileId(0), start, end));

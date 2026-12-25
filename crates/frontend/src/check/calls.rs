@@ -151,6 +151,8 @@ enum Misfit {
     /// An argument that its parameter does not take, by its index.
     Argument(usize),
     Requirement(Missed),
+    /// A compile time parameter that stands in the result alone, by its index, where the place wants no type.
+    Unbound(usize),
 }
 
 impl BodyChecker<'_> {
@@ -650,7 +652,22 @@ impl BodyChecker<'_> {
                 return Err(Misfit::Argument(index + shift));
             }
         }
-        // A parameter that no argument binds, a literal's or a result's alone, is R-282's hole, P2's.
+        let is_of_result_alone = |&index: &usize| {
+            let parameter = Type::parameter(self.db, index as u32);
+            let is_named_by = |kind: CompileTimeKind| match kind {
+                CompileTimeKind::Function(taken) => taken.names(self.db, parameter),
+                _ => false,
+            };
+            !function.parameters.iter().any(|written| written.names(self.db, parameter))
+                && !signature.parameters.iter().any(|declared| is_named_by(declared.kind))
+        };
+        let mut unbound = (0..bound.len()).filter(|&index| bound[index].is_none());
+        if expected.is_none()
+            && let Some(index) = unbound.find(is_of_result_alone)
+        {
+            return Err(Misfit::Unbound(index));
+        }
+        // Any other parameter that no argument binds, a literal's, is R-282's hole, P2's.
         let Some(arguments) = bound.into_iter().collect::<Option<Vec<Type>>>() else { harness::not_supported("P2") };
         for (index, ((parameter, value), &node)) in each() {
             if self.argument_type(*value, node).is_some()
@@ -893,7 +910,7 @@ impl BodyChecker<'_> {
                         let parameters = candidate.signature.function().map(|function| &function.parameters);
                         parameters.is_some_and(|parameters| parameters[index].holds_error(self.db))
                     }
-                    Misfit::Count | Misfit::Requirement(_) => false,
+                    Misfit::Count | Misfit::Requirement(_) | Misfit::Unbound(_) => false,
                 };
                 let is_lost = || {
                     candidates.first().is_some_and(|candidate| self.overload_lost(site.named, candidate.declaration))
@@ -1032,8 +1049,23 @@ impl BodyChecker<'_> {
                     self.requirement_report(candidate.declaration, missed.clone(), span);
                     return;
                 }
+                Misfit::Unbound(index) => {
+                    let parameter = queries::name_text(self.db, candidate.signature.parameters[*index].name);
+                    let message = format!(
+                        "nothing says what `{parameter}` is: it stands in the result of this function alone, and the \
+                         call's place wants no type"
+                    );
+                    (Code::TypeUnstated, message, span)
+                }
             };
-            self.error(code, message, at, "called here");
+            let error = Diagnostic::error(code, message).with_primary(at, "called here");
+            self.body.diagnostics.push(match misfit {
+                Misfit::Unbound(_) => {
+                    let result = pattern_name(self.db, function.result, &candidate.signature.parameters);
+                    error.with_help(format!("give what the call is bound to a type, its result being a `{result}`"))
+                }
+                Misfit::Count | Misfit::Argument(_) | Misfit::Requirement(_) => error,
+            });
             return;
         }
         let given: Vec<String> =

@@ -112,7 +112,7 @@ pub(crate) use scopes::{
 pub use shaders::{
     SampledTexture, ShaderMark, ShaderPlace, ShaderPlaces, ShaderRefusal, ShaderSignature, ShaderStage, texture_of,
 };
-pub(crate) use shaders::{ShaderCode, shader_code_build, shader_diagnostics_build};
+pub(crate) use shaders::{ShaderCode, shader_code_build, shader_diagnostics_build, unlowered_place_find};
 pub(crate) use shapes::shape_requirement_build;
 pub use signatures::{
     AttachedSignature, FieldSignature, FunctionSignature, Implementation, OperatorSignature, Owner, Signature,
@@ -565,6 +565,15 @@ fn token_span_from(db: Db<'_>, declaration: Declaration, start: u32) -> Option<S
     let mut ranges = (0..tokens.kinds.len() as u32).map(|index| tokens.range(TokenIndex(index)));
     let range = ranges.find(|range| range.start == start)?;
     Some(Span::new(FileId(0), start, range.end))
+}
+
+/// What a declaration declares, `enum { first; }`, or the name of a function, whose value is its whole body.
+pub(crate) fn declared_form_span(db: Db<'_>, declaration: Declaration) -> Option<Span> {
+    let value = declaration_span(db, declaration, |view, node| {
+        let value = view.slot(node, 2).filter(|&value| view.kind(value) != NodeKind::Function)?;
+        Some(view.span(value))
+    });
+    value.or_else(|| declaration_name_span(db, declaration))
 }
 
 /// Where a declaration binds its name and the names of the path it stands for, none for one that is no alias.
@@ -1232,13 +1241,14 @@ pub(crate) fn body_build(db: Db<'_>, instance: Instance) -> CheckedBody {
     body_read(db, instance, &signature, Seen::NOTHING)
 }
 
-/// The checker over a declaration for what `seen` records of it, its results dropped but for the phase the body waits
-/// for: the signature's spans are the body's too, since a signature copy lacks only the body at its end. The body is
-/// read over the signature just read.
-pub(crate) fn declaration_read(db: Db<'_>, declaration: Declaration, seen: Seen<'_>) -> Option<&'static str> {
+/// The checker over an instance of a declaration for what `seen` records of it, its results dropped but for the phase
+/// the body waits for: the signature's spans are the body's too, since a signature copy lacks only the body at its end.
+/// The body is read over the signature just read.
+pub(crate) fn instance_read(db: Db<'_>, instance: Instance, seen: Seen<'_>) -> Option<&'static str> {
+    let declaration = instance.declaration(db);
     let signature = signatures::signature_read(db, declaration, seen);
     queries::code_macro_refuse(queries::template(db, declaration).as_deref());
-    body_read(db, Instance::of(db, declaration), &signature, seen).waits_for
+    body_read(db, instance, &signature, seen).waits_for
 }
 
 /// The mistakes a declaration of an outlined file has beside its signature's: a constant's, an alias's or a type's own,
@@ -1558,6 +1568,7 @@ impl BodyChecker<'_> {
     /// A value that waits for what `phase` brings, silent as an error is while the rest of the body is checked.
     fn value_waits(&mut self, phase: &'static str) -> u32 {
         self.body.waits_for.get_or_insert(phase);
+        self.seen.form_waits();
         self.error_expression()
     }
 
@@ -1647,6 +1658,14 @@ impl BodyChecker<'_> {
     /// Checks an expression against the type its place wants, when it wants one: a literal takes that type, R-261,
     /// and any other value must have it, a string literal alone also passing as `*u8`, R-106.
     fn expression_check(&mut self, node: NodeIndex, expected: Option<Type>) -> u32 {
+        let around = self.seen.form_begin(|| self.view.span(node));
+        let checked = self.expression_kind_check(node, expected);
+        self.seen.form_end(around);
+        checked
+    }
+
+    /// `expression_check` by what the node is.
+    fn expression_kind_check(&mut self, node: NodeIndex, expected: Option<Type>) -> u32 {
         if expected.is_none()
             && let Some(declared) = self.operand_type(node)
         {

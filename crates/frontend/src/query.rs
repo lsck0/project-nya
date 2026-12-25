@@ -25,9 +25,9 @@ use serde_json::{Map, Value, json};
 
 use crate::check::{self, SignatureKind, Type};
 use crate::database::{
-    Database, Declaration, DeclarationKind, EditedDeclaration, FileSummary, PlacedDeclaration, ScopeTarget, SourceFile,
-    alias_target, body_summary, declaration_edited, declaration_name, declarations_placed, is_template, name_text,
-    outline_declaration, supported,
+    Database, Declaration, DeclarationKind, EditedDeclaration, FileSummary, Instance, PlacedDeclaration, ScopeTarget,
+    SourceFile, alias_target, body_summary, declaration_edited, declaration_name, declarations_placed, is_template,
+    kept_form_watch, name_text, outline_declaration, shader_diagnostics, supported,
 };
 use crate::diagnostic::{Diagnostic, FileId, LineIndex, SourceView, Span, span_json};
 use crate::editor::shown_place;
@@ -127,6 +127,10 @@ struct Recording {
     declaration: Declaration,
     names: DeclarationNames,
     placeholder: PlaceholderChecked,
+    /// The innermost type, value or statement being checked, the one that stopped the check once it stopped.
+    form: Option<Span>,
+    /// The first value that waits for a later phase while the rest is checked.
+    form_waiting: Option<Span>,
 }
 
 /// What the checker knows where a value is being written.
@@ -212,6 +216,31 @@ impl Seen<'_> {
         }
     }
 
+    /// Makes the form at `span` the one being checked and returns the one around it, for `form_end`. A form that stops
+    /// the check never ends, so the recording holds it.
+    pub(crate) fn form_begin(self, span: impl FnOnce() -> Span) -> Option<Span> {
+        let mut recording = self.0?.borrow_mut();
+        let around = recording.form;
+        // What a template of another file wrote has no place in the recorded copy.
+        recording.form = Some(span()).filter(|span| span.file == FileId(0)).or(around);
+        around
+    }
+
+    /// Makes `around` the form being checked again.
+    pub(crate) fn form_end(self, around: Option<Span>) {
+        if let Some(recording) = self.0 {
+            recording.borrow_mut().form = around;
+        }
+    }
+
+    /// The form being checked waits for a later phase, and the check goes on without its value.
+    pub(crate) fn form_waits(self) {
+        if let Some(recording) = self.0 {
+            let mut recording = recording.borrow_mut();
+            recording.form_waiting = recording.form_waiting.or(recording.form);
+        }
+    }
+
     /// The type of what stands at a span; the error type is the type of nothing.
     pub(crate) fn typed(self, span: impl FnOnce() -> Span, written: Type) {
         if let Some(recording) = self.0
@@ -230,6 +259,8 @@ fn declaration_record(declaration: Declaration, read: impl FnOnce(Seen<'_>) -> O
         declaration,
         names: DeclarationNames::default(),
         placeholder: PlaceholderChecked::default(),
+        form: None,
+        form_waiting: None,
     });
     let ran = supported(|| read(Seen(Some(&recording))));
     let mut recording = recording.into_inner();
@@ -246,7 +277,8 @@ pub(crate) fn names_build(db: check::Db<'_>, declaration: Declaration) -> Declar
     if check::file_broken(db, declaration.file(db)) || is_template(db, declaration) {
         return DeclarationNames::default();
     }
-    let mut names = declaration_record(declaration, |seen| check::declaration_read(db, declaration, seen)).names;
+    let mut names =
+        declaration_record(declaration, |seen| check::instance_read(db, Instance::of(db, declaration), seen)).names;
     names.names.sort_by_key(|name| (name.start, std::cmp::Reverse(name.end)));
     // What an alias names comes before the alias itself, both used where the alias is written.
     let is_alias = |name: &Name| {
@@ -345,6 +377,52 @@ impl Holder {
     pub fn location(self, start: u32, end: u32) -> Location {
         Location { file: self.file, start: self.start + start, end: self.start + end }
     }
+}
+
+/// Where a program holds the form that `phase` brings and that refuses it: the innermost type, value or statement whose
+/// check it stopped, or what a declaration declares where it stands in none of these. Of the declarations that `phase`
+/// stops it is the first, as the program is read, whose own form that is, since the others only name such a one; then
+/// the first whose code is not lowered, for the host or for a shader. `None` where no declaration holds it.
+pub fn form_find(database: &Database, phase: &'static str) -> Option<Location> {
+    let instances = database.instances_known();
+    let mut form_named = None;
+    for &instance in &instances {
+        if database.instance_phase(instance) != Some(phase) {
+            continue;
+        }
+        let declaration = instance.declaration(database);
+        let (recording, is_kept) =
+            kept_form_watch(|| declaration_record(declaration, |seen| check::instance_read(database, instance, seen)));
+        let span = if is_kept { recording.form } else { recording.form_waiting.or(recording.form) };
+        let Some(location) = form_location(database, declaration, span) else { continue };
+        if !is_kept || recording.form_waiting.is_some() {
+            return Some(location);
+        }
+        form_named = form_named.or(Some(location));
+    }
+    if form_named.is_some() {
+        return form_named;
+    }
+    let shader = instances.iter().find_map(|instance| {
+        let entry = instance.declaration(database);
+        supported(|| shader_diagnostics(database, entry)).err().filter(|form| form.0 == phase)?;
+        let (holder, span) = supported(|| check::unlowered_place_find(database, entry)).ok()??;
+        form_location(database, holder, Some(span))
+    });
+    shader.or_else(|| {
+        let waits = |instance: &&Instance| {
+            supported(|| database.instance_code(**instance)).is_err_and(|NotSupported(found)| found == phase)
+        };
+        let instance = instances.iter().find(waits)?;
+        form_location(database, instance.declaration(database), None)
+    })
+}
+
+/// Where a form of a declaration's copy stands in its file, what the declaration declares without one.
+fn form_location(database: &Database, declaration: Declaration, form: Option<Span>) -> Option<Location> {
+    let span = form.or_else(|| check::declared_form_span(database, declaration))?;
+    let start = database.declaration_start(declaration)?;
+    Some(Holder { declaration, file: declaration.file(database), start }.location(span.start, span.end))
 }
 
 /// The scope a declaration names, an import or an alias of one; `None` for any other declaration.

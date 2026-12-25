@@ -34,7 +34,7 @@ use frontend::interpret::{self, LargePermit};
 use frontend::laws::{FrontendState, LawRead, labels_check};
 use frontend::loader::{self, Layout, Library, Loaded};
 use frontend::project::Projects;
-use frontend::query::names_dump;
+use frontend::query::{form_find, names_dump};
 use frontend::syntax::SyntaxTree;
 use fuzz::generate::Corpus;
 use harness::crash::{self, Crash, CrashContext, NotSupported, PanicRecord};
@@ -803,14 +803,17 @@ fn check(
     let ProgramChecked { mut exit_code, form, declarations } = program_check(&mut loaded, executor, output);
     // A form of a later phase is refused only once no file has an error, R-142, but before `N0021` and `N0026`: the
     // entry and the lowering are asked of a program that checked whole.
-    if let Some(NotSupported(phase)) = form.filter(|_| exit_code == EXIT_SUCCESS) {
-        harness::not_supported(phase);
+    if let Some(form) = form.filter(|_| exit_code == EXIT_SUCCESS) {
+        return (form_refuse(&loaded, name, form, output), None);
     }
     loaded.database.check_count(declarations);
     harness::log!(Level::Debug, "check.program", declarations, output.counts.of("errors"));
     let mut waits_for = None;
     if exit_code == EXIT_SUCCESS {
-        let lowered = loaded.database.functions_lower(executor);
+        let lowered = match crash::not_supported_catch(|| loaded.database.functions_lower(executor)) {
+            Ok(lowered) => lowered,
+            Err(form) => return (form_refuse(&loaded, name, form, output), None),
+        };
         waits_for = lowered.waits_for;
         let instances = loaded.database.program_instances();
         let state =
@@ -847,7 +850,7 @@ fn check(
     }
     if exit_code == EXIT_SUCCESS {
         if let Some(phase) = waits_for {
-            harness::not_supported(phase);
+            return (form_refuse(&loaded, name, NotSupported(phase), output), None);
         }
         if dump == Some("codegen") {
             // `nya check` has no executable, so it shows every function, and a build what its executable holds, R-014.
@@ -886,6 +889,28 @@ fn c_imports_check(database: &Database, target: &codegen_llvm::Target, output: &
         exit_code = exit_code.max(files_report(database, &files, &[diagnostic], output));
     }
     exit_code
+}
+
+/// The most characters of a refused form that its message shows.
+const FORM_SHOWN_MAX: usize = 60;
+
+/// Refuses a program that has no error for a form of a later phase, with the form's text and its place, COMPILER_SPEC,
+/// Failure modes; by its phase alone where no declaration holds it.
+fn form_refuse(loaded: &Loaded, name: &str, NotSupported(phase): NotSupported, output: &Output<'_>) -> u8 {
+    let database = &loaded.database;
+    let Some(form) = form_find(database, phase) else { harness::not_supported(phase) };
+    let source = database.text(form.file).bytes();
+    let text = String::from_utf8_lossy(&source[form.start as usize..form.end as usize]);
+    let line = text.lines().next().unwrap_or_default();
+    let mut shown: String = line.chars().take(FORM_SHOWN_MAX).collect();
+    if shown.len() < text.len() {
+        shown.push_str(" ...");
+    }
+    let place = LineIndex::new(source).position(form.start);
+    let path = database.path(form.file).display();
+    output
+        .error(&format!("nya {name}: not supported yet: {phase}, `{shown}` at {path}:{}:{}", place.line, place.column));
+    EXIT_USAGE
 }
 
 /// Writes diagnostics whose spans index `files`.

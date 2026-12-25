@@ -529,13 +529,8 @@ impl Pool {
     }
 
     fn background_task_find(&self) -> Option<Task> {
-        loop {
-            match self.background.steal() {
-                Steal::Success(task) => return Some(task),
-                Steal::Retry => {}
-                Steal::Empty => return None,
-            }
-        }
+        let mut tries = std::iter::repeat_with(|| self.background.steal());
+        tries.find(|found| !found.is_retry())?.success()
     }
 
     /// Works in the oldest batch that takes another worker, until that batch has no range left; false when none does.

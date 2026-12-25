@@ -17163,18 +17163,25 @@ fn c_import_symbol_is_one_a_c_library_can_define() {
     }
 }
 
-/// `nya check` over `source`: the exit code and what it wrote on standard error.
+/// `nya check` over `source`, as `command_error_text` gives it.
 pub fn check_error_text(platform: &Platform, source: &[u8]) -> (u8, String) {
     platform.files.write(Path::new(SOURCE_PATH), source).expect("the simulated file system writes");
     command_error_text(platform, "check", Path::new(SOURCE_PATH))
 }
 
-/// `nya <command>` of the file at `path`: the exit code and what it wrote to standard error.
+/// `nya <command>` of the file at `path`: the exit code and what it wrote to standard error, without the text and the
+/// place of a form of a later phase, which it must name.
 fn command_error_text(platform: &Platform, command: &str, path: &Path) -> (u8, String) {
     let console = Arc::new(SimulatedConsole::new());
     let platform = Platform { console: console.clone(), ..platform.clone() };
     let code = cli::run(&[command, crate::word(path)].map(str::to_owned), &platform);
-    (code, String::from_utf8_lossy(&console.error()).into_owned())
+    let errors = String::from_utf8_lossy(&console.error()).into_owned();
+    if !errors.starts_with(&format!("nya {command}: not supported yet: P")) {
+        return (code, errors);
+    }
+    let named = errors.split_once(", `").filter(|(_, form)| form.contains("` at /") && form.contains(".nl:"));
+    let (refused, _) = named.unwrap_or_else(|| panic!("a form of a later phase has its text and its place: {errors}"));
+    (code, format!("{refused}\n"))
 }
 
 /// Checks `main` beside `doc.nl`, and gives each diagnostic's code and line.

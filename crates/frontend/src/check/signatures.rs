@@ -445,6 +445,14 @@ pub(crate) fn names_function_type(db: Db<'_>, declaration: Declaration) -> bool 
     constant_named_type(db, declaration).is_some_and(|named| named.as_function(db).is_some())
 }
 
+/// Whether a node of this kind is a literal of a value, which is never a type.
+fn is_value_literal(kind: NodeKind) -> bool {
+    matches!(
+        kind,
+        NodeKind::Number | NodeKind::String | NodeKind::PrefixedString | NodeKind::Character | NodeKind::Boolean
+    )
+}
+
 /// Reads types and marks out of a signature copy, collecting its diagnostics.
 pub(super) struct SignatureReader<'reader> {
     pub(super) db: Db<'reader>,
@@ -466,6 +474,8 @@ pub(super) struct SignatureReader<'reader> {
     type_arguments: Vec<TypeArgument>,
     /// Whether a `$T` declares a parameter, as in a function's parameter types.
     declares: bool,
+    /// Whether the function read is a type, `fn(value: u8)`, and declares nothing.
+    in_function_type: bool,
     /// The copy's operator chains as trees; none where only a type without them is read.
     pub(super) folded: Option<&'reader FoldedChains>,
     /// The `@gpu` marks of the function read last.
@@ -494,6 +504,7 @@ impl<'reader> SignatureReader<'reader> {
             type_arguments: Vec::new(),
             declares: false,
             folded: None,
+            in_function_type: false,
             marks: FunctionMarks::default(),
         }
     }
@@ -713,6 +724,14 @@ impl SignatureReader<'_> {
     /// The type a type expression names, R-030, R-106: a scalar, a declared type, a compile time parameter, `*T`,
     /// `*mut T`, `?T`, `T[count]`, a constructor's `Slice(T)`, `fn(T) -> U` or `scope.T`.
     pub(super) fn type_read(&mut self, node: NodeIndex) -> Type {
+        let around = self.seen.form_begin(|| self.view.span(node));
+        let written = self.type_kind_read(node);
+        self.seen.form_end(around);
+        written
+    }
+
+    /// `type_read` by what the node is.
+    fn type_kind_read(&mut self, node: NodeIndex) -> Type {
         let view = &self.view;
         match view.kind(node) {
             NodeKind::Error => Type::ERROR,
@@ -761,8 +780,19 @@ impl SignatureReader<'_> {
             }
             NodeKind::Union => self.union_read(node),
             NodeKind::Tuple => self.tuple_read(node),
+            kind if is_value_literal(kind) => {
+                let message = format!("`{}` is a value, no type", view.text(node));
+                self.error(Code::KindWrong, message, self.view.span(node), "a type goes here");
+                Type::ERROR
+            }
             _ => harness::not_supported("P1a"),
         }
+    }
+
+    /// Stops at a form that `phase` brings, which `node` is.
+    fn form_refuse(&self, node: NodeIndex, phase: &'static str) -> ! {
+        self.seen.form_begin(|| self.view.span(node));
+        harness::not_supported(phase)
     }
 
     /// No declaration holds the tags of a function type that stands within a type, so nothing would read them. The type
@@ -945,8 +975,11 @@ impl SignatureReader<'_> {
     /// use, R-051.
     fn parameter_declare(&mut self, node: NodeIndex, kind: CompileTimeKind) -> Type {
         let name = self.view.slot(node, 0).filter(|&name| self.view.kind(name) == NodeKind::Identifier);
-        let Some(name) = name.filter(|_| self.declares) else { harness::not_supported("P5") };
+        let Some(name) = name else { harness::not_supported("P5") };
         let name = self.view.token_text(name);
+        if !self.declares {
+            return self.parameter_misplaced_refuse(node, name);
+        }
         if let Some(declared) = self.parameter_find(name) {
             if declared.kind == kind {
                 return declared.meaning;
@@ -956,6 +989,23 @@ impl SignatureReader<'_> {
             return Type::ERROR;
         }
         self.parameter_add(name, kind)
+    }
+
+    /// The error of a `$T` that stands in no parameter's and in no result's type, R-084.
+    fn parameter_misplaced_refuse(&mut self, node: NodeIndex, name: &str) -> Type {
+        // The parameter of a function type that a value has would be bound at each call of the value.
+        if self.in_function_type {
+            harness::not_supported("P5");
+        }
+        let message =
+            format!("`${name}` declares a compile time parameter, which only a parameter's or a result's type does");
+        let error =
+            Diagnostic::error(Code::KindWrong, message).with_primary(self.view.span(node), "neither stands here");
+        self.diagnostics.push(match self.parameter_find(name) {
+            Some(_) => error.with_help(format!("write `{name}`, which the signature declares")),
+            None => error.with_help(format!("declare it in the type of a parameter, `value: ${name}`")),
+        });
+        Type::ERROR
     }
 
     fn parameter_add(&mut self, name: &str, kind: CompileTimeKind) -> Type {
@@ -1004,6 +1054,14 @@ impl SignatureReader<'_> {
 
     /// A value argument, a `u64`: a number, a parameter or a constant; any other value waits for the interpreter.
     pub(super) fn value_read(&mut self, node: NodeIndex) -> Type {
+        let around = self.seen.form_begin(|| self.view.span(node));
+        let value = self.value_kind_read(node);
+        self.seen.form_end(around);
+        value
+    }
+
+    /// `value_read` by what the node is.
+    fn value_kind_read(&mut self, node: NodeIndex) -> Type {
         let span = self.view.span(node);
         let value = match self.view.kind(node) {
             NodeKind::CompileTime => return self.parameter_declare(node, CompileTimeKind::Value),
@@ -1081,17 +1139,46 @@ impl SignatureReader<'_> {
         }
     }
 
-    /// The types and values of a constructor's or type operator's arguments, `None` after a mistake.
-    fn arguments_read(&mut self, parameters: &[CompileTimeParameter], nodes: &[NodeIndex]) -> Option<Vec<Type>> {
-        let arguments: Vec<Type> = nodes
-            .iter()
-            .zip(parameters)
-            .map(|(&node, parameter)| match parameter.kind {
+    /// The types and values of the arguments of the constructor or type operator `name`, `None` after a mistake.
+    fn arguments_read(
+        &mut self,
+        name: &str,
+        parameters: &[CompileTimeParameter],
+        nodes: &[NodeIndex],
+    ) -> Option<Vec<Type>> {
+        let mut arguments: Vec<Type> = Vec::with_capacity(nodes.len());
+        for (&node, parameter) in nodes.iter().zip(parameters) {
+            arguments.push(match parameter.kind {
                 CompileTimeKind::Value => self.value_read(node),
+                _ if is_value_literal(self.view.kind(node)) => {
+                    self.type_argument_refuse(name, parameters, parameter.name, node)
+                }
                 _ => self.type_read(node),
-            })
-            .collect();
+            });
+        }
         (!arguments.contains(&Type::ERROR)).then_some(arguments)
+    }
+
+    /// The error of a value given for the type parameter `parameter` of the constructor `name`, `Stack(4, u32)`.
+    fn type_argument_refuse(
+        &mut self,
+        name: &str,
+        parameters: &[CompileTimeParameter],
+        parameter: NameId,
+        node: NodeIndex,
+    ) -> Type {
+        let declared = |parameter: &CompileTimeParameter| {
+            let kind = if parameter.kind == CompileTimeKind::Value { "u64" } else { "type" };
+            format!("{}: {kind}", name_text(self.db, parameter.name))
+        };
+        let taken: Vec<String> = parameters.iter().map(declared).collect();
+        let (parameter, given) = (name_text(self.db, parameter), self.view.text(node));
+        let error =
+            Diagnostic::error(Code::KindWrong, format!("`{name}` takes a type for `{parameter}`, found `{given}`"))
+                .with_primary(self.view.span(node), "a type goes here")
+                .with_help(format!("`{name}` is declared over `({})`, in this order", taken.join(", ")));
+        self.diagnostics.push(error);
+        Type::ERROR
     }
 
     /// `Slice(*T)` and `meta.storage(T, count)`: a type constructor over its arguments, R-051.
@@ -1126,7 +1213,7 @@ impl SignatureReader<'_> {
             if head.parameters.len() != nodes.len() || nodes.is_empty() {
                 return takes(self, head.parameters.len());
             }
-            let Some(arguments) = self.arguments_read(&head.parameters, &nodes) else { return Type::ERROR };
+            let Some(arguments) = self.arguments_read(name, &head.parameters, &nodes) else { return Type::ERROR };
             if let Some(missed) = requirement_missed(
                 self.db,
                 [self.scope.file, declaration.file(self.db)],
@@ -1520,9 +1607,10 @@ impl SignatureReader<'_> {
             let message = "a function type takes no body".to_owned();
             self.error(Code::UnexpectedToken, message, span, "a body");
         }
-        if self.view.slot(function, 4).is_some() {
-            harness::not_supported("P5");
+        if let Some(limit) = self.view.slot(function, 4) {
+            self.form_refuse(limit, "P5");
         }
+        let in_function_type_around = std::mem::replace(&mut self.in_function_type, is_type);
         // A `$T` in the type of a function's parameter is declared by that function, `$step: fn(item: T) -> $U`.
         let declares_around = self.declares;
         let mut names = Vec::new();
@@ -1536,6 +1624,7 @@ impl SignatureReader<'_> {
                     self.view.without_tags(parameter);
                     continue;
                 }
+                let form_around = self.seen.form_begin(|| self.view.span(parameter));
                 let parameter = self.parameter_mark_take(parameter, &mut marks);
                 if self.view.kind(parameter) != NodeKind::Parameter {
                     harness::not_supported("P1a");
@@ -1569,6 +1658,7 @@ impl SignatureReader<'_> {
                 names.push(name_intern(self.db, name.map_or("", |name| self.view.token_text(name))));
                 parameters.push(parameter_type);
                 self.declares = declares_around;
+                self.seen.form_end(form_around);
             }
         }
         // A `$T` of the result alone is bound by what the call's place wants, R-051.
@@ -1581,6 +1671,7 @@ impl SignatureReader<'_> {
             None => self.void_type(function),
         };
         self.declares = declares_around;
+        self.in_function_type = in_function_type_around;
         match self.view.slot(function, 3) {
             Some(requires) if is_generic && let Some(declaration) = self.declaration => {
                 self.requirements = requirements_read(
@@ -1592,7 +1683,7 @@ impl SignatureReader<'_> {
                     &mut self.diagnostics,
                 );
             }
-            Some(_) => harness::not_supported("P5"),
+            Some(requires) => self.form_refuse(requires, "P5"),
             None => {}
         }
         if matches!(implementation, Implementation::CImport { .. }) {
@@ -2326,8 +2417,8 @@ impl SignatureReader<'_> {
 
     /// A struct's or union's compile time parameters, in scope for its members; a head before its members is P5's.
     fn head_read(&mut self, declaration: Declaration, members: NodeIndex) {
-        if self.view.slot(members, 1).is_some() || self.view.slot(members, 4).is_some() {
-            harness::not_supported("P5");
+        if let Some(later) = self.view.slot(members, 1).or_else(|| self.view.slot(members, 4)) {
+            self.form_refuse(later, "P5");
         }
         let head = queries::type_parameters(self.db, declaration);
         self.parameters.clone_from(&head.parameters);

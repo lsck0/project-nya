@@ -424,6 +424,14 @@ impl BodyChecker<'_> {
     // ------------------------------------------------------------------------------------------------------ statements
 
     fn statement_check(&mut self, statement: NodeIndex) -> Option<Statement> {
+        let around = self.seen.form_begin(|| self.view.span(statement));
+        let checked = self.statement_kind_check(statement);
+        self.seen.form_end(around);
+        checked
+    }
+
+    /// `statement_check` by what the statement is.
+    fn statement_kind_check(&mut self, statement: NodeIndex) -> Option<Statement> {
         match self.view.kind(statement) {
             NodeKind::ExpressionStatement => {
                 let expression = self.view.slot(statement, 0)?;

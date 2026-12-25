@@ -32,7 +32,7 @@ use super::names::{Found, PathName, path_names};
 use super::signatures::{FieldSignature, FunctionSignature, SignatureReader};
 use super::{
     BodyChecker, CheckedBody, Db, Expression, Implementation, Mark, Place, ShaderInput, Target, Type, TypeKey,
-    declaration_name_span, layout, mark_read, shader_input_build, type_name,
+    declaration_name_span, layout, mark_read, shader_input_build, token_span_from, type_name,
 };
 use crate::database::{
     self as queries, Declaration, Instance, ShaderCompiler, SourceFile, declaration_name, name_text,
@@ -648,22 +648,10 @@ pub(crate) fn shader_diagnostics_build(db: Db<'_>, entry: Declaration) -> Vec<Di
     let graph = EntryCallGraph::collect(db, entry);
     let bodies: Vec<Arc<CheckedBody>> =
         graph.functions.iter().map(|function| queries::body_check(db, function.instance)).collect();
-    // `std` indexes an array by a `u64` and a pointer to it, which a shader's index, a `u32`, is lowered without.
-    if bodies.iter().any(|body| body.expressions.iter().any(is_array_index)) {
-        harness::not_supported("P10");
-    }
-    // A matrix is a struct of its columns to the lowering, of which no index computed at run time picks one.
-    if bodies.iter().any(|body| body.places.iter().any(|place| is_column_computed(db, body, place))) {
-        harness::not_supported("P10");
-    }
-    // The data of a constant is a symbol of the host's program, which no shader reads.
-    if bodies.iter().any(|body| body.places.iter().any(|place| matches!(place, Place::Named(_)))) {
+    if bodies.iter().any(|body| unlowered_find(db, body).is_some()) {
         harness::not_supported("P10");
     }
     let held: Vec<Vec<Type>> = bodies.iter().map(|body| types_held(db, body)).collect();
-    if held.iter().flatten().any(|&held| is_packed_storage(db, held)) {
-        harness::not_supported("P10");
-    }
     let mut reported: Vec<Violation> = Vec::new();
     let mut diagnostics = Vec::new();
     for (index, body) in bodies.iter().enumerate() {
@@ -817,6 +805,54 @@ impl<'graph> EntryCallGraph<'graph> {
     fn function_name(&self, function: &ReachedFunction) -> &'graph str {
         declaration_name(self.db, function.instance.declaration(self.db))
     }
+}
+
+/// What of a function's checked code no shader is lowered with yet.
+enum Unlowered {
+    /// An expression, by its row.
+    Expression(usize),
+    /// The type of what the function holds.
+    Held,
+}
+
+fn unlowered_find(db: Db<'_>, body: &CheckedBody) -> Option<Unlowered> {
+    // `std` indexes an array by a `u64` and a pointer to it, which a shader's index, a `u32`, is lowered without.
+    if let Some(row) = body.expressions.iter().position(is_array_index) {
+        return Some(Unlowered::Expression(row));
+    }
+    // A matrix is a struct of its columns to the lowering, of which no index computed at run time picks one. The data
+    // of a constant is a symbol of the host's program, which no shader reads.
+    let is_unlowered = |place: &Place| matches!(place, Place::Named(_)) || is_column_computed(db, body, place);
+    if let Some(place) = body.places.iter().position(is_unlowered) {
+        let reads = |expression: &Expression| match *expression {
+            Expression::Read(read) | Expression::Address(read) => read as usize >= place,
+            _ => false,
+        };
+        // A place is read through the places written after it.
+        return Some(body.expressions.iter().position(reads).map_or(Unlowered::Held, Unlowered::Expression));
+    }
+    types_held(db, body).into_iter().any(|held| is_packed_storage(db, held)).then_some(Unlowered::Held)
+}
+
+/// Where the code that a shader entry reaches first holds what no shader is lowered with yet: the function, and in its
+/// copy the first token of the expression that is it, or the function's name. For a function of `std/` it is the call
+/// of the program's own that leads there.
+pub(crate) fn unlowered_place_find(db: Db<'_>, entry: Declaration) -> Option<(Declaration, Span)> {
+    let graph = EntryCallGraph::collect(db, entry);
+    let bodies = graph.functions.iter().map(|function| queries::body_check(db, function.instance));
+    let (mut holder, mut offset) = bodies.enumerate().find_map(|(index, body)| match unlowered_find(db, &body)? {
+        Unlowered::Expression(row) => Some((index, Some(body.sites[row]))),
+        Unlowered::Held => Some((index, None)),
+    })?;
+    while super::file_is_std(db, graph.functions[holder].instance.declaration(db).file(db))
+        && let Some(call) = graph.functions[holder].called_at
+    {
+        holder = call.caller;
+        offset = Some(call.offset);
+    }
+    let declaration = graph.functions[holder].instance.declaration(db);
+    let span = offset.and_then(|start| token_span_from(db, declaration, start));
+    Some((declaration, span.or_else(|| declaration_name_span(db, declaration))?))
 }
 
 /// Whether an expression indexes an array or a slice, which `std` does through a pointer to its elements.
