@@ -1906,6 +1906,7 @@ struct NamesFound {
     mistakes: BTreeMap<u32, Vec<Diagnostic>>,
     /// The functions that their constants in error alone reach, the shader entries these take among them.
     functions: Vec<Instance>,
+    held: Vec<PlacedDeclaration>,
 }
 
 /// What the check of some names of an outlined file found.
@@ -2391,6 +2392,7 @@ impl Database {
         let mut keys: BTreeSet<(u32, u64)> = BTreeSet::new();
         let mut in_error: Vec<Declaration> = Vec::new();
         let mut functions: Vec<Instance> = Vec::new();
+        let mut held: Vec<PlacedDeclaration> = Vec::new();
         loop {
             let noted = names_noted(self).keys.clone();
             if noted.len() == keys.len() {
@@ -2412,7 +2414,13 @@ impl Database {
                 }
             }
             // The bodies found here may read more names, which the next round checks.
-            functions = self.constants_functions(&in_error);
+            held = self.declarations_held(&functions);
+            let is_in_error = |held: &&PlacedDeclaration| {
+                let signature = supported(|| self.declaration_signature(held.declaration));
+                signature.is_ok_and(|signature| signature.kind == SignatureKind::Error)
+            };
+            let held_in_error = held.iter().filter(is_in_error).map(|held| held.declaration);
+            functions = self.constants_functions(&in_error.iter().copied().chain(held_in_error).collect::<Vec<_>>());
             keys = noted;
         }
         let mut mistakes: BTreeMap<u32, Vec<Diagnostic>> = BTreeMap::new();
@@ -2426,7 +2434,7 @@ impl Database {
             }
             mistakes.insert(id, checked.diagnostics);
         }
-        NamesFound { keys, mistakes, functions }
+        NamesFound { keys, mistakes, functions, held }
     }
 
     /// The functions of outlined files that constants in error reach.
@@ -2455,8 +2463,7 @@ impl Database {
         found.mistakes.get(&salsa::plumbing::AsId::as_id(&file).index()).cloned().unwrap_or_default()
     }
 
-    /// The functions of an outlined file that the program reaches and whose mistakes are theirs: one in an instance
-    /// with arguments is the compiler's own, since its `requires` let the call in.
+    /// The functions of an outlined file that the program reaches, those with arguments apart, `instance_diagnostics`.
     fn outlined_functions(&self, file: SourceFile) -> Vec<Instance> {
         let reached = self.instances_found();
         let names = self.names_held();
@@ -2469,6 +2476,55 @@ impl Database {
             }
         }
         functions
+    }
+
+    /// The constants and types that the bodies of the functions of outlined files declare, `functions` and those the
+    /// program reaches. A body names one in error without a word and without a callee, so nothing else reports it.
+    fn declarations_held(&self, functions: &[Instance]) -> Vec<PlacedDeclaration> {
+        let reached = self.instances_found();
+        let mut held: Vec<PlacedDeclaration> = Vec::new();
+        let mut looked: BTreeSet<u32> = BTreeSet::new();
+        for instance in reached.iter().map(|&(_, instance)| instance).chain(functions.iter().copied()) {
+            let declaration = instance.declaration(self);
+            if !is_outlined(self, declaration.file(self)) || !looked.insert(declaration_index(declaration)) {
+                continue;
+            }
+            let start = self.declaration_start(declaration).unwrap_or(0);
+            let mut holders = vec![(declaration, start)];
+            while let Some((holder, start)) = holders.pop() {
+                let names = body_summary(self, holder);
+                let placed =
+                    (0..names.names.entries.len()).map(|index| PlacedDeclaration::of(&names.names, index, start));
+                // A function literal is an instance of its own once a body reaches it.
+                for inner in placed.filter(|inner| inner.kind != DeclarationKind::Function) {
+                    held.push(inner);
+                    if inner.holds_declarations {
+                        holders.push((inner.declaration, inner.start));
+                    }
+                }
+            }
+        }
+        held
+    }
+
+    /// The mistakes of `declarations_held` in one file. A form of a later phase in one refuses only a program whose
+    /// bodies read it, which find it themselves.
+    fn held_diagnostics(&self, file: SourceFile) -> Vec<Diagnostic> {
+        let names = self.names_held();
+        let mut diagnostics = Vec::new();
+        for &PlacedDeclaration { declaration, start, .. } in &names.held {
+            if declaration.file(self) != file {
+                continue;
+            }
+            let found = supported(|| {
+                let signature = self.declaration_signature(declaration);
+                let mut found = self.signature_diagnostics(declaration, &signature);
+                found.extend(check::constant_or_type_diagnostics(self, declaration, &signature));
+                found
+            });
+            diagnostics.extend(found.iter().flatten().map(|found| self.diagnostic_moved(found, start)));
+        }
+        diagnostics
     }
 
     /// Checks names of one outlined file, by file and key: their signatures and clauses and the constants and types
@@ -2682,8 +2738,7 @@ impl Database {
         self.spirv_taken_first(entry).or_else(|| is_outlined(self, entry_file).then_some(entry_file))
     }
 
-    /// The refusal of an entry of an outlined file whose SPIR-V no body takes that reports its own errors, as an
-    /// instance of `std/` with arguments does not, `instance_diagnostics`.
+    /// The refusal of an entry of an outlined file whose SPIR-V no body the program reaches takes.
     fn refusal_diagnostic(&self, entry: Instance) -> Option<Diagnostic> {
         let declaration = entry.declaration(self);
         let signature = self.declaration_signature(declaration);
@@ -2695,8 +2750,8 @@ impl Database {
         self.spirv_taken_first(entry).is_none().then(|| Diagnostic::clone(&error))
     }
 
-    /// The first file with a body that takes the SPIR-V of an entry and reports its own errors: of the files read whole
-    /// in path order, else of the functions the program reaches.
+    /// The first file with a body that takes the SPIR-V of an entry: of the files read whole in path order, else of the
+    /// functions the program reaches.
     fn spirv_taken_first(&self, entry: Instance) -> Option<SourceFile> {
         let takes = |instance: Instance| {
             let body = self.answer_ask(|| self.instance_check_or_phase(instance));
@@ -2711,12 +2766,8 @@ impl Database {
             }
         }
         let file_of = |instance: Instance| instance.declaration(self).file(self);
-        // A mistake in a `std` instance with arguments is reported nowhere, `instance_diagnostics`.
-        let reports =
-            |instance: Instance| instance.arguments(self).is_empty() || !check::file_is_std(self, file_of(instance));
         let found = self.instances_found();
-        let reached = found.iter().map(|&(_, instance)| instance);
-        reached.filter(|&instance| reports(instance)).find(|&instance| takes(instance)).map(file_of)
+        found.iter().map(|&(_, instance)| instance).find(|&instance| takes(instance)).map(file_of)
     }
 
     /// Where the functions of a shader stand in their files.
@@ -2800,15 +2851,15 @@ impl Database {
     }
 
     /// The diagnostics of the instances the program reaches of the file's generic functions, each once however many
-    /// instances give it. A mistake in a `std` instance is the compiler's own: its `requires` let the call in.
+    /// instances give it.
     fn instance_diagnostics(&self, file: SourceFile) -> Vec<Diagnostic> {
-        if check::file_is_std(self, file) || !self.has_generic_function(file) {
+        if !is_outlined(self, file) && !self.has_generic_function(file) {
             return Vec::new();
         }
         let mut diagnostics: Vec<Diagnostic> = Vec::new();
         for &(_, instance) in self.instances_found().iter() {
             let declaration = instance.declaration(self);
-            if declaration.file(self) != file {
+            if declaration.file(self) != file || instance.arguments(self).is_empty() {
                 continue;
             }
             let Some(body) = self.answer_ask(|| self.instance_check_or_phase(instance)) else { continue };
@@ -2990,8 +3041,10 @@ impl Database {
                 let found = database.asked(|database| scope_diagnostics(database, file));
                 found.iter().map(|found| database.diagnostic_moved(found, 0)).collect()
             })?;
-            step_run(0, &mut |database| database.instance_diagnostics(file).into_iter().collect())?;
+        } else {
+            step_run(0, &mut |database| database.held_diagnostics(file).into_iter().collect())?;
         }
+        step_run(0, &mut |database| database.instance_diagnostics(file).into_iter().collect())?;
         step_run(0, &mut |database| database.constant_diagnostics(file).into_iter().collect())?;
         // It reads the signatures of every function of the name, so its failure is the file's and not the declaration's.
         for &PlacedDeclaration { declaration, .. } in &declarations {

@@ -495,12 +495,6 @@ Types, calls and generics:
   and exits 0: `const gpu := scope "std/gpu"; const Far := struct { at: *f32x4; }; @shader(.vertex) const refused :=
   fn(@gpu.uniform(0) far: *Far) -> @gpu.position f32x4 { return .{ 0, 0, 0, 1 }; }; const main := fn() { };`. With
   `const MODULE := gpu.spirv(refused);` beside it the error is reported.
-- Open fault, a mistake in a constant of a function's body in `std/`, or in a generic function's body, is reported by
-  none, so a program that reaches the function ends in an internal error, exit 4. The input, `std/zheld.nl`: `pub const
-  used := fn() -> u32 { const X := missing; return X; };`, in a program that calls `zheld.used()`. The same holds of a
-  shader entry in error whose SPIR-V such a constant takes, and of a mistake in a generic function's own body, `pub
-  const used := fn(value: $T) -> u32 { return missing; };` called as `zheld.used(true)`. A file of `std/` checked whole
-  reports the mistakes.
 - A generic body is checked in its instances alone, not once at its definition against what its `requires` grants,
   R-084, three gate tests `r084_...`. So an arm that is dead in every instance is not reported, R-046.
 - `requires`, R-084, R-222, R-240, reported as P5 or wrong today: a field or variant of a type constructor typed
@@ -808,9 +802,9 @@ named here and on one named here that checks clean:
 `http/share.nl`, `http/sockets.nl`, `http/static.nl`, `http/table.nl`, `http/transport.nl`, `http/webhook.nl`,
 `http/websocket.nl`, `http/wire.nl`, `iter.nl`, `job/current.nl`, `job/index.nl`, `keyed.nl`, `list.nl`, `live.nl`,
 `log.nl`, `map.nl`, `math/elementary.nl`, `math/index.nl`, `math/noise.nl`, `math/numerics.nl`, `math/shader.nl`,
-`math/transform.nl`, `net/conditions.nl`, `net/identity.nl`, `net/index.nl`, `net/loopback.nl`, `net/session.nl`,
-`net/transport.nl`, `orm/checker.nl`, `orm/index.nl`, `orm/migration.nl`, `orm/model.nl`, `orm/parser.nl`,
-`os/linux/crash.nl`, `os/linux/file.nl`, `os/linux/gpu.nl`, `os/linux/host.nl`, `os/linux/keyring.nl`,
+`math/transform.nl`, `memory.nl`, `net/conditions.nl`, `net/identity.nl`, `net/index.nl`, `net/loopback.nl`,
+`net/session.nl`, `net/transport.nl`, `orm/checker.nl`, `orm/index.nl`, `orm/migration.nl`, `orm/model.nl`,
+`orm/parser.nl`, `os/linux/crash.nl`, `os/linux/file.nl`, `os/linux/gpu.nl`, `os/linux/host.nl`, `os/linux/keyring.nl`,
 `os/linux/local_socket.nl`, `os/linux/page.nl`, `os/linux/process.nl`, `os/linux/signal.nl`, `os/linux/start.nl`,
 `os/linux/terminal.nl`, `os/linux/thread.nl`, `os/linux/time.nl`, `os/page.nl`, `os/raw.nl`, `os/socket.nl`,
 `os/socket_linux.nl`, `os/socket_ring.nl`, `os/socket_windows.nl`, `os/windows/code.nl`, `os/windows/crash.nl`,

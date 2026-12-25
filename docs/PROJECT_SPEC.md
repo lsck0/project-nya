@@ -9898,12 +9898,12 @@ Requirement ids point to where the rule lives now.
   R-381 keeps out of a query's answer; `docs/TODO.md`, Open work, says how each function will name its own. A rule that
   the back end alone holds is one error at the entry's name, R-091, which names the parameter and the field, the call a
   secondary span and the calls to the function that breaks it a note; however many bodies take the entry's SPIR-V, the
-  first file with one reports it, R-142, and the entry's own file where every one is an instance of `std/` with
-  arguments, whose mistakes are reported nowhere. The entry and what it calls are functions the program reaches, so a
-  mistake in one of `std/` is reported there. An entry that needs its own module has none, and entries that need each
-  other's name each step, R-198. The bytes of `file.embed` and `gpu.spirv` are a row of their own, `Expression::Bytes`,
-  lowered to a block of data in a constant and in a function alike, since a string literal's text is UTF-8, R-106.
-  Rejected: the bytes made by the lowering, since a constant's count may be a type's.
+  first file with one reports it, R-142, and the entry's own file where the program reaches none. The entry and what it
+  calls are functions the program reaches, so a mistake in one of `std/` is reported there. An entry that needs its own
+  module has none, and entries that need each other's name each step, R-198. The bytes of `file.embed` and `gpu.spirv`
+  are a row of their own, `Expression::Bytes`, lowered to a block of data in a constant and in a function alike, since a
+  string literal's text is UTF-8, R-106. Rejected: the bytes made by the lowering, since a constant's count may be a
+  type's.
 - 2026-12-24, what a declaration of `std/core` costs a program that does not use it, decided by the agent under the
   principles of R-016 and R-381: its bytes in the outline and nothing else, 18.5 instructions a byte of a whole check
   where it was 24.5, of which the outline is 13. A thousand bytes more in the prelude cost the check of hello 0.3%, and

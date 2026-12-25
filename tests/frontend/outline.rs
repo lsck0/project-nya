@@ -67,6 +67,59 @@ fn a_mistake_in_std_is_reported_where_a_program_reads_it() {
     }
 }
 
+/// A mistake in what a body of `std/` declares, and in a body with compile time parameters, stands where it is written,
+/// once whatever reads it, R-142: such a body is in error without a word of its own.
+#[test]
+fn a_mistake_within_a_body_of_std_is_one_error_where_it_stands() {
+    let entry = format!(
+        "{MISTAKEN_ENTRY}\npub const used := fn(value: $T) -> u64 {{\n    \
+                         const MODULE := gpu.spirv(entry);\n    return MODULE.count;\n}};"
+    );
+    let refused = entry.replace(MISTAKEN_ENTRY, REFUSED_ENTRY);
+    for (declared, call, place) in [
+        ("pub const used := fn() -> u32 {\n    const X := missing;\n    return X;\n};", "used()", "missing"),
+        ("pub const used := fn() -> u32 {\n    const X: u32 = missing;\n    return X;\n};", "used()", "missing"),
+        ("pub const used := fn() -> u32 {\n    const X: Missing = 1;\n    return X;\n};", "used()", "Missing"),
+        ("pub const used := fn(value: $T) -> u32 {\n    return missing;\n};", "used(true)", "missing"),
+        (
+            "pub const used := fn(value: $T) -> u32 {\n    const X := missing;\n    return X;\n};",
+            "used(true)",
+            "missing",
+        ),
+        (
+            "pub const used := fn(value: $T) -> u32 {\n    return missing;\n};",
+            "used(true) + held.used(1.5) + held.used(\"a\")",
+            "missing",
+        ),
+        (
+            "const inner := fn() -> u32 {\n    const X := missing;\n    return X;\n};\n\
+             pub const used := fn(value: $T) -> u32 {\n    const X := inner();\n    return X;\n};",
+            "used(true)",
+            "missing",
+        ),
+        (
+            "pub const used := fn() -> u32 {\n    const inner := fn() -> u32 {\n        const X := missing;\n        \
+             return X;\n    };\n    return inner();\n};",
+            "used()",
+            "missing",
+        ),
+        (entry.as_str(), "used(true)", "missing"),
+        (refused.as_str(), "used(true)", "entry :="),
+        (entry.replace("value: $T", "").as_str(), "used()", "missing"),
+        (refused.replace("value: $T", "").as_str(), "used()", "entry :="),
+    ] {
+        let std = format!("scope zheld;\n\nconst gpu := scope \"std/gpu\";\n\n{declared}\n");
+        let main = format!(
+            "scope main;\n\nconst held := scope \"std/zheld\";\n\nconst main := fn() {{\n    \
+             let value := held.{call};\n}};\n"
+        );
+        let (code, diagnostics) = check_beside_std(&[(MAIN_PATH, &main)], "zheld", &std);
+        let places = places_of(&diagnostics);
+        let expected = (format!("{STD_PATH}/zheld.nl"), line_of(std.as_bytes(), place));
+        assert_eq!((code, places), (1, vec![expected]), "{declared} {call}: {diagnostics:#?}");
+    }
+}
+
 /// What a constant or a type says of itself and no signature does: the cycle it is on, R-198, whichever of its
 /// declarations starts it, and a field's default of another type.
 #[test]
