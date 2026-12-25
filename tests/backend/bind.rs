@@ -833,8 +833,8 @@ fn bind_random_headers_agree_with_clang() {
 
 // ---------------------------------------------------------------------------------------------------------- bindings/
 
-/// Each binding of `lib/bindings/` and the C of its inline functions are what the vendored header gives today; `nya bind
-/// <header>` writes them under `vendor/`, from where they move.
+/// Each binding of `lib/bindings/` and the C of its inline functions are what the vendored header gives today; `nya
+/// bind <header>` writes them under `vendor/`, from where they move.
 fn binding_is_its_header(header: &str, files_expected: &[&str]) {
     let platform = Platform::real();
     let checkout = platform.environment.current_directory().expect("the working directory reads");

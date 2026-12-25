@@ -1289,19 +1289,19 @@ FastISel on `x86_64`, `aarch64` and `wasm64`, by SelectionDAG on `riscv64` and b
 FastISel with its fallbacks counted, R-294, below. The object is rebuilt only when a function's IR hash changed, R-017,
 so a million lines make about as many objects and DWARF units as files, not functions. A file over 100 function
 instances splits into modules of at most 100, in symbol order, so one huge file cannot cost hundreds of ms per edit. An
-instance of a generic declaration is emitted in the module of the file whose function first instantiates it, in path
-order; an instance under 64 IR instructions of a `std` declaration is emitted `linkonce_odr` into every module that
-calls it, so the std forms inline before ThinLTO exists. Measured 2026-12-22 over 2M uses each at `-O2` (design repo:
-`experiments/mini-d/`): with every `std/core` instance in `std/core`'s own module, std `?` cost 5.7 ns against 1.3 ns
-for its hand-written `switch`, `!` 9.9 against 5.3 ns and `for` 0.9 ns over `loop`, since no module could inline
-`Option._?`, and in the interpreter 19.2, 19.7 and 35 steps more per use; the instances are small, `Range.next` 50 IR
-instructions, `Result._!` 43, `Option._?` 37, `Result.or` 35, `Option.or` 31. Compile time cost is small either way: per
-use, std `?` lowers to 16 fewer IR instructions and checks 0.8 µs faster than the hand-written switch, std `for` 5 more
-and 1.6 µs slower than `loop`, and an expansion copies about 13 nodes. Modules pass between jobs as in-memory LLVM IR,
-never as bitcode. Ahead of time builds hand the objects to lld in symbol order. Under `nya run` the code goes to LLVM's
-ORC JIT, whose executor runs in the program's process, ORC's out-of-process execution: `std/hot`, with LLVM's
-`OrcTargetProcess` mapping and relocating until P10, so the code runs in the program, not in the compiler. Each function
-carries its debug info from `DIBuilder`.
+instance of a generic declaration is emitted in the module of the function that reaches it first in the walk from the
+program's roots, R-197, so a function the program does not reach moves no code between modules; an instance under 64 IR
+instructions of a `std` declaration is emitted `linkonce_odr` into every module that calls it, so the std forms inline
+before ThinLTO exists. Measured 2026-12-22 over 2M uses each at `-O2` (design repo: `experiments/mini-d/`): with every
+`std/core` instance in `std/core`'s own module, std `?` cost 5.7 ns against 1.3 ns for its hand-written `switch`, `!`
+9.9 against 5.3 ns and `for` 0.9 ns over `loop`, since no module could inline `Option._?`, and in the interpreter 19.2,
+19.7 and 35 steps more per use; the instances are small, `Range.next` 50 IR instructions, `Result._!` 43, `Option._?`
+37, `Result.or` 35, `Option.or` 31. Compile time cost is small either way: per use, std `?` lowers to 16 fewer IR
+instructions and checks 0.8 µs faster than the hand-written switch, std `for` 5 more and 1.6 µs slower than `loop`, and
+an expansion copies about 13 nodes. Modules pass between jobs as in-memory LLVM IR, never as bitcode. Ahead of time
+builds hand the objects to lld in symbol order. Under `nya run` the code goes to LLVM's ORC JIT, whose executor runs in
+the program's process, ORC's out-of-process execution: `std/hot`, with LLVM's `OrcTargetProcess` mapping and relocating
+until P10, so the code runs in the program, not in the compiler. Each function carries its debug info from `DIBuilder`.
 
 Measured 2026-12-22 on 6 000 generated functions, 98 929 lines at 4.9 LLVM instructions per line, with DWARF (design
 repo: `experiments/bench-pipeline/REPORT.md` 1 and 4, `notes/2026-12-22-spikes/llvm.md`): LLVM, emission and `-O0`

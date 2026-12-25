@@ -9662,9 +9662,12 @@ coordinates the work, was decided by an agent. Requirement ids point to where th
   section, so the linker dropped none of them, and an unreached function that calls a shipped library linked it. What it
   costs, told to the designer: a call to a C symbol nothing defines, in a function `main` does not reach, no longer
   fails the link of a debug build. An edit that makes `main` reach a function of another file regenerates that file's
-  module too. Replaces the clause of R-014 by which every build but the lazy one generates every function ahead of time,
-  and that of R-197 by which the linker drops the unreached. Four gate tests change with it, hashed again, each only in
-  what the decision changes: `r014_run_in_debug_and_dev_generates_only_the_functions_that_run` and
+  module too. By the agent, under the same principle: an instance of a generic function stands in the module of the
+  function that reaches it first from the roots, where the first in path order of all functions, unreached ones too, let
+  a function nothing calls move another's code between modules and regenerate both. Replaces the clause of R-014 by
+  which every build but the lazy one generates every function ahead of time, and that of R-197 by which the linker drops
+  the unreached. Four gate tests change with it, hashed again, each only in what the decision changes:
+  `r014_run_in_debug_and_dev_generates_only_the_functions_that_run` and
   `r002_run_in_debug_and_dev_never_generates_a_file_no_call_reaches` now ask that an ahead of time build leaves out the
   functions nothing calls; `r069_run_first_call_compiles_the_called_files_functions_in_one_module` has its spare
   functions called on a branch no run takes, and asks that those `main` does not reach are never generated; and in

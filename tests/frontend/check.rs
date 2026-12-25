@@ -9123,33 +9123,52 @@ const main := fn() {
     }
 }
 
-/// What a build does not generate it checks all the same: an error in a function, a constant or a type nothing uses, in
-/// the root file or in another, fails `nya build` and `nya run` as it fails `nya check`.
+/// What a build does not generate it checks all the same: an error in a function, a constant or a type nothing uses, a
+/// form of a later phase and a frame past the largest, in the root file or in another, end `nya build` and `nya run` as
+/// they end `nya check`. Each is said alone: a root without `main` adds no second error to it.
 #[test]
 fn r197_an_error_in_what_the_program_never_reaches_fails_the_build() {
     let root = "scope main;\n\nconst shapes := scope \"shapes\";\n\nconst main := fn() {\n    shapes.draw();\n};\n";
     let shapes = "scope shapes;\n\npub const draw := fn() {};\n";
     let wrong = [
-        ("a function's body", "const unused := fn() -> u32 {\n    return true;\n};\n"),
-        ("a name that is not there", "const unused := fn() {\n    gone();\n};\n"),
-        ("a constant", "const UNUSED: u32 = true;\n"),
-        ("a type", "const Unused := struct {\n    value: Gone;\n};\n"),
+        ("a function's body", "const unused := fn() -> u32 {\n    return true;\n};\n", "N0009"),
+        ("a name that is not there", "const unused := fn() {\n    gone();\n};\n", "N0008"),
+        ("a constant", "const UNUSED: u32 = true;\n", "N0009"),
+        ("a type", "const Unused := struct {\n    value: Gone;\n};\n", "N0008"),
+        ("a frame", "const unused := fn(value: u64[300000000]) {\n    let mut held := value;\n};\n", "N0026"),
+        (
+            "a form of a later phase",
+            "const Point := struct {\n    x: u32;\n};\n\n\
+             const unused := fn(a: Point, b: Point) -> b8 {\n    return a == b;\n};\n",
+            "P6",
+        ),
     ];
     let platform = harness::sim::Platform::real();
-    for (what, declaration) in wrong {
-        let added = |file: &str| format!("{file}\n{declaration}");
-        for (place, main, other) in
-            [("main.nl", added(root), shapes.to_owned()), ("shapes.nl", root.to_owned(), added(shapes))]
-        {
-            let files = [("main.nl", main.as_bytes()), ("shapes.nl", other.as_bytes())];
-            let directory = crate::case_write(&platform, "r197_never_reached", &files);
-            let path = directory.join("main.nl");
-            for command in ["check", "build", "run"] {
-                let outcome = crate::nya(&platform, &[command, crate::word(&path)]);
-                assert_eq!(outcome.code, 1, "nya {command} with {what} wrong in {place}: {:?}", outcome.errors());
-                assert_eq!(outcome.errors().len(), 1, "{what} in {place}: {:?}", outcome.errors());
+    for (what, declaration, said) in wrong {
+        for root in [root.to_owned(), root.replace("const main", "const start")] {
+            let added = |file: &str| format!("{file}\n{declaration}");
+            for (place, main, other) in
+                [("main.nl", added(&root), shapes.to_owned()), ("shapes.nl", root.clone(), added(shapes))]
+            {
+                let files = [("main.nl", main.as_bytes()), ("shapes.nl", other.as_bytes())];
+                let directory = crate::case_write(&platform, "r197_never_reached", &files);
+                let path = directory.join("main.nl");
+                for command in ["check", "build", "run"] {
+                    let case = format!("nya {command} with {what} wrong in {place}: {main}");
+                    let outcome = crate::nya(&platform, &[command, crate::word(&path)]);
+                    let codes: Vec<_> = outcome.diagnostics.iter().map(|diagnostic| &diagnostic["code"]).collect();
+                    if said.starts_with('N') {
+                        assert_eq!(codes, [said], "{case}");
+                        assert_eq!(outcome.code, 1, "{case}");
+                        continue;
+                    }
+                    assert_eq!(codes, [""; 0], "{case}");
+                    let (code, errors) = command_error_text(&platform, command, &path);
+                    assert_eq!((code, errors), (2, format!("nya {command}: not supported yet: {said}\n")), "{case}");
+                }
+                let executable = directory.join("out/bin/main");
+                assert!(!platform.files.exists(&executable), "{what} in {place} gives no executable: {main}");
             }
-            assert!(!platform.files.exists(&directory.join("out/bin/main")), "{what} in {place} gives no executable");
         }
     }
 }
@@ -17104,10 +17123,15 @@ fn c_import_symbol_is_one_a_c_library_can_define() {
 
 /// `nya check` over `source`: the exit code and what it wrote on standard error.
 pub fn check_error_text(platform: &Platform, source: &[u8]) -> (u8, String) {
+    platform.files.write(Path::new(SOURCE_PATH), source).expect("the simulated file system writes");
+    command_error_text(platform, "check", Path::new(SOURCE_PATH))
+}
+
+/// `nya <command>` of the file at `path`: the exit code and what it wrote to standard error.
+fn command_error_text(platform: &Platform, command: &str, path: &Path) -> (u8, String) {
     let console = Arc::new(SimulatedConsole::new());
     let platform = Platform { console: console.clone(), ..platform.clone() };
-    platform.files.write(Path::new(SOURCE_PATH), source).expect("the simulated file system writes");
-    let code = cli::run(&["check", SOURCE_PATH].map(str::to_owned), &platform);
+    let code = cli::run(&[command, crate::word(path)].map(str::to_owned), &platform);
     (code, String::from_utf8_lossy(&console.error()).into_owned())
 }
 

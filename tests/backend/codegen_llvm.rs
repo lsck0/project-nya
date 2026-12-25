@@ -1,17 +1,18 @@
-//! `crates/backend/src/codegen_llvm.rs`: every opcode has codegen, the same IR gives byte-identical objects at 1, 2
-//! and 8 threads, random valid IR of week 4's subset never panics codegen, and the emitted modules carry the context
+//! `crates/backend/src/codegen_llvm.rs`: every opcode has codegen, the same IR gives byte-identical objects at 1, 2 and
+//! 8 threads, random valid IR of week 4's subset never panics codegen, and the emitted modules carry the context
 //! pointer first and none of R-348's poison flags; and P1a's gate over programs `cli::run` builds: the calling
 //! convention every nya function shares, the FastISel-shaped lowering of `debug` and the `*mut T` to `*T` narrowing
 //! that emits nothing, read from the program's output, the `llvm` dump's IR and target machine, and the trace's
 //! counters; `yield` is an opaque call at every level, R-350, an ordinary call is `notail` and a `tail_call`
 //! `musttail`, R-390, and `release` inlines small `std` instances emitted `linkonce_odr`, R-069. P4's gate: `nya run`
-//! in `debug` and `dev` compiles through ORC only the files its calls reach, a file whole at its first call, ahead of
-//! time builds regenerate only an edited file's module, and ORC runs a module inside the compiler's own process, R-002,
-//! R-069; `nya run` and `nya watch` in `debug` and `dev` generate only what runs, every other build, a cross-target one
-//! included, what `main` reaches, R-014. P6's gate: a `for` compiles to the same code as its `while let` over `next`,
-//! R-194, and a capturing `std/iter` pipeline to its hand-written loop, R-217; through the same dump at every mode and level:
-//! what every build hands LLVM before any pass, R-348; one call's overlapping writable arguments, their alias scopes
-//! and no unaliased-pointer attribute, R-087; and the kinds `checks = .off` removes, never as an assumption, R-121.
+//! in `debug` and `dev` compiles through ORC only the files its calls reach, at the first call into a file its
+//! functions that `main` reaches, ahead of time builds regenerate only an edited file's module, and ORC runs a module
+//! inside the compiler's own process, R-002, R-069; `nya run` and `nya watch` in `debug` and `dev` generate only what
+//! runs, every other build, a cross-target one included, what `main` reaches, R-014. P6's gate: a `for` compiles to the
+//! same code as its `while let` over `next`, R-194, and a capturing `std/iter` pipeline to its hand-written loop,
+//! R-217; through the same dump at every mode and level: what every build hands LLVM before any pass, R-348; one call's
+//! overlapping writable arguments, their alias scopes and no unaliased-pointer attribute, R-087; and the kinds
+//! `checks = .off` removes, never as an assumption, R-121.
 
 mod c_call;
 mod number;
@@ -1776,11 +1777,11 @@ fn cross_build_reached_the_link(runs: &[LazyRun; 3], what: &str) {
 
 /// Under `nya run` on the host in `debug` and `dev`, code generation is lazy: a function is generated at its first
 /// call, while the program runs, so the compiler is beside it, and a cold start generates only what runs: functions
-/// nothing calls and a function only an untaken branch calls add nothing. Every other build generates ahead of time what
-/// `main` reaches: `nya build` in `debug` and `dev`, `nya run` in `release`, and a cross-target `nya build`, to a 64-bit
-/// Linux of the other architecture, in every mode, leave out the functions nothing calls and generate the one an untaken
-/// branch calls, the control that shows its program has the function the lazy runs leave out. The lazy half comes first,
-/// so the test passes only once `nya run` is lazy.
+/// nothing calls and a function only an untaken branch calls add nothing. Every other build generates ahead of time
+/// what `main` reaches: `nya build` in `debug` and `dev`, `nya run` in `release`, and a cross-target `nya build`, to a
+/// 64-bit Linux of the other architecture, in every mode, leave out the functions nothing calls and generate the one an
+/// untaken branch calls, the control that shows its program has the function the lazy runs leave out. The lazy half
+/// comes first, so the test passes only once `nya run` is lazy.
 #[test]
 fn r014_run_in_debug_and_dev_generates_only_the_functions_that_run() {
     for mode in ["debug", "dev"] {
@@ -2114,9 +2115,9 @@ fn r069_run_first_call_compiles_the_called_files_functions_in_one_module() {
         assert_eq!(
             run_called,
             Generated { modules: run_uncalled.modules, functions: run_uncalled.functions + SPARE_FUNCTION_COUNT },
-            "the first call into `helper.nl` under nya run -mode {mode} compiles all its functions that `main` reaches, \
-             the uncalled spares included, in its one module, while the spares of `cold.nl`, which no call reaches, are \
-             never generated"
+            "the first call into `helper.nl` under nya run -mode {mode} compiles all its functions that `main` \
+             reaches, the uncalled spares included, in its one module, while the spares of `cold.nl`, which no call \
+             reaches, are never generated"
         );
         let (code, run_unreached) = command_generated(&platform, "run", &unreached, mode);
         assert_eq!(code, PROGRAM_EXIT_CODE, "nya run -mode {mode} exits with the program's code");
@@ -2176,8 +2177,8 @@ fn r069_debug_and_dev_cache_each_files_module_and_regenerate_only_an_edited_file
         assert_eq!(
             edited,
             Generated { modules: 2, functions: 2 + MAIN_MODULE_FUNCTION_COUNT },
-            "nya build -mode {mode} regenerates only `main.nl`'s module and `extra.nl`'s, both its functions, and takes \
-             the other files' objects from `out/cache/`"
+            "nya build -mode {mode} regenerates only `main.nl`'s module and `extra.nl`'s, both its functions, and \
+             takes the other files' objects from `out/cache/`"
         );
         assert_eq!(executable_exit_code(&platform, &main), Some(i32::from(PROGRAM_EXIT_CODE)));
     }

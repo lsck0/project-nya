@@ -3,9 +3,10 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use backend::codegen_llvm::{CodegenOptions, modules_generate};
 use backend::ir::opcode::Opcode;
 use backend::ir::{Module, module_verify};
-use backend::lower::{executable_lower, function_hash, module_lower, program_libraries, program_lower};
+use backend::lower::{entry_reach, function_hash, module_lower, modules_lower, program_libraries, program_lower};
 use frontend::check::FunctionInput;
 use frontend::loader::{self, Layout, Library, Loaded};
 use fuzz::checkout::std_write;
@@ -52,6 +53,12 @@ fn program_load(files: &[(&str, &str)]) -> Loaded {
     loaded
 }
 
+/// The modules `nya build` makes of the program.
+fn executable_modules(loaded: &Loaded) -> Vec<Arc<Module>> {
+    let root = Path::new(ROOT_PATH);
+    modules_lower(loaded, root, &entry_reach(loaded, root), |path| path.to_string_lossy().into_owned())
+}
+
 /// The names of the C libraries the link of `main` takes.
 fn libraries_linked(main: &str) -> Vec<String> {
     let loaded = program_load(&[(ROOT_PATH, main)]);
@@ -59,7 +66,7 @@ fn libraries_linked(main: &str) -> Vec<String> {
         let (diagnostics, form) = loaded.file_check(file);
         assert!(diagnostics.is_empty() && form.is_none(), "{main}: {diagnostics:?} {form:?}");
     }
-    program_libraries(&loaded, Path::new(ROOT_PATH)).into_iter().collect()
+    program_libraries(&loaded, &entry_reach(&loaded, Path::new(ROOT_PATH))).into_iter().collect()
 }
 
 #[test]
@@ -91,8 +98,8 @@ fn a_library_only_a_side_that_never_runs_calls_is_not_linked() {
 #[test]
 fn r403_a_library_only_a_function_main_never_reaches_calls_is_not_linked() {
     let program = "scope main;\n\n@c_import(.{ library = \"c\" }) const abs: fn(value: s32) -> s32;\n\n\
-        const inner := fn() -> s32 {\n    return abs(3);\n};\n\nconst outer := fn() -> s32 {\n    return inner();\n};\n\n\
-        const main := fn() {\n    CALL\n};\n";
+        const inner := fn() -> s32 {\n    return abs(3);\n};\n\n\
+        const outer := fn() -> s32 {\n    return inner();\n};\n\nconst main := fn() {\n    CALL\n};\n";
     assert_eq!(libraries_linked(&program.replace("CALL", "let held := outer();")), ["c"], "through another function");
     assert_eq!(libraries_linked(&program.replace("CALL", "")), Vec::<String>::new());
 }
@@ -104,7 +111,8 @@ fn r403_a_library_only_a_function_of_another_file_calls_is_linked_where_main_rea
     let root = "scope main;\n\nconst shapes := scope \"shapes\";\n\nconst main := fn() {\n    CALL\n};\n";
     for (call, linked) in [("let held := shapes.side();", vec!["c".to_owned()]), ("", Vec::new())] {
         let loaded = program_load(&[(ROOT_PATH, &root.replace("CALL", call)), ("/project/shapes.nl", shapes)]);
-        let libraries: Vec<String> = program_libraries(&loaded, Path::new(ROOT_PATH)).into_iter().collect();
+        let reached = entry_reach(&loaded, Path::new(ROOT_PATH));
+        let libraries: Vec<String> = program_libraries(&loaded, &reached).into_iter().collect();
         assert_eq!(libraries, linked, "the `main` of another file is no entry");
     }
 }
@@ -121,9 +129,34 @@ fn r197_an_executable_s_modules_hold_what_main_reaches_and_a_check_s_every_funct
         own.flat_map(|module| module.functions.iter().map(|function| module.symbols.text(function.symbol))).collect()
     };
     let shown = |path: &Path| path.to_string_lossy().into_owned();
-    let executable = executable_lower(&loaded, Path::new(ROOT_PATH), shown);
+    let executable = executable_modules(&loaded);
     assert_eq!(own(&executable), ["main.used() -> s32", "main.main() -> void"]);
     assert_eq!(own(&program_lower(&loaded, Path::new(ROOT_PATH), shown)).len(), 4);
+}
+
+/// An instance stands in the module of the function that reaches it first from `main`, so a function nothing calls, in
+/// the same file or in one before it, changes no object: not its bytes, and not which module holds what.
+#[test]
+fn r197_a_function_nothing_calls_moves_no_instance_to_another_module() {
+    let root = "scope main;\n\nconst early := scope \"early\";\n\nconst shared := scope \"shared\";\n\n\
+        const main := fn() {\n    early.draw();\n    let first := shared.size(true);\n    \
+        let second := shared.size(1);\n};\n";
+    let early = "scope early;\n\nconst shared := scope \"shared\";\n\npub const draw := fn() {};\n";
+    let shared = "scope shared;\n\npub const size := fn(value: $T) -> s32 {\n    return 3;\n};\n";
+    let uncalled = "\nconst uncalled := fn() -> s32 {\n    return shared.size(1) + shared.size(true);\n};\n";
+    let built = |root: &str, early: &str| {
+        let files = [(ROOT_PATH, root), ("/project/early.nl", early), ("/project/shared.nl", shared)];
+        let modules = executable_modules(&program_load(&files));
+        let main = modules.iter().find(|module| module.name == "main").expect("`main` lowers");
+        let symbols = main.functions.iter().map(|function| main.symbols.text(function.symbol));
+        assert_eq!(symbols.filter(|symbol| symbol.starts_with("shared.size")).count(), 2, "`main` reaches both first");
+        let objects = modules_generate(&SimulatedExecutor::new(Seed(0)), modules, &CodegenOptions::host());
+        let objects = objects.into_iter().map(|object| object.expect("the module generates"));
+        objects.map(|object| (object.name, object.bytes)).collect::<Vec<_>>()
+    };
+    let without = built(root, early);
+    assert!(built(root, &format!("{early}{uncalled}")) == without, "uncalled in a file before `main.nl`");
+    assert!(built(&format!("{root}{uncalled}"), early) == without, "uncalled in `main.nl`");
 }
 
 /// Each way a body that runs holds a function, R-197: `held` is lowered with it, and alone nothing lowers it.
@@ -140,8 +173,7 @@ fn r197_a_function_is_reached_by_a_call_a_defer_and_a_value() {
             let (diagnostics, form) = loaded.file_check(file);
             assert!(diagnostics.is_empty() && form.is_none(), "{body}: {diagnostics:?} {form:?}");
         }
-        let modules =
-            executable_lower(&loaded, Path::new(ROOT_PATH), |path: &Path| path.to_string_lossy().into_owned());
+        let modules = executable_modules(&loaded);
         let mut functions = modules
             .iter()
             .flat_map(|module| module.functions.iter().map(|function| module.symbols.text(function.symbol)));
