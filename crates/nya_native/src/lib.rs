@@ -97,7 +97,7 @@ mod llvm {
     use std::ffi::{CStr, c_char, c_void};
     use std::fmt;
     use std::num::NonZeroU32;
-    use std::sync::Once;
+    use std::sync::{LazyLock, Once};
 
     use inkwell::attributes::{Attribute, AttributeLoc};
     use inkwell::basic_block::BasicBlock;
@@ -108,7 +108,8 @@ mod llvm {
     use inkwell::passes::PassBuilderOptions;
     use inkwell::support::LLVMString;
     use inkwell::targets::{
-        CodeModel, FileType, InitializationConfig, RelocMode, Target, TargetMachine, TargetMachineOptions, TargetTriple,
+        CodeModel, FileType, InitializationConfig, RelocMode, Target, TargetData, TargetMachine, TargetMachineOptions,
+        TargetTriple,
     };
     use inkwell::types::{
         ArrayType, AsTypeRef, BasicType, BasicTypeEnum, FloatType, FunctionType, IntType, StructType,
@@ -127,6 +128,7 @@ mod llvm {
         LLVMSetValueName2, LLVMStructTypeInContext, LLVMValueAsMetadata,
     };
     use llvm_sys::prelude::{LLVMDiagnosticInfoRef, LLVMTypeRef, LLVMValueRef};
+    use llvm_sys::target::LLVMSetModuleDataLayout;
     use llvm_sys::{LLVMAtomicRMWBinOp, LLVMDiagnosticSeverity, LLVMInlineAsmDialect};
 
     /// The widest integer a value may have, R-347's `u128` and `s128`.
@@ -600,7 +602,8 @@ mod llvm {
     /// instead. `-pass-remarks-missed` would have it quote the instruction, for 3% more instructions of every code
     /// generation.
     const FALLBACK_OPTIONS: [&CStr; 2] = [c"nya", c"-fast-isel-report-on-fallback"];
-    /// What every fallback diagnostic of LLVM 23.1.7 holds, and what the ones of an argument lowering and a call hold.
+    /// What every fallback diagnostic of LLVM 23.1.7 holds, and what the ones of an argument lowering and a call go on
+    /// with from there.
     const FALLBACK_TEXT: &[u8] = b"FastISel ";
     const FALLBACK_ARGUMENTS_TEXT: &[u8] = b"FastISel didn't lower all arguments";
     const FALLBACK_CALL_TEXT: &[u8] = b"FastISel missed call";
@@ -619,22 +622,25 @@ mod llvm {
 
     impl Diagnostics {
         fn record(&mut self, severity: LLVMDiagnosticSeverity, description: &CStr) {
-            let bytes = description.to_bytes();
-            let holds = |text: &[u8]| bytes.windows(text.len()).any(|window| window == text);
             match severity {
                 LLVMDiagnosticSeverity::LLVMDSError if self.error.is_none() => {
                     self.error = Some(description.to_string_lossy().into_owned());
                 }
-                LLVMDiagnosticSeverity::LLVMDSRemark if holds(FALLBACK_TEXT) => {
-                    if self.arguments_fall_back && holds(FALLBACK_ARGUMENTS_TEXT) {
-                        self.fallbacks.apart += 1;
-                    } else if holds(FALLBACK_CALL_TEXT) {
-                        self.calls += 1;
-                    } else {
-                        self.fallbacks.counted += 1;
-                    }
-                }
+                LLVMDiagnosticSeverity::LLVMDSRemark => self.remark_record(description.to_bytes()),
                 _ => {}
+            }
+        }
+
+        fn remark_record(&mut self, description: &[u8]) {
+            let start = description.windows(FALLBACK_TEXT.len()).position(|window| window == FALLBACK_TEXT);
+            let Some(start) = start else { return };
+            let fallback = &description[start..];
+            if self.arguments_fall_back && fallback.starts_with(FALLBACK_ARGUMENTS_TEXT) {
+                self.fallbacks.apart += 1;
+            } else if fallback.starts_with(FALLBACK_CALL_TEXT) {
+                self.calls += 1;
+            } else {
+                self.fallbacks.counted += 1;
             }
         }
 
@@ -728,7 +734,15 @@ mod llvm {
                 i32::from(selection.global_isel),
             );
         }
-        Ok(KeptMachine { triple: target.triple.clone(), optimization, machine, architecture })
+        let (module_triple, data_layout) = (machine.get_triple(), machine.get_target_data());
+        Ok(KeptMachine {
+            triple: target.triple.clone(),
+            optimization,
+            machine,
+            architecture,
+            module_triple,
+            data_layout,
+        })
     }
 
     /// A TargetMachine with what it was made for.
@@ -737,6 +751,9 @@ mod llvm {
         optimization: Optimization,
         machine: TargetMachine,
         architecture: Architecture,
+        /// The triple and the data layout every module of the machine has.
+        module_triple: TargetTriple,
+        data_layout: TargetData,
     }
 
     thread_local! {
@@ -781,8 +798,9 @@ mod llvm {
         }
         let module = context.create_module(name);
         module.set_source_file_name(name);
-        module.set_triple(&kept.machine.get_triple());
-        module.set_data_layout(&kept.machine.get_target_data().get_data_layout());
+        module.set_triple(&kept.module_triple);
+        // SAFETY: the module and the data layout are live, and LLVM copies the layout before the call returns.
+        unsafe { LLVMSetModuleDataLayout(module.as_mut_ptr(), kept.data_layout.as_mut_ptr()) };
         if let Some(abi) = kept.architecture.abi() {
             module.add_metadata_flag("target-abi", FlagBehavior::Error, context.metadata_string(abi));
         }
@@ -798,7 +816,9 @@ mod llvm {
                 Linkage::Private
             },
             tail_calls: 0,
+            function_attributes: FunctionAttributes::new(&context),
             intrinsics: Vec::new(),
+            memory_copy_function: None,
             functions: Vec::new(),
             globals: Vec::new(),
             values: Vec::new(),
@@ -891,6 +911,46 @@ mod llvm {
         integer_type.const_int_arbitrary_precision(&[value as u64, (value >> 64) as u64])
     }
 
+    /// The kinds of the attributes the facade writes: LLVM finds one by its name's text and never changes it.
+    struct AttributeKinds {
+        align: u32,
+        alignstack: u32,
+        byval: u32,
+        nest: u32,
+        nomerge: u32,
+        signext: u32,
+        sret: u32,
+        zeroext: u32,
+    }
+
+    static ATTRIBUTE_KINDS: LazyLock<AttributeKinds> = LazyLock::new(|| AttributeKinds {
+        align: Attribute::get_named_enum_kind_id("align"),
+        alignstack: Attribute::get_named_enum_kind_id("alignstack"),
+        byval: Attribute::get_named_enum_kind_id("byval"),
+        nest: Attribute::get_named_enum_kind_id("nest"),
+        nomerge: Attribute::get_named_enum_kind_id("nomerge"),
+        signext: Attribute::get_named_enum_kind_id("signext"),
+        sret: Attribute::get_named_enum_kind_id("sret"),
+        zeroext: Attribute::get_named_enum_kind_id("zeroext"),
+    });
+
+    /// The attributes of every function, made once for a module.
+    struct FunctionAttributes {
+        no_builtins: Attribute,
+        disable_tail_calls: Attribute,
+        frame_pointer: Attribute,
+    }
+
+    impl FunctionAttributes {
+        fn new(context: &Context) -> Self {
+            Self {
+                no_builtins: context.create_string_attribute("no-builtins", ""),
+                disable_tail_calls: context.create_string_attribute("disable-tail-calls", "true"),
+                frame_pointer: context.create_string_attribute("frame-pointer", "all"),
+            }
+        }
+    }
+
     /// The function a body is being written into.
     struct Current<'context> {
         function: FunctionValue<'context>,
@@ -911,9 +971,12 @@ mod llvm {
         constant_linkage: Linkage,
         /// The tail calls written so far.
         tail_calls: u32,
+        function_attributes: FunctionAttributes,
         /// The intrinsics declared so far, each with the type it is overloaded on: LLVM finds one by its name's text and
         /// again by its mangled name.
         intrinsics: Vec<(&'static str, Option<BasicTypeEnum<'context>>, FunctionValue<'context>)>,
+        /// `llvm.memcpy`, once a body copies.
+        memory_copy_function: Option<FunctionValue<'context>>,
         functions: Vec<FunctionValue<'context>>,
         globals: Vec<GlobalValue<'context>>,
         values: Vec<BasicValueEnum<'context>>,
@@ -1147,23 +1210,28 @@ mod llvm {
         fn role_attributes(&self, role: CParameterRole) -> Vec<Attribute> {
             match role {
                 CParameterRole::Value(extension) => self.extension_attribute(extension).into_iter().collect(),
-                CParameterRole::StackAligned(align) => vec![self.number_attribute("alignstack", align)],
+                CParameterRole::StackAligned(align) => vec![self.number_attribute(ATTRIBUTE_KINDS.alignstack, align)],
                 CParameterRole::ResultAddress { size, align } => {
-                    vec![self.bytes_attribute("sret", size), self.number_attribute("align", align)]
+                    vec![
+                        self.bytes_attribute(ATTRIBUTE_KINDS.sret, size),
+                        self.number_attribute(ATTRIBUTE_KINDS.align, align),
+                    ]
                 }
                 CParameterRole::CopiedBytes { size, align } => {
-                    vec![self.bytes_attribute("byval", size), self.number_attribute("align", align)]
+                    vec![
+                        self.bytes_attribute(ATTRIBUTE_KINDS.byval, size),
+                        self.number_attribute(ATTRIBUTE_KINDS.align, align),
+                    ]
                 }
             }
         }
 
-        fn number_attribute(&self, name: &str, number: u32) -> Attribute {
-            self.context.create_enum_attribute(Attribute::get_named_enum_kind_id(name), number.into())
+        fn number_attribute(&self, kind: u32, number: u32) -> Attribute {
+            self.context.create_enum_attribute(kind, number.into())
         }
 
         /// An attribute whose type is `size` bytes.
-        fn bytes_attribute(&self, name: &str, size: u64) -> Attribute {
-            let kind = Attribute::get_named_enum_kind_id(name);
+        fn bytes_attribute(&self, kind: u32, size: u64) -> Attribute {
             self.context.create_type_attribute(kind, self.bytes_type(size).into())
         }
 
@@ -1182,7 +1250,7 @@ mod llvm {
             // SAFETY: as above, and the type is the live context's.
             let added = unsafe { FunctionValue::new(LLVMAddFunction(module, name, function_type.as_type_ref())) };
             let function = added.ok_or_else(|| NativeError::new("LLVM added no function"))?;
-            function.add_attribute(AttributeLoc::Function, self.context.create_string_attribute("no-builtins", ""));
+            function.add_attribute(AttributeLoc::Function, self.function_attributes.no_builtins);
             Ok(FunctionId(entry_push(&mut self.functions, function)))
         }
 
@@ -1213,7 +1281,7 @@ mod llvm {
         pub fn function_takes_environment(&mut self, function: FunctionId) -> Result<(), NativeError> {
             let function = self.function(function)?;
             let last = AttributeLoc::Param(function.count_params() - 1);
-            function.add_attribute(last, self.flag_attribute("nest"));
+            function.add_attribute(last, self.flag_attribute(ATTRIBUTE_KINDS.nest));
             Ok(())
         }
 
@@ -1222,7 +1290,8 @@ mod llvm {
         pub fn function_opaque(&mut self, function: FunctionId) -> Result<(), NativeError> {
             let function = self.function(function)?;
             for name in ["noduplicate", "nomerge", "noinline", "optnone"] {
-                function.add_attribute(AttributeLoc::Function, self.flag_attribute(name));
+                let attribute = self.flag_attribute(Attribute::get_named_enum_kind_id(name));
+                function.add_attribute(AttributeLoc::Function, attribute);
             }
             Ok(())
         }
@@ -1396,9 +1465,8 @@ mod llvm {
         /// Starts the body of a declared function; its values restart from zero.
         pub fn function_body_begin(&mut self, function: FunctionId) -> Result<(), NativeError> {
             let function = self.function(function)?;
-            for (name, value) in [("disable-tail-calls", "true"), ("frame-pointer", "all")] {
-                function.add_attribute(AttributeLoc::Function, self.context.create_string_attribute(name, value));
-            }
+            function.add_attribute(AttributeLoc::Function, self.function_attributes.disable_tail_calls);
+            function.add_attribute(AttributeLoc::Function, self.function_attributes.frame_pointer);
             let entry = self.context.append_basic_block(function, "entry\0");
             self.builder.position_at_end(entry);
             self.values.clear();
@@ -1631,7 +1699,30 @@ mod llvm {
         pub fn memory_copy(&mut self, to: ValueId, from: ValueId, size: u64, align: u32) -> Result<(), NativeError> {
             let (to, from) = (self.pointer(to)?, self.pointer(from)?);
             let size = self.context.i64_type().const_int(size, false);
-            self.builder.build_memcpy(to, align, from, align, size).map_err(builder_error).map(|_| ())
+            let is_volatile = self.context.bool_type().const_zero();
+            let copy = self.memory_copy_declare()?;
+            let operands = [to.as_value_ref(), from.as_value_ref(), size.as_value_ref(), is_volatile.as_value_ref()];
+            self.operands.clear();
+            self.operands.extend(operands);
+            let call = self.call_of_operands(copy.get_type(), copy.as_value_ref())?;
+            let align = self.number_attribute(ATTRIBUTE_KINDS.align, align);
+            call.add_attribute(AttributeLoc::Param(0), align);
+            call.add_attribute(AttributeLoc::Param(1), align);
+            Ok(())
+        }
+
+        /// `llvm.memcpy` between pointers by an `i64`, looked up by its name once in a module.
+        fn memory_copy_declare(&mut self) -> Result<FunctionValue<'context>, NativeError> {
+            if let Some(declared) = self.memory_copy_function {
+                return Ok(declared);
+            }
+            let pointer = self.context.ptr_type(AddressSpace::default()).into();
+            let overloads = [pointer, pointer, self.context.i64_type().into()];
+            let declared =
+                Intrinsic::find("llvm.memcpy").and_then(|copy| copy.get_declaration(&self.module, &overloads));
+            let declared = declared.ok_or_else(|| NativeError::new("LLVM lacks llvm.memcpy"))?;
+            self.memory_copy_function = Some(declared);
+            Ok(declared)
         }
 
         pub fn load(&mut self, value_type: ValueType, place: ValueId, align: u32) -> Result<ValueId, NativeError> {
@@ -1682,9 +1773,9 @@ mod llvm {
             left: ValueId,
             right: ValueId,
         ) -> Result<ValueId, NativeError> {
-            if let ValueType::Integer(bits) = self.value_type(left)?
+            if self.architecture == Architecture::Wasm64
+                && let ValueType::Integer(bits) = self.value_type(left)?
                 && bits < WASM_BITS_MIN
-                && self.architecture == Architecture::Wasm64
             {
                 let signed = matches!(
                     operation,
@@ -2052,7 +2143,7 @@ mod llvm {
         pub fn trap(&mut self) -> Result<(), NativeError> {
             let declaration = self.intrinsic_declare("llvm.trap", None)?;
             let call = self.call_build(declaration.get_type(), declaration.as_value_ref(), &[])?;
-            call.add_attribute(AttributeLoc::Function, self.flag_attribute("nomerge"));
+            call.add_attribute(AttributeLoc::Function, self.flag_attribute(ATTRIBUTE_KINDS.nomerge));
             self.unreachable()
         }
 
@@ -2082,12 +2173,12 @@ mod llvm {
                 )
             };
             let call = self.call_build(call_type, assembly, &[])?;
-            call.add_attribute(AttributeLoc::Function, self.flag_attribute("nomerge"));
+            call.add_attribute(AttributeLoc::Function, self.flag_attribute(ATTRIBUTE_KINDS.nomerge));
             Ok(())
         }
 
-        fn flag_attribute(&self, name: &str) -> Attribute {
-            self.context.create_enum_attribute(Attribute::get_named_enum_kind_id(name), 0)
+        fn flag_attribute(&self, kind: u32) -> Attribute {
+            self.context.create_enum_attribute(kind, 0)
         }
 
         /// A call of `callee`, a function, a pointer to one or assembly of `function_type`.
@@ -2097,12 +2188,21 @@ mod llvm {
             callee: LLVMValueRef,
             arguments: &[ValueId],
         ) -> Result<CallSiteValue<'context>, NativeError> {
-            self.current()?;
             self.operands.clear();
             for argument in arguments {
                 let argument = self.value(*argument)?;
                 self.operands.push(argument.as_value_ref());
             }
+            self.call_of_operands(function_type, callee)
+        }
+
+        /// `call_build` with the arguments `operands` holds.
+        fn call_of_operands(
+            &mut self,
+            function_type: FunctionType<'context>,
+            callee: LLVMValueRef,
+        ) -> Result<CallSiteValue<'context>, NativeError> {
+            self.current()?;
             // SAFETY: the builder stands in the body `current` found, the type, the callee and the arguments are the
             // live module's, and LLVM reads the arguments before the call returns; what it gives is a call.
             unsafe {
@@ -2152,7 +2252,10 @@ mod llvm {
             let function_type = self.function_type(parameters, result)?;
             let call = self.indirect_call_build(callee, function_type, arguments)?;
             if passes_environment {
-                call.add_attribute(AttributeLoc::Param(call.count_arguments() - 1), self.flag_attribute("nest"));
+                call.add_attribute(
+                    AttributeLoc::Param(call.count_arguments() - 1),
+                    self.flag_attribute(ATTRIBUTE_KINDS.nest),
+                );
             }
             Ok(call.try_as_basic_value().basic().map(|value| self.value_push(value)))
         }
@@ -2194,12 +2297,12 @@ mod llvm {
         }
 
         fn extension_attribute(&self, extension: Extension) -> Option<Attribute> {
-            let name = match extension {
+            let kind = match extension {
                 Extension::None => return None,
-                Extension::Zero => "zeroext",
-                Extension::Sign => "signext",
+                Extension::Zero => ATTRIBUTE_KINDS.zeroext,
+                Extension::Sign => ATTRIBUTE_KINDS.signext,
             };
-            Some(self.flag_attribute(name))
+            Some(self.flag_attribute(kind))
         }
 
         /// Ends the block with a return of `value`, or of nothing.
