@@ -18,6 +18,7 @@ use frontend::database::FunctionCode;
 use frontend::lang::{self, Scalar};
 use harness::log::Level;
 use harness::meter::{Owner, owner_enter};
+use xxhash_rust::xxh3::xxh3_64_with_seed;
 
 use crate::codegen_spirv::{BLOCK_NONE, Region, RegionKind};
 use crate::ir::opcode::TrapKind;
@@ -65,25 +66,61 @@ pub fn class_of(scalar: Scalar) -> Class {
 #[derive(Default)]
 pub struct SymbolTable {
     pub symbols: Symbols,
-    known: BTreeMap<(u8, Vec<u8>), SymbolIndex>,
+    /// Open addressing over the symbols added, a power of two of slots, and never iterated: a symbol's index is its
+    /// place in the order of first use.
+    slots: Vec<SymbolSlot>,
 }
+
+/// A slot of `SymbolTable`, empty while `after_symbol` is 0.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+struct SymbolSlot {
+    hash: u32,
+    /// The symbol's index and one.
+    after_symbol: u32,
+}
+const _: () = assert!(size_of::<SymbolSlot>() == 8);
+
+/// The slots of a table's first symbol.
+const SYMBOL_SLOTS_MIN: usize = 16;
 
 impl SymbolTable {
     pub fn add(&mut self, kind: SymbolKind, bytes: &[u8]) -> SymbolIndex {
-        let key = (kind as u8, bytes.to_vec());
-        if let Some(&index) = self.known.get(&key) {
-            return index;
+        // A quarter of the slots stays empty, so a search ends soon.
+        if self.symbols.entries.len() >= self.slots.len() / 4 * 3 {
+            self.slots_double();
+        }
+        let hash = xxh3_64_with_seed(bytes, kind as u64) as u32;
+        let mut slot = hash as usize & (self.slots.len() - 1);
+        while self.slots[slot].after_symbol != 0 {
+            let index = SymbolIndex(self.slots[slot].after_symbol - 1);
+            if self.slots[slot].hash == hash && self.symbols.holds(index, kind, bytes) {
+                return index;
+            }
+            slot = (slot + 1) & (self.slots.len() - 1);
         }
         let index = self.symbols.add(kind, bytes);
-        self.known.insert(key, index);
+        self.slots[slot] = SymbolSlot { hash, after_symbol: index.0 + 1 };
         index
+    }
+
+    fn slots_double(&mut self) {
+        let count = (self.slots.len() * 2).max(SYMBOL_SLOTS_MIN);
+        let filled = std::mem::replace(&mut self.slots, vec![SymbolSlot::default(); count]);
+        for moved in filled.into_iter().filter(|slot| slot.after_symbol != 0) {
+            let mut slot = moved.hash as usize & (count - 1);
+            while self.slots[slot].after_symbol != 0 {
+                slot = (slot + 1) & (count - 1);
+            }
+            self.slots[slot] = moved;
+        }
     }
 
     /// The symbol of a constant's own bytes, its blocks added each after those it points into.
     pub fn add_constant(&mut self, data: &ConstantData) -> SymbolIndex {
         let mut blocks: Vec<SymbolIndex> = Vec::with_capacity(data.blocks.len());
+        let mut relocations = Vec::new();
         for block in &data.blocks {
-            let mut relocations = Vec::new();
+            relocations.clear();
             for relocation in data.block_relocations(block) {
                 let symbol = match relocation.target {
                     DataTarget::Block(index) => Some(blocks[index as usize]),
@@ -610,6 +647,18 @@ mod tests {
         let first = table.add(SymbolKind::Text, b"hello");
         assert_eq!(table.add(SymbolKind::Text, b"hello"), first);
         assert_ne!(table.add(SymbolKind::Function, b"hello"), first);
+    }
+
+    #[test]
+    fn symbols_keep_the_order_of_first_use_as_the_table_grows() {
+        let mut table = SymbolTable::default();
+        for round in 0..2 {
+            for index in 0..1000 {
+                let name = format!("symbol{index}");
+                assert_eq!(table.add(SymbolKind::Text, name.as_bytes()), SymbolIndex(index), "round {round}");
+            }
+        }
+        assert_eq!(table.symbols.entries.len(), 1000);
     }
 
     #[test]

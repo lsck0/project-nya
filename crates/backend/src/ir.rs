@@ -572,6 +572,11 @@ impl Symbols {
         self.bytes.get(symbol.bytes_start as usize..symbol.bytes_end as usize).unwrap_or_default()
     }
 
+    /// Whether the symbol is one of `kind` and `bytes`.
+    pub(crate) fn holds(&self, index: SymbolIndex, kind: SymbolKind, bytes: &[u8]) -> bool {
+        self.get(index).is_some_and(|symbol| symbol.kind == kind && self.symbol_bytes(symbol) == bytes)
+    }
+
     /// The symbol's bytes as text, lossy where they are not UTF-8; a block of data as its alignment, its bytes and what
     /// its relocations name, another block by its hash.
     pub fn text(&self, index: SymbolIndex) -> String {
