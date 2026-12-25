@@ -249,3 +249,9 @@ codegen-units = 1
 panic = "unwind"
 debug = "line-tables-only"
 incremental = false
+
+[profile.release.package.cli]
+overflow-checks = true
+
+[profile.release.package.nya_native]
+overflow-checks = true

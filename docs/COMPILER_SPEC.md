@@ -607,14 +607,15 @@ checks. `release` is built for the compiler's own speed: `opt-level = 3`, `lto =
 "unwind"` for the crash funnel, `debug = "line-tables-only"` for crash reports, and no `target-cpu=native`. A run time
 assertion or an explicit overflow check of the compiler stays in `release` where it costs no row of
 `benches/budgets.toml` more than 1% of its instructions; any other runs in the debug and fuzz builds and, behind the
-`simulation` feature, in `nya-sim`. The IR verifier runs where R-347 says. `.cargo/config.toml` links both through clang
-23.1.7 driving mold, `linker = "clang"` and `-Clink-arg=-fuse-ld=mold`, both from the devenv, Dependencies; the programs
-`nya` builds still link through lld 23.1.7, R-011. Measured 2026-12-22 on a skeleton of the workspace with its
-dependencies (design repo: `notes/2026-12-22-spikes/tooling.md`): a one-crate edit plus link 0.5 to 0.7 s with lld or
-mold, 1.8 s with debug info in dependencies; `-Zthreads=8` made the cold build 58% slower; the cold build takes 52 s,
-rspirv, `aws-lc-sys` and `salsa-macros` its slowest units. Measured 2026-12-22 on the week 1 workspace: the tests build
-and run in 11.0 s at `opt-level = 1` against 17.1 s at 0; `release` builds clean in 6.87 s and after an edit in 3.22 s
-with fat LTO against 1.90 s with thin, and fat is kept. Cranelift for the compiler's own builds is untested.
+`simulation` feature, in `nya-sim`. So `release` checks the arithmetic of `cli` and `nya_native` for overflow, and not
+that of the other crates. The IR verifier runs where R-347 says. `.cargo/config.toml` links both through clang 23.1.7
+driving mold, `linker = "clang"` and `-Clink-arg=-fuse-ld=mold`, both from the devenv, Dependencies; the programs `nya`
+builds still link through lld 23.1.7, R-011. Measured 2026-12-22 on a skeleton of the workspace with its dependencies
+(design repo: `notes/2026-12-22-spikes/tooling.md`): a one-crate edit plus link 0.5 to 0.7 s with lld or mold, 1.8 s
+with debug info in dependencies; `-Zthreads=8` made the cold build 58% slower; the cold build takes 52 s, rspirv,
+`aws-lc-sys` and `salsa-macros` its slowest units. Measured 2026-12-22 on the week 1 workspace: the tests build and run
+in 11.0 s at `opt-level = 1` against 17.1 s at 0; `release` builds clean in 6.87 s and after an edit in 3.22 s with fat
+LTO against 1.90 s with thin, and fat is kept. Cranelift for the compiler's own builds is untested.
 
 ## Incremental model and queries
 

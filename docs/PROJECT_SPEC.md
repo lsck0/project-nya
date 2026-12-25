@@ -10019,6 +10019,13 @@ Requirement ids point to where the rule lives now.
   Rejected: a rule that every function of a hot loop asserts in release, and code shaped for a prover at the cost of
   speed. What the compiler generates for a user's program keeps its checks, R-121.
 
+- 2026-12-25, which checks a release build of the compiler keeps, decided by the agent, under the principles of the
+  entry above, from instruction counts of every budget row. `overflow-checks` holds for `cli` and `nya_native`, and the
+  walk that finds a body in error without a diagnostic runs in `release` too: together 0.45% of `constants` and less
+  than 1% of any row. Rejected: `overflow-checks` for `backend`, 15.1% of `ir` and 5.7% of `lower_hash`, and for the
+  whole workspace, 11.8% of `fold`, 6.5% of `interpret` and 4.4% of `constants` and `format`; LLVM's verifier in
+  `release`, 5.5% of `codegen`; and the walk over the rows of each checked body, 2.3% of `check_literal`.
+
 - 2026-12-25, a finished compiler first, decided by the designer, by voice: "you're gonna focus on the speed and safety
   of the compiler. Because of course, like crashes like that are unacceptable and they need to be fixed. This is what
   fuzzing is for" and "I generally do not care about anything right now apart from getting a compiler done and ready".
