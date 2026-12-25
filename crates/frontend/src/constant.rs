@@ -1,6 +1,8 @@
 //! A constant's value as read-only data, R-070, R-290. A value is its own bytes and the allocations it points into; its
 //! data is blocks of bytes with relocations, the places that hold an address. `ConstantData::new` makes it:
 //!
+//! A value of bytes alone is one block of them. Any other takes three steps:
+//!
 //! 1. `DataWriter::new` finds each allocation's alignment and the functions the value points at.
 //! 2. `objects_by_block` groups the allocations into blocks and orders those.
 //! 3. `DataWriter::block_write` writes each block's bytes, then `pointer_write` each of its relocations.
@@ -59,11 +61,25 @@ pub struct ConstantData {
 impl ConstantData {
     /// The data of a value whose type is aligned to `align`, a function by the stable symbol `symbol` gives.
     pub fn new(value: &Value, align: u32, symbol: impl Fn(Instance) -> String) -> Self {
+        if let [object] = value.objects()
+            && object.pointers.is_empty()
+            && object.function.is_none()
+        {
+            return Self::of_bytes(&object.bytes, align);
+        }
         let mut writer = DataWriter::new(value.objects(), align, symbol);
-        for block in objects_by_block(value.objects()) {
-            writer.block_write(&block);
+        let blocks = objects_by_block(value.objects());
+        let mut start = 0;
+        for &end in &blocks.ends {
+            writer.block_write(&blocks.members[start..end as usize]);
+            start = end as usize;
         }
         writer.data
+    }
+
+    fn of_bytes(bytes: &[u8], align: u32) -> Self {
+        let block = DataBlock { align, bytes: [0, data_offset(bytes.len() as u64)], relocations: [0, 0] };
+        Self { blocks: vec![block], bytes: bytes.to_vec(), ..Self::default() }
     }
 
     pub fn block_bytes(&self, block: &DataBlock) -> &[u8] {
@@ -78,7 +94,8 @@ impl ConstantData {
 /// Where an object of the value starts: `offset` bytes into `target`.
 #[derive(Clone, Copy)]
 struct Placement {
-    target: DataTarget,
+    /// `None` for an allocation without bytes, which stands nowhere.
+    target: Option<DataTarget>,
     offset: u32,
 }
 
@@ -96,67 +113,77 @@ impl<'value> DataWriter<'value> {
         let mut data = ConstantData::default();
         let mut aligns = vec![align];
         aligns.extend(objects.iter().skip(1).map(object_align));
-        let mut placements = vec![Placement { target: DataTarget::Itself, offset: 0 }; objects.len()];
-        for (index, object) in objects.iter().enumerate() {
-            let Some(function) = object.function else { continue };
-            placements[index].target = DataTarget::Function(data.functions.len() as u32);
-            data.functions.push(symbol(function));
+        let mut placements = Vec::with_capacity(objects.len());
+        for object in objects {
+            let mut target = (!object.bytes.is_empty()).then_some(DataTarget::Itself);
+            if let Some(function) = object.function {
+                target = Some(DataTarget::Function(data.functions.len() as u32));
+                data.functions.push(symbol(function));
+            }
+            placements.push(Placement { target, offset: 0 });
         }
         Self { objects, data, aligns, placements }
     }
 
     /// One block of the objects `members`, side by side.
-    fn block_write(&mut self, members: &[usize]) {
+    fn block_write(&mut self, members: &[u32]) {
         let bytes_start = self.data.bytes.len();
         let relocations_start = self.data.relocations.len();
-        for &member in members {
+        for member in members.iter().map(|&member| member as usize) {
             let offset = (self.data.bytes.len() - bytes_start).next_multiple_of(self.aligns[member] as usize);
             self.data.bytes.resize(bytes_start + offset, 0);
             self.data.bytes.extend_from_slice(&self.objects[member].bytes);
-            self.placements[member] = Placement { target: DataTarget::Itself, offset: data_offset(offset as u64) };
+            let offset = data_offset(offset as u64);
+            self.placements[member] = Placement { target: Some(DataTarget::Itself), offset };
         }
-        for &member in members {
+        for member in members.iter().map(|&member| member as usize) {
             for pointer in &self.objects[member].pointers {
                 self.pointer_write(bytes_start, self.placements[member].offset, pointer);
             }
         }
-        let block = DataTarget::Block(self.data.blocks.len() as u32);
+        let block = Some(DataTarget::Block(self.data.blocks.len() as u32));
         self.data.blocks.push(DataBlock {
-            align: members.iter().map(|&member| self.aligns[member]).max().expect("a block holds an object"),
+            align: members.iter().map(|&member| self.aligns[member as usize]).max().expect("a block holds an object"),
             bytes: [bytes_start as u32, data_offset(self.data.bytes.len() as u64)],
             relocations: [relocations_start as u32, self.data.relocations.len() as u32],
         });
         for &member in members {
-            self.placements[member].target = block;
+            self.placements[member as usize].target = block;
         }
     }
 
     /// A pointer of the object at `object_offset` of the block whose bytes start at `bytes_start`.
     fn pointer_write(&mut self, bytes_start: usize, object_offset: u32, pointer: &Pointer) {
         let offset = object_offset + data_offset(pointer.offset);
-        let pointee = &self.objects[pointer.object as usize];
-        if pointee.bytes.is_empty() && pointee.function.is_none() {
+        let placement = self.placements[pointer.object as usize];
+        let Some(target) = placement.target else {
             let slot = bytes_start + offset as usize;
             let address = EMPTY_ADDRESS.wrapping_add(pointer.target);
             self.data.bytes[slot..slot + POINTER_BYTES].copy_from_slice(&address.to_le_bytes());
             return;
-        }
-        let placement = self.placements[pointer.object as usize];
+        };
         // The offset wraps as an address does, so one before the storage is negative.
         let addend = i64::from(placement.offset).wrapping_add(pointer.target as i64);
-        self.data.relocations.push(DataRelocation { offset, addend, target: placement.target });
+        self.data.relocations.push(DataRelocation { offset, addend, target });
     }
+}
+
+/// The objects of each block, one block's after another's.
+struct ObjectBlocks {
+    members: Vec<u32>,
+    /// Where the members of each block end.
+    ends: Vec<u32>,
 }
 
 /// The objects of each block, a block after those it points into. An object with bytes is a block of its own, so equal
 /// allocations of a program's constants are equal blocks; those that point into each other in a circle are one block.
-fn objects_by_block(objects: &[Object]) -> Vec<Vec<usize>> {
+fn objects_by_block(objects: &[Object]) -> ObjectBlocks {
     let mut search = BlockSearch {
         objects,
         visits: vec![Visit::Unseen; objects.len()],
         ungrouped: Vec::new(),
         circle_starts: Vec::new(),
-        blocks: Vec::with_capacity(objects.len()),
+        blocks: ObjectBlocks { members: Vec::with_capacity(objects.len()), ends: Vec::with_capacity(objects.len()) },
     };
     search.objects_follow(0);
     search.blocks
@@ -167,75 +194,78 @@ struct BlockSearch<'value> {
     objects: &'value [Object],
     visits: Vec<Visit>,
     /// The objects met whose block is not known yet, in the order they were met.
-    ungrouped: Vec<usize>,
+    ungrouped: Vec<u32>,
     /// The positions in `ungrouped` where what may still be a block begins.
-    circle_starts: Vec<usize>,
-    blocks: Vec<Vec<usize>>,
+    circle_starts: Vec<u32>,
+    blocks: ObjectBlocks,
 }
 
 #[derive(Clone, Copy)]
 enum Visit {
     Unseen,
     /// Met, and at this position of `ungrouped`.
-    Ungrouped(usize),
+    Ungrouped(u32),
     Grouped,
 }
 
-const _: () = assert!(size_of::<Visit>() == 16);
+const _: () = assert!(size_of::<Visit>() == 8);
 
 /// An object whose pointers are being followed.
 struct Followed {
-    object: usize,
-    pointers_read: usize,
+    object: u32,
+    pointers_read: u32,
 }
+
+const _: () = assert!(size_of::<Followed>() == 8);
 
 impl BlockSearch<'_> {
     /// Follows every pointer from `root` on, without recursion since a chain of them has any length.
-    fn objects_follow(&mut self, root: usize) {
+    fn objects_follow(&mut self, root: u32) {
         let mut path = vec![self.object_open(root)];
         while let Some(followed) = path.last_mut() {
-            let Some(pointer) = self.objects[followed.object].pointers.get(followed.pointers_read) else {
+            let pointers = &self.objects[followed.object as usize].pointers;
+            let Some(pointer) = pointers.get(followed.pointers_read as usize) else {
                 self.object_close(followed.object);
                 path.pop();
                 continue;
             };
             followed.pointers_read += 1;
-            let target = pointer.object as usize;
-            match self.visits[target] {
-                Visit::Unseen if !self.objects[target].bytes.is_empty() => path.push(self.object_open(target)),
+            let target = pointer.object;
+            match self.visits[target as usize] {
+                Visit::Unseen if !self.objects[target as usize].bytes.is_empty() => path.push(self.object_open(target)),
                 Visit::Ungrouped(position) => self.circle_join(position),
                 Visit::Unseen | Visit::Grouped => {}
             }
         }
     }
 
-    fn object_open(&mut self, object: usize) -> Followed {
-        let position = self.ungrouped.len();
-        self.visits[object] = Visit::Ungrouped(position);
+    fn object_open(&mut self, object: u32) -> Followed {
+        let position = self.ungrouped.len() as u32;
+        self.visits[object as usize] = Visit::Ungrouped(position);
         self.ungrouped.push(object);
         self.circle_starts.push(position);
         Followed { object, pointers_read: 0 }
     }
 
     /// Everything met since the object at `position` reaches it again, so all of it is one block.
-    fn circle_join(&mut self, position: usize) {
+    fn circle_join(&mut self, position: u32) {
         while self.circle_starts.last().is_some_and(|&start| start > position) {
             self.circle_starts.pop();
         }
     }
 
     /// Makes a block of what was met since `object`, unless it reaches an object before that.
-    fn object_close(&mut self, object: usize) {
-        let Visit::Ungrouped(position) = self.visits[object] else { return };
+    fn object_close(&mut self, object: u32) {
+        let Visit::Ungrouped(position) = self.visits[object as usize] else { return };
         if self.circle_starts.last() != Some(&position) {
             return;
         }
         self.circle_starts.pop();
-        let block = self.ungrouped.split_off(position);
-        for &member in &block {
-            self.visits[member] = Visit::Grouped;
+        for member in self.ungrouped.drain(position as usize..) {
+            self.visits[member as usize] = Visit::Grouped;
+            self.blocks.members.push(member);
         }
-        self.blocks.push(block);
+        self.blocks.ends.push(self.blocks.members.len() as u32);
     }
 }
 
