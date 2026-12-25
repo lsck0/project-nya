@@ -59,7 +59,8 @@ then the refactor, the compiler alone.
   of `README.md` that are ordered, landed. Any other is the designer's own.
 
 At most three `cargo xtask ci` run at once: at a load above 70 a gate took 93 minutes in place of 35. What the designer
-approved, three downloads and 5,400 lines for `crates/nya_native`, stands in PROJECT_SPEC, Decisions, 2026-12-25.
+approved, three downloads and 5,400 lines for `crates/nya_native`, stands in PROJECT_SPEC, Decisions, 2026-12-25; LLVM's
+arena raised it to 5,850, which the designer confirmed: "allowed to raise."
 
 ## Next
 

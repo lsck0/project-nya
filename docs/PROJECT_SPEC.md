@@ -11009,3 +11009,16 @@ Requirement ids point to where the rule lives now.
   counts the shared slots, so fewer functions reach it. Optimized code is what it was below the limit. Rejected:
   `llvm.lifetime` markers, which FastISel's `-O0` pipeline ignores; and reuse within one block alone, which leaves a
   slot for each arm of a long `switch`.
+- 2026-12-25, the line budget of `nya_native` for LLVM's arena, decided by the agent under the principles of R-378,
+  whose Line budgets let the refactor raise a row as counted, and confirmed by the designer the same day: "allowed to
+  raise." `component.nya_native` rises from 5,400 to 5,850 lines and the total from 150.486k to
+  150.936k. The designer's two raises allowed about 250 lines for the arena; it measures 715 in `llvm_arena.cpp`,
+  `llvm_arena.rs`, the facade's use of it in `lib.rs` and the build scripts, after the audit build, the mode of a
+  machine per part, the early fill of the alias lists and a Rust allocator of its own had been dropped, which stood in
+  the trial. What is left is the allocator's size classes and runs, the slices and the image of the machine, the three
+  doors, `protect`, the counters and the table that keeps the arena out of every binary but `nya`. Rejected: fewer lines
+  by dropping the image, which is where the gain stands; and `mimalloc` for LLVM through its `override` feature, which
+  saves about as much for far less code but not the rule that no allocator call grows with the input. If the designer
+  refuses, LLVM stops at `mimalloc` as Decisions says and this change is reverted. Since the same day: the arena is
+  linked into `nya` alone, because its `malloc` in a binary that does not use it cost the `driver` and `language_server`
+  benches 21% and 11% of their instructions, budgets that stay as they were.

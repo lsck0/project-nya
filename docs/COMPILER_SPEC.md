@@ -2683,7 +2683,9 @@ raises it to 5.4k and the total to 149.4k, for what was measured and LLVM's aren
 harness as counted; the change that brings the code writes its count into the row below and into `benches/budgets.toml`.
 The memory system brought it from 4,000 to 4,108 lines and its batches to 4,501. The checks on all threads brought the
 queries from 3,500 to 3,550, and with long rows and circles of declarations that end without the stack to 3,637 and the
-type checker from 24,000 to 24,448, the total to 150.48k.
+type checker from 24,000 to 24,448, the total to 150.48k. LLVM's arena measures 715 lines, 450 over the 250 the designer
+approved, which raises `nya_native` from 5.4k to 5.85k and the total to 150.94k, a decision of the agent that the
+designer confirmed: "allowed to raise."
 
 Each row is calibrated against the prototypes' code lines per component, counted by `tokei` over `src/`, code only,
 set against how much of that component's v1 scope they cover, then the v1 scope bottom-up (design repo:
@@ -2709,21 +2711,21 @@ unmeasured is reset at its first measurement, P3's spikes or P10.
 | SPIR-V backend | `crates/backend/src/codegen_spirv.rs`, `crates/backend/src/codegen_spirv/**` | 5k | unmeasured; reset after P3's compute shader spike |
 | linking, targets, C import, packaging, runners | `crates/backend/src/{link,package,asm,c_import}.rs`, `crates/cli/src/runner.rs` | 12k | unmeasured beyond the lld shim; 1.5k of it the runners of R-287, qemu-user, qemu-system with the serial state channel, Wine, adb, WebDriver BiDi and the WebSocket |
 | `nya bind`, C headers to `.ni` | `crates/backend/src/bind.rs` | 1.5k | unmeasured; reset after P3's SDL3 spike |
-| `nya_native`: LLVM facade, C++ shims, signal handler, memory, counter of allocator calls | `crates/nya_native/**` | 5.4k | measured 0.6 to 0.7k of Rust and up to 101 lines of C for a facade over the slice, ORC and lld; the `SimpleRemoteEPC` and `MemoryAccess` shims, `CodeGenABITypes` and the temporary `OrcTargetProcess`; the memory system, the counting allocator, LLVM's arena and TPDE's shim |
+| `nya_native`: LLVM facade, C++ shims, signal handler, memory, counter of allocator calls | `crates/nya_native/**` | 5.85k | measured 0.6 to 0.7k of Rust and up to 101 lines of C for a facade over the slice, ORC and lld; the `SimpleRemoteEPC` and `MemoryAccess` shims, `CodeGenABITypes` and the temporary `OrcTargetProcess`; the memory system, the counting allocator, LLVM's arena and TPDE's shim |
 | debug info: the origin policy, inlined frames | `crates/backend/src/debug_info.rs` | 2.5k | unmeasured |
 | debug adapter, record and replay | `crates/backend/src/debug_adapter.rs` | 4k | unmeasured; reset at P10 |
 | hot reload, compiler side | `crates/backend/src/hot.rs` | 2.5k | measured 0.1 to 0.17k for one patch path; revisions, coalescing, deleted-function stubs, signature patches with the caller frame check, the socket and token |
 | language server | `crates/lsp/src/**`, frontend `completion.rs`, `editor.rs`, `rename.rs`, `importers.rs` | 7k | measured 0.17 to 0.26k for diagnostics and hover; completion with speculative expansion, definition, references, rename, symbols, semantic tokens, formatting, code actions, the custom requests, cancellation, the macro host |
 | `nya doc` | `crates/documentation/src/**` | 1.5k | unmeasured |
 | generator with its typed model, fuzzer, reducer, brute-force oracles | `crates/fuzz/src/**` | 12k | measured 0.26 to 1.29k, 1.2k for the P1a slice's generator and model; this repository's P1a generator without its model 2.06k, 2026-12-22; the generator and model grow with every phase to the whole language, 5k; the brute-force resolver, the exhaustiveness enumerator and the reference scope-set resolver 1.2k; 20 target bodies 1k; reducer and mutator 0.8k; measured 8.18k on 2026-12-23 with the generator of the interpreter's bodies, about 10k estimated with the generators of the open work |
-| total, Rust and C++ | | 150.48k | |
+| total, Rust and C++ | | 150.94k | |
 | Neovim plugin, R-402 | `editors/nvim/**` | 1k | filetype, parser build and registration, `vim.lsp.config`, format on save and the `:Nya` commands with the quickfix list, about 0.55k of Lua; highlight, injection, fold and text object queries about 0.3k, the text objects' Lua about 0.1k; its headless test outside |
 
 R-378's per-stage dumps, probes, log events and counters are inside each stage's row, about 5% of it. `std`, the
 tree-sitter grammar, `xtask`, the checklist test and every other test stand outside the budget; the executor side of hot
 reload, `std/hot`, is nya and counts under `std`.
 
-The total aims at 100k lines; a little past it is fine, and 150.48k of Rust and C++ with 1k for the Neovim plugin is
+The total aims at 100k lines; a little past it is fine, and 150.94k of Rust and C++ with 1k for the Neovim plugin is
 accepted. A component past its own budget still fails CI until a dated decision raises that budget.
 
 ## Security
