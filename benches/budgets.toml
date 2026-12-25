@@ -532,10 +532,10 @@ check_calls_per_worker_max = 18
 salsa_calls_per_handle_max = 28
 
 [scaling.salsa]
-functions = 48635
+functions = 46635
 files = 67290
-instances = 91770
-captures = 24460
+instances = 87770
+captures = 24455
 signature_constants = 54690
 shaders = 19580
 errors = 16460
@@ -584,11 +584,11 @@ references = 12000
 renames = 12000
 
 [scaling.names]
-functions = 25010
+functions = 14010
 files = 27190
 instances = 14010
 captures = 1010
-signature_constants = 21010
+signature_constants = 20010
 shaders = 1040
 errors = 1010
 requests = 60000
@@ -616,8 +616,8 @@ references = 3000
 renames = 3000
 
 [scaling.check]
-functions = 533590
-files = 162290
+functions = 532590
+files = 161290
 instances = 1169395
 captures = 159230
 signature_constants = 495230
@@ -630,7 +630,7 @@ renames = 11000
 [scaling.constants]
 files = 3010
 instances = 24015
-signature_constants = 36005
+signature_constants = 35005
 errors = 5
 requests = 12000
 

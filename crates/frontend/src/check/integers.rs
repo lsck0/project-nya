@@ -6,6 +6,7 @@ use super::folding::NotFolded;
 use super::names::Found;
 use super::operators::operators_find;
 use super::shifts::is_shift;
+use super::signatures::states_no_number;
 use super::{BodyChecker, Expression, Place, SignatureKind, Type, View, prelude_broken};
 use crate::database::{self as queries, Declaration};
 use crate::diagnostic::{Code, Diagnostic, FileId, Span};
@@ -257,6 +258,9 @@ impl<'checker> BodyChecker<'checker> {
         let (names, walk) = self.path_find(node)?;
         let Found::Declarations(named) = walk.found else { return None };
         if walk.steps.len() < names.len() {
+            return None;
+        }
+        if states_no_number(self.db, named.first()) {
             return None;
         }
         match queries::declaration_signature(self.db, named.first()).kind {

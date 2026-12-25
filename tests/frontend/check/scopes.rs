@@ -170,14 +170,17 @@ const LINK_FORMS: &[LinkForm] = &[
     ("choice", ": u8 = 7", |before| format!(" := if true {{ {before} }} else {{ {before} }}")),
     ("struct", " := struct { value: u8; }", |before| format!(" := struct {{ held: {before}; }}")),
     ("tuple", " := struct { value: u8; }", |before| format!(" := struct {{ held: (u8, {before}); }}")),
+    ("function type", " := fn(u8) -> u8", |before| format!(" := fn({before}) -> u8")),
 ];
 
-/// Values whose first name is the constant before, and the error a short chain of each holds already: an item of a
-/// number, a call of one, and arrays of arrays past the depth a type may have.
+/// Values and types that name the constant before, and the error a short chain of each holds already: an item of a
+/// number, a call of one, arrays of arrays past the depth a type may have, and a number where an array or a type goes.
 const HEAD_FORMS: &[(LinkForm, &str)] = &[
     (("item", ": u8 = 7", |before| format!(" := {before}[0]")), "N0015"),
     (("call", ": u8 = 7", |before| format!(" := {before}(u8)")), "N0017"),
     (("array of the type before", " := u8[1]", |before| format!(" := {before}[1]")), "N0012"),
+    (("count of a type", ": u64 = 1", |before| format!(": u8[{before}] = 5")), "N0009"),
+    (("type of a constant", " := u8", |before| format!(": {before} = 1")), "N0017"),
 ];
 
 /// The declarations of a program in the other order, so that the first one asked for needs all others.
@@ -193,12 +196,20 @@ const INNER_FORMS: &[(LinkForm, &[&str])] = &[
     (("argument", " := u8", |before| format!(" := Slice({before})")), &["N0043", "N0012"]),
     (("pointer in an argument", " := *u8", |before| format!(" := Slice(*{before})")), &["N0043", "N0012"]),
     (("parameter", " := u8", |before| format!(" := fn({before}) -> u8")), &["N0043"]),
+    (("count of a declared type", ": u64 = 1", |before| format!(": u8[{before}] = .{{}}")), &["N0043"]),
+    (("operator in a declared type", ": u64 = 1", |before| format!(": u8[{before} + 1] = .{{}}")), &["N0043"]),
+    (("call in a declared type", ": u64 = 1", |before| format!(": u8[{before}()] = .{{}}")), &["N0043"]),
 ];
 
 /// Values that name the constant before as an array's count, which nothing takes from a type until P3.
 const COUNT_LINK_FORMS: &[LinkForm] = &[
     ("count", ": u64 = 7", |before| format!(" := u8[{before}]")),
     ("operator in a count", " := 7", |before| format!(" := u8[{before} + 1]")),
+    ("count in a parameter", ": u64 = 7", |before| format!(" := fn(given: u8[{before}]) {{ }}")),
+    ("count in a result", ": u64 = 7", |before| format!(" := fn() -> u8[{before}] {{ return .{{}}; }}")),
+    ("count in a struct", ": u64 = 7", |before| format!(" := struct {{ held: u8[{before}]; }}")),
+    ("count in a union", ": u64 = 7", |before| format!(" := union {{ held: u8[{before}]; none; }}")),
+    ("value of an enum", ": u64 = 7", |before| format!(" := enum {{ a = {before}; }}")),
 ];
 
 /// Written from its end, a chain is asked for by the one link that needs all others, on the stack a compiler's thread has.
@@ -345,6 +356,150 @@ fn a_chain_of_counts_written_from_its_end_never_takes_the_stack() {
     }
 }
 
+/// A constant that takes the size of a type whose counts name the constant before: the type's own size needs them or
+/// not, each step is one need of the row, in either order of its lines.
+#[test]
+fn a_chain_of_sizes_of_types_counts_the_types_among_its_needs() {
+    let held = [
+        "struct { held: u8[BEFORE]; }",
+        "struct { held: *u8[BEFORE]; }",
+        "union { held: u8[BEFORE]; none; }",
+        "enum u8 { a = BEFORE; }",
+    ];
+    let held_check = |held: &'static str| {
+        let next = |before: String| {
+            let declared = held.replace("BEFORE", &before);
+            format!(" := meta.size_of(S{before}); const S{before} := {declared}")
+        };
+        for (count, wanted) in [(100, vec![]), (200, vec!["N0043"]), (20_000, vec!["N0043"])] {
+            let forwards = chain(count, ": u64 = 1", next);
+            for source in [reversed(&forwards), forwards] {
+                let source = source.replace("scope main;\n", "scope main;\nconst meta := scope \"std/meta\";\n");
+                let found = errors(&source);
+                let codes: Vec<&str> = found.iter().map(|(code, _)| code.as_str()).collect();
+                assert_eq!(codes, wanted, "{held}, {count}: {found:?}");
+            }
+        }
+        let cycle = format!(
+            "scope main;\nconst meta := scope \"std/meta\";\nconst c := meta.size_of(S);\nconst S := {};\n",
+            held.replace("BEFORE", "c")
+        );
+        assert_eq!(errors(&cycle), [("N0041".to_owned(), 4)], "{held}");
+    };
+    for checked in jobs::map(&ThreadExecutor::new(4), held.to_vec(), Arc::new(held_check)) {
+        checked.unwrap_or_else(|panic| panic!("{panic:?}"));
+    }
+}
+
+/// Values without a declared type that name the constant before through what they read: the type of an array, the
+/// result and the parameter of a function and the field of a type. One with a declared type reads its array too.
+const READ_FORMS: &[(&str, &str)] = &[
+    ("array", ":= a{i}.count; const a{i}: u8[c{before}] = .{};"),
+    ("array read by a typed constant", ": u64 = a{i}.count; const a{i}: u8[c{before}] = .{};"),
+    ("result", ":= g{i}().count; const g{i} := fn() -> u8[c{before}] { return .{}; };"),
+    ("parameter", ":= g{i}(.{}); const g{i} := fn(a: u8[c{before}]) -> u64 { return 1; };"),
+    ("field", ":= q{i}.v.count; const q{i}: S{i} = .{ v = .{} }; const S{i} := struct { v: u8[c{before}]; };"),
+];
+
+/// Each link of these is two needs, so 129 are too long in either order, and no reader of the first one too far adds
+/// an error of its own, R-142.
+#[test]
+fn a_chain_of_counts_read_from_values_is_one_error_and_never_takes_the_stack() {
+    let form_check = |(form, link): (&str, &str)| {
+        for (count, wanted) in [(127, vec![]), (130, vec!["N0043"]), (300, vec!["N0043"]), (20_000, vec!["N0043"])] {
+            let link_text = |index: usize| {
+                let link = link.replace("{i}", &index.to_string()).replace("{before}", &(index - 1).to_string());
+                format!("const c{index} {link}\n")
+            };
+            let links: String = (1..=count).map(link_text).collect();
+            let forwards = format!("scope main;\n\nconst c0: u64 = 1;\n{links}");
+            for source in [reversed(&forwards), forwards] {
+                let found = errors(&source);
+                let codes: Vec<&str> = found.iter().map(|(code, _)| code.as_str()).collect();
+                assert_eq!(codes, wanted, "{form}, {count}: {found:?}");
+            }
+        }
+    };
+    for checked in jobs::map(&ThreadExecutor::new(4), READ_FORMS.to_vec(), Arc::new(form_check)) {
+        checked.unwrap_or_else(|panic| panic!("{panic:?}"));
+    }
+}
+
+/// A type's own compile time parameter is none of the file's constants, whose need of the type is no cycle, R-198.
+#[test]
+fn a_type_s_parameter_is_not_the_file_s_constant_of_its_name() {
+    for (parameter, argument, held) in [
+        ("N: u64", "4", "struct(PARAMETER) { v: u8[N]; }"),
+        ("N: u64", "4", "struct(PARAMETER) { v: *u8[N]; }"),
+        ("N: u64", "4", "union(PARAMETER) { v: u8[N]; none; }"),
+        ("N: type", "u8", "struct(PARAMETER) { v: N; }"),
+        ("N: type", "u8", "struct(PARAMETER) { v: *N; }"),
+        ("N: type", "u8", "struct(PARAMETER) { v: Inner(N); }"),
+        ("N: u64", "4", "struct(PARAMETER) { v: Sized(N); }"),
+    ] {
+        let source = format!(
+            "scope main;\nconst meta := scope \"std/meta\";\nconst N := meta.size_of(Buffer({argument}));\n\
+            const Buffer := {};\nconst Inner := struct(T: type) {{ v: T; }};\n\
+            const Sized := struct(count: u64) {{ v: u8[count]; }};\n",
+            held.replace("PARAMETER", parameter)
+        );
+        assert_eq!(errors(&source), [], "{held}");
+    }
+}
+
+/// The search for a long row reads the types and the functions of the whole program while a signature waits for it, and
+/// that signature may be one of theirs: it asks for none.
+#[test]
+fn a_signature_that_names_a_long_row_is_not_asked_for_by_the_search_for_it() {
+    let row = chain(300, ": u64 = 1", |before| format!(" := {before} + 0"));
+    for declarations in [
+        "const Buffer := struct(N: u64) { v: u8[LAST]; };\nconst T := struct { b: Buffer(4); };\n",
+        "const Buffer := struct(U: type) { p: *Inner(U); v: u8[LAST]; };\n\
+            const Inner := struct(U: type) { b: Buffer(*U); v: U; };\nconst T := struct { b: Inner(u8); };\n",
+        "const f := fn() -> u8[LAST] { const X: u8[K] = .{}; return .{}; };\nconst K: u64 = 3;\n",
+        "const f := fn(a: $T) -> u8[LAST] { const Y := struct { v: Z; w: T; }; return .{}; };\n\
+            const Z := struct { v: u8; };\n",
+        "const E := enum { a = LAST; b = 2; };\nconst x := E.b;\nconst y := x;\n",
+    ] {
+        let found = errors(&(row.clone() + &declarations.replace("LAST", "c000300")));
+        let codes: Vec<&str> = found.iter().map(|(code, _)| code.as_str()).collect();
+        assert_eq!(codes, ["N0043"], "{declarations}: {found:?}");
+    }
+}
+
+/// A row of enums that name a value of the one before, which waits for P3, takes no stack at any length.
+#[test]
+fn a_chain_of_enum_values_never_takes_the_stack() {
+    let source = chain(20_000, " := enum { a = 1; }", |before| format!(" := enum {{ a = {before}.a; }}"));
+    for source in [reversed(&source), source] {
+        let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
+        assert_eq!((code, diagnostics.len()), (2, 0), "{diagnostics:?}");
+    }
+}
+
+/// Sizes of types beside a field of a later phase: the phase ends no search for the row, and a circle is its one error.
+/// It runs on a worker, whose stack holds a row as long as one may be.
+#[test]
+fn a_chain_of_sizes_of_types_with_a_form_of_a_later_phase_ends_in_the_phase_or_its_circle() {
+    let chain_check = |(first, wanted): (&str, (u8, usize))| {
+        let head = "const Holder := struct(T: type) { v: T[]; };\nconst meta := scope \"std/meta\";\n";
+        let mut source = format!("scope main;\n{head}");
+        for index in (0..=2_000).rev() {
+            let held = if index == 0 { first.to_owned() } else { format!("u8[c{}]", index - 1) };
+            source.push_str(&format!(
+                "const c{index} := meta.size_of(S{index});\nconst S{index} := struct {{ h: {held}; id: Holder(u8); }};\n"
+            ));
+        }
+        let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
+        assert_eq!((code, diagnostics.len()), wanted, "{first}: {diagnostics:?}");
+        assert!(diagnostics.iter().all(|diagnostic| diagnostic["code"] == "N0041"), "{diagnostics:?}");
+    };
+    let forms = vec![("u8", (2, 0)), ("u8[c2000]", (1, 1))];
+    for checked in jobs::map(&ThreadExecutor::new(2), forms, Arc::new(chain_check)) {
+        checked.unwrap_or_else(|panic| panic!("{panic:?}"));
+    }
+}
+
 /// The mistakes in a type are each reported, whether a length before them stands on a cycle or needs too much, R-142.
 #[test]
 fn a_type_written_after_a_cycle_or_a_long_chain_keeps_its_own_errors() {
@@ -411,6 +566,7 @@ fn a_cycle_longer_than_the_limit_is_one_error_naming_every_step_from_its_smalles
 const COUNT_FORMS: &[(&str, &str)] = &[
     ("local", "g{i}(); const g{i} := fn() -> u64 { let a: u8[C{next}] = .{}; return a.count; }"),
     ("result", "g{i}().count; const g{i} := fn() -> u8[C{next}] { return .{}; }"),
+    ("size", "meta.size_of(S{i}); const S{i} := struct { v: u8[C{next}]; }"),
     (
         "field",
         "g{i}(); const S{i} := struct { v: u8[C{next}]; }; \

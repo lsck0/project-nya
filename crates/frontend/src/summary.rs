@@ -670,39 +670,40 @@ pub(crate) fn pattern_bindings(tree: &SyntaxTree, source: &[u8], pattern: NodeIn
 
 /// The first name of the path `path_tokens` reads, without a list of the others; `None` where that reads none.
 pub(crate) fn path_root(tree: &SyntaxTree, node: NodeIndex) -> Option<TokenIndex> {
-    let is_name = |token: TokenIndex| tree.tokens.kind(token) == TokenKind::Identifier;
-    let mut at = node;
-    while let (NodeKind::Paren, Some(inner)) = (tree.kind(at), tree.slot(at, 0)) {
-        at = inner;
-    }
-    while tree.kind(at) == NodeKind::Member {
-        if !is_name(tree.last_token(at)) {
-            return None;
-        }
-        at = tree.slot(at, 0)?;
-    }
-    let root = tree.main_token(at);
-    (tree.kind(at) == NodeKind::Identifier && is_name(root)).then_some(root)
+    let mut root = None;
+    path_tokens_walk(tree, node, |name| root = Some(name)).then_some(root)?
 }
 
 /// The names of `name` or `scope.inner.name`, parentheses around it unwrapped, each by its token; `None` for any other
 /// expression.
 pub(crate) fn path_tokens(tree: &SyntaxTree, node: NodeIndex) -> Option<Vec<TokenIndex>> {
     let mut names = Vec::new();
+    let is_path = path_tokens_walk(tree, node, |name| names.push(name));
+    names.reverse();
+    is_path.then_some(names)
+}
+
+/// Gives `found` the tokens of a path, the last first; `false` where the node is no path, with some of them given.
+pub(crate) fn path_tokens_walk(tree: &SyntaxTree, node: NodeIndex, mut found: impl FnMut(TokenIndex)) -> bool {
     let mut at = node;
     while let (NodeKind::Paren, Some(inner)) = (tree.kind(at), tree.slot(at, 0)) {
         at = inner;
     }
+    let mut are_names = true;
+    let mut name_found = |name: TokenIndex| {
+        are_names &= tree.tokens.kind(name) == TokenKind::Identifier;
+        found(name);
+    };
     while tree.kind(at) == NodeKind::Member {
-        names.push(tree.last_token(at));
-        at = tree.slot(at, 0)?;
+        name_found(tree.last_token(at));
+        let Some(before) = tree.slot(at, 0) else { return false };
+        at = before;
     }
     if tree.kind(at) != NodeKind::Identifier {
-        return None;
+        return false;
     }
-    names.push(tree.main_token(at));
-    names.reverse();
-    names.iter().all(|&name| tree.tokens.kind(name) == TokenKind::Identifier).then_some(names)
+    name_found(tree.main_token(at));
+    are_names
 }
 
 /// A name a declaration gives another and the path it names, as `NameEntry::target` writes it.

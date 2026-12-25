@@ -6,7 +6,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use super::clauses::is_declared_as;
-use super::generics::{self, CompileTimeKind, CompileTimeParameter, Members, ParameterMeaning, members_of};
+use super::generics::{self, CompileTimeKind, Members, ParameterMeaning, members_of};
 use super::operators::is_alike;
 use super::patterns::variant_find;
 use super::scopes::{self, signature_told};
@@ -25,7 +25,7 @@ use crate::exact::{FoldValue, Form};
 use crate::expand::Expansion;
 use crate::lang::{self, Lanes, Scalar};
 use crate::query::{Seen, Target};
-use crate::syntax::{NodeIndex, NodeKind, TokenIndex, TokenKind};
+use crate::syntax::{NodeIndex, NodeKind, TokenIndex};
 
 /// Where a name is looked up: in a file and, inside a function, in the constants of the blocks around it first.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -103,22 +103,42 @@ impl Scope {
     pub(super) fn is_function_parameter(self, db: Db<'_>, name: &str) -> bool {
         let mut scope = self;
         while let Some((owner, _)) = scope.block {
-            // A constant takes none, and asking an untyped one's signature would ask for the value that holds the name.
+            // A constant takes none.
             let is_function = declaration_kind(db, owner) == Some(DeclarationKind::Function);
-            if is_function && self.checked_function != Some(owner) {
-                let parameters = &queries::declaration_signature(db, owner).parameters;
-                let is_named = |parameter: &CompileTimeParameter| {
-                    // What a literal captures is a local, which nothing inside it sees unless it captures it too.
-                    !matches!(parameter.kind, CompileTimeKind::Capture { .. }) && name_text(db, parameter.name) == name
-                };
-                if parameters.iter().any(is_named) {
-                    return true;
-                }
+            if is_function && self.checked_function != Some(owner) && declares_parameter(db, owner, name) {
+                return true;
             }
             scope = Self::of(db, owner);
         }
         false
     }
+
+    /// Asks for the signatures of the functions around, whose forms of a later phase come before the error of a name
+    /// that nothing declares.
+    fn functions_around_read(self, db: Db<'_>) {
+        let mut scope = self;
+        while let Some((owner, _)) = scope.block {
+            let is_function = declaration_kind(db, owner) == Some(DeclarationKind::Function);
+            if is_function && self.checked_function != Some(owner) {
+                queries::declaration_signature(db, owner);
+            }
+            scope = Self::of(db, owner);
+        }
+    }
+}
+
+/// Whether a function declares `$name` or `name: type` in its signature, from its syntax alone: the needs of what its body declares are
+/// read while a signature is, and may be while this one is.
+fn declares_parameter(db: Db<'_>, function: Declaration, name: &str) -> bool {
+    let Some(syntax) = queries::signature_syntax(db, function) else { return false };
+    let view = View::new(&syntax);
+    let nodes = (0..syntax.tree.kinds.len() as u32).map(NodeIndex);
+    let mut declared = nodes.filter(|&node| match view.kind(node) {
+        NodeKind::CompileTime => true,
+        NodeKind::Parameter => view.slot(node, 1).is_some_and(|written| view.text(written) == "type"),
+        _ => false,
+    });
+    declared.any(|node| view.slot(node, 0).is_some_and(|written| view.token_text(written) == name))
 }
 
 /// The declarations a name found in one file, in source order, its public ones alone when `public_only`.
@@ -435,9 +455,9 @@ fn member_of(
             if !is_unknown || !is_declared_as(db, named.first(), NodeKind::Enum) {
                 return Ok(Some(member));
             }
-            let is_value = variant_find(db, named.first(), name).is_some();
-            let in_error = queries::declaration_signature(db, named.first()).kind == SignatureKind::Error;
-            Ok((!is_value).then_some(Found::Nothing { silent: in_error }))
+            let values = queries::enum_value_names(db, named.first());
+            let is_value = values.binary_search_by(|&value| name_text(db, value).cmp(name)).is_ok();
+            Ok((!is_value).then_some(member))
         }
         (None, Found::Scalar(scalar)) => Ok(Some(scalar_member(db, file, *scalar, name))),
         _ => Ok(None),
@@ -673,8 +693,41 @@ fn attached_path(db: Db<'_>, constant: Declaration) -> Option<AttachedPath> {
 
 /// The names of a path from a scope, its first found as `name_find` finds one.
 pub(super) fn path_walk(db: Db<'_>, scope: Scope, names: &[&str]) -> Walk {
-    let first = names.first().map_or(Found::Nothing { silent: true }, |name| name_declared(db, scope, name));
-    Walk::over(db, scope.file, first, names.iter().copied().skip(1), true)
+    let mut walk = texts_walk(db, scope, names.iter().copied());
+    if walk.found == (Found::Nothing { silent: false }) {
+        let reached = walk.steps.len().checked_sub(2).and_then(|index| walk.steps[index]);
+        let is_lost = match reached {
+            Some(reached) => enum_is_in_error(db, reached),
+            None => {
+                scope.functions_around_read(db);
+                false
+            }
+        };
+        walk.found = Found::Nothing { silent: is_lost };
+    }
+    walk
+}
+
+/// Whether a declaration is an enum in error, or names one: a name it lacks may be one that the error lost.
+fn enum_is_in_error(db: Db<'_>, named: Declaration) -> bool {
+    let named = match declaration_kind(db, named) {
+        Some(DeclarationKind::Alias) => queries::alias_target(db, named).declaration(),
+        _ => Some(named),
+    };
+    named.filter(|&named| is_declared_as(db, named, NodeKind::Enum)).is_some_and(|named| {
+        queries::needs_too_long(db, named) || queries::declaration_signature(db, named).kind == SignatureKind::Error
+    })
+}
+
+/// `path_walk` of the names as they are written, for a search that a signature may wait for: it asks for none, so a
+/// name that finds nothing may be one that an error elsewhere lost.
+pub(super) fn written_walk(db: Db<'_>, scope: Scope, names: &[PathName<'_>]) -> Walk {
+    texts_walk(db, scope, names.iter().map(|name| name.text))
+}
+
+fn texts_walk<'name>(db: Db<'_>, scope: Scope, mut names: impl Iterator<Item = &'name str>) -> Walk {
+    let first = names.next().map_or(Found::Nothing { silent: true }, |name| name_declared(db, scope, name));
+    Walk::over(db, scope.file, first, names, true)
 }
 
 /// The macros a file calls as `name` or `scope.name`, R-255, by that path.
@@ -941,13 +994,17 @@ pub(super) fn first_names(db: Db<'_>, alias: Declaration) -> Vec<Declaration> {
 
 /// The names of `name` or `scope.name` with their spans, R-143; `None` for any other expression.
 pub(super) fn path_names<'syntax>(view: &View<'syntax>, node: NodeIndex) -> Option<Vec<PathName<'syntax>>> {
+    let mut names = Vec::new();
+    path_read(view, node, &mut names).then_some(names)
+}
+
+/// `path_names` into a list that is kept for the next path; `false` for any other expression.
+pub(super) fn path_read<'syntax>(view: &View<'syntax>, node: NodeIndex, names: &mut Vec<PathName<'syntax>>) -> bool {
+    names.clear();
     let name = |token: TokenIndex| PathName { text: view.text_at(token), span: view.place(token) };
-    // Most paths are one name, which needs no walk.
-    if view.kind(node) == NodeKind::Identifier {
-        let token = view.tree.main_token(node);
-        return (view.tree.tokens.kind(token) == TokenKind::Identifier).then(|| vec![name(token)]);
-    }
-    queries::path_tokens(view.tree, node).map(|tokens| tokens.into_iter().map(name).collect())
+    let is_path = queries::path_tokens_walk(view.tree, node, |token| names.push(name(token)));
+    names.reverse();
+    is_path
 }
 
 /// A name of a path as it is written.
@@ -1722,7 +1779,10 @@ impl<'checker> BodyChecker<'checker> {
         }
         // `Direction.north`, where a walk ends before a value that an enum names.
         if walk.steps.len() + 1 == names.len() && walk.found.is_declared_type() {
-            return Some(Found::Nothing { silent: false });
+            let enumeration = walk.found.declaration();
+            let in_error = enumeration
+                .is_some_and(|named| queries::declaration_signature(self.db, named).kind == SignatureKind::Error);
+            return Some(Found::Nothing { silent: in_error });
         }
         let is_unknown = walk.found == (Found::Nothing { silent: false });
         if is_unknown && self.path_names_variant(member, &names[..walk.steps.len()]) {

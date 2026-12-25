@@ -12,8 +12,8 @@ use std::sync::Arc;
 use super::clauses::evaluated_nodes;
 use super::enums::enum_name_taken;
 use super::names::{
-    Named, OwnMembers, Scope, first_names, import_split, member_name, member_owner, path_names, path_texts, path_walk,
-    scope_bound, target_walk, type_members,
+    Named, OwnMembers, PathName, Scope, first_names, import_split, member_name, member_owner, path_names, path_read,
+    scope_bound, target_walk, type_members, written_walk,
 };
 use super::operators::attached_named;
 use super::signatures::{names_function_type, string_value};
@@ -413,51 +413,113 @@ fn held_parts(view: &View<'_>, written: NodeIndex) -> Option<Vec<NodeIndex>> {
     }
 }
 
-/// The types that the fields of a struct or the variants of a union, `value`, write by value, in source order.
-fn members_written(view: &View<'_>, value: NodeIndex) -> Vec<NodeIndex> {
-    let members = view.slot(value, 2).map(|list| view.children(list)).unwrap_or_default();
-    let fields = members.into_iter().filter_map(|member| view.unmarked(member));
-    let fields = fields.filter(|&member| view.kind(member) == NodeKind::Field);
-    fields.filter_map(|field| view.slot(field, 1)).collect()
-}
-
-/// What an instance `Generic(A, B)` holds by value: the generic itself, and each argument that it holds one of.
-fn generic_held_parts(db: Db<'_>, scope: Scope, view: &View<'_>, instance: NodeIndex) -> Option<Vec<NodeIndex>> {
-    let callee = view.slot(instance, 0)?;
+/// `held_parts`, and what an instance `Generic(A, B)` holds by value: the generic itself, and each argument that it
+/// holds one of.
+fn types_held(db: Db<'_>, scope: Scope, view: &View<'_>, written: NodeIndex) -> Option<Vec<NodeIndex>> {
+    if view.kind(written) != NodeKind::Call {
+        return held_parts(view, written);
+    }
+    let callee = view.slot(written, 0)?;
     let path = path_names(view, callee)?;
     let mut parts = vec![callee];
-    let Some(generic) = path_walk(db, scope, &path_texts(&path)).found.declaration() else { return Some(parts) };
-    let held = held_parameters(db, generic);
-    let arguments = view.slot(instance, 1).map(|list| view.children(list)).unwrap_or_default();
-    for (index, argument) in arguments.into_iter().enumerate() {
-        if held.contains(&(index as u32)) {
-            parts.push(argument);
-        }
+    if scope.is_parameter_name(db, view, path[0].text) {
+        return Some(parts);
     }
+    let Some(generic) = written_walk(db, scope, &path).found.declaration() else { return Some(parts) };
+    let held = held_parameters(db, generic);
+    let arguments = view.slot(written, 1).map(|list| view.children(list)).unwrap_or_default();
+    parts.extend((0..).zip(arguments).filter(|(index, _)| held.contains(index)).map(|(_, argument)| argument));
     Some(parts)
 }
 
-/// The compile time parameters whose types a value of the generic holds by value, by index: read from the syntax of the
-/// generic and of those it holds, since the search for needs asks this, and a signature may ask for that search. Each
-/// type written in one is looked at once, however the generics hold each other.
-fn held_parameters(db: Db<'_>, generic: Declaration) -> BTreeSet<u32> {
-    let mut search = HeldSearch::default();
-    let first = search.generic_open(db, generic);
-    while let Some(part) = search.open.pop() {
-        search.part_look(db, part);
-    }
-    let of_first = search.held.into_iter().filter(|held| held.generic == first);
-    of_first.map(|held| held.parameter).collect()
+/// The fields of a struct, the variants of a union or the values of an enum that a declaration writes as `value`.
+fn fields_written<'view>(view: &'view View<'_>, value: NodeIndex) -> impl Iterator<Item = NodeIndex> + 'view {
+    let members = view.slot(value, 2).into_iter().flat_map(|list| view.tree.children(list));
+    let members = members.filter_map(|member| view.unmarked(member));
+    members.filter(|&member| view.kind(member) == NodeKind::Field)
 }
 
-/// A search for what generics hold by value, `held_parameters`. An argument given for a parameter that is not known to
-/// be held stands in `waiting` until it is.
+/// A place in a list as the lists here hold it.
+pub(super) fn row_number(place: usize) -> u32 {
+    u32::try_from(place).expect("a program writes fewer names than a `u32` counts")
+}
+
+/// The struct or union that a generic's declaration writes.
+fn generic_value(view: &View<'_>) -> Option<NodeIndex> {
+    let value = view.slot(view.declaration()?, 2)?;
+    matches!(view.kind(value), NodeKind::Struct | NodeKind::Union).then_some(value)
+}
+
+/// The names of the compile time parameters that a copy's own struct or union declares, `struct(T: type, N: u64)`.
+fn type_parameter_names<'syntax>(view: &View<'syntax>) -> impl Iterator<Item = &'syntax str> {
+    let parameters = generic_value(view).and_then(|generic| view.slot(generic, 0));
+    let parameters = parameters.into_iter().flat_map(|list| view.tree.children(list));
+    parameters.filter_map(|parameter| view.slot(parameter, 0)).map(|name| view.token_text(name))
+}
+
+/// The compile time parameter of the generic of `view` that a type names, by index.
+fn parameter_named(view: &View<'_>, written: NodeIndex) -> Option<u32> {
+    let path = path_names(view, written)?;
+    let [named] = &path[..] else { return None };
+    type_parameter_names(view).position(|parameter| parameter == named.text).map(row_number)
+}
+
+impl Scope {
+    /// Whether the first name of a path in a declaration's copy is a compile time parameter, the declaration's own or
+    /// that of a function around it, which is no declaration, whatever the file declares under its name.
+    fn is_parameter_name(self, db: Db<'_>, view: &View<'_>, name: &str) -> bool {
+        type_parameter_names(view).any(|parameter| parameter == name) || self.is_function_parameter(db, name)
+    }
+}
+
+/// The compile time parameters whose types a value of the generic holds by value, by index. A generic that leads to
+/// more than `NEEDS_NEAR` others is answered by the one pass over the program, unless it stands in a body.
+fn held_parameters(db: Db<'_>, generic: Declaration) -> BTreeSet<u32> {
+    let near = HeldSearch::run(db, [generic], NEEDS_NEAR);
+    if let Some(found) = near.and_then(|near| near.held_of(generic)) {
+        return found;
+    }
+    let of_program = || queries::generics_held(db, Program::get(db)).held_of(generic);
+    let is_whole = generic.owner(db).is_none() && !queries::is_outlined(db, generic.file(db));
+    let alone = || HeldSearch::run(db, [generic], usize::MAX)?.held_of(generic);
+    is_whole.then(of_program).flatten().or_else(alone).unwrap_or_default()
+}
+
+/// `generics_held`' body.
+pub(crate) fn generics_held_build(db: Db<'_>, program: Program) -> GenericsHeld {
+    let whole = program.files(db).iter().filter(|&&file| !queries::is_outlined(db, file));
+    let declared = whole.flat_map(|&file| queries::declarations_placed(db, file));
+    let types = declared.filter(|placed| placed.kind == DeclarationKind::Type).map(|placed| placed.declaration);
+    HeldSearch::run(db, types, usize::MAX).unwrap_or_default()
+}
+
+/// Which parameters of generic types a value holds by value: the number of each generic looked at, by its declaration,
+/// and the parameters held.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub(crate) struct GenericsHeld {
+    generic_by_declaration: BTreeMap<u32, u32>,
+    held: BTreeSet<HeldParameter>,
+}
+
+impl GenericsHeld {
+    /// `None` for a type that was not looked at.
+    fn held_of(&self, declaration: Declaration) -> Option<BTreeSet<u32>> {
+        let generic = *self.generic_by_declaration.get(&declaration_index(declaration))?;
+        let first = HeldParameter { generic, parameter: 0 };
+        let last = HeldParameter { generic, parameter: u32::MAX };
+        Some(self.held.range(first..=last).map(|held| held.parameter).collect())
+    }
+}
+
+/// A search for what generics hold by value, read from the syntax of each and of those it holds, since the search for
+/// needs asks this, and a signature may ask for that search. Each type written in one is looked at once, however the
+/// generics hold each other. An argument given for a parameter that is not known to be held stands in `waiting` until
+/// it is.
 #[derive(Default)]
 struct HeldSearch {
+    found: GenericsHeld,
     generics: Vec<GenericSyntax>,
-    generic_by_declaration: BTreeMap<u32, u32>,
     open: Vec<HeldPart>,
-    held: BTreeSet<HeldParameter>,
     waiting: BTreeMap<HeldParameter, Vec<HeldPart>>,
 }
 
@@ -476,29 +538,51 @@ struct HeldPart {
 }
 const _: () = assert!(size_of::<HeldPart>() == 8);
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 struct HeldParameter {
     generic: u32,
     parameter: u32,
 }
+const _: () = assert!(size_of::<HeldParameter>() == 8);
 
 impl HeldSearch {
+    /// `None` where the generics lead to more than `count_max`.
+    fn run<Generics>(db: Db<'_>, generics: Generics, count_max: usize) -> Option<GenericsHeld>
+    where
+        Generics: IntoIterator<Item = Declaration>,
+    {
+        let mut search = Self::default();
+        for generic in generics {
+            search.generic_open(db, generic);
+        }
+        while let Some(part) = search.open.pop() {
+            // A form of a later phase in a type is its own check's, and no other type's search ends for it.
+            let _ = queries::supported(|| search.part_look(db, part));
+            if search.generics.len() > count_max {
+                return None;
+            }
+        }
+        Some(search.found)
+    }
+
     /// The index of a generic, whose members are open from the first time it is met.
     fn generic_open(&mut self, db: Db<'_>, declaration: Declaration) -> u32 {
-        let next = u32::try_from(self.generics.len()).expect("declarations have u32 indices");
-        let generic = *self.generic_by_declaration.entry(declaration_index(declaration)).or_insert(next);
-        if generic != next {
+        let index = declaration_index(declaration);
+        if let Some(&generic) = self.found.generic_by_declaration.get(&index) {
             return generic;
         }
+        let generic = row_number(self.generics.len());
         let syntax = queries::signature_syntax(db, declaration).filter(|syntax| syntax.fault == SyntaxFault::None);
         if let Some(syntax) = &syntax {
             let view = View::new(syntax);
-            let members = generic_value(&view).map(|value| members_written(&view, value)).unwrap_or_default();
-            self.open.extend(members.into_iter().map(|written| HeldPart { generic, written }));
+            let fields = generic_value(&view).into_iter().flat_map(|value| fields_written(&view, value));
+            let written = fields.filter_map(|field| view.slot(field, 1));
+            self.open.extend(written.map(|written| HeldPart { generic, written }));
             if is_storage(&view) {
-                self.held.insert(HeldParameter { generic, parameter: STORAGE_ELEMENT });
+                self.found.held.insert(HeldParameter { generic, parameter: STORAGE_ELEMENT });
             }
         }
+        self.found.generic_by_declaration.insert(index, generic);
         self.generics.push(GenericSyntax { declaration, syntax });
         generic
     }
@@ -516,7 +600,7 @@ impl HeldSearch {
         }
         if let Some(parameter) = parameter_named(&view, part.written) {
             let held = HeldParameter { generic: part.generic, parameter };
-            self.held.insert(held);
+            self.found.held.insert(held);
             self.open.extend(self.waiting.remove(&held).unwrap_or_default());
         }
     }
@@ -524,14 +608,14 @@ impl HeldSearch {
     /// Opens each argument of an instance that its generic holds; any other waits until that is known.
     fn instance_look(&mut self, db: Db<'_>, view: &View<'_>, scope: Scope, instance: HeldPart) {
         let path = view.slot(instance.written, 0).and_then(|callee| path_names(view, callee));
-        let Some(path) = path.filter(|path| !scope.is_function_parameter(db, path[0].text)) else { return };
-        let Some(callee) = path_walk(db, scope, &path_texts(&path)).found.declaration() else { return };
+        let Some(path) = path.filter(|path| !scope.is_parameter_name(db, view, path[0].text)) else { return };
+        let Some(callee) = written_walk(db, scope, &path).found.declaration() else { return };
         let generic = self.generic_open(db, callee);
         let arguments = view.slot(instance.written, 1).map(|list| view.children(list)).unwrap_or_default();
         for (parameter, written) in (0..).zip(arguments) {
             let argument = HeldPart { written, ..instance };
             let asked = HeldParameter { generic, parameter };
-            match self.held.contains(&asked) {
+            match self.found.held.contains(&asked) {
                 true => self.open.push(argument),
                 false => self.waiting.entry(asked).or_default().push(argument),
             }
@@ -550,25 +634,10 @@ fn is_storage(view: &View<'_>) -> bool {
     })
 }
 
-/// The struct or union that a generic's declaration writes.
-fn generic_value(view: &View<'_>) -> Option<NodeIndex> {
-    let value = view.slot(view.declaration()?, 2)?;
-    matches!(view.kind(value), NodeKind::Struct | NodeKind::Union).then_some(value)
-}
-
-/// The compile time parameter of the generic of `view` that a type names, by index.
-fn parameter_named(view: &View<'_>, written: NodeIndex) -> Option<u32> {
-    let path = path_names(view, written)?;
-    let [named] = &path[..] else { return None };
-    let parameters = view.children(view.slot(generic_value(view)?, 0)?);
-    let is_named =
-        |parameter: NodeIndex| view.slot(parameter, 0).is_some_and(|name| view.token_text(name) == named.text);
-    (0..).zip(parameters).find(|&(_, parameter)| is_named(parameter)).map(|(index, _)| index)
-}
-
 /// The declarations a constant's value or a type's layout needs, in source order, each once: the names of an alias's
 /// path or of a constant's value, and the types a struct's fields or a union's variants hold by value, R-198. A
-/// constant that names a function type needs the constants in it.
+/// constant needs the constants in its declared type, one that names a function type those in it, and a type those in
+/// what its fields and values write, a count behind a pointer among them.
 fn declaration_uses(db: Db<'_>, declaration: Declaration) -> Vec<Use> {
     let syntax = queries::signature_syntax(db, declaration).filter(|syntax| syntax.fault == SyntaxFault::None);
     let Some(syntax) = syntax else { return Vec::new() };
@@ -585,55 +654,111 @@ fn declaration_uses(db: Db<'_>, declaration: Declaration) -> Vec<Use> {
             .is_some_and(|target| declaration_kind(db, target) == Some(DeclarationKind::Type)),
         kind => kind == Some(DeclarationKind::Type),
     };
-    let mut add = |steps: Vec<Option<Declaration>>, spans: Vec<Span>| {
-        let last = spans.len().saturating_sub(1);
-        for (index, (step, span)) in steps.into_iter().zip(spans).enumerate() {
-            let step = step.filter(|step| uses.iter().all(|(known, _)| known != step));
+    let mut use_add = |step: Declaration, span: Span| {
+        if uses.iter().all(|&(known, _)| known != step) {
+            uses.push((step, Span { file: declaration_file_id(declaration), ..span }));
+        }
+    };
+    let mut steps_add = |steps: &[Option<Declaration>], last: usize, span_of: &dyn Fn(usize) -> Span| {
+        for (index, step) in steps.iter().enumerate() {
             if let Some(step) = step.filter(|&step| index == last || !is_type(step)) {
-                uses.push((step, Span { file: declaration_file_id(declaration), ..span }));
+                use_add(step, span_of(index));
             }
         }
-    };
-    let mut path_add = |node: NodeIndex| {
-        if let Some(path) = path_names(&view, node) {
-            let spans = path.iter().map(|name| name.span).collect();
-            add(path_walk(db, scope, &path_texts(&path)).steps, spans);
+        // A member of a constant is one of its type's, whose fields' types are read with it.
+        let found = steps.iter().rposition(Option::is_some).filter(|&index| index < last);
+        if let Some((index, constant)) = found.and_then(|index| Some((index, steps[index]?))) {
+            declared_types_held(db, constant).into_iter().for_each(|held| use_add(held, span_of(index)));
         }
     };
+    let mut path = Vec::new();
     let value = view.slot(node, 2);
-    match entry.kind {
+    let paths: Vec<NodeIndex> = match entry.kind {
         DeclarationKind::Alias => {
             let spans = binding_spans(db, &view, node, declaration).map_or(Vec::new(), |binding| binding.path);
-            add(target_walk(db, scope, names.text_of(entry.target)).steps, spans);
+            let steps = target_walk(db, scope, names.text_of(entry.target)).steps;
+            // Only a name with a place in the copy is a use.
+            steps_add(&steps[..steps.len().min(spans.len())], spans.len().saturating_sub(1), &|index| spans[index]);
+            Vec::new()
         }
         DeclarationKind::Constant => {
             let has_type = view.slot(node, 1).is_some();
-            let paths = match value {
-                None => Vec::new(),
-                Some(value) if view.kind(value) == NodeKind::Function => {
-                    constants_in_function_type(db, &view, scope, value)
+            let mut written_types: Vec<NodeIndex> = view.slot(node, 1).into_iter().collect();
+            let mut value_paths = Vec::new();
+            match value {
+                Some(value) if view.kind(value) == NodeKind::Function => written_types.push(value),
+                Some(value) => {
+                    // A value without a declared type is checked for its type, and with it its literals' signatures.
+                    if !has_type {
+                        literal_signatures_add(&view, value, &mut written_types);
+                    }
+                    value_paths = signature_paths(&view, value, has_type);
                 }
-                Some(value) => signature_paths(&view, value, has_type),
-            };
-            paths.into_iter().for_each(&mut path_add);
+                None => {}
+            }
+            let mut paths = constants_in_types(db, &view, scope, written_types, &mut path);
+            paths.append(&mut value_paths);
+            paths
         }
         DeclarationKind::Type => {
-            let mut held = value.map(|value| members_written(&view, value)).unwrap_or_default();
+            let base = value.filter(|&value| view.kind(value) == NodeKind::Distinct);
+            let mut counted: Vec<NodeIndex> = base.and_then(|base| view.slot(base, 1)).into_iter().collect();
+            // A field's default is checked apart from the type, an enum's value is read with it.
+            let is_enum = value.is_some_and(|value| view.kind(value) == NodeKind::Enum);
+            let mut held = Vec::new();
+            for field in value.into_iter().flat_map(|value| fields_written(&view, value)) {
+                held.extend(view.slot(field, 1));
+                counted.extend(view.slot(field, 2).filter(|_| is_enum));
+            }
+            // A path alone is one of the types held.
+            counted.extend(held.iter().copied().filter(|&written| queries::path_root(view.tree, written).is_none()));
             held.reverse();
+            let mut paths = Vec::new();
             while let Some(written) = held.pop() {
-                let parts = match view.kind(written) {
-                    NodeKind::Call => generic_held_parts(db, scope, &view, written),
-                    _ => held_parts(&view, written),
-                };
-                match parts {
+                match types_held(db, scope, &view, written) {
                     Some(parts) => held.extend(parts.into_iter().rev()),
-                    None => path_add(written),
+                    None => paths.push(written),
                 }
             }
+            paths.append(&mut constants_in_types(db, &view, scope, counted, &mut path));
+            paths
         }
-        DeclarationKind::Function | DeclarationKind::Import | DeclarationKind::Tag => {}
+        DeclarationKind::Function => {
+            let signature = value.into_iter().flat_map(|value| signature_nodes(&view, value)).collect();
+            constants_in_types(db, &view, scope, signature, &mut path)
+        }
+        DeclarationKind::Import | DeclarationKind::Tag => Vec::new(),
+    };
+    for written in paths {
+        if path_read(&view, written, &mut path) && !scope.is_parameter_name(db, &view, path[0].text) {
+            steps_add(&written_walk(db, scope, &path).steps, path.len() - 1, &|index| path[index].span);
+        }
     }
     uses
+}
+
+/// The types that a constant's declared type holds by value, itself among them.
+fn declared_types_held(db: Db<'_>, constant: Declaration) -> Vec<Declaration> {
+    if declaration_kind(db, constant) != Some(DeclarationKind::Constant) {
+        return Vec::new();
+    }
+    let syntax = queries::signature_syntax(db, constant).filter(|syntax| syntax.fault == SyntaxFault::None);
+    let Some(syntax) = syntax else { return Vec::new() };
+    let view = View::new(&syntax);
+    let scope = Scope::of(db, constant);
+    let mut open: Vec<NodeIndex> = view.declaration().and_then(|node| view.slot(node, 1)).into_iter().collect();
+    let (mut held, mut path) = (Vec::new(), Vec::new());
+    while let Some(written) = open.pop() {
+        if let Some(parts) = types_held(db, scope, &view, written) {
+            open.extend(parts);
+            continue;
+        }
+        if path_read(&view, written, &mut path) && !scope.is_parameter_name(db, &view, path[0].text) {
+            let named = written_walk(db, scope, &path).found.declaration();
+            held.extend(named.filter(|&named| declaration_kind(db, named) == Some(DeclarationKind::Type)));
+        }
+    }
+    held
 }
 
 /// Every declaration of the program that a declaration names in its signature, a constant's value, a tag's or a
@@ -677,7 +802,7 @@ fn spirv_entries_named(db: Db<'_>, declaration: Declaration) -> Vec<Use> {
     let scope = Scope::of(db, declaration);
     let calls_spirv = |call: NodeIndex| {
         let path = view.slot(call, 0).and_then(|callee| path_names(&view, callee));
-        let callee = path.and_then(|path| path_walk(db, scope, &path_texts(&path)).found.declaration());
+        let callee = path.and_then(|path| written_walk(db, scope, &path).found.declaration());
         let signature = callee.and_then(|callee| queries::declaration_signature_or_phase(db, callee).ok());
         signature.is_some_and(|signature| signature.kind == SignatureKind::Primitive(Primitive::Spirv))
     };
@@ -755,11 +880,10 @@ fn declarations_found(db: Db<'_>, view: &View<'_>, scope: Scope, node: NodeIndex
     }
     let mut found = Vec::new();
     if let Some(path) = path_names(view, node) {
-        // A literal names the compile time parameters of the function around it, which are no declarations.
-        if scope.is_function_parameter(db, path[0].text) {
+        if scope.is_parameter_name(db, view, path[0].text) {
             return found;
         }
-        let walk = path_walk(db, scope, &path_texts(&path));
+        let walk = written_walk(db, scope, &path);
         for (step, name) in walk.steps.iter().zip(&path) {
             found.extend(step.map(|step| (step, name.span)));
         }
@@ -792,32 +916,36 @@ fn declaration_names_and_tags(db: Db<'_>, declaration: Declaration) -> Vec<Use> 
 /// value's, so those are every path in it. With one they are the names operators may fold over, R-261; what the rest of
 /// the value needs is found when it is evaluated, R-070.
 fn signature_paths(view: &View<'_>, value: NodeIndex, has_type: bool) -> Vec<NodeIndex> {
+    let is_read = |node: NodeIndex| match view.kind(node) {
+        NodeKind::Paren | NodeKind::Chain => true,
+        // Its body is checked apart from the value it is part of.
+        NodeKind::Function => false,
+        _ => !has_type,
+    };
     // A value that is a path binds no names of its own.
-    if path_names(view, value).is_some() {
+    if queries::path_root(view.tree, value).is_some() {
         return vec![value];
+    }
+    // Most values are a number or a text.
+    if !is_read(value) || view.tree.children(value).next().is_none() {
+        return Vec::new();
     }
     let own_names = LazyCell::new(|| queries::value_names(view.tree, value));
     let is_own = |path: NodeIndex| {
-        let first = queries::path_tokens(view.tree, path).and_then(|names| names.first().copied());
+        let first = queries::path_root(view.tree, path);
         first.is_some_and(|token| own_names.iter().any(|name| name.names(view.tree, view.source, token)))
     };
     let mut paths = Vec::new();
     let mut open = vec![value];
     while let Some(node) = open.pop() {
         // A name inside a longer path is the path's.
-        if path_names(view, node).is_some() {
+        if queries::path_root(view.tree, node).is_some() {
             if !is_own(node) {
                 paths.push(node);
             }
             continue;
         }
-        let is_read = match view.kind(node) {
-            NodeKind::Paren | NodeKind::Chain => true,
-            // Its body is checked apart from the value it is part of.
-            NodeKind::Function => false,
-            _ => !has_type,
-        };
-        if !is_read {
+        if !is_read(node) {
             continue;
         }
         let first = open.len();
@@ -847,23 +975,35 @@ fn literal_parts(view: &View<'_>, literal: NodeIndex) -> Vec<NodeIndex> {
     parts
 }
 
-/// The paths in a function type that name constants, which its type is built of; a declared type it names by its
-/// declaration alone.
-fn constants_in_function_type(db: Db<'_>, view: &View<'_>, scope: Scope, function_type: NodeIndex) -> Vec<NodeIndex> {
+/// The paths in written types that name constants, whose signatures their reading asks for; a declared type they name
+/// by its declaration alone. `path` is a list to read into.
+pub(super) fn constants_in_types<'syntax>(
+    db: Db<'_>,
+    view: &View<'syntax>,
+    scope: Scope,
+    written: Vec<NodeIndex>,
+    path: &mut Vec<PathName<'syntax>>,
+) -> Vec<NodeIndex> {
     let mut paths = Vec::new();
-    let mut open = vec![function_type];
+    let mut open = written;
+    open.reverse();
     while let Some(node) = open.pop() {
         if view.kind(node) == NodeKind::Parameter {
             // A parameter without a name stands as its type alone.
             open.extend(view.slot(node, 1).or_else(|| view.slot(node, 0)));
             continue;
         }
-        let Some(path) = path_names(view, node) else {
-            open.extend(view.children(node).into_iter().rev());
+        if !path_read(view, node, path) {
+            open.extend(view.tree.children(node).rev());
             continue;
-        };
-        let named = path_walk(db, scope, &path_texts(&path)).found.declaration();
-        if named.is_some_and(|named| declaration_kind(db, named) == Some(DeclarationKind::Constant)) {
+        }
+        if scope.is_parameter_name(db, view, path[0].text) {
+            continue;
+        }
+        let named = written_walk(db, scope, path).found.declaration();
+        // An alias that stands after every alias is followed is a value's, `const N := buffer.count;`.
+        let kind = named.and_then(|named| declaration_kind(db, named));
+        if matches!(kind, Some(DeclarationKind::Constant | DeclarationKind::Alias)) {
             paths.push(node);
         }
     }
@@ -873,9 +1013,9 @@ fn constants_in_function_type(db: Db<'_>, view: &View<'_>, scope: Scope, functio
 /// `declaration_needs`' body.
 pub(crate) fn declaration_needs_build(db: Db<'_>, declaration: Declaration) -> Vec<Declaration> {
     match declaration_kind(db, declaration) {
-        Some(DeclarationKind::Alias | DeclarationKind::Constant | DeclarationKind::Type) => {
-            declaration_uses(db, declaration).into_iter().map(|(step, _)| step).collect()
-        }
+        Some(
+            DeclarationKind::Alias | DeclarationKind::Constant | DeclarationKind::Function | DeclarationKind::Type,
+        ) => declaration_uses(db, declaration).into_iter().map(|(step, _)| step).collect(),
         _ => Vec::new(),
     }
 }
@@ -1011,7 +1151,7 @@ impl CountsSearch<'_> {
         let function = value.filter(|&value| view.kind(value) == NodeKind::Function);
         let mut nodes: Vec<NodeIndex> = match (part, function) {
             (PartRead::Whole, Some(function)) => view.children(function),
-            (PartRead::Signature, Some(function)) => signature_nodes(&view, function),
+            (PartRead::Signature, Some(function)) => signature_nodes(&view, function).collect(),
             (PartRead::Whole, None) => [written, value].into_iter().flatten().collect(),
             (PartRead::Signature, None) => written.or(value).into_iter().collect(),
         };
@@ -1070,7 +1210,7 @@ impl CountsSearch<'_> {
             start = inner;
         }
         let Some(path) = path_names(view, start) else { return false };
-        match path_walk(self.db, Scope::of(self.db, declaration), &path_texts(&path)).found {
+        match written_walk(self.db, Scope::of(self.db, declaration), &path).found {
             Found::Scalar(_) | Found::Lanes(_) => true,
             Found::Declarations(named) => declaration_kind(self.db, named.first()) == Some(DeclarationKind::Type),
             _ => false,
@@ -1078,9 +1218,24 @@ impl CountsSearch<'_> {
     }
 }
 
+/// Adds the parameters and the results of the function literals in a value, none within another's body.
+fn literal_signatures_add(view: &View<'_>, value: NodeIndex, signatures: &mut Vec<NodeIndex>) {
+    if view.tree.children(value).next().is_none() {
+        return;
+    }
+    let mut open = vec![value];
+    while let Some(node) = open.pop() {
+        if view.kind(node) == NodeKind::Function {
+            signatures.extend(signature_nodes(view, node));
+        } else {
+            open.extend(view.tree.children(node).rev());
+        }
+    }
+}
+
 /// The parameters and the result of a function literal.
-fn signature_nodes(view: &View<'_>, function: NodeIndex) -> Vec<NodeIndex> {
-    [view.slot(function, 1), view.slot(function, 2)].into_iter().flatten().collect()
+fn signature_nodes(view: &View<'_>, function: NodeIndex) -> impl Iterator<Item = NodeIndex> {
+    [view.slot(function, 1), view.slot(function, 2)].into_iter().flatten()
 }
 
 /// Whether more than `NEEDS_MAX` needs follow each other from the declaration on, as they do without end before a
@@ -1098,6 +1253,9 @@ pub(super) fn needs_run_past(db: Db<'_>, declaration: Declaration, needs: Needs)
 
 /// Whether every run of needs from the declaration on ends within `NEEDS_NEAR` steps and `NEEDS_NEAR_MET` declarations.
 fn needs_end_near(db: Db<'_>, declaration: Declaration, needs: Needs) -> bool {
+    if needs_of(db, declaration, needs).is_empty() {
+        return true;
+    }
     // Every level met so far, one after the other, each declaration once in its level; the last starts at `level_start`.
     let (mut met, mut level_start) = (vec![declaration], 0);
     for _ in 0..NEEDS_NEAR {
@@ -1135,7 +1293,17 @@ pub(super) fn needs_diagnostics(db: Db<'_>, declaration: Declaration) -> Vec<Dia
     let own = cycles.get(&declaration_index(declaration)).map(Vec::as_slice).unwrap_or_default();
     let reported = own.iter().map(|steps| cycle_diagnostic(db, declaration, steps, Needs::All));
     let mut diagnostics: Vec<Diagnostic> = reported.collect();
-    let is_first = !queries::declaration_needs(db, declaration).iter().any(|&step| queries::needs_too_long(db, step));
+    // A function is computed whatever it needs, and what its signature needs is in error itself.
+    let is_function = |step: Declaration| declaration_kind(db, step) == Some(DeclarationKind::Function);
+    let is_step_too_far = |&step: &Declaration| {
+        let is_too_long = |&need: &Declaration| queries::needs_too_long(db, need);
+        match is_function(step) {
+            true => queries::declaration_needs(db, step).iter().any(is_too_long),
+            false => is_too_long(&step),
+        }
+    };
+    let is_first =
+        !is_function(declaration) && !queries::declaration_needs(db, declaration).iter().any(is_step_too_far);
     if is_first && let Some(span) = declaration_name_span(db, declaration) {
         let name = declaration_name(db, declaration);
         let message = format!("`{name}` needs more than {NEEDS_MAX} declarations in a row to be computed");
@@ -1555,12 +1723,36 @@ fn cycles_of(db: Db<'_>, graph: &NeedsGraph) -> Cycles {
     while let Some(mut knot) = knots.pop() {
         let Some(start) = knot.iter().copied().min_by_key(key) else { continue };
         let step = |(index, place): (u32, u32)| (graph.declarations[index as usize], place);
-        let ways = graph.ways_back(start, &knot).into_iter().map(|way| way.into_iter().map(step).collect()).collect();
+        let mut ways: Vec<Vec<Step>> = Vec::new();
+        let mut reported = vec![start];
+        for way in graph.ways_back(start, &knot) {
+            let steps: Vec<Step> = way.iter().copied().map(step).collect();
+            let through_type = way.iter().zip(&steps).filter(|&(_, &step)| needs_by_declared_type(db, step));
+            let in_error: Vec<u32> = through_type.map(|(&(index, _), _)| index).collect();
+            // A type in error has no length, whatever else in it leads back to it.
+            let is_told = !ways.is_empty() && in_error.iter().any(|index| reported.contains(index));
+            reported.extend(in_error);
+            if !is_told {
+                ways.push(steps);
+            }
+        }
         cycles.insert(declaration_index(graph.declarations[start as usize]), ways);
-        knot.retain(|&member| member != start);
+        knot.retain(|member| !reported.contains(member));
         knots.extend(graph.knots(&knot));
     }
     cycles
+}
+
+/// Whether a step is a constant that needs the next in the type it declares, `const list: u8[count] = .{};`.
+fn needs_by_declared_type(db: Db<'_>, (constant, place): Step) -> bool {
+    if declaration_kind(db, constant) != Some(DeclarationKind::Constant) {
+        return false;
+    }
+    let Some(syntax) = queries::signature_syntax(db, constant) else { return false };
+    let view = View::new(&syntax);
+    let Some(written) = view.declaration().and_then(|node| view.slot(node, 1)) else { return false };
+    let place = declaration_uses(db, constant).get(place as usize).map(|&(_, span)| span);
+    place.is_some_and(|place| view.span(written).start <= place.start && place.end <= view.span(written).end)
 }
 
 /// How an error names a step of a cycle.
@@ -1579,13 +1771,27 @@ fn cycle_diagnostic(db: Db<'_>, reporter: Declaration, steps: &[Step], needs_fol
         Needs::NamedAndTags => declaration_names_and_tags(db, step),
         Needs::All | Needs::FirstNames => declaration_uses(db, step),
     };
-    let names: Vec<String> = steps.iter().map(|&(step, _)| step_text(db, step)).collect();
-    let names_next = names.iter().cycle().skip(1);
-    let needs: Vec<String> = names.iter().zip(names_next).map(|(name, next)| format!("{name} needs {next}")).collect();
-    let message = format!("{} needs itself to be computed: {}", names[0], needs.join(", "));
+    let mut needs = Vec::with_capacity(steps.len());
+    let mut spans = Vec::with_capacity(steps.len());
+    for (&(step, place), &(next, _)) in steps.iter().zip(steps.iter().cycle().skip(1)) {
+        let uses = uses_of(step);
+        let span = uses.get(place as usize).map(|&(_, span)| span);
+        // What a constant's type holds is needed where the constant is named.
+        let is_constant = |&(named, at): &Use| {
+            Some(at) == span && named != next && declaration_kind(db, named) == Some(DeclarationKind::Constant)
+        };
+        let constant = uses.iter().take(place as usize).find(|&named| is_constant(named));
+        let between = constant.map_or(String::new(), |&(constant, _)| {
+            let constant = step_text(db, constant);
+            format!("{constant}, {constant} needs ")
+        });
+        needs.push(format!("{} needs {between}{}", step_text(db, step), step_text(db, next)));
+        spans.push(span);
+    }
+    let message = format!("{} needs itself to be computed: {}", step_text(db, steps[0].0), needs.join(", "));
     let mut error = Diagnostic::error(Code::NeedsItself, message);
-    for (index, (&(step, place), need)) in steps.iter().zip(&needs).enumerate() {
-        let Some(&(_, span)) = uses_of(step).get(place as usize) else { continue };
+    for (index, ((&(step, _), need), span)) in steps.iter().zip(&needs).zip(spans).enumerate() {
+        let Some(span) = span else { continue };
         // The reporter's own copy is the one that the diagnostic is reported for.
         error = match index {
             0 if step == reporter => error.with_primary(Span { file: FileId(0), ..span }, format!("{need} here")),

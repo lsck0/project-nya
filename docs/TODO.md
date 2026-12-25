@@ -147,6 +147,12 @@ Wave 0, ground, in this order:
 - [ ] Land the open branches.
 - [ ] Each lane finds its findings again, since lines have moved.
 - [x] The decisions entry and the specs.
+- [ ] One row still takes the stack at thousands of links, its failing test first: functions whose `requires` names the
+  function before, `const f1 := fn(a: u8) requires f0 > 1 { };`, by the evaluation of an entry in `check/clauses.rs`.
+  `declaration_needs` does not hold it.
+- [ ] Two rows take the square of their length in time: a struct of n fields whose types each hold a count,
+  `const S1 := struct { v: u8[c1]; };`, 4.6 s at 200 in a debug build, and counts attached to a type,
+  `const Counter.N1: u64 = Counter.N0;`.
 - [ ] Two suspected crashes, each with its failing test first: `shape_requirement` can meet itself through a signature
   and has no `cycle_result`, which salsa answers with a panic, read and not reproduced; and the case at
   `check/scopes.rs:310`.

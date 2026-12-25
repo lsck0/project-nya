@@ -25,8 +25,8 @@ use super::names::{Found, type_constant_seen};
 use super::patterns::variant_find;
 use super::signatures::SignatureReader;
 use super::types::type_name;
-use super::{Arm, Block, BodyChecker, Db, Expression, Pattern, Place, SignatureKind, Statement, Type};
-use crate::database::{self as queries, Declaration, Instance, declaration_name, name_text};
+use super::{Arm, Block, BodyChecker, Db, Expression, Pattern, Place, SignatureKind, Statement, Type, View};
+use crate::database::{self as queries, Declaration, Instance, declaration_name, name_intern, name_text};
 use crate::diagnostic::{Code, Diagnostic, Span};
 use crate::exact::{FoldValue, Number};
 use crate::interpret::Value;
@@ -114,6 +114,19 @@ pub(crate) fn has_enum_value(db: Db<'_>, declaration: Declaration, name: &str) -
 pub(super) fn enum_value_named(db: Db<'_>, enumeration: &EnumType, name: &str) -> Option<EnumValue> {
     let index = variant_find(db, enumeration.written.as_named(db)?, name)?;
     Some(enumeration.signature.values[index])
+}
+
+/// `enum_value_names`' body.
+pub(crate) fn enum_value_names_build(db: Db<'_>, declaration: Declaration) -> Arc<[NameId]> {
+    let Some(syntax) = queries::signature_syntax(db, declaration) else { return Arc::default() };
+    let view = View::new(&syntax);
+    let value = view.declaration().and_then(|node| view.slot(node, 2));
+    let enumeration = value.filter(|&value| view.kind(value) == NodeKind::Enum);
+    let members = enumeration.and_then(|value| view.slot(value, 2)).map(|list| view.children(list));
+    let names = members.unwrap_or_default().into_iter().filter_map(|member| view.slot(view.unmarked(member)?, 0));
+    let mut names: Vec<NameId> = names.map(|name| name_intern(db, view.token_text(name))).collect();
+    names.sort_unstable_by_key(|&name| name_text(db, name));
+    names.into()
 }
 
 impl SignatureReader<'_> {

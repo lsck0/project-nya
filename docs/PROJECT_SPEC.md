@@ -8077,7 +8077,10 @@ Requirement ids point to where the rule lives now.
   directory's scope, aliases, a body's constant and a cycle of 300 constants, so the `check` row keeps its input and its
   budget. Which runs of needs pass the limit is found for the whole program in one pass, once one run is past 16 needs
   or 256 declarations, since a set per declaration grew with the square of a layer's width; `[bench.names_layers]` holds
-  1 000 structs in 40 layers in a row of its own, so the `names` row keeps its input and its budget too.
+  1 000 structs in 40 layers in a row of its own, so the `names` row keeps its input and its budget too. A row of values
+  counts each value on the way: `const c1 := a1.count;` or `const c1: u64 = a1.count;` with `const a1: u8[c0] = .{};` is
+  two needs a link, as is one through `meta.size_of`, a call's result or a member's type, so such a row is refused from
+  129 links on.
 - 2026-12-23, no row dropped in silence, decided by the agent under the principles of R-380 and R-378: the checker drops
   a row, an arm or an expression only for a diagnostic. The debug build holds each body to it once the body is checked:
   without a diagnostic its rows are as many as the blocks, statements, arms, patterns, guard entries and jump targets

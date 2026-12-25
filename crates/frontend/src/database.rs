@@ -53,8 +53,8 @@ pub use crate::summary::{
 pub(crate) use crate::summary::{
     EditedDeclaration, FilePart, LITERAL_NAME, TAG_NAME_START, aliases_of, body_declares, body_summary_build,
     declaration_edited, declaration_expands, declaration_node, declarations, declarations_placed, declarations_visit,
-    declarations_within, import_target, literal_declare, literal_is_declared, path_root, path_tokens, pattern_bindings,
-    signature_of, subtree_copy, summary_build, text_entries, text_push, tree_of, value_names,
+    declarations_within, import_target, literal_declare, literal_is_declared, path_root, path_tokens, path_tokens_walk,
+    pattern_bindings, signature_of, subtree_copy, summary_build, text_entries, text_push, tree_of, value_names,
 };
 use crate::syntax::{NodeKind, SyntaxTree, statement_parse};
 
@@ -570,8 +570,8 @@ queries_asked! {
     signature_syntax = signature_syntax_or_phase(declaration: Declaration) -> Option<Arc<DeclarationSyntax>>;
     scope_declarations = scope_declarations_or_phase(file: SourceFile) -> Arc<DeclarationTable>;
     alias_target = alias_target_or_phase(declaration: Declaration) -> Found;
+    generics_held = generics_held_or_phase(program: Program) -> Arc<check::GenericsHeld>;
     needs_past = needs_past_or_phase(program: Program, needs: Needs) -> Arc<BTreeSet<u32>>;
-    needs_too_long = needs_too_long_or_phase(declaration: Declaration) -> bool;
     outlined_cycles = outlined_cycles_or_phase(declaration: Declaration) -> Arc<Cycles>;
     import_scope = import_scope_or_phase(_program: Program, path: String) -> Option<ScopeTarget>;
     directory_scopes = directory_scopes_or_phase(directory: SourceDirectory) -> Arc<DirectoryTable>;
@@ -580,6 +580,7 @@ queries_asked! {
     file_attachments = file_attachments_or_phase(file: SourceFile) -> Arc<Attachments>;
     outlined_attached = outlined_attached_or_phase(program: Program, key: u64) -> Arc<Vec<Attached>>;
     shape_functions = shape_functions_or_phase(shape: Declaration) -> Arc<Vec<(Declaration, String)>>;
+    enum_value_names = enum_value_names_or_phase(declaration: Declaration) -> Arc<[NameId]>;
     variant_order = variant_order_or_phase(declaration: Declaration) -> Arc<[u32]>;
     macro_names = macro_names_or_phase(file: SourceFile) -> Arc<MacroNames>;
     macro_at = macro_at_or_phase(file: SourceFile, path: String) -> Option<Declaration>;
@@ -988,6 +989,22 @@ pub(crate) fn declaration_needs(db: &dyn salsa::Database, declaration: Declarati
     salsa_ask(|| declaration_needs_or_phase(db, declaration)).unwrap_or_default()
 }
 
+/// The names of a declared enum's values, sorted, from its syntax alone: a search of what the declarations need meets
+/// `Color.red` while the enum's signature waits for that search.
+#[salsa::tracked(returns(clone))]
+fn enum_value_names_or_phase(db: &dyn salsa::Database, declaration: Declaration) -> Kept<Arc<[NameId]>> {
+    let _span = harness::probe!("enum_value_names");
+    answer_or_phase(Owner::Names, || check::enum_value_names_build(db, declaration))
+}
+
+/// Which parameters the program's generic types hold by value, found by one pass over it; asked only for a type that
+/// leads to more others than are followed for it alone.
+#[salsa::tracked(returns(clone))]
+fn generics_held_or_phase(db: &dyn salsa::Database, program: Program) -> Kept<Arc<check::GenericsHeld>> {
+    let _span = harness::probe!("generics_held");
+    answer_or_phase(Owner::Names, || Arc::new(check::generics_held_build(db, program)))
+}
+
 /// The constants, aliases and types that more than `check::NEEDS_MAX` needs follow, or needs without end, found by one
 /// pass over the program on no stack of its queries, so it costs what the declarations are, however wide and deep they
 /// stand; asked only for a declaration whose needs pass what is followed for it alone.
@@ -999,6 +1016,12 @@ fn needs_past_or_phase(db: &dyn salsa::Database, program: Program, needs: Needs)
 
 /// Whether the declaration needs itself, needs one that does or needs more than `check::NEEDS_MAX` in a row, so that
 /// nothing may compute it. A query that asks another declaration's twin asks this first, and so never nests deeper.
+/// Most need nothing, which takes no query of its own.
+pub(crate) fn needs_too_long(db: &dyn salsa::Database, declaration: Declaration) -> bool {
+    let is_too_long = || answer_or_raise(salsa_ask(|| needs_too_long_or_phase(db, declaration)));
+    !declaration_needs(db, declaration).is_empty() && is_too_long()
+}
+
 #[salsa::tracked(returns(copy))]
 fn needs_too_long_or_phase(db: &dyn salsa::Database, declaration: Declaration) -> Kept<bool> {
     let _span = harness::probe!("needs_too_long");

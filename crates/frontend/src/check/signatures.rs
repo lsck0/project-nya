@@ -18,7 +18,7 @@ use super::names::{
     Bound, Found, PathName, Scope, Walk, attached_type, attachment_unseen, local_named, local_type_error, path_names,
     path_seen, path_texts, path_walk, target_walk,
 };
-use super::scopes::import_scope;
+use super::scopes::{constants_in_types, import_scope};
 use super::shaders::{FunctionMarks, GpuMark, ShaderMark, ShaderSignature, ShaderStage};
 use super::union_conversions::implicit_variants;
 use super::{
@@ -388,7 +388,8 @@ impl Signature {
 /// computed, which `body_check` says at the first one too far. It is asked before the signature, whose own type and
 /// counts may name the next constant: a row of any length would take the stack.
 fn named_signature(db: Db<'_>, declaration: Declaration) -> Option<Arc<Signature>> {
-    let is_constant = declaration_kind(db, declaration) == Some(DeclarationKind::Constant);
+    let kind = declaration_kind(db, declaration);
+    let is_constant = matches!(kind, Some(DeclarationKind::Alias | DeclarationKind::Constant));
     if is_constant && queries::needs_too_long(db, declaration) {
         return None;
     }
@@ -532,6 +533,9 @@ impl SignatureReader<'_> {
         }
         let constant = walk.found.declaration().ok_or(NotFolded::HasType)?;
         self.seen.uses(names[names.len() - 1].span, Target::Declaration(constant));
+        if states_no_number(self.db, constant) {
+            return Err(NotFolded::HasType);
+        }
         let signature = named_signature(self.db, constant).ok_or(NotFolded::ConstantInError)?;
         let written = scalar.map(Type::scalar);
         match signature.kind {
@@ -622,7 +626,8 @@ impl SignatureReader<'_> {
         if walk.steps.len() < names.len() {
             return None;
         }
-        let declared = match named_signature(self.db, walk.found.declaration()?)?.kind {
+        let constant = walk.found.declaration().filter(|&constant| !states_no_number(self.db, constant))?;
+        let declared = match named_signature(self.db, constant)?.kind {
             SignatureKind::Integer { declared, .. } => declared?,
             SignatureKind::Constant(written) => written,
             _ => return None,
@@ -1045,6 +1050,9 @@ impl SignatureReader<'_> {
                     return Type::ERROR;
                 };
                 self.seen.uses(span, Target::Declaration(declaration));
+                if states_no_number(self.db, declaration) {
+                    harness::not_supported("P3");
+                }
                 let Some(signature) = named_signature(self.db, declaration) else { return Type::ERROR };
                 match signature.kind {
                     SignatureKind::Integer { value, .. } => value,
@@ -2075,6 +2083,14 @@ pub(super) fn signature_copy_read<'read>(
     let has_body = syntax.is_body_removed || written_body.is_some();
     let is_unimplemented = !has_body && implementation == Implementation::Missing;
     let named_value = value.and_then(|value| path_names(&reader.view, value));
+    // Asked only where the declared type names a constant, whose count may wait for a phase before the row is an error,
+    // and of no name alone, which `named_signature` asks it of.
+    let is_type_too_long = declared_type.is_some_and(|written| {
+        declaration_kind(db, declaration) == Some(DeclarationKind::Constant)
+            && queries::path_root(reader.view.tree, written).is_none()
+            && !constants_in_types(db, &reader.view, reader.scope, vec![written], &mut Vec::new()).is_empty()
+            && queries::needs_too_long(db, declaration)
+    });
     let kind = match (function_type, value.map(|value| (value, reader.view.kind(value)))) {
         _ if is_alias => reader.alias_read(declaration, node),
         _ if attached.is_some()
@@ -2083,6 +2099,8 @@ pub(super) fn signature_copy_read<'read>(
         {
             SignatureKind::Type(written)
         }
+        // `body_check` says which constant is too far, or that it needs itself.
+        _ if is_type_too_long => SignatureKind::Error,
         // An attached function without a body is a requirement of its shape, R-223, and one whose type does not mention
         // `Self` a forward declaration, which P5 checks.
         (Some(function), None) if attached.is_some() && marks.implementation_mark.is_none() => {
@@ -2786,6 +2804,12 @@ impl SignatureReader<'_> {
         }
         Some(row.name)
     }
+}
+
+/// Whether a declaration is a function or a type, whose signature is not asked for where a number goes: a row of them,
+/// each naming the one before in a count, would be read one within another.
+pub(super) fn states_no_number(db: Db<'_>, declaration: Declaration) -> bool {
+    matches!(declaration_kind(db, declaration), Some(DeclarationKind::Function | DeclarationKind::Type))
 }
 
 /// Whether a constant's value is a number, read from syntax alone.

@@ -77,7 +77,7 @@ pub use clauses::Requirement;
 pub(crate) use clauses::clause_diagnostics;
 pub(crate) use dead_arms::live_body_build;
 pub(crate) use dump::declaration_item;
-pub(crate) use enums::has_enum_value;
+pub(crate) use enums::{enum_value_names_build, has_enum_value};
 pub use enums::{EnumSignature, EnumValue};
 pub use generics::{CompileTimeKind, CompileTimeParameter, TypeParameters};
 pub(crate) use generics::{
@@ -102,10 +102,10 @@ pub(crate) use operators::{
 };
 pub(crate) use patterns::variant_order_build;
 pub(crate) use scopes::{
-    Cycles, Needs, counts_read, cycles_build, declaration_needs_build, directory_diagnostics, directory_scopes_build,
-    import_scope, import_scope_find, imported_files, instance_cycle_diagnostic, is_name_of_every_file,
-    name_diagnostics, needs_past_build, needs_too_long_build, outlined_cycles_build, scope_diagnostics_build,
-    scope_path_diagnostics, scope_paths_build,
+    Cycles, GenericsHeld, Needs, counts_read, cycles_build, declaration_needs_build, directory_diagnostics,
+    directory_scopes_build, generics_held_build, import_scope, import_scope_find, imported_files,
+    instance_cycle_diagnostic, is_name_of_every_file, name_diagnostics, needs_past_build, needs_too_long_build,
+    outlined_cycles_build, scope_diagnostics_build, scope_path_diagnostics, scope_paths_build,
 };
 pub use shaders::{
     SampledTexture, ShaderMark, ShaderPlace, ShaderPlaces, ShaderRefusal, ShaderSignature, ShaderStage, texture_of,
@@ -1106,7 +1106,9 @@ impl BodyConstants {
 /// its fields' defaults, R-049.
 fn type_body_build(db: Db<'_>, instance: Instance) -> CheckedBody {
     let declaration = instance.declaration(db);
-    if queries::declaration_layout(db, instance).kind == LayoutKind::Cyclic {
+    // A count in a type may need too much where the type's layout does not, an enum's or that of a pointer.
+    if queries::needs_too_long(db, declaration) || queries::declaration_layout(db, instance).kind == LayoutKind::Cyclic
+    {
         return CheckedBody::refused(scopes::needs_diagnostics(db, declaration));
     }
     if layout::declaration_passes_size_max(db, instance) {
@@ -1227,8 +1229,8 @@ pub(crate) fn constant_or_type_diagnostics(
     diagnostics
 }
 
-/// The check of a declared type, of a constant or an alias that needs too much, itself among it, R-198, or of any
-/// declaration whose signature needs itself; `None` for any other declaration.
+/// The check of a declared type, of any other or a constant or an alias that needs too much, itself among it, R-198, or
+/// of any declaration whose signature needs itself; `None` for any other declaration.
 fn constant_or_type_check(db: Db<'_>, instance: Instance, signature: &Signature) -> Option<CheckedBody> {
     let declaration = instance.declaration(db);
     if matches!(
@@ -1242,10 +1244,21 @@ fn constant_or_type_check(db: Db<'_>, instance: Instance, signature: &Signature)
         return Some(type_body_build(db, instance));
     }
     let is_computed = signature.function().is_none()
-        && matches!(declaration_kind(db, declaration), Some(DeclarationKind::Alias | DeclarationKind::Constant));
+        && matches!(
+            declaration_kind(db, declaration),
+            Some(DeclarationKind::Alias | DeclarationKind::Constant | DeclarationKind::Type)
+        );
     if is_computed && queries::needs_too_long(db, declaration) {
+        // One that only reads a constant on a cycle has no value either, and its body says nothing of it.
+        return Some(CheckedBody::refused(scopes::needs_diagnostics(db, declaration)));
+    }
+    let has_type_in_error =
+        |function: &FunctionSignature| function.parameters.iter().chain([&function.result]).any(|held| held.is_error());
+    if signature.function().is_some_and(has_type_in_error) && queries::needs_too_long(db, declaration) {
         let diagnostics = scopes::needs_diagnostics(db, declaration);
-        return Some(if diagnostics.is_empty() { CheckedBody::default() } else { CheckedBody::refused(diagnostics) });
+        if !diagnostics.is_empty() {
+            return Some(CheckedBody::refused(diagnostics));
+        }
     }
     // Who asks for the check of a body has the cycle reported, `Database::body_diagnostics`.
     signature.is_cyclic.then(|| CheckedBody { is_cyclic: true, ..CheckedBody::refused(Vec::new()) })
