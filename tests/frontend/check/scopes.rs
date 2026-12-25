@@ -204,6 +204,22 @@ fn a_chain_written_from_its_end_is_too_long_and_never_takes_the_stack() {
     }
 }
 
+/// The mistakes in a type are each reported, whether a length before them stands on a cycle or needs too much, R-142.
+#[test]
+fn a_type_written_after_a_cycle_or_a_long_chain_keeps_its_own_errors() {
+    let cycle = errors("scope main;\n\nconst A := u8[B][missing];\nconst B := A[0].count;\n");
+    let codes: Vec<&str> = cycle.iter().map(|(code, _)| code.as_str()).collect();
+    assert_eq!(codes, ["N0041", "N0008"], "{cycle:?}");
+
+    let past_the_limit = NEEDS_MAX + 1;
+    let long = chain(past_the_limit, ": u64 = 1", |before| format!(": u64 = {before}"));
+    let types =
+        format!("const last := u8[c{past_the_limit:06}][missing];\nconst more := u8[c{past_the_limit:06}][gone];\n");
+    let found = errors(&(long + &types));
+    let codes: Vec<&str> = found.iter().map(|(code, _)| code.as_str()).collect();
+    assert_eq!(codes, ["N0043", "N0008", "N0008"], "{found:?}");
+}
+
 #[test]
 fn a_chain_of_declarations_past_the_limit_is_one_error_at_its_first_link_too_far() {
     for (form, first, next) in LINK_FORMS {
