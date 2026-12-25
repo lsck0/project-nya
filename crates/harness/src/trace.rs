@@ -313,8 +313,18 @@ impl Drop for SpanGuard {
             arguments: [0, 0],
             text: None,
         };
-        thread_session_with(|thread| thread.event_record(&end).map(drop));
-        lock(&open.ring).open_spans.truncate(open.depth);
+        let closed = thread_session_with(|thread| {
+            let mut ring = thread.event_record(&end)?;
+            if !Arc::ptr_eq(ring.shared, &open.ring) {
+                return None;
+            }
+            ring.contents.open_spans.truncate(open.depth);
+            Some(())
+        });
+        // The thread records into another session than the span's, into none, or its session is borrowed.
+        if closed.is_none() {
+            lock(&open.ring).open_spans.truncate(open.depth);
+        }
     }
 }
 
@@ -811,6 +821,27 @@ mod tests {
         assert_eq!(last_ring_in_session(&session.shared).map(|ring| Arc::as_ptr(&ring)), first);
         assert!(first.is_some());
         assert_eq!(session.end().events.len(), 2);
+    }
+
+    #[test]
+    fn span_closed_in_another_session_leaves_its_own_ring() {
+        let options = || SessionOptions { clock: Arc::new(ZeroClock), fault_probe: None, log_level: Level::Trace };
+        let name = name_register("trace.unit.closed_elsewhere");
+        let outer = session_begin(options());
+        let outermost = span_begin(name, 0);
+        let span = span_begin(name, 0);
+        let ring = last_ring_in_session(&outer.shared).expect("the spans registered a ring");
+        let inner = session_begin(options());
+        let inside = span_begin(name, 0);
+        drop(span);
+        assert_eq!(lock(&ring).open_spans.len(), 1, "the outer span stays open");
+        assert_eq!(open_spans_snapshot()[0].probes.len(), 1, "the other session's span stays open");
+        drop(inside);
+        assert_eq!(open_spans_snapshot()[0].probes.len(), 0);
+        assert_eq!(inner.end().events.len(), 3, "both ends are recorded where they happened");
+        drop(outermost);
+        assert_eq!(lock(&ring).open_spans.len(), 0);
+        assert_eq!(outer.end().events.len(), 3);
     }
 
     #[test]
