@@ -251,6 +251,7 @@ pub struct ScheduledEnd {
 pub struct FaultPoints {
     clock: Arc<SimulatedClock>,
     memory_ceiling: AtomicU32,
+    memory_ceilings_drawn: AtomicU32,
     state: Mutex<FaultState>,
 }
 
@@ -304,7 +305,12 @@ impl FaultPoints {
     pub fn new(seed: Seed, rates: Faults) -> Self {
         let mut state = FaultState::new(seed, rates);
         let memory_ceiling = AtomicU32::new(state.memory_ceiling_draw());
-        Self { clock: Arc::new(SimulatedClock::new()), memory_ceiling, state: Mutex::new(state) }
+        Self {
+            clock: Arc::new(SimulatedClock::new()),
+            memory_ceiling,
+            memory_ceilings_drawn: AtomicU32::new(0),
+            state: Mutex::new(state),
+        }
     }
 
     /// Draws every fault from `seed` from now on, as `-compiler_seed` asks.
@@ -313,14 +319,19 @@ impl FaultPoints {
         let FaultState { reads, outputs, changes, spawns, memory, .. } = FaultState::new(seed, state.rates);
         (state.reads, state.outputs, state.changes, state.spawns) = (reads, outputs, changes, spawns);
         state.memory = memory;
-        self.memory_ceiling.store(state.memory_ceiling_draw(), Ordering::Relaxed);
+        self.memory_ceiling_set(state.memory_ceiling_draw());
     }
 
     /// Draws at `rates` from now on: opens a window of faults, or with `Faults::NONE` closes it.
     pub fn rates_set(&self, rates: Faults) {
         let mut state = lock(&self.state);
         state.rates = rates;
-        self.memory_ceiling.store(state.memory_ceiling_draw(), Ordering::Relaxed);
+        self.memory_ceiling_set(state.memory_ceiling_draw());
+    }
+
+    fn memory_ceiling_set(&self, ceiling: u32) {
+        self.memory_ceiling.store(ceiling, Ordering::Relaxed);
+        self.memory_ceilings_drawn.fetch_add(1, Ordering::Relaxed);
     }
 
     /// Every fault that fired, in order.
@@ -2328,6 +2339,10 @@ impl Budget for SimulatedBudget {
 
     fn units_patterned(&self) -> bool {
         true
+    }
+
+    fn refusals_drawn(&self) -> u32 {
+        self.faults.memory_ceilings_drawn.load(Ordering::Relaxed)
     }
 
     fn take_refused(&self) {

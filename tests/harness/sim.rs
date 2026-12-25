@@ -1,12 +1,13 @@
 //! Seeds, their draws, the simulated platform's faults and the seed picking of `crates/harness/src/sim.rs`.
 
 use std::io;
+use std::panic::catch_unwind;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use harness::jobs::ThreadExecutor;
 use harness::log::Level;
-use harness::memory::Span;
+use harness::memory::{Span, current_replace, scratch_with};
 use harness::sim::{
     Clock, Console, DIRECTORY_DEPTH_MAX, DISK_FULL_CODE, Entropy, FaultFired, FaultKind, Faults, FileSystem,
     GATE_INPUT_FACTOR, GATE_SEED_FACTOR, KEPT_SEEDS, KeptSeed, Platform, ProcessCommand, ProcessOutput, Random,
@@ -180,6 +181,29 @@ fn simulated_memory_ends_at_a_seeded_ceiling_in_some_runs() {
     let reseeded = simulated(seed + 1);
     reseeded.faults.reseed(Seed(seed));
     assert_eq!(memory_units_given(&reseeded), units, "a platform given the seed later meets it too");
+}
+
+/// Whether the first scope of scratch in the platform's memory is refused inside a trace session.
+fn scratch_refused(platform: &Platform) -> bool {
+    let _entered = current_replace(Some(&platform.memory));
+    let session =
+        session_begin(SessionOptions { clock: platform.clock.clone(), fault_probe: None, log_level: Level::Error });
+    let is_refused = catch_unwind(|| scratch_with(|_| ())).is_err();
+    session.end();
+    is_refused
+}
+
+#[test]
+fn a_platform_used_before_its_reseed_refuses_the_scratch_that_its_seed_refuses() {
+    let simulated = |seed: u64| Platform::simulated(Seed(seed), Faults::NONE.with(FaultKind::MemoryCeiling, 1000));
+    let seed = (0..1_000).find(|&seed| scratch_refused(&simulated(seed)));
+    let seed = seed.expect("a seed draws a ceiling below a thread's scratch");
+    let platform = simulated(seed + 1);
+    assert!(!scratch_refused(&platform));
+    platform.faults.reseed(Seed(seed));
+    assert!(scratch_refused(&platform), "the span the thread kept is asked for again");
+    platform.faults.reseed(Seed(seed + 1));
+    assert!(!scratch_refused(&platform), "the thread goes on");
 }
 
 #[test]

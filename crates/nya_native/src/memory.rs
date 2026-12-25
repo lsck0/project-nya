@@ -161,6 +161,11 @@ pub trait Budget: Send + Sync {
     }
     /// Told of each take that was refused, outside the memory's lock.
     fn take_refused(&self) {}
+    /// How often it drew what it refuses. Once that has changed, a thread gives back what it kept of its scratch and asks
+    /// for it again, so that it meets the refusals a new memory would.
+    fn refusals_drawn(&self) -> u32 {
+        0
+    }
 }
 
 /// The budget of a real run: the machine alone refuses.
@@ -554,6 +559,7 @@ impl Floor {
 /// `top` is the first free byte, in the current span, which goes from `start`, at the position `bytes_before`, to `end`
 /// and is number `span` of the first `span_count` of `spans`, those the thread has. `depth` counts the scopes open on
 /// the thread. `floor` is the innermost one's, which its `ScopeGuard` changes back to that of the scope outside.
+/// `refusals_drawn` is the budget's as the first span was taken.
 struct ScratchCell {
     top: Cell<*mut u8>,
     start: Cell<*mut u8>,
@@ -564,6 +570,7 @@ struct ScratchCell {
     counts: Cell<ScratchCounts>,
     span: Cell<usize>,
     span_count: Cell<usize>,
+    refusals_drawn: Cell<u32>,
     spans: RefCell<[Option<Span>; SCRATCH_SPANS_MAX]>,
 }
 
@@ -579,6 +586,7 @@ thread_local! {
             counts: Cell::new(ScratchCounts { peak_bytes: 0, growths: 0, moves: 0 }),
             span: Cell::new(0),
             span_count: Cell::new(0),
+            refusals_drawn: Cell::new(0),
             spans: RefCell::new([const { None }; SCRATCH_SPANS_MAX]),
         }
     };
@@ -692,15 +700,19 @@ impl ScratchCell {
     }
 
     /// Leaves the thread at the start of a first span of the `current` memory. It keeps one of a scope before, unless
-    /// that one was another memory's, as of a simulated platform that ran on this thread before.
+    /// that one was another memory's, as of a simulated platform that ran on this thread before, or was taken before
+    /// its budget last drew. Such a one is given back first, so the budget is asked as on a thread without one.
     fn first_span_prepare(&self) {
         let is_current = CURRENT.with_borrow(|current| {
-            let current = current.as_ref().unwrap_or_else(|| process_memory());
-            self.spans.borrow()[0].as_ref().is_some_and(|first| Arc::ptr_eq(&first.memory.0, &current.0))
+            let current = &current.as_ref().unwrap_or_else(|| process_memory()).0;
+            let drawn = current.budget.refusals_drawn();
+            let is_of_current = |first: &Span| Arc::ptr_eq(&first.memory.0, current);
+            self.refusals_drawn.replace(drawn) == drawn && self.spans.borrow()[0].as_ref().is_some_and(is_of_current)
         });
         if !is_current {
+            self.spans.borrow_mut()[0] = None;
             let first = current().take(SCRATCH_UNITS_FIRST);
-            let _of_another_memory = self.spans.borrow_mut()[0].replace(first);
+            self.spans.borrow_mut()[0] = Some(first);
             self.span_count.set(1);
             self.span_enter(0);
         }
