@@ -3653,6 +3653,162 @@ mod tests {
         }
     }
 
+    thread_local! {
+        /// Whether the next query this thread runs waits until the other thread runs one too.
+        static HOLDS_NEXT_QUERY: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// Where two threads meet, each inside its first query.
+    struct CycleMeeting {
+        both_run: std::sync::Barrier,
+        /// How often one of them waited for the other's query.
+        waited: AtomicU64,
+    }
+
+    impl CycleMeeting {
+        fn event_meet(&self, event: &salsa::Event) {
+            match event.kind {
+                salsa::EventKind::WillExecute { .. } if HOLDS_NEXT_QUERY.replace(false) => {
+                    self.both_run.wait();
+                }
+                salsa::EventKind::WillBlockOn { .. } => {
+                    self.waited.fetch_add(1, Ordering::Relaxed);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// A question to a declaration that a cycle holds. The answer is text without ids, which depend on who asked first.
+    #[derive(Clone, Copy)]
+    struct CycleQuestion {
+        name: &'static str,
+        ask: fn(&Database, Declaration) -> String,
+    }
+
+    fn codes_text(diagnostics: &[Diagnostic]) -> String {
+        format!("{:?}", diagnostics.iter().map(|found| found.code).collect::<Vec<_>>())
+    }
+
+    const ASK_SIGNATURE: fn(&Database, Declaration) -> String = |database, declaration| {
+        let signature = database.declaration_signature(declaration);
+        format!("{} {}", signature.is_cyclic, codes_text(&signature.diagnostics))
+    };
+    const ASK_BODY: fn(&Database, Declaration) -> String = |database, declaration| {
+        let body = database.body_check(declaration);
+        format!("{} {}", body.is_cyclic, codes_text(&body.diagnostics))
+    };
+    const ASK_VALUE: fn(&Database, Declaration) -> String = |database, declaration| {
+        format!("{}", constant_value(database, Instance::of(database, declaration)).outcome.is_ok())
+    };
+    const ASK_SHAPE: fn(&Database, Declaration) -> String =
+        |database, declaration| format!("{}", shape_requirement(database, declaration).is_some());
+
+    /// Programs with a cycle, each with two or more questions to members of it.
+    const CYCLES: &[(&str, &[CycleQuestion])] = &[
+        (
+            "const ZULU: u64 = yankee();\nconst yankee := fn() -> u64 { return ALPHA; };\nconst ALPHA: u64 = ZULU;\n",
+            &[
+                CycleQuestion { name: "ZULU", ask: ASK_VALUE },
+                CycleQuestion { name: "ALPHA", ask: ASK_VALUE },
+                CycleQuestion { name: "yankee", ask: ASK_BODY },
+            ],
+        ),
+        (
+            "const Crate := struct { counts: u64[COUNT]; };\nconst COUNT: u64 = count_of();\n\
+             const count_of := fn() -> u64 {\n    let counts := &held().counts;\n    return 1;\n};\n\
+             const held := fn() -> *Crate { return held(); };\n",
+            &[
+                CycleQuestion { name: "Crate", ask: ASK_SIGNATURE },
+                CycleQuestion { name: "COUNT", ask: ASK_VALUE },
+                CycleQuestion { name: "count_of", ask: ASK_BODY },
+            ],
+        ),
+        (
+            "const SIZE: u64 = size_of();\nconst size_of := fn() -> u64 { let held := other(); return held; };\n\
+             const other := fn() -> u64 { let sizes: *u64[SIZE] = sizes_of(); return 1; };\n\
+             const sizes_of := fn() -> *u64[SIZE] { return sizes_of(); };\n",
+            &[
+                CycleQuestion { name: "SIZE", ask: ASK_VALUE },
+                CycleQuestion { name: "other", ask: ASK_BODY },
+                CycleQuestion { name: "sizes_of", ask: ASK_SIGNATURE },
+            ],
+        ),
+        (
+            "const Crate := struct { weight: u64; };\n\
+             const Crate.sum: fn(value: *Self, counts: u64[COUNT]) -> u64;\nconst COUNT: u64 = count_of();\n\
+             const count_of := fn() -> u64 { let crated := Crate.{ weight = 1 }; return 3; };\n",
+            &[
+                CycleQuestion { name: "Crate", ask: ASK_SHAPE },
+                CycleQuestion { name: "Crate.sum", ask: ASK_SIGNATURE },
+                CycleQuestion { name: "count_of", ask: ASK_BODY },
+            ],
+        ),
+    ];
+
+    /// A program in a database that nothing has checked, whose queries tell `meeting`, and its root file.
+    fn cycle_database(program: &str, meeting: Arc<CycleMeeting>) -> (Database, SourceFile) {
+        let layout =
+            Layout { library: Library::of_scopes("/", &["engine", "std"]), project: PathBuf::from("/project") };
+        let mut database =
+            Database::with_events(layout, 2, shaders_refused, Box::new(move |event| meeting.event_meet(&event)));
+        let source = format!("scope main;\n\n{program}");
+        // A literal of a struct asks for the hook that `std/core` marks.
+        let core = include_str!("../../../lib/std/core.nl");
+        let meta = include_str!("../../../lib/std/meta.nl");
+        let paths = [MAIN, "/std/core.nl", "/std/meta.nl"].map(PathBuf::from);
+        database.apply_edit(&paths, vec![read(&source), read(core), read(meta)]);
+        let file = database.file(Path::new(MAIN)).expect("the root file is loaded");
+        (database, file)
+    }
+
+    fn cycle_question_ask(database: &Database, file: SourceFile, question: CycleQuestion) -> String {
+        let declarations = database.declarations(file);
+        let named = declarations.into_iter().find(|&found| declaration_name(database, found) == question.name);
+        HOLDS_NEXT_QUERY.set(true);
+        (question.ask)(database, named.expect("the program declares the name"))
+    }
+
+    /// Two threads each inside a query of one cycle, where one comes to wait for the other and the other closes the cycle:
+    /// both get the answers of one thread, and so does whoever checks the file next, R-198.
+    #[test]
+    fn a_cycle_that_two_threads_are_inside_at_once_gives_what_one_thread_gets() {
+        let executor = harness::jobs::ThreadExecutor::new(2);
+        let meeting_of = |threads: usize| {
+            Arc::new(CycleMeeting { both_run: std::sync::Barrier::new(threads), waited: AtomicU64::new(0) })
+        };
+        for &(program, questions) in CYCLES {
+            let mut waited = 0;
+            for (first, &question) in questions.iter().enumerate() {
+                for (second, &other) in questions.iter().enumerate().filter(|&(second, _)| second != first) {
+                    let expected = |question: CycleQuestion| {
+                        let (database, file) = cycle_database(program, meeting_of(1));
+                        cycle_question_ask(&database, file, question)
+                    };
+                    let case = format!("{program}asked {first} and {second}");
+                    let meeting = meeting_of(2);
+                    let (database, file) = cycle_database(program, meeting.clone());
+                    // What finds a declaration is no part of the cycle and runs before the two meet.
+                    database.declarations(file);
+                    let asks = vec![(database.clone(), question), (database.clone(), other)];
+                    let work = move |(database, question): (Database, CycleQuestion)| {
+                        cycle_question_ask(&database, file, question)
+                    };
+                    let answers = harness::jobs::map(&executor, asks, Arc::new(work));
+                    assert_eq!(answers, [Ok(expected(question)), Ok(expected(other))], "{case}");
+                    waited += meeting.waited.load(Ordering::Relaxed);
+                    let (alone, alone_file) = cycle_database(program, meeting_of(1));
+                    assert_eq!(
+                        database.file_check_diagnostics(file),
+                        alone.file_check_diagnostics(alone_file),
+                        "the file's check: {case}"
+                    );
+                }
+            }
+            assert!(waited > 0, "no thread waited for the other inside the cycle: {program}");
+        }
+    }
+
     /// An echo is the crash of another thread and no form of a later phase, so it goes on.
     #[test]
     fn an_echo_is_no_form() {
