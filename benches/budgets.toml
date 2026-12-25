@@ -94,6 +94,8 @@ sources = [
     "crates/frontend/src/check.rs",
     "crates/frontend/src/check/**",
     "crates/frontend/src/exact.rs",
+    "crates/frontend/src/instances.rs",
+    "crates/frontend/src/instances/**",
     "crates/frontend/src/lang.rs",
     "crates/frontend/src/layout.rs",
 ]
@@ -178,9 +180,9 @@ gate = "compile_frontend::interpret"
 instructions = 34948344
 fuzz = "interpret_body"
 tests = { unit = "crates/frontend/src/interpret/memory.rs", property = "tests/fuzz/generate_body.rs::the_interpreter_agrees_with_the_model", simulation = "tests/simulation/main.rs::interpret_schedules" }
-probes = ["interpret", "function_bytecode", "evaluation", "entries_evaluate"]
+probes = ["interpret", "function_bytecode", "evaluation"]
 log = ["interpret"]
-counters = ["interpret.steps", "interpret.bytes_peak", "interpret.frames_peak", "interpret.memo_hits", "interpret.instructions", "interpret.entries_looked_at", "interpret.entries_evaluated", "interpret.entries_refused"]
+counters = ["interpret.steps", "interpret.bytes_peak", "interpret.frames_peak", "interpret.memo_hits", "interpret.instructions"]
 dump = "interpret"
 
 [stage.editor]
@@ -215,9 +217,9 @@ gate = "compile_frontend::constants"
 instructions = 52391010
 fuzz = "serialize_constant"
 tests = { unit = "crates/frontend/src/constant.rs", property = "tests/fuzz/targets.rs::r290_constant_serializer_round_trips_byte_equal_across_thread_counts", simulation = "tests/simulation/main.rs::check_schedules" }
-probes = ["constant_body", "constant_value", "constant_count_value", "constant_data", "constants_failed", "file_constants_failed"]
+probes = ["constant_body", "constant_value", "constant_count_value", "constant_data", "constants_failed", "file_constants_failed", "entries_evaluate"]
 log = ["interpret"]
-counters = ["check.constants", "interpret.constants", "interpret.constant_bytes"]
+counters = ["check.constants", "interpret.constants", "interpret.constant_bytes", "interpret.entries_looked_at", "interpret.entries_evaluated", "interpret.entries_refused"]
 dump = "check"
 
 [stage.harness]

@@ -1850,10 +1850,12 @@ fn number_argument(number: u64) -> frontend::interpret::Value {
 const CONSTANT_ROUNDS: u64 = 64;
 /// The constants whose value a body gives in one round: `SIZE`, `ROW`, `TABLE`, `LAST` and the list of `read`.
 const ROUND_CONSTANTS: u64 = 5;
+/// The constants that each stand as a count in the function that gives the one before.
+const NESTED_COUNTS: u64 = 12;
 
 /// A round calls a function, builds a struct with a default of its own, an array, a pointer into it and a list for a
 /// slice, and a function reads them. One array's count is a constant that a function gives, evaluated uncounted with
-/// the signature it stands in.
+/// the signature it stands in, and `NESTED_COUNTS` need one another, more than evaluate within each other.
 static CONSTANTS: LazyLock<String> = LazyLock::new(|| {
     let mut source = "scope main;\n\nconst twice := fn(value: u32) -> u32 {\n    return value * 2;\n};\n\n\
         const Row := struct {\n    size: u32 = twice(4);\n    name: String = \"row\";\n};\n\n\
@@ -1861,6 +1863,16 @@ static CONSTANTS: LazyLock<String> = LazyLock::new(|| {
         const pair := fn() -> u64 {\n    return 2;\n};\n\n\
         const COUNT: u64 = pair();\nconst COUNTED: u32[COUNT] = .{ 1, 2 };\n"
         .to_owned();
+    for count in 0..NESTED_COUNTS {
+        source.push_str(&format!(
+            "\nconst NESTED_{count}: u64 = nested_{count}();\n\
+             const nested_{count} := fn() -> u64 {{\n    \
+             let held: u8[NESTED_{}] = .{{}};\n    \
+             return 1;\n}};\n",
+            count + 1
+        ));
+    }
+    source.push_str(&format!("\nconst NESTED_{NESTED_COUNTS}: u64 = 1;\n"));
     for round in 1..=CONSTANT_ROUNDS {
         let before = round - 1;
         source.push_str(&format!(

@@ -95,6 +95,7 @@ pub struct DeepCalls {
     pub(crate) calls: Vec<Instance>,
     pub(crate) refusal: Refusal,
 }
+const _: () = assert!(size_of::<DeepCalls>() == 32);
 
 /// Why an instance may not be: it nests deeper than `ARGUMENTS_NESTED_MAX`, or it leads to instances over more lists of
 /// arguments than `ARGUMENTS_GROWN_MAX`.
