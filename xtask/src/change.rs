@@ -570,6 +570,10 @@ pub mod scratch {
             scratch
         }
 
+        pub fn path(&self) -> &Path {
+            &self.0
+        }
+
         pub fn git(&self, arguments: &[&str]) {
             git_in(&self.0, arguments);
         }

@@ -122,8 +122,8 @@ devenv.lock                 the locked inputs of devenv.yaml
 .cargo/config.toml          clang driving mold as linker for the compiler's own builds, the xtask alias
 xtask/                      every project command, cargo xtask <command>, outside the line budget: ci, the gate, what it
                             calls, bench, budgets, fuzz-smoke, lines, hash, trace, parent, scaling, structure and
-                            archives; fuzz and commands; coverage, not written yet; bench builds gungraun-runner into
-                            target/
+                            archives; fuzz, same and commands; coverage, not written yet; bench builds
+                            gungraun-runner into target/
   src/ci.rs                 the gate, Development: `cargo xtask ci fast` before every commit, `cargo xtask ci full` at a
                             finished feature and each gate
   src/change.rs             the change the gate judges: its parent commit, its dated decisions, the budgets it loosens
@@ -140,6 +140,7 @@ xtask/                      every project command, cargo xtask <command>, outsid
   src/scaling.rs            the rows of `[scaling]` in benches/budgets.toml that fell, written back, R-378
   src/queue.rs              the slots of cargo xtask ci: how many runs of a user work at once on a machine
   src/style.rs              the rules of code style the sources still break, counted by file against benches/style.toml
+  src/same.rs               cargo xtask same: the bytes the parent's nya and the change's give over one corpus
   src/trace.rs              traceability through tests/requirements.toml, the test targets and their tiers
   src/documents.rs          the width, the characters and the limits of the documents, and what an entry rejected
   src/tree_writes.rs        whether a test wrote into the tracked tree, by the time and the size of each file
@@ -1513,6 +1514,22 @@ ci full` the full tier's too, in release, with the parent's own release `nya` as
 by counting the listed tests it did not run, by target, `ci: not run ...`; whoever lands on it runs `cargo xtask parent
 --tier full`, which runs the full tier's listed tests on the change and judges them and the tier's added tests against
 the parent, both on the development build with the fast budgets, the shuttle tests left to `cargo xtask ci full`.
+A change that is to keep what the compiler gives, a refactor's, is held to it by `cargo xtask same [--quick] [--parent
+<commit>]`, no step of the gate: the parent's `nya` on one thread and the change's on 1, 8 and 32 give the same reports,
+exit codes, dumps, interface files, objects and executables of both modes, over `lib/`, the
+examples, the golden cases and generated programs, of which some hold an error in every file; `--quick` takes a small
+part of them. It prints how many programs stop early and how many objects it compared, and fails where a run says
+nothing: past its limit, ended by a signal, a wrong command line, or no object at all. It holds both compilers at
+`opt-level` 1 with assertions, not as they ship. It leaves out the language server's frames, `nya run` and `nya
+version`, every stage past `check` of a program with an error in `lib/`, and the dumps on 1 and 32 threads of golden
+cases and generated programs. The objects of R-012's other targets are the full form's alone, for the examples and a
+few generated programs. Every file a run leaves in the project is compared by its bytes, one the change alone writes
+and one it rewrites in place, a source or an interface file, among them, and what the run said on both streams;
+only the files of crash reports, `out/crash/compiler/`, are left out, the file of `-compiler_trace` is compared empty
+since it holds times, and `nya test` and every command that is none of
+the corpus's are not run. Of a line, what differs between two runs of one compiler is left out: the value of
+`"time_ms":`, of `-compiler_threads` and of `-compiler_seed`, and the name of a crash report. What it counts as an
+object is a file of `out/cache/` ending in `.o`, so that `symbols.index` is none, and a run that wrote no object fails.
 Traceability, `cargo xtask trace`: every id `tests/requirements.toml` lists is a requirement the three specs define
 once, and each listed test is a `#[test]` function of a declared target, tagged with a phase of the Plan whose row
 closes its requirement; a tick holds only while every listed test of its requirement passes in the run, and under `cargo
@@ -10836,3 +10853,13 @@ Requirement ids point to where the rule lives now.
   takes as many. `nested_counts` is measured on one worker alone, since several that meet one long row of counts may
   evaluate parts of it beside each other, `docs/TODO.md`. Rejected: 64 for every axis, which hides a growth in the
   others.
+- 2026-12-25, what `cargo xtask same` leaves out, decided by the agent under the principles of R-378: it compares every
+  file a run leaves in the project and both streams, with five exceptions. A crash report holds times and its name a
+  hash of them, so the files of `out/crash/compiler/` are not compared and a crash shows in the exit code; the
+  milliseconds of a summary, the thread count and the seed of a replay line differ between two runs of one compiler, so
+  they are cut out of a line before it is compared; the file `-compiler_trace` writes holds times, and is emptied before
+  the files are compared, so that only its being written counts; `nya test` and the commands outside the corpus start
+  programs or reach the network, and are not run; only a file ending in `.o` is an object, so a cache file such as
+  `symbols.index` does not stand for a build. Rejected: comparing the crash reports with their times cut out, which
+  would hold the compiler to the text of a report that carries no output of a build; counting every file of
+  `out/cache/`, which let a run that built nothing pass.

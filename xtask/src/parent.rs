@@ -431,6 +431,40 @@ fn parent_nya_build(parent: &Cargo, change: &Cargo, targets: &[TestTarget]) -> R
     fs::canonicalize(&kept).map_err(io)
 }
 
+/// The builds of `nya` that `cargo xtask same` compares, by absolute path.
+pub struct NyaPair {
+    pub parent: PathBuf,
+    pub change: PathBuf,
+}
+
+/// Builds the parent's `nya` and the change's with the same features, the one executable, and copies both to
+/// `directory`, so that a build beside the comparison replaces neither. The profile is that of the tests: it keeps the
+/// assertions of a development build, builds what changed alone and runs several times as fast.
+pub fn nya_pair_build(root: &Path, parent: &str, directory: &Path) -> Result<NyaPair, Failures> {
+    let worktree = worktree_prepare(root, parent)?;
+    let target = &root.join(crate::target_directory());
+    let change = Cargo {
+        tree: "the change",
+        directory: root,
+        target,
+        mode: Mode::Fast,
+        nya: None,
+        limits: LIMITS,
+        alone: &[],
+        shuttle: false,
+    };
+    // Each in a target directory of its own, so that neither copy is taken of the other's build.
+    let parent_target = target.join("same-parent");
+    let on_parent = Cargo { tree: "the parent", directory: &worktree, target: &parent_target, ..change };
+    let built_copy = |cargo: &Cargo, name: &str| {
+        let copy = directory.join(name);
+        let built = cargo.nya_build(&["build", "--profile", "test", "--workspace", "--bin", "nya"])?;
+        fs::copy(built, &copy).map_err(|error| path_failure(&copy, &error))?;
+        Ok(copy)
+    };
+    Ok(NyaPair { parent: built_copy(&on_parent, "parent-nya")?, change: built_copy(&change, "change-nya")? })
+}
+
 /// Lays the change's `tests/` and test targets over the parent's tree, so its tests run against the parent's code.
 fn change_tests_overlay(root: &Path, worktree: &Path, paths: &[String]) -> Result<(), Failures> {
     let tests = worktree.join(TESTS_PATH);
@@ -506,7 +540,7 @@ pub fn vacuous_tests_report(
 }
 
 /// The paths the change touches against the parent: tracked files that differ from it and untracked ones.
-fn changed_paths(root: &Path, parent: &str) -> Result<Vec<String>, Failures> {
+pub fn changed_paths(root: &Path, parent: &str) -> Result<Vec<String>, Failures> {
     let tracked = git("parent", &["diff", "--name-only", "-z", parent], root)?;
     let untracked = git("parent", &["ls-files", "--others", "--exclude-standard", "-z"], root)?;
     Ok([listed_paths(&tracked), listed_paths(&untracked)].concat())

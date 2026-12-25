@@ -9,7 +9,7 @@ use std::process::ExitCode;
 use crate::trace::line_print;
 use crate::{
     Failures, archives, arguments_end, bench_run, change, ci, commits, documents, fuzz_smoke, hash_run, hook, lines,
-    parent, scaling, structure_run, style, trace,
+    parent, same, scaling, structure_run, style, trace,
 };
 
 /// `forms` is what may follow the name, one line of usage each.
@@ -154,6 +154,16 @@ const COMMANDS: &[XtaskCommand] = &[
             PARENT_FLAG,
         ],
         run: parent::parent_run,
+    },
+    XtaskCommand {
+        name: "same",
+        forms: &["[--quick] [--parent <sha|none>]"],
+        summary: "compare what the parent's nya and the change's give over one corpus, for a refactor that changes no byte",
+        flags: &[
+            CommandFlag { name: "--quick", summary: "a part of the corpus, and every dump on 8 threads" },
+            PARENT_FLAG,
+        ],
+        run: same::same_run,
     },
     XtaskCommand {
         name: "scaling",

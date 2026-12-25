@@ -758,14 +758,14 @@ fn file_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     fs::write(path, bytes).map_err(|error| format!("{}: {error}", path.display()))
 }
 
-fn directory_remove(directory: &Path) -> Result<(), String> {
+pub fn directory_remove(directory: &Path) -> Result<(), String> {
     match fs::remove_dir_all(directory) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(format!("{}: {error}", directory.display())),
         _ => Ok(()),
     }
 }
 
-fn tree_copy(from: &Path, to: &Path) -> Result<(), String> {
+pub fn tree_copy(from: &Path, to: &Path) -> Result<(), String> {
     let mut files = Vec::new();
     files_list(from, &mut files)?;
     for file in files {

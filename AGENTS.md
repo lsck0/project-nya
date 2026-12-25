@@ -90,14 +90,14 @@ point of why we're doing this." No port, refactor or simplification drops intros
   never as a script. PROJECT_SPEC, Development, says what each step of the gate runs.
 - `cargo xtask ci fast` before every commit; `cargo xtask ci full` at a finished feature, every few hours of work and,
   with `gate: <phase>` in `TODO.md`'s header, at a phase's exit. A failure is one line starting `ci: FAIL`.
+- A refactor passes `cargo xtask same --quick --parent HEAD^` at each step and `cargo xtask same` before it lands.
 - Week 1's command: `cargo test --no-fail-fast --test determinism --test checklist -- --skip hello`. A later week's is
   added once it passes `cargo xtask ci full`. A test listed for a phase after P0 may fail in it.
 - A failing seed replays from the line that reports it: `NYA_SEED=<n> cargo test --test <t> <name>`, `cargo run
   --package cli --features simulation --bin nya-sim -- -replay <n>`, `-compiler_seed <n>` on `$NYA_BIN`, or `cargo xtask
   fuzz <target> <input>`. Fix it with that seed or input as a test.
 - Heavy builds and tests run through `fence <cmd>`; `cargo xtask ci` and `cargo xtask fuzz` enter it themselves. Agents
-  in any number, at most 75% of the CPU, and few gates at once: above a load of 70 a gate took 93 minutes in place of
-  35.
+  in any number, at most 75% of the CPU, and few gates at once: above a load of 70 a gate took 93 minutes, not 35.
 
 ## Conventions
 
