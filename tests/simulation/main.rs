@@ -1129,15 +1129,16 @@ fn fix_command_schedules() {
     };
     // Every file is fixed after exit 0; after a failure each has its old text in place or in the file the message
     // names.
-    let all_or_named = |platform: &Platform, code: u8, error: &str, seed: Seed| -> Result<(), String> {
+    let all_or_named = |platform: &Platform, code: u8, output: &[u8], seed: Seed| -> Result<(), String> {
+        let output = String::from_utf8_lossy(output);
         let old = FIX_FILES.map(|(path, _, _)| {
-            let (_, rest) = error.split_once(&format!("`{path}` could not be put back, and its old text is in `"))?;
+            let (_, rest) = output.split_once(&format!("`{path}` could not be put back, and its old text is in `"))?;
             rest.split_once('`').map(|(old, _)| PathBuf::from(old))
         });
         let fixed = fixed(platform, old.iter().flatten().count(), seed)?;
         for (((path, before, _), old), fixed) in FIX_FILES.iter().zip(&old).zip(fixed) {
             if fixed != (code == 0 || old.is_some()) {
-                return Err(format!("{path} is fixed {fixed} after exit {code} under {seed:?}: {error}"));
+                return Err(format!("{path} is fixed {fixed} after exit {code} under {seed:?}: {output}"));
             }
             if let Some(old) = old
                 && platform.files.read(old).ok().as_deref() != Some(before.as_bytes())
@@ -1161,16 +1162,16 @@ fn fix_command_schedules() {
             failed: Mutex::new(None),
         });
         let faulted = Platform { files: faulted_files.clone(), ..healthy.clone() };
-        let (code, _, error) = fix_command_run(&faulted, seed);
+        let (code, output, error) = fix_command_run(&faulted, seed);
         let write_failed = faulted_files.failed.lock().unwrap_or_else(PoisonError::into_inner).is_some();
         if code != if write_failed { 3 } else { 0 } {
             return Err(format!("exit {code} with a failed write {write_failed} under {seed:?}: {error}"));
         }
-        all_or_named(&healthy, code, &error, seed)?;
+        all_or_named(&healthy, code, &output, seed)?;
         let unread = project(Platform::simulated(seed, Faults::STANDARD));
-        let (code, _, error) = fix_command_run(&unread, seed);
+        let (code, output, error) = fix_command_run(&unread, seed);
         match code {
-            0 | 3 => all_or_named(&unread, code, &error, seed),
+            0 | 3 => all_or_named(&unread, code, &output, seed),
             1 => fixed(&unread, 0, seed).map(drop),
             _ => Err(format!("exit {code} under failing reads of {seed:?}: {error}")),
         }
