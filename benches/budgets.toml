@@ -143,7 +143,7 @@ instructions = 1
 fuzz = "check"
 tests = { unit = "crates/frontend/src/lang.rs", property = "tests/properties.rs::check_literals_take_their_type_or_one_error", simulation = "tests/simulation/main.rs::check_schedules" }
 probes = ["check_ahead", "check_ahead.declarations", "check_ahead.instances", "check_ahead.constants", "check_ahead.walk"]
-log = ["check.input"]
+log = ["check_ahead"]
 counters = ["check.expressions"]
 dump = "check"
 
@@ -542,11 +542,11 @@ renames = 41480
 requests = 80000
 
 [scaling.harness]
-functions = 2390
-files = 23730
-instances = 3465
-captures = 1315
-signature_constants = 2350
+functions = 2345
+files = 11650
+instances = 3390
+captures = 1270
+signature_constants = 2310
 shaders = 1280
 errors = 1245
 requests = 7000
@@ -664,7 +664,7 @@ signature_constants = 20
 headers = 1207020
 
 [scaling.driver]
-files = 3000
+files = 1000
 errors = 2010
 requests = 10065
 references = 10

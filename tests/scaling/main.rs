@@ -20,7 +20,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use axes::{AXES, Axis, Prepared, RunSize};
-use harness::jobs::{Executor, ThreadExecutor};
+use harness::jobs::{BatchItems, Claims, Executor, ThreadExecutor, batch_run, item_count};
 use harness::log::Level;
 use harness::meter::{CountingAllocator, Counts, MeterRun, Owner, owner_enter};
 use harness::sim::{Console, FileSystem, RealConsole, RealFileSystem, SimulatedClock};
@@ -424,6 +424,35 @@ fn law_fails_a_row_that_fell() {
     };
     let judged = axis_judge(&Axis { kind: "planted", count: 100, on_workers: true, run }, &scaling);
     assert_eq!(judged, Err("ci: scaling check.planted 1500 now 1000\n".to_owned()));
+}
+
+/// What a batch over `size.items` numbers on `size.threads` threads, whose items allocate nothing, takes from the
+/// allocator.
+fn batch_prepare(size: RunSize) -> Prepared {
+    const GRAIN: u32 = 4;
+    planted(size.items, move |items| {
+        let executor = ThreadExecutor::new(size.threads as usize);
+        let count = item_count(items);
+        let work = |(): (), claims: &mut Claims<'_, u32>| {
+            while let Some(range) = claims.next_range() {
+                for index in range {
+                    claims.item(index, || std::hint::black_box(index));
+                }
+            }
+        };
+        batch_run(&executor, BatchItems::stateless(count, GRAIN), work).outputs_or_resume().for_each(drop);
+    })
+}
+
+#[test]
+fn law_holds_for_a_batch_on_any_number_of_threads() {
+    for threads in [1, 2, 8] {
+        let calls = [1000, 2000, 4000].map(|items| prepared_run(batch_prepare(RunSize { items, threads })).calls);
+        for &owner in Owner::ALL {
+            let calls = [calls[0].of(owner), calls[1].of(owner), calls[2].of(owner)];
+            assert_eq!(calls, [calls[0]; 3], "{}, 1000, 2000 and 4000 items on {threads} threads", owner.name());
+        }
+    }
 }
 
 /// The trace's ring is reserved whole, so a session's events add no call.
