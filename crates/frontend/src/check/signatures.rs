@@ -2195,6 +2195,8 @@ pub(super) fn signature_copy_read<'read>(
         (_, Some((_, NodeKind::Tuple))) => harness::not_supported("P6"),
         (None, Some((written, NodeKind::Distinct))) => reader.distinct_read(written),
         (Some(_), Some((_, NodeKind::Distinct))) => harness::not_supported("P2"),
+        // Before `is_type_written`, which asks for the signature of the constant that the value starts with.
+        (None, Some(_)) if declared_type.is_none() && queries::needs_too_long(db, declaration) => SignatureKind::Error,
         (None, Some((written, _))) if declared_type.is_none() && reader.is_type_written(declaration, written) => {
             reader.named_type_read(declaration, written)
         }

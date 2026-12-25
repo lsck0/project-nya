@@ -2,8 +2,10 @@
 //! declarations, and names or symbols declared twice.
 
 use std::path::Path;
+use std::sync::Arc;
 
 use frontend::check::NEEDS_MAX;
+use harness::jobs::{self, ThreadExecutor};
 use harness::sim::Seed;
 
 use super::super::check::{check_run, codes_and_lines, platform_with_std, project_check};
@@ -169,6 +171,38 @@ const LINK_FORMS: &[LinkForm] = &[
     ("struct", " := struct { value: u8; }", |before| format!(" := struct {{ held: {before}; }}")),
     ("tuple", " := struct { value: u8; }", |before| format!(" := struct {{ held: (u8, {before}); }}")),
 ];
+
+/// Values whose first name is the constant before, and the error a short chain of each holds already: an item of a
+/// number, a call of one, and arrays of arrays past the depth a type may have.
+const HEAD_FORMS: &[(LinkForm, &str)] = &[
+    (("item", ": u8 = 7", |before| format!(" := {before}[0]")), "N0015"),
+    (("call", ": u8 = 7", |before| format!(" := {before}(u8)")), "N0017"),
+    (("array of the type before", " := u8[1]", |before| format!(" := {before}[1]")), "N0012"),
+];
+
+/// The declarations of a program in the other order, so that the first one asked for needs all others.
+fn reversed(source: &str) -> String {
+    let (head, declarations) = source.split_once("\n\n").expect("a blank line follows the scope line");
+    let declarations: Vec<&str> = declarations.lines().rev().collect();
+    format!("{head}\n\n{}\n", declarations.join("\n"))
+}
+
+/// Written from its end, a chain is asked for by the one link that needs all others, on the stack a compiler's thread has.
+#[test]
+fn a_chain_written_from_its_end_is_too_long_and_never_takes_the_stack() {
+    let too_long = "N0043";
+    let links = LINK_FORMS.iter().map(|&form| (form, 6_000, vec![too_long]));
+    // Unbounded, a link of these takes about 7 KiB of a worker's 64 MiB.
+    let heads = HEAD_FORMS.iter().map(|&(form, own_error)| (form, 20_000, vec![too_long, own_error]));
+    let form_check = |((form, first, next), count, wanted): (LinkForm, usize, Vec<&str>)| {
+        let found = errors(&reversed(&chain(count, first, next)));
+        let codes: Vec<&str> = found.iter().map(|(code, _)| code.as_str()).collect();
+        assert_eq!(codes, wanted, "{form}: {found:?}");
+    };
+    for checked in jobs::map(&ThreadExecutor::new(4), links.chain(heads).collect(), Arc::new(form_check)) {
+        checked.unwrap_or_else(|panic| panic!("{panic:?}"));
+    }
+}
 
 #[test]
 fn a_chain_of_declarations_past_the_limit_is_one_error_at_its_first_link_too_far() {
