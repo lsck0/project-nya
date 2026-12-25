@@ -88,30 +88,37 @@ const main := fn() {{
     assert_eq!(output, expected, "every C result equals the one computed here, seed {C_CALLS_SEED:?}");
 }
 
-/// What the program `source` prints, linked with the C file `callee` clang builds.
-fn program_with_c_run(name: &str, source: &[u8], callee: &[u8]) -> String {
-    printed_by(name, &platform_with_c_run(&Platform::real(), name, source, callee))
+/// The nya program `source` and the C file `callee`, which clang builds, linked in a directory called `name`.
+struct ProgramWithC<'a> {
+    name: &'a str,
+    source: &'a [u8],
+    callee: &'a [u8],
+}
+
+/// What a program prints.
+fn program_with_c_run(program: &ProgramWithC<'_>) -> String {
+    printed_by(program.name, &platform_with_c_run(&Platform::real(), program))
 }
 
 /// What `program_with_c_run` gives, of a program that imports the scope `callee`, a binding of the text `binding` in a
 /// toolchain's library of the test's own.
-fn program_with_binding_run(name: &str, source: &[u8], binding: &[u8], callee: &[u8]) -> String {
-    let output = program_with_binding_output(name, source, binding, callee);
-    printed_by(name, &output)
+fn program_with_binding_run(program: &ProgramWithC<'_>, binding: &[u8]) -> String {
+    printed_by(program.name, &program_with_binding_output(program, binding))
 }
 
 /// How the program of `program_with_binding_run` ends, whatever its exit code.
-fn program_with_binding_output(name: &str, source: &[u8], binding: &[u8], callee: &[u8]) -> Run {
+fn program_with_binding_output(program: &ProgramWithC<'_>, binding: &[u8]) -> Run {
     let platform = Platform::real();
-    let library = Path::new(env!("CARGO_TARGET_TMPDIR")).join("c_import").join(name).join("lib");
+    let library = Path::new(env!("CARGO_TARGET_TMPDIR")).join("c_import").join(program.name).join("lib");
     std_write(platform.files.as_ref(), &library.join("std"));
     platform.files.write(&library.join("bindings/callee.ni"), binding).expect("the binding writes");
     let named = (LIBRARY_VARIABLE.to_owned(), library.to_string_lossy().into_owned());
     let environment = SimulatedEnvironment::new(Vec::new(), vec![named], 1);
-    platform_with_c_run(&Platform { environment: Arc::new(environment), ..platform }, name, source, callee)
+    platform_with_c_run(&Platform { environment: Arc::new(environment), ..platform }, program)
 }
 
-fn platform_with_c_run(platform: &Platform, name: &str, source: &[u8], callee: &[u8]) -> Run {
+fn platform_with_c_run(platform: &Platform, program: &ProgramWithC<'_>) -> Run {
+    let &ProgramWithC { name, source, callee } = program;
     let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join("c_import").join(name);
     let path = |name: &str| directory.join(name);
     platform.files.write(&path("main.nl"), source).expect("the source writes");
@@ -157,7 +164,7 @@ int8_t mixed(int8_t a, uint8_t b, int16_t c, uint16_t d, int32_t e, uint32_t f, 
 }
 void show(int8_t a, uint16_t b, bool c) { printf(\"%d %d %d\\n\", a, b, c); }
 ";
-    let printed = program_with_c_run("scalars", source, callee);
+    let printed = program_with_c_run(&ProgramWithC { name: "scalars", source, callee });
     let expected = "-128 255 32767 65535 2147483647 4294967295 5 6 -128 254 7 1\n-3 65535 1\n";
     assert_eq!(printed, expected);
 }
@@ -265,7 +272,7 @@ int line_print(const char *format, ...) {
     return printed;
 }
 ";
-    let printed = program_with_c_run("aggregates", source, callee);
+    let printed = program_with_c_run(&ProgramWithC { name: "aggregates", source, callee });
     let expected =
         "2.5 1.5\n-7 0 0.75\n25 280\n11 8 -7 -4999999993\n7.5 4.5\n7 14\nwide\n0.5 2\n-9 65535 -6000000000 text\n";
     assert_eq!(printed, expected);
@@ -314,7 +321,7 @@ int line_print(const char *format, ...) {
     return printed;
 }
 ";
-    let printed = program_with_binding_run("enums", source, binding, callee);
+    let printed = program_with_binding_run(&ProgramWithC { name: "enums", source, callee }, binding);
     assert_eq!(printed, "right 7\n3 0 65535\n-100\n");
 }
 
@@ -380,7 +387,7 @@ Mixed mixed_double(Mixed mixed) {
     return mixed;
 }
 ";
-    let printed = program_with_binding_run("unions", source, binding, callee);
+    let printed = program_with_binding_run(&ProgramWithC { name: "unions", source, callee }, binding);
     assert_eq!(printed, "1.5 1.5 7\n1.5 2.5 65535\n9 3.25 0.5\n6 1.5 1\n10 3.25 6\n10 3.25 6\n");
 }
 
@@ -457,7 +464,8 @@ void flag_print(bool flag) { puts(flag ? \"true\" : \"false\"); fflush(stdout); 
                  let mut event := meta.zero(c.Event);\n    event = meta.zero(c.Event);\n    {}\n}};\n",
                 taken.replace("BYTE", &byte.to_string())
             );
-            let output = program_with_binding_output(&format!("b8_{name}_{byte}"), source.as_bytes(), binding, callee);
+            let program = ProgramWithC { name: &format!("b8_{name}_{byte}"), source: source.as_bytes(), callee };
+            let output = program_with_binding_output(&program, binding);
             let (stdout, stderr) = (String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
             if byte <= 1 {
                 assert_eq!((output.exit_code, stdout.as_ref()), (Some(0), expected), "{name} of {byte}: {stderr}");

@@ -94,7 +94,7 @@ fn the_types_of_sdls_binding_are_as_clang_has_them() {
     for declaration in declarations {
         let signature = database.declaration_signature(declaration);
         if let SignatureKind::Enum(enumeration) = &signature.kind {
-            enum_assertions_write(database, declaration, enumeration, &mut assertions);
+            assertions.push_str(&enum_assertions(database, declaration, enumeration));
             enum_count += 1;
         }
         records.extend(record_read(database, declaration));
@@ -124,12 +124,8 @@ fn every_declaration_of_sdls_binding_checks() {
 }
 
 /// What clang has to find true for an enum of the binding to be C's: its size, and the integer of each name.
-fn enum_assertions_write(
-    database: &Database,
-    declaration: Declaration,
-    enumeration: &EnumSignature,
-    assertions: &mut String,
-) {
+fn enum_assertions(database: &Database, declaration: Declaration, enumeration: &EnumSignature) -> String {
+    let mut assertions = String::new();
     let name = declaration_name(database, declaration);
     let size = enumeration.backing.bytes();
     writeln!(assertions, "_Static_assert(sizeof({name}) == {size}, \"{name}\");").expect("a string takes it");
@@ -139,6 +135,7 @@ fn enum_assertions_write(
         writeln!(assertions, "_Static_assert({value_name} == {integer}, \"{value_name}\");")
             .expect("a string takes it");
     }
+    assertions
 }
 
 /// A field of a record, its name as C has it.
@@ -164,10 +161,12 @@ fn record_read(database: &Database, declaration: Declaration) -> Option<CRecord>
         return None;
     }
     let layout = database.type_layout(Type::named(database, declaration));
-    let offset_of = |index: usize| match &layout.kind {
-        LayoutKind::Struct { offsets } => offsets[index],
-        LayoutKind::Overlaid => 0,
-        other => panic!("a record has no layout: {other:?}"),
+    let offset_of = |index: usize| {
+        if layout.kind == LayoutKind::Overlaid {
+            return 0;
+        }
+        let LayoutKind::Struct { offsets } = &layout.kind else { panic!("a record has no layout: {:?}", layout.kind) };
+        offsets[index]
     };
     let field_read = |(index, field): (usize, &FieldSignature)| CField {
         // A word of nya's got a `_` behind it, R-304.

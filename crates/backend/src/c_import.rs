@@ -486,7 +486,8 @@ pub fn imports_compare(imports: &[SharedImport], target: &Target) -> ImportFault
     if imports.is_empty() {
         return faults;
     }
-    let mut places: Vec<u32> = (0..imports.len() as u32).collect();
+    let mut places: Vec<u32> =
+        (0..u32::try_from(imports.len()).expect("a program imports under 2^32 functions")).collect();
     if let Ok(clashing) = imports_clashing(imports, &places, target) {
         faults.clashing = clashing;
         return faults;
@@ -539,12 +540,19 @@ fn imports_clashing(
     Ok(clashing)
 }
 
-/// Signatures and how clang passes them on one target.
+/// Signatures and how clang passes them on one target. `is_pointer_apart` says that a pointer and an integer of its
+/// width are two types to a caller, as in an object that types its imports.
 struct SignaturesOfTarget {
     calls: CCalls,
     tables: CSignatures,
-    /// Whether a pointer and an integer of its width are two types to a caller, as in an object that types its imports.
     is_pointer_apart: bool,
+}
+
+/// A parameter or a result: how it crosses, and its row of the types.
+#[derive(Clone, Copy)]
+struct ValueCrossing {
+    passing: Passing,
+    type_id: u32,
 }
 
 impl SignaturesOfTarget {
@@ -552,13 +560,18 @@ impl SignaturesOfTarget {
     fn passes_alike(&self, left: usize, right: usize) -> bool {
         let (left_row, right_row) = (&self.tables.signatures[left], &self.tables.signatures[right]);
         let (left_types, right_types) = (self.parameter_types(left_row), self.parameter_types(right_row));
-        let results = (self.calls.result(left), self.calls.result(right));
-        let parameters = self.calls.parameters(left).iter().zip(self.calls.parameters(right));
-        left_types.len() == right_types.len()
-            && self.value_alike(results.0, left_row.result, results.1, right_row.result)
-            && parameters.zip(left_types.iter().zip(right_types)).all(|((&left, &right), (&left_type, &right_type))| {
-                self.value_alike(left, left_type, right, right_type)
-            })
+        if left_types.len() != right_types.len() {
+            return false;
+        }
+        let left_result = ValueCrossing { passing: self.calls.result(left), type_id: left_row.result };
+        let right_result = ValueCrossing { passing: self.calls.result(right), type_id: right_row.result };
+        if !self.value_alike(left_result, right_result) {
+            return false;
+        }
+        let crossing = |(&passing, &type_id): (&Passing, &u32)| ValueCrossing { passing, type_id };
+        let left_parameters = self.calls.parameters(left).iter().zip(left_types).map(crossing);
+        let right_parameters = self.calls.parameters(right).iter().zip(right_types).map(crossing);
+        left_parameters.zip(right_parameters).all(|(left, right)| self.value_alike(left, right))
     }
 
     fn parameter_types(&self, signature: &CSignature) -> &[u32] {
@@ -567,13 +580,14 @@ impl SignaturesOfTarget {
     }
 
     /// Two parameters or two results: the same LLVM values, or addresses of as many bytes.
-    fn value_alike(&self, left: Passing, left_type: u32, right: Passing, right_type: u32) -> bool {
+    fn value_alike(&self, left_value: ValueCrossing, right_value: ValueCrossing) -> bool {
+        let (left, right) = (left_value.passing, right_value.passing);
         if left.kind != right.kind || left.align_bytes != right.align_bytes || left.is_by_value != right.is_by_value {
             return false;
         }
-        let size = |type_id: u32| self.tables.types[type_id as usize].size_bytes;
+        let size = |value: ValueCrossing| self.tables.types[value.type_id as usize].size_bytes;
         if left.kind == PassingKind::Indirect {
-            return size(left_type) == size(right_type);
+            return size(left_value) == size(right_value);
         }
         let register = |part: &Part| {
             let mut part = *part;

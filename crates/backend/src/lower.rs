@@ -164,8 +164,9 @@ pub fn c_signature_lower(input: &FunctionInput) -> IrFunction {
     let symbol = table.add(SymbolKind::CFunction, input.symbol.as_bytes());
     let mut layouts_own: Vec<LayoutParts> = Vec::new();
     let layouts = layouts_each(input, |layout| {
+        let index = u32::try_from(layouts_own.len()).expect("a signature has under 2^32 layouts");
         layouts_own.push(layout);
-        Type::layout(layouts_own.len() as u32 - 1)
+        Type::layout(index)
     });
     let parameters: Vec<Type> = input.parameters.iter().map(|&parameter| ir_type(parameter, &layouts)).collect();
     let mut builder = FunctionBuilder::new(symbol, &parameters, ir_type(input.result, &layouts));
@@ -191,8 +192,9 @@ fn function_lower_with_regions(
     let mut layouts_known = BTreeMap::new();
     let mut layouts_own: Vec<LayoutParts> = Vec::new();
     let mut layout_add = |layout: LayoutParts| {
+        let index = u32::try_from(layouts_own.len()).expect("a signature has under 2^32 layouts");
         layouts_own.push(layout);
-        Type::layout(layouts_own.len() as u32 - 1)
+        Type::layout(index)
     };
     let layouts = if input.inlined.is_empty() {
         layouts_each(input, layout_add)
@@ -353,6 +355,8 @@ struct InlinedCall {
     cleanup_scope: Option<CleanupScope>,
 }
 
+/// `outer_expressions` past `OUTER_EXPRESSIONS_NEAR` wait for their first operand, outermost first, and `first_operand`
+/// is the one lowered for the expression around it, which takes it first.
 struct Lowerer<'input, 'function> {
     input: &'input FunctionInput,
     table: &'function mut SymbolTable,
@@ -377,9 +381,7 @@ struct Lowerer<'input, 'function> {
     exits: Vec<Option<control::Exit>>,
     arithmetic: Arithmetic,
     regions: Vec<Region>,
-    /// The expressions past `OUTER_EXPRESSIONS_NEAR` that wait for their first operand, outermost first.
     outer_expressions: Vec<u32>,
-    /// The operand lowered for the expression around it, which takes it first.
     first_operand: Option<LoweredOperand>,
 }
 
@@ -495,13 +497,14 @@ impl Lowerer<'_, '_> {
     /// The operand that an expression lowers before anything of its own, where a chain of operators nests in it.
     fn first_operand_of(&self, expression: u32) -> Option<u32> {
         let body = &self.input.body;
-        match body.expressions[expression as usize] {
-            Expression::Call { arguments, .. } | Expression::Intrinsic { arguments, .. } => {
-                body.list(arguments).first().copied()
-            }
-            Expression::Product { left, .. } => Some(left),
-            _ => None,
+        let written = body.expressions[expression as usize];
+        if let Expression::Product { left, .. } = written {
+            return Some(left);
         }
+        let (Expression::Call { arguments, .. } | Expression::Intrinsic { arguments, .. }) = written else {
+            return None;
+        };
+        body.list(arguments).first().copied()
     }
 
     /// `expression` where its first operand, if it has one, is lowered.

@@ -355,7 +355,7 @@ fn a_module_stands_at_a_multiple_of_four() {
     let modules = program_lower(&program, Path::new(ROOT_PATH), |path| path.to_string_lossy().into_owned());
     let mut blocks_count = 0;
     for module in &modules {
-        for index in 0..module.symbols.entries.len() as u32 {
+        for index in 0..u32::try_from(module.symbols.entries.len()).expect("few symbols") {
             let Some(data) = module.symbols.data(backend::ir::SymbolIndex(index)) else { continue };
             if data.bytes == bytes {
                 assert!(data.align >= 4, "aligned to {}", data.align);
@@ -383,7 +383,8 @@ fn a_module_names_its_file_from_the_project_or_not_at_all() {
     let holds = |module: &[u8], text: &[u8]| module.windows(text.len()).any(|bytes| bytes == text);
     let with_lines = shader_lower(input.clone(), Some(&places));
     let with_lines = shader_generate(&with_lines, codegen_spirv::Form::Combined).expect("the entry compiles").bytes();
-    assert!(holds(&with_lines, b"main.nl") && !holds(&with_lines, b"project"));
+    assert!(holds(&with_lines, b"main.nl"));
+    assert!(!holds(&with_lines, b"project"));
     let taken = spirv_compile(input).expect("the entry compiles");
     assert!(!holds(&taken, b"main.nl"));
 }

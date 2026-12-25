@@ -34,16 +34,25 @@ impl<'input> Lowerer<'input, '_> {
         let callee = input.callees[callee as usize];
         let result = self.ir_type(callee.result);
         let callee_symbol = input.callee_symbol(&callee).as_bytes();
-        if callee.convention == Convention::Nya {
-            let symbol = self.table.add(SymbolKind::Function, callee_symbol);
-            return Some(self.builder.call(symbol, result, &values));
-        }
-        let symbol = self.table.add(SymbolKind::CFunction, callee_symbol);
-        let address = self.builder.address(symbol);
         Some(match callee.convention {
-            Convention::CVariadic { parameters } => self.builder.call_c_variadic(address, result, parameters, &values),
-            _ => self.builder.call_c(address, result, &values),
+            Convention::Nya => {
+                let symbol = self.table.add(SymbolKind::Function, callee_symbol);
+                self.builder.call(symbol, result, &values)
+            }
+            Convention::C => {
+                let address = self.c_function_address(callee_symbol);
+                self.builder.call_c(address, result, &values)
+            }
+            Convention::CVariadic { parameters } => {
+                let address = self.c_function_address(callee_symbol);
+                self.builder.call_c_variadic(address, result, parameters, &values)
+            }
         })
+    }
+
+    fn c_function_address(&mut self, name: &[u8]) -> Value {
+        let symbol = self.table.add(SymbolKind::CFunction, name);
+        self.builder.address(symbol)
     }
 
     /// Lowers the callee's body here, its parameters the call's arguments and its sites the call's, R-121.
@@ -112,7 +121,7 @@ impl<'input> Lowerer<'input, '_> {
         let outer = self.builder.site_set(site);
         let place = match shape {
             Shape::Aggregate(_) => value,
-            _ => {
+            Shape::Void | Shape::Never | Shape::Scalar(_) | Shape::Vector(_) | Shape::Pointer => {
                 let value_type = self.ir_type(shape);
                 let slot = self.builder.local(value_type);
                 self.builder.store(value_type, slot, value);
@@ -141,7 +150,8 @@ impl<'input> Lowerer<'input, '_> {
                     }
                 }
             }
-            _ => {}
+            Shape::Void | Shape::Never | Shape::Scalar(_) | Shape::Vector(_) | Shape::Pointer | Shape::Aggregate(_) => {
+            }
         }
     }
 

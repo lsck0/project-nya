@@ -730,7 +730,10 @@ fn libraries_that_take_each_other_too_deep_are_an_error() {
     let read = |name: &str| libraries_read(&platform, archives_target(), Path::new(ARCHIVES), &names(&[name]));
     assert!(read("l2").is_ok(), "64 libraries nest");
     match read("l1") {
-        Err(LinkError::Library { name, message }) => assert!(name == "l65" && message.contains("`l64`"), "{message}"),
+        Err(LinkError::Library { name, message }) => {
+            assert_eq!(name, "l65", "{message}");
+            assert!(message.contains("`l64`"), "{message}");
+        }
         other => panic!("65 nested libraries gave {other:?}"),
     }
 }

@@ -289,7 +289,8 @@ impl ShaderCode {
     }
 }
 
-/// A shader SPIR-V or SDL's GPU API cannot take, R-091, R-406.
+/// A shader SPIR-V or SDL's GPU API cannot take, R-091, R-406. A refusal's `path` names the functions from the entry to
+/// the one that breaks the rule.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum ShaderError {
     /// The IR verifier rejected the module, an internal error.
@@ -297,7 +298,6 @@ pub enum ShaderError {
     Refused {
         /// The functions from the entry to the one that breaks the rule.
         path: Vec<String>,
-        /// The index of that one in `Shader::module`.
         function: u32,
         /// The instruction that breaks it.
         instruction: Option<(u32, Opcode)>,
