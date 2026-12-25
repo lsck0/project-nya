@@ -549,7 +549,8 @@ fn invocation_run(
         }
     };
     if let Some(path) = invocation.text("compiler_trace")
-        && let Err(error) = platform.files.write(Path::new(path), trace.chrome_json().as_bytes())
+        && let Err(error) =
+            platform.files.write(Path::new(path), trace.chrome_json(&context.compiler_version, seed).as_bytes())
     {
         output.error(&format!("nya {name}: the trace {path} was not written: {error}"));
         if exit_code == EXIT_SUCCESS {

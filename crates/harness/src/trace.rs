@@ -8,13 +8,13 @@
 //!    `counter_record` record log events and counters.
 //! 4. `ThreadRing::event_record` keeps each event in the ring of the thread that recorded it.
 //! 5. `Session::end` stops the recording, and `Trace::from_rings` collects every thread's events.
-//! 6. `Trace::chrome_json` writes them in Chrome's trace format.
+//! 6. `Trace::chrome_json` writes them in Chrome's trace format, under the build and the seed they come from.
 //!
 //! A crash report reads a session that still runs, through `crash_trace`, `open_spans_snapshot` and
-//! `input_hashes_snapshot`.
+//! `input_hashes_snapshot`; a seeded test that fails reads the last sessions its case began through `sessions_watch`.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, Weak};
@@ -23,7 +23,7 @@ use std::thread::ThreadId;
 use crate::jobs::lock;
 use crate::log::Level;
 use crate::meter::{Owner, owner_enter};
-use crate::sim::Clock;
+use crate::sim::{Clock, Seed};
 
 /// The events a thread's ring keeps before it overwrites its oldest, 32 MiB of events.
 pub const RING_CAPACITY: usize = 1 << 20;
@@ -136,6 +136,7 @@ pub fn session_begin(options: SessionOptions) -> Session {
         rings: Mutex::new(Vec::new()),
         inputs: Mutex::new(BTreeMap::new()),
     });
+    session_watched_add(&shared);
     let previous = thread_session_replace(Some(ThreadSession::new(&shared)));
     Session { previous, shared, thread_bound: PhantomData }
 }
@@ -144,6 +145,46 @@ impl Session {
     pub fn end(self) -> Trace {
         drop(self.previous);
         Trace::from_rings(&self.shared, None)
+    }
+}
+
+/// The most sessions `SessionsWatched` holds, enough for a case that compares runs, few enough for their rings.
+const SESSIONS_WATCHED_MAX: usize = 4;
+
+/// The last sessions that began on a thread while it was watched, ended or not, oldest first.
+#[derive(Default)]
+pub(crate) struct SessionsWatched(VecDeque<Arc<SessionShared>>);
+
+thread_local! {
+    /// What `sessions_watch` collects on the calling thread; `None` while it does not run.
+    static WATCHED: RefCell<Option<SessionsWatched>> = const { RefCell::new(None) };
+}
+
+/// Runs `work`, which does not unwind, and gives the last sessions it began on the calling thread beside its output.
+pub(crate) fn sessions_watch<Output, Work>(work: Work) -> (Output, SessionsWatched)
+where
+    Work: FnOnce() -> Output,
+{
+    let outer = WATCHED.with(|watched| watched.replace(Some(SessionsWatched::default())));
+    let output = work();
+    let sessions = WATCHED.with(|watched| watched.replace(outer));
+    (output, sessions.unwrap_or_default())
+}
+
+fn session_watched_add(shared: &Arc<SessionShared>) {
+    WATCHED.with_borrow_mut(|watched| {
+        let Some(SessionsWatched(sessions)) = watched else { return };
+        if sessions.len() == SESSIONS_WATCHED_MAX {
+            sessions.pop_front();
+        }
+        sessions.push_back(Arc::clone(shared));
+    });
+}
+
+impl SessionsWatched {
+    /// Each session's last `event_limit` events.
+    pub(crate) fn traces(&self, event_limit: usize) -> Vec<Trace> {
+        self.0.iter().map(|session| Trace::from_rings(session, Some(event_limit))).collect()
     }
 }
 
@@ -597,21 +638,33 @@ impl Trace {
         std::str::from_utf8(ring.bytes.get(start..end)?).ok()
     }
 
-    /// The Chrome trace format, which Perfetto loads: spans as `B` and `E`, log events as thread instants, counters
-    /// as `C` events of their running total in time order, `ts` in microseconds.
-    pub fn chrome_json(&self) -> String {
-        let counter_totals = self.counter_totals();
-        let events: Vec<serde_json::Value> =
-            self.events.iter().zip(counter_totals).map(|(event, total)| self.chrome_event(event, total)).collect();
-        serde_json::json!({ "traceEvents": events, "displayTimeUnit": "ns" }).to_string()
+    /// The trace alone in the Chrome trace format, as `traces_chrome_json` writes several.
+    pub fn chrome_json(&self, build_line: &str, seed: Seed) -> String {
+        traces_chrome_json(std::slice::from_ref(self), build_line, seed)
     }
 
-    /// One event in the Chrome trace format; `counter_total` is a counter's total once the event was added.
-    fn chrome_event(&self, event: &Event, counter_total: u64) -> serde_json::Value {
+    /// The trace's last `count` log events, oldest first, each as its level, its name and its text or arguments.
+    pub fn log_lines(&self, count: usize) -> Vec<String> {
+        let logs: Vec<&Event> = self.events.iter().filter(|event| event.kind == EventKind::Log).collect();
+        logs[logs.len().saturating_sub(count)..].iter().map(|event| self.log_line(event)).collect()
+    }
+
+    fn log_line(&self, event: &Event) -> String {
+        let level = Level::from_index(event.level).map_or("unknown", Level::name);
+        let name = self.name(event);
+        match self.text(event) {
+            Some(text) => format!("{level} {name}: {text}"),
+            None => format!("{level} {name}: {} {}", event.arguments[0], event.arguments[1]),
+        }
+    }
+
+    /// One event in the Chrome trace format, of the process `process`; `counter_total` is a counter's total once the
+    /// event was added.
+    fn chrome_event(&self, event: &Event, process: usize, counter_total: u64) -> serde_json::Value {
         let mut value = serde_json::json!({
             "name": self.name(event),
             "ts": event.timestamp_ns as f64 / 1000.0,
-            "pid": 1,
+            "pid": process,
             "tid": event.thread,
         });
         match event.kind {
@@ -682,6 +735,20 @@ impl Trace {
         }
         value
     }
+}
+
+/// The Chrome trace format, which Perfetto loads: spans as `B` and `E`, log events as thread instants, counters as `C`
+/// events of their running total in time order, `ts` in microseconds. Each trace is a process, numbered from 1, and
+/// `otherData` names the build and the seed all of them come from.
+pub fn traces_chrome_json(traces: &[Trace], build_line: &str, seed: Seed) -> String {
+    let mut events: Vec<serde_json::Value> = Vec::with_capacity(traces.iter().map(|trace| trace.events.len()).sum());
+    for (index, trace) in traces.iter().enumerate() {
+        let totals = trace.counter_totals();
+        events
+            .extend(trace.events.iter().zip(totals).map(|(event, total)| trace.chrome_event(event, index + 1, total)));
+    }
+    let run = serde_json::json!({ "build": build_line, "seed": seed.0 });
+    serde_json::json!({ "traceEvents": events, "displayTimeUnit": "ns", "otherData": run }).to_string()
 }
 
 /// The total a trace in the Chrome format of `Trace::chrome_json` holds for `counter`, the largest value of its `C`

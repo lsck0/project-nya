@@ -1040,7 +1040,7 @@ fn traced_run(session: Session, text: &str) -> Traced {
         log_level: Level::Error,
     });
     let transcript = session.run(&platform);
-    let trace: Value = serde_json::from_str(&trace.end().chrome_json()).expect("the trace is JSON");
+    let trace: Value = serde_json::from_str(&trace.end().chrome_json("build", Seed(0))).expect("the trace is JSON");
     let events = trace["traceEvents"].as_array().expect("the trace holds traceEvents").clone();
     Traced { transcript, events }
 }

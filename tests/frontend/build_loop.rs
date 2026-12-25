@@ -2621,7 +2621,7 @@ fn lsp_session(files: &[(&str, &str)], edits: Vec<Message>) -> Served {
         log_level: Level::Error,
     });
     assert_eq!(cli::language_server(server, &platform), 0, "the server exits 0 after shutdown and exit");
-    let trace: Value = serde_json::from_str(&trace.end().chrome_json()).expect("the trace is JSON");
+    let trace: Value = serde_json::from_str(&trace.end().chrome_json("build", Seed(0))).expect("the trace is JSON");
     let events = trace["traceEvents"].as_array().expect("the trace has its events");
     let loop_runs = events.iter().filter(|event| event["ph"] == "B" && event["name"] == "build_loop").count();
     let mut published: BTreeMap<String, Vec<Value>> = BTreeMap::new();

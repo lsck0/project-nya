@@ -9,7 +9,7 @@
 //! 3. The `Real` implementations, over the operating system.
 //! 4. The `Simulated` implementations, in memory, their faults drawn from the seed.
 //! 5. `Platform`, one implementation of each trait: `Platform::real` or `Platform::simulated`.
-//! 6. `seeded_run`, which runs a test over the seeds `seeds_pick` gives it.
+//! 6. `seeded_run`, which runs a test over the seeds `seeds_pick` gives it and tells everything about those that fail.
 
 #![allow(
     clippy::disallowed_methods,
@@ -31,9 +31,10 @@ use std::sync::mpsc::{SyncSender, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use crate::crash::PanicRecord;
+use crate::crash::{PanicRecord, panic_resume};
 use crate::jobs::{ThreadExecutor, lock, map};
 use crate::meter::{Exemption, Owner, exempt_enter, owner_enter};
+use crate::trace::{SessionsWatched, sessions_watch, traces_chrome_json};
 
 // ------------------------------------------------------------------------------------------------------------ seeds
 
@@ -2083,18 +2084,23 @@ pub fn panic_message(payload: &(dyn std::any::Any + Send)) -> Option<&str> {
         .or_else(|| payload.downcast_ref::<PanicRecord>().map(|record| record.message.as_str()))
 }
 
-/// Runs `case` over the picked seeds and panics at the first failure with its message and the replay line
-/// `NYA_SEED=<n> cargo test --test <target> <name>`. A case's own panic carries the same line; a panic without a
-/// message, `harness::not_supported`'s among them, passes through unchanged.
+/// Runs `case` over the picked seeds until more failed than a failure names, and panics with what `SeedFailures::raise`
+/// tells of those. A case's own panic is a failure; one without a message, `harness::not_supported`'s among them, passes
+/// through unchanged when no seed failed before it.
 pub fn seeded_run<Case>(test: &SeededTest, mut case: Case)
 where
     Case: FnMut(Seed) -> Result<(), String>,
 {
-    for seed in seeds_pick(test, &RealEnvironment::new()) {
-        if let Err(failure) = seed_judge(seed, &mut case) {
-            seed_failure_raise(test, seed, failure);
+    let seeds = seeds_pick(test, &RealEnvironment::new());
+    let mut failures = SeedFailures::default();
+    for &seed in &seeds {
+        failures.seed_judge(seed, &mut case);
+        let is_unsupported = failures.lowest.as_ref().is_some_and(|lowest| lowest.message.is_err());
+        if is_unsupported || failures.failed.len() > FAILURE_SEEDS_NAMED_MAX {
+            break;
         }
     }
+    failures.raise(test, seeds.len());
 }
 
 /// The most cases `seeded_run_parallel` runs at once: a case that builds with clang and runs what it built holds some
@@ -2102,61 +2108,126 @@ where
 pub const SEEDED_WORKERS_MAX: usize = 16;
 
 /// `seeded_run` for cases that take long and share nothing: one job per seed, on as many threads as the machine gives
-/// the process, `SEEDED_WORKERS_MAX` at most. The failure raised is the lowest failing seed's, as `seeded_run` raises
-/// it, whichever case ends first; once a seed has failed, no case of a higher one starts.
+/// the process, `SEEDED_WORKERS_MAX` at most. It tells what `seeded_run` tells, whichever case ends first.
 pub fn seeded_run_parallel<Case>(test: &SeededTest, case: Case)
 where
     Case: Fn(Seed) -> Result<(), String> + Send + Sync + 'static,
 {
-    let environment = RealEnvironment::new();
-    let seeds = seeds_pick(test, &environment);
-    let executor = ThreadExecutor::new(environment.thread_count().min(SEEDED_WORKERS_MAX).min(seeds.len()));
-    let failed_first = AtomicU64::new(u64::MAX);
+    let seeds = seeds_pick(test, &RealEnvironment::new());
+    let count = seeds.len();
+    let executor = ThreadExecutor::new(RealEnvironment::new().thread_count().min(SEEDED_WORKERS_MAX).min(count));
+    let failures = Arc::new(Mutex::new(SeedFailures::default()));
+    let judged = failures.clone();
     let judge = move |seed: Seed| {
-        if seed.0 > failed_first.load(Ordering::Relaxed) {
-            return Ok(());
-        }
-        let judged = seed_judge(seed, &case);
-        if judged.is_err() {
-            failed_first.fetch_min(seed.0, Ordering::Relaxed);
-        }
-        judged
+        let mut own = SeedFailures::default();
+        own.seed_judge(seed, &case);
+        lock(&judged).merge(own);
     };
-    let judged = map(&executor, seeds.clone(), Arc::new(judge));
-    for (seed, judged) in seeds.into_iter().zip(judged) {
-        let judged = judged.unwrap_or_else(|record| Err(SeedFailure::Message(record.message)));
-        if let Err(failure) = judged {
-            seed_failure_raise(test, seed, failure);
+    for ended in map(&executor, seeds, Arc::new(judge)) {
+        ended.unwrap_or_else(|record| panic_resume(record));
+    }
+    let mut failures = std::mem::take(&mut *lock(&failures));
+    failures.failed.sort_unstable_by_key(|seed| seed.0);
+    failures.raise(test, count);
+}
+
+/// Where in the checkout the trace of a seeded test's failed case goes, a file for each test and seed.
+pub const TEST_TRACE_DIRECTORY: &str = "out/crash/tests";
+/// The last events of each session a failed case's trace holds.
+const FAILURE_EVENTS_MAX: usize = 1 << 16;
+/// The last log lines a failed case prints.
+const FAILURE_LOG_LINES_MAX: usize = 20;
+/// The failed seeds a failure names one by one; past them it gives their count alone.
+const FAILURE_SEEDS_NAMED_MAX: usize = 64;
+
+/// Why a seed's case did not pass, or the payload of a panic without a message, `harness::not_supported`'s among them,
+/// and the sessions the case began.
+struct SeedFailure {
+    seed: Seed,
+    message: Result<String, Box<dyn std::any::Any + Send>>,
+    sessions: SessionsWatched,
+}
+
+/// The seeds of a test's run that failed. Only the lowest keeps its message and the sessions its case began, whose rings
+/// are large.
+#[derive(Default)]
+struct SeedFailures {
+    failed: Vec<Seed>,
+    lowest: Option<SeedFailure>,
+}
+
+impl SeedFailures {
+    fn seed_judge(&mut self, seed: Seed, mut case: impl FnMut(Seed) -> Result<(), String>) {
+        let caught = || std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| case(seed)));
+        let (ended, sessions) = sessions_watch(caught);
+        let message = match ended {
+            Ok(Ok(())) => return,
+            Ok(Err(message)) => Ok(format!("failed: {message}")),
+            Err(payload) => {
+                panic_message(payload.as_ref()).map(|message| format!("panicked: {message}")).ok_or(payload)
+            }
+        };
+        self.merge(Self { failed: vec![seed], lowest: Some(SeedFailure { seed, message, sessions }) });
+    }
+
+    fn merge(&mut self, other: Self) {
+        self.failed.extend(other.failed);
+        let Some(theirs) = other.lowest else { return };
+        if self.lowest.as_ref().is_none_or(|own| theirs.seed.0 < own.seed.0) {
+            self.lowest = Some(theirs);
         }
     }
-}
 
-/// Why a seed's case did not pass.
-enum SeedFailure {
-    Message(String),
-    /// A panic without a message, `harness::not_supported`'s among them.
-    Panic(Box<dyn std::any::Any + Send>),
-}
-
-fn seed_judge(seed: Seed, mut case: impl FnMut(Seed) -> Result<(), String>) -> Result<(), SeedFailure> {
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| case(seed))) {
-        Ok(Ok(())) => Ok(()),
-        Ok(Err(message)) => Err(SeedFailure::Message(format!("failed: {message}"))),
-        Err(payload) => match panic_message(payload.as_ref()) {
-            Some(message) => Err(SeedFailure::Message(format!("panicked: {message}"))),
-            None => Err(SeedFailure::Panic(payload)),
-        },
+    /// Returns when none of the `run` seeds failed. Else panics with the lowest one's message, its replay line
+    /// `NYA_SEED=<n> cargo test --test <target> <name>`, the build, every failed seed, the case's last log lines and the
+    /// path of its trace, written here.
+    fn raise(self, test: &SeededTest, run: usize) {
+        let Some(SeedFailure { seed: Seed(seed), message, sessions }) = self.lowest else { return };
+        let message = message.unwrap_or_else(|payload| std::panic::resume_unwind(payload));
+        let SeededTest { target, name, .. } = test;
+        let build = tested_build_line();
+        let traces = sessions.traces(FAILURE_EVENTS_MAX);
+        let trace_name = format!("{target}-{}-{seed}.json", name.replace("::", "-"));
+        let trace_path = checkout_root().join(TEST_TRACE_DIRECTORY).join(trace_name);
+        let write = |json: String| RealFileSystem::new().write(&trace_path, json.as_bytes());
+        let trace = match write(traces_chrome_json(&traces, &build, Seed(seed))) {
+            Ok(()) if traces.is_empty() => "empty, the case began no trace session".to_owned(),
+            Ok(()) => trace_path.display().to_string(),
+            Err(error) => format!("{} was not written: {error}", trace_path.display()),
+        };
+        let failed_count = self.failed.len();
+        let named: String =
+            self.failed.iter().take(FAILURE_SEEDS_NAMED_MAX).map(|failed| format!(" {}", failed.0)).collect();
+        let unnamed = if failed_count > FAILURE_SEEDS_NAMED_MAX { " and more" } else { "" };
+        let log = traces.last().map(|last| last.log_lines(FAILURE_LOG_LINES_MAX)).unwrap_or_default();
+        let log: String = log.iter().map(|line| format!("\nlog: {line}")).collect();
+        panic!(
+            "seed {seed} {message}\nNYA_SEED={seed} cargo test --test {target} {name}\nbuild: {build}\n\
+             {failed_count} of {run} seeds failed:{named}{unnamed}\ntrace: {trace}{log}"
+        )
     }
 }
 
-fn seed_failure_raise(test: &SeededTest, seed: Seed, failure: SeedFailure) -> ! {
-    match failure {
-        SeedFailure::Message(message) => {
-            let replay = format!("NYA_SEED={} cargo test --test {} {}", seed.0, test.target, test.name);
-            panic!("seed {} {message}\n{replay}", seed.0)
-        }
-        SeedFailure::Panic(payload) => std::panic::resume_unwind(payload),
-    }
+/// The checkout this crate was built in, where its tests run.
+fn checkout_root() -> PathBuf {
+    let crate_directory = Path::new(env!("CARGO_MANIFEST_DIR"));
+    crate_directory.ancestors().nth(2).unwrap_or(crate_directory).to_path_buf()
+}
+
+/// The build a failed test tells: the commit, `-dirty` behind it when a file differs from it, and the mode. Git is asked
+/// at the failure and not at the build, which would build this crate, and with it every other, again after each commit.
+fn tested_build_line() -> String {
+    let command = ProcessCommand {
+        program: PathBuf::from("git"),
+        arguments: ["describe", "--always", "--dirty", "--exclude=*", "--abbrev=40"].map(str::to_owned).to_vec(),
+        directory: Some(checkout_root()),
+        environment: Vec::new(),
+    };
+    let described = RealProcesses::new().run(&command).ok().filter(|output| output.code == Some(0));
+    let commit =
+        described.map_or_else(|| "unknown".to_owned(), |output| String::from_utf8_lossy(&output.stdout).into());
+    let mode = if cfg!(debug_assertions) { "debug" } else { "release" };
+    format!("nya commit {} mode {mode}", commit.trim())
 }
 
 /// Whether a wall-time clause runs: only in `cargo xtask ci full` on the reference machine, `NYA_CI=full` with

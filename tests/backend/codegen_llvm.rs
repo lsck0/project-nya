@@ -975,7 +975,8 @@ fn a_module_knows_of_the_trap_of_its_one_conversion() {
             let clock = Arc::new(SimulatedClock::new());
             let session = session_begin(SessionOptions { clock, fault_probe: None, log_level: Level::Error });
             let object = module_generate(&Arc::new(module), &options_with_text());
-            let trace: serde_json::Value = serde_json::from_str(&session.end().chrome_json()).expect("JSON");
+            let trace: serde_json::Value =
+                serde_json::from_str(&session.end().chrome_json("build", Seed(0))).expect("JSON");
             let text = object.unwrap_or_else(|error| panic!("{row}: {error}")).text.expect("text was asked");
             let traps = text.contains("call void @llvm.trap()");
             // How many bits the magnitude of an integer may have for the float to hold its every value.

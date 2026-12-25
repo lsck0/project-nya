@@ -8,8 +8,9 @@ use harness::log::Level;
 use harness::sim::{
     Clock, Console, DIRECTORY_DEPTH_MAX, Faults, FileSystem, GATE_INPUT_FACTOR, GATE_SEED_FACTOR, Platform,
     ProcessCommand, Random, RealEnvironment, RealFileSystem, SIMULATED_CURRENT_DIRECTORY, Seed, SeededTest,
-    SimulatedConsole, SimulatedEnvironment, SimulatedFileSystem, ci_budget, ci_full, ci_gate, directory_copy,
-    directory_files, draw_hash, files_remove, seeded_run, seeded_run_parallel, seeds_pick, wall_time_clause_runs,
+    SimulatedClock, SimulatedConsole, SimulatedEnvironment, SimulatedFileSystem, ci_budget, ci_full, ci_gate,
+    directory_copy, directory_files, draw_hash, files_remove, seeded_run, seeded_run_parallel, seeds_pick,
+    wall_time_clause_runs,
 };
 use harness::trace::{SessionOptions, session_begin};
 
@@ -660,6 +661,70 @@ fn seeded_run_panics_with_the_replay_line() {
     assert!(message.contains("fails"), "{message}");
     assert!(message.contains("cargo test --test harness seeded_run_case"), "{message}");
     assert!(message.contains("NYA_SEED="), "{message}");
+}
+
+/// The text `run` panics with.
+fn panic_text<Run>(run: Run) -> String
+where
+    Run: FnOnce() + std::panic::UnwindSafe,
+{
+    let payload = std::panic::catch_unwind(run).expect_err("the run panics");
+    payload.downcast_ref::<String>().expect("the panic carries its message").clone()
+}
+
+#[test]
+fn seeded_run_names_every_failed_seed_of_its_range() {
+    let test = SeededTest { target: "harness", name: "seeded_run_case", seeds_full: 200 };
+    let mut judged = 0;
+    let told = panic_text(std::panic::AssertUnwindSafe(|| {
+        seeded_run(&test, |seed| {
+            judged += 1;
+            if seed.0 % 60 == 7 { Err("the case fails".to_owned()) } else { Ok(()) }
+        });
+    }));
+    assert_eq!(judged, 200, "a failed seed ends the range");
+    assert!(told.contains("\n4 of 200 seeds failed: 7 67 127 187\n"), "{told}");
+    let all_failed = panic_text(|| seeded_run(&test, |_| Err("the case fails".to_owned())));
+    assert!(all_failed.contains("\n65 of 200 seeds failed: 0 1 2 "), "the run goes on past them: {all_failed}");
+    assert!(all_failed.contains(" 63 and more\n"), "{all_failed}");
+}
+
+/// The case of seed 1 fails after two sessions: the failure names the build, the last session's log lines and one trace
+/// of both, which carries the build and the seed.
+#[test]
+fn seeded_run_tells_the_build_the_log_and_the_trace_of_a_failed_case() {
+    let test = SeededTest { target: "harness", name: "seeded_run_traced_case", seeds_full: 3 };
+    let session_logged = |text: &str| {
+        let session = session_begin(SessionOptions {
+            clock: Arc::new(SimulatedClock::new()),
+            fault_probe: None,
+            log_level: Level::Info,
+        });
+        harness::log!(Level::Info, "seeded_run.test", text = text);
+        drop(session.end());
+    };
+    let case = |seed: Seed| {
+        session_logged(&format!("first of {}", seed.0));
+        session_logged(&format!("second of {}", seed.0));
+        if seed.0 == 1 { Err("the case fails".to_owned()) } else { Ok(()) }
+    };
+    let told = panic_text(|| seeded_run(&test, case));
+    let build = told.lines().find_map(|line| line.strip_prefix("build: ")).expect("the failure names its build");
+    assert!(build.starts_with("nya commit "), "{told}");
+    assert!(told.ends_with("\nlog: info seeded_run.test: second of 1"), "{told}");
+    let path = told.lines().find_map(|line| line.strip_prefix("trace: ")).expect("the failure names its trace");
+    let files = RealFileSystem::new();
+    let trace = files.read(Path::new(path)).expect("the trace is written");
+    files.remove_file(Path::new(path)).expect("the test's trace is removed");
+    let trace: serde_json::Value = serde_json::from_slice(&trace).expect("the trace is JSON");
+    assert_eq!(trace["otherData"], serde_json::json!({ "build": build, "seed": 1 }));
+    let texts: Vec<(u64, &str)> = trace["traceEvents"]
+        .as_array()
+        .expect("a traceEvents array")
+        .iter()
+        .map(|event| (event["pid"].as_u64().expect("a process"), event["args"]["text"].as_str().expect("a text")))
+        .collect();
+    assert_eq!(texts, [(1, "first of 1"), (2, "second of 1")]);
 }
 
 /// Late seeds fail first and one ends without a message, yet the lowest failing seed is the one told, as one by one.

@@ -221,7 +221,7 @@ pub fn lsp_session(platform: &Platform, opened: &str, changes: &[String], hovers
             Side::Client(connection, script) => Ended::Client(client_run(&connection, &script)),
         }),
     );
-    let events = trace_events_parse(trace.end().chrome_json().as_bytes());
+    let events = trace_events_parse(trace.end().chrome_json("build", Seed(0)).as_bytes());
     let mut session = Session { code: u8::MAX, published: BTreeMap::new(), hovers: Vec::new(), events };
     for side in ended {
         match side.unwrap_or_else(|crash| panic!("a session job crashed: {}", crash.message)) {

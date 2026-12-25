@@ -186,7 +186,9 @@ fn chrome_json_holds_every_event_with_phase_thread_and_arguments() {
         harness::counter!("trace.test.chrome_counter", 5);
         harness::counter!("trace.test.chrome_counter", 4);
     }
-    let json: serde_json::Value = serde_json::from_str(&session.end().chrome_json()).expect("the trace is JSON");
+    let json: serde_json::Value =
+        serde_json::from_str(&session.end().chrome_json("build", Seed(0))).expect("the trace is JSON");
+    assert_eq!(json["otherData"], serde_json::json!({ "build": "build", "seed": 0 }));
     let events = json["traceEvents"].as_array().expect("a traceEvents array");
     let phases: Vec<&str> = events.iter().map(|event| event["ph"].as_str().expect("a phase")).collect();
     assert_eq!(phases, ["B", "i", "i", "C", "C", "E"]);
@@ -210,7 +212,8 @@ fn chrome_json_counter_totals_rise_in_time_order_across_threads() {
     harness::counter!("trace.test.shared", 1);
     ThreadExecutor::new(2).run(Box::new(|_| harness::counter!("trace.test.shared", 1)));
     harness::counter!("trace.test.shared", 1);
-    let json: serde_json::Value = serde_json::from_str(&session.end().chrome_json()).expect("the trace is JSON");
+    let json: serde_json::Value =
+        serde_json::from_str(&session.end().chrome_json("build", Seed(0))).expect("the trace is JSON");
     let events = json["traceEvents"].as_array().expect("a traceEvents array");
     let mut totals: Vec<(f64, u64)> = events
         .iter()
@@ -254,7 +257,8 @@ fn chrome_counter_total_is_the_counters_running_total() {
     harness::counter!("trace.test.total", 5);
     harness::counter!("trace.test.total", 4);
     harness::counter!("trace.test.other", 1);
-    let json: serde_json::Value = serde_json::from_str(&session.end().chrome_json()).expect("the trace is JSON");
+    let json: serde_json::Value =
+        serde_json::from_str(&session.end().chrome_json("build", Seed(0))).expect("the trace is JSON");
     assert_eq!(chrome_counter_total(&json, "trace.test.total"), Some(9));
     assert_eq!(chrome_counter_total(&json, "trace.test.never"), None);
 }

@@ -538,6 +538,8 @@ fn compiler_trace_writes_chrome_json_through_the_platform() {
     let trace: serde_json::Value =
         serde_json::from_slice(&platform.files.read(Path::new(trace_path)).expect("the trace is written"))
             .expect("JSON");
+    let run = serde_json::json!({ "build": cli::BuildMetadata::UNSTAMPED.line(), "seed": platform.seed.0 });
+    assert_eq!(trace["otherData"], run, "the trace names the build and the seed it comes from");
     let events = trace["traceEvents"].as_array().expect("traceEvents");
     for name in ["check", "lex", "lex.file", "lex.tokens"] {
         assert!(events.iter().any(|event| event["name"] == name), "the trace holds {name}");

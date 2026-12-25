@@ -10384,3 +10384,11 @@ Requirement ids point to where the rule lives now.
       budgets kept for programs they were not measured on.
   - Two tests read more under the new seeds: the reducer's pinned program is recorded again, and `fix_command_schedules`
     reads where an old text was kept from standard output, where `nya fix` prints it, no seed before having kept one.
+- 2026-12-25, a failing seed explains itself, decided by the agent under the skills' "A failing test or simulation
+  prints its seed, build metadata, last log lines and its trace, so one failure is enough without a rerun."
+  COMPILER_SPEC, Deterministic simulation with seeds and faults.
+  - `seeded_run` runs its whole range and lists the seeds that failed by name, and ends once more than 64 did. Rejected:
+    stopping at the first, whose number says nothing of how often a fault shows, and going on past 64, which kept a test
+    of a later phase, whose every seed fails, running over all its 10,000.
+  - The log and the trace are those of the sessions the case began on its own thread, the last four. The build is asked
+    of `git` only once a seed has failed, so a passing run starts no process.
