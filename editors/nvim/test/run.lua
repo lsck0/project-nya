@@ -331,13 +331,36 @@ table.insert(corpus, vim.fs.joinpath(fixtures, 'missing_scope.nl'))
 if not real_binary then
   corpus = {}
 end
-vim.env.NYA_BIN = real_binary
 
--- Each file is checked twice, by the plugin and by a run of `nya` beside it. The runs start in the corpus' order, as
--- many at once as the process has cores, and at most `runs_max`, since each holds some hundred megabytes. Their rows
--- are compared in the corpus' order below.
+-- Each file is checked once, by the plugin, through a script that also keeps what `nya` was asked and what it printed.
+-- The plugin's rows are compared with those read from that output. The runs start in the corpus' order, as many at once
+-- as the process has cores, and at most `runs_max`, since each holds some hundred megabytes. Their rows are compared in
+-- the corpus' order below.
 local runs_max = 16
-local plugin_rows, expected_rows = {}, {}
+local kept_directory = vim.fs.joinpath(scratch, 'kept')
+vim.fn.mkdir(kept_directory, 'p')
+local keeping_binary = vim.fs.joinpath(scratch, 'nya_keeping')
+if real_binary then
+  write_file(keeping_binary, table.concat({
+    '#!/bin/sh',
+    ('kept="%s/$(printf \'%%s\' "$4" | tr / _)"'):format(kept_directory),
+    'printf \'%s\' "$*" >"$kept.line"',
+    ("'%s' \"$@\" >\"$kept.jsonl\""):format(real_binary),
+    'code=$?',
+    'cat "$kept.jsonl"',
+    'exit $code',
+  }, '\n') .. '\n', 493)
+  vim.env.NYA_BIN = keeping_binary
+end
+local function kept_read(path, extension)
+  local file = io.open(vim.fs.joinpath(kept_directory, (path:gsub('/', '_')) .. extension), 'rb')
+  local text = file and file:read('*a') or ''
+  if file then
+    file:close()
+  end
+  return text
+end
+local plugin_rows = {}
 local runs_waiting = {}
 local function run_next()
   local run = table.remove(runs_waiting, 1)
@@ -352,13 +375,6 @@ for _, path in ipairs(corpus) do
       -- Read at once: Neovim keeps the last ten lists alone.
       plugin_rows[path] = list_rows(list_id)
     end)
-  end)
-  table.insert(runs_waiting, function()
-    local line = { real_binary, 'check', path, '-format', 'json' }
-    vim.system(line, { text = true }, vim.schedule_wrap(function(result)
-      run_next()
-      expected_rows[path] = event_rows(result.stdout)
-    end))
   end)
 end
 for _ = 1, math.min(vim.uv.available_parallelism(), runs_max) do
@@ -386,9 +402,10 @@ for _, path in ipairs(corpus) do
     )
   end
   if wait('diagnostics ' .. path, function()
-    return plugin_rows[path] ~= nil and expected_rows[path] ~= nil
+    return plugin_rows[path] ~= nil
   end, 60000) then
-    check_equal('diagnostics ' .. path, plugin_rows[path], expected_rows[path])
+    check_equal('command ' .. path, kept_read(path, '.line'), 'check -format json ' .. path)
+    check_equal('diagnostics ' .. path, plugin_rows[path], event_rows(kept_read(path, '.jsonl')))
   end
 end
 
