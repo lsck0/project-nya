@@ -14,7 +14,12 @@
 //! Two threads run no jobs: `watched_run` makes a run of calls on a thread of its own and ends it when one hangs, for
 //! the fuzz mutator, and `detached_thread_start` starts the thread that waits for a crash signal.
 
-#![allow(clippy::disallowed_methods, clippy::disallowed_types, clippy::disallowed_macros)]
+#![allow(
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    clippy::disallowed_macros,
+    reason = "the one place that starts threads and waits on them"
+)]
 
 use std::any::Any;
 use std::cell::RefCell;

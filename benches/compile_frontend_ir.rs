@@ -2,7 +2,11 @@
 //! one thread; `cargo xtask bench` runs it with `--save-summary=json` and reads each bench's `Ir`. gungraun's `main!`
 //! reads `std::env::args` and reports through `eprintln!`, so this file lifts those two lists, COMPILER_SPEC,
 //! Deterministic simulation with seeds and faults.
-#![allow(clippy::disallowed_methods, clippy::disallowed_macros)]
+#![allow(
+    clippy::disallowed_methods,
+    clippy::disallowed_macros,
+    reason = "gungraun's `main!` reads the arguments and prints by itself"
+)]
 
 mod inputs;
 

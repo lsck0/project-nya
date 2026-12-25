@@ -2,7 +2,12 @@
 //! time from `SOURCE_DATE_EPOCH` or else the commit's, and the mode, Cargo's profile. It runs again after every commit
 //! and every edit of the tree, so it belongs to the package of the executable, which nothing depends on.
 
-#![allow(clippy::disallowed_methods, clippy::disallowed_types, clippy::disallowed_macros)]
+#![allow(
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    clippy::disallowed_macros,
+    reason = "a build script runs under cargo, outside every simulated run"
+)]
 
 use std::collections::BTreeSet;
 use std::path::Path;

@@ -2,7 +2,11 @@
 //! the hot reload simulation, its virtual clock and seeded executor keeping the count the same on every run, at one
 //! thread. gungraun's `main!` reads `std::env::args` and reports through `eprintln!`, so this file lifts those two
 //! lists, COMPILER_SPEC, Deterministic simulation with seeds and faults.
-#![allow(clippy::disallowed_methods, clippy::disallowed_macros)]
+#![allow(
+    clippy::disallowed_methods,
+    clippy::disallowed_macros,
+    reason = "gungraun's `main!` reads the arguments and prints by itself"
+)]
 
 #[allow(dead_code, reason = "the gate runs the simulated session, never the real one the module also holds")]
 mod watch_session;

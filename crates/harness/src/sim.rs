@@ -11,7 +11,12 @@
 //! 5. `Platform`, one implementation of each trait: `Platform::real` or `Platform::simulated`.
 //! 6. `seeded_run`, which runs a test over the seeds `seeds_pick` gives it.
 
-#![allow(clippy::disallowed_methods, clippy::disallowed_types, clippy::disallowed_macros)]
+#![allow(
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    clippy::disallowed_macros,
+    reason = "the real implementations are the one place that calls the operating system"
+)]
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;

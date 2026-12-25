@@ -6,7 +6,12 @@
 //! half, `src/signal.c`. `clang` compiles the C++ shims over the same prefix's clang and links its shared library,
 //! COMPILER_SPEC, Dependencies.
 
-#![allow(clippy::disallowed_methods, clippy::disallowed_types, clippy::disallowed_macros)]
+#![allow(
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    clippy::disallowed_macros,
+    reason = "a build script runs under cargo, outside every simulated run"
+)]
 
 #[cfg(feature = "llvm")]
 mod llvm {
