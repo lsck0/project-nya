@@ -9125,7 +9125,8 @@ const main := fn() {
 
 /// What a build does not generate it checks all the same: an error in a function, a constant or a type nothing uses, a
 /// form of a later phase and a frame past the largest, in the root file or in another, end `nya build` and `nya run` as
-/// they end `nya check`. Each is said alone: a root without `main` adds no second error to it.
+/// they end `nya check`. Each is said alone: a root without `main` adds no second error to it. Without the error the
+/// build leaves an unreached function out.
 #[test]
 fn r197_an_error_in_what_the_program_never_reaches_fails_the_build() {
     let root = "scope main;\n\nconst shapes := scope \"shapes\";\n\nconst main := fn() {\n    shapes.draw();\n};\n";
@@ -9170,6 +9171,18 @@ fn r197_an_error_in_what_the_program_never_reaches_fails_the_build() {
                 assert!(!platform.files.exists(&executable), "{what} in {place} gives no executable: {main}");
             }
         }
+    }
+    let main = format!("{root}\nconst unused := fn() -> u32 {{\n    return 1;\n}};\n");
+    let files = [("main.nl", main.as_bytes()), ("shapes.nl", shapes.as_bytes())];
+    let path = crate::case_write(&platform, "r197_left_out", &files).join("main.nl");
+    for (command, is_generated) in [("check", true), ("build", false)] {
+        let console = Arc::new(SimulatedConsole::new());
+        let platform = Platform { console: console.clone(), ..platform.clone() };
+        let words = [command, crate::word(&path), "-compiler_dump", "codegen"];
+        assert_eq!(cli::run(&words.map(str::to_owned), &platform), 0, "nya {command}: {main}");
+        let dump = String::from_utf8_lossy(&console.output()).into_owned();
+        assert!(dump.contains("main.main"), "nya {command}: {dump}");
+        assert_eq!(dump.contains("main.unused"), is_generated, "nya {command}: {dump}");
     }
 }
 

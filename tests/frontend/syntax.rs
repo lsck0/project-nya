@@ -1332,6 +1332,8 @@ fn parse_refuses_a_bare_or_in_every_clause_and_puts_its_entry_in_parentheses() {
 #[test]
 fn parse_takes_a_membership_test_in_a_clause_alone() {
     for value in ["(T: Numeric)", "(T: Numeric or T == b8)", "(T == b8 or T: Numeric)"] {
+        let clause = format!("scope main;\nconst f := fn(a: $T) requires {value} {{}};\n");
+        assert_eq!(parse(clause.as_bytes(), FileId(0), "main").diagnostics, [], "{value}");
         let source = format!("scope main;\nconst x := {value};\n");
         assert!(!parse(source.as_bytes(), FileId(0), "main").diagnostics.is_empty(), "{value}");
     }
