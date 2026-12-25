@@ -230,7 +230,7 @@ fn simulated_file_system_injects_every_fault_kind() {
     assert!(delay_ns > 0, "no slow read advanced the virtual clock");
 }
 
-/// Every fault kind but the two ends of the process, each certain at its probe point.
+/// Every fault kind, each certain at its probe point.
 const CERTAIN_FAULTS: &[(FaultKind, Faults)] = &[
     (FaultKind::ReadSlow, Faults::NONE.with(FaultKind::ReadSlow, 1000)),
     (FaultKind::ReadError, Faults::NONE.with(FaultKind::ReadError, 1000)),
@@ -247,6 +247,7 @@ const CERTAIN_FAULTS: &[(FaultKind, Faults)] = &[
     (FaultKind::SpawnError, Faults::NONE.with(FaultKind::SpawnError, 1000)),
     (FaultKind::ProcessEnd, Faults::NONE.with(FaultKind::ProcessEnd, 1000)),
     (FaultKind::PowerLoss, Faults::NONE.with(FaultKind::PowerLoss, 1000)),
+    (FaultKind::MemoryCeiling, Faults::NONE.with(FaultKind::MemoryCeiling, 1000)),
 ];
 const MOVED_PATH: &str = "/project/moved.nl";
 
@@ -270,7 +271,7 @@ where
     session.end().log_lines(usize::MAX)
 }
 
-/// One operation of every kind that is a probe point.
+/// One operation of every kind that is a probe point. The units taken are more than any ceiling of the memory.
 fn every_operation_run(platform: &Platform) {
     let (path, moved) = (Path::new(FAULT_FILE_PATH), Path::new(MOVED_PATH));
     let _read = platform.files.read(path);
@@ -285,6 +286,7 @@ fn every_operation_run(platform: &Platform) {
         directory: None,
         environment: Vec::new(),
     });
+    let _taken = platform.memory.try_take(1_024);
 }
 
 /// Each probe point draws at a step of its own: whether the run's `n`th operation meets a fault is one draw of step `n`,
