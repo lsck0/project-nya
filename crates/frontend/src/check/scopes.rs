@@ -12,8 +12,8 @@ use std::sync::Arc;
 use super::clauses::evaluated_nodes;
 use super::enums::enum_name_taken;
 use super::names::{
-    Named, Scope, first_names, import_split, member_name, member_owner, path_names, path_texts, path_walk, scope_bound,
-    target_walk, type_members,
+    Named, Scope, first_names, import_split, member_name, member_owner, member_table, path_names, path_texts,
+    path_walk, scope_bound, target_walk, type_members,
 };
 use super::operators::attached_named;
 use super::signatures::names_function_type;
@@ -314,14 +314,33 @@ pub(super) fn names_diagnostics(
         }
         let members =
             type_members(db, owner, name, &|alias| Some(queries::alias_target(db, alias))).unwrap_or_default();
-        // Each member is one name of the type's, whichever of its aliases a declaration writes.
-        let first = members.iter().map(|&member| names.ordered(member as usize)).find(|member| !member.faulty);
-        if let Some(first) = first.filter(|first| members.contains(&position) && first.declaration != entry.declaration)
-        {
-            diagnostics.extend(twice_error(db, first, entry));
+        // Each member is one name of the type's, whichever of its aliases a declaration writes. Their positions are the
+        // table's of the scope that declares the type, which may be another than `names`.
+        let table = member_table(db, owner, name);
+        let mut attached = members.iter().map(|&member| table.ordered(member as usize));
+        let is_attached_there = attached.clone().any(|member| member.declaration == entry.declaration);
+        let Some(first) = attached.find(|member| !member.faulty) else { continue };
+        if first.declaration == entry.declaration {
+            continue;
         }
+        diagnostics.extend(match is_attached_there {
+            true => twice_error(db, first, entry),
+            false => attached_elsewhere_error(db, owner, first, entry),
+        });
     }
     diagnostics
+}
+
+/// The error of an attachment whose name its type has from the scope that declares it, whose own win, R-222.
+fn attached_elsewhere_error(
+    db: Db<'_>,
+    owner: Declaration,
+    first: &NameEntry,
+    entry: &NameEntry,
+) -> Option<Diagnostic> {
+    let span = declaration_name_span(db, entry.declaration)?;
+    let message = format!("the scope that declares `{}` attaches this name already", declaration_name(db, owner));
+    Some(shadowing(db, message, span, first.declaration))
 }
 
 /// The error of a declaration after the first of its name, `None` for an overload of a function.

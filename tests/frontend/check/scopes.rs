@@ -6,7 +6,7 @@ use std::path::Path;
 use frontend::check::NEEDS_MAX;
 use harness::sim::Seed;
 
-use super::super::check::{check_run, codes_and_lines, platform_with_std};
+use super::super::check::{check_run, codes_and_lines, platform_with_std, project_check};
 use super::names::{errors, one_error, places};
 
 /// A local may take a name the prelude gives every file, R-210: inside its block the name is the local's.
@@ -357,4 +357,28 @@ fn wide_layers_of_types_count_their_longest_row_alone() {
     assert_eq!(errors(&source), []);
     let far = layers(258, 2);
     assert_eq!(errors(&far), [("N0043".to_owned(), 516), ("N0043".to_owned(), 517)]);
+}
+
+/// The scope that declares a type names its attachments, R-222: a name it attaches is refused in a body and in another
+/// file, and any other is free there.
+#[test]
+fn r222_an_attachment_under_a_name_the_declaring_scope_attaches_is_an_error() {
+    let body = "scope main;\nconst P := struct { v: s32; };\nconst P.g := fn(self: *P) -> s32 { return 1; };\n\
+        const main := fn() {\n    const P.NAME := fn(self: *P, by: s32) -> s32 { return 2; };\n};\n";
+    assert_eq!(errors(&body.replace("NAME", "g")), [("N0030".to_owned(), 5)]);
+    assert_eq!(errors(&body.replace("NAME", "free")), []);
+
+    let fillers: String = (0..6).map(|index| format!("pub const A{index} := struct {{ v: u8; }};\n")).collect();
+    let other = format!(
+        "scope other;\n{fillers}pub const P := struct {{ v: s32; }};\n\
+        pub const P.twice := fn(self: *P) -> s32 {{ return 2 * self.v; }};\n"
+    );
+    let main = "scope main;\nconst other := scope \"other\";\nconst P := other.P;\n\
+        const P.NAME := fn(self: *P, by: s32) -> s32 { return by; };\nconst main := fn() { };\n";
+    for (name, count) in [("twice", 1), ("thrice", 0)] {
+        let source = main.replace("NAME", name);
+        let (_, diagnostics) = project_check(&[("main.nl", source.as_str()), ("other.nl", other.as_str())]);
+        let codes: Vec<&str> = diagnostics.iter().filter_map(|diagnostic| diagnostic["code"].as_str()).collect();
+        assert_eq!(codes, vec!["N0030"; count], "{name}: {diagnostics:?}");
+    }
 }
