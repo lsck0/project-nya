@@ -389,7 +389,7 @@ impl Signature {
 /// counts may name the next constant: a row of any length would take the stack.
 fn named_signature(db: Db<'_>, declaration: Declaration) -> Option<Arc<Signature>> {
     let is_constant = declaration_kind(db, declaration) == Some(DeclarationKind::Constant);
-    if is_constant && queries::is_known_too_long(db, declaration) {
+    if is_constant && queries::needs_too_long(db, declaration) {
         return None;
     }
     Some(queries::declaration_signature(db, declaration))

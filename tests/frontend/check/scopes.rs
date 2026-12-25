@@ -229,6 +229,20 @@ fn a_function_naming_a_type_that_needs_a_later_phase_keeps_its_own_errors() {
     assert_eq!(codes, ["N0008"], "{found:?}");
 }
 
+/// A form of a later phase elsewhere in the program hides no long row, whose reading would take the stack.
+#[test]
+fn a_chain_beside_a_form_of_a_later_phase_is_too_long_and_never_takes_the_stack() {
+    let form_check = |((form, first, next), own_error): (LinkForm, &str)| {
+        let later_phase = "const Row := struct { id: Holder(u8); };\nconst Holder := struct(T: type) { v: T[]; };\n";
+        let found = errors(&(reversed(&chain(20_000, first, next)) + later_phase));
+        let codes: Vec<&str> = found.iter().map(|(code, _)| code.as_str()).collect();
+        assert_eq!(codes, ["N0043", own_error], "{form}: {found:?}");
+    };
+    for checked in jobs::map(&ThreadExecutor::new(3), HEAD_FORMS.to_vec(), Arc::new(form_check)) {
+        checked.unwrap_or_else(|panic| panic!("{panic:?}"));
+    }
+}
+
 #[test]
 fn a_chain_of_counts_written_from_its_end_never_takes_the_stack() {
     let form_check = |(form, first, next): LinkForm| {

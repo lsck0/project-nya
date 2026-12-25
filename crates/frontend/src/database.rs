@@ -569,7 +569,6 @@ queries_asked! {
     signature_syntax = signature_syntax_or_phase(declaration: Declaration) -> Option<Arc<DeclarationSyntax>>;
     scope_declarations = scope_declarations_or_phase(file: SourceFile) -> Arc<DeclarationTable>;
     alias_target = alias_target_or_phase(declaration: Declaration) -> Found;
-    declaration_needs = declaration_needs_or_phase(declaration: Declaration) -> Arc<Vec<Declaration>>;
     needs_past = needs_past_or_phase(program: Program, needs: Needs) -> Arc<BTreeSet<u32>>;
     needs_too_long = needs_too_long_or_phase(declaration: Declaration) -> bool;
     outlined_cycles = outlined_cycles_or_phase(declaration: Declaration) -> Arc<Cycles>;
@@ -983,6 +982,12 @@ fn declaration_needs_or_phase(db: &dyn salsa::Database, declaration: Declaration
     answer_or_phase(Owner::Names, || Arc::new(check::declaration_needs_build(db, declaration)))
 }
 
+/// `declaration_needs` for one that others may need: none for a declaration that a form of a later phase stops, which
+/// its own check reports. Raised here, one such form would end every search for a long row or a cycle in the program.
+pub(crate) fn declaration_needs(db: &dyn salsa::Database, declaration: Declaration) -> Arc<Vec<Declaration>> {
+    salsa_ask(|| declaration_needs_or_phase(db, declaration)).unwrap_or_default()
+}
+
 /// The constants, aliases and types that more than `check::NEEDS_MAX` needs follow, or needs without end, found by one
 /// pass over the program on no stack of its queries, so it costs what the declarations are, however wide and deep they
 /// stand; asked only for a declaration whose needs pass what is followed for it alone.
@@ -998,12 +1003,6 @@ fn needs_past_or_phase(db: &dyn salsa::Database, program: Program, needs: Needs)
 fn needs_too_long_or_phase(db: &dyn salsa::Database, declaration: Declaration) -> Kept<bool> {
     let _span = harness::probe!("needs_too_long");
     answer_or_phase(Owner::Names, || check::needs_too_long_build(db, declaration))
-}
-
-/// `needs_too_long` for a reader whose own answer does not wait for all the declaration needs: a form of a later phase
-/// among them stops the declaration alone, and not each one that names it.
-pub(crate) fn is_known_too_long(db: &dyn salsa::Database, declaration: Declaration) -> bool {
-    salsa_ask(|| needs_too_long_or_phase(db, declaration)).unwrap_or(false)
 }
 
 /// The cycles of the constants, aliases and types of the files read whole, R-198, found by one search over all of them;
