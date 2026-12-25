@@ -1034,7 +1034,7 @@ fn seeded_run_names_every_failed_seed_of_its_range() {
     assert_eq!(judged, 200, "a failed seed ends the range");
     assert!(told.contains("\n4 of 200 seeds failed: 7 67 127 187\n"), "{told}");
     let all_failed = panic_text(|| seeded_run(&test, |_| Err("the case fails".to_owned())));
-    assert!(all_failed.contains("\n65 of 200 seeds failed: 0 1 2 "), "the run goes on past them: {all_failed}");
+    assert!(all_failed.contains("\n65 of 65 seeds failed: 0 1 2 "), "it counts the seeds it ran: {all_failed}");
     assert!(all_failed.contains(" 63 and more\n"), "{all_failed}");
 }
 
@@ -1092,6 +1092,21 @@ fn seeded_run_parallel_tells_the_lowest_failing_seed() {
         let told = parallel.downcast_ref::<String>().expect("the panic carries its message");
         assert_eq!(one_by_one.downcast_ref::<String>(), Some(told));
         assert!(told.starts_with("seed 40 failed: case 40 fails\nNYA_SEED=40 "), "{told}");
+    }
+}
+
+/// The kept seed runs first and fails, and every lower one ends without a message: the kept one is told.
+#[test]
+fn seeded_runs_tell_a_kept_seed_before_a_lower_one_that_is_not_supported() {
+    let KeptSeed { target, test: name, seed: kept, .. } = KEPT_SEEDS[0];
+    let test = SeededTest { target, name, seeds_full: 200 };
+    let case = move |seed: Seed| {
+        if seed == kept { Err("the old failure is back".to_owned()) } else { harness::not_supported("P9") }
+    };
+    let told = [panic_text(|| seeded_run(&test, case)), panic_text(|| seeded_run_parallel(&test, case))];
+    for told in told {
+        assert!(told.starts_with(&format!("seed {} failed: the old failure is back\n", kept.0)), "{told}");
+        assert!(told.contains(&format!("seeds failed: {} 0 1 2 ", kept.0)), "{told}");
     }
 }
 

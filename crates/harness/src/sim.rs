@@ -2467,14 +2467,9 @@ pub fn seeds_pick(test: &SeededTest, environment: &dyn Environment) -> Vec<Seed>
 /// The seeds `kept` holds for the test, then those of `0..range` it does not hold.
 pub fn seeds_order(kept: &[KeptSeed], test: &SeededTest, range: u64) -> Vec<Seed> {
     let own = kept.iter().filter(|row| row.target == test.target && row.test == test.name);
-    let mut seeds: Vec<Seed> = own.map(|row| row.seed).collect();
-    let kept_count = seeds.len();
-    for seed in (0..range).map(Seed) {
-        if !seeds[..kept_count].contains(&seed) {
-            seeds.push(seed);
-        }
-    }
-    seeds
+    let own: Vec<Seed> = own.map(|row| row.seed).collect();
+    let others = (0..range).map(Seed).filter(|seed| !own.contains(seed));
+    own.iter().copied().chain(others).collect()
 }
 
 /// One seed a test failed on, kept in the change that fixed it, by `SeededTest`'s target and name.
@@ -2522,22 +2517,24 @@ pub fn panic_message(payload: &(dyn std::any::Any + Send)) -> Option<&str> {
 }
 
 /// Runs `case` over the picked seeds until more failed than a failure names, and panics with what `SeedFailures::raise`
-/// tells of those. A case's own panic is a failure; one without a message, `harness::not_supported`'s among them, passes
-/// through unchanged when no seed failed before it.
+/// tells of those. A case's own panic is a failure; one without a message, `harness::not_supported`'s among them,
+/// passes through unchanged when it is the first failure of the run.
 pub fn seeded_run<Case>(test: &SeededTest, mut case: Case)
 where
     Case: FnMut(Seed) -> Result<(), String>,
 {
     let seeds = seeds_pick(test, &RealEnvironment::new());
     let mut failures = SeedFailures::default();
+    let mut judged = 0;
     for &seed in &seeds {
-        failures.seed_judge(seed, &mut case);
-        let is_unsupported = failures.lowest.as_ref().is_some_and(|lowest| lowest.message.is_err());
+        failures.seed_judge(judged, seed, &mut case);
+        judged += 1;
+        let is_unsupported = failures.first.as_ref().is_some_and(|first| first.message.is_err());
         if is_unsupported || failures.failed.len() > FAILURE_SEEDS_NAMED_MAX {
             break;
         }
     }
-    failures.raise(test, seeds.len());
+    failures.raise(test, &seeds[..judged]);
 }
 
 /// The most cases `seeded_run_parallel` runs at once: a case that builds with clang and runs what it built holds some
@@ -2545,27 +2542,28 @@ where
 pub const SEEDED_WORKERS_MAX: usize = 16;
 
 /// `seeded_run` for cases that take long and share nothing: one job per seed, on as many threads as the machine gives
-/// the process, `SEEDED_WORKERS_MAX` at most. It tells what `seeded_run` tells, whichever case ends first.
+/// the process, `SEEDED_WORKERS_MAX` at most. It tells the first failure `seeded_run` tells, whichever case ends first,
+/// and counts over every seed, since it never stops early.
 pub fn seeded_run_parallel<Case>(test: &SeededTest, case: Case)
 where
     Case: Fn(Seed) -> Result<(), String> + Send + Sync + 'static,
 {
     let seeds = seeds_pick(test, &RealEnvironment::new());
-    let count = seeds.len();
-    let executor = ThreadExecutor::new(RealEnvironment::new().thread_count().min(SEEDED_WORKERS_MAX).min(count));
+    let threads = RealEnvironment::new().thread_count().min(SEEDED_WORKERS_MAX).min(seeds.len());
     let failures = Arc::new(Mutex::new(SeedFailures::default()));
     let judged = failures.clone();
-    let judge = move |seed: Seed| {
+    let judge = move |(position, seed): (usize, Seed)| {
         let mut own = SeedFailures::default();
-        own.seed_judge(seed, &case);
+        own.seed_judge(position, seed, &case);
         lock(&judged).merge(own);
     };
-    for ended in map(&executor, seeds, Arc::new(judge)) {
+    let jobs = seeds.iter().copied().enumerate().collect();
+    for ended in map(&ThreadExecutor::new(threads), jobs, Arc::new(judge)) {
         ended.unwrap_or_else(|record| panic_resume(record));
     }
     let mut failures = std::mem::take(&mut *lock(&failures));
-    failures.failed.sort_unstable_by_key(|seed| seed.0);
-    failures.raise(test, count);
+    failures.failed.sort_unstable();
+    failures.raise(test, &seeds);
 }
 
 /// Where in the checkout the trace of a seeded test's failed case goes, a file for each test and seed.
@@ -2577,24 +2575,24 @@ const FAILURE_LOG_LINES_MAX: usize = 20;
 /// The failed seeds a failure names one by one; past them it gives their count alone.
 const FAILURE_SEEDS_NAMED_MAX: usize = 64;
 
-/// Why a seed's case did not pass, or the payload of a panic without a message, `harness::not_supported`'s among them,
-/// and the sessions the case began.
+/// Why the seed at `position` of the run did not pass, or the payload of a panic without a message,
+/// `harness::not_supported`'s among them, and the sessions the case began.
 struct SeedFailure {
-    seed: Seed,
+    position: usize,
     message: Result<String, Box<dyn std::any::Any + Send>>,
     sessions: SessionsWatched,
 }
 
-/// The seeds of a test's run that failed. Only the lowest keeps its message and the sessions its case began, whose rings
-/// are large.
+/// The seeds of a test's run that failed, by their positions in it. Only the first keeps its message and the sessions
+/// its case began, whose rings are large. The kept seeds run first, so the return of an old failure is what is told.
 #[derive(Default)]
 struct SeedFailures {
-    failed: Vec<Seed>,
-    lowest: Option<SeedFailure>,
+    failed: Vec<usize>,
+    first: Option<SeedFailure>,
 }
 
 impl SeedFailures {
-    fn seed_judge(&mut self, seed: Seed, mut case: impl FnMut(Seed) -> Result<(), String>) {
+    fn seed_judge(&mut self, position: usize, seed: Seed, mut case: impl FnMut(Seed) -> Result<(), String>) {
         let caught = || std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| case(seed)));
         let (ended, sessions) = sessions_watch(caught);
         let message = match ended {
@@ -2604,22 +2602,21 @@ impl SeedFailures {
                 panic_message(payload.as_ref()).map(|message| format!("panicked: {message}")).ok_or(payload)
             }
         };
-        self.merge(Self { failed: vec![seed], lowest: Some(SeedFailure { seed, message, sessions }) });
+        self.merge(Self { failed: vec![position], first: Some(SeedFailure { position, message, sessions }) });
     }
 
     fn merge(&mut self, other: Self) {
         self.failed.extend(other.failed);
-        let Some(theirs) = other.lowest else { return };
-        if self.lowest.as_ref().is_none_or(|own| theirs.seed.0 < own.seed.0) {
-            self.lowest = Some(theirs);
-        }
+        let failures = self.first.take().into_iter().chain(other.first);
+        self.first = failures.min_by_key(|failure| failure.position);
     }
 
-    /// Returns when none of the `run` seeds failed. Else panics with the lowest one's message, its replay line
+    /// Returns when none of the `judged` seeds failed. Else panics with the first one's message, its replay line
     /// `NYA_SEED=<n> cargo test --test <target> <name>`, the build, every failed seed, the case's last log lines and the
     /// path of its trace, written here.
-    fn raise(self, test: &SeededTest, run: usize) {
-        let Some(SeedFailure { seed: Seed(seed), message, sessions }) = self.lowest else { return };
+    fn raise(self, test: &SeededTest, judged: &[Seed]) {
+        let Some(SeedFailure { position, message, sessions }) = self.first else { return };
+        let Seed(seed) = judged[position];
         let message = message.unwrap_or_else(|payload| std::panic::resume_unwind(payload));
         let SeededTest { target, name, .. } = test;
         let build = tested_build_line();
@@ -2632,9 +2629,9 @@ impl SeedFailures {
             Ok(()) => trace_path.display().to_string(),
             Err(error) => format!("{} was not written: {error}", trace_path.display()),
         };
-        let failed_count = self.failed.len();
-        let named: String =
-            self.failed.iter().take(FAILURE_SEEDS_NAMED_MAX).map(|failed| format!(" {}", failed.0)).collect();
+        let (failed_count, run) = (self.failed.len(), judged.len());
+        let named = self.failed.iter().take(FAILURE_SEEDS_NAMED_MAX);
+        let named: String = named.map(|&position| format!(" {}", judged[position].0)).collect();
         let unnamed = if failed_count > FAILURE_SEEDS_NAMED_MAX { " and more" } else { "" };
         let log = traces.last().map(|last| last.log_lines(FAILURE_LOG_LINES_MAX)).unwrap_or_default();
         let log: String = log.iter().map(|line| format!("\nlog: {line}")).collect();

@@ -10393,7 +10393,9 @@ Requirement ids point to where the rule lives now.
   COMPILER_SPEC, Deterministic simulation with seeds and faults.
   - `seeded_run` runs its whole range and lists the seeds that failed by name, and ends once more than 64 did. Rejected:
     stopping at the first, whose number says nothing of how often a fault shows, and going on past 64, which kept a test
-    of a later phase, whose every seed fails, running over all its 10,000.
+    of a later phase, whose every seed fails, running over all its 10,000. The count it prints is of the seeds it ran.
+  - The failure told in full is the first of the run and not the lowest: the kept seeds run first, and the return of an
+    old failure must not hide behind a lower seed that ends at what is not supported yet.
   - The log and the trace are those of the sessions the case began on its own thread, the last four. The build is asked
     of `git` only once a seed has failed, so a passing run starts no process.
 - 2026-12-25, failures are kept, decided by the agent under the skills' "keep every seed that failed" and "every crash

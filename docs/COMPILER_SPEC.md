@@ -2214,20 +2214,20 @@ with `restart`. A test's own reads and writes, outside a trace session, draw not
 
 A failure prints its seed. `nya-sim -replay <seed>` reruns it exactly, and the trace from the virtual clock is
 deterministic too, so two traces diff. A seeded test reads `NYA_SEED=<n>`, else runs its fixed seed budget in either
-mode of `NYA_CI`, Development, and judges every seed of it. A failure lists the seeds that failed and, of the first,
-`NYA_SEED=<n> cargo test --test <t> <name>`, the build it failed in, commit and dirty flag, the last lines of its log
-and the path of its trace, `out/crash/tests/<target>-<name>-<seed>.json`. Every trace file names the build and the seed
-in its `otherData`. A seed that failed is kept as a row of `KEPT_SEEDS` in `sim.rs`, target, test, seed and what it
-found, and runs before the test's range from then on. The `nya` binary takes the hidden flag `-compiler_seed <n>`, which
-runs the command on the `SimulatedExecutor` from seed `n` and seeds the fault points from `n`. Without it, a real
-platform runs on the `ThreadExecutor` and a simulated one on the `SimulatedExecutor` from the platform's own seed.
-`-compiler_threads <n>` sets the `ThreadExecutor`'s worker count, the host's thread count read through `Environment` by
-default, 1 running every job on the calling thread and 255 the most, what one trace session records beside the calling
-thread, and `-compiler_fault <probe>` panics at that probe for the crash-funnel test. Simulated editor sessions, a
-seeded sequence of edits, opens and requests, check every incremental answer against what a fresh database computes from
-the same files. One of them runs while reads fail at seeded rates: the window closes, the client says that a file was
-saved, and from then on each answer is a fresh database's, so a failed read is never held past the word that the disk
-changed.
+mode of `NYA_CI`, Development, and judges every seed of it, until 65 failed. A failure tells how many seeds ran, lists
+those that failed and, of the first to run, `NYA_SEED=<n> cargo test --test <t> <name>`, the build it failed in,
+commit and dirty flag, the last lines of its log and the path of its trace,
+`out/crash/tests/<target>-<name>-<seed>.json`. Every trace file names the build and the seed in its `otherData`. A seed
+that failed is kept as a row of `KEPT_SEEDS` in `sim.rs`, target, test, seed and what it found, and runs before the
+test's range from then on. The `nya` binary takes the hidden flag `-compiler_seed <n>`, which runs the command on the
+`SimulatedExecutor` from seed `n` and seeds the fault points from `n`. Without it, a real platform runs on the
+`ThreadExecutor` and a simulated one on the `SimulatedExecutor` from the platform's own seed. `-compiler_threads <n>`
+sets the `ThreadExecutor`'s worker count, the host's thread count read through `Environment` by default, 1 running every
+job on the calling thread and 255 the most, what one trace session records beside the calling thread, and
+`-compiler_fault <probe>` panics at that probe for the crash-funnel test. Simulated editor sessions, a seeded sequence
+of edits, opens and requests, check every incremental answer against what a fresh database computes from the same files.
+One of them runs while reads fail at seeded rates: the window closes, the client says that a file was saved, and from
+then on each answer is a fresh database's, so a failed read is never held past the word that the disk changed.
 
 Our own concurrency code, the executor, the reorder buffer and the request queue, uses a `sync` facade. Under
 `--cfg shuttle` it maps to the `shuttle` crate, which explores real thread interleavings by seed. The pool's deques are
