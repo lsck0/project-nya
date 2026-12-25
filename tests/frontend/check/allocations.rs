@@ -131,3 +131,27 @@ fn an_item_more_adds_no_more_calls_than_its_row() {
     }
     assert!(over.is_empty(), "{over:#?}");
 }
+
+/// Types that each declare a member of one name, which a function of their own reads.
+fn shared_members(count: u32) -> String {
+    let mut source = "scope main;\n".to_owned();
+    for index in 0..count {
+        source.push_str(&format!(
+            "\nconst Row{index} := struct {{\n    size: u32;\n}};\n\n\
+             const Row{index}.make := fn(size: u32) -> Row{index} {{\n    return .{{ size = size }};\n}};\n\n\
+             const made_{index} := fn() -> Row{index} {{\n    return Row{index}.make({index});\n}};\n"
+        ));
+    }
+    source
+}
+
+/// A program's types often share a member's name, `make` or `next`: one type more costs the same however many there are.
+#[test]
+fn a_type_more_costs_the_same_among_twice_the_types_with_its_members_name() {
+    let once = calls_added(shared_members, ITEM_COUNT);
+    let twice = calls_added(shared_members, 2 * ITEM_COUNT);
+    assert!(
+        twice <= once + once / 50,
+        "a type more adds {once} calls to {ITEM_COUNT} types and {twice} to twice as many"
+    );
+}

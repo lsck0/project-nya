@@ -484,12 +484,22 @@ pub(super) fn type_members(
     let scope = Scope::around(db, owner);
     let table = member_table(db, owner, name);
     let blocks = scope.block.map(|(function, block)| (queries::body_declarations(db, function), block));
+    // What the file itself declares as a type is no alias, which its entries tell without a lookup.
+    let is_type_of_file = |holder: &str| {
+        let mut named = table.named(holder).map(|position| table.ordered(position)).peekable();
+        blocks.is_none()
+            && named.peek().is_some()
+            && named.all(|entry| entry.kind == DeclarationKind::Type && !entry.faulty)
+    };
     let mut members = Vec::new();
     for &position in table.members_named(name) {
         let is_here = blocks
             .as_ref()
             .is_none_or(|(body, block)| body.entry_blocks[table.order[position as usize] as usize] == *block);
         let Some((holder, _)) = table.text_of(table.ordered(position as usize).name).rsplit_once('.') else { continue };
+        if holder != declaration_name(db, owner) && is_type_of_file(holder) {
+            continue;
+        }
         let is_own = is_here
             && (holder == declaration_name(db, owner)
                 || match alias_of(&name_declared(db, scope, holder)) {
