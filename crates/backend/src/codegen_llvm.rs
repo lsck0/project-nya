@@ -34,6 +34,7 @@ mod number;
 mod sharing;
 mod wasm;
 
+use frontend::layout::FRAME_BYTES_MAX;
 use harness::crash::PanicRecord;
 use harness::jobs::{Executor, map};
 use harness::log::Level;
@@ -48,6 +49,7 @@ pub use sharing::SharingWalk;
 use sharing::{PartSharing, SymbolLinkage, parts_share};
 
 use crate::c_import::{CSignatureTable, ModuleSignatures, c_abi_error};
+use crate::ir::frame::{Frame, FrameScratch, FrameSlot, Held};
 use crate::ir::opcode::{AtomicOperation, MemoryOrdering, Opcode, TrapKind};
 use crate::ir::{
     Class, Constant, Data, DataRelocation, Edge, Field, Instruction, IrFunction, Layout, Module, SymbolIndex,
@@ -873,6 +875,8 @@ fn generated_count(generated: &[Result<Generated, CodegenError>]) {
 
 /// Writes one part's functions into its LLVM module. What it gathers for a constant, a signature, a call or a C value it
 /// gathers in lists every later one reuses, and `values_reused` is what the function written last left for the next.
+/// `frame_slots` holds the address of each stack slot of the function being written, made at its first use, and
+/// `frame_scratch` the buffers its frame is found in.
 struct PartWriter<'part, 'writer, 'context> {
     /// The module of the function being written: the part's, or the one a copied function comes from.
     module: &'part Module,
@@ -900,6 +904,8 @@ struct PartWriter<'part, 'writer, 'context> {
     passed: Vec<ValueId>,
     c_values: Vec<ValueId>,
     values_reused: FunctionValues,
+    frame_slots: Vec<Option<ValueId>>,
+    frame_scratch: FrameScratch,
 }
 
 /// A nya function the LLVM module declares. It is untyped where it was declared for its address, with no call to tell its
@@ -917,6 +923,19 @@ struct DirectCall<'call> {
     arguments: &'call [u32],
 }
 
+thread_local! {
+    /// The list of addresses a part writer keeps its frame's slots in, which the thread keeps from one part to the next,
+    /// so that the allocator is called when a part needs more than any before it, never once for each part.
+    static FRAME_SLOTS: std::cell::Cell<Vec<Option<ValueId>>> = const { std::cell::Cell::new(Vec::new()) };
+}
+
+impl Drop for PartWriter<'_, '_, '_> {
+    fn drop(&mut self) {
+        FRAME_SLOTS.set(std::mem::take(&mut self.frame_slots));
+        std::mem::take(&mut self.frame_scratch).give_back();
+    }
+}
+
 impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
     fn new(
         part: &'part ModulePart,
@@ -925,6 +944,7 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         writer: &'writer mut ModuleWriter<'context>,
         options: &'part CodegenOptions,
     ) -> Result<Self, NativeError> {
+        let (frame_slots, frame_scratch) = (FRAME_SLOTS.take(), FrameScratch::take());
         Ok(Self {
             module: &part.module.module,
             ordered: &part.module,
@@ -945,6 +965,8 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
             passed: Vec::new(),
             c_values: Vec::new(),
             values_reused: FunctionValues::default(),
+            frame_slots,
+            frame_scratch,
         })
     }
 
@@ -1094,6 +1116,7 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
             }
         }
         self.values_reused = function.values;
+        self.frame_scratch.frame_return(function.frame);
         Ok(())
     }
 
@@ -1130,6 +1153,9 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
             }
         }
         let passed_without_copy = source.aggregates_passed_without_copy();
+        let frame = self.frame_of(source, &passed_without_copy);
+        self.frame_slots.clear();
+        self.frame_slots.resize(frame.slot_count(), None);
         let path = self.source_path(source);
         Ok(LlvmFunction {
             index,
@@ -1139,6 +1165,7 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
             result_address,
             values,
             passed_without_copy,
+            frame,
         })
     }
 
@@ -1188,14 +1215,12 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
             Opcode::MultiplyWrap => {
                 self.integer_binary_write(function, instruction, IntegerOperation::Multiply).map(Some)
             }
-            Opcode::AddOverflow => {
-                self.overflow_flag_arithmetic_write(function, instruction, ExactArithmetic::Add).map(Some)
-            }
+            Opcode::AddOverflow => self.overflow_flag_arithmetic_write(function, index, ExactArithmetic::Add).map(Some),
             Opcode::SubtractOverflow => {
-                self.overflow_flag_arithmetic_write(function, instruction, ExactArithmetic::Subtract).map(Some)
+                self.overflow_flag_arithmetic_write(function, index, ExactArithmetic::Subtract).map(Some)
             }
             Opcode::MultiplyOverflow => {
-                self.overflow_flag_arithmetic_write(function, instruction, ExactArithmetic::Multiply).map(Some)
+                self.overflow_flag_arithmetic_write(function, index, ExactArithmetic::Multiply).map(Some)
             }
             Opcode::Divide | Opcode::Remainder => self.divide_write(function, instruction, trap_place).map(Some),
             Opcode::DivideWrap | Opcode::RemainderWrap => {
@@ -1236,21 +1261,21 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
             | Opcode::ConvertSaturate => self.convert_write(function, instruction, trap_place).map(Some),
             Opcode::Bitcast => self.bitcast_write(function, instruction).map(Some),
             Opcode::Field => self.field_write(function, instruction).map(Some),
-            Opcode::Local => self.stack_slot_add(function, instruction.type_word).map(Some),
+            Opcode::Local => self.frame_slot(function, index, Held::Own).map(Some),
             Opcode::Element => self.element_write(function, instruction).map(Some),
             Opcode::Store => self.store_write(function, instruction).map(no_value),
             Opcode::Copy => self.copy_write(function, instruction).map(no_value),
-            Opcode::Load => self.load_write(function, instruction, trap_place).map(Some),
+            Opcode::Load => self.load_write(function, index, trap_place).map(Some),
             Opcode::AtomicLoad => self.atomic_load_write(function, instruction).map(Some),
             Opcode::AtomicStore => self.atomic_store_write(function, instruction).map(no_value),
             Opcode::AtomicRmw => self.atomic_update_write(function, instruction).map(Some),
             Opcode::CompareExchange | Opcode::CompareExchangeWeak => {
-                self.compare_exchange_write(function, instruction).map(Some)
+                self.compare_exchange_write(function, index, instruction).map(Some)
             }
             Opcode::Fence => self.fence_write(instruction).map(no_value),
-            Opcode::Call | Opcode::CallValue => self.call_write(function, instruction),
+            Opcode::Call | Opcode::CallValue => self.call_write(function, index, instruction),
             Opcode::CallC | Opcode::CallCVariadic => self.call_c_write(function, index, instruction),
-            Opcode::TailCall => self.tail_call_write(function, instruction).map(no_value),
+            Opcode::TailCall => self.tail_call_write(function, index, instruction).map(no_value),
             Opcode::Yield => self.yield_write(function, instruction).map(no_value),
             Opcode::Asm => instruction.opcode.not_supported(),
             Opcode::Check => self.check_write(function, instruction, trap_place).map(no_value),
@@ -1484,14 +1509,15 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
     fn overflow_flag_arithmetic_write(
         &mut self,
         function: &LlvmFunction<'part>,
-        instruction: &Instruction,
+        index: u32,
         arithmetic: ExactArithmetic,
     ) -> Result<ValueId, NativeError> {
+        let instruction = function.instruction_at(index);
         let left = function.operand(instruction.operands[0])?;
         let right = function.value(instruction.operands[1])?;
         let operands = IntegerOperands { value_type: left.value_type, left: left.value, right };
         let result = self.arithmetic_with_overflow(arithmetic, &operands)?;
-        self.value_and_flag_store(function, instruction.type_word, result.wrapped, result.overflows)
+        self.value_and_flag_store(function, index, result.wrapped, result.overflows)
     }
 
     /// The result of exact arithmetic and whether it wrapped; widened, the 32 bits hold every exact result of two
@@ -1886,6 +1912,10 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
     /// Copies `size` bytes at `align`, on `wasm64` at `-O0` by words, since FastISel selects no `llvm.memcpy` there,
     /// R-294: every copy of the backend goes through here, never through the facade's `memory_copy`.
     fn memory_copy(&mut self, to: ValueId, from: ValueId, size: u64, align: u32) -> Result<(), NativeError> {
+        // The copy of a value whose slot the copy takes over, `Frame::shared`.
+        if to == from {
+            return Ok(());
+        }
         if self.architecture == Architecture::Wasm64 && self.optimization == Optimization::None {
             return wasm::memory_copy_words(self.writer, to, from, size, align);
         }
@@ -1895,13 +1925,16 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
     fn load_write(
         &mut self,
         function: &LlvmFunction<'part>,
-        instruction: &Instruction,
+        index: u32,
         trap_place: &TrapPlace<'_>,
     ) -> Result<ValueId, NativeError> {
+        let instruction = function.instruction_at(index);
         let place = function.value(instruction.operands[0])?;
         let loaded_type = instruction.type_word;
         if let Some(layout) = function.source.layout(loaded_type) {
-            return self.aggregate_copy_to_slot(place, layout);
+            let slot = self.frame_slot(function, index, Held::Own)?;
+            self.memory_copy(slot, place, layout.size, layout.align)?;
+            return Ok(slot);
         }
         let loaded = self.value_load(loaded_type, place)?;
         let ranges = function.valid_ranges_required(instruction)?;
@@ -1989,6 +2022,7 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
     fn compare_exchange_write(
         &mut self,
         function: &LlvmFunction<'part>,
+        index: u32,
         instruction: &Instruction,
     ) -> Result<ValueId, NativeError> {
         let [expected, desired, success, failure] = function.record_required(instruction)? else {
@@ -1999,7 +2033,7 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         let orderings = [ordering(*success)?, ordering(*failure)?];
         let is_weak = instruction.opcode == Opcode::CompareExchangeWeak;
         let (held, stored) = self.writer.atomic_compare_exchange(place, values, orderings, is_weak)?;
-        self.value_and_flag_store(function, instruction.type_word, held, stored)
+        self.value_and_flag_store(function, index, held, stored)
     }
 
     /// A slot holding the tuple (T, b1) an `_overflow` or `compare_exchange` row gives, whose address is its value;
@@ -2007,12 +2041,13 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
     fn value_and_flag_store(
         &mut self,
         function: &LlvmFunction<'_>,
-        tuple: Type,
+        index: u32,
         value: ValueId,
         flag: ValueId,
     ) -> Result<ValueId, NativeError> {
+        let tuple = function.source.instructions[index as usize].type_word;
         let layout = function.layout_required(tuple)?;
-        let slot = self.writer.stack_slot(layout.size, layout.align)?;
+        let slot = self.frame_slot(function, index, Held::Own)?;
         let flag = self.i1_to_b1(flag, Type::class(Class::B1))?;
         for (index, value) in [value, flag].into_iter().enumerate() {
             let field = function.field_required(layout, index as u32)?;
@@ -2033,6 +2068,7 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
     fn call_write(
         &mut self,
         function: &LlvmFunction<'part>,
+        index: u32,
         instruction: &Instruction,
     ) -> Result<Option<ValueId>, NativeError> {
         let [callee, list] = instruction.operands;
@@ -2045,14 +2081,14 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         }
         let result = instruction.type_word;
         let result_slot =
-            if is_returned_by_address(result) { Some(self.stack_slot_add(function, result)?) } else { None };
+            if is_returned_by_address(result) { Some(self.frame_slot(function, index, Held::Own)?) } else { None };
 
         let mut passed = std::mem::take(&mut self.passed);
         passed.clear();
         passed.push(function.context_pointer);
         passed.extend(result_slot);
-        for argument in arguments {
-            passed.push(self.call_argument_value(function, *argument)?);
+        for (position, _) in (u32::from(environment.is_some())..).zip(arguments) {
+            passed.push(self.call_argument_value(function, index, position)?);
         }
         let returned = match environment {
             Some(environment) => {
@@ -2081,8 +2117,16 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
     }
 
     /// The value a call passes for `argument`. A callee owns the bytes of its aggregate parameters, R-390, so an
-    /// aggregate is passed as a copy unless nothing but the call reads it, `LlvmFunction::is_passed_without_copy`.
-    fn call_argument_value(&mut self, function: &LlvmFunction<'part>, argument: u32) -> Result<ValueId, NativeError> {
+    /// aggregate is passed as a copy unless nothing but the call reads it, `LlvmFunction::is_passed_without_copy`; the
+    /// copy lies in the slot `Held::Argument` of the call at `index` names, `position` counting the environment.
+    fn call_argument_value(
+        &mut self,
+        function: &LlvmFunction<'part>,
+        index: u32,
+        position: u32,
+    ) -> Result<ValueId, NativeError> {
+        let arguments = function.source.passed_arguments(function.instruction_at(index));
+        let argument = *arguments.get(position as usize).ok_or_else(|| invalid("a call without its argument"))?;
         let passed = function.operand(argument)?;
         let Some(layout) = function.source.layout(passed.value_type) else {
             return self.value_widen_for_convention(passed.value, passed.value_type);
@@ -2090,7 +2134,9 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         if function.is_passed_without_copy(Value(argument)) {
             return Ok(passed.value);
         }
-        self.aggregate_copy_to_slot(passed.value, layout)
+        let slot = self.frame_slot(function, index, Held::Argument(position))?;
+        self.memory_copy(slot, passed.value, layout.size, layout.align)?;
+        Ok(slot)
     }
 
     /// The LLVM parameters and result of a call of `result` passing `arguments`, in `self.signature`, which its user
@@ -2159,17 +2205,33 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         Ok(returned)
     }
 
-    /// The address of a stack slot of its own for a value of `value_type`.
-    fn stack_slot_add(&mut self, function: &LlvmFunction<'_>, value_type: Type) -> Result<ValueId, NativeError> {
-        let (size, align) = function.size_align_required(value_type)?;
-        self.writer.stack_slot(size, align)
+    /// Which stack slots hold the values of a function. LLVM's passes tell the values of a `release` build apart best
+    /// where no two share a slot, and they drop most slots, so there only a frame past the largest shares them.
+    fn frame_of(&mut self, function: &IrFunction, passed_without_copy: &[u32]) -> Frame {
+        if self.optimization == Optimization::Default {
+            let separate = self.frame_scratch.separate(function, passed_without_copy);
+            if separate.bytes() <= FRAME_BYTES_MAX {
+                return separate;
+            }
+            self.frame_scratch.frame_return(separate);
+        }
+        self.frame_scratch.shared(function, passed_without_copy)
     }
 
-    /// The address of a copy of the aggregate at `from` in a stack slot of its own.
-    fn aggregate_copy_to_slot(&mut self, from: ValueId, layout: &Layout) -> Result<ValueId, NativeError> {
-        let slot = self.writer.stack_slot(layout.size, layout.align)?;
-        self.memory_copy(slot, from, layout.size, layout.align)?;
-        Ok(slot)
+    /// The address of the slot that holds what `held` says of the instruction at `index`.
+    fn frame_slot(&mut self, function: &LlvmFunction<'_>, index: u32, held: Held) -> Result<ValueId, NativeError> {
+        let slot = function.frame.slot_of(index, held).ok_or_else(|| invalid("a value without its stack slot"))?;
+        self.slot_address(slot)
+    }
+
+    /// The address of a slot of the function being written, allocated at its first use.
+    fn slot_address(&mut self, slot: FrameSlot) -> Result<ValueId, NativeError> {
+        if let Some(address) = self.frame_slots[slot.index as usize] {
+            return Ok(address);
+        }
+        let address = self.writer.stack_slot(slot.size, slot.align)?;
+        self.frame_slots[slot.index as usize] = Some(address);
+        Ok(address)
     }
 
     /// Widens an 8- or 16-bit integer to the `i32` the calling convention passes and returns it as; any other value
@@ -2195,6 +2257,7 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
     fn tail_call_write(
         &mut self,
         function: &LlvmFunction<'part>,
+        index: u32,
         instruction: &Instruction,
     ) -> Result<(), NativeError> {
         let [callee, list] = instruction.operands;
@@ -2204,21 +2267,29 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         passed.push(function.context_pointer);
         passed.extend(function.result_address);
         let mut writes = Vec::new();
-        for (position, argument_word) in arguments.iter().enumerate() {
+        for (position, argument_word) in (0u32..).zip(arguments) {
             let argument = function.operand(*argument_word)?;
             let Some(layout) = function.source.layout(argument.value_type) else {
                 passed.push(self.value_widen_for_convention(argument.value, argument.value_type)?);
                 continue;
             };
-            let parameter =
-                function.values.arguments.get(position).ok_or_else(|| invalid("a tail call unlike its caller"))?.value;
+            let parameter = function
+                .values
+                .arguments
+                .get(position as usize)
+                .ok_or_else(|| invalid("a tail call unlike its caller"))?
+                .value;
             passed.push(parameter);
             if argument.value == parameter {
                 continue;
             }
             // Another value than a parameter lies in this frame or in read-only data, which no write here reaches.
             let is_parameter = Value(*argument_word).as_argument().is_some();
-            let from = if is_parameter { self.aggregate_copy_to_slot(argument.value, layout)? } else { argument.value };
+            let mut from = argument.value;
+            if is_parameter {
+                from = self.frame_slot(function, index, Held::Argument(position))?;
+                self.memory_copy(from, argument.value, layout.size, layout.align)?;
+            }
             writes.push(ParameterWrite { parameter, from, layout });
         }
         for write in writes {
@@ -2478,7 +2549,8 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
 
 // ------------------------------------------------------------------------------------ the function being written
 
-/// The LLVM side of the nya function being written.
+/// The LLVM side of the nya function being written. Its `frame` says which stack slot holds each value that needs one,
+/// `Frame::shared`.
 struct LlvmFunction<'module> {
     /// The nya function's place in its module.
     index: u32,
@@ -2492,6 +2564,7 @@ struct LlvmFunction<'module> {
     values: FunctionValues,
     /// The instructions `IrFunction::aggregates_passed_without_copy` gives.
     passed_without_copy: Vec<u32>,
+    frame: Frame,
 }
 
 /// The blocks of the function being written and the value of each argument and instruction so far.
@@ -2525,6 +2598,10 @@ impl<'module> LlvmFunction<'module> {
     fn trap_place(&self, index: u32, instruction: &Instruction) -> TrapPlace<'module> {
         let site = if instruction.has_site() { self.source.site(index) } else { None };
         TrapPlace { path: self.source_path, site }
+    }
+
+    fn instruction_at(&self, index: u32) -> &'module Instruction {
+        &self.source.instructions[index as usize]
     }
 
     fn operand(&self, operand: u32) -> Result<Operand, NativeError> {

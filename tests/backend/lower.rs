@@ -54,7 +54,7 @@ use backend::lower::{function_hash, module_lower};
 use frontend::database::{Database, SourceText};
 use frontend::loader::{Layout, Library};
 use fuzz::checkout::std_reached;
-use harness::sim::{Platform, ProcessCommand, ProcessOutput, Random, SeededTest, SimulatedConsole, seeded_run};
+use harness::sim::{Platform, ProcessCommand, ProcessOutput, Random, Seed, SeededTest, SimulatedConsole, seeded_run};
 use serde_json::Value;
 
 use crate::lines::line_of;
@@ -4383,7 +4383,8 @@ fn database_with(source: &[u8]) -> Database {
     database
 }
 
-/// Every function of every file lowered into one module, its entry the root file's `main`.
+/// Every function of every file lowered into one module, its entry the root file's `main`, and each slot of their
+/// frames held to what the paths through them read.
 fn program_module(database: &Database, name: &str) -> backend::ir::Module {
     let mut inputs = Vec::new();
     let mut entry = None;
@@ -4401,7 +4402,9 @@ fn program_module(database: &Database, name: &str) -> backend::ir::Module {
             inputs.push(input);
         }
     }
-    module_lower(name, &inputs, entry)
+    let module = module_lower(name, &inputs, entry);
+    crate::ir::frame::frames_hold(&module.functions, &mut Random::from_seed(Seed(0)));
+    module
 }
 
 /// The `function_code` hash of the root file's declaration `name`.

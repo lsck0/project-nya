@@ -248,6 +248,7 @@ crates/
     format.rs               nya format, R-004
   backend/src/              nya IR to machine code
     ir.rs                   nya IR and the IR verifier run in debug and fuzz builds, R-347
+    ir/frame.rs             the stack slots of a function, one for the values never needed at once, R-330
     ir/opcode.rs            the opcode table: each opcode's meaning, operands and traps, R-347, R-350
     lower.rs                checked bodies to nya IR: the walk over a body's rows
     lower/places.rs         locals, places and aggregates
@@ -388,6 +389,7 @@ tests/
   harness/ frontend/ backend/ lsp/ documentation/ cli/ fuzz/   one <part>.rs per source file of that crate, and main.rs
   backend/triangle.rs       the shaders of examples/hello_sdl on lavapipe, and its SDL declarations and those of
                             SDL's binding against the headers, by clang
+  backend/ir/frame.rs       which values share a stack slot, and that no path reads one after another value took it
   backend/ir/rows.rs        every row that computes a value, run natively and compared with the exact result
   backend/ir/stream.rs      the bytes the IR hash reads, decoded back into their one function, and the dump's text
   backend/lower/constants.rs  constants in read-only data and what they point into, natively, R-070, R-113
@@ -10990,3 +10992,20 @@ Requirement ids point to where the rule lives now.
   of 100 exits and 2,500 rows of deferred code. Rejected: lowering a deferred block once with a selector of the exit,
   which gives up R-056's "evaluated where the exit is" and the one expansion per exit of COMPILER_SPEC; and a bound on
   nesting, which does not bound the product of the exits.
+  `N0051` has no golden yet, as `N0026` has none: a `defer`'s block is a `void` block, so every program that reaches the
+  bound needs the prelude, and the half of the golden runner without `std/` refuses it with `N0014`; both wait for the
+  question on `golden_render` in `docs/TODO.md`.
+- 2026-12-25, values share stack slots, decided by the agent under the principles of R-330, R-327 and R-378. Each
+  aggregate that a load, a call, a literal or a copied argument gave had a slot of its own for the whole function, so a
+  debug program overflowed its stack where the same program built with `release` ran: a 2 MB local took 14 MB, and 2000
+  calls with a literal each ended in a signal. `Frame::shared` gives one slot to values of one size and alignment that
+  are never needed at once, from the blocks' edges and not from the order the blocks lie in: a value is needed from the
+  instruction that gives it to its last use and back along every path from each use, so a loop keeps a value that is
+  read in it, and a `defer`'s cleanup edges are edges like the others. This replaces the first form of 2026-12-24, which
+  read the loops off the layout and was wrong where a slot was read after another value took it; its test of random
+  paths, `no_path_reads_a_slot_after_another_value_took_it`, now holds. The IR carries each slot's lifetime, R-327, in
+  `extra`, and its hash reads them; an address that went on is needed until then, and a temporary's until the end of
+  its statement, R-185: a pointer into one that is kept past it is a pointer past a lifetime. The limit of a frame
+  counts the shared slots, so fewer functions reach it. Optimized code is what it was below the limit. Rejected:
+  `llvm.lifetime` markers, which FastISel's `-O0` pipeline ignores; and reuse within one block alone, which leaves a
+  slot for each arm of a long `switch`.

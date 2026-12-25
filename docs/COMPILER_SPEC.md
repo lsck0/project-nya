@@ -309,6 +309,22 @@ gives: calls, `return` and `copy` take the value, never the place, and no later 
 holds the value as the address of bytes of its own. A block argument carries scalars and pointers, and an aggregate
 joining several paths is copied into one slot on each and loaded where they join.
 
+Values that are never needed at once share a stack slot of their size and alignment, so a frame grows with what is
+held at one time and not with the number of calls, literals and reads, R-330. `FrameScratch::shared` of `ir/frame.rs`
+finds the slots from the control flow graph: a value is needed from the instruction that gives it to its last use and
+along every path from a use back to the instruction that gives it, loops included, so a value read in a loop is needed
+in the whole loop. A place whose address goes where no operand shows what is done with it is needed until its lifetime
+ends, which the lowering writes into `extra` from `IrFunction::lifetimes_start`: the end of its block for the slots of
+a `let`, R-327, and the end of the statement for a temporary's. A `local` holds nothing before its first write. A
+value copied whole from one that is needed no longer takes that one's slot, and the copy moves nothing. A debug build
+uses these slots. LLVM shares slots itself at `-O2`, so an optimized build keeps one for each value, but where those
+pass the bound of a frame it takes the shared ones too. `frame_bytes` counts the shared slots. A hash reads the
+lifetimes, since they change the slots. The lists that finding them works in are cut from one `u32` list a worker
+keeps from one function to the next, with a few typed ones, and the lowering keeps its two lists of lifetimes in the
+same way: the count of a frame past the bound, which the lowering asks for, finds it in that same scratch, so a
+function adds no call to the allocator for them, and a worker adds the few of its first function, which
+`calls_per_worker_max` holds.
+
 - [ ] **R-380** An expression, binding or import that failed has the type `Error`. `Error` is compatible with every
       type, every rule that meets it reports nothing, and the flow checks, a missing `return` or a `break` outside a
       loop, skip a body whose block is an error node. A failed import binds each name it would give to `Error` and is
@@ -2667,8 +2683,7 @@ raises it to 5.4k and the total to 149.4k, for what was measured and LLVM's aren
 harness as counted; the change that brings the code writes its count into the row below and into `benches/budgets.toml`.
 The memory system brought it from 4,000 to 4,108 lines and its batches to 4,501. The checks on all threads brought the
 queries from 3,500 to 3,550, and with long rows and circles of declarations that end without the stack to 3,637 and the
-type checker from 24,000 to 24,448, the total to 150.48k. The bound on the deferred code of a function brought the
-queries to 3,638 and the type checker to 24,480, the total to 150.52k.
+type checker from 24,000 to 24,448, the total to 150.48k.
 
 Each row is calibrated against the prototypes' code lines per component, counted by `tokei` over `src/`, code only,
 set against how much of that component's v1 scope they cover, then the v1 scope bottom-up (design repo:
@@ -2683,7 +2698,7 @@ unmeasured is reset at its first measurement, P3's spikes or P10.
 | lexer, parser, tree, fold, precedence and shape families | `crates/frontend/src/{syntax,precedence}.rs` | 6k | measured 1.1 to 1.5k for the P1a grammar, about a third of v1's; 4.5k for the grammar and tree, 1k for the group graph, families and import rules, 0.5k for recovery, dumps and asserts; Zig's tokenizer, parser and AST are about 8k for a larger grammar |
 | formatter | `crates/frontend/src/format.rs` | 2.5k | measured 307 for a slice without width breaking; R-004's 120-column list and pipeline breaking, clause placement and kept comments over the whole grammar; Zig's `render.zig` is about 3k; its own row, since the formatter is a deliverable with its own users |
 | scopes, modules, packages, `.ni` | `crates/frontend/src/{loader,project,checkout,summary,interface,outline}.rs` | 6k | measured 0.06 to 0.36k without packages; summaries and scope tables 1.5k, the loader fixpoint and import graph 1k, fetch, repository keys, R-291 and `nya update` 1.2k, the checkout writer about 1k, `.ni` 0.8k, `file.embed` and R-306 0.3k |
-| type checker: guards, places, shapes, variance, the conversion memo, layouts and niches, exact literals, language items with native mirrors | `crates/frontend/src/{check,check_ahead,check_lowered,lang,layout,exact}.rs`, `crates/frontend/src/check/**` | 24.48k | types-impl's 4.7k cover about 38% of the static semantics, so 12.5k, times 1.4 for diagnostics with candidates and fixes and the `Error` type, 17.5k; plus Maranget 0.8k, layouts and niches 0.6k, the items and mirrors 0.8k, variance and the per-thread memo 0.4k, `#pure` 0.3k, error-set SCCs 0.3k, exact arithmetic 1k: 21.7k to 23.5k, and one margin |
+| type checker: guards, places, shapes, variance, the conversion memo, layouts and niches, exact literals, language items with native mirrors | `crates/frontend/src/{check,check_ahead,check_lowered,lang,layout,exact}.rs`, `crates/frontend/src/check/**` | 24.45k | types-impl's 4.7k cover about 38% of the static semantics, so 12.5k, times 1.4 for diagnostics with candidates and fixes and the `Error` type, 17.5k; plus Maranget 0.8k, layouts and niches 0.6k, the items and mirrors 0.8k, variance and the per-thread memo 0.4k, `#pure` 0.3k, error-set SCCs 0.3k, exact arithmetic 1k: 21.7k to 23.5k, and one margin |
 | overload resolution | `crates/frontend/src/resolve.rs` | 3.5k | two passes, literal classes, postponed literals, return types, reading and writing pairs, defaults in arity, the per-body cache |
 | expansion | `crates/frontend/src/expand.rs` | 5k | measured 391 for copy templates without marks or origins; templates 1.5k, hygiene 1.5k, origins, interning, conflicts and `nya query expand` 0.5k each |
 | compile time interpreter, reflection, macros, message loop | `crates/frontend/src/{interpret,constant,constant_order,instances,meta,build_loop}.rs`, `crates/frontend/src/{interpret,instances}/**` | 16k | a register VM with heap frames, traps, budget and tail measured 1.2k, about 15% of the bytecode scope; bytecode compiler 3k, VM with the Miri memory model 2k, R-349's reference mode 2k, serializer and canonical encoding 1.4k, `meta` primitives and constructed types 2.5k, macros and the host process 0.6k, the loop's reorder buffer, journal, rounds and checkpoints 2k, the interpreter side of tier-up 0.5k, the walk over the program's instances with what grows in it 0.7k: 14.7k to 15.2k, the slack kept for R-349's unmeasured threaded mode |
@@ -2701,14 +2716,14 @@ unmeasured is reset at its first measurement, P3's spikes or P10.
 | language server | `crates/lsp/src/**`, frontend `completion.rs`, `editor.rs`, `rename.rs`, `importers.rs` | 7k | measured 0.17 to 0.26k for diagnostics and hover; completion with speculative expansion, definition, references, rename, symbols, semantic tokens, formatting, code actions, the custom requests, cancellation, the macro host |
 | `nya doc` | `crates/documentation/src/**` | 1.5k | unmeasured |
 | generator with its typed model, fuzzer, reducer, brute-force oracles | `crates/fuzz/src/**` | 12k | measured 0.26 to 1.29k, 1.2k for the P1a slice's generator and model; this repository's P1a generator without its model 2.06k, 2026-12-22; the generator and model grow with every phase to the whole language, 5k; the brute-force resolver, the exhaustiveness enumerator and the reference scope-set resolver 1.2k; 20 target bodies 1k; reducer and mutator 0.8k; measured 8.18k on 2026-12-23 with the generator of the interpreter's bodies, about 10k estimated with the generators of the open work |
-| total, Rust and C++ | | 150.52k | |
+| total, Rust and C++ | | 150.48k | |
 | Neovim plugin, R-402 | `editors/nvim/**` | 1k | filetype, parser build and registration, `vim.lsp.config`, format on save and the `:Nya` commands with the quickfix list, about 0.55k of Lua; highlight, injection, fold and text object queries about 0.3k, the text objects' Lua about 0.1k; its headless test outside |
 
 R-378's per-stage dumps, probes, log events and counters are inside each stage's row, about 5% of it. `std`, the
 tree-sitter grammar, `xtask`, the checklist test and every other test stand outside the budget; the executor side of hot
 reload, `std/hot`, is nya and counts under `std`.
 
-The total aims at 100k lines; a little past it is fine, and 150.52k of Rust and C++ with 1k for the Neovim plugin is
+The total aims at 100k lines; a little past it is fine, and 150.48k of Rust and C++ with 1k for the Neovim plugin is
 accepted. A component past its own budget still fails CI until a dated decision raises that budget.
 
 ## Security

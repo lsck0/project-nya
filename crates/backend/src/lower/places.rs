@@ -27,6 +27,7 @@ impl Lowerer<'_, '_> {
         self.locals[local as usize] = if in_memory && !is_empty(shape) {
             Storage::Slot(self.slot_of(shape, value))
         } else {
+            self.builder.lifetime_extend(value);
             Storage::Value(value)
         };
     }

@@ -1090,7 +1090,7 @@ fn a_frame_past_the_largest_is_one_error_at_its_function() {
     for function in [
         "const f := fn(value: T28) -> T28 {\n    let mut held := value;\n    return held;\n};\n",
         "const f := fn(value: *T28) -> T28 {\n    return f(value);\n};\n",
-        "const f := fn(value: T26) {\n    let mut first := value;\n    let mut second := value;\n};\n",
+        "const f := fn(value: T26) {\n    let mut first := value;\n    let mut second := value;\n    first = second;\n};\n",
         "const f := fn(value: *T28) -> T28 {\n    return f(value);\n};\nconst waits := fn() {\n    let x := 1 + 2;\n};\n",
     ] {
         let source = format!("{}{function}\nconst main := fn() {{ }};\n", doubling_structs(29));

@@ -126,7 +126,7 @@ counters = ["lower.expressions", "check.functions_lowered"]
 dump = "codegen"
 
 [stage.ir]
-sources = ["crates/backend/src/ir.rs", "crates/backend/src/ir/opcode.rs"]
+sources = ["crates/backend/src/ir.rs", "crates/backend/src/ir/frame.rs", "crates/backend/src/ir/opcode.rs"]
 bench = "compile_frontend::ir"
 gate = "compile_frontend::ir"
 instructions = 10001570

@@ -1,5 +1,6 @@
 //! `crates/backend/src/ir.rs`: the builder, the verifier's rules, the hash that reads no id value and the dump.
 
+pub(crate) mod frame;
 mod opcode;
 pub(crate) mod rows;
 mod stream;
@@ -188,11 +189,16 @@ fn verifier_holds_places_and_their_types() {
 fn verifier_holds_the_stack_slots_to_the_largest_frame() {
     let slots = |sizes: &[u64]| {
         function_module(&[], Type::VOID, |builder, _| {
+            let mut locals = Vec::new();
             for &size in sizes {
                 let held = builder.layout_add(size, 8, &[]);
-                builder.local(held);
+                locals.push((held, builder.local(held)));
             }
             builder.local(Type::class(Class::U8));
+            // Each is written and needed until the last, so none shares a slot.
+            for _ in 0..2 {
+                locals.iter().for_each(|&(held, local)| builder.copy(held, local, local));
+            }
             None
         })
     };
@@ -890,6 +896,29 @@ fn verifier_rejects_deferred_code_entered_from_outside_its_scope() {
     // The entry, outside the scope, jumps to the expansion itself, block 2.
     module.functions[0].instructions[0].operands[0] = 2;
     assert!(rule_broken(&module).contains("whose deferred code"));
+}
+
+/// A lifetime is that of a stack slot and ends after the instruction that gives it, one for each, in order, R-327.
+#[test]
+fn verifier_holds_the_lifetimes_of_slots() {
+    let with = |lifetimes: &[(u32, u32)]| {
+        let mut module = function_module(&[], Type::VOID, |builder, _| {
+            let held = builder.layout_add(8, 8, &[]);
+            builder.local(held);
+            builder.local(held);
+            builder.integer(Class::U8, 1);
+            None
+        });
+        let lifetimes = lifetimes.iter().map(|&(instruction, end)| backend::ir::Lifetime { instruction, end });
+        module.functions[0].lifetimes_set(&lifetimes.collect::<Vec<_>>());
+        module
+    };
+    assert_eq!(module_verify(&with(&[(0, 2), (1, 3)])), Ok(()));
+    for broken in [&[(2, 3)][..], &[(0, 0)], &[(0, 99)], &[(1, 3), (0, 2)], &[(0, 2), (0, 3)]] {
+        assert!(rule_broken(&with(broken)).contains("lifetime"), "{broken:?}");
+    }
+    let hash = |module: &Module| module.functions[0].hash(&module.symbols);
+    assert_ne!(hash(&with(&[(0, 2)])), hash(&with(&[(0, 3)])), "a lifetime changes the slots, so the hash reads it");
 }
 
 #[test]

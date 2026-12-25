@@ -20,9 +20,11 @@ use nya_native::{CCallee, NativeError, ValueId};
 
 use super::{LlvmFunction, PartWriter, VectorTail, invalid, is_returned_by_address, value_type};
 use crate::c_import::{CSignatureView, part_type};
+use crate::ir::frame::{FrameSlot, Held};
 use crate::ir::{Instruction, IrFunction, Layout, Type};
 
-/// A C parameter or result: its nya type and how clang passes it.
+/// A C parameter or result: its nya type and how clang passes it. `slot` is where a call keeps it where it crosses in
+/// memory, `None` in the function C calls, which has no frame.
 #[derive(Clone, Copy)]
 struct CValue<'part> {
     /// The function whose layouts `nya_type` names.
@@ -31,11 +33,17 @@ struct CValue<'part> {
     passing: Passing,
     /// The LLVM values that carry it, none where C passes an address or nothing.
     parts: &'part [Part],
+    slot: Option<FrameSlot>,
 }
 
 impl<'part> CValue<'part> {
     fn new(function: &'part IrFunction, nya_type: Type, signature: &CSignatureView<'part>, passing: Passing) -> Self {
-        Self { function, nya_type, passing, parts: signature.parts(passing) }
+        Self { function, nya_type, passing, parts: signature.parts(passing), slot: None }
+    }
+
+    /// The same value in the frame of the function that calls C.
+    fn in_slot(self, slot: Option<FrameSlot>) -> Self {
+        Self { slot, ..self }
     }
 
     fn is_passed_by_address(&self) -> bool {
@@ -107,15 +115,17 @@ impl<'part> PartWriter<'part, '_, '_> {
         let signature = ordered.c_signatures.call(caller.index, index);
         let signature = signature.ok_or_else(|| invalid("a C call clang did not classify"))?;
         let result = CValue::new(function, instruction.type_word, &signature, signature.result);
+        let result = result.in_slot(caller.frame.slot_of(index, Held::Own));
         let callee = caller.operand(call.callee)?.value;
 
         let mut c_arguments = std::mem::take(&mut self.passed);
         c_arguments.clear();
         let result_slot = self.result_slot_add(&result)?;
         c_arguments.extend(result_slot);
-        for (argument, passing) in call.arguments.iter().zip(signature.parameters) {
+        for (position, (argument, passing)) in (0..).zip(call.arguments.iter().zip(signature.parameters)) {
             let argument = caller.operand(*argument)?;
             let parameter = CValue::new(function, argument.value_type, &signature, *passing);
+            let parameter = parameter.in_slot(caller.frame.slot_of(index, Held::Argument(position)));
             self.value_to_c(&parameter, argument.value, &mut c_arguments)?;
         }
         let mut returned = std::mem::take(&mut self.c_values);
@@ -184,6 +194,9 @@ impl<'part> PartWriter<'part, '_, '_> {
 
     /// A stack slot for a C value, large enough for registers that are read or written whole.
     fn c_slot_add(&mut self, c_value: &CValue<'_>) -> Result<Memory, NativeError> {
+        if let Some(slot) = c_value.slot {
+            return Ok(Memory { address: self.slot_address(slot)?, align: slot.align });
+        }
         // A scalar of a register's size has no slot: every target of R-012 passes it as itself.
         let slot = c_value.function.c_slot(c_value.nya_type);
         let slot = slot.ok_or_else(|| invalid("a scalar that C does not pass as itself"))?;

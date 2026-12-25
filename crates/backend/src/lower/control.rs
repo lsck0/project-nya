@@ -130,26 +130,37 @@ impl Lowerer<'_, '_> {
     }
 
     /// A block where it stands and its value, `None` when control never reaches its end; the statements after one that
-    /// ended the path never run and are not lowered.
+    /// ended the path never run and are not lowered. What its statements hold in slots lives until its exit, R-327, and
+    /// what its value does as long as the statement around the block, R-185.
     pub(super) fn block_run(&mut self, block: u32) -> Option<Value> {
-        let around = self.cleanups.len();
-        let value = self.block_statements(block);
-        let value = value.filter(|_| self.cleanups_run(around, None));
-        self.cleanups.truncate(around);
+        let block = self.input.body.blocks[block as usize];
+        let cleanups_around = self.cleanups.len();
+        let slots_around = self.builder.slots_live_count();
+        let reached_end = self.statements_run(block.statements);
+        let slots_of_statements = slots_around..self.builder.slots_live_count();
+        let value =
+            if reached_end { block.value.map_or(Some(Value::NONE), |value| self.expression(value)) } else { None };
+        let value = value.filter(|_| self.cleanups_run(cleanups_around, None));
+        self.cleanups.truncate(cleanups_around);
+        self.builder.lifetimes_end(slots_of_statements);
         value
     }
 
-    /// `block_run` up to the block's exit, its `defer`s still live.
-    fn block_statements(&mut self, block: u32) -> Option<Value> {
+    /// Lowers a block's statements, its `defer`s still live after them; `false` when one ended the path.
+    fn statements_run(&mut self, statements: [u32; 2]) -> bool {
         let input = self.input;
-        let block = input.body.blocks[block as usize];
-        for statement in &input.body.statements[block.statements[0] as usize..block.statements[1] as usize] {
+        for statement in &input.body.statements[statements[0] as usize..statements[1] as usize] {
+            let slots_around = self.builder.slots_live_count();
             self.statement(*statement);
+            // A name of the block may be a value a `let` made.
+            if !matches!(statement, Statement::Let { .. }) {
+                self.builder.lifetimes_end(slots_around..self.builder.slots_live_count());
+            }
             if self.builder.is_terminated() {
-                return None;
+                return false;
             }
         }
-        block.value.map_or(Some(Value::NONE), |value| self.expression(value))
+        true
     }
 
     fn statement(&mut self, statement: Statement) {

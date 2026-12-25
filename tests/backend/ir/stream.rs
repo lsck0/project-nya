@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 
 use backend::ir::opcode::Opcode;
 use backend::ir::{
-    Block, Class, FIELD_WORDS, Field, FunctionBuilder, Instruction, IrFunction, Layout, Module, SITE_NONE, SymbolIndex,
-    SymbolKind, Symbols, TrapSite, Type, Value, module_verify,
+    Block, Class, FIELD_WORDS, Field, FunctionBuilder, Instruction, IrFunction, Layout, Lifetime, Module, SITE_NONE,
+    SymbolIndex, SymbolKind, Symbols, TrapSite, Type, Value, module_verify,
 };
 use fuzz::generate_ir::{hello_module, module_random_blocks};
 use harness::sim::{Random, Seed};
@@ -190,6 +190,9 @@ impl Decoder<'_> {
         self.function.c_symbol = (self.word() == 1).then(|| SymbolIndex(self.symbol()));
         self.function.takes_environment = self.word() == 1;
         self.function.cleanup_scopes = (0..self.word()).map(|_| self.word()).collect();
+        let lifetimes: Vec<Lifetime> =
+            (0..self.word()).map(|_| Lifetime { instruction: self.word(), end: self.word() }).collect();
+        self.function.lifetimes_set(&lifetimes);
         let mut instructions_start = 0;
         for _ in 0..self.word() {
             let argument_count = self.word();

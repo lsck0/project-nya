@@ -33,11 +33,13 @@
 //! `return` and a `tail_call` stand in no cleanup scope, so a function's last cleanup edge is taken before either; a
 //! `trap` runs no `defer`.
 
+pub mod frame;
 pub mod opcode;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use frame::FrameScratch;
 use frontend::lang;
 use frontend::layout::FRAME_BYTES_MAX;
 use harness::log::Level;
@@ -609,7 +611,9 @@ impl Symbols {
     }
 }
 
-/// One function's IR.
+/// One function's IR. Its lifetimes say where the lifetime of each value in a stack slot ends, R-327, in instruction
+/// order; one not named lives as long as the call. They lie in `extra` from `lifetimes_start`, a count and then each
+/// lifetime's instruction and end, so that a function has no list of them to make; `u32::MAX` for none.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct IrFunction {
     pub symbol: SymbolIndex,
@@ -629,6 +633,81 @@ pub struct IrFunction {
     /// Whether it is a closure's code, R-053: its first parameter is the address of the environment, which a
     /// `call_value` alone passes, and which code generation reads before anything else the function does.
     pub takes_environment: bool,
+    pub lifetimes_start: u32,
+}
+
+/// No lifetimes in `extra`.
+const LIFETIMES_NONE: u32 = u32::MAX;
+
+/// The lists a builder keeps of the lifetimes while it builds: `live` the instructions whose slot lives, `ended` the
+/// lifetimes that ended. A thread builds one function after another and keeps them from one to the next, so that the
+/// allocator is called when a function needs more than any before it, never once for each function.
+#[derive(Default)]
+struct LifetimeScratch {
+    live: Vec<u32>,
+    ended: Vec<Lifetime>,
+}
+
+thread_local! {
+    /// The scratch the thread's last finished builder gave back.
+    static LIFETIME_SCRATCH: std::cell::Cell<LifetimeScratch> = std::cell::Cell::new(LifetimeScratch::default());
+}
+
+impl LifetimeScratch {
+    fn take() -> Self {
+        let mut scratch = LIFETIME_SCRATCH.take();
+        scratch.live.clear();
+        scratch.ended.clear();
+        scratch
+    }
+
+    fn give_back(self) {
+        LIFETIME_SCRATCH.set(self);
+    }
+}
+
+impl IrFunction {
+    /// The words of the lifetimes in `extra`, an instruction and an end for each; none where `lifetimes_start` names none
+    /// or lies outside `extra`.
+    fn lifetime_words(&self) -> &[u32] {
+        let count_at = self.lifetimes_start as usize;
+        let Some(&count) = self.extra.get(count_at) else { return &[] };
+        let first_word = count_at + 1;
+        self.extra.get(first_word..first_word + 2 * count as usize).unwrap_or(&[])
+    }
+
+    /// The lifetimes, by the instruction whose slot they are.
+    pub fn lifetimes(&self) -> impl ExactSizeIterator<Item = Lifetime> + '_ {
+        self.lifetime_words().as_chunks::<2>().0.iter().map(|&[instruction, end]| Lifetime { instruction, end })
+    }
+
+    /// The instruction before which a pointer to what `instruction` holds is used, `None` where its lifetime is not
+    /// stated.
+    pub fn lifetime_end(&self, instruction: u32) -> Option<u32> {
+        let (pairs, _) = self.lifetime_words().as_chunks::<2>();
+        let place = pairs.partition_point(|pair| pair[0] < instruction);
+        pairs.get(place).filter(|pair| pair[0] == instruction).map(|pair| pair[1])
+    }
+
+    /// Writes the lifetimes, in the order of their instructions, to the end of `extra`.
+    pub fn lifetimes_set(&mut self, lifetimes: &[Lifetime]) {
+        if lifetimes.is_empty() {
+            self.lifetimes_start = LIFETIMES_NONE;
+            return;
+        }
+        self.lifetimes_start = u32::try_from(self.extra.len()).expect("a function has fewer than 2^32 words");
+        self.extra.push(u32::try_from(lifetimes.len()).expect("a function has fewer than 2^32 lifetimes"));
+        for lifetime in lifetimes {
+            self.extra.extend([lifetime.instruction, lifetime.end]);
+        }
+    }
+}
+
+/// The lifetime of what an instruction with a stack slot holds: a pointer to it is used before instruction `end`.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub struct Lifetime {
+    pub instruction: u32,
+    pub end: u32,
 }
 
 /// One file's functions, the unit of one LLVM module: its name orders its objects for the link.
@@ -648,8 +727,9 @@ const _: () = assert!(size_of::<Layout>() == 24);
 const _: () = assert!(size_of::<Block>() == 24);
 const _: () = assert!(size_of::<Instruction>() == 16);
 const _: () = assert!(size_of::<Symbol>() == 12);
-// Six arrays of 24 bytes, two words, `path` and `c_symbol` of 8 each, and `takes_environment`, padded to 8.
+// Seven arrays of 24 bytes, two words, `path` and `c_symbol` of 8 each, and `takes_environment`, padded to 8.
 const _: () = assert!(size_of::<IrFunction>() == 176);
+const _: () = assert!(size_of::<Lifetime>() == 8);
 const _: () = assert!(size_of::<TrapSite>() == 16);
 const _: () = assert!(size_of::<Edge<'_>>() == 24);
 
@@ -954,12 +1034,29 @@ impl IrFunction {
         arguments.chain([result]).filter_map(|c_type| self.c_slot(c_type))
     }
 
+    /// The values a `call`, a `call_value` or a `tail_call` passes, the environment of a `call_value` first; none for
+    /// any other row.
+    pub fn passed_arguments(&self, instruction: &Instruction) -> &[u32] {
+        if !matches!(instruction.opcode, Opcode::Call | Opcode::CallValue | Opcode::TailCall) {
+            return &[];
+        }
+        self.list(instruction.operands[1]).unwrap_or_default()
+    }
+
     /// The bytes of the stack slots codegen gives the function: each `local`, the aggregate a `load`, a call or a
-    /// flagged row gives, a call's vector and the copy of each aggregate a call copies to pass it; `u64::MAX`
-    /// for more than a `u64` counts. A `tail_call` may take fewer. The wrapper C calls the function through has a frame
-    /// of its own, which is not counted here.
+    /// flagged row gives, a call's vector and the copy of each aggregate a call copies to pass it, each in a slot of its
+    /// own; `u64::MAX` for more than a `u64` counts. A `tail_call` may take fewer. The wrapper C calls the function
+    /// through has a frame of its own, which is not counted here. Where those pass `FRAME_BYTES_MAX` the values never
+    /// needed at once share a slot, `frame.rs`, and the bytes are those of the shared slots.
     pub fn frame_bytes(&self) -> u64 {
         let passed_without_copy = self.aggregates_passed_without_copy();
+        let separate = self.frame_bytes_separate(&passed_without_copy);
+        if separate <= FRAME_BYTES_MAX { separate } else { FrameScratch::shared_bytes(self, &passed_without_copy) }
+    }
+
+    /// The bytes of the stack slots, each value in a slot of its own; `passed_without_copy` is
+    /// `aggregates_passed_without_copy`.
+    fn frame_bytes_separate(&self, passed_without_copy: &[u32]) -> u64 {
         let is_copied = |argument: Value| {
             argument.as_instruction().is_none_or(|index| passed_without_copy.binary_search(&index).is_err())
         };
@@ -1046,7 +1143,8 @@ impl Label {
     }
 }
 
-/// Builds one function block by block, each instruction appended to the block begun last.
+/// Builds one function block by block, each instruction appended to the block begun last. `scratch` holds the
+/// instructions with a stack slot whose lifetime has not ended, those of an outer scope first, and the lifetimes ended.
 pub struct FunctionBuilder {
     function: IrFunction,
     /// Each label's block, `u32::MAX` until it begins.
@@ -1055,6 +1153,7 @@ pub struct FunctionBuilder {
     site: u32,
     /// The cleanup scope the blocks begun next lie in.
     cleanup_scope: u32,
+    scratch: LifetimeScratch,
 }
 
 /// A cleanup scope of the function being built, begun by a `defer`.
@@ -1078,10 +1177,12 @@ impl FunctionBuilder {
                 path: None,
                 c_symbol: None,
                 takes_environment: false,
+                lifetimes_start: LIFETIMES_NONE,
             },
             labels: Vec::new(),
             site: SITE_NONE,
             cleanup_scope: CLEANUP_NONE,
+            scratch: LifetimeScratch::take(),
         };
         builder.block_begin(parameters);
         builder
@@ -1091,6 +1192,8 @@ impl FunctionBuilder {
     pub fn reserve(&mut self, instructions: usize) {
         self.function.instructions.reserve(instructions);
         self.function.extra.reserve(2 * instructions);
+        self.scratch.live.reserve(instructions);
+        self.scratch.ended.reserve(instructions);
     }
 
     /// Makes the function a closure's code, its first parameter the environment's address.
@@ -1159,7 +1262,7 @@ impl FunctionBuilder {
 
     /// The instructions appended so far.
     pub fn instruction_count(&self) -> u32 {
-        self.function.instructions.len() as u32
+        u32::try_from(self.function.instructions.len()).expect("a function has fewer than 2^32 instructions")
     }
 
     /// Whether the block begun last has its terminator, so nothing more is appended to it.
@@ -1237,7 +1340,42 @@ impl FunctionBuilder {
         if let Some(block) = self.function.blocks.last_mut() {
             block.instruction_count += 1;
         }
+        if opcode == Opcode::Local || (opcode.has_slot() && type_word.as_layout().is_some()) {
+            self.scratch.live.push(index);
+        }
         Value(index)
+    }
+
+    /// How many slots are live, where a scope begins whose end `lifetimes_end` gives.
+    pub fn slots_live_count(&self) -> usize {
+        self.scratch.live.len()
+    }
+
+    /// Makes `value`, where it lies in a slot, live as long as the scope being lowered: a name of that scope is given
+    /// it.
+    pub fn lifetime_extend(&mut self, value: Value) {
+        if let Some(index) = value.as_instruction()
+            && self.function.instruction(index).is_some_and(|given| given.opcode.has_slot())
+        {
+            self.scratch.live.push(index);
+        }
+    }
+
+    /// Ends the lifetime of the live slots in `scope`, which `slots_live_count` counted.
+    pub fn lifetimes_end(&mut self, scope: std::ops::Range<usize>) {
+        let end = self.instruction_count();
+        let ended = self.scratch.live.drain(scope).map(|instruction| Lifetime { instruction, end });
+        self.scratch.ended.extend(ended);
+    }
+
+    /// Writes each slot one lifetime, to the last end it was given, into `extra`, and gives the scratch back to the
+    /// thread for the next function.
+    fn lifetimes_finish(&mut self) {
+        let ended = &mut self.scratch.ended;
+        ended.sort_unstable_by_key(|lifetime| (lifetime.instruction, std::cmp::Reverse(lifetime.end)));
+        ended.dedup_by_key(|lifetime| lifetime.instruction);
+        self.function.lifetimes_set(ended);
+        std::mem::take(&mut self.scratch).give_back();
     }
 
     /// Writes a list into `extra`, its count first, and returns its index.
@@ -1517,6 +1655,7 @@ impl FunctionBuilder {
 
     /// The function, every label written as its block's index. Panics on an edge to a label whose block never began.
     pub fn finish(mut self) -> IrFunction {
+        self.lifetimes_finish();
         if self.labels.is_empty() {
             return self.function;
         }
@@ -1992,7 +2131,30 @@ impl<'module> FunctionVerifier<'module> {
         self.frame_verify()?;
         self.sites_verify()?;
         self.cleanup_scopes_verify()?;
+        self.lifetimes_verify()?;
         self.instructions_verify(signatures)
+    }
+
+    /// Each lifetime is that of a stack slot and ends after the instruction that gives what it holds, in their order.
+    fn lifetimes_verify(&self) -> Result<(), VerifyError> {
+        let function = self.function;
+        let start = function.lifetimes_start;
+        let count = function.extra.get(start as usize).copied();
+        if start != LIFETIMES_NONE && count.is_none_or(|count| function.lifetimes().len() != count as usize) {
+            return Err(self.error(None, "the lifetimes lie inside extra"));
+        }
+        if !function.lifetimes().is_sorted_by(|before, after| before.instruction < after.instruction) {
+            return Err(self.error(None, "the lifetimes follow the instructions' order, one for each"));
+        }
+        for lifetime in function.lifetimes() {
+            let has_slot = function.instruction(lifetime.instruction).is_some_and(|given| given.opcode.has_slot());
+            let is_past_end = usize::try_from(lifetime.end).is_ok_and(|end| end > function.instructions.len());
+            if !has_slot || lifetime.end <= lifetime.instruction || is_past_end {
+                let rule = "a lifetime is that of a stack slot and ends after its instruction";
+                return Err(self.error(Some(lifetime.instruction), rule));
+            }
+        }
+        Ok(())
     }
 
     fn layouts_verify(&self) -> Result<(), VerifyError> {
@@ -3107,6 +3269,11 @@ impl IrFunction {
         writer.word(u32::from(self.takes_environment));
         writer.word(self.cleanup_scopes.len() as u32);
         self.cleanup_scopes.iter().for_each(|parent| writer.word(*parent));
+        writer.word(u32::try_from(self.lifetimes().len()).expect("a function has fewer than 2^32 lifetimes"));
+        for lifetime in self.lifetimes() {
+            writer.word(lifetime.instruction);
+            writer.word(lifetime.end);
+        }
         writer.word(self.blocks.len() as u32);
         for block in &self.blocks {
             writer.word(block.argument_count);
@@ -3717,6 +3884,9 @@ impl Dumper<'_> {
             }
             for (scope, parent) in function.cleanup_scopes.iter().enumerate() {
                 lines.push(format!("scope{scope}: in {}", scope_text(*parent)));
+            }
+            for Lifetime { instruction, end } in function.lifetimes() {
+                lines.push(format!("slot %{instruction}: ends before {end}"));
             }
         }
         let mut line = format!("block{block}({}):", self.types_text(function.block_types(begun)));
