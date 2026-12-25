@@ -306,7 +306,7 @@
 "crates/backend/src/codegen_llvm/number.rs" = 2
 "crates/backend/src/codegen_llvm/sharing.rs" = 13
 "crates/backend/src/codegen_spirv.rs" = 37
-"crates/backend/src/codegen_spirv/body.rs" = 11
+"crates/backend/src/codegen_spirv/body.rs" = 10
 "crates/backend/src/codegen_spirv/regions.rs" = 11
 "crates/backend/src/codegen_spirv/words.rs" = 3
 "crates/backend/src/ir.rs" = 34

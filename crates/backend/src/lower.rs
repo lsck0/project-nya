@@ -164,7 +164,7 @@ pub fn c_signature_lower(input: &FunctionInput) -> IrFunction {
     let symbol = table.add(SymbolKind::CFunction, input.symbol.as_bytes());
     let mut layouts_own: Vec<LayoutParts> = Vec::new();
     let layouts = layouts_each(input, |layout| {
-        layouts_own.push(layout.clone());
+        layouts_own.push(layout);
         Type::layout(layouts_own.len() as u32 - 1)
     });
     let parameters: Vec<Type> = input.parameters.iter().map(|&parameter| ir_type(parameter, &layouts)).collect();
@@ -190,14 +190,14 @@ fn function_lower_with_regions(
     // Their types stand in the signature, which the builder takes first.
     let mut layouts_known = BTreeMap::new();
     let mut layouts_own: Vec<LayoutParts> = Vec::new();
-    let layout_add = |layout: &LayoutParts| {
-        layouts_own.push(layout.clone());
+    let mut layout_add = |layout: LayoutParts| {
+        layouts_own.push(layout);
         Type::layout(layouts_own.len() as u32 - 1)
     };
     let layouts = if input.inlined.is_empty() {
         layouts_each(input, layout_add)
     } else {
-        layouts_find(input, &mut layouts_known, layout_add)
+        layouts_find(input, &mut layouts_known, |layout| layout_add(layout.clone()))
     };
     let parameters: Vec<Type> = input.parameters.iter().map(|&parameter| ir_type(parameter, &layouts)).collect();
     // A parameter of `void` is no parameter of the lowered function, as its argument is none of the call.
@@ -264,17 +264,19 @@ impl LayoutParts {
 }
 
 /// The type `add` gives each of an input's aggregates, in their order. An aggregate stands after those it holds.
-fn layouts_each(input: &FunctionInput, mut add: impl FnMut(&LayoutParts) -> Type) -> Vec<Type> {
+fn layouts_each(input: &FunctionInput, mut add: impl FnMut(LayoutParts) -> Type) -> Vec<Type> {
     let mut layouts = Vec::with_capacity(input.aggregates.len());
     for layout in &input.aggregates {
-        let parts = input.aggregate_parts(layout).iter();
-        let mut parts: Vec<(u64, Type)> = parts.map(|&(offset, part)| (offset, ir_type(part, &layouts))).collect();
+        let element = input.storage_element(layout);
+        let held = input.aggregate_parts(layout);
+        let mut parts: Vec<(u64, Type)> = Vec::with_capacity(held.len() + usize::from(element.is_some()));
+        parts.extend(held.iter().map(|&(offset, part)| (offset, ir_type(part, &layouts))));
         // A storage says what it repeats: a shader has no plain bytes, `Words::shape_of`, and C passes an array in a
         // struct by what its elements are, R-303.
-        if let Some(element) = input.storage_element(layout) {
+        if let Some(element) = element {
             parts.push((0, ir_type(element, &layouts)));
         }
-        layouts.push(add(&LayoutParts {
+        layouts.push(add(LayoutParts {
             size: layout.size,
             align: layout.align,
             is_c_union: layout.is_c_union(),
@@ -291,7 +293,14 @@ fn layouts_find(
     known: &mut BTreeMap<LayoutParts, Type>,
     mut add: impl FnMut(&LayoutParts) -> Type,
 ) -> Vec<Type> {
-    layouts_each(input, |layout| *known.entry(layout.clone()).or_insert_with(|| add(layout)))
+    layouts_each(input, |layout| {
+        if let Some(&known_type) = known.get(&layout) {
+            return known_type;
+        }
+        let added = add(&layout);
+        known.insert(layout, added);
+        added
+    })
 }
 
 /// The kind `meta.trap` names, of those that a program raises before its handler can report the others.
@@ -368,11 +377,14 @@ struct Lowerer<'input, 'function> {
     exits: Vec<Option<control::Exit>>,
     arithmetic: Arithmetic,
     regions: Vec<Region>,
-    /// The expressions that wait for their first operand, outermost first.
+    /// The expressions past `OUTER_EXPRESSIONS_NEAR` that wait for their first operand, outermost first.
     outer_expressions: Vec<u32>,
     /// The operand lowered for the expression around it, which takes it first.
     first_operand: Option<LoweredOperand>,
 }
+
+/// How many expressions wait for their first operand without a call to the allocator, more than nearly every chain has.
+const OUTER_EXPRESSIONS_NEAR: usize = 8;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct LoweredOperand {
@@ -455,15 +467,23 @@ impl Lowerer<'_, '_> {
             assert_eq!(operand.expression, expression, "an expression takes its first operand first");
             return Some(operand.value);
         }
-        let outer_count = self.outer_expressions.len();
+        let mut outer_near = [expression; OUTER_EXPRESSIONS_NEAR];
+        let mut outer_count = 0;
         let mut innermost = expression;
         while let Some(operand) = self.first_operand_of(innermost) {
-            self.outer_expressions.push(innermost);
+            match outer_near.get_mut(outer_count) {
+                Some(near) => *near = innermost,
+                None => self.outer_expressions.push(innermost),
+            }
+            outer_count += 1;
             innermost = operand;
         }
         let mut value = self.expression_after_operand(innermost);
-        while self.outer_expressions.len() > outer_count {
-            let outer = self.outer_expressions.pop().expect("an expression waits for the operand");
+        for depth in (0..outer_count).rev() {
+            let outer = match outer_near.get(depth) {
+                Some(&near) => near,
+                None => self.outer_expressions.pop().expect("an expression waits for the operand"),
+            };
             let Some(operand) = value else { continue };
             self.first_operand = Some(LoweredOperand { expression: innermost, value: operand });
             value = self.expression_after_operand(outer);

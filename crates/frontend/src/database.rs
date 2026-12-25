@@ -15,6 +15,7 @@
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
+use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -1786,35 +1787,71 @@ pub(crate) fn declarations_within(
     file: SourceFile,
     range: [u32; 2],
 ) -> Vec<PlacedDeclaration> {
-    let of_file: Vec<PlacedDeclaration> = match file_outline(db, file) {
-        Some(outline) => {
-            let first = outline.entries.partition_point(|entry| entry.span[1] <= range[0]);
-            let end = outline.entries.partition_point(|entry| entry.span[0] < range[1]).max(first);
-            let text = file.text(db).text();
-            let entries = outline.entries[first..end].iter();
-            entries.map(|entry| PlacedDeclaration::outlined(db, file, text, entry)).collect()
-        }
+    let part = FilePart { file, range };
+    let mut found = Vec::with_capacity(entries_within(db, part).len());
+    declarations_visit(db, part, |placed| found.push(placed));
+    found
+}
+
+/// The bytes of a file from the first of `range` to before the second.
+#[derive(Clone, Copy)]
+struct FilePart {
+    file: SourceFile,
+    range: [u32; 2],
+}
+
+const _: () = assert!(size_of::<FilePart>() == 16);
+
+/// The numbers of those of a file's entries that reach into the part of it.
+fn entries_within(db: &dyn salsa::Database, FilePart { file, range }: FilePart) -> Range<usize> {
+    let [first, end] = match file_outline(db, file) {
+        Some(outline) => [
+            outline.entries.partition_point(|entry| entry.span[1] <= range[0]),
+            outline.entries.partition_point(|entry| entry.span[0] < range[1]),
+        ],
         None => {
             let summary = file_summary(db, file);
-            let first = summary.declaration_at(range[0]).unwrap_or(0);
-            let end = summary.entries.partition_point(|entry| entry.start < range[1]).max(first);
-            (first..end).map(|index| PlacedDeclaration::of(&summary, index, 0)).collect()
+            let end = summary.entries.partition_point(|entry| entry.start < range[1]);
+            [summary.declaration_at(range[0]).unwrap_or(0), end]
         }
     };
-    let mut found = Vec::with_capacity(of_file.len());
+    first..end.max(first)
+}
+
+/// `declarations_within`, each given to `visit`: a file whose bodies declare nothing makes no call to the allocator.
+fn declarations_visit<Visit>(db: &dyn salsa::Database, part: FilePart, mut visit: Visit)
+where
+    Visit: FnMut(PlacedDeclaration),
+{
     let mut open: Vec<PlacedDeclaration> = Vec::new();
-    for of_scope in of_file {
-        open.push(of_scope);
-        while let Some(placed) = open.pop() {
-            found.push(placed);
+    let mut with_inner_visit = |of_scope: PlacedDeclaration| {
+        let mut next = Some(of_scope);
+        while let Some(placed) = next {
+            visit(placed);
             if placed.holds_declarations {
                 let body = body_summary(db, placed.declaration);
                 let inner = (0..body.names.entries.len()).rev();
                 open.extend(inner.map(|index| PlacedDeclaration::of(&body.names, index, placed.start)));
             }
+            next = open.pop();
+        }
+    };
+    let file = part.file;
+    let entries = entries_within(db, part);
+    match file_outline(db, file) {
+        Some(outline) => {
+            let text = file.text(db).text();
+            for entry in &outline.entries[entries] {
+                with_inner_visit(PlacedDeclaration::outlined(db, file, text, entry));
+            }
+        }
+        None => {
+            let summary = file_summary(db, file);
+            for index in entries {
+                with_inner_visit(PlacedDeclaration::of(&summary, index, 0));
+            }
         }
     }
-    found
 }
 
 /// The file's declarations in source order, each followed by the constants and the function literals of its body.
@@ -2663,8 +2700,11 @@ impl Database {
         let mut found = Vec::new();
         for &file in self.files() {
             let Some(outline) = self.file_outline(file) else {
-                let placed = self.declarations_placed(file).into_iter();
-                found.extend(placed.filter(|placed| placed.is_bodiless).map(|placed| placed.declaration));
+                declarations_visit(self, FilePart { file, range: [0, u32::MAX] }, |placed| {
+                    if placed.is_bodiless {
+                        found.push(placed.declaration);
+                    }
+                });
                 continue;
             };
             for key in self.names_found(file) {

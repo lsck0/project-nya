@@ -128,16 +128,15 @@ struct StageVariable {
 
 const _: () = assert!(size_of::<StageVariable>() == 8);
 
-/// A scalar or vector of a stage's input or output, before its variable stands.
+/// A scalar or vector of a stage's input or output, before its variable stands, with the name of its field where the
+/// input or output is a struct.
 struct StagePart {
     shape: u32,
     mark: Mark,
-    /// How an error names it.
-    path: String,
-    variable_name: String,
+    field_name: Option<String>,
 }
 
-const _: () = assert!(size_of::<StagePart>() == 64);
+const _: () = assert!(size_of::<StagePart>() == 40);
 
 /// A field that holds bytes, by the name the program gives it, `None` for one of a type it does not name.
 struct NamedMember {
@@ -672,57 +671,53 @@ impl<'shader> Emitter<'shader> {
                 let members = self.members_named(value_type)?;
                 for (index, ((_, field), member)) in fields.iter().zip(members).enumerate() {
                     let field_name = member.name.unwrap_or_else(|| index.to_string());
-                    parts.push(StagePart {
-                        shape: *field,
-                        mark: mark(index),
-                        path: match is_output {
-                            true => format!("`{field_name}` of the result"),
-                            false => format!("`{name}.{field_name}`"),
-                        },
-                        variable_name: format!("{name}_{field_name}"),
-                    });
+                    parts.push(StagePart { shape: *field, mark: mark(index), field_name: Some(field_name) });
                 }
             }
-            _ => parts.push(StagePart {
-                shape,
-                mark: mark(0),
-                path: if is_output { "the result".to_owned() } else { format!("`{name}`") },
-                variable_name: name.to_owned(),
-            }),
+            _ => parts.push(StagePart { shape, mark: mark(0), field_name: None }),
         }
         let stage = self.shader.stage;
         let mut location = 0;
         let mut variables = Vec::new();
-        for StagePart { shape, mark, path, variable_name: name } in parts {
+        for StagePart { shape, mark, field_name } in parts {
+            // As the program names the part, for an error alone.
+            let path = || match &field_name {
+                Some(field_name) if is_output => format!("`{field_name}` of the result"),
+                Some(field_name) => format!("`{name}.{field_name}`"),
+                None if is_output => "the result".to_owned(),
+                None => format!("`{name}`"),
+            };
             let Shape::Lanes(class, lanes) = self.words.shapes[shape as usize] else {
-                return Err(format!("{path} holds an aggregate, and a stage gives and takes scalars and vectors"));
+                return Err(format!("{} holds an aggregate, and a stage gives and takes scalars and vectors", path()));
             };
             if class.is_boolean() || class.bits() == 64 {
-                return Err(format!("{path} is of `{}`, which no stage gives or takes", class.name()));
+                return Err(format!("{} is of `{}`, which no stage gives or takes", path(), class.name()));
             }
             let type_id = self.words.lanes_type(class, lanes)?;
             let is_position = mark == Mark::Position;
             if is_position && (class, lanes) != (Class::F32, 4) {
-                return Err(format!("{path} is a position and no `f32x4`"));
+                return Err(format!("{} is a position and no `f32x4`", path()));
             }
+            let variable_name = field_name.as_ref().map(|field_name| format!("{name}_{field_name}"));
+            let name = variable_name.as_deref().unwrap_or(name);
             let variable = match (mark, stage, is_output) {
                 (Mark::Position, Stage::Vertex, true) => {
-                    let variable = self.builtin_variable(storage, BuiltIn::Position, type_id, &name);
+                    let variable = self.builtin_variable(storage, BuiltIn::Position, type_id, name);
                     // Two pipelines that compute it alike give the same bits, however a device fuses and rearranges.
                     self.words.decorate(variable, Decoration::Invariant, &[]);
                     variable
                 }
                 (Mark::Position, Stage::Fragment, false) => {
-                    self.builtin_variable(storage, BuiltIn::FragCoord, type_id, &name)
+                    self.builtin_variable(storage, BuiltIn::FragCoord, type_id, name)
                 }
                 (Mark::Target(target), Stage::Fragment, true) => {
-                    let variable = self.words.variable(storage, type_id, None, &name);
+                    let variable = self.words.variable(storage, type_id, None, name);
                     self.words.decorate(variable, Decoration::Location, &[literal(target)]);
                     self.interface.push(variable);
                     variable
                 }
                 (Mark::Location, Stage::Vertex, _) | (Mark::Location, Stage::Fragment, false) => {
-                    let variable = self.words.variable(storage, type_id, None, &name);
+                    let variable = self.words.variable(storage, type_id, None, name);
                     self.words.decorate(variable, Decoration::Location, &[literal(location)]);
                     location += 1;
                     if stage == Stage::Fragment && !class.is_float() {
@@ -731,7 +726,7 @@ impl<'shader> Emitter<'shader> {
                     self.interface.push(variable);
                     variable
                 }
-                _ => return Err(format!("{path} has no place in this stage")),
+                _ => return Err(format!("{} has no place in this stage", path())),
             };
             variables.push(StageVariable { variable, type_id });
         }

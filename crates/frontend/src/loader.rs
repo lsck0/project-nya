@@ -669,7 +669,7 @@ impl Loaded {
         }
         // `std` and `std/index` name one file and, where none stands there, two directories: the later of two such
         // imports waits for the read of the file.
-        let mut waiting: Vec<Importer> = Vec::new();
+        let mut waiting: Vec<WaitingImport> = Vec::new();
         let mut absent: BTreeSet<PathBuf> = BTreeSet::new();
         let mut calling_files: Vec<EmbeddingFile> = Vec::new();
         let mut round: u32 = 0;
@@ -700,8 +700,8 @@ impl Loaded {
                         known.remove(&path);
                     }
                     (Err(error), Some(importer)) if is_absent(&error) => {
-                        absent.insert(path);
-                        waiting.push(importer);
+                        absent.insert(path.clone());
+                        waiting.push(WaitingImport { importer, file: path });
                     }
                     (read, _) => {
                         paths.push(path);
@@ -713,7 +713,8 @@ impl Loaded {
                 }
             }
             // An import whose file is absent names the directory that stands there.
-            for Importer { text, file, directory } in waiting.drain(..) {
+            for WaitingImport { importer, file } in waiting.drain(..) {
+                let Importer { text, directory } = importer;
                 if !absent.contains(&file) {
                     continue;
                 }
@@ -757,15 +758,15 @@ impl Loaded {
                         Ok((None, path)) => {
                             let is_index = path.file.file_name().is_some_and(|name| name == INDEX_FILE);
                             let names_new_directory = is_index && known.insert(path.directory.clone());
-                            let importer = || Importer {
-                                text: text.clone(),
-                                file: path.file.clone(),
-                                directory: path.directory.clone(),
-                            };
-                            if known.insert(path.file.clone()) {
-                                next.insert(path.file.clone(), Some(importer()));
-                            } else if names_new_directory {
-                                waiting.push(importer());
+                            let is_new_file = known.insert(path.file.clone());
+                            if !is_new_file && !names_new_directory {
+                                continue;
+                            }
+                            let importer = Importer { text: text.clone(), directory: path.directory };
+                            if is_new_file {
+                                next.insert(path.file, Some(importer));
+                            } else {
+                                waiting.push(WaitingImport { importer, file: path.file });
                             }
                         }
                         Err(problem) => {
@@ -810,15 +811,22 @@ fn imports_refused(
     refused
 }
 
-/// The first import that named a pending file: its path as written, the file, and the directory it names when that does
-/// not exist.
+/// The first import that named a pending file: its path as written, and the directory it names when no such file
+/// exists.
 struct Importer {
     text: String,
-    file: PathBuf,
     directory: PathBuf,
 }
 
-const _: () = assert!(size_of::<Importer>() == 72);
+const _: () = assert!(size_of::<Importer>() == 48);
+
+/// An import that waits for the read of the file it names, which another import asked for.
+struct WaitingImport {
+    importer: Importer,
+    file: PathBuf,
+}
+
+const _: () = assert!(size_of::<WaitingImport>() == 72);
 
 /// The directories no walk enters, R-228's layout: what `nya` generates and the dependencies' own checkouts.
 const DIRECTORIES_SKIPPED: &[&str] = &["out", VENDOR_DIRECTORY];
