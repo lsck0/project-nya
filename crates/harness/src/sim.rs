@@ -2513,7 +2513,12 @@ pub struct KeptSeed {
 }
 
 /// The seeds that failed once, which their test runs before its range from then on.
-pub const KEPT_SEEDS: &[KeptSeed] = &[];
+pub const KEPT_SEEDS: &[KeptSeed] = &[KeptSeed {
+    target: "simulation",
+    test: "session::session_after_a_window_of_faults_equals_a_fresh_database",
+    seed: Seed(16),
+    found: "the server never asked again for a prelude whose first read found no file",
+}];
 
 fn seed_parse(text: &str) -> Seed {
     let parsed = match text.strip_prefix("0x") {

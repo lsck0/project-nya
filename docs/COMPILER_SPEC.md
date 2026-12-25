@@ -2225,7 +2225,9 @@ platform runs on the `ThreadExecutor` and a simulated one on the `SimulatedExecu
 default, 1 running every job on the calling thread and 255 the most, what one trace session records beside the calling
 thread, and `-compiler_fault <probe>` panics at that probe for the crash-funnel test. Simulated editor sessions, a
 seeded sequence of edits, opens and requests, check every incremental answer against what a fresh database computes from
-the same files.
+the same files. One of them runs while reads fail at seeded rates: the window closes, the client says that a file was
+saved, and from then on each answer is a fresh database's, so a failed read is never held past the word that the disk
+changed.
 
 Our own concurrency code, the executor, the reorder buffer and the request queue, uses a `sync` facade. Under
 `--cfg shuttle` it maps to the `shuttle` crate, which explores real thread interleavings by seed. The pool's deques are

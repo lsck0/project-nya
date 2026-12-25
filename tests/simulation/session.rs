@@ -14,8 +14,14 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use fuzz::checkout::std_write;
+use harness::crash::CRASH_DIRECTORY;
 use harness::jobs::{Executor, ThreadExecutor};
-use harness::sim::{Faults, Platform, Random, Seed, SeededTest, SimulatedConsole, SimulatedEnvironment, seeded_run};
+use harness::log::Level;
+use harness::sim::{
+    FaultKind, Faults, Platform, Random, Seed, SeededTest, SimulatedConsole, SimulatedEnvironment, seeded_run,
+    seeded_run_parallel,
+};
+use harness::trace::{SessionOptions, session_begin};
 use lsp_server::{Connection, Message, Notification, Request};
 use serde_json::{Value, json};
 
@@ -25,6 +31,16 @@ const LIBRARY_PATH: &str = "/toolchain";
 const ROOT_URI: &str = "file:///project";
 const SESSION_SEEDS: u64 = 10_000;
 const SESSION_STEPS: usize = 6;
+const WINDOW_SEEDS: u64 = 1_000;
+/// What goes wrong while a session's window of faults is open: every kind a server that only reads can meet.
+const WINDOW_FAULTS: Faults = Faults::NONE
+    .with(FaultKind::ReadSlow, 100)
+    .with(FaultKind::ReadError, 100)
+    .with(FaultKind::ReadShort, 100)
+    .with(FaultKind::FileMissing, 100)
+    .with(FaultKind::ClockJump, 20);
+/// LSP's `FileChangeType` of a changed file.
+const FILE_CHANGED: u8 = 2;
 const QUERIES_COUNTED: &[&str] = &["body_check", "declaration_signature", "function_code", "signature_syntax"];
 const EXIT_SUCCESS: u8 = 0;
 /// LSP's `DiagnosticSeverity` of `error` and `warning`.
@@ -395,6 +411,8 @@ where
     Script: FnOnce(&mut Client) -> Result<T, String> + Send + 'static,
 {
     let (server, client) = Connection::memory();
+    let crashes = platform.environment.current_directory().unwrap_or_default().join(CRASH_DIRECTORY);
+    let files = platform.files.clone();
     let platform = platform.clone();
     let exit: Arc<Mutex<Option<u8>>> = Arc::new(Mutex::new(None));
     let outcome: Arc<Mutex<Option<Result<T, String>>>> = Arc::new(Mutex::new(None));
@@ -410,6 +428,11 @@ where
         *lock(&outcome_written) = Some(result);
     }));
     let value = lock(&outcome).take().ok_or("the client's job never finished")??;
+    // The server goes on after a crash, a broken live invariant among them, and only its report tells of it.
+    if let Some(report) = files.read_dir(&crashes).ok().and_then(|reports| reports.into_iter().next()) {
+        let text = files.read(&report).map_err(|error| error.to_string())?;
+        return Err(format!("the server crashed: {}", String::from_utf8_lossy(&text)));
+    }
     match lock(&exit).take() {
         Some(EXIT_SUCCESS) => Ok(value),
         code => Err(format!("the server exited {code:?}, not 0, after shutdown and exit")),
@@ -656,4 +679,116 @@ fn r081_nya_check_equals_the_replayed_session_for_every_seed() {
         }
         Ok(())
     });
+}
+
+/// What the server says at the end of a session with `main.nl` alone open: each document's diagnostics, those without
+/// any left out, and its answer to every request of `REQUEST_TARGETS` in `main.nl`.
+type Settled = (BTreeMap<String, Value>, Vec<(Value, Value)>);
+
+/// Opens `main.nl` at `state`, its imports left on disk.
+fn main_open(client: &mut Client, state: &ProjectState) -> Result<(), String> {
+    let initialize = json!({ "processId": null, "rootUri": ROOT_URI, "capabilities": {} });
+    client.request("initialize", initialize)?;
+    client.notify("initialized", json!({}))?;
+    let document = json!({ "uri": uri(0), "languageId": "nya", "version": 1, "text": state.text(0) });
+    client.notify("textDocument/didOpen", json!({ "textDocument": document }))
+}
+
+/// Asks every request, whose answers follow all the server published before them, since its one thread ends each
+/// message's jobs before it reads the next message.
+fn settled(client: &mut Client, state: &ProjectState) -> Result<Settled, String> {
+    let text = state.text(0);
+    let mut answers = Vec::new();
+    for (_, needle) in REQUEST_TARGETS.iter().filter(|(file, _)| *file == 0) {
+        let Some(position) = position(&text, needle) else { continue };
+        for method in REQUEST_METHODS {
+            let params = json!({ "textDocument": { "uri": uri(0) }, "position": position });
+            answers.push(client.request(method, params)?);
+        }
+    }
+    let mut published = client.published.clone();
+    published.retain(|_, diagnostics| diagnostics.as_array().is_none_or(|list| !list.is_empty()));
+    Ok((published, answers))
+}
+
+/// The saves that wait for a read to fail: a window without one proves nothing.
+const WINDOW_SAVES_MAX: usize = 64;
+
+fn read_failed(platform: &Platform) -> bool {
+    let failures = [FaultKind::ReadError, FaultKind::ReadShort, FaultKind::FileMissing];
+    platform.faults.fired().iter().any(|fault| failures.contains(&fault.kind))
+}
+
+/// Replays a seeded session while reads fail, closes the window and says that a file was saved, the one word a client
+/// that watches nothing gives of the disk: from then on the server answers as one that never met a fault.
+fn window_closes_whole(seed: Seed) -> Result<(), String> {
+    let session = session_draw(seed, SESSION_STEPS);
+    let last = session.last().map_or(ProjectState::initial(), |(_, state)| state.clone());
+    let platform = platform_at(seed, &ProjectState::initial());
+    let (client_platform, client_last) = (platform.clone(), last.clone());
+    platform.faults.rates_set(WINDOW_FAULTS);
+    // A read is a fault point only inside a trace session, which the server's threads inherit.
+    let trace_session =
+        session_begin(SessionOptions { clock: platform.clock.clone(), fault_probe: None, log_level: Level::Error });
+    let recovered = serve(&platform, move |client| {
+        main_open(client, &ProjectState::initial())?;
+        for (step, state) in &session {
+            match step {
+                Step::BodyEdit { file: 0 } | Step::LineInserted { file: 0 } => {
+                    client.versions[0] += 1;
+                    let document = json!({ "uri": uri(0), "version": client.versions[0] });
+                    let changes = json!([{ "text": state.text(0) }]);
+                    let params = json!({ "textDocument": document, "contentChanges": changes });
+                    client.notify("textDocument/didChange", params)?;
+                }
+                Step::BodyEdit { file } | Step::LineInserted { file } => {
+                    let path = Path::new(PROJECT[*file].path);
+                    let written = client_platform.files.write(path, state.text(*file).as_bytes());
+                    written.map_err(|error| format!("the editor's own write fails: {error}"))?;
+                    let changes = json!({ "changes": [{ "uri": uri(*file), "type": FILE_CHANGED }] });
+                    client.notify("workspace/didChangeWatchedFiles", changes)?;
+                }
+                Step::Request { file: 0, .. } => drop(client.step(step, state)?),
+                // A document that is not open answers nothing.
+                Step::Request { .. } => {}
+            }
+        }
+        settled(client, &client_last)?;
+        let save = json!({ "textDocument": { "uri": uri(0) } });
+        // Few reads may have met no failure yet: each save reads the files again.
+        for _ in 0..WINDOW_SAVES_MAX {
+            if read_failed(&client_platform) {
+                break;
+            }
+            client.notify("textDocument/didSave", save.clone())?;
+            settled(client, &client_last)?;
+        }
+        client_platform.faults.rates_set(Faults::NONE);
+        client.notify("textDocument/didSave", save)?;
+        settled(client, &client_last)
+    });
+    trace_session.end();
+    let recovered = recovered?;
+    if !read_failed(&platform) {
+        return Err("no read failed while the window was open, so the run proves nothing".to_owned());
+    }
+    let fresh_state = last.clone();
+    let fresh = serve(&platform_at(seed, &last), move |client| {
+        main_open(client, &fresh_state)?;
+        settled(client, &fresh_state)
+    })?;
+    if recovered != fresh {
+        return Err(format!("after the window the session gives {recovered:?}, a fresh database {fresh:?}"));
+    }
+    Ok(())
+}
+
+#[test]
+fn session_after_a_window_of_faults_equals_a_fresh_database() {
+    let test = SeededTest::new(
+        "simulation",
+        "session::session_after_a_window_of_faults_equals_a_fresh_database",
+        WINDOW_SEEDS,
+    );
+    seeded_run_parallel(&test, window_closes_whole);
 }
