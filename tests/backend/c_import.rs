@@ -384,11 +384,14 @@ Mixed mixed_double(Mixed mixed) {
     assert_eq!(printed, "1.5 1.5 7\n1.5 2.5 65535\n9 3.25 0.5\n6 1.5 1\n10 3.25 6\n10 3.25 6\n");
 }
 
-/// A `b8` that C wrote as neither 0 nor 1 ends the program with the trap `tag` where nya first has it, R-329: in a
-/// struct C gives, by a call or through a `c_fn`, and in a member of a C union. One of 0 or 1 passes on.
+/// A `b8` that C wrote as neither 0 nor 1 ends the program with the trap `tag` where nya first has it, R-329: as the
+/// result of a call or in a struct C gives, by its name, through a `c_fn` or as a function value, and in a member of a
+/// C union. One of 0 or 1 passes on. A function value names no call, so its trap names the import.
 #[test]
 fn a_byte_of_c_that_is_no_b8_traps_where_nya_takes_it() {
-    const LINE: usize = 9;
+    const PROGRAM_LINE: &str = "main.nl:9:";
+    const FLAG_MAKE_LINE: &str = "callee.ni:13:";
+    const PAIR_MAKE_LINE: &str = "callee.ni:7:";
     let binding = b"scope callee;
 
 @c_layout pub const Pair := struct { count: u32; flag: b8; };
@@ -401,6 +404,8 @@ fn a_byte_of_c_that_is_no_b8_traps_where_nya_takes_it() {
 @c_import pub const event_fill: fn(event: *mut Event, byte: u8) -> b8;
 @c_import pub const held_make: fn(byte: u8) -> Held;
 @c_import pub const flag_print: fn(flag: b8);
+@c_import pub const flag_make: fn(byte: u8) -> b8;
+@c_import pub const flag_find: fn() -> ?c_fn(fn(byte: u8) -> b8);
 ";
     let callee = b"#include <stdbool.h>
 #include <stdint.h>
@@ -415,16 +420,36 @@ Nested nested_make(uint8_t byte) { return (Nested){ { 1, 1 }, { 2, byte }, 3 }; 
 Nested (*nested_find(void))(uint8_t) { return nested_make; }
 bool event_fill(Event *event, uint8_t byte) { memset(event, byte, sizeof *event); return true; }
 Held held_make(uint8_t byte) { Held held; event_fill(&held.event, byte); return held; }
+uint8_t flag_make(uint8_t byte) { return byte; }
+uint8_t (*flag_find(void))(uint8_t) { return flag_make; }
 void flag_print(bool flag) { puts(flag ? \"true\" : \"false\"); fflush(stdout); }
 ";
-    for (name, taken) in [
-        ("struct", "c.flag_print(c.pair_make(BYTE).flag);"),
-        ("struct_unread", "let count := c.pair_make(BYTE).count; c.flag_print(count == 0 or BYTE == 1);"),
-        ("struct_nested", "c.flag_print(c.nested_make(BYTE).other.flag);"),
-        ("c_fn", "if let .some(make) := c.nested_find() { c.flag_print(make(BYTE).other.flag); }"),
-        ("union_struct", "c.event_fill(&mut event, BYTE); c.flag_print(meta.c_union_read(c.Pair, event).flag);"),
-        ("union_flag", "c.event_fill(&mut event, BYTE); c.flag_print(meta.c_union_read(b8, event));"),
-        ("union_held", "event = c.held_make(BYTE).event; c.flag_print(meta.c_union_read(b8, event));"),
+    for (name, taken, line) in [
+        ("result", "c.flag_print(c.flag_make(BYTE));", PROGRAM_LINE),
+        ("result_unread", "c.flag_make(BYTE); c.flag_print(BYTE == 1);", PROGRAM_LINE),
+        (
+            "result_condition",
+            "if c.flag_make(BYTE) { c.flag_print(true); } else { c.flag_print(false); }",
+            PROGRAM_LINE,
+        ),
+        ("result_c_fn", "if let .some(make) := c.flag_find() { c.flag_print(make(BYTE)); }", PROGRAM_LINE),
+        ("result_value", "let make: fn(byte: u8) -> b8 = c.flag_make; c.flag_print(make(BYTE));", FLAG_MAKE_LINE),
+        (
+            "struct_value",
+            "let make: fn(byte: u8) -> c.Pair = c.pair_make; c.flag_print(make(BYTE).flag);",
+            PAIR_MAKE_LINE,
+        ),
+        ("struct", "c.flag_print(c.pair_make(BYTE).flag);", PROGRAM_LINE),
+        ("struct_unread", "let count := c.pair_make(BYTE).count; c.flag_print(count == 0 or BYTE == 1);", PROGRAM_LINE),
+        ("struct_nested", "c.flag_print(c.nested_make(BYTE).other.flag);", PROGRAM_LINE),
+        ("c_fn", "if let .some(make) := c.nested_find() { c.flag_print(make(BYTE).other.flag); }", PROGRAM_LINE),
+        (
+            "union_struct",
+            "c.event_fill(&mut event, BYTE); c.flag_print(meta.c_union_read(c.Pair, event).flag);",
+            PROGRAM_LINE,
+        ),
+        ("union_flag", "c.event_fill(&mut event, BYTE); c.flag_print(meta.c_union_read(b8, event));", PROGRAM_LINE),
+        ("union_held", "event = c.held_make(BYTE).event; c.flag_print(meta.c_union_read(b8, event));", PROGRAM_LINE),
     ] {
         for (byte, expected) in [(0, "false\n"), (1, "true\n"), (2, ""), (255, "")] {
             let source = format!(
@@ -441,7 +466,7 @@ void flag_print(bool flag) { puts(flag ? \"true\" : \"false\"); fflush(stdout); 
             assert_eq!((output.exit_code, stdout.as_ref()), (Some(101), ""), "{name} of {byte}: {stderr}");
             let first = stderr.lines().next().unwrap_or_default();
             assert!(first.starts_with("trap: tag at "), "{name} of {byte}: {first}");
-            assert!(first.contains(&format!("main.nl:{LINE}:")), "{name} of {byte} names the line: {first}");
+            assert!(first.contains(line), "{name} of {byte} names the line: {first}");
         }
     }
 }

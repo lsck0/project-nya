@@ -10251,15 +10251,16 @@ Requirement ids point to where the rule lives now.
   (a second classifier, R-303).
 - 2026-12-25, what is checked of a value C wrote, decided by the agent, under the principles of R-329, that a value from
   C is checked where it is first read as its type and no program goes on with one that is none. A `b8` that is a
-  function's own result is taken as C promises it: a `_Bool` is 0 or 1 in the register, and clang relies on the same. A
-  `b8` in a struct C returns, and one in what `meta.c_union_read` gives, is read by a `validated` load there and traps
-  with kind `tag` in every build. So a program reads the type of an `SDL_Event` first and then the struct of that kind:
-  the struct of a key read from a mouse event would trap on what lies where the key holds its `b8`. An array of `b8`
-  from C, and a closed enum from C, as a result, in a struct or read out of a union, are refused as not supported before
-  P3. Behind a plain pointer nothing is checked until P3: a `b8` or a closed enum in memory C wrote and nya reads
-  through `*T` is a plain load, so a byte that is no value of its type there is illegal behaviour, R-325, and not a
-  trap. P3's gate tests of R-329 ask for the check at that load too. Rejected: refusing every struct of C with a `b8`
-  before P3 (SDL's events hold one).
+  function's own result, one in a struct C returns, and one in what `meta.c_union_read` gives, is read by a `validated`
+  load there and traps with kind `tag` in every build. A C function called through a function value is checked in the
+  nya function that stands for it, so that trap names the import and not the call. So a program reads the type of an
+  `SDL_Event` first and then the struct of that kind: the struct of a key read from a mouse event would trap on what
+  lies where the key holds its `b8`. An array of `b8` from C, and a closed enum from C, as a result, in a struct or read
+  out of a union, are refused as not supported before P3. Behind a plain pointer nothing is checked until P3: a `b8` or
+  a closed enum in memory C wrote and nya reads through `*T` is a plain load, so a byte that is no value of its type
+  there is illegal behaviour, R-325, and not a trap. P3's gate tests of R-329 ask for the check at that load too.
+  Rejected: a result taken as C promises it, a `_Bool` being 0 or 1 in the register (a C function declared with another
+  type of one byte gives any), and refusing every struct of C with a `b8` before P3 (SDL's events hold one).
 - 2026-12-25, the number types of C are `pub distinct`, decided by the agent, under the principles of R-044 and R-304.
   `c_int`, `c_long`, `c_ulong` and `c_char` are declared so in `std/core`, since a program that calls C computes the
   widths it passes and `core` gives no function that converts them: `c_int.(width)` of a run time `s32` stands in any

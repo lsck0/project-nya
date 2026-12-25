@@ -259,12 +259,17 @@ impl SignatureReader<'_> {
 
 // ------------------------------------------------------------------------------------------------- C's values in a body
 
+/// Whether C may leave a result of the type `result` no value of it, so that the call's result is read by
+/// `Expression::FromC`, R-329.
+pub(super) fn c_result_needs_check(db: Db<'_>, result: Type) -> bool {
+    !is_cyclic(db, result) && holds_boolean(db, result)
+}
+
 impl BodyChecker<'_> {
-    /// The result of the C call `called`, checked where a part of it may be no value of its type, R-329. A `b8` by itself
-    /// is none such: C's own `bool` is 0 or 1 where a function gives it.
+    /// The result of the C call `called`, checked where it or a part of it may be no value of its type, R-329.
     pub(super) fn c_result_push(&mut self, called: u32, site: u32) -> u32 {
         let result = self.type_of(called);
-        if result.as_scalar().is_some() || is_cyclic(self.db, result) || !holds_boolean(self.db, result) {
+        if !c_result_needs_check(self.db, result) {
             return called;
         }
         self.push_at(Expression::FromC(called), result, site)

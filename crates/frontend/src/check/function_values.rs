@@ -24,6 +24,7 @@
 //! A C function and an intrinsic have no nya function to take the address of. Step 3 names an adapter for them,
 //! `adapter_instance`, and `adapter_body_build` gives that adapter its body when the body is asked for.
 
+use super::c_interop::c_result_needs_check;
 use super::calls::Candidate;
 use super::clauses::requirement_missed;
 use super::generics::{environment_parameter, instance_function};
@@ -626,7 +627,10 @@ pub(super) fn adapter_body_build(db: Db<'_>, adapter: Instance) -> CheckedBody {
     // The call through the value has no site of its own to give, so a trap in here, a division's, names the start of
     // the declaration the adapter stands for.
     let declaration_start = 0;
-    let result = adapter_expression_push(&mut body, call, function.result, declaration_start);
+    let mut result = adapter_expression_push(&mut body, call, function.result, declaration_start);
+    if matches!(function.implementation, Implementation::CImport { .. }) && c_result_needs_check(db, function.result) {
+        result = adapter_expression_push(&mut body, Expression::FromC(result), function.result, declaration_start);
+    }
 
     let void = queries::language_item(db, "void");
     let is_void = void.is_some() && function.result.as_named(db) == void;
