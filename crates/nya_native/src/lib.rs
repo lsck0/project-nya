@@ -2266,27 +2266,32 @@ mod llvm {
             Ok(call)
         }
 
-        /// A call through `callee` by the C calling convention, one argument for each parameter of `prototype`, and its
-        /// results, R-303; `notail`, as every call.
+        /// A call through `callee` by the C calling convention, one argument for each parameter of `prototype`, which
+        /// appends its results to `results`, R-303; `notail`, as every call.
         pub fn call_c(
             &mut self,
             callee: ValueId,
             prototype: &CPrototype,
             arguments: &[ValueId],
-        ) -> Result<Vec<ValueId>, NativeError> {
+            results: &mut Vec<ValueId>,
+        ) -> Result<(), NativeError> {
             let function_type = self.function_type_c(prototype)?;
             let call = self.indirect_call_build(callee, function_type, arguments)?;
             self.c_attributes_add(prototype, &prototype.parameters, |location, attribute| {
                 call.add_attribute(location, attribute);
             });
-            let Some(returned) = call.try_as_basic_value().basic() else { return Ok(Vec::new()) };
+            let Some(returned) = call.try_as_basic_value().basic() else { return Ok(()) };
             if prototype.results.len() <= 1 {
-                return Ok(vec![self.value_push(returned)]);
+                results.push(self.value_push(returned));
+                return Ok(());
             }
             let BasicValueEnum::StructValue(returned) = returned else {
                 return Err(NativeError::new("several results in no struct"));
             };
-            (0..prototype.results.len() as u32).map(|index| self.member_push(returned, index)).collect()
+            for index in 0..prototype.results.len() as u32 {
+                results.push(self.member_push(returned, index)?);
+            }
+            Ok(())
         }
 
         fn extension_attribute(&self, extension: Extension) -> Option<Attribute> {

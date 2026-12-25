@@ -118,12 +118,16 @@ impl<'part> PartWriter<'part, '_, '_> {
             let parameter = CValue::new(function, argument.value_type, &signature, *passing);
             self.value_to_c(&parameter, argument.value, &mut c_arguments)?;
         }
-        let returned = self.writer.call_c(callee, signature.prototype, &c_arguments)?;
+        let mut returned = std::mem::take(&mut self.c_values);
+        returned.clear();
+        self.writer.call_c(callee, signature.prototype, &c_arguments, &mut returned)?;
         self.passed = c_arguments;
-        match result_slot {
+        let value = match result_slot {
             Some(slot) => self.value_in_place(&result, slot).map(Some),
             None => self.value_from_c(&result, &returned),
-        }
+        };
+        self.c_values = returned;
+        value
     }
 
     /// The slot C writes the result to, where it returns the result through memory.

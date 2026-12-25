@@ -22,6 +22,9 @@
 //! source it is written from, so of two nya libraries in one program those with one handler's source share it,
 //! whichever copy the linker keeps, and those whose sources differ pass each other's traps on.
 
+use std::fmt::Write as _;
+use std::io::Write as _;
+
 use nya_native::{
     Address, Architecture, AtomicUpdate, BlockId, CParameter, CParameterRole, CPrototype, Extension, FunctionId,
     GlobalId, IntegerOperation, ModuleWriter, NativeError, Optimization, Ordering, POINTER_BYTES, Predicate,
@@ -69,22 +72,31 @@ impl TrapRecord<'_> {
         Ok(())
     }
 
-    /// The assembly of a trap, `instruction`, that writes its record into `section`. A numeric label may stand in one
-    /// object any number of times, as each copy of the trap needs.
-    fn assembly(&self, instruction: &str, section: RecordSection) -> String {
-        // In octal, whatever the assembler or LLVM's templates could read as more than a byte.
-        let is_plain = |byte: u8| byte.is_ascii_alphanumeric() || b" :./_-".contains(&byte);
-        let line: String = self
-            .line
-            .iter()
-            .map(|&byte| if is_plain(byte) { char::from(byte).to_string() } else { format!("\\{byte:03o}") })
-            .collect();
-        format!(
-            "771:\n{instruction}\n.pushsection {}\n.balign {RECORD_ALIGN}\n.quad 771b\n.long {}\n.ascii \"{line}\"\n\
-             .balign {RECORD_ALIGN}\n.popsection",
-            section.assembly_name(),
-            self.line.len(),
-        )
+    /// Writes to `text`, in place of what it holds, the assembly of a trap, `instruction`, that writes its record into
+    /// `section`. A numeric label may stand in one object any number of times, as each copy of the trap needs.
+    fn assembly_write(&self, instruction: &str, section: RecordSection, text: &mut String) {
+        text.clear();
+        let _ = write!(text, "771:\n{instruction}\n.pushsection ");
+        section.assembly_name_write(text);
+        let _ = write!(text, "\n.balign {RECORD_ALIGN}\n.quad 771b\n.long {}\n.ascii \"", self.line.len());
+        for byte in self.line {
+            byte_escape(*byte, text);
+        }
+        let _ = write!(text, "\"\n.balign {RECORD_ALIGN}\n.popsection");
+    }
+}
+
+/// Appends a byte of a line to the assembly in `text`: in octal, whatever the assembler or LLVM's templates could read
+/// as more than a byte.
+fn byte_escape(byte: u8, text: &mut String) {
+    let is_plain = byte.is_ascii_alphanumeric() || b" :./_-".contains(&byte);
+    if is_plain {
+        text.push(char::from(byte));
+        return;
+    }
+    text.push('\\');
+    for shift in [6, 3, 0] {
+        text.push(char::from(b'0' + (byte >> shift & 7)));
     }
 }
 
@@ -160,13 +172,18 @@ impl RecordSection {
         }
     }
 
-    /// The section's name and flags as the assembly of a trap's block gives them, a `$` written twice for LLVM.
-    fn assembly_name(self) -> String {
-        let name = self.name().replace('$', "$$");
-        match self {
-            Self::Elf => format!("{name},\"awo\",@progbits,.text"),
-            Self::Coff => format!("{name},\"dr\""),
+    /// Appends the section's name and flags to the assembly of a trap's block in `text`, a `$` written twice for LLVM.
+    fn assembly_name_write(self, text: &mut String) {
+        for character in self.name().chars() {
+            if character == '$' {
+                text.push('$');
+            }
+            text.push(character);
         }
+        text.push_str(match self {
+            Self::Elf => ",\"awo\",@progbits,.text",
+            Self::Coff => ",\"dr\"",
+        });
     }
 
     /// The first record's address and the one after the last record.
@@ -248,16 +265,16 @@ pub struct TrapPlace<'part> {
 }
 
 impl TrapPlace<'_> {
-    /// What a trap of `kind` here prints.
-    fn line(&self, kind: TrapKind) -> Vec<u8> {
-        let mut line = format!("trap: {}", kind.name()).into_bytes();
+    /// Writes to `line`, in place of what it holds, what a trap of `kind` here prints.
+    fn line_write(&self, kind: TrapKind, line: &mut Vec<u8>) {
+        line.clear();
+        let _ = write!(line, "trap: {}", kind.name());
         if let Some(site) = self.site {
             line.extend_from_slice(b" at ");
             line.extend_from_slice(self.path);
-            line.extend_from_slice(format!(":{}:{}", site.line, site.column).as_bytes());
+            let _ = write!(line, ":{}:{}", site.line, site.column);
         }
         line.push(b'\n');
-        line
     }
 }
 
@@ -273,6 +290,9 @@ pub struct Traps<'part> {
     /// The records at `-O0` that no global holds yet, and each one's place and block.
     records: Vec<u8>,
     record_addresses: Vec<(u32, Address)>,
+    /// The line of the trap being written and, at `-O2`, its assembly: buffers kept for all of the module's traps.
+    line: Vec<u8>,
+    assembly: String,
 }
 
 impl<'part> Traps<'part> {
@@ -284,6 +304,8 @@ impl<'part> Traps<'part> {
             kept_with: None,
             records: Vec::new(),
             record_addresses: Vec::new(),
+            line: Vec::new(),
+            assembly: String::new(),
         }
     }
 
@@ -322,7 +344,8 @@ impl<'part> Traps<'part> {
         match self.report {
             Some(report) => {
                 self.are_reported = true;
-                self.reported_trap_write(writer, report, trap, &TrapRecord { line: &place.line(kind) })?;
+                place.line_write(kind, &mut self.line);
+                self.reported_trap_write(writer, report, trap)?;
             }
             // What `llvm.trap` is there, whose FastISel selects no intrinsic, R-294.
             None if self.architecture == Architecture::Wasm64 => {
@@ -337,17 +360,18 @@ impl<'part> Traps<'part> {
         }
     }
 
-    /// Writes the instruction of the trap whose block, `trap`, is being written, and its record, which `-O0` only notes
-    /// for `records_write`.
+    /// Writes the instruction of the trap whose block, `trap`, is being written, and the record of the line it prints,
+    /// `line`, which `-O0` only notes for `records_write`.
     fn reported_trap_write(
         &mut self,
         writer: &mut ModuleWriter<'_>,
         report: &TrapReport,
         trap: BlockId,
-        record: &TrapRecord<'_>,
     ) -> Result<(), NativeError> {
+        let record = TrapRecord { line: &self.line };
         if report.optimization == Optimization::Default {
-            writer.assembly(&record.assembly(report.instruction, report.section))?;
+            record.assembly_write(report.instruction, report.section, &mut self.assembly);
+            writer.assembly(&self.assembly)?;
             return writer.unreachable();
         }
         let address = Address::Block(writer.block_address(trap)?);
@@ -474,7 +498,9 @@ fn c_call_address(
         results: result.into_iter().collect(),
         result_extension: Extension::None,
     };
-    Ok(writer.call_c(callee, &prototype, &values)?.pop())
+    let mut results = Vec::new();
+    writer.call_c(callee, &prototype, &values, &mut results)?;
+    Ok(results.pop())
 }
 
 /// A call of the C library's function `name`.
