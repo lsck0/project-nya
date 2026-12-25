@@ -66,23 +66,22 @@ pub(super) fn operators_find(db: Db<'_>, symbol: &str, left: Type, right: Type) 
         operand.as_declared(db).map(|(declaration, _)| declaration.file(db))
     };
     let mut found = OperatorMatches::default();
-    let mut files: Vec<SourceFile> = Vec::with_capacity(3);
-    for file in [prelude(db), declaring(left), declaring(right)].into_iter().flatten() {
-        if files.contains(&file) {
-            continue;
+    // The prelude's file and each operand's, each once.
+    let mut files = [prelude(db), declaring(left), declaring(right)];
+    for index in 1..files.len() {
+        if files[..index].contains(&files[index]) {
+            files[index] = None;
         }
-        files.push(file);
-        if queries::is_outlined(db, file) {
-            continue;
-        }
+    }
+    for file in files.into_iter().flatten().filter(|&file| !queries::is_outlined(db, file)) {
         let add = |operator, result| found.add(operator, result);
         let is_mistaken = whole_operators_visit(db, file, symbol, left, right, add);
         found.mistaken |= is_mistaken;
     }
     let add = |operator, result| found.add(operator, result);
-    let is_mistaken = outlined_operators_visit(db, &files, symbol, left, right, add);
+    let is_mistaken = outlined_operators_visit(db, symbol, [left, right], |file| files.contains(&Some(file)), add);
     found.mistaken |= is_mistaken;
-    let lost = found.count == 0 && files.iter().any(|&file| name_lost(db, file, "_"));
+    let lost = found.count == 0 && files.into_iter().flatten().any(|file| name_lost(db, file, "_"));
     (found, lost)
 }
 
@@ -97,10 +96,7 @@ fn whole_operators_visit(
     mut visit: impl FnMut(Declaration, Type),
 ) -> bool {
     // A conversion is its target's.
-    let owners = match symbol {
-        "" => vec![owner_of_operand(db, left)],
-        _ => vec![owner_of_operand(db, left), owner_of_operand(db, right)],
-    };
+    let owners = [left, if symbol.is_empty() { left } else { right }].map(|operand| owner_of_operand(db, operand));
     let mut is_mistaken = false;
     let mut matching: Vec<Arc<Signature>> = Vec::new();
     for declaration in queries::file_operators(db, file).named(symbol, &owners) {
@@ -155,21 +151,24 @@ pub(super) fn operators_in(
     for &file in files.iter().filter(|&&file| !queries::is_outlined(db, file)) {
         is_mistaken |= whole_operators_visit(db, file, symbol, left, right, &mut add);
     }
-    is_mistaken |= outlined_operators_visit(db, files, symbol, left, right, add);
+    is_mistaken |= outlined_operators_visit(db, symbol, [left, right], |file| files.contains(&file), add);
     let is_uncertain = is_mistaken || files.iter().any(|&file| name_lost(db, file, "_"));
     DeclaredOperators { operators, is_uncertain }
 }
 
-/// Gives `visit` the operators of the key that an outlined one of `files` attaches to a type of either operand, each
-/// with its result, and says whether one under the name has an error of its own.
-fn outlined_operators_visit(
+/// Gives `visit` the operators of the key that an outlined file attaches to a type of either operand, where `is_asked`
+/// holds of the file, each with its result, and says whether one under the name has an error of its own.
+fn outlined_operators_visit<IsAsked, Visit>(
     db: Db<'_>,
-    files: &[SourceFile],
     symbol: &str,
-    left: Type,
-    right: Type,
-    mut visit: impl FnMut(Declaration, Type),
-) -> bool {
+    [left, right]: [Type; 2],
+    is_asked: IsAsked,
+    mut visit: Visit,
+) -> bool
+where
+    IsAsked: Fn(SourceFile) -> bool,
+    Visit: FnMut(Declaration, Type),
+{
     let name = match symbol {
         "" => ["_", "", ""],
         prefix if prefix.ends_with('_') => [prefix, "", ""],
@@ -181,7 +180,7 @@ fn outlined_operators_visit(
     let other = Some(right.owner(db)).filter(|other| !symbol.is_empty() && *other != owner);
     for owner in [Some(owner), other].into_iter().flatten().filter(|owner| !owner.is_empty()) {
         let outlined = queries::outlined_attached(db, Program::get(db), attached_key(owner, name));
-        for attached in outlined.iter().filter(|attached| files.contains(&attached.declaration.file(db))) {
+        for attached in outlined.iter().filter(|attached| is_asked(attached.declaration.file(db))) {
             let signature = queries::declaration_signature(db, attached.declaration);
             is_mistaken |= signature.is_mistaken();
             let SignatureKind::Operator(OperatorSignature { owner, function, .. }) = &signature.kind else { continue };

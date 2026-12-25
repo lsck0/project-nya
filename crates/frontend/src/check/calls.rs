@@ -6,9 +6,7 @@ use std::sync::Arc;
 use harness::intern::NameId;
 
 use super::clauses::{Missed, open_requirement_missed, requirement_missed};
-use super::generics::{
-    CompileTimeKind, Members, function_substitute, instance_function, is_parameter_around, members_of, pattern_name,
-};
+use super::generics::{CompileTimeKind, Members, function_substitute, is_parameter_around, members_of, pattern_name};
 use super::names::{Found, name_find, path_names, path_texts, path_walk, type_member};
 use super::operators::attached_find;
 use super::places::is_malformed_number;
@@ -922,7 +920,7 @@ impl BodyChecker<'_> {
         }
         self.seen_at(site.named).uses(site.span, Target::Declaration(candidate.declaration));
         let instance = Instance::new(self.db, candidate.declaration, fit.arguments.clone());
-        self.call_push(instance, &function, checked, site.trap)
+        self.call_push(instance, &function, &checked, site.trap)
     }
 
     /// A call over a type that only an instance knows, judged by its count of arguments and its result's type.
@@ -1167,16 +1165,18 @@ impl BodyChecker<'_> {
 
     /// What the clause of a function asks and its instance does not meet, for a use that no choice among candidates
     /// asked, R-240.
-    fn clause_missed(&self, instance: Instance) -> Option<Missed> {
-        let declaration = instance.declaration(self.db);
-        let signature = queries::declaration_signature(self.db, declaration);
-        let files = [self.scope.file, declaration.file(self.db)];
+    fn clause_missed(&self, instance: Instance, signature: &Signature) -> Option<Missed> {
+        if signature.requirements.is_empty() {
+            return None;
+        }
+        let files = [self.scope.file, instance.declaration(self.db).file(self.db)];
         requirement_missed(self.db, files, &signature.requirements, instance.arguments(self.db))
     }
 
     /// Whether the instance meets the function's clause, with the error at `span` where it does not.
     pub(super) fn clause_check(&mut self, instance: Instance, span: Span) -> bool {
-        let missed = self.clause_missed(instance);
+        let signature = queries::declaration_signature(self.db, instance.declaration(self.db));
+        let missed = self.clause_missed(instance, &signature);
         let is_met = missed.is_none();
         if let Some(missed) = missed {
             self.requirement_report(instance.declaration(self.db), missed, span);
@@ -1225,7 +1225,7 @@ impl BodyChecker<'_> {
             checked.push(value);
         }
         let instance = Instance::of(self.db, declaration);
-        if let Some(missed) = self.clause_missed(instance) {
+        if let Some(missed) = self.clause_missed(instance, &candidate.signature) {
             if self.overload_lost(site.named, declaration) {
                 self.path_ended = true;
             } else {
@@ -1233,7 +1233,7 @@ impl BodyChecker<'_> {
             }
             return self.error_expression();
         }
-        self.call_push(instance, function, checked, site.trap)
+        self.call_push(instance, function, &checked, site.trap)
     }
 
     /// The mismatch an argument was reported with, past the first `reported` diagnostics: the one at the argument
@@ -1503,7 +1503,7 @@ impl BodyChecker<'_> {
         // a conversion and none that a syntax error lost.
         let mut refused = None;
         fitting.retain(|candidate| {
-            let missed = self.clause_missed(Instance::of(self.db, candidate.declaration));
+            let missed = self.clause_missed(Instance::of(self.db, candidate.declaration), &candidate.signature);
             let is_met = missed.is_none();
             refused = refused.take().or(missed.map(|missed| (candidate.declaration, missed)));
             is_met
@@ -1535,7 +1535,7 @@ impl BodyChecker<'_> {
                         None => self.literal_check(argument, Some(parameter)),
                     })
                     .collect();
-                self.call_push(Instance::of(self.db, candidate.declaration), function, checked, site)
+                self.call_push(Instance::of(self.db, candidate.declaration), function, &checked, site)
             }
             (None, _) if candidates.first().is_some_and(|first| self.overload_lost(callee, first.declaration)) => {
                 self.path_ended = true;
@@ -1603,7 +1603,7 @@ impl BodyChecker<'_> {
         &mut self,
         instance: Instance,
         function: &FunctionSignature,
-        checked: Vec<u32>,
+        checked: &[u32],
         site: u32,
     ) -> u32 {
         // A shape's requirement is called through a type that meets it alone.
@@ -1616,7 +1616,7 @@ impl BodyChecker<'_> {
             return self.error_expression();
         }
         let start = self.body.arguments.len() as u32;
-        self.body.arguments.extend(checked);
+        self.body.arguments.extend_from_slice(checked);
         let arguments = [start, self.body.arguments.len() as u32];
         if let Implementation::Intrinsic(intrinsic) = function.implementation {
             return self.push_at(Expression::Intrinsic { intrinsic, arguments }, function.result, site);
@@ -1636,13 +1636,16 @@ impl BodyChecker<'_> {
     }
 
     /// The call of an operator or conversion declaration, written at `span`, over its checked operands.
-    pub(super) fn operator_call(&mut self, declaration: Declaration, operands: Vec<u32>, span: Span, site: u32) -> u32 {
+    pub(super) fn operator_call(&mut self, declaration: Declaration, operands: &[u32], span: Span, site: u32) -> u32 {
         let instance = Instance::of(self.db, declaration);
-        if !self.clause_check(instance, span) {
+        let signature = queries::declaration_signature(self.db, declaration);
+        if let Some(missed) = self.clause_missed(instance, &signature) {
+            self.requirement_report(declaration, missed, span);
             return self.error_expression();
         }
-        match instance_function(self.db, instance) {
-            Some(function) => self.call_push(instance, &function, operands, site),
+        // Its instance takes no arguments, so the instance's signature is the declaration's own.
+        match signature.function() {
+            Some(function) => self.call_push(instance, function, operands, site),
             None => self.error_expression(),
         }
     }

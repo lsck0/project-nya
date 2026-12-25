@@ -610,8 +610,8 @@ impl BodyChecker<'_> {
         let order = EnumType { written: function.result, signature };
         let answer_wanted = enum_value_named(self.db, &order, operator.answer_name)?;
 
-        let pointers = operands.map(|operand| self.reading_pointer_push(operand)).to_vec();
-        let answer = self.call_push(compare, &function, pointers, site);
+        let pointers = operands.map(|operand| self.reading_pointer_push(operand));
+        let answer = self.call_push(compare, &function, &pointers, site);
         let answer_wanted = self.enum_value_push(answer_wanted, function.result);
         Some(self.integer_comparison_push(operator.comparison, order.signature.backing, [answer, answer_wanted]))
     }

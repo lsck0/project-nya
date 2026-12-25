@@ -547,7 +547,7 @@ impl BodyChecker<'_> {
             }
             let span = self.view.token_span(operator);
             self.seen_at(operator).uses(span, Target::Declaration(declaration));
-            return self.operator_call(declaration, vec![checked], span, self.view.start(operator));
+            return self.operator_call(declaration, &[checked], span, self.view.start(operator));
         }
         // The other prefix operators of R-116 and a type's own are P2's.
         self.value_waits("P2")

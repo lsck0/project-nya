@@ -550,7 +550,7 @@ impl BodyChecker<'_> {
         }
         let function_type = Type::known_function(self.db, known).at_run_time(self.db);
         match self.value_call_arguments(function_type, &function.parameters, callee, arguments) {
-            Some(checked) => self.call_push(known, &function, checked, self.view.start(call)),
+            Some(checked) => self.call_push(known, &function, &checked, self.view.start(call)),
             None => self.error_expression(),
         }
     }
