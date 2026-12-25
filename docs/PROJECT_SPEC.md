@@ -9824,6 +9824,11 @@ coordinates the work, was decided by an agent. Requirement ids point to where th
     from P2 to P0 with it, and the constants by level from P3, R-015. Reason: R-378 is P0's requirement and holds from
     the first commit.
 
+- 2026-12-25, how far an arena may grow, decided by the designer, by voice: "look for a sane middle ground. So the arena
+  should not grow on normal sized project. However, if you're going be like, okay, let's compile 50,000 lines of code,
+  it's okay to grow like once or twice. That's not gonna kill the performance." COMPILER_SPEC, The memory system, R-378.
+  Rejected: no growth at any size, which would reserve for the largest program in every run.
+
 - 2026-12-25, the documents follow the skills, decided by the designer, by voice: "update all documentations, agent
   files, and whatnot. To make it follow the instructions in the skills more." and "focus on fixing all mismatches to the
   skills." File system structure, How a module moves, Decisions; LANGUAGE_SPEC, Principles, What success looks like,

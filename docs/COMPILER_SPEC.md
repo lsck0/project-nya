@@ -421,6 +421,11 @@ language server and `nya fix` do. A simulated platform makes its own, with its o
 side would move the take at which a seed refuses. A `Memory` of the process serves only a thread without a platform, a
 unit test that calls `Database::new`.
 
+**Growth.** Each holder's first reservation is sized from its input, so a project of normal size grows none of them. At
+50,000 lines an arena or a column may grow once or twice in a build, never more. A test counts the growths at both
+sizes. This is the one middle ground between a fixed reservation and a growing one; an allocation per item stays
+forbidden at every size.
+
 **Scratch.** `scratch_with(|scratch| ..)` opens a scope of the thread's arena and resets it to its mark at the end. It
 takes a closure, so nothing of the scope leaves it, and a query asked inside a query opens a scope above its caller's. A
 thread's first span is 1 MiB. Rows in scratch may borrow the database. State kept over many items is an outer scope,
