@@ -71,6 +71,7 @@ struct NumberedValue {
     /// The stated integer, or the name of a value that states none.
     integer_span: Span,
 }
+const _: () = assert!(size_of::<NumberedValue>() == 48);
 
 /// What a value that states no integer has.
 #[derive(Clone, Copy)]

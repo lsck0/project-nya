@@ -39,6 +39,7 @@ struct Subject {
     shape: Shape,
     is_stored: bool,
 }
+const _: () = assert!(size_of::<Subject>() == 16);
 
 /// The part of a subject at an index of its layout.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -60,6 +61,7 @@ struct PatternTest {
     subject: u32,
     pattern: u32,
 }
+const _: () = assert!(size_of::<PatternTest>() == 8);
 
 /// A name a pattern gives a subject, `Pattern::Bind` or `Pattern::Point`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -67,6 +69,7 @@ struct BoundName {
     subject: u32,
     name: Pattern,
 }
+const _: () = assert!(size_of::<BoundName>() == 16);
 
 /// One pattern of an arm, which holds of a value once all its tests do.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
@@ -76,6 +79,7 @@ struct Clause {
     tests: Vec<PatternTest>,
     names: Vec<BoundName>,
 }
+const _: () = assert!(size_of::<Clause>() == 56);
 
 /// The clauses that want the same value of what is tested.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -83,6 +87,7 @@ struct Group {
     constant: u128,
     clauses: Vec<Clause>,
 }
+const _: () = assert!(size_of::<Group>() == 48);
 
 /// An arm several patterns lead to, whose block is lowered once.
 #[derive(Clone, PartialEq, Eq, Debug)]

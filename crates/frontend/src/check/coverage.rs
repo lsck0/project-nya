@@ -58,6 +58,7 @@ struct Column {
     /// The column read after this one, `NONE` after the last.
     next: u32,
 }
+const _: () = assert!(size_of::<Column>() == 12);
 
 /// A pattern that not every value of its column passes.
 #[derive(Clone, Copy)]
@@ -67,6 +68,7 @@ struct Test {
     /// The row's next test, `NONE` after the last.
     next: u32,
 }
+const _: () = assert!(size_of::<Test>() == 20);
 
 /// One pattern of an arm, by the tests that are left of it.
 #[derive(Clone, Copy)]
@@ -77,6 +79,7 @@ struct Row {
     /// The row it was made from, before a value was chosen for the column tested last.
     source: u32,
 }
+const _: () = assert!(size_of::<Row>() == 16);
 
 /// A row that tests the column of a question, by the value it wants there.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -84,6 +87,7 @@ struct Wanting {
     value: u128,
     row: u32,
 }
+const _: () = assert!(size_of::<Wanting>() == 32);
 
 /// Which value stands in a column, asked for some of the rows.
 struct Question {
@@ -110,6 +114,7 @@ struct Question {
     /// The lengths of the arrays when the question was opened, which `answer_next` cuts them back to.
     lengths: Lengths,
 }
+const _: () = assert!(size_of::<Question>() == 144);
 
 #[derive(Clone, Copy)]
 struct Lengths {

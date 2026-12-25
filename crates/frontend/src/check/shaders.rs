@@ -165,6 +165,7 @@ struct MarkedValue {
     span: Span,
     mark: Option<PlacedMark>,
 }
+const _: () = assert!(size_of::<MarkedValue>() == 32);
 
 /// The parameters, in order, and the written result of the function read last.
 #[derive(Default)]
@@ -188,12 +189,14 @@ struct StageField {
     field_type: Type,
     mark: Option<ShaderMark>,
 }
+const _: () = assert!(size_of::<StageField>() == 40);
 
 /// The slot a mark names, and where.
 struct PlacedSlot {
     slot: u32,
     span: Span,
 }
+const _: () = assert!(size_of::<PlacedSlot>() == 16);
 
 // ----------------------------------------------------------------------------------------------- reading the marks
 
@@ -616,6 +619,7 @@ struct ReachedFunction {
     /// The functions it calls that a shader may, each once, by their indices in `EntryCallGraph::functions`.
     calls: Vec<usize>,
 }
+const _: () = assert!(size_of::<ReachedFunction>() == 56);
 
 /// What no shader may hold, R-091, and the construct that is it.
 #[derive(Clone, PartialEq, Eq)]
@@ -623,6 +627,7 @@ struct Violation {
     rule: String,
     construct: String,
 }
+const _: () = assert!(size_of::<Violation>() == 48);
 
 impl Violation {
     fn new(rule: &str, construct: &str) -> Self {

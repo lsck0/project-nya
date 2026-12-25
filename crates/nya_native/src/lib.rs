@@ -178,6 +178,7 @@ mod llvm {
         Pointer,
         Vector(Lane, u32),
     }
+    const _: () = assert!(size_of::<ValueType>() == 12);
 
     impl ValueType {
         /// The lane of a vector, or the scalar as one; `None` for a pointer.
@@ -229,6 +230,7 @@ mod llvm {
         pub count: u32,
         pub role: CParameterRole,
     }
+    const _: () = assert!(size_of::<CParameter>() == 32);
 
     /// A C function as LLVM declares it: several results are one struct of them.
     #[derive(Clone, PartialEq, Eq, Debug)]
@@ -253,6 +255,7 @@ mod llvm {
         location: AttributeLoc,
         attribute: Attribute,
     }
+    const _: () = assert!(size_of::<PlacedAttribute>() == 16);
 
     /// The integer operations LLVM gives without flags: no `nsw`, `nuw` or `exact`, R-348.
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -398,6 +401,7 @@ mod llvm {
     /// A value of the function being written; the table restarts at each `function_body_begin`.
     #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
     pub struct ValueId(pub u32);
+    const _: () = assert!(size_of::<ValueId>() == 4);
 
     /// A block of the function being written; the table restarts at each `function_body_begin`, the entry block first.
     #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -581,6 +585,7 @@ mod llvm {
         pub symbol: String,
         pub text: String,
     }
+    const _: () = assert!(size_of::<Definition>() == 48);
 
     /// How often FastISel handed a module's code to SelectionDAG, R-294.
     #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]

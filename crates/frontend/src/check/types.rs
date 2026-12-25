@@ -620,6 +620,7 @@ enum TypePart {
     /// A type under so many others.
     Type(Type, u32),
 }
+const _: () = assert!(size_of::<TypePart>() == 24);
 
 /// Has `types` written next, first to last with commas between them.
 fn type_list_push(parts: &mut Vec<TypePart>, types: &[Type], depth: u32) {

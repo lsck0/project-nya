@@ -198,6 +198,7 @@ enum Row {
     Place(u32),
     Block(u32),
 }
+const _: () = assert!(size_of::<Row>() == 8);
 
 /// Follows the body's rows from its own block. The rows that wait are kept on the heap, so no depth uses the stack.
 fn rows_reach(body: &CheckedBody) -> ReachedRows {

@@ -117,6 +117,7 @@ struct ImplicitBinding {
     variant: NameId,
     arguments: Vec<Option<Type>>,
 }
+const _: () = assert!(size_of::<ImplicitBinding>() == 32);
 
 /// How a value stands where a parameter wants its type, R-282, the closest first. A call's is that of its farthest
 /// value.

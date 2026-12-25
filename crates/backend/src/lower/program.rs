@@ -118,6 +118,8 @@ struct PlacedInstance {
     file: SourceFile,
 }
 
+const _: () = assert!(size_of::<PlacedInstance>() == 12);
+
 impl InstancesReached {
     fn holds(&self, instance: Instance) -> bool {
         self.reached.contains(&instance_index(instance))

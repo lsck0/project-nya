@@ -95,6 +95,7 @@ pub enum Conversion {
     /// A tuple whose parts convert one by one, each from its shape to the one at its place in this aggregate, R-279.
     Parts(u32),
 }
+const _: () = assert!(size_of::<Conversion>() == 8);
 
 /// What the lowering reads for one function, position-free: its stable symbol, the shapes of its result and of each
 /// expression, place and local, its checked body, each callee by the body's callee index, and the layout of every
@@ -649,6 +650,7 @@ pub struct ShaderFunction {
     pub input: FunctionInput,
     pub structs: Vec<StructNames>,
 }
+const _: () = assert!(size_of::<ShaderFunction>() == 392);
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct StructNames {
@@ -657,12 +659,14 @@ pub struct StructNames {
     pub name: String,
     pub fields: Vec<String>,
 }
+const _: () = assert!(size_of::<StructNames>() == 56);
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct ShaderParameter {
     pub name: String,
     pub role: ParameterRole,
 }
+const _: () = assert!(size_of::<ShaderParameter>() == 48);
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum ParameterRole {

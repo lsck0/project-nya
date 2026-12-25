@@ -32,6 +32,7 @@ struct Capture {
     name: NodeIndex,
     writes: bool,
 }
+const _: () = assert!(size_of::<Capture>() == 8);
 
 /// The names a capture block hides: those that `mark` wrote, R-271, among the first `name_count` of the names in scope.
 /// A block a template wrote hides none of the user's.

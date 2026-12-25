@@ -65,6 +65,7 @@ struct Mark {
     byte: u32,
     utf16: u32,
 }
+const _: () = assert!(size_of::<Mark>() == 8);
 
 /// The bytes of a line between two of its marks, or its ends, and the units of the line before them.
 struct Stretch {

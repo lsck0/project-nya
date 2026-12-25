@@ -267,8 +267,8 @@ paths = ["crates/backend/src/link.rs", "crates/backend/src/package.rs", "crates/
 [component.bind]                # Line budgets: nya bind
 lines = 1500
 paths = ["crates/backend/src/bind.rs"]
-[component.nya_native]          # Line budgets: nya_native: LLVM facade, C++ shims, signal handler
-lines = 3720
+[component.nya_native]          # Line budgets: nya_native: LLVM facade, C++ shims, signal handler, memory, counter
+lines = 4900
 paths = ["crates/nya_native/**"]
 [component.debug_info]          # Line budgets: debug info
 lines = 2500

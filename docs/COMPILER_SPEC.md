@@ -2273,10 +2273,11 @@ replaying under the seed. The crash file decodes both through the name table.
       P2. A stage is a `[stage.<name>]` row of `benches/budgets.toml` naming its source files, bench, gate, tests, fuzz
       target, probes, log events, counters and dump, and the checklist test checks that each named item exists, runs the
       row's bench input once with tracing on, finds every named probe, log event and counter in the trace and the dump's
-      output non-empty, and finds a `const` size assert in each source file that declares a stored array element type. A
-      row may be `infrastructure = true`, naming its sources, a bench and its tests; the harness, the driver, the
-      generator and the renderer of diagnostics, `[stage.render]`, are such rows, and a row's bench is
-      `compile_<file>::<input>`. Every source file under `crates/` belongs to at least one row, `syntax.rs` to `lex` and
+      output non-empty, and finds a `const` size assert in each source file that declares a stored array element type, a
+      glob of its sources read file by file and one that matches no file failing. A row may be `infrastructure = true`,
+      naming its sources, a bench and its tests; the harness, the driver, the generator and the renderer of diagnostics,
+      `[stage.render]`, are such rows, and a row's bench is `compile_<file>::<input>`. Every source file under `crates/`
+      belongs to at least one row, `syntax.rs` to `lex` and
       `parse`, or the checklist fails; a crate root holding no item but `//!` and module lines belongs to no row, and a
       crate with no row holds no code. P0: the checklist test passes over every crate, the harness, the driver, the
       generator and the renderer as infrastructure rows and each stage hello reaches as a stage row. P0 as well: the
@@ -2609,7 +2610,7 @@ unmeasured is reset at its first measurement, P3's spikes or P10.
 | SPIR-V backend | `crates/backend/src/codegen_spirv.rs`, `crates/backend/src/codegen_spirv/**` | 5k | unmeasured; reset after P3's compute shader spike |
 | linking, targets, C import, packaging, runners | `crates/backend/src/{link,package,asm,c_import}.rs`, `crates/cli/src/runner.rs` | 12k | unmeasured beyond the lld shim; 1.5k of it the runners of R-287, qemu-user, qemu-system with the serial state channel, Wine, adb, WebDriver BiDi and the WebSocket |
 | `nya bind`, C headers to `.ni` | `crates/backend/src/bind.rs` | 1.5k | unmeasured; reset after P3's SDL3 spike |
-| `nya_native`: LLVM facade, C++ shims, signal handler | `crates/nya_native/**` | 4.9k | measured 0.6 to 0.7k of Rust and up to 101 lines of C for a facade over the slice, ORC and lld; the `SimpleRemoteEPC` and `MemoryAccess` shims, `CodeGenABITypes` and the temporary `OrcTargetProcess`; the memory system, the counting allocator, LLVM's arena and TPDE's shim |
+| `nya_native`: LLVM facade, C++ shims, signal handler, memory, counter of allocator calls | `crates/nya_native/**` | 4.9k | measured 0.6 to 0.7k of Rust and up to 101 lines of C for a facade over the slice, ORC and lld; the `SimpleRemoteEPC` and `MemoryAccess` shims, `CodeGenABITypes` and the temporary `OrcTargetProcess`; the memory system, the counting allocator, LLVM's arena and TPDE's shim |
 | debug info: the origin policy, inlined frames | `crates/backend/src/debug_info.rs` | 2.5k | unmeasured |
 | debug adapter, record and replay | `crates/backend/src/debug_adapter.rs` | 4k | unmeasured; reset at P10 |
 | hot reload, compiler side | `crates/backend/src/hot.rs` | 2.5k | measured 0.1 to 0.17k for one patch path; revisions, coalescing, deleted-function stubs, signature patches with the caller frame check, the socket and token |

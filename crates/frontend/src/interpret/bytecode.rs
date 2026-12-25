@@ -334,6 +334,7 @@ struct Deferred {
     resume: u32,
     when: DeferWhen,
 }
+const _: () = assert!(size_of::<Deferred>() == 12);
 
 /// A labelled block or loop being compiled.
 struct Open {

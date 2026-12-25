@@ -297,13 +297,53 @@ fn stage_row_check(name: &str, row: &toml::Value, targets: &str, problems: &mut 
     if dump.is_empty() || dump_events(dump) == 0 {
         problem(format!("dump {dump:?} gives no dump event"));
     }
-    for source in strings(row, "sources") {
-        if let Ok(bytes) = RealFileSystem::new().read(Path::new(&source)) {
+    stored_types_check(&RealFileSystem::new(), &strings(row, "sources"), &mut problem);
+}
+
+/// Every file the globs `sources` match holds a size assert for each type it stores in an array, and each glob matches
+/// a file.
+fn stored_types_check(files: &dyn FileSystem, sources: &[String], problem: &mut dyn FnMut(String)) {
+    let mut paths = Vec::new();
+    sources_collect(files, Path::new(CRATES_PATH), &mut paths);
+    for pattern in sources {
+        let mut matched = false;
+        for path in paths.iter().filter(|path| glob_matches(pattern, &path.to_string_lossy())) {
+            matched = true;
+            let path = path.to_string_lossy();
+            let bytes = files.read(Path::new(path.as_ref())).unwrap_or_else(|error| panic!("{path} reads: {error}"));
             for name in size_asserts_missing(&String::from_utf8_lossy(&bytes)) {
-                problem(format!("{source} stores {name} in an array without a const size assert"));
+                problem(format!("{path} stores {name} in an array without a const size assert"));
             }
         }
+        if !matched {
+            problem(format!("its source {pattern} matches no file to read"));
+        }
     }
+}
+
+/// A glob is read like a path: a type stored without its assert in a file it matches is found, and so is a glob that
+/// matches nothing.
+#[test]
+fn stored_types_are_checked_in_every_file_a_glob_matches() {
+    let platform = Platform::simulated(Seed(0), Faults::NONE);
+    let files = platform.files.as_ref();
+    let asserted = "struct Row(u32);\nconst _: () = assert!(size_of::<Row>() == 4);\nfn rows() -> Vec<Row> {}\n";
+    for (path, text) in [
+        ("crates/frontend/src/check.rs", asserted),
+        ("crates/frontend/src/check/deep/part.rs", "pub(crate) struct Bare(u32);\nfn bares() -> Vec<Bare> {}\n"),
+    ] {
+        files.write(Path::new(path), text.as_bytes()).expect("the simulated file system writes");
+    }
+    let problems_of = |pattern: &str| {
+        let mut problems = Vec::new();
+        stored_types_check(files, &[pattern.to_owned()], &mut |text| problems.push(text));
+        problems
+    };
+    assert_eq!(problems_of("crates/frontend/src/check.rs"), [""; 0]);
+    let missing = "crates/frontend/src/check/deep/part.rs stores Bare in an array without a const size assert";
+    assert_eq!(problems_of("crates/frontend/src/check/**"), [missing]);
+    let unmatched = "its source crates/frontend/src/lower/** matches no file to read";
+    assert_eq!(problems_of("crates/frontend/src/lower/**"), [unmatched]);
 }
 
 fn infrastructure_row_check(name: &str, row: &toml::Value, problems: &mut Vec<String>) {

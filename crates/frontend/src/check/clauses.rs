@@ -60,6 +60,7 @@ pub enum TypeRule {
     /// `T != b1`, by the scalar.
     Not(Scalar),
 }
+const _: () = assert!(size_of::<TypeRule>() == 8);
 const _: () = assert!(size_of::<Requirement>() == 16);
 
 /// The place of `Self` among a shape's compile time parameters, R-223: after its own, of which it has none before P6.

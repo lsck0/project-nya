@@ -69,6 +69,7 @@ struct Unread {
     path: PathBuf,
     change: u64,
 }
+const _: () = assert!(size_of::<Unread>() == 32);
 
 impl PublicNames {
     fn lock(&self) -> MutexGuard<'_, IndexedFiles> {

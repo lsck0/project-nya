@@ -74,6 +74,7 @@ struct Part {
     /// The number literal it is written as, which an error names.
     literal: Option<NodeIndex>,
 }
+const _: () = assert!(size_of::<Part>() == 72);
 
 impl UntypedFolder<'_> {
     /// The value of a number, a constant, or operators over those.
