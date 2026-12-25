@@ -393,6 +393,7 @@ tests/
   backend/codegen_spirv/run.c  runs a shader through SDL's GPU API without a window, on lavapipe, R-406
   device.rs                 builds run.c and runs it on lavapipe, included by backend/ and shaders.rs, no target
   frontend/cycles.rs        cycles entered from several threads at once, R-198, R-015
+  frontend/refusals.rs      what refused programs say and in which order, at each count of threads, R-015
   frontend/std_sources.rs   std's sources lexed, their items, operators, conversions and groups held to the specs
   lsp/projects.rs           the files a session finds and answers over, in a project, outside one and in lib/, R-442
   lsp/rename.rs             renames and semantic tokens through the scripted client, R-005
