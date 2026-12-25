@@ -670,8 +670,8 @@ Language server:
   - An npm workspace that links its own root into `node_modules/` refuses every rename, by the same rule.
   - A link to `/usr` is accepted and takes 4.4 s in a debug build, one to `/run` 1.3 s.
 - References and a rename load the whole project again for each request, which the rows `references` and `renames` of
-  `scaling.*` hold. Of about 305 allocator calls that a rename makes for each file of the project, about 259 are the
-  load's and salsa's, as for references, and 46 its own: 25 in `scaling.language_server` and 21 in `scaling.harness`.
+  `scaling.*` hold. Of about 294 allocator calls that a rename makes for each file of the project, about 255 are the
+  load's and salsa's, as for references, and 39 its own: 25 in `scaling.language_server` and 14 in `scaling.harness`.
   Both numbers grow with the files, which AGENTS.md does not allow a stage.
 - The checker finds the marks of `std/gpu`, `Texture2D`, `position` and the others of `GPU_MARKS`, by their names,
   `check/shaders.rs`, so a rename of one there would leave the checker behind. No rename in today's `std/gpu.nl` gets

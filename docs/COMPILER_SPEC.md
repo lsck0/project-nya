@@ -2646,7 +2646,8 @@ it the total to 148.9k: about 700 lines for The memory system, which measures 1,
 which measures 149, 250 for LLVM's arena, and the shims of ORC, lld and TPDE. The designer's second of the same day
 raises it to 5.4k and the total to 149.4k, for what was measured and LLVM's arena. The refactor of R-378 raises the
 harness as counted; the change that brings the code writes its count into the row below and into `benches/budgets.toml`.
-The memory system brought it from 4,000 to 4,108 lines and its batches to 4,501, the total to 149.9k.
+The memory system brought it from 4,000 to 4,108 lines and its batches to 4,501, the checks
+on all threads brought the queries from 3,500 to 3,550, the total to 149.95k.
 
 Each row is calibrated against the prototypes' code lines per component, counted by `tokei` over `src/`, code only,
 set against how much of that component's v1 scope they cover, then the v1 scope bottom-up (design repo:
@@ -2665,7 +2666,7 @@ unmeasured is reset at its first measurement, P3's spikes or P10.
 | overload resolution | `crates/frontend/src/resolve.rs` | 3.5k | two passes, literal classes, postponed literals, return types, reading and writing pairs, defaults in arity, the per-body cache |
 | expansion | `crates/frontend/src/expand.rs` | 5k | measured 391 for copy templates without marks or origins; templates 1.5k, hygiene 1.5k, origins, interning, conflicts and `nya query expand` 0.5k each |
 | compile time interpreter, reflection, macros, message loop | `crates/frontend/src/{interpret,constant,constant_order,meta,build_loop}.rs`, `crates/frontend/src/interpret/**` | 16k | a register VM with heap frames, traps, budget and tail measured 1.2k, about 15% of the bytecode scope; bytecode compiler 3k, VM with the Miri memory model 2k, R-349's reference mode 2k, serializer and canonical encoding 1.4k, `meta` primitives and constructed types 2.5k, macros and the host process 0.6k, the loop's reorder buffer, journal, rounds and checkpoints 2k, the interpreter side of tier-up 0.5k: 14k to 14.5k, the slack kept for R-349's unmeasured threaded mode |
-| incremental queries, scheduler, on-disk cache | `crates/frontend/src/{database,query,schedule,cache}.rs` | 3.5k | measured 0.16 to 0.44k for about 12 queries; v1 declares about 30 with immortal adapters, `cycle_result` with the rotated backtrace, `file_diagnostics`; the project-owned scheduler and its reverse index 0.6k, the raw-array mapped cache 0.8k |
+| incremental queries, scheduler, on-disk cache | `crates/frontend/src/{database,query,schedule,cache}.rs` | 3.55k | measured 0.16 to 0.44k for about 12 queries; v1 declares about 30 with immortal adapters, `cycle_result` with the rotated backtrace, `file_diagnostics`; the project-owned scheduler and its reverse index 0.6k, the raw-array mapped cache 0.8k |
 | diagnostics | `crates/frontend/src/diagnostic.rs` | 3k | measured 0.06 to 0.16k for a renderer; R-140's model, secondary spans, edits, JSON, candidate lists closest first; `nya explain`'s long texts are data files, not code |
 | IR and lowering | `crates/backend/src/{ir,lower}.rs`, `crates/backend/src/{ir,lower}/**` | 7.5k | measured 0.97 to 1.08k with a verifier over scalars, structs, calls, loops, unions and `tail`, 15 to 20% of v1's |
 | LLVM backend, native macros | `crates/backend/src/{codegen_llvm,macro_native,trap_report}.rs`, `crates/backend/src/codegen_llvm/**` | 10.5k | measured 0.45 to 0.76k with ORC, tier-up and an object cache; tier-up sharing the step counter, `linkonce_odr` placement |
@@ -2679,14 +2680,14 @@ unmeasured is reset at its first measurement, P3's spikes or P10.
 | language server | `crates/lsp/src/**`, frontend `completion.rs`, `editor.rs`, `rename.rs`, `importers.rs` | 7k | measured 0.17 to 0.26k for diagnostics and hover; completion with speculative expansion, definition, references, rename, symbols, semantic tokens, formatting, code actions, the custom requests, cancellation, the macro host |
 | `nya doc` | `crates/documentation/src/**` | 1.5k | unmeasured |
 | generator with its typed model, fuzzer, reducer, brute-force oracles | `crates/fuzz/src/**` | 12k | measured 0.26 to 1.29k, 1.2k for the P1a slice's generator and model; this repository's P1a generator without its model 2.06k, 2026-12-22; the generator and model grow with every phase to the whole language, 5k; the brute-force resolver, the exhaustiveness enumerator and the reference scope-set resolver 1.2k; 20 target bodies 1k; reducer and mutator 0.8k; measured 8.18k on 2026-12-23 with the generator of the interpreter's bodies, about 10k estimated with the generators of the open work |
-| total, Rust and C++ | | 149.9k | |
+| total, Rust and C++ | | 149.95k | |
 | Neovim plugin, R-402 | `editors/nvim/**` | 1k | filetype, parser build and registration, `vim.lsp.config`, format on save and the `:Nya` commands with the quickfix list, about 0.55k of Lua; highlight, injection, fold and text object queries about 0.3k, the text objects' Lua about 0.1k; its headless test outside |
 
 R-378's per-stage dumps, probes, log events and counters are inside each stage's row, about 5% of it. `std`, the
 tree-sitter grammar, `xtask`, the checklist test and every other test stand outside the budget; the executor side of hot
 reload, `std/hot`, is nya and counts under `std`.
 
-The total aims at 100k lines; a little past it is fine, and 149.9k of Rust and C++ with 1k for the Neovim plugin is
+The total aims at 100k lines; a little past it is fine, and 149.95k of Rust and C++ with 1k for the Neovim plugin is
 accepted. A component past its own budget still fails CI until a dated decision raises that budget.
 
 ## Security
