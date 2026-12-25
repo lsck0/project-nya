@@ -83,6 +83,9 @@ pub const Floater := struct {
     drift: f32;
     /// How many were added before it. It names its panel.
     serial: u64;
+    /// What `label` measures at the line height `width_line`, kept since the label never changes.
+    width: f32 = 0.0;
+    width_line: f32 = 0.0;
 };
 
 pub const BarOptions := struct {
@@ -98,7 +101,8 @@ pub const Hud := struct {
     /// The oldest first.
     floaters: list.Fixed(Floater, FLOATERS_MAX) = .{};
     floaters_added: u64 = 0;
-    /// What bars and floaters took of the pass `placed_pass`, for the next floater to rise clear of.
+    /// What bars and floaters took of the pass `placed_pass`, for the next floater to rise clear of. The lowest on the
+    /// screen, the largest `y`, first.
     placed: list.Fixed(Rect, PLACED_MAX) = .{};
     placed_pass: u64 = 0;
     bars: u64 = 0;
@@ -177,6 +181,7 @@ pub const Interface.hud_floaters := fn(
     }
     let line := interface.look().line_height(.body);
     let is_still := interface.state.given.preferences.has_reduced_motion;
+    let around := interface.identity();
     for floater in hud.floaters.view() {
         if is_still {
             floater.rise = 0.0;
@@ -197,16 +202,23 @@ pub const Interface.hud_floaters := fn(
             continue;
         }
         let label := floater.label.view();
-        let width := math.ceil(interface.text_width(.body, label));
+        if floater.width_line != line {
+            floater.width = math.ceil(interface.text_width(.body, label));
+            floater.width_line = line;
+        }
+        let width := floater.width;
         let wanted: Rect = .{ x = foot.x - width * 0.5, y = foot.y - line, width, height = line };
         hud.pass_note(interface.pass());
         let bounds := hud.clear_of_placed(wanted);
-        _ = hud.placed.push(bounds);
+        hud.placed_add(bounds);
         interface.opacity_begin(math.min(rest / FADE_SHARE, 1.0));
-        if interface.float_begin(f"floater {floater.serial}", FLOAT, bounds, site) {
+        // Named by its serial, which no string is made of.
+        interface.identity_set(ui.id_ordinal(around, floater.serial));
+        if interface.float_begin("floater", FLOAT, bounds, site) {
             interface.label(label, role_color(interface, floater.role));
             interface.panel_end();
         }
+        interface.identity_set(around);
         interface.opacity_end();
     }
 };
@@ -234,7 +246,7 @@ requires options.width > 0.0 and options.height > 0.0
     hud.pass_note(interface.pass());
     if hud.bars < BARS_AVOIDED_MAX {
         hud.bars += 1;
-        _ = hud.placed.push(wanted);
+        hud.placed_add(wanted);
     }
     if not interface.float_begin(id, FLOAT, wanted, site) {
         return;
@@ -266,22 +278,24 @@ const Hud.pass_note := fn(hud: *mut Hud, pass: u64) {
     }
 };
 
-/// `wanted`, moved up until it covers nothing that this pass has placed.
+/// Takes `rect` in at its place by `y`, the largest first.
+const Hud.placed_add := fn(hud: *mut Hud, rect: Rect) {
+    let mut place := hud.placed.count;
+    while place > 0 and hud.placed[place - 1].y < rect.y limit iterations PLACED_MAX {
+        place -= 1;
+    }
+    _ = hud.placed.insert(place, rect);
+};
+
+/// `wanted`, moved up until it covers nothing that this pass has placed. The rects come from the lowest on the screen
+/// up. A move puts the floater just over the rect it covers, so every place it skips is covered by that one, and it
+/// never lands on a rect that was before it in the order: one pass over them finds the lowest place that is clear.
 const Hud.clear_of_placed := fn(hud: *Hud, wanted: Rect) -> Rect {
     let mut free := wanted;
-
-    // Every move leaves one of them below for good, so as many moves as there are leave them all.
-    for _ in 0 .. hud.placed.count {
-        let mut is_clear := true;
-        for other in hud.placed.view() {
-            let shared := free.intersection(*other);
-            if shared.width > 0.0 and shared.height > 0.0 {
-                free.y = other.y - free.height;
-                is_clear = false;
-            }
-        }
-        if is_clear {
-            break;
+    for other in hud.placed.view() {
+        let shared := free.intersection(*other);
+        if shared.width > 0.0 and shared.height > 0.0 {
+            free.y = other.y - free.height;
         }
     }
     return free;

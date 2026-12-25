@@ -217,9 +217,14 @@ const is_name_byte := fn(byte: u8) -> b8 {
     return text.is_letter_or_digit(byte) or byte == '_';
 };
 
+/// The longest word any table holds, `static_assert`; a longer name is in none of them.
+const TABLE_WORD_MAX: u64 = 13;
+
+/// Entries of another length or another first byte are passed over without comparing their text.
 const is_one_of := fn(word: String, table: Slice(*String)) -> b8 {
+    let first := word.bytes()[0];
     for entry in table {
-        if *entry == word {
+        if entry.count == word.count and entry.bytes()[0] == first and *entry == word {
             return true;
         }
     }
@@ -232,6 +237,9 @@ const table_token := fn(
     types: Slice(*String),
     constants: Slice(*String),
 ) -> Token {
+    if word.count > TABLE_WORD_MAX {
+        return .text;
+    }
     if is_one_of(word, keywords) {
         return .keyword;
     }

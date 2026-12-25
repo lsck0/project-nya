@@ -83,10 +83,10 @@ pub const palette := fn(look: *ui.Style) -> Token[TOKENS] {
     };
 };
 
-/// The property that holds exactly this colour, `.none` for one a program mixed itself.
-pub const token_find := fn(look: *ui.Style, color: Color) -> ?String {
-    let entries := palette(look);
-    for token in &entries {
+/// The property that holds exactly this colour, `.none` for one a program mixed itself. `entries` is a `palette`, which a
+/// page builds once for all its lookups.
+pub const token_find := fn(entries: Slice(*Token), color: Color) -> ?String {
+    for token in entries {
         if token.color == color {
             return .some(token.name);
         }
@@ -96,11 +96,16 @@ pub const token_find := fn(look: *ui.Style, color: Color) -> ?String {
 
 /// Whether the program left every colour as it is, and so leaves light or dark to the person.
 pub const palette_is_default := fn(look: *ui.Style) -> b8 {
-    let plain: ui.Style = .{};
     let chosen := palette(look);
+    return tokens_are_default(chosen[..]);
+};
+
+/// The same for a `palette` that is already built.
+pub const tokens_are_default := fn(entries: Slice(*Token)) -> b8 {
+    let plain: ui.Style = .{};
     let given := palette(&plain);
     for index in 0 .. TOKENS {
-        if chosen[index].color != given[index].color {
+        if entries[index].color != given[index].color {
             return false;
         }
     }
@@ -134,20 +139,25 @@ pub const pixels := fn(size: f32) -> s32 {
     return convert.saturate(s32, math.truncate(size));
 };
 
-const color_rules := fn(look: *ui.Style) -> html.Css {
-    let entries := palette(look);
-    let mut rules := css"";
-    for token in &entries {
-        let name := css_text(token.name);
-        rules = css"{rules}--nya-{name}:{color_css(token.color)};";
-    }
+const color_rules := fn(look: *ui.Style, entries: Slice(*Token)) -> html.Css {
+    let rules := html.each(entries, token_rule);
     let scheme := if look.panel.luminance() > LIGHT_FROM { css"light" } else { css"dark" };
     return css"{rules}color-scheme:{scheme};";
 };
 
+const token_rule := fn(token: *Token) -> html.Css {
+    return css"--nya-{css_text(token.name)}:{color_css(token.color)};";
+};
+
 /// A look as the properties every sheet here reads, `:root{ }`.
 pub const tokens := fn(look: *present.Look) -> html.Css {
-    let colors := color_rules(&look.style);
+    let entries := palette(&look.style);
+    return tokens_with(look, entries[..], tokens_are_default(entries[..]));
+};
+
+/// `tokens` for a program that has built the `palette` of its look and knows whether that is the default one.
+pub const tokens_with := fn(look: *present.Look, entries: Slice(*Token), is_default: b8) -> html.Css {
+    let colors := color_rules(&look.style, entries);
     let radius := pixels(look.radius);
     let pad := pixels(math.round(look.padding * 0.5));
     let inset := pixels(look.padding);
@@ -160,10 +170,11 @@ pub const tokens := fn(look: *present.Look) -> html.Css {
     let own := css":root{{{colors}--nya-radius:{radius}px;--nya-pad:{pad}px;--nya-inset:{inset}px;--nya-focus:{focus}px;--nya-chosen:{chosen}%;--nya-row-hover:{hover}%;--nya-rule:{rule}px;--nya-tracking:{tracking}px;--nya-meter-gap:{gap}px}
 ::selection{{background:var(--nya-selection);color:var(--nya-text)}
 ";
-    if not palette_is_default(&look.style) {
+    if not is_default {
         return own;
     }
-    let light := color_rules(&style.LIGHT.style);
+    let light_entries := palette(&style.LIGHT.style);
+    let light := color_rules(&style.LIGHT.style, light_entries[..]);
     return css"{own}@media (prefers-color-scheme:light){{:root{{{light}}}
 ";
 };
@@ -228,8 +239,11 @@ pub const qr_image := fn(code: *qr.Code, width: String, height: String) -> Resul
 };
 
 /// The elements of one pass, in order. One that does not fit is left out whole, and so is every one after it, so what
-/// there is always ends on a closed tag. The elements lie in `context.temporary` and are gone with the request.
+/// there is always ends on a closed tag. `write` copies each element into an arena of the markup's own, which `reset`
+/// empties, so the pieces an element was made of can be given back from `context.temporary` as soon as it is written.
+/// The last slot of `parts` is kept for the closing of `body_closed`.
 pub const Markup := struct {
+    memory: arena.Arena;
     parts: Slice(*mut html.Safe);
     count: u64 = 0;
     bytes: u64 = 0;
@@ -237,29 +251,43 @@ pub const Markup := struct {
     dropped: u64 = 0;
 };
 
+/// `memory` takes the list of parts and no more. The arena of the elements is reserved here and goes with `destroy`.
 pub const Markup.create := fn(
     memory: *mut arena.Arena,
     parts_max: u64,
     bytes_max: u64,
     site: meta.Location = meta.caller(),
 ) -> Result(Markup, arena.OutOfMemory) {
-    return .value(.{ parts = memory.push_uninitialized(html.Safe, parts_max, site)!, bytes_max });
+    let parts := memory.push_uninitialized(html.Safe, parts_max + 1, site)!;
+    // Each element is a copy of bytes, which have no alignment to pad.
+    let options: arena.Options = .{ name = "ui markup", capacity_bytes = bytes_max };
+    return .value(.{ memory = arena.Arena.create(options, site)!, parts, bytes_max });
+};
+
+#resource.Release
+pub const Markup.destroy := fn(markup: *mut Markup) {
+    markup.memory.destroy();
 };
 
 pub const Markup.reset := fn(markup: *mut Markup) {
+    markup.memory.reset();
     markup.count = 0;
     markup.bytes = 0;
     markup.dropped = 0;
 };
 
-/// Whether the element is on the page.
+/// Whether the element is on the page. It is copied, so `part` may be given back to its arena afterwards.
 pub const Markup.write := fn(markup: *mut Markup, part: html.Safe) -> b8 {
     let bytes := part.view().count;
-    if markup.dropped > 0 or markup.count == markup.parts.count or bytes > markup.bytes_max - markup.bytes {
+    if markup.dropped > 0 or markup.count + 1 == markup.parts.count or bytes > markup.bytes_max - markup.bytes {
         markup.drop();
         return false;
     }
-    markup.parts[markup.count] = part;
+    let .value(kept) := part.copy(&mut markup.memory) else {
+        markup.drop();
+        return false;
+    };
+    markup.parts[markup.count] = kept;
     markup.count += 1;
     markup.bytes += bytes;
     return true;
@@ -282,6 +310,12 @@ pub const Markup.drop := fn(markup: *mut Markup) {
 
 pub const Markup.body := fn(markup: *Markup) -> html.Safe {
     return html.each(markup.parts[..markup.count], fn(part) *part);
+};
+
+/// The same with `closing` behind the elements, written once: the whole is one copy and not a copy of `body` in another.
+pub const Markup.body_closed := fn(markup: *mut Markup, closing: html.Safe) -> html.Safe {
+    markup.parts[markup.count] = closing;
+    return html.each(markup.parts[..markup.count + 1], fn(part) *part);
 };
 
 const SHEET: html.Css = css"*,*::before,*::after{{box-sizing:border-box}[hidden]{{display:none!important}

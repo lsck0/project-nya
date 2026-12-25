@@ -37,6 +37,8 @@ pub const Speaker := struct {
     clips: list.Fixed(Loaded, CLIPS_MAX) = .{};
     /// Which sounds they are, by a hash: a style that is reloaded takes its texts along.
     sounds: u64 = 0;
+    /// The paths that would not open since the style came, by a hash, which are not asked for again until it changes.
+    failed: list.Fixed(u64, CLIPS_MAX) = .{};
 };
 
 const Loaded := struct {
@@ -65,12 +67,15 @@ pub const Speaker.play := fn(speaker: *mut Speaker, interface: *mut Interface($S
     let .some(sound) := cue else {
         return;
     };
-    // One that had no room as the style came gets another chance each time it is asked for.
-    if sound.asset != "" and not speaker.has(sound.asset) {
-        speaker.open(store, sound.asset);
+    let wanted := ui.id_named(0, sound.asset);
+    // One that had no room as the style came gets another chance when it is asked for, until that has failed once too.
+    if sound.asset != "" and not speaker.has(wanted) and not speaker.has_failed(wanted) {
+        if not speaker.open(store, sound.asset) {
+            let _ := speaker.failed.push(wanted);
+        }
     }
     for loaded in speaker.clips.view() {
-        if loaded.path == ui.id_named(0, sound.asset) {
+        if loaded.path == wanted {
             let _ := context.audio.play(
                 store.get(loaded.clip),
                 .{ bus = .ui, priority = PRIORITY, pitch_variation_semitones = sound.pitch_semitones },
@@ -83,11 +88,12 @@ pub const Speaker.play := fn(speaker: *mut Speaker, interface: *mut Interface($S
 const Speaker.load := fn(speaker: *mut Speaker, store: *mut asset.Assets, sounds: *style.Sounds) {
     let before := speaker.clips;
     speaker.clips.clear();
+    speaker.failed.clear();
     unroll for field in meta.fields(style.Sounds) {
         if field.type == String {
             let path := meta.field_get(*sounds, field);
-            if path != "" and not speaker.has(path) {
-                speaker.open(store, path);
+            if path != "" and not speaker.has(ui.id_named(0, path)) {
+                let _ := speaker.open(store, path);
             }
         }
     }
@@ -97,20 +103,34 @@ const Speaker.load := fn(speaker: *mut Speaker, store: *mut asset.Assets, sounds
     }
 };
 
-const Speaker.open := fn(speaker: *mut Speaker, store: *mut asset.Assets, path: String) {
+/// Whether the sound was opened, which it is not where the file is missing or the clips are full.
+const Speaker.open := fn(speaker: *mut Speaker, store: *mut asset.Assets, path: String) -> b8 {
     let .value(clip) := store.open_file(audio.Clip, path) else {
         log.warn("a sound of the interface has no room", .{ path });
-        return;
+        return false;
     };
     if speaker.clips.push(.{ path = ui.id_named(0, path), clip }) is .error(_) {
         log.warn("an interface asks for more sounds than its style has", .{ path });
         store.close(clip);
+        return false;
     }
+    return true;
 };
 
-const Speaker.has := fn(speaker: *Speaker, path: String) -> b8 {
+/// Whether the sound of the path that `ui.id_named(0, path)` hashes is loaded.
+const Speaker.has := fn(speaker: *Speaker, wanted: u64) -> b8 {
     for loaded in speaker.clips.view() {
-        if loaded.path == ui.id_named(0, path) {
+        if loaded.path == wanted {
+            return true;
+        }
+    }
+    return false;
+};
+
+/// Whether opening the sound of that path has failed since the style came.
+const Speaker.has_failed := fn(speaker: *Speaker, wanted: u64) -> b8 {
+    for failed in speaker.failed.view() {
+        if *failed == wanted {
             return true;
         }
     }

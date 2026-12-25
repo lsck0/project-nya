@@ -13,6 +13,7 @@
 //! first node's. `pane(<view>, ...)` has a `*` behind the view it shows. Space between the words is free.
 scope tiles;
 
+const arena := scope "std/arena";
 const convert := scope "std/convert";
 const error := scope "std/error";
 const io := scope "std/io";
@@ -445,28 +446,43 @@ requires names.count == u64.(tiles.view_count) and (tiles.problem() is .none)
     for name in names {
         assert is_name(*name);
     }
-    return tiles.node_text(u64.(tiles.root), names);
+    let mut written := text.Buffer.create(context.temporary);
+    let is_written := tiles.node_write(u64.(tiles.root), names, &mut written) is .value(_);
+    assert is_written;
+    return written.view();
 };
 
-const Tiles.node_text := fn(tiles: *Tiles, index: u64, names: Slice(*String)) -> String
+const Tiles.node_write := fn(
+    tiles: *Tiles,
+    index: u64,
+    names: Slice(*String),
+    written: *mut text.Buffer,
+) -> Result(void, arena.OutOfMemory)
 limit depth DEPTH_MAX + 1
 {
     switch tiles.nodes[index].kind {
-        case .free { return ""; }
+        case .free {}
         case .fork(fork) {
-            let word := if fork.way == .row { "row" } else { "column" };
-            let first := tiles.node_text(u64.(fork.children[0]), names);
-            let second := tiles.node_text(u64.(fork.children[1]), names);
-            return f"{word}({fork.share:.3}, {first}, {second})";
+            written.write(if fork.way == .row { "row(" } else { "column(" })!;
+            written.write(f"{fork.share:.3}")!;
+            written.write(", ")!;
+            tiles.node_write(u64.(fork.children[0]), names, written)!;
+            written.write(", ")!;
+            tiles.node_write(u64.(fork.children[1]), names, written)!;
+            written.write(")")!;
         }
         case .pane(pane) {
-            let mut words := "";
+            written.write("pane(")!;
             for place in 0 .. pane.tabs.count {
-                let comma := if place > 0 { ", " } else { "" };
-                let mark := if place == u64.(pane.active) { "*" } else { "" };
-                words = f"{words}{comma}{names[u64.(pane.tabs[place])]}{mark}";
+                if place > 0 {
+                    written.write(", ")!;
+                }
+                written.write(names[u64.(pane.tabs[place])])!;
+                if place == u64.(pane.active) {
+                    written.write("*")!;
+                }
             }
-            return f"pane({words})";
+            written.write(")")!;
         }
     }
 };
@@ -661,7 +677,8 @@ requires names.count == u64.(tiles.view_count) and (tiles.problem() is .none)
     }
     let start := if let .some(maximized) := tiles.maximized { u64.(maximized) } else { u64.(tiles.root) };
     let mut ask: Ask = .nothing;
-    interface.tile(tiles, names, start, &mut ask, body);
+    let census := tiles.census(names);
+    interface.tile(tiles, names, &census, start, &mut ask, body);
     interface.panel_end();
     switch ask {
         case .nothing {}
@@ -676,10 +693,42 @@ requires names.count == u64.(tiles.view_count) and (tiles.problem() is .none)
     }
 };
 
+/// What every pane of a pass asks of the whole layout, counted once before the first pane and not by each.
+const Census := struct {
+    /// The views that are open in no pane, which the add button of each pane lists.
+    closed_names: String[VIEWS_MAX] = .{};
+    closed_views: u32[VIEWS_MAX] = .{};
+    closed_count: u64 = 0;
+    free_nodes: u64 = 0;
+};
+
+const Tiles.census := fn(tiles: *Tiles, names: Slice(*String)) -> Census {
+    let mut census: Census = .{};
+    let mut open_views: u32 = 0;
+    for node in &tiles.nodes {
+        if let .pane(pane) := node.kind {
+            for place in 0 .. pane.tabs.count {
+                open_views = open_views | (u32.(1) << u32.(pane.tabs[place]));
+            }
+        } else if node.kind is .free {
+            census.free_nodes += 1;
+        }
+    }
+    for view in 0 .. tiles.view_count {
+        if ((open_views >> view) & 1) == 0 {
+            census.closed_names[census.closed_count] = names[u64.(view)];
+            census.closed_views[census.closed_count] = view;
+            census.closed_count += 1;
+        }
+    }
+    return census;
+};
+
 const Interface.tile := fn(
     interface: *mut Interface($State, $presenter),
     tiles: *mut Tiles,
     names: Slice(*String),
+    census: *Census,
     index: u64,
     ask: *mut Ask,
     $body: fn(interface: *mut Interface(State, presenter), view: u32),
@@ -687,7 +736,7 @@ const Interface.tile := fn(
 limit depth DEPTH_MAX + 1
 {
     let .fork(fork) := tiles.nodes[index].kind else {
-        interface.tile_pane(tiles, names, index, ask, body);
+        interface.tile_pane(tiles, names, census, index, ask, body);
         return;
     };
     let mut share := fork.share;
@@ -697,13 +746,21 @@ limit depth DEPTH_MAX + 1
         width = ui.grow(),
         height = ui.grow(),
     };
+    // Named by its node, which no string is made of.
+    let around := interface.identity();
+    interface.identity_set(ui.id_ordinal(around, index));
     interface.split(
-        f"split {index}",
+        "split",
         options,
         &mut share,
-        fn[tiles, names, fork, ask](interface) interface.tile(tiles, names, u64.(fork.children[0]), ask, body),
-        fn[tiles, names, fork, ask](interface) interface.tile(tiles, names, u64.(fork.children[1]), ask, body),
+        fn[tiles, names, census, fork, ask](interface) {
+            interface.tile(tiles, names, census, u64.(fork.children[0]), ask, body);
+        },
+        fn[tiles, names, census, fork, ask](interface) {
+            interface.tile(tiles, names, census, u64.(fork.children[1]), ask, body);
+        },
     );
+    interface.identity_set(around);
     share = math.clamp(share, SHARE_MIN ..= 1.0 - SHARE_MIN);
     if share != fork.share and let .fork(kept) := &mut tiles.nodes[index].kind {
         kept.share = share;
@@ -715,6 +772,7 @@ const Interface.tile_pane := fn(
     interface: *mut Interface($State, $presenter),
     tiles: *mut Tiles,
     names: Slice(*String),
+    census: *Census,
     index: u64,
     ask: *mut Ask,
     $body: fn(interface: *mut Interface(State, presenter), view: u32),
@@ -730,14 +788,20 @@ const Interface.tile_pane := fn(
         padding = if is_viewport { .none } else { .some(PANE_INSET) },
         is_frameless = is_viewport,
     };
-    if not interface.panel_begin(f"pane {index}", frame) {
+    // Named by its node, which no string is made of.
+    let around := interface.identity();
+    interface.identity_set(ui.id_ordinal(around, index));
+    let is_open := interface.panel_begin("pane", frame);
+    if not is_open {
+        interface.identity_set(around);
         return;
     }
+    // Inside, the pane has an identity of its own, and the one around it is given back where the pane ends.
     if not is_viewport {
         // Beside a viewport a click on the empty part of a pane is none on the scene.
         let top := *interface.state.top();
         interface.state.world_claim(top.bounds.intersection(top.clip));
-        interface.tile_bar(tiles, names, index, ask);
+        interface.tile_bar(tiles, names, census, index, ask);
         interface.separator();
     }
     let inner: ui.Panel = .{
@@ -747,8 +811,12 @@ const Interface.tile_pane := fn(
         is_frameless = true,
     };
     // By the view and not by the pane, so each keeps its own place as the tabs change.
-    let body_id := if let .some(shown) := view { f"body {shown}" } else { "body" };
-    if interface.panel_begin(body_id, inner) {
+    let pane_key := interface.identity();
+    if let .some(shown) := view {
+        interface.identity_set(ui.id_ordinal(pane_key, u64.(shown)));
+    }
+    let is_body_open := interface.panel_begin("body", inner);
+    if is_body_open {
         if let .some(shown) := view {
             interface.keyed(u64.(shown), fn[shown](interface) body(interface, shown));
         } else {
@@ -757,7 +825,10 @@ const Interface.tile_pane := fn(
         interface.panel_end();
         tiles.pane(index).body = interface.last_bounds();
     }
+    // Where the body is open the pane is the top again only now.
+    interface.identity_set(pane_key);
     interface.panel_end();
+    interface.identity_set(around);
 };
 
 /// The tabs, a close behind the one that shows, and at the end add, split side by side, split below and maximize.
@@ -765,6 +836,7 @@ const Interface.tile_bar := fn(
     interface: *mut Interface($State, $presenter),
     tiles: *mut Tiles,
     names: Slice(*String),
+    census: *Census,
     index: u64,
     ask: *mut Ask,
 ) {
@@ -808,25 +880,15 @@ const Interface.tile_bar := fn(
     let _ := interface.space(0.0, 0.0);
 
     let shown := if pane.tabs.count > 0 { names[u64.(pane.tabs[active])] } else { "pane" };
-    let mut closed: String[VIEWS_MAX] = .{};
-    let mut closed_views: u32[VIEWS_MAX] = .{};
-    let mut closed_count: u64 = 0;
-    for view in 0 .. tiles.view_count {
-        if tiles.pane_of(view) is .none {
-            closed[closed_count] = names[u64.(view)];
-            closed_views[closed_count] = view;
-            closed_count += 1;
-        }
-    }
-    if let .some(picked) := interface.tile_add(shown, closed[..closed_count]) {
-        *ask = .add(.{ pane = index, view = closed_views[picked] });
+    if let .some(picked) := interface.tile_add(shown, census.closed_names[..census.closed_count]) {
+        *ask = .add(.{ pane = index, view = census.closed_views[picked] });
     }
 
     // The shown view moves into the new pane where others stay behind, and else the first closed one opens there.
     let has_others := pane.tabs.count > 1;
-    let has_room := tiles.free_count() >= 2 and tiles.depth(index) < u64.(DEPTH_MAX);
-    let can_split := pane.tabs.count > 0 and (has_others or closed_count > 0) and has_room;
-    let moved := if has_others { u32.(pane.tabs[active]) } else { closed_views[0] };
+    let has_room := census.free_nodes >= 2 and tiles.depth(index) < u64.(DEPTH_MAX);
+    let can_split := pane.tabs.count > 0 and (has_others or census.closed_count > 0) and has_room;
+    let moved := if has_others { u32.(pane.tabs[active]) } else { census.closed_views[0] };
     interface.disabled(
         not can_split,
         fn[ask, shown, index, moved](interface) {

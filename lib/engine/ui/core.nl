@@ -27,6 +27,8 @@ const WidgetState := present.WidgetState;
 
 pub const WIDGETS_MAX: u64 = 512;
 pub const PANELS_MAX: u64 = 512;
+/// Twice the widgets, so a probe of `widget_slots` ends within a step or two.
+const WIDGET_SLOTS: u64 = WIDGETS_MAX * 2;
 pub const DEPTH_MAX: u64 = 24;
 pub const OPACITY_DEPTH_MAX: u64 = DEPTH_MAX;
 pub const FLOATS_MAX: u64 = 32;
@@ -337,8 +339,8 @@ pub const Input.read := fn(
         given.pressed[meta.enum_value(press)] = press_reads(*press, .pressed);
         given.down[meta.enum_value(press)] = press_reads(*press, .down);
     }
-    for key in meta.values(input.Key) {
-        if input.key_pressed(*key) and given.keys.push(*key) is .error {
+    for key in input.keys_pressed() {
+        if given.keys.push(*key) is .error {
             break;
         }
     }
@@ -699,6 +701,8 @@ pub const State := struct {
     panel_ids: u64[PANELS_MAX] = .{};
     panels: PanelState[PANELS_MAX] = .{};
     panel_next: u64 = 0;
+    /// How many slots from the first are taken, as they are taken in order: the scans of the panels stop there.
+    panels_used: u64 = 0;
     raises: u64 = 0;
     pass_serial: u64 = 0;
 
@@ -782,6 +786,8 @@ pub const State := struct {
     look_depth: u64 = 0;
     containers: list.Fixed(Container, DEPTH_MAX) = .{};
     widgets: list.Fixed(Widget, WIDGETS_MAX) = .{};
+    /// Where each widget of `widgets` is found by its id: its place plus 1, 0 for a slot nobody took. Cleared by `begin`.
+    widget_slots: u16[WIDGET_SLOTS] = .{};
     pointer: ?f32x2 = .none;
     /// What is left of the input: a container that scrolls by it takes it.
     wheel: f32x2 = .{ 0.0, 0.0 };
@@ -940,6 +946,7 @@ requires (state.pass is .none)
     state.pass_serial += 1;
     state.containers.clear();
     state.widgets.clear();
+    state.widget_slots = .{};
     state.claims.clear();
     state.world_claims_next.clear();
     state.floats_next.clear();
@@ -1492,13 +1499,13 @@ pub const State.tabbed_take := fn(state: *mut State, id: u64) -> b8 {
 pub const State.visitor_forget := fn(state: *mut State)
 requires state.pass is .none
 {
-    let mut panels := state.panels;
-    for panel in &mut panels {
+    for panel in &mut state.panels {
         *panel = panel.measured();
     }
     *state = .{
         panel_ids = state.panel_ids,
-        panels,
+        panels = state.panels,
+        panels_used = state.panels_used,
         // Past the last pass by two, so none of its panels stands any more.
         pass_serial = state.pass_serial + 2,
         dock_space = state.dock_space,
@@ -1683,18 +1690,26 @@ pub const State.id_unique := fn(state: *mut State, named: u64, label: String, si
     return id;
 };
 
+/// Whether this pass has registered a widget of `id`: one probe of `widget_slots`, and no walk over the widgets.
 const State.is_declared := fn(state: *State, id: u64) -> b8 {
-    for widget in state.widgets.view() {
-        if widget.id == id {
-            return true;
+    return state.widget_slots[state.widget_slot(id)] != 0;
+};
+
+/// The slot of `widget_slots` that holds the widget of `id`, or the empty one where it is to be put.
+const State.widget_slot := fn(state: *State, id: u64) -> u64 {
+    let mut slot := id % WIDGET_SLOTS;
+    while state.widget_slots[slot] != 0 limit iterations WIDGET_SLOTS {
+        if state.widgets[u64.(state.widget_slots[slot]) - 1].id == id {
+            break;
         }
+        slot = (slot + 1) % WIDGET_SLOTS;
     }
-    return false;
+    return slot;
 };
 
 const State.widget_register := fn(state: *mut State, id: u64, bounds: Rect, is_sideways: b8) -> WidgetState {
-    let top := *state.top();
-    let given := state.given;
+    let top := state.top();
+    let given := &state.given;
     state.widget_last = id;
     if state.disabled_depth > 0 {
         // Whatever kind of field it is, it gives the keyboard back.
@@ -1722,6 +1737,7 @@ const State.widget_register := fn(state: *mut State, id: u64, bounds: Rect, is_s
         &mut state.widgets,
         .{ id, group = top.group.or(index), grid = top.grid, root_panel = top.root_panel, bounds, is_sideways },
     );
+    state.widget_slots[state.widget_slot(id)] = convert.exact(u16, index + 1);
     let root_id := if let .some(root) := top.root_panel { state.panels[root].id } else { 0 };
     if state.focus_first != 0 and root_id == state.focus_first {
         state.focus_set(id);
@@ -1960,7 +1976,7 @@ pub const State.field_note := fn(state: *mut State, bounds: Rect) {
 // Panels.
 
 pub const State.panel_find := fn(state: *State, id: u64) -> ?u64 {
-    for index in 0 .. PANELS_MAX {
+    for index in 0 .. state.panels_used {
         if state.panel_ids[index] == id {
             return .some(index);
         }
@@ -1972,28 +1988,31 @@ pub const State.panel_find := fn(state: *State, id: u64) -> ?u64 {
 /// none when this very pass declared all of them.
 pub const State.panel_claim := fn(state: *mut State, id: u64) -> ?u64 {
     // They come in the same order every pass, so the next one is where the last one was found.
-    for step in 0 .. PANELS_MAX {
-        let index := (state.panel_next + step) % PANELS_MAX;
+    for step in 0 .. state.panels_used {
+        let index := (state.panel_next + step) % state.panels_used;
         if state.panel_ids[index] == id {
             state.panel_next = (index + 1) % PANELS_MAX;
             return .some(index);
         }
     }
+    // The slots are taken in order, so the first free one is the one past the last taken.
+    let free := state.panels_used;
     let mut chosen: ?u64 = .none;
     let mut chosen_pass := state.pass_serial;
-    for index in 0 .. PANELS_MAX {
-        if state.panel_ids[index] == 0 {
-            chosen = .some(index);
-            break;
-        }
-        if state.panels[index].pass < chosen_pass {
-            chosen = .some(index);
-            chosen_pass = state.panels[index].pass;
+    if free < PANELS_MAX {
+        chosen = .some(free);
+    } else {
+        for index in 0 .. PANELS_MAX {
+            if state.panels[index].pass < chosen_pass {
+                chosen = .some(index);
+                chosen_pass = state.panels[index].pass;
+            }
         }
     }
     let index := chosen?;
     state.panel_ids[index] = id;
     state.panels[index] = .{ id };
+    state.panels_used = math.max(state.panels_used, index + 1);
     state.panel_next = (index + 1) % PANELS_MAX;
     return .some(index);
 };
@@ -2010,7 +2029,7 @@ const PanelState.is_over := fn(panel: *PanelState, other: *PanelState) -> b8 {
 
 /// By where the panels over it were last, since the one that covers it may not have been declared yet.
 const State.is_panel_covered := fn(state: *State, index: u64, point: f32x2) -> b8 {
-    for other in 0 .. PANELS_MAX {
+    for other in 0 .. state.panels_used {
         if other != index and not state.panels[other].is_passive and state.is_standing(other) and state.panels[
             other
         ].is_over(&state.panels[index]) {
@@ -2023,7 +2042,7 @@ const State.is_panel_covered := fn(state: *State, index: u64, point: f32x2) -> b
 };
 
 const State.is_under_modal := fn(state: *State, index: ?u64) -> b8 {
-    for other in 0 .. PANELS_MAX {
+    for other in 0 .. state.panels_used {
         if index == .some(other) or not state.is_standing(other) or not state.panels[other].is_modal {
             continue;
         }
@@ -2044,7 +2063,7 @@ const State.panel_raise := fn(state: *mut State, index: u64) -> b8 {
     }
     let mut is_behind: b8 = false;
     let mut is_hidden: b8 = false;
-    for other in 0 .. PANELS_MAX {
+    for other in 0 .. state.panels_used {
         let panel := &state.panels[other];
         if other == index or not state.is_standing(other) or panel.z != state.panels[index].z {
             continue;
@@ -2080,7 +2099,7 @@ pub const State.pointed_take := fn(state: *mut State, id: u64) -> b8 {
 /// How many of the standing panels lie under it, which is the layer it is drawn in.
 const State.panel_rank := fn(state: *State, index: u64) -> u64 {
     let mut rank: u64 = 0;
-    for other in 0 .. PANELS_MAX {
+    for other in 0 .. state.panels_used {
         if other != index and state.is_standing(other) and state.panels[index].is_over(&state.panels[other]) {
             rank += 1;
         }
@@ -2091,7 +2110,7 @@ const State.panel_rank := fn(state: *State, index: u64) -> u64 {
 /// How many of the standing panels have a lower `z`.
 pub const State.panels_below := fn(state: *State, z: s32) -> u64 {
     let mut count: u64 = 0;
-    for index in 0 .. PANELS_MAX {
+    for index in 0 .. state.panels_used {
         if state.is_standing(index) and state.panels[index].z < z {
             count += 1;
         }
@@ -2288,7 +2307,7 @@ pub const State.panel_begin := fn(state: *mut State, id: String, opening: *Openi
     }
     panel.scale = state.scale;
 
-    let look := *state.look();
+    let look := state.look();
     let role := if options.role != .inherit { options.role } else { parent.role };
     let insets := state.insets(options);
     let before := insets.before;
@@ -2482,7 +2501,7 @@ const State.top_place := fn(
     is_covered: b8,
 ) -> Placed {
     let options := &opening.options;
-    let look := *state.look();
+    let look := state.look();
     let measured := state.panels[index].size;
     let is_docked := options.dock != .none;
     // A modal panel covers the docked ones, so it has their room too.
@@ -2648,9 +2667,11 @@ const State.child_place := fn(state: *mut State, index: u64, options: *Panel, pa
 pub const State.panel_end := fn(state: *mut State)
 requires state.containers.count > 1
 {
-    let closed := state.containers.pop().or(*state.top());
-    let parent := *state.top();
-    let look := *state.look();
+    let .some(closed) := state.containers.pop() else {
+        return;
+    };
+    let parent := state.top();
+    let look := state.look();
     let options := &closed.options;
     let .some(index) := closed.panel else {
         return;
@@ -2732,8 +2753,8 @@ requires state.containers.count > 1
 
 /// The wheel, a finger, the paging keys and the bars, each going to the innermost container it can move.
 const State.scroll_read := fn(state: *mut State, index: u64, closed: *Container, reach: f32x2, shown: Rect) {
-    let look := *state.look();
-    let given := state.given;
+    let look := state.look();
+    let given := &state.given;
     let key := state.panels[index].id;
     let point := state.pointer.or(.{ -1.0e6, -1.0e6 });
     let is_under := not closed.is_covered and not state.is_claimed(point, closed.key) and shown.contains(point);
@@ -3253,9 +3274,11 @@ pub const State.list_begin := fn(state: *mut State, rows: *List, table: ?Columns
 /// Before `list_begin`: finds the rows of the focus and of the typing again where rows came or went since, by their key.
 pub const State.rows_find := fn(state: *mut State, count: u64, $key: fn(index: u64) -> u64) {
     if state.focus != 0 {
-        state.focus_row.row = state.row_again(&state.focus_row, count, key);
+        let row := state.row_again(&state.focus_row, count, key);
+        state.focus_row.row = row;
     }
-    state.typing_row.row = state.row_again(&state.typing_row, count, key);
+    let row := state.row_again(&state.typing_row, count, key);
+    state.typing_row.row = row;
 };
 
 /// Where `known` stands in the open list, `count` where it is gone.

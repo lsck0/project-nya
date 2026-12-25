@@ -8,6 +8,7 @@ const core := scope "engine/ui/core";
 const list := scope "std/list";
 const math := scope "std/math";
 const meta := scope "std/meta";
+const storage := scope "std/memory";
 const text := scope "std/text";
 
 pub const UNDO_STEPS_MAX: u64 = 256;
@@ -64,41 +65,20 @@ const Target.replace := fn(target: *mut Target, range: Range(u64), added: String
     switch target.storage {
         case .buffer(buffer) {
             let old := buffer.view();
-            let count := range.start + added.count + rest;
-            // Both can fail, and neither touches what is there.
-            let has_room := count <= old.count or buffer.reserve(count - old.count) is .value(_);
-            let .value(kept) := buffer.view().copy(context.temporary) else {
-                return false;
-            };
-            if not has_room {
-                return false;
+            // Text added at the end moves nothing: the write reserves first, so a full arena changes nothing.
+            if range.start == old.count and range.end == old.count {
+                return buffer.write(added) is .value(_);
             }
-            buffer.reset();
-            return buffer.write(kept[..range.start]) is .value(_)
-                and buffer.write(added) is .value(_)
-                and buffer.write(kept[range.end..]) is .value(_);
+            // The room is made first, so a full arena changes nothing.
+            return buffer.splice(range, added) is .value(_);
         }
         case .inline(held) {
             let to := range.start + added.count;
-            if to < range.end {
-                copy_forward(held.bytes, to, held.bytes[range.end .. range.end + rest]);
-            } else if to > range.end {
-                let mut left := rest;
-                while left > 0 limit iterations held.bytes.count {
-                    left -= 1;
-                    held.bytes[to + left] = held.bytes[range.end + left];
-                }
-            }
-            copy_forward(held.bytes, range.start, added.bytes());
+            storage.move(held.bytes, range.end .. range.end + rest, to);
+            storage.copy(held.bytes[range.start .. to], added.bytes());
             *held.count = to + rest;
             return true;
         }
-    }
-};
-
-const copy_forward := fn(to: Slice(*mut u8), at: u64, bytes: Slice(*u8)) {
-    for index in 0 .. bytes.count {
-        to[at + index] = bytes[index];
     }
 };
 
@@ -239,7 +219,7 @@ pub const Editor.replace := fn(
     }
     if not target.replace(range, fitting) {
         // Nothing changed, so nothing is to be taken back.
-        editor.history = .{};
+        history_clear(&mut editor.history);
         return range.end;
     }
     return range.start + fitting.count;
@@ -280,7 +260,7 @@ const History := struct {
 };
 
 const History.write := fn(history: *mut History, at: u64, bytes: Slice(*u8)) {
-    copy_forward(history.log[..], at, bytes);
+    storage.copy(history.log[at .. at + bytes.count], bytes);
 };
 
 const Editor.history_record := fn(editor: *mut Editor, before: String, range: Range(u64), added: String, kind: Kind) {
@@ -342,7 +322,7 @@ const history_clear := fn(history: *mut History) {
 const history_drop_first := fn(history: *mut History) {
     let first := history.edits.remove(0);
     let dropped := first.removed + first.inserted;
-    copy_forward(history.log[..], 0, history.log[dropped .. history.used]);
+    storage.move(history.log[..], dropped .. history.used, 0);
     history.used -= dropped;
     for edit in &mut history.edits {
         edit.offset -= dropped;
@@ -379,11 +359,7 @@ const History.joins := fn(history: *mut History, at: u64, removed: Slice(*u8), a
                 return false;
             }
             // It eats to the left, so what it took goes in front. The run is the last thing in the log.
-            let mut left := last.removed;
-            while left > 0 limit iterations UNDO_BYTES_MAX {
-                left -= 1;
-                history.log[last.offset + removed.count + left] = history.log[last.offset + left];
-            }
+            storage.move(history.log[..], last.offset .. last.offset + last.removed, last.offset + removed.count);
             history.write(last.offset, removed);
             last.at = at;
             last.removed += removed.count;
@@ -703,6 +679,8 @@ pub const line_of := fn(source: String, is_masked: b8, is_visual: b8) -> Line {
 /// One star for each character, in `context.temporary`.
 const masked := fn(source: String) -> String {
     let mut stars := text.Buffer.create(context.temporary);
+    // A character is at least one byte, so the bytes of the source are room enough for one star each.
+    _ = stars.reserve(source.count);
     for _ in source {
         if stars.write(MASK) is .error {
             break;
@@ -742,25 +720,38 @@ pub const Line.width := fn(line: *Line, $advance: fn(words: String, bytes: u64) 
 pub const Line.caret_x := fn(line: *Line, offset: u64, $advance: fn(words: String, bytes: u64) -> f32) -> f32 {
     let at := line.shown_offset(math.min(offset, line.source.count));
     if let .some(runs) := &line.runs {
+        let mut passed: RunsPassed = .{};
         for caret in bidi.carets_of(line.words, runs) {
             if caret.offset == at {
-                return line.run_x(runs, caret, advance);
+                return line.run_x(runs, caret, &mut passed, advance);
             }
         }
     }
     return advance(line.words, at);
 };
 
+/// The runs left of the last caret asked for and how wide they are. Carets come from left to right, so each run is
+/// measured once however many carets of one line are asked for.
+const RunsPassed := struct {
+    count: u64 = 0;
+    width: f32 = 0.0;
+};
+
 const Line.run_x := fn(
     line: *Line,
     runs: *bidi.Runs,
     caret: bidi.Caret,
+    passed: *mut RunsPassed,
     $advance: fn(words: String, bytes: u64) -> f32,
 ) -> f32 {
-    let mut left: f32 = 0.0;
-    for run in runs[..caret.run] {
-        left += advance(line.words[run.offset .. run.end()], run.count);
+    if caret.run < passed.count {
+        *passed = .{};
     }
+    for run in runs[passed.count .. caret.run] {
+        passed.width += advance(line.words[run.offset .. run.end()], run.count);
+    }
+    passed.count = caret.run;
+    let left := passed.width;
     let run := &runs[caret.run];
     let words := line.words[run.offset .. run.end()];
     let into := advance(words, caret.offset - run.offset);
@@ -773,8 +764,9 @@ pub const Line.offset_at := fn(line: *Line, x: f32, $advance: fn(words: String, 
         // Widths no longer grow with the offset, so each place is measured.
         let mut best: u64 = 0;
         let mut distance_best := f32.infinity;
+        let mut passed: RunsPassed = .{};
         for caret in bidi.carets_of(line.words, runs) {
-            let place := line.run_x(runs, caret, advance);
+            let place := line.run_x(runs, caret, &mut passed, advance);
             let distance := math.abs(place - x);
             if distance < distance_best {
                 best = caret.offset;

@@ -858,11 +858,15 @@ requires plotted.series.count <= SERIES_MAX and plotted.marks.count <= MARKS_MAX
     let mut x_step := (frame.x_high - frame.x_low) / READOUT_PRECISION;
     let mut y_step := (f64.(frame.y_high) - f64.(frame.y_low)) / READOUT_PRECISION;
     let mut x_labels: TickLabels = .{};
+    let mut y_labels: TickLabels = .{};
     if plotted.has_axes {
         y_step = frame.y_ticks_set(&plotted, height, line);
         let mut column: f32 = 0.0;
-        for tick in frame.y_ticks.view() {
-            let width := interface.text_width(.small, number_text(*tick, y_step));
+        // Each label is made once, for the width of the column here and for the drawing below.
+        for index in 0 .. frame.y_ticks.count {
+            let words := number_text(frame.y_ticks.places[index], y_step);
+            y_labels[index] = .{ words };
+            let width := interface.text_width(.small, words);
             column = math.max(column, math.ceil(width) + gap);
         }
         // The labels' column may not take half of a narrow chart.
@@ -897,11 +901,11 @@ requires plotted.series.count <= SERIES_MAX and plotted.marks.count <= MARKS_MAX
         );
     }
 
-    for tick in frame.y_ticks.view() {
-        let centered := math.round(frame.y_at(plot, convert.saturate(f32, *tick)) - line * 0.5);
+    for index in 0 .. frame.y_ticks.count {
+        let centered := math.round(frame.y_at(plot, convert.saturate(f32, frame.y_ticks.places[index])) - line * 0.5);
         let y := math.clamp(centered, plot.y ..= math.max(plot.far().y - line, plot.y));
         let place: Rect = .{ x = bounds.x, y, width = plot.x - bounds.x - gap, height = line };
-        label_draw(interface, place, number_text(*tick, y_step), style.text_dim, .end);
+        label_draw(interface, place, y_labels[index].words, style.text_dim, .end);
     }
     for tick in &x_labels[..frame.x_ticks.count] {
         label_draw(interface, tick.bounds, tick.words, style.text_dim);

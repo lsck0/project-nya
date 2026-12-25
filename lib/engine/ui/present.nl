@@ -252,6 +252,8 @@ pub const LabelDraw := struct {
     /// Pixels each letter shakes by, and the time that places it.
     shake: f32 = 0.0;
     shake_time: f32 = 0.0;
+    /// The size `Interface.label` measured for the shown words in `room`, 0 where it did not measure.
+    natural: f32x2 = .{ 0.0, 0.0 };
 };
 
 pub const ChoiceDraw := struct {

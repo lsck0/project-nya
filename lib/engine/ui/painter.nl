@@ -130,12 +130,19 @@ pub const Statistics.count_of := fn(statistics: *Statistics, outcome: Outcome) -
     return statistics.outcomes[meta.enum_value(outcome)];
 };
 
+/// Where the copies of a label that make its outline lie beside it, in whole pixels, as a style and a scale give them.
+const Ring := struct {
+    count: u64 = 0;
+    offsets: f32x2[OUTLINE_COPIES_WIDE] = .{};
+};
+
 /// One depth of styles: what the layout reads, and the fonts only this file needs.
 const Depth := struct {
     look: present.Look;
     fonts: render2d.Font[ROLES];
     /// A panel with a scale of its own lies over one at the window's.
     scale: f32;
+    outline_ring: Ring;
 };
 
 const TextureReference := asset.Reference(asset.Texture);
@@ -310,8 +317,23 @@ pub const look_build := fn(painter: *mut Painter, depth: u64, style: *ui.Style, 
     look.title_inset = math.round(look.padding * 0.25);
     look.title_gap = look.padding;
 
-    painter.depths[depth] = .{ look, fonts, scale };
+    painter.depths[depth] = .{ look, fonts, scale, outline_ring = ring_of(style, scale) };
     return look;
+};
+
+/// The outline of a label is copies of it in a ring, which a look keeps so that no label works out the angles again.
+const ring_of := fn(style: *ui.Style, scale: f32) -> Ring {
+    let mut ring: Ring = .{};
+    let width := math.round(style.text_outline * scale);
+    if not (style.text_outline_color.alpha > 0.0 and width > 0.0) {
+        return ring;
+    }
+    ring.count = if width > OUTLINE_FINE { OUTLINE_COPIES_WIDE } else { OUTLINE_COPIES };
+    for index in 0 .. ring.count {
+        let turn := convert.round_nearest(f32, index) * math.tau / convert.round_nearest(f32, ring.count);
+        ring.offsets[index] = .{ math.round(math.cos(turn) * width), math.round(math.sin(turn) * width) };
+    }
+    return ring;
 };
 
 pub const look_use := fn(painter: *mut Painter, depth: u64) {
@@ -448,20 +470,8 @@ pub const PictureShown := struct {
 /// The picture at `path`, or `.none` until it is there. `side` is how long its longer side is drawn, for a vector, and 0
 /// where any size will do.
 pub const Painter.picture := fn(painter: *mut Painter, path: String, side: u32) -> ?PictureShown {
-    let mut picture := if let .some(held) := painter.pictures.get(path) {
-        held
-    } else {
-        if painter.is_picture_refused {
-            painter.miss(.no_memory);
-            return .none;
-        }
-        let .value(opened) := painter.picture_load(path, side) else {
-            painter.is_picture_refused = true;
-            log.warn("no memory for another ui picture", .{ path });
-            painter.miss(.no_memory);
-            return .none;
-        };
-        opened
+    let .some(picture) := painter.picture_held(path, side) else {
+        return .none;
     };
 
     // Never smaller again, or one icon drawn at two sizes would load itself in turns.
@@ -495,7 +505,6 @@ pub const Painter.picture := fn(painter: *mut Painter, path: String, side: u32) 
             picture.is_failure_logged = true;
         }
     }
-    painter.pictures[path] = picture;
     let image := found?;
     let .some(texture) := image.texture else {
         painter.miss(.no_device);
@@ -505,8 +514,27 @@ pub const Painter.picture := fn(painter: *mut Painter, path: String, side: u32) 
     return .some(.{ texture, size });
 };
 
+/// What is known of the picture at `path`, which `picture` changes where it stands. It is loaded at its first ask, and
+/// `.none`, with the reason noted, where there is no memory to load it. The one lookup of the path is this one.
+const Painter.picture_held := fn(painter: *mut Painter, path: String, side: u32) -> ?*mut Picture {
+    if let .some(held) := painter.pictures.get_pointer(path) {
+        return .some(held);
+    }
+    if painter.is_picture_refused {
+        painter.miss(.no_memory);
+        return .none;
+    }
+    if painter.picture_load(path, side) is .error(_) {
+        painter.is_picture_refused = true;
+        log.warn("no memory for another ui picture", .{ path });
+        painter.miss(.no_memory);
+        return .none;
+    }
+    return painter.pictures.get_pointer(path);
+};
+
 @trace("ui.shapes.picture")
-const Painter.picture_load := fn(painter: *mut Painter, path: String, side: u32) -> Result(Picture, arena.OutOfMemory) {
+const Painter.picture_load := fn(painter: *mut Painter, path: String, side: u32) -> Result(void, arena.OutOfMemory) {
     // The style that names it may be gone before the picture is.
     let key := arena.print(painter.memory, path)!;
     let first := math.min(side, VECTOR_SIDE_MAX);
@@ -515,7 +543,6 @@ const Painter.picture_load := fn(painter: *mut Painter, path: String, side: u32)
         painter.assets.close(picture.shown);
         return .error(.out_of_memory);
     }
-    return picture;
 };
 
 const Painter.texture_open := fn(
@@ -602,6 +629,29 @@ pub const Painter.picture_draw := fn(painter: *mut Painter, path: String, source
         picture.texture,
         painter.place(bounds),
         .{ source = region_of(source), tint = painter.faded(tint) },
+    );
+};
+
+/// The picture shown over `bounds` as `repeats` tiles across and down, each the picture whole, in one quad whose sampler
+/// wraps: where the edge of a tile ends, the next begins. The tiles are as large as `bounds` divided by `repeats`.
+pub const Painter.picture_repeat := fn(
+    painter: *mut Painter,
+    picture: PictureShown,
+    bounds: Rect,
+    repeats: f32x2,
+    tint: Color,
+) {
+    let mut sampler: gpu.SamplerOptions = .{};
+    if let .some(device) := context.gpu.device {
+        sampler = device.texture(picture.texture).sampler;
+    }
+    sampler.address = .repeat;
+    let source: Rect = .{ width = picture.size.x * repeats.x, height = picture.size.y * repeats.y };
+    render2d.picture(
+        painter.view,
+        picture.texture,
+        painter.place(bounds),
+        .{ source = .some(source), tint = painter.faded(tint), sampler = .some(sampler) },
     );
 };
 
@@ -862,18 +912,25 @@ pub const Painter.tracked := fn(
         painter.miss(.font_loading);
         return 0.0;
     }
-    let width := tracked_width(font, content, tracking);
     if tracking <= 0.0 or not present.can_spread(content) {
         painter.letters(font, content, .{ math.round(at.x), math.round(at.y) }, color);
-        return width;
+        return font.width(content);
     }
-    let mut x := math.round(if painter.mirror > 0.0 { painter.mirror - at.x - width } else { at.x });
+    // A mirrored caption starts at its far end, so it has to be measured before its first letter is placed. Otherwise
+    // each letter is measured once, as it is drawn, and the sum is the width.
+    let mut x := math.round(at.x);
+    if painter.mirror > 0.0 {
+        x = math.round(painter.mirror - at.x - tracked_width(font, content, tracking));
+    }
+    let mut width: f32 = 0.0;
     let mut start: u64 = 0;
     for character in content {
         let end := start + text.encode(character).count;
         let letter := content[start .. end];
         render2d.text(painter.view, font, letter, .{ x, math.round(at.y) }, .{ color = painter.faded(color) });
-        x += font.width(letter) + tracking;
+        let step := font.width(letter) + tracking;
+        x += step;
+        width += step;
         start = end;
     }
     return width;
@@ -1007,14 +1064,9 @@ pub const Painter.words := fn(
         let fall: f32x2 = .{ painter.pixels(style.text_shadow_offset.x), painter.pixels(style.text_shadow_offset.y) };
         painter.words_copy(font, content, at, fall, room, align, style.text_shadow);
     }
-    let width := painter.pixels(style.text_outline);
-    if style.text_outline_color.alpha > 0.0 and width > 0.0 {
-        let copies := if width > OUTLINE_FINE { OUTLINE_COPIES_WIDE } else { OUTLINE_COPIES };
-        for index in 0 .. copies {
-            let turn := convert.round_nearest(f32, index) * math.tau / convert.round_nearest(f32, copies);
-            let beside: f32x2 = .{ math.round(math.cos(turn) * width), math.round(math.sin(turn) * width) };
-            painter.words_copy(font, content, at, beside, room, align, style.text_outline_color);
-        }
+    let ring := &painter.depths[painter.depth].outline_ring;
+    for index in 0 .. ring.count {
+        painter.words_copy(font, content, at, ring.offsets[index], room, align, style.text_outline_color);
     }
     painter.words_copy(font, content, at, .{ 0.0, 0.0 }, room, align, color);
 };

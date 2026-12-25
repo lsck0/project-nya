@@ -58,6 +58,9 @@ pub const Table := struct {
     /// One for each column, at scale 1. 0 takes what the others leave.
     widths: Slice(*f32);
     rows: u64;
+    /// True while the rows that were there stay as they were and only rows come at the end, as of a log. A table with
+    /// no sort then reads the new rows alone and not every row again.
+    is_append_only: b8 = false;
     page_rows: u64 = PAGE_ROWS;
     /// Shown in the filter while it is empty.
     filter_hint: String = "";
@@ -209,6 +212,28 @@ const State.order_rows := fn(
     }
 };
 
+/// Reads the rows that came after the last order and adds those that match, for a table with no sort whose earlier rows
+/// are as they were.
+@trace("ui.data_table.order")
+const State.order_appended := fn(state: *mut State, table: *Table, $cell: fn(row: u64, column: u64) -> String) {
+    let filter := state.filter.view();
+    for row in state.rows .. table.rows {
+        if not row_matches(row, table.headers.count, filter, cell) {
+            continue;
+        }
+        if state.shown < ROWS_MAX {
+            state.order[state.shown] = row;
+            state.shown += 1;
+        }
+        state.matched += 1;
+    }
+    state.rows = table.rows;
+    context.live.set(state.object, NUMBER_ROWS, state.rows);
+    context.live.set(state.object, NUMBER_MATCHED, state.matched);
+    context.live.set(state.object, NUMBER_SHOWN, state.shown);
+    context.live.add(state.object, NUMBER_ORDERINGS);
+};
+
 /// Reads each cell of the column once. Rows that are equal keep the program's order, whichever way it goes.
 const State.sort_rows := fn(
     state: *mut State,
@@ -221,7 +246,10 @@ const State.sort_rows := fn(
     for index in 0 .. state.shown {
         let row := state.order[index];
         let words := cell(row, sort.column);
-        keys[index] = .{ row, number = number_read(words), folded = text.to_folded(context.temporary, words)! };
+        let number := number_read(words);
+        // The text is compared only between rows that are no numbers.
+        let folded := if number is .some(_) { "" } else { text.to_folded(context.temporary, words)! };
+        keys[index] = .{ row, number, folded };
     }
     if sort.is_descending {
         slice.sort_by(keys, fn(left, right) right.is_before(left));
@@ -329,7 +357,8 @@ pub const Interface.data_table := fn(
 requires table.headers.count > 0 and table.widths.count == table.headers.count and table.page_rows > 0
 {
     let selected := state.selected;
-    if state.rows != table.rows {
+    let is_appended := table.is_append_only and table.rows > state.rows and state.sort is .none;
+    if state.rows != table.rows and not (is_appended and state.is_ordered) {
         state.is_ordered = false;
     }
     if let .some(picked) := selected and (state.selected_row >= table.rows or key(state.selected_row) != picked) {
@@ -351,6 +380,8 @@ requires table.headers.count > 0 and table.widths.count == table.headers.count a
         headers_draw(interface, &table, state);
         if not state.is_ordered {
             state.order_rows(&table, key, cell);
+        } else if state.rows != table.rows {
+            state.order_appended(&table, cell);
         }
         page_draw(interface, &table, state, key, cell);
     }

@@ -31,6 +31,7 @@ const log := scope "std/log";
 const math := scope "std/math";
 const meta := scope "std/meta";
 const present := scope "engine/ui/present";
+const storage := scope "std/memory";
 const text := scope "std/text";
 const ui := scope "engine/ui";
 const .{ Color } := scope "std/color";
@@ -141,6 +142,7 @@ pub const Memory := struct {
     is_selecting: b8 = false;
     click: ?Click = .none;
     syntax: SyntaxMemory = .{};
+    rows: RowsKept = .{};
     is_refusal_logged: b8 = false;
     is_length_logged: b8 = false;
 };
@@ -151,11 +153,26 @@ const Click := struct {
 };
 
 /// What the text before byte `upto` leaves open, and the hash of that text, so a view at rest does not scan it again.
+/// The hash of a point runs on from the point before, so that one pass over the bytes proves every point it passes.
+const SyntaxPoint := struct {
+    upto: u64 = 0;
+    state: code_syntax.State = .closed;
+    hash: u64 = 0;
+};
+
+/// A point every `SYNTAX_POINT_LINES` lines, so a view that moves up or down starts again from the nearest one before
+/// it and an edit loses only the points after it.
+const SYNTAX_POINTS_MAX: u64 = 64;
+const SYNTAX_POINT_LINES: u64 = 64;
+
 const SyntaxMemory := struct {
     language: code_syntax.Language = .plain;
-    state: code_syntax.State = .closed;
-    upto: u64 = 0;
-    hash: u64 = 0;
+    points: SyntaxPoint[SYNTAX_POINTS_MAX] = .{};
+    count: u64 = 0;
+    /// The last answer and how many points stood before it, so a view at rest has nothing to scan.
+    answer: SyntaxPoint = .{};
+    answer_after: u64 = 0;
+    has_answer: b8 = false;
 };
 
 pub const TextArea := struct {
@@ -184,6 +201,25 @@ const Page := struct {
 
 /// The byte each row starts at.
 const Rows := list.DynamicArray(u32);
+
+/// The most rows of a wrapped view that are kept from one pass to the next.
+const ROWS_KEPT_MAX: u64 = 2048;
+
+/// What a wrapped view's rows were found for: the text, the width it was cut to and the face it was measured in. While
+/// none of them changed, the rows are the same and need no measuring. The face is told by the width of a sample, since
+/// the interface has no number for it.
+const RowsKept := struct {
+    is_made: b8 = false;
+    hash: u64 = 0;
+    bytes: u64 = 0;
+    room: f32 = 0.0;
+    role: ui.TextRole = .inherit;
+    sample: f32 = 0.0;
+    count: u64 = 0;
+    starts: u32[ROWS_KEPT_MAX] = .{};
+};
+
+const FACE_SAMPLE := "Wmi0 ,j";
 
 // The bytes.
 
@@ -220,6 +256,17 @@ const line_end := fn(content: String, offset: u64) -> u64 {
     return text.find_with(content, "\n", .{ from = offset }).or(content.count);
 };
 
+/// How many digits `value` has in base 10, 1 for 0.
+const digits_count := fn(value: u64) -> u64 {
+    let mut digits: u64 = 1;
+    let mut rest := value / 10;
+    while rest > 0 limit iterations 20 {
+        digits += 1;
+        rest /= 10;
+    }
+    return digits;
+};
+
 const lines_count := fn(content: String) -> u64 {
     return text.count_of(content, "\n") + 1;
 };
@@ -231,6 +278,20 @@ const cursor_at := fn(content: String, offset: u64) -> Cursor {
         column += 1;
     }
     return .{ line = text.count_of(before, "\n"), column };
+};
+
+/// `cursor_at` for a view whose rows are known: in a code editor they are the lines, so the line is the row and the text
+/// before it is not counted again.
+const cursor_in := fn(page: *Page, rows: Slice(*u32), content: String, offset: u64) -> Cursor {
+    if not page.is_code {
+        return cursor_at(content, offset);
+    }
+    let line := row_of(rows, offset);
+    let mut column: u64 = 0;
+    for _ in content[u64.(rows[line]) .. offset] {
+        column += 1;
+    }
+    return .{ line, column };
 };
 
 /// `offset` in a text the caller may have changed since: not past its end and not inside a character.
@@ -342,6 +403,12 @@ const rows_find := fn(
     rows: *mut Rows,
 ) -> Result(void, arena.OutOfMemory) {
     rows.clear();
+    // Room for all of them at once, so the list does not grow in steps: a row for each line and, in a text area, for each
+    // time the room is used up.
+    let lines := lines_count(content);
+    let columns := math.max(convert.saturate(u64, math.floor(page.room.x / page.cell)), 1);
+    let wrapped := if page.is_code { 0 } else { content.count / columns };
+    rows.reserve(math.min(lines + wrapped, content.count + 1))!;
     let mut start: u64 = 0;
     while true limit iterations content.count + 1 {
         let end := line_end(content, start);
@@ -360,6 +427,45 @@ const rows_find := fn(
         }
         start = end + 1;
     }
+};
+
+/// `rows_find`, except that a wrapped view whose text, width and face are what its last rows were found for takes them
+/// from there, which is every pass but the one after an edit, and every call but the first after it.
+const rows_find_kept := fn(
+    interface: *mut Interface($State, $presenter),
+    page: *Page,
+    content: String,
+    rows: *mut Rows,
+    kept: *mut RowsKept,
+) -> Result(void, arena.OutOfMemory) {
+    if page.is_code {
+        return rows_find(interface, page, content, rows);
+    }
+    let text_hash := hash.wyhash(content.bytes());
+    let sample := width_of(interface, page.role, FACE_SAMPLE);
+    let is_same := kept.is_made
+        and kept.hash == text_hash
+        and kept.bytes == content.count
+        and kept.room == page.room.x
+        and kept.role == page.role
+        and kept.sample == sample;
+    if is_same {
+        rows.clear();
+        rows.append(kept.starts[..kept.count])!;
+        return;
+    }
+    rows_find(interface, page, content, rows)!;
+    kept.is_made = rows.items.count <= ROWS_KEPT_MAX;
+    if not kept.is_made {
+        return;
+    }
+    storage.copy(kept.starts[..rows.items.count], rows.items);
+    kept.count = rows.items.count;
+    kept.hash = text_hash;
+    kept.bytes = content.count;
+    kept.room = page.room.x;
+    kept.role = page.role;
+    kept.sample = sample;
 };
 
 /// Where the caret at `offset` stands, from the start of its row.
@@ -809,12 +915,12 @@ const typing_run := fn(
         is_moved = true;
     }
     if is_typed {
-        rows_find(interface, page, source.view(), rows)!;
+        rows_find_kept(interface, page, source.view(), rows, &mut view.memory.rows)!;
     }
 
     let outcome := keys_run(interface, page, source, view, rows.items, is_command)!;
     if outcome.is_edited {
-        rows_find(interface, page, source.view(), rows)!;
+        rows_find_kept(interface, page, source.view(), rows, &mut view.memory.rows)!;
     }
     // Enter does not end the typing, as it does in a field: it is a character here.
     let is_inside := if let .some(point) := interface.pointer() { page.bounds.contains(point) } else { false };
@@ -824,7 +930,7 @@ const typing_run := fn(
     let is_pressed := given.is_pointer_pressed and page.area.contains(interface.pointer().or(.{ -1.0, -1.0 }));
     // Kept before the press is measured, which was made on rows that show it.
     if (is_pressed or is_left) and composition_keep(interface, source, view)! {
-        rows_find(interface, page, source.view(), rows)!;
+        rows_find_kept(interface, page, source.view(), rows, &mut view.memory.rows)!;
     }
     let is_pointed := pointer_run(interface, page, view, source.view(), rows.items);
     if state.is_cancelling_typing or is_left or state.has_press(.tab) {
@@ -942,28 +1048,62 @@ const caret_follow := fn(
 // Colours.
 
 /// What the lines before `upto`, the start of one, leave open. A hash runs at the speed of memory and the scan does not,
-/// so the text above the view is hashed in every pass and scanned only where it changed or the view moved down.
+/// so the text above the view is hashed in every pass and scanned only from the last point that still holds: the one
+/// the view moved away from, or the last before an edit.
 const syntax_state_at := fn(view: *mut TextView, content: String, upto: u64) -> code_syntax.State {
     let memory := &mut view.memory.syntax;
     let bytes := content.bytes();
-    let is_kept := memory.language == view.language
-        and memory.upto <= upto
-        and hash.wyhash(bytes[..memory.upto]) == memory.hash;
-    if not is_kept {
-        *memory = .{ language = view.language, hash = hash.wyhash(bytes[..0]) };
+    if memory.language != view.language {
+        *memory = .{ language = view.language };
     }
-    if memory.upto == upto {
-        return memory.state;
+
+    // The points up to `upto` that the text still has, each proved by the bytes since the one before.
+    let mut valid: u64 = 0;
+    let mut start: SyntaxPoint = .{};
+    while valid < memory.count limit iterations SYNTAX_POINTS_MAX {
+        let point := memory.points[valid];
+        if point.upto > upto or point.upto > bytes.count {
+            break;
+        }
+        if hash.wyhash(bytes[start.upto .. point.upto], start.hash) != point.hash {
+            memory.count = valid;
+            break;
+        }
+        start = point;
+        valid += 1;
     }
-    let mut at := memory.upto;
+    if start.upto == upto {
+        return start.state;
+    }
+    let is_at_rest := memory.has_answer and memory.answer_after == valid and memory.answer.upto == upto;
+    if is_at_rest and hash.wyhash(bytes[start.upto .. upto], start.hash) == memory.answer.hash {
+        return memory.answer.state;
+    }
+
+    // What follows is scanned again, so the points behind it are made anew on the way.
+    memory.count = valid;
+    let mut state := start.state;
+    let mut at := start.upto;
+    let mut segment_start := start.upto;
+    let mut segment_hash := start.hash;
+    let mut lines: u64 = 0;
     while at < upto limit iterations bytes.count {
         let end := line_end(content, at);
-        code_syntax.highlight(view.language, content[at .. end], &mut memory.state);
+        code_syntax.highlight(view.language, content[at .. end], &mut state);
         at = end + 1;
+        lines += 1;
+        if lines == SYNTAX_POINT_LINES and at < upto and memory.count < SYNTAX_POINTS_MAX {
+            segment_hash = hash.wyhash(bytes[segment_start .. at], segment_hash);
+            segment_start = at;
+            memory.points[memory.count] = .{ upto = at, state, hash = segment_hash };
+            memory.count += 1;
+            lines = 0;
+        }
     }
-    memory.upto = upto;
-    memory.hash = hash.wyhash(bytes[..upto]);
-    return memory.state;
+    memory.answer = .{ upto, state, hash = hash.wyhash(bytes[segment_start .. upto], segment_hash) };
+    memory.answer_after = memory.count;
+    memory.has_answer = true;
+    return state;
 };
 
 const token_color := fn(style: *ui.Style, token: code_syntax.Token) -> Color {
@@ -1004,6 +1144,7 @@ const composed_in := fn(
     let composing := interface.state.given.composing;
     let words := returns_drop(context.temporary, composing.text)!;
     let mut whole := text.Buffer.create(context.temporary);
+    whole.reserve(content.count + words.count)!;
     whole.write(content[..selection.start])!;
     whole.write(words)!;
     whole.write(content[selection.end..])!;
@@ -1105,8 +1246,14 @@ const spans_draw := fn(
     at: f32x2,
 ) {
     let style := &interface.look().style;
-    // One run where all letters are drawn as they are stored.
-    let runs := bidi.runs_of(content[row.start .. row.end]);
+    // One run where all letters are drawn as they are stored, which the bytes of the line tell without resolving levels.
+    let line := content[row.start .. row.end];
+    let mut runs: bidi.Runs = .{};
+    if bidi.has_right_to_left(line) {
+        runs = bidi.runs_of(line);
+    } else if line.count > 0 {
+        _ = runs.push(.{ offset = 0, count = line.count, level = 0 });
+    }
     let mut run_x := at.x;
 
     for run in runs.view() {
@@ -1321,14 +1468,14 @@ const view_run := fn(
     defer context.temporary.scope_end(mark);
 
     let mut rows := Rows.create(context.temporary);
-    rows_find(interface, page, source.view(), &mut rows)!;
+    rows_find_kept(interface, page, source.view(), &mut rows, &mut view.memory.rows)!;
 
     let mut is_following := false;
     if state.is_input() and state.editor.owner == page.id and state.is_typing_over(widget) {
         _ = composition_keep(interface, source, view)!;
         state.typing_stop();
         view.memory.is_selecting = false;
-        rows_find(interface, page, source.view(), &mut rows)!;
+        rows_find_kept(interface, page, source.view(), &mut rows, &mut view.memory.rows)!;
     } else if state.is_input() and not widget.is_disabled {
         state.field_note(page.bounds);
         if state.editor.owner == page.id {
@@ -1385,8 +1532,9 @@ const view_run := fn(
     view.scroll.y = math.clamp(view.scroll.y, 0.0 ..= scroll_max);
     view.scroll.x = if page.is_code { math.max(view.scroll.x, 0.0) } else { 0.0 };
 
-    view.cursor = if is_editing { .some(cursor_at(content, state.editor.caret)) } else { .none };
-    view.lines = lines_count(content);
+    view.cursor = if is_editing { .some(cursor_in(page, rows.items, content, state.editor.caret)) } else { .none };
+    // A code editor's rows are its lines.
+    view.lines = if page.is_code { rows.items.count } else { lines_count(content) };
     view.first_row = math.min(convert.saturate(u64, math.floor(view.scroll.y / page.line)), shown.rows.count - 1);
     view.visible_rows = math.max(convert.saturate(u64, math.floor(page.room.y / page.line)), 1);
 
@@ -1496,7 +1644,7 @@ requires view.bytes_max <= TEXT_BYTES_MAX and source.view().count <= u32.maximum
     let margin := math.round(look.padding * 0.5);
     let cell := math.max(interface.text_width(role, "0"), 1.0);
     let lines := lines_count(source.view());
-    let digits := math.max(f"{lines}".count, NUMBER_DIGITS_MIN);
+    let digits := math.max(digits_count(lines), NUMBER_DIGITS_MIN);
     let gutter := math.round(convert.round_nearest(f32, digits) * cell + margin * 2.0);
     let lines_natural := convert.round_nearest(f32, math.min(lines, NATURAL_LINES_MAX) + 1);
     let natural: f32x2 = .{ gutter + cell * NATURAL_COLUMNS, lines_natural * line };

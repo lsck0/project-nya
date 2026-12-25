@@ -137,6 +137,10 @@ requires line.replies.count <= REPLIES_MAX and line.elapsed_seconds >= 0.0
 
 /// The first `count` letters of `content`.
 const letters_of := fn(content: String, count: u64) -> String {
+    // A letter has a byte at least, so there are not more letters than bytes.
+    if count >= content.count {
+        return content;
+    }
     let mut bytes: u64 = 0;
     let mut letters: u64 = 0;
     for letter in content {
@@ -178,9 +182,12 @@ const replies_show := fn(
     interface.focus_trap_begin();
     for index in 0 .. line.replies.count {
         // Its place is part of its id, so two replies of the same words are two widgets.
-        let label := f"{line.replies[index]}##reply {index}";
-        let id := interface.id(label, site);
-        if interface.selectable(label, interface.focus() == id, false, site) and picked is .none {
+        let around := interface.identity();
+        interface.identity_set(ui.id_ordinal(around, index));
+        let id := interface.id(line.replies[index], site);
+        let is_picked := interface.selectable(line.replies[index], interface.focus() == id, false, site);
+        interface.identity_set(around);
+        if is_picked and picked is .none {
             picked = .some(index);
         }
 

@@ -43,6 +43,35 @@ const SECONDS_PER_DAY: s64 = 86400;
 /// Monday first, as `time.Weekday` counts.
 const WEEKDAY_NAMES: String[meta.values(time.Weekday).count] = .{ "Mo", "Tu", "We", "Th", "Fr", "Sa", "Su" };
 const VIEW_NAMES: String[meta.values(View).count] = .{ "Week", "Month" };
+/// The label of each row of a week, made once.
+const HOUR_LABELS: String[24] = .{
+    "00:00",
+    "01:00",
+    "02:00",
+    "03:00",
+    "04:00",
+    "05:00",
+    "06:00",
+    "07:00",
+    "08:00",
+    "09:00",
+    "10:00",
+    "11:00",
+    "12:00",
+    "13:00",
+    "14:00",
+    "15:00",
+    "16:00",
+    "17:00",
+    "18:00",
+    "19:00",
+    "20:00",
+    "21:00",
+    "22:00",
+    "23:00",
+};
+/// What follows the words of an event in its id.
+const EVENT_SUFFIX := "##event";
 
 /// At scale 1, the height enough for the number of a day and one event.
 const CELL_PADDING: f32 = 4.0;
@@ -198,14 +227,16 @@ const Calendar.is_shown := fn(calendar: *Calendar, date: time.Date) -> b8 {
 const Calendar.placed := fn(calendar: *Calendar, events: Slice(*Event)) -> Result(Slice(*Placed), arena.OutOfMemory) {
     let placed := context.temporary.push_uninitialized(Placed, events.count)!;
     let first := calendar.day_first();
+    let days := calendar.days_shown();
     let mut count: u64 = 0;
     for index in 0 .. events.count {
         let event := &events[index];
-        if not calendar.is_shown(event.start.date) {
+        let day := event.start.date.days() - first;
+        if day < 0 or day >= days {
             continue;
         }
         let row: u64 = if calendar.view == .week { calendar.row_of(event) } else { 0 };
-        let column := convert.exact(u64, event.start.date.days() - first);
+        let column := convert.exact(u64, day);
         placed[count] = .{ cell = cell_key(row, column), start = event.start.seconds_since_epoch(), index };
         count += 1;
     }
@@ -246,9 +277,9 @@ const Grid.event_draw := fn(grid: *mut Grid, interface: *mut Interface($State, $
     let calendar := grid.calendar;
     let event := &grid.events[index];
     let clock := event.start.time;
-    let words := f"{clock.hour:0>2}:{clock.minute:0>2} {event.title}";
     // The words change as the event moves, and what follows `##` does not, so it keeps the focus.
-    let label := f"{words}##event";
+    let label := f"{clock.hour:0>2}:{clock.minute:0>2} {event.title}{EVENT_SUFFIX}";
+    let words := label[0 .. label.count - EVENT_SUFFIX.count];
 
     let carried := interface.dragged();
     let is_dragged := if let .some(payload) := carried {
@@ -304,9 +335,12 @@ const Calendar.keyed := fn(calendar: *Calendar, start: time.Civil, steps: s32x2)
     return .some(.{ date = date_moved(start.date, days)?, time = start.time });
 };
 
-const cell_begin := fn(interface: *mut Interface($State, $presenter), name: String) -> b8 {
-    return interface.panel_begin(
-        name,
+/// A cell is named by its place in the grid, as a number, so no text is made and hashed for each of them.
+const cell_begin := fn(interface: *mut Interface($State, $presenter), key: u64) -> b8 {
+    let around := interface.identity();
+    interface.identity_set(ui.id_ordinal(around, key));
+    let is_open := interface.panel_begin(
+        "cell",
         .{
             height = .{ kind = .fit, minimum = CELL_HEIGHT },
             padding = .some(CELL_PADDING),
@@ -314,6 +348,9 @@ const cell_begin := fn(interface: *mut Interface($State, $presenter), name: Stri
             role = .small,
         },
     );
+    // The grid goes on under its own identity, whether the cell is open or not.
+    interface.state.containers[interface.state.containers.count - (if is_open { 2 } else { 1 })].scope_key = around;
+    return is_open;
 };
 
 /// Closes a cell, which takes the events dropped on it. An hour gives an event its hour and leaves the minutes, a day
@@ -411,7 +448,7 @@ const Grid.month_draw := fn(grid: *mut Grid, interface: *mut Interface($State, $
             interface.space(0.0, 0.0);
             continue;
         };
-        if not cell_begin(interface, f"day-{place}") {
+        if not cell_begin(interface, place) {
             continue;
         }
         let is_outside := date.month != calendar.shown.month;
@@ -464,13 +501,13 @@ const Grid.week_draw := fn(grid: *mut Grid, interface: *mut Interface($State, $p
     names_draw(interface, calendar, first);
 
     for hour in calendar.hours {
-        interface.label(f"{hour:0>2}:00", interface.look().style.text_dim);
+        interface.label(HOUR_LABELS[u64.(hour)], interface.look().style.text_dim);
         for column in 0 .. WEEKDAYS {
             let .some(date) := date_at(first + column) else {
                 interface.space(0.0, 0.0);
                 continue;
             };
-            if not cell_begin(interface, f"slot-{column}-{hour}") {
+            if not cell_begin(interface, cell_key(u64.(hour), convert.exact(u64, column))) {
                 continue;
             }
             let cell: Cell = .{ date, hour = .some(hour) };

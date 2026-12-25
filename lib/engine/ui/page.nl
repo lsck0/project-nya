@@ -54,6 +54,7 @@ const math := scope "std/math";
 const meta := scope "std/meta";
 const present := scope "engine/ui/present";
 const readout := scope "engine/ui/game/readout";
+const storage := scope "std/memory";
 const style_sheet := scope "engine/ui/style_sheet";
 const text := scope "std/text";
 const ui := scope "engine/ui";
@@ -79,6 +80,9 @@ pub const Page := struct {
     board: document.Board;
     markup: style_sheet.Markup;
     looks: Slice(*mut present.Look);
+    /// The colours of the style at depth 0 as the page names them, built once with that look and read by every rule.
+    /// Unwritten until `has_look`.
+    palette: Slice(*mut style_sheet.Token);
     scales: f32[present.LOOKS_MAX] = .{};
     depth: u64 = 0;
     has_look: b8 = false;
@@ -100,16 +104,27 @@ pub const Page.create := fn(
 requires options.cell.x > 0.0 and options.cell.y > 0.0
 {
     let form := document.Form.create(options.memory, site)!;
-    let markup := style_sheet.Markup.create(options.memory, document.WIDGETS_MAX * 4, document.BODY_BYTES_MAX, site)!;
     let looks := options.memory.push_uninitialized(present.Look, present.LOOKS_MAX, site)!;
+    let palette := options.memory.push_uninitialized(style_sheet.Token, style_sheet.TOKENS, site)!;
     let board := document.Board.create(options.memory);
+    // Last of the calls that can fail, since it holds an arena of its own that a failure after it would leave.
+    let markup := style_sheet.Markup.create(options.memory, document.WIDGETS_MAX * 4, document.BODY_BYTES_MAX, site)!;
     return .value(
-        .{ options, form, board, markup, looks, object = context.live.open(&document.PRESENTED, "page", site) },
+        .{
+            options,
+            form,
+            board,
+            markup,
+            looks,
+            palette,
+            object = context.live.open(&document.PRESENTED, "page", site),
+        },
     );
 };
 
 #resource.Release
 pub const Page.destroy := fn(page: *mut Page) {
+    page.markup.destroy();
     context.live.close(page.object);
 };
 
@@ -128,8 +143,8 @@ pub const Page.statistics := fn(page: *Page) -> document.Statistics {
 };
 
 /// The elements of the last pass.
-pub const Page.body := fn(page: *Page) -> html.Safe {
-    return html"{page.markup.body()}{page.form.row_rest()}";
+pub const Page.body := fn(page: *mut Page) -> html.Safe {
+    return page.markup.body_closed(page.form.row_rest());
 };
 
 /// For the `Input` of the program's passes.
@@ -138,8 +153,11 @@ pub const Page.clipboard := fn(page: *mut Page) -> Clipboard {
 };
 
 const Page.tokens := fn(page: *Page) -> html.Css {
+    if page.has_look {
+        return style_sheet.tokens_with(&page.looks[0], page.palette, page.follows_scheme);
+    }
     let plain: ui.Style = .{};
-    let look := if page.has_look { page.looks[0] } else { present.look_scale(&plain, 1.0) };
+    let look := present.look_scale(&plain, 1.0);
     return style_sheet.tokens(&look);
 };
 
@@ -158,7 +176,7 @@ pub const Page.style := fn(page: *Page, fonts: Slice(*style_sheet.Font) = .{}) -
 /// Answers with the whole page.
 @trace("ui.page.send")
 pub const Page.send := fn(
-    page: *Page,
+    page: *mut Page,
     exchange: *mut http.Exchange,
     head: document.Head,
 ) -> Result(http.Status, error.Error) {
@@ -193,7 +211,8 @@ pub const Page.fragment_send := fn(
     document.presented_note(page.object, &page.form, &page.markup);
     exchange.response.header_set("Cache-Control", "no-store")!;
     let uploads := page.form.upload_forms(exchange.memory, is_once)!;
-    exchange.response.html(html"{page.body()}{uploads}{page.board.copied_take()}")!;
+    let closing := html"{page.form.row_rest()}{uploads}{page.board.copied_take()}";
+    exchange.response.html(page.markup.body_closed(closing))!;
     return .value(.ok);
 };
 
@@ -327,8 +346,10 @@ const look_build := fn(page: *mut Page, depth: u64, style: *ui.Style, scale: f32
     page.looks[depth] = look;
     page.scales[depth] = scale;
     if depth == 0 {
+        let entries := style_sheet.palette(style);
+        storage.copy(page.palette, entries[..]);
         page.has_look = true;
-        page.follows_scheme = style_sheet.palette_is_default(style);
+        page.follows_scheme = style_sheet.tokens_are_default(entries[..]);
     }
     return look;
 };
@@ -394,6 +415,9 @@ const draw := fn(page: *mut Page, widget: *present.WidgetDraw) {
     }
 
     let row := page.form.row_begin(&name, widget);
+    // Everything from here is built in pieces that are garbage once the element is written, so they go back with it.
+    let mark := context.temporary.scope_begin();
+    defer context.temporary.scope_end(mark);
     let element := switch page.element(&name, widget, control, is_inert, row) {
         case .value(made) { made }
         case .error(.out_of_memory) {
@@ -402,9 +426,13 @@ const draw := fn(page: *mut Page, widget: *present.WidgetDraw) {
         }
     };
     // The look goes with every body and not with the first page alone, so a style changed by an event arrives with it.
-    let look := if is_first { html"<style id=\"nya-theme\">{page.tokens()}</style>
-" } else { html"" };
-    _ = page.markup.write(html"{look}{element}");
+    if is_first {
+        _ = page.markup.write(
+            html"<style id=\"nya-theme\">{page.tokens()}</style>
+",
+        );
+    }
+    _ = page.markup.write(element);
 };
 
 const covers := fn(outer: Rect, inner: Rect) -> b8 {
@@ -422,13 +450,12 @@ const Page.element := fn(
     row: html.Attributes,
 ) -> Result(html.Safe, arena.OutOfMemory) {
     let kind := style_sheet.kind_name(widget.kind());
-    let rules := css"{frame_rules(widget)}{page.color_rules(widget)}{page.look_rules(widget)}";
     let press := if control == .submit { name.press_attributes() } else { attributes"" };
     let seen := if control == .text { attributes" data-seen=\"{name.seen}\"" } else { attributes"" };
     let state := widget_attributes(widget, is_inert);
     let role := role_attributes(widget, name);
     let content := page.content(name, widget)!;
-    let own := attributes" id=\"{name.id}\" class=\"nya-{kind}\" style=\"{rules}\"{press}{seen}{state}{role}{row}";
+    let own := attributes" id=\"{name.id}\" class=\"nya-{kind}\" style=\"{frame_rules(widget)}{page.color_rules(widget)}{page.look_rules(widget)}\"{press}{seen}{state}{role}{row}";
     if control == .submit {
         return .value(
             html"<button{own}>{content}</button>
@@ -484,7 +511,7 @@ const Page.color_rule := fn(page: *Page, property: html.Css, color: Color) -> ht
         return css"";
     }
     if page.follows_scheme {
-        if let .some(token) := style_sheet.token_find(&page.looks[0].style, color) {
+        if let .some(token) := style_sheet.token_find(page.palette, color) {
             let name := style_sheet.css_text(token);
             return css";{property}:var(--nya-{name})";
         }
@@ -500,7 +527,7 @@ const Page.color_rules := fn(page: *Page, widget: *present.WidgetDraw) -> html.C
         return css"";
     }
     if kind == .label and page.follows_scheme {
-        let token := style_sheet.token_find(&page.looks[0].style, widget.color);
+        let token := style_sheet.token_find(page.palette, widget.color);
         if token.or("") == "text" {
             return css"";
         }
@@ -655,7 +682,7 @@ const widget_attributes := fn(widget: *present.WidgetDraw, is_inert: b8) -> html
     let is_frameless := if let .panel(panel) := &widget.content { panel.options.is_frameless } else { false };
     let frameless := if is_frameless { attributes" data-frameless=\"1\"" } else { attributes"" };
     let press := if is_pressable(widget.kind()) { attributes" data-nya=\"click\"" } else { attributes"" };
-    return html.each(&.{ inert, disabled, focused, held, frameless, press }, fn(part) *part);
+    return attributes"{inert}{disabled}{focused}{held}{frameless}{press}";
 };
 
 const on_attribute := fn(is_on: b8) -> html.Attributes {
@@ -675,7 +702,7 @@ const role_attributes := fn(widget: *present.WidgetDraw, name: *document.Name) -
             attributes" role=\"button\" aria-pressed=\"{choice.is_on}\"{on_attribute(choice.is_on)}"
         }
         case .menu_item(item) {
-            html.each(&.{ document.menu_role(item), on_attribute(item.is_lit) }, fn(part) *part)
+            attributes"{document.menu_role(item)}{on_attribute(item.is_lit)}"
         }
         case .toggle(choice) {
             let role := if choice.is_box { "checkbox" } else { "switch" };
@@ -729,8 +756,8 @@ const Page.content := fn(
                 let chevron := if header.is_bare { html"" } else { html"<b>&gt;</b>" };
                 html"{chevron}{label}"
             }
-            case .meter(meter) { meter_content(label, bounds, meter) }
-            case .heat(heat) { page.heat_content(label, bounds, heat) }
+            case .meter(meter) { meter_content(label, bounds, meter)! }
+            case .heat(heat) { page.heat_content(label, bounds, heat)! }
             case .pair(pair) {
                 let unit := if pair.unit.count > 0 { html"<small>{pair.unit}</small>" } else { html"" };
                 html"<span>{label}</span><div><b>{pair.value}</b>{unit}</div>"
@@ -794,34 +821,63 @@ const title := fn(label: String, panel: *present.PanelDraw) -> html.Safe {
     return html"<span class=\"nya-title\" style=\"left:{left}px;right:{right}px;top:{top}px;height:{height}px\">{label}</span>";
 };
 
-const meter_content := fn(label: String, bounds: Rect, meter: *present.MeterDraw) -> html.Safe {
-    let mut cells := html"";
-    for index in 0 .. meter.cells {
-        let cell := if index + 1 == meter.filled {
-            html"<i data-on data-head></i>"
-        } else if index < meter.filled {
-            html"<i data-on></i>"
-        } else {
-            html"<i></i>"
-        };
-        cells = html"{cells}{cell}";
-    }
-    let place := inner_place(meter.bar, bounds);
-    return html"<span style=\"color:var(--tone)\">{label}<small>{meter.value}</small></span><p style=\"{place}\">{cells}</p>";
+const MeterCell := enum u8 {
+    off;
+    on;
+    head;
 };
 
-const Page.heat_content := fn(page: *Page, label: String, bounds: Rect, heat: *present.HeatDraw) -> html.Safe {
+const meter_cell_html := fn(cell: *MeterCell) -> html.Safe {
+    return switch *cell {
+        case .head { html"<i data-on data-head></i>" }
+        case .on { html"<i data-on></i>" }
+        case .off { html"<i></i>" }
+    };
+};
+
+const meter_content := fn(
+    label: String,
+    bounds: Rect,
+    meter: *present.MeterDraw,
+) -> Result(html.Safe, arena.OutOfMemory) {
+    let cells := context.temporary.push_uninitialized(MeterCell, meter.cells)!;
+    for index in 0 .. meter.cells {
+        cells[index] = if index + 1 == meter.filled {
+            .head
+        } else if index < meter.filled {
+            .on
+        } else {
+            .off
+        };
+    }
+    let place := inner_place(meter.bar, bounds);
+    return .value(
+        html"<span style=\"color:var(--tone)\">{label}<small>{meter.value}</small></span><p style=\"{place}\">{html.each(cells, meter_cell_html)}</p>",
+    );
+};
+
+const Page.heat_content := fn(
+    page: *Page,
+    label: String,
+    bounds: Rect,
+    heat: *present.HeatDraw,
+) -> Result(html.Safe, arena.OutOfMemory) {
     let style := &page.looks[page.depth].style;
     let room := convert.saturate(u64, math.floor(math.max(heat.strip.width, 0.0)));
     let columns := math.min(math.min(heat.samples.count, HEAT_COLUMNS_MAX), room);
-    let mut cells := html"";
+    let colors := context.temporary.push_uninitialized(Color, columns)!;
     for column in 0 .. columns {
-        let color := readout.heat_color(style, heat.tone, readout.heat_share(heat, column, columns));
-        let paint := style_sheet.css_text(f"#{color.to_u32() >> 8:0>6x}");
-        cells = html"{cells}<i style=\"background:{paint}\"></i>";
+        colors[column] = readout.heat_color(style, heat.tone, readout.heat_share(heat, column, columns));
     }
     let place := inner_place(heat.strip, bounds);
-    return html"<span style=\"color:var(--tone)\">&gt; {label}</span><p style=\"{place}\" aria-hidden=\"true\">{cells}</p>";
+    return .value(
+        html"<span style=\"color:var(--tone)\">&gt; {label}</span><p style=\"{place}\" aria-hidden=\"true\">{html.each(colors, heat_cell_html)}</p>",
+    );
+};
+
+const heat_cell_html := fn(color: *Color) -> html.Safe {
+    let paint := style_sheet.css_text(f"#{color.to_u32() >> 8:0>6x}");
+    return html"<i style=\"background:{paint}\"></i>";
 };
 
 /// The strip on either side of the thumb. At the end of its way there is no strip, and nothing to page to.
@@ -885,11 +941,11 @@ const Page.chart_content := fn(
         html""
     };
 
-    let mut series := html"";
+    let drawn := context.temporary.push_uninitialized(html.Safe, plot.chart.series.count)!;
     for index in 0 .. plot.chart.series.count {
-        let drawn := series_content(plot, index, ground)!;
-        series = html"{series}{drawn}";
+        drawn[index] = series_content(plot, index, ground)!;
     }
+    let series := html.each(drawn, fn(part) *part);
 
     let guide := if let .some(hover) := frame.hover {
         let path := f"M{frame.x_at(ground, hover.x):.1} 0V{height}";
@@ -917,7 +973,11 @@ const series_content := fn(plot: *present.ChartDraw, index: u64, ground: Rect) -
 
     let mut shape := text.Buffer.create(context.temporary);
     let mut wash := text.Buffer.create(context.temporary);
-    let mut dots := html"";
+    let places := context.temporary.push_uninitialized(
+        f32x2,
+        if series.kind == .scatter { points.values.count } else { 0 },
+    )!;
+    let mut dot_count: u64 = 0;
     // The stretch of a line that is being drawn: where it began and how far it has come.
     let mut stretch: ?f32x2 = .none;
     let bottom := style_sheet.pixels(ground.height);
@@ -949,10 +1009,8 @@ const series_content := fn(plot: *present.ChartDraw, index: u64, ground: Rect) -
                 shape.write(f"M{x + offset:.1} {top:.1}h{bar:.1}V{bottom:.1}h-{bar:.1}z")!;
             }
             case .scatter {
-                let across := f"{x:.1}";
-                let down := f"{y:.1}";
-                let radius := f"{chart.DOT:.1}";
-                dots = html"{dots}<circle cx=\"{across}\" cy=\"{down}\" r=\"{radius}\"/>";
+                places[dot_count] = .{ x, y };
+                dot_count += 1;
             }
         }
     }
@@ -977,9 +1035,16 @@ const series_content := fn(plot: *present.ChartDraw, index: u64, ground: Rect) -
                 }
             }
             case .bar { html"<path fill=\"{paint}\" d=\"{outline}\">{name}</path>" }
-            case .scatter { html"<g fill=\"{paint}\">{dots}{name}</g>" }
+            case .scatter { html"<g fill=\"{paint}\">{html.each(places[..dot_count], dot_html)}{name}</g>" }
         },
     );
+};
+
+const dot_html := fn(place: *f32x2) -> html.Safe {
+    let across := f"{place.x:.1}";
+    let down := f"{place.y:.1}";
+    let radius := f"{chart.DOT:.1}";
+    return html"<circle cx=\"{across}\" cy=\"{down}\" r=\"{radius}\"/>";
 };
 
 const STYLE: html.Css = css"html,body{{margin:0;min-height:100%;color:var(--nya-text);background:var(--nya-bg)}
@@ -1140,8 +1205,10 @@ const SCRIPT: html.Script = script"(function(){{
     var pressed=down;down=null;if(!pressed)return;
     var now=hit(e),isHere=now&&aim(now)===pressed.aim,isStill=Math.abs(e.clientX-pressed.x)<8&&Math.abs(e.clientY-pressed.y)<8;
     if(isHere||isStill)send(pressed.aim,'click',pressed.place);});
-  var hovered=null;surface.addEventListener('mousemove',function(e){{var t=hit(e);t=t&&t.dataset.nya==='click'?t:null;if(t===hovered)return;
-    if(hovered)hovered.removeAttribute('data-hover');hovered=t;if(t)t.setAttribute('data-hover','1');if(t)surface.setAttribute('data-point','1');else surface.removeAttribute('data-point');});
+  var hovered=null,moved=null,isFrameAsked=false;
+  function point(){{isFrameAsked=false;var e=moved;moved=null;if(!e)return;var t=hit(e);t=t&&t.dataset.nya==='click'?t:null;if(t===hovered)return;
+    if(hovered)hovered.removeAttribute('data-hover');hovered=t;if(t)t.setAttribute('data-hover','1');if(t)surface.setAttribute('data-point','1');else surface.removeAttribute('data-point');}
+  surface.addEventListener('mousemove',function(e){{moved=e;if(!isFrameAsked){{isFrameAsked=true;requestAnimationFrame(point);}});
   var keys={{ArrowUp:1,ArrowDown:1,ArrowLeft:1,ArrowRight:1,PageUp:1,PageDown:1,Home:1,End:1,Enter:1,Escape:1,' ':1};
   function focused(){{var a=document.activeElement;return a!==surface&&surface.contains(a)?part(a).id:'';}
   document.addEventListener('keydown',function(e){{var letter=e.key.toLowerCase();if(!(e.ctrlKey||e.metaKey)||e.altKey||e.shiftKey||letter!=='c'&&letter!=='x')return;

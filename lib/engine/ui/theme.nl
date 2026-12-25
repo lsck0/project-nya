@@ -73,25 +73,39 @@ pub const Themes.create := fn(
     options: Options = .{},
     site: meta.Location = meta.caller(),
 ) -> Result(Themes, arena.OutOfMemory) {
-    let mut themes: Themes = .{
-        options,
-        memory = arena.Arena.create(.{ capacity_bytes = COMPOSED_BYTES }, site)!,
-        shown = *options.dark,
+    // The reservation comes last, since a failure after it would leave it, and a failure of it leaves the file's open.
+    let own := Themes.own_open(options, site)!;
+    let .value(memory) := arena.Arena.create(.{ capacity_bytes = COMPOSED_BYTES }, site) else {
+        if let .some(opened) := own and let .some(store) := context.assets.store {
+            store.close(opened);
+        }
+        return .error(.out_of_memory);
     };
+    return .value(.{ options, memory, shown = *options.dark, own });
+};
+
+/// The person's own file, opened where there is one. Most people have none, so its absence is asked for and is no
+/// failed load.
+const Themes.own_open := fn(
+    options: Options,
+    site: meta.Location,
+) -> Result(?asset.Reference(asset.Bytes), arena.OutOfMemory) {
     if options.application == "" {
-        return .value(themes);
+        return .value(.none);
     }
     let .value(directory) := context.environment.user_directory(.configuration, options.application, context.temporary)
         else {
             log.debug("no directory for a theme of the person's own", .{ application = options.application });
-            return .value(themes);
+            return .value(.none);
         };
     let own := path.join(context.temporary, directory, OWN_NAME)!;
-    // Most people have none, so its absence is asked for and is no failed load.
-    if let .some(store) := context.assets.store and file.exists(own).or(false) {
-        themes.own = .some(store.open_file(asset.Bytes, own, .{}, site)!);
+    let .some(store) := context.assets.store else {
+        return .value(.none);
+    };
+    if not file.exists(own).or(false) {
+        return .value(.none);
     }
-    return .value(themes);
+    return .value(.some(store.open_file(asset.Bytes, own, .{}, site)!));
 };
 
 #resource.Release
@@ -160,21 +174,22 @@ const is_name := fn(name: String) -> b8 {
     return name.count > 0;
 };
 
-/// The names of the themes in `directory`, in order, for a settings screen to offer.
+/// The names of the themes in `directory`, in order, for a settings screen to offer. Only that directory is read, and not
+/// what lies below it.
 pub const list_in := fn(directory: String, memory: *mut arena.Arena) -> Result(Slice(*String), file.Error) {
-    let mut entries := file.walk(directory, context.temporary)!;
-    defer entries.close();
+    let opened := file.Directory.open(directory, context.temporary)!;
     let mut names: list.DynamicArray(String) = .create(memory);
-    for item in &mut entries {
+    names.reserve(opened.names.count)!;
+    for item in opened.entries() {
         let .value(entry) := item else {
             continue;
         };
-        let name := path.stem(entry.path);
-        if entry.depth == 0 and path.extension(entry.path) == EXTENSION and is_name(name) {
+        let name := path.stem(entry);
+        if path.extension(entry) == EXTENSION and is_name(name) {
             names.push(name.copy(memory)!)!;
         }
     }
-    slice.sort(names[..]);
+    slice.sort(names[..], .some(arena.scratch(memory)));
     return .value(names[..]);
 };
 

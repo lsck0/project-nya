@@ -284,14 +284,14 @@ const page_draw := fn(painter: *mut Painter, bounds: Rect) {
     let wanted := if look.page_tile > 0.0 { look.page_tile } else { size.x };
     let tile := math.round(math.max(math.max(wanted, least), least * (size.x / size.y)));
     let height := math.max(math.round(tile * (size.y / size.x)), 1.0);
-    let options: render2d.PictureOptions = .{ tint = painter.faded(look.style.page_tint.or(WHITE)) };
-    for row in 0 .. convert.saturate(u64, math.ceil(bounds.height / height)) {
-        let y := bounds.y + convert.round_nearest(f32, row) * height;
-        for column in 0 .. convert.saturate(u64, math.ceil(bounds.width / tile)) {
-            let x := bounds.x + convert.round_nearest(f32, column) * tile;
-            render2d.picture(painter.view, picture.texture, painter.place(.{ x, y, width = tile, height }), options);
-        }
+    // Whole tiles from the corner on, the last ones cut by the window's edge: one quad whose texture repeats over them.
+    let columns := math.ceil(bounds.width / tile);
+    let rows := math.ceil(bounds.height / height);
+    if not (columns >= 1.0 and rows >= 1.0) {
+        return;
     }
+    let covered: Rect = .{ x = bounds.x, y = bounds.y, width = columns * tile, height = rows * height };
+    painter.picture_repeat(picture, covered, .{ columns, rows }, look.style.page_tint.or(WHITE));
 };
 
 const panel_draw := fn(painter: *mut Painter, widget: *present.WidgetDraw, panel: *present.PanelDraw) {
@@ -363,6 +363,9 @@ const title_spread := fn(
     if font.face != painter.font(.body).face or widget.label.count > TITLE_BYTES_MAX {
         return false;
     }
+    // The capitals are needed for this one draw: they go back as the title is drawn, so no frame leaves one behind.
+    let mark := context.temporary.scope_begin();
+    defer context.temporary.scope_end(mark);
     let .value(title) := text.to_upper(context.temporary, widget.label) else {
         return false;
     };
@@ -907,16 +910,26 @@ const heat_draw := fn(painter: *mut Painter, widget: *present.WidgetDraw, heat: 
         painter.fill(strip, style.track);
         return;
     }
-    // A column for each sample while they fit, else one a pixel with the hottest of its samples.
+    // A column for each sample while they fit, else one a pixel with the hottest of its samples. Columns of one colour
+    // are one rectangle, which covers what they would have.
     let columns := math.min(heat.samples.count, convert.saturate(u64, math.floor(strip.width)));
-    let mut left := math.round(strip.x);
+    let mut run_start := math.round(strip.x);
+    let mut left := run_start;
+    let mut run_color: Color = TRANSPARENT;
     for column in 0 .. columns {
         let share := convert.round_nearest(f32, column + 1) / convert.round_nearest(f32, columns);
-        let right := math.round(strip.x + strip.width * share);
-        let place: Rect = .{ x = left, y = strip.y, width = math.max(right - left, 1.0), height = strip.height };
-        painter.fill(place, readout.heat_color(style, heat.tone, readout.heat_share(heat, column, columns)));
-        left = right;
+        let color := readout.heat_color(style, heat.tone, readout.heat_share(heat, column, columns));
+        if column > 0 and color != run_color {
+            painter.fill(.{ x = run_start, y = strip.y, width = left - run_start, height = strip.height }, run_color);
+            run_start = left;
+        }
+        run_color = color;
+        left = math.round(strip.x + strip.width * share);
     }
+    painter.fill(
+        .{ x = run_start, y = strip.y, width = math.max(left - run_start, 1.0), height = strip.height },
+        run_color,
+    );
 };
 
 const pair_draw := fn(painter: *mut Painter, widget: *present.WidgetDraw, pair: *present.PairDraw) {

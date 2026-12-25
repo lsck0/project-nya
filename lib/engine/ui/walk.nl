@@ -53,6 +53,9 @@ const FIND_FRAMES: u32 = 4 * 3 * SCROLL_FRAMES;
 /// Frames a shot waits for its picture. A window that is hidden draws none, and the walk has to end all the same.
 const CAPTURE_FRAMES: u32 = 600;
 
+/// The most bytes the transcript holds. The one past it is not written, and the counts go on.
+const TRANSCRIPT_BYTES_MAX: u64 = 1 << 22;
+
 const NUMBER_STEPS: u64 = 0;
 const NUMBER_SHOTS: u64 = 1;
 const NUMBER_FAILURES: u64 = 2;
@@ -202,7 +205,7 @@ requires options.surfaces.count > 0
         cursors,
         records_seen = log.captured().count,
         began = context.clock.elapsed(),
-        transcript = text.Buffer.create(options.memory),
+        transcript = text.Buffer.create_capped(options.memory, TRANSCRIPT_BYTES_MAX, site),
         object,
     };
 };
@@ -658,9 +661,12 @@ const Walk.miss := fn(walk: *mut Walk, line: String) {
     walk.note(line);
 };
 
-/// A transcript that is full keeps its beginning, where the first fault stands. The counts go on.
+/// A transcript that is full keeps its beginning, where the first fault stands, and a line that does not fit whole is
+/// not written at all. The counts go on.
 const Walk.note := fn(walk: *mut Walk, line: String) {
-    if walk.transcript.write(f"{line}\n") is .error(_) {
+    let is_full := walk.transcript.reserve(line.count + 1) is .error(_) or walk.transcript.write(line) is .error(_)
+        or walk.transcript.write("\n") is .error(_);
+    if is_full {
         context.live.failed(walk.object, "the transcript is full");
     }
 };

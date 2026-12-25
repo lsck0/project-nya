@@ -311,8 +311,9 @@ pub const Interface.sortable := fn(
         assert payload.kind == options.kind;
         // Named under what holds the lists and not under the list, so an item that moved is the same container,
         // measured and drawn in the pass it lands, and its widgets keep their focus.
-        interface.identity_set(around);
-        let is_open := interface.panel_begin(f"item-{payload.kind}-{payload.value}", options.item);
+        // The item is named by its kind and value as ordinals, which allocates no text to hash.
+        interface.identity_set(ui.id_ordinal(ui.id_ordinal(around, payload.kind), payload.value));
+        let is_open := interface.panel_begin("item", options.item);
         interface.state.containers[interface.state.containers.count - (if is_open { 2 } else { 1 })].scope_key = own;
         if not is_open {
             continue;

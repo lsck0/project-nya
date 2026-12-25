@@ -21,6 +21,7 @@
 scope menu;
 
 const input := scope "engine/input";
+const hash := scope "std/hash";
 const list := scope "std/list";
 const math := scope "std/math";
 const meta := scope "std/meta";
@@ -39,6 +40,10 @@ pub const DEPTH_MAX: u64 = 4;
 pub const PALETTE_ROWS: u64 = 8;
 pub const PALETTE_BYTES_MAX: u64 = 256;
 pub const PALETTE_WIDTH: f32 = 520.0;
+/// A shortcut as the keyboard names it, `Ctrl+Shift+Alt+Super+` and a key.
+const CHORD_BYTES_MAX: u64 = 64;
+/// Items of one list whose measures are kept from the pass over them that finds the width, for the pass that places them.
+const MEASURED_MAX: u64 = 64;
 
 /// Of the height of an item, the room for its tick or its arrow.
 const MARK_SHARE: f32 = 0.4;
@@ -141,6 +146,27 @@ pub const chord_text := fn(chord: ?input.Chord) -> String {
     return f"{control}{shift}{alt}{super}{named.key.label()}";
 };
 
+/// `chord_text` written into `words`, which takes no memory, for a width to be measured. What does not fit is left out.
+const chord_write := fn(words: *mut text.Fixed(CHORD_BYTES_MAX), chord: ?input.Chord) {
+    words.clear();
+    let .some(named) := chord else {
+        return;
+    };
+    if named.control {
+        let _ := words.append("Ctrl+");
+    }
+    if named.shift {
+        let _ := words.append("Shift+");
+    }
+    if named.alt {
+        let _ := words.append("Alt+");
+    }
+    if named.super {
+        let _ := words.append("Super+");
+    }
+    let _ := words.append(named.key.label());
+};
+
 /// The first item of `menu` and of those under it whose shortcut was pressed.
 const Interface.shortcut_find := fn(interface: *mut Interface($State, $presenter), menu: *Menu, depth: u64) -> ?*Item
 requires depth < DEPTH_MAX
@@ -182,7 +208,8 @@ limit depth DEPTH_MAX
 
 const Entry := struct {
     label: String;
-    hint: String = "";
+    /// Its shortcut, which `entry_place` writes beside it where it is drawn.
+    shortcut: ?input.Chord = .none;
     is_checked: b8 = false;
     is_submenu: b8 = false;
     /// Its submenu stands open, or the palette has chosen it.
@@ -192,10 +219,17 @@ const Entry := struct {
 const entry_of := fn(item: *Item) -> Entry {
     return .{
         label = item.label,
-        hint = chord_text(item.shortcut),
+        shortcut = item.shortcut,
         is_checked = item.is_checked,
         is_submenu = item.submenu is .some(_),
     };
+};
+
+/// What measuring an entry gives, which a list does once for each of its items in a pass.
+const Measured := struct {
+    width: f32 = 0.0;
+    /// What stands at the right of the words.
+    end: f32 = 0.0;
 };
 
 /// Before the words of an item.
@@ -209,27 +243,40 @@ const Interface.entry_end := fn(interface: *mut Interface($State, $presenter), e
     if entry.is_submenu {
         return padding + math.round(interface.item_height() * MARK_SHARE);
     }
-    return if entry.hint != "" { padding * 2.0 + interface.text_width(interface.role(), entry.hint) } else { 0.0 };
+    let .some(_) := entry.shortcut else {
+        return 0.0;
+    };
+    // Written where it is measured and no longer: what is drawn lives longer, and is made only where it is drawn.
+    let mut words: text.Fixed(CHORD_BYTES_MAX) = .{};
+    chord_write(&mut words, entry.shortcut);
+    return padding * 2.0 + interface.text_width(interface.role(), words.view());
 };
 
-const Interface.entry_width := fn(interface: *mut Interface($State, $presenter), entry: *Entry) -> f32 {
+const Interface.entry_measure := fn(interface: *mut Interface($State, $presenter), entry: *Entry) -> Measured {
     let words := interface.text_width(interface.role(), entry.label);
-    return math.ceil(interface.entry_front() + words + interface.entry_end(entry));
+    let end := interface.entry_end(entry);
+    return .{ width = math.ceil(interface.entry_front() + words + end), end };
 };
 
 const Interface.entry_place := fn(
     interface: *mut Interface($State, $presenter),
     entry: *Entry,
+    measured: Measured,
     site: meta.Location,
 ) -> ui.WidgetState {
-    let bounds := interface.place(.{ interface.entry_width(entry), interface.item_height() }, true);
+    let bounds := interface.place(.{ measured.width, interface.item_height() }, true);
     let widget := interface.widget(entry.label, bounds, false, site);
     if widget.id == 0 or not interface.is_drawn(bounds) {
         return widget;
     }
-    let room := bounds.width - interface.entry_front() - interface.entry_end(entry);
+    let room := bounds.width - interface.entry_front() - measured.end;
     let content: present.Content = .menu_item(
-        .{ hint = entry.hint, is_checked = entry.is_checked, is_submenu = entry.is_submenu, is_lit = entry.is_lit },
+        .{
+            hint = chord_text(entry.shortcut),
+            is_checked = entry.is_checked,
+            is_submenu = entry.is_submenu,
+            is_lit = entry.is_lit,
+        },
     );
     let label := interface.text_cut(interface.role(), entry.label, room);
     interface.draw(.{ content, bounds, state = widget, label });
@@ -409,20 +456,31 @@ requires level < DEPTH_MAX
     let is_input := interface.is_input();
     let mut shown: Shown = .{};
     let mut width: f32 = 0.0;
-    for item in menu.items {
-        if item.label != "" {
-            let entry := entry_of(item);
-            width = math.max(width, interface.entry_width(&entry));
+    let mut measured: Measured[MEASURED_MAX] = .{};
+    for index in 0 .. menu.items.count {
+        let item := &menu.items[index];
+        if item.label == "" {
+            continue;
+        }
+        let entry := entry_of(item);
+        let size := interface.entry_measure(&entry);
+        width = math.max(width, size.width);
+        if index < MEASURED_MAX {
+            measured[index] = size;
         }
     }
     let insets := state.insets(&.{});
     let under: Rect = .{ x = at.x, y = at.y, width = width + insets.before.x + insets.after.x };
-    // A submenu named as the menu it is in is another panel.
-    if not interface.float_begin(f"{menu.label} {level}", .{}, under, site) {
+    // A submenu named as the menu it is in is another panel: the level and the menu say which, not a string made of them.
+    let around := interface.identity();
+    interface.identity_set(ui.id_named(ui.id_ordinal(around, level), menu.label));
+    if not interface.float_begin("list", .{}, under, site) {
+        interface.identity_set(around);
         return shown;
     }
     let padding := interface.look().padding;
-    for item in menu.items {
+    for index in 0 .. menu.items.count {
+        let item := &menu.items[index];
         if item.label == "" {
             interface.separator();
             continue;
@@ -432,8 +490,9 @@ requires level < DEPTH_MAX
         let is_unfolded := interface.menu.depth > level + 1 and interface.menu.path[level + 1] == id;
         let mut entry := entry_of(item);
         entry.is_lit = entry.is_submenu and is_unfolded and not item.is_disabled;
+        let size := if index < MEASURED_MAX { measured[index] } else { interface.entry_measure(&entry) };
         state.disabled_depth += if item.is_disabled { 1 } else { 0 };
-        let widget := interface.entry_place(&entry, site);
+        let widget := interface.entry_place(&entry, size, site);
         state.disabled_depth -= if item.is_disabled { 1 } else { 0 };
         let bounds := interface.last_bounds();
         if entry.is_lit {
@@ -486,6 +545,7 @@ requires level < DEPTH_MAX
         }
     }
     interface.panel_end();
+    interface.identity_set(around);
     return shown;
 };
 
@@ -510,6 +570,10 @@ pub const Palette := struct {
     is_shown: b8 = false;
     /// The field has not had the keyboard yet.
     is_entering: b8 = false;
+    /// The rows for `matches_key`, made when the query or the tables changed and not in every pass.
+    matches: list.Fixed(Match, PALETTE_ROWS) = .{};
+    matches_key: u64 = 0;
+    has_matches: b8 = false;
 };
 
 /// How well `words` holds the letters of `query` in their order, whatever their case, `.none` where it does not.
@@ -538,9 +602,12 @@ pub const match_score := fn(query: String, words: String) -> ?s32 {
     return if wanted is .none { .some(score) } else { .none };
 };
 
-const Match := struct {
-    command: *Command;
+/// A row of the palette. `index` is of the command in the table the palette was given, which a row outlasts the pass
+/// that made it, where a pointer into the table would not.
+pub const Match := struct {
+    index: u64;
     score: s32;
+    shortcut: ?input.Chord = .none;
 };
 
 const command_score := fn(command: *Command, query: String) -> ?s32 {
@@ -550,10 +617,66 @@ const command_score := fn(command: *Command, query: String) -> ?s32 {
     return match_score(query, command.description);
 };
 
-/// The best first, equal ones as they were given.
-const matches_of := fn(commands: Slice(*Command), query: String) -> list.Fixed(Match, PALETTE_ROWS) {
-    let mut matches: list.Fixed(Match, PALETTE_ROWS) = .{};
+/// What `matches_of` was asked: the name typed and every byte the rows are made of, the names and descriptions of the
+/// commands and the commands and shortcuts of the menus, so a table that changes in any place is read again at the next
+/// key, at the cost of a pass over those bytes and not of scoring each command.
+const matches_key_of := fn(name: String, commands: Slice(*Command), menus: Slice(*Menu)) -> u64 {
+    let mut key := hash.fnv1a(name.bytes());
+    key = ui.id_ordinal(key, commands.count);
     for command in commands {
+        key = hash.fnv1a(command.name.bytes(), key);
+        key = ui.id_ordinal(key, command.name.count);
+        key = hash.fnv1a(command.description.bytes(), key);
+        key = ui.id_ordinal(key, command.description.count);
+    }
+    key = ui.id_ordinal(key, menus.count);
+    for menu in menus {
+        key = menu_key_of(menu, key, 0);
+    }
+    return key;
+};
+
+/// `key` with the commands and the shortcuts of the items of `menu` and of those under it taken in.
+const menu_key_of := fn(menu: *Menu, key: u64, depth: u64) -> u64
+requires depth < DEPTH_MAX
+limit depth DEPTH_MAX
+{
+    let mut folded := ui.id_ordinal(key, menu.items.count);
+    for item in menu.items {
+        if let .some(submenu) := item.submenu {
+            if depth + 1 < DEPTH_MAX {
+                folded = menu_key_of(submenu, folded, depth + 1);
+            }
+            continue;
+        }
+        folded = hash.fnv1a(item.command.bytes(), folded);
+        folded = ui.id_ordinal(folded, item.command.count);
+        if let .some(chord) := item.shortcut {
+            folded = hash.of_seeded(chord, folded);
+        }
+    }
+    return folded;
+};
+
+/// The shortcut an item of any of `menus` gives `command`.
+const shortcut_in := fn(menus: Slice(*Menu), command: String) -> ?input.Chord {
+    for menu in menus {
+        if let .some(chord) := shortcut_of(menu, command, 0) {
+            return .some(chord);
+        }
+    }
+    return .none;
+};
+
+/// The best first, equal ones as they were given.
+const matches_of := fn(
+    commands: Slice(*Command),
+    menus: Slice(*Menu),
+    query: String,
+) -> list.Fixed(Match, PALETTE_ROWS) {
+    let mut matches: list.Fixed(Match, PALETTE_ROWS) = .{};
+    for index in 0 .. commands.count {
+        let command := &commands[index];
         let .some(score) := command_score(command, query) else {
             continue;
         };
@@ -567,7 +690,8 @@ const matches_of := fn(commands: Slice(*Command), query: String) -> list.Fixed(M
         if matches.count == PALETTE_ROWS {
             matches.truncate(PALETTE_ROWS - 1);
         }
-        let is_kept := matches.insert(place, .{ command, score }) is .value(_);
+        let row: Match = .{ index, score, shortcut = shortcut_in(menus, command.name) };
+        let is_kept := matches.insert(place, row) is .value(_);
         assert is_kept;
     }
     return matches;
@@ -635,7 +759,13 @@ const Interface.palette_fill := fn(
     // The first word is the name, and what follows goes into the line as it was typed.
     let query := palette.query.view();
     let name_end := text.find(query, " ").or(query.count);
-    let matches := matches_of(commands, query[..name_end]);
+    let key := matches_key_of(query[..name_end], commands, menus);
+    if not palette.has_matches or palette.matches_key != key {
+        palette.matches = matches_of(commands, menus, query[..name_end]);
+        palette.matches_key = key;
+        palette.has_matches = true;
+    }
+    let matches := &palette.matches;
     if matches.count == 0 {
         interface.label(PALETTE_NONE, interface.look().style.text_dim);
         return .none;
@@ -648,15 +778,10 @@ const Interface.palette_fill := fn(
     }
     let mut hit: ?u64 = .none;
     for index in 0 .. matches.count {
-        let command := matches[index].command;
-        let mut shortcut: ?input.Chord = .none;
-        for menu in menus {
-            if shortcut is .none {
-                shortcut = shortcut_of(menu, command.name, 0);
-            }
-        }
-        let entry: Entry = .{ label = command.name, hint = chord_text(shortcut), is_lit = index == chosen };
-        let widget := interface.entry_place(&entry, site);
+        let command := &commands[matches[index].index];
+        let entry: Entry = .{ label = command.name, shortcut = matches[index].shortcut, is_lit = index == chosen };
+        let size := interface.entry_measure(&entry);
+        let widget := interface.entry_place(&entry, size, site);
         if widget.is_focused and not was_typing {
             chosen = index;
         }
@@ -665,7 +790,7 @@ const Interface.palette_fill := fn(
         }
     }
     palette.chosen = chosen;
-    let shown := matches[chosen].command;
+    let shown := &commands[matches[chosen].index];
     interface.label(if shown.usage != "" { shown.usage } else { shown.name });
     if shown.description != "" {
         interface.label(shown.description, interface.look().style.text_dim);
@@ -677,5 +802,5 @@ const Interface.palette_fill := fn(
         return .none;
     };
     palette.is_open = false;
-    return .some(f"{matches[index].command.name}{query[name_end..]}");
+    return .some(f"{commands[matches[index].index].name}{query[name_end..]}");
 };

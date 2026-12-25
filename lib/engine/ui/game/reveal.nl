@@ -352,6 +352,8 @@ pub const Interface.reveal := fn(
     }
     let bytes := reveal.content.bytes();
     let mut at: u64 = 0;
+    // The runs are in the order of the content, so each word looks on from where the one before it left off.
+    let mut run_next: u64 = 0;
     while at < bytes.count limit iterations bytes.count {
         if text.is_space(bytes[at]) {
             if bytes[at] == '\n' {
@@ -364,25 +366,35 @@ pub const Interface.reveal := fn(
         while end < bytes.count and not text.is_space(bytes[end]) limit iterations bytes.count {
             end += 1;
         }
-        reveal.word_show(interface, at .. end, voice, now_seconds);
+        reveal.word_show(interface, at .. end, &mut run_next, voice, now_seconds);
         at = end;
     }
     interface.panel_end();
 };
 
 /// One word. Where its look changes inside, it is a row of pieces without a gap, so `Lumen,` keeps its comma.
+/// `run_next` is the first run that may still reach a word, and moves on past those that end before this one.
 const Reveal.word_show := fn(
     reveal: *Reveal,
     interface: *mut Interface($State, $presenter),
     word: Range(u64),
+    run_next: *mut u64,
     voice: *speaker.Reveal,
     now_seconds: f32,
 ) {
     let mut is_row := false;
-    for run in reveal.runs {
+    for index in *run_next .. reveal.runs.count {
+        let run := &reveal.runs[index];
         let .letters(stretch) := *run else {
             continue;
         };
+        if stretch.range.end <= word.start {
+            *run_next = index + 1;
+            continue;
+        }
+        if stretch.range.start >= word.end {
+            break;
+        }
         let start := math.max(word.start, stretch.range.start);
         let end := math.min(word.end, stretch.range.end);
         if start >= end {

@@ -117,6 +117,8 @@ const METADATA_FIELD_BYTES_MAX: u64 = 1024;
 /// Of a nonce and of a form's key.
 const TOKEN_BYTES: u64 = 16;
 
+const HEX_DIGITS := "0123456789abcdef";
+
 /// The digits of a key in an element's name.
 const KEY_DIGITS: u64 = 16;
 
@@ -199,12 +201,14 @@ const UploadForm := struct {
     open: html.Safe;
 };
 
-/// A row that is pressed as a whole, whose words are the cells drawn after it.
+/// A row that is pressed as a whole, whose words are the cells drawn after it, in `Form.row_text`.
 const RowOpen := struct {
     id: String;
     nesting: u32;
-    words: String = "";
 };
+
+/// The most bytes of cells a row that is pressed as a whole tells its button. What comes after is left out.
+const ROW_WORDS_BYTES_MAX: u64 = 8192;
 
 /// What the last pass drew, kept to read a post by.
 pub const Form := struct {
@@ -224,16 +228,30 @@ pub const Form := struct {
     /// The same of a panel whose words are read aloud.
     announcing_depth: u32 = 0;
     row_open: ?RowOpen = .none;
+    /// The words of the cells of `row_open`, gathered in one buffer that every row uses again.
+    row_text: text.Buffer;
     uploads: list.Fixed(UploadForm, UPLOADS_MAX) = .{};
     /// Uploads past `UPLOADS_MAX`.
     uploads_dropped: u64 = 0;
+    /// Finds a row by its key without a pass over the rows: slot `key % KEY_SLOTS` and the next ones, where the row's number
+    /// plus 1 stands in `slot_rows` and its key in `slot_keys`. 0 is a free slot.
+    slot_keys: Slice(*mut u64);
+    slot_rows: Slice(*mut u32);
 };
+
+/// Twice the rows, so a probe ends at the second slot or the third.
+const KEY_SLOTS: u64 = WIDGETS_MAX * 2;
 
 pub const Form.create := fn(
     memory: *mut arena.Arena,
     site: meta.Location = meta.caller(),
 ) -> Result(Form, arena.OutOfMemory) {
-    let mut form: Form = .{ rows = memory.push_uninitialized(Row, WIDGETS_MAX, site)! };
+    let mut form: Form = .{
+        rows = memory.push_uninitialized(Row, WIDGETS_MAX, site)!,
+        slot_keys = memory.push_uninitialized(u64, KEY_SLOTS, site)!,
+        slot_rows = memory.push_uninitialized(u32, KEY_SLOTS, site)!,
+        row_text = text.Buffer.create_capped(memory, ROW_WORDS_BYTES_MAX, site),
+    };
     form.reset();
     return .value(form);
 };
@@ -248,8 +266,10 @@ pub const Form.reset := fn(form: *mut Form) {
     form.asking_depth = 0;
     form.announcing_depth = 0;
     form.row_open = .none;
+    form.row_text.reset();
     form.uploads.clear();
     form.uploads_dropped = 0;
+    storage.fill(form.slot_rows, 0);
 };
 
 /// Takes the widget into the form and returns what its element is called.
@@ -272,6 +292,7 @@ pub const Form.add := fn(form: *mut Form, widget: *present.WidgetDraw, control: 
     form.drawn += 1;
     if form.count < form.rows.count {
         form.rows[form.count] = row;
+        form.slot_add(key, form.count);
         form.count += 1;
         if let .upload(upload) := &widget.content and not widget.state.is_disabled {
             form.upload_add(key, upload);
@@ -358,8 +379,12 @@ pub const Form.row_words := fn(form: *mut Form, widget: *present.WidgetDraw) -> 
         widget.label
     };
     if more.count > 0 {
-        let between := if row.words.count > 0 { ", " } else { "" };
-        form.row_open = .some(.{ id = row.id, nesting = row.nesting, words = f"{row.words}{between}{more}" });
+        let between := if form.row_text.view().count > 0 { ", " } else { "" };
+        // Words past the budget are left out whole, and the buffer never holds half of a part.
+        if form.row_text.bytes_left() >= between.count + more.count {
+            _ = form.row_text.write(between);
+            _ = form.row_text.write(more);
+        }
     }
     return html"";
 };
@@ -367,7 +392,7 @@ pub const Form.row_words := fn(form: *mut Form, widget: *present.WidgetDraw) -> 
 /// The words of the row the page ends with.
 pub const Form.row_rest := fn(form: *Form) -> html.Safe {
     return if let .some(row) := &form.row_open {
-        html"<span id=\"{row.id}-n\" hidden>{row.words}</span>
+        html"<span id=\"{row.id}-n\" hidden>{form.row_text.view()}</span>
 "
     } else {
         html""
@@ -380,6 +405,7 @@ pub const Form.row_begin := fn(form: *mut Form, name: *Name, widget: *present.Wi
         return attributes"";
     }
     form.row_open = .some(.{ id = name.id, nesting = widget.nesting });
+    form.row_text.reset();
     return attributes" aria-labelledby=\"{name.id}-n\"";
 };
 
@@ -413,15 +439,24 @@ pub const Form.upload_forms := fn(
     if form.uploads.count == 0 {
         return .value(html"");
     }
-    let mut forms := html"";
-    for upload in form.uploads.view() {
+    // Each form is written once, from its open tag, its key and its end, and not into a copy of all those before it.
+    let parts := memory.push_uninitialized(UploadPart, form.uploads.count)!;
+    for index in 0 .. form.uploads.count {
+        let upload := form.uploads.view()[index];
         let key := if is_once { key_field(token_random(memory)!) } else { html"" };
-        forms = html"{forms}{upload.open}{key}</form>";
+        parts[index] = .{ open = upload.open, key };
     }
+    let forms := html.each(parts, fn(part) html"{part.open}{part.key}</form>");
     return .value(
         html"<div id=\"nya-uploads\" hidden>{forms}</div>
 ",
     );
+};
+
+/// The open tag of an upload's form and the key that goes into it.
+const UploadPart := struct {
+    open: html.Safe;
+    key: html.Safe;
 };
 
 const value_bounds_of := fn(widget: *present.WidgetDraw) -> Rect {
@@ -605,7 +640,12 @@ pub const Posted := struct {
     /// In the order of the page.
     #secret
     fields: Slice(*mut PostedField);
+    /// Finds a field by its key: slot `key % POSTED_SLOTS` and the next ones hold the field's number plus 1, 0 is free.
+    slots: Slice(*mut u32);
 };
+
+/// More than twice `FIELDS_MAX`, so a probe ends at the first slot or the second.
+const POSTED_SLOTS: u64 = 4096;
 
 /// What came back for one widget.
 pub const PostedField := struct {
@@ -634,6 +674,7 @@ pub const Posted.read := fn(exchange: *mut http.Exchange) -> Result(Posted, Refu
     let mut press: ?String = .none;
     let mut radio: ?String = .none;
     let kept := exchange.memory.push_slice(PostedField, fields.count)!;
+    let slots := exchange.memory.push_slice(u32, POSTED_SLOTS)!;
     let mut count: u64 = 0;
     for field in fields {
         if field.name == PRESS_FIELD {
@@ -643,11 +684,11 @@ pub const Posted.read := fn(exchange: *mut http.Exchange) -> Result(Posted, Refu
             let .some(key) := key_after(field.value, "w") else {
                 return .error(.refused(.malformed));
             };
-            posted_place(kept, &mut count, key).is_chosen = true;
+            posted_place(kept, slots, &mut count, key).is_chosen = true;
         } else if let .some(key) := key_after(field.name, "w") {
-            taken(&mut posted_place(kept, &mut count, key).value, field.value)!;
+            taken(&mut posted_place(kept, slots, &mut count, key).value, field.value)!;
         } else if let .some(key) := key_after(field.name, "k") {
-            let place := posted_place(kept, &mut count, key);
+            let place := posted_place(kept, slots, &mut count, key);
             if place.shown is .some(_) {
                 return .error(.refused(.field_repeated));
             }
@@ -657,24 +698,51 @@ pub const Posted.read := fn(exchange: *mut http.Exchange) -> Result(Posted, Refu
             place.shown = .some(shown);
         }
     }
-    return .value(.{ press, fields = kept[..count] });
+    return .value(.{ press, fields = kept[..count], slots });
 };
 
-/// The entry of `key`, a new one where the form has not named it yet. The two fields of a control stand together, so the
-/// search begins at the end.
-const posted_place := fn(kept: Slice(*mut PostedField), count: *mut u64, key: u64) -> *mut PostedField
-requires *count <= kept.count
+/// The entry of `key`, a new one where the form has not named it yet. One probe sequence over `slots`, which hold at most
+/// `FIELDS_MAX` of their `POSTED_SLOTS`, so a body of any shape costs a step or two a field.
+const posted_place := fn(
+    kept: Slice(*mut PostedField),
+    slots: Slice(*mut u32),
+    count: *mut u64,
+    key: u64,
+) -> *mut PostedField
+requires *count < kept.count
 {
-    for back in 0 .. *count {
-        let index := *count - 1 - back;
-        if kept[index].key == key {
-            return &mut kept[index];
+    let mut slot := key % slots.count;
+    for _ in 0 .. slots.count {
+        let held := u64.(slots[slot]);
+        if held == 0 {
+            break;
         }
+        if kept[held - 1].key == key {
+            return &mut kept[held - 1];
+        }
+        slot = (slot + 1) % slots.count;
     }
     let index := *count;
     kept[index].key = key;
+    slots[slot] = convert.exact(u32, index + 1);
     *count += 1;
     return &mut kept[index];
+};
+
+/// The field of `key`, `.none` where the form had none.
+const Posted.field_of := fn(posted: *Posted, key: u64) -> ?*PostedField {
+    let mut slot := key % posted.slots.count;
+    for _ in 0 .. posted.slots.count {
+        let held := u64.(posted.slots[slot]);
+        if held == 0 {
+            return .none;
+        }
+        if posted.fields[held - 1].key == key {
+            return .some(&posted.fields[held - 1]);
+        }
+        slot = (slot + 1) % posted.slots.count;
+    }
+    return .none;
 };
 
 const taken := fn(place: *mut ?String, value: String) -> Result(void, Refused) {
@@ -748,14 +816,37 @@ const press_read := fn(value: String) -> ?Press {
     return .some(.widget(.{ key = key_after(value[..dot], "w")?, seen = convert.truncate(u32, seen) }));
 };
 
-/// The row of the current page by its key, `.none` for one it did not draw.
+/// The row of the current page by its key, `.none` for one it did not draw. One probe sequence over the slots, which are
+/// never more than half full.
 const Form.row_of := fn(form: *Form, key: u64) -> ?u64 {
-    for number in 0 .. form.count {
-        if form.rows[number].key == key {
-            return .some(number);
+    let mut slot := key % KEY_SLOTS;
+    for _ in 0 .. KEY_SLOTS {
+        let held := u64.(form.slot_rows[slot]);
+        if held == 0 {
+            return .none;
         }
+        if form.slot_keys[slot] == key {
+            return .some(held - 1);
+        }
+        slot = (slot + 1) % KEY_SLOTS;
     }
     return .none;
+};
+
+/// Remembers that row `number` has `key`. Of two rows with one key the first stays the one `row_of` gives.
+const Form.slot_add := fn(form: *mut Form, key: u64, number: u64) {
+    let mut slot := key % KEY_SLOTS;
+    for _ in 0 .. KEY_SLOTS {
+        if form.slot_rows[slot] == 0 {
+            form.slot_keys[slot] = key;
+            form.slot_rows[slot] = convert.exact(u32, number + 1);
+            return;
+        }
+        if form.slot_keys[slot] == key {
+            return;
+        }
+        slot = (slot + 1) % KEY_SLOTS;
+    }
 };
 
 /// Where a press reaches the row: the middle of its field or its track, or of the whole widget.
@@ -779,6 +870,53 @@ const Form.is_covered := fn(form: *Form, row: *Row) -> b8 {
     return false;
 };
 
+/// What lies over others: the layer and the reach of a row that keeps the pointer from what is below it.
+const Coverer := struct {
+    layer: s32;
+    cover: Cover;
+    reach: Rect;
+};
+
+/// The rows that cover something, apart from the others, and the highest layer among them.
+const Coverers := struct {
+    items: Slice(*Coverer);
+    layer_max: s32;
+};
+
+const Coverers.is_over := fn(coverers: *Coverers, row: *Row) -> b8 {
+    // Nothing stands higher than the highest, so most rows of a page are settled by one comparison.
+    if row.layer >= coverers.layer_max {
+        return false;
+    }
+    let point := row.point();
+    for coverer in coverers.items {
+        let is_over := coverer.cover is .everything or (coverer.cover is .beneath and coverer.reach.contains(point));
+        if coverer.layer > row.layer and is_over {
+            return true;
+        }
+    }
+    return false;
+};
+
+const Form.coverers := fn(form: *Form, memory: *mut arena.Arena) -> Result(Coverers, arena.OutOfMemory) {
+    let mut count: u64 = 0;
+    for row in form.rows[..form.count] {
+        count += if row.cover is .nothing { 0 } else { 1 };
+    }
+    let items := memory.push_uninitialized(Coverer, count)!;
+    let mut next: u64 = 0;
+    let mut layer_max: s32 = s32.minimum;
+    for row in form.rows[..form.count] {
+        if row.cover is .nothing {
+            continue;
+        }
+        items[next] = .{ layer = row.layer, cover = row.cover, reach = row.reach };
+        layer_max = math.max(layer_max, row.layer);
+        next += 1;
+    }
+    return .value(.{ items, layer_max });
+};
+
 /// The widget's own id, `.none` where the page did not draw it or it takes no input.
 pub const Form.widget_of := fn(form: *Form, key: u64) -> ?u64 {
     let widget := form.rows[form.row_of(key)?].widget;
@@ -797,12 +935,10 @@ pub const Form.posted_value := fn(form: *Form, posted: *Posted, widget: u64) -> 
     if widget == 0 or form.row_of(widget) is .none {
         return .none;
     }
-    for field in posted.fields {
-        if field.key == widget {
-            return field.value;
-        }
-    }
-    return .none;
+    let .some(field) := posted.field_of(widget) else {
+        return .none;
+    };
+    return field.value;
 };
 
 /// Whether the form was sent by this widget's button, which still says what it said.
@@ -1605,12 +1741,20 @@ const Stamp.is_before := fn(stamp: *Stamp, other: *Stamp) -> b8 {
     return stamp.serial < other.serial or (stamp.serial == other.serial and stamp.sealed < other.sealed);
 };
 
+/// One visitor in the table, which is a pool of places of `CLIENTS_MAX`. The links name a place by its number plus 1, and 0
+/// is none: the visitors stand in a line by the time they came, and in a chain of their bucket.
 const Seen := struct {
     client: u64 = 0;
     seen: time.Instant = .{};
     /// The newest session the visitor has shown. One that was only given may have been lost on its way, so it does not
     /// count until it comes back.
     newest: Stamp = .{};
+    /// The visitor seen just before, the one just after, and the next of the bucket.
+    older: u32 = 0;
+    newer: u32 = 0;
+    chain: u32 = 0;
+    /// Counted in `ClientsTable.recent`.
+    is_recent: b8 = false;
 };
 
 pub const ClientsStatistics := struct {
@@ -1625,19 +1769,140 @@ pub const ClientsStatistics := struct {
     last_refused: time.Instant = .{};
 };
 
+/// Twice the places, so a bucket holds one visitor or two.
+const CLIENT_BUCKETS: u64 = CLIENTS_MAX * 2;
+
+/// The visitors by the number they were drawn with, and in the order they came, so that finding one, making room by the
+/// one longest gone and counting who came lately each take a few steps and not a pass over the table.
 const ClientsTable := struct {
     seen: Seen[CLIENTS_MAX] = .{};
     count: u64 = 0;
+    /// Places used at least once, and the places given back, chained by `Seen.chain`.
+    used: u64 = 0;
+    free: u32 = 0;
+    buckets: u32[CLIENT_BUCKETS] = .{};
+    longest_gone: u32 = 0;
+    last_seen: u32 = 0;
+    /// The first of the line that came within `CLIENT_SECONDS`, and how many have since.
+    recent_first: u32 = 0;
+    recent: u64 = 0;
     statistics: ClientsStatistics = .{};
 };
 
-const ClientsTable.newest := fn(table: *ClientsTable, client: u64) -> ?Stamp {
-    for seen in table.seen[..table.count] {
-        if seen.client == client {
-            return .some(seen.newest);
+const link_to := fn(place: u64) -> u32 {
+    return convert.exact(u32, place + 1);
+};
+
+/// Whether the visitor was seen at `instant` or after.
+const Seen.is_since := fn(seen: *Seen, instant: time.Instant) -> b8 {
+    return (seen.seen - instant).nanoseconds() >= 0;
+};
+
+/// The place of `client`, `.none` for one the table does not hold.
+const ClientsTable.place_of := fn(table: *ClientsTable, client: u64) -> ?u64 {
+    let mut link := table.buckets[client % CLIENT_BUCKETS];
+    while link != 0 limit iterations CLIENTS_MAX {
+        let place := u64.(link) - 1;
+        if table.seen[place].client == client {
+            return .some(place);
         }
+        link = table.seen[place].chain;
     }
     return .none;
+};
+
+const ClientsTable.newest := fn(table: *ClientsTable, client: u64) -> ?Stamp {
+    let place := table.place_of(client)?;
+    return .some(table.seen[place].newest);
+};
+
+/// Takes the visitor out of the line, its bucket and the count of who came lately, and gives its place back.
+const ClientsTable.forget := fn(table: *mut ClientsTable, place: u64) {
+    let gone := table.seen[place];
+    let link := link_to(place);
+    if gone.older != 0 {
+        table.seen[u64.(gone.older) - 1].newer = gone.newer;
+    } else {
+        table.longest_gone = gone.newer;
+    }
+    if gone.newer != 0 {
+        table.seen[u64.(gone.newer) - 1].older = gone.older;
+    } else {
+        table.last_seen = gone.older;
+    }
+
+    let bucket := gone.client % CLIENT_BUCKETS;
+    if table.buckets[bucket] == link {
+        table.buckets[bucket] = gone.chain;
+    } else {
+        let mut before := table.buckets[bucket];
+        while before != 0 limit iterations CLIENTS_MAX {
+            let at := &mut table.seen[u64.(before) - 1];
+            if at.chain == link {
+                at.chain = gone.chain;
+                break;
+            }
+            before = at.chain;
+        }
+    }
+
+    if table.recent_first == link {
+        table.recent_first = gone.newer;
+    }
+    if gone.is_recent {
+        table.recent -= 1;
+    }
+    table.seen[place].chain = table.free;
+    table.free = link;
+    table.count -= 1;
+};
+
+/// Counts out of those who came lately the ones that came before `lately`, from the long gone end of the line.
+const ClientsTable.recent_trim := fn(table: *mut ClientsTable, lately: time.Instant) {
+    while table.recent_first != 0 limit iterations CLIENTS_MAX {
+        let first := &mut table.seen[u64.(table.recent_first) - 1];
+        if first.is_since(lately) {
+            break;
+        }
+        first.is_recent = false;
+        table.recent -= 1;
+        table.recent_first = first.newer;
+    }
+};
+
+/// Puts the visitor last in the line. There is room: a full table made it by `forget` of the one longest gone.
+const ClientsTable.remember := fn(table: *mut ClientsTable, client: u64, now: time.Instant, newest: Stamp) {
+    let place := if table.free != 0 {
+        let given_back := u64.(table.free) - 1;
+        table.free = table.seen[given_back].chain;
+        given_back
+    } else {
+        let fresh_place := table.used;
+        table.used += 1;
+        fresh_place
+    };
+    let link := link_to(place);
+    let bucket := client % CLIENT_BUCKETS;
+    table.seen[place] = .{
+        client,
+        seen = now,
+        newest,
+        older = table.last_seen,
+        chain = table.buckets[bucket],
+        is_recent = true,
+    };
+    table.buckets[bucket] = link;
+    if table.last_seen != 0 {
+        table.seen[u64.(table.last_seen) - 1].newer = link;
+    } else {
+        table.longest_gone = link;
+    }
+    table.last_seen = link;
+    if table.recent_first == 0 {
+        table.recent_first = link;
+    }
+    table.recent += 1;
+    table.count += 1;
 };
 
 const NUMBER_CLIENTS: u64 = 0;
@@ -1964,44 +2229,50 @@ const is_same_origin := fn(request: *http.Request) -> b8 {
     let .some(host) := request.header("Host") else {
         return false;
     };
-    return origin == f"https://{host}" or origin == f"http://{host}";
+    // The origin is compared as it stands, with no text made of the host to compare it with.
+    if let .some(rest) := text.strip_prefix(origin, "https://") and rest == host {
+        return true;
+    }
+    if let .some(rest) := text.strip_prefix(origin, "http://") and rest == host {
+        return true;
+    }
+    return false;
 };
 
 const Clients.seen_note := fn(clients: *Clients($State), client: u64, stamp: Stamp, now: time.Instant, fresh: ?Fresh) {
     // A cookie that has expired cannot come back, so nothing older has to be remembered.
     let oldest := now - clients.options.life;
     let lately := now - time.seconds(CLIENT_SECONDS);
-    let mut present_count: u64 = 1;
+    let mut present_count: u64 = 0;
     let mut remembered: u64 = 0;
     clients.table.locked(
         fn[client, stamp, now, oldest, lately, fresh, mut present_count, mut remembered](table) {
             let mut newest := stamp;
-            if let .some(known) := table.newest(client) and newest.is_before(&known) {
-                newest = known;
-            }
-            let mut kept: u64 = 0;
-            for index in 0 .. table.count {
-                let seen := table.seen[index];
-                if seen.seen >= oldest and seen.client != client {
-                    table.seen[kept] = seen;
-                    kept += 1;
-                    present_count += if seen.seen >= lately { 1 } else { 0 };
+            if let .some(place) := table.place_of(client) {
+                let known := table.seen[place].newest;
+                if newest.is_before(&known) {
+                    newest = known;
                 }
+                table.forget(place);
             }
+            // They stand in the order they came, so those that are too old are the first.
+            while table.longest_gone != 0 limit iterations CLIENTS_MAX {
+                let first := u64.(table.longest_gone) - 1;
+                if table.seen[first].is_since(oldest) {
+                    break;
+                }
+                table.forget(first);
+            }
+            table.recent_trim(lately);
             // One without a session of ours may never come back with the one they get, and would push out one who does.
             let is_known := fresh is .none;
-            if is_known and kept == CLIENTS_MAX {
-                // They stand in the order they came, so the first is the one longest gone.
-                for index in 1 .. kept {
-                    table.seen[index - 1] = table.seen[index];
-                }
-                kept -= 1;
-            }
             if is_known {
-                table.seen[kept] = .{ client, seen = now, newest };
-                kept += 1;
+                if table.count == CLIENTS_MAX {
+                    table.forget(u64.(table.longest_gone) - 1);
+                }
+                table.remember(client, now, newest);
             }
-            table.count = kept;
+            present_count = table.recent + (if is_known { 0 } else { 1 });
             table.statistics.requests += 1;
             if let .some(reason) := fresh {
                 table.statistics.fresh[meta.enum_value(reason)] += 1;
@@ -2060,10 +2331,14 @@ pub const Clients.statistics := fn(clients: *Clients($State)) -> ClientsStatisti
     clients.table.locked(
         fn[now, mut statistics](table) {
             statistics = table.statistics;
-            for seen in table.seen[..table.count] {
-                if seen.seen >= now - time.seconds(CLIENT_SECONDS) {
+            // The line runs from the one longest gone, so those that came lately are the last.
+            let mut link := table.longest_gone;
+            while link != 0 limit iterations CLIENTS_MAX {
+                let seen := &table.seen[u64.(link) - 1];
+                if seen.is_since(now - time.seconds(CLIENT_SECONDS)) {
                     statistics.clients += 1;
                 }
+                link = seen.newer;
             }
         },
     );
@@ -2220,11 +2495,13 @@ pub const token_random := fn(
 ) -> Result(String, union { entropy_unavailable; out_of_memory; }) {
     let mut bytes: u8[TOKEN_BYTES] = .{};
     secret.entropy_fill(bytes[..])!;
-    let mut token := text.Buffer.create(memory);
-    for byte in &bytes {
-        token.write(f"{*byte:0>2x}")!;
+    // Two digits for each byte, written where they stand and not as a text of their own for each byte.
+    let digits := memory.push_uninitialized(u8, TOKEN_BYTES * 2)!;
+    for index in 0 .. TOKEN_BYTES {
+        digits[index * 2] = HEX_DIGITS.bytes()[u64.(bytes[index] >> 4)];
+        digits[index * 2 + 1] = HEX_DIGITS.bytes()[u64.(bytes[index] & 15)];
     }
-    return .value(token.view());
+    return .value(text.from_utf8(digits).or(""));
 };
 
 /// What a page may do: nothing but its own styles, fonts and forms, and with a nonce the one script that bears it.
@@ -2374,15 +2651,17 @@ pub const Document.create := fn(
 requires options.cell.x > 0.0 and options.cell.y > 0.0
 {
     let form := Form.create(options.memory, site)!;
-    // Each widget closes at most as many sections as are open, and together no more than were opened.
-    let markup := style_sheet.Markup.create(options.memory, WIDGETS_MAX * 4, BODY_BYTES_MAX, site)!;
     let looks := options.memory.push_uninitialized(present.Look, present.LOOKS_MAX, site)!;
     let board := Board.create(options.memory);
+    // The markup holds an arena of its own, so it is the last call that can fail. Each widget closes at most as many
+    // sections as are open, and together no more than were opened.
+    let markup := style_sheet.Markup.create(options.memory, WIDGETS_MAX * 4, BODY_BYTES_MAX, site)!;
     return .value(.{ options, form, board, markup, looks, object = context.live.open(&PRESENTED, "document", site) });
 };
 
 #resource.Release
 pub const Document.destroy := fn(document: *mut Document) {
+    document.markup.destroy();
     context.live.close(document.object);
 };
 
@@ -2400,21 +2679,26 @@ pub const Document.statistics := fn(document: *Document) -> Statistics {
 
 /// The elements of the last pass, every section closed. What a dialog or an open list lies over is `inert`, so that the
 /// browser offers it to nobody: the pass would turn the press away.
-pub const Document.body := fn(document: *Document) -> html.Safe {
+pub const Document.body := fn(document: *mut Document) -> html.Safe {
     let form := &document.form;
+    // Rows that cover are few and a page has no more than one dialog's worth of layers, so they are told apart first and
+    // a row is compared with them alone. Without the room for that list the rows are compared with all rows.
+    let coverers := form.coverers(context.temporary);
     for row in form.rows[..form.count] {
-        if row.control != .none and not row.is_inert and form.is_covered(row) {
-            row.is_inert = true;
-            let element := document.markup.parts[row.part];
-            document.markup.parts[row.part] = html"<div class=\"nya-covered\" inert>{element}</div>
-";
+        if row.control == .none or row.is_inert {
+            continue;
         }
+        let is_covered := if let .value(found) := &coverers { found.is_over(row) } else { form.is_covered(row) };
+        if not is_covered {
+            continue;
+        }
+        row.is_inert = true;
+        let element := document.markup.parts[row.part];
+        document.markup.parts[row.part] = html"<div class=\"nya-covered\" inert>{element}</div>
+";
     }
-    let mut closing := html"";
-    for _ in 0 .. document.section_count {
-        closing = html"{closing}{SECTION_CLOSE}";
-    }
-    return html"{document.markup.body()}{document.form.row_rest()}{closing}";
+    let closing := html.each(document.sections[..document.section_count], fn(_) SECTION_CLOSE);
+    return document.markup.body_closed(html"{document.form.row_rest()}{closing}");
 };
 
 /// For the `Input` of the program's passes.
@@ -2737,13 +3021,24 @@ pub const menu_role := fn(item: *present.MenuItemDraw) -> html.Attributes {
 
 /// The choices of a wheel as a list in its order, which is what a reader hears of a ring of words.
 pub const radial_items := fn(radial: *present.RadialDraw, lit_attributes: html.Attributes) -> html.Safe {
-    let mut items := html"";
-    for index in 0 .. radial.items.count {
-        let is_lit := if let .some(lit) := radial.lit { lit == index } else { false };
-        let lit_state := if is_lit { lit_attributes } else { attributes"" };
-        items = html"{items}<li role=\"option\" aria-selected=\"{is_lit}\"{lit_state}>{radial.items[index]}</li>";
-    }
-    return items;
+    // The lit choice stands between the others, which are each written once with no index to ask for.
+    let count := radial.items.count;
+    let lit := math.min(radial.lit.or(count), count);
+    let before := html.each(
+        radial.items[0 .. lit],
+        fn(item) html"<li role=\"option\" aria-selected=\"false\">{*item}</li>",
+    );
+    let is_lit := lit < count;
+    let middle := if is_lit {
+        html"<li role=\"option\" aria-selected=\"true\"{lit_attributes}>{radial.items[lit]}</li>"
+    } else {
+        html""
+    };
+    let after := html.each(
+        radial.items[math.min(lit + 1, count) .. count],
+        fn(item) html"<li role=\"option\" aria-selected=\"false\">{*item}</li>",
+    );
+    return html"{before}{middle}{after}";
 };
 
 /// A panel, left open: what stands in it follows.

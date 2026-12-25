@@ -13,6 +13,7 @@ scope entry;
 const convert := scope "std/convert";
 const core := scope "engine/ui/core";
 const edit := scope "engine/ui/edit";
+const hash := scope "std/hash";
 const log := scope "std/log";
 const math := scope "std/math";
 const meta := scope "std/meta";
@@ -65,6 +66,22 @@ pub const Number := struct {
     held_width: f32 = 0.0;
     held_value: f64 = 0.0;
     is_dragging: b8 = false;
+    /// The rows of the one combobox whose list is open.
+    choices: Choices = .{};
+};
+
+/// The options that hold what a combobox has typed in it, found again when what they were found for changed and not in
+/// every pass. An options table that changes in any place is read again at the next key, since the bytes of every
+/// option are in `options_hash`.
+const Choices := struct {
+    has_rows: b8 = false;
+    id: u64 = 0;
+    query_hash: u64 = 0;
+    options_count: u64 = 0;
+    options_hash: u64 = 0;
+    /// The number of each in the options, the first `COMBOBOX_ROWS` that hold the query.
+    count: u64 = 0;
+    rows: u64[COMBOBOX_ROWS] = .{};
 };
 
 /// What is written in the field `id` and not yet its value.
@@ -171,7 +188,11 @@ const Interface.number_place := fn(
         words = interface.number.typed.words;
     } else {
         // The unit is no part of what is typed.
-        words.set(if options.unit != "" and not was_waiting { f"{shown} {options.unit}" } else { shown });
+        words.set(shown);
+        if options.unit != "" and not was_waiting {
+            words_append_cut(&mut words, " ");
+            words_append_cut(&mut words, options.unit);
+        }
     }
     let width := options.maximum - options.minimum;
     let fill: ?f32 = if options.is_ranged and width > 0.0 {
@@ -303,6 +324,11 @@ const number_fit := fn(value: f64, options: NumberInput) -> f64 {
     return math.clamp(whole, options.minimum ..= options.maximum);
 };
 
+/// What of `piece` fits behind `words`, cut at a whole character as `set` cuts.
+const words_append_cut := fn(words: *mut text.Fixed(NUMBER_BYTES_MAX), piece: String) {
+    let _ := words.append(text.truncate(piece, NUMBER_BYTES_MAX - words.count));
+};
+
 const number_read := fn(words: String, options: NumberInput) -> ?f64 {
     let .value(number) := f64.parse(text.trim(words)) else {
         return .none;
@@ -363,21 +389,15 @@ pub const Interface.combobox := fn(
     }
     state.is_open_seen = true;
 
-    let mut rows: u64[COMBOBOX_ROWS] = .{};
+    let choices := &mut interface.number.choices;
+    choices_find(choices, id, options, query.view());
+    let count := choices.count;
     let mut labels: String[COMBOBOX_ROWS] = .{};
-    let mut count: u64 = 0;
     // One that names no row, for a choice the list does not show.
     let mut picked := COMBOBOX_ROWS;
-    for index in 0 .. options.count {
-        if count == COMBOBOX_ROWS {
-            break;
-        }
-        if text.find_ignore_case(options[index], query.view()) is .some(_) {
-            rows[count] = index;
-            labels[count] = options[index];
-            picked = if index == *selected { count } else { picked };
-            count += 1;
-        }
+    for row in 0 .. count {
+        labels[row] = options[choices.rows[row]];
+        picked = if choices.rows[row] == *selected { row } else { picked };
     }
     let mut is_taken := is_returned and was_open and count > 0;
     if is_taken {
@@ -402,7 +422,7 @@ pub const Interface.combobox := fn(
     if not is_taken {
         return false;
     }
-    *selected = rows[picked];
+    *selected = choices.rows[picked];
     query.set(labels[picked]);
     if state.editor.owner == id {
         state.typing_stop();
@@ -410,6 +430,40 @@ pub const Interface.combobox := fn(
     state.open_close(false);
     state.focus_to(first);
     return true;
+};
+
+/// The first `COMBOBOX_ROWS` of `options` that hold `query`, whatever its case, in `choices`. They are looked for again
+/// only where the field, the query or the options are not those they were found for.
+const choices_find := fn(choices: *mut Choices, id: u64, options: Slice(*String), query: String) {
+    let query_hash := hash.fnv1a(query.bytes());
+    let mut options_hash := options.count;
+    for option in options {
+        options_hash = hash.fnv1a(option.bytes(), options_hash);
+        options_hash = ui.id_ordinal(options_hash, option.count);
+    }
+    let is_found := choices.has_rows
+        and choices.id == id
+        and choices.query_hash == query_hash
+        and choices.options_count == options.count
+        and choices.options_hash == options_hash;
+    if is_found {
+        return;
+    }
+    choices.has_rows = true;
+    choices.id = id;
+    choices.query_hash = query_hash;
+    choices.options_count = options.count;
+    choices.options_hash = options_hash;
+    choices.count = 0;
+    for index in 0 .. options.count {
+        if choices.count == COMBOBOX_ROWS {
+            break;
+        }
+        if text.find_ignore_case(options[index], query) is .some(_) {
+            choices.rows[choices.count] = index;
+            choices.count += 1;
+        }
+    }
 };
 
 const enter_take := fn(given: *mut core.Input) -> b8 {

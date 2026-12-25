@@ -25,9 +25,11 @@ const list := scope "std/list";
 const live := scope "std/live";
 const math := scope "std/math";
 const meta := scope "std/meta";
+const storage := scope "std/memory";
 const present := scope "engine/ui/present";
 const readout := scope "engine/ui/game/readout";
 const record := scope "engine/ui/record";
+const slice := scope "std/slice";
 const text := scope "std/text";
 const ui := scope "engine/ui";
 const .{ BLACK, Color, TRANSPARENT } := scope "std/color";
@@ -128,6 +130,8 @@ pub const Fact.is_seen := fn(fact: *Fact) -> b8 {
 const Trace := struct {
     /// Of its kind and words.
     key: u64 = 0;
+    /// Which of the seen ones with this key it is, counted from 0 in the order drawn.
+    ordinal: u32 = 0;
     kind: present.Kind = .rule;
     is_seen: b8 = false;
     layer: s32 = 0;
@@ -146,12 +150,31 @@ pub const Audit := struct {
     recorder: record.Recorder;
     /// One for each widget of the recorder.
     facts: Slice(*mut Fact);
+    /// The places in `widgets` of the panels with paper of their own, in the order drawn, so `ground_under` looks at
+    /// panels and not at every widget.
+    framed: Slice(*mut u64);
+    framed_count: u64 = 0;
+    /// The seen widgets that are no decoration, by where their box starts, left to right.
+    overlap_order: Slice(*mut u64);
+    /// The first `FINDINGS_MAX` overlaps found, by the widget drawn first and then the one drawn after it, which is the
+    /// order a pass over the widgets reports them in. `overlaps_next` is how many `run` has reported already.
+    overlaps: list.Fixed(Finding, FINDINGS_MAX) = .{};
+    overlaps_next: u64 = 0;
     looks: present.Look[present.LOOKS_MAX];
     depth: u64 = 0;
     plane: u32 = 0;
     findings: list.Fixed(Finding, FINDINGS_MAX) = .{};
     /// `STEADY_FRAMES` rows of `facts.count`, used as a ring.
     traces: Slice(*mut Trace);
+    /// How many slots each table of a frame has: twice the widgets, so a probe ends within a few steps.
+    trace_slots: u64;
+    /// `STEADY_FRAMES` rows of `trace_slots`: where the seen trace of these words and this ordinal stands, as its place
+    /// in the row of `traces` plus 1, and 0 in a slot that is empty.
+    trace_places: Slice(*mut u32);
+    /// The same for the seen labels, by the corner and the height of their box.
+    label_places: Slice(*mut u32);
+    /// What `steady_keep` counts ordinals with: the latest trace of each words, as a place plus 1.
+    trace_latest: Slice(*mut u32);
     trace_counts: u64[STEADY_FRAMES] = .{};
     trace_first: u64 = 0;
     trace_frames: u64 = 0;
@@ -166,10 +189,29 @@ requires options.widgets_max > 0
 {
     let memory := options.memory;
     let facts := memory.push_uninitialized(Fact, options.widgets_max, site)!;
+    let framed := memory.push_uninitialized(u64, options.widgets_max, site)!;
+    let overlap_order := memory.push_uninitialized(u64, options.widgets_max, site)!;
     let traces := memory.push_slice(Trace, options.widgets_max * STEADY_FRAMES, site)!;
+    let trace_slots := options.widgets_max * 2;
+    let trace_places := memory.push_slice(u32, trace_slots * STEADY_FRAMES, site)!;
+    let label_places := memory.push_slice(u32, trace_slots * STEADY_FRAMES, site)!;
+    let trace_latest := memory.push_slice(u32, trace_slots, site)!;
     let recorder := record.Recorder.create(.{ widgets_max = options.widgets_max, memory }, site)!;
     let object := context.live.open(&AUDIT, "ui audit", site);
-    return .{ level = options.level, recorder, facts, looks = .{}, traces, object };
+    return .{
+        level = options.level,
+        recorder,
+        facts,
+        framed,
+        overlap_order,
+        looks = .{},
+        traces,
+        trace_slots,
+        trace_places,
+        label_places,
+        trace_latest,
+        object,
+    };
 };
 
 #resource.Release
@@ -182,6 +224,9 @@ pub const Audit.destroy := fn(audit: *mut Audit) {
 pub const Audit.reset := fn(audit: *mut Audit) {
     audit.recorder.reset();
     audit.findings = .{};
+    audit.overlaps = .{};
+    audit.overlaps_next = 0;
+    audit.framed_count = 0;
     audit.plane = 0;
 };
 
@@ -272,10 +317,15 @@ const fit := fn(audited: *mut Audited($State, $inner), role: ui.TextRole, conten
 const draw := fn(audited: *mut Audited($State, $inner), widget: *present.WidgetDraw) {
     inner.draw(audited.state, widget);
 
-    // Measured now, while the look is still the one the label was laid out in.
+    // Measured by `Interface.label` in the look it was laid out in, where it measured at all. A label with no room of its
+    // own is measured here, at the width of its box.
     let natural: f32x2 = if let .label(label) := widget.content and widget.label.count > 0 {
-        let room := if label.room > 0.0 { label.room } else { widget.bounds.width };
-        inner.measure(audited.state, widget.role, widget.label, room, label.overflow)
+        if label.natural != f32x2.{ 0.0, 0.0 } {
+            label.natural
+        } else {
+            let room := if label.room > 0.0 { label.room } else { widget.bounds.width };
+            inner.measure(audited.state, widget.role, widget.label, room, label.overflow)
+        }
     } else {
         .{ 0.0, 0.0 }
     };
@@ -307,6 +357,10 @@ const Audit.keep := fn(audit: *mut Audit, widget: *present.WidgetDraw, natural: 
     }
     audit.colors_set(index, &mut fact);
     audit.facts[index] = fact;
+    if audit.is_framed(index) {
+        audit.framed[audit.framed_count] = index;
+        audit.framed_count += 1;
+    }
 };
 
 /// Reads the ink off the widget, and the ground off the panel under it and its own body.
@@ -356,15 +410,16 @@ const Audit.colors_set := fn(audit: *Audit, index: u64, fact: *mut Fact) {
     }
 };
 
-/// The paper of the nearest panel under the middle of a widget, on its layer. A panel is drawn before what it holds.
+/// The paper of the nearest panel under the middle of a widget, on its layer. A panel is drawn before what it holds, and
+/// only the panels with paper of their own, the `framed` ones, are looked at.
 const Audit.ground_under := fn(audit: *Audit, index: u64) -> ?Color {
     let widgets := audit.widgets();
     let layer := widgets[index].layer;
     let middle := widgets[index].bounds.center();
-    for back in 0 .. index {
-        let place := index - 1 - back;
+    for back in 0 .. audit.framed_count {
+        let place := audit.framed[audit.framed_count - 1 - back];
         let panel := &widgets[place];
-        if panel.layer == layer and audit.is_framed(place) and panel.bounds.contains(middle) {
+        if panel.layer == layer and panel.bounds.contains(middle) {
             return .some(color_over(BLACK, audit.facts[place].ink));
         }
     }
@@ -395,11 +450,12 @@ requires surface.width > 0.0 and surface.height > 0.0
         audit.report(.{ fault = .audit_full, widget = count - 1, amount = drawn });
     }
     audit.windows_spread();
+    audit.overlaps_find();
     for index in 0 .. count {
         // A row scrolled out of its list is nobody's to judge.
         if audit.facts[index].is_seen() {
             audit.judge(index, surface);
-            audit.overlaps_find(index);
+            audit.overlaps_report(index);
         }
     }
     context.live.set(audit.object, NUMBER_WIDGETS, count);
@@ -422,6 +478,13 @@ const Audit.windows_spread := fn(audit: *mut Audit) {
             continue;
         }
         for inner in index + 1 .. count {
+            // The planes only count up, so what lies past the window's own has no window in it.
+            if audit.facts[inner].plane != audit.facts[index].plane {
+                break;
+            }
+            if audit.facts[inner].is_window {
+                continue;
+            }
             if audit.is_level(index, inner) and audit.holds(index, inner) {
                 audit.facts[inner].is_window = true;
             }
@@ -471,21 +534,72 @@ const is_cut := fn(content: String) -> b8 {
     return content.count > ELLIPSIS.count and text.ends_with(content, ELLIPSIS);
 };
 
-/// Every later widget against this one, so a pair is reported once, by the one drawn first.
-const Audit.overlaps_find := fn(audit: *mut Audit, index: u64) {
-    let widgets := audit.widgets();
-    if is_decoration(widgets[index].kind()) {
+/// Finds the overlaps of the whole frame in one sweep from left to right: a widget is tried against the ones that start
+/// before it ends, and not against every later one. They are kept in the order `run` reports them in, so a pair is
+/// reported once, by the one drawn first.
+const Audit.overlaps_find := fn(audit: *mut Audit) {
+    audit.overlaps = .{};
+    audit.overlaps_next = 0;
+    let mut ordered: u64 = 0;
+    for index in 0 .. audit.recorder.count {
+        if audit.facts[index].is_seen() and not is_decoration(audit.widgets()[index].kind()) {
+            audit.overlap_order[ordered] = index;
+            ordered += 1;
+        }
+    }
+    let order := audit.overlap_order[0 .. ordered];
+    let facts := audit.facts;
+    slice.sort_by(order, fn[facts](left, right) facts[*left].seen.x < facts[*right].seen.x);
+    for place in 0 .. ordered {
+        let end := audit.facts[order[place]].seen.far().x;
+        for next in place + 1 .. ordered {
+            if audit.facts[order[next]].seen.x >= end {
+                break;
+            }
+            audit.overlap_try(math.min(order[place], order[next]), math.max(order[place], order[next]));
+        }
+    }
+};
+
+/// `index` against `other`, drawn after it.
+const Audit.overlap_try := fn(audit: *mut Audit, index: u64, other: u64) {
+    if audit.is_meant(index, other) {
         return;
     }
-    for other in index + 1 .. widgets.count {
-        if is_decoration(widgets[other].kind()) or audit.is_meant(index, other) {
-            continue;
+    let shared := audit.facts[index].seen.intersection(audit.facts[other].seen);
+    if shared.width > SLACK and shared.height > SLACK {
+        let amount := math.min(shared.width, shared.height);
+        audit.overlap_keep(.{ fault = .overlap, widget = index, other = .some(other), amount });
+    }
+};
+
+/// Files `finding` among the overlaps by the order of its two widgets, and lets the last of `FINDINGS_MAX` go.
+const Audit.overlap_keep := fn(audit: *mut Audit, finding: Finding) {
+    let mut position := audit.overlaps.count;
+    for back in 0 .. audit.overlaps.count {
+        let held := &audit.overlaps[audit.overlaps.count - 1 - back];
+        if held.widget < finding.widget or (held.widget == finding.widget and held.other.or(0) <= finding.other.or(0)) {
+            break;
         }
-        let shared := audit.facts[index].seen.intersection(audit.facts[other].seen);
-        if shared.width > SLACK and shared.height > SLACK {
-            let amount := math.min(shared.width, shared.height);
-            audit.report(.{ fault = .overlap, widget = index, other = .some(other), amount });
+        position -= 1;
+    }
+    if position == FINDINGS_MAX {
+        return;
+    }
+    if audit.overlaps.count == FINDINGS_MAX {
+        _ = audit.overlaps.pop();
+    }
+    _ = audit.overlaps.insert(position, finding);
+};
+
+/// Reports the overlaps of `index`, which `run` reaches in the order of the widgets.
+const Audit.overlaps_report := fn(audit: *mut Audit, index: u64) {
+    for next in audit.overlaps_next .. audit.overlaps.count {
+        if audit.overlaps[next].widget != index {
+            return;
         }
+        audit.report(audit.overlaps[next]);
+        audit.overlaps_next = next + 1;
     }
 };
 
@@ -567,18 +681,60 @@ pub const Audit.steady_keep := fn(audit: *mut Audit) {
     audit.trace_frames += 1;
     audit.trace_counts[row] = audit.recorder.count;
     let start := row * audit.facts.count;
+    let traces := audit.traces[start .. start + audit.recorder.count];
+    let places := audit.places_of(row);
+    let labels := audit.labels_of(row);
+    let latest := audit.trace_latest;
+    storage.fill(places, 0);
+    storage.fill(labels, 0);
+    storage.fill(latest, 0);
     for index in 0 .. audit.recorder.count {
         let widget := &audit.widgets()[index];
         let fact := &audit.facts[index];
-        audit.traces[start + index] = .{
-            key = hash.of((widget.kind(), widget.label)),
+        let key := hash.of((widget.kind(), widget.label));
+        traces[index] = .{
+            key,
             kind = widget.kind(),
             is_seen = fact.is_seen(),
             layer = widget.layer,
             plane = fact.plane,
             bounds = widget.bounds,
         };
+        if fact.is_seen() {
+            audit.trace_file(traces, index, row);
+        }
     }
+};
+
+/// Gives the seen trace at `index` its ordinal among the ones with its words, and files it in the tables of its frame.
+const Audit.trace_file := fn(audit: *mut Audit, traces: Slice(*mut Trace), index: u64, row: u64) {
+    let trace := &mut traces[index];
+    let filed := convert.exact(u32, index + 1);
+    let latest_slot := latest_slot_of(audit.trace_latest, traces, trace.key);
+    let before := audit.trace_latest[latest_slot];
+    if before != 0 {
+        trace.ordinal = traces[u64.(before) - 1].ordinal + 1;
+    }
+    audit.trace_latest[latest_slot] = filed;
+    let places := audit.places_of(row);
+    places[place_slot_of(places, traces, trace.key, trace.ordinal)] = filed;
+    if trace.kind != .label {
+        return;
+    }
+    let labels := audit.labels_of(row);
+    let label_slot := label_slot_of(labels, traces, trace.bounds);
+    if labels[label_slot] == 0 {
+        labels[label_slot] = filed;
+    }
+};
+
+/// The tables of the ring's `row`.
+const Audit.places_of := fn(audit: *mut Audit, row: u64) -> Slice(*mut u32) {
+    return audit.trace_places[row * audit.trace_slots .. (row + 1) * audit.trace_slots];
+};
+
+const Audit.labels_of := fn(audit: *mut Audit, row: u64) -> Slice(*mut u32) {
+    return audit.label_places[row * audit.trace_slots .. (row + 1) * audit.trace_slots];
 };
 
 /// Call it when something is pressed: what that changes does not blink.
@@ -604,30 +760,26 @@ pub const Audit.steady_run := fn(audit: *mut Audit) -> Slice(*Finding) {
     let last := audit.trace_frames - 1;
     let latest := audit.traces_of(last);
     assert latest.count == audit.recorder.count;
+    let first_row := audit.trace_first % STEADY_FRAMES;
     for index in 0 .. latest.count {
         let trace := &latest[index];
         if not trace.is_seen {
             continue;
         }
-        // Rows with the same words are matched one to one.
-        let mut ordinal: u64 = 0;
-        for before in latest[..index] {
-            if before.is_seen and before.key == trace.key {
-                ordinal += 1;
-            }
-        }
-        let .some(first) := trace_find(audit.traces_of(0), trace.key, ordinal) else {
+        // Rows with the same words are matched one to one, by the ordinal `steady_keep` counted.
+        let .some(first) := trace_find(audit.places_of(first_row), audit.traces_of(0), trace.key, trace.ordinal) else {
             continue;
         };
         let had_place := first.layer == trace.layer and first.plane == trace.plane;
         for frame in 1 .. last {
+            let row := (audit.trace_first + frame) % STEADY_FRAMES;
             let traces := audit.traces_of(frame);
-            if let .some(there) := trace_find(traces, trace.key, ordinal) {
+            if let .some(there) := trace_find(audit.places_of(row), traces, trace.key, trace.ordinal) {
                 if had_place and (there.layer != trace.layer or there.plane != trace.plane) {
                     audit.report(.{ fault = .reorder, widget = index, amount = convert.round_nearest(f32, frame) });
                     break;
                 }
-            } else if trace.kind != .label or not has_label_at(traces, trace.bounds) {
+            } else if trace.kind != .label or not has_label_at(audit.labels_of(row), traces, trace.bounds) {
                 audit.report(.{ fault = .blink, widget = index, amount = convert.round_nearest(f32, frame) });
                 break;
             }
@@ -636,30 +788,58 @@ pub const Audit.steady_run := fn(audit: *mut Audit) -> Slice(*Finding) {
     return audit.findings.view();
 };
 
-const trace_find := fn(traces: Slice(*Trace), key: u64, ordinal: u64) -> ?*Trace {
-    let mut passed: u64 = 0;
-    for trace in traces {
-        if not trace.is_seen or trace.key != key {
-            continue;
+/// The slot of the table `places` where the seen trace of these words and this ordinal stands, or the empty one where
+/// it is to stand.
+const place_slot_of := fn(places: Slice(*u32), traces: Slice(*Trace), key: u64, ordinal: u32) -> u64 {
+    let mut slot := hash.of((key, ordinal)) % places.count;
+    while places[slot] != 0 limit iterations places.count {
+        let held := &traces[u64.(places[slot]) - 1];
+        if held.key == key and held.ordinal == ordinal {
+            break;
         }
-        if passed == ordinal {
-            return trace;
-        }
-        passed += 1;
+        slot = (slot + 1) % places.count;
     }
-    return .none;
+    return slot;
+};
+
+/// The slot of the table `latest` of these words, or the empty one where they are to stand.
+const latest_slot_of := fn(latest: Slice(*u32), traces: Slice(*Trace), key: u64) -> u64 {
+    let mut slot := hash.of(key) % latest.count;
+    while latest[slot] != 0 limit iterations latest.count {
+        if traces[u64.(latest[slot]) - 1].key == key {
+            break;
+        }
+        slot = (slot + 1) % latest.count;
+    }
+    return slot;
+};
+
+/// The slot of the table `labels` of the label with this corner and height, or the empty one where it is to stand.
+const label_slot_of := fn(labels: Slice(*u32), traces: Slice(*Trace), bounds: Rect) -> u64 {
+    // Adding 0 turns a negative zero into the zero it equals.
+    let corner := (convert.bits(bounds.x + 0.0), convert.bits(bounds.y + 0.0), convert.bits(bounds.height + 0.0));
+    let mut slot := hash.of(corner) % labels.count;
+    while labels[slot] != 0 limit iterations labels.count {
+        let held := &traces[u64.(labels[slot]) - 1].bounds;
+        if held.x == bounds.x and held.y == bounds.y and held.height == bounds.height {
+            break;
+        }
+        slot = (slot + 1) % labels.count;
+    }
+    return slot;
+};
+
+const trace_find := fn(places: Slice(*u32), traces: Slice(*Trace), key: u64, ordinal: u32) -> ?*Trace {
+    let slot := place_slot_of(places, traces, key, ordinal);
+    if places[slot] == 0 {
+        return .none;
+    }
+    return .some(&traces[u64.(places[slot]) - 1]);
 };
 
 /// A label that counts changes its words, and its width with them, but not its corner or its line.
-const has_label_at := fn(traces: Slice(*Trace), bounds: Rect) -> b8 {
-    for trace in traces {
-        let is_there := trace.bounds.x == bounds.x and trace.bounds.y == bounds.y
-            and trace.bounds.height == bounds.height;
-        if trace.is_seen and trace.kind == .label and is_there {
-            return true;
-        }
-    }
-    return false;
+const has_label_at := fn(labels: Slice(*u32), traces: Slice(*Trace), bounds: Rect) -> b8 {
+    return labels[label_slot_of(labels, traces, bounds)] != 0;
 };
 
 /// A finding in words: `overlap        button 'Save' at 8,16 80x16 over label 'Name' at 40,16 64x16, 40`. In

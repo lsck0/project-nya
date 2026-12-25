@@ -39,6 +39,7 @@ const drag := scope "engine/ui/drag";
 const edit := scope "engine/ui/edit";
 const entry := scope "engine/ui/entry";
 const explain := scope "engine/ui/explain";
+const hash := scope "std/hash";
 const http := scope "std/http";
 const input := scope "engine/input";
 const listing := scope "engine/ui/listing";
@@ -122,6 +123,8 @@ const HEX_BYTES_MAX: u64 = 9;
 const PAGES_AROUND: u64 = 1;
 const PAGES_WHOLE: u64 = 7;
 const SESSION_SCROLLS_MAX: u64 = 4;
+/// Slots of what `measure` said in a pass, direct mapped: a few hundred texts are on a screen.
+const MEASURES_SLOTS: u64 = 512;
 const MENU_ITEMS_MAX: u64 = menus.DEPTH_MAX - 1;
 
 // In units.
@@ -219,6 +222,13 @@ const Toast := struct {
     born_seconds: f64 = 0.0;
 };
 
+/// What `measure` said of some words, kept while `generation` is the interface's.
+const Measured := struct {
+    key: u64 = 0;
+    size: f32x2 = .{ 0.0, 0.0 };
+    generation: u64 = 0;
+};
+
 /// One interface on one surface. `State` is the presenter's and lives as long.
 pub const Interface := struct(State: type, presenter: Presenter(State)) {
     surface_state: *mut State;
@@ -229,6 +239,12 @@ pub const Interface := struct(State: type, presenter: Presenter(State)) {
     styles: Style[STYLE_DEPTH_MAX + 1];
     /// Styles that are open past the deepest one kept, which changed nothing.
     styles_over: u64 = 0;
+    /// Of the look built at each depth in this pass, 0 where it is not told by a variant of the theme. See `style_open`.
+    looks_keys: u64[STYLE_DEPTH_MAX + 1] = .{};
+    /// What `measure` said of words in this pass, by a hash of the words and how they were measured. See `measure_cached`.
+    measures: Measured[MEASURES_SLOTS] = .{};
+    /// Counts the looks built and the passes begun, so what was measured before them is never used again.
+    measure_generation: u64 = 0;
     toasts: list.Fixed(Toast, TOASTS_MAX) = .{};
     carried: drag.Carrying = .{};
     records: explain.Records = .{};
@@ -314,11 +330,13 @@ pub const Interface.theme_set := fn(interface: *mut Interface($State, $presenter
     interface.variants = theme.variants;
 };
 
-/// Everything until `style_pop` is drawn in the variant `name` of the theme.
+/// Everything until `style_pop` is drawn in the variant `name` of the theme. The look of a variant that was just open at
+/// this depth is not built again: `key_hints` opens the same one for every hint.
 pub const Interface.style_push := fn(interface: *mut Interface($State, $presenter), name: String) {
-    for variant in interface.variants {
+    for index in 0 .. interface.variants.count {
+        let variant := &interface.variants[index];
         if variant.name == name {
-            interface.style_push(variant.changes);
+            interface.style_open(variant.changes, .some(index));
             return;
         }
     }
@@ -331,19 +349,41 @@ pub const Interface.style_push := fn(interface: *mut Interface($State, $presente
 
 /// A few fields of the style around, for one place: `style_push(&.{ .{ outline = 2.0 } })`. Past `STYLE_DEPTH_MAX` the
 /// style around stays.
-pub const Interface.style_push := fn(interface: *mut Interface($State, $presenter), changes: Slice(*StyleChange))
-    {
-        let depth := interface.state.look_depth;
-        if depth == STYLE_DEPTH_MAX {
-            interface.styles_over += 1;
-            if interface.state.is_first_report(STYLE_DEPTH_MAX) {
-                log.warn("styles nest deeper than the interface holds", .{ depth_max = STYLE_DEPTH_MAX });
-            }
-            return;
+pub const Interface.style_push := fn(interface: *mut Interface($State, $presenter), changes: Slice(*StyleChange)) {
+    interface.style_open(changes, .none);
+};
+
+/// Opens the style `changes` make of the one around. A `variant` of the theme is told by its place, so the look built
+/// for it stands while the same one is opened again at this depth, in this scale, under the same styles, within a pass.
+/// A pass builds them again, since what a presenter builds a look from may have loaded in between.
+const Interface.style_open := fn(
+    interface: *mut Interface($State, $presenter),
+    changes: Slice(*StyleChange),
+    variant: ?u64,
+) {
+    let depth := interface.state.look_depth;
+    if depth == STYLE_DEPTH_MAX {
+        interface.styles_over += 1;
+        if interface.state.is_first_report(STYLE_DEPTH_MAX) {
+            log.warn("styles nest deeper than the interface holds", .{ depth_max = STYLE_DEPTH_MAX });
         }
-        interface.styles[depth + 1] = interface.styles[depth].with(changes);
-        interface.look_open(depth + 1);
+        return;
+    }
+    let around := interface.looks_keys[depth];
+    let key := if let .some(place) := variant and around != 0 {
+        hash.of_seeded((place, convert.bits(interface.state.scale)), around) | 1
+    } else {
+        0
     };
+    if key != 0 and interface.looks_keys[depth + 1] == key {
+        interface.state.look_depth = depth + 1;
+        presenter.look_use(interface.surface_state, depth + 1);
+        return;
+    }
+    interface.styles[depth + 1] = interface.styles[depth].with(changes);
+    interface.look_open(depth + 1);
+    interface.looks_keys[depth + 1] = key;
+};
 
 pub const Interface.style_pop := fn(interface: *mut Interface($State, $presenter))
 requires interface.state.look_depth > 0
@@ -368,6 +408,8 @@ pub const Interface.styled := fn(
 };
 
 const Interface.look_open := fn(interface: *mut Interface($State, $presenter), depth: u64) {
+    interface.looks_keys[depth] = 0;
+    interface.measure_generation += 1;
     let mut style := interface.styles[depth];
     // What a person asks for wins over any style.
     style.letter_spacing += interface.state.given.preferences.letter_spacing;
@@ -408,7 +450,10 @@ requires interface.state.pass is .none and given.size.x > 0.0 and given.size.y >
     interface.state.scale = core.scale_of(&interface.style, &seen);
     interface.styles[0] = interface.style;
     interface.styles_over = 0;
+    // The looks of the pass before are built again, from whatever the presenter has loaded since.
+    interface.looks_keys = .{};
     interface.look_open(0);
+    interface.looks_keys[0] = 1;
     interface.state.begin(pass, &seen);
     interface.trap_first = .none;
     interface.carry_begin();
@@ -672,28 +717,29 @@ pub const Interface.is_drawn := fn(interface: *Interface($State, $presenter), bo
 /// Hands a finished widget to the presenter, in the clip and the layer of the open container.
 pub const Interface.draw := fn(interface: *mut Interface($State, $presenter), widget: WidgetDraw) {
     let top := interface.state.top();
-    interface.draw_in(widget, top.clip, top.layer);
+    let mut finished := widget;
+    interface.draw_in(&mut finished, top.clip, top.layer);
 };
 
+/// Finishes `widget` in place with what the open container and the interface add to it, and hands it on.
 const Interface.draw_in := fn(
     interface: *mut Interface($State, $presenter),
-    widget: WidgetDraw,
+    widget: *mut WidgetDraw,
     clip: Rect,
     layer: s32,
 ) {
-    let mut finished := widget;
     let surface := interface.surface();
-    if finished.role == .inherit {
-        finished.role = interface.role();
+    if widget.role == .inherit {
+        widget.role = interface.role();
     }
-    finished.opacity = widget.opacity * interface.state.opacity(widget.state.id);
-    finished.clip = clip;
-    finished.is_unclipped = clip == surface;
-    finished.layer = layer;
-    finished.mirror = if interface.is_mirrored() { surface.width } else { 0.0 };
-    finished.nesting = convert.exact(u32, interface.state.containers.count - 1);
-    interface.records.drawn(&finished);
-    presenter.draw(interface.surface_state, &finished);
+    widget.opacity *= interface.state.opacity(widget.state.id);
+    widget.clip = clip;
+    widget.is_unclipped = clip == surface;
+    widget.layer = layer;
+    widget.mirror = if interface.is_mirrored() { surface.width } else { 0.0 };
+    widget.nesting = convert.exact(u32, interface.state.containers.count - 1);
+    interface.records.drawn(widget);
+    presenter.draw(interface.surface_state, widget);
 };
 
 /// Notes why the last placed thing is where it is, for `why`.
@@ -708,16 +754,48 @@ pub const Interface.text_width := fn(
     role: TextRole,
     label: String,
 ) -> f32 {
-    return present.text_width(presenter, interface.surface_state, role, label);
+    return interface.measure_cached(role, present.label_shown(label), 0.0, .visible).x;
 };
 
+/// What of `label` is shown in `room`: all of it, or its beginning and an ellipsis. The width of all of it is the one
+/// `text_width` keeps, so a label that fits is not measured twice.
 pub const Interface.text_cut := fn(
     interface: *mut Interface($State, $presenter),
     role: TextRole,
     label: String,
     room: f32,
 ) -> String {
+    if interface.text_width(role, label) <= room {
+        return present.label_shown(label);
+    }
     return present.text_cut(presenter, interface.surface_state, role, label, room);
+};
+
+/// What the presenter measures `content` at, kept for the rest of the pass or until a look is built: the same words
+/// are measured by the row that places them, by the cut that fits them and by what draws them. A pass starts with
+/// nothing kept, since what is measured with may have loaded since.
+const Interface.measure_cached := fn(
+    interface: *mut Interface($State, $presenter),
+    role: TextRole,
+    content: String,
+    room: f32,
+    overflow: Overflow,
+) -> f32x2 {
+    let how := (
+        meta.enum_value(role),
+        meta.enum_value(overflow),
+        interface.state.look_depth,
+        convert.bits(interface.state.scale),
+        convert.bits(room),
+    );
+    let key := hash.of_seeded(content, hash.of(how)) | 1;
+    let kept := &mut interface.measures[key % MEASURES_SLOTS];
+    if kept.key == key and kept.generation == interface.measure_generation {
+        return kept.size;
+    }
+    let size := presenter.measure(interface.surface_state, role, content, room, overflow);
+    *kept = .{ key, size, generation = interface.measure_generation };
+    return size;
 };
 
 /// Where the letter after the first `bytes` bytes of `words` begins. It reads `##` as text.
@@ -1360,24 +1438,21 @@ const Interface.container_begin := fn(
     interface.record(if id != "" { id } else { options.title }, .panel);
     if not options.is_frameless and interface.is_drawn(state.top().bounds) {
         let container := state.top();
-        interface.draw_in(
-            .{
-                content = .panel(
-                    .{
-                        options = &options,
-                        title_width = opening.title_width,
-                        inset = container.before,
-                        bar = if options.title != "" { interface.look().title_bar } else { 0.0 },
-                        title_room = options.title_room,
-                        is_floating = float is .some(_) or is_top,
-                    },
-                ),
-                bounds = container.bounds,
-                label = present.label_shown(options.title),
-            },
-            parent_clip,
-            container.layer,
-        );
+        let mut frame: WidgetDraw = .{
+            content = .panel(
+                .{
+                    options = &options,
+                    title_width = opening.title_width,
+                    inset = container.before,
+                    bar = if options.title != "" { interface.look().title_bar } else { 0.0 },
+                    title_room = options.title_room,
+                    is_floating = float is .some(_) or is_top,
+                },
+            ),
+            bounds = container.bounds,
+            label = present.label_shown(options.title),
+        };
+        interface.draw_in(&mut frame, parent_clip, container.layer);
     }
     return true;
 };
@@ -1391,7 +1466,8 @@ const Interface.zoom_end := fn(interface: *mut Interface($State, $presenter), sc
 
 pub const Interface.panel_end := fn(interface: *mut Interface($State, $presenter)) {
     let state := &mut interface.state;
-    let closed := *state.top();
+    let closed := state.top();
+    let scale_outer := closed.scale_outer;
     if not interface.is_input() and not closed.is_hidden {
         let around := if closed.is_floating {
             state.containers[0].clip
@@ -1402,20 +1478,17 @@ pub const Interface.panel_end := fn(interface: *mut Interface($State, $presenter
             if not closed.is_scrolling[axis] {
                 continue;
             }
-            let bar := state.bar(&closed, axis);
-            interface.draw_in(
-                .{
-                    content = .scrollbar(.{ strip = bar.strip, axis = if axis == 0 { .across } else { .down } }),
-                    bounds = bar.thumb,
-                    state = .{ is_held = bar.is_held, focus = if bar.is_held { 1.0 } else { 0.0 } },
-                },
-                around,
-                closed.layer,
-            );
+            let bar := state.bar(closed, axis);
+            let mut thumb: WidgetDraw = .{
+                content = .scrollbar(.{ strip = bar.strip, axis = if axis == 0 { .across } else { .down } }),
+                bounds = bar.thumb,
+                state = .{ is_held = bar.is_held, focus = if bar.is_held { 1.0 } else { 0.0 } },
+            };
+            interface.draw_in(&mut thumb, around, closed.layer);
         }
     }
     state.panel_end();
-    interface.zoom_end(closed.scale_outer);
+    interface.zoom_end(scale_outer);
 };
 
 /// How large the next child is along its container, instead of what its container says.
@@ -2155,7 +2228,9 @@ pub const Interface.label := fn(interface: *mut Interface($State, $presenter), w
 };
 
 pub const Interface.label := fn(interface: *mut Interface($State, $presenter), words: String, ink: Color) {
-    let top := *interface.state.top();
+    let top := interface.state.top();
+    let role := top.role;
+    let overflow := top.overflow;
     let shown_ink := if interface.is_disabled() { interface.look().style.text.disabled } else { ink };
     // Read before the place, which moves a row on to its next column.
     let align := top.text_align();
@@ -2163,20 +2238,22 @@ pub const Interface.label := fn(interface: *mut Interface($State, $presenter), w
 
     // It never runs out of its column, nor across a row past a width of its own, so there it ends in an ellipsis. A
     // container that fits its content grows to hold it before anything is cut.
-    let (own, _) := interface.state.size_of(&top, .{});
+    let (own, _) := interface.state.size_of(top, .{});
     let is_bounded := top.main == 1 or own.kind == .fixed or own.kind == .grow or own.maximum > 0.0;
-    let is_cut := is_bounded and top.overflow == .visible;
-    let shown := if is_cut {
-        present.words_cut(presenter, interface.surface_state, top.role, words, room)
+    let is_cut := is_bounded and overflow == .visible;
+    let shown := if is_cut and interface.measure_cached(role, words, 0.0, .visible).x > room {
+        present.words_cut(presenter, interface.surface_state, role, words, room)
     } else {
         words
     };
-    let size := presenter.measure(interface.surface_state, top.role, shown, room, top.overflow);
+    let size := interface.measure_cached(role, shown, room, overflow);
     let bounds := interface.state.place(.{}, math.ceil(size), false);
     interface.record(words, .place);
     if interface.is_drawn(bounds) {
+        // Where there is no room of its own the audit measures at the width the box came to, so `natural` is left out.
+        let natural := if room > 0.0 { size } else { f32x2.{ 0.0, 0.0 } };
         interface.draw(
-            .{ content = .label(.{ room, overflow = top.overflow, align }), bounds, label = shown, color = shown_ink },
+            .{ content = .label(.{ room, overflow, align, natural }), bounds, label = shown, color = shown_ink },
         );
     }
 };
@@ -2191,7 +2268,7 @@ pub const Interface.label_height := fn(
 requires inset >= 0.0
 {
     let room := math.max(interface.state.text_room() - interface.pixels(inset), 1.0);
-    let size := presenter.measure(interface.surface_state, interface.role(), words, room, .wrap);
+    let size := interface.measure_cached(interface.role(), words, room, .wrap);
     return math.ceil(size.y) / interface.scale();
 };
 
@@ -2632,10 +2709,11 @@ pub const Interface.slider := fn(
     let height := interface.item_height();
     let radius := math.round(height * 0.2);
     let chrome := padding * 3.0 + height * 2.0;
-    // The words change as it is dragged, and what follows `##` does not.
+    // The words change as it is dragged, and what follows `##` does not. The number is formatted inside the one string.
     let named := if options.is_shown {
-        let number := edit.decimals_text(f64.(*value * options.shown_scale), options.decimals);
-        f"{present.label_shown(label)} {number}{options.unit}##{present.label_name(label)}"
+        let digits := math.min(options.decimals, edit.DECIMALS_MAX);
+        let number := f64.(*value * options.shown_scale);
+        f"{present.label_shown(label)} {number:.{digits}}{options.unit}##{present.label_name(label)}"
     } else {
         label
     };
@@ -2864,12 +2942,18 @@ const Interface.choices_width := fn(
 ) -> f32 {
     let mut widest: f32 = 0.0;
     for label in labels {
-        if *label != "" {
-            widest = math.max(widest, math.ceil(interface.text_width(interface.role(), *label)));
-        }
+        widest = math.max(widest, interface.choice_width(*label));
     }
     let insets := interface.state.insets(&.{});
     return widest + chrome + insets.before.x + insets.after.x;
+};
+
+/// The width of one choice in whole pixels, 0 for a separator.
+const Interface.choice_width := fn(interface: *mut Interface($State, $presenter), label: String) -> f32 {
+    if label == "" {
+        return 0.0;
+    }
+    return math.ceil(interface.text_width(interface.role(), label));
 };
 
 /// How a list of choices hangs.

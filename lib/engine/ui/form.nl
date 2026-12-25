@@ -197,16 +197,18 @@ limit depth DEPTH_MAX + 1
     unroll for field in meta.fields(T) {
         const FIELD := meta.tag_find(field, Field).or(.{});
         const RULES := validate.rules_of(field);
-        let held := meta.field_get(*value, field);
+        const LABEL := label_of(field.name, &FIELD);
+        // In place: a text field of several KB is not copied out, and a group is walked where it lies.
+        let held := meta.field_pointer(value, field);
         let is_field_masked := is_masked or is_masked_field(field);
         if FIELD.is_hidden or (is_field_masked and not is_group(field.type) and not is_typed(field.type)) {
             // Nobody could mend it in the form.
         } else if is_group(field.type) {
-            if let .some(broken) := broken_in(&held, is_field_masked, depth + 1) {
+            if let .some(broken) := broken_in(held, is_field_masked, depth + 1) {
                 return .some(broken);
             }
-        } else if let .some(message) := validate.problem(&held, RULES, is_field_masked) {
-            return .some(.{ label = label_of(field.name, &FIELD), message });
+        } else if let .some(message) := validate.problem(held, RULES, is_field_masked) {
+            return .some(.{ label = LABEL, message });
         }
     }
     return .none;
@@ -214,6 +216,7 @@ limit depth DEPTH_MAX + 1
 
 // Fields.
 
+/// Compile time, once per field: the name with its underscores read as spaces, where the tag gives no label.
 const label_of := fn(name: String, tagged: *Field) -> String {
     return if tagged.label != "" { tagged.label } else { text.replace(context.temporary, name, "_", " ").or(name) };
 };
@@ -259,37 +262,38 @@ limit depth DEPTH_MAX + 1
     unroll for field in meta.fields(T) {
         const FIELD := meta.tag_find(field, Field).or(.{});
         const RULES := validate.rules_of(field);
+        const LABEL := label_of(field.name, &FIELD);
         if not FIELD.is_hidden {
             // By the field's name, so two fields may share a label and one that is renamed on screen stays the same.
             interface.identity_set(ui.id_named(around, field.name));
-            let label := label_of(field.name, &FIELD);
+            let label := LABEL;
             let is_row_masked := is_masked or is_masked_field(field);
-            let mut held := meta.field_get(*value, field);
+            // In place, so nothing is copied out and back, and a value that nobody changed is not written.
+            let held := meta.field_pointer(value, field);
             if is_group(field.type) {
                 if depth + 1 < DEPTH_MAX {
                     interface.label(present.label_shown(label), interface.look().style.text_dim);
-                    has_changed = interface.fields(&mut held, is_attempted, is_row_masked, depth + 1) or has_changed;
+                    has_changed = interface.fields(held, is_attempted, is_row_masked, depth + 1) or has_changed;
                 } else {
                     interface.field_error(f"{label} is not shown: it lies more than {DEPTH_MAX} structs deep");
                 }
             } else {
                 let row: Row = .{ label, field = &FIELD, rules = &RULES, is_masked = is_row_masked };
-                has_changed = interface.field_place(&mut held, &row) or has_changed;
+                has_changed = interface.field_place(held, &row) or has_changed;
                 let help := if FIELD.help != "" { FIELD.help } else { field.documentation };
                 if help != "" {
                     interface.hover_card("help", fn[help](interface) interface.label(help));
                 }
                 // One that still waits to be filled in is no mistake yet.
                 let is_checked := not is_row_masked or is_typed(field.type);
-                if is_checked and (is_attempted or not is_blank(&held)) and let .some(message) := validate.problem(
-                    &held,
+                if is_checked and (is_attempted or not is_blank(held)) and let .some(message) := validate.problem(
+                    held,
                     RULES,
                     row.is_masked,
                 ) {
                     interface.field_error(message);
                 }
             }
-            meta.field_set(value, field, held);
         }
     }
     interface.identity_set(around);

@@ -158,6 +158,21 @@ const line_of := fn(interface: *Interface($State, $presenter), role: ui.TextRole
     return math.max(interface.look().line_height(role), 1.0);
 };
 
+/// What `text_cut` gives of `label` in `room`, where `label_width` is what `text_width` already measured of it, or
+/// more: a label that fits is not measured again.
+const Interface.text_cut_measured := fn(
+    interface: *mut Interface($State, $presenter),
+    role: ui.TextRole,
+    label: String,
+    label_width: f32,
+    room: f32,
+) -> String {
+    if label_width <= room {
+        return present.label_shown(label);
+    }
+    return interface.text_cut(role, label, room);
+};
+
 /// `> SYSTEM` over a hairline as wide as the row. A bare one is the words alone.
 pub const Interface.header := fn(interface: *mut Interface($State, $presenter), label: String, is_bare: b8 = false) {
     let look := interface.look();
@@ -202,18 +217,20 @@ pub const Interface.meter := fn(
     // A style may have cells of no size, and a row holds no countless number of them.
     let pitch := math.max(look.meter_cell + look.meter_gap, 1.0);
     let asked := convert.round_nearest(f32, options.cells.or(0)) * pitch - look.meter_gap;
-    let width := math.max(words + math.ceil(interface.text_width(role, options.value)), asked);
+    let value_width := interface.text_width(role, options.value);
+    let width := math.max(words + math.ceil(value_width), asked);
     let bounds := interface.place(.{ width, line + gap + look.meter_height }, true);
     if not interface.is_drawn(bounds) {
         return;
     }
     let fitting := convert.saturate(u64, math.floor((bounds.width + look.meter_gap) / pitch));
     let cells := math.max(options.cells.or(fitting), 1);
+    let value := interface.text_cut_measured(role, options.value, value_width, math.max(bounds.width - words, 0.0));
     interface.draw(
         .{
             content = .meter(
                 .{
-                    value = interface.text_cut(role, options.value, math.max(bounds.width - words, 0.0)),
+                    value,
                     bar = .{
                         x = bounds.x,
                         y = bounds.y + line + gap,
@@ -293,23 +310,17 @@ pub const Interface.pair := fn(
     } else {
         math.round(look.padding * 0.5) + math.ceil(interface.text_width(small, unit))
     };
-    let reading := math.ceil(interface.text_width(role, value)) + unit_width;
+    let value_width := interface.text_width(role, value);
+    let reading := math.ceil(value_width) + unit_width;
     let width := math.max(caption_width(interface, small, caption), reading);
     let height := line_of(interface, small) + line_of(interface, role);
     let bounds := interface.place(.{ width, height }, true);
     if not interface.is_drawn(bounds) {
         return;
     }
+    let shown := interface.text_cut_measured(role, value, value_width, math.max(bounds.width - unit_width, 0.0));
     interface.draw(
-        .{
-            content = .pair(
-                .{ value = interface.text_cut(role, value, math.max(bounds.width - unit_width, 0.0)), unit },
-            ),
-            bounds,
-            role,
-            label = caption,
-            color = look.style.text_dim,
-        },
+        .{ content = .pair(.{ value = shown, unit }), bounds, role, label = caption, color = look.style.text_dim },
     );
 };
 
@@ -476,15 +487,10 @@ requires labels.count > 0
         let bounds := interface.place(minimum, true);
         let state := interface.widget(labels[index], bounds, false, site);
         if interface.is_drawn(bounds) {
-            interface.draw(
-                .{
-                    content = .segment(.{ is_on = index == chosen }),
-                    bounds,
-                    state,
-                    role,
-                    label = interface.text_cut(role, labels[index], math.max(bounds.width - padding * 2.0, 0.0)),
-                },
-            );
+            // Room for the widest label holds every one of them, so then none is measured to be cut.
+            let room := math.max(bounds.width - padding * 2.0, 0.0);
+            let label := interface.text_cut_measured(role, labels[index], widest, room);
+            interface.draw(.{ content = .segment(.{ is_on = index == chosen }), bounds, state, role, label });
         }
         if state.is_activated and index != chosen {
             *selected = index;

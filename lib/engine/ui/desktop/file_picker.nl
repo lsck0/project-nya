@@ -98,7 +98,19 @@ const DEVICES: String[22] = .{
     "lpt9",
 };
 
-const COLUMN_NAMES: String[meta.values(Column).count] = .{ "name", "size", "modified" };
+/// A header button's words for each column and each mark: none, ascending, descending, after the name's `##`.
+const HEADER_MARKS: u64 = 3;
+const HEADER_LABELS: String[meta.values(Column).count * HEADER_MARKS] = .{
+    "name##name",
+    "name ^##name",
+    "name v##name",
+    "size##size",
+    "size ^##size",
+    "size v##size",
+    "modified##modified",
+    "modified ^##modified",
+    "modified v##modified",
+};
 const COLUMN_WIDTHS: f32[meta.values(Column).count] = .{ 0.0, SIZE_WIDTH, MODIFIED_WIDTH };
 const COLUMN_ALIGNS: ui.Align[meta.values(Column).count] = .{ .start, .end, .start };
 
@@ -171,6 +183,11 @@ const Entry := struct {
     is_directory: b8;
     /// `.none` where the system does not tell.
     information: ?file.Information;
+    /// What the row shows, made when the row is first drawn and kept in the listing arena with the entry.
+    is_text_made: b8 = false;
+    label: String = "";
+    size_text: String = "";
+    modified_text: String = "";
 };
 
 pub const NameFault := enum u8 {
@@ -224,7 +241,7 @@ pub const Picker := struct {
     /// The path the person was asked about, whether to replace it.
     replacing: text.Buffer;
 
-    /// Holds the entries, their names and the zone, and is emptied for each listing.
+    /// Holds the entries, their names and the text of their rows, and is emptied for each listing.
     listing: arena.Arena;
     entries: Slice(*mut Entry) = .{};
     left_out: u64 = 0;
@@ -234,8 +251,11 @@ pub const Picker := struct {
     listed_hidden: b8 = false;
     listed_sort: Column = .name;
     listed_descending: b8 = false;
-    /// The machine's, read again with each listing.
+    /// The machine's, read once with the first listing, which never changes while the picker lives.
     place: zone.Zone = .{};
+    is_place_read: b8 = false;
+    /// Holds `place`: the arena the picker was made with.
+    memory: *mut arena.Arena;
 
     recent: text.Buffer[RECENT_MAX];
     recent_count: u64 = 0;
@@ -268,6 +288,7 @@ pub const Picker.create := fn(
         replacing = empty,
         listing,
         listed = empty,
+        memory,
         recent = .{ empty, empty, empty, empty },
         object,
     };
@@ -397,6 +418,20 @@ const Entry.modified := fn(entry: *Entry) -> time.Instant {
     return if let .some(known) := entry.information { known.modified } else { time.EPOCH };
 };
 
+/// Makes the words of the row once, in `listing`, which the entry lives in: they are fixed until the next listing.
+const Entry.row_text_make := fn(
+    entry: *mut Entry,
+    listing: *mut arena.Arena,
+    place: *zone.Zone,
+) -> Result(void, arena.OutOfMemory) {
+    let has_size := not entry.is_directory and entry.information is .some(_);
+    let shown := name_shown(entry.name);
+    entry.label = (if entry.is_directory { f"{shown}/" } else { shown }).copy(listing)!;
+    entry.size_text = (if has_size { text.byte_size(entry.size_bytes()) } else { "" }).copy(listing)!;
+    entry.modified_text = modified_text(place, entry.modified()).copy(listing)!;
+    entry.is_text_made = true;
+};
+
 /// Empty where there is no time worth reading.
 const modified_text := fn(place: *zone.Zone, instant: time.Instant) -> String {
     let seconds := math.div_truncate((instant - time.EPOCH).nanoseconds(), 1000000000);
@@ -488,13 +523,17 @@ const Picker.list := fn(picker: *mut Picker) -> Result(void, arena.OutOfMemory) 
     context.live.set(picker.object, NUMBER_ENTRIES, 0);
     context.live.set(picker.object, NUMBER_LEFT_OUT, 0);
 
-    picker.place = switch zone.local(&mut picker.listing) {
-        case .value(place) { place }
-        case .error(failure) {
-            log.debug("the file picker shows times in UTC", .{ failure = f"{failure:?}" });
-            .{}
+    if not picker.is_place_read {
+        switch zone.local(picker.memory) {
+            case .value(place) {
+                picker.place = place;
+                picker.is_place_read = true;
+            }
+            case .error(failure) {
+                log.debug("the file picker shows times in UTC", .{ failure = f"{failure:?}" });
+            }
         }
-    };
+    }
     let directory := switch file.Directory.open(picker.listed.view(), &mut picker.listing) {
         case .value(opened) { opened }
         case .error(failure) {
@@ -882,11 +921,10 @@ const headers_draw := fn(interface: *mut Interface($State, $presenter), picker: 
     }
     defer interface.table_row_end();
     for column in meta.values(Column) {
-        let name := COLUMN_NAMES[meta.enum_value(*column)];
         let is_sorted := picker.sort == *column;
-        let mark := if not is_sorted { "" } else if picker.is_descending { " v" } else { " ^" };
+        let mark: u64 = if not is_sorted { 0 } else if picker.is_descending { 2 } else { 1 };
         // Named by the column, or it would lose the focus as its mark changes.
-        if interface.button(f"{name}{mark}##{name}") {
+        if interface.button(HEADER_LABELS[meta.enum_value(*column) * HEADER_MARKS + mark]) {
             picker.is_descending = is_sorted and not picker.is_descending;
             picker.sort = *column;
         }
@@ -925,17 +963,18 @@ const listing_draw := fn(
                     continue;
                 }
                 defer interface.table_row_end();
-                let entry := &picker.entries[index];
+                let entry := &mut picker.entries[index];
                 let is_named := not entry.is_directory and entry.name == picker.name.view();
                 if interface.table_row_select(is_named) {
                     pressed = .some(index);
                     was_named = is_named;
                 }
-                let has_size := not entry.is_directory and entry.information is .some(_);
-                let shown := name_shown(entry.name);
-                interface.label(if entry.is_directory { f"{shown}/" } else { shown });
-                interface.label(if has_size { text.byte_size(entry.size_bytes()) } else { "" }, look.style.text_dim);
-                interface.label(modified_text(&picker.place, entry.modified()), look.style.text_dim);
+                if not entry.is_text_made {
+                    entry.row_text_make(&mut picker.listing, &picker.place)!;
+                }
+                interface.label(entry.label);
+                interface.label(entry.size_text, look.style.text_dim);
+                interface.label(entry.modified_text, look.style.text_dim);
             }
         }
     }
@@ -963,19 +1002,30 @@ const listing_draw := fn(
 /// order of letters round, by which `exe.txt` may be `txt.exe`.
 const name_shown := fn(name: String) -> String {
     let mut is_plain := true;
-    let mut shown := text.Buffer.create(context.temporary);
     for letter in name {
-        let code := u32.(letter);
-        let is_control := code < 0x20 or (code >= 0x7F and code < 0xA0);
-        let is_turning := (code >= 0x202A and code <= 0x202E) or (code >= 0x2066 and code <= 0x2069)
-            or code == 0x200E or code == 0x200F or code == 0x061C;
-        let is_hidden := is_control or is_turning;
-        is_plain = is_plain and not is_hidden;
-        if shown.write(if is_hidden { '\u{FFFD}' } else { letter }) is .error(_) {
+        is_plain = is_plain and not is_hidden_mark(letter);
+    }
+    if is_plain {
+        return name;
+    }
+    let mut shown := text.Buffer.create(context.temporary);
+    if shown.reserve(name.count) is .error(_) {
+        return "";
+    }
+    for letter in name {
+        if shown.write(if is_hidden_mark(letter) { '\u{FFFD}' } else { letter }) is .error(_) {
             return "";
         }
     }
-    return if is_plain { name } else { shown.view() };
+    return shown.view();
+};
+
+const is_hidden_mark := fn(letter: char) -> b8 {
+    let code := u32.(letter);
+    let is_control := code < 0x20 or (code >= 0x7F and code < 0xA0);
+    let is_turning := (code >= 0x202A and code <= 0x202E) or (code >= 0x2066 and code <= 0x2069)
+        or code == 0x200E or code == 0x200F or code == 0x061C;
+    return is_control or is_turning;
 };
 
 /// Under a field, which holds its name as it is: the name with the marks that nobody sees in it, where it has any.

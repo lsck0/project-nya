@@ -28,6 +28,7 @@
 scope node;
 
 const convert := scope "std/convert";
+const hash := scope "std/hash";
 const list := scope "std/list";
 const live := scope "std/live";
 const log := scope "std/log";
@@ -41,6 +42,9 @@ const Interface := ui.Interface;
 
 /// The ports a pass remembers the place of. A port past them is drawn, and no link finds it.
 pub const PORTS_MAX: u64 = 256;
+
+/// Slots of the table that finds a port by its node, side and number: twice the ports, so a probe ends soon.
+const PORT_SLOTS: u64 = PORTS_MAX * 2;
 
 // In units, before the zoom.
 
@@ -137,6 +141,8 @@ pub const Memory := struct {
     is_drop_logged: b8 = false;
     nodes: u64 = 0;
     ports: list.Fixed(Anchor, PORTS_MAX) = .{};
+    /// Where each port stands in `ports` plus one, found by hashing its node, side and number; 0 is a free slot.
+    port_slots: u16[PORT_SLOTS] = .{};
 };
 
 /// What the pressed button is doing. One at a time.
@@ -187,10 +193,40 @@ const Graph.to_graph := fn(graph: *Graph, point: f32x2) -> f32x2 {
 };
 
 const Graph.anchor := fn(graph: *Graph, port: Port, side: Side) -> ?f32x2 {
-    for anchor in graph.memory.ports.view() {
+    return graph.memory.anchor_find(port, side);
+};
+
+/// The first slot a port probes from.
+const port_slot_first := fn(port: Port, side: Side) -> u64 {
+    let place := port.index * 2 + u64.(meta.enum_value(side));
+    return hash.of_seeded(place, port.node) % PORT_SLOTS;
+};
+
+/// Remembers `anchor`, the last one of `ports`, in the table.
+const Memory.anchor_index := fn(memory: *mut Memory, anchor: *Anchor) {
+    let mut slot := port_slot_first(anchor.port, anchor.side);
+    for _ in 0 .. PORT_SLOTS {
+        if memory.port_slots[slot] == 0 {
+            memory.port_slots[slot] = u16.(memory.ports.count);
+            return;
+        }
+        slot = (slot + 1) % PORT_SLOTS;
+    }
+};
+
+/// Where the port stands, one probe sequence over the table and not a scan of every port.
+const Memory.anchor_find := fn(memory: *Memory, port: Port, side: Side) -> ?f32x2 {
+    let mut slot := port_slot_first(port, side);
+    for _ in 0 .. PORT_SLOTS {
+        let held := u64.(memory.port_slots[slot]);
+        if held == 0 {
+            return .none;
+        }
+        let anchor := &memory.ports[held - 1];
         if anchor.side == side and anchor.port.node == port.node and anchor.port.index == port.index {
             return .some(anchor.at);
         }
+        slot = (slot + 1) % PORT_SLOTS;
     }
     return .none;
 };
@@ -440,7 +476,9 @@ pub const Interface.node := fn(interface: *mut Interface($State, $presenter), gr
             };
             if graph.memory.ports.push(anchor) is .error(_) {
                 graph.ports_dropped += 1;
+                continue;
             }
+            graph.memory.anchor_index(&anchor);
         }
     }
 
@@ -476,6 +514,18 @@ const wire_draw := fn(interface: *mut Interface($State, $presenter), graph: *Gra
     let color := interface.look().style.accent;
     let thickness := math.max(math.round(LINK * scale), 1.0);
     let lead := math.round(LINK_LEAD * scale);
+
+    // A link wholly outside of the canvas's clip draws nothing, however many bars it has.
+    let reach := thickness + lead;
+    let reached: Rect = .{
+        x = math.min(from.x, to.x) - reach,
+        y = math.min(from.y, to.y) - reach,
+        width = math.abs(to.x - from.x) + reach * 2.0,
+        height = math.abs(to.y - from.y) + reach * 2.0,
+    };
+    if not interface.is_drawn(reached) {
+        return;
+    }
 
     let top := interface.state.top();
     top.layer -= 1;
@@ -572,6 +622,7 @@ pub const Interface.node_canvas := fn(
     graph.memory.scale = interface.state.scale;
     graph.memory.is_hit = false;
     graph.memory.ports.clear();
+    graph.memory.port_slots = .{};
     graph.memory.nodes = 0;
     let top := interface.state.top();
     top.clip = top.clip.intersection(canvas);
