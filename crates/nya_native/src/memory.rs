@@ -1475,11 +1475,12 @@ column_types!(A B C D E F G H I J K L M N O P Q R S T U V W X);
 
 #[cfg(test)]
 mod tests {
-    //! Miri runs all of these, with fewer seeds and without the largest sizes: `cargo miri test --package nya_native`.
+    //! Miri runs all of these but the largest sizes and what starts a process, with fewer seeds, by `cargo miri test
+    //! --package nya_native`.
 
     use super::*;
     use harness::jobs::{Executor, ThreadExecutor};
-    use harness::sim::{Random, Seed};
+    use harness::sim::{Platform, ProcessCommand, Random, Seed};
     use std::alloc::{GlobalAlloc, Layout, System};
     use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
     use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
@@ -1671,6 +1672,14 @@ mod tests {
             drop(held);
             assert_eq!(memory.counts().units_taken, 0);
         }
+    }
+
+    #[test]
+    fn the_peak_of_units_stays_when_they_are_given_back_and_fewer_are_taken() {
+        let memory = memory_small();
+        drop((memory.take(4), memory.take(3)));
+        let _fewer = memory.take(2);
+        assert_eq!((memory.counts().units_taken, memory.counts().units_peak), (2, 7));
     }
 
     #[test]
@@ -2550,6 +2559,35 @@ mod tests {
             refused += 1;
         }
         assert!(refused > 2, "the mapping and some units are refused");
+    }
+
+    /// The clone past the limit ends the process, so the test runs itself in one of its own.
+    #[test]
+    #[cfg_attr(miri, ignore = "it starts a process")]
+    fn a_handle_past_the_limit_ends_the_process() {
+        const HANDLES_VARIABLE: &str = "NYA_TEST_HANDLES";
+        let platform = Platform::real();
+        if let Some(handles) = platform.environment.variable(HANDLES_VARIABLE) {
+            let answer = KeptStore::new(memory_small(), 0).append::<(u8,)>(Life::File, (&[1],));
+            let block = answer.block.expect("the answer has a row");
+            // SAFETY: the handle keeps its block.
+            unsafe { block.as_ref() }.handles.store(handles.parse().expect("a count"), Ordering::Relaxed);
+            // A count that is not the handles' own frees nothing.
+            std::mem::forget((answer.clone(), answer));
+            return;
+        }
+        let code_with = |handles: u32| {
+            let name = "memory::tests::a_handle_past_the_limit_ends_the_process";
+            let command = ProcessCommand {
+                program: platform.environment.executable_path().expect("the test has a path"),
+                arguments: ["--exact", name].map(str::to_owned).into(),
+                directory: None,
+                environment: vec![(HANDLES_VARIABLE.to_owned(), handles.to_string())],
+            };
+            platform.processes.run(&command).expect("the test runs itself").code
+        };
+        assert_eq!(code_with(HANDLES_MAX), Some(0));
+        assert_eq!(code_with(HANDLES_MAX + 1), None, "a signal ended it");
     }
 
     #[test]
