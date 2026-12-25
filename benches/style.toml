@@ -137,7 +137,7 @@
 "crates/frontend/src/check/values.rs" = 3
 "crates/frontend/src/check/vectors.rs" = 4
 "crates/frontend/src/completion.rs" = 7
-"crates/frontend/src/database.rs" = 5
+"crates/frontend/src/database.rs" = 4
 "crates/frontend/src/editor.rs" = 3
 "crates/frontend/src/expand.rs" = 30
 "crates/frontend/src/format.rs" = 3
@@ -152,7 +152,7 @@
 "crates/frontend/src/loader.rs" = 1
 "crates/frontend/src/precedence.rs" = 5
 "crates/frontend/src/query.rs" = 5
-"crates/frontend/src/summary.rs" = 11
+"crates/frontend/src/summary.rs" = 12
 "crates/frontend/src/syntax.rs" = 37
 "crates/fuzz/src/evaluate.rs" = 7
 "crates/fuzz/src/generate.rs" = 8
@@ -349,7 +349,7 @@
 "crates/frontend/src/completion.rs" = 37
 "crates/frontend/src/constant.rs" = 10
 "crates/frontend/src/constant_order.rs" = 15
-"crates/frontend/src/database.rs" = 28
+"crates/frontend/src/database.rs" = 22
 "crates/frontend/src/diagnostic.rs" = 59
 "crates/frontend/src/editor.rs" = 12
 "crates/frontend/src/exact.rs" = 10
@@ -367,7 +367,7 @@
 "crates/frontend/src/outline.rs" = 31
 "crates/frontend/src/precedence.rs" = 54
 "crates/frontend/src/query.rs" = 11
-"crates/frontend/src/summary.rs" = 46
+"crates/frontend/src/summary.rs" = 52
 "crates/frontend/src/syntax.rs" = 51
 "crates/fuzz/src/differential.rs" = 4
 "crates/fuzz/src/evaluate.rs" = 10
@@ -631,7 +631,7 @@
 "crates/frontend/src/check/values.rs" = 1
 "crates/frontend/src/check/vectors.rs" = 6
 "crates/frontend/src/completion.rs" = 10
-"crates/frontend/src/database.rs" = 5
+"crates/frontend/src/database.rs" = 4
 "crates/frontend/src/diagnostic.rs" = 3
 "crates/frontend/src/editor.rs" = 4
 "crates/frontend/src/exact.rs" = 1
@@ -648,7 +648,7 @@
 "crates/frontend/src/outline.rs" = 2
 "crates/frontend/src/precedence.rs" = 7
 "crates/frontend/src/query.rs" = 4
-"crates/frontend/src/summary.rs" = 10
+"crates/frontend/src/summary.rs" = 11
 "crates/frontend/src/syntax.rs" = 11
 "crates/fuzz/src/differential.rs" = 5
 "crates/fuzz/src/evaluate.rs" = 3
@@ -758,7 +758,7 @@
 "crates/frontend/src/check/signatures.rs" = 1
 "crates/frontend/src/check/types.rs" = 2
 "crates/frontend/src/constant_order.rs" = 1
-"crates/frontend/src/database.rs" = 2
+"crates/frontend/src/database.rs" = 1
 "crates/frontend/src/exact.rs" = 2
 "crates/frontend/src/expand.rs" = 6
 "crates/frontend/src/interpret.rs" = 1
@@ -767,6 +767,7 @@
 "crates/frontend/src/layout.rs" = 2
 "crates/frontend/src/precedence.rs" = 1
 "crates/frontend/src/query.rs" = 2
+"crates/frontend/src/summary.rs" = 1
 "crates/fuzz/src/evaluate.rs" = 4
 "crates/fuzz/src/generate.rs" = 2
 "crates/fuzz/src/generate_body.rs" = 3

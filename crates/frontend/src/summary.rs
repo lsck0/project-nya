@@ -5,6 +5,7 @@
 //!    `DeclarationTable`, the imports and the names an error lost.
 //! 2. `body_summary_build` reads a function's copy into what its body declares and uses, `BodySummary`.
 //! 3. `subtree_copy` copies one declaration out of its file, `DeclarationSyntax`, and `signature_of` drops its body.
+//! 4. `declarations_visit` places a file's declarations and those of their bodies, from its summary or its outline.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -14,11 +15,12 @@ use std::sync::Arc;
 
 use crate::check;
 use crate::database::{
-    Declaration, ScopeTarget, SourceFile, SourceText, body_summary, declaration_index, file_summary, name_interner,
+    Declaration, ScopeTarget, SourceFile, SourceText, body_summary, declaration_index, file_outline, file_summary,
+    name_interner, outline_declaration,
 };
 use crate::diagnostic::{Code, Diagnostic, FileId};
 use crate::lang::{self, name_prefix};
-use crate::outline;
+use crate::outline::{self, OutlineEntry};
 use crate::precedence::{GROUPS_FUNCTION, RequiresClauses};
 use crate::syntax::{
     NodeIndex, NodeKind, Shape, SyntaxTree, TokenIndex, TokenKind, Tokens, names_bound, parse, pattern_names_check,
@@ -1768,6 +1770,159 @@ pub(crate) fn signature_of(syntax: &Arc<DeclarationSyntax>) -> Arc<DeclarationSy
         Some(_) => Arc::new(DeclarationSyntax { fault, ..subtree_copy(tree, &syntax.source, SyntaxTree::ROOT, body) }),
         None => Arc::clone(syntax),
     }
+}
+
+// -------------------------------------------------------------------------------------------------- declaration places
+
+/// A declaration of a file or of a function's body in it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct PlacedDeclaration {
+    pub declaration: Declaration,
+    /// Where its copy starts in the file.
+    pub start: u32,
+    /// Where it ends in an outlined file, whose text alone says so; 0 for any other.
+    pub end: u32,
+    pub kind: DeclarationKind,
+    /// Whether it is an alias whose path starts from an import, `scope "std".io`; true for every name of an outlined
+    /// file's scope pattern, whose path is not read.
+    pub imports: bool,
+    /// `DeclarationEntry::is_bodiless`, false for a function of an outlined file.
+    pub is_bodiless: bool,
+    /// `DeclarationEntry::holds_declarations`, true where the text of an outlined file's spells a `const`, a second `fn`
+    /// or a tag.
+    pub holds_declarations: bool,
+    /// `DeclarationEntry::has_chains`, true in an outlined file.
+    pub has_chains: bool,
+}
+
+const _: () = assert!(size_of::<PlacedDeclaration>() == 20);
+
+impl PlacedDeclaration {
+    /// The declaration at `index` of a summary whose copy starts at `base` of the file.
+    pub(crate) fn of(summary: &FileSummary, index: usize, base: u32) -> Self {
+        let entry = &summary.entries[index];
+        Self {
+            declaration: summary.declarations[index],
+            start: base + entry.start,
+            end: 0,
+            kind: entry.kind,
+            imports: summary.text_of(entry.target).starts_with('"'),
+            is_bodiless: entry.is_bodiless,
+            holds_declarations: entry.holds_declarations,
+            has_chains: entry.has_chains,
+        }
+    }
+
+    /// The declaration of an outline's entry, which is not parsed.
+    pub(crate) fn outlined(db: &dyn salsa::Database, file: SourceFile, text: &str, entry: &OutlineEntry) -> Self {
+        let [start, end] = entry.span;
+        let written = text.get(start as usize..end as usize).unwrap_or_default();
+        let behind_name = text.get(entry.name[1] as usize..end as usize).unwrap_or_default();
+        Self {
+            declaration: outline_declaration(db, file, entry),
+            start,
+            end,
+            kind: entry.kind,
+            imports: entry.kind == DeclarationKind::Import || entry.in_pattern,
+            is_bodiless: false,
+            holds_declarations: outlined_declares(entry.kind, behind_name) || written.contains('#'),
+            has_chains: true,
+        }
+    }
+}
+
+/// Whether an outlined declaration may declare constants or hold function literals, by its text behind its name.
+fn outlined_declares(kind: DeclarationKind, behind_name: &str) -> bool {
+    let value = match kind {
+        // The first `fn` of a function is its own, and its parameters begin behind it.
+        DeclarationKind::Function => behind_name.split_once('(').map_or(behind_name, |(_, behind)| behind),
+        DeclarationKind::Constant => behind_name,
+        _ => return false,
+    };
+    value.contains("const") || value.contains("fn")
+}
+
+/// Every declaration of a file in source order, a function's before those of its body, R-050.
+pub(crate) fn declarations_placed(db: &dyn salsa::Database, file: SourceFile) -> Vec<PlacedDeclaration> {
+    declarations_within(db, file, [0, u32::MAX])
+}
+
+/// Those of the file's own declarations that reach into `range` of it, each before those of its body.
+pub(crate) fn declarations_within(
+    db: &dyn salsa::Database,
+    file: SourceFile,
+    range: [u32; 2],
+) -> Vec<PlacedDeclaration> {
+    let part = FilePart { file, range };
+    let mut found = Vec::with_capacity(entries_within(db, part).len());
+    declarations_visit(db, part, |placed| found.push(placed));
+    found
+}
+
+/// The bytes of a file from the first of `range` to before the second.
+#[derive(Clone, Copy)]
+pub(crate) struct FilePart {
+    pub(crate) file: SourceFile,
+    pub(crate) range: [u32; 2],
+}
+
+const _: () = assert!(size_of::<FilePart>() == 16);
+
+/// The numbers of those of a file's entries that reach into the part of it.
+fn entries_within(db: &dyn salsa::Database, FilePart { file, range }: FilePart) -> Range<usize> {
+    let [first, end] = match file_outline(db, file) {
+        Some(outline) => [
+            outline.entries.partition_point(|entry| entry.span[1] <= range[0]),
+            outline.entries.partition_point(|entry| entry.span[0] < range[1]),
+        ],
+        None => {
+            let summary = file_summary(db, file);
+            let end = summary.entries.partition_point(|entry| entry.start < range[1]);
+            [summary.declaration_at(range[0]).unwrap_or(0), end]
+        }
+    };
+    first..end.max(first)
+}
+
+/// `declarations_within`, each given to `visit`: a file whose bodies declare nothing makes no call to the allocator.
+pub(crate) fn declarations_visit<Visit>(db: &dyn salsa::Database, part: FilePart, mut visit: Visit)
+where
+    Visit: FnMut(PlacedDeclaration),
+{
+    let mut open: Vec<PlacedDeclaration> = Vec::new();
+    let mut with_inner_visit = |of_scope: PlacedDeclaration| {
+        let mut next = Some(of_scope);
+        while let Some(placed) = next {
+            visit(placed);
+            if placed.holds_declarations {
+                let body = body_summary(db, placed.declaration);
+                let inner = (0..body.names.entries.len()).rev();
+                open.extend(inner.map(|index| PlacedDeclaration::of(&body.names, index, placed.start)));
+            }
+            next = open.pop();
+        }
+    };
+    let file = part.file;
+    let entries = entries_within(db, part);
+    match file_outline(db, file) {
+        Some(outline) => {
+            let text = file.text(db).text();
+            for entry in &outline.entries[entries] {
+                with_inner_visit(PlacedDeclaration::outlined(db, file, text, entry));
+            }
+        }
+        None => {
+            let summary = file_summary(db, file);
+            for index in entries {
+                with_inner_visit(PlacedDeclaration::of(&summary, index, 0));
+            }
+        }
+    }
+}
+
+/// The file's declarations in source order, each followed by the constants and the function literals of its body.
+pub(crate) fn declarations(db: &dyn salsa::Database, file: SourceFile) -> Vec<Declaration> {
+    declarations_placed(db, file).into_iter().map(|placed| placed.declaration).collect()
 }
 
 #[cfg(test)]
