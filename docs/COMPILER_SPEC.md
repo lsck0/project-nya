@@ -94,7 +94,7 @@ each row has one representation in the checked program and one lowering.
 | one name, many types  | overloads by parameter or return types, exactly one fitting each use, an annotation picking, R-186     |
 | a default             | a trailing parameter's `= expression`, evaluated at the call site on every call, R-063                 |
 | writing               | `mut`, on a local, a pointer or a string; a slice writes as `Slice(*mut T)`                            |
-| a choice              | a pattern in the core `switch`, with guards and let-chains, R-276; `std/core`'s `if let`, `while let`, `let … else` and `is` over it |
+| a choice              | a pattern in the core `switch`, with guards and let-chains, R-276; `std/core`'s `if let`, `while let`, `let ... else` and `is` over it |
 | absence and failure   | `Option(T)` and `Result(T, E)`, `?T` their shorthand, read by pattern, `!` and `?` to propagate        |
 | null and zero         | `.none` is never the zero value, except a pointer's: `?*T` is one pointer, zero its `.none`, R-254     |
 | compile time          | `const` and `$` parameters, both running ordinary code                                                 |
@@ -209,7 +209,7 @@ whose limit is an error, R-330, and for a form of a later phase the lowering mee
 graph read lowers nothing. A build does not ask it: the driver lowers each instance once, below. Measured 2026-12-22 at
 100k declarations (design repo: `experiments/bench-pipeline/REPORT.md` 3): against a memoized `function_ir` with an LRU,
 one execution fewer per declaration, half the heap, and no LRU trap, where an evicted IR memo is rebuilt to verify an
-unchanged `function_code`; one fused query saves 1.1 µs more per declaration but makes an LSP open lower every body, 35%
+unchanged `function_code`; one fused query saves 1.1 us more per declaration but makes an LSP open lower every body, 35%
 more work.
 
 ### One lowering in a build
@@ -347,7 +347,7 @@ the hygiene fuzz target compares the resolver with a reference scope-set resolve
 | `ExpansionId`, P5 | u32 | salsa, the immortal adapter below   | macro code key plus input hash   |
 | `ScopeSetId`, P5 | u32  | interned per expansion step         | creation order in its expansion, never its value |
 
-A salsa-interned kind is `#[salsa::interned(unsafe(no_lifetime), revisions = usize::MAX, id = …)]` over a u32 adapter,
+A salsa-interned kind is `#[salsa::interned(unsafe(no_lifetime), revisions = usize::MAX, id = ...)]` over a u32 adapter,
 its fields `#[returns(copy)]`: `salsa::Id` is 8 bytes, a u32 index and a u32 generation, and in an interner that never
 collects the generation stays 0, asserted, so the index is the id. Measured 2026-12-22 (design repo:
 `experiments/bench-data/REPORT.md` 3 and 4): our name interner costs 366 instructions per source line over parsing, 2.7
@@ -661,22 +661,22 @@ over its bytes, a bit per byte and class in blocks of 64, into 40 bytes per decl
 name the program looks up, a member or operator of a type it has or a form by its first word is found by the hash of the
 whole name; the declaration found is parsed from its own bytes, its signature read at that first use and its body
 checked at the first instance the program reaches. Every query below `declaration_syntax` is the one a project's file
-has. A mistake in `std/` is reported where a program reads it, at its own place, and nothing is said of a declaration
-no program names, but one the precedence table reads for every program and that does not parse, an import, the
-constants of groups and the first operator of each symbol and mark. Each name found is noted beside the queries in
-rounds: an edit may take the last use of a name the round noted, so where one is mistaken or not looked at yet, or the
-edit is of `std/`, the edit begins another round, an input every lookup reads, whose verification has each lookup the
-program still makes note its name again and runs no query above it. The answer after an edit is a fresh database's, but for
-one case that lasts until the next edit: a mistaken name that a request of the editor alone reads is reported too where
-the request reads it before the check of its revision has found the names of the program. No command, edit or request
-builds a second database to give the answer. Every query answers with the phase of a form of a later phase that it met
-and does not panic, which a test holds of each: a query that panicked leaves no memo, so each asker would run it again,
-and a thread that waited for it is told that it panicked and not with what. The phase is kept as any answer is, until
-what the query read changes, so an edit of one file checks no body of another again. An operator is looked up at the types
-of its operands, so one of `std/` is attached to the type of one of them, which a test holds; `nya check
-lib/std/core.nl` reads the file it is given whole, as a test does with every file of `std/`, and a file whose shape the
-pass does not know is read whole too. The bench `check_grown_std` checks the program of the `check` bench over a
-`std/core` of ten times the size, so its budget is what an unused declaration costs.
+has. A mistake in `std/` is reported where a program reads it, at its own place, and nothing is said of a declaration no
+program names, but one the precedence table reads for every program and that does not parse, an import, the constants of
+groups and the first operator of each symbol and mark. Each name found is noted beside the queries in rounds: an edit
+may take the last use of a name the round noted, so where one is mistaken or not looked at yet, or the edit is of
+`std/`, the edit begins another round, an input every lookup reads, whose verification has each lookup the program still
+makes note its name again and runs no query above it. The answer after an edit is a fresh database's, but for one case
+that lasts until the next edit: a mistaken name that a request of the editor alone reads is reported too where the
+request reads it before the check of its revision has found the names of the program. No command, edit or request builds
+a second database to give the answer. Every query answers with the phase of a form of a later phase that it met and does
+not panic, which a test holds of each: a query that panicked leaves no memo, so each asker would run it again, and a
+thread that waited for it is told that it panicked and not with what. The phase is kept as any answer is, until what the
+query read changes, so an edit of one file checks no body of another again. An operator is looked up at the types of its
+operands, so one of `std/` is attached to the type of one of them, which a test holds; `nya check lib/std/core.nl` reads
+the file it is given whole, as a test does with every file of `std/`, and a file whose shape the pass does not know is
+read whole too. The bench `check_grown_std` checks the program of the `check` bench over a `std/core` of ten times the
+size, so its budget is what an unused declaration costs.
 
 The `scope name;` first line, R-238, is part of `file_summary`. A directory's scope reads the stated names of its files'
 summaries, R-021, so renaming a scope is a summary change and a body edit never is.
@@ -755,10 +755,10 @@ thread computes a shared query first. The id rule removes the first. The second 
 because queries are pure, which compile time purity, R-078, guarantees.
 
 Speed. Queries are never made per expression or per token. Measured 2026-12-22 (design repo:
-`notes/2026-12-22-spikes/salsa.md`, `experiments/bench-pipeline/REPORT.md` 3): salsa costs 0.3 to 0.8 µs per executed
+`notes/2026-12-22-spikes/salsa.md`, `experiments/bench-pipeline/REPORT.md` 3): salsa costs 0.3 to 0.8 us per executed
 query cold and 50 to 300 ns per memo hit, 100 ns per fresh intern; a million lines are 50k to 100k declarations, so 400k
 to 800k memos. The pair grain executes 3.7 queries per declaration, 1.66 of them `declaration_syntax` and
-`declaration_signature`, at 0.57 to 0.73 µs each, 27% of a 10 µs check's CPU; a body edit's edit path takes 0.19 ms at
+`declaration_signature`, at 0.57 to 0.73 us each, 27% of a 10 us check's CPU; a body edit's edit path takes 0.19 ms at
 100k declarations. Nested queries cost about 1 KB of stack per level.
 
 What it blocks. Salsa's internal wait on a query another thread computes uses its own locks, invisible to a simulated
@@ -767,7 +767,7 @@ on one OS thread, and real interleavings are tested by comparing output hashes a
 threads itself: its default `rayon` feature is off in `Cargo.toml`, so `salsa::par_map` does not exist. The writer
 waits until every database clone is dropped, idle ones too, so a worker drops its clone before its run returns or when
 it unwinds, and a query that runs long polls `unwind_if_revision_cancelled` every 4096 steps; measured, the writer then
-waits 34 to 71 µs.
+waits 34 to 71 us.
 
 `Program` is a `#[salsa::input(singleton)]`, so a tracked function takes `&dyn salsa::Database`, the literal type salsa
 0.29 accepts, and the one-argument queries read as this spec writes them. `Database::apply_edit(paths, texts)` is the
@@ -781,7 +781,7 @@ query set, a gate from P4 under Speed and memory budgets. If it exceeds 5 ms the
 check time, the memo layer changes in this order: first `body_check` fuses into `function_code` for `nya build`, then
 the memo layer is replaced by a Zig-style analysis-unit table behind the same query functions; between 3 and 5 ms the
 gate fails and a dated decision either raises it or orders the change. The 15% is measured at P4 on the real checker,
-since the pair grain misses it on modeled 10 µs checks and only a fused grain meets it at its edge: the trace counter
+since the pair grain misses it on modeled 10 us checks and only a fused grain meets it at its edge: the trace counter
 `salsa.bookkeeping_ns` sums the nanoseconds salsa spends outside query bodies, memo lookups, revalidation and
 dependency edges, and the share is it over the `check` span. Writing every phase
 as a query from the first commit keeps that change local.
@@ -893,7 +893,7 @@ seeded one, and the simulation needs every spawn to go through one trait.
 ## The compile time interpreter
 
 The interpreter runs a register bytecode compiled from the checked bodies, `CheckedBody`, the structure `meta.body`
-reads, R-244. It needs no IR first: compiling a body costs about 0.2 µs, so compile time code runs as soon as a body
+reads, R-244. It needs no IR first: compiling a body costs about 0.2 us, so compile time code runs as soon as a body
 checks. The bytecode is compiled from `CheckedBody`, never from nya IR, so it shares no lowering with the backends and
 stays the independent oracle of R-349 and of the `macro_native` target. It lays memory out with `type_layout` and the
 target's sizes, R-080, so `size_of` and struct offsets agree with the executable, and it expands `defer` and default
@@ -901,7 +901,7 @@ arguments by the rules the lowering uses; the differential tests under Fuzzing h
 `tail` call, R-390, is its own opcode that overwrites the current register window with the arguments and jumps, so the
 interpreter's frame stack never grows on a tail cycle. Its counter `interpret.frames_peak` is the deepest that frame
 stack grew in one run, in frames; since the frames live in the arena and the dispatch never recurses, a tail cycle "on
-a 64 KiB thread stack in the interpreter" is a cycle whose `interpret.frames_peak` is the same for 10 calls as for 10⁸.
+a 64 KiB thread stack in the interpreter" is a cycle whose `interpret.frames_peak` is the same for 10 calls as for 10^8.
 Checking and evaluation interleave: a constant's type can depend on a call, and that call is checked first.
 
 - [ ] **R-349** The interpreter has a reference mode, Miri's design over the same bytecode: budgets kept, memo caches,
@@ -1210,7 +1210,7 @@ and R-115 hold for every struct without fields and every union without variants 
 | `boundary`        | `testing.boundary`                             | sound trap target in `test` and `fuzz`, R-334                                             | one function per run                                              | no        |
 | `test`            | `std/test` `testing.Test`                      | doc examples as tests, R-009; tests per function in `nya query tests`, `holes` and the language server, `+affected`, R-216, R-340, R-351 | the tag type | no |
 | `tag_key`         | `std/core` `tag.Key`                           | stable symbol of `const _`, R-064, R-025                                                  | tag struct without fields                                         | no        |
-| `precedence`      | the `std/core` `const` whose value is a `meta.precedence_groups(.{ … })` literal | read as data by the syntax pass, R-269 | the literal, never evaluated, resolved or typed: the checker skips this item's value, so `meta.precedence_groups` is no declaration | no |
+| `precedence`      | the `std/core` `const` whose value is a `meta.precedence_groups(.{ ... })` literal | read as data by the syntax pass, R-269 | the literal, never evaluated, resolved or typed: the checker skips this item's value, so `meta.precedence_groups` is no declaration | no |
 | `gpu_*`           | `std/gpu` marks, `@gpu.layout` among them      | the SPIR-V backend reads the resource marks; `@gpu.layout` gives a struct its std140 or std430 layout on the CPU too, computed by `layout_make` of `std/gpu`, private to it, whose result, a `meta.Layout` or the diagnostic at the field, the compiler gives `meta.struct_make`, R-092, R-252 | marks | no |
 
 ### Intrinsics
@@ -1292,20 +1292,20 @@ does, R-282, and never backtracks.
 - Defaulted parameters count in arity: a call leaving out trailing defaults fits every overload whose remaining
   parameters all have defaults, and two such fits are the ordinary error.
 
-The cost is O(n · k²) for n nodes and overload sets of size k: each node's set is built once bottom-up and narrowed once
-top-down, so sets never multiply along a chain, and `values[..][1..]` costs a constant per link, not 2 to the power of
-the links. That is polynomial by construction, with no step budget, where Swift's solver searches combinations and goes
-exponential; it holds because postponed arguments, R-313, keep out the one input that makes C#'s resolution NP-hard, a
-literal typed by its candidate. A generic body whose parameters carry shapes resolves once at its definition, R-084, and
-its instances only lay out; a body without shapes, the copies of an `unroll for` and the arms of a compile time branch
-over `T` resolve per instance, each within the same O(n · k²) bound. Shape defaults come from an index from each name to
-the shapes that default it, and `type_meets(type, shape)` is a memoized query, R-223, a constructor keyed by its generic
-declaration and fixed arguments, R-373. `types.subtype` and `types.converts`, the relations `std/types` writes, R-279,
-run natively as language items, R-401, plain functions over `TypeId`s held equal to their `std` bodies, with an `a == b`
-fast path, then a scratch table over (from, to) pairs of `TypeId`, What the queries keep, cleared after each call site's
-resolution, coinductive on a pair reaching a recursive named type, charged to the step budget, never a salsa query per
-pair. Measured 2026-12-22 over 4M pairs of generated types: a memo entry costs 109 instructions against 63 to recompute
-a shallow relation, and a salsa memo hit 44 to 284 ns against about 12 ns (design repo:
+The cost is O(n * k^2) for n nodes and overload sets of size k: each node's set is built once bottom-up and narrowed
+once top-down, so sets never multiply along a chain, and `values[..][1..]` costs a constant per link, not 2 to the power
+of the links. That is polynomial by construction, with no step budget, where Swift's solver searches combinations and
+goes exponential; it holds because postponed arguments, R-313, keep out the one input that makes C#'s resolution
+NP-hard, a literal typed by its candidate. A generic body whose parameters carry shapes resolves once at its definition,
+R-084, and its instances only lay out; a body without shapes, the copies of an `unroll for` and the arms of a compile
+time branch over `T` resolve per instance, each within the same O(n * k^2) bound. Shape defaults come from an index from
+each name to the shapes that default it, and `type_meets(type, shape)` is a memoized query, R-223, a constructor keyed
+by its generic declaration and fixed arguments, R-373. `types.subtype` and `types.converts`, the relations `std/types`
+writes, R-279, run natively as language items, R-401, plain functions over `TypeId`s held equal to their `std` bodies,
+with an `a == b` fast path, then a scratch table over (from, to) pairs of `TypeId`, What the queries keep, cleared after
+each call site's resolution, coinductive on a pair reaching a recursive named type, charged to the step budget, never a
+salsa query per pair. Measured 2026-12-22 over 4M pairs of generated types: a memo entry costs 109 instructions against
+63 to recompute a shallow relation, and a salsa memo hit 44 to 284 ns against about 12 ns (design repo:
 `experiments/bench-data/REPORT.md` 4); but a union whose implicit payloads are unions with implicit variants makes the
 wrap search visit 2^depth unions without the memo, a diamond of depth 16 costing 128M instructions against 93k with it,
 and a recursive `List(*mut u32)` into `List(*u32)` 3400 per site against 2700 (design repo:
@@ -1462,9 +1462,10 @@ Each module gets its TargetMachine's data layout before lowering, or loads take 
 `target-abi`; the `generic` CPU alone is soft-float RV64I. LLVM, clang and lld 23.1.7 build objects for every triple of
 R-012. The target table, `TARGETS` in `crates/backend/src/codegen_llvm.rs`, holds one row per pair but the three of
 `none`, P5's: its name, its triple, `<arch>-unknown-linux-gnu`, `<arch>-unknown-linux-android`, `<arch>-w64-windows-gnu`
-or `wasm64-unknown-unknown`, its object format and lld driver, the directory of its shipped archives, `<arch>-linux-glibc`
-on Linux and the pair's name elsewhere, how a system library is written on the command line and the flags that collect
-unreached sections. A build for a row other than the host's writes its objects to `out/cache/<target>/`.
+or `wasm64-unknown-unknown`, its object format and lld driver, the directory of its shipped archives,
+`<arch>-linux-glibc` on Linux and the pair's name elsewhere, how a system library is written on the command line and the
+flags that collect unreached sections. A build for a row other than the host's writes its objects to
+`out/cache/<target>/`.
 
 Ahead of time, a debug or dev job lowers the function instances of one file that the program reaches, R-197, into one
 LLVM module, which `nya build -compiler_dump codegen` prints, where `nya check` prints every function, and runs `-O0`
@@ -1481,7 +1482,7 @@ before ThinLTO exists. Measured 2026-12-22 over 2M uses each at `-O2` (design re
 9.9 against 5.3 ns and `for` 0.9 ns over `loop`, since no module could inline `Option._?`, and in the interpreter 19.2,
 19.7 and 35 steps more per use; the instances are small, `Range.next` 50 IR instructions, `Result._!` 43, `Option._?`
 37, `Result.or` 35, `Option.or` 31. Compile time cost is small either way: per use, std `?` lowers to 16 fewer IR
-instructions and checks 0.8 µs faster than the hand-written switch, std `for` 5 more and 1.6 µs slower than `loop`, and
+instructions and checks 0.8 us faster than the hand-written switch, std `for` 5 more and 1.6 us slower than `loop`, and
 an expansion copies about 13 nodes. Modules pass between jobs as in-memory LLVM IR, never as bitcode. Ahead of time
 builds hand the objects to lld in symbol order. Under `nya run` the code goes to LLVM's ORC JIT, whose executor runs in
 the program's process, ORC's out-of-process execution: `std/hot`, with LLVM's `OrcTargetProcess` mapping and relocating
@@ -1489,9 +1490,9 @@ until P10, so the code runs in the program, not in the compiler. Each function c
 
 Measured 2026-12-22 on 6 000 generated functions, 98 929 lines at 4.9 LLVM instructions per line, with DWARF (design
 repo: `experiments/bench-pipeline/REPORT.md` 1 and 4, `notes/2026-12-22-spikes/llvm.md`): LLVM, emission and `-O0`
-codegen, is 97% of debug build CPU, 1.16 µs per LLVM instruction, 154k lines/s per core; our lowering runs at 12.5M
+codegen, is 97% of debug build CPU, 1.16 us per LLVM instruction, 154k lines/s per core; our lowering runs at 12.5M
 lines/s; a bitcode hand-off adds 60% to codegen; one module per function costs 3 times the codegen, 4.2 times cold at
-10k functions, and 15 times the relink, about 90 µs of fixed setup per module. A body edit in a 165k-line program
+10k functions, and 15 times the relink, about 90 us of fixed setup per module. A body edit in a 165k-line program
 recompiles its file's module in 9 ms and relinks 100 objects in 6.7 ms; a first-call storm of 10 000 one-function
 modules would take about 1 s on one thread, hence a file per first call. Projected at 1M lines on 8 cores: about 0.85 s
 of LLVM and 60 ms of link, inside R-014's 3 s target, the risk being LLVM instructions per line.
@@ -1669,7 +1670,7 @@ It copies each parameter it passes at another position to a temporary first, and
 `byval`; a C call does where clang says so, R-303. So a `musttail` LLVM refuses is a compiler bug, reported through the
 crash funnel, never a diagnostic. FastISel hands each `musttail` block to SelectionDAG, and on `aarch64`
 each call through a function value, whose environment is a `nest` argument, R-053; those fallbacks are counted
-apart, as Windows' are, R-294. A test runs a tail cycle of 10⁸ calls on a 64 KiB thread stack in every mode, under ORC
+apart, as Windows' are, R-294. A test runs a tail cycle of 10^8 calls on a 64 KiB thread stack in every mode, under ORC
 and in the interpreter.
 
 The CPU has one lowering through v1, to LLVM IR; SPIR-V is the shader backend. LLVM compiles that IR in every mode and
@@ -1942,29 +1943,28 @@ file module, R-069; code per function exists only on the ORC path. A thread that
 patch pending, and `nya watch` names it after one second.
 
 Measured 2026-12-22 in process through the C API (design repo: `notes/2026-12-22-spikes/llvm.md`,
-`experiments/bench-io/REPORT.md` 4): edit to swapped 153 to 166 µs in process and 332 to 388 µs with an out-of-process
-executor, of it compiling one function 121 to 170 µs; LLJIT creation 0.5 ms, 1.5 ms out of process. Save to raw inotify
+`experiments/bench-io/REPORT.md` 4): edit to swapped 153 to 166 us in process and 332 to 388 us with an out-of-process
+executor, of it compiling one function 121 to 170 us; LLJIT creation 0.5 ms, 1.5 ms out of process. Save to raw inotify
 event 0.03 to 0.28 ms; a 20 ms debounce window alone would take twice R-016's 10 ms. The call table is the redirection:
 the C API has lazy reexports but cannot repoint a resolved stub, so ORC's own laziness is not used. Measured 2026-12-22
 on three tiny compilers at about 110k lines (design repo: `notes/2026-12-22-tiny-compilers/COMPARE.md`): edit to
-swapped without a watcher 1.4 to 4.5 ms, one function compiled in 0.4 to 1.0 ms, ORC-linked in 80 to 133 µs, swapped
-in under 1 µs; through the watcher 2.8 to 11 ms, quiet windows of 2 to 10 ms taking 70 to 90% of it; a rebuild that
+swapped without a watcher 1.4 to 4.5 ms, one function compiled in 0.4 to 1.0 ms, ORC-linked in 80 to 133 us, swapped
+in under 1 us; through the watcher 2.8 to 11 ms, quiet windows of 2 to 10 ms taking 70 to 90% of it; a rebuild that
 relinks the executable 16 to 22.5 ms, a relink growing with the objects; compiling a whole program's 6 241 functions
 at start, serially, 1.18 s, hence a session start lazy per file, budgeted as hot session start under Compile speed.
 
 - [ ] **R-352** The compiler side of R-018's revisions, whose events and messages LANGUAGE_SPEC.md states: every save
-      that checks starts a numbered revision, and the session keeps the revision running and the revision of the source;
-      each event carries the patched symbols with file and line and the milliseconds taken or waited, in the `watch`
-      event's fields, R-336; a `held` event is written once the patch has waited 1000 ms and names the held threads. A
-      deleted function's slot is pointed at a generated stub that traps with kind `hole`; an old revision's constant
-      data stays mapped for the session; pending revisions coalesce into one patch at the safe point. Crash reports and
-      trace frames under `nya watch` carry the revision, and `nya crash` reads that revision's debug info, which ORC
-      registers per revision. P4: one fixture per rule of R-018 and of this requirement in the simulated session suite,
-      but crash reports, trace frames and `nya crash`, which land at P10 with R-208 and R-242, their fixture tagged P10.
-      The event is
-      `{"nya":1,"event":"watch","kind":"applied","revision":15,"symbols":[...],"time_ms":3.0,"rebuild_ms":null,"caller":null,"threads":null}`,
-      its fields those of R-336, each symbol an object of `symbol`, `file` and `line`, and the human line of R-336
-      renders from it; fixtures compare the JSON.
+  that checks starts a numbered revision, and the session keeps the revision running and the revision of the source;
+  each event carries the patched symbols with file and line and the milliseconds taken or waited, in the `watch` event's
+  fields, R-336; a `held` event is written once the patch has waited 1000 ms and names the held threads. A deleted
+  function's slot is pointed at a generated stub that traps with kind `hole`; an old revision's constant data stays
+  mapped for the session; pending revisions coalesce into one patch at the safe point. Crash reports and trace frames
+  under `nya watch` carry the revision, and `nya crash` reads that revision's debug info, which ORC registers per
+  revision. P4: one fixture per rule of R-018 and of this requirement in the simulated session suite, but crash reports,
+  trace frames and `nya crash`, which land at P10 with R-208 and R-242, their fixture tagged P10. The event is
+  `{"nya":1,"event":"watch","kind":"applied","revision":15,"symbols":[...],"time_ms":3.0,"rebuild_ms":null,"caller":null,"threads":null}`,
+  its fields those of R-336, each symbol an object of `symbol`, `file` and `line`, and the human line of R-336 renders
+  from it; fixtures compare the JSON.
 - [ ] **R-353** The agent's socket is owner-only: a Unix socket under `out/` with mode 0600, on Windows a named pipe
       with an owner-only ACL, and on Android a port bound to localhost on the device that `adb forward` maps. Every
       connection presents a random token `nya watch` writes beside the socket with the same permissions; a connection
@@ -1978,7 +1978,7 @@ at start, serially, 1.18 s, hence a session start lazy per file, budgeted as hot
 ORC's TargetMachines, R-069, are reused across compilations. JIT
 objects are registered with GDB and LLDB through the JIT interface once per object, and a revision's patches are one
 object, so registration is one batch per revision, never one per function, since GDB rewalks its whole list per
-registration; `LLVMOrcLLJITEnableDebugSupport` works in and out of process, debug info adding about 50 µs per compile,
+registration; `LLVMOrcLLJITEnableDebugSupport` works in and out of process, debug info adding about 50 us per compile,
 and `perf` gets a jitdump file. `nya debug` is the debugger for JIT builds; Windows debuggers read only PDBs, for which
 no JIT registration exists.
 
@@ -2029,7 +2029,7 @@ file's program holds, and the main thread alone applies edits to them. Requests 
 bumps the revision, and running queries unwind with `salsa::Cancelled`, which the request turns into a `ContentModified`
 error. `$/cancelRequest` cancels one request through its clone's `cancellation_token()`, found in the server's own map
 from `RequestId` to token, since `lsp-server` tracks no cancellation. Measured 2026-12-22 through
-`Connection::memory()`: a hover round trip 12.7 µs median, `ContentModified` 0.01 to 0.15 ms after an edit,
+`Connection::memory()`: a hover round trip 12.7 us median, `ContentModified` 0.01 to 0.15 ms after an edit,
 `RequestCanceled` 0.10 to 0.14 ms after a cancel (design repo: `notes/2026-12-22-spikes/tooling.md`). Every request runs
 under `catch_unwind` and reports through the crash funnel instead of dying.
 
@@ -2169,7 +2169,7 @@ limit: `Cancelled` unwinds while a salsa lock is held, shuttle's mutex poisons a
 300 schedules. Until salsa takes the one-line fix ignoring poison, sent upstream, that case is covered by output hashes
 across thread counts. A failure prints its `check_random_with_seed` seed and persists its schedule through
 `FailurePersistence::File`; PCT runs through `PctScheduler::new_from_seed`, so both replay. Shuttle installs its panic
-hook once per process with the first run's `Config`, so `nya-sim` sets it at start. Measured 2026-12-22: 13 µs per
+hook once per process with the first run's `Config`, so `nya-sim` sets it at start. Measured 2026-12-22: 13 us per
 schedule, a planted early-done bug found after 29 random schedules (design repo: `notes/2026-12-22-spikes/tooling.md`,
 `notes/2026-12-22-spikes/salsa.md`).
 
@@ -2487,8 +2487,8 @@ decide it:
 | body check                    | 1.5M lines/s           | 67 ms              | 10 ms               | Odin checks 80 727 lines in 66 ms; a prototype with generics and `std` templates measured 690k to 728k lines/s, expansion included |
 | template expansion            | inside body check      | measured           | measured            | a target set at P2                               |
 | IR lowering                   | 2M lines/s             | 50 ms              | 7 ms                | one linear pass; measured 12.5M lines/s on toy IR, 1.2 to 3.8M on three real lowerings, 1.5 to 1.6M with monomorphisation; about 1% of debug CPU |
-| LLVM `-O0` debug codegen      | 100k lines/s, gated as LLVM instructions per source line, about 5 | 1000 ms | 140 ms | FastISel; measured 154k lines/s with DWARF at 4.9 LLVM instructions per line, 1.16 µs per instruction; 105k to 174k without DWARF, the slowest at 5 IR instructions per line |
-| lld link, debug, with DWARF   | measured MB/s, serial  | measured           | measured            | measured about 60 µs per 1k lines, 100 objects in 6 ms; `--threads=4` gains nothing at this size |
+| LLVM `-O0` debug codegen      | 100k lines/s, gated as LLVM instructions per source line, about 5 | 1000 ms | 140 ms | FastISel; measured 154k lines/s with DWARF at 4.9 LLVM instructions per line, 1.16 us per instruction; 105k to 174k without DWARF, the slowest at 5 IR instructions per line |
+| lld link, debug, with DWARF   | measured MB/s, serial  | measured           | measured            | measured about 60 us per 1k lines, 100 objects in 6 ms; `--threads=4` gains nothing at this size |
 | LLVM release                  | from measurement       | measured           | measured            | Odin: LLVM is "the slowest part"                 |
 | salsa revalidation, body edit | under 3 ms at 1M lines, over the edited files' declaration queries and their dependants; whole-program diagnostics through one root per file over its functions' `function_code` hashes, off the edit path | 3 ms | 3 ms | measured 0.21 to 0.26 ms at 100k declarations on the edit path; every file's diagnostics 1.3 to 1.95 ms at 110k lines, 12 to 19 ms projected at 1M; rust-analyzer 300 ms before durability |
 | body edit, rebuilt            | under 8 ms, any size, to the ORC hand-off | 8 ms | 8 ms             | R-016; measured 1.4 to 4.5 ms at 110k on ORC, 16 to 22.5 ms with a relink; Zig 37 to 70 ms |
@@ -2689,7 +2689,7 @@ and the program's output. The compiler's own trace, crash reports and query coun
 Diagnostics render through the compiler's own renderer in `crates/frontend/src/diagnostic.rs`, rustc's layout over a
 line index built once per file, a binary search per span, never one that rescans a file per span; 10k diagnostics
 render in under 10 ms, a budget in `benches/budgets.toml`. It needs no adapter from R-140's model, secondary spans in
-any file, edits and JSON spans included. Measured 2026-12-22, 10k diagnostics on 1 000-line files: 5.8 ms, 0.58 µs
+any file, edits and JSON spans included. Measured 2026-12-22, 10k diagnostics on 1 000-line files: 5.8 ms, 0.58 us
 each; codespan-reporting 43 ms, the fallback if the renderer slips; ariadne 71 ms; miette 0.74 s, and 6.9 s on 10k-line
 files, since it rescans from the file's start per span, so it is excluded (design repo:
 `experiments/bench-io/REPORT.md` 5).

@@ -45,11 +45,15 @@ the C nyangine, built in its own repository, is the oracle whose outputs per see
 
 The language makes one bet: a program is a pure function of its inputs, and every effect crosses `context`. A second
 bet serves the first: a compiler fast enough to stay beside the running program. Every principle below serves one of the
-two.
+two. What both are for is seeing into a running program and replaying it, in the designer's words: "We focus on extreme
+inspectability, traceability, and logging, as well as simulation testing. It's literally the entire point of why we're
+doing this."
 
 - **A program is inputs to outputs plus effects.** Files, network, clock, entropy, input, output, threads, processes and
   environment are effect tables in the context, R-200, R-224. A test swaps them for simulated ones, and a seeded run
   replays exactly. There is no mutable global state outside the per-thread context.
+- **Inspectable throughout.** Live registries, call sites, statistics, spans, structured logs, gauges and simulated
+  faults are part of a module from its first version. No port, simplification or optimization drops them.
 - **Every primitive is first class.** Scopes, functions, types and values are all values, at file scope and in a body.
   Every file opens with its scope line, `scope job;`, as a Rust `mod` does, R-238.
 - **A core that writes the rest.** The language gives a small set of mechanisms, R-267, and `std` writes `if`,
@@ -144,6 +148,8 @@ The language moves bug classes up the layer table of the nyangine language page.
 ### What success looks like
 
 - A single file builds and runs from one command with no configuration.
+- "One file, one PNG, compiled into one static executable, which shows that image in a screen": one `.nl` file, with no
+  build program, holds the window, the shader and the embedded image, and SDL shows it.
 - Every v1 target, `linux`, `windows`, `android`, `none` and `wasm64-web`, builds from every host with nothing
   installed but `nya`, and the result is one executable that needs
   nothing the operating system does not ship, R-011, a program that uses Steam excepted, R-405.
@@ -1114,7 +1120,8 @@ const ages_sum := fn(first: u32, second: u32) -> Validated(u32) {
       `propagated(&mut copy, site)` on it and stops with the copy. `Propagating`, of `std/error`, is the shape of
       `propagated: fn(error: *mut Self, site: meta.Location)`; every error union, R-253, `error.Error` and `noreturn`
       are members, so the ring of R-242 records each `!` a failure passes. `Result`'s `(_?)` drops the error and stops
-      with a `void` residual, so in a function returning `?T` it returns `.none`, R-034. A program's own type attaches
+      with a `void` residual, so in a function returning `?T` it returns `.none`, R-034. A failure is passed on with
+      `!` or `?`, never by a block that only returns it. A program's own type attaches
       its own `(_!)` and propagates the same way. At compile time, in a constant's initializer, a `!` or `?` on a
       failure fails the build with its trace. The language server marks every early return with an inlay hint, R-437.
       The backend keeps the proceeding path hot and moves the stopping path out of line. A `Result` whose error is
@@ -1170,7 +1177,7 @@ Where each feature lives, in one table: a mechanism of the compiler, or `std` co
 - [ ] **R-400** The language is ten mechanisms, and everything else is `std` code over them. The table below says where
       each feature lives; a feature not in it is `std`. A `std` addition needs no new row, R-267; a new row is a
       language decision. The operand join, R-031, R-282, stays core though `std` could declare `(_ + _)` over `$A` and
-      `$B` with a result of `types.join(A, B)`: it runs per node in pass one, keeps resolution at O(n · k²) without
+      `$B` with a result of `types.join(A, B)`: it runs per node in pass one, keeps resolution at O(n * k^2) without
       generic instances per mixed operator, and is what P2's brute-force differential checks locally.
 
 | mechanism         | holds                                                                                            | `std` written over it                                                                                      |
@@ -2196,7 +2203,8 @@ const Socket.close := fn(socket: *mut Socket) {
       replaces it; a `defer` in a loop body runs at each iteration's exit, `break` and `continue` included. Inside a
       deferred statement `return`, `!`, `?` and a `break` or `continue` that would leave it, with a label or without,
       are compile errors, while one of a loop inside it is legal, and a failure there is handled or dropped with `_ =`,
-      R-064, `defer _ = log_file.flush();`. A trap runs no defer, and a deferred statement that traps leaves the block's
+      R-064, `defer _ = log_file.flush();`. A single statement is written without a block, `defer sdl.SDL_Quit();`, and
+      `defer { ... };` holds two or more. A trap runs no defer, and a deferred statement that traps leaves the block's
       later defers unrun. `with` is a `defer`, R-200, so its restore takes its place in this order. `defer(.error)` runs
       it only when the block exits by returning a value whose type meets `std/core`'s shape `Fallible`, `is_failure:
       fn(value: *Self) -> b8`, and for which it returns `true`, the cleanup of a half-built value. `std/core` attaches
@@ -2812,18 +2820,18 @@ let line := text.join(memory, parts);
       too, so it reads back as the literal; every other value, a part of a struct included, prints in the debug form as
       a hole with no options prints it, so a `b8` field reads `true`. `std/text`'s golden tests hold every form.
 - [ ] **R-281** Any identifier touching `"` is one prefixed literal token, handed raw to the macro of that name, as
-      `f"…"`, `sql"…"` and `html"…"`. `f"..."` is a compile time literal from `std/core`, a macro over `meta.Literal`,
-      R-195, R-255: it finds its own holes, `{expression}` with options after `:`, and `{{` and `}}` for the braces, a
-      lone `}` outside a hole being an error at its byte; a hole ends at the `}` that balances its `{`, so a `.{ ... }`
-      or a block inside it is ordinary code; each hole is a typed tree bound as a value, never spliced as text, and an
-      option that does not fit its value fails at its byte. A hole is ordinary code, so a `$name` in a `quote` splices
-      into it, R-255. A hole whose value is untyped takes the defaults of R-261, so `{2 + 3}` prints an `s32`. Its value
-      is a `String` built in an `io.Writer`, R-209, over `context.temporary`, R-200, except where a printing call takes
-      it straight, R-209. It is in v1, the prelude's one formatter, and `io.println` and `io.print` take a `String` or
-      an `f"..."`, R-209, so `f` is the one way to format. `meta.Code.prefixed: fn(code: meta.Code, name: String) ->
-      ?meta.Literal` in `std/meta` is how a macro tells the two apart, and any library's macro may ask it: the literal
-      whose prefix is written `name`, its `text` raw between the quotes, and `.none` for any other code, a value that
-      such a literal made earlier included.
+  `f"..."`, `sql"..."` and `html"..."`. `f"..."` is a compile time literal from `std/core`, a macro over `meta.Literal`,
+  R-195, R-255: it finds its own holes, `{expression}` with options after `:`, and `{{` and `}}` for the braces, a lone
+  `}` outside a hole being an error at its byte; a hole ends at the `}` that balances its `{`, so a `.{ ... }` or a
+  block inside it is ordinary code; each hole is a typed tree bound as a value, never spliced as text, and an option
+  that does not fit its value fails at its byte. A hole is ordinary code, so a `$name` in a `quote` splices into it,
+  R-255. A hole whose value is untyped takes the defaults of R-261, so `{2 + 3}` prints an `s32`. Its value is a
+  `String` built in an `io.Writer`, R-209, over `context.temporary`, R-200, except where a printing call takes it
+  straight, R-209. It is in v1, the prelude's one formatter, and `io.println` and `io.print` take a `String` or an
+  `f"..."`, R-209, so `f` is the one way to format. `meta.Code.prefixed: fn(code: meta.Code, name: String) ->
+  ?meta.Literal` in `std/meta` is how a macro tells the two apart, and any library's macro may ask it: the literal whose
+  prefix is written `name`, its `text` raw between the quotes, and `.none` for any other code, a value that such a
+  literal made earlier included.
 
 ### Pointers, null and zero
 
@@ -3498,41 +3506,38 @@ let ready := (count > 0 and open) or forced;
       no `walk` is an error at the `for`, R-272. A scope declares templates of its own from P1b, seen as R-192 says; any
       other macro, and a `requires` on a template, comes with P5.
 - [ ] **R-270** A family is the names one scope declares under one symbol skeleton, `(_[_])`, `(_[_][_])` and so on.
-      Within a family the longest name whose signature fits wins, judged by signature, never by body or `requires`, and
-      otherwise the parts apply: `grid[row][column]` on an array of arrays is one call, and `grid[1..][0]` falls back to
-      a slice, then an index. A family's choice changes the call, never the tree: the fold and `nya format` give the
-      same tree before and after checking. A composite must return what its parts chained would, checked where it is
-      declared, and past four indexes is an error. Parentheses break a shape: `(cube[i])[j][k]`. An operator whose body
-      applies its
-      own shape, unconditionally, to arguments of its own parameter types is a compile error whose fix adds parentheses.
-      Two imported scopes that each declare a pattern of one shape, as two `(retry _ {_})`, are an error at the import,
-      never at a use, from P2, P1b matching a template declared once, while overloads of one symbol, as `+`, choose by
-      type, R-186. The keywords of the core and of
-      `std/core`, the core's `switch` and `loop`, R-267, and the prelude's `if`, `for`, `while`, `unroll`, R-275, and
-      `tail`, R-390, are reserved, and a scope redefines a prelude one only after `@override_syntax` on the line after
-      its scope line, R-073. Parsing needs no types or imports: a form opens at a leading word, as `retry` in `retry 3 {
-      send() }`; inside it a name where the expression cannot go on is a word and a `{` at depth zero is a block, so a
-      form parses before its declaration is known. The same holds wherever the core puts a block after an expression: a
-      `switch` scrutinee, a `case` pattern and a function type's result. There a `{` at depth zero ends the expression
-      and only a reserved leading word opens a form, so `switch shape {` and `-> u32 {` open none. Beside the reserved
-      words of R-122, `limit` among them, only a leading word is reserved, so in `while count < bound {}` `bound` is a
-      variable. After a block, a name continues the form only on the line of the closing `}`, as in `} else {`, and any
-      name there does, so the next statement starts on a line of its own, `if a { b }` and below it `c = 1;`; both on
-      one line are an error, at `c` with a fix that breaks the line unless the form assigns itself, `with x = 1 { b }`.
-      Inside a form only a reserved leading word, `switch`, `loop`, `if`, `for`, `while`, `unroll` or `tail`, opens a
-      nested form; any other name is a word of the outer form, so `else if` nests and
-      `while … limit iterations 8 {` has `iterations` as a word. `in` ends an operand inside a
-      form and is a word there; elsewhere it is the operator `(_ in _)`, so a membership test in a `for` operand takes
-      parentheses, `for x in (a in b) {`. `let` starts an operand in a form and in a value, for `if let`, `while let`
-      and `let … else`, and `requires` may follow a binding's value. A use's skeleton writes `{_}` for a block and `_`
-      for any other operand. A block also matches a declared `_`, so `} else { … }` uses `(if _ {_} else _)`; a declared
-      `{_}` matches only a block. The longest declared skeleton that fits wins. A hole parses as an expression that
-      admits pattern forms, read as a pattern once resolved; a trailing hole, as `else _`, parses as the loosest
-      expression, so parsing needs no declaration; a declared group tighter than that is checked after the fold, an
-      error asking for parentheses. No pattern starts with `_ {`, a `let ... else` value ends in `}` only inside
-      parentheses, and a `[` after a space opens a capture list, never an index, R-066. Operator declarations stand at
-      top level and never come from a macro, and the table is built from their heads, so a body edit leaves importers
-      parsed and the language server keeps a file's last good table.
+  Within a family the longest name whose signature fits wins, judged by signature, never by body or `requires`, and
+  otherwise the parts apply: `grid[row][column]` on an array of arrays is one call, and `grid[1..][0]` falls back to a
+  slice, then an index. A family's choice changes the call, never the tree: the fold and `nya format` give the same tree
+  before and after checking. A composite must return what its parts chained would, checked where it is declared, and
+  past four indexes is an error. Parentheses break a shape: `(cube[i])[j][k]`. An operator whose body applies its own
+  shape, unconditionally, to arguments of its own parameter types is a compile error whose fix adds parentheses. Two
+  imported scopes that each declare a pattern of one shape, as two `(retry _ {_})`, are an error at the import, never at
+  a use, from P2, P1b matching a template declared once, while overloads of one symbol, as `+`, choose by type, R-186.
+  The keywords of the core and of `std/core`, the core's `switch` and `loop`, R-267, and the prelude's `if`, `for`,
+  `while`, `unroll`, R-275, and `tail`, R-390, are reserved, and a scope redefines a prelude one only after
+  `@override_syntax` on the line after its scope line, R-073. Parsing needs no types or imports: a form opens at a
+  leading word, as `retry` in `retry 3 { send() }`; inside it a name where the expression cannot go on is a word and a
+  `{` at depth zero is a block, so a form parses before its declaration is known. The same holds wherever the core puts
+  a block after an expression: a `switch` scrutinee, a `case` pattern and a function type's result. There a `{` at depth
+  zero ends the expression and only a reserved leading word opens a form, so `switch shape {` and `-> u32 {` open none.
+  Beside the reserved words of R-122, `limit` among them, only a leading word is reserved, so in `while count < bound
+  {}` `bound` is a variable. After a block, a name continues the form only on the line of the closing `}`, as in `} else
+  {`, and any name there does, so the next statement starts on a line of its own, `if a { b }` and below it `c = 1;`;
+  both on one line are an error, at `c` with a fix that breaks the line unless the form assigns itself, `with x = 1 { b
+  }`. Inside a form only a reserved leading word, `switch`, `loop`, `if`, `for`, `while`, `unroll` or `tail`, opens a
+  nested form; any other name is a word of the outer form, so `else if` nests and `while ... limit iterations 8 {` has
+  `iterations` as a word. `in` ends an operand inside a form and is a word there; elsewhere it is the operator `(_ in
+  _)`, so a membership test in a `for` operand takes parentheses, `for x in (a in b) {`. `let` starts an operand in a
+  form and in a value, for `if let`, `while let` and `let ... else`, and `requires` may follow a binding's value. A
+  use's skeleton writes `{_}` for a block and `_` for any other operand. A block also matches a declared `_`, so `} else
+  { ... }` uses `(if _ {_} else _)`; a declared `{_}` matches only a block. The longest declared skeleton that fits
+  wins. A hole parses as an expression that admits pattern forms, read as a pattern once resolved; a trailing hole, as
+  `else _`, parses as the loosest expression, so parsing needs no declaration; a declared group tighter than that is
+  checked after the fold, an error asking for parentheses. No pattern starts with `_ {`, a `let ... else` value ends in
+  `}` only inside parentheses, and a `[` after a space opens a capture list, never an index, R-066. Operator
+  declarations stand at top level and never come from a macro, and the table is built from their heads, so a body edit
+  leaves importers parsed and the language server keeps a file's last good table.
 
 ### Binding and fixity
 
@@ -5083,7 +5088,7 @@ const memory_tour := fn(memory: *mut arena.Arena) -> Result(void, error.Error) {
       R-141.
 - [ ] **R-392** A library, `std/persistent`, not the language: immutable containers that share structure, so an update
       returns a new version and every older one stays valid. `persistent.List(T)` is a cons list, `prepend`, `head` and
-      `rest` in O(1); `persistent.Vector(T)` a 32-way trie with a tail chunk, `get`, `set` and `push` in O(log₃₂ n),
+      `rest` in O(1); `persistent.Vector(T)` a 32-way trie with a tail chunk, `get`, `set` and `push` in O(log32 n),
       relaxed radix balanced concatenation deferred until a measured need; `persistent.Map(K, V)` and
       `persistent.Set(K)` a hash array mapped trie over `Hashable` keys, R-226, hashed with `hash.of`, unseeded, which
       iterates in hash order, so equal maps iterate alike, where `map.Map` keeps insertion order. Each holds its
