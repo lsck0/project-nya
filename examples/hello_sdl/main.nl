@@ -101,12 +101,11 @@ const icon_set := fn(window: *mut sdl.SDL_Window) {
 const events_handle := fn() -> b8 {
     let mut event := meta.zero(sdl.SDL_Event);
     while sdl.SDL_PollEvent(&mut event) limit none {
-        // An event is a union of C, whose kinds all begin with the type, so any of them tells it.
-        let key := meta.c_union_read(sdl.SDL_KeyboardEvent, event);
-        switch key.type {
+        // An event is a union of C, whose kinds all begin with the type. The rest is read as the kind it says.
+        switch meta.c_union_read(sdl.SDL_QuitEvent, event).type {
             case .SDL_EVENT_QUIT { return false; }
             case .SDL_EVENT_KEY_DOWN {
-                if key.scancode == .SDL_SCANCODE_ESCAPE {
+                if meta.c_union_read(sdl.SDL_KeyboardEvent, event).scancode == .SDL_SCANCODE_ESCAPE {
                     return false;
                 }
             }
