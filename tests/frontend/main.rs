@@ -14,6 +14,7 @@ mod format;
 mod interface;
 mod interpret;
 mod lang;
+mod laws;
 mod layout;
 #[path = "../lines.rs"]
 mod lines;

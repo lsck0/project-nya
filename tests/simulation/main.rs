@@ -3451,10 +3451,12 @@ fn lsp_shown(transcript: &Transcript) -> LspReported {
 }
 
 /// The language server under seeded edits and schedules shows at the end what `nya check` reports for the same texts,
-/// R-081, one outcome for a seed; under the standard faults, whose failed reads it reports, no job panics.
+/// R-081, one outcome for a seed; under the standard faults, whose failed reads it reports, no job panics. Each law
+/// that must hold once in a run does over the seeds.
 #[test]
 fn language_server_schedules() {
     let test = SeededTest::new("simulation", "language_server_schedules", 60);
+    let mut laws_unmet: Vec<Vec<&str>> = Vec::new();
     seeded_run(&test, |seed| {
         let saved = LSP_HELPER_TEXTS[seed.0 as usize % LSP_HELPER_TEXTS.len()];
         let session = |seed| {
@@ -3476,6 +3478,7 @@ fn language_server_schedules() {
         if messages(&session(seed).0.0) != messages(&transcript) {
             return Err(format!("two sessions of {seed:?} differ"));
         }
+        laws_unmet.push(platform.invariants.laws_unmet());
         let faulted = std_write(Platform::simulated(seed, Faults::STANDARD));
         let _written = faulted.files.write(Path::new(LSP_HELPER_PATH), saved.as_bytes());
         let mut script = Script::new();
@@ -3486,4 +3489,8 @@ fn language_server_schedules() {
         script.run(&faulted, seed).crash_free();
         Ok(())
     });
+    let mut never_met = laws_unmet.first().cloned().unwrap_or_default();
+    never_met.retain(|law| laws_unmet.iter().all(|unmet| unmet.contains(law)));
+    // A run of fewer seeds than the budget, a replay, may miss one.
+    assert!(laws_unmet.len() < test.seeds_full as usize || never_met.is_empty(), "never held: {never_met:?}");
 }

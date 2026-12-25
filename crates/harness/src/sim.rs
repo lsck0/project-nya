@@ -33,6 +33,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use crate::crash::{PanicRecord, panic_resume};
+use crate::invariant::{BUILD_ITEM_SHARE, Invariants};
 use crate::jobs::{ThreadExecutor, lock, map};
 use crate::log::Level;
 use crate::meter::{Exemption, Owner, exempt_enter, owner_enter};
@@ -415,17 +416,16 @@ impl FaultPoints {
         Ok(())
     }
 
-    /// Why a write to standard output fails.
-    fn output_draw(&self) -> io::Result<()> {
-        lock(&self.state).call_draw(FaultKind::OutputError, Path::new(""))
-    }
-
-    /// Why `program` does not start.
-    fn spawn_draw(&self, program: &Path) -> io::Result<()> {
-        if !crate::trace::session_is_active() {
-            return Ok(());
+    /// Draws `kind`, the one fault of a write to standard output or of the start of the program `at`.
+    fn call_draw(&self, kind: FaultKind, at: &Path) -> io::Result<()> {
+        let mut state = lock(&self.state);
+        if state.is_ended {
+            return Err(error_ended());
         }
-        lock(&self.state).call_draw(FaultKind::SpawnError, program)
+        let rates = state.rates;
+        let random = if kind == FaultKind::SpawnError { &mut state.spawns } else { &mut state.outputs };
+        random.step_next();
+        if rates.draw(random, &[kind]).holds(kind) { Err(state.fault_add(kind, at)) } else { Ok(()) }
     }
 }
 
@@ -459,16 +459,6 @@ impl FaultState {
             is_disk_full: false,
             fired: Vec::new(),
         }
-    }
-
-    /// Draws the one fault, `kind`, of a call that is no operation on a file.
-    fn call_draw(&mut self, kind: FaultKind, at: &Path) -> io::Result<()> {
-        if self.is_ended {
-            return Err(error_ended());
-        }
-        let random = if kind == FaultKind::SpawnError { &mut self.spawns } else { &mut self.outputs };
-        random.step_next();
-        if self.rates.draw(random, &[kind]).holds(kind) { Err(self.fault_add(kind, at)) } else { Ok(()) }
     }
 
     /// Keeps and logs a fault that fires, and gives its OS error.
@@ -1099,7 +1089,7 @@ impl FileSystem for RealFileSystem {
         }
         let (beside, mut file) = loop {
             let mut digits = [0; 8];
-            RealEntropy::new().fill(&mut digits);
+            RealEntropy {}.fill(&mut digits);
             let beside = path_beside(&path, u64::from_le_bytes(digits))?;
             match std::fs::File::create_new(&beside) {
                 Ok(file) => break (beside, file),
@@ -1246,14 +1236,7 @@ impl Console for RealConsole {
 }
 
 /// `getrandom` of the OS.
-#[derive(Default)]
 pub struct RealEntropy {}
-
-impl RealEntropy {
-    pub fn new() -> Self {
-        Self {}
-    }
-}
 
 impl Entropy for RealEntropy {
     /// Panics when the OS has no entropy to give, an internal error the crash funnel reports.
@@ -1370,14 +1353,7 @@ impl Processes for RealProcesses {
 }
 
 /// `gix` over `rustls`, shallow fetches of one commit, R-286.
-#[derive(Default)]
 pub struct RealGitRemote {}
-
-impl RealGitRemote {
-    pub fn new() -> Self {
-        Self {}
-    }
-}
 
 impl GitRemote for RealGitRemote {
     fn location(&self, _url: &str) -> io::Result<String> {
@@ -1410,14 +1386,7 @@ impl LocalSocket for RealLocalSocket {
 }
 
 /// The link to the built program's agent over its owner-only socket.
-#[derive(Default)]
 pub struct RealAgentLink {}
-
-impl RealAgentLink {
-    pub fn new() -> Self {
-        Self {}
-    }
-}
 
 impl AgentLink for RealAgentLink {}
 
@@ -1904,6 +1873,7 @@ impl FileSystem for FailingReads {
     }
 }
 
+#[derive(Default)]
 struct ConsoleState {
     output: Vec<u8>,
     error: Vec<u8>,
@@ -1938,14 +1908,7 @@ impl SimulatedConsole {
     }
 
     pub fn with_fault_points(faults: Arc<FaultPoints>) -> Self {
-        let state = ConsoleState {
-            output: Vec::new(),
-            error: Vec::new(),
-            input: Vec::new(),
-            input_position: 0,
-            output_error: None,
-        };
-        Self { state: Mutex::new(state), faults }
+        Self { state: Mutex::default(), faults }
     }
 
     /// A console whose standard input holds `input`, which a command reading its input, `nya lsp`'s session or `nya
@@ -1968,7 +1931,7 @@ impl SimulatedConsole {
 impl Console for SimulatedConsole {
     fn output_write(&self, bytes: &[u8]) {
         let mut state = lock(&self.state);
-        match self.faults.output_draw() {
+        match self.faults.call_draw(FaultKind::OutputError, Path::new("")) {
             Ok(()) => state.output.extend_from_slice(bytes),
             Err(error) => drop(state.output_error.get_or_insert(error.to_string())),
         }
@@ -2091,7 +2054,9 @@ impl Processes for SimulatedProcesses {
                 format!("{}: the simulated platform spawns no process", command.program.display()),
             ));
         };
-        self.faults.spawn_draw(&command.program)?;
+        if crate::trace::session_is_active() {
+            self.faults.call_draw(FaultKind::SpawnError, &command.program)?;
+        }
         script(command)
     }
 }
@@ -2099,14 +2064,7 @@ impl Processes for SimulatedProcesses {
 // ---------------------------------------------------------------------------------------------- simulated program
 
 /// Local sockets as in-memory pairs.
-#[derive(Default)]
 pub struct SimulatedLocalSocket {}
-
-impl SimulatedLocalSocket {
-    pub fn new() -> Self {
-        Self {}
-    }
-}
 
 impl LocalSocket for SimulatedLocalSocket {
     fn connect(&self, _path: &Path) -> io::Result<Box<dyn LocalStream>> {
@@ -2318,13 +2276,14 @@ const STREAM_SPAWNS: u64 = 5;
 
 /// One `Arc` per trait and the seed; a job and the database each hold a clone. The executor is no field: `cli::run`
 /// builds it after parsing its flags. The simulated implementations share the probe points of `faults`, which nothing on
-/// a real platform asks.
+/// a real platform asks. `invariants` holds the run to the laws of its crates at its quiet points.
 #[derive(Clone)]
 pub struct Platform {
     pub seed: Seed,
     /// Whether the implementations are the seeded ones, so `cli::run` schedules on the `SimulatedExecutor`.
     pub simulated: bool,
     pub faults: Arc<FaultPoints>,
+    pub invariants: Arc<Invariants>,
     pub files: Arc<dyn FileSystem>,
     pub clock: Arc<dyn Clock>,
     pub environment: Arc<dyn Environment>,
@@ -2340,7 +2299,7 @@ pub struct Platform {
 impl Platform {
     /// The real implementations, seeded from `Entropy` so a run still names its seed.
     pub fn real() -> Self {
-        let entropy = RealEntropy::new();
+        let entropy = RealEntropy {};
         let mut seed = [0; 8];
         entropy.fill(&mut seed);
         let seed = Seed(u64::from_le_bytes(seed));
@@ -2348,6 +2307,7 @@ impl Platform {
             seed,
             simulated: false,
             faults: Arc::new(FaultPoints::new(seed, Faults::NONE)),
+            invariants: Arc::new(Invariants::new(seed, BUILD_ITEM_SHARE)),
             files: Arc::new(RealFileSystem::new()),
             clock: Arc::new(RealClock::new()),
             environment: Arc::new(RealEnvironment::new()),
@@ -2355,8 +2315,8 @@ impl Platform {
             entropy: Arc::new(entropy),
             processes: Arc::new(RealProcesses::new()),
             sockets: Arc::new(RealLocalSocket::new()),
-            agent: Arc::new(RealAgentLink::new()),
-            git: Arc::new(RealGitRemote::new()),
+            agent: Arc::new(RealAgentLink {}),
+            git: Arc::new(RealGitRemote {}),
         }
     }
 
@@ -2368,13 +2328,14 @@ impl Platform {
         Self {
             seed,
             simulated: true,
+            invariants: Arc::new(Invariants::new(seed, 1)),
             files: Arc::new(SimulatedFileSystem::with_fault_points(faults.clone())),
             clock: faults.clock.clone(),
             environment: Arc::new(SimulatedEnvironment::new(Vec::new(), Vec::new(), 1)),
             console: Arc::new(SimulatedConsole::with_fault_points(faults.clone())),
             entropy: Arc::new(SimulatedEntropy::new(seed.stream(STREAM_ENTROPY))),
             processes: Arc::new(SimulatedProcesses::new(faults.clone())),
-            sockets: Arc::new(SimulatedLocalSocket::new()),
+            sockets: Arc::new(SimulatedLocalSocket {}),
             agent: Arc::new(SimulatedProgram::new(Vec::new())),
             git: Arc::new(UnreachableGitRemote::new()),
             faults,

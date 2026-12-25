@@ -3,6 +3,7 @@
 
 pub mod crash;
 pub mod intern;
+pub mod invariant;
 pub mod jobs;
 pub mod log;
 pub mod sim;

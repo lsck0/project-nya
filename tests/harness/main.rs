@@ -2,6 +2,7 @@
 
 mod crash;
 mod intern;
+mod invariant;
 mod jobs;
 mod log;
 #[path = "../process.rs"]

@@ -24,6 +24,7 @@ use harness::sim::{FileSystem, Platform};
 
 use crate::database::{CheckRun, Database, EmbedContent, EmbedKey, FileHead, ShaderCompiler, SourceFile, SourceText};
 use crate::diagnostic::{Code, Diagnostic, FileId, Span};
+use crate::laws::FrontendState;
 
 /// The variable that names the toolchain's `lib/` for tests, over both other places.
 pub const LIBRARY_VARIABLE: &str = "NYA_LIB";
@@ -734,7 +735,7 @@ impl Loaded {
             }
             database.apply_edit(&paths, texts);
             let read: Vec<SourceFile> = paths.iter().filter_map(|path| database.file(path)).collect();
-            let heads = files_read(database, executor, &read);
+            let heads = files_read(&LoadRun { platform, executor }, database, &read);
             let held = held.keys().filter_map(|path| database.file(path));
             let mut reached: Vec<(SourceFile, FileHead)> =
                 held.map(|file| (file, database.file_head(file))).chain(read.into_iter().zip(heads)).collect();
@@ -1063,20 +1064,35 @@ pub(crate) fn embed_key(calling: &Path, path: &str) -> EmbedKey {
     EmbedKey { directory: calling.parent().unwrap_or(Path::new("")).to_path_buf(), path: path.to_owned() }
 }
 
+/// What a load reads its files with.
+struct LoadRun<'run> {
+    platform: &'run Platform,
+    executor: &'run dyn Executor,
+}
+
 /// Each file's head, in the files' order, through `jobs::map` in batches of one file per thread, the trees past
 /// `file_parse`'s LRU dropped after each batch. The files go largest first, so a batch's files are of like size and
 /// its threads finish together at the barrier the eviction needs.
-fn files_read(database: &mut Database, executor: &dyn Executor, files: &[SourceFile]) -> Vec<FileHead> {
+fn files_read(run: &LoadRun<'_>, database: &mut Database, files: &[SourceFile]) -> Vec<FileHead> {
     let mut order: Vec<usize> = (0..files.len()).collect();
     order.sort_by_key(|&index| std::cmp::Reverse(database.text(files[index]).bytes().len()));
     let mut heads: Vec<Option<FileHead>> = vec![None; files.len()];
-    for batch in order.chunks(executor.thread_count().max(1)) {
+    let thread_count = run.executor.thread_count().max(1);
+    let mut read = Vec::with_capacity(thread_count.min(files.len()));
+    // A program loaded before still holds the trees its readers asked for.
+    let mut trees_before = database.trees_held().trees;
+    for batch in order.chunks(thread_count) {
         let jobs: Vec<(Database, SourceFile)> = batch.iter().map(|&index| (database.clone(), files[index])).collect();
-        let batch_heads = results(map(executor, jobs, Arc::new(|(database, file)| file_load(&database, file))));
+        let batch_heads = results(map(run.executor, jobs, Arc::new(|(database, file)| file_load(&database, file))));
         for (&index, head) in batch.iter().zip(batch_heads) {
             heads[index] = Some(head);
         }
+        read.clear();
+        read.extend(batch.iter().map(|&index| files[index]));
+        let state = FrontendState { database, files: &read, trees_before, instances: &[] };
+        run.platform.invariants.laws_check("load.batch", &state, FrontendState::LAWS);
         database.trees_evict();
+        trees_before = database.trees_cap();
     }
     heads.into_iter().flatten().collect()
 }

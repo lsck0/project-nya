@@ -26,9 +26,11 @@ use frontend::database::{Database, FileHead, ReadStop, ReadToken, ShaderCompiler
 use frontend::diagnostic::{self, Applicability, Code, Diagnostic, FileId, Severity};
 use frontend::editor::HintKinds;
 use frontend::format::tree_format;
+use frontend::laws::{FrontendState, label_outside};
 use frontend::loader::{self, ImportPath, Layout, Library, Loaded};
 use frontend::syntax::{NodeIndex, NodeKind, SyntaxTree, parse};
 use harness::crash::{self, Crash, CrashContext, CrashesReported};
+use harness::invariant::{Broken, Law, LawCheck, Sample};
 use harness::jobs::{Executor, Job, Spawner, lock};
 use harness::log::Level;
 use harness::meter::{Exemption, Owner, exempt_enter, owner_enter};
@@ -181,6 +183,7 @@ pub fn serve(connection: Connection, platform: &Platform, executor: &Arc<dyn Exe
         {
             let jobs = server.handle(message);
             executor.run(Box::new(move |spawner| jobs.into_iter().for_each(|job| spawner.spawn(job))));
+            server.laws_check(true);
         }
         return server.finish();
     }
@@ -191,6 +194,7 @@ pub fn serve(connection: Connection, platform: &Platform, executor: &Arc<dyn Exe
             && let Ok(message) = connection.receiver.recv()
         {
             server.handle(message).into_iter().for_each(|job| spawner.spawn(job));
+            server.laws_check(false);
         }
         ended.store(server.finish(), Ordering::Release);
     }));
@@ -270,6 +274,8 @@ struct Shared {
     checked: Mutex<BTreeMap<PathBuf, Checked>>,
     /// The running requests, for `$/cancelRequest`.
     requests: Mutex<BTreeMap<RequestId, Running>>,
+    requests_read: AtomicU64,
+    requests_answered: AtomicU64,
     /// Counts the changes of texts, for a job over a database of its own, which no write unwinds.
     revision: AtomicU64,
     /// What completion and code actions offer to import.
@@ -374,6 +380,7 @@ impl Shared {
             Ok(value) => Response::new_ok(id, value),
             Err((code, message)) => Response::new_err(id, code as i32, message),
         };
+        self.requests_answered.fetch_add(1, Ordering::AcqRel);
         self.send(response.into());
     }
 
@@ -429,6 +436,7 @@ impl Check {
         let Some(target) = self.targets.next() else { return };
         let found = self.shared.catch_job(|| {
             let report = self.reader.report(&self.shared, &target.path, self.failure.take())?;
+            self.shared.platform.invariants.laws_check("lsp.report", &report, REPORT_LAWS);
             Ok(report.published(&target.uri, self.client))
         });
         let diagnostics = match found {
@@ -514,6 +522,8 @@ impl LanguageServer {
                 connection,
                 checked: Mutex::default(),
                 requests: Mutex::default(),
+                requests_read: AtomicU64::new(0),
+                requests_answered: AtomicU64::new(0),
                 revision: AtomicU64::new(0),
                 public_names: Arc::default(),
             }),
@@ -556,6 +566,7 @@ impl LanguageServer {
         match message {
             Message::Request(request) => {
                 harness::log!(Level::Debug, "lsp.message", text = &request.method);
+                shared.requests_read.fetch_add(1, Ordering::AcqRel);
                 let id = request.id.clone();
                 shared.catch(|| self.request(request)).unwrap_or_else(|stop| {
                     shared.respond(id, Err(stop_error(stop)));
@@ -579,6 +590,14 @@ impl LanguageServer {
                 Vec::new()
             }
         }
+    }
+
+    /// Holds the server to its laws after a message, `is_idle` once the jobs it started have ended.
+    fn laws_check(&self, is_idle: bool) {
+        let state = ServerState { server: self, is_idle };
+        let invariants = &self.shared.platform.invariants;
+        // A broken law is reported and the server goes on, as after any panic of a message.
+        let _reported = self.shared.catch(|| invariants.laws_check("lsp.message", &state, ServerState::LAWS));
     }
 
     fn request(&mut self, request: Request) -> Vec<Job> {
@@ -1354,6 +1373,63 @@ fn stem(path: &Path) -> String {
 
 // --------------------------------------------------------------------------------------------------------- programs
 
+/// What the server's live invariants read between two messages, COMPILER_SPEC, Live invariants; it is idle while no job
+/// runs.
+struct ServerState<'run> {
+    server: &'run LanguageServer,
+    is_idle: bool,
+}
+
+impl<'run> ServerState<'run> {
+    const LAWS: &'run [Law<Self>] = &[
+        Law { name: "lsp.requests_answered_once", check: LawCheck::Always(requests_answered) },
+        Law { name: "lsp.documents_held_by_a_program", check: LawCheck::Always(documents_held) },
+        Law { name: "lsp.checks_of_this_revision", check: LawCheck::Always(checks_current) },
+        Law { name: "lsp.document_open", check: LawCheck::Sometimes(document_open) },
+        Law { name: "lsp.request_answered", check: LawCheck::Sometimes(request_answered) },
+    ];
+}
+
+/// No request is answered twice, and once no job runs none is left unanswered.
+fn requests_answered(state: &ServerState<'_>, _: &Sample, broken: &mut Broken) {
+    let shared = &state.server.shared;
+    // The answers first: a job may answer in between, never read a request.
+    let answered = shared.requests_answered.load(Ordering::Acquire);
+    let read = shared.requests_read.load(Ordering::Acquire);
+    let running = lock(&shared.requests).len();
+    if answered > read || state.is_idle && (answered < read || running > 0) {
+        broken.item(|| format!("{read} requests read, {answered} answered, {running} noted as running"));
+    }
+}
+
+fn documents_held(state: &ServerState<'_>, _: &Sample, broken: &mut Broken) {
+    for path in state.server.documents.keys() {
+        if !state.server.programs.values().any(|program| program.holds(path)) {
+            broken.item(|| path.display().to_string());
+        }
+    }
+}
+
+/// Each file the server gives diagnostics of belongs to a program it holds, and no check is of a later revision.
+fn checks_current(state: &ServerState<'_>, _: &Sample, broken: &mut Broken) {
+    for (path, file) in lock(&state.server.shared.checked).iter() {
+        if !state.server.programs.contains_key(&file.root) || file.generation > state.server.generation {
+            broken.item(|| {
+                let (path, root) = (path.display(), file.root.display());
+                format!("{path} of {root} at {} of {}", file.generation, state.server.generation)
+            });
+        }
+    }
+}
+
+fn document_open(state: &ServerState<'_>) -> bool {
+    !state.server.documents.is_empty()
+}
+
+fn request_answered(state: &ServerState<'_>) -> bool {
+    state.server.shared.requests_answered.load(Ordering::Acquire) > 0
+}
+
 /// The changed files' texts, `None` for a file that does not exist.
 type Texts = BTreeMap<PathBuf, Option<SourceText>>;
 
@@ -1515,7 +1591,11 @@ impl Program {
         let moved = shared.catch(|| {
             let before: Vec<FileHead> = files.iter().map(|&file| loaded.database.file_head(file)).collect();
             loaded.database.apply_edit(&paths, texts);
-            files.iter().zip(before).all(|(&file, before)| imports_move(loaded, file, &before))
+            let is_moved = files.iter().zip(before).all(|(&file, before)| imports_move(loaded, file, &before));
+            let trees_before = loaded.database.trees_cap();
+            let state = FrontendState { database: &loaded.database, files: &files, trees_before, instances: &[] };
+            platform.invariants.laws_check("lsp.revision", &state, FrontendState::LAWS);
+            is_moved
         });
         follow |= !matches!(moved, Ok(true));
         if moved.is_err() {
@@ -1706,6 +1786,22 @@ struct Report {
     failures: Vec<Failure>,
     /// The other files the diagnostics point into; the report's own is `FileId(0)`.
     named: BTreeMap<FileId, NamedFile>,
+}
+
+/// What each report is held to before it is published.
+const REPORT_LAWS: &[Law<Report>] =
+    &[Law { name: "lsp.diagnostics_inside_their_files", check: LawCheck::Always(report_inside) }];
+
+fn report_inside(report: &Report, sample: &Sample, broken: &mut Broken) {
+    for index in sample.indices(report.diagnostics.len()) {
+        let diagnostic = &report.diagnostics[index];
+        for (label_index, label) in diagnostic.labels.iter().enumerate() {
+            let text = report.named.get(&label.span.file).map_or(&report.text, |named| &named.text);
+            if let Some(outside) = label_outside(diagnostic, label_index, Some(text.len())) {
+                broken.item(|| outside);
+            }
+        }
+    }
 }
 
 /// Another file a report's diagnostics point into.

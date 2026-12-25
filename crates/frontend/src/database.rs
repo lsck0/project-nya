@@ -1790,6 +1790,7 @@ struct TreeCount {
     bytes: AtomicU64,
     held_peak: AtomicU64,
     bytes_peak: AtomicU64,
+    evicted_cap: u64,
 }
 
 /// How many trees a database holds and their bytes, now or at the peak.
@@ -1837,6 +1838,10 @@ impl HeldTree {
         let bytes = tree_bytes(&tree);
         count.hold(bytes);
         Self { tree, bytes, count }
+    }
+
+    pub(crate) fn tree(&self) -> &SyntaxTree {
+        &self.tree
     }
 }
 
@@ -2026,7 +2031,9 @@ impl Database {
         let _names = Names::builder(Arc::default()).durability(Durability::NEVER_CHANGE).new(&database);
         let _types =
             Types::builder(Arc::new(check::type_pool_new())).durability(Durability::NEVER_CHANGE).new(&database);
-        let _ledger = TreeLedger::builder(Arc::default()).durability(Durability::NEVER_CHANGE).new(&database);
+        let trees_cap = threads.max(1);
+        let count = TreeCount { evicted_cap: trees_cap as u64, ..TreeCount::default() };
+        let _ledger = TreeLedger::builder(Arc::new(count)).durability(Durability::NEVER_CHANGE).new(&database);
         let _noted = NameLedger::builder(Arc::default(), 0)
             .durability(Durability::HIGH)
             .noted_durability(Durability::NEVER_CHANGE)
@@ -2036,7 +2043,7 @@ impl Database {
             InstalledShaderCompiler::builder(shader_compiler).durability(Durability::NEVER_CHANGE).new(&database);
         let _precedence = PrecedenceHeld::builder(None).durability(Durability::HIGH).new(&database);
         let _libraries = ShippedLibraries::builder(BTreeSet::new()).durability(Durability::HIGH).new(&database);
-        file_parse_or_phase::set_lru_capacity(&mut database, threads.max(1));
+        file_parse_or_phase::set_lru_capacity(&mut database, trees_cap);
         database
     }
 
@@ -3296,6 +3303,11 @@ impl Database {
     /// The trees `file_parse` holds now, across every handle.
     pub fn trees_held(&self) -> TreesHeld {
         TreeLedger::get(self).count(self).now()
+    }
+
+    /// The most trees an eviction leaves held, one for each thread.
+    pub fn trees_cap(&self) -> u64 {
+        TreeLedger::get(self).count(self).evicted_cap
     }
 
     /// The most trees `file_parse` held at once since the database began, and the most bytes.

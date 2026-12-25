@@ -12,6 +12,7 @@ pub mod expand;
 pub mod format;
 pub mod interpret;
 pub mod lang;
+pub mod laws;
 pub mod layout;
 pub mod loader;
 pub mod outline;

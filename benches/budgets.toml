@@ -35,7 +35,12 @@ counters = ["lex.tokens", "lex.bytes"]
 dump = "tokens"
 
 [stage.load]
-sources = ["crates/frontend/src/loader.rs", "crates/frontend/src/database.rs", "crates/frontend/src/summary.rs"]
+sources = [
+    "crates/frontend/src/loader.rs",
+    "crates/frontend/src/database.rs",
+    "crates/frontend/src/summary.rs",
+    "crates/frontend/src/laws.rs",
+]
 bench = "compile_frontend::load"
 gate = "compile_frontend::load"
 instructions = 1217827
@@ -253,7 +258,7 @@ paths = ["crates/frontend/src/format.rs"]
 [component.scopes]              # Line budgets: scopes, modules, packages, .ni
 lines = 6000
 paths = ["crates/frontend/src/loader.rs", "crates/frontend/src/outline.rs", "crates/frontend/src/checkout.rs",
-         "crates/frontend/src/summary.rs", "crates/frontend/src/interface.rs"]
+         "crates/frontend/src/summary.rs", "crates/frontend/src/interface.rs", "crates/frontend/src/laws.rs"]
 [component.type_checker]        # Line budgets: type checker
 lines = 24000
 paths = ["crates/frontend/src/check.rs", "crates/frontend/src/lang.rs", "crates/frontend/src/layout.rs",
@@ -484,7 +489,7 @@ captures = 24460
 signature_constants = 54690
 shaders = 19580
 errors = 16460
-requests = 47000
+requests = 48000
 
 [scaling.exempt]
 requests = 80000
@@ -507,7 +512,7 @@ captures = 24175
 signature_constants = 36325
 shaders = 24240
 errors = 24170
-requests = 38000
+requests = 37000
 
 [scaling.syntax]
 functions = 10

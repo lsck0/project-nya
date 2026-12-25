@@ -1,0 +1,124 @@
+//! Live invariants, COMPILER_SPEC, Live invariants: loose laws of the whole running state, read at the quiet points a
+//! run already has.
+//!
+//! 1. A crate names its laws in one const table of `Law`s.
+//! 2. `Invariants::laws_check` reads the table at a quiet point, each law over the items `Sample` takes there.
+//! 3. A broken law is read again over every item, so the panic, which the crash funnel reports, names them all.
+//! 4. `Invariants::laws_unmet` names, at a run's end, the laws that must hold once and never did: such a run did not
+//!    reach the state the other laws are about.
+
+use std::collections::BTreeMap;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use crate::jobs::lock;
+use crate::log::Level;
+use crate::sim::{Seed, draw_hash};
+
+/// Of how many items one is read at each quiet point of a real run: all of them but in a release build.
+pub const BUILD_ITEM_SHARE: u64 = if cfg!(debug_assertions) { 1 } else { 64 };
+/// How many broken items a report names.
+const BROKEN_ITEMS_NAMED: usize = 8;
+
+/// The names of what a law found broken, as many as the report shows.
+#[derive(Debug, Default)]
+pub struct Broken {
+    named: Vec<String>,
+    count: u64,
+}
+
+impl Broken {
+    /// Notes one broken item; `name` runs only for an item the report shows.
+    pub fn item<Name>(&mut self, name: Name)
+    where
+        Name: FnOnce() -> String,
+    {
+        self.count += 1;
+        if self.named.len() < BROKEN_ITEMS_NAMED {
+            self.named.push(name());
+        }
+    }
+}
+
+/// How a law is held against a state: an `Always` law is broken by one item at one quiet point, a `Sometimes` law holds
+/// at one quiet point of a run at least.
+pub enum LawCheck<State> {
+    Always(fn(&State, &Sample, &mut Broken)),
+    Sometimes(fn(&State) -> bool),
+}
+
+/// One law of a crate's table.
+pub struct Law<State> {
+    pub name: &'static str,
+    pub check: LawCheck<State>,
+}
+
+/// The items one law reads at one quiet point: every `share`th, from an offset that moves with the point, so the points
+/// of a run add up to every item.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Sample {
+    offset: u64,
+    share: u64,
+}
+
+impl Sample {
+    /// The indices it takes of `count` items.
+    pub fn indices(&self, count: usize) -> impl Iterator<Item = usize> + use<> {
+        (self.offset as usize..count).step_by(self.share as usize)
+    }
+}
+
+/// The laws' reader for one run, which reads one of `share` items at each quiet point. `met` holds whether each law read
+/// that must hold once did.
+#[derive(Debug)]
+pub struct Invariants {
+    seed: Seed,
+    share: u64,
+    points: AtomicU64,
+    met: Mutex<BTreeMap<&'static str, bool>>,
+}
+
+impl Invariants {
+    pub fn new(seed: Seed, share: u64) -> Self {
+        assert!(share > 0, "a sample of one in {share} items");
+        Self { seed, share, points: AtomicU64::new(0), met: Mutex::default() }
+    }
+
+    /// Holds `state` to `laws` at the quiet point `place`, never inside a change of the state. A law broken by an item
+    /// of its sample is read again over every item, so the report names those outside the sample too.
+    #[track_caller]
+    pub fn laws_check<State>(&self, place: &'static str, state: &State, laws: &[Law<State>]) {
+        let point = self.points.fetch_add(1, Ordering::Relaxed);
+        for (index, law) in laws.iter().enumerate() {
+            let check = match law.check {
+                LawCheck::Always(check) => check,
+                LawCheck::Sometimes(holds) => {
+                    let is_met = lock(&self.met).get(law.name).is_some_and(|met| *met) || holds(state);
+                    lock(&self.met).insert(law.name, is_met);
+                    continue;
+                }
+            };
+            let offset = draw_hash(self.seed, point, index as u64) % self.share;
+            let mut broken = Broken::default();
+            check(state, &Sample { offset, share: self.share }, &mut broken);
+            if broken.count == 0 {
+                continue;
+            }
+            let mut every = Broken::default();
+            check(state, &Sample { offset: 0, share: 1 }, &mut every);
+            crate::log!(Level::Error, "invariant.broken", text = law.name);
+            panic!(
+                "the invariant {} is broken at {place}, quiet point {point} of seed {}, by {}: {}",
+                law.name,
+                self.seed.0,
+                every.count,
+                every.named.join("; ")
+            );
+        }
+    }
+
+    /// The laws read so far that must hold once in a run and have not.
+    pub fn laws_unmet(&self) -> Vec<&'static str> {
+        lock(&self.met).iter().filter(|(_, is_met)| !**is_met).map(|(name, _)| *name).collect()
+    }
+}

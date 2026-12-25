@@ -30,7 +30,7 @@ Phases, says what each phase closes, and a form of a later phase is a reported e
 | simulation driver | `cli::run` over the simulated platform, in the tests | the `nya-sim` binary and the `simulation` feature, P0, before its gate run; until then `cargo xtask ci full` skips that step, and a failure replays through `NYA_SEED` or `-compiler_seed` |
 | injected faults | those of files, the clock, standard output and the linker's spawn, and a panic at a named probe | each other row of the fault table, with its mechanism: a failed spawn P4 for the executor and P8 for a runner; a cancelled request P2; an evaluation past its memory P3; memory the machine refuses, with the refactor of R-378, P0; an edit racing a build, the agent loss and the corrupt cache file P4; the git remote's and the macro host death P5 |
 | schedule exploration | seeded schedules of the `SimulatedExecutor` | the `sync` facade and its runs under `shuttle`, P4 |
-| live invariants | the properties the seeded suites check | the `invariant!` macro, P2, and the reorder buffer's invariant, P5 |
+| live invariants | the tables of Live invariants and the properties the seeded suites check | the reorder buffer's invariant, P5 |
 | parallel stages | parsing and code generation run in jobs, one job per file or module, each with a database clone of its own | work in ranges through `batch_run`, with the declarations, instances, constants, reports and the lowering on all threads, Checking on all threads: the refactor of R-378, P0, moved from P2 and P3 on 2026-12-25 |
 | loading of `std/` | every import of a file of `std/` is followed, and each file behind it read into its outline, of which nothing is checked or reported | an import that is followed only once a declaration the program reaches names it, R-258, `docs/TODO.md`, Open work |
 | memory | `mimalloc`; a vector for each list, answers as vectors behind an `Arc`, scratch as vectors kept per thread, `FxHashMap` and `BTreeMap`, a `Box<str>` per name; a debug build of 84 100 lines makes about 4.6 million allocator calls | the four holders of The memory system, the kept forms of What the queries keep, and LLVM's arena: the refactor of R-378, P0 |
@@ -2245,7 +2245,24 @@ schedule, a planted early-done bug found after 29 random schedules (design repo:
 
 ### Live invariants
 
-Live invariants run after every simulated step:
+A live invariant is a loose law of the whole running state, held at the quiet points a run already has. Each crate keeps
+its laws in const tables of `Law`, `crates/harness/src/invariant.rs`: a name and a check. The platform's `Invariants`
+reads a table after each batch of a load, after the lowering of a program that checked, before each report is written or
+published, and after each revision and each message of the language server. An `Always` law is broken by one item at one
+point. The panic names the law, the point, the seed and the broken items and goes through the crash funnel, after which
+the server serves the next message. A `Sometimes` law must hold once in a run, and `laws_unmet` tells a test which did
+not, whose run then proved little.
+
+A simulated run and a debug build read every item. A release build reads one of 64, from an offset
+`draw_hash(seed, point, law)` moves, so the points add up to every item; a broken law is read again whole.
+
+| table | its laws |
+| :---- | :------- |
+| `FrontendState::LAWS` | held trees at most the cap and the files just read; tokens cover the file; nodes, names and types below the ends of their arrays and pools; a file's diagnostics inside it |
+| `ServerState::LAWS` | every request answered once, none left when no job runs; every open document held by a program; every check of a program the server holds, none of a later revision |
+| `ReportState::LAWS`, `REPORT_LAWS` | every label inside the file it names, on the command line and in the server |
+
+The laws that compare a run with another one, or need the whole run, are held by the suites:
 
 - The incremental answer equals a fresh database built from the same files: diagnostics, hover types, IR hashes,
   constant values.
@@ -2253,11 +2270,7 @@ Live invariants run after every simulated step:
   counted per query kind: `body_check` once, `function_code` once in a session that asks for the hash and never in `nya
   lsp`, `declaration_signature` never, R-381.
 - Messages leave the reorder buffer in canonical order, R-260.
-- Every request is answered once; no job outlives its revision.
 - The executable hash is equal across seeds and thread counts.
-
-In production builds the same `invariant!` macro, not written yet, logs and recovers on paths the language server
-reaches, rust-analyzer's `never!`, and panics in `cargo test`.
 
 ### Tracing
 

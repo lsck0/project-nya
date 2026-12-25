@@ -30,11 +30,13 @@ pub use frontend::diagnostic::{Event, Format, JSON_VERSION};
 use frontend::expand::BodyLayout;
 use frontend::format::{self, Refusal};
 use frontend::interpret;
+use frontend::laws::{FrontendState, label_outside};
 use frontend::loader::{self, Layout, Library, Loaded};
 use frontend::query::names_dump;
 use frontend::syntax::SyntaxTree;
 use fuzz::generate::Corpus;
 use harness::crash::{self, Crash, CrashContext, NotSupported};
+use harness::invariant::{Broken, Invariants, Law, LawCheck, Sample};
 use harness::jobs::{self, Executor, SimulatedExecutor, THREAD_COUNT_MAX, ThreadExecutor, lock};
 use harness::log::Level;
 use harness::meter::{Owner, owner_enter};
@@ -128,7 +130,7 @@ pub fn process_run(platform: &Platform, build_metadata: &'static BuildMetadata) 
 
 /// Ends a line before it runs with `message` on standard error, its summary and `exit_code`.
 fn line_refuse(arguments: &[String], platform: &Platform, started_ns: u64, message: &str, exit_code: u8) -> u8 {
-    let output = Output::new(format_requested(arguments), platform.console.as_ref(), Counts::default());
+    let output = Output::new(format_requested(arguments), platform, Counts::default());
     output.error(message);
     line_end(arguments, platform, started_ns, &output, exit_code)
 }
@@ -162,7 +164,7 @@ fn signal_end(
     counts: Counts,
 ) -> u8 {
     let parsed = commands::parse(arguments, platform.environment.as_ref());
-    let output = Output::new(format_of(&parsed, arguments), platform.console.as_ref(), counts);
+    let output = Output::new(format_of(&parsed, arguments), platform, counts);
     let seed_given = match &parsed {
         Ok(Parsed::Run(invocation)) => invocation.number("compiler_seed").map(Seed),
         Ok(Parsed::Help(_)) | Err(_) => None,
@@ -194,7 +196,7 @@ fn line_run(
 ) -> u8 {
     let _owner = owner_enter(Owner::Driver);
     let parsed = commands::parse(arguments, platform.environment.as_ref());
-    let output = Output::new(format_of(&parsed, arguments), platform.console.as_ref(), counts);
+    let output = Output::new(format_of(&parsed, arguments), platform, counts);
     let exit_code = match parsed {
         Ok(Parsed::Run(invocation)) => invocation_run(&invocation, arguments, platform, build_metadata, &output),
         Ok(Parsed::Help(text)) => {
@@ -786,6 +788,9 @@ fn check(
     harness::log!(Level::Debug, "check.program", declarations, output.counts.of("errors"));
     if exit_code == EXIT_SUCCESS {
         loaded.database.functions_lower();
+        let instances = loaded.database.program_instances();
+        let state = FrontendState { database: &loaded.database, files: &[], trees_before: 0, instances: &instances };
+        platform.invariants.laws_check("check.lowered", &state, FrontendState::LAWS);
         exit_code = program_report(&loaded, |file| loaded.database.file_code_diagnostics(file), output);
     }
     if exit_code == EXIT_SUCCESS
@@ -1497,8 +1502,39 @@ fn program_report(loaded: &Loaded, read: impl Fn(SourceFile) -> Vec<Diagnostic>,
     exit_code
 }
 
+/// Diagnostics about to be written and the files their spans index: what the driver's live invariants read.
+struct ReportState<'run> {
+    diagnostics: &'run [Diagnostic],
+    files: &'run [SourceView<'run>],
+}
+
+impl<'run> ReportState<'run> {
+    const LAWS: &'run [Law<Self>] = &[
+        Law { name: "cli.diagnostics_inside_their_files", check: LawCheck::Always(diagnostics_inside) },
+        Law { name: "cli.diagnostic_written", check: LawCheck::Sometimes(diagnostic_written) },
+    ];
+}
+
+fn diagnostics_inside(state: &ReportState<'_>, sample: &Sample, broken: &mut Broken) {
+    for index in sample.indices(state.diagnostics.len()) {
+        let diagnostic = &state.diagnostics[index];
+        for (label_index, label) in diagnostic.labels.iter().enumerate() {
+            let length = state.files.get(label.span.file.0 as usize).map(|view| view.source.len());
+            if let Some(outside) = label_outside(diagnostic, label_index, length) {
+                broken.item(|| outside);
+            }
+        }
+    }
+}
+
+fn diagnostic_written(state: &ReportState<'_>) -> bool {
+    !state.diagnostics.is_empty()
+}
+
 /// Writes every diagnostic and returns the exit code they give: 1 on an error, R-337.
 fn diagnostics_report(diagnostics: &[Diagnostic], files: &[SourceView<'_>], output: &Output<'_>) -> u8 {
+    let state = ReportState { diagnostics, files };
+    output.invariants.laws_check("cli.report", &state, ReportState::LAWS);
     for diagnostic in diagnostics {
         output.diagnostic(diagnostic, files);
     }
@@ -1724,6 +1760,7 @@ impl WatchSession {
 struct Output<'console> {
     format: Format,
     console: &'console dyn Console,
+    invariants: &'console Invariants,
     counts: Counts,
     /// Whether the program's last bytes on standard output, and on standard error, ended no line.
     output_line_open: Cell<bool>,
@@ -1731,11 +1768,13 @@ struct Output<'console> {
 }
 
 impl<'console> Output<'console> {
-    /// The output in the form asked for, else the one R-336 gives `console`, adding what is counted to `counts`.
-    fn new(format: Option<Format>, console: &'console dyn Console, counts: Counts) -> Self {
+    /// The output in the form asked for, else the one R-336 gives `platform`'s console, adding what is counted to `counts`.
+    fn new(format: Option<Format>, platform: &'console Platform, counts: Counts) -> Self {
+        let console = platform.console.as_ref();
         Self {
             format: format.unwrap_or_else(|| format_default(console)),
             console,
+            invariants: &platform.invariants,
             counts,
             output_line_open: Cell::new(false),
             error_line_open: Cell::new(false),

@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use harness::crash::{Crash, CrashContext, CrashesReported, catch, catch_once, hook_install, panic_resume};
+use harness::invariant::Invariants;
 use harness::jobs::{Executor, SimulatedExecutor, ThreadExecutor, map};
 use harness::log::Level;
 use harness::sim::{
@@ -127,6 +128,7 @@ fn platform_with_memory_files() -> (Platform, Arc<MemoryFiles>) {
         seed: Seed(1),
         simulated: true,
         faults: Arc::new(FaultPoints::new(Seed(1), Faults::NONE)),
+        invariants: Arc::new(Invariants::new(Seed(1), 1)),
         files: files.clone(),
         clock,
         environment: Arc::new(Unreached),
