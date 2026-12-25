@@ -1788,39 +1788,36 @@ const main: fn() -> Result(void, error.Error);
 ```
 
 - [ ] **R-210** Every name is introduced by `const` or `let`, whatever it names: a number, a type, a function or a
-      scope, since each is a first class value, R-238. The form with `:=` infers the type, the form with `:` and `=`
-      states it, and the form with `:` alone declares ahead, R-256. `const name := value;` is a constant, always
-      evaluated at compile time, in a file scope or in a body, its value reading only constants and compile time
-      parameters, so a body constant reading a run-time local or parameter is a compile error at the name read:
-      `const Counter := struct { clicks: u32 = 0; };`, `const area := fn(shape: *Shape) -> f32 { ... };`,
-      `const io := scope "std/io";`, `const Entity.alive := fn(...) ...;`. `let name := value;` is a local, read-only,
-      and a parameter is a read-only local, as `let`; a parameter is bound in its function body's own block, so a `let`
-      or pattern binding at the body's top level that names a parameter binds one name twice in one block; it is never
-      reassigned; `let mut name := value;` may be reassigned, R-047, and one initialized from an untyped value in
-      R-261's sense, a literal, a folded literal expression such as `2 + 3`, a negated literal, an untyped constant or
-      a tuple with one of them as a part, states its type, `let mut frames: u64 = 0;`, R-261, so a counter never becomes
-      an `s32` by default. A bare `true`
-      or `false` is the exception and gives a `b8`, `let mut added := false;`, its type written only for a `b1`. A file
-      scope holds only `const`: there is no file level `let`, R-200, and a function sees its parameters, its locals,
-      constants
-      and the context, nothing else. So a function declared in a body may name its parameters and locals after any local
-      of that body, a `let mut` included, which it does not shadow, since it never sees it; a constant of the body it
-      does see, and naming one is the shadowing error. The language's own types are named in lowercase: scalars, vectors
-      and matrices, `u8`, `f32x3`, `f32x4x4`, `char`, and `void`, `noreturn`, `type`, `scope` and `c_fn(...)`. Every
-      other type is in `PascalCase`, `String` and the shapes of `std` included; every other constant is `snake_case`, or
-      `SCREAMING_CASE` for a plain value, so the case shows what the name holds; a name breaking its case is an error of
-      the `std/check` check of R-246, as R-238's stated-name check is, with a `certain` fix writing the conventional
-      case. A struct field keeps
-      `name: Type = default;` with no keyword, so a keyword at the start of a line always opens a declaration. A `let`
-      or a pattern binding in an inner block may shadow a parameter or a read-only local of an enclosing block, and
-      inside that block the name means the inner binding. A `let`, a `let mut`, a pattern binding or a parameter, a `$`
-      one included, may take a name of the prelude, R-258, at any level of a body, and in its block the name means the
-      local wherever the program writes it, `#tag.Key` included, and before a `.` as well: after `let Range := row;` the
-      member `Range.walk` is the field or the method of the local, whatever the prelude's type of that name has
-      attached; what the prelude's own templates and shorthands write still means the prelude's, R-271. A reserved word, R-270, is no name and stays refused. Shadowing an outer `let
-      mut`, binding one name twice in one block, except as overloads of a function, R-186, or as `const _`, R-064, or
-      shadowing a constant is a compile error naming both, a local over a prelude name alone excepted. `value` in a
-      clause, R-154, and a name a macro's quote writes, R-255, shadow by their own rules.
+  scope, since each is a first class value, R-238. The form with `:=` infers the type, the form with `:` and `=` states
+  it, and the form with `:` alone declares ahead, R-256. `const name := value;` is a constant, always evaluated at
+  compile time, in a file scope or in a body, its value reading only constants and compile time parameters, so a body
+  constant reading a run-time local or parameter is a compile error at the name read: `const Counter := struct { clicks:
+  u32 = 0; };`, `const area := fn(shape: *Shape) -> f32 { ... };`, `const io := scope "std/io";`, `const Entity.alive :=
+  fn(...) ...;`. `let name := value;` is a local, read-only, and a parameter is a read-only local, as `let`; a parameter
+  is bound in its function body's own block, so a `let` or pattern binding at the body's top level that names a
+  parameter binds one name twice in one block; it is never reassigned; `let mut name := value;` may be reassigned,
+  R-047, and one initialized from an untyped value in R-261's sense, a literal, a folded literal expression such as `2 +
+  3`, a negated literal, an untyped constant or a tuple with one of them as a part, states its type, `let mut frames:
+  u64 = 0;`, R-261, so a counter never becomes an `s32` by default. A bare `true` or `false` is the exception and gives
+  a `b8`, `let mut added := false;`, its type written only for a `b1`. A file scope holds only `const`: there is no file
+  level `let`, R-200, and a function sees its parameters, its locals, constants and the context, nothing else. So a
+  function declared in a body may name its parameters and locals after any local of that body, a `let mut` included,
+  which it does not shadow, since it never sees it; a constant of the body it does see, and naming one is the shadowing
+  error. The language's own types are named in lowercase: scalars, vectors and matrices, `u8`, `f32x3`, `f32x4x4`,
+  `char`, and `void`, `noreturn`, `type`, `scope` and `c_fn(...)`. Every other type is in `PascalCase`, `String` and the
+  shapes of `std` included; every other constant is `snake_case`, or `SCREAMING_CASE` for a plain value, so the case
+  shows what the name holds; a name breaking its case is an error of the `std/check` check of R-246, as R-238's
+  stated-name check is, with a `certain` fix writing the conventional case. A struct field keeps `name: Type = default;`
+  with no keyword, so a keyword at the start of a line always opens a declaration. A `let` or a pattern binding in an
+  inner block may shadow a parameter or a read-only local of an enclosing block, and inside that block the name means
+  the inner binding. A `let`, a `let mut`, a pattern binding or a parameter, a `$` one included, may take a name of the
+  prelude, R-258, at any level of a body, and in its block the name means the local wherever the program writes it,
+  `#tag.Key` included, and before a `.` as well: after `let Range := row;` the member `Range.walk` is the field or the
+  method of the local, whatever the prelude's type of that name has attached; what the prelude's own templates and
+  shorthands write still means the prelude's, R-271. A reserved word, R-270, is no name and stays refused. Shadowing an
+  outer `let mut`, binding one name twice in one block, except as overloads of a function, R-186, or as `const _`,
+  R-064, or shadowing a constant is a compile error naming both, a local over a prelude name alone excepted. `value` in
+  a clause, R-154, and a name a macro's quote writes, R-255, shadow by their own rules.
 - [ ] ~~**R-103** `const NAME: Type = value;` declares a constant with a stated type.~~ Replaced by R-210, which
       states every declaration form.
 - [ ] **R-256** A scope may open with a header block of forward declarations: `const Entity: type;`, `const

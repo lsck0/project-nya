@@ -134,7 +134,7 @@ nya <command>
        file_precedence -> precedence_table -> expression_fold per declaration, syntax only  R-269 R-270
        file_summary -> declaration_syntax -> signature_syntax -> declaration_signature -> constant_value
        file_summary -> scope_declarations, names resolved per scope
-       file_outline -> outline_named, for a file of std/ or bindings/: a declaration parsed when the program first names it
+       file_outline -> outline_named, in std/ and bindings/: a declaration parsed when the program first names it
        body_check per instance, compile time interpreter called from checking            R-077 to R-081
        templates copied once per operand shape, macro code native, cached               R-268 R-345
   -> @check functions and the build's message loop over the typed program                R-246 R-260
@@ -1995,18 +1995,17 @@ relinks the executable 16 to 22.5 ms, a relink growing with the objects; compili
 at start, serially, 1.18 s, hence a session start lazy per file, budgeted as hot session start under Compile speed.
 
 - [ ] **R-352** The compiler side of R-018's revisions, whose events and messages LANGUAGE_SPEC.md states: every save
-      that checks starts a numbered revision, and the session keeps the revision running and the revision of the source;
-      each event carries the patched symbols with file and line and the milliseconds taken or waited, in the `watch`
-      event's fields, R-336; a `held` event is written once the patch has waited 1000 ms and names the held threads. A
-      deleted function's slot is pointed at a generated stub that traps with kind `hole`; an old revision's constant
-      data stays mapped for the session; pending revisions coalesce into one patch at the safe point. Crash reports and
-      trace frames under `nya watch` carry the revision, and `nya crash` reads that revision's debug info, which ORC
-      registers per revision. P4: one fixture per rule of R-018 and of this requirement in the simulated session suite,
-      but crash reports, trace frames and `nya crash`, which land at P10 with R-208 and R-242, their fixture tagged P10.
-      The event is
-      `{"nya":1,"event":"watch","kind":"applied","revision":15,"symbols":[...],"time_ms":3.0,"rebuild_ms":null,"caller":null,"threads":null}`,
-      its fields those of R-336, each symbol an object of `symbol`, `file` and `line`, and the human line of R-336
-      renders from it; fixtures compare the JSON.
+  that checks starts a numbered revision, and the session keeps the revision running and the revision of the source;
+  each event carries the patched symbols with file and line and the milliseconds taken or waited, in the `watch` event's
+  fields, R-336; a `held` event is written once the patch has waited 1000 ms and names the held threads. A deleted
+  function's slot is pointed at a generated stub that traps with kind `hole`; an old revision's constant data stays
+  mapped for the session; pending revisions coalesce into one patch at the safe point. Crash reports and trace frames
+  under `nya watch` carry the revision, and `nya crash` reads that revision's debug info, which ORC registers per
+  revision. P4: one fixture per rule of R-018 and of this requirement in the simulated session suite, but crash reports,
+  trace frames and `nya crash`, which land at P10 with R-208 and R-242, their fixture tagged P10. The event is
+  `{"nya":1,"event":"watch","kind":"applied","revision":15,"symbols":[...],"time_ms":3.0,"rebuild_ms":null,"caller":null,"threads":null}`,
+  its fields those of R-336, each symbol an object of `symbol`, `file` and `line`, and the human line of R-336 renders
+  from it; fixtures compare the JSON.
 - [ ] **R-353** The agent's socket is owner-only: a Unix socket under `out/` with mode 0600, on Windows a named pipe
       with an owner-only ACL, and on Android a port bound to localhost on the device that `adb forward` maps. Every
       connection presents a random token `nya watch` writes beside the socket with the same permissions; a connection
