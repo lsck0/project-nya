@@ -517,6 +517,11 @@ impl<Key: Hash + Eq> TypePool<Key> {
         self.counts.linked.load(Ordering::Relaxed)
     }
 
+    /// One past the highest id taken. Above `type_count` where threads raced for one key, since a loser's id is lost.
+    pub fn id_end(&self) -> u64 {
+        self.counts.taken.load(Ordering::Relaxed)
+    }
+
     /// The chunks' and roots' bytes, every node counted whether set or not, its row of R-003's memory table: all the
     /// pool holds, since `new` takes no key that owns memory beside its node.
     pub fn bytes(&self) -> u64 {
@@ -638,6 +643,15 @@ mod tests {
         }
         assert_eq!(pool.type_count(), 100);
         assert_eq!(pool.counts.taken.load(Ordering::Relaxed), 100, "a hit takes no id");
+    }
+
+    /// The id of a thread that lost the race for its key is lost, so the ids after it end past the count of the keys.
+    #[test]
+    fn the_ids_of_a_type_pool_end_past_its_keys_after_a_lost_race() {
+        let pool = TypePool::new([1_u64]);
+        pool.key_node_create(0, 1);
+        let next = pool.intern(2);
+        assert_eq!((next, pool.type_count(), pool.id_end()), (TypeId(2), 2, 3));
     }
 
     #[test]

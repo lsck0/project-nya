@@ -142,7 +142,7 @@ fn types_below(state: &FrontendState<'_>, sample: &Sample, broken: &mut Broken) 
     sample.each(state.instances, |_, &(file, instance)| {
         let body = database::body_check(state.database, instance);
         // After the body, whose check may add types where none was kept.
-        let count = database::type_pool(state.database).type_count();
+        let count = database::type_pool(state.database).id_end();
         let held = body.types.iter().chain(&body.converted).chain(&body.place_types).chain(&body.pattern_types);
         let mut read = LawRead { shown: &state.shown(file), sample, broken };
         for held in held {
