@@ -8,8 +8,8 @@ use std::process::ExitCode;
 
 use crate::trace::line_print;
 use crate::{
-    Failures, archives, arguments_end, bench_run, change, ci, commits, documents, fuzz_smoke, hash_run, lines, parent,
-    structure_run, trace,
+    Failures, archives, arguments_end, bench_run, change, ci, commits, documents, fuzz_smoke, hash_run, hook, lines,
+    parent, structure_run, trace,
 };
 
 struct XtaskCommand {
@@ -112,6 +112,13 @@ const COMMANDS: &[XtaskCommand] = &[
         run: |arguments| succeeded(fuzz_smoke::fuzz_smoke_run(arguments)),
     },
     XtaskCommand {
+        name: "gitleaks",
+        forms: &[""],
+        summary: "fail a secret in an unlanded commit or in the edits",
+        flags: &[],
+        run: |arguments| succeeded(hook::gitleaks_run(arguments)),
+    },
+    XtaskCommand {
         name: "hash",
         forms: &["", "--check [--parent <sha|none>]", "--write"],
         summary: "print the hash of each listed gate test",
@@ -121,6 +128,13 @@ const COMMANDS: &[XtaskCommand] = &[
             PARENT_FLAG,
         ],
         run: |arguments| succeeded(hash_run(arguments)),
+    },
+    XtaskCommand {
+        name: "hook",
+        forms: &["pre-commit"],
+        summary: "judge the staged files as git's pre-commit hook: formatting, spelling and secrets",
+        flags: &[],
+        run: hook::hook_run,
     },
     XtaskCommand {
         name: "lines",
@@ -154,6 +168,13 @@ const COMMANDS: &[XtaskCommand] = &[
         summary: "trace each requirement to its tests, and each tick to their passing",
         flags: &[MODE_FLAG, FAILING_FLAG],
         run: |arguments| succeeded(trace::trace_run(arguments)),
+    },
+    XtaskCommand {
+        name: "typos",
+        forms: &[""],
+        summary: "fail a misspelled word that .typos.toml does not allow",
+        flags: &[],
+        run: |arguments| succeeded(hook::typos_run(arguments)),
     },
 ];
 

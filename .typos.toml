@@ -1,0 +1,47 @@
+# What `cargo xtask typos` takes for no mistake. A new word goes here with where it comes from.
+
+[files]
+# Git's own files, third parties' text, and tests, whose sources misspell on purpose for the errors that answer them.
+extend-exclude = [
+    ".git/",
+    "vendor/",
+    "*.lock",
+    "tests/**",
+    "editors/nvim/test/",
+]
+
+[default]
+extend-ignore-re = [
+    # Misspelled on purpose, in a unit test or in a sentence about the misspelling.
+    '["`]teh["`]',
+    '\bformt\b',
+    '\btotla\b',
+    'name: u8, ot\|',
+    'mata[ .]',
+    '\bunles\b',
+    '\bchek\b',
+    'caf\\u',
+    # Bytes and sentences of data: hexadecimal numbers, and a dice notation.
+    '\b(0x[0-9A-Fa-f.]+p[-+]?[0-9]+|[0-9a-f]{12})\b',
+    'NdS',
+]
+
+[default.extend-words]
+# RFC 9052's signed objects.
+cose = "cose"
+# A level of detail, in the names of SPIR-V and of shaders.
+lod = "lod"
+# LLVM's ordered less than.
+olt = "olt"
+# A PNG filter, after its author, and the authors of two methods the code cites.
+paeth = "paeth"
+shepperd = "shepperd"
+villegas = "villegas"
+# The parts of SDL's `SDL_PRISZu` and of glTF's metalness.
+pris = "pris"
+metalness = "metalness"
+# SQLite's function, and the start of its type name `double`.
+iif = "iif"
+doub = "doub"
+# The plural of the type `Information` in lib/std/console.
+informations = "informations"

@@ -131,6 +131,9 @@ in
     pkgs.sdl3
     pkgs.ripgrep
     pkgs.git
+    # What the gate and `cargo xtask hook` read every change with: secrets, and misspelled words.
+    pkgs.gitleaks
+    pkgs.typos
   ];
 
   env = {

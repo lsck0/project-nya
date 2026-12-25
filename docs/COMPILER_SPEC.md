@@ -2820,8 +2820,9 @@ with `clippy`, `rustfmt`, `rust-src` and `llvm-tools`, the fuzzing nightly `nigh
 fuzz` and `cargo xtask fuzz-smoke`, its directory named in `NYA_FUZZ_TOOLCHAIN`, the `tree-sitter` CLI 0.26.9,
 Miri of the same nightly for the tests of `memory.rs`, from the change that brings them, `cargo-fuzz` 0.13.2,
 `cargo-mutants` 27.1.0, valgrind 3.25.1, which `gungraun` runs under, Neovim 0.13.0, nixpkgs' `neovim-unwrapped`, for
-the plugin's headless test in `cargo xtask ci` from P0, R-402, PROJECT_SPEC, Decisions, sccache 0.21.0, mold, ripgrep
-and git. The worktrees of a machine share one compiler cache: `RUSTC_WRAPPER` is the devenv's `compiler-cache`,
+the plugin's headless test in `cargo xtask ci` from P0, R-402, PROJECT_SPEC, Decisions, `gitleaks` 8.30.1 and
+`typos` 1.53.0, which `cargo xtask ci` and the pre-commit hook read a change with, sccache 0.21.0, mold, ripgrep and
+git. The worktrees of a machine share one compiler cache: `RUSTC_WRAPPER` is the devenv's `compiler-cache`,
 `xtask/src/compiler_cache.rs` over the pinned sccache, on the local disk alone, `~/.cache/project-nya/`, at most 10 GiB.
 It serves the Rust dependencies, never a crate of a checkout, no C or C++, and no compile whose outputs take more than
 64 MiB compressed. Compiles run in the build that asks for them, and where the cache fails the compiler runs without it.

@@ -38,6 +38,7 @@ mod counts;
 mod documents;
 mod failed_tests;
 mod fuzz_smoke;
+mod hook;
 mod layout;
 mod lines;
 mod parent;

@@ -104,7 +104,7 @@ const VARIABLES_KEPT: &[&str] = &[
     "CARGO_TARGET_DIR",
 ];
 
-const MANIFEST_PATH: &str = "Cargo.toml";
+pub const MANIFEST_PATH: &str = "Cargo.toml";
 const NYA_SIM_PATH: &str = "crates/cli/src/bin/nya-sim.rs";
 const NVIM_TEST_PATH: &str = "editors/nvim/test/run.lua";
 const SHUTTLE_TARGET_PATH: &str = "target/shuttle";
@@ -171,6 +171,8 @@ const TOOL_PROBES: &[ToolProbe] = &[
         before: "",
     },
     ToolProbe { name: "neovim", prefix: None, command: &["nvim", "--version"], before: "NVIM v" },
+    ToolProbe { name: "gitleaks", prefix: None, command: &["gitleaks", "version"], before: "" },
+    ToolProbe { name: "typos", prefix: None, command: &["typos", "--version"], before: "typos-cli " },
     // These print no version, or not their release's, so it is read from the path of the file the tests use.
     ToolProbe {
         name: "spirv_tools",
@@ -517,6 +519,8 @@ impl Ci {
 
         self.formatting_check();
         self.xtask_command_run(&["commits"]);
+        self.xtask_command_run(&["gitleaks"]);
+        self.xtask_command_run(&["typos"]);
         self.xtask_command_run(&["documents", "--parent", &parent]);
         self.xtask_command_run(&["lines", "--parent", &parent]);
         self.loosened_rules_check(&parent);
@@ -2193,6 +2197,8 @@ mod tests {
         let calls = calls(&ci, "xtask");
         let expected = [
             "commits".to_owned(),
+            "gitleaks".to_owned(),
+            "typos".to_owned(),
             format!("documents --parent {parent}"),
             format!("lines --parent {parent}"),
             format!("budgets --parent {parent}"),
@@ -2248,6 +2254,8 @@ mod tests {
         let order: Vec<&str> = xtask.iter().filter_map(|call| call.split(' ').next()).collect();
         let expected = [
             "commits",
+            "gitleaks",
+            "typos",
             "documents",
             "lines",
             "budgets",

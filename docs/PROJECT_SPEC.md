@@ -117,6 +117,7 @@ devenv.yaml                 the nixpkgs, rust-overlay and devenv revisions deven
 devenv.lock                 the locked inputs of devenv.yaml
 .clippy.toml                the disallowed lists of Deterministic simulation with seeds and faults
 .gitleaksignore             findings of gitleaks in `vendor/` that are no secrets, each with its reason
+.typos.toml                 the words and paths `cargo xtask typos` leaves alone, each with its reason
 .cargo/config.toml          clang driving mold as linker for the compiler's own builds, the xtask alias
 xtask/                      every project command, cargo xtask <command>, outside the line budget: ci, the gate, what it
                             calls, bench, budgets, fuzz-smoke, lines, hash, trace, parent, structure and
@@ -131,6 +132,7 @@ xtask/                      every project command, cargo xtask <command>, outsid
   src/failed_tests.rs       why a test of the gate failed: its panic, and its whole output in a file under target/
   src/counts.rs             the instruction counts of cargo xtask bench: counted side by side and kept under target/
   src/archives.rs           the shipped C archives from vendor/<name>/SOURCE, built, hashed and compared, R-404
+  src/hook.rs               the spelling and the secrets of a change, for the gate and for git's pre-commit hook
   src/layout.rs             the tracked files against the trees of this section, both ways
   src/lines.rs              the line counter against the budgets of Line budgets, R-378's sources globs
   src/parent.rs             red on the parent: the parent's worktree under target/, vacuous tests and regressions
@@ -1487,6 +1489,12 @@ The gate also holds the project to the designer's skills, by commands that build
   no `./ci`; and each Decisions entry the change adds to naming what was rejected, or that nothing was.
 - `cargo xtask help` prints every command with its summary, and `cargo xtask help <command>`, or `--help` after it, its
   forms and flags, all of it from the one table the commands run from, which refuses a flag it does not name.
+- `cargo xtask typos` fails a misspelled word of the tree that `.typos.toml` does not allow, and `cargo xtask gitleaks`
+  a secret in an unlanded commit, even one a later commit takes out again, or in the edits. `cargo xtask hook
+  pre-commit` judges the files as they are staged with both and with rustfmt; git calls it once
+  `hook.nya-pre-commit.event` is `pre-commit` and `hook.nya-pre-commit.command` is that line, and judges the message the
+  same way with `hook.nya-commit-msg`, whose command is `cargo xtask commits --message`. No server runs any of it: every
+  check runs on the developer's machine.
 
 The reference machine is the development desktop: AMD Ryzen 9 9950X3D, 16 cores and 32 threads, 64 GB, Linux as
 installed, idle, no other session's `fence` job running. P0's gate takes 2 CPU hours; for each of P1a to P4 they are
@@ -10146,3 +10154,7 @@ Requirement ids point to where the rule lives now.
     to confirm an entry.
   - The usage a command prints comes from that table too. Rejected: `clap`, a dependency more for sixteen commands; and
     help text beside each command, which nothing compares with what the command reads.
+  - Spelling and secrets are read by `typos` and `gitleaks` from the devenv, in the gate and in the hook alike, and only
+    over what has not landed. Rejected: a hook manager, one tool more for two calls; scanning the whole history for
+    secrets in each gate, 40 s for commits that no change alters; and checking the spelling of `tests/`, whose sources
+    misspell on purpose.
