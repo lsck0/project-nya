@@ -930,10 +930,14 @@ mod tests {
         assert!(failures.contains(&broke(&marks, "r5_moved")), "{failures:?}");
         assert!(against(&judged, &marks).1.contains(&broke(&marks, "r1_later")));
 
-        // No verdict is no red one: a run that ran out of time fails, and each other test is still asked.
-        let (_, failures) = against(&ParentComparison { limits: ["0.01s"; 2], ..judged }, &parent);
+        // No verdict is no red one: a run that ran out of time fails, and each other test is still asked. No
+        // process starts within a microsecond, where a quick one ends within milliseconds.
+        let (_, failures) = against(&ParentComparison { limits: ["0.000001s"; 2], ..judged }, &parent);
         assert_eq!(failures.len(), listed.len(), "{failures:?}");
-        assert!(failures.iter().all(|line| line.ends_with(" did not end within 0.01s on the parent")), "{failures:?}");
+        assert!(
+            failures.iter().all(|line| line.ends_with(" did not end within 0.000001s on the parent")),
+            "{failures:?}"
+        );
 
         // Nor is a target of the parent that does not build, and what the other targets show is said beside it.
         write(root, "lib.rs", "pub fn holds() -> bool { true }\n");
