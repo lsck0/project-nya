@@ -98,7 +98,8 @@ pub(crate) use input::{
     input_missing, name_last, shader_input_build, written_as,
 };
 pub(crate) use names::{
-    Found, MacroNames, alias_target_build, function_duplicated, macro_at_build, macro_names_build, scope_bound,
+    Found, MacroNames, alias_target_build, compile_time_names_build, function_duplicated, macro_at_build,
+    macro_names_build, scope_bound,
 };
 pub use operators::{Attached, Attachments, OperatorEntry, OperatorMatches, Operators};
 pub(crate) use operators::{

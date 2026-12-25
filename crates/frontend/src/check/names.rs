@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
 
+use harness::intern::NameId;
+
 use super::clauses::is_declared_as;
 use super::generics::{self, CompileTimeKind, Members, ParameterMeaning, members_of};
 use super::operators::is_alike;
@@ -18,14 +20,14 @@ use super::{
 use super::{declaration_kind, declaration_name_span, declaration_table, scope_name};
 use crate::database::{
     self as queries, BLOCK_NONE, Declaration, DeclarationKind, DeclarationTable, Expands, Instance, LITERAL_NAME,
-    LocalUse, NameEntry, ScopeTarget, SourceFile, declaration_index, declaration_name, name_text,
+    LocalUse, NameEntry, ScopeTarget, SourceFile, declaration_index, declaration_name, name_intern, name_text,
 };
 use crate::diagnostic::{Code, Diagnostic, FileId, Span};
 use crate::exact::{FoldValue, Form};
 use crate::expand::Expansion;
 use crate::lang::{self, Lanes, Scalar};
 use crate::query::{Seen, Target};
-use crate::syntax::{NodeIndex, NodeKind, TokenIndex};
+use crate::syntax::{NodeIndex, NodeKind, TokenIndex, TokenKind};
 
 /// Where a name is looked up: in a file and, inside a function, in the constants of the blocks around it first.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -127,18 +129,26 @@ impl Scope {
     }
 }
 
-/// Whether a function declares `$name` or `name: type` in its signature, from its syntax alone: the needs of what its
-/// body declares are read while a signature is, and may be while this one is.
+/// Whether a function declares `$name` or `name: type` in its signature.
 fn declares_parameter(db: Db<'_>, function: Declaration, name: &str) -> bool {
-    let Some(syntax) = queries::signature_syntax(db, function) else { return false };
+    let names = queries::compile_time_names(db, function);
+    names.binary_search_by(|&parameter| name_text(db, parameter).cmp(name)).is_ok()
+}
+
+/// `compile_time_names`' body.
+pub(crate) fn compile_time_names_build(db: Db<'_>, function: Declaration) -> Arc<[NameId]> {
+    let Some(syntax) = queries::signature_syntax(db, function) else { return Arc::default() };
     let view = View::new(&syntax);
     let nodes = (0..scopes::row_number(syntax.tree.kinds.len())).map(NodeIndex);
     let is_type = |node: NodeIndex| view.slot(node, 1).is_some_and(|written| view.text(written) == "type");
-    let mut declared = nodes.filter(|&node| {
+    let declared = nodes.filter(|&node| {
         let kind = view.kind(node);
         kind == NodeKind::CompileTime || kind == NodeKind::Parameter && is_type(node)
     });
-    declared.any(|node| view.slot(node, 0).is_some_and(|written| view.token_text(written) == name))
+    let written = declared.filter_map(|node| view.slot(node, 0));
+    let mut names: Vec<NameId> = written.map(|written| name_intern(db, view.token_text(written))).collect();
+    names.sort_unstable_by_key(|&name| name_text(db, name));
+    names.into()
 }
 
 /// The declarations a name found in one file, in source order, its public ones alone when `public_only`.
@@ -1003,6 +1013,13 @@ pub(super) fn path_names<'syntax>(view: &View<'syntax>, node: NodeIndex) -> Opti
 pub(super) fn path_read<'syntax>(view: &View<'syntax>, node: NodeIndex, names: &mut Vec<PathName<'syntax>>) -> bool {
     names.clear();
     let name = |token: TokenIndex| PathName { text: view.text_at(token), span: view.place(token) };
+    // Most paths are one name, which needs no walk.
+    if view.kind(node) == NodeKind::Identifier {
+        let token = view.tree.main_token(node);
+        let is_name = view.tree.tokens.kind(token) == TokenKind::Identifier;
+        names.extend(is_name.then(|| name(token)));
+        return is_name;
+    }
     let is_path = queries::path_tokens_walk(view.tree, node, |token| names.push(name(token)));
     names.reverse();
     is_path

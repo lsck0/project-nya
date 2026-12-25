@@ -588,6 +588,7 @@ queries_asked! {
     outlined_attached = outlined_attached_or_phase(program: Program, key: u64) -> Arc<Vec<Attached>>;
     shape_functions = shape_functions_or_phase(shape: Declaration) -> Arc<Vec<(Declaration, String)>>;
     enum_value_names = enum_value_names_or_phase(declaration: Declaration) -> Arc<[NameId]>;
+    compile_time_names = compile_time_names_or_phase(function: Declaration) -> Arc<[NameId]>;
     variant_order = variant_order_or_phase(declaration: Declaration) -> Arc<[u32]>;
     macro_names = macro_names_or_phase(file: SourceFile) -> Arc<MacroNames>;
     macro_at = macro_at_or_phase(file: SourceFile, path: String) -> Option<Declaration>;
@@ -1034,6 +1035,14 @@ pub(crate) fn declaration_needs(db: &dyn salsa::Database, declaration: Declarati
 fn enum_value_names_or_phase(db: &dyn salsa::Database, declaration: Declaration) -> Kept<Arc<[NameId]>> {
     let _span = harness::probe!("enum_value_names");
     answer_or_phase(Owner::Names, || check::enum_value_names_build(db, declaration))
+}
+
+/// The names of a function's compile time parameters, `$T` and `T: type`, sorted, from its syntax alone: the needs of
+/// what its body declares are read while a signature is, and may be while this one is.
+#[salsa::tracked(returns(clone))]
+fn compile_time_names_or_phase(db: &dyn salsa::Database, function: Declaration) -> Kept<Arc<[NameId]>> {
+    let _span = harness::probe!("compile_time_names");
+    answer_or_phase(Owner::Names, || check::compile_time_names_build(db, function))
 }
 
 /// Which parameters the program's generic types hold by value, found by one pass over it; asked only for a type that
