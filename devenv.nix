@@ -4,9 +4,10 @@ let
   rustVersion = "1.100.1";
   rustBin = (pkgs.extend inputs.rust-overlay.overlays.default).rust-bin;
 
-  # The fuzzing nightly of COMPILER_SPEC, reached only through `cargo xtask fuzz` and `cargo xtask fuzz-smoke`.
+  # The fuzzing nightly of COMPILER_SPEC, reached through `cargo xtask fuzz` and `cargo xtask fuzz-smoke`, and for Miri
+  # over the unit tests of `crates/nya_native/src/memory.rs`.
   fuzzNightly = rustBin.nightly."2026-12-19".minimal.override {
-    extensions = [ "rust-src" "llvm-tools-preview" ];
+    extensions = [ "rust-src" "llvm-tools-preview" "miri" ];
   };
 
   # LLVM, clang and lld 23.1.7 from the official llvm-project release; nixpkgs carries 23.1.6.
