@@ -246,7 +246,7 @@ impl Round {
         database.apply_edit(&paths, texts);
         let diagnostics = database.files().iter().map(|&file| database.file_diagnostics(file).to_vec()).collect();
         let loaded =
-            Loaded { database, files: Vec::new(), imports_refused: Vec::new(), roots: paths, import_later: None };
+            Loaded { database, files: Vec::new(), imports_refused: Vec::new(), roots: paths.into(), import_later: None };
         Self { loaded, diagnostics, stopped: Some(phase) }
     }
 

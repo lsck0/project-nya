@@ -22,7 +22,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use harness::NotSupported;
 use harness::intern::{NameId, NameInterner, TypePool};
-use harness::jobs::{Claims, Executor, batch_run, batch_worker_count};
+use harness::jobs::{BatchItems, Claims, Executor, batch_run, batch_worker_count, item_count};
 use harness::log::Level;
 use harness::meter::{Owner, owner_enter};
 use salsa::{Durability, Setter as _};
@@ -1892,7 +1892,8 @@ fn tree_bytes(tree: &SyntaxTree) -> u64 {
 
 /// The database: salsa's storage, the layout the loader found, the count of cache hits over every handle and what the
 /// program reads of outlined files. A clone is a reader's handle; a job holds one and drops it when it ends, since the
-/// writer waits for every clone.
+/// writer waits for every clone. `form_passed` is the first form of a later phase that a part asked through this handle
+/// alone, `answer_ask`, held in the revision.
 #[salsa::db]
 #[derive(Clone)]
 pub struct Database {
@@ -1901,7 +1902,6 @@ pub struct Database {
     /// The files that left the program, by path: an input is never freed, so a file that comes back takes its own.
     files_left: Arc<BTreeMap<PathBuf, SourceFile>>,
     outlined: Arc<Mutex<Option<(salsa::Revision, OutlinedReads)>>>,
-    /// The first form of a later phase that a part asked through this handle, `answer_ask`, held in the revision.
     form_passed: Cell<Option<(salsa::Revision, NotSupported)>>,
 }
 
@@ -1914,7 +1914,7 @@ struct OutlinedReads {
     form_reached: Option<Arc<Option<NotSupported>>>,
 }
 
-/// The names a program reads of its outlined files.
+/// The names a program reads of its outlined files, and the first form of a later phase that the search passed over.
 struct NamesFound {
     /// By file and key.
     keys: BTreeSet<(u32, u64)>,
@@ -1923,7 +1923,6 @@ struct NamesFound {
     /// The functions that their constants in error alone reach, the shader entries these take among them.
     functions: Vec<Instance>,
     held: Vec<PlacedDeclaration>,
-    /// The first form of a later phase that the search passed over.
     form: Option<NotSupported>,
 }
 
@@ -2003,28 +2002,25 @@ impl FromIterator<Diagnostic> for StepFound {
     }
 }
 
-/// The forms of a later phase that the check of one file met.
+/// The forms of a later phase that the check of one file met: the first that stopped a step of it, and the first that a
+/// step passed over, in what the program reads of its outlined files.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct FormsMet {
-    /// The first that stopped a step of the check.
     pub stopped: Option<NotSupported>,
-    /// The first that a step passed over, a part of what the program reads of its outlined files.
     pub passed: Option<NotSupported>,
 }
 
 /// The instances a worker claims at once to lower.
 const LOWERED_RANGE_ITEMS: u32 = 16;
 
-/// What the lowering of one instance tells the rest of the run.
+/// What the lowering of one instance tells the rest of the run: the bytes of its stack slots where it lowers to a
+/// function, the phase of the form that stops its lowering, the phase its body waits for, `CheckedBody::waits_for`, and
+/// whether its body did not check and waits for none.
 #[derive(Clone, Copy)]
 struct InstanceLowered {
-    /// The bytes of its stack slots, `None` for an instance that lowers to no function.
     frame_bytes: Option<u64>,
-    /// The phase of the form that stops its lowering.
     stopped: Option<&'static str>,
-    /// The phase its body waits for, `CheckedBody::waits_for`.
     waits_for: Option<&'static str>,
-    /// Whether its body did not check and waits for no phase.
     is_in_error: bool,
 }
 
@@ -2039,25 +2035,24 @@ impl InstanceLowered {
     }
 }
 
-/// What `Database::functions_lower` found in a program that lowered whole.
+/// What `Database::functions_lower` found in a program that lowered whole. `waits_for` is the phase that the first body
+/// with a value of a later one waits for, in load order.
 pub struct FunctionsLowered {
     pub count: u64,
-    /// The phase that the first body with a value of a later one waits for, in load order.
     pub waits_for: Option<&'static str>,
-    /// The functions with a stack frame past `FRAME_BYTES_MAX`.
     frames_too_large: Vec<FrameTooLarge>,
 }
 
+/// A function whose stack frame is past `FRAME_BYTES_MAX`, with the most bytes that an instance of it takes.
 struct FrameTooLarge {
     function: Declaration,
-    /// Of a generic function, the most that an instance takes.
     bytes: u64,
 }
 
 const _: () = assert!(size_of::<FrameTooLarge>() == 16);
 
 impl FunctionsLowered {
-    fn of(database: &Database, instances: &[Instance], rows: &[InstanceLowered]) -> Self {
+    fn new(database: &Database, instances: &[Instance], rows: &[InstanceLowered]) -> Self {
         let mut frames_too_large: Vec<FrameTooLarge> = Vec::new();
         for (instance, row) in instances.iter().zip(rows) {
             let Some(bytes) = row.frame_bytes.filter(|&bytes| bytes > FRAME_BYTES_MAX) else { continue };
@@ -2117,10 +2112,17 @@ pub fn supported<Answer>(work: impl FnOnce() -> Answer) -> Result<Answer, NotSup
     })
 }
 
+/// What `Database::new` takes.
+struct EmptyProgram {
+    layout: Layout,
+    threads: usize,
+    shader_compiler: ShaderCompiler,
+}
+
 impl Database {
     /// An empty program over `layout`; `file_parse` keeps the trees of `threads` files, one per thread.
     pub fn new(layout: Layout, threads: usize, shader_compiler: ShaderCompiler) -> Self {
-        Self::over_storage(layout, threads, shader_compiler, salsa::Storage::new(None))
+        Self::over_storage(EmptyProgram { layout, threads, shader_compiler }, salsa::Storage::new(None))
     }
 
     /// `new` over `events` as salsa's event hook, which salsa calls at every read of a query, not only where one runs.
@@ -2131,15 +2133,11 @@ impl Database {
         shader_compiler: ShaderCompiler,
         events: Box<dyn Fn(salsa::Event) + Send + Sync>,
     ) -> Self {
-        Self::over_storage(layout, threads, shader_compiler, salsa::Storage::new(Some(events)))
+        Self::over_storage(EmptyProgram { layout, threads, shader_compiler }, salsa::Storage::new(Some(events)))
     }
 
-    fn over_storage(
-        layout: Layout,
-        threads: usize,
-        shader_compiler: ShaderCompiler,
-        storage: salsa::Storage<Self>,
-    ) -> Self {
+    fn over_storage(program: EmptyProgram, storage: salsa::Storage<Self>) -> Self {
+        let EmptyProgram { layout, threads, shader_compiler } = program;
         let mut database = Self {
             cache_hits: CacheHits::default(),
             storage,
@@ -2381,8 +2379,9 @@ impl Database {
         let _owner = owner_enter(Owner::Lower);
         let _span = harness::probe!("functions_lower");
         let instances: Arc<[Instance]> = self.instances_read().into();
-        let count = instances.len() as u32;
+        let count = item_count(&instances);
         let states = vec![self.clone(); batch_worker_count(executor, count, LOWERED_RANGE_ITEMS)];
+        let items = BatchItems { states, count, grain: LOWERED_RANGE_ITEMS };
         let work = {
             let instances = instances.clone();
             move |database: Self, claims: &mut Claims<'_, InstanceLowered>| {
@@ -2393,7 +2392,7 @@ impl Database {
                 }
             }
         };
-        let mapped = batch_run(executor, states, count, LOWERED_RANGE_ITEMS, work);
+        let mapped = batch_run(executor, items, work);
         let rows: Vec<InstanceLowered> = match mapped.panics() {
             [] => mapped.outputs_or_resume().collect(),
             _ => {
@@ -2410,7 +2409,7 @@ impl Database {
             self.body_in_error_panic(instances[index]);
         }
         rows.iter().for_each(InstanceLowered::stop_raise);
-        let lowered = FunctionsLowered::of(self, &instances, &rows);
+        let lowered = FunctionsLowered::new(self, &instances, &rows);
         harness::counter!("check.functions_lowered", lowered.count);
         lowered
     }
@@ -3165,7 +3164,10 @@ impl Database {
     }
 
     /// What `ask` gives and the first form that it passed over, which this handle does not note.
-    fn form_passed_within<Answer>(&self, ask: impl FnOnce() -> Answer) -> (Answer, Option<NotSupported>) {
+    fn form_passed_within<Answer, Ask>(&self, ask: Ask) -> (Answer, Option<NotSupported>)
+    where
+        Ask: FnOnce() -> Answer,
+    {
         let before = self.form_passed.take();
         let answer = ask();
         let within = self.form_passed();
@@ -3858,14 +3860,11 @@ mod tests {
 
     impl CycleMeeting {
         fn event_meet(&self, event: &salsa::Event) {
-            match event.kind {
-                salsa::EventKind::WillExecute { .. } if HOLDS_NEXT_QUERY.replace(false) => {
-                    self.both_run.wait();
-                }
-                salsa::EventKind::WillBlockOn { .. } => {
-                    self.waited.fetch_add(1, Ordering::Relaxed);
-                }
-                _ => {}
+            if matches!(event.kind, salsa::EventKind::WillExecute { .. }) && HOLDS_NEXT_QUERY.replace(false) {
+                self.both_run.wait();
+            }
+            if matches!(event.kind, salsa::EventKind::WillBlockOn { .. }) {
+                self.waited.fetch_add(1, Ordering::Relaxed);
             }
         }
     }

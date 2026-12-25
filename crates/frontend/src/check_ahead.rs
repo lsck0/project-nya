@@ -14,32 +14,40 @@
 //!
 //! Whatever stops a question ahead is dropped: the walk or the report of a file meets it again, at its place.
 
-use std::collections::BTreeSet;
 use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
-use harness::jobs::{Claims, Executor, Mapped, batch_run, batch_worker_count};
+use harness::jobs::{BatchItems, Claims, Executor, batch_run, item_count, lock};
+use harness::log::Level;
+use harness::meter::{Owner, owner_enter};
 
 use crate::check::{self, INSTANCE_DEPTH_MAX};
 use crate::constant_order::{ConstantLevels, constants_by_level};
-use crate::database::{self as queries, Database, Instance, PlacedDeclaration, SourceFile, instance_index, supported};
-use crate::summary::DeclarationKind;
+use crate::database::{
+    self as queries, Database, Instance, SourceFile, instance_index, salsa_ask, supported,
+};
+use crate::summary::{DeclarationKind, FilePart, declarations_visit};
 
 /// The declarations or instances a worker claims at once: a body takes tens of microseconds to check, a claim one
 /// atomic addition.
-const RANGE_ITEMS: u32 = 16;
+const RANGE_BODIES: u32 = 16;
+
+/// The files a worker claims at once: one lists all the declarations of a file.
+const RANGE_FILES: u32 = 1;
 
 /// The constants a worker claims at once: evaluating one takes from a microsecond to the whole of a build.
 const RANGE_CONSTANTS: u32 = 1;
 
-/// A declaration to ask ahead.
+/// The items each list of a worker has room for before it grows: most programs name fewer to one thread.
+const WORKER_LIST_ITEMS: usize = 1024;
+
+/// A declaration to ask ahead. One that is bodiless has a body to check only where its signature needs itself. From the
+/// body of one that is walked the walk goes on to the instances that it calls.
 #[derive(Clone, Copy)]
 struct DeclarationAhead {
     instance: Instance,
-    /// Whether it has no body of its own, so that only a signature that needs itself has one to check.
     is_bodiless: bool,
-    /// Whether the walk goes on from its body to the instances that it calls.
     is_walked: bool,
 }
 
@@ -51,9 +59,10 @@ pub fn program_check_ahead(database: &mut Database, executor: &dyn Executor) {
     if !executor.varies_order() {
         return;
     }
+    let _owner = owner_enter(Owner::Check);
     let _span = harness::probe!("check_ahead", database.files().len() as u64);
-    let asked = AskedAhead::program_ask(database, executor);
-    if asked.has_crashed {
+    let has_crashed = AskedAhead::new(database, executor).program_ask();
+    if has_crashed {
         // A query that crashed gives its later askers only an echo until the next revision.
         database.revision_begin();
     }
@@ -79,123 +88,112 @@ fn walk_ends(database: &mut Database) -> bool {
     }
 }
 
-/// The steps before the walk.
-struct AskedAhead {
-    /// The instances asked for or about to be, by index.
-    known: BTreeSet<u32>,
-    /// The constants that the bodies are or read, some more than once.
+/// The steps before the walk. `known` holds each instance asked for or about to be, in the order of their numbers, and
+/// `constants` those that the bodies are or read, some more than once. A thread takes one of the `workers` for each
+/// step it joins, so that no step makes them anew; all of them go with this, before the walk.
+struct AskedAhead<'run> {
+    database: &'run Database,
+    executor: &'run dyn Executor,
+    workers: Arc<Mutex<Vec<AheadWorker>>>,
+    known: Vec<Instance>,
     constants: Vec<Instance>,
     has_crashed: bool,
 }
 
-/// What the bodies that a worker asked for name.
-#[derive(Default)]
-struct Named {
-    /// The instances that nothing but a call asks for: those with arguments and the functions of outlined files.
+/// What one thread asks with, and what it found for the next step: the declarations of files, and of what the bodies
+/// name the constants and the instances that nothing but a call asks for, which are those with arguments and the
+/// functions of outlined files.
+struct AheadWorker {
+    database: Database,
+    declarations: Vec<DeclarationAhead>,
     instances: Vec<Instance>,
     constants: Vec<Instance>,
 }
 
-impl AskedAhead {
-    fn program_ask(database: &Database, executor: &dyn Executor) -> Self {
-        let mut asked = Self { known: BTreeSet::new(), constants: Vec::new(), has_crashed: false };
-        let declarations = asked.files_ask(database, executor);
-        let mut wave = asked.declarations_ask(database, executor, declarations);
-        let mut depth = 1;
-        while !wave.is_empty() && depth <= INSTANCE_DEPTH_MAX {
-            wave = asked.instances_ask(database, executor, wave, depth);
-            depth += 1;
-        }
-        asked.constants_ask(database, executor);
-        asked
+const _: () = assert!(size_of::<AheadWorker>() == 224);
+
+impl<'run> AskedAhead<'run> {
+    fn new(database: &'run Database, executor: &'run dyn Executor) -> Self {
+        let worker_new = |_| AheadWorker {
+            database: database.clone(),
+            declarations: Vec::with_capacity(WORKER_LIST_ITEMS),
+            instances: Vec::with_capacity(WORKER_LIST_ITEMS),
+            constants: Vec::with_capacity(WORKER_LIST_ITEMS),
+        };
+        let workers = Arc::new(Mutex::new((0..executor.thread_count()).map(worker_new).collect()));
+        Self { database, executor, workers, known: Vec::new(), constants: Vec::new(), has_crashed: false }
     }
 
-    fn files_ask(&mut self, database: &Database, executor: &dyn Executor) -> Vec<DeclarationAhead> {
-        let files: Arc<[SourceFile]> = database.files().into();
-        let count = files.len() as u32;
-        let states = vec![database.clone(); batch_worker_count(executor, count, 1)];
-        let work = move |database: Database, claims: &mut Claims<'_, Vec<DeclarationAhead>>| {
-            while let Some(range) = claims.next_range() {
-                for index in range {
-                    claims.item(index, || file_ask(&database, files[index as usize]));
-                }
-            }
-        };
-        let asked = batch_run(executor, states, count, 1, work);
-        self.has_crashed |= !asked.panics().is_empty();
-        asked.results().filter_map(Result::ok).flatten().collect()
+    /// Whether a question crashed.
+    fn program_ask(mut self) -> bool {
+        let declarations = self.files_ask();
+        let declaration_count = declarations.len() as u64;
+        let mut wave = self.declarations_ask(declarations);
+        let mut depth = 1;
+        while !wave.is_empty() && depth <= INSTANCE_DEPTH_MAX {
+            wave = self.instances_ask(wave, depth);
+            depth += 1;
+        }
+        self.constants_ask();
+        harness::log!(Level::Debug, "check_ahead", declaration_count, self.known.len() as u64);
+        self.has_crashed
+    }
+
+    fn files_ask(&mut self) -> Vec<DeclarationAhead> {
+        let files: Arc<[SourceFile]> = self.database.files().into();
+        self.each_ask(BatchItems::stateless(item_count(&files), RANGE_FILES), move |worker, index| {
+            worker.file_ask(files[index as usize]);
+        });
+        let mut workers = lock(&self.workers);
+        let mut declarations = Vec::with_capacity(workers.iter().map(|worker| worker.declarations.len()).sum());
+        workers.iter_mut().for_each(|worker| declarations.append(&mut worker.declarations));
+        declarations
     }
 
     /// The new instances that the declarations' bodies call.
-    fn declarations_ask(
-        &mut self,
-        database: &Database,
-        executor: &dyn Executor,
-        declarations: Vec<DeclarationAhead>,
-    ) -> Vec<Instance> {
+    fn declarations_ask(&mut self, declarations: Vec<DeclarationAhead>) -> Vec<Instance> {
         let _span = harness::probe!("check_ahead.declarations", declarations.len() as u64);
-        let count = declarations.len() as u32;
-        let ask = move |database: &Database, index: u32, named: &mut Named| {
-            declaration_ask(database, declarations[index as usize], named);
-        };
-        self.bodies_ask(database, executor, count, ask)
+        self.each_ask(BatchItems::stateless(item_count(&declarations), RANGE_BODIES), move |worker, index| {
+            worker.declaration_ask(declarations[index as usize]);
+        });
+        self.named_take()
     }
 
     /// The new instances that those of a wave call, all of them `depth` calls deep.
-    fn instances_ask(
-        &mut self,
-        database: &Database,
-        executor: &dyn Executor,
-        wave: Vec<Instance>,
-        depth: usize,
-    ) -> Vec<Instance> {
+    fn instances_ask(&mut self, wave: Vec<Instance>, depth: usize) -> Vec<Instance> {
         let _span = harness::probe!("check_ahead.instances", wave.len() as u64);
-        let count = wave.len() as u32;
-        let ask = move |database: &Database, index: u32, named: &mut Named| {
-            instance_ask(database, wave[index as usize], depth, named);
-        };
-        self.bodies_ask(database, executor, count, ask)
+        self.each_ask(BatchItems::stateless(item_count(&wave), RANGE_BODIES), move |worker, index| {
+            worker.instance_ask(wave[index as usize], depth);
+        });
+        self.named_take()
     }
 
-    /// Runs `ask` for each index, on clones of the database that are all dropped once it returns, and gives the
-    /// instances that the bodies call and none called before.
-    fn bodies_ask<Ask>(&mut self, database: &Database, executor: &dyn Executor, count: u32, ask: Ask) -> Vec<Instance>
-    where
-        Ask: Fn(&Database, u32, &mut Named) + Send + Sync + 'static,
-    {
-        let states = vec![database.clone(); batch_worker_count(executor, count, RANGE_ITEMS)];
-        let named_by_all: Arc<Mutex<Named>> = Arc::default();
-        let named_kept = named_by_all.clone();
-        let work = move |database: Database, claims: &mut Claims<'_, ()>| {
-            let mut named = Named::default();
-            while let Some(range) = claims.next_range() {
-                for index in range {
-                    claims.item(index, || ask(&database, index, &mut named));
-                }
-            }
-            instances_dedup(&mut named.instances);
-            instances_dedup(&mut named.constants);
-            let mut kept = named_kept.lock().unwrap_or_else(PoisonError::into_inner);
-            kept.instances.append(&mut named.instances);
-            kept.constants.append(&mut named.constants);
-        };
-        let asked: Mapped<()> = batch_run(executor, states, count, RANGE_ITEMS, work);
-        self.has_crashed |= !asked.panics().is_empty();
-        let mut named = named_by_all.lock().unwrap_or_else(PoisonError::into_inner);
-        self.constants.append(&mut named.constants);
-        let mut wave = std::mem::take(&mut named.instances);
+    /// Takes what the workers named: keeps the constants, and gives the instances that were not named before.
+    fn named_take(&mut self) -> Vec<Instance> {
+        let mut workers = lock(&self.workers);
+        let mut wave = Vec::with_capacity(workers.iter().map(|worker| worker.instances.len()).sum());
+        self.constants.reserve(workers.iter().map(|worker| worker.constants.len()).sum());
+        for worker in workers.iter_mut() {
+            wave.append(&mut worker.instances);
+            self.constants.append(&mut worker.constants);
+        }
         instances_dedup(&mut wave);
-        wave.retain(|&instance| self.known.insert(instance_index(instance)));
+        wave.retain(|instance| {
+            self.known.binary_search_by_key(&instance_index(*instance), |&known| instance_index(known)).is_err()
+        });
+        self.known.extend_from_slice(&wave);
+        // Two runs in order, which this sort merges in one pass.
+        self.known.sort_by_key(|&instance| instance_index(instance));
         wave
     }
 
     /// Asks the constants of each level for their values, once those of the level before have theirs. The search for the
     /// levels reads bodies that were asked for.
-    fn constants_ask(&mut self, database: &Database, executor: &dyn Executor) {
+    fn constants_ask(&mut self) {
         let mut constants = std::mem::take(&mut self.constants);
         instances_dedup(&mut constants);
         let _span = harness::probe!("check_ahead.constants", constants.len() as u64);
-        let searched = catch_unwind(AssertUnwindSafe(|| supported(|| constants_by_level(database, &constants))));
+        let searched = catch_unwind(AssertUnwindSafe(|| supported(|| constants_by_level(self.database, &constants))));
         let Ok(levels) = searched else {
             self.has_crashed = true;
             return;
@@ -204,41 +202,47 @@ impl AskedAhead {
         let constants: Arc<[Instance]> = constants.into();
         let mut start = 0;
         for end in level_ends {
-            self.level_ask(database, executor, &constants, start..end);
+            self.level_ask(&constants, start..end);
             start = end;
         }
     }
 
     /// Asks the constants of one level, a range of `constants`, for their values.
-    fn level_ask(
-        &mut self,
-        database: &Database,
-        executor: &dyn Executor,
-        constants: &Arc<[Instance]>,
-        level: Range<u32>,
-    ) {
-        let constant_ask = |database: &Database, constant| {
-            let _ = queries::constant_value_or_phase(database, constant);
-        };
+    fn level_ask(&mut self, constants: &Arc<[Instance]>, level: Range<u32>) {
         // A long chain has a level for each of its constants, and no batch is made for one.
         if level.len() == 1 {
             let constant = constants[level.start as usize];
-            self.has_crashed |= catch_unwind(AssertUnwindSafe(|| constant_ask(database, constant))).is_err();
+            self.has_crashed |= catch_unwind(AssertUnwindSafe(|| constant_ask(self.database, constant))).is_err();
             return;
         }
-        let count = level.len() as u32;
-        let states = vec![database.clone(); batch_worker_count(executor, count, RANGE_CONSTANTS)];
         let constants = constants.clone();
-        let work = move |database: Database, claims: &mut Claims<'_, ()>| {
+        let items = BatchItems::stateless(level.end - level.start, RANGE_CONSTANTS);
+        self.each_ask(items, move |worker, index| {
+            constant_ask(&worker.database, constants[(level.start + index) as usize]);
+        });
+    }
+
+    /// Runs `ask` for each item, on as many threads as there are workers.
+    fn each_ask<Ask>(&mut self, items: BatchItems<()>, ask: Ask)
+    where
+        Ask: Fn(&mut AheadWorker, u32) + Send + Sync + 'static,
+    {
+        let workers = self.workers.clone();
+        let work = move |(): (), claims: &mut Claims<'_, ()>| {
+            let Some(mut worker) = lock(&workers).pop() else { return };
             while let Some(range) = claims.next_range() {
                 for index in range {
-                    let constant = constants[(level.start + index) as usize];
-                    claims.item(index, || constant_ask(&database, constant));
+                    claims.item(index, || ask(&mut worker, index));
                 }
             }
+            lock(&workers).push(worker);
         };
-        self.has_crashed |= !batch_run(executor, states, count, RANGE_CONSTANTS, work).panics().is_empty();
+        self.has_crashed |= !batch_run(self.executor, items, work).panics().is_empty();
     }
+}
+
+fn constant_ask(database: &Database, constant: Instance) {
+    let _ = salsa_ask(|| queries::constant_value_or_phase(database, constant));
 }
 
 /// Puts instances in one order, by their numbers, which differ from run to run, and leaves each once.
@@ -247,62 +251,68 @@ fn instances_dedup(instances: &mut Vec<Instance>) {
     instances.dedup();
 }
 
-/// Asks what the walk asks of a file itself, and gives its declarations. Of an outlined file, whose names are checked
-/// only where the program reads them, that is no more than the names its marks declare.
-fn file_ask(database: &Database, file: SourceFile) -> Vec<DeclarationAhead> {
-    let listed = supported(|| match queries::file_outline(database, file) {
-        Some(outline) => {
-            for &index in &outline.marked {
-                queries::outline_named(database, file, outline.entries[index as usize].key);
+impl AheadWorker {
+    /// Asks what the walk asks of a file itself, and lists its declarations. Of an outlined file, whose names are checked
+    /// only where the program reads them, that is no more than the names its marks declare.
+    fn file_ask(&mut self, file: SourceFile) {
+        let _ = supported(|| match queries::file_outline(&self.database, file) {
+            Some(outline) => {
+                for &index in &outline.marked {
+                    let key = outline.entries[index as usize].key;
+                    salsa_ask(|| queries::outline_named(&self.database, file, key));
+                }
             }
-            Vec::new()
-        }
-        None => file_declarations(database, file),
-    });
-    listed.unwrap_or_default()
-}
-
-/// The declarations of a file read whole, whose scope is asked for first.
-fn file_declarations(database: &Database, file: SourceFile) -> Vec<DeclarationAhead> {
-    // A form in the file's scope stops none of its declarations.
-    let _ = supported(|| queries::scope_diagnostics(database, file).len());
-    let is_broken = check::file_broken(database, file);
-    let ahead_of = |placed: PlacedDeclaration| DeclarationAhead {
-        instance: Instance::of(database, placed.declaration),
-        is_bodiless: placed.is_bodiless,
-        is_walked: match placed.kind {
-            DeclarationKind::Function | DeclarationKind::Constant | DeclarationKind::Alias => !is_broken,
-            DeclarationKind::Type | DeclarationKind::Import | DeclarationKind::Tag => false,
-        },
-    };
-    queries::declarations_placed(database, file).into_iter().map(ahead_of).collect()
-}
-
-/// Asks a declaration for its signature, its clause and its body.
-fn declaration_ask(database: &Database, ahead: DeclarationAhead, named: &mut Named) {
-    let declaration = ahead.instance.declaration(database);
-    let Ok(signature) = queries::declaration_signature_or_phase(database, declaration) else { return };
-    let _ = supported(|| check::clause_diagnostics(database, &signature).len());
-    if ahead.is_walked {
-        instance_ask(database, ahead.instance, 0, named);
-        if check::is_constant(database, declaration) {
-            named.constants.push(ahead.instance);
-        }
-    } else if !ahead.is_bodiless || signature.is_cyclic {
-        let _ = queries::body_check_or_phase(database, ahead.instance);
+            None => self.file_declarations(file),
+        });
     }
-}
 
-/// Asks an instance for its body and adds what that names.
-fn instance_ask(database: &Database, instance: Instance, depth: usize, named: &mut Named) {
-    let Ok(body) = queries::reached_body(database, instance, depth) else { return };
-    for &callee in &body.callees {
-        let declaration = callee.declaration(database);
-        if !callee.arguments(database).is_empty() || queries::is_outlined(database, declaration.file(database)) {
-            named.instances.push(callee);
+    /// Lists the declarations of a file read whole, whose scope is asked for first.
+    fn file_declarations(&mut self, file: SourceFile) {
+        let Self { database, declarations, .. } = self;
+        // A form in the file's scope stops none of its declarations.
+        let _ = supported(|| queries::scope_diagnostics(database, file).len());
+        let is_broken = check::file_broken(database, file);
+        declarations_visit(database, FilePart { file, range: [0, u32::MAX] }, |placed| {
+            declarations.push(DeclarationAhead {
+                instance: Instance::of(database, placed.declaration),
+                is_bodiless: placed.is_bodiless,
+                is_walked: match placed.kind {
+                    DeclarationKind::Function | DeclarationKind::Constant | DeclarationKind::Alias => !is_broken,
+                    DeclarationKind::Type | DeclarationKind::Import | DeclarationKind::Tag => false,
+                },
+            });
+        });
+    }
+
+    /// Asks a declaration for its signature, its clause and its body, and lists what that names.
+    fn declaration_ask(&mut self, ahead: DeclarationAhead) {
+        let database = &self.database;
+        let declaration = ahead.instance.declaration(database);
+        let signature = salsa_ask(|| queries::declaration_signature_or_phase(database, declaration));
+        let Ok(signature) = signature else { return };
+        let _ = supported(|| check::clause_diagnostics(database, &signature).len());
+        if ahead.is_walked {
+            if check::is_constant(database, declaration) {
+                self.constants.push(ahead.instance);
+            }
+            self.instance_ask(ahead.instance, 0);
+        } else if !ahead.is_bodiless || signature.is_cyclic {
+            let _ = salsa_ask(|| queries::body_check_or_phase(database, ahead.instance));
         }
-        if check::is_constant(database, declaration) {
-            named.constants.push(callee);
+    }
+
+    /// Asks an instance for its body and lists what that names.
+    fn instance_ask(&mut self, instance: Instance, depth: usize) {
+        let database = &self.database;
+        let Ok(body) = queries::reached_body(database, instance, depth) else { return };
+        for &callee in &body.callees {
+            let declaration = callee.declaration(database);
+            if !callee.arguments(database).is_empty() || queries::is_outlined(database, declaration.file(database)) {
+                self.instances.push(callee);
+            }
+            if check::is_constant(database, declaration) {
+                self.constants.push(callee);
+            }
         }
     }
 }

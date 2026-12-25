@@ -103,7 +103,9 @@ const ASKS: &[Ask] = &[
             bytecode.describe_into(&mut text);
             text
         }
-        other => format!("bytecode {other:?}"),
+        code @ (Code::Constant(_) | Code::Foreign | Code::Broken | Code::Awaits(_) | Code::Unevaluated) => {
+            format!("bytecode {code:?}")
+        }
     },
     // Only a constant with a type of its own is evaluated.
     |database, declaration| {

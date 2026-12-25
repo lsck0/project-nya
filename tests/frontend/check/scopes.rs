@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use frontend::check::NEEDS_MAX;
-use harness::jobs::{self, ThreadExecutor};
+use harness::jobs::{self, Executor, ThreadExecutor};
 use harness::sim::Seed;
 
 use super::super::check::{check_run, codes_and_lines, platform_with_std, project_check};
@@ -367,6 +367,11 @@ fn a_type_written_after_a_cycle_or_a_long_chain_keeps_its_own_errors() {
 
 #[test]
 fn a_chain_of_declarations_past_the_limit_is_one_error_at_its_first_link_too_far() {
+    // The seed may ask the last link first, which takes the stack of a worker and not that of a test's thread.
+    ThreadExecutor::new(1).run(Box::new(|_| chains_past_the_limit_check()));
+}
+
+fn chains_past_the_limit_check() {
     for (form, first, next) in LINK_FORMS {
         let platform = platform_with_std(Seed(0));
         let (_, code, diagnostics) = check_run(&platform, chain(NEEDS_MAX, first, next).as_bytes());

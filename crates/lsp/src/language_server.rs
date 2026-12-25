@@ -453,7 +453,7 @@ struct Check {
     failure: Option<String>,
 }
 
-const _: () = assert!(size_of::<Check>() == 336);
+const _: () = assert!(size_of::<Check>() == 328);
 
 impl Check {
     /// Publishes the next target's diagnostics, and goes on in the background, until an edit ends its revision. A
@@ -492,7 +492,7 @@ struct OutlinedChecks {
     imported: Vec<Check>,
 }
 
-const _: () = assert!(size_of::<OutlinedChecks>() == 312);
+const _: () = assert!(size_of::<OutlinedChecks>() == 304);
 
 impl OutlinedChecks {
     /// Finds what the checks share, once and before the first of them, then starts them, those of the imported files in
@@ -2102,7 +2102,7 @@ impl Program {
                 files: Vec::new(),
                 imports_refused: self.loaded.imports_refused.clone(),
                 import_later: None,
-                roots: Vec::new(),
+                roots: Arc::default(),
             }),
             Some(failed) => Reader::Failed(failed.clone()),
         }

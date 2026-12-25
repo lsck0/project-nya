@@ -41,7 +41,7 @@ use fuzz::generate_shader::{DEPTH_DRIVEN, shader_random};
 use fuzz::session::{Script, Transcript};
 use harness::intern::{NameId, NameInterner, TypeId, TypePool};
 use harness::invariant::LawCheck;
-use harness::jobs::{Executor, SimulatedExecutor, ThreadExecutor, batch_run, map};
+use harness::jobs::{BatchItems, Executor, SimulatedExecutor, ThreadExecutor, batch_run, item_count, lock, map};
 use harness::log::Level;
 use harness::sim::{
     DirectoryEntry, EntryKind, Environment, FaultFired, FaultKind, Faults, FileSystem, Platform, ProcessCommand,
@@ -146,25 +146,24 @@ fn lex_schedules() {
     failed_reads_assert(&test, failed);
 }
 
-/// Every file of the corpus read and lexed as one item of a batch by `grain`, its worker's state the bytes read so far:
-/// each file's tokens or its read error, and the order the files ran in.
-fn batch_lex_run(
-    platform: &Platform,
-    schedule: Seed,
-    paths: &[PathBuf],
-    grain: u32,
-) -> (Vec<Result<Tokens, String>>, Vec<u32>) {
+/// Each file's tokens or its read error, and the order the files ran in.
+type LexedInOrder = (Vec<Result<Tokens, String>>, Vec<u32>);
+
+/// Every file of the corpus read and lexed as one item of a batch, its worker's state the bytes read so far, under the
+/// schedule of `seed`, which draws the grain too.
+fn batch_lex_run(platform: &Platform, seed: Seed, paths: &[PathBuf]) -> LexedInOrder {
+    let grain = 1 + u32::try_from(Random::from_seed(seed).below(6)).unwrap();
     let order = Arc::new(Mutex::new(Vec::new()));
     let (files, recorded, paths) = (platform.files.clone(), order.clone(), paths.to_vec());
-    let count = paths.len() as u32;
+    let items = BatchItems { states: vec![Vec::new()], count: item_count(&paths), grain };
     let session =
         session_begin(SessionOptions { clock: platform.clock.clone(), fault_probe: None, log_level: Level::Error });
-    let executor = SimulatedExecutor::with_clock(schedule, platform.clock.clone());
-    let mapped = batch_run(&executor, vec![Vec::new()], count, grain, move |mut kept: Vec<u8>, claims| {
+    let executor = SimulatedExecutor::with_clock(seed, platform.clock.clone());
+    let mapped = batch_run(&executor, items, move |mut kept: Vec<u8>, claims| {
         while let Some(range) = claims.next_range() {
             for index in range {
                 claims.item(index, || {
-                    recorded.lock().unwrap_or_else(PoisonError::into_inner).push(index);
+                    lock(&recorded).push(index);
                     kept.clear();
                     match files.read(&paths[index as usize]) {
                         Ok(bytes) => kept.extend_from_slice(&bytes),
@@ -176,7 +175,7 @@ fn batch_lex_run(
         }
     });
     session.end();
-    let order = order.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    let order = lock(&order).clone();
     (mapped.results().map(|result| result.map_err(|record| record.message)).collect(), order)
 }
 
@@ -191,18 +190,17 @@ fn batch_schedules() {
     let test = SeededTest { target: "simulation", name: "batch_schedules", seeds_full: 100 };
     let mut failed = 0;
     seeded_run(&test, |seed| {
-        let grain = 1 + Random::from_seed(seed).below(6) as u32;
-        let (outputs, _) = batch_lex_run(&reference_platform, seed, &paths, grain);
+        let (outputs, _) = batch_lex_run(&reference_platform, seed, &paths);
         if outputs != reference {
-            return Err(format!("a batch by {grain} lexes differently under schedule {seed:?}"));
+            return Err(format!("a batch lexes differently under schedule {seed:?}"));
         }
         let [(first, first_order), (second, second_order)] = [0, 1].map(|_| {
             let faulted = Platform::simulated(seed, Faults::STANDARD);
             corpus_write(&faulted);
-            batch_lex_run(&faulted, seed, &paths, grain)
+            batch_lex_run(&faulted, seed, &paths)
         });
         if first != second || first_order != second_order {
-            return Err(format!("a batch by {grain} runs differently twice under schedule {seed:?}"));
+            return Err(format!("a batch runs differently twice under schedule {seed:?}"));
         }
         for (index, output) in first.iter().enumerate() {
             let is_whole = *output == reference[index];

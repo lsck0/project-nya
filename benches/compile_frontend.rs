@@ -19,7 +19,7 @@ use frontend::syntax::{self, SyntaxTree};
 use fuzz::generate::{Corpus, CorpusFile};
 use harness::NotSupported;
 use harness::crash::PanicRecord;
-use harness::jobs::{self, Claims, ThreadExecutor, batch_run, batch_worker_count};
+use harness::jobs::{self, BatchItems, Claims, ThreadExecutor, batch_run};
 use harness::sim::{Clock, Console, Environment, RealClock, RealConsole, RealEnvironment, Seed};
 
 const WALL_FLAG: &str = "-wall";
@@ -85,14 +85,17 @@ fn item_work(index: u32, steps: u64) -> u64 {
 fn batch_items(bencher: Bencher, (threads, steps): (usize, u64)) {
     let executor = ThreadExecutor::new(threads);
     bencher.counter(ItemsCount::new(ITEM_COUNT)).bench_local(|| {
-        let states = vec![(); batch_worker_count(&executor, ITEM_COUNT, ITEM_GRAIN)];
-        batch_run(&executor, states, ITEM_COUNT, ITEM_GRAIN, move |(): (), claims: &mut Claims<'_, u64>| {
-            while let Some(range) = claims.next_range() {
-                for index in range {
-                    claims.item(index, || item_work(index, steps));
+        batch_run(
+            &executor,
+            BatchItems::stateless(ITEM_COUNT, ITEM_GRAIN),
+            move |(): (), claims: &mut Claims<'_, u64>| {
+                while let Some(range) = claims.next_range() {
+                    for index in range {
+                        claims.item(index, || item_work(index, steps));
+                    }
                 }
-            }
-        })
+            },
+        )
     });
 }
 

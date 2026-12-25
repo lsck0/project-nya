@@ -528,7 +528,7 @@ pub struct Loaded {
     pub database: Database,
     pub files: Vec<LoadedFile>,
     pub imports_refused: Vec<RefusedImport>,
-    pub roots: Vec<PathBuf>,
+    pub roots: Arc<[PathBuf]>,
     pub import_later: Option<LaterForm>,
 }
 
@@ -537,7 +537,7 @@ impl Loaded {
     pub fn new(layout: Layout, threads: usize, roots: &[PathBuf], shader_compiler: ShaderCompiler) -> Self {
         let mut database = Database::new(layout, threads, shader_compiler);
         database.roots_set(roots.to_vec());
-        Self { database, files: Vec::new(), imports_refused: Vec::new(), roots: roots.to_vec(), import_later: None }
+        Self { database, files: Vec::new(), imports_refused: Vec::new(), roots: roots.into(), import_later: None }
     }
 
     /// The refused imports that are errors of the program, one for each path: the first in a file that is read whole,

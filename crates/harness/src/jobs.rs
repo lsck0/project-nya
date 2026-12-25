@@ -323,18 +323,20 @@ pub trait RangeWork: Send + Sync {
     fn ranges_work(&self, claim: &mut dyn FnMut() -> Option<u32>);
 }
 
-/// One batch as an executor sees it.
+/// One batch as an executor sees it. At most `worker_count` threads call `work`, the calling one among them.
+/// `caller_may_work` lets a single range run on a caller outside the pool, whose stack may be smaller than a worker's.
 pub struct RangeRun {
     work: Arc<dyn RangeWork>,
     range_count: u32,
-    /// The most threads that may call `work`, the calling one among them.
     worker_count: usize,
-    /// Whether a single range may run on a caller outside the pool, whose stack may be smaller than a worker's.
     caller_may_work: bool,
 }
 
 /// Runs the work on the calling thread, `range_claim` giving it the ranges.
-fn ranges_run_here(work: Arc<dyn RangeWork>, mut range_claim: impl FnMut() -> Option<u32>) {
+fn ranges_run_here<Claim>(work: Arc<dyn RangeWork>, mut range_claim: Claim)
+where
+    Claim: FnMut() -> Option<u32>,
+{
     if let Err(caught) = panic_catch(|| work.ranges_work(&mut range_claim)) {
         caught.resume();
     }
@@ -411,18 +413,17 @@ fn run_local(root: Job, mut pick: impl FnMut(usize) -> usize) {
 
 // ------------------------------------------------------------------------------------------------------------ pool
 
-/// The pool's shared half: the injector, every worker's stealer and the sleep signal.
+/// The pool's shared half: the injector, every worker's stealer and the sleep signal. `batches` holds those that still
+/// run, oldest first, and `batch_count` how many they are, which a worker that looks for work reads without the lock.
+/// `sleepers_waiting` counts the sleeping workers that wait for a run nested in a job, which take no batch.
 struct Pool {
     injector: Injector<Task>,
     /// `Spawner::spawn_background`'s tasks.
     background: Injector<Task>,
     stealers: Vec<Stealer<Task>>,
-    /// The batches that still run, oldest first.
     batches: Mutex<Vec<Arc<PoolBatch>>>,
-    /// How many `batches` holds, read without its lock by a worker that looks for work.
     batch_count: AtomicUsize,
     signal: CacheAligned<PoolSignal>,
-    /// The sleeping workers that wait for a run nested in a job, which take no batch.
     sleepers_waiting: Mutex<usize>,
     wake: Condvar,
     shutdown: AtomicBool,
@@ -430,10 +431,9 @@ struct Pool {
 
 /// What a push writes and a worker checks before it sleeps. A push raises the epoch and then reads the sleepers; a worker
 /// counts itself a sleeper and then reads the epoch. All four are `SeqCst`, so one of the two sees the other and no wake
-/// is lost, while a push that finds no sleeper takes no lock and makes no system call.
+/// is lost, while a push that finds no sleeper takes no lock and makes no system call. The epoch also rises at each batch
+/// and at each run's end, so a worker that found nothing sleeps only while nothing changed.
 struct PoolSignal {
-    /// Raised at each push, each batch and each run's end, so a worker that found nothing sleeps only while nothing
-    /// changed.
     epoch: AtomicU64,
     sleepers: AtomicUsize,
 }
@@ -612,24 +612,22 @@ impl Pool {
     }
 }
 
-/// One batch on a pool, from `Pool::batch_run` until its last worker has left.
+/// One batch on a pool, from `Pool::batch_run` until its last worker has left. The cursor is the next range to claim,
+/// past `range_count` once none is left; every worker writes it at each range.
 struct PoolBatch {
-    range_count: usize,
+    range_count: u32,
     job_context: JobContext,
     door: Mutex<BatchDoor>,
     finished_signal: Condvar,
-    /// The next range to claim, past `range_count` once none is left. Every worker writes it at each range.
-    cursor: CacheAligned<AtomicUsize>,
+    cursor: CacheAligned<AtomicU64>,
 }
 
-/// What a worker takes as it joins and what it leaves, under a lock taken twice per worker and never per range.
+/// What a worker takes as it joins and what it leaves, under a lock taken twice per worker and never per range. The work
+/// is there while the batch is open, and the contexts are those of the workers that may still join.
 struct BatchDoor {
-    /// `None` before the batch opens and once it is closed.
     work: Option<Arc<dyn RangeWork>>,
-    /// One for each worker that may still join.
     hook_contexts: Vec<HookContexts>,
-    /// The workers inside.
-    joined: usize,
+    workers_inside: usize,
     panic_first: Option<Caught>,
 }
 
@@ -644,11 +642,11 @@ impl PoolBatch {
     fn new(run: &RangeRun) -> Self {
         let hook_contexts = (0..run.worker_count).map(|_| hook_contexts_capture()).collect();
         Self {
-            range_count: run.range_count as usize,
+            range_count: run.range_count,
             job_context: JobContext::capture(),
-            door: Mutex::new(BatchDoor { work: None, hook_contexts, joined: 0, panic_first: None }),
+            door: Mutex::new(BatchDoor { work: None, hook_contexts, workers_inside: 0, panic_first: None }),
             finished_signal: Condvar::new(),
-            cursor: CacheAligned::new(AtomicUsize::new(0)),
+            cursor: CacheAligned::new(AtomicU64::new(0)),
         }
     }
 
@@ -657,13 +655,13 @@ impl PoolBatch {
     }
 
     fn ranges_are_claimed(&self) -> bool {
-        self.cursor.load(Ordering::Relaxed) >= self.range_count
+        self.cursor.load(Ordering::Relaxed) >= u64::from(self.range_count)
     }
 
     /// The next range no worker has claimed.
     fn range_claim(&self) -> Option<u32> {
         let range = self.cursor.fetch_add(1, Ordering::Relaxed);
-        (range < self.range_count).then_some(range as u32)
+        u32::try_from(range).ok().filter(|&range| range < self.range_count)
     }
 
     /// Lets the calling worker in, unless every range is claimed, enough workers joined or the batch is closed.
@@ -674,7 +672,7 @@ impl PoolBatch {
         let mut door = lock(&self.door);
         let work = door.work.clone()?;
         let hook_contexts = door.hook_contexts.pop()?;
-        door.joined += 1;
+        door.workers_inside += 1;
         Some(JoinedWorker { batch: self.clone(), work, hook_contexts })
     }
 
@@ -683,11 +681,11 @@ impl PoolBatch {
     /// batch or a run of its own, and none would come for them.
     fn worker_leave(&self, result: Result<(), Caught>) {
         let mut door = lock(&self.door);
-        self.cursor.fetch_max(self.range_count, Ordering::Relaxed);
+        self.cursor.fetch_max(u64::from(self.range_count), Ordering::Relaxed);
         if let Err(caught) = result {
             door.panic_first.get_or_insert(caught);
         }
-        door.joined -= 1;
+        door.workers_inside -= 1;
         if self.is_finished(&door) {
             self.finished_signal.notify_all();
         }
@@ -695,7 +693,7 @@ impl PoolBatch {
 
     /// Whether nobody is inside and no range is left, so that nobody will come.
     fn is_finished(&self, door: &BatchDoor) -> bool {
-        door.joined == 0 && self.ranges_are_claimed()
+        door.workers_inside == 0 && self.ranges_are_claimed()
     }
 
     /// Waits for the last worker and takes the work back out, so no thread that still holds the batch holds the work.
@@ -1213,6 +1211,7 @@ fn slot_output<Output>(slot: OutputSlot<Output>) -> Option<Output> {
 /// A worker's hold on its batch, through which it claims ranges of items and runs them.
 pub struct Claims<'batch, Output> {
     range_claim: &'batch mut dyn FnMut() -> Option<u32>,
+    count: u32,
     grain: u32,
     slots: &'batch [OutputSlot<Output>],
     panics: &'batch Mutex<Vec<ItemCaught>>,
@@ -1222,13 +1221,15 @@ impl<Output> Claims<'_, Output> {
     /// The next range of items, which this worker alone runs; `None` once every item is claimed.
     pub fn next_range(&mut self) -> Option<Range<u32>> {
         let start = (self.range_claim)()? * self.grain;
-        let count = self.slots.len() as u32;
-        Some(start..start.saturating_add(self.grain).min(count))
+        Some(start..start.saturating_add(self.grain).min(self.count))
     }
 
     /// Runs one item of a claimed range and keeps its output, or its panic, by `index`. The worker goes on after a
     /// panic, so whatever `work` left half done in the state must be cleared as the next item starts.
-    pub fn item(&mut self, index: u32, work: impl FnOnce() -> Output) {
+    pub fn item<Work>(&mut self, index: u32, work: Work)
+    where
+        Work: FnOnce() -> Output,
+    {
         match panic_catch(work) {
             Ok(output) => {
                 let earlier = lock(&self.slots[index as usize]).replace(output);
@@ -1239,15 +1240,39 @@ impl<Output> Claims<'_, Output> {
     }
 }
 
-/// A batch with its types, which the executor sees as `RangeWork`.
+/// The items of a batch, `count` of them handed out in ranges of `grain`, and what only the caller can make for its
+/// workers: a state for each, `batch_worker_count`.
+pub struct BatchItems<State> {
+    pub states: Vec<State>,
+    pub count: u32,
+    pub grain: u32,
+}
+
+impl BatchItems<()> {
+    /// Items for workers that take no state, so that any number of them may join.
+    pub fn stateless(count: u32, grain: u32) -> Self {
+        // A list of `()` takes no memory.
+        Self { states: vec![(); THREAD_COUNT_MAX], count, grain }
+    }
+}
+
+/// The number of `items` as a batch counts them.
+pub fn item_count<Item>(items: &[Item]) -> u32 {
+    match u32::try_from(items.len()) {
+        Ok(count) => count,
+        Err(_) => panic!("{} items are more than a batch numbers", items.len()),
+    }
+}
+
+/// A batch with its types, which the executor sees as `RangeWork`. The states are those no worker has taken. The
+/// allocator calls of `work` count for `caller`, the batch's own for the harness.
 struct Batch<State, Output, Work> {
     work: Work,
-    /// The states no worker has taken.
     states: Mutex<Vec<State>>,
+    count: u32,
     grain: u32,
     slots: Box<[OutputSlot<Output>]>,
     panics: Mutex<Vec<ItemCaught>>,
-    /// Whom the allocator calls of `work` count for; the batch's own are the harness's.
     caller: Owned,
 }
 
@@ -1260,7 +1285,13 @@ where
     fn ranges_work(&self, claim: &mut dyn FnMut() -> Option<u32>) {
         let state = lock(&self.states).pop();
         if let Some(state) = state {
-            let mut claims = Claims { range_claim: claim, grain: self.grain, slots: &self.slots, panics: &self.panics };
+            let mut claims = Claims {
+                range_claim: claim,
+                count: self.count,
+                grain: self.grain,
+                slots: &self.slots,
+                panics: &self.panics,
+            };
             let _owner = owned_install(self.caller);
             (self.work)(state, &mut claims);
         }
@@ -1272,12 +1303,12 @@ pub fn batch_worker_count(executor: &dyn Executor, count: u32, grain: u32) -> us
     executor.thread_count().min(count.div_ceil(grain) as usize)
 }
 
-/// Runs `count` items in ranges of `grain`, the outputs in item order, never completion order, so a phase's output is
+/// Runs `items` in ranges, the outputs in item order, never completion order, so a phase's output is
 /// the same at any thread count. Each worker calls `work` once, with one of `states`, and `work` claims ranges until
 /// there are none:
 ///
 /// ```ignore
-/// batch_run(executor, databases, count, 64, move |database, claims| {
+/// batch_run(executor, BatchItems { states: databases, count, grain: 64 }, move |database, claims| {
 ///     let mut kept = Vec::new();
 ///     while let Some(range) = claims.next_range() {
 ///         for index in range {
@@ -1287,55 +1318,50 @@ pub fn batch_worker_count(executor: &dyn Executor, count: u32, grain: u32) -> us
 /// });
 /// ```
 ///
-/// `states` holds what only the caller can make, one per worker, `batch_worker_count`; what a worker makes itself it
-/// makes inside `work`. Every state, the work and all it holds are dropped when this returns or unwinds. Beyond what
-/// `work` allocates, a batch makes a constant number of allocator calls and none per item or range.
+/// What a worker makes itself it makes inside `work`. Every state, the work and all it holds are dropped when this
+/// returns or unwinds. Beyond what `work` allocates, a batch makes a constant number of allocator calls and none per
+/// item or range.
 ///
 /// A batch of one range runs on the calling thread and wakes nobody. A panicking item gives its `PanicRecord`, and every
 /// other item runs; an item that reaches `harness::not_supported` ends the batch with that panic, the first such item's,
 /// once every other has run. A panic in `work` outside `Claims::item` is raised on the caller, and the items that no
 /// worker has claimed by then do not run.
-pub fn batch_run<State, Output, Work>(
-    executor: &dyn Executor,
-    states: Vec<State>,
-    count: u32,
-    grain: u32,
-    work: Work,
-) -> Mapped<Output>
+pub fn batch_run<State, Output, Work>(executor: &dyn Executor, items: BatchItems<State>, work: Work) -> Mapped<Output>
 where
     State: Send + 'static,
     Output: Send + 'static,
     Work: Fn(State, &mut Claims<'_, Output>) + Send + Sync + 'static,
 {
-    batch_run_from(executor, true, states, count, grain, work)
+    batch_run_from(BatchCaller { executor, may_work: true }, items, work)
 }
 
-/// `batch_run`, which runs a single range on a caller outside the pool only when `caller_may_work`.
-fn batch_run_from<State, Output, Work>(
-    executor: &dyn Executor,
-    caller_may_work: bool,
-    states: Vec<State>,
-    count: u32,
-    grain: u32,
-    work: Work,
-) -> Mapped<Output>
+/// Who runs a batch: a single range runs on a caller outside the pool only where it `may_work`.
+struct BatchCaller<'executor> {
+    executor: &'executor dyn Executor,
+    may_work: bool,
+}
+
+fn batch_run_from<State, Output, Work>(caller: BatchCaller<'_>, items: BatchItems<State>, work: Work) -> Mapped<Output>
 where
     State: Send + 'static,
     Output: Send + 'static,
     Work: Fn(State, &mut Claims<'_, Output>) + Send + Sync + 'static,
 {
+    let BatchCaller { executor, may_work: caller_may_work } = caller;
+    let BatchItems { states, count, grain } = items;
     assert!(grain > 0, "a batch hands out ranges of at least one item");
     assert!(count == 0 || !states.is_empty(), "a batch of {count} items has a state for a worker");
     let worker_count = batch_worker_count(executor, count, grain).min(states.len());
-    let caller = owned_capture();
+    let owned = owned_capture();
     let _owner = owner_enter(Owner::Harness);
     let batch = Arc::new(Batch {
         work,
         states: Mutex::new(states),
+        count,
         grain,
         slots: (0..count).map(|_| Mutex::new(None)).collect(),
         panics: Mutex::new(Vec::new()),
-        caller,
+        caller: owned,
     });
     let range_count = count.div_ceil(grain);
     executor.ranges_run(RangeRun { work: batch.clone(), range_count, worker_count, caller_may_work });
@@ -1359,9 +1385,9 @@ fn mapped_make<Output>(mut slots: Box<[OutputSlot<Output>]>, mut caught_items: V
         }
     }
     let mut panicked = panics.iter().map(|panic| panic.index).peekable();
-    for (index, slot) in slots.iter_mut().enumerate() {
+    for (index, slot) in (0u32..).zip(&mut slots) {
         let has_output = slot.get_mut().unwrap_or_else(PoisonError::into_inner).is_some();
-        let has_panicked = panicked.next_if_eq(&(index as u32)).is_some();
+        let has_panicked = panicked.next_if_eq(&index).is_some();
         assert!(has_output != has_panicked, "item {index} of a batch ran a number of times other than once");
     }
     Mapped { slots, panics }
@@ -1381,8 +1407,7 @@ where
     Output: Send + 'static,
     Work: Fn(Item) -> Output + Send + Sync + 'static,
 {
-    let Ok(count) = u32::try_from(items.len()) else { panic!("{} items are more than a batch numbers", items.len()) };
-    let states = vec![(); batch_worker_count(executor, count, 1)];
+    let count = item_count(&items);
     let items: Vec<Mutex<Option<Item>>> = {
         let _owner = owner_enter(Owner::Harness);
         items.into_iter().map(|item| Mutex::new(Some(item))).collect()
@@ -1400,5 +1425,7 @@ where
             }
         }
     };
-    batch_run_from(executor, false, states, count, 1, items_run).results().collect()
+    let mapped = batch_run_from(BatchCaller { executor, may_work: false }, BatchItems::stateless(count, 1), items_run);
+    let _owner = owner_enter(Owner::Harness);
+    mapped.results().collect()
 }

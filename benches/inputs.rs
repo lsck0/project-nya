@@ -34,7 +34,7 @@ use fuzz::generate_ir::{hello_module, module_halves, module_random};
 use fuzz::generate_shader::{DEPTH_MAX, image_fragment, image_vertex, shader_random};
 use fuzz::session::Script;
 use harness::intern::{NameInterner, TypeId, TypePool};
-use harness::jobs::{Claims, Executor, SimulatedExecutor, ThreadExecutor, batch_run, batch_worker_count};
+use harness::jobs::{BatchItems, Claims, Executor, SimulatedExecutor, ThreadExecutor, batch_run};
 use harness::log::Level;
 use harness::memory::{KeptStore, Life, Memory, OwnedColumn, Rows as KeptRows, Unlimited, scratch_with};
 use harness::sim::{Faults, Platform, Random, Seed, SimulatedClock, SimulatedEnvironment};
@@ -422,7 +422,7 @@ const BATCH_GRAIN: u32 = 64;
 /// Hands out one hundred thousand items that do nothing and reads their outputs back: what a batch itself costs.
 pub fn batch() {
     let executor = ThreadExecutor::new(1);
-    let states = vec![(); batch_worker_count(&executor, BATCH_ITEM_COUNT, BATCH_GRAIN)];
+    let items = BatchItems::stateless(BATCH_ITEM_COUNT, BATCH_GRAIN);
     let work = |(): (), claims: &mut Claims<'_, u32>| {
         while let Some(range) = claims.next_range() {
             for index in range {
@@ -430,7 +430,7 @@ pub fn batch() {
             }
         }
     };
-    black_box(batch_run(&executor, states, BATCH_ITEM_COUNT, BATCH_GRAIN, work).outputs_or_resume().count());
+    black_box(batch_run(&executor, items, work).outputs_or_resume().count());
 }
 
 // ------------------------------------------------------------------------------------------------------ command_parse
@@ -1514,9 +1514,25 @@ const BOARD_FILE_FUNCTIONS: u64 = board_program::FILE_FUNCTIONS as u64;
 /// The files of it that a count of one stage takes: each costs as much as the next.
 const LOWERED_FILES: u32 = 10;
 
+/// What a file of it lacks for the check ahead: a constant, and an instance that nothing but a call asks for.
+const BOARD_INSTANCE: &str = "
+const SCALE: u32 = 2;
+
+const scaled := fn(value: $T) -> T {
+    return value;
+};
+
+pub const scaled_twice := fn(value: u32) -> u32 {
+    return scaled(value * SCALE) * SCALE;
+};
+";
+
 fn board_platform(file_count: u32) -> Platform {
-    let files: Vec<(String, Vec<u8>)> =
-        board_program::program_files(file_count).into_iter().map(|(path, text)| (path, text.into_bytes())).collect();
+    texts_platform(board_program::program_files(file_count))
+}
+
+fn texts_platform(texts: Vec<(String, String)>) -> Platform {
+    let files: Vec<(String, Vec<u8>)> = texts.into_iter().map(|(path, text)| (path, text.into_bytes())).collect();
     project_platform(&files)
 }
 
@@ -1561,7 +1577,10 @@ pub fn check_program() {
 
 /// The measured part asks ahead all that a check of the program reads, in a seeded order on one thread.
 fn check_ahead_prepare() -> Measured {
-    let mut loaded = board_load(&ThreadExecutor::new(1), LOWERED_FILES);
+    let mut texts = board_program::program_files(LOWERED_FILES);
+    let (_, first_text) = &mut texts[0];
+    first_text.push_str(BOARD_INSTANCE);
+    let mut loaded = std_written_load(&texts_platform(texts), &ThreadExecutor::new(1), LOAD_ROOT);
     Box::new(move || {
         program_check_ahead(&mut loaded.database, &SimulatedExecutor::new(Seed(0)));
         Box::new(loaded)

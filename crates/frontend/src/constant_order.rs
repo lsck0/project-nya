@@ -157,11 +157,9 @@ pub(crate) fn constant_evaluate(db: Db<'_>, constant: Instance) -> Arc<Evaluatio
 }
 
 /// Constants by level: each reads only those of levels before its own, so those of one level may be evaluated on several
-/// threads at once.
+/// threads at once. `constants` holds one level's after another's, and `level_ends` where each level ends in it.
 pub(crate) struct ConstantLevels {
-    /// One level's after another's.
     pub(crate) constants: Vec<Instance>,
-    /// Where each level ends in `constants`.
     pub(crate) level_ends: Vec<u32>,
 }
 
@@ -169,7 +167,6 @@ pub(crate) struct ConstantLevels {
 /// level, since only the evaluation finds its order.
 pub(crate) fn constants_by_level(db: Db<'_>, constants: &[Instance]) -> ConstantLevels {
     let search = constants_group(db, constants);
-    let level_count = search.groups.iter().map(|group| group.reached.levels).max().unwrap_or(0);
     let mut leveled: Vec<LeveledConstant> = Vec::with_capacity(search.constants.len());
     let mut start = 0;
     for group in &search.groups {
@@ -181,13 +178,16 @@ pub(crate) fn constants_by_level(db: Db<'_>, constants: &[Instance]) -> Constant
         start = end;
     }
     leveled.sort_by_key(|leveled| leveled.level);
-    let level_ends =
-        (1..=level_count).map(|level| leveled.partition_point(|leveled| leveled.level <= level) as u32).collect();
+    let mut level_ends = Vec::new();
+    for (end, leveled) in (1u32..).zip(&leveled) {
+        level_ends.resize(leveled.level as usize, end);
+        level_ends[leveled.level as usize - 1] = end;
+    }
     ConstantLevels { constants: leveled.into_iter().map(|leveled| leveled.constant).collect(), level_ends }
 }
 
+/// A constant with its level, 1 for one that reads no other.
 struct LeveledConstant {
-    /// From 1 for one that reads no other.
     level: u32,
     constant: Instance,
 }
@@ -259,12 +259,11 @@ struct ConstantGroup {
 
 const _: () = assert!(size_of::<ConstantGroup>() == 16);
 
-/// The constants that the bodies of a group reach, its own among them.
+/// Of the constants that the bodies of a group reach, its own among them: the most that read each other one after
+/// another, and whether one is in a circle.
 #[derive(Clone, Copy, Default)]
 struct ConstantsReached {
-    /// The most of them that read each other one after another.
     levels: u32,
-    /// Whether one of them is in a circle.
     has_circle: bool,
 }
 
@@ -306,13 +305,13 @@ struct GroupSearch<'search> {
     constants: Vec<Instance>,
 }
 
+/// A body visited. `reached` counts the callees visited so far, and once the body is grouped its whole group.
 struct Visited {
     instance: Instance,
     /// The smallest number of an ungrouped body it is known to reach.
     lowest_number: u32,
     is_grouped: bool,
     names_itself: bool,
-    /// By the callees visited so far, and once it is grouped by its whole group.
     reached: ConstantsReached,
 }
 

@@ -40,7 +40,8 @@ use fuzz::generate::Corpus;
 use harness::crash::{self, Crash, CrashContext, NotSupported, PanicRecord};
 use harness::invariant::{Broken, Invariants, Law, LawCheck, MEMORY_LAWS, Sample};
 use harness::jobs::{
-    self, Claims, Executor, SimulatedExecutor, THREAD_COUNT_MAX, ThreadExecutor, batch_run, batch_worker_count, lock,
+    self, BatchItems, Claims, Executor, SimulatedExecutor, THREAD_COUNT_MAX, ThreadExecutor, batch_run,
+    batch_worker_count, item_count, lock,
 };
 use harness::log::Level;
 use harness::meter::{Owner, owner_enter};
@@ -1488,12 +1489,11 @@ fn expansions_dump(loaded: &Loaded, root: &Path, output: &Output<'_>) {
     }
 }
 
-/// What the check of every file gave.
+/// What the check of every file gave. `form` is the form of a later phase that refuses the program, the first in the
+/// order of its files, and `declarations` counts `Database::declarations_read` of every file.
 struct ProgramChecked {
     exit_code: u8,
-    /// The form of a later phase that refuses the program, the first in the order of its files.
     form: Option<NotSupported>,
-    /// `Database::declarations_read` of every file.
     declarations: u64,
 }
 
@@ -1502,89 +1502,84 @@ struct ProgramChecked {
 /// that the panic ends the run where one thread ends it.
 fn program_check(loaded: &mut Loaded, executor: &dyn Executor, output: &Output<'_>) -> ProgramChecked {
     let mut checked = ProgramChecked { exit_code: EXIT_SUCCESS, form: None, declarations: 0 };
-    let files = loaded.database.files().to_vec();
     let mut written_count = 0;
     if executor.varies_order() {
-        let reports = files_check(loaded, executor, &output.diagnostic_style());
-        for (&file, report) in files.iter().zip(reports) {
+        for report in files_check(loaded, executor, &output.diagnostic_style()) {
             let Ok(report) = report else {
                 loaded.database.revision_begin();
                 break;
             };
-            checked.file_write(loaded, file, &report, output);
+            checked.report_write(loaded, &report, output);
             written_count += 1;
         }
     }
-    let mut lines = LineIndices::new();
-    let style = output.diagnostic_style();
-    for &file in &files[written_count..] {
-        let report = FileReport::of_check(loaded, file, &mut lines, &style);
-        checked.file_write(loaded, file, &report, output);
+    let mut diagnostics = DiagnosticsRender::new(&loaded.database, output.diagnostic_style());
+    for &file in &loaded.database.files()[written_count..] {
+        checked.report_write(loaded, &FileReport::new(loaded, file, &mut diagnostics), output);
     }
     checked
 }
 
 impl ProgramChecked {
-    fn file_write(&mut self, loaded: &Loaded, file: SourceFile, report: &FileReport, output: &Output<'_>) {
+    fn report_write(&mut self, loaded: &Loaded, report: &FileReport, output: &Output<'_>) {
         self.exit_code = self.exit_code.max(output.diagnostics_write(&report.diagnostics));
-        let form = loaded.database.file_form(file, report.met);
+        let form = loaded.database.file_form(report.file, report.met);
         self.form = self.form.or(form);
         self.declarations += report.declarations;
     }
 }
 
-/// The check of one file, for the thread that writes it.
+/// The check of one file, for the thread that writes it. No declarations are counted where a form of a later phase stops
+/// the count too.
 struct FileReport {
+    file: SourceFile,
     diagnostics: DiagnosticText,
     met: FormsMet,
-    /// `Database::declarations_read`, 0 where a form of a later phase stops the count too.
     declarations: u64,
 }
 
 impl FileReport {
-    fn of_check(loaded: &Loaded, file: SourceFile, lines: &mut LineIndices, style: &DiagnosticStyle) -> Self {
+    fn new(loaded: &Loaded, file: SourceFile, render: &mut DiagnosticsRender<'_>) -> Self {
         let (diagnostics, met) = loaded.file_check_alone(file);
-        let database = &loaded.database;
         Self {
-            diagnostics: file_diagnostics_text(database, file, diagnostics, lines, style),
+            file,
+            diagnostics: render.file_text(file, diagnostics),
             met,
-            declarations: supported(|| database.declarations_read(file)).unwrap_or(0),
+            declarations: supported(|| loaded.database.declarations_read(file)).unwrap_or(0),
         }
     }
 }
 
-/// `FileReport::of_check` of every file, in path order.
+/// `FileReport::new` of every file, in path order.
 fn files_check(
     loaded: &Loaded,
     executor: &dyn Executor,
     style: &DiagnosticStyle,
 ) -> impl Iterator<Item = Result<FileReport, PanicRecord>> + use<> {
     let _span = harness::probe!("check.files", loaded.database.files().len() as u64);
-    let count = loaded.database.files().len() as u32;
+    let count = item_count(loaded.database.files());
     let states = vec![loaded.clone(); batch_worker_count(executor, count, 1)];
     let style = style.clone();
     let work = move |loaded: Loaded, claims: &mut Claims<'_, FileReport>| {
-        let mut lines = LineIndices::new();
+        let mut render = DiagnosticsRender::new(&loaded.database, style.clone());
         while let Some(range) = claims.next_range() {
             for index in range {
                 let file = loaded.database.files()[index as usize];
-                claims.item(index, || FileReport::of_check(&loaded, file, &mut lines, &style));
+                claims.item(index, || FileReport::new(&loaded, file, &mut render));
             }
         }
     };
-    batch_run(executor, states, count, 1, work).results()
+    batch_run(executor, BatchItems { states, count, grain: 1 }, work).results()
 }
 
 /// Writes the diagnostics `read` gives of every file, in path order, and returns the exit code they give. Each file's
 /// are written before the next file is read, so a later phase's not supported yet loses none before it.
 fn program_report(loaded: &Loaded, read: impl Fn(SourceFile) -> Vec<Diagnostic>, output: &Output<'_>) -> u8 {
     let database = &loaded.database;
-    let mut lines = LineIndices::new();
-    let style = output.diagnostic_style();
+    let mut render = DiagnosticsRender::new(database, output.diagnostic_style());
     let mut exit_code = EXIT_SUCCESS;
     for &file in database.files() {
-        let text = file_diagnostics_text(database, file, read(file), &mut lines, &style);
-        exit_code = exit_code.max(output.diagnostics_write(&text));
+        exit_code = exit_code.max(output.diagnostics_write(&render.file_text(file, read(file))));
     }
     exit_code
 }
@@ -1611,50 +1606,55 @@ fn diagnostic_written(state: &ReportState<'_>) -> bool {
     !state.diagnostics.is_empty()
 }
 
-/// The line index of each file that a diagnostic named, built once however many name it, COMPILER_SPEC, Observability
-/// and accessibility.
-type LineIndices = BTreeMap<FileId, LineIndex>;
+/// Renders the diagnostics of files, each line index built once however many diagnostics name its file, COMPILER_SPEC,
+/// Observability and accessibility.
+struct DiagnosticsRender<'loaded> {
+    database: &'loaded Database,
+    style: DiagnosticStyle,
+    lines: BTreeMap<FileId, LineIndex>,
+}
 
-/// The text of a file's diagnostics, in position order, R-380.
-fn file_diagnostics_text(
-    database: &Database,
-    file: SourceFile,
-    mut diagnostics: Vec<Diagnostic>,
-    lines: &mut LineIndices,
-    style: &DiagnosticStyle,
-) -> DiagnosticText {
-    diagnostics.sort_by_key(|diagnostic| diagnostic.primary().map_or(0, |label| label.span.start));
-    let mut named: Vec<SourceFile> = Vec::new();
-    for diagnostic in &mut diagnostics {
-        diagnostic.spans_map(|span| {
-            let shown = database.diagnostic_file(file, span.file);
-            let view = named.iter().position(|&known| known == shown).unwrap_or_else(|| {
-                named.push(shown);
-                named.len() - 1
+impl<'loaded> DiagnosticsRender<'loaded> {
+    fn new(database: &'loaded Database, style: DiagnosticStyle) -> Self {
+        Self { database, style, lines: BTreeMap::new() }
+    }
+
+    /// The text of a file's diagnostics, in position order, R-380.
+    fn file_text(&mut self, file: SourceFile, mut diagnostics: Vec<Diagnostic>) -> DiagnosticText {
+        let database = self.database;
+        diagnostics.sort_by_key(|diagnostic| diagnostic.primary().map_or(0, |label| label.span.start));
+        let mut named: Vec<SourceFile> = Vec::new();
+        for diagnostic in &mut diagnostics {
+            diagnostic.spans_map(|span| {
+                let shown = database.diagnostic_file(file, span.file);
+                let view = named.iter().position(|&known| known == shown).unwrap_or_else(|| {
+                    named.push(shown);
+                    named.len() - 1
+                });
+                Span::new(FileId(view as u32), span.start, span.end)
             });
-            Span::new(FileId(view as u32), span.start, span.end)
-        });
+        }
+        for &shown in &named {
+            let index = || LineIndex::new(database.text(shown).bytes());
+            self.lines.entry(database::file_id(shown)).or_insert_with(index);
+        }
+        let paths: Vec<Cow<'_, str>> = named.iter().map(|&shown| database.path(shown).to_string_lossy()).collect();
+        let views: Vec<SourceView<'_>> = named
+            .iter()
+            .zip(&paths)
+            .map(|(&shown, path)| SourceView {
+                path,
+                source: database.text(shown).bytes(),
+                lines: &self.lines[&database::file_id(shown)],
+            })
+            .collect();
+        DiagnosticText::new(&diagnostics, &views, &self.style)
     }
-    for &shown in &named {
-        let index = || LineIndex::new(database.text(shown).bytes());
-        lines.entry(database::file_id(shown)).or_insert_with(index);
-    }
-    let paths: Vec<Cow<'_, str>> = named.iter().map(|&shown| database.path(shown).to_string_lossy()).collect();
-    let views: Vec<SourceView<'_>> = named
-        .iter()
-        .zip(&paths)
-        .map(|(&shown, path)| SourceView {
-            path,
-            source: database.text(shown).bytes(),
-            lines: &lines[&database::file_id(shown)],
-        })
-        .collect();
-    DiagnosticText::of(&diagnostics, &views, style)
 }
 
 /// Writes every diagnostic and returns the exit code they give.
 fn diagnostics_report(diagnostics: &[Diagnostic], files: &[SourceView<'_>], output: &Output<'_>) -> u8 {
-    output.diagnostics_write(&DiagnosticText::of(diagnostics, files, &output.diagnostic_style()))
+    output.diagnostics_write(&DiagnosticText::new(diagnostics, files, &output.diagnostic_style()))
 }
 
 /// How a run writes its diagnostics, and the invariants it holds them to first.
@@ -1673,7 +1673,7 @@ struct DiagnosticText {
 }
 
 impl DiagnosticText {
-    fn of(diagnostics: &[Diagnostic], files: &[SourceView<'_>], style: &DiagnosticStyle) -> Self {
+    fn new(diagnostics: &[Diagnostic], files: &[SourceView<'_>], style: &DiagnosticStyle) -> Self {
         style.invariants.laws_check("cli.report", &ReportState { diagnostics, files }, ReportState::LAWS);
         let mut written = Self { text: String::new(), errors: 0, warnings: 0 };
         for diagnostic in diagnostics {
