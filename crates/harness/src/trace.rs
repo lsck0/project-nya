@@ -896,7 +896,8 @@ mod tests {
         let mut written: Vec<u8> = Vec::new();
         for index in 0..200_usize {
             let length = index * 5 % (capacity + 1);
-            let text: String = (0..length).map(|place| char::from(b'a' + ((index + place) % 26) as u8)).collect();
+            let text: String =
+                (0..length).map(|place| char::from(b"abcdefghijklmnopqrstuvwxyz"[(index + place) % 26])).collect();
             assert_eq!(ring.text_push(&text), (written.len() as u64, length as u64));
             written.extend_from_slice(text.as_bytes());
             let kept = &written[written.len().saturating_sub(capacity)..];
@@ -929,7 +930,7 @@ mod tests {
             let asked = levels.map(level_is_recorded);
             levels.iter().for_each(|&level| log_record(level, name, [0, 0], None));
             let trace = session.end();
-            let recorded = levels.map(|level| trace.events.iter().any(|event| event.level == level as u8));
+            let recorded = levels.map(|level| trace.events.iter().any(|event| u64::from(event.level) == level as u64));
             assert_eq!(asked, recorded, "a session at {}", log_level.name());
         }
     }
