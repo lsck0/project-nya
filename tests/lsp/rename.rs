@@ -6,14 +6,15 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use frontend::project::Projects;
 use fuzz::session::{Script, Transcript, document_place, edits_apply, position};
 use harness::sim::{
-    DirectoryEntry, EntryKind, FailingReads, FileSystem, Platform, ReadFailure, RealFileSystem, Seed,
-    SimulatedEnvironment,
+    DirectoryEntry, EntryKind, FailingReads, FileSystem, Platform, Random, ReadFailure, RealFileSystem, Seed,
+    SeededTest, SimulatedEnvironment, seeded_run_parallel,
 };
 use serde_json::{Value, json};
 
-use crate::{INITIALIZE_ID, script_platform, script_platform_loose};
+use crate::{INITIALIZE_ID, cli_events, script_platform, script_platform_loose};
 
 const MAIN_URI: &str = "file:///project/main.nl";
 const SHAPES_URI: &str = "file:///project/shapes.nl";
@@ -487,6 +488,15 @@ impl FileSystem for CountedFiles {
     }
 }
 
+/// The calls that a session of `script` makes, whose request `asked` is answered with a result.
+fn calls_counted(platform: Platform, script: Script, asked: i32) -> u64 {
+    let files = Arc::new(CountedFiles { files: platform.files.clone(), calls: AtomicU64::new(0) });
+    let transcript = script.run(&Platform { files: files.clone(), ..platform }, Seed(0));
+    transcript.crash_free();
+    assert!(transcript.response(asked).is_ok(), "{:?}", transcript.response(asked));
+    files.calls.load(Ordering::Relaxed)
+}
+
 /// How often references, or a rename, ask the disk in a project where `count` files use the name and as many in
 /// `vendor/` import it and do not.
 fn disk_calls(count: usize, is_rename: bool) -> u64 {
@@ -497,7 +507,6 @@ fn disk_calls(count: usize, is_rename: bool) -> u64 {
         let made = format!("scope made_{file};\n\nconst shapes := scope \"shapes\";\n");
         file_write(&platform, &format!("/project/vendor/made/made_{file}.nl"), &made);
     }
-    let files = Arc::new(CountedFiles { files: platform.files.clone(), calls: AtomicU64::new(0) });
     let at = byte(MAIN, "shapes.twice", "twice");
     let mut script = Script::new();
     script.open(MAIN_URI, 1, MAIN);
@@ -506,10 +515,7 @@ fn disk_calls(count: usize, is_rename: bool) -> u64 {
     } else {
         script.place(MAIN_URI, MAIN, at)[3]
     };
-    let transcript = script.run(&Platform { files: files.clone(), ..platform }, Seed(0));
-    transcript.crash_free();
-    assert!(transcript.response(asked).is_ok(), "{:?}", transcript.response(asked));
-    files.calls.load(Ordering::Relaxed)
+    calls_counted(platform, script, asked)
 }
 
 /// Each further file of the project costs its load, and one of `vendor/` its kind and its read. A rename asks for each
@@ -523,6 +529,342 @@ fn a_rename_asks_the_disk_a_small_constant_number_of_times_for_each_file() {
     };
     let (references, rename) = (per_file(false), per_file(true));
     assert_eq!((references, rename), (2.0, 5.0));
+}
+
+/// Each directory around the declaring file is asked for once, however many lie below it.
+#[test]
+fn a_rename_asks_the_disk_as_often_for_each_directory_around_at_any_depth() {
+    let calls = |depth: usize| {
+        let path = format!("/project/{}shapes.nl", "a/".repeat(depth));
+        let platform = script_platform_loose(&[]);
+        file_write(&platform, &path, SHAPES);
+        let uri = format!("file://{path}");
+        let mut script = Script::new();
+        script.open(&uri, 1, SHAPES);
+        let asked = script.rename(document_place(&uri, SHAPES, byte(SHAPES, "twice := fn", "twice")), "doubled");
+        calls_counted(platform, script, asked)
+    };
+    let [few, more, most] = [50, 100, 200].map(calls);
+    assert_eq!((more - few) * 2, most - more, "{few}, {more} and {most} calls");
+}
+
+/// `platform` with each link made.
+fn linking(platform: Platform, links: &[(&str, &str)]) -> Platform {
+    for (link, target) in links {
+        platform.files.symlink(Path::new(target), Path::new(link)).expect("the link is made");
+    }
+    platform
+}
+
+/// The imports of a linked file resolve where the link stands, so its use breaks with those of the project.
+#[test]
+fn a_rename_is_refused_while_a_link_in_the_project_leads_to_a_file_that_uses_the_name() {
+    let platform = || {
+        let platform = script_platform(&[("main.nl", MAIN), ("shapes.nl", SHAPES)]);
+        file_write(&platform, "/elsewhere/user.nl", MAIN);
+        platform
+    };
+    let refused = |path: &str| {
+        Err(format!(
+            "`{path}`, which leads to `/elsewhere/user.nl`, could use the name and is no file of the project `/project`"
+        ))
+    };
+    for path in ["/project/linked.nl", "/project/vendor/thing/linked.nl", "/project/.cache/linked.nl"] {
+        let linked = linking(platform(), &[(path, "/elsewhere/user.nl")]);
+        assert_eq!(renamed_beside(&linked, &[], MAIN_TWICE), refused(path));
+        let uri = format!("file://{path}");
+        assert_eq!(renamed_beside(&linked, &[(&uri, MAIN)], MAIN_TWICE), refused(path), "open");
+    }
+    let around = linking(platform(), &[("/linked.nl", "/elsewhere/user.nl")]);
+    file_write(&around, "/build.nl", "scope build;\n");
+    file_write(&around, "/elsewhere/user.nl", &MAIN.replace("\"shapes\"", "\"project/shapes\""));
+    assert_eq!(renamed_beside(&around, &[], MAIN_TWICE), Err(refusal_in_project_of("/elsewhere/user.nl")));
+
+    let known = linking(platform(), &[("/project/again.nl", "/project/main.nl")]);
+    let answer = renamed_beside(&known, &[], MAIN_TWICE).expect("the link leads to a file that the rename edits");
+    assert_eq!(answer["changes"].as_object().expect("edits by file").len(), 2, "{answer}");
+}
+
+/// The imports of a file in a linked directory resolve from where that stands, so only a link back leads from there to
+/// the project. The walk through links in a circle ends.
+#[test]
+fn a_rename_is_refused_while_a_linked_directory_leads_back_to_the_project() {
+    let user = MAIN.replace("\"shapes\"", "\"back/shapes\"");
+    let platform = || {
+        let platform = script_platform(&[("main.nl", MAIN), ("shapes.nl", SHAPES)]);
+        file_write(&platform, "/elsewhere/deep/user.nl", &user);
+        linking(platform, &[("/project/vendor/there", "/elsewhere")])
+    };
+    let refused = Err(refusal_in_project_of("/elsewhere/deep/user.nl"));
+    let answer = renamed_beside(&platform(), &[], MAIN_TWICE);
+    assert!(answer.is_ok(), "nothing leads back: {answer:?}");
+    let back = linking(platform(), &[("/elsewhere/deep/back", "/project"), ("/project/round", "/project")]);
+    assert_eq!(renamed_beside(&back, &[], MAIN_TWICE), refused);
+    let of_project = linking(platform(), &[("/elsewhere/back", "/project")]);
+    file_write(&of_project, "/elsewhere/build.nl", "scope build;\n");
+    assert_eq!(renamed_beside(&of_project, &[], MAIN_TWICE), refused, "the project around the linked directory");
+
+    let nested = script_platform(&[("main.nl", MAIN), ("shapes.nl", SHAPES), ("tools/build.nl", "")]);
+    file_write(&nested, "/project/tools/user.nl", &user);
+    let nested = linking(nested, &[("/project/tools/back", "/project")]);
+    assert_eq!(renamed_beside(&nested, &[], MAIN_TWICE), Err(refusal_in_project_of("/project/tools/user.nl")));
+}
+
+/// A file that the rename edits and that a link brings into another project reads the name of that one's file there.
+#[test]
+fn a_rename_is_refused_while_a_file_it_edits_means_another_name_through_a_link() {
+    let other = [("tools/build.nl", ""), ("tools/shapes.nl", SHAPES)];
+    let files = [("main.nl", MAIN), ("shapes.nl", SHAPES), other[0], other[1]];
+    let platform = linking(script_platform(&files), &[("/project/tools/main.nl", "/project/main.nl")]);
+    let reason = "`/project/tools/main.nl`, which leads to `/project/main.nl`, finds its imports from a second \
+                  directory, where the name could mean something else";
+    assert_eq!(renamed_beside(&platform, &[], MAIN_TWICE), Err(reason.to_owned()));
+}
+
+/// The loader decodes the path of an import, whatever stands between `scope` and it.
+#[test]
+fn a_rename_is_refused_while_a_file_outside_the_walk_imports_by_a_path_with_an_escape() {
+    for path in ["\"sh\\u{61}pes\"", "\n    // \"other\"\n    \"\\u{73}hapes\""] {
+        let user = MAIN.replace("\"shapes\"", path);
+        let platform = script_platform(&[("main.nl", MAIN), ("shapes.nl", SHAPES), ("out/user.nl", &user)]);
+        let refused = Err(refusal_in_project_of("/project/out/user.nl"));
+        assert_eq!(renamed_beside(&platform, &[], MAIN_TWICE), refused, "{path}");
+        let loose = script_platform_loose(&[("user.nl", &user), ("shapes.nl", SHAPES)]);
+        let asked = [SHAPES_URI, SHAPES, "twice := fn"];
+        assert_eq!(renamed_beside(&loose, &[], asked), Err(refusal_of("/project/user.nl")), "{path}");
+    }
+}
+
+/// `HOME` and the project may each be written by another path than the one they stand at.
+#[test]
+fn a_rename_ends_at_the_home_directory_by_whatever_path_it_is_written() {
+    let sealed = |home: &str| {
+        let platform = linking(script_platform_loose(&[]), &[("/linked", "/users/one")]);
+        file_write(&platform, "/users/one/project/build.nl", "scope build;\n");
+        file_write(&platform, "/users/one/project/shapes.nl", SHAPES);
+        let environment = SimulatedEnvironment::new(Vec::new(), vec![("HOME".to_owned(), home.to_owned())], 1);
+        failing(Platform { environment: Arc::new(environment), ..platform }, "/users", ReadFailure::Error)
+    };
+    for home in ["/linked", "/users/one"] {
+        for project in ["/linked/project", "/users/one/project"] {
+            let uri = format!("file://{project}/shapes.nl");
+            let answer = renamed_beside(&sealed(home), &[], [&uri, SHAPES, "twice := fn"]);
+            assert!(answer.is_ok(), "{home}, {project}: {answer:?}");
+        }
+    }
+}
+
+/// A name as long as `twice`, so that a rename to it moves no diagnostic.
+const RENAMED: &str = "third";
+const WORLD_DIRECTORIES: [&str; 8] = [
+    "/home/project",
+    "/home/project/geo",
+    "/home/project/out",
+    "/home/project/vendor/pack",
+    "/home/project/.cache",
+    "/home/project/tools",
+    "/home/other",
+    "/home/other/deep",
+];
+const WORLD_FILES_MAX: u64 = 3;
+const WORLD_LINKS_MAX: u64 = 4;
+/// At least one rename of so many is to be done, or the property says little.
+const WORLD_DONE_SHARE: u64 = 10;
+
+fn draw<'items, Item>(random: &mut Random, items: &'items [Item]) -> &'items Item {
+    &items[random.below(items.len() as u64) as usize]
+}
+
+/// The files a program of `/home` reads: the path of each and of each link to one, and a path below no linked
+/// directory alone, since one that is has another path there.
+fn world_paths(files: &dyn FileSystem) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut waiting = vec![PathBuf::from("/home")];
+    while let Some(directory) = waiting.pop() {
+        for DirectoryEntry { path, kind } in files.entries(&directory).expect("the directory lists") {
+            if kind == EntryKind::Directory {
+                waiting.push(path);
+            } else if files.read(&path).is_ok() {
+                found.push(path);
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+/// The paths by which an import from `root` names a file, through links too, three directories deep.
+fn world_imports(files: &dyn FileSystem, root: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut waiting = vec![root.to_path_buf()];
+    while let Some(directory) = waiting.pop() {
+        for path in files.read_dir(&directory).unwrap_or_default() {
+            let below = path.strip_prefix(root).expect("the entry is below the root");
+            if files.read(&path).is_ok() {
+                found.push(below.with_extension("").to_str().expect("a name of the world").to_owned());
+            } else if below.iter().count() < 4 {
+                waiting.push(path);
+            }
+        }
+    }
+    found
+}
+
+/// An import's path as a literal, a letter of it an escape at times, with a comment before it at others.
+fn import_written(random: &mut Random, path: &str) -> String {
+    let mut written = path.to_owned();
+    if random.below(3) == 0 {
+        let at = path.rfind('/').map_or(0, |slash| slash + 1);
+        written.replace_range(at..=at, &format!("\\u{{{:x}}}", path.as_bytes()[at]));
+    }
+    let between = draw(random, &[" ", " ", "\n    // \"shapes\"\n    "]);
+    format!("scope{between}\"{written}\"")
+}
+
+/// A file named `scope` that uses `twice` by an import, takes it by a pattern, hands the imported scope on, or has a
+/// `twice` of its own beside the import.
+fn world_source(random: &mut Random, scope: &str, path: &str) -> String {
+    let import = import_written(random, path);
+    let half = |callee: &str| format!("pub const half := fn(value: u64) -> u64 {{\n    return {callee}(value);\n}};\n");
+    let body = match random.below(5) {
+        0 | 1 => format!("pub const shapes := {import};\n\n{}", half("shapes.twice")),
+        2 => format!("pub const .{{ twice }} := {import};\n\n{}", half("twice")),
+        3 => format!("const via := {import};\n\n{}", half("via.shapes.twice")),
+        _ => format!("pub const shapes := {import};\n\npub const twice := fn() {{\n}};\n"),
+    };
+    format!("scope {scope};\n\n{body}")
+}
+
+/// Projects below `/home` with a declaring file, users of it wherever a file may lie, a second file of its name, and
+/// links to files and directories. A link that nothing around the project leads to is none of them, docs/TODO.md: those
+/// of `/home/other` come with one that leads there.
+fn world_generated(random: &mut Random) -> Platform {
+    let platform = script_platform_loose(&[]);
+    let environment = SimulatedEnvironment::new(Vec::new(), vec![("HOME".to_owned(), "/home".to_owned())], 1);
+    let platform = Platform { environment: Arc::new(environment), ..platform };
+    file_write(&platform, "/home/project/build.nl", "scope build;\n");
+    let declaring = *draw(random, &["/home/project", "/home/project", "/home/project/geo"]);
+    let shapes = SHAPES.replace("value + value", "value");
+    file_write(&platform, &format!("{declaring}/shapes.nl"), &shapes);
+    for directory in ["/home", "/home/project/tools", "/home/project/vendor/pack", "/home/other"] {
+        if random.below(3) == 0 {
+            file_write(&platform, &format!("{directory}/build.nl"), "scope build;\n");
+        }
+    }
+    if random.below(3) == 0 {
+        let directory = *draw(random, &["/home/project/tools", "/home/other", "/home/project/out"]);
+        file_write(&platform, &format!("{directory}/shapes.nl"), &shapes);
+    }
+    let mut directories: Vec<&str> = WORLD_DIRECTORIES[..6].to_vec();
+    // The directories a link may lead to stand from the start.
+    for directory in WORLD_DIRECTORIES {
+        file_write(&platform, &format!("{directory}/empty.nl"), "scope empty;\n");
+    }
+    if random.below(2) == 0 {
+        let from = *draw(random, &directories);
+        let linked = platform.files.symlink(Path::new("/home/other"), &Path::new(from).join("there"));
+        linked.expect("the link is made");
+        directories.extend(&WORLD_DIRECTORIES[6..]);
+    }
+    for link in 0..random.below(WORLD_LINKS_MAX) {
+        let directory = Path::new(*draw(random, &directories));
+        let made = if random.below(2) == 0 {
+            platform.files.symlink(Path::new(*draw(random, &WORLD_DIRECTORIES)), &directory.join(format!("way_{link}")))
+        } else {
+            let paths = world_paths(platform.files.as_ref());
+            platform.files.symlink(draw(random, &paths), &directory.join(format!("link_{link}.nl")))
+        };
+        made.expect("the link is made");
+    }
+    for file in 0..=random.below(WORLD_FILES_MAX) {
+        // Any file outside may be what a link leads to, and one directly in `/home` is around the project.
+        let anywhere = *draw(random, &WORLD_DIRECTORIES);
+        let directory = *draw(random, &["/home", anywhere, anywhere]);
+        let path = PathBuf::from(format!("{directory}/user_{file}.nl"));
+        let projects = Projects::new(platform.files.as_ref(), Path::new("/toolchain"));
+        let root = projects.file_place(&path, Path::new("/")).directory;
+        let imports = world_imports(platform.files.as_ref(), &root);
+        let near: Vec<String> = imports.iter().filter(|import| import.ends_with("shapes")).cloned().collect();
+        let import = if near.is_empty() || random.below(3) == 0 { draw(random, &imports) } else { draw(random, &near) };
+        let source = world_source(random, &format!("user_{file}"), import);
+        file_write(&platform, path.to_str().expect("a name of the world"), &source);
+        if random.below(4) == 0 {
+            // It may stand elsewhere and be here by a link alone.
+            let link = Path::new(*draw(random, &directories)).join(format!("linked_{file}.nl"));
+            platform.files.symlink(&path, &link).expect("the link is made");
+        }
+    }
+    platform
+}
+
+/// What `nya check` says of each file on disk, the new name written as the old one.
+fn world_diagnostics(platform: &Platform) -> Vec<String> {
+    let paths = world_paths(platform.files.as_ref());
+    let checked = paths.iter().map(|path| {
+        let path = path.to_str().expect("a name of the world");
+        let (code, events) = cli_events(platform, &["check", path]);
+        let events = events.into_iter().filter(|event| event["event"] == "diagnostic");
+        let said: String = events.map(|event| format!("\n    {event}")).collect();
+        format!("{path}: exit {code}{}", said.replace(RENAMED, "twice"))
+    });
+    checked.collect()
+}
+
+/// A rename that is done leaves each file on disk as it checked before, wherever it lies and by whatever path it reads
+/// the name, or it is refused, R-005.
+#[test]
+fn a_rename_leaves_no_file_on_disk_with_another_diagnostic_or_is_refused() {
+    let test =
+        SeededTest::new("lsp", "rename::a_rename_leaves_no_file_on_disk_with_another_diagnostic_or_is_refused", 1500);
+    let counts = [const { AtomicU64::new(0) }; 2].map(Arc::new);
+    let [asked, done] = counts.clone();
+    seeded_run_parallel(&test, move |seed: Seed| {
+        let random = &mut Random::from_seed(seed);
+        let platform = world_generated(random);
+        let files = platform.files.as_ref();
+        let text = |path: &Path| String::from_utf8(files.read(path).expect("it reads")).expect("UTF-8");
+        let paths = world_paths(files);
+        let declaring: Vec<&PathBuf> = paths
+            .iter()
+            .filter(|path| path.starts_with("/home/project") && path.ends_with("shapes.nl") && !files.is_symlink(path))
+            .collect();
+        let path = *draw(random, &declaring);
+        let source = text(path);
+        let uri = format!("file://{}", path.display());
+        let mut script = Script::new();
+        script.open(&uri, 1, &source);
+        let at = byte(&source, "twice := fn", "twice");
+        let renamed = script.rename(document_place(&uri, &source, at), RENAMED);
+        let transcript = script.run(&platform, seed);
+        transcript.crash_free();
+        asked.fetch_add(1, Ordering::Relaxed);
+        let Ok(answer) = transcript.response(renamed) else { return Ok(()) };
+        done.fetch_add(1, Ordering::Relaxed);
+        let before = world_diagnostics(&platform);
+        let shown = || {
+            let shown = |path: &PathBuf| {
+                let leads = files.canonicalize(path).expect("it is there");
+                format!("---- {} at {}\n{}", path.display(), leads.display(), text(path))
+            };
+            paths.iter().map(shown).collect::<Vec<_>>().join("\n")
+        };
+        let world = shown();
+        for (uri, edits) in answer["changes"].as_object().expect("edits by file") {
+            let path = Path::new(uri.strip_prefix("file://").expect("a file"));
+            let edited = edits_apply(&text(path), edits);
+            files.write(path, edited.as_bytes()).expect("the simulated file system writes");
+        }
+        let after = world_diagnostics(&platform);
+        match before.iter().zip(&after).find(|(before, after)| before != after) {
+            Some((before, after)) => Err(format!("renaming in {uri}, {before}\nbecomes {after}\n{world}")),
+            None => Ok(()),
+        }
+    });
+    let [asked, done] = counts.map(|count| count.load(Ordering::Relaxed));
+    // A replay of one seed runs that one alone.
+    if asked >= test.seeds_full {
+        assert!(done * WORLD_DONE_SHARE >= asked, "{done} of {asked} renames are done");
+    }
 }
 
 #[test]

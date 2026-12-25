@@ -517,7 +517,7 @@ shaders = 19580
 errors = 16460
 requests = 48000
 references = 41490
-renames = 41490
+renames = 41480
 
 [scaling.exempt]
 requests = 80000
@@ -654,7 +654,7 @@ renames = 10
 [scaling.language_server]
 requests = 162060
 references = 38190
-renames = 66170
+renames = 62860
 
 [scaling.assertion]
 functions = 94010

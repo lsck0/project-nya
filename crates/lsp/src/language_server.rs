@@ -31,7 +31,8 @@ use frontend::editor::HintKinds;
 use frontend::format::tree_format;
 use frontend::laws::{FrontendState, LawRead, labels_check};
 use frontend::importers::{
-    CanonicalFile, CanonicalFiles, ImporterSearch, file_named_twice, importer_find, importers_possible,
+    CanonicalFile, CanonicalFiles, ImportRoot, Importer, ImporterSearch, RootsAsked, SearchEnd, StopCheck,
+    canonical_or_written, file_named_twice, import_roots, importer_find,
 };
 use frontend::loader::{self, ImportPath, Layout, Library, Loaded};
 use frontend::project::{BUILD_FILE, FilePlace, Projects, SourcesUnread, is_project_mark};
@@ -336,6 +337,14 @@ impl Shared {
         if let Some(running) = lock(&self.requests).remove(id) {
             running.token.cancel();
         }
+    }
+
+    /// Why a request asked at a `revision` of the texts is to end: the client waits no more, or a text changed since.
+    fn request_stop(&self, id: &RequestId, revision: u64) -> Option<Stop> {
+        if !lock(&self.requests).contains_key(id) {
+            return Some(Stop::Cancelled);
+        }
+        (self.revision.load(Ordering::Acquire) != revision).then_some(Stop::Edited)
     }
 
     /// Stops the requests over databases of their own, whose texts are outdated.
@@ -1113,7 +1122,7 @@ impl LanguageServer {
     /// The job that answers one request over `reader`, cancelled by `$/cancelRequest` and by the next edit.
     fn request_job<Answer>(&self, id: RequestId, reader: Reader, answer: Answer) -> Job
     where
-        Answer: FnOnce(&Shared, Reader) -> Result<Value, Stop> + Send + 'static,
+        Answer: FnOnce(&Arc<Shared>, Reader) -> Result<Value, Stop> + Send + 'static,
     {
         let shared = self.shared.clone();
         if let Reader::Loaded(loaded) = &reader {
@@ -1320,15 +1329,16 @@ impl LanguageServer {
                 return Ok(ProjectAnswer { value: Value::Null, renamed: None });
             };
             let replacements = rename::rename_replacements(database, &renamed, &params.new_name)?;
+            let origin = replacements.first().map(|declared| database.path(declared.location.file).to_path_buf());
             let changed: BTreeSet<PathBuf> =
                 replacements.iter().map(|replacement| database.path(replacement.location.file).to_path_buf()).collect();
             let edits = answers::rename_edits(database, replacements, places)?;
-            let is_seen_elsewhere = !changed.is_empty() && !rename::is_of_local(database, file, offset);
-            let renamed = is_seen_elsewhere.then(|| {
+            let origin = origin.filter(|_| !rename::is_of_local(database, file, offset));
+            let renamed = origin.map(|origin| {
                 let mut program: Vec<PathBuf> =
                     database.files().iter().map(|&file| database.path(file).to_path_buf()).collect();
                 program.sort();
-                Renamed { name: renamed.name.clone(), changed, program, layout: database.layout().clone() }
+                Renamed { name: renamed.name.clone(), origin, changed, program, layout: database.layout().clone() }
             });
             Ok(ProjectAnswer { value: answers::workspace_edit(edits, is_versioned), renamed })
         })
@@ -1388,7 +1398,7 @@ impl LanguageServer {
             drop(database);
             let place_answer = |database: &Database, file, offset| answer(database, file, offset, &search.places);
             let found = search.run(shared, layout, place_answer)?.map_err(Stop::Refused)?;
-            let checked = found.renamed.map_or(Ok(()), |renamed| search.rename_check(&renamed));
+            let checked = found.renamed.map_or(Ok(()), |renamed| search.rename_check(shared, &renamed));
             // It read files, and an edit or a cancel since then comes before what it says.
             search.wanted(shared)?;
             checked.map(|()| found.value)
@@ -1458,22 +1468,26 @@ struct ProjectAnswer {
     renamed: Option<Renamed>,
 }
 
-/// A rename of `name` that other files could use: the files it edits, `changed`, and those it looked for uses in, `program`, sorted,
-/// loaded with `layout`.
+/// A rename of `name` that other files could use: the file that declares it, `origin`, the files it edits, `changed`,
+/// and those it looked for uses in, `program`, sorted, loaded with `layout`.
 struct Renamed {
     name: String,
+    origin: PathBuf,
     changed: BTreeSet<PathBuf>,
     program: Vec<PathBuf>,
     layout: Layout,
 }
 
-/// The files of a rename's program and those of them that it edits, each sorted.
-struct RenamedFiles<'renamed> {
+/// The files of a rename's program and those of them that it edits, each sorted, and the one that declares the name,
+/// all by `canonical`.
+struct RenamedFiles<'renamed, 'files> {
+    canonical: &'renamed mut CanonicalFiles<'files>,
     program: &'renamed [CanonicalFile<'renamed>],
     targets: &'renamed [CanonicalFile<'renamed>],
+    origin: &'renamed CanonicalFile<'renamed>,
 }
 
-const _: () = assert!(size_of::<RenamedFiles<'static>>() == 32);
+const _: () = assert!(size_of::<RenamedFiles<'static, 'static>>() == 48);
 
 /// A question about the whole project, asked at one place of an open document.
 struct ProjectSearch {
@@ -1538,10 +1552,9 @@ impl ProjectSearch {
     ///    not read.
     /// 2. `file_named_twice` finds a file it edits that the program has under two paths, whose uses it cannot join.
     /// 3. `importer_outside` finds a file that was not read and could use the name.
-    fn rename_check(&self, renamed: &Renamed) -> Result<(), Stop> {
+    fn rename_check(&self, shared: &Arc<Shared>, renamed: &Renamed) -> Result<(), Stop> {
         let files = self.platform.files.as_ref();
-        let library = &renamed.layout.library.root;
-        let library = files.canonicalize(library).unwrap_or_else(|_| library.clone());
+        let library = canonical_or_written(files, &renamed.layout.library.root);
         let projects = Projects::new(files, &library);
         let mut canonical = CanonicalFiles::new(files);
         let own = canonical.file(&self.path);
@@ -1561,53 +1574,86 @@ impl ProjectSearch {
             return Err(Stop::Refused(reason));
         }
         program.sort();
-        let importer =
-            self.importer_outside(&mut canonical, renamed, RenamedFiles { program: &program, targets: &targets });
-        let importer = importer.map_err(|(path, error)| {
-            let path = path.display();
-            Stop::Refused(format!("`{path}` cannot be read, and it could lead to a use of the name: {error}"))
-        })?;
-        let Some(importer) = importer else { return Ok(()) };
-        let importer = importer.display();
+        let origin = canonical.file(&renamed.origin);
+        let known = RenamedFiles { canonical: &mut canonical, program: &program, targets: &targets, origin: &origin };
+        let importer = match self.importer_outside(shared, renamed, known) {
+            Ok(Some(importer)) => importer,
+            Ok(None) => return Ok(()),
+            Err(SearchEnd::Stopped) => return self.wanted(shared).and(Err(Stop::Cancelled)),
+            Err(SearchEnd::Unread(path, error)) => {
+                let path = path.display();
+                let reason = format!("`{path}` cannot be read, and it could lead to a use of the name: {error}");
+                return Err(Stop::Refused(reason));
+            }
+        };
+        let path = importer.path.display();
+        let stands = canonical.file(&importer.path);
+        let stands = canonical.path(&stands);
+        let shown = match stands == importer.path {
+            true => format!("`{path}`"),
+            false => format!("`{path}`, which leads to `{}`,", stands.display()),
+        };
         Err(Stop::Refused(match own_project {
-            Some(own) => format!("`{importer}` could use the name and is no file of the project `{}`", own.display()),
+            _ if importer.of_program => {
+                format!("{shown} finds its imports from a second directory, where the name could mean something else")
+            }
+            Some(own) => format!("{shown} could use the name and is no file of the project `{}`", own.display()),
             None => format!(
-                "`{importer}` could use the name and is not read with this file: a `build.nl` beside it makes them one \
+                "{shown} could use the name and is not read with this file: a `build.nl` beside it makes them one \
                  project"
             ),
         }))
     }
 
-    /// A file that is not in the rename's `program` and could use the name as one of the `targets` declares it. An
-    /// import names nothing above the directory it resolves from, so it is a file of a directory around the target, up
-    /// to the home directory, or for a file of the toolchain in another folder of its `lib/`. The error names what is
-    /// there and cannot be read.
+    /// A file that the rename leaves behind: one that is not in its `program` and could use the name as one of the
+    /// `targets` has it. An import names nothing above the directory it resolves from, so `import_roots` gives where
+    /// such a file may be. The error names what is there and cannot be read.
     fn importer_outside(
         &self,
-        canonical: &mut CanonicalFiles<'_>,
+        shared: &Arc<Shared>,
         renamed: &Renamed,
-        RenamedFiles { program, targets }: RenamedFiles<'_>,
-    ) -> Result<Option<PathBuf>, (PathBuf, io::Error)> {
-        let library = &renamed.layout.library;
-        let projects = Projects::new(self.platform.files.as_ref(), &library.root);
-        let home = self.platform.environment.variable(HOME_VARIABLE).map(PathBuf::from);
+        RenamedFiles { canonical, program, targets, origin }: RenamedFiles<'_, '_>,
+    ) -> Result<Option<Importer>, SearchEnd> {
+        let files = self.platform.files.as_ref();
+        let shipped = &renamed.layout.library;
+        let library = canonical_or_written(files, &shipped.root);
+        let home = self.platform.environment.variable(HOME_VARIABLE);
         // A link and what it leads to stand below other directories each.
         let written = renamed.changed.iter().filter_map(|path| path.parent());
-        let parents: BTreeSet<&Path> =
-            written.chain(targets.iter().map(|target| canonical.directory_of(target))).collect();
-        let mut directories: BTreeSet<PathBuf> =
-            parents.iter().flat_map(|parent| projects.directories_up(parent, home.as_deref())).collect();
-        if parents.iter().any(|parent| parent.starts_with(&library.root)) {
-            directories.extend(library.scopes.iter().map(|scope| library.root.join(scope)));
-        }
-        for directory in directories.into_iter().rev() {
-            let mut starts = importers_possible(projects, &directory)?;
-            starts.retain(|path| renamed.program.binary_search(path).is_err());
+        let written: BTreeSet<&Path> = written.collect();
+        let mut declaring: BTreeSet<PathBuf> =
+            written.into_iter().map(|directory| canonical_or_written(files, directory)).collect();
+        declaring.extend(targets.iter().map(|target| canonical.directory_of(target).to_path_buf()));
+        let is_shipped = declaring.iter().any(|directory| directory.starts_with(&library));
+        let folder = |scope: &String| canonical_or_written(files, &library.join(scope));
+        let asked = RootsAsked {
+            projects: Projects::new(files, &library),
+            declaring,
+            home: home.map(|home| canonical_or_written(files, Path::new(&home))),
+            folders: if is_shipped { shipped.scopes.iter().map(folder).collect() } else { Vec::new() },
+            is_stopped: self.stop_check(shared),
+        };
+        let own = canonical_or_written(files, &renamed.layout.project);
+        for ImportRoot { directory, mut starts } in import_roots(&asked)? {
+            let is_own = directory == own;
+            if is_own {
+                starts.retain(|path| program.binary_search(&canonical.file_unlinked(path)).is_err());
+            }
             if starts.is_empty() {
                 continue;
             }
             let layout = Layout { project: directory, ..renamed.layout.clone() };
-            let search = ImporterSearch { layout: &layout, starts, program, targets, name: &renamed.name, canonical };
+            let search = ImporterSearch {
+                layout: &layout,
+                starts,
+                program,
+                targets,
+                origin,
+                is_own,
+                name: &renamed.name,
+                canonical,
+                is_stopped: asked.is_stopped.clone(),
+            };
             let importer = importer_find(&self.platform, self.executor.as_ref(), search)?;
             if importer.is_some() {
                 return Ok(importer);
@@ -1616,15 +1662,15 @@ impl ProjectSearch {
         Ok(None)
     }
 
+    /// Whether `wanted` ends the request, for the threads that search for it.
+    fn stop_check(&self, shared: &Arc<Shared>) -> StopCheck {
+        let (shared, request, revision) = (shared.clone(), self.request.clone(), self.revision);
+        Arc::new(move || shared.request_stop(&request, revision).is_some())
+    }
+
     /// Whether the client still waits and no text changed since it asked.
     fn wanted(&self, shared: &Shared) -> Result<(), Stop> {
-        if !lock(&shared.requests).contains_key(&self.request) {
-            return Err(Stop::Cancelled);
-        }
-        if shared.revision.load(Ordering::Acquire) != self.revision {
-            return Err(Stop::Edited);
-        }
-        Ok(())
+        shared.request_stop(&self.request, self.revision).map_or(Ok(()), Err)
     }
 
     /// The project's files, among them the documents of it never saved, since `platform` lists them; none outside a

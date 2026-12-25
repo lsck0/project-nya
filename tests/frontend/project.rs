@@ -3,7 +3,9 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
+use frontend::importers::{RootsAsked, import_roots};
 use frontend::loader::{Layout, Library, import_files, import_resolve};
 use frontend::project::{Projects, scope_files};
 use harness::sim::{Faults, Platform, Random, Seed};
@@ -110,7 +112,8 @@ fn r442_a_folder_of_the_toolchain_is_a_project_by_its_place() {
     assert_eq!(import_files(projects, import), Vec::<PathBuf>::new());
 }
 
-/// What a rename looks into: every source whose imports resolve from the project, wherever it lies below it.
+/// What a rename looks into: every source whose imports resolve from a project around the file, wherever it lies below
+/// it.
 #[test]
 fn the_files_everywhere_in_a_project_are_those_whose_imports_resolve_from_it() {
     for seed in 0..SEEDS {
@@ -123,8 +126,17 @@ fn the_files_everywhere_in_a_project_are_those_whose_imports_resolve_from_it() {
                 file.extension().is_some_and(|extension| extension == "nl") && place(file).directory == directory
             };
             let own: Vec<PathBuf> = written.iter().filter(is_own).cloned().collect();
-            let found = projects.sources_everywhere(directory).expect("every directory lists");
-            assert_eq!(found, own, "seed {seed}, {}: {written:?}", directory.display());
+            let asked = RootsAsked {
+                projects,
+                declaring: BTreeSet::from([directory.to_path_buf()]),
+                home: None,
+                folders: Vec::new(),
+                is_stopped: Arc::new(|| false),
+            };
+            let roots = import_roots(&asked).expect("every directory lists");
+            let found = roots.iter().find(|root| root.directory == directory).expect("it is a project");
+            assert_eq!(found.starts, own, "seed {seed}, {}: {written:?}", directory.display());
+            assert!(roots.iter().all(|root| directory.starts_with(&root.directory)), "no link leads from another");
         }
     }
 }

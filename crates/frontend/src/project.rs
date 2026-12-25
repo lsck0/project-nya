@@ -2,8 +2,7 @@
 //!
 //! 1. `Projects::file_place` gives a file its absolute path and the directory its imports resolve from: its project's,
 //!    which `Projects::project_above` finds, or its own where it is in none.
-//! 2. `Projects::sources` lists the files of a project, and none for a directory that is no project's;
-//!    `Projects::sources_everywhere` lists those in `out/`, `vendor/` and hidden directories too.
+//! 2. `Projects::sources` lists the files of a project, and none for a directory that is no project's.
 //! 3. `SourceWalk` lists the files below a directory. It enters no `out/`, no `vendor/`, no hidden entry and no
 //!    symbolic link, and a project's walk no other project either.
 
@@ -20,8 +19,6 @@ use crate::loader::{self, SOURCE_EXTENSION, VENDOR_DIRECTORY, is_absent, path_no
 pub const BUILD_FILE: &str = "build.nl";
 /// The directories no walk enters, R-228's layout: what `nya` generates and the dependencies' own checkouts.
 const DIRECTORIES_SKIPPED: &[&str] = &["out", VENDOR_DIRECTORY];
-/// What no walk enters, not even `Projects::sources_everywhere`: git's own files, among which no source is.
-const GIT_DIRECTORY: &str = ".git";
 /// The file kinds of LANGUAGE_SPEC, The nya command, that a later phase brings, R-086, R-410 and R-408.
 const EXTENSIONS_LATER: &[(&str, &str)] = &[("ni", "P5"), ("nc", "P8"), ("ns", "P8")];
 
@@ -81,17 +78,6 @@ impl<'files> Projects<'files> {
         directory.pop()
     }
 
-    /// `directory` and those above it up to `last`, or to the topmost where `last` is not among them: where the files
-    /// stand that may import one in `directory` which is in no project, since an import names nothing above its root.
-    pub fn directories_up(&self, directory: &Path, last: Option<&Path>) -> Vec<PathBuf> {
-        let mut above = directory.to_path_buf();
-        let mut found = vec![above.clone()];
-        while last != Some(&above) && self.directory_go_up(&mut above) {
-            found.push(above.clone());
-        }
-        found
-    }
-
     /// Whether `directory`, which is the same when it returns, is a project's: a folder of the toolchain's `lib/` by
     /// its place, any other by its `build.nl`.
     pub fn is_project(&self, directory: &mut PathBuf) -> bool {
@@ -127,18 +113,6 @@ impl<'files> Projects<'files> {
         let mut walk = SourceWalk::of_project(*self);
         walk.path_add(directory, Path::new(""))?;
         walk.sources_found()
-    }
-
-    /// Every file of one of nya's kinds whose imports resolve from the project in `directory`: its sources and those
-    /// in `out/`, `vendor/` and hidden directories, which `nya check` of such a file reads though they are no part of
-    /// the project; in path order.
-    pub fn sources_everywhere(&self, directory: &Path) -> Result<Vec<PathBuf>, (PathBuf, io::Error)> {
-        let mut walk = SourceWalk { is_everywhere: true, ..SourceWalk::of_project(*self) };
-        walk.path_add(directory, Path::new(""))?;
-        let mut found: Vec<PathBuf> = walk.sources.into_keys().collect();
-        found.extend(walk.later.into_iter().map(|(path, _)| directory.join(path)));
-        found.sort();
-        Ok(found)
     }
 
     /// Where the file at `path` stands when a symbolic link on the way to it hides that from its project in
@@ -239,13 +213,12 @@ fn walk_enters(name: &OsStr) -> bool {
 
 /// A walk over the files and directories a command names, though a path given names what no walk enters. `projects`
 /// finds the projects below its start, for a walk that leaves them out and gathers them in `others`; a lenient one
-/// leaves out what does not list, which is no error; one that goes everywhere enters all but `GIT_DIRECTORY`; `later`
-/// holds each file of a kind a later phase brings, with the phase.
+/// leaves out what does not list, which is no error; `later` holds each file of a kind a later phase brings, with the
+/// phase.
 pub struct SourceWalk<'files> {
     files: &'files dyn FileSystem,
     projects: Option<Projects<'files>>,
     is_lenient: bool,
-    is_everywhere: bool,
     pub sources: Sources,
     pub later: Vec<(PathBuf, &'static str)>,
     others: Vec<PathBuf>,
@@ -258,7 +231,6 @@ impl<'files> SourceWalk<'files> {
             files,
             projects: None,
             is_lenient: false,
-            is_everywhere: false,
             sources: Sources::new(),
             later: Vec::new(),
             others: Vec::new(),
@@ -326,7 +298,7 @@ impl<'files> SourceWalk<'files> {
     fn entries_add(&mut self, entries: Vec<DirectoryEntry>, shown: &Path, waiting: &mut Vec<WaitingDirectory>) {
         let already_waiting = waiting.len();
         for DirectoryEntry { path, kind } in entries {
-            let Some(name) = path.file_name().filter(|name| self.enters(name)) else { continue };
+            let Some(name) = path.file_name().filter(|name| walk_enters(name)) else { continue };
             match kind {
                 EntryKind::File if matches!(file_kind(&path), FileKind::Other) => {}
                 EntryKind::File => {
@@ -342,13 +314,6 @@ impl<'files> SourceWalk<'files> {
             }
         }
         waiting[already_waiting..].reverse();
-    }
-
-    fn enters(&self, name: &OsStr) -> bool {
-        match self.is_everywhere {
-            true => name != GIT_DIRECTORY,
-            false => walk_enters(name),
-        }
     }
 }
 

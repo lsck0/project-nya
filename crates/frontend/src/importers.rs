@@ -3,28 +3,34 @@
 //! 1. `CanonicalFiles` tells which paths are one file. It follows the links of each directory once, and looks at a file
 //!    itself only to see whether it is a link.
 //! 2. `file_named_twice` finds a file that the program has under two paths.
-//! 3. `importer_find` finds a file that holds the name and leads to a file that declares it, in rounds over an
-//!    `ImportGraph`. `files_scan` reads the files of a round on all threads, each worker with buffers of its own, and
-//!    `Scan::file_add` takes from each whether it holds the name and the paths it imports. `imports_resolve` finds the
-//!    files of each path once, which the next round reads.
-//! 4. `files_leading_to` follows the imports back from the declaring files.
+//! 3. `import_roots` finds the directories that imports of a file can resolve from. `RootWalk::around_add` goes up from
+//!    the file, `RootWalk::trees_walk` down through each project there and through what its links lead to, and
+//!    `RootWalk::roots_found` keeps those from which an import can lead out to the file.
+//! 4. `importer_find` finds a file that holds the name and leads to a file that declares it, in rounds over an
+//!    `ImportGraph` for each of the directories. `files_scan` reads the files of a round on all threads, each worker
+//!    with buffers of its own, and `Scan::file_add` takes from each whether it holds the name and the paths it imports.
+//!    `imports_resolve` finds the files of each path once, which the next round reads.
+//! 5. `importers_of` follows the imports back from the declaring files, and `ImportGraph::importer_among` takes the
+//!    first file that a rename would leave behind.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::io;
+use std::ops::Bound;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use harness::jobs::{Executor, map};
 use harness::meter::{Owner, owner_enter};
-use harness::sim::{EntryKind, FileSystem, Platform};
+use harness::sim::{DirectoryEntry, EntryKind, FileSystem, Platform, READ_ERROR_CODE};
 
-use crate::loader::{self, Layout, SOURCE_EXTENSION, import_files_read, import_resolve, is_absent, is_package_path};
-use crate::project::Projects;
+use crate::lang;
+use crate::loader::{self, Layout, import_files_read, import_resolve, is_absent, is_package_path};
+use crate::project::{FileKind, Projects, file_kind};
 use crate::query;
-use crate::syntax::{TokenKind, Tokens, tokens_scan_into};
+use crate::syntax::{TokenIndex, TokenKind, Tokens, tokens_scan_into};
 
 // ------------------------------------------------------------------------------------------------------ canonical files
 
@@ -64,6 +70,16 @@ impl<'files> CanonicalFiles<'files> {
         CanonicalFile { directory, name: Cow::Borrowed(path.file_name().unwrap_or_default()) }
     }
 
+    /// `file` for a path on which no link stands.
+    pub fn file_unlinked<'path>(&mut self, path: &'path Path) -> CanonicalFile<'path> {
+        let directory = path.parent().unwrap_or(path);
+        let directory = match self.written.get(directory) {
+            Some(&known) => known,
+            None => self.directory_add(directory, directory.to_path_buf()),
+        };
+        CanonicalFile { directory, name: Cow::Borrowed(path.file_name().unwrap_or_default()) }
+    }
+
     /// The path of `file` without links.
     pub fn path(&self, file: &CanonicalFile<'_>) -> PathBuf {
         self.directory_of(file).join(&file.name)
@@ -78,7 +94,11 @@ impl<'files> CanonicalFiles<'files> {
         if let Some(&known) = self.written.get(written) {
             return known;
         }
-        let canonical = self.files.canonicalize(written).unwrap_or_else(|_| written.to_path_buf());
+        let canonical = canonical_or_written(self.files, written);
+        self.directory_add(written, canonical)
+    }
+
+    fn directory_add(&mut self, written: &Path, canonical: PathBuf) -> u32 {
         let next = number_next(self.directories.len());
         let place = *self.written.entry(canonical.clone()).or_insert(next);
         if place == next {
@@ -87,6 +107,11 @@ impl<'files> CanonicalFiles<'files> {
         self.written.insert(written.to_path_buf(), place);
         place
     }
+}
+
+/// Where a path leads, or the path itself where nothing is there.
+pub fn canonical_or_written(files: &dyn FileSystem, path: &Path) -> PathBuf {
+    files.canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 /// Two paths of a file that a program has twice.
@@ -114,70 +139,370 @@ pub fn file_named_twice<'path>(
     None
 }
 
-// ----------------------------------------------------------------------------------------------------------- importers
+// -------------------------------------------------------------------------------------------------------- import roots
 
-/// The files whose imports resolve from `directory`, in path order: those of the project there, in `out/`, `vendor/`
-/// and hidden directories too, and those that stand directly in it where it is in none.
-pub fn importers_possible(projects: Projects<'_>, directory: &Path) -> Result<Vec<PathBuf>, (PathBuf, io::Error)> {
-    match projects.project_above(directory) {
-        Some(project) if project == directory => projects.sources_everywhere(directory),
-        // Its files are those of the project above.
-        Some(_) => Ok(Vec::new()),
-        None => {
-            let mut found = match projects.files.read_dir(directory) {
-                Ok(entries) => entries,
-                Err(error) if is_absent(&error) => Vec::new(),
-                Err(error) => return Err((directory.to_path_buf(), error)),
-            };
-            found.retain(|path| path.extension().is_some_and(|extension| extension == SOURCE_EXTENSION));
-            Ok(found)
-        }
+/// Whether a search is to end without an answer, asked between its batches on every thread. Once it is, it stays so.
+pub type StopCheck = Arc<dyn Fn() -> bool + Send + Sync>;
+
+/// Why a search has no answer: it was stopped, or what is there and cannot be read could hold one.
+#[derive(Debug)]
+pub enum SearchEnd {
+    Stopped,
+    Unread(PathBuf, io::Error),
+}
+
+impl From<(PathBuf, io::Error)> for SearchEnd {
+    fn from((path, error): (PathBuf, io::Error)) -> Self {
+        Self::Unread(path, error)
     }
 }
 
+/// What no walk for importers enters: git's own files, among which no source is.
+const GIT_DIRECTORY: &str = ".git";
+
+/// Files in the directories `declaring`, for which `import_roots` asks who could import them. No link stands on any of
+/// the paths here, those of `projects` among them. `home` is the last directory around them that counts, and `folders`
+/// are the toolchain's where one of the files is the toolchain's.
+pub struct RootsAsked<'asked> {
+    pub projects: Projects<'asked>,
+    pub declaring: BTreeSet<PathBuf>,
+    pub home: Option<PathBuf>,
+    pub folders: Vec<PathBuf>,
+    pub is_stopped: StopCheck,
+}
+
+/// A directory that imports resolve from, and the files whose own imports do, sorted: those of the project there, in
+/// `out/`, `vendor/` and hidden directories too, or those that stand directly in it where it is in none.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ImportRoot {
+    pub directory: PathBuf,
+    pub starts: Vec<PathBuf>,
+}
+
+const _: () = assert!(size_of::<ImportRoot>() == 48);
+
+/// The directories from which an import could lead to a file in one of `declaring`, the last by path first. Such a file
+/// lies below each directory around it. From any other directory only a symbolic link leads there: it is among them
+/// where it lies in a project around the file, or where a link of such a project leads to it, and has a link below it.
+pub fn import_roots(asked: &RootsAsked<'_>) -> Result<Vec<ImportRoot>, SearchEnd> {
+    let mut walk = RootWalk {
+        asked,
+        roots: Vec::new(),
+        tops: BTreeSet::new(),
+        trees: Vec::new(),
+        linked: Vec::new(),
+        linking: BTreeSet::new(),
+    };
+    walk.around_add()?;
+    for folder in &asked.folders {
+        walk.project_add(folder.clone());
+    }
+    walk.trees_walk()?;
+    Ok(walk.roots_found())
+}
+
+/// A walk down from the directories `tops`, of which `trees` still wait: it enters no directory twice, since it follows
+/// a link only to a tree that is new and stops where another one starts. `linked` are the files that links lead to, and
+/// `linking` the directories in which a link stands.
+struct RootWalk<'walk, 'asked> {
+    asked: &'walk RootsAsked<'asked>,
+    roots: Vec<ImportRoot>,
+    tops: BTreeSet<PathBuf>,
+    trees: Vec<EnteredDirectory>,
+    linked: Vec<LinkedFile>,
+    linking: BTreeSet<PathBuf>,
+}
+
+/// A directory that a walk has met and not listed yet; `root` is that of its project, none outside one.
+struct EnteredDirectory {
+    path: PathBuf,
+    root: Option<u32>,
+}
+
+const _: () = assert!(size_of::<EnteredDirectory>() == 32);
+
+/// A link to a source file, by where it leads, and the root its imports resolve from.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct LinkedFile {
+    root: u32,
+    target: PathBuf,
+    path: PathBuf,
+}
+
+const _: () = assert!(size_of::<LinkedFile>() == 56);
+
+/// A directory on the way up from a declaring file.
+struct AroundDirectory {
+    path: PathBuf,
+    is_project: bool,
+}
+
+const _: () = assert!(size_of::<AroundDirectory>() == 32);
+
+impl RootWalk<'_, '_> {
+    /// Adds each directory around the declaring files: a project as a tree, and one in no project with the files that
+    /// stand directly in it. Each is asked for once, whatever lies below it.
+    fn around_add(&mut self) -> Result<(), SearchEnd> {
+        let projects = self.asked.projects;
+        // By each directory met, whether it is in a project.
+        let mut met: BTreeMap<PathBuf, bool> = BTreeMap::new();
+        for declaring in &self.asked.declaring {
+            let mut above = declaring.clone();
+            let mut unmet = Vec::new();
+            let mut is_in_project = loop {
+                if let Some(&known) = met.get(&above) {
+                    break known;
+                }
+                let is_project = projects.is_project(&mut above);
+                unmet.push(AroundDirectory { path: above.clone(), is_project });
+                let is_last = self.asked.home.as_ref() == Some(&above);
+                if !above.pop() {
+                    break false;
+                }
+                if is_last {
+                    break projects.project_above(&above).is_some();
+                }
+            };
+            while let Some(AroundDirectory { path, is_project }) = unmet.pop() {
+                is_in_project |= is_project;
+                if is_project {
+                    self.project_add(path.clone());
+                } else if !is_in_project {
+                    self.loose_add(&path)?;
+                }
+                met.insert(path, is_in_project);
+            }
+        }
+        Ok(())
+    }
+
+    /// Adds a directory of no project with the files that stand directly in it.
+    fn loose_add(&mut self, directory: &Path) -> Result<(), SearchEnd> {
+        let mut starts = match self.asked.projects.files.read_dir(directory) {
+            Ok(entries) => entries,
+            Err(error) if is_absent(&error) => Vec::new(),
+            Err(error) => return Err(SearchEnd::Unread(directory.to_path_buf(), error)),
+        };
+        starts.retain(|path| is_of_nya(path));
+        self.roots.push(ImportRoot { directory: directory.to_path_buf(), starts });
+        Ok(())
+    }
+
+    /// Adds a project as a tree to walk, unless it is one already.
+    fn project_add(&mut self, directory: PathBuf) {
+        if self.tops.insert(directory.clone()) {
+            let root = Some(self.root_add(directory.clone()));
+            self.trees.push(EnteredDirectory { path: directory, root });
+        }
+    }
+
+    fn root_add(&mut self, directory: PathBuf) -> u32 {
+        let next = number_next(self.roots.len());
+        self.roots.push(ImportRoot { directory, starts: Vec::new() });
+        next
+    }
+
+    /// Lists each directory of the trees, and of those that links on the way add.
+    fn trees_walk(&mut self) -> Result<(), SearchEnd> {
+        let projects = self.asked.projects;
+        while let Some(EnteredDirectory { mut path, root }) = self.trees.pop() {
+            if (self.asked.is_stopped)() {
+                return Err(SearchEnd::Stopped);
+            }
+            let entries = match projects.files.entries(&path) {
+                Ok(entries) => entries,
+                // One removed since its own directory was listed holds nothing.
+                Err(error) if is_absent(&error) => continue,
+                Err(error) => return Err(SearchEnd::Unread(path, error)),
+            };
+            let is_new_project = root.is_none_or(|root| self.roots[root as usize].directory != path)
+                && projects.is_listed_project(&mut path, &entries);
+            let root = if is_new_project { Some(self.root_add(path.clone())) } else { root };
+            self.entries_add(EnteredDirectory { path, root }, entries)?;
+        }
+        Ok(())
+    }
+
+    /// Adds the files among the entries of one directory, and the directories to those that wait.
+    fn entries_add(
+        &mut self,
+        EnteredDirectory { path: directory, root }: EnteredDirectory,
+        entries: Vec<DirectoryEntry>,
+    ) -> Result<(), SearchEnd> {
+        // Outside a project each directory is a root of its own, once a file stands in it.
+        let mut own = root;
+        for DirectoryEntry { path, kind } in entries {
+            match kind {
+                EntryKind::File if is_of_nya(&path) => {
+                    let own = *own.get_or_insert_with(|| self.root_add(directory.clone()));
+                    self.roots[own as usize].starts.push(path);
+                }
+                EntryKind::Directory if !path.ends_with(GIT_DIRECTORY) && !self.tops.contains(&path) => {
+                    self.trees.push(EnteredDirectory { path, root });
+                }
+                EntryKind::Symlink if !path.ends_with(GIT_DIRECTORY) => {
+                    let Some(target) = self.link_follow(&path)? else { continue };
+                    let root = *own.get_or_insert_with(|| self.root_add(directory.clone()));
+                    self.linked.push(LinkedFile { root, target, path });
+                }
+                // The read of a pipe may never end.
+                EntryKind::File | EntryKind::Directory | EntryKind::Symlink | EntryKind::Special => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// The source file a link leads to, `None` where it leads to a directory, whose tree is added, or to neither.
+    fn link_follow(&mut self, link: &Path) -> Result<Option<PathBuf>, SearchEnd> {
+        let files = self.asked.projects.files;
+        let target = match files.canonicalize(link) {
+            Ok(target) => target,
+            Err(error) if is_link_unread(&error) => return Err(SearchEnd::Unread(link.to_path_buf(), error)),
+            // It leads to nothing, or back to itself.
+            Err(_) => return Ok(None),
+        };
+        let kind = files.entry_kind(&target);
+        let is_source = kind == Some(EntryKind::File) && is_of_nya(link);
+        if is_source || kind == Some(EntryKind::Directory) {
+            self.linking.extend(link.parent().map(Path::to_path_buf));
+        }
+        if is_source {
+            return Ok(Some(target));
+        }
+        if kind == Some(EntryKind::Directory) {
+            self.linked_directory_add(target);
+        }
+        Ok(None)
+    }
+
+    /// Adds the project that a linked directory is in, or the directory itself outside one, since the way up from a
+    /// file there is that of the directory, not of the link.
+    fn linked_directory_add(&mut self, target: PathBuf) {
+        let project = self.asked.projects.project_above(&target);
+        let is_project = project.is_some();
+        let top = project.unwrap_or(target);
+        // One around the declaring files is looked into already as far as `home` lets it.
+        if self.is_walked(&top) || holds_any(&self.asked.declaring, &top) {
+            return;
+        }
+        if is_project {
+            self.project_add(top);
+        } else {
+            self.tops.insert(top.clone());
+            self.trees.push(EnteredDirectory { path: top, root: None });
+        }
+    }
+
+    /// Whether a directory lies in one of the trees, and not in a part that no walk enters.
+    fn is_walked(&self, directory: &Path) -> bool {
+        for around in directory.ancestors() {
+            if self.tops.contains(around) {
+                return true;
+            }
+            if around.ends_with(GIT_DIRECTORY) {
+                return false;
+            }
+        }
+        false
+    }
+
+    /// The roots from which an import can lead to a declaring file, each with every file once: a link to one that is
+    /// among the root's files, or that another link of it leads to, says nothing new.
+    fn roots_found(self) -> Vec<ImportRoot> {
+        let Self { asked, mut roots, mut linked, linking, .. } = self;
+        roots.iter_mut().for_each(|root| root.starts.sort());
+        linked.sort();
+        linked.dedup_by(|later, first| later.root == first.root && later.target == first.target);
+        linked.retain(|link| roots[link.root as usize].starts.binary_search(&link.target).is_err());
+        for link in linked {
+            roots[link.root as usize].starts.push(link.path);
+        }
+        roots.retain(|root| {
+            let is_near = holds_any(&asked.declaring, &root.directory) || asked.folders.contains(&root.directory);
+            !root.starts.is_empty() && (is_near || holds_any(&linking, &root.directory))
+        });
+        roots.iter_mut().for_each(|root| root.starts.sort());
+        roots.sort_by(|left, right| right.directory.cmp(&left.directory));
+        roots
+    }
+}
+
+/// Whether one of the directories is `top` or lies below it: they stand right behind it in path order.
+fn holds_any(directories: &BTreeSet<PathBuf>, top: &Path) -> bool {
+    let from_top = (Bound::Included(top), Bound::Unbounded);
+    directories.range::<Path, _>(from_top).next().is_some_and(|directory| directory.starts_with(top))
+}
+
+/// Whether a path is of one of nya's files.
+fn is_of_nya(path: &Path) -> bool {
+    !matches!(file_kind(path), FileKind::Other)
+}
+
+/// Whether a link that leads nowhere may lead somewhere all the same.
+fn is_link_unread(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::PermissionDenied || error.raw_os_error() == Some(READ_ERROR_CODE)
+}
+
+// ----------------------------------------------------------------------------------------------------------- importers
+
 /// What `importer_find` looks for, from the files `starts`, whose imports resolve in `layout`: a use of `name` as one
-/// of the files `targets` declares it. The files of the `program` are known already and no answer. `starts`, `program`
-/// and `targets` are sorted, each once.
+/// of the files `targets` has it, those that a rename edits, of which `origin` declares it. The files of the `program`
+/// are known already and no answer where their imports resolve in this layout too, `is_own`; from another directory
+/// they may lead elsewhere. `starts`, `program` and `targets` are sorted, each once.
 pub struct ImporterSearch<'search, 'files> {
     pub layout: &'search Layout,
     pub starts: Vec<PathBuf>,
     pub program: &'search [CanonicalFile<'search>],
     pub targets: &'search [CanonicalFile<'search>],
+    pub origin: &'search CanonicalFile<'search>,
+    pub is_own: bool,
     pub name: &'search str,
     pub canonical: &'search mut CanonicalFiles<'files>,
+    pub is_stopped: StopCheck,
 }
 
-/// The first file outside the program that holds the name and whose imports, or those of what it imports,
-/// lead to one of the targets. It reads the imports alone and follows none to a package, which cannot name a file here,
-/// nor into the toolchain, unless a target is there. The error names a file or a directory that is there and cannot be
-/// read.
+/// A file that a rename would leave behind: one outside the program that could use the name, or one `of_program`
+/// whose name could mean something else to the imports that resolve from the directory looked at.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Importer {
+    pub path: PathBuf,
+    pub of_program: bool,
+}
+
+/// The first file that holds the name and whose imports, or those of what it imports, lead to one of the targets, but
+/// for those a rename changes rightly. It reads the imports alone and follows none to a package, which cannot name a
+/// file here, nor into the toolchain, unless a target is there. The error names a file or a directory that is there and
+/// cannot be read.
 pub fn importer_find(
     platform: &Platform,
     executor: &dyn Executor,
     search: ImporterSearch<'_, '_>,
-) -> Result<Option<PathBuf>, (PathBuf, io::Error)> {
+) -> Result<Option<Importer>, SearchEnd> {
     let _owner = owner_enter(Owner::Load);
     let _span = harness::probe!("load.importer");
-    let ImporterSearch { layout, starts, program, targets, name, canonical } = search;
+    let ImporterSearch { layout, starts, program, targets, origin, is_own, name, canonical, is_stopped } = search;
     let files = platform.files.as_ref();
     let library = &layout.library.root;
-    let shipped = files.canonicalize(library).unwrap_or_else(|_| library.clone());
+    let shipped = canonical_or_written(files, library);
     let is_target_shipped = targets.iter().any(|target| canonical.directory_of(target).starts_with(&shipped));
     let library_unread = (!is_target_shipped).then_some(library.as_path());
     let mut graph = ImportGraph::from_starts(starts, name);
     while graph.scanned < graph.paths.len() {
-        let scans = files_scan(platform, executor, &graph)?;
+        let scans = files_scan(platform, executor, UnscannedFiles { graph: &graph, is_stopped: &is_stopped })?;
         graph.scans_add(scans);
         graph.imports_resolve(files, layout, library_unread)?;
     }
     harness::counter!("load.importers_read", graph.paths.len() as u64);
-    let declaring = graph.files_among(canonical, targets);
-    let leads = graph.files_leading_to(declaring);
-    let leading = graph.holders.iter().filter(|&&file| leads[file as usize]);
-    let mut holders: Vec<&PathBuf> = leading.map(|&file| &graph.paths[file as usize]).collect();
-    holders.sort();
-    let outside = holders.into_iter().find(|path| program.binary_search(&canonical.file(path)).is_err());
-    Ok(outside.cloned())
+    Ok(graph.importer_among(canonical, RenamedProgram { program, targets, origin, is_own }))
+}
+
+/// The files that a rename knows, `ImporterSearch`'s.
+#[derive(Clone, Copy)]
+struct RenamedProgram<'search> {
+    program: &'search [CanonicalFile<'search>],
+    targets: &'search [CanonicalFile<'search>],
+    origin: &'search CanonicalFile<'search>,
+    is_own: bool,
 }
 
 /// That a file imports a path or that a path names a file, each by its number.
@@ -296,16 +621,13 @@ impl ImportGraph {
         found
     }
 
-    /// For each file whether it is one of `declaring` or its imports lead to one.
-    fn files_leading_to(&self, declaring: Vec<u32>) -> Vec<bool> {
+    /// For each file whether its imports, or those of what it imports, lead to one of `sources`.
+    fn importers_of(&self, sources: &[u32]) -> Vec<bool> {
         let importers = EdgesInto::from_edges(&self.imports, self.imported.len());
         let naming = EdgesInto::from_edges(&self.named, self.paths.len());
         let mut leads = vec![false; self.paths.len()];
         let mut is_followed = vec![false; self.imported.len()];
-        let mut waiting = declaring;
-        for &file in &waiting {
-            leads[file as usize] = true;
-        }
+        let mut waiting = sources.to_vec();
         while let Some(file) = waiting.pop() {
             for &import in naming.sources(file) {
                 if std::mem::replace(&mut is_followed[import as usize], true) {
@@ -319,6 +641,42 @@ impl ImportGraph {
             }
         }
         leads
+    }
+
+    /// The first file in path order that holds the name and that the rename leaves behind.
+    ///
+    /// - One outside the program, where it is one of the targets or its imports lead to one.
+    /// - One of the program that the rename does not change, where its imports lead to a target from here.
+    /// - One that it changes, where its imports lead to a file with the name from here and not to the declaration.
+    fn importer_among(&self, canonical: &mut CanonicalFiles<'_>, known: RenamedProgram<'_>) -> Option<Importer> {
+        let mut declaring = self.files_among(canonical, known.targets);
+        declaring.sort_unstable();
+        let of_target = self.importers_of(&declaring);
+        // What a file of the program means from its own directory was checked with it.
+        let (of_origin, of_holder) = if known.is_own {
+            (Vec::new(), Vec::new())
+        } else {
+            let origins = self.files_among(canonical, std::slice::from_ref(known.origin));
+            (self.importers_of(&origins), self.importers_of(&self.holders))
+        };
+        let mut holders = self.holders.clone();
+        holders.sort_by(|&left, &right| self.paths[left as usize].cmp(&self.paths[right as usize]));
+        for holder in holders {
+            let path = &self.paths[holder as usize];
+            let place = holder as usize;
+            let is_target = declaring.binary_search(&holder).is_ok();
+            if !is_target && !of_target[place] {
+                continue;
+            }
+            let file = canonical.file(path);
+            let of_program = known.program.binary_search(&file).is_ok();
+            let is_known = of_program && (known.is_own || file == *known.origin);
+            if is_known || (of_program && is_target && (of_origin[place] || !of_holder[place])) {
+                continue;
+            }
+            return Some(Importer { path: path.clone(), of_program });
+        }
+        None
     }
 }
 
@@ -388,23 +746,32 @@ struct ScannedFiles {
 struct ScanBuffers {
     text: Vec<u8>,
     tokens: Tokens,
+    imported: Vec<u8>,
 }
 
-/// Reads the files of `graph` that are not read yet, in batches that the workers take one after the other. The error
-/// is that of the first file that cannot be read, whatever worker met it.
+/// The files of a graph that are not read yet.
+#[derive(Clone, Copy)]
+struct UnscannedFiles<'search> {
+    graph: &'search ImportGraph,
+    is_stopped: &'search StopCheck,
+}
+
+/// Reads the files in batches that the workers take one after the other, until the search is stopped. The error is that
+/// of the first file that cannot be read, whatever worker met it.
 fn files_scan(
     platform: &Platform,
     executor: &dyn Executor,
-    graph: &ImportGraph,
-) -> Result<Vec<Scan>, (PathBuf, io::Error)> {
+    UnscannedFiles { graph, is_stopped }: UnscannedFiles<'_>,
+) -> Result<Vec<Scan>, SearchEnd> {
     let batch_next = Arc::new(AtomicUsize::new(graph.scanned));
     let scanned = ScannedFiles { files: platform.files.clone(), paths: graph.paths.clone(), name: graph.name.clone() };
+    let is_ended = is_stopped.clone();
     let scan = move |_worker: usize| {
         let mut buffers = ScanBuffers::default();
         let mut scan = Scan::default();
         loop {
             let start = batch_next.fetch_add(FILES_PER_BATCH, Ordering::Relaxed);
-            if start >= scanned.paths.len() || scan.unread.is_some() {
+            if start >= scanned.paths.len() || scan.unread.is_some() || is_ended() {
                 return scan;
             }
             for file in start..scanned.paths.len().min(start + FILES_PER_BATCH) {
@@ -415,9 +782,12 @@ fn files_scan(
     let batch_count = (graph.paths.len() - graph.scanned).div_ceil(FILES_PER_BATCH);
     let workers = (0..executor.thread_count().clamp(1, batch_count)).collect();
     let mut scans = loader::results(map(executor, workers, Arc::new(scan)));
+    if is_stopped() {
+        return Err(SearchEnd::Stopped);
+    }
     let unread = scans.iter_mut().filter_map(|scan| scan.unread.take()).min_by_key(|unread| unread.file);
     match unread {
-        Some(UnreadFile { file, error }) => Err((graph.paths[file as usize].clone(), error)),
+        Some(UnreadFile { file, error }) => Err(SearchEnd::Unread(graph.paths[file as usize].clone(), error)),
         None => Ok(scans),
     }
 }
@@ -453,20 +823,22 @@ impl Scan {
         self.imports_add(file, buffers);
     }
 
-    /// Adds the path of each `scope "..."` in a file's text. Its tokens alone say so, so a file that does not parse
-    /// has its imports too.
+    /// Adds the path of each `scope "..."` in a file's text, decoded as the loader's `string_text` does. Its tokens alone
+    /// say so, so a file that does not parse has its imports too.
     fn imports_add(&mut self, file: u32, buffers: &mut ScanBuffers) {
-        let ScanBuffers { text, tokens } = buffers;
+        let ScanBuffers { text, tokens, imported } = buffers;
         tokens_scan_into(text, tokens);
         let mut follows_scope = false;
-        for (index, &kind) in tokens.kinds.iter().enumerate() {
+        for token in (0..tokens.count()).map(TokenIndex) {
+            let kind = tokens.kind(token);
             if kind.is_trivia() {
                 continue;
             }
             if follows_scope && kind == TokenKind::String {
-                let string = tokens.starts[index] as usize + 1..tokens.starts[index + 1] as usize - 1;
-                // One that nothing ends is shorter than its quotes.
-                if let Some(Ok(path)) = text.get(string).map(str::from_utf8) {
+                imported.clear();
+                // One that does not decode names no file.
+                let is_decoded = lang::string_decode_into(tokens.text(token, text), imported).is_ok();
+                if let Some(path) = str::from_utf8(imported).ok().filter(|_| is_decoded) {
                     let to = self.import_number(path);
                     self.imports.push(Edge { from: file, to });
                 }

@@ -10571,3 +10571,17 @@ Requirement ids point to where the rule lives now.
   name of the prelude (no directory tells where they are); the project held loaded between requests (it would have to
   follow every file on disk, and is the load's to solve); a warning beside a rename done in part (the protocol has no
   place for one, and the edit is applied by then).
+- 2026-12-25, what a rename follows by a symbolic link, R-005, decided by the agent, under the principle that a rename
+  is never done in part without a word. The search for importers goes into the projects around the file, those nested in
+  them among them, and follows each link there: a file it leads to has its imports resolved where the link stands, as
+  `nya check` of the link does, and a directory is walked with the project it stands in, whose own links are followed
+  on. Such a place is read only where a link stands in it, since nothing else leads out of it to the file, so a linked
+  package or a store of tools costs its listing alone. Each directory is entered once, by its path without links, and
+  none that lies around the file, which is looked into up to the home directory anyway. `HOME` and the project count by
+  where they stand, not by the path they are written with. The declaration's file and each one edited are compared with
+  every place they are read from: one that a link brings into another project, where the name means another file's,
+  refuses. A field of a type in `std/core`, public or not, is refused, since a public function may hand the type out,
+  and so is what a file that `std/core` imports has in public. The searches look between batches whether the client
+  still waits. Rejected: a walk of a linked directory with the project's own root (its imports do not resolve from
+  there, so it refuses what is no use and misses what is one); a walk over the disk for links that lead here from
+  elsewhere (docs/TODO.md holds what that leaves).

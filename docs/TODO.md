@@ -651,11 +651,18 @@ Language server:
   "geo"` and in `geo.shapes.twice`, since no declaration binds such a scope and the checker's `Walk` records nothing at
   its name, where a rename of the scope itself is refused as unknown too, not as the file's name; and, for every
   name but a local, a use in a file that is not read, R-005.
-- A rename misses one importer without a word: a file in a directory that is not around the renamed one and reaches it
-  through a symbolic link of its own, `b/user.nl` over `b/link`, which leads to `a`. Nothing at `a` tells of the link.
-  The same holds for a file that is itself reached only through a linked directory, which no walk enters.
+- A rename misses one importer without a word: a file that reaches the renamed one through a symbolic link of its own,
+  `b/user.nl` over `b/link`, which leads to `a`, where `b` is in no project around `a` and no link of such a project
+  leads to `b`. Nothing at `a` tells of the link, so only a walk over the whole disk would find it. Links within a
+  project around the file, and out of one and back, are followed.
 - References and a rename load the whole project again for each request, which the rows `references` and `renames` of
-  `scaling.*` hold: nearly all calls of both are the load's and salsa's, for each file of the project.
+  `scaling.*` hold. Of about 305 allocator calls that a rename makes for each file of the project, about 259 are the
+  load's and salsa's, as for references, and 46 its own: 25 in `scaling.language_server` and 21 in `scaling.harness`.
+  Both numbers grow with the files, which AGENTS.md does not allow a stage.
+- The checker finds the marks of `std/gpu`, `Texture2D`, `position` and the others of `GPU_MARKS`, by their names,
+  `check/shaders.rs`, so a rename of one there would leave the checker behind. No rename in today's `std/gpu.nl` gets
+  that far, since forms of a later phase in `std/` refuse it. The refusal is to come with the phase that lifts the last
+  of them. The `main` of a `build.nl`, R-008, is refused as any program's is.
 - `textDocument/prepareRename` answers nothing where a rename is refused, and drops the reason, which the client shows
   only once the new name is typed. It also asks for no other file, so it can offer a name whose rename is refused.
 - An import that names a pipe reads it, `nya check` and the server alike, and may wait for ever.
