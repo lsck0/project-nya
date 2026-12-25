@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use frontend::check::NEEDS_MAX;
-use harness::jobs::{self, Executor, ThreadExecutor};
+use harness::jobs::{self, ThreadExecutor};
 use harness::sim::Seed;
 
 use super::super::check::{check_run, codes_and_lines, platform_with_std, project_check};
@@ -365,14 +365,10 @@ fn a_type_written_after_a_cycle_or_a_long_chain_keeps_its_own_errors() {
     assert_eq!(codes, ["N0043", "N0008", "N0008"], "{found:?}");
 }
 
+/// On a worker's stack: a seed may ask the last link first.
 #[test]
 fn a_chain_of_declarations_past_the_limit_is_one_error_at_its_first_link_too_far() {
-    // The seed may ask the last link first, which takes the stack of a worker and not that of a test's thread.
-    ThreadExecutor::new(1).run(Box::new(|_| chains_past_the_limit_check()));
-}
-
-fn chains_past_the_limit_check() {
-    for (form, first, next) in LINK_FORMS {
+    let form_check = |(form, first, next): LinkForm| {
         let platform = platform_with_std(Seed(0));
         let (_, code, diagnostics) = check_run(&platform, chain(NEEDS_MAX, first, next).as_bytes());
         assert_eq!((code, diagnostics.len()), (0, 0), "{form}: {diagnostics:?}");
@@ -381,6 +377,9 @@ fn chains_past_the_limit_check() {
         let wanted = ("N0043".to_owned(), vec![(NEEDS_MAX as u64 + 4, name)]);
         assert_eq!(one_error(&chain(NEEDS_MAX + 1, first, next)), wanted, "{form}");
         assert_eq!(one_error(&chain(100_000, first, next)), wanted, "{form}");
+    };
+    for checked in jobs::map(&ThreadExecutor::new(4), LINK_FORMS.to_vec(), Arc::new(form_check)) {
+        checked.unwrap_or_else(|panic| panic!("{panic:?}"));
     }
 }
 
