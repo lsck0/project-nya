@@ -105,7 +105,6 @@ docs/
 notes/                      dated research notes written here, one directory per <date>-<topic>
 skills/nya/SKILL.md         the shipped skill for agents writing nya, its command table generated from the CLI's
                             command table
-skills/<name>/SKILL.md      a skill for agents working on this repository, its row in AGENTS.md
 AGENTS.md                   commands, each week's passing command, the seed replay rule, the pointer to this layout,
                             gotchas
 LICENSE                     the MIT licence of the whole repository
@@ -9821,3 +9820,10 @@ coordinates the work, was decided by an agent. Requirement ids point to where th
     and P0's exit with them; P2 loses the clauses on memory and batches. The checks and the lowering on all threads move
     from P2 to P0 with it, and the constants by level from P3, R-015. Reason: R-378 is P0's requirement and holds from
     the first commit.
+
+- 2026-12-25, decided by the designer, by voice: "update all documentations, agent files, and whatnot. To make it follow
+  the instructions in the skills more." and "focus on fixing all mismatches to the skills." The skills for working on
+  this repository are global ones, `l-project-nya-<workflow>`, kept by the dotfiles; the repository's own `skills/` holds
+  only the shipped `skills/nya`, R-324. Where the work stands is written in `docs/TODO.md` alone. File system structure;
+  AGENTS.md, Skills and Where the work stands. Reverses the entry that gave each workflow a skill in `skills/<name>/`.
+  Rejected: a second copy of the skills here, since two places drift apart.

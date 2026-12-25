@@ -5,12 +5,14 @@ to work on it. "Go" means: read this file, then run the work loop below until th
 
 ## Skills
 
-Agent skills live in `skills/<name>/SKILL.md`; `skills/nya/` is the shipped skill of R-324, the others are for working
-here. Write a skill when a workflow took more than one obvious command to work out, and add its row here in the same
-commit.
+The skills for working here are global, `~/.claude/skills/l-*`, and every harness lists them. Load `l-style` and its
+parts before writing anything, `l-project-agents` at the start of work, `l-resources` before a heavy run. A workflow of
+this repository that took more than one obvious command to work out becomes a skill `l-project-nya-<workflow>`: draft it
+and send it to the `arch-dotfiles-*` session, which places it. This repository has no skills directory for its own
+work; `skills/nya/` is a product, the skill for writing nya that R-324 ships.
 
-| skill | use it for |
-|---|---|
+A rule a skill states and this file does not is as binding as one written here. Where the two differ, this file and the
+specs win only if they name the exception; otherwise report it under `## Questions`.
 
 ## The specs
 
@@ -46,6 +48,10 @@ designer_days: 0
 
 At twice the timebox the designer's dated decision that cuts, splits or extends the phase adds `timebox_decision:
 YYYY-MM-DD` to the header, and `cargo xtask ci` fails until it does.
+
+Where the work stands, open branches, approvals and pending decisions stand in `TODO.md` alone, never in an agent's own
+memory or in a file under `.git/`. A rule the designer states goes word for word into the spec it belongs to or into this
+file, in the same change.
 
 The report to the designer is `TODO.md`: the phase's state under `## Now`, what needs them under `## Questions`, and
 what the session did under `## Last stop`.
@@ -160,6 +166,7 @@ those while the week passes.
   - One step per line, and a lookup carries its own error.
   - A big `match` is fine where each arm is short and clear. Do not split a function for its count of lines, and add no
     layer that only hides a call.
+- Reviewer: a fresh agent for each change, briefed as The work loop says.
 - Merge policy: agent. Trunk based: each change lands on `master` once review, tests and `cargo xtask ci fast` pass, in
   small steps. The trunk, `master`, is pushed to its remote `origin` once each change lands. No tags, no versions.
 - Commits: one line, `type(scope): summary`, imperative, lowercase, no body. No AI attribution, anywhere.
