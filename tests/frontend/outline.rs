@@ -609,14 +609,15 @@ fn a_form_no_file_names_is_refused_before_the_lowering_whichever_file_is_checked
     let phases = [false, true].map(|std_first| {
         let (platform, _) = platform_with_io(waits);
         platform.files.write(Path::new(MAIN_PATH), source.as_bytes()).expect("the simulated file system writes");
-        let loaded = program_load(&platform);
+        let mut loaded = program_load(&platform);
         let mut files = loaded.database.files().to_vec();
         files.sort_by_key(|&file| loaded.database.path(file).starts_with(STD_PATH) != std_first);
         for &file in &files {
             let (diagnostics, _) = loaded.file_check(file);
             assert!(diagnostics.is_empty(), "std/ checked first: {std_first}: {diagnostics:?}");
         }
-        harness::crash::not_supported_catch(|| loaded.database.functions_lower()).map_err(|form| form.0)
+        let executor = SimulatedExecutor::new(Seed(0));
+        harness::crash::not_supported_catch(|| loaded.database.functions_lower(&executor).count).map_err(|form| form.0)
     });
     assert!(phases[0].is_err(), "a program that holds a form of a later phase lowers");
     assert_eq!(phases[0], phases[1]);
@@ -652,7 +653,8 @@ fn an_edit_that_leaves_a_form_of_a_later_phase_lets_the_program_lower() {
             assert!(diagnostics.is_empty(), "{diagnostics:?}");
             assert!(phase.is_some() || form.is_none(), "{text}");
         }
-        let lowered = harness::crash::not_supported_catch(|| loaded.database.functions_lower());
+        let executor = SimulatedExecutor::new(Seed(0));
+        let lowered = harness::crash::not_supported_catch(|| loaded.database.functions_lower(&executor).count);
         assert_eq!(lowered.err().map(|form| form.0), phase, "{text}");
     }
 }

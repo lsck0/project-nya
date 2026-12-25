@@ -40,8 +40,7 @@ use fuzz::generate::Corpus;
 use harness::crash::{self, Crash, CrashContext, NotSupported, PanicRecord};
 use harness::invariant::{Broken, Invariants, Law, LawCheck, MEMORY_LAWS, Sample};
 use harness::jobs::{
-    self, Claims, Executor, SimulatedExecutor, THREAD_COUNT_MAX, ThreadExecutor, batch_run, batch_worker_count,
-    lock,
+    self, Claims, Executor, SimulatedExecutor, THREAD_COUNT_MAX, ThreadExecutor, batch_run, batch_worker_count, lock,
 };
 use harness::log::Level;
 use harness::meter::{Owner, owner_enter};
@@ -800,21 +799,26 @@ fn check(
     // A dump asks for more of `std/` than the program reads, and only a mistake in what it reads is its own.
     loaded.database.names_round_begin();
     check_ahead::program_check_ahead(&mut loaded.database, executor);
-    let ProgramChecked { mut exit_code, form } = program_check(&mut loaded, executor, output);
+    let ProgramChecked { mut exit_code, form, declarations } = program_check(&mut loaded, executor, output);
     // A form of a later phase is refused only once no file has an error, R-142, but before `N0021` and `N0026`: the
     // entry and the lowering are asked of a program that checked whole.
     if let Some(NotSupported(phase)) = form.filter(|_| exit_code == EXIT_SUCCESS) {
         harness::not_supported(phase);
     }
-    let declarations = loaded.database.check_count();
+    loaded.database.check_count(declarations);
     harness::log!(Level::Debug, "check.program", declarations, output.counts.of("errors"));
+    let mut waits_for = None;
     if exit_code == EXIT_SUCCESS {
-        loaded.database.functions_lower();
+        let lowered = loaded.database.functions_lower(executor);
+        waits_for = lowered.waits_for;
         let instances = loaded.database.program_instances();
         let state = FrontendState { database: &loaded.database, files: &[], trees_before: 0, instances: &instances };
         platform.invariants.laws_check("check.lowered", &state, FrontendState::LAWS);
         platform.invariants.laws_check("check.lowered", &platform.memory.account(), MEMORY_LAWS);
-        exit_code = program_report(&loaded, |file| loaded.database.file_code_diagnostics(file), output);
+        if lowered.has_frames_too_large() {
+            let read = |file| loaded.database.file_code_diagnostics(file, &lowered);
+            exit_code = program_report(&loaded, read, output);
+        }
     }
     if exit_code == EXIT_SUCCESS
         && let Some(row) = row
@@ -840,7 +844,7 @@ fn check(
         _ => {}
     }
     if exit_code == EXIT_SUCCESS {
-        if let Some(phase) = loaded.database.phase_awaited() {
+        if let Some(phase) = waits_for {
             harness::not_supported(phase);
         }
         if dump == Some("codegen") {
@@ -1489,13 +1493,15 @@ struct ProgramChecked {
     exit_code: u8,
     /// The form of a later phase that refuses the program, the first in the order of its files.
     form: Option<NotSupported>,
+    /// `Database::declarations_read` of every file.
+    declarations: u64,
 }
 
 /// Checks every file, on all threads where there are several, and writes the diagnostics in path order. A check that
 /// panics on another thread runs again on this one once the files before it are written, and those after it too, so
 /// that the panic ends the run where one thread ends it.
 fn program_check(loaded: &mut Loaded, executor: &dyn Executor, output: &Output<'_>) -> ProgramChecked {
-    let mut checked = ProgramChecked { exit_code: EXIT_SUCCESS, form: None };
+    let mut checked = ProgramChecked { exit_code: EXIT_SUCCESS, form: None, declarations: 0 };
     let files = loaded.database.files().to_vec();
     let mut written_count = 0;
     if executor.varies_order() {
@@ -1523,6 +1529,7 @@ impl ProgramChecked {
         self.exit_code = self.exit_code.max(output.diagnostics_write(&report.diagnostics));
         let form = loaded.database.file_form(file, report.met);
         self.form = self.form.or(form);
+        self.declarations += report.declarations;
     }
 }
 
@@ -1530,12 +1537,19 @@ impl ProgramChecked {
 struct FileReport {
     diagnostics: DiagnosticText,
     met: FormsMet,
+    /// `Database::declarations_read`, 0 where a form of a later phase stops the count too.
+    declarations: u64,
 }
 
 impl FileReport {
     fn of_check(loaded: &Loaded, file: SourceFile, lines: &mut LineIndices, style: &DiagnosticStyle) -> Self {
         let (diagnostics, met) = loaded.file_check_alone(file);
-        Self { diagnostics: file_diagnostics_text(&loaded.database, file, diagnostics, lines, style), met }
+        let database = &loaded.database;
+        Self {
+            diagnostics: file_diagnostics_text(database, file, diagnostics, lines, style),
+            met,
+            declarations: supported(|| database.declarations_read(file)).unwrap_or(0),
+        }
     }
 }
 

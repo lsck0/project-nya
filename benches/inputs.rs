@@ -17,6 +17,7 @@ use backend::link::{Libraries, executable_link};
 use backend::lower;
 use cli::LanguageServer;
 use frontend::check::{CheckedBody, Expression, Pattern, Statement, Target, Type};
+use frontend::check_ahead::program_check_ahead;
 use frontend::database::{Database, DeclarationKind, Instance, SourceText};
 use frontend::diagnostic::{
     Applicability, Code, Diagnostic, FileId, LineIndex, SourceView, Span, render_human, render_terminal,
@@ -33,7 +34,7 @@ use fuzz::generate_ir::{hello_module, module_halves, module_random};
 use fuzz::generate_shader::{DEPTH_MAX, image_fragment, image_vertex, shader_random};
 use fuzz::session::Script;
 use harness::intern::{NameInterner, TypeId, TypePool};
-use harness::jobs::{Claims, Executor, ThreadExecutor, batch_run, batch_worker_count};
+use harness::jobs::{Claims, Executor, SimulatedExecutor, ThreadExecutor, batch_run, batch_worker_count};
 use harness::log::Level;
 use harness::memory::{KeptStore, Life, Memory, OwnedColumn, Rows as KeptRows, Unlimited, scratch_with};
 use harness::sim::{Faults, Platform, Random, Seed, SimulatedClock, SimulatedEnvironment};
@@ -141,6 +142,12 @@ pub const INPUTS: &[Input] = &[
         run: check_program,
         prepare: Some(check_program_prepare),
         items: BOARD_FILES as u64 * BOARD_FILE_LINES,
+    },
+    Input {
+        name: "check_ahead",
+        run: check_ahead,
+        prepare: Some(check_ahead_prepare),
+        items: LOWERED_FILES as u64 * BOARD_FILE_LINES,
     },
     Input {
         name: "lower_hash",
@@ -1482,14 +1489,16 @@ pub fn check_grown_std() {
 fn check_over(core: &[u8]) {
     let platform = Platform::simulated(Seed(0), Faults::NONE);
     std_write_with(&platform, &[(LOAD_ROOT, HELLO)], core);
-    let mut loaded = std_written_load(&platform, &ThreadExecutor::new(1), LOAD_ROOT);
+    let executor = ThreadExecutor::new(1);
+    let mut loaded = std_written_load(&platform, &executor, LOAD_ROOT);
     loaded.database.code_hasher_install(lower::function_hash);
     let database = &loaded.database;
     for &file in database.files() {
         assert_eq!(database.file_check_diagnostics(file), [], "hello and std/ check clean");
     }
-    database.check_count();
-    assert_eq!(database.functions_lower(), 2, "hello's `main` and `io.println` lower, nothing else of std/");
+    database.check_count(database.files().iter().map(|&file| database.declarations_read(file)).sum());
+    let lowered = loaded.database.functions_lower(&executor);
+    assert_eq!(lowered.count, 2, "hello's `main` and `io.println` lower, nothing else of std/");
     let modules = lower::program_lower(&loaded, Path::new(LOAD_ROOT), |path| path.display().to_string());
     assert_eq!(modules.len(), 2, "one module for each file with a function");
     black_box(modules);
@@ -1518,16 +1527,17 @@ pub fn board_load(executor: &ThreadExecutor, file_count: u32) -> frontend::loade
     loaded
 }
 
-/// Checks every body of a loaded program, which holds no mistake.
-pub fn board_check(loaded: &frontend::loader::Loaded) {
+/// Checks every body of a loaded program, which holds no mistake, on all of the executor's threads.
+pub fn board_check(loaded: &mut frontend::loader::Loaded, executor: &dyn Executor) {
+    program_check_ahead(&mut loaded.database, executor);
     for &file in loaded.database.files() {
         assert_eq!(loaded.database.file_check_diagnostics(file), [], "the program checks clean");
     }
 }
 
 /// Lowers each function to hash it, as `nya check` does.
-pub fn board_hash(loaded: &frontend::loader::Loaded) {
-    assert!(black_box(loaded.database.functions_lower()) > 0, "the program's functions lower");
+pub fn board_hash(loaded: &mut frontend::loader::Loaded, executor: &dyn Executor) {
+    assert!(black_box(loaded.database.functions_lower(executor)).count > 0, "the program's functions lower");
 }
 
 /// Lowers each file into its module, as `nya build` does after it hashed the functions.
@@ -1549,12 +1559,26 @@ pub fn check_program() {
     drop(check_program_prepare()());
 }
 
+/// The measured part asks ahead all that a check of the program reads, in a seeded order on one thread.
+fn check_ahead_prepare() -> Measured {
+    let mut loaded = board_load(&ThreadExecutor::new(1), LOWERED_FILES);
+    Box::new(move || {
+        program_check_ahead(&mut loaded.database, &SimulatedExecutor::new(Seed(0)));
+        Box::new(loaded)
+    })
+}
+
+pub fn check_ahead() {
+    drop(check_ahead_prepare()());
+}
+
 /// The measured part is the first lowering, of a program that checked.
 fn lower_hash_prepare() -> Measured {
-    let loaded = board_load(&ThreadExecutor::new(1), LOWERED_FILES);
-    board_check(&loaded);
+    let executor = ThreadExecutor::new(1);
+    let mut loaded = board_load(&executor, LOWERED_FILES);
+    board_check(&mut loaded, &executor);
     Box::new(move || {
-        board_hash(&loaded);
+        board_hash(&mut loaded, &executor);
         Box::new(loaded)
     })
 }
@@ -1565,9 +1589,10 @@ pub fn lower_hash() {
 
 /// The measured part is the second lowering, of a program whose functions are hashed.
 fn lower_prepare() -> Measured {
-    let loaded = board_load(&ThreadExecutor::new(1), LOWERED_FILES);
-    board_check(&loaded);
-    board_hash(&loaded);
+    let executor = ThreadExecutor::new(1);
+    let mut loaded = board_load(&executor, LOWERED_FILES);
+    board_check(&mut loaded, &executor);
+    board_hash(&mut loaded, &executor);
     Box::new(move || {
         let modules = board_lower(&loaded);
         assert_eq!(modules.len(), LOWERED_FILES as usize + 1, "one module for each file");
@@ -1582,8 +1607,9 @@ pub fn lower() {
 
 /// The measured part verifies the program's modules, R-347.
 fn ir_prepare() -> Measured {
-    let loaded = board_load(&ThreadExecutor::new(1), LOWERED_FILES);
-    board_check(&loaded);
+    let executor = ThreadExecutor::new(1);
+    let mut loaded = board_load(&executor, LOWERED_FILES);
+    board_check(&mut loaded, &executor);
     let modules = board_lower(&loaded);
     Box::new(move || {
         for module in &modules {
@@ -1661,7 +1687,7 @@ fn names_check(files: &[(&str, &[u8])], wanted: usize) {
     for declaration in database.declarations(loaded.files[0].file) {
         black_box(database.function_input(declaration));
     }
-    database.check_count();
+    database.check_count(database.files().iter().map(|&file| database.declarations_read(file)).sum());
     black_box(loaded);
 }
 
@@ -1862,7 +1888,8 @@ fn constants_prepare() -> Measured {
             let diagnostics = database.file_check_diagnostics(file);
             assert!(diagnostics.is_empty(), "every constant has a value: {diagnostics:?}");
         }
-        assert!(database.functions_lower() >= CONSTANT_ROUNDS, "every reading function lowers");
+        let lowered = loaded.database.functions_lower(&ThreadExecutor::new(1));
+        assert!(lowered.count >= CONSTANT_ROUNDS, "every reading function lowers");
         Box::new(loaded)
     })
 }

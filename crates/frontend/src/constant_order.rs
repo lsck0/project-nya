@@ -181,9 +181,8 @@ pub(crate) fn constants_by_level(db: Db<'_>, constants: &[Instance]) -> Constant
         start = end;
     }
     leveled.sort_by_key(|leveled| leveled.level);
-    let level_ends = (1..=level_count)
-        .map(|level| leveled.partition_point(|leveled| leveled.level <= level) as u32)
-        .collect();
+    let level_ends =
+        (1..=level_count).map(|level| leveled.partition_point(|leveled| leveled.level <= level) as u32).collect();
     ConstantLevels { constants: leveled.into_iter().map(|leveled| leveled.constant).collect(), level_ends }
 }
 

@@ -910,8 +910,9 @@ A check runs in these steps, and its output, diagnostics and their order are tho
 2. The answers only fill salsa. Nothing is reported, and no form of a later phase is noted.
 3. The walk. Every worker's clone is dropped, and one thread calls `outlined_reads_find`, which asks the program and the
    names used of outlined files in their order and finds the answers ready. It runs before the first file is printed.
-4. The depth. If the walk passed an instance beyond the limit of 64, `names_round_begin` starts a new round and the walk
-   runs again without the first step, so that the names noted are only those the walk reads.
+4. The depth. If the walk passed over a form of a later phase, which an instance beyond the limit of 64 is until P5,
+   `names_round_begin` starts a new round and the walk runs again without the first step, so that the names noted are
+   only those the walk reads.
 5. The reports. `file_check` runs once per file, in ranges, with folding, shader rules, duplicates and directories
    inside it. Each returns its diagnostics and the first form of a later phase it met; the caller takes the forms in
    load order, within a file in the order of the steps, and prints in file order.

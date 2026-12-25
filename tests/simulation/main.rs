@@ -1035,7 +1035,7 @@ fn lower_outcome(platform: &Platform, schedule: Seed) -> Result<Option<Vec<Strin
             return Ok(None);
         }
     }
-    database.functions_lower();
+    loaded.database.functions_lower(&executor);
     let modules = lower::program_lower(&loaded, Path::new(ROOT_PATH), |path| path.display().to_string());
     let mut lines = Vec::new();
     for module in &modules {

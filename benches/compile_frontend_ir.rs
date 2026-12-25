@@ -54,6 +54,7 @@ fn input_prepare(name: &str) -> inputs::Measured {
 #[bench::expand_nested(args = ("expand_nested"), setup = input_prepare)]
 #[bench::check(args = ("check"), setup = input_prepare)]
 #[bench::check_program(args = ("check_program"), setup = input_prepare)]
+#[bench::check_ahead(args = ("check_ahead"), setup = input_prepare)]
 #[bench::lower_hash(args = ("lower_hash"), setup = input_prepare)]
 #[bench::lower(args = ("lower"), setup = input_prepare)]
 #[bench::ir(args = ("ir"), setup = input_prepare)]

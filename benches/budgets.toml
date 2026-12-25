@@ -93,7 +93,6 @@ dump = "expand"
 sources = [
     "crates/frontend/src/check.rs",
     "crates/frontend/src/check/**",
-    "crates/frontend/src/check_ahead.rs",
     "crates/frontend/src/exact.rs",
     "crates/frontend/src/lang.rs",
     "crates/frontend/src/layout.rs",
@@ -135,6 +134,18 @@ probes = ["ir.verify"]
 log = ["ir.verified"]
 counters = ["ir.functions", "ir.instructions"]
 dump = "codegen"
+
+[stage.check_ahead]
+sources = ["crates/frontend/src/check_ahead.rs"]
+bench = "compile_frontend::check_ahead"
+gate = "compile_frontend::check_ahead"
+instructions = 1
+fuzz = "check"
+tests = { unit = "crates/frontend/src/lang.rs", property = "tests/properties.rs::check_literals_take_their_type_or_one_error", simulation = "tests/simulation/main.rs::check_schedules" }
+probes = ["check_ahead", "check_ahead.declarations", "check_ahead.instances", "check_ahead.constants", "check_ahead.walk"]
+log = ["check.input"]
+counters = ["check.expressions"]
+dump = "check"
 
 [stage.names]
 sources = ["crates/frontend/src/check/names.rs", "crates/frontend/src/check/scopes.rs"]

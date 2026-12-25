@@ -22,6 +22,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use harness::NotSupported;
 use harness::intern::{NameId, NameInterner, TypePool};
+use harness::jobs::{Claims, Executor, batch_run, batch_worker_count};
 use harness::log::Level;
 use harness::meter::{Owner, owner_enter};
 use salsa::{Durability, Setter as _};
@@ -2011,6 +2012,73 @@ pub struct FormsMet {
     pub passed: Option<NotSupported>,
 }
 
+/// The instances a worker claims at once to lower.
+const LOWERED_RANGE_ITEMS: u32 = 16;
+
+/// What the lowering of one instance tells the rest of the run.
+#[derive(Clone, Copy)]
+struct InstanceLowered {
+    /// The bytes of its stack slots, `None` for an instance that lowers to no function.
+    frame_bytes: Option<u64>,
+    /// The phase of the form that stops its lowering.
+    stopped: Option<&'static str>,
+    /// The phase its body waits for, `CheckedBody::waits_for`.
+    waits_for: Option<&'static str>,
+    /// Whether its body did not check and waits for no phase.
+    is_in_error: bool,
+}
+
+const _: () = assert!(size_of::<InstanceLowered>() == 56);
+
+impl InstanceLowered {
+    /// Ends the run with the phase that stopped the lowering, if one did.
+    fn stop_raise(&self) {
+        if let Some(phase) = self.stopped {
+            harness::not_supported(phase);
+        }
+    }
+}
+
+/// What `Database::functions_lower` found in a program that lowered whole.
+pub struct FunctionsLowered {
+    pub count: u64,
+    /// The phase that the first body with a value of a later one waits for, in load order.
+    pub waits_for: Option<&'static str>,
+    /// The functions with a stack frame past `FRAME_BYTES_MAX`.
+    frames_too_large: Vec<FrameTooLarge>,
+}
+
+struct FrameTooLarge {
+    function: Declaration,
+    /// Of a generic function, the most that an instance takes.
+    bytes: u64,
+}
+
+const _: () = assert!(size_of::<FrameTooLarge>() == 16);
+
+impl FunctionsLowered {
+    fn of(database: &Database, instances: &[Instance], rows: &[InstanceLowered]) -> Self {
+        let mut frames_too_large: Vec<FrameTooLarge> = Vec::new();
+        for (instance, row) in instances.iter().zip(rows) {
+            let Some(bytes) = row.frame_bytes.filter(|&bytes| bytes > FRAME_BYTES_MAX) else { continue };
+            let function = instance.declaration(database);
+            match frames_too_large.iter_mut().find(|frame| frame.function == function) {
+                Some(known) => known.bytes = known.bytes.max(bytes),
+                None => frames_too_large.push(FrameTooLarge { function, bytes }),
+            }
+        }
+        Self {
+            count: rows.iter().filter(|row| row.frame_bytes.is_some()).count() as u64,
+            waits_for: rows.iter().find_map(|row| row.waits_for),
+            frames_too_large,
+        }
+    }
+
+    pub fn has_frames_too_large(&self) -> bool {
+        !self.frames_too_large.is_empty()
+    }
+}
+
 /// What runs the steps of a file's check, `Database::file_check_by`.
 pub type CheckRun<'run, Stop> =
     &'run mut dyn FnMut(u32, &mut dyn FnMut(&Database) -> StepFound) -> Result<Option<StepFound>, Stop>;
@@ -2286,10 +2354,14 @@ impl Database {
     /// elsewhere or a value that waits for a later phase would explain and nothing here does.
     pub fn bodies_clean_assert(&self) {
         let _owner = owner_enter(Owner::Assertion);
-        if let Some(instance) = self.bodies_in_error().first() {
-            let name = self.declaration_key(instance.declaration(self)).name;
-            panic!("the body of `{name}` is in error and none is reported");
+        if let Some(&instance) = self.bodies_in_error().first() {
+            self.body_in_error_panic(instance);
         }
+    }
+
+    fn body_in_error_panic(&self, instance: Instance) -> ! {
+        let name = self.declaration_key(instance.declaration(self)).name;
+        panic!("the body of `{name}` is in error and none is reported");
     }
 
     /// The bodies the program reads that did not check and wait for no later phase.
@@ -2301,37 +2373,79 @@ impl Database {
         self.instances_read().into_iter().filter(is_in_error).collect()
     }
 
-    /// Asks the `function_code` of every declaration and every instance reached, which lowers each function of a
-    /// program that checked to nya IR and hashes it, PROJECT_SPEC, Week 4; returns how many lowered.
-    pub fn functions_lower(&self) -> u64 {
+    /// Lowers each function of a program that checked to nya IR and hashes it, on all threads, PROJECT_SPEC, Week 4: the
+    /// `function_code` of every declaration and every instance reached. The first of them in load order that a form of a
+    /// later phase stops ends the run with its phase; one that panics ends it as one thread does, which lowers them all
+    /// again up to there.
+    pub fn functions_lower(&mut self, executor: &dyn Executor) -> FunctionsLowered {
         let _owner = owner_enter(Owner::Lower);
         let _span = harness::probe!("functions_lower");
-        if cfg!(debug_assertions) {
-            self.bodies_clean_assert();
+        let instances: Arc<[Instance]> = self.instances_read().into();
+        let count = instances.len() as u32;
+        let states = vec![self.clone(); batch_worker_count(executor, count, LOWERED_RANGE_ITEMS)];
+        let work = {
+            let instances = instances.clone();
+            move |database: Self, claims: &mut Claims<'_, InstanceLowered>| {
+                while let Some(range) = claims.next_range() {
+                    for index in range {
+                        claims.item(index, || database.instance_lower(instances[index as usize]));
+                    }
+                }
+            }
+        };
+        let mapped = batch_run(executor, states, count, LOWERED_RANGE_ITEMS, work);
+        let rows: Vec<InstanceLowered> = match mapped.panics() {
+            [] => mapped.outputs_or_resume().collect(),
+            _ => {
+                self.revision_begin();
+                if cfg!(debug_assertions) {
+                    self.bodies_clean_assert();
+                }
+                let lowered = instances.iter().map(|&instance| self.instance_lower(instance));
+                lowered.inspect(InstanceLowered::stop_raise).collect()
+            }
+        };
+        let first_in_error = rows.iter().position(|row| row.is_in_error).filter(|_| cfg!(debug_assertions));
+        if let Some(index) = first_in_error {
+            self.body_in_error_panic(instances[index]);
         }
-        let read = self.instances_read().into_iter();
-        let lowered = read.filter(|&instance| self.instance_code(instance).is_some()).count() as u64;
-        harness::counter!("check.functions_lowered", lowered);
+        rows.iter().for_each(InstanceLowered::stop_raise);
+        let lowered = FunctionsLowered::of(self, &instances, &rows);
+        harness::counter!("check.functions_lowered", lowered.count);
         lowered
     }
 
+    fn instance_lower(&self, instance: Instance) -> InstanceLowered {
+        let code = supported(|| self.asked(|database| function_code(database, instance)));
+        let body = self.instance_check_or_phase(instance).ok();
+        let waits_for = body.as_ref().and_then(|body| body.waits_for);
+        InstanceLowered {
+            frame_bytes: code.unwrap_or_default().map(|code| code.frame_bytes),
+            stopped: code.err().map(|NotSupported(phase)| phase),
+            waits_for,
+            is_in_error: waits_for.is_none() && body.is_some_and(|body| !body.is_clean()),
+        }
+    }
+
     /// The phase the first body holding a value this one cannot check waits for, in load order; the driver refuses the
-    /// program with it once nothing else is wrong.
+    /// program with it once nothing else is wrong. After `functions_lower`, `FunctionsLowered::waits_for` holds it.
     pub fn phase_awaited(&self) -> Option<&'static str> {
         self.instances_read().into_iter().find_map(|instance| self.instance_check(instance).waits_for)
     }
 
-    /// Counts what a check read, the declarations of every file, of an outlined one those whose names were looked up, and
-    /// the cache hits so far; returns the declarations.
-    pub fn check_count(&self) -> u64 {
-        let read = |file: SourceFile| match file_outline(self, file) {
+    /// How many declarations a check reads of a file: all of it, or of an outlined one those whose names were looked up.
+    pub fn declarations_read(&self, file: SourceFile) -> u64 {
+        let count = match file_outline(self, file) {
             Some(outline) => self.names_found(file).into_iter().map(|key| outline.named(key).count()).sum::<usize>(),
             None => self.declarations(file).len(),
         };
-        let declarations: u64 = self.files().iter().map(|&file| read(file) as u64).sum();
+        count as u64
+    }
+
+    /// Counts what a check read, the `declarations_read` of every file, and the cache hits so far.
+    pub fn check_count(&self, declarations: u64) {
         harness::counter!("check.declarations", declarations);
         harness::counter!("check.cache_hits", self.cache_hits());
-        declarations
     }
 
     /// Asks all a check of the program reads. A form of a later phase stops the one query that asks it all, and each
@@ -2888,21 +3002,11 @@ impl Database {
 
     /// The errors of a file's lowered functions, a generic one's in its instances: each whose stack slots pass
     /// `layout::FRAME_BYTES_MAX`, R-330.
-    pub fn file_code_diagnostics(&self, file: SourceFile) -> Vec<Diagnostic> {
+    pub fn file_code_diagnostics(&self, file: SourceFile, lowered: &FunctionsLowered) -> Vec<Diagnostic> {
         let mut diagnostics = Vec::new();
-        let instances = self.program_instances();
-        for declaration in self.functions_reached(file, |placed| !placed.is_bodiless) {
-            let of_declaration =
-                instances.iter().map(|&(_, instance)| instance).filter(|given| given.declaration(self) == declaration);
-            let frame_bytes = [Instance::of(self, declaration)]
-                .into_iter()
-                .chain(of_declaration)
-                .filter_map(|instance| self.asked(|database| function_code(database, instance)))
-                .map(|code| code.frame_bytes)
-                .max();
-            let Some(frame_bytes) = frame_bytes.filter(|&bytes| bytes > FRAME_BYTES_MAX) else { continue };
-            let error = check::frame_diagnostic(self, declaration, frame_bytes);
-            diagnostics.extend(self.diagnostics_move(declaration, error.iter()));
+        for frame in lowered.frames_too_large.iter().filter(|frame| frame.function.file(self) == file) {
+            let error = check::frame_diagnostic(self, frame.function, frame.bytes);
+            diagnostics.extend(self.diagnostics_move(frame.function, error.iter()));
         }
         diagnostics
     }

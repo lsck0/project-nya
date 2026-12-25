@@ -4,8 +4,9 @@
 //! whose row is budgeted per byte, which `cargo xtask bench` reports beside the
 //! instruction counts. `parse_corpus` parses one generated corpus through `jobs::map` at 1 and 8 threads, and `-speedup`
 //! prints the fastest run at each of that and of the other `SPEEDUPS` as `speedup <input> <ns at 1> <ns at 8>`, whose
-//! ratio `cargo xtask bench --check` gates as `speedup_8`, COMPILER_SPEC, Interned ids and arenas. `batch_items` and `map_items` give
-//! what `jobs::batch_run` and `jobs::map` add to an item that does nothing and to one of about a microsecond.
+//! ratio `cargo xtask bench --check` gates as `speedup_8`, COMPILER_SPEC, Interned ids and arenas. `batch_items` and
+//! `map_items` give what `jobs::batch_run` and `jobs::map` add to an item that does nothing and to one of about a
+//! microsecond.
 
 mod inputs;
 
@@ -110,8 +111,8 @@ struct Speedup {
     prepare: fn(&Arc<ThreadExecutor>) -> inputs::Measured,
 }
 
-/// The checks and both lowerings run on the calling thread alone and take no executor, so their ratio is 1 until each
-/// is handed the one it was prepared with.
+/// The second lowering runs on the calling thread alone and takes no executor, so its ratio is 1 until it is handed the
+/// one it was prepared with.
 const SPEEDUPS: &[Speedup] = &[
     Speedup { input: "parse", runs: 15, prepare: parse_prepare },
     Speedup { input: "check", runs: 5, prepare: bodies_prepare },
@@ -127,26 +128,28 @@ fn parse_prepare(executor: &Arc<ThreadExecutor>) -> inputs::Measured {
 
 /// The bodies of the program `benches/board_program.rs` writes.
 fn bodies_prepare(executor: &Arc<ThreadExecutor>) -> inputs::Measured {
-    let loaded = inputs::board_load(executor, inputs::BOARD_FILES);
+    let mut loaded = inputs::board_load(executor, inputs::BOARD_FILES);
+    let executor = Arc::clone(executor);
     Box::new(move || {
-        inputs::board_check(&loaded);
+        inputs::board_check(&mut loaded, executor.as_ref());
         Box::new(loaded)
     })
 }
 
 fn lower_hash_prepare(executor: &Arc<ThreadExecutor>) -> inputs::Measured {
-    let loaded = inputs::board_load(executor, inputs::BOARD_FILES);
-    inputs::board_check(&loaded);
+    let mut loaded = inputs::board_load(executor, inputs::BOARD_FILES);
+    inputs::board_check(&mut loaded, executor.as_ref());
+    let executor = Arc::clone(executor);
     Box::new(move || {
-        inputs::board_hash(&loaded);
+        inputs::board_hash(&mut loaded, executor.as_ref());
         Box::new(loaded)
     })
 }
 
 fn lower_prepare(executor: &Arc<ThreadExecutor>) -> inputs::Measured {
-    let loaded = inputs::board_load(executor, inputs::BOARD_FILES);
-    inputs::board_check(&loaded);
-    inputs::board_hash(&loaded);
+    let mut loaded = inputs::board_load(executor, inputs::BOARD_FILES);
+    inputs::board_check(&mut loaded, executor.as_ref());
+    inputs::board_hash(&mut loaded, executor.as_ref());
     Box::new(move || Box::new((inputs::board_lower(&loaded), loaded)))
 }
 

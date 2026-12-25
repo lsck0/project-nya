@@ -192,7 +192,7 @@ fn bodies_reports_and_lowerings_run_on_several_threads_at_once() {
     let main = program_write("threads_overlap", &program(&[]));
     let trace = Path::new(&main).with_file_name("trace.json");
     let line = ["check", &main, "-compiler_threads", "8", "-compiler_trace", crate::word(&trace)];
-    let mut missing = vec!["body_check", "file_constants_failed"];
+    let mut missing = vec!["body_check", "file_constants_failed", "function_code"];
     for _ in 0..TRIES {
         let ended = nya_run(&Platform::real(), &line);
         assert_eq!(ended.code, 0, "{}{}", ended.output, ended.error);
