@@ -6,6 +6,10 @@ designer_days: 0
 
 ## Now
 
+The designer's request of 2026-12-25, word for word: "good. now in a single workspace, FIX ALL.", every finding of the
+performance and memory audit of `lib/std` and `lib/engine`, fixed in one worktree and landed here; what stays open is
+under Questions.
+
 Phase P0, started 2026-12-22, timebox 28 days. Week 1 to week 4 of the first four weeks are on `master`, and parts of
 P1a, P1b, P2, P3, P5, P6, P8 and P10 landed ahead of their phases. Git and PROJECT_SPEC, Decisions, hold what each
 landing brought.
@@ -859,7 +863,38 @@ Open, whether the file, `std` or the compiler is to change:
 
 ## Questions
 
-None. No requirement of the designer is known that cannot be met. Everything else that was open is decided, Open work.
+- 2026-12-25, the open points of the audit pass (performance and memory of `lib/std` and `lib/engine`, 694 findings;
+  every finding's status and each question in full with its options and recommendation in `~/projects/AUDIT_SUMMARY.md`,
+  outside the repository). About 400 findings are fixed whole and about 250 in part; the rest of each waits on one of
+  these decisions. The ones across many files:
+  - R-077 at compile time: `memory.copy`, `move`, `fill`, `hash.word_read` and `Arena.grow` now reach the C library's
+    `memcpy`, `memmove` and `memset` and `meta.address`, which R-077 and R-327 bar at compile time, as the arena's pushes
+    already reached `raw.fill`. Options: the interpreter implements them natively as R-247 intrinsics (recommended), a
+    `meta.in_interpreter()` beside `meta.in_shader()`, or a table of C functions the interpreter evaluates.
+  - `meta.field_pointer`, used by the engine before this pass and now by `std/validate`, `std/job`,
+    `std/console/variable` and `engine/ui/form`, is declared in neither `std/meta` nor COMPILER_SPEC's table of
+    intrinsics; nor is the read-only field pointer two findings want (`meta.field_ref`).
+  - Hardware `sqrt`, `floor`, `ceil`, `trunc`, `round`, `abs`, the bit counts and a Dekker product in `std/math` and
+    `std/bits`: exact in IEEE, so R-042 holds, but each is a new name in COMPILER_SPEC's table of intrinsics.
+  - A reader/writer lock in `std/thread` for `permission`'s table and other read-mostly state: no requirement names one.
+  - `lib/bindings` is written by `nya bind`: ownership of C-allocated returns, `#resource.Release` pairings and inline
+    wrappers belong in the generator.
+  - `io.Writer` has no source in `lib/std` before P5, so `io.Writer.reserve` waits.
+  - Ryu or Schubfach float printing and Eisel-Lemire float parsing in `text/number.nl` are not written: the tables need
+    a build to be checked.
+  - R-188's trap on a pointer into a list buffer kept across its growth is still not implemented; an in-place growth
+    now also keeps such a pointer valid.
+  - The http server's worker arena, `context.allocator` of every handler, is never reset, so a handler's `.{}`
+    containers grow it each request until its cap (STD-HTTP-B-002); resetting it per request breaks per-thread state a
+    handler keeps, so the fix needs the designer's rule.
+  - The bulk copies of `memory.copy`, `move`, `fill` and `hash.word_read` are not landed: the compiler raises
+    `meta.in_shader`, R-095, as a later-phase intrinsic, so `std/meta` cannot declare it yet; and `io.println`'s one
+    write per line uses a form the lowering does not take before P5.
+- 2026-12-25, `r378_bench_check_fails_planted_regression` fails on `0e2200374` itself: a fresh `cargo xtask bench`
+  counts `load` at 1 348 327 instructions over its budget of 1 217 827 and `editor` at 15 554 281 over 13 956 173. The
+  `load` count is the same with `master`'s `lib/` (its input reads no file of `lib/`), so the rise is the compiler's,
+  between the budget's measurement and this commit; the parent run passed on reused counts. Options: find the commit
+  that raised them and win the instructions back (recommended), or a dated decision raising the two budgets.
 
 ## Last stop
 
