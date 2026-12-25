@@ -11,13 +11,10 @@
 //! 4. `requirement_missed` asks where a use of a function or a type names an instance, `entry_failure` for the value of
 //!    an evaluated entry.
 
-use std::cell::Cell;
 use std::sync::Arc;
 
-use super::depth::arguments_nest_past;
-use super::generics::{CompileTimeKind, CompileTimeParameter, INSTANCE_DEPTH_MAX};
+use super::generics::{CompileTimeKind, CompileTimeParameter};
 use super::names::{Found, PathName, Scope, attachment_unseen, path_names, path_texts, path_walk};
-use super::scopes::is_clause_circular;
 use super::shapes::Membership;
 use super::{
     Block, BodyChecker, CheckedBody, Db, Expression, FunctionSignature, Signature, SignatureKind, Type, TypeKey, View,
@@ -26,7 +23,7 @@ use super::{
 use crate::database::{self as queries, Declaration, Instance, SourceFile, declaration_name, name_intern, name_text};
 use crate::diagnostic::{Code, Diagnostic, Span};
 use crate::expand;
-use crate::interpret::{Cause, Failure};
+use crate::interpret::{self, Cause, EntryAnswer, EntryRefusal, Failure};
 use crate::lang::{self, Primitive, Scalar};
 use crate::precedence;
 use crate::query::Seen;
@@ -545,84 +542,68 @@ fn type_clause_error(db: Db<'_>, signature: &Signature) -> Option<Diagnostic> {
     })
 }
 
-/// How many entries a thread evaluates within one another, each asked by a call in what the one before it evaluates.
-/// One takes up to 40 KiB of the stack in a debug build, and `harness::jobs::WORKER_STACK_BYTES` holds them all with as
-/// much again for what stands between them. `arguments_nest_past` ends a row that grows its types after 64 rounds.
-const ENTRIES_NESTED_MAX: u32 = 800;
-
-thread_local! {
-    static ENTRIES_NESTED: Cell<u32> = const { Cell::new(0) };
-}
-
-/// An entry's place among those its thread evaluates, which it leaves when dropped, also where a phase's end unwinds.
-struct NestedEntry;
-
-impl NestedEntry {
-    /// `None` where no more may nest.
-    fn nest() -> Option<Self> {
-        let count = ENTRIES_NESTED.get();
-        (count < ENTRIES_NESTED_MAX).then(|| {
-            ENTRIES_NESTED.set(count + 1);
-            Self
-        })
-    }
-}
-
-impl Drop for NestedEntry {
-    fn drop(&mut self) {
-        ENTRIES_NESTED.set(ENTRIES_NESTED.get() - 1);
-    }
-}
-
 /// Why an evaluated entry does not hold for the arguments; `None` for one that does, for arguments in error or not
 /// known yet, and for an entry whose error stands elsewhere, where it is written or at a declaration it names, R-380.
 pub(super) fn entry_failure(db: Db<'_>, constant: Declaration, arguments: &[Type]) -> Option<String> {
     if arguments.iter().any(|argument| argument.is_error() || argument.is_generic(db)) {
         return None;
     }
-    // As one whose check needs the clause over an ever larger type, R-311.
-    if arguments_nest_past(db, arguments) {
-        return Some(match is_clause_circular(db, constant) {
-            true => entry_without_end(),
-            false => format!(", which is asked over a type in which more than {INSTANCE_DEPTH_MAX} types nest"),
-        });
-    }
-    let Some(_nested) = NestedEntry::nest() else {
-        return Some(entry_nested_too_deep());
-    };
     let instance = Instance::new(db, constant, arguments.to_vec());
-    let body = queries::body_check(db, instance);
+    let evaluating = match interpret::entry_begin(db, instance) {
+        EntryAnswer::Evaluated(evaluating) => evaluating,
+        EntryAnswer::Refused(refusal) => return Some(refusal.reason()),
+        EntryAnswer::Foreseen => return None,
+    };
+    let evaluated = entry_evaluate(db, instance);
+    let refused = interpret::entry_end(db, evaluating, evaluated.refusal);
+    refused.map(EntryRefusal::reason).or(evaluated.failure)
+}
+
+/// What the queries of an entry gave: why it does not hold, and why one that it needs has no answer.
+#[derive(Default)]
+struct EvaluatedEntry {
+    failure: Option<String>,
+    refusal: Option<EntryRefusal>,
+}
+
+fn entry_evaluate(db: Db<'_>, entry: Instance) -> EvaluatedEntry {
+    let failed = |failure: Option<String>| EvaluatedEntry { failure, refusal: None };
+    let refused = |body: Instance| {
+        let refusal = queries::body_check(db, body).refused_entry?;
+        Some(EvaluatedEntry { failure: None, refusal: Some(refusal) })
+    };
+    let body = queries::body_check(db, entry);
     if !body.is_clean() {
         // An error that `clause_diagnostics` gives.
-        if !definition_body(db, constant).diagnostics.is_empty() {
-            return None;
+        if !definition_body(db, entry.declaration(db)).diagnostics.is_empty() {
+            return EvaluatedEntry::default();
         }
         if body.is_cyclic {
-            return Some(", which is in error: it needs itself".to_owned());
+            return failed(Some(EntryRefusal::Circular.reason()));
         }
-        return Some(entry_failure_of("is in error", &body.diagnostics.first()?.message));
+        let failure = || body.diagnostics.first().map(|found| entry_failure_of("is in error", &found.message));
+        return refused(entry).unwrap_or_else(|| failed(failure()));
     }
-    match &queries::constant_value(db, instance).outcome {
-        Ok(value) if value.bytes().first() == Some(&1) => None,
-        Ok(_) => Some(", which is false here".to_owned()),
-        Err(failure) => Some(entry_failure_of("has no value", &failure_text(db, failure)?)),
+    match &queries::constant_value(db, entry).outcome {
+        Ok(value) if value.bytes().first() == Some(&1) => EvaluatedEntry::default(),
+        Ok(_) => failed(Some(", which is false here".to_owned())),
+        Err(failure) => {
+            let broken = if let Cause::Broken(broken) = failure.cause { refused(broken) } else { None };
+            let text = || failure_text(db, failure).map(|text| entry_failure_of("has no value", &text));
+            broken.unwrap_or_else(|| failed(text()))
+        }
     }
 }
 
-/// An entry's failure for a reason of its own. Each entry between the first and one that nests too deep has that one's.
+/// How many times a failure says that something is in error for a reason that says the same again.
+const REASONS_SHOWN_MAX: usize = 3;
+
+/// An entry's failure for a reason of its own, for the last one alone at the end of a long row of entries.
 fn entry_failure_of(state: &str, reason: &str) -> String {
-    let passed_on = [entry_without_end(), entry_nested_too_deep()].into_iter().find(|cause| reason.ends_with(cause));
-    passed_on.unwrap_or_else(|| format!(", which {state}: {reason}"))
-}
-
-/// Why the last of a long row of entries, each asked within the one before it, is not evaluated.
-fn entry_nested_too_deep() -> String {
-    format!(", which asks for more than {ENTRIES_NESTED_MAX} others in a row")
-}
-
-/// Why an entry that asks for itself over ever larger types does not hold, R-311.
-fn entry_without_end() -> String {
-    format!(", which needs itself over ever larger types, and instances nest at most {INSTANCE_DEPTH_MAX} deep")
+    const IN_ERROR: &str = "is in error: ";
+    let is_long = reason.matches(IN_ERROR).count() > REASONS_SHOWN_MAX;
+    let last = reason.rsplit_once(IN_ERROR).filter(|_| is_long).map_or(reason, |(_, last)| last);
+    format!(", which {state}: {last}")
 }
 
 /// Why an entry has no value; `None` where a declaration in error is the cause and has the report.

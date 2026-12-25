@@ -22,6 +22,7 @@
 
 mod bytecode;
 pub(crate) mod constants;
+mod entries;
 mod interning;
 mod memory;
 mod report;

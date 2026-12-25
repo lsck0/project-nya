@@ -266,7 +266,7 @@ const main := fn() {
     let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
     let messages: Vec<&str> = diagnostics.iter().filter_map(|found| found["message"].as_str()).collect();
     assert_eq!((code, messages.len()), (1, 1), "{messages:?}");
-    let reason = "which needs itself over ever larger types, and instances nest at most 64 deep";
+    let reason = "which needs itself over ever larger types, and instances nest at most 128 deep";
     assert!(messages[0].ends_with(reason), "{messages:?}");
     assert!(messages[0].len() < 200, "{messages:?}");
 }

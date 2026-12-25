@@ -317,7 +317,8 @@ paths = ["crates/frontend/src/expand.rs"]
 [component.interpreter]         # Line budgets: compile time interpreter, reflection, macros, message loop
 lines = 16000
 paths = ["crates/frontend/src/interpret.rs", "crates/frontend/src/interpret/**", "crates/frontend/src/constant.rs",
-         "crates/frontend/src/constant_order.rs", "crates/frontend/src/meta.rs", "crates/frontend/src/build_loop.rs"]
+         "crates/frontend/src/constant_order.rs", "crates/frontend/src/instances.rs",
+         "crates/frontend/src/meta.rs", "crates/frontend/src/build_loop.rs"]
 [component.queries]             # Line budgets: incremental queries, scheduler, on-disk cache
 lines = 3550
 paths = ["crates/frontend/src/database.rs", "crates/frontend/src/query.rs", "crates/frontend/src/schedule.rs",

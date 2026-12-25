@@ -15,6 +15,7 @@ mod exact;
 mod expand;
 mod format;
 mod importers;
+mod instances;
 mod interface;
 mod interpret;
 mod lang;

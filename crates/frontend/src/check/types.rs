@@ -113,6 +113,11 @@ impl TypeList {
         types.iter().rev().fold(Self::EMPTY, |rest, &first| Self(pool.intern(TypeKey::List { first, rest })))
     }
 
+    /// As `Type::index`: equal lists have one.
+    pub(super) fn index(self) -> u32 {
+        self.0.0
+    }
+
     pub fn to_vec(self, db: Db<'_>) -> Vec<Type> {
         self.types(db).collect()
     }
@@ -810,7 +815,27 @@ pub(crate) fn type_text(db: Db<'_>, written: Type, depth_max: u32, names: &NameW
 /// The type as a diagnostic writes it: `u8`, `*mut u8`, `String`. Past the depth a program may write, `NESTING_MAX`,
 /// it is cut with `...`.
 pub fn type_name(db: Db<'_>, written: Type) -> String {
-    type_name_shown(db, written, NESTING_MAX)
+    type_name_shown(db, written, levels_named(db, written).max(NESTED_NAMES_SHOWN))
+}
+
+/// How many levels of a type, `NESTING_MAX` at most, have no more than `TYPE_PARTS_MAX` parts together: one written
+/// over another twice at each level has more parts than any text holds.
+fn levels_named(db: Db<'_>, written: Type) -> u32 {
+    let mut all_parts = 0;
+    written.parts_visit(db, &mut |_| all_parts += 1);
+    if all_parts <= TYPE_PARTS_MAX {
+        return NESTING_MAX;
+    }
+    let mut level = vec![written];
+    let mut parts = 1;
+    for levels in 1..NESTING_MAX {
+        level = level.iter().flat_map(|part| part.parts(db)).collect();
+        parts += level.len();
+        if parts > TYPE_PARTS_MAX {
+            return levels;
+        }
+    }
+    NESTING_MAX
 }
 
 /// How many types under one another a message writes of one that nests without end.

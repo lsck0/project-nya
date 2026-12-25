@@ -5,7 +5,7 @@
 //! the function under its plain name that every other reader calls. Every result keyed below the file is position-free.
 //! The rest of the compiler calls `Database`'s methods, never salsa, and `Database::apply_edit` is the one write path.
 //! A method answered without a query executing on its thread is a cache hit, counted by its own handle, `CacheHits`,
-//! and every tree `file_parse` holds is counted from its parse to its eviction in the singleton `TreeLedger`, so the
+//! and every tree `file_parse` holds is counted from its parse to its eviction in the singleton `Ledger`, so the
 //! loader's trace carries the cache hits and the peak of trees and of their bytes, R-378.
 //!
 //! A file's diagnostics name it `FileId(0)`, another file by `file_id`, and a cached result names a place in another
@@ -38,7 +38,8 @@ use crate::expand::{
     self, Expanded, Expansion, Fault, Template, TemplateCopy, TemplateCycle, TemplateCycles, TemplateNeeds,
     TemplateTable,
 };
-use crate::interpret::{self, Bytecode, ConstantRun, Evaluation, Functions, Limits};
+use crate::instances::{self, ProgramInstances};
+use crate::interpret::{self, BodyAsks, Bytecode, ConstantRun, EntryTable, Evaluation, Functions, Limits};
 use crate::lang;
 use crate::layout::{self, TypeLayout};
 use crate::loader::Layout;
@@ -492,12 +493,18 @@ pub(crate) fn name_note(db: &dyn salsa::Database, file: SourceFile, key: u64) {
     names_noted(db).keys.insert((file, key));
 }
 
-/// Where `file_parse` counts the trees it holds, set once by `Database::new` and never written again, so no query
-/// reading it ever re-executes for it.
+/// Where `file_parse` counts the trees it holds and the evaluation of clauses, `interpret/entries.rs`, keeps what it
+/// knows. Set once by `Database::new` and never written again, so no query reading it ever re-executes for it.
 #[salsa::input(singleton)]
-struct TreeLedger {
+struct Ledger {
     #[returns(ref)]
-    count: Arc<TreeCount>,
+    trees: Arc<TreeCount>,
+    #[returns(ref)]
+    entries: Arc<Mutex<EntryTable>>,
+}
+
+pub(crate) fn entry_table(db: &dyn salsa::Database) -> &Mutex<EntryTable> {
+    Ledger::get(db).entries(db)
 }
 
 // ---------------------------------------------------------------------------------------------------------- queries
@@ -512,7 +519,10 @@ type Kept<Answer> = Result<Answer, &'static str>;
 fn answer_or_phase<Answer>(owner: Owner, build: impl FnOnce() -> Answer) -> Kept<Answer> {
     let _owner = owner_enter(owner);
     QUERIES_EXECUTED.with(|executed| executed.set(executed.get() + 1));
-    supported(build).map_err(|NotSupported(phase)| phase)
+    let around = interpret::body_asks_set(BodyAsks::default());
+    let kept = supported(build).map_err(|NotSupported(phase)| phase);
+    interpret::body_asks_set(around);
+    kept
 }
 
 /// The answer a query kept, or its phase raised on the thread that asks.
@@ -615,7 +625,7 @@ macro_rules! program_queries_asked {
 program_queries_asked! {
     language_items = language_items_or_phase -> Arc<LanguageItems>;
     constants_failed = constants_failed_or_phase -> Arc<ConstantFailures>;
-    program_instances = program_instances_or_phase -> Arc<check::ProgramInstances>;
+    program_instances = program_instances_or_phase -> Arc<ProgramInstances>;
     cycles = cycles_or_phase -> Arc<Cycles>;
     scope_paths = scope_paths_or_phase -> Arc<BTreeMap<String, SourceFile>>;
     prelude = prelude_or_phase -> Option<SourceFile>;
@@ -640,7 +650,7 @@ pub(crate) fn destructured_names(db: &dyn salsa::Database, file: SourceFile) -> 
 fn file_parse_or_phase(db: &dyn salsa::Database, file: SourceFile) -> Kept<Arc<HeldTree>> {
     let _span = harness::probe!("file_parse");
     answer_or_phase(Owner::Syntax, || {
-        let count = TreeLedger::get(db).count(db).clone();
+        let count = Ledger::get(db).trees(db).clone();
         Arc::new(HeldTree::new(tree_of(file.path(db), file.text(db)), count))
     })
 }
@@ -1442,7 +1452,8 @@ fn expression_fold_or_phase(db: &dyn salsa::Database, declaration: Declaration) 
 pub(crate) fn body_check_or_phase(db: &dyn salsa::Database, instance: Instance) -> Kept<Arc<CheckedBody>> {
     let _span = harness::probe!("body_check");
     answer_or_phase(Owner::Check, || {
-        let body = check::body_build(db, instance);
+        let mut body = check::body_build(db, instance);
+        body.refused_entry = interpret::body_asks_set(BodyAsks::default()).refusal;
         harness::counter!("check.expressions", body.expressions.len() as u64);
         harness::counter!("check.blocks", body.blocks.len() as u64);
         harness::counter!("check.arms", body.arms.len() as u64);
@@ -1805,10 +1816,11 @@ fn program_read_or_phase(db: &dyn salsa::Database, program: Program) -> Kept<()>
 /// The instances with arguments that the program's functions reach, each with the file of the function that reaches it
 /// first, in path and source order, COMPILER_SPEC, Code generation.
 #[salsa::tracked(returns(clone))]
-fn program_instances_or_phase(db: &dyn salsa::Database, _program: Program) -> Kept<Arc<check::ProgramInstances>> {
+fn program_instances_or_phase(db: &dyn salsa::Database, _program: Program) -> Kept<Arc<ProgramInstances>> {
     let _span = harness::probe!("program_instances");
     answer_or_phase(Owner::Check, || {
-        let found = check::program_instances_build(db, |instance| Some(answer_or_raise(reached_body(db, instance))));
+        let found =
+            instances::program_instances_build(db, |instance| Some(answer_or_raise(reached_body(db, instance))));
         harness::counter!("check.instances", found.reached.len() as u64);
         Arc::new(found)
     })
@@ -1947,7 +1959,7 @@ pub struct Database {
 #[derive(Clone, Default)]
 struct OutlinedReads {
     names: Option<Arc<NamesFound>>,
-    instances: Option<Arc<check::ProgramInstances>>,
+    instances: Option<Arc<ProgramInstances>>,
     /// The first form the program reaches, in the order of its files and not in that of the checks.
     form_reached: Option<Arc<Option<NotSupported>>>,
 }
@@ -2127,8 +2139,8 @@ impl Database {
         let _types =
             Types::builder(Arc::new(check::type_pool_new())).durability(Durability::NEVER_CHANGE).new(&database);
         let trees_cap = threads.max(1);
-        let count = TreeCount { evicted_cap: trees_cap as u64, ..TreeCount::default() };
-        let _ledger = TreeLedger::builder(Arc::new(count)).durability(Durability::NEVER_CHANGE).new(&database);
+        let trees = Arc::new(TreeCount { evicted_cap: trees_cap as u64, ..TreeCount::default() });
+        let _ledger = Ledger::builder(trees, Arc::default()).durability(Durability::NEVER_CHANGE).new(&database);
         let _noted = NameLedger::builder(Arc::default(), 0)
             .durability(Durability::HIGH)
             .noted_durability(Durability::NEVER_CHANGE)
@@ -2289,11 +2301,11 @@ impl Database {
     }
 
     /// The instances with arguments that the program's functions reach, each with the file that reaches it first.
-    pub fn program_instances(&self) -> Arc<check::ProgramInstances> {
+    pub fn program_instances(&self) -> Arc<ProgramInstances> {
         answer_or_raise(self.program_instances_or_phase())
     }
 
-    fn program_instances_or_phase(&self) -> Kept<Arc<check::ProgramInstances>> {
+    fn program_instances_or_phase(&self) -> Kept<Arc<ProgramInstances>> {
         self.asked(|database| salsa_ask(|| program_instances_or_phase(database, Program::get(database))))
     }
 
@@ -2439,13 +2451,13 @@ impl Database {
     }
 
     /// `program_instances`, past the bodies that hold a form of a later phase.
-    pub(crate) fn instances_found(&self) -> Arc<check::ProgramInstances> {
+    pub(crate) fn instances_found(&self) -> Arc<ProgramInstances> {
         self.answer_ask(|| self.program_instances_or_phase()).unwrap_or_else(|| {
             self.outlined_held(
                 |reads| &mut reads.instances,
                 || {
                     let body_of = |instance| self.answer_ask(|| reached_body(self, instance));
-                    check::program_instances_build(self, body_of)
+                    instances::program_instances_build(self, body_of)
                 },
             )
         })
@@ -2547,7 +2559,7 @@ impl Database {
     /// The functions of outlined files that constants in error reach.
     fn constants_functions(&self, constants: &[Declaration]) -> Vec<Instance> {
         let body_of = |instance| self.answer_ask(|| reached_body(self, instance));
-        let reached = check::constants_instances_build(self, constants, body_of);
+        let reached = instances::constants_instances_build(self, constants, body_of);
         reached.reached.into_iter().map(|(_, instance)| instance).collect()
     }
 
@@ -2943,27 +2955,27 @@ impl Database {
         if !is_outlined(self, file) && !self.has_generic_function(file) {
             return Vec::new();
         }
-        let mut diagnostics: Vec<Diagnostic> = Vec::new();
         let instances = self.instances_found();
-        let deep_calls = instances.deep.as_ref().and_then(|calls| check::deep_calls_diagnostic(self, calls));
-        if let Some((caller, error)) = deep_calls.filter(|(caller, _)| caller.file(self) == file) {
-            diagnostics.extend(self.diagnostics_move(caller, [&error].into_iter()));
-        }
+        let deep_calls = instances.deep.iter().filter_map(|calls| check::deep_calls_diagnostic(self, calls));
+        let own_calls = deep_calls.filter(|(caller, _)| caller.file(self) == file);
+        let mut found: Vec<Diagnostic> =
+            own_calls.flat_map(|(caller, error)| self.diagnostics_move(caller, [&error].into_iter())).collect();
         for &(_, instance) in &instances.reached {
             let declaration = instance.declaration(self);
             if declaration.file(self) != file || instance.arguments(self).is_empty() {
                 continue;
             }
             let Some(body) = self.answer_ask(|| self.instance_check_or_phase(instance)) else { continue };
-            let found = self.body_diagnostics(instance, &body);
-            for diagnostic in self.diagnostics_move(declaration, found.iter()) {
-                let known = diagnostics.iter().any(|known| {
-                    known.code == diagnostic.code
-                        && known.primary().map(|label| label.span) == diagnostic.primary().map(|label| label.span)
-                });
-                if !known {
-                    diagnostics.push(diagnostic);
-                }
+            found.extend(self.diagnostics_move(declaration, self.body_diagnostics(instance, &body).iter()));
+        }
+        let mut diagnostics: Vec<Diagnostic> = Vec::new();
+        for diagnostic in found {
+            let is_known = diagnostics.iter().any(|known| {
+                known.code == diagnostic.code
+                    && known.primary().map(|label| label.span) == diagnostic.primary().map(|label| label.span)
+            });
+            if !is_known {
+                diagnostics.push(diagnostic);
             }
         }
         diagnostics
@@ -3422,17 +3434,17 @@ impl Database {
 
     /// The trees `file_parse` holds now, across every handle.
     pub fn trees_held(&self) -> TreesHeld {
-        TreeLedger::get(self).count(self).now()
+        Ledger::get(self).trees(self).now()
     }
 
     /// The most trees an eviction leaves held, one for each thread.
     pub fn trees_cap(&self) -> u64 {
-        TreeLedger::get(self).count(self).evicted_cap
+        Ledger::get(self).trees(self).evicted_cap
     }
 
     /// The most trees `file_parse` held at once since the database began, and the most bytes.
     pub fn trees_peak(&self) -> TreesHeld {
-        TreeLedger::get(self).count(self).peak()
+        Ledger::get(self).trees(self).peak()
     }
 
     /// Drops the trees past `file_parse`'s LRU, which salsa does only at a write: the loader calls it after each batch

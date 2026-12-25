@@ -30,6 +30,7 @@ use crate::database::{
 };
 use crate::diagnostic::{Code, Diagnostic, FileId, Span};
 use crate::expand::{self, Expanded, Expansion};
+use crate::interpret::EntryRefusal;
 use crate::lang::{self, Intrinsic, Scalar, TrapKind};
 use crate::layout::{self, LayoutKind};
 use crate::loader::Layout;
@@ -78,17 +79,17 @@ mod vectors;
 pub use clauses::Requirement;
 pub(crate) use clauses::clause_diagnostics;
 pub(crate) use dead_arms::live_body_build;
-pub(crate) use depth::{GrowingTypes, HeldBy, arguments_nest_past, deep_calls_diagnostic, growing_types_build};
+pub(crate) use depth::{
+    ARGUMENTS_GROWN_MAX, ARGUMENTS_NESTED_MAX, GrowingTypes, HeldBy, arguments_index, arguments_nest_past,
+    declarations_growing, deep_calls_diagnostic, growing_types_build, is_row_reported, is_written_over,
+};
 pub(crate) use dump::declaration_item;
 pub use enums::{EnumSignature, EnumValue};
 pub(crate) use enums::{enum_value_names_build, has_enum_value};
 pub use forms::form_find;
 pub(crate) use forms::kept_form_raised;
-pub use generics::{CompileTimeKind, CompileTimeParameter, ProgramInstances, TypeParameters};
-pub(crate) use generics::{
-    INSTANCE_DEPTH_MAX, Members, constants_instances_build, declared_parameters_named, members_of,
-    program_instances_build, type_parameters_build,
-};
+pub use generics::{CompileTimeKind, CompileTimeParameter, TypeParameters};
+pub(crate) use generics::{INSTANCE_DEPTH_MAX, Members, declared_parameters_named, members_of, type_parameters_build};
 pub use input::{
     AggregateLayout, CalleeInput, Convention, Conversion, FunctionInput, InputMissing, ParameterRole, ShaderFunction,
     ShaderInput, ShaderParameter, Shape, SharedImport, StructNames, declaration_path, declaration_path_within,
@@ -107,10 +108,11 @@ pub(crate) use operators::{
 };
 pub(crate) use patterns::variant_order_build;
 pub(crate) use scopes::{
-    CountsGraph, CountsRead, Cycles, GenericsHeld, Needs, cycles_build, declaration_needs_build, directory_diagnostics,
-    directory_scopes_build, generics_held_build, import_scope, import_scope_find, imported_files,
-    instance_cycle_diagnostic, is_name_of_every_file, name_diagnostics, names_told_apart, needs_past_build,
-    needs_too_long_build, outlined_cycles_build, scope_diagnostics_build, scope_path_diagnostics, scope_paths_build,
+    CountsGraph, CountsRead, Cycles, GenericsHeld, Graph, Needs, cycles_build, declaration_needs_build,
+    directory_diagnostics, directory_scopes_build, generics_held_build, import_scope, import_scope_find,
+    imported_files, instance_cycle_diagnostic, is_clause_circular, is_name_of_every_file, name_diagnostics,
+    names_told_apart, needs_past_build, needs_too_long_build, outlined_cycles_build, scope_diagnostics_build,
+    scope_path_diagnostics, scope_paths_build, stable_key,
 };
 pub use shaders::{
     SampledTexture, ShaderMark, ShaderPlace, ShaderPlaces, ShaderRefusal, ShaderSignature, ShaderStage, texture_of,
@@ -978,6 +980,7 @@ pub struct CheckedBody {
     pub waits_for: Option<&'static str>,
     /// Whether the check of the body or of its signature met itself, `scopes::instance_cycle_diagnostic`.
     pub is_cyclic: bool,
+    pub refused_entry: Option<EntryRefusal>,
 }
 
 impl CheckedBody {
@@ -1444,7 +1447,7 @@ fn body_copy_read<'read>(
         let _owner = owner_enter(meter::Owner::Assertion);
         checker.rows_complete_assert(block);
     }
-    sizes_checked(db, declaration, function.result, checker.body)
+    sizes_checked(db, instance, Some(function.result), checker.body)
 }
 
 /// `constant_body`'s body: the value alone, in a block without statements, checked as its declared type; `seen` records
@@ -1486,20 +1489,24 @@ pub(crate) fn constant_body_build(db: Db<'_>, declaration: Declaration, seen: Se
     };
     let statements = [checker.body.statements.len() as u32; 2];
     checker.body.blocks.push(Block { statements, value: Some(value) });
-    let result = declared.unwrap_or(checker.body.result());
-    sizes_checked(db, declaration, result, checker.body)
+    sizes_checked(db, holder, declared, checker.body)
 }
 
 /// The body with the error of a generic type past the largest size or nested too deep, which has no declaration of its
-/// own to report it, so the first body that holds it does.
-fn sizes_checked(db: Db<'_>, declaration: Declaration, result: Type, mut body: CheckedBody) -> CheckedBody {
+/// own to report it, so the first body that holds it does; `written` is the type its declaration writes for its value.
+fn sizes_checked(db: Db<'_>, holder: Instance, written: Option<Type>, mut body: CheckedBody) -> CheckedBody {
+    let declaration = holder.declaration(db);
     let locals = body.locals.iter().map(|local| local.local_type);
-    let held = [result].into_iter().chain(locals).chain(body.types.iter().copied());
-    let error = held.clone().filter(|&written| layout::type_passes_size_max(db, written)).find_map(|written| {
-        let Some(deep) = layout::deep_type_within(db, written) else {
-            return too_large(db, declaration, &type_name(db, written));
+    let is_written = || written.is_some_and(|written| layout::deep_type_within(db, written).is_some());
+    let held = written.into_iter().chain(locals).chain(body.types.iter().copied());
+    let error = held.clone().filter(|&written| layout::type_passes_size_max(db, written)).find_map(|large| {
+        let Some(deep) = layout::deep_type_within(db, large) else {
+            return too_large(db, declaration, &type_name(db, large));
         };
-        if depth::is_deep_type_reported(db, held.clone()) {
+        if depth::is_deep_type_reported(db, held.clone())
+            || depth::is_over_deep_type(db, holder)
+            || !is_written() && depth::is_deep_type_given(db, &body.callees)
+        {
             return None;
         }
         depth::deep_type_diagnostic(db, declaration, deep)

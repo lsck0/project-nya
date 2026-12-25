@@ -153,6 +153,8 @@ Wave 0, ground, in this order:
 - [ ] Two rows take the square of their length in time: a struct of n fields whose types each hold a count,
   `const S1 := struct { v: u8[c1]; };`, 4.6 s at 200 in a debug build, and counts attached to a type,
   `const Counter.N1: u64 = Counter.N0;`.
+- [ ] Types whose instances double at each level and end, R-311: 30 of `const A0 := struct(T: type) { l: A1(?T); r:
+  A1(*T); };` do not finish, as each layout is asked for alone. A bound for what one type leads to, as calls have.
 - [ ] Two suspected crashes, each with its failing test first: `shape_requirement` can meet itself through a signature
   and has no `cycle_result`, which salsa answers with a panic, read and not reproduced; and the case at
   `check/scopes.rs:310`.
@@ -542,8 +544,8 @@ Types, calls and generics:
 - P5, reported as such: a constant or function literal in a body that names a compile time parameter around it, R-210;
   `{x:?}`, R-209, for want of reflection.
 - Instances past 64, R-311: `limit depth N` and the whole chain of instantiations in the error. A value argument that
-  grows, `f(n + 1)`, needs its bound in the same change that brings it, P5: its types do not nest. Entries of clauses
-  asked within one another are evaluated on the thread's stack, 800 at most.
+  grows, `f(n + 1)`, needs its bound in the same change that brings it, P5: its types do not nest. The bound of a
+  function's arguments, 128, follows the deepest `limit depth N` once the checker reads one.
 - An argument that never gives a value fits no overload, `values[{ stop(1); 0 }]`, against R-060. A receiver reached to
   be written keeps the reading `(_[_])` in `CheckedBody::callees`, so a function nothing calls is lowered. A template's
   operand is reached to be read, so a quote that writes it is an error, R-268.

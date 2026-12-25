@@ -3,54 +3,56 @@
 //! 1. A generic type whose members hold it over an ever larger argument. Its declaration alone tells, since nothing
 //!    asks for the instances behind a pointer: `growing_types_build` finds all of the program in one pass over the
 //!    parameters of its types, and `growing_type_diagnostic` reports one.
-//! 2. Calls that lead to an instance `arguments_nest_past` refuses. The walk over the program's instances gives the row of
-//!    calls that leads there, and `deep_calls_diagnostic` reports it at the call that grows an argument.
-//! 3. A type written deeper than that, `deep_type_diagnostic`.
+//! 2. Calls that lead to an instance `arguments_nest_past` refuses, or to more than `ARGUMENTS_GROWN_MAX` lists of
+//!    arguments. The walk over the program's instances gives the row of calls that leads there, and
+//!    `deep_calls_diagnostic` reports it at the call that grows an argument.
+//! 3. A type written deeper than its constructor allows, `deep_type_diagnostic`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::generics::{DeepCalls, INSTANCE_DEPTH_MAX, Refusal};
+use super::generics::{INSTANCE_DEPTH_MAX, instance_function};
 use super::names::{Scope, path_names, path_texts, path_walk};
 use super::scopes::{Graph, held_parameters, members_by_value, stable_key};
 use super::types::{NESTED_NAMES_SHOWN, TypeList, type_name_shown};
 use super::{
-    Db, Expression, SignatureKind, Type, TypeKey, View, declaration_kind, declaration_name_span,
-    declared_parameters_named, file_is_std, token_span_from, type_name,
+    Db, Expression, SignatureKind, Type, TypeKey, View, constant_type, declaration_kind, declaration_name_span,
+    declared_parameters_named, file_is_std, is_constant, token_span_from, type_name,
 };
 use crate::database::{
     self as queries, Declaration, DeclarationKind, Instance, Program, declaration_index, declaration_name, name_text,
 };
 use crate::diagnostic::{Code, Diagnostic, Span};
+use crate::instances::{DeepCalls, Refusal};
 use crate::layout;
 use crate::syntax::{NodeIndex, NodeKind};
 
 // ---------------------------------------------------------------------------------------------------------- the rule
 
-/// How many types nest in an instance's arguments, a pointer, an array and `?` among them: a number of the instance's
-/// own, whichever way leads to it and however many others there are. One more than the bound stands for any deeper.
-pub(super) fn arguments_nesting(db: Db<'_>, arguments: &[Type]) -> usize {
-    arguments.iter().map(|argument| argument.nesting(db, INSTANCE_DEPTH_MAX + 1)).max().unwrap_or(0)
-}
+/// How deep types nest in the arguments of a function's instance, a pointer, an array and `?` among them: as deep as a
+/// type constructor's instances may, and as much again for what functions put around such a type.
+pub(crate) const ARGUMENTS_NESTED_MAX: usize = 2 * INSTANCE_DEPTH_MAX;
 
-/// Whether the types in an instance's arguments nest deeper than they may. Nothing checks or runs such an instance: who
-/// leads to it has the error.
+/// Over how many lists of arguments one call leads to instances, where each list is written over the one of the caller.
+/// Functions that each call the next in two ways double them: no machine checks them all, though none nests too deep.
+/// Calls with arguments of their own add up and do not multiply, so nothing counts them.
+pub(crate) const ARGUMENTS_GROWN_MAX: usize = 1 << 12;
+
+/// Whether an instance may not be, whichever way leads to it. Nothing checks or runs one, and the call that leads to it
+/// has the error.
 pub(crate) fn arguments_nest_past(db: Db<'_>, arguments: &[Type]) -> bool {
-    arguments_nesting(db, arguments) > INSTANCE_DEPTH_MAX
+    arguments.iter().any(|argument| argument.nests_past(db, ARGUMENTS_NESTED_MAX))
 }
 
-/// An instance whose types nest less deep weighs nothing, and one whose types nest deeper than the second bound no more
-/// than one there.
-const WEIGHED_NESTING: (usize, usize) = (4, 12);
+/// A number for an instance's list of arguments, the same for equal lists in one run and never an order.
+pub(crate) fn arguments_index(db: Db<'_>, instance: Instance) -> u32 {
+    TypeList::of(db, instance.arguments(db)).index()
+}
 
-/// What the instances of a program may weigh together: 131,072 in which four types nest, or 512 of twelve or more.
-/// Functions that call each other with two larger arguments each double their instances at each level, so that no
-/// machine checks all of them, though none nests too deep.
-pub(super) const WEIGHT_MAX: u64 = 1 << 21;
-
-/// What an instance adds to `WEIGHT_MAX`: twice as much for each level.
-pub(super) fn nesting_weight(nesting: usize) -> u64 {
-    let (from, to) = WEIGHED_NESTING;
-    if nesting < from { 0 } else { 1 << nesting.min(to) }
+/// Whether the arguments of `called` are those of `caller` or written over one of them.
+pub(crate) fn is_written_over(db: Db<'_>, caller: Instance, called: Instance) -> bool {
+    let given = caller.arguments(db);
+    let names_given = |argument: &Type| given.iter().any(|&given| argument.names(db, given));
+    !given.is_empty() && called.arguments(db).iter().any(names_given)
 }
 
 // -------------------------------------------------------------------------------------------------- growing types
@@ -435,6 +437,7 @@ pub(super) fn growing_type_diagnostic(db: Db<'_>, declaration: Declaration, held
         declaration,
         index: growing.parameter as usize,
         each_round: growing.parameter_each_round.clone(),
+        nested_max: INSTANCE_DEPTH_MAX,
     };
     let message = endless.message(db);
     let error = Diagnostic::error(Code::InstancesTooDeep, message)
@@ -512,9 +515,15 @@ fn growth_find(db: Db<'_>, calls: &[Instance]) -> Option<Growth> {
     })
 }
 
+/// The `declaration_index` of the functions between two calls of one that grew.
+pub(crate) fn declarations_growing(db: Db<'_>, calls: &[Instance]) -> Vec<u32> {
+    let growing = growth_find(db, calls).map_or(&[][..], |growth| &calls[growth.before..=growth.after]);
+    growing.iter().map(|call| declaration_index(call.declaration(db))).collect()
+}
+
 /// Whether the types of a row's last call have their error already: no function of the row grows them, and a
 /// declaration or the body that makes the call holds one that is written deeper than instances nest.
-pub(super) fn is_row_reported(db: Db<'_>, calls: &[Instance]) -> bool {
+pub(crate) fn is_row_reported(db: Db<'_>, calls: &[Instance]) -> bool {
     let [.., caller, called] = calls else { return false };
     let is_deep_type = |found: &Diagnostic| found.code == Code::InstancesTooDeep;
     let body = queries::body_check(db, *caller);
@@ -529,7 +538,7 @@ pub(crate) fn deep_calls_diagnostic(db: Db<'_>, deep: &DeepCalls) -> Option<(Dec
     let calls = &deep.calls[..];
     let is_own = |caller: &usize| !file_is_std(db, calls[*caller].declaration(db).file(db));
     let callers = 0..calls.len() - 1;
-    let growth = growth_find(db, calls);
+    let growth = growth_find(db, calls).filter(|_| deep.refusal == Refusal::Depth);
     let growing = growth.as_ref().and_then(|growth| {
         let grows = |caller: &usize| grown_argument_find(db, calls[*caller], calls[*caller + 1]).is_some();
         (growth.before..growth.after).filter(is_own).find(grows)
@@ -547,7 +556,7 @@ pub(crate) fn deep_calls_diagnostic(db: Db<'_>, deep: &DeepCalls) -> Option<(Dec
         None => refused_message(db, called, deep.refusal),
     };
     let error = Diagnostic::error(Code::InstancesTooDeep, message)
-        .with_primary(call_span(db, calls[caller], called)?, "each call here is of one more instance")
+        .with_primary(call_span(db, calls[caller], called)?, "called here")
         .with_help(help);
     Some((calls[caller].declaration(db), error))
 }
@@ -558,7 +567,7 @@ fn endless_argument_find(db: Db<'_>, calls: &[Instance], declaration: Declaratio
     let [.., before, last] = own[..] else { return None };
     let index = grown_argument_find(db, before, last)?;
     let each_round = own.iter().take(ARGUMENTS_SHOWN).map(|call| call.arguments(db)[index]).collect();
-    Some(EndlessArgument { declaration, index, each_round })
+    Some(EndlessArgument { declaration, index, each_round, nested_max: ARGUMENTS_NESTED_MAX })
 }
 
 /// The message and the help of a row in which no function grows.
@@ -566,18 +575,22 @@ fn refused_message(db: Db<'_>, called: Instance, refusal: Refusal) -> (String, S
     let name = declaration_name(db, called.declaration(db));
     match refusal {
         Refusal::Depth => {
-            let deepest = called.arguments(db).iter().max_by_key(|given| given.nesting(db, INSTANCE_DEPTH_MAX + 1));
+            let deepest = called.arguments(db).iter().find(|given| given.nests_past(db, ARGUMENTS_NESTED_MAX));
             let shown = deepest.map_or_else(String::new, |given| type_name_shown(db, *given, NESTED_NAMES_SHOWN));
-            let message =
-                format!("`{name}` is instantiated over `{shown}`, in which more than {INSTANCE_DEPTH_MAX} types nest");
+            let message = format!(
+                "`{name}` is instantiated over `{shown}`, in which more than {ARGUMENTS_NESTED_MAX} types nest"
+            );
             (
                 message,
                 "name a part of the type in a struct of its own: what stands behind a name nests no deeper".to_owned(),
             )
         }
-        Refusal::Weight => {
-            let message = format!("the program leads to too many instances that nest in one another, up to `{name}`");
-            (message, "let fewer calls pass on a larger argument each".to_owned())
+        Refusal::Count => {
+            let message = format!(
+                "this call of `{name}` leads to instances over more than {ARGUMENTS_GROWN_MAX} lists of arguments, each \
+                 written over the one before"
+            );
+            (message, "let fewer calls pass on arguments of new types".to_owned())
         }
     }
 }
@@ -623,6 +636,22 @@ where
     declared.any(|(declaration, _)| layout::deep_type_held(db, Instance::of(db, declaration)).is_some())
 }
 
+/// Whether an argument of the instance holds a type nested too deep, which what calls it reports.
+pub(super) fn is_over_deep_type(db: Db<'_>, instance: Instance) -> bool {
+    instance.arguments(db).iter().any(|&argument| layout::deep_type_within(db, argument).is_some())
+}
+
+/// Whether one of the functions and constants that a body names gives a type nested too deep, which that one reports.
+pub(super) fn is_deep_type_given(db: Db<'_>, named: &[Instance]) -> bool {
+    named.iter().any(|&named| {
+        let given = match is_constant(db, named.declaration(db)) {
+            true => constant_type(db, named),
+            false => instance_function(db, named).map(|function| function.result),
+        };
+        given.is_some_and(|given| layout::deep_type_within(db, given).is_some()) && !is_over_deep_type(db, named)
+    })
+}
+
 // --------------------------------------------------------------------------------------------------------- message
 
 /// How many of an endless row of arguments a message shows.
@@ -633,6 +662,7 @@ struct EndlessArgument {
     declaration: Declaration,
     index: usize,
     each_round: Vec<Type>,
+    nested_max: usize,
 }
 
 impl EndlessArgument {
@@ -651,9 +681,10 @@ impl EndlessArgument {
             false => format!("is {}, and so on", arguments.join(", then ")),
         };
         format!(
-            "`{}` instantiates itself without end, and instances nest at most {INSTANCE_DEPTH_MAX} deep: its argument \
+            "`{}` instantiates itself without end, and instances nest at most {} deep: its argument \
              `{parameter}` {grown}",
-            declaration_name(db, self.declaration)
+            declaration_name(db, self.declaration),
+            self.nested_max
         )
     }
 }

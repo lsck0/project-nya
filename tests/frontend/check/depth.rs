@@ -2,7 +2,6 @@
 
 use std::path::Path;
 
-use harness::jobs::deep_stack_run;
 use harness::sim::Seed;
 use serde_json::Value;
 
@@ -16,7 +15,7 @@ fn endless_instances_stop_at_their_depth() {
                   const f := fn(value: *u8) { deep(value); };\n";
     let (_, code, diagnostics) = check_run(&platform, source.as_bytes());
     assert_eq!((code, codes_and_lines(&diagnostics)), (1, vec![("N0050".to_owned(), 3)]), "{diagnostics:?}");
-    let message = "`deep` instantiates itself without end, and instances nest at most 64 deep: its argument `T` is \
+    let message = "`deep` instantiates itself without end, and instances nest at most 128 deep: its argument `T` is \
                    `u8`, then `*u8`, then `**u8`, and so on";
     assert_eq!(diagnostics[0]["message"], message);
 }
@@ -53,6 +52,7 @@ fn endless_calls_are_one_error_at_the_call_that_grows() {
                        const grow := fn(value: $T) { show(value); grow(&value); show(&value); };";
     let slices = "const grow := fn(value: $T) { let pair: T[2] = .{ value, value }; let one := pair[0..1]; \
                   grow(&value); };";
+    let tuples = "const grow := fn(value: $T) { let pair := (value, value); grow(pair); };";
     for (declarations, statement, called) in [
         (doubles, "if depth(u8.(7), 3) == 3 {}", "depth"),
         (two_calls, "let one: u8 = 1; grow(&one);", "grow"),
@@ -62,6 +62,7 @@ fn endless_calls_are_one_error_at_the_call_that_grows() {
         (helper_after, "grow(true);", "grow"),
         (two_helpers, "grow(true);", "grow"),
         (slices, "grow(true);", "grow"),
+        (tuples, "grow(true);", "grow"),
     ] {
         let expected = vec![("N0050".to_owned(), called.to_owned())];
         assert_eq!(errors_marked(declarations, statement), expected, "{declarations}");
@@ -71,15 +72,15 @@ fn endless_calls_are_one_error_at_the_call_that_grows() {
 /// What a check of a program came to: each error's code with the text its primary label marks, and as `work` how many
 /// queries ran, instances were met, bodies were searched for constants and steps lead from one type's parameter to
 /// another's, which is what a check that grows with its instances spends its time on.
-struct Checked {
-    errors: Vec<(String, String)>,
-    messages: Vec<String>,
-    work: u64,
+pub struct Checked {
+    pub errors: Vec<(String, String)>,
+    pub messages: Vec<String>,
+    pub work: u64,
 }
 
 const WORK_COUNTERS: [&str; 3] = ["check.instances_met", "check.bodies_searched", "check.growth_steps"];
 
-fn checked(source: &str) -> Checked {
+pub fn checked(source: &str) -> Checked {
     const TRACE_PATH: &str = "trace.json";
     let platform = platform_with_std(Seed(0));
     let (_, _, diagnostics) = check_run_with(&platform, source.as_bytes(), &["-compiler_trace", TRACE_PATH]);
@@ -99,7 +100,7 @@ fn checked(source: &str) -> Checked {
     }
 }
 
-fn program(declarations: &str, statements: &str) -> String {
+pub fn program(declarations: &str, statements: &str) -> String {
     format!("scope main;\n\n{declarations}\nconst main := fn() {{\n    {statements}\n}};\n")
 }
 
@@ -154,28 +155,9 @@ fn a_program_that_grows_in_any_number_of_ways_is_one_error_within_bounded_work()
 }
 
 /// `h0` to `h<count>`, each a generic function that calls the next over its own argument.
-fn row_of_calls(count: usize) -> String {
+pub fn row_of_calls(count: usize) -> String {
     let call = |index: usize| format!("const h{index} := fn(value: $T) {{ h{}(value); }};\n", index + 1);
     (0..count).map(call).collect::<String>() + &format!("const h{count} := fn(value: $T) {{ }};\n")
-}
-
-/// A program that ends is accepted however many instances one function has, however long the row of calls to them is
-/// and whichever declaration stands first, R-311.
-#[test]
-fn a_program_that_ends_is_accepted_in_any_order() {
-    let functions: String = (0..65).map(|index| format!("const g{index} := fn(value: b8) {{ }};\n")).collect();
-    let calls: String = (0..65).map(|index| format!(" apply(value, g{index});")).collect();
-    let applied = format!(
-        "{}{functions}const apply := fn(value: $T, $f: fn(value: T)) {{ f(value); }};\n\
-         const spread := fn(value: b8) {{{calls} }};",
-        row_of_calls(80)
-    );
-    let near = "const near := fn() { h40(true); };";
-    let far = "const far := fn() { h0(true); };";
-    for (first, second) in [(near, far), (far, near)] {
-        let source = program(&format!("{applied}\n{first}\n{second}"), "apply(true, spread);");
-        assert_eq!(checked(&source).errors, [], "{first}");
-    }
 }
 
 /// The error and its place follow from the program alone, whichever of its functions and starts stands first, R-311.
@@ -224,22 +206,37 @@ fn a_row_of_instances_takes_linear_work() {
     }
 }
 
-/// Instances that double at each level and end at last are refused once no machine could check them all, R-311.
+/// `Box(Box(...u8...))`, `count` of them.
+fn boxes(count: usize) -> String {
+    format!("{}u8{}", "Box(".repeat(count), ")".repeat(count))
+}
+
+/// A type written too deep is one error where it is written, and none at its readers, R-142.
 #[test]
-fn instances_that_double_too_often_are_one_error() {
-    let doubling = |levels: usize| {
-        let level = |index: usize| {
-            let next = index + 1;
-            format!("const d{index} := fn(value: $T) {{ d{next}(&value); let held: ?T = value; d{next}(held); }};\n")
-        };
-        (0..levels).map(level).collect::<String>() + &format!("const d{levels} := fn(value: $T) {{ }};\n")
+fn a_type_too_deep_is_one_error_where_it_is_written() {
+    let declared = "const Box := struct(T: type) { value: ?*T; };\nconst drop := fn(value: $T) { };\n";
+    let deep = boxes(70);
+    let made = format!("{declared}const made := fn() -> {deep} {{ return .{{ value = .none }}; }};");
+    let constant = format!("{declared}const DEEP: {deep} = .{{ value = .none }};");
+    let read = |value: &str| {
+        format!("const first := fn() {{ let read := {value}; }};\nconst second := fn() {{ let read := {value}; }};")
     };
-    assert_eq!(checked(&program(&doubling(6), "d0(true);")).errors, []);
-    let refused = checked(&program(&doubling(40), "d0(true);"));
-    assert_eq!(refused.errors.len(), 1, "{:?}", refused.messages);
-    let message = "the program leads to too many instances that nest in one another, up to `d";
-    assert!(refused.messages[0].starts_with(message), "{:?}", refused.messages);
-    assert!(refused.work < ENDLESS_WORK_MAX, "{}", refused.work);
+    for (declarations, statements, writer) in [
+        (format!("{made}\n{}", read("made()")), "let read := made();", "made"),
+        (format!("{constant}\n{}", read("DEEP")), "", "DEEP"),
+        (made, "let read := made(); drop(read); let place := &read; drop(place);", "made"),
+    ] {
+        let checked = checked(&program(&declarations, statements));
+        assert_eq!(checked.errors, [("N0050".to_owned(), writer.to_owned())], "{:?}", checked.messages);
+    }
+}
+
+/// A function takes a pointer to the deepest type that a constructor's instances may be, R-067, R-311.
+#[test]
+fn a_function_takes_what_a_constructor_allows_and_a_pointer_to_it() {
+    let declared = "const Box := struct(T: type) { value: ?*T; };\nconst drop := fn(value: $T) { };\n";
+    let given = format!("{declared}const take := fn(value: {}) {{ drop(value); drop(&value); }};", boxes(64));
+    assert_eq!(checked(&program(&given, "")).errors, []);
 }
 
 /// Every pointer counts in what an instance of a function or of a clause is over, R-311, and the message names the
@@ -249,61 +246,16 @@ fn an_argument_nested_too_deep_is_one_error_at_its_use() {
     let given = |count: usize| {
         format!("const f := fn(value: $T) {{ }};\nconst h := fn(value: {}u8) {{ f(value); }};", "*".repeat(count))
     };
-    assert_eq!(checked(&program(&given(64), "")).errors, []);
-    let refused = checked(&program(&given(65), ""));
+    assert_eq!(checked(&program(&given(128), "")).errors, []);
+    let refused = checked(&program(&given(129), ""));
     assert_eq!(refused.errors, [("N0050".to_owned(), "f".to_owned())]);
-    assert_eq!(refused.messages, ["`f` is instantiated over `****...`, in which more than 64 types nest"]);
-    let clause = given(70).replace("fn(value: $T) { }", "fn(value: $T) requires g(T) { }")
+    assert_eq!(refused.messages, ["`f` is instantiated over `****...`, in which more than 128 types nest"]);
+    let clause = given(130).replace("fn(value: $T) { }", "fn(value: $T) requires g(T) { }")
         + "\nconst g := fn(T: type) -> b8 { let held: ?T = .none; return true; };";
     let refused = checked(&program(&clause, ""));
-    let reason = "which is asked over a type in which more than 64 types nest";
+    let reason = "which is asked over a type in which more than 128 types nest";
     assert_eq!(refused.messages.len(), 1, "{:?}", refused.messages);
     assert!(refused.messages[0].ends_with(reason), "{:?}", refused.messages);
-}
-
-/// Functions whose clause calls the next one: entries that are asked within one another take the thread's stack, so
-/// their number is bounded and one more is an error, whether the types grow or not.
-#[test]
-fn a_long_row_of_clauses_ends_before_the_stack_does() {
-    let row = |count: usize| {
-        let step = |index: usize| {
-            format!(
-                "const q{index} := fn(value: $T) requires g{index}(T) {{}};\n\
-                 const g{index} := fn(T: type) -> b8 {{ q{}(1); return true; }};\n",
-                index + 1
-            )
-        };
-        (0..count).map(step).collect::<String>() + &format!("const q{count} := fn(value: $T) {{ }};\n")
-    };
-    let ring = |count: usize| {
-        let step = |index: usize| {
-            let held = if index + 1 == count { "??T" } else { "?T" };
-            format!(
-                "const q{index} := fn(value: ?$T) requires g{index}(T) {{}};\n\
-                 const g{index} := fn(T: type) -> b8 {{ let held: {held} = .none; q{}(held); return true; }};\n",
-                (index + 1) % count
-            )
-        };
-        (0..count).map(step).collect::<String>()
-    };
-    let in_ring = "let one: ?u8 = .none; q0(one);";
-    let [ended, long, few, many] = deep_stack_run(|| {
-        [
-            checked(&program(&row(300), "q0(1);")),
-            checked(&program(&row(1000), "q0(1);")),
-            checked(&program(&ring(4), in_ring)),
-            checked(&program(&ring(40), in_ring)),
-        ]
-    });
-    assert_eq!(ended.errors, []);
-    for (refused, reason) in [
-        (long, "asks for more than 800 others in a row"),
-        (few, "needs itself over ever larger types, and instances nest at most 64 deep"),
-        (many, "asks for more than 800 others in a row"),
-    ] {
-        assert_eq!(refused.messages.len(), 1, "{:?}", refused.messages);
-        assert!(refused.messages[0].ends_with(reason), "{:?}", refused.messages);
-    }
 }
 
 /// A constant that needs itself is that error, R-198, where the first way to it passes the depth and a shorter one does

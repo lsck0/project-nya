@@ -220,11 +220,13 @@ crates/
     lang.rs                 language items: the `@lang` table, its checks and native implementations, R-401
     layout.rs               type layouts and niches, R-232, R-239, R-254
     constant.rs             constant values and their serialization into read-only data, R-070
+    instances.rs            the instances of generics that a program reaches, and where they have no end, R-051, R-311
     constant_order.rs       the order the program's constants are evaluated in and their cycles, R-070, R-198
     interpret.rs            the compile time interpreter, a register bytecode from CheckedBody over a heap frame
                             stack, tiering up to ORC -O0, and its reference mode, every illegal behaviour checked,
                             R-070, R-345, R-349
     interpret/bytecode.rs   the register bytecode and its compiler
+    interpret/entries.rs    the entries of clauses that an entry needs, evaluated without one nesting in another, R-084
     interpret/scalar.rs     the arithmetic and conversions of one scalar, a fused multiply-add among them, R-042
     interpret/memory.rs     the arena: allocations, registers and frames, and values in canonical form, R-289
     interpret/interning.rs  the walk that interns a constant's value, R-290
@@ -10709,24 +10711,40 @@ Requirement ids point to where the rule lives now.
 - 2026-12-25, one rule for instances without an end, R-311, decided by the agent, under the principles of R-142 and
   R-198. Whether an instance may be is a number of its own, how many types nest in its arguments, so the answer needs no
   walk to it, holds for functions, clauses and compile time evaluation alike and depends on no order of declarations or
-  threads. The program's instances are found in one walk, depth first, so an argument that grows passes 64 after 64
-  steps in however many ways it grows, and the walk ends there. Only then the declarations are put in the order of their
-  stable keys and walked again, which chooses the one error.
+  threads. The program's instances are found in one walk, depth first, so an argument that grows passes the bound after
+  as many steps as it nests, in however many ways it grows. Only then the declarations are put in the order of their
+  stable keys and walked again, past the calls found to grow, which chooses the errors and finds those of the other
+  functions.
 
   Types are decided from their declarations: a graph of the parameters of the program's type constructors, one step from
   each parameter to each argument of a held instance written over it. A step that grows its argument and lies on a
   circle is an endless type. One pass over the program finds all of them, asked for only where a member holds a grown
   argument.
 
+  The arguments of a function have a bound of their own, twice the deepest that a constructor allows, 128: a pointer, an
+  array and a tuple count there, and a function has no way to raise it, so with the 64 of a constructor `drop(&box)`
+  would refuse a value that R-067 allows. Instances that end but multiply are bounded where they multiply: from one
+  instance, the calls whose arguments are written over its own reach at most 4,096 lists of arguments, and 40 functions
+  that each call the next in two ways end after 2^40.
+
+  Entries of clauses that need one another have the same two bounds and take no stack. A query that evaluated one within
+  another would nest as deep as the program is long, and salsa gives a query that unwinds out of a cycle no second try
+  in a revision, so none can be set aside once it runs. Therefore a body is looked at first, apart from the queries,
+  only for the entries it asks for; those are evaluated from a list, each after the ones it needs, and then the queries
+  find all they ask for. An entry is looked at once more than it is checked, which only bodies pay that an entry runs.
+
   What changes in R-311's text: a row of more than 64 calls over arguments that stay is accepted, where it was refused
   by its length, and a type that holds itself by value over a larger argument is this error, where it was R-198's.
-  Doubling instances get a budget, 131,072 of 4 nested types or 512 of 12 and more, since 40 functions that each call
-  the next in two ways end after 2^40 instances. An entry of a clause is evaluated within the one that asks for it, on
-  the thread's stack: past 800 in one another it is an error at the use, in place of a crash. Such a row is met whole or
-  in parts by the order in which threads ask, so of a program with one of more than 800 the place of the error may
-  differ.
+  Refused now and accepted before: a function given an argument in which more than 128 types nest, `f(value)` over 129
+  pointers; an instance that leads to more than 4,096 lists of arguments written over its own, 12 levels of two calls
+  each; and the clauses of both kinds. A parameter `*Box(...)` of 70 boxes, too deep for a constructor by 6, is accepted
+  as before, since nothing asks for what it points to.
 
-  Rejected: a cap on the instances of each level, which refuses programs that end; the length of the shortest way to an
-  instance, which depends on what else is declared and needs all ways; a count of the instances of one function, which
-  refuses a table of 65 callbacks; the walk over types by their instances, which doubles at each level; and evaluating
-  the entries of a clause apart from the body that asks, which overload resolution cannot wait for.
+  Rejected: a cap on the instances of each level, which refuses programs that end; a weight for each instance by how
+  deep it nests, which refuses 520 functions called once and a table of as many callbacks; the length of the shortest
+  way to an instance, which depends on what else is declared and needs all ways; a count of the instances of one
+  function, which refuses the same table; the walk over types by their instances, which doubles at each level; a fixed
+  number of entries of clauses in one another, whose stack the bodies decide and which the order of declarations meets
+  whole or in parts; and the stack left as the measure, which has the second fault too. Open: types whose instances
+  double at each level and end, `struct(T: type) { l: Next(?T); r: Next(*T); }` in 30 levels, have no bound yet,
+  `docs/TODO.md`.

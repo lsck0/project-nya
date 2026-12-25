@@ -4326,19 +4326,24 @@ requires T: Ordered
       the place that writes it, so a type is the same after a declaration shuffle, an incremental edit elsewhere and a
       hot reload, and cached artifacts, R-017, key on it. Instantiation nests at most 64 deep, and a type constructor
       raises its own bound with `limit depth N`, R-067. How deep an instance nests is read from its own arguments: how
-      many types stand in one another there, a pointer, an array and `?` each one of them, whatever led to it. An
-      instance past the bound is an error, one for the program, at the call that grows the argument, or at the last call
-      where none does, and nothing checks or runs it; so a row of calls over arguments that stay is as long as it likes,
-      and one function has as many instances as the program asks for. In a type that a declaration writes, only the
-      instances of type constructors count, since nothing asks for what stands behind a pointer. A type constructor
-      whose members, by value or behind a pointer, hold it over an argument written over its own parameter never ends,
-      so it is an error at the member that grows it, used or not, the first to be named where several grow one another:
-      `const Nested := struct(T: type) { inner: ?*Nested(T[2]); };` fails with an error naming 64 and the growing
-      argument, and `struct(T: type) { left: Nest(?T); right: Nest(*T); }` is this error and no cycle of R-198, as no
-      two of its instances are one. Instances that end but double at each level are held to one budget of the program:
-      one in which 4 types nest weighs 16, twice as much for each further one up to 12, and together they weigh at most
-      2,097,152. An error found inside an instance names the 4 innermost instantiations of the chain that reached it and
-      the outermost one.
+      many types stand in one another there, whatever led to it. In a type that a declaration writes only the instances
+      of type constructors count, since nothing asks for what stands behind a pointer. In the arguments of a function,
+      and of an entry of a clause, R-084, a pointer, an array, a tuple and `?` each count too, so they may nest as deep
+      as the deepest a constructor of the program allows and as much again, 128 where none raises its bound: a function
+      takes whatever a constructor allows, and what others put around it. An instance past its bound is an error, at the
+      call that grows the argument, or at the last call where none does, and nothing checks or runs it. A row of calls
+      over arguments that stay is as long as it likes, and one function has as many instances as the program asks for.
+      What multiplies has a bound as well: where a call's arguments are written over the arguments of the instance it
+      stands in, the call grows them, and the instances of functions, or the entries of clauses, that one instance leads
+      to by such calls alone are over at most 4,096 lists of arguments. Calls with arguments of their own add up and
+      count for nothing, and so whether a program is accepted never depends on the order of its declarations. Each cause
+      is one error, functions that call one another without end being one, beside every other error of the program,
+      R-142. A type constructor whose members, by value or behind a pointer, hold it over an argument written over its
+      own parameter never ends, so it is an error at the member that grows it, used or not, the first to be named where
+      several grow one another: `const Nested := struct(T: type) { inner: ?*Nested(T[2]); };` fails with an error naming
+      64 and the growing argument, and `struct(T: type) { left: Nest(?T); right: Nest(*T); }` is this error and no cycle
+      of R-198, as no two of its instances are one. An error found inside an instance names the 4 innermost
+      instantiations of the chain that reached it and the outermost one.
 - [ ] **R-083** A struct of function literals passed as a `$` parameter is a compile time table. A type constructor that
       takes one builds a type around it, as an OCaml functor builds a module from a module, so a container takes its
       hashing or ordering as a table and two tables give two types. Tables build types and stop there: the structures

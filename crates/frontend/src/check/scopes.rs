@@ -801,7 +801,7 @@ fn clause_names(db: Db<'_>, function: Declaration) -> Vec<Declaration> {
 }
 
 /// Whether what the names of an evaluated entry lead to names the declaration whose clause it stands in.
-pub(super) fn is_clause_circular(db: Db<'_>, entry: Declaration) -> bool {
+pub(crate) fn is_clause_circular(db: Db<'_>, entry: Declaration) -> bool {
     let holder = entry.owner(db).expect("an entry has the declaration its clause stands on");
     NeedsGraph::build(db, clause_names(db, holder), Needs::Named).declarations.contains(&holder)
 }
@@ -1570,7 +1570,7 @@ fn is_value_cyclic(db: Db<'_>, constant: Declaration) -> bool {
 
 /// What orders declarations the same way whatever query asks.
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
-pub(super) struct StableKey<'db> {
+pub(crate) struct StableKey<'db> {
     path: &'db Path,
     name: &'db str,
     signature: u128,
@@ -1579,7 +1579,7 @@ pub(super) struct StableKey<'db> {
     owner: Option<Box<StableKey<'db>>>,
 }
 
-pub(super) fn stable_key(db: Db<'_>, declaration: Declaration) -> StableKey<'_> {
+pub(crate) fn stable_key(db: Db<'_>, declaration: Declaration) -> StableKey<'_> {
     StableKey {
         path: declaration.file(db).path(db),
         name: declaration_name(db, declaration),
@@ -1590,9 +1590,9 @@ pub(super) fn stable_key(db: Db<'_>, declaration: Declaration) -> StableKey<'_> 
 }
 
 /// What needs what, each by its number: the needs of number `i` are `needs[starts[i]..starts[i + 1]]`.
-pub(super) struct Graph {
-    pub(super) needs: Vec<u32>,
-    pub(super) starts: Vec<u32>,
+pub(crate) struct Graph {
+    pub(crate) needs: Vec<u32>,
+    pub(crate) starts: Vec<u32>,
 }
 
 impl Graph {
@@ -1602,7 +1602,7 @@ impl Graph {
 
     /// The sets of `members`, more than one or one that needs itself, whose every member needs every other through
     /// members alone: Tarjan's search, each need looked at once, on a stack of its own.
-    pub(super) fn knots(&self, members: &[u32]) -> Vec<Vec<u32>> {
+    pub(crate) fn knots(&self, members: &[u32]) -> Vec<Vec<u32>> {
         #[derive(Clone, Copy)]
         struct Visit {
             /// The order it was met in, 0 before.
@@ -1674,7 +1674,7 @@ impl NeedsGraph {
         let is_listed = |kind: DeclarationKind| match kind {
             DeclarationKind::Alias => true,
             DeclarationKind::Constant | DeclarationKind::Type => needs == Needs::All,
-            _ => false,
+            DeclarationKind::Function | DeclarationKind::Import | DeclarationKind::Tag => false,
         };
         let listed = declared.filter(|placed| is_listed(placed.kind));
         Self::build(db, listed.map(|placed| placed.declaration).collect(), needs)

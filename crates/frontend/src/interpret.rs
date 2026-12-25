@@ -20,12 +20,15 @@ use crate::database::{Instance, declaration_name, instance_index};
 use crate::lang::{Intrinsic, Scalar, TrapKind};
 
 mod bytecode;
+mod entries;
 mod interning;
 mod memory;
 mod report;
 mod scalar;
 
 pub use bytecode::{Bytecode, Instruction, Opcode, bytecode_build};
+pub(crate) use entries::{BodyAsks, EntryAnswer, body_asks_set, entry_begin, entry_end};
+pub use entries::{EntryRefusal, EntryTable};
 pub use interning::value_intern;
 use memory::{Arena, FRAME_COST, Frame, REGISTER_COST, Register};
 pub use memory::{Class, EvaluationGivenUp, LargePermit, Object, PermitScope, Pointer, Value};

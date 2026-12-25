@@ -13,6 +13,7 @@ pub mod exact;
 pub mod expand;
 pub mod format;
 pub mod importers;
+pub mod instances;
 pub mod interpret;
 pub mod lang;
 pub mod laws;

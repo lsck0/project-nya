@@ -22,12 +22,9 @@ use std::cmp::Ordering;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use crate::check::{
-    CheckedBody, CountsGraph, CountsRead, Db, ProgramInstances, declares_body, file_broken, is_constant, program_files,
-};
-use crate::database::{
-    self as queries, Declaration, Instance, SourceFile, declaration_index, declaration_name, instance_index,
-};
+use crate::check::{CheckedBody, CountsGraph, CountsRead, Db, declares_body, file_broken, is_constant, program_files};
+use crate::database::{self as queries, Declaration, Instance, SourceFile, declaration_index, declaration_name};
+use crate::instances::{InstanceNumbers, ProgramInstances};
 use crate::interpret::{Cause, Code, ConstantRun, Evaluation, Failure, Functions, Limits, Need, Progress};
 
 /// The constants without a value among those evaluated.
@@ -84,14 +81,16 @@ fn file_constants(db: Db<'_>, file: SourceFile) -> Vec<Instance> {
     constants
 }
 
-/// Evaluates every constant that `bodies` reach, each after those it reads. Of a program whose instances have no end,
-/// R-311, the constants that reach none with arguments.
+/// Evaluates every constant that `bodies` reach, each after those it reads. Where the program's instances have no end,
+/// R-311, those that reach only the instances before it.
 fn constants_evaluate(db: Db<'_>, bodies: &[Instance]) -> ConstantFailures {
-    let mut search = constants_group(db, bodies, Instances::Followed);
+    let mut search = constants_group(db, bodies, None);
+    let mut before_end = None;
     if search.is_program_endless {
-        search = constants_group(db, bodies, Instances::PassedBy);
+        before_end = search.program_instances;
+        search = constants_group(db, bodies, before_end.clone());
     }
-    let functions = SuspendingFunctions { db, counts_first: false, instances: search.instances };
+    let functions = SuspendingFunctions { db, counts_first: false, before_end };
     let mut evaluator = ConstantEvaluator::new(&functions, search.numbers);
     let mut start = 0;
     for group in &search.groups {
@@ -170,7 +169,7 @@ impl Drop for CountInEvaluation {
 pub(crate) fn constant_evaluate(db: Db<'_>, constant: Instance) -> Arc<Evaluation> {
     let _place = CountInEvaluation::enter(constant.declaration(db));
     let counts_first = COUNTS_ASKED.with_borrow(|asked| asked.nested.len() >= COUNTS_NESTED_MAX);
-    let functions = SuspendingFunctions { db, counts_first, instances: Instances::Followed };
+    let functions = SuspendingFunctions { db, counts_first, before_end: None };
     let mut evaluator = ConstantEvaluator::new(&functions, InstanceNumbers::default());
     evaluator.evaluate_suspending(constant);
     match evaluator.failures.evaluation_of(constant) {
@@ -189,7 +188,7 @@ pub(crate) struct ConstantLevels {
 /// The constants that `constants` reach, themselves among them. One that is in a circle or reads one that is has no
 /// level, since only the evaluation finds its order, and none has one where the program's instances have no end, R-311.
 pub(crate) fn constants_by_level(db: Db<'_>, constants: &[Instance]) -> ConstantLevels {
-    let search = constants_group(db, constants, Instances::Followed);
+    let search = constants_group(db, constants, None);
     if search.is_program_endless {
         return ConstantLevels { constants: Vec::new(), level_ends: Vec::new() };
     }
@@ -232,54 +231,6 @@ fn file_bodies(db: Db<'_>, file: SourceFile) -> Vec<Instance> {
 
 // ----------------------------------------------------------------------------------------------------------- the order
 
-/// The instances met, numbered from 0 in the order they were met.
-#[derive(Clone, PartialEq, Eq, Debug, Default)]
-pub(crate) struct InstanceNumbers {
-    pub(crate) count: u32,
-    /// For each page of `NUMBERS_PER_PAGE` instance indices, where its numbers start in `numbers`, or `NUMBER_NONE`.
-    page_starts: Vec<u32>,
-    /// The number of each index of the pages in use, or `NUMBER_NONE`.
-    numbers: Vec<u32>,
-}
-
-const NUMBER_NONE: u32 = u32::MAX;
-const NUMBERS_PER_PAGE: usize = 128;
-
-impl InstanceNumbers {
-    /// Room for `count` instances that stand side by side.
-    fn with_room(count: usize) -> Self {
-        let pages = count.div_ceil(NUMBERS_PER_PAGE);
-        Self { count: 0, page_starts: Vec::with_capacity(pages), numbers: Vec::with_capacity(pages * NUMBERS_PER_PAGE) }
-    }
-
-    pub(crate) fn number_find(&self, instance: Instance) -> Option<u32> {
-        let index = instance_index(instance) as usize;
-        let &page_start = self.page_starts.get(index / NUMBERS_PER_PAGE)?;
-        if page_start == NUMBER_NONE {
-            return None;
-        }
-        let number = self.numbers[page_start as usize + index % NUMBERS_PER_PAGE];
-        (number != NUMBER_NONE).then_some(number)
-    }
-
-    /// Numbers an instance that has no number.
-    pub(crate) fn number_add(&mut self, instance: Instance) -> u32 {
-        let index = instance_index(instance) as usize;
-        let page = index / NUMBERS_PER_PAGE;
-        if self.page_starts.len() <= page {
-            self.page_starts.resize(page + 1, NUMBER_NONE);
-        }
-        if self.page_starts[page] == NUMBER_NONE {
-            self.page_starts[page] = u32::try_from(self.numbers.len()).expect("an instance has a number of 32 bits");
-            self.numbers.resize(self.numbers.len() + NUMBERS_PER_PAGE, NUMBER_NONE);
-        }
-        let number = self.count;
-        self.numbers[self.page_starts[page] as usize + index % NUMBERS_PER_PAGE] = number;
-        self.count += 1;
-        number
-    }
-}
-
 /// Constants whose bodies reach each other, themselves or through functions, or one constant alone: those of
 /// `GroupSearch::constants` from the end of the group before it on.
 struct ConstantGroup {
@@ -311,29 +262,23 @@ const SEARCH_ITEMS: usize = 1024;
 /// A search from fewer bodies than this, those of one file, reaches so little that it takes its room as it needs it.
 const SEARCH_BODIES_FEW: usize = 32;
 
-/// What the search and the evaluation do with the instances that have arguments. Those of a program without end are
-/// passed by, and no constant that reaches one is evaluated.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-#[repr(u8)]
-enum Instances {
-    Followed,
-    PassedBy,
-}
-const _: () = assert!(size_of::<Instances>() == 1);
-
-/// The groups of the constants that bodies reach, each group after those it reaches, unless the program's instances have no end.
-fn constants_group<'search>(db: Db<'search>, bodies: &[Instance], instances: Instances) -> GroupSearch<'search> {
+/// The groups of the constants that bodies reach, each group after those it reaches. Without `program_instances` the
+/// search asks for them itself and ends where they have no end.
+fn constants_group<'search>(
+    db: Db<'search>,
+    bodies: &[Instance],
+    program_instances: Option<Arc<ProgramInstances>>,
+) -> GroupSearch<'search> {
     let room = if bodies.len() < SEARCH_BODIES_FEW { 0 } else { bodies.len().max(SEARCH_ITEMS) };
     let mut search = GroupSearch {
         db,
-        instances,
         is_program_endless: false,
         numbers: InstanceNumbers::with_room(room),
         visited: Vec::with_capacity(room),
         ungrouped: Vec::with_capacity(room),
         bodies_in_visit: Vec::with_capacity(room),
         visited_with_arguments: 0,
-        program_instances: None,
+        program_instances,
         groups: Vec::with_capacity(room),
         constants: Vec::with_capacity(room),
     };
@@ -352,7 +297,6 @@ fn constants_group<'search>(db: Db<'search>, bodies: &[Instance], instances: Ins
 /// `program_instances`.
 struct GroupSearch<'search> {
     db: Db<'search>,
-    instances: Instances,
     is_program_endless: bool,
     /// The number of each body visited, its place in `visited`.
     numbers: InstanceNumbers,
@@ -427,7 +371,7 @@ impl GroupSearch<'_> {
         self.visited_with_arguments += usize::from(!instance.arguments(self.db).is_empty());
         if self.visited_with_arguments > INSTANCES_ALONE_MAX && self.program_instances.is_none() {
             let instances = queries::program_instances(self.db);
-            self.is_program_endless = instances.deep.is_some();
+            self.is_program_endless = !instances.deep.is_empty();
             self.program_instances = Some(instances);
         }
         let body = queries::body_check(self.db, instance);
@@ -456,11 +400,8 @@ impl GroupSearch<'_> {
     /// error, or in arms that never run. The program's instances end, and each constant that a body which runs reads is
     /// reached through them.
     fn is_followed(&self, callee: Instance) -> bool {
-        if callee.arguments(self.db).is_empty() {
-            return true;
-        }
-        let is_of_program = |program: &Arc<ProgramInstances>| program.numbers.number_find(callee).is_some();
-        self.instances == Instances::Followed && self.program_instances.as_ref().is_none_or(is_of_program)
+        callee.arguments(self.db).is_empty()
+            || self.program_instances.as_ref().is_none_or(|program| program.numbers.number_find(callee).is_some())
     }
 
     fn body_visit_end(&mut self, number: u32) {
@@ -517,7 +458,7 @@ impl GroupSearch<'_> {
 struct SuspendingFunctions<'database> {
     db: Db<'database>,
     counts_first: bool,
-    instances: Instances,
+    before_end: Option<Arc<ProgramInstances>>,
 }
 
 impl Functions for SuspendingFunctions<'_> {
@@ -525,7 +466,10 @@ impl Functions for SuspendingFunctions<'_> {
         if self.counts_first || is_constant(self.db, instance.declaration(self.db)) {
             return Code::Unevaluated;
         }
-        if self.instances == Instances::PassedBy && !instance.arguments(self.db).is_empty() {
+        if let Some(before_end) = &self.before_end
+            && !instance.arguments(self.db).is_empty()
+            && before_end.numbers.number_find(instance).is_none()
+        {
             return Code::Broken;
         }
         queries::function_bytecode(self.db, instance)
@@ -598,7 +542,7 @@ impl<'program> ConstantEvaluator<'program> {
 
     fn group_evaluate(&mut self, constants: &[Instance], is_circular: bool) {
         for &constant in constants {
-            if is_circular || self.has_unasked_failure || self.functions.instances == Instances::PassedBy {
+            if is_circular || self.has_unasked_failure || self.functions.before_end.is_some() {
                 self.evaluate_suspending(constant);
             } else {
                 self.value_query(constant);

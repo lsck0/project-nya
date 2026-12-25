@@ -140,7 +140,7 @@ impl BodyChecker<'_> {
         self.joins = enclosing.joins;
         self.open_targets = enclosing.open_targets;
         self.deferred_from = enclosing.deferred_from;
-        sizes_checked(self.db, self.holder.declaration(self.db), storage, constant_body)
+        sizes_checked(self.db, self.holder, Some(storage), constant_body)
     }
 
     /// The slice whose `start` points at the constant's first element and whose `count` is that of the list.

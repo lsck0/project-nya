@@ -5,7 +5,7 @@
 //! names no target until one differs.
 
 use std::cell::Cell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use harness::meter::{Owner, owner_enter};
@@ -138,6 +138,14 @@ fn overlaid_place(members: &[(u64, u32)]) -> TypeLayout {
 /// The layout of a type: a declared type's from its query, any other's here, since it follows from the key alone.
 pub fn type_layout(db: Db<'_>, written: Type) -> Arc<TypeLayout> {
     let _owner = owner_enter(Owner::Layout);
+    type_layout_among(db, written, &mut BTreeMap::new())
+}
+
+/// The layouts of the types without a declaration that one is written over, by the type's index: one that holds another
+/// twice at each level lays each out once.
+type LayoutsWithin = BTreeMap<u32, Arc<TypeLayout>>;
+
+fn type_layout_among(db: Db<'_>, written: Type, within: &mut LayoutsWithin) -> Arc<TypeLayout> {
     match written.key(db) {
         TypeKey::Named(declaration) => declaration_layout(db, Instance::of(db, *declaration)),
         TypeKey::Instance { declaration, arguments } => {
@@ -153,7 +161,7 @@ pub fn type_layout(db: Db<'_>, written: Type) -> Arc<TypeLayout> {
             Arc::new(bytes.map_or_else(TypeLayout::too_large, |bytes| TypeLayout::of(bytes, 8, LayoutKind::Storage)))
         }
         TypeKey::Storage { element, count } => {
-            let element = type_layout(db, *element);
+            let element = type_layout_among(db, *element, within);
             let size = element.size.checked_mul(count.as_value(db).unwrap_or(0)).filter(|&size| size <= SIZE_MAX);
             Arc::new(match (&element.kind, size) {
                 (LayoutKind::Cyclic, _) => TypeLayout::cyclic(),
@@ -161,13 +169,17 @@ pub fn type_layout(db: Db<'_>, written: Type) -> Arc<TypeLayout> {
                 (_, Some(size)) => TypeLayout::of(size, element.align, LayoutKind::Storage),
             })
         }
-        TypeKey::Tuple(_) => Arc::new(members_layout(db, &members_of(db, written))),
         // A generic declaration's own types have no layout: its instances' have.
         TypeKey::Error | TypeKey::Parameter(_) | TypeKey::Value(_) | TypeKey::Member { .. } => {
             Arc::new(TypeLayout::of(0, 1, LayoutKind::Empty))
         }
-        // Its environment, a struct of what it captures, R-053.
-        TypeKey::KnownFunction(_) => Arc::new(members_layout(db, &members_of(db, written))),
+        // A literal is its environment, a struct of what it captures, R-053.
+        TypeKey::Tuple(_) | TypeKey::Union(_) | TypeKey::KnownFunction(_) => {
+            if let Some(known) = within.get(&written.index()) {
+                return Arc::clone(known);
+            }
+            Arc::new(members_layout(db, &members_of(db, written), within))
+        }
         TypeKey::Scalar(scalar) => {
             let bytes = scalar.bytes();
             Arc::new(TypeLayout::of(u64::from(bytes), bytes, LayoutKind::Scalar(*scalar)))
@@ -180,7 +192,6 @@ pub fn type_layout(db: Db<'_>, written: Type) -> Arc<TypeLayout> {
         TypeKey::Function { .. } => {
             Arc::new(TypeLayout::of(FUNCTION_BYTES as u64, POINTER_BYTES, LayoutKind::Function))
         }
-        TypeKey::Union(_) => Arc::new(members_layout(db, &members_of(db, written))),
         TypeKey::ListEnd | TypeKey::List { .. } | TypeKey::Variant { .. } | TypeKey::VariantBare(_) => {
             panic!("a list's id is no type")
         }
@@ -206,13 +217,15 @@ pub(crate) fn deep_type_held(db: Db<'_>, instance: Instance) -> Option<Type> {
 /// The first type nested too deep that `written` is or holds by value. What a declaration without arguments holds, that
 /// one reports.
 pub(crate) fn deep_type_within(db: Db<'_>, written: Type) -> Option<Type> {
+    let _owner = owner_enter(Owner::Layout);
     let mut met = BTreeSet::new();
+    let mut within = LayoutsWithin::new();
     let mut open = vec![written];
     while let Some(part) = open.pop() {
         if is_too_deep(db, part) {
             return Some(part);
         }
-        if !met.insert(part.index()) || type_layout(db, part).kind != LayoutKind::TooLarge {
+        if !met.insert(part.index()) || type_layout_among(db, part, &mut within).kind != LayoutKind::TooLarge {
             continue;
         }
         if let TypeKey::Storage { element, .. } = *part.key(db) {
@@ -341,7 +354,7 @@ pub(crate) fn declaration_layout_build(db: Db<'_>, instance: Instance) -> TypeLa
     if let Some(base) = Type::declared(db, instance.declaration(db), instance.arguments(db)).distinct_base(db) {
         return TypeLayout::clone(&type_layout(db, base));
     }
-    members_layout(db, &members)
+    members_layout(db, &members, &mut BTreeMap::new())
 }
 
 fn pointer_layout() -> TypeLayout {
@@ -350,13 +363,20 @@ fn pointer_layout() -> TypeLayout {
 
 /// The layout of a struct, a union or a tuple, which lies as a struct does. A part without a size leaves the whole
 /// without one, a cycle's before a size's, so the answer does not depend on the order of the parts.
-fn members_layout(db: Db<'_>, members: &Members) -> TypeLayout {
+fn members_layout(db: Db<'_>, members: &Members, within: &mut LayoutsWithin) -> TypeLayout {
     // `b1` fields pack into the bits of one integer, R-239.
     if parts_of(members).into_iter().flatten().any(|part| part.as_scalar() == Some(Scalar::B1)) {
         harness::not_supported("P6");
     }
+    let mut layout_of = |part: Type| {
+        let layout = type_layout_among(db, part, within);
+        if matches!(part.key(db), TypeKey::Tuple(_) | TypeKey::Union(_) | TypeKey::KnownFunction(_)) {
+            within.insert(part.index(), Arc::clone(&layout));
+        }
+        layout
+    };
     let layouts: Vec<Option<Arc<TypeLayout>>> =
-        parts_of(members).into_iter().map(|part| part.map(|part| type_layout(db, part))).collect();
+        parts_of(members).into_iter().map(|part| part.map(&mut layout_of)).collect();
     let holds = |wanted: &LayoutKind| layouts.iter().flatten().any(|layout| layout.kind == *wanted);
     if holds(&LayoutKind::Cyclic) {
         return TypeLayout::cyclic();
@@ -411,23 +431,35 @@ pub(crate) fn declaration_passes_size_max(db: Db<'_>, instance: Instance) -> boo
 /// type constructor that passes over any argument is the constructor's own error.
 pub(crate) fn type_passes_size_max(db: Db<'_>, written: Type) -> bool {
     match written.key(db) {
-        TypeKey::Instance { .. } if is_too_deep(db, written) => true,
-        TypeKey::Instance { declaration, arguments } => {
-            declaration_passes_size_max(db, Instance::new(db, *declaration, arguments.to_vec(db)))
-                && declaration_layout(db, Instance::of(db, *declaration)).kind != LayoutKind::TooLarge
-        }
-        TypeKey::Tuple(_) | TypeKey::Union(_) => {
-            let parts = parts_of(&members_of(db, written));
-            let passes = |part: Type| type_layout(db, part).kind == LayoutKind::TooLarge;
-            type_layout(db, written).kind == LayoutKind::TooLarge
-                && parts.into_iter().flatten().all(|part| !passes(part) || type_passes_size_max(db, part))
-        }
-        TypeKey::Storage { element, .. } => {
-            type_layout(db, written).kind == LayoutKind::TooLarge
-                && (type_layout(db, *element).kind != LayoutKind::TooLarge || type_passes_size_max(db, *element))
-        }
-        _ => false,
+        TypeKey::Instance { .. } => return is_too_deep(db, written) || instance_passes_size_max(db, written),
+        TypeKey::Tuple(_) | TypeKey::Union(_) | TypeKey::Storage { .. } => {}
+        _ => return false,
     }
+    let _owner = owner_enter(Owner::Layout);
+    let mut within = LayoutsWithin::new();
+    if type_layout_among(db, written, &mut within).kind != LayoutKind::TooLarge {
+        return false;
+    }
+    let mut met = BTreeSet::new();
+    let mut open = vec![written];
+    while let Some(part) = open.pop() {
+        if !met.insert(part.index()) || type_layout_among(db, part, &mut within).kind != LayoutKind::TooLarge {
+            continue;
+        }
+        match part.key(db) {
+            TypeKey::Tuple(_) | TypeKey::Union(_) => open.extend(parts_of(&members_of(db, part)).into_iter().flatten()),
+            TypeKey::Storage { element, .. } => open.push(*element),
+            _ if is_too_deep(db, part) || instance_passes_size_max(db, part) => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
+fn instance_passes_size_max(db: Db<'_>, written: Type) -> bool {
+    let TypeKey::Instance { declaration, arguments } = written.key(db) else { return false };
+    declaration_passes_size_max(db, Instance::new(db, *declaration, arguments.to_vec(db)))
+        && declaration_layout(db, Instance::of(db, *declaration)).kind != LayoutKind::TooLarge
 }
 
 #[cfg(test)]
