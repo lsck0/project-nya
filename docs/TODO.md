@@ -541,6 +541,11 @@ Types, calls and generics:
   for another architecture; the arm of an `unroll for` copy, R-075; and shaders keep both sides.
 - `constant_diagnostics` reads the failed constants of the whole program for a file with a generic function or a
   capturing literal, so an edit anywhere verifies them again, R-016.
+- `generic_value` of `check/scopes.rs` reads the members of a struct or a union that a declaration writes. Once
+  `const G := made();` binds a macro's generic, R-255, P5, it has to read those of the expansion, or a cycle through
+  `G` is told as a row that is too long.
+- `held_parameters` keeps no answer, so each use of a chain of generics walks the chain again: 1.6 s in a debug build
+  for 1,500 structs over a chain of 200.
 - Macros, R-255, P5. A call waits that runs code, that has a default, that is attached to a type, or that is declared in
   a body or in the prelude, and with it the notes of R-272 and R-274. The order of the work: a body that returns
   `meta.Code` is checked as any other; the interpreter holds a tree as an allocation of its own kind, keyed by its
