@@ -471,10 +471,9 @@ fn member_table(db: Db<'_>, owner: Declaration, name: &str) -> Arc<DeclarationTa
     }
 }
 
-/// A type's members of one name.
+/// A type's members of one name. `positions` says where the table's order holds them.
 pub(super) struct OwnMembers {
     pub table: Arc<DeclarationTable>,
-    /// Where the table's order holds them.
     pub positions: Vec<u32>,
 }
 

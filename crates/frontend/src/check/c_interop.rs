@@ -31,18 +31,15 @@ impl SignatureReader<'_> {
         if !is_c_union {
             self.mark_misplaced_report(marks.c_union, "`@c_union` marks a union");
         }
-        match kind {
-            SignatureKind::Struct(fields) => {
-                if let Some(span) = marks.c_layout {
-                    self.c_members_check(span, "`@c_layout` struct", fields);
-                }
-            }
-            SignatureKind::CUnion(members) => {
-                if let Some(span) = marks.c_union {
-                    self.c_members_check(span, "`@c_union`", members);
-                }
-            }
-            _ => {}
+        if let SignatureKind::Struct(fields) = kind
+            && let Some(span) = marks.c_layout
+        {
+            self.c_members_check(span, "`@c_layout` struct", fields);
+        }
+        if let SignatureKind::CUnion(members) = kind
+            && let Some(span) = marks.c_union
+        {
+            self.c_members_check(span, "`@c_union`", members);
         }
         if let Some(span) = marks.c_union.filter(|_| is_c_union && !self.is_interface()) {
             let message = "`@c_union` stands only in a `.ni`, where a binding declares what C does".to_owned();
@@ -81,11 +78,13 @@ impl SignatureReader<'_> {
 /// gives it a byte.
 pub(super) fn c_sizes_check(db: Db<'_>, declaration: Declaration) -> Vec<Diagnostic> {
     let signature = queries::declaration_signature(db, declaration);
-    let (marked, mark, fields) = match &signature.kind {
-        SignatureKind::Struct(fields) if signature.is_c_layout => ("`@c_layout` struct", "`@c_layout`", fields),
-        SignatureKind::CUnion(members) => ("`@c_union`", "`@c_union`", members),
-        _ => return Vec::new(),
-    };
+    let (SignatureKind::Struct(fields) | SignatureKind::CUnion(fields)) = &signature.kind else { return Vec::new() };
+    let is_c_union = matches!(signature.kind, SignatureKind::CUnion(_));
+    if !is_c_union && !signature.is_c_layout {
+        return Vec::new();
+    }
+    let mark = if is_c_union { "`@c_union`" } else { "`@c_layout`" };
+    let marked = if is_c_union { mark } else { "`@c_layout` struct" };
     if !signature.parameters.is_empty() {
         return Vec::new();
     }
@@ -152,7 +151,19 @@ fn c_type_refusal(db: Db<'_>, written: Type, crossing: Crossing) -> Option<Refus
         }
         TypeKey::Tuple(_) | TypeKey::Union(_) => Some(Refusal::new(written, "is no type of C's")),
         TypeKey::Named(_) | TypeKey::Instance { .. } => c_declared_refusal(db, written, crossing),
-        _ => None,
+        TypeKey::Error
+        | TypeKey::Scalar(_)
+        | TypeKey::Lanes(_)
+        | TypeKey::Pointer { .. }
+        | TypeKey::CFunction(_)
+        | TypeKey::Variant { .. }
+        | TypeKey::VariantBare(_)
+        | TypeKey::ListEnd
+        | TypeKey::List { .. }
+        | TypeKey::Parameter(_)
+        | TypeKey::Value(_)
+        | TypeKey::Storage { .. }
+        | TypeKey::Member { .. } => None,
     }
 }
 
@@ -207,10 +218,8 @@ fn holds_boolean(db: Db<'_>, written: Type) -> bool {
 fn array_element(db: Db<'_>, written: Type) -> Option<Type> {
     let Members::Fields(fields) = members_of(db, written) else { return None };
     let [only] = fields.as_slice() else { return None };
-    match *only.field_type.key(db) {
-        TypeKey::Storage { element, .. } => Some(element),
-        _ => None,
-    }
+    let TypeKey::Storage { element, .. } = *only.field_type.key(db) else { return None };
+    Some(element)
 }
 
 impl SignatureReader<'_> {
@@ -355,10 +364,8 @@ pub(super) fn c_number(db: Db<'_>, written: Type) -> Option<Scalar> {
         return Some(number);
     }
     let signature = queries::declaration_signature(db, written.as_named(db)?);
-    match &signature.kind {
-        SignatureKind::Enum(enumeration) => Some(enumeration.backing),
-        _ => None,
-    }
+    let SignatureKind::Enum(enumeration) = &signature.kind else { return None };
+    Some(enumeration.backing)
 }
 
 /// Converts a number as C does behind the parameters of a variadic function: a `f32` to a `f64`, and an integer

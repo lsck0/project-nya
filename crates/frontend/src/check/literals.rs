@@ -76,13 +76,10 @@ impl View<'_> {
             }
             let callee_token = self.tree.main_token(node).0 as usize;
             let is_template = self.expanded.is_some_and(|expanded| expanded.origins[callee_token].expansion != 0);
-            let is_argument = match self.kind(node) {
-                // The `.next(_)` that a form's template calls is none of the file.
-                _ if is_template => false,
-                NodeKind::Call => self.slot(node, 0).is_some_and(|callee| self.kind(callee) != NodeKind::EnumLiteral),
-                NodeKind::Index => true,
-                _ => false,
-            };
+            let is_call_of_name = self.kind(node) == NodeKind::Call
+                && self.slot(node, 0).is_some_and(|callee| self.kind(callee) != NodeKind::EnumLiteral);
+            // The `.next(_)` that a form's template calls is none of the file.
+            let is_argument = !is_template && (is_call_of_name || self.kind(node) == NodeKind::Index);
             let ends_patterns = matches!(self.kind(node), NodeKind::Function | NodeKind::Block);
             let is_unresolved = is_argument || is_unresolved && !ends_patterns;
             open.extend(self.children(node).into_iter().map(|child| (child, is_unresolved)));

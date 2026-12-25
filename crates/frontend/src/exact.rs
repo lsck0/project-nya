@@ -172,7 +172,7 @@ impl Natural {
     /// The limb at `index` of `self` times 2 to `bits`.
     fn shifted_limb(&self, bits: u64, index: usize) -> u64 {
         let Some(source) = index.checked_sub((bits / LIMB_BITS) as usize) else { return 0 };
-        let shift = (bits % LIMB_BITS) as u32;
+        let shift = u32::try_from(bits % LIMB_BITS).expect("a limb has 64 bits");
         let own = self.limbs.get(source).copied().unwrap_or(0) << shift;
         if shift == 0 || source == 0 {
             return own;
@@ -384,15 +384,14 @@ impl FloatFormat {
     }
 }
 
-/// The digits a literal's text starts with, read where they stand.
+/// The digits a literal's text starts with, read where they stand. `text` goes from the first digit to the last, their
+/// `_` and the point among them, `significant` counts the digits from the first that is not zero, and `fraction` those
+/// after the point.
 struct WrittenDigits<'text> {
-    /// From the first digit to the last, their `_` and the point among them.
     text: &'text [u8],
     radix: u32,
     has_point: bool,
-    /// How many digits there are from the first that is not zero.
     significant: usize,
-    /// How many digits stand after the point.
     fraction: usize,
 }
 
@@ -1175,7 +1174,8 @@ mod tests {
             // The digits after the point, the exponent moving it anywhere: `value` times 10, or 16, to `scale`.
             let fraction = u128::from(random.next_u64());
             let fraction = digits_written(&mut random, fraction, 10);
-            let fraction_digits = fraction.bytes().filter(|&byte| byte != b'_').count() as u32;
+            let fraction_digits = fraction.bytes().filter(|&byte| byte != b'_').count();
+            let fraction_digits = u32::try_from(fraction_digits).expect("a u64 has few digits");
             let whole = u128::from(random.below(1 << 40));
             let value = whole * 10u128.pow(fraction_digits.min(19)) * if fraction_digits > 19 { 10 } else { 1 }
                 + fraction.replace('_', "").parse::<u128>().expect("decimal digits");
@@ -1230,7 +1230,7 @@ mod tests {
                 format!("{}.0{}", significand << random.below(60), nudge(random))
             }
             1 => format!("{:e}", f64::from_bits(random.below(1 << 52))),
-            2 => format!("{:e}", f32::from_bits(random.below(1 << 23) as u32)),
+            2 => format!("{:e}", f32::from_bits(u32::try_from(random.below(1 << 23)).expect("23 bits"))),
             3 => format!("{}.{}e{}", random.below(10), random.next_u64(), random.below(640) as i64 - 330),
             // Within a factor of ten of the bounds, 2^100000 being 9.99002093e30102.
             4 => {
@@ -1293,7 +1293,8 @@ mod tests {
             let read: f64 = text.parse().expect("a decimal");
             assert_eq!(number.float(Scalar::F64).ok(), read.is_finite().then(|| read.to_bits()), "{text}");
         }
-        assert!(held > 2_000 && refused > 100, "{held} held, {refused} refused");
+        assert!(held > 2_000, "{held} held");
+        assert!(refused > 100, "{refused} refused");
     }
 
     #[test]

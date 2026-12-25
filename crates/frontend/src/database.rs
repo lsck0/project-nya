@@ -1583,7 +1583,7 @@ pub(crate) fn constant_value_or_phase(db: &dyn salsa::Database, instance: Instan
     answer_or_phase(Owner::Constants, || {
         harness::counter!("interpret.constants", 1);
         let functions = FunctionsForConstant { db };
-        let progress = constant_run(db, &functions, instance, Limits::BUILD).advance();
+        let progress = constant_run(db, &functions, instance).advance();
         let interpret::Progress::Ended(evaluation) = progress else {
             panic!("each constant's query gives its value or that it has none");
         };
@@ -1633,15 +1633,14 @@ fn index_input_or_phase(db: &dyn salsa::Database, operator: Instance) -> Kept<Op
     answer_or_phase(Owner::Check, || check::index_input_build(db, operator).map(Arc::new))
 }
 
-/// The evaluation of a constant, not begun yet.
+/// The evaluation of a constant under a build's limits, not begun yet.
 pub(crate) fn constant_run<'run>(
     db: &'run dyn salsa::Database,
     functions: &'run dyn Functions,
     instance: Instance,
-    limits: Limits,
 ) -> ConstantRun<'run> {
     let written = check::constant_type(db, instance).expect("a constant whose value a body gives");
-    ConstantRun::new(db, functions, instance, function_bytecode(db, instance), written, limits)
+    ConstantRun::new(db, functions, instance, function_bytecode(db, instance), written, Limits::BUILD)
 }
 
 /// The program's constants without a value, once every constant was asked for.
@@ -1922,13 +1921,13 @@ struct OutlinedReads {
     form_reached: Option<Arc<Option<NotSupported>>>,
 }
 
-/// The names a program reads of its outlined files, and the first form of a later phase that the search passed over.
+/// The names a program reads of its outlined files. `mistakes` are by the file that declares the names, `functions` are
+/// those that the names' constants in error alone reach, the shader entries these take among them, and `form` is the
+/// first form of a later phase that the search passed over.
 struct NamesFound {
     /// By file and key.
     keys: BTreeSet<(u32, u64)>,
-    /// Their mistakes, by the file that declares them.
     mistakes: BTreeMap<u32, Vec<Diagnostic>>,
-    /// The functions that their constants in error alone reach, the shader entries these take among them.
     functions: Vec<Instance>,
     held: Vec<PlacedDeclaration>,
     form: Option<NotSupported>,
@@ -2718,9 +2717,7 @@ impl Database {
                 files.push(file);
                 files.len() - 1
             });
-            let start = self.declaration_start(declaration).unwrap_or(0);
-            let length = self.declaration_syntax(declaration).map_or(0, |syntax| syntax.source.len() as u32);
-            Span::new(FileId(index as u32), start, start + length)
+            self.declaration_span(declaration, FileId(index as u32))
         };
         let message = format!(
             "the C function `{}` is declared with two signatures, which C passes differently",
@@ -2741,13 +2738,18 @@ impl Database {
         target: &str,
         reason: &str,
     ) -> (Diagnostic, SourceFile) {
-        let start = self.declaration_start(declaration).unwrap_or(0);
-        let length = self.declaration_syntax(declaration).map_or(0, |syntax| syntax.source.len() as u32);
         let symbol = self.function_symbol(declaration);
         let message = format!("C cannot pass the values of the C function `{symbol}` on `{target}`: {reason}");
         let diagnostic = Diagnostic::error(Code::MarkInvalid, message)
-            .with_primary(Span::new(FileId(0), start, start + length), "declared here");
+            .with_primary(self.declaration_span(declaration, FileId(0)), "declared here");
         (diagnostic, declaration.file(self))
+    }
+
+    /// All of `declaration` in its file, which a diagnostic holds as `file`.
+    fn declaration_span(&self, declaration: Declaration, file: FileId) -> Span {
+        let start = self.declaration_start(declaration).unwrap_or(0);
+        let length = self.declaration_syntax(declaration).map_or(0, |syntax| syntax.source.len());
+        Span::new(file, start, start + u32::try_from(length).expect("a file is under 4 GiB"))
     }
 
     /// What the lowering reads for a `@shader` entry that checked and all it reaches, `None` for another declaration.
@@ -2850,7 +2852,7 @@ impl Database {
     /// Where the functions of a shader stand in their files.
     pub fn shader_places(&self, input: &ShaderInput) -> check::ShaderPlaces {
         let _owner = owner_enter(Owner::Check);
-        check::ShaderPlaces::of(self, input)
+        check::ShaderPlaces::from_input(self, input)
     }
 
     /// What breaks a rule of shaders in the code a `@shader` entry reaches, R-091, in its copy; nothing for any other

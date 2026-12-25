@@ -66,7 +66,7 @@ pub(super) fn integer_operate(opcode: Opcode, scalar: Scalar, left: u128, right:
         Opcode::LessOrEqual => u128::from(left <= right),
         Opcode::Greater => u128::from(left > right),
         Opcode::GreaterOrEqual => u128::from(left >= right),
-        _ if scalar.bits() <= u64::BITS => return short_unsigned_operate(opcode, scalar, left as u64, right as u64),
+        _ if scalar.bits() <= u64::BITS => return short_unsigned_operate(opcode, scalar, [left as u64, right as u64]),
         Opcode::Add => left.checked_add(right).ok_or(TrapKind::Overflow)?,
         Opcode::Subtract => left.checked_sub(right).ok_or(TrapKind::Overflow)?,
         Opcode::Multiply => left.checked_mul(right).ok_or(TrapKind::Overflow)?,
@@ -79,7 +79,7 @@ pub(super) fn integer_operate(opcode: Opcode, scalar: Scalar, left: u128, right:
 
 /// The arithmetic of an unsigned scalar of at most 64 bits.
 #[inline(always)]
-fn short_unsigned_operate(opcode: Opcode, scalar: Scalar, left: u64, right: u64) -> Result<u128, TrapKind> {
+fn short_unsigned_operate(opcode: Opcode, scalar: Scalar, [left, right]: [u64; 2]) -> Result<u128, TrapKind> {
     let exact = match opcode {
         Opcode::Add => left.checked_add(right),
         Opcode::Subtract => left.checked_sub(right),
@@ -453,45 +453,29 @@ mod tests {
         value as u128 & mask(scalar)
     }
 
-    /// The exact result of an operation, `None` where it has none, and a comparison's answer as 0 or 1.
-    fn exact(opcode: Opcode, left: i128, right: i128) -> Option<i128> {
-        match opcode {
-            Opcode::Add => Some(left + right),
-            Opcode::Subtract => Some(left - right),
-            Opcode::Multiply => left.checked_mul(right),
-            Opcode::Divide => Some(left / right),
-            Opcode::Remainder => Some(left % right),
-            Opcode::BitAnd => Some(left & right),
-            Opcode::BitOr => Some(left | right),
-            Opcode::BitXor => Some(left ^ right),
-            Opcode::Equal => Some(i128::from(left == right)),
-            Opcode::NotEqual => Some(i128::from(left != right)),
-            Opcode::Less => Some(i128::from(left < right)),
-            Opcode::LessOrEqual => Some(i128::from(left <= right)),
-            Opcode::Greater => Some(i128::from(left > right)),
-            Opcode::GreaterOrEqual => Some(i128::from(left >= right)),
-            _ => panic!("{opcode:?} is not modelled"),
-        }
-    }
+    /// The exact result of two operands, `None` where it has none.
+    type ExactOperation = fn(i128, i128) -> Option<i128>;
+
+    /// Each operation with its exact result, a comparison's answer as 0 or 1.
+    const OPERATIONS: [(Opcode, ExactOperation); 14] = [
+        (Opcode::Add, |left, right| Some(left + right)),
+        (Opcode::Subtract, |left, right| Some(left - right)),
+        (Opcode::Multiply, i128::checked_mul),
+        (Opcode::Divide, |left, right| Some(left / right)),
+        (Opcode::Remainder, |left, right| Some(left % right)),
+        (Opcode::BitAnd, |left, right| Some(left & right)),
+        (Opcode::BitOr, |left, right| Some(left | right)),
+        (Opcode::BitXor, |left, right| Some(left ^ right)),
+        (Opcode::Equal, |left, right| Some(i128::from(left == right))),
+        (Opcode::NotEqual, |left, right| Some(i128::from(left != right))),
+        (Opcode::Less, |left, right| Some(i128::from(left < right))),
+        (Opcode::LessOrEqual, |left, right| Some(i128::from(left <= right))),
+        (Opcode::Greater, |left, right| Some(i128::from(left > right))),
+        (Opcode::GreaterOrEqual, |left, right| Some(i128::from(left >= right))),
+    ];
 
     #[test]
     fn an_operation_of_integers_is_exact_or_traps() {
-        const OPCODES: [Opcode; 14] = [
-            Opcode::Add,
-            Opcode::Subtract,
-            Opcode::Multiply,
-            Opcode::Divide,
-            Opcode::Remainder,
-            Opcode::BitAnd,
-            Opcode::BitOr,
-            Opcode::BitXor,
-            Opcode::Equal,
-            Opcode::NotEqual,
-            Opcode::Less,
-            Opcode::LessOrEqual,
-            Opcode::Greater,
-            Opcode::GreaterOrEqual,
-        ];
         for &scalar in Scalar::INTEGERS.iter().filter(|scalar| scalar.bits() <= 64) {
             let shifted_one = |shift: u32| 1i128 << shift;
             let (minimum, maximum) = match scalar.is_signed() {
@@ -507,7 +491,7 @@ mod tests {
                     .collect(),
             };
             for (&left, &right) in values.iter().flat_map(|left| values.iter().map(move |right| (left, right))) {
-                for opcode in OPCODES {
+                for (opcode, exact) in OPERATIONS {
                     let is_division = matches!(opcode, Opcode::Divide | Opcode::Remainder);
                     let given = integer_operate(opcode, scalar, bits_of(scalar, left), bits_of(scalar, right));
                     let expected = if is_division && right == 0 {
@@ -515,7 +499,7 @@ mod tests {
                     } else if is_division && scalar.is_signed() && right == -1 && left == minimum {
                         Err(TrapKind::Overflow)
                     } else {
-                        let held = exact(opcode, left, right).filter(|value| (minimum..=maximum).contains(value));
+                        let held = exact(left, right).filter(|value| (minimum..=maximum).contains(value));
                         held.map(|value| bits_of(scalar, value)).ok_or(TrapKind::Overflow)
                     };
                     assert_eq!(given, expected, "{left} {opcode:?} {right} of {scalar}");

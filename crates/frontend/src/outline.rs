@@ -205,10 +205,9 @@ impl StructuralBytes {
     }
 }
 
+/// Reads the file, as characters and as bytes.
 struct Pass<'source> {
-    /// The file as characters.
     characters: &'source str,
-    /// The file as bytes.
     source: &'source [u8],
     position: usize,
     structural: StructuralBytes,
@@ -219,43 +218,40 @@ struct Pass<'source> {
     comment_end: usize,
 }
 
-/// What a mark says that the outline tells apart.
+/// What a mark says that the outline tells apart. `@lang`, by which the compiler finds the declaration, is an `Item`,
+/// `@intrinsic` and `@c_import`, which say what runs in a function's place, are an `Implementation`, and the argument
+/// of `@precedence` says how an operator folds.
 enum Mark {
-    /// `@lang`, whose declaration the compiler finds by it.
     Item,
-    /// `@intrinsic` and `@c_import`, which say what runs in a function's place.
     Implementation,
-    /// `@precedence`, whose argument says how an operator folds.
     Precedence,
     Other,
 }
 
-/// What stands before a declaration's `:`.
+/// What stands before a declaration's `:`. `key` and `symbol` are `name_key` of the name and of an operator's name
+/// without its owner; `implemented` says that a mark tells what runs in a function's place, so that it is one without a
+/// body, `in_pattern` that a scope pattern binds it, `group` is the argument of its `@precedence`, empty without one, and `pattern_names` are the names its scope
+/// pattern binds, in source order, each a declaration of its own.
 #[derive(Default)]
 struct Head {
     name: [usize; 2],
-    /// `name_key` of the name.
     key: u64,
-    /// `name_key` of an operator's name without its owner.
     symbol: u64,
     owner_end: usize,
     operator: bool,
     public: bool,
     /// Whether it has a `@lang` mark.
     marked: bool,
-    /// Whether a mark says what runs in a function's place, so that it is one without a body.
     implemented: bool,
-    /// The argument of its `@precedence`, empty without one.
+    in_pattern: bool,
     group: [usize; 2],
-    /// The names its scope pattern binds, in source order, each a declaration of its own; empty for one with a name.
     pattern_names: Vec<[usize; 2]>,
 }
 
-/// What an item of a scope pattern does.
+/// What an item of a scope pattern does. `Name` binds the name that stands here, and `Nested` takes apart a scope by
+/// the pattern that starts at the position.
 enum PatternItem {
-    /// It binds the name that stands here.
     Name([usize; 2]),
-    /// It takes apart a scope by the pattern that starts at the position.
     Nested,
 }
 
@@ -567,7 +563,7 @@ impl<'source> Pass<'source> {
             if value.is_none() && !head.implemented && head.owner_end > head.name[0] {
                 self.outline.required.push(self.outline.entries.len() as u32);
             }
-            self.entry_push([start, end], &head, kind, false);
+            self.entry_push([start, end], &head, kind);
             return Some(());
         }
         // A pattern over a value binds its parts, R-212, which only a tree tells apart.
@@ -579,9 +575,16 @@ impl<'source> Pass<'source> {
         let kind = if is_plain { DeclarationKind::Alias } else { DeclarationKind::Import };
         for &name in &head.pattern_names {
             let key = name_key([self.text(name)]);
-            let bound =
-                Head { name, key, owner_end: name[0], marked: head.marked, public: head.public, ..Head::default() };
-            self.entry_push([start, end], &bound, kind, true);
+            let bound = Head {
+                name,
+                key,
+                owner_end: name[0],
+                marked: head.marked,
+                public: head.public,
+                in_pattern: true,
+                ..Head::default()
+            };
+            self.entry_push([start, end], &bound, kind);
         }
         Some(())
     }
@@ -920,7 +923,7 @@ impl<'source> Pass<'source> {
         is_path
     }
 
-    fn entry_push(&mut self, span: [usize; 2], head: &Head, kind: DeclarationKind, in_pattern: bool) {
+    fn entry_push(&mut self, span: [usize; 2], head: &Head, kind: DeclarationKind) {
         let index = self.outline.entries.len() as u32;
         if head.marked {
             self.outline.marked.push(index);
@@ -943,7 +946,7 @@ impl<'source> Pass<'source> {
             kind,
             public: head.public,
             operator: head.operator,
-            in_pattern,
+            in_pattern: head.in_pattern,
         });
     }
 }
@@ -952,8 +955,9 @@ impl Outline {
     /// Links each entry behind those of its bucket and counts the ones of its name before it.
     fn index_build(&mut self) {
         self.buckets = vec![ENTRY_NONE; self.entries.len().next_power_of_two()];
-        for index in 0..self.entries.len() {
-            let key = self.entries[index].key;
+        let count = u32::try_from(self.entries.len()).expect("a file has under 2^32 declarations");
+        for index in 0..count {
+            let key = self.entries[index as usize].key;
             let bucket = self.bucket(key);
             let (mut before, mut at, mut ordinal) = (ENTRY_NONE, self.buckets[bucket], 0);
             while at != ENTRY_NONE {
@@ -962,10 +966,10 @@ impl Outline {
                 (before, at) = (at, entry.next);
             }
             match before {
-                ENTRY_NONE => self.buckets[bucket] = index as u32,
-                _ => self.entries[before as usize].next = index as u32,
+                ENTRY_NONE => self.buckets[bucket] = index,
+                _ => self.entries[before as usize].next = index,
             }
-            self.entries[index].ordinal = ordinal;
+            self.entries[index as usize].ordinal = ordinal;
         }
     }
 }

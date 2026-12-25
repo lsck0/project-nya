@@ -55,9 +55,10 @@ impl BodyChecker<'_> {
             );
             return self.embed_refuse(Code::TypeTooLarge, message, node);
         }
-        let start = self.body.text.len() as u32;
+        let text_end = |text: &[u8]| u32::try_from(text.len()).expect("`text_has_room` said that the text fits");
+        let start = text_end(&self.body.text);
         self.body.text.extend_from_slice(bytes);
-        let end = self.body.text.len() as u32;
+        let end = text_end(&self.body.text);
         let start = self.push(Expression::Bytes { start, end }, byte_pointer);
         let count = self.literal_push(bytes.len() as u128, Type::scalar(Scalar::U64));
         self.struct_push(vec![0, start, 1, count], slice)

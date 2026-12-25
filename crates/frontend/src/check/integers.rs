@@ -316,7 +316,7 @@ impl<'checker> BodyChecker<'checker> {
     /// wanted.
     pub(super) fn string_check(&mut self, node: NodeIndex, expected: Option<Type>) -> u32 {
         let span = self.view.token_span(node);
-        let start = self.body.text.len() as u32;
+        let start = u32::try_from(self.body.text.len()).expect("a body's text is under 4 GiB");
         if let Err(problem) = lang::string_decode_into(self.view.token_bytes(node), &mut self.body.text) {
             let (at, message) = string_problem_text(&problem, span);
             self.error(Code::LiteralInvalid, message.to_owned(), at, "here");
@@ -562,9 +562,9 @@ impl<'checker> BodyChecker<'checker> {
         &mut self,
         declaration: Declaration,
         operands: &[u32],
-        distinct: Type,
         operator: NodeIndex,
     ) -> u32 {
+        let distinct = self.type_of(operands[0]);
         let base = distinct.distinct_base(self.db);
         for &operand in operands {
             self.body.converted[operand as usize] = base.unwrap_or(distinct);
@@ -910,7 +910,7 @@ impl<'checker> BodyChecker<'checker> {
             && let Some(base) = left_type.distinct_base(self.db)
             && let Some(declaration) = operators_find(self.db, symbol, base, base).0.only()
         {
-            return self.inherited_operator_call(declaration, &[left, right], left_type, operator);
+            return self.inherited_operator_call(declaration, &[left, right], operator);
         }
         let reads = match found.count {
             0 if !lost => self.operands_read(symbol, left_type, right_type),

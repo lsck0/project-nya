@@ -137,7 +137,8 @@ struct ImportBinding {
 }
 const _: () = assert!(size_of::<ImportBinding>() == 16);
 
-/// An error in a group literal or an operator's head.
+/// An error in a group literal or an operator's head. Only chains with `operator`, a `symbol_key`, wait for it; without
+/// one the error may leave any two groups without an order.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Problem {
     pub place: Place,
@@ -145,8 +146,6 @@ pub struct Problem {
     pub message: String,
     /// The other declaration the error is about.
     pub other: Option<Place>,
-    /// The one operator the error is about, by its `symbol_key`: only chains with it wait for it. `None` for an error
-    /// that may leave any two groups without an order.
     operator: Option<u64>,
 }
 const _: () = assert!(size_of::<Problem>() == 88);
@@ -761,7 +760,9 @@ struct SymbolEntry<'text> {
     group: GroupId,
 }
 
-/// The groups of the program, how each stands to each, and every operator symbol's group.
+/// The groups of the program, how each stands to each, and every operator symbol's group. `outlined_mistakes` are the
+/// declarations of files read by their outline that one of `problems` stands in, or whose failed import a group was
+/// looked for behind: reported where the program reads them, or where a chain waits for them.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct PrecedenceTable {
     groups: Vec<Group>,
@@ -775,17 +776,14 @@ pub struct PrecedenceTable {
     incomplete: bool,
     text: String,
     problems: Vec<Problem>,
-    /// The declarations of files read by their outline that a mistake above stands in, or whose failed import a group
-    /// was looked for behind: reported where the program reads them, or where a chain waits for them.
     outlined_mistakes: Vec<OutlinedMistake>,
 }
 
-/// A declaration of a file read by its outline that holds a mistake, by its key.
+/// A declaration of a file read by its outline that holds a mistake, by its key. `operator` is that of `Problem`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct OutlinedMistake {
     file: SourceFile,
     key: u64,
-    /// `Problem::operator`.
     operator: Option<u64>,
 }
 const _: () = assert!(size_of::<OutlinedMistake>() == 32);
@@ -995,10 +993,10 @@ enum Imported {
     Directory,
 }
 
-/// An operator symbol in one fixity: its first declaration, and the group its declarations give it so far.
+/// An operator symbol in one fixity: its first declaration, and the group its declarations give it so far. The error of
+/// a symbol without a group stands at `blamed`, its first declaration in a file read whole, else its first.
 struct JoinedSymbol {
     first: OperatorDeclaration,
-    /// Where the error of a symbol without a group stands: its first declaration in a file read whole, else its first.
     blamed: Place,
     is_blamed_outlined: bool,
     group: Option<GroupId>,
@@ -1494,8 +1492,9 @@ fn imports_missed<'read>(
         let mut groups = read.relations.iter().map(|relation| relation.target).chain(of_operators);
         groups.any(|group| read.range_text(group.qualifier) == read.range_text(import.name))
     };
-    let missed =
-        failed.filter(move |(index, (import, _))| read.literal_import == Some(*index as u32) || is_named(import));
+    let missed = failed.filter(move |(index, (import, _))| {
+        read.literal_import.is_some_and(|import| import as usize == *index) || is_named(import)
+    });
     missed.map(|(_, (import, _))| import)
 }
 
@@ -1658,7 +1657,8 @@ pub struct FoldedChain {
 }
 const _: () = assert!(size_of::<FoldedChain>() == 12);
 
-/// Every chain of a declaration, folded: `expression_fold`'s result.
+/// Every chain of a declaration, folded: `expression_fold`'s result. A chain that did not fold for a mistake of the
+/// table, which has the error, `table_mistakes_note`, sets `awaits_table`.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct FoldedChains {
     /// In node order, one per `Chain` node of the copy.
@@ -1670,7 +1670,6 @@ pub struct FoldedChains {
     pub entries: Vec<FoldedChain>,
     /// At most one per chain and per entry, positioned in the copy.
     pub diagnostics: Vec<Diagnostic>,
-    /// A chain did not fold for a mistake of the table, which has the error, `table_mistakes_note`.
     pub awaits_table: bool,
 }
 
@@ -1791,12 +1790,11 @@ struct OpenOperator {
 }
 const _: () = assert!(size_of::<OpenOperator>() == 12);
 
-/// Why a chain does not fold.
+/// Why a chain does not fold. `Reported` is one that another diagnostic explains, the parser's; `Unordered` one whose
+/// operators the table cannot order, for a mistake or a failed import that has its own diagnostic.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum FoldStop {
-    /// Another diagnostic says why: the parser's.
     Reported,
-    /// The table does not know how two operators stand, for a mistake or a failed import that has its own diagnostic.
     Unordered,
     Undeclared(NodeIndex),
     /// A second operator of a group that does not chain.

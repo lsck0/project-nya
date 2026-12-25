@@ -424,7 +424,8 @@ fn a_mistake_beside_an_import_of_much_of_std_is_reported() {
         let (_, exit, diagnostics) = check_run(&platform, source.as_bytes());
         let found = codes_and_lines(&diagnostics);
         let line = line_of(source.as_bytes(), mistaken);
-        assert!(exit == 1 && found.contains(&(code.to_owned(), line)), "{mistaken}: {diagnostics:?}");
+        assert_eq!(exit, 1, "{mistaken}: {diagnostics:?}");
+        assert!(found.contains(&(code.to_owned(), line)), "{mistaken}: {diagnostics:?}");
         assert!(diagnostics.iter().all(|one| primary_place(one).0 == MAIN_PATH), "{mistaken}: {diagnostics:?}");
     }
 }
@@ -480,7 +481,8 @@ fn a_mistake_in_a_std_file_of_any_shape_is_reported_where_a_program_reads_it() {
             let (file, line) = primary_place(one);
             file.ends_with(place.0) && line == place.1
         };
-        assert!(code == 1 && diagnostics.iter().any(is_there), "{declarations}: {diagnostics:?}");
+        assert_eq!(code, 1, "{declarations}: {diagnostics:?}");
+        assert!(diagnostics.iter().any(is_there), "{declarations}: {diagnostics:?}");
     }
 }
 
@@ -869,7 +871,9 @@ fn a_mistake_in_a_shader_entry_of_std_is_reported_where_a_program_takes_its_spir
         assert_ne!(mistaken, entry);
         let (code, diagnostics) = check_beside_std(&[(MAIN_PATH, &taken)], "zentries", &mistaken);
         let is_there = places_of(&diagnostics).iter().all(|(file, _)| file.ends_with("zentries.nl"));
-        assert!(code == 1 && !diagnostics.is_empty() && is_there, "{to}: {diagnostics:?}");
+        assert_eq!(code, 1, "{to}: {diagnostics:?}");
+        assert!(!diagnostics.is_empty(), "{to}");
+        assert!(is_there, "{to}: {diagnostics:?}");
         let (code, diagnostics) = check_beside_std(&[(MAIN_PATH, &main(""))], "zentries", &mistaken);
         assert_eq!((code, diagnostics.len()), (0, 0), "{to} is not read: {diagnostics:?}");
     }
@@ -902,7 +906,9 @@ fn a_mistake_in_a_shader_entry_of_std_is_reported_where_a_program_takes_its_spir
             );
             let (code, diagnostics) = check_beside_std(&[(MAIN_PATH, &main)], "zentries", &std);
             let is_there = places_of(&diagnostics).iter().all(|(file, _)| file.ends_with("zentries.nl"));
-            assert!(code == 1 && diagnostics.len() == 1 && is_there, "{entry}{taking}: {code} {diagnostics:#?}");
+            assert_eq!(code, 1, "{entry}{taking}: {diagnostics:#?}");
+            assert_eq!(diagnostics.len(), 1, "{entry}{taking}: {diagnostics:#?}");
+            assert!(is_there, "{entry}{taking}: {diagnostics:#?}");
         }
     }
 }

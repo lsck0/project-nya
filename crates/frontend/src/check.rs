@@ -616,7 +616,10 @@ pub const SITE_NONE: u32 = u32::MAX;
 
 /// A checked expression, its type in `CheckedBody::types` at the same index, beside the type its place wants and its
 /// trap site. An expression is the operand of one row, so the rows are a tree; its operands come before it. Lists are
-/// ranges of `CheckedBody::arguments`.
+/// ranges of `CheckedBody::arguments`. `Bytes` is the `*u8` to the bytes of a file or a shader, R-105, R-093, which lie
+/// in `CheckedBody::text` and need not be text. `Recast` is an enum value's integer or an integer's enum value, the
+/// same bits as another type, R-037, and `FromC` a value that C wrote, each `b8` it holds checked to be 0 or 1, else a
+/// trap of the kind `tag`, R-329.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Expression {
     /// What a diagnostic reported; a body holding one is not lowered.
@@ -631,8 +634,6 @@ pub enum Expression {
         start: u32,
         end: u32,
     },
-    /// The `*u8` to the bytes of a file or a shader, R-105, R-093, which lie in `CheckedBody::text` and need not be
-    /// text.
     Bytes {
         start: u32,
         end: u32,
@@ -651,9 +652,7 @@ pub enum Expression {
         index: u32,
         payload: Option<u32>,
     },
-    /// An enum value's integer or an integer's enum value, the same bits as another type, R-037.
     Recast(u32),
-    /// A value that C wrote, each `b8` it holds checked to be 0 or 1, else a trap of the kind `tag`, R-329.
     FromC(u32),
     /// `meta.values`: a slice over the enum values whose bits, of the type `backing`, are a range of
     /// `CheckedBody::integers`, R-037.
@@ -906,7 +905,8 @@ const _: () = assert!(size_of::<Local>() == 8);
 
 /// A function's checked body, position-free: its expressions and places with their types, its blocks, its locals,
 /// parameters first, the functions it names and the literals' bits and bytes, and its diagnostics, positioned in its
-/// copy as its trap sites are.
+/// copy as its trap sites are. It calls none of `shader_entries`, whose SPIR-V it takes, R-093, and reads what they
+/// reach.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct CheckedBody {
     pub expressions: Vec<Expression>,
@@ -934,7 +934,6 @@ pub struct CheckedBody {
     pub targets: Vec<Target>,
     pub locals: Vec<Local>,
     pub callees: Vec<Instance>,
-    /// The `@shader` entries whose SPIR-V the body takes, R-093: it calls none, and reads what they reach.
     pub shader_entries: Vec<Instance>,
     /// The bodies of the constants that the lists standing for a slice are, R-280, each a callee of this body.
     pub list_constants: Vec<Arc<CheckedBody>>,

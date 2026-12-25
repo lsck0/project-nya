@@ -21,7 +21,7 @@
 //! 3. `refusal_diagnostic` writes that rule's error at the entry, to which `spirv_check` adds its call. Each body that
 //!    calls holds the error, and `Database::file_check_by` reports it once, R-142.
 //!
-//! `ShaderPlaces::of` finds where a shader's functions stand in their files, for a module that names its lines.
+//! `ShaderPlaces::from_input` finds where a shader's functions stand in their files, for a module that names its lines.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -968,9 +968,8 @@ pub struct ShaderPlace {
 
 const _: () = assert!(size_of::<ShaderPlace>() == 32);
 
-/// Where the functions of a shader stand in their files.
+/// Where the functions of a shader stand in their files. `functions` has one for each of `ShaderInput::functions`.
 pub struct ShaderPlaces {
-    /// One for each of `ShaderInput::functions`.
     functions: Vec<FunctionPlace>,
 }
 
@@ -983,7 +982,7 @@ struct FunctionPlace {
 const _: () = assert!(size_of::<FunctionPlace>() == 40);
 
 impl ShaderPlaces {
-    pub(crate) fn of(db: Db<'_>, input: &ShaderInput) -> Self {
+    pub(crate) fn from_input(db: Db<'_>, input: &ShaderInput) -> Self {
         struct FileLines {
             file: SourceFile,
             lines: Arc<LineIndex>,
@@ -1022,23 +1021,22 @@ fn path_from_project(db: Db<'_>, file: SourceFile) -> String {
     path.strip_prefix(&layout.project).unwrap_or(path).display().to_string()
 }
 
-/// A rule the back end holds an entry to and that it breaks.
+/// A rule the back end holds an entry to and that it breaks. The function that breaks it is an index of
+/// `ShaderInput::functions`.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct ShaderRefusal {
-    /// The function that breaks the rule, by its index in `ShaderInput::functions`.
     pub function: u32,
     pub rule: String,
 }
 
 const _: () = assert!(size_of::<ShaderRefusal>() == 32);
 
-/// What compiling an entry gave.
+/// What compiling an entry gave. It is its SPIR-V, the rule of the back end that it breaks as the error at its name, or
+/// `Broken` where it or what it calls has errors, reported where they stand.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) enum ShaderCode {
     Spirv(Arc<[u8]>),
-    /// The rule of the back end that the entry breaks, as the error at its name.
     Refused(Arc<Diagnostic>),
-    /// The entry or what it calls has errors, reported where they stand.
     Broken,
 }
 
@@ -1052,16 +1050,19 @@ pub(crate) fn shader_code_build(db: Db<'_>, compiler: ShaderCompiler, entry: Dec
         Ok(bytes) => ShaderCode::Spirv(bytes.into()),
         Err(refusal) => {
             let breaking = functions[refusal.function as usize];
-            ShaderCode::Refused(Arc::new(refusal_diagnostic(db, entry, breaking, &refusal.rule)))
+            ShaderCode::Refused(Arc::new(refusal_diagnostic(
+                &EntryCallGraph::collect(db, entry),
+                breaking,
+                &refusal.rule,
+            )))
         }
     }
 }
 
 /// The error of a rule of the back end that a function the entry reaches breaks, at the entry's name, R-091.
-fn refusal_diagnostic(db: Db<'_>, entry: Declaration, breaking: Instance, rule: &str) -> Diagnostic {
-    let graph = EntryCallGraph::collect(db, entry);
+fn refusal_diagnostic(graph: &EntryCallGraph<'_>, breaking: Instance, rule: &str) -> Diagnostic {
     let index = graph.functions.iter().position(|reached| reached.instance == breaking).unwrap_or(0);
-    let message = format!("the shader `{}` does not compile: {rule}", declaration_name(db, entry));
+    let message = format!("the shader `{}` does not compile: {rule}", declaration_name(graph.db, graph.entry));
     let diagnostic = graph.diagnostic_at_entry(index, message);
     if index == 0 { diagnostic } else { diagnostic.with_note(graph.path_to(index).join(" -> ")) }
 }

@@ -27,7 +27,8 @@ pub struct TypeList(TypeId);
 
 /// What a type is, its canonical key. A declared type is its declaration, R-030; a pointer and a function type are
 /// structural, equal when their parts are, and so are a tuple and a union written in place, R-253. `ListEnd`, `List`,
-/// `Variant` and `VariantBare` are parts of a type, no types; every key is its node's bytes alone.
+/// `Variant` and `VariantBare` are parts of a type, no types; every key is its node's bytes alone. `CFunction` is
+/// `c_fn(fn(parameters) -> result)`, the address of a C function of that function type, R-201.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum TypeKey {
     /// The type of what a diagnostic already reported; every operation over it is silent.
@@ -46,7 +47,6 @@ pub enum TypeKey {
         parameters: TypeList,
         result: Type,
     },
-    /// `c_fn(fn(parameters) -> result)`, the address of a C function of that function type, R-201.
     CFunction(Type),
     /// `union { ... }` written in place, R-213: its variants in the order of their names, so no spelling differs.
     Union(TypeList),
@@ -251,10 +251,10 @@ impl Type {
 
     /// The base of a `distinct` type, R-033.
     pub fn distinct_base(self, db: Db<'_>) -> Option<Type> {
-        match declaration_signature(db, self.as_named(db)?).kind {
-            SignatureKind::Distinct { base, .. } => Some(base),
-            _ => None,
-        }
+        let SignatureKind::Distinct { base, .. } = declaration_signature(db, self.as_named(db)?).kind else {
+            return None;
+        };
+        Some(base)
     }
 
     pub fn as_lanes(self, db: Db<'_>) -> Option<Lanes> {
@@ -484,10 +484,8 @@ impl Type {
 
     /// The function type of the C function whose address a `c_fn` is, R-201.
     pub fn as_c_function(self, db: Db<'_>) -> Option<Type> {
-        match *self.key(db) {
-            TypeKey::CFunction(function) => Some(function),
-            _ => None,
-        }
+        let TypeKey::CFunction(function) = *self.key(db) else { return None };
+        Some(function)
     }
 
     /// The function a `$` parameter has as its argument.

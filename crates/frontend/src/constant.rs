@@ -91,10 +91,10 @@ impl ConstantData {
     }
 }
 
-/// Where an object of the value starts: `offset` bytes into `target`.
+/// Where an object of the value starts: `offset` bytes into `target`. An allocation without bytes has no `target` and
+/// stands nowhere.
 #[derive(Clone, Copy)]
 struct Placement {
-    /// `None` for an allocation without bytes, which stands nowhere.
     target: Option<DataTarget>,
     offset: u32,
 }
@@ -117,7 +117,8 @@ impl<'value> DataWriter<'value> {
         for object in objects {
             let mut target = (!object.bytes.is_empty()).then_some(DataTarget::Itself);
             if let Some(function) = object.function {
-                target = Some(DataTarget::Function(data.functions.len() as u32));
+                let index = u32::try_from(data.functions.len()).expect("a program names under 2^32 functions");
+                target = Some(DataTarget::Function(index));
                 data.functions.push(symbol(function));
             }
             placements.push(Placement { target, offset: 0 });
@@ -141,7 +142,8 @@ impl<'value> DataWriter<'value> {
                 self.pointer_write(bytes_start, self.placements[member].offset, pointer);
             }
         }
-        let block = Some(DataTarget::Block(self.data.blocks.len() as u32));
+        let index = u32::try_from(self.data.blocks.len()).expect("a constant's blocks are within its budget");
+        let block = Some(DataTarget::Block(index));
         self.data.blocks.push(DataBlock {
             align: members.iter().map(|&member| self.aligns[member as usize]).max().expect("a block holds an object"),
             bytes: [bytes_start as u32, data_offset(self.data.bytes.len() as u64)],
@@ -168,10 +170,9 @@ impl<'value> DataWriter<'value> {
     }
 }
 
-/// The objects of each block, one block's after another's.
+/// The objects of each block, one block's after another's. `ends` says where the members of each block end.
 struct ObjectBlocks {
     members: Vec<u32>,
-    /// Where the members of each block end.
     ends: Vec<u32>,
 }
 

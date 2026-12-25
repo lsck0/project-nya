@@ -600,7 +600,7 @@ pub(crate) fn declaration_edited(
 pub(crate) fn text_entries(path: &Path, text: Vec<u8>) -> FileSummary {
     let text = SourceText::read(text);
     let tree = tree_of(path, &text);
-    entries_read(&tree, text.bytes(), &tokens_find(&tree, text.bytes()), true)
+    entries_read(&EntrySource::read(&tree, text.bytes()), true)
 }
 
 /// The tree of a file's text; a file that did not read is an empty file without diagnostics, R-380.
@@ -935,14 +935,20 @@ pub(crate) fn text_push(text: &mut String, pushed: &str) -> [u32; 2] {
 /// when it is valid UTF-8, so no declaration allocates its name here.
 type Ordinals<'source> = BTreeMap<(Cow<'source, str>, u128), u32>;
 
-/// Tokens of a tree, in order, that a declaration's entry asks for: where its syntax errors stand, `fault_tokens`, and
+/// A file's or a copy's tree with its text, and the tokens, in order, that a declaration's entry asks for: where its syntax errors stand, `fault_tokens`, and
 /// where its operator chains begin, `chain_tokens`.
-struct TokensFound {
+struct EntrySource<'text> {
+    tree: &'text SyntaxTree,
+    source: &'text [u8],
     faults: Vec<u32>,
     chains: Vec<u32>,
 }
 
-impl TokensFound {
+impl<'text> EntrySource<'text> {
+    fn read(tree: &'text SyntaxTree, source: &'text [u8]) -> Self {
+        Self { tree, source, faults: fault_tokens(tree), chains: chain_tokens(tree, source) }
+    }
+
     fn has_chain(&self, first: u32, last: u32) -> bool {
         let next = self.chains.partition_point(|&chain| chain < first);
         self.chains.get(next).is_some_and(|&chain| chain <= last)
@@ -954,12 +960,11 @@ impl TokensFound {
 fn entry_push<'source>(
     summary: &mut FileSummary,
     ordinals: &mut Ordinals<'source>,
-    tree: &SyntaxTree,
-    source: &'source [u8],
-    found: &TokensFound,
+    read: &EntrySource<'source>,
     statement: NodeIndex,
     by_name: bool,
 ) {
+    let (tree, source) = (read.tree, read.source);
     let Some(declaration) = declaration_node(tree, statement) else { return };
     let public = tree.tokens.kind(tree.main_token(declaration)) == TokenKind::Pub;
     let start = tree.byte_range(statement).start;
@@ -971,8 +976,8 @@ fn entry_push<'source>(
     }
     let is_bodiless = kind == DeclarationKind::Function && tree.slot(declaration, 2).is_none();
     let (first, last) = (tree.main_token(statement).0, tree.last_token(statement).0);
-    let fault = fault_within(&found.faults, first, last, body_tokens(tree, body));
-    let has_chains = found.has_chain(first, last);
+    let fault = fault_within(&read.faults, first, last, body_tokens(tree, body));
+    let has_chains = read.has_chain(first, last);
     let name_of = |name: NodeIndex| String::from_utf8_lossy(tree.tokens.text(tree.main_token(name), source));
     let expands = declaration_expands(tree, source, declaration);
     let mut push =
@@ -1038,13 +1043,8 @@ fn entry_push<'source>(
 }
 
 /// Adds a tag to its declaration's summary, an entry without a pattern, an alias or a signature.
-fn tag_entry_push(
-    summary: &mut FileSummary,
-    ordinals: &mut Ordinals<'_>,
-    tree: &SyntaxTree,
-    found: &TokensFound,
-    tag: NamedTag,
-) {
+fn tag_entry_push(summary: &mut FileSummary, ordinals: &mut Ordinals<'_>, read: &EntrySource<'_>, tag: NamedTag) {
+    let tree = read.tree;
     let name = text_push(&mut summary.text, &tag.name);
     let ordinal = ordinals.entry((tag.name.into(), 0)).or_insert(0);
     summary.entries.push(DeclarationEntry {
@@ -1059,7 +1059,7 @@ fn tag_entry_push(
         public: false,
         is_bodiless: false,
         holds_declarations: false,
-        has_chains: found.has_chain(tree.main_token(tag.node).0, tree.last_token(tag.node).0),
+        has_chains: read.has_chain(tree.main_token(tag.node).0, tree.last_token(tag.node).0),
         fault: SyntaxFault::None,
         expands: Expands::No,
     });
@@ -1108,14 +1108,8 @@ pub(crate) fn literal_declare(tree: &mut SyntaxTree) {
 }
 
 /// Adds a function literal to a body's summary, as `entry_push` adds a declaration.
-fn literal_push(
-    summary: &mut FileSummary,
-    ordinals: &mut Ordinals<'_>,
-    tree: &SyntaxTree,
-    source: &[u8],
-    found: &TokensFound,
-    literal: NodeIndex,
-) {
+fn literal_push(summary: &mut FileSummary, ordinals: &mut Ordinals<'_>, read: &EntrySource<'_>, literal: NodeIndex) {
+    let (tree, source) = (read.tree, read.source);
     let signature = signature_hash(tree, source, literal, tree.slot(literal, 5), &[]);
     let name = text_push(&mut summary.text, LITERAL_NAME);
     let no_target = text_push(&mut summary.text, "");
@@ -1132,7 +1126,7 @@ fn literal_push(
         public: false,
         is_bodiless: false,
         holds_declarations: tree.slot(literal, 5).is_some_and(|body| body_declares(tree, body)),
-        has_chains: found.has_chain(tree.main_token(literal).0, tree.last_token(literal).0),
+        has_chains: read.has_chain(tree.main_token(literal).0, tree.last_token(literal).0),
         fault: SyntaxFault::None,
         expands: Expands::No,
     });
@@ -1147,10 +1141,10 @@ pub(crate) fn body_summary_build(syntax: &DeclarationSyntax) -> BodySummary {
     let mut summary = BodySummary::default();
     let mut ordinals = Ordinals::new();
     // A body and a tag are read only when the declaration holds no syntax error.
-    let found = TokensFound { faults: Vec::new(), chains: chain_tokens(tree, source) };
+    let read = EntrySource { tree, source, faults: Vec::new(), chains: chain_tokens(tree, source) };
     if token_within(tree, SyntaxTree::ROOT, TokenKind::Hash) {
         for tag in declaration_tags_collect(tree, source, SyntaxTree::ROOT) {
-            tag_entry_push(&mut summary.names, &mut ordinals, tree, &found, tag);
+            tag_entry_push(&mut summary.names, &mut ordinals, &read, tag);
         }
         summary.entry_blocks.resize(summary.names.entries.len(), BLOCK_NONE);
     }
@@ -1194,12 +1188,12 @@ pub(crate) fn body_summary_build(syntax: &DeclarationSyntax) -> BodySummary {
     let mut uses: Vec<([u32; 2], TokenIndex, bool)> = Vec::new();
     for (node, block) in declared {
         if tree.kind(node) == NodeKind::Function {
-            literal_push(&mut summary.names, &mut ordinals, tree, source, &found, node);
+            literal_push(&mut summary.names, &mut ordinals, &read, node);
             summary.entry_blocks.push(block);
             continue;
         }
         let first = summary.names.entries.len() as u32;
-        entry_push(&mut summary.names, &mut ordinals, tree, source, &found, node, false);
+        entry_push(&mut summary.names, &mut ordinals, &read, node, false);
         summary.entry_blocks.resize(summary.names.entries.len(), block);
         let entries = [first, summary.names.entries.len() as u32];
         let Some(constant) = declaration_node(tree, node) else { continue };
@@ -1572,8 +1566,8 @@ pub(crate) const EMBED_NAME: &[u8] = b"embed";
 
 /// The summary of a file's tree, its declarations not yet interned; `by_name` for a file of `std/`.
 pub(crate) fn summary_build(tree: &SyntaxTree, source: &[u8], by_name: bool) -> FileSummary {
-    let found = tokens_find(tree, source);
-    let mut summary = entries_read(tree, source, &found, by_name);
+    let read = EntrySource::read(tree, source);
+    let mut summary = entries_read(&read, by_name);
     summary.entries_order();
     let mut imports: Vec<(u32, Import)> = Vec::new();
     for (index, kind) in tree.kinds.iter().enumerate() {
@@ -1600,16 +1594,13 @@ pub(crate) fn summary_build(tree: &SyntaxTree, source: &[u8], by_name: bool) -> 
     let mut diagnostics = tree.diagnostics.clone();
     diagnostics.extend(pattern_names_check(tree, source, FileId(0)));
     summary.diagnostics = Arc::new(diagnostics);
-    summary.names_lost = Arc::new(names_lost_build(tree, source, &found.faults));
+    summary.names_lost = Arc::new(names_lost_build(tree, source, &read.faults));
     summary
 }
 
-fn tokens_find(tree: &SyntaxTree, source: &[u8]) -> TokensFound {
-    TokensFound { faults: fault_tokens(tree), chains: chain_tokens(tree, source) }
-}
-
 /// The scope line's name and an entry for each declaration; the rest of a summary is empty.
-fn entries_read(tree: &SyntaxTree, source: &[u8], found: &TokensFound, by_name: bool) -> FileSummary {
+fn entries_read(read: &EntrySource<'_>, by_name: bool) -> FileSummary {
+    let (tree, source) = (read.tree, read.source);
     let mut summary = FileSummary::default();
     let mut ordinals = Ordinals::new();
     for statement in tree.children(SyntaxTree::ROOT) {
@@ -1622,7 +1613,7 @@ fn entries_read(tree: &SyntaxTree, source: &[u8], found: &TokensFound, by_name: 
             }
             continue;
         }
-        entry_push(&mut summary, &mut ordinals, tree, source, found, statement, by_name);
+        entry_push(&mut summary, &mut ordinals, read, statement, by_name);
     }
     summary
 }

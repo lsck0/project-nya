@@ -25,7 +25,7 @@ use crate::check::{
     CheckedBody, Db, INSTANCE_DEPTH_MAX, constants_below, declares_body, file_broken, is_constant, program_files,
 };
 use crate::database::{self as queries, Declaration, Instance, SourceFile, declaration_name, instance_index};
-use crate::interpret::{Cause, Code, ConstantRun, Evaluation, Failure, Functions, Limits, Need, Progress};
+use crate::interpret::{Cause, Code, ConstantRun, Evaluation, Failure, Functions, Need, Progress};
 
 /// The constants without a value among those evaluated.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
@@ -112,7 +112,7 @@ thread_local! {
 struct CountInEvaluation;
 
 impl CountInEvaluation {
-    fn enter(constant: Declaration) -> Self {
+    fn begin(constant: Declaration) -> Self {
         COUNTS_IN_EVALUATION.with_borrow_mut(|counts| counts.push(constant));
         Self
     }
@@ -143,7 +143,7 @@ fn counts_below_ask(db: Db<'_>) -> Option<Arc<Evaluation>> {
 /// Evaluates one constant and those its evaluation turns out to read. It asks for no body the evaluation does not run,
 /// which may hold the very count that asks.
 pub(crate) fn constant_evaluate(db: Db<'_>, constant: Instance) -> Arc<Evaluation> {
-    let _place = CountInEvaluation::enter(constant.declaration(db));
+    let _place = CountInEvaluation::begin(constant.declaration(db));
     if let Some(circular) = counts_below_ask(db) {
         return circular;
     }
@@ -244,7 +244,7 @@ impl InstanceNumbers {
             self.page_starts.resize(page + 1, NUMBER_NONE);
         }
         if self.page_starts[page] == NUMBER_NONE {
-            self.page_starts[page] = self.numbers.len() as u32;
+            self.page_starts[page] = u32::try_from(self.numbers.len()).expect("an instance has a number of 32 bits");
             self.numbers.resize(self.numbers.len() + NUMBERS_PER_PAGE, NUMBER_NONE);
         }
         let number = self.count;
@@ -317,10 +317,10 @@ struct GroupSearch<'search> {
     constants: Vec<Instance>,
 }
 
-/// A body visited. `reached` counts the callees visited so far, and once the body is grouped its whole group.
+/// A body visited. `lowest_number` is the smallest number of an ungrouped body it is known to reach. `reached` counts
+/// the callees visited so far, and once the body is grouped its whole group.
 struct Visited {
     instance: Instance,
-    /// The smallest number of an ungrouped body it is known to reach.
     lowest_number: u32,
     is_grouped: bool,
     names_itself: bool,
@@ -427,9 +427,10 @@ impl GroupSearch<'_> {
             }
         }
         if self.constants.len() > constants_start {
+            let constants_end = u32::try_from(self.constants.len()).expect("a constant has a number of 32 bits");
             reached.levels += 1;
             reached.has_circle |= is_circular;
-            self.groups.push(ConstantGroup { constants_end: self.constants.len() as u32, is_circular, reached });
+            self.groups.push(ConstantGroup { constants_end, is_circular, reached });
         }
         for number in self.ungrouped.drain(start..) {
             let member = &mut self.visited[number as usize];
@@ -572,7 +573,7 @@ impl<'program> ConstantEvaluator<'program> {
         {
             return self.value_query(constant);
         }
-        let run = queries::constant_run(self.db, self.functions, constant, Limits::BUILD);
+        let run = queries::constant_run(self.db, self.functions, constant);
         self.state_set(constant, State::Running(self.running.len() as u32));
         self.running.push(RunningEvaluation { constant, run, needed: None });
     }

@@ -29,7 +29,7 @@ pub const SIZE_MAX: u64 = (1 << 61) - 1;
 /// pointer.
 pub const FRAME_BYTES_MAX: u64 = i32::MAX as u64;
 
-/// What a type's bytes hold.
+/// What a type's bytes hold. The members of a C union, R-227, are `Overlaid`, all at offset 0.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum LayoutKind {
     /// No bytes: the error type, a declaration in error, `void`.
@@ -52,7 +52,6 @@ pub enum LayoutKind {
     },
     /// A vector, or a matrix as its columns one after another, R-045.
     Lanes(Lanes),
-    /// A C union, R-227, whose members all lie at offset 0.
     Overlaid,
     /// `meta.storage`, its elements one after another from offset 0, R-277.
     Storage,

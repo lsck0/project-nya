@@ -37,14 +37,14 @@ use crate::query::{Seen, Target};
 use crate::syntax::{Fixity, NodeIndex, NodeKind, SyntaxTree};
 use harness::intern::NameId;
 
-/// How a function's calls run: its body, a C function, R-057, or a scalar intrinsic, R-247.
+/// How a function's calls run: its body, a C function, R-057, or a scalar intrinsic, R-247. A variadic import takes
+/// further arguments behind its parameters.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Implementation {
     Body,
     CImport {
         symbol: NameId,
         library: NameId,
-        /// Whether a call takes further arguments behind the parameters.
         is_variadic: bool,
     },
     Intrinsic(Intrinsic),
@@ -124,6 +124,8 @@ pub struct OperatorSignature {
     pub function: FunctionSignature,
 }
 
+/// `CUnion` holds the members of a C union, R-227, which share their bytes and have no tag, and `Union` a union's
+/// variants in declaration order, none for `noreturn`, R-060.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum SignatureKind {
     /// A declaration whose diagnostics say why it has no signature.
@@ -138,10 +140,8 @@ pub enum SignatureKind {
     /// A literal hook, `T.(.{ _ })`, R-280, a macro.
     Hook,
     Struct(Vec<FieldSignature>),
-    /// A union's variants in declaration order, none for `noreturn`, R-060.
     Union(Vec<VariantSignature>),
     Enum(EnumSignature),
-    /// The members of a C union, R-227, which share their bytes and have no tag.
     CUnion(Vec<FieldSignature>),
     /// `distinct T`, R-033, by its base, a number type until P2 brings every other; `pub distinct` where any module makes
     /// one of a run time value, R-044.
@@ -198,6 +198,8 @@ pub struct TypeArgument {
 const _: () = assert!(size_of::<TypeArgument>() == 8);
 
 /// A declaration's signature, its language item row when `std` marks it, and its diagnostics, positioned in its copy.
+/// `is_opaque` says that `@opaque` hides a struct's fields outside its scope, R-133, and `is_c_layout` that `@c_layout`
+/// marks it, R-058.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Signature {
     pub kind: SignatureKind,
@@ -209,9 +211,7 @@ pub struct Signature {
     pub item: Option<&'static str>,
     /// What `@shader` makes of a function, R-090.
     pub shader: Option<ShaderSignature>,
-    /// Whether `@opaque` hides the fields of a struct outside its scope, R-133.
     pub is_opaque: bool,
-    /// Whether `@c_layout` marks a struct, R-058.
     pub is_c_layout: bool,
     pub diagnostics: Vec<Diagnostic>,
     /// Whether reading it asked for itself, R-198: its kind is the error's, and its `body_check` says so.

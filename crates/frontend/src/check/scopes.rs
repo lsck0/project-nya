@@ -324,19 +324,15 @@ pub(super) fn names_diagnostics(
         }
         diagnostics.extend(match is_attached_there {
             true => twice_error(db, first, entry),
-            false => attached_elsewhere_error(db, owner, first, entry),
+            false => attached_elsewhere_error(db, first, entry),
         });
     }
     diagnostics
 }
 
 /// The error of an attachment whose name its type has from the scope that declares it, whose own win, R-222.
-fn attached_elsewhere_error(
-    db: Db<'_>,
-    owner: Declaration,
-    first: &NameEntry,
-    entry: &NameEntry,
-) -> Option<Diagnostic> {
+fn attached_elsewhere_error(db: Db<'_>, first: &NameEntry, entry: &NameEntry) -> Option<Diagnostic> {
+    let owner = member_owner(db, entry.declaration)?;
     let span = declaration_name_span(db, entry.declaration)?;
     let message = format!("the scope that declares `{}` attaches this name already", declaration_name(db, owner));
     Some(shadowing(db, message, span, first.declaration))
@@ -685,7 +681,7 @@ fn spirv_entries_named(db: Db<'_>, declaration: Declaration) -> Vec<Use> {
         let signature = callee.and_then(|callee| queries::declaration_signature_or_phase(db, callee).ok());
         signature.is_some_and(|signature| signature.kind == SignatureKind::Primitive(Primitive::Spirv))
     };
-    let nodes = (0..syntax.tree.kinds.len() as u32).map(NodeIndex);
+    let nodes = (0..syntax.tree.count()).map(NodeIndex);
     let calls = nodes.filter(|&node| view.kind(node) == NodeKind::Call && calls_spirv(node));
     let arguments = calls.filter_map(|call| view.slot(call, 1)).flat_map(|list| view.children(list));
     let named = arguments.flat_map(|argument| declarations_found(db, &view, scope, argument));
@@ -929,7 +925,7 @@ fn runs_past(graph: &NeedsGraph) -> BTreeSet<u32> {
     let count = graph.declarations.len();
     let mut users: Vec<(u32, u32)> = Vec::with_capacity(graph.needs.len());
     let (mut waiting, mut runs) = (vec![0u32; count], vec![0u32; count]);
-    for user in 0..count as u32 {
+    for user in graph.indexes() {
         for &need in graph.needs_of(user) {
             // One that needs nothing itself ends the run.
             runs[user as usize] = 1;
@@ -954,12 +950,11 @@ fn runs_past(graph: &NeedsGraph) -> BTreeSet<u32> {
     (0..count).filter(is_past).map(|index| declaration_index(graph.declarations[index])).collect()
 }
 
-/// What the names of a constant lead to, through functions and types too.
+/// What the names of a constant lead to, through functions and types too. `constants` are those declared in a scope,
+/// each after those its own names lead to, without any that leads back to one in evaluation; `circular` is the first in
+/// evaluation that the names lead back to.
 pub(crate) struct ConstantsBelow {
-    /// The constants declared in a scope, each after those its own names lead to, without any that leads back to one in
-    /// evaluation.
     pub(crate) constants: Vec<Declaration>,
-    /// The first in evaluation that the names lead back to.
     pub(crate) circular: Option<Declaration>,
 }
 
@@ -972,13 +967,13 @@ pub(crate) fn constants_below(db: Db<'_>, in_evaluation: &[Declaration]) -> Cons
     let graph = NeedsGraph::build(db, vec![*last], Needs::Named);
     let count = graph.declarations.len();
     let mut users: Vec<(u32, u32)> = Vec::with_capacity(graph.needs.len());
-    for user in 0..count as u32 {
+    for user in graph.indexes() {
         users.extend(graph.needs_of(user).iter().map(|&need| (need, user)));
     }
     users.sort_unstable();
     let mut leads_back = vec![false; count];
     let mut open: Vec<u32> =
-        (0..count as u32).filter(|&index| in_evaluation.contains(&graph.declarations[index as usize])).collect();
+        graph.indexes().filter(|&index| in_evaluation.contains(&graph.declarations[index as usize])).collect();
     while let Some(need) = open.pop() {
         if !std::mem::replace(&mut leads_back[need as usize], true) {
             let first = users.partition_point(|&(of, _)| of < need);
@@ -1253,6 +1248,10 @@ struct NeedsGraph {
 }
 
 impl NeedsGraph {
+    fn indexes(&self) -> Range<u32> {
+        0..u32::try_from(self.declarations.len()).expect("a program has under 2^32 declarations")
+    }
+
     /// The graph of what the files read whole declare and all it leads to; aliases alone with `Needs::FirstNames`.
     fn of_whole_files(db: Db<'_>, program: Program, needs: Needs) -> Self {
         let whole = program.files(db).iter().filter(|&&file| !queries::is_outlined(db, file));

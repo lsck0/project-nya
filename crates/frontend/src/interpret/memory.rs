@@ -158,17 +158,16 @@ impl Class {
 }
 
 /// The memory of one evaluation. `bytes_allowed` is what it may count before `large_begin` is asked, and `large` stands
-/// last, since the permit goes once the memory above it is freed.
+/// last, since the permit goes once the memory above it is freed. `free` are the table's slots whose allocation ended,
+/// `owned` those of the storage frames own, each frame's after its caller's, and `moved` the pointers of the copy being
+/// made, kept for the next one.
 #[derive(Debug)]
 pub(super) struct Arena {
     pub registers: Vec<Register>,
     pub frames: Vec<Frame>,
     allocations: Vec<Allocation>,
-    /// The table's slots whose allocation ended.
     free: Vec<u32>,
-    /// The slots of the storage frames own, each frame's after its caller's.
     owned: Vec<u32>,
-    /// The pointers of the copy being made, kept for the next one.
     moved: Vec<Relocation>,
     /// What the storage every call shares counts, the program's literals and its functions' addresses: apart from
     /// `live`, so what a call counts is the same when an earlier one read them first.
@@ -398,7 +397,7 @@ impl Arena {
         if from == to {
             let allocation = &mut self.allocations[to];
             allocation.bytes.copy_within(from_start..from_start + length, to_start);
-            bits_copy_within(&mut allocation.initialized, to_start, from_start, length);
+            bits_copy_within(&mut allocation.initialized, to_start, from_start..from_start + length);
         } else if let Ok([read, written]) = self.allocations.get_disjoint_mut([from, to]) {
             written.bytes[to_start..to_start + length].copy_from_slice(&read.bytes[from_start..from_start + length]);
             bits_copy(&mut written.initialized, to_start, &read.initialized, from_start, length);
@@ -741,8 +740,10 @@ fn bits_copy(words: &mut [u64], to: usize, source: &[u64], from: usize, length: 
     }
 }
 
-/// Copies `length` bits from bit `from` to bit `to` of one set; the ranges may overlap.
-fn bits_copy_within(words: &mut [u64], to: usize, from: usize, length: usize) {
+/// Copies the bits `from` of a set to its bit `to` and on; the ranges may overlap.
+fn bits_copy_within(words: &mut [u64], to: usize, from: Range<usize>) {
+    let length = from.len();
+    let from = from.start;
     let mut copy_word = |(word, mask): (usize, u64)| {
         let first = word * 64 + mask.trailing_zeros() as usize;
         words[word] = words[word] & !mask | bits_moved(words, from + first - to, mask);
@@ -1083,7 +1084,7 @@ mod tests {
                 let to = random.below(BITS + 1 - (end - start) as u64) as usize;
                 bits_copy(&mut other_words, to, &words, start, end - start);
                 other_model[to..to + end - start].copy_from_slice(&model[start..end]);
-                bits_copy_within(&mut words, to, start, end - start);
+                bits_copy_within(&mut words, to, start..end);
                 model.copy_within(start..end, to);
             }
             for (index, &bit) in model.iter().enumerate() {
@@ -1186,7 +1187,7 @@ mod tests {
                 match random.below(4) {
                     0 => {
                         let start = random.below(SIZE as u64) as usize;
-                        let byte = random.below(256) as u8;
+                        let byte = u8::try_from(random.below(256)).expect("a byte");
                         assert_eq!(arena.store(storages[to], start as u64, 1, u128::from(byte)), Ok(()));
                         write(&mut models[to], start, &[Part::Byte(byte)]);
                     }
@@ -1202,11 +1203,9 @@ mod tests {
                         let [to_start, from_start] =
                             [(); 2].map(|()| random.below((SIZE - length) as u64 + 1) as usize);
                         let parts = models[from][from_start..from_start + length].to_vec();
-                        let holds_a_part = parts.iter().enumerate().any(|(at, part)| match *part {
-                            Part::Pointer { index, .. } => {
-                                (at as u64) < index || at as u64 - index + POINTER_BYTES > length as u64
-                            }
-                            _ => false,
+                        let holds_a_part = parts.iter().enumerate().any(|(at, part)| {
+                            let Part::Pointer { index, .. } = *part else { return false };
+                            (at as u64) < index || at as u64 - index + POINTER_BYTES > length as u64
                         });
                         let copied = arena.copy(
                             storages[to].step(to_start as u64),

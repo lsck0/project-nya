@@ -36,14 +36,13 @@ pub enum Shape {
 }
 const _: () = assert!(size_of::<Shape>() == 8);
 
-/// An aggregate's size and alignment and its parts, a range of `FunctionInput::parts`: a struct's fields in
-/// declaration order, or a union's tag and then each variant's payload, all at the payload area's offset, a variant
-/// without one of the shape `Void`.
+/// An aggregate's size and alignment and its parts, a range of `FunctionInput::parts`: a struct's fields in declaration
+/// order, or a union's tag and then each variant's payload, all at the payload area's offset, a variant without one of
+/// the shape `Void`. `element` is what a `meta.storage` repeats from its start, an index of `FunctionInput::parts`;
+/// `ELEMENT_SHARED` for a C union and `ELEMENT_NONE` for another.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct AggregateLayout {
     pub align: u32,
-    /// What a `meta.storage` repeats from its start, an index of `FunctionInput::parts`; `ELEMENT_SHARED` for a C union
-    /// and `ELEMENT_NONE` for another.
     pub element: u32,
     pub parts: [u32; 2],
     pub size: u64,
@@ -71,16 +70,13 @@ pub struct CalleeInput {
 }
 const _: () = assert!(size_of::<CalleeInput>() == 24);
 
-/// How a callee is called.
+/// How a callee is called. `C` is the C calling convention, R-057, and `CVariadic` that of a variadic function, whose
+/// own parameters take the first `parameters` arguments.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Convention {
     Nya,
-    /// By the C calling convention, R-057.
     C,
-    /// A variadic C function, whose own parameters take the first `parameters` arguments.
-    CVariadic {
-        parameters: u32,
-    },
+    CVariadic { parameters: u32 },
 }
 
 /// What code turns an expression's value into the one its place wants, `CheckedBody::converted`.
@@ -502,9 +498,12 @@ fn convention_of(function: &FunctionSignature) -> Convention {
     match function.implementation {
         Implementation::CImport { is_variadic: false, .. } => Convention::C,
         Implementation::CImport { is_variadic: true, .. } => {
-            Convention::CVariadic { parameters: function.parameters.len() as u32 }
+            let parameters = u32::try_from(function.parameters.len()).expect("a function has under 2^32 parameters");
+            Convention::CVariadic { parameters }
         }
-        _ => Convention::Nya,
+        Implementation::Body | Implementation::Intrinsic(_) | Implementation::Requirement | Implementation::Missing => {
+            Convention::Nya
+        }
     }
 }
 
@@ -931,7 +930,16 @@ impl<'shapes> Shapes<'shapes> {
         let element = match layout.kind {
             LayoutKind::Storage => end,
             LayoutKind::Overlaid => ELEMENT_SHARED,
-            _ => ELEMENT_NONE,
+            LayoutKind::Empty
+            | LayoutKind::Never
+            | LayoutKind::Scalar(_)
+            | LayoutKind::Pointer
+            | LayoutKind::Function
+            | LayoutKind::Struct { .. }
+            | LayoutKind::Union { .. }
+            | LayoutKind::Lanes(_)
+            | LayoutKind::Cyclic
+            | LayoutKind::TooLarge => ELEMENT_NONE,
         };
         let index = self.aggregates.len() as u32;
         self.aggregates.push(AggregateLayout { align: layout.align, element, parts: [start, end], size: layout.size });
@@ -986,23 +994,25 @@ impl<'shapes> Shapes<'shapes> {
     }
 }
 
-/// An `@c_import` whose C function another import gives another nya type, by the type it gives itself.
+/// An `@c_import` whose C function another import gives another nya type, by the type it gives itself. `signature`
+/// holds the parameters and the result with the layouts they need, and no body.
 pub struct SharedImport {
     pub declaration: Declaration,
     pub is_variadic: bool,
-    /// Its parameters and result with the layouts they need, and no body.
     pub signature: FunctionInput,
 }
 const _: () = assert!(size_of::<SharedImport>() == 368);
 
 /// Those of `declarations` that import a C function to which another of them gives another nya type, R-057, the imports
 /// of one function side by side and in the order of `place_find`, where each stands in the program.
-pub(crate) fn imports_shared<Place>(
+pub(crate) fn imports_shared<Declarations, PlaceFind, Place>(
     db: Db<'_>,
-    declarations: impl Iterator<Item = Declaration>,
-    place_find: impl Fn(Declaration) -> Place,
+    declarations: Declarations,
+    place_find: PlaceFind,
 ) -> Vec<SharedImport>
 where
+    Declarations: Iterator<Item = Declaration>,
+    PlaceFind: Fn(Declaration) -> Place,
     Place: Ord,
 {
     struct Import<'db> {

@@ -492,7 +492,7 @@ fn scalar_escape_read(text: &[u8], offset: u32) -> Result<Escape, StringProblem>
     }
     let close = text.iter().position(|&byte| byte == b'}').ok_or(unknown)?;
     let digits = &text[3..close];
-    let length = close as u32 + 1;
+    let length = u32::try_from(close + 1).expect("a source is under 4 GiB");
     let invalid = StringProblem::InvalidScalar(offset, length);
     if !(1..=6).contains(&digits.len()) || !digits.iter().all(u8::is_ascii_hexdigit) {
         return Err(invalid);
@@ -945,7 +945,10 @@ fn intrinsic_scalar_parse(name: &str) -> Result<Scalar, IntrinsicProblem> {
 }
 
 /// A `meta` primitive P1b reaches, the row `meta` primitives of COMPILER_SPEC, Intrinsics, or a compile time type of
-/// the row below it: what `std/meta` declares without a body, and the checker answers.
+/// the row below it: what `std/meta` declares without a body, and the checker answers. `meta.c_union_read(T, value)`,
+/// R-227, is `CUnionRead`, and `c_fn(fn(...) -> R)`, the address of a C function, a type which `std/core` declares,
+/// R-201, is `CFunction`; `file.embed(path)`, R-105, which `std/file` declares, is `Embed`, and `gpu.spirv(entry)`,
+/// R-093, which `std/gpu` declares, `Spirv`.
 #[repr(u8)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Primitive {
@@ -987,13 +990,9 @@ pub enum Primitive {
     Require,
     /// `meta.trap(kind, message)`, R-121.
     Trap,
-    /// `meta.c_union_read(T, value)`, R-227.
     CUnionRead,
-    /// `c_fn(fn(...) -> R)`, the address of a C function, a type, which `std/core` declares, R-201.
     CFunction,
-    /// `file.embed(path)`, R-105, the one that `std/file` declares.
     Embed,
-    /// `gpu.spirv(entry)`, R-093, the one that `std/gpu` declares.
     Spirv,
     /// A type whose values exist at compile time alone, `meta.Code` and its like.
     Handle,

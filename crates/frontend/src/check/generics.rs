@@ -139,13 +139,12 @@ pub(super) fn instance_function(db: Db<'_>, instance: Instance) -> Option<Functi
 }
 
 /// What a type holds: a declared one its fields or variants, its parameters replaced by its arguments, and a tuple its
-/// parts, each named by its position, R-213.
+/// parts, each named by its position, R-213. `Values` are an enum's named values, R-037, and `Overlaid` the members of
+/// a C union, which all lie at its start, R-227.
 pub(crate) enum Members {
     Fields(Vec<FieldSignature>),
     Variants(Vec<VariantSignature>),
-    /// An enum's named values, R-037.
     Values(EnumSignature),
-    /// The members of a C union, which all lie at its start, R-227.
     Overlaid(Vec<FieldSignature>),
     /// A declaration in error.
     Error,
@@ -293,11 +292,11 @@ pub(super) fn type_operator(db: Db<'_>, name: &str, arguments: &[Type]) -> Optio
 /// `@shader` entries among them, which nothing else asks for; a function without arguments is its own file's, whoever
 /// reaches it first. `body_of` gives the body of an instance that many calls deep, without the arms that never run,
 /// R-197, `None` for one the walk goes past.
-pub(crate) fn program_instances_build(
-    db: Db<'_>,
-    body_of: impl Fn(Instance, usize) -> Option<Arc<CheckedBody>>,
-) -> Vec<(SourceFile, Instance)> {
-    let mut reached = InstancesReached::default();
+pub(crate) fn program_instances_build<BodyOf>(db: Db<'_>, body_of: BodyOf) -> Vec<(SourceFile, Instance)>
+where
+    BodyOf: Fn(Instance, usize) -> Option<Arc<CheckedBody>>,
+{
+    let mut walk = InstanceWalk::new(db, body_of);
     for &file in program_files(db) {
         if queries::is_outlined(db, file) || file_broken(db, file) {
             continue;
@@ -309,45 +308,51 @@ pub(crate) fn program_instances_build(
             matches!(kind, Some(DeclarationKind::Function | DeclarationKind::Constant | DeclarationKind::Alias))
         });
         for declaration in with_body {
-            reached.walk_from(db, file, Instance::of(db, declaration), &body_of);
+            walk.instances_add(file, Instance::of(db, declaration));
         }
     }
-    reached.found
+    walk.found
 }
 
 /// What `program_instances_build` finds from constants alone. A body that names a constant in error holds no callee
 /// for it, so the entries whose SPIR-V such a constant of an outlined file takes are found from the constant.
-pub(crate) fn constants_instances_build(
+pub(crate) fn constants_instances_build<BodyOf>(
     db: Db<'_>,
     constants: &[Declaration],
-    body_of: impl Fn(Instance, usize) -> Option<Arc<CheckedBody>>,
-) -> Vec<(SourceFile, Instance)> {
-    let mut reached = InstancesReached::default();
+    body_of: BodyOf,
+) -> Vec<(SourceFile, Instance)>
+where
+    BodyOf: Fn(Instance, usize) -> Option<Arc<CheckedBody>>,
+{
+    let mut walk = InstanceWalk::new(db, body_of);
     for &constant in constants {
-        reached.walk_from(db, constant.file(db), Instance::of(db, constant), &body_of);
+        walk.instances_add(constant.file(db), Instance::of(db, constant));
     }
-    reached.found
+    walk.found
 }
 
-/// The instances a walk over bodies has reached.
-#[derive(Default)]
-struct InstancesReached {
+/// A walk over bodies. `found` are the instances it reached, each with the file that reports it, in the order they were
+/// reached.
+struct InstanceWalk<'db, BodyOf> {
+    db: Db<'db>,
+    body_of: BodyOf,
     known: BTreeSet<u32>,
-    /// Each with the file that reports it, in the order they were reached.
     found: Vec<(SourceFile, Instance)>,
 }
 
-impl InstancesReached {
+impl<'db, BodyOf> InstanceWalk<'db, BodyOf>
+where
+    BodyOf: Fn(Instance, usize) -> Option<Arc<CheckedBody>>,
+{
+    fn new(db: Db<'db>, body_of: BodyOf) -> Self {
+        Self { db, body_of, known: BTreeSet::new(), found: Vec::new() }
+    }
+
     /// Adds what the body of `start`, which stands in `file`, reaches.
-    fn walk_from(
-        &mut self,
-        db: Db<'_>,
-        file: SourceFile,
-        start: Instance,
-        body_of: &impl Fn(Instance, usize) -> Option<Arc<CheckedBody>>,
-    ) {
+    fn instances_add(&mut self, file: SourceFile, start: Instance) {
+        let db = self.db;
         let mut waiting: Vec<(Arc<CheckedBody>, usize)> = Vec::new();
-        waiting.extend(body_of(start, 0).map(|body| (body, 0)));
+        waiting.extend((self.body_of)(start, 0).map(|body| (body, 0)));
         while let Some((body, depth)) = waiting.pop() {
             for &callee in body.callees.iter().chain(&body.shader_entries) {
                 let declared_in = callee.declaration(db).file(db);
@@ -356,7 +361,7 @@ impl InstancesReached {
                     continue;
                 }
                 self.found.push((if generic { file } else { declared_in }, callee));
-                waiting.extend(body_of(callee, depth + 1).map(|body| (body, depth + 1)));
+                waiting.extend((self.body_of)(callee, depth + 1).map(|body| (body, depth + 1)));
             }
         }
     }
