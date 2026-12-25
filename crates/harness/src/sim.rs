@@ -1292,9 +1292,10 @@ impl FileSystem for SimulatedFileSystem {
         for file in files_after(&state.files, &directory) {
             let Ok(relative) = file.strip_prefix(&directory) else { break };
             if let Some(first) = relative.components().next() {
-                let entry = path.join(first);
-                if entries.last() != Some(&entry) {
-                    entries.push(entry);
+                // The files are sorted, so those of one directory stand together and only the first joins a path.
+                let last = entries.last().and_then(|entry| entry.file_name());
+                if last != Some(first.as_os_str()) {
+                    entries.push(path.join(first));
                 }
             }
         }
