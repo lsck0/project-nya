@@ -91,7 +91,6 @@ what one holds.
   R-323, R-324, R-336, R-337, R-340 and the table of commands.
 - `wip/resolver`, overloads in two passes, R-282: eight findings, bench not run, a rebase from 7ef79f6b0. Two tests in
   `tests/properties.rs` of the parked `wip/p2-resolver` are worth a look meanwhile.
-- `refactor/net`, `cargo xtask same`, three crash fixes and the cycle tests: `same` never finished a run.
 - `refactor/lower-local`, 39% fewer instructions and 44% fewer allocator calls in the lowering: `product` needs
   `#[inline(never)]`, and the labels in `FunctionBuilder::finish`. Then rebase, bench, and lower the budgets.
 - `refactor/llvm-arena-trial`: its output is byte-equal and it saves 1 to 3%. It lands with the teardown kept; that the
@@ -175,8 +174,13 @@ Wave 0, ground, in this order:
 - [ ] Two suspected crashes, each with its failing test first: `shape_requirement` can meet itself through a signature
   and has no `cycle_result`, which salsa answers with a panic, read and not reproduced; and the case at
   `check/scopes.rs:310`.
-- [ ] The gates with today's numbers, the counting allocator, `cargo xtask same` with its three planted changes, and the
-  bench rows that are missing.
+- [ ] The gates with today's numbers, the counting allocator and the bench rows that are missing.
+  - `cargo xtask same --parent master` ran whole on 2026-12-25, over the compiler itself, no file of it differing: 5525
+    programs, 161,582 runs, built in 1 s, compared in 6,157 s; 1525 end with exit 0, 2138 with 1, 1862 with 2; 754
+    stop at an error in `lib/`, 3246 at one of their own or a refusal; 51,020 objects and 11,711 executables
+    compared, no difference. No program with C libraries was compared: `cargo xtask archives` had not run. Its first
+    whole run found the file of `-compiler_trace`, which holds times, and now compares it empty. A run against a
+    compiler change is still to come, with the first step of the refactor.
   - The scaling gate stands. Open of it: LLVM's own calls, which no Rust allocator sees, as the row `scaling.llvm`, by
     DHAT until LLVM's arena lands; the calls of `gpu.spirv` through a build, whose axis calls the library until P10; and
     the axis of requests, which one session thread serves.
@@ -204,7 +208,8 @@ Wave 1, local fixes, side by side:
 - [ ] The spike of LLVM's arena, done on its branch and passed but for the teardown: whether the output stays equal and
   no pointer survives a reset over the whole corpus. More than three kept states without a known way out end it, and
   LLVM stops at `mimalloc`.
-- [ ] The cycle tests with two real threads, and a `cycle_result` for `variant_order`.
+- [ ] A `cycle_result` for `variant_order`, if a cycle is found that its head is met at: the cycle tests of eight real
+  threads over a union and an enum pass without one.
 - [ ] Measure: after wave 1.
 
 Wave 2, threads, in this order:
