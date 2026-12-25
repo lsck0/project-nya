@@ -50,6 +50,28 @@ fn a_pattern_its_scrutinee_does_not_have_is_one_error() {
     }
 }
 
+/// A syntax error in a union leaves its variants unknown, and what matches them says nothing more, R-380.
+#[test]
+fn a_pattern_over_a_union_in_error_leaves_the_one_error_of_the_union() {
+    for arm in [
+        ".second(.none)",
+        ".second(_)",
+        ".second",
+        ".second(1), .third",
+        "1",
+        "(1, _)",
+        "other if let .second := choice",
+    ] {
+        let source = format!(
+            "scope main;\n\nconst Choice := union {{ empty; y first: u8; second: ?u8; }};\n\n\
+            const read := fn(choice: Choice) -> s32 {{\n    return switch choice {{\n        case {arm} {{ 1 }}\n        \
+            case _ {{ 2 }}\n    }};\n}};\n\nconst main := fn() {{\n}};\n"
+        );
+        let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
+        assert_eq!((code, codes_and_lines(&diagnostics)), (1, vec![("N0003".to_owned(), 3)]), "{arm}");
+    }
+}
+
 #[test]
 fn a_guard_reads_what_the_entries_before_it_bind() {
     body_checks(

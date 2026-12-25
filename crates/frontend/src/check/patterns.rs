@@ -708,6 +708,12 @@ impl BodyChecker<'_> {
         if kind == NodeKind::Identifier && !self.names_matched_constant(node) {
             return self.name_pattern(node, written, pointed, names);
         }
+        // A type in error reports itself, and a body that matches its variants does not lower.
+        if matches!(self.matched(written), Matched::Unknown) {
+            self.error_expression();
+            self.refused_names_bind(node, names);
+            return None;
+        }
         if let Some((pointee, mutable)) = written.pointee(self.db) {
             return self.pointee_pattern(node, written, pointee, mutable, names);
         }
