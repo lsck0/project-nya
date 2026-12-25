@@ -24,8 +24,8 @@ use crate::check::{CheckedBody, Db, declares_body, file_broken, is_constant, pro
 use crate::database::{self as queries, Instance, SourceFile, declaration_name};
 use crate::instances::{InstanceNumbers, ProgramInstances};
 use crate::interpret::{
-    Asking, Cause, Code, ConstantRun, Evaluation, Failure, Functions, Limits, Need, NestedEvaluation, Progress,
-    Subject, count_foresee, is_circular,
+    Asking, Cause, Code, ConstantRun, Evaluation, Failure, Functions, Need, NestedEvaluation, Progress, Subject,
+    count_foresee, is_circular,
 };
 
 /// The constants without a value among those evaluated.
@@ -165,7 +165,7 @@ const _: () = assert!(size_of::<LeveledConstant>() == 8);
 /// The evaluation of a constant whose reads of others ask their queries.
 pub(crate) fn constant_value_build(db: Db<'_>, constant: Instance) -> Evaluation {
     harness::counter!("interpret.constants", 1);
-    let progress = queries::constant_run(db, &FunctionsForConstant { db }, constant, Limits::BUILD).advance();
+    let progress = queries::constant_run(db, &FunctionsForConstant { db }, constant).advance();
     let Progress::Ended(evaluation) = progress else {
         panic!("each constant's query gives its value or that it has none");
     };
@@ -562,7 +562,7 @@ impl<'program> ConstantEvaluator<'program> {
         {
             return self.value_query(constant);
         }
-        let run = queries::constant_run(self.db, self.functions, constant, Limits::BUILD);
+        let run = queries::constant_run(self.db, self.functions, constant);
         self.state_set(constant, State::Running(self.running.len() as u32));
         self.running.push(RunningEvaluation {
             constant,

@@ -1989,12 +1989,11 @@ struct OutlinedReads {
     form_reached: Option<Arc<Option<NotSupported>>>,
 }
 
-/// The names a program reads of its outlined files, the first form of a later phase that the search passed over, and
-/// what `Database::declarations_held` gives.
+/// The names a program reads of its outlined files, by file and key. `mistakes` are by the file that declares the names,
+/// `functions` are those that the names' constants in error alone reach, the shader entries these take among them, `held`
+/// is what `Database::declarations_held` gives, and `form` is the first form of a later phase that the search passed over.
 pub(crate) struct NamesFound {
-    /// By file and key.
     pub keys: BTreeSet<(u32, u64)>,
-    /// Their mistakes, by the file that declares them.
     mistakes: BTreeMap<u32, Vec<Diagnostic>>,
     functions: Vec<Instance>,
     held: Vec<PlacedDeclaration>,

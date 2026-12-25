@@ -473,6 +473,13 @@ impl Scope {
     fn is_parameter_name(self, db: Db<'_>, view: &View<'_>, name: &str) -> bool {
         type_parameter_names(view).any(|parameter| parameter == name) || self.is_function_parameter(db, name)
     }
+
+    /// Whether a path names a declared type, by an alias of it too.
+    fn names_type(self, db: Db<'_>, view: &View<'_>, written: NodeIndex) -> bool {
+        let path = path_names(view, written).filter(|path| !self.is_parameter_name(db, view, path[0].text));
+        let named = path.and_then(|path| written_walk(db, self, &path).found.declaration());
+        named.and_then(|named| declaration_kind(db, named)) == Some(DeclarationKind::Type)
+    }
 }
 
 /// Whether a declaration's signature needs nothing evaluated, by its syntax alone: a constant or a function of a file
@@ -729,7 +736,7 @@ fn declaration_uses(db: Db<'_>, declaration: Declaration) -> Vec<Use> {
                     }
                     value_paths = signature_paths(&view, value, has_type);
                     if !has_type {
-                        let pointed_to = types_pointed_to(db, scope, &view, value);
+                        let pointed_to = types_pointed_to(db, scope, &view);
                         value_paths.retain(|written| !pointed_to.contains(written));
                     }
                 }
@@ -780,74 +787,62 @@ fn declaration_uses(db: Db<'_>, declaration: Declaration) -> Vec<Use> {
     uses
 }
 
-/// The paths of a value that name a type in a type given to a function that holds no value of it, as `S` in
+/// The paths in the calls of a constant's copy that name a type where the function is given no value of it, as `S` in
 /// `meta.size_of(*S)`: a pointer's layout needs no pointee layout, R-198, and what else asks for one does so as the
 /// value is checked. A value that is a type itself, `*S`, needs all it names.
-fn types_pointed_to(db: Db<'_>, scope: Scope, view: &View<'_>, value: NodeIndex) -> Vec<NodeIndex> {
+fn types_pointed_to(db: Db<'_>, scope: Scope, view: &View<'_>) -> Vec<NodeIndex> {
     let mut pointed_to = Vec::new();
-    for call in calls_within(view, value) {
+    let is_written_out = |argument: NodeIndex| {
+        let kind = view.kind(argument);
+        matches!(kind, NodeKind::Chain | NodeKind::Index | NodeKind::Tuple | NodeKind::Paren | NodeKind::Call)
+    };
+    for call in (0..row_number(view.tree.kinds.len())).map(NodeIndex) {
+        let arguments =
+            Some(call).filter(|&call| view.kind(call) == NodeKind::Call).and_then(|call| view.slot(call, 1));
+        // Most calls are given names and numbers alone.
+        let Some(arguments) = arguments.filter(|&list| view.tree.children(list).any(is_written_out)) else { continue };
         let callee = view.slot(call, 0).and_then(|callee| path_names(view, callee));
         let callee = callee.and_then(|path| written_walk(db, scope, &path).found.declaration());
         if callee.and_then(|callee| declaration_kind(db, callee)) != Some(DeclarationKind::Function) {
             continue;
         }
-        let mut held = view.slot(call, 1).map(|list| view.children(list)).unwrap_or_default();
-        let mut not_held = Vec::new();
+        let (mut held, mut not_held) = (view.children(arguments), Vec::new());
+        // The call of a function within another is one of its own.
+        let is_function_call = |node: NodeIndex| {
+            let callee = view.slot(node, 0).filter(|_| view.kind(node) == NodeKind::Call);
+            callee.is_some_and(|callee| !scope.names_type(db, view, callee))
+        };
+        held.retain(|&argument| !is_function_call(argument));
         while let Some(written) = held.pop() {
-            let parts = types_held(db, scope, view, written);
-            not_held.extend(parts_not_held(view, written, parts.as_deref().unwrap_or_default()));
-            held.extend(parts.into_iter().flatten());
+            let parts = types_held(db, scope, view, written).unwrap_or_default();
+            not_held.extend(types_named(view, written).into_iter().filter(|named| !parts.contains(named)));
+            held.extend(parts);
         }
         while let Some(written) = not_held.pop() {
-            match type_is_named(db, scope, view, written) {
-                true => pointed_to.push(written),
-                false => not_held.extend(view.children(written)),
+            if scope.names_type(db, view, written) {
+                pointed_to.push(written);
+            } else if !is_function_call(written) {
+                not_held.extend(view.children(written));
             }
         }
     }
     pointed_to
 }
 
-/// The calls in a value, itself among them, none within the body of a function that it writes.
-fn calls_within(view: &View<'_>, value: NodeIndex) -> Vec<NodeIndex> {
-    let (mut calls, mut open) = (Vec::new(), vec![value]);
-    while let Some(node) = open.pop() {
-        match view.kind(node) {
-            NodeKind::Function => continue,
-            NodeKind::Call => calls.push(node),
-            _ => {}
-        }
-        open.extend(view.tree.children(node));
+/// The types that a written type stands around, held by value or not: what `*` and `?` stand before, the elements of an
+/// array and the arguments of an instance.
+fn types_named(view: &View<'_>, written: NodeIndex) -> Vec<NodeIndex> {
+    let kind = view.kind(written);
+    if kind == NodeKind::Index {
+        return view.slot(written, 0).into_iter().collect();
     }
-    calls
-}
-
-/// The types that a written type names without a value of them, where `held` are those it holds: what `*` stands
-/// before, the elements of a type without a size and the other arguments of an instance.
-fn parts_not_held(view: &View<'_>, written: NodeIndex, held: &[NodeIndex]) -> Vec<NodeIndex> {
-    let parts = match view.kind(written) {
-        NodeKind::Index => view.slot(written, 0).into_iter().collect(),
-        NodeKind::Call => view.slot(written, 1).map(|list| view.children(list)).unwrap_or_default(),
-        NodeKind::Chain => {
-            let children = view.children(written);
-            let Some((&pointee, operators)) = children.split_last() else { return Vec::new() };
-            let is_of_types =
-                |&operator: &NodeIndex| view.token_text(operator).bytes().all(|symbol| b"?*".contains(&symbol));
-            if operators.iter().all(is_of_types) { vec![pointee] } else { Vec::new() }
-        }
-        _ => Vec::new(),
-    };
-    parts.into_iter().filter(|part| !held.contains(part)).collect()
-}
-
-/// Whether a path names a declared type, by an alias of it too.
-fn type_is_named(db: Db<'_>, scope: Scope, view: &View<'_>, written: NodeIndex) -> bool {
-    let Some(path) = path_names(view, written) else { return false };
-    if scope.is_parameter_name(db, view, path[0].text) {
-        return false;
+    if kind == NodeKind::Call {
+        return view.slot(written, 1).map(|list| view.children(list)).unwrap_or_default();
     }
-    let named = written_walk(db, scope, &path).found.declaration();
-    named.is_some_and(|named| declaration_kind(db, named) == Some(DeclarationKind::Type))
+    let children = if kind == NodeKind::Chain { view.children(written) } else { Vec::new() };
+    let is_of_types = |&operator: &NodeIndex| view.token_text(operator).bytes().all(|symbol| b"?*".contains(&symbol));
+    let pointee = children.split_last().filter(|(_, operators)| operators.iter().all(is_of_types));
+    pointee.map(|(&pointee, _)| pointee).into_iter().collect()
 }
 
 /// The types that a constant's declared type holds by value, itself among them.
@@ -1483,6 +1478,10 @@ struct NeedsGraph {
 }
 
 impl NeedsGraph {
+    fn indexes(&self) -> Range<u32> {
+        0..u32::try_from(self.declarations.len()).expect("a program has under 2^32 declarations")
+    }
+
     /// The graph of what the files read whole declare and all it leads to; aliases alone with `Needs::FirstNames`.
     fn of_whole_files(db: Db<'_>, program: Program, needs: Needs) -> Self {
         let whole = program.files(db).iter().filter(|&&file| !queries::is_outlined(db, file));

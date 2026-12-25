@@ -25,7 +25,7 @@ use std::panic::resume_unwind;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use super::{Code, ConstantRun, Functions, Limits, Progress, is_beside_others};
+use super::{Code, ConstantRun, Functions, Progress, is_beside_others};
 use crate::check::{self, CheckedBody, Db, is_clause_circular, is_clause_entry, is_constant, is_signature_of_scalars};
 use crate::database::{self as queries, Declaration, Instance, Kept, declaration_index, instance_index};
 use crate::instances::{
@@ -823,7 +823,7 @@ impl<'run> EntryEvaluator<'run> {
         if !is_constant(db, body.declaration(db)) {
             return self.last_end(None);
         }
-        running.run = Some(queries::constant_run(db, &Unevaluated, body, Limits::BUILD));
+        running.run = Some(queries::constant_run(db, &Unevaluated, body));
     }
 
     /// Adds the lists of the entries that the last one needs to its own, and tells whether they are too many.

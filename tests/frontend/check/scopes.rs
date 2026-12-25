@@ -316,7 +316,14 @@ fn a_count_from_the_size_of_a_pointer_to_its_own_type_is_no_circle() {
     ];
     let accepted =
         ["size_of(*{})", "align_of(*{})", "size_of(?*{})", "size_of((*{}, u8))", "size_of(*{}[4])", "size_of(Box({}))"];
-    let refused = ["size_of({})", "align_of({})", "size_of(?{})", "size_of(({}, u8))", "size_of({}[4])"];
+    let refused = [
+        "size_of({})",
+        "align_of({})",
+        "size_of(?{})",
+        "size_of(({}, u8))",
+        "size_of({}[4])",
+        "size_of({}) + meta.size_of(*{})",
+    ];
     for (declared, named) in types {
         for constant in ["const d := {};", "const d: u64 = {};", "const e := {};\nconst d := e;"] {
             let codes_of = |call: &str| -> [Vec<String>; 2] {
@@ -340,6 +347,10 @@ fn a_count_from_the_size_of_a_pointer_to_its_own_type_is_no_circle() {
     let size = "scope main;\n\nconst meta := scope \"std/meta\";\nconst S := struct { v: u8[d]; };\n\
         const d := meta.size_of(*S);\nconst main := fn() {\n    let sized: u8[8] = u8[d].{};\n};\n";
     assert_eq!(errors(size), []);
+    // The argument of the outer call is that of the inner one.
+    let within = "scope main;\n\nconst meta := scope \"std/meta\";\nconst S := struct { v: u8[d]; };\n\
+        const same := fn(value: u64) -> u64 {\n    return value;\n};\nconst d := same(meta.size_of(S));\n";
+    assert_eq!(errors(within), [("N0041".to_owned(), 4)]);
     // No link needs the one before, so the row has no length.
     let row = chain(2_000, ": u64 = 1", |before| {
         format!(" := meta.size_of(*S{before}); const S{before} := struct {{ held: u8[{before}]; }}")
