@@ -204,6 +204,8 @@ fn function_lower_with_regions(
         exits: vec![None; input.body.targets.len()],
         arithmetic,
         regions: Vec::new(),
+        outer_expressions: Vec::new(),
+        first_operand: None,
     };
     let mut position = 0;
     for (local, parameter) in parameters.iter().enumerate() {
@@ -322,6 +324,16 @@ struct Lowerer<'input, 'function> {
     exits: Vec<Option<control::Exit>>,
     arithmetic: Arithmetic,
     regions: Vec<Region>,
+    /// The expressions that wait for their first operand, outermost first.
+    outer_expressions: Vec<u32>,
+    /// The operand lowered for the expression around it, which takes it first.
+    first_operand: Option<LoweredOperand>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct LoweredOperand {
+    expression: u32,
+    value: Value,
 }
 
 /// Where the paths out of a region meet.
@@ -391,7 +403,45 @@ impl Lowerer<'_, '_> {
     /// `None` says the path ended inside it, R-060: the block has its terminator, so every row that takes operands stops
     /// at the first `None`, and what would follow is never lowered. A trap stands where a callee that promised not to
     /// return did.
+    ///
+    /// A chain of operators has any length and nests in its first operands, so those are lowered in a loop here, the
+    /// innermost first, and take no stack of the thread.
     fn expression(&mut self, expression: u32) -> Option<Value> {
+        if let Some(operand) = self.first_operand.take() {
+            assert_eq!(operand.expression, expression, "an expression takes its first operand first");
+            return Some(operand.value);
+        }
+        let outer_count = self.outer_expressions.len();
+        let mut innermost = expression;
+        while let Some(operand) = self.first_operand_of(innermost) {
+            self.outer_expressions.push(innermost);
+            innermost = operand;
+        }
+        let mut value = self.expression_after_operand(innermost);
+        while self.outer_expressions.len() > outer_count {
+            let outer = self.outer_expressions.pop().expect("an expression waits for the operand");
+            let Some(operand) = value else { continue };
+            self.first_operand = Some(LoweredOperand { expression: innermost, value: operand });
+            value = self.expression_after_operand(outer);
+            innermost = outer;
+        }
+        value
+    }
+
+    /// The operand that an expression lowers before anything of its own, where a chain of operators nests in it.
+    fn first_operand_of(&self, expression: u32) -> Option<u32> {
+        let body = &self.input.body;
+        match body.expressions[expression as usize] {
+            Expression::Call { arguments, .. } | Expression::Intrinsic { arguments, .. } => {
+                body.list(arguments).first().copied()
+            }
+            Expression::Product { left, .. } => Some(left),
+            _ => None,
+        }
+    }
+
+    /// `expression` where its first operand, if it has one, is lowered.
+    fn expression_after_operand(&mut self, expression: u32) -> Option<Value> {
         let value = self.value_before_conversion(expression)?;
         let index = expression as usize;
         let shape = self.input.shapes[index];

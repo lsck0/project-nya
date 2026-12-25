@@ -421,3 +421,40 @@ fn floats_run_as_ieee_754_and_widen_exactly() {
         "infinity\nnan\nnegative zero\nnegative zero literal\ncompare\nwidened\nconverted\nfrom s32\nassigned\n";
     assert_eq!((run.code, run.stdout.as_str()), (0, lines), "{}", run.stderr);
 }
+
+/// A chain is flat however long it is, R-269, and nests as a tree in its first operands alone.
+#[test]
+fn r269_a_chain_of_operators_of_any_length_takes_no_stack_of_the_compiler() {
+    let sum = |operand: &str, count: usize| vec![operand; count].join(" + ");
+    for count in [2, 5_000, 7_000, 50_000] {
+        let source = format!(
+            "scope main;\n\nconst io := scope \"std/io\";\n\n\
+            const ones := fn(one: u32) -> u32 {{\n    return {};\n}};\n\n\
+            const products := fn(two: u64, one: u64) -> u64 {{\n    return {} + one;\n}};\n\n\
+            const floats := fn(half: f64) -> f64 {{\n    return {};\n}};\n\n\
+            const counted := ones(1);\n\n\
+            const main := fn() {{\n    if ones(1) == {count} and products(2, 1) == {} and floats(0.5) == {}.0 {{\n        \
+            io.println(\"chains\");\n    }}\n    if counted == {count} {{\n        \
+            io.println(\"counted\");\n    }}\n}};\n",
+            sum("one", count),
+            sum("two * two", count),
+            sum("half", count),
+            4 * count + 1,
+            count / 2,
+        );
+        let run = source_run("lower_long_chains", source.as_bytes());
+        let printed = (run.code, run.stdout.as_str(), run.stderr.as_str());
+        assert_eq!(printed, (0, "chains\ncounted\n", ""), "{count} operands");
+    }
+}
+
+/// An operand that ends its path leaves the operators around it unlowered, and what is lowered after them whole.
+#[test]
+fn a_chain_ends_at_the_operand_that_does_not_return() {
+    let source = "scope main;\n\nconst io := scope \"std/io\";\n\n\
+        const pick := fn(a: u32) -> u32 {\n    \
+        let sum := a + 1 + (if a == 0 { return 7; } else { a + 2 + a }) + a + 3;\n    return sum + a + 1;\n};\n\n\
+        const main := fn() {\n    if pick(0) == 7 and pick(1) == 12 {\n        io.println(\"ok\");\n    }\n};\n";
+    let run = source_run("lower_chain_ends", source.as_bytes());
+    assert_eq!((run.code, run.stdout.as_str(), run.stderr.as_str()), (0, "ok\n", ""));
+}

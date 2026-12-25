@@ -65,6 +65,8 @@ impl<'input> Lowerer<'input, '_> {
             // A shader puts no body in the place of its call, so there is no region to note.
             arithmetic: self.arithmetic,
             regions: Vec::new(),
+            outer_expressions: Vec::new(),
+            first_operand: None,
         };
         for (local, &argument) in arguments.iter().enumerate() {
             lowerer.local_define(local as u32, argument);
