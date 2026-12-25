@@ -10334,3 +10334,15 @@ Requirement ids point to where the rule lives now.
   everything on the system gets", by symlink into the main checkout and never by a copy. `nya` on `PATH` is its
   `target/release/nya`, which reads its `lib/`, and Neovim loads its `editors/nvim`. Rebuilding is a manual step, whose
   command stands in `README.md`. Rejected: nothing.
+- 2026-12-25, the first values of the rows `scaling.*`, decided by the agent under the principles of R-378: the gate was
+  counted on a tree without the branches that land with it, so its rows are counted again on the joined tree, and that
+  count is what the trunk starts from. Five rows are higher than on the gate's own branch, all of `scaling.salsa`:
+  `files` 67,290 from 67,280, `instances` 91,765 from 91,755, `captures` 24,460 from 24,450, `signature_constants`
+  54,690 from 54,675 and `errors` 16,460 from 16,455. That is one to three calls over a whole run of 100 or 200 items
+  and none for each: salsa keeps the ids of declarations and instances in tables that double as they fill, the joined
+  tree gives the ids other keys, and so a table doubles at another count of items. The number is the same on every run.
+  All other rows are equal or lower. What the branches had added for each function, capture, instance, signature
+  constant, file and shader is out again: the list of expressions that wait for an operand, copies of layouts, the paths
+  of an import, the lists of declarations a file was searched through, and the names an error of a stage might need.
+  From here on a row only falls. Rejected: the rises of the stages written into their rows, which spends the gate on the
+  first day; a margin of a few calls for salsa's tables, which would hide the first call of a new cause.

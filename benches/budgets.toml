@@ -477,13 +477,13 @@ calls_fixed_max = 12000
 calls_per_worker_max = 16
 
 [scaling.salsa]
-functions = 48670
-files = 67280
-instances = 91755
-captures = 24450
-signature_constants = 54675
-shaders = 19620
-errors = 16455
+functions = 48640
+files = 67290
+instances = 91765
+captures = 24460
+signature_constants = 54690
+shaders = 19580
+errors = 16460
 requests = 47000
 
 [scaling.exempt]
@@ -494,14 +494,14 @@ functions = 2390
 files = 23730
 instances = 3465
 captures = 1315
-signature_constants = 2355
+signature_constants = 2350
 shaders = 1280
 errors = 1245
 requests = 7000
 
 [scaling.load]
 functions = 36350
-files = 78810
+files = 77810
 instances = 48495
 captures = 24175
 signature_constants = 36325
@@ -528,11 +528,11 @@ captures = 1010
 signature_constants = 21010
 shaders = 1040
 errors = 1010
-requests = 71000
+requests = 61000
 
 [scaling.fold]
 functions = 3000
-files = 10150
+files = 9140
 instances = 3005
 captures = 3000
 signature_constants = 5
@@ -549,23 +549,23 @@ shaders = 4000
 errors = 1000
 
 [scaling.check]
-functions = 834590
-files = 208290
-instances = 1260395
-captures = 213230
-signature_constants = 569230
-shaders = 321000
+functions = 533590
+files = 162290
+instances = 1169395
+captures = 159230
+signature_constants = 495230
+shaders = 289000
 errors = 70005
-requests = 38000
+requests = 27000
 
 [scaling.constants]
-functions = 1160
-files = 8180
-instances = 41675
-captures = 1160
-signature_constants = 48840
-errors = 1160
-requests = 14000
+functions = 10
+files = 3030
+instances = 24025
+captures = 10
+signature_constants = 36045
+errors = 10
+requests = 12000
 
 [scaling.layout]
 functions = 13000
@@ -574,12 +574,12 @@ signature_constants = 21000
 shaders = 9000
 
 [scaling.lower]
-functions = 275755
-files = 69770
-instances = 243310
+functions = 271755
+files = 63770
+instances = 231310
 captures = 63560
 signature_constants = 125545
-shaders = 130000
+shaders = 56000
 
 [scaling.codegen]
 functions = 144695
@@ -587,7 +587,7 @@ files = 80460
 instances = 159670
 captures = 59205
 signature_constants = 42520
-shaders = 1674000
+shaders = 1671000
 
 [scaling.link]
 functions = 60
@@ -600,7 +600,7 @@ signature_constants = 60
 headers = 1207020
 
 [scaling.driver]
-files = 9000
+files = 3000
 errors = 2010
 requests = 10065
 
@@ -609,7 +609,7 @@ requests = 162060
 
 [scaling.assertion]
 functions = 94010
-files = 18020
+files = 16020
 instances = 59010
 captures = 27010
 signature_constants = 17010

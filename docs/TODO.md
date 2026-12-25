@@ -159,6 +159,10 @@ Wave 0, ground, in this order:
   - The scaling gate stands. Open of it: LLVM's own calls, which no Rust allocator sees, as the row `scaling.llvm`, by
     DHAT until LLVM's arena lands; the calls of `gpu.spirv` through a build, whose axis calls the library until P10; and
     the axis of requests, which one session thread serves.
+  - Two calls to the allocator for each edit that evaluates a program's constants, which came with the ends of a long
+    row of constants: `InstanceNumbers::number_add` fills `page_starts` and `numbers`, and `ConstantEvaluator::new`
+    makes `states`, `crates/frontend/src/constant_order.rs`. They end with wave 4, once these lists are scratch
+    columns.
 - [ ] Measure: before the refactor.
 
 Wave 1, local fixes, side by side:
