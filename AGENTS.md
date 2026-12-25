@@ -139,13 +139,8 @@ point of why we're doing this." No port, refactor or simplification drops intros
 Every package comes from the project's devenv: `devenv shell -- <cmd>` runs one command in it, and `cargo xtask ci`
 enters it by itself. Take no tool from the machine or the dotfiles but `fence`: no rustup, no `rust-toolchain.toml`. A
 new tool is a change to `devenv.nix`. LLVM, clang and lld are read from `LLVM_SYS_231_PREFIX`, never from `PATH`. Build
-output goes to `target/` and `out/`; delete what a task made when it ends. Every worktree shares one compiler cache for
-Rust dependencies: `devenv shell -- compiler-cache --show-stats` prints its hits.
-
-The main checkout, `~/projects/project-nya`, is what the whole system uses, by symlink and never by a copy: "the last
-release build and the master lib/plugin is what everything on the system gets". `nya` on `PATH` is its
-`target/release/nya`, which reads its `lib/`, and Neovim loads its `editors/nvim`. So it stays on `master`, work happens
-in worktrees, and its release build is never deleted. Rebuilding it is a manual step.
+output goes to `target/` and `out/`; delete what a task made when it ends. The system links to the main checkout: it
+stays on `master`, work happens in worktrees, and its `target/release/nya` is never deleted.
 
 ## Gotchas
 

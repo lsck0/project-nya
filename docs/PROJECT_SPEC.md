@@ -1506,7 +1506,8 @@ The gate also holds the project to the designer's skills, by commands that build
   `, no tool signs it, and a merge fails. `cargo xtask commits --message <file>` judges a message before it is
   committed.
 - `cargo xtask structure` compares the files git tracks with the trees of File system structure: a file without a row
-  fails, and so do a landed row without a file and a row still marked `[P<n>]` whose file is there.
+  fails, and so do a landed row without a file and a row still marked `[P<n>]` whose file is there. A tree git tracks
+  no file of has no layout to compare.
 - `cargo xtask documents` holds `AGENTS.md` and every page under `docs/` to ASCII but for the letters of Latin names,
   and to 120 columns outside tables; `AGENTS.md` to 150 lines; `docs/TODO.md` to one dated entry under Last stop and to
   no `./ci`; and each Decisions entry the change adds to naming what was rejected, or that nothing was.
@@ -10325,3 +10326,11 @@ Requirement ids point to where the rule lives now.
   `member_comments`, `narrowing_casts`, `parameters_over_three` and `vague_names` stand higher than at first. That is no
   leave to break a rule: the places these branches add are taken out next, and from here on a row only falls. Rejected:
   the branches held back until each place is gone, which keeps fixes of crashes off the trunk.
+- 2026-12-25, a tree git tracks nothing of and the layout check, decided by the agent under the principles of R-003: the
+  checklist's tests write small trees under `target/`, where git lists no file, so each landed row failed there before
+  the rule under test was read. The check compares nothing when git lists nothing, and one tracked file is enough to
+  compare the whole tree. Rejected: each such test writing the whole layout.
+- 2026-12-25, what the system's `nya` is, set by the designer: "the last release build and the master lib/plugin is what
+  everything on the system gets", by symlink into the main checkout and never by a copy. `nya` on `PATH` is its
+  `target/release/nya`, which reads its `lib/`, and Neovim loads its `editors/nvim`. Rebuilding is a manual step, whose
+  command stands in `README.md`. Rejected: nothing.
