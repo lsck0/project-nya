@@ -164,27 +164,22 @@ pub struct Bytecode {
 }
 
 impl Bytecode {
-    /// One line per instruction, for `-compiler_dump interpret`.
-    pub fn describe(&self) -> Vec<String> {
-        self.instructions
-            .iter()
-            .enumerate()
-            .map(|(index, instruction)| {
-                let Instruction { opcode, scalar, target, immediate, a, b, c } = *instruction;
-                let mut line = format!("{index} {opcode:?} {scalar}");
-                if target != scalar {
-                    let _ = write!(line, " {target}");
-                }
-                let _ = write!(line, " {a} {b} {}{c}", if immediate { "constant " } else { "" });
-                line
-            })
-            .collect()
+    /// Writes one line per instruction behind what `text` holds, for `-compiler_dump interpret`.
+    pub fn describe_into(&self, text: &mut String) {
+        for (index, instruction) in self.instructions.iter().enumerate() {
+            let Instruction { opcode, scalar, target, immediate, a, b, c } = *instruction;
+            let _ = write!(text, "{index} {opcode:?} {scalar}");
+            if target != scalar {
+                let _ = write!(text, " {target}");
+            }
+            let _ = writeln!(text, " {a} {b} {}{c}", if immediate { "constant " } else { "" });
+        }
     }
 
     /// The bytecode of an intrinsic, for a call through its value. A shift reads its count as the whole register its
     /// caller zero extended it into, so a count wider than the class given here is still compared whole, R-116.
     pub fn of_intrinsic(intrinsic: Intrinsic) -> Self {
-        let (parameters, result) = intrinsic.signature();
+        let operand_count = intrinsic.operation.operand_count();
         let class = |scalar: Scalar| Class::Scalar(scalar.bytes() as u8);
         let instruction = |opcode| Instruction {
             opcode,
@@ -193,13 +188,14 @@ impl Bytecode {
             immediate: false,
             a: 0,
             b: 1,
-            c: if parameters.len() > 1 { 2 } else { 0 },
+            c: if operand_count > 1 { 2 } else { 0 },
         };
-        let mut instructions = vec![instruction(opcode_of(intrinsic.operation)), instruction(Opcode::Return)];
+        let mut instructions = Vec::with_capacity(3);
         if intrinsic.operation == Operation::FloatMultiplyAdd {
             // The third parameter is what the product is added to.
-            instructions.insert(0, Instruction { b: 3, ..instruction(Opcode::Move) });
+            instructions.push(Instruction { b: 3, ..instruction(Opcode::Move) });
         }
+        instructions.extend([instruction(opcode_of(intrinsic.operation)), instruction(Opcode::Return)]);
         Self {
             sites: vec![0; instructions.len()],
             instructions,
@@ -207,9 +203,9 @@ impl Bytecode {
             texts: Vec::new(),
             text: Vec::new(),
             callees: Vec::new(),
-            registers: parameters.len() as u32 + 1,
-            parameters: parameters.into_iter().map(class).collect(),
-            result: class(result),
+            registers: operand_count as u32 + 1,
+            parameters: vec![class(intrinsic.operand); operand_count],
+            result: class(intrinsic.result()),
             memoizable: false,
         }
     }
@@ -318,6 +314,17 @@ enum LanesOperand {
     At(Address),
 }
 
+/// Jumps that wait for the one place they all go to. Until `jumps_land` sends them there, each one's `a` names the jump
+/// that waited before it, so a list of any length is this one number.
+#[derive(Clone, Copy)]
+struct Jumps {
+    last: u32,
+}
+
+impl Jumps {
+    const NONE: Jumps = Jumps { last: u32::MAX };
+}
+
 /// A deferred block waiting for its enclosing block's exits, compiled once however many there are.
 #[derive(Clone, Copy)]
 struct Deferred {
@@ -340,7 +347,7 @@ struct Open {
     /// The register counting the back edges a `limit iterations` leaves.
     remaining: Option<u32>,
     /// The jumps to its end.
-    exits: Vec<u32>,
+    exits: Jumps,
 }
 
 /// What an expression's rows hold, for the rules that read a whole operand.
@@ -452,11 +459,12 @@ impl ContentsFinder<'_> {
             | Expression::Dangling
             | Expression::Zero
             | Expression::Trap { .. } => {}
-            Expression::Read(place) => self.add_place(&mut found, place),
-            Expression::Address(place) => {
+            Expression::Read(place) => {
                 self.add_place(&mut found, place);
-                found.addresses |=
-                    !matches!(place_root(body, place), Place::Pointee(_) | Place::Constant(_) | Place::Named(_));
+            }
+            Expression::Address(place) => {
+                let root = self.add_place(&mut found, place);
+                found.addresses |= !matches!(root, Place::Pointee(_) | Place::Constant(_) | Place::Named(_));
             }
             Expression::Struct { fields } => {
                 body.list(fields).as_chunks().0.iter().for_each(|&[_, value]| self.add_operand(&mut found, value));
@@ -519,7 +527,8 @@ impl ContentsFinder<'_> {
         found.calls |= operand.calls;
     }
 
-    fn add_place(&mut self, found: &mut Contents, mut place: u32) {
+    /// Adds what a place's operands hold and gives the place its chain of parts begins at.
+    fn add_place(&mut self, found: &mut Contents, mut place: u32) -> Place {
         let body = self.body;
         while let Some(outer) = place_outer(body, place) {
             if let Place::Lane { index, .. } = body.places[place as usize] {
@@ -527,9 +536,11 @@ impl ContentsFinder<'_> {
             }
             place = outer;
         }
-        if let Place::Pointee(operand) | Place::Value(operand) = body.places[place as usize] {
+        let root = body.places[place as usize];
+        if let Place::Pointee(operand) | Place::Value(operand) = root {
             self.add_operand(found, operand);
         }
+        root
     }
 
     fn add_block(&mut self, found: &mut Contents, block: u32) {
@@ -601,8 +612,13 @@ impl Compiler<'_> {
 
     /// Points `register` to bytes that last as long as the evaluation.
     fn bytes(&mut self, register: u32, bytes: &[u8]) {
+        self.bytes_joined(register, [bytes, &[]]);
+    }
+
+    /// `bytes` of one part and the other right after it.
+    fn bytes_joined(&mut self, register: u32, parts: [&[u8]; 2]) {
         let start = self.bytecode.text.len() as u32;
-        self.bytecode.text.extend_from_slice(bytes);
+        parts.iter().for_each(|part| self.bytecode.text.extend_from_slice(part));
         self.bytecode.texts.push([start, self.bytecode.text.len() as u32]);
         let index = self.bytecode.texts.len() as u32 - 1;
         self.emit_plain(Opcode::Text, register, 0, index);
@@ -637,11 +653,23 @@ impl Compiler<'_> {
         self.emit_plain(Opcode::Trap, kind as u32, 0, 0);
     }
 
-    /// Sends the jumps `jumps` here.
-    fn land(&mut self, jumps: Vec<u32>) {
+    /// A jump that waits with those of `jumps`.
+    fn jump_wait(&mut self, jumps: &mut Jumps) {
+        jumps.last = self.emit_plain(Opcode::Jump, jumps.last, 0, 0);
+    }
+
+    /// Sends one jump here.
+    fn jump_land(&mut self, jump: u32) {
+        self.bytecode.instructions[jump as usize].a = self.position();
+    }
+
+    /// Sends every jump of `jumps` here.
+    fn jumps_land(&mut self, jumps: Jumps) {
         let position = self.position();
-        for jump in jumps {
-            self.bytecode.instructions[jump as usize].a = position;
+        let mut waiting = jumps.last;
+        while waiting != Jumps::NONE.last {
+            let target = &mut self.bytecode.instructions[waiting as usize].a;
+            waiting = std::mem::replace(target, position);
         }
     }
 
@@ -750,7 +778,8 @@ impl Compiler<'_> {
     }
 
     fn function(&mut self) {
-        let parameters = self.input.parameters.clone();
+        let input = self.input;
+        let parameters = &input.parameters;
         self.bytecode.parameters = parameters.iter().map(|&shape| self.class(shape)).collect();
         if self.input.takes_environment {
             self.bytecode.parameters.rotate_left(1);
@@ -759,7 +788,7 @@ impl Compiler<'_> {
         self.bytecode.registers = self.next;
         let mut addressed = false;
         // The storage a pointer to a parameter names is the function's own, so it ends with the call.
-        for (local, &shape) in (0..).zip(&parameters) {
+        for (local, &shape) in (0..).zip(parameters) {
             if self.body.locals[local as usize].addressed {
                 addressed = true;
                 let mark = self.next;
@@ -803,13 +832,14 @@ impl Compiler<'_> {
             Shape::Pointer => true,
             Shape::Aggregate(index) => known[index as usize],
         };
+        let Shape::Aggregate(result) = self.input.result else { return holds(self.input.result, &[]) };
         // An aggregate's parts come before it.
-        let mut known: Vec<bool> = Vec::with_capacity(self.input.aggregates.len());
-        for layout in &self.input.aggregates {
+        let mut known: Vec<bool> = Vec::with_capacity(result as usize + 1);
+        for layout in &self.input.aggregates[..=result as usize] {
             let parts = self.input.aggregate_parts(layout);
             known.push(parts.iter().any(|&(_, part)| holds(part, &known)));
         }
-        holds(self.input.result, &known)
+        known[result as usize]
     }
 
     // ---------------------------------------------------------------------------------------------------- statements
@@ -842,7 +872,7 @@ impl Compiler<'_> {
         self.block(self.body.blocks[block as usize], Destination::Nothing);
         (self.owned, self.owned_before) = (owned, before);
         self.emit_plain(Opcode::Resume, resume, 0, 0);
-        self.land(vec![over]);
+        self.jump_land(over);
         self.deferred.push(Deferred { start, resume, when });
     }
 
@@ -862,7 +892,9 @@ impl Compiler<'_> {
                 self.emit_plain(Opcode::JumpIfEqual, 0, failed, answer)
             });
             self.emit_plain(Opcode::Defer, start, resume, 0);
-            self.land(skip.into_iter().collect());
+            if let Some(skip) = skip {
+                self.jump_land(skip);
+            }
         }
     }
 
@@ -898,8 +930,9 @@ impl Compiler<'_> {
                 }
                 self.deferred_run(deferred, false);
                 self.leave(start);
-                let exit = self.emit_plain(Opcode::Jump, 0, 0, 0);
-                self.open_target(target).exits.push(exit);
+                let mut exits = self.open_target(target).exits;
+                self.jump_wait(&mut exits);
+                self.open_target(target).exits = exits;
             }
             Statement::Continue { target } => {
                 let open = self.open_target(target);
@@ -1597,28 +1630,27 @@ impl Compiler<'_> {
 
     /// A string literal, a `String` or, R-106, a `*u8`.
     fn text(&mut self, start: u32, end: u32, shape: Shape, destination: Destination) {
-        let body = self.body;
-        let bytes: Vec<u8> = body.text[start as usize..end as usize].iter().copied().chain([0]).collect();
+        let bytes = [&self.body.text[start as usize..end as usize], &[0]];
         if shape == Shape::Pointer {
             let register = self.register_for(destination);
-            self.bytes(register, &bytes);
+            self.bytes_joined(register, bytes);
             return self.deliver(shape, register, destination);
         }
-        self.slice(&bytes, u64::from(end - start), shape, destination);
+        self.slice(bytes, u64::from(end - start), shape, destination);
     }
 
     /// The values of an enum, one after the other, and how many they are.
     fn enum_values(&mut self, backing: Scalar, values: [u32; 2], shape: Shape, destination: Destination) {
         let bytes = self.body.enum_values_bytes(backing, values);
-        self.slice(&bytes, u64::from(values[1] - values[0]), shape, destination);
+        self.slice([&bytes, &[]], u64::from(values[1] - values[0]), shape, destination);
     }
 
-    /// A slice over `count` elements that `bytes` holds for as long as the evaluation runs.
-    fn slice(&mut self, bytes: &[u8], count: u64, shape: Shape, destination: Destination) {
+    /// A slice over `count` elements that `bytes`, joined, hold for as long as the evaluation runs.
+    fn slice(&mut self, bytes: [&[u8]; 2], count: u64, shape: Shape, destination: Destination) {
         let address = self.storage_for(shape, destination);
         let ((start_offset, start_shape), (count_offset, count_shape)) = (self.part(shape, 0), self.part(shape, 1));
         let register = self.temporary_register();
-        self.bytes(register, bytes);
+        self.bytes_joined(register, bytes);
         self.store(start_shape, register, Address { offset: address.offset + start_offset, ..address });
         let count_place = Destination::Memory(Address { offset: address.offset + count_offset, ..address });
         self.constant_write(u128::from(count), count_shape, count_place);
@@ -1782,13 +1814,13 @@ impl Compiler<'_> {
     /// An intrinsic over each lane, R-116, a scalar beside vectors or matrices standing for every lane: a compare's
     /// answer is one `b8` for all of them, R-110.
     fn lanes_intrinsic(&mut self, intrinsic: Intrinsic, arguments: &[u32], shape: Shape, destination: Destination) {
-        let mut operands = Vec::with_capacity(arguments.len());
+        let mut operands = [LanesOperand::Each(RESULT); 3];
         let mut lanes = None;
         let mut right_lane = intrinsic.operand;
         for (index, &argument) in arguments.iter().enumerate() {
             let guarded = arguments[index + 1..].iter().any(|&later| self.may_write(later));
             let shape = self.converted(argument);
-            operands.push(if in_memory(shape) {
+            operands[index] = if in_memory(shape) {
                 let held = self.lanes_of(shape);
                 if index == 1 {
                     right_lane = held.lane;
@@ -1798,7 +1830,7 @@ impl Compiler<'_> {
                 LanesOperand::At(self.memory_operand(argument, guarded))
             } else {
                 LanesOperand::Each(self.operand(argument, guarded))
-            });
+            };
         }
         let lanes = lanes.expect("an operand has lanes");
         let column_of = |operand: LanesOperand, column: u8| match operand {
@@ -1808,8 +1840,8 @@ impl Compiler<'_> {
             }
             each @ LanesOperand::Each(_) => each,
         };
-        let left = operands[0];
-        let right = operands.get(1).copied().unwrap_or(LanesOperand::Each(RESULT));
+        let [left, right, added] = operands;
+        let added = (arguments.len() > 2).then_some(added);
         if intrinsic.operation.is_compare() {
             let answer = self.temporary_register();
             self.lanes_emit(intrinsic, right_lane, lanes.count, answer, [left, right]);
@@ -1830,7 +1862,7 @@ impl Compiler<'_> {
             let mark = self.next;
             let offset = result.offset + u64::from(u32::from(column) * written.bytes());
             let to = Address { offset, ..result };
-            match operands.get(2).map(|&added| column_of(added, column)) {
+            match added.map(|added| column_of(added, column)) {
                 Some(LanesOperand::At(added)) => {
                     let (to, from) = (self.pointer_register(to), self.pointer_register(added));
                     self.copy_bytes(to, from, u64::from(lanes.bytes()));
@@ -2026,12 +2058,12 @@ impl Compiler<'_> {
 
     fn open_push(&mut self, target: u32, destination: Destination, remaining: Option<u32>) {
         let (owned, deferred, start) = (self.owned, self.deferred.len(), self.position());
-        self.open[target as usize] = Some(Open { destination, owned, deferred, start, remaining, exits: Vec::new() });
+        self.open[target as usize] = Some(Open { destination, owned, deferred, start, remaining, exits: Jumps::NONE });
     }
 
     fn open_pop(&mut self, target: u32) {
         if let Some(open) = self.open[target as usize].take() {
-            self.land(open.exits);
+            self.jumps_land(open.exits);
         }
     }
 
@@ -2069,30 +2101,32 @@ impl Compiler<'_> {
         let is_guarded = |arm: &Arm| arm.guards[0] != arm.guards[1];
         // A guard may write what the arms after it still match.
         let scrutinee = self.scrutinee_evaluate(scrutinee, arms.iter().any(is_guarded));
-        let mut exits = Vec::with_capacity(arms.len());
-        let mut unmatched: Vec<u32> = Vec::new();
+        let mut exits = Jumps::NONE;
+        let mut unmatched = Jumps::NONE;
         for run in arms.split_inclusive(is_guarded) {
-            self.land(std::mem::take(&mut unmatched));
-            let entries: Vec<Vec<u32>> = run.iter().map(|arm| self.arm_test(arm, scrutinee)).collect();
-            unmatched.push(self.emit_plain(Opcode::Jump, 0, 0, 0));
-            for (arm, entry) in run.iter().zip(entries) {
-                self.land(entry);
+            self.jumps_land(std::mem::replace(&mut unmatched, Jumps::NONE));
+            // The test of a pattern is one instruction, so those of an arm stand side by side.
+            let mut tests = self.position();
+            for arm in run {
+                for &pattern in &body.patterns[arm.patterns[0] as usize..arm.patterns[1] as usize] {
+                    self.pattern_jump(pattern, scrutinee);
+                }
+            }
+            self.jump_wait(&mut unmatched);
+            for arm in run {
+                let tests_end = tests + arm.patterns[1] - arm.patterns[0];
+                (tests..tests_end).for_each(|test| self.jump_land(test));
+                tests = tests_end;
                 self.arm(arm, scrutinee, destination, &mut unmatched);
-                exits.push(self.emit_plain(Opcode::Jump, 0, 0, 0));
+                self.jump_wait(&mut exits);
             }
         }
-        self.land(unmatched);
+        self.jumps_land(unmatched);
         self.trap(TrapKind::Tag);
-        self.land(exits);
+        self.jumps_land(exits);
     }
 
-    /// The jumps to an arm, one per pattern.
-    fn arm_test(&mut self, arm: &Arm, scrutinee: Scrutinee) -> Vec<u32> {
-        let patterns = &self.body.patterns[arm.patterns[0] as usize..arm.patterns[1] as usize];
-        patterns.iter().map(|&pattern| self.pattern_jump(pattern, scrutinee)).collect()
-    }
-
-    /// The jump taken when a pattern matches.
+    /// The jump taken when a pattern matches, the one instruction this emits.
     fn pattern_jump(&mut self, pattern: Pattern, scrutinee: Scrutinee) -> u32 {
         self.pattern_flat(pattern);
         let Some(bits) = self.body.pattern_value(pattern) else { return self.emit_plain(Opcode::Jump, 0, 0, 0) };
@@ -2103,7 +2137,7 @@ impl Compiler<'_> {
     }
 
     /// An arm whose pattern matched: its binding, its guard, whose failure adds a jump to `unmatched`, and its block.
-    fn arm(&mut self, arm: &Arm, scrutinee: Scrutinee, destination: Destination, unmatched: &mut Vec<u32>) {
+    fn arm(&mut self, arm: &Arm, scrutinee: Scrutinee, destination: Destination, unmatched: &mut Jumps) {
         let body = self.body;
         let (owned, mark) = (self.owned, self.next);
         self.pattern_bind(body.patterns[arm.patterns[0] as usize], scrutinee);
@@ -2117,7 +2151,7 @@ impl Compiler<'_> {
 
     /// An entry of a guard. Where it does not hold, the storage made since `owned` ends and a jump of `unmatched`
     /// leaves.
-    fn guard(&mut self, guard: Guard, owned: u32, unmatched: &mut Vec<u32>) {
+    fn guard(&mut self, guard: Guard, owned: u32, unmatched: &mut Jumps) {
         match guard {
             Guard::Condition(condition) => {
                 let condition = self.operand(condition, false);
@@ -2136,10 +2170,10 @@ impl Compiler<'_> {
     }
 
     /// The way out of a guard's entry, which the jump `holds` passes over.
-    fn guard_fail(&mut self, holds: u32, owned: u32, unmatched: &mut Vec<u32>) {
+    fn guard_fail(&mut self, holds: u32, owned: u32, unmatched: &mut Jumps) {
         self.leave(owned);
-        unmatched.push(self.emit_plain(Opcode::Jump, 0, 0, 0));
-        self.land(vec![holds]);
+        self.jump_wait(unmatched);
+        self.jump_land(holds);
     }
 
     /// Evaluates what patterns are matched against. `guarded` says that it may be written before an arm binds its

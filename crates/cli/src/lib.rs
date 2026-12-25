@@ -856,6 +856,7 @@ fn check_dump(loaded: &Loaded, output: &Output<'_>) {
 fn interpret_dump(loaded: &Loaded, output: &Output<'_>) {
     let database = &loaded.database;
     let program_instances = database.program_instances();
+    let mut described = String::new();
     for loaded_file in &loaded.files {
         let declared = database.declarations(loaded_file.file).into_iter();
         let declared = declared.map(|declaration| Instance::of(database, declaration));
@@ -864,8 +865,11 @@ fn interpret_dump(loaded: &Loaded, output: &Output<'_>) {
         for instance in declared.chain(reached) {
             let Some(input) = database.instance_input(instance) else { continue };
             let interpret::Code::Bytecode(bytecode) = database.function_bytecode(instance) else { continue };
-            let instructions = bytecode.describe();
-            let line = format!("{} registers {}\n  {}", input.symbol, bytecode.registers, instructions.join("\n  "));
+            described.clear();
+            bytecode.describe_into(&mut described);
+            let mut line = format!("{} registers {}", input.symbol, bytecode.registers);
+            described.lines().for_each(|instruction| line.extend(["\n  ", instruction]));
+            let instructions: Vec<Value> = described.lines().map(Value::from).collect();
             let mut fields = Map::new();
             fields.insert("symbol".to_owned(), input.symbol.into());
             fields.insert("registers".to_owned(), bytecode.registers.into());

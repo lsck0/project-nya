@@ -494,11 +494,12 @@ pub fn program_check(random: &mut Random) -> Result<(), String> {
                     _ => false,
                 };
                 if !equal || found.steps != expected_steps {
-                    return Err(format!(
+                    let mut failure = format!(
                         "f{index}{arguments:?} within {steps} steps: the model gives {expected:?} after \
-                         {expected_steps}, the interpreter {found:?}\n{}",
-                        bytecode.describe().join("\n")
-                    ));
+                         {expected_steps}, the interpreter {found:?}\n"
+                    );
+                    bytecode.describe_into(&mut failure);
+                    return Err(failure);
                 }
             }
         }

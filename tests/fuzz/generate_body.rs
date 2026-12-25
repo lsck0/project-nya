@@ -25,11 +25,10 @@ fn programs_repeat_from_their_seed_and_end_in_every_way() {
             let arguments = program.arguments_random(&mut random, last);
             let ending = program.model(last, &arguments, 8);
             let written = program.compiled();
-            let lines: Vec<String> = program
-                .declarations
-                .iter()
-                .flat_map(|&declaration| written.bytecode(declaration).expect("it is written").describe())
-                .collect();
+            let mut lines = String::new();
+            for &declaration in &program.declarations {
+                written.bytecode(declaration).expect("it is written").describe_into(&mut lines);
+            }
             (ending, lines)
         };
         let (ending, lines) = run();
@@ -41,7 +40,7 @@ fn programs_repeat_from_their_seed_and_end_in_every_way() {
             }
             Ending::Exceeded => exceeded += 1,
         }
-        opcodes.extend(lines.iter().filter_map(|line| line.split(' ').nth(1)).map(str::to_owned));
+        opcodes.extend(lines.lines().filter_map(|line| line.split(' ').nth(1)).map(str::to_owned));
     }
     assert!(returned > 100 && exceeded > 0, "{returned} returned, {exceeded} exceeded");
     assert_eq!(traps, BTreeSet::from(["division", "limit", "overflow"]));
