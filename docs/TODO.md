@@ -33,40 +33,38 @@ Measured against the ceilings, 2026-12-24, on a loaded machine: 107,000 lines of
 `clang -O0` took 0.63 s for as much C. `nya check` makes 36,181 allocator calls per 1,000 lines, 23,323 of them in the
 checker. The rule is none per item, so the compiler breaks it today and the refactor is what ends that.
 
-The designer's orders that are in force, of 2026-12-25 but the last:
+The designer's orders by voice that are in force, of 2026-12-25, and the order of work they give: land what is open,
+then the refactor, the compiler alone.
 
-- A finished compiler first. A crash of the compiler is fixed before any other work.
-- "ignore the library so far. We only focus on the compiler." Work on `lib/`, the examples, the ports and shaders is
-  listed below and waits.
-- "Move forward mostly independently [...] do best effort decisions for now." So what is open gets decided.
-- "Get it done to master ASAP." The open branches land first, then the refactor, and no new feature before its wave 5
-  ends. A worktree goes once its branch has landed, and in the end only `master` is open, here and on `origin`.
-- Only the designer writes `README.md`.
+- "Yes, focus on landing all open work and focus on fixing all mismatches to the skills." and "Get it done to master
+  ASAP." A worktree goes once its branch has landed, and in the end only `master` is open, here and on `origin`.
+- The refactor of R-378 comes next, and no new feature before its wave 5 ends.
+- "ignore the library so far. We only focus on the compiler." and "Good. Continue iterating only on the compiler." Work
+  on `lib/`, the examples, the ports and shaders is listed below and waits.
+- Crashes "are unacceptable and they need to be fixed": one is fixed before any other work.
+- "Move forward mostly independently, [...] do best effort um, decisions for now." So what is open gets decided.
+- "Yes, I want the README logo centered in the top": the one change of `README.md` that is ordered, on `land/next`. Any
+  other is the designer's own.
 
-At most three `cargo xtask ci` run at once: at a load above 70 a gate took 93 minutes in place of 35.
-
-Approved by the designer and not yet used:
-
-- The download of Miri, 3 MB from static.rust-lang.org, into the fuzzing nightly of the devenv.
-- The download of TPDE's sources, for the trial of R-294.
-- A limit of 4,900 lines for `crates/nya_native`, for the shims of ORC, lld and TPDE.
-- The download of the C headers of `aarch64` and `riscv64` Linux with glibc's runtime, for raylib and SDL.
-
-No other download is approved.
+At most three `cargo xtask ci` run at once: at a load above 70 a gate took 93 minutes in place of 35. What the designer
+approved, three downloads and 4,900 lines for `crates/nya_native`, stands in PROJECT_SPEC, Decisions, 2026-12-25; none
+is used yet.
 
 ## Next
 
 ### Order of work
 
-1. Land `land/next`, without its `README.md`, then `docs/skills` with `docs/todo`, and the `skills/*` branches.
-2. Fix and land `wip/fix-crashes`, since crashes come first, and with them the refactor's two suspected ones, wave 0.
-3. Rebase `wip/triangle-frontend-enums`, run its suites and land it.
-4. Second reviews: `wip/project-root`, then `wip/rename` on top of it, then `wip/build-words`.
-5. Fix what reviews refused: `wip/sdl-scope`, `wip/resolver`, `refactor/lower-local`, `refactor/memory` and
-   `refactor/gates`.
-6. First reviews: `refactor/codegen-local`, `refactor/constants-local`, `refactor/batch-run`, `refactor/batch-scratch`,
-   `refactor/harness-log`, `refactor/llvm-arena-trial`, and `refactor/net` again.
-7. The compiler's older branches: `wip/fix-calls`, `wip/fix-stack`, `wip/prelude-*` and `wip/editors`.
+1. Land `land/next`, then `docs/skills` with `docs/todo`, and the `skills/*` branches.
+2. The crashes: `wip/fix-crashes`, then `04bca04b7` alone from `wip/fix-stack`, a chain of 7,000 operands that ends the
+   compiler, never compiled.
+3. The two parts of `wip/fix-calls` that touch no overload choice, A11 and A22 of the audit.
+4. `wip/triangle-frontend-enums`, then the last three commits of `wip/prelude-by-need`.
+5. `wip/project-root`, then `wip/rename` on top of it, then `wip/build-words`, then `wip/sdl-scope`.
+6. `wip/resolver`, then the rest of `wip/fix-calls` written anew over it.
+7. The refactor's branches: `refactor/foundation`, which holds the commits of `refactor/harness-log` and
+   `refactor/gates` and takes their place, and `refactor/memory`, then `batch_run`, then `refactor/net`, the `-local`
+   lanes and `refactor/llvm-arena-trial`. The waves below are the order, but the threads of wave 2 do not wait for
+   `memory.rs`, since their state needs no scratch before wave 4.
 8. The refactor's next waves, its lane of the type checker once every branch that touches the checker has landed.
 9. The report of the speedup to the designer, measured on a quiet machine, allocations and threads apart.
 10. The trial of TPDE for `debug` on Linux, R-294.
@@ -74,111 +72,109 @@ No other download is approved.
 
 ### Open branches
 
-Hashes and counts were read on 2026-12-25; a count is of the commits over `master` 015a9bfc3. "Reviewed" means that a
-fresh reviewer answered PASS. All but eight old ones exist on this machine alone; `.git/branch-backup-2026-12-25/` holds
-a bundle of them, `.git/branch-backup-2026-12-24/` one of the deleted ones. Each is a temporary: a branch goes once it
-has landed or the designer dropped it.
+Only open compiler work stays a branch. Hashes and counts were read on 2026-12-25; a count is of the commits over
+`master` 015a9bfc3. "Reviewed" means that a fresh reviewer answered PASS. All exist on this machine alone;
+`.git/branch-backup-2026-12-25/` holds a bundle. A branch goes once it has landed or the designer dropped it.
 
-| branch                        | hash      | ahead | state          | what is left                                 |
-|-------------------------------|-----------|------:|----------------|----------------------------------------------|
-| `land/next`                   | b5412dcc1 |     7 | ready          | the gate, below                              |
-| `docs/skills`                 | 3914121ed |    15 | ready          | the review, with `docs/todo`                 |
-| `skills/gate`                 | 3914121ed |    15 | being written  | the code's mismatches to the skills          |
-| `skills/simulation`           | e4c2af9ea |     9 | being written  | the same                                     |
-| `skills/small`                | e4c2af9ea |     9 | being written  | the same                                     |
-| `wip/triangle-frontend-enums` | 04a618d11 |     7 | reviewed       | the suites, after `land/next`                |
-| `wip/project-root`            | 62187acea |     2 | second review  | four failing tests, below                    |
-| `wip/rename`                  | 72b9ecd06 |     4 | fix, review    | after `wip/project-root`                     |
-| `wip/build-words`             | 011cffc01 |     3 | second review  | suites, clippy                               |
-| `wip/sdl-scope`               | 7633c04d8 |     9 | refused        | below                                        |
-| `wip/resolver`                | 5916271fd |    13 | refused        | below                                        |
-| `wip/fix-crashes`             | 0ac4288ab |     4 | refused        | below                                        |
-| `refactor/lower-local`        | 089361a28 |     5 | refused        | below                                        |
-| `refactor/memory`             | 7cf7233cc |     2 | refused        | below                                        |
-| `refactor/gates`              | 8b4685a63 |     8 | refused        | below                                        |
-| `refactor/codegen-local`      | 53a67b202 |    10 | first review   | the last commit does not land, below         |
-| `refactor/constants-local`    | e1d76b2f5 |     3 | first review   | the last commit does not land, below         |
-| `refactor/batch-run`          | 9df4f04d1 |     5 | first review   |                                              |
-| `refactor/batch-scratch`      | 8227bdc1b |     7 | first review   | meets `refactor/gates` in `jobs.rs`          |
-| `refactor/harness-log`        | f9bba3185 |     8 | first review   | meets `refactor/gates` in `jobs.rs`          |
-| `refactor/net`                | 53b44c48a |     3 | review again   | a whole run, below; lands alone              |
-| `refactor/llvm-arena-trial`   | 466d40a78 |     6 | first review   | lands with LLVM's teardown kept, below       |
-| `wip/fix-calls`               | 20b0c8f6a |     1 | not begun      | twelve findings on calls, after the resolver |
-| `wip/fix-stack`               | 04bca04b7 |     2 | does not land  | below                                        |
-| `wip/editors`                 | 898c198ea |     1 | first review   | below                                        |
-| `wip/prelude-by-need`         | 618b66e13 |     5 | reviewed       | over the budgets of `check` and `editor`     |
-| `wip/prelude-char`            | 810f15f00 |    11 | third review   | clippy, bench; `char`, R-108                 |
-| `wip/prelude-scalars`         | 07c73a903 |    12 | reviewed       | rebase, bench, two points of its `TODO.md`   |
-| `wip/prelude-format`          | a65825ffb |    15 | waits          | files of `std/` that load by need, below     |
-| `part1-before`                | 8c4ecb2a0 |    10 | kept           | goes with `wip/prelude-by-need`              |
-| `wip/raylib-targets`          | 7a2df0537 |     5 | library, waits | below                                        |
-| `wip/raylib-targets-waiting`  | a0ddf6973 |     5 | library, waits | below                                        |
-| `wip/std-prelude-2`           | e5fc675b0 |     1 | library, waits | below                                        |
-| `wip/one-file`                | 4b0c96d5f |     1 | library, waits | below                                        |
-| `wip/p5-char-t33`             | 54ec186d4 |     7 | replaced       | by `wip/prelude-char`                        |
-| `wip/p5-format-land`          | 338120245 |     7 | replaced       | by `wip/prelude-format`                      |
-| `wip/p5-format-scalars`       | bb2b31bcc |    26 | replaced       | by `wip/prelude-scalars`                     |
-| `wip/triangle-frontend`       | 8b5edf4c0 |     4 | replaced       | by `wip/triangle-frontend-enums`             |
-| `wip/triangle-std-by-need`    | 33c29ee8d |     2 | replaced       | by the same                                  |
-| `wip/triangle-spirv`          | f0379a305 |     1 | replaced       | by the same                                  |
-| `wip/triangle-sdl`            | 791fc9a71 |     5 | replaced       | by `wip/sdl-scope`                           |
-| `wip/p2-resolver`             | 503bcdda5 |     6 | replaced       | by `wip/resolver`                            |
-| `wip/p3-values`               | ee13ae6bc |   100 | replaced       | by what landed; below                        |
+| branch                        | hash      | ahead | state            | what is left                                    |
+|-------------------------------|-----------|------:|------------------|-------------------------------------------------|
+| `land/next`                   | 450a51a71 |     7 | ready            | the gate, below                                 |
+| `docs/skills`                 | ef0ca7154 |    15 | ready            | lands with `docs/todo`, whose review is left    |
+| `skills/gate`                 | 10e6ed352 |    20 | being written    | the code's mismatches to the skills             |
+| `skills/simulation`           | e4c2af9ea |     9 | being written    | the same                                        |
+| `skills/small`                | e4c2af9ea |     9 | being written    | the same                                        |
+| `wip/fix-crashes`             | 3ee750f0f |    15 | being written    | below                                           |
+| `wip/crashes`                 | 450a51a71 |     7 | being written    | the crashes of the audit, begun                 |
+| `wip/fix-stack`               | 04bca04b7 |     2 | two parts        | below                                           |
+| `wip/fix-calls`               | 20b0c8f6a |     1 | to write anew    | below                                           |
+| `wip/triangle-frontend-enums` | 04a618d11 |     7 | reviewed         | the suites, after `land/next`                   |
+| `wip/prelude-by-need`         | 618b66e13 |     5 | reviewed         | over the budgets of `check` and `editor`        |
+| `wip/project-root`            | b5c221ffe |     9 | review again     | rewritten since it was refused, below           |
+| `wip/rename`                  | 72b9ecd06 |     4 | fix, review      | after `wip/project-root`                        |
+| `wip/build-words`             | 011cffc01 |     3 | second review    | suites, clippy, below                           |
+| `wip/sdl-scope`               | 7633c04d8 |     9 | refused          | below                                           |
+| `wip/resolver`                | 5916271fd |    13 | refused          | below                                           |
+| `refactor/foundation`         | a4dd8af95 |    15 | being written    | over `land/next`                                |
+| `refactor/harness-log`        | f9bba3185 |     8 | reviewed         | a rebase; holds most of `refactor/gates`        |
+| `refactor/gates`              | 8b4685a63 |     8 | refused          | below                                           |
+| `refactor/memory`             | 7cf7233cc |     2 | refused          | below                                           |
+| `refactor/batch-run`          | 9df4f04d1 |     5 | refused          | below; `refactor/batch-scratch` holds it        |
+| `refactor/batch-scratch`      | 8227bdc1b |     7 | refused          | below                                           |
+| `refactor/net`                | 53b44c48a |     3 | review again     | a whole run, below; lands alone                 |
+| `refactor/threads`            | 9edd0b93a |     9 | being written    | checks and lowering on all threads              |
+| `refactor/lower-local`        | 089361a28 |     5 | refused          | below                                           |
+| `refactor/codegen-local`      | e3fbce15f |    17 | review again     | the line budget, below                          |
+| `refactor/constants-local`    | 5de20dec1 |    17 | review again     | rewritten since its review, below               |
+| `refactor/resolution-local`   | af2fea1b0 |    11 | being written    | the checker's names, operators and calls        |
+| `refactor/llvm-arena-trial`   | 466d40a78 |     6 | first review     | lands with LLVM's teardown kept                 |
 
 What each needs:
 
-- `land/next` holds `wip/build-speed` cf0ab0e24, `refactor/harness-local` a7ce1b152, `refactor/specs` cfd1ae9ef and
-  `wip/text-logo` cf3151810, all reviewed. Its gate was cut off after seven minutes. Left: `cargo xtask ci fast`, `cargo
-  xtask bench --check`, the push, and `README.md` taken out of it.
-- `wip/project-root`, R-442: compare four failing `r003_*` checklist tests with `master`. It meets `wip/rename` in
-  `language_server.rs`.
+- `land/next` holds `wip/build-speed`, `refactor/harness-local`, `refactor/specs` and the logo, all reviewed; the first
+  three go once it is on `master`. Its gate was cut off after seven minutes. Left: `cargo xtask ci fast`, `cargo xtask
+  bench --check` and the push.
+- `wip/fix-crashes`: written anew over `land/next`. Its review had found a circular constant that is accepted and
+  crashes `nya run`, several `N0050` for one function without end, a limit of 64 that depends on the order of
+  declarations, a false `N0025` and pointers that count as levels. Left: its suites and a fresh review.
+- `wip/fix-stack`: `04bca04b7` lowers a long chain without the stack and lands alone, early. Slot sharing, `b04eb47c0`,
+  is wrong as it stands, `no_path_reads_a_slot_after_another_value_took_it` fails, and it comes last, over the lanes
+  that move the same code. A3, A4 and A7 of the audit still crash.
+- `wip/fix-calls`: A11, the hunk in `lang.rs`, and A22, `converts_into` and `result_span`, which wants a test, are taken
+  apart early. A9, A10, A23, A24, A84 and A85 are written anew over `wip/resolver`: 31 conflicts say write it. The
+  programs that show them are kept in `.git/findings-2026-12-25/fix-calls-programs/`.
+- `wip/project-root`, R-442, new on that branch: refused with findings in `answers_for`, the completion and references
+  of a file of the toolchain, a `build.nl` that comes or goes below an imported directory, a folder of `lib/` inside a
+  project, and a trap's path without a test, `.git/findings-2026-12-25/review-project-root.md`. Rewritten since: review
+  again. It meets `wip/rename` in `language_server.rs`.
 - `wip/rename`: the third finding of its review, then bench. It stands on 7ef79f6b0.
 - `wip/build-words`: not compiled since its rebase; `cargo xtask parent` for three tests. The nine questions in its own
-  `TODO.md` are decided as it built them, and go.
+  `TODO.md` are decided as it built them, and its own commits state them. It edits R-004, R-081, R-144, R-165, R-166,
+  R-323, R-324, R-336, R-337, R-340 and the table of commands, as `docs/todo` does.
 - `wip/sdl-scope`: two findings are fixed. Left: `N0045` for every import a file declares, the order of "declared here
   first", an `unwrap_or_default` in `lib.rs`, and its failing tests compared with `master`.
-- `wip/resolver`, overloads in two passes, R-282: eight findings, bench not run, a rebase from 7ef79f6b0.
-- `wip/fix-crashes`: a circular constant is accepted and `nya run` crashes; a function without end gives several
-  `N0050`; the limit of 64 depends on the order of declarations; a deep type gives a false `N0025`; pointers and `?`
-  count as levels. Then a rebase.
-- `refactor/lower-local`, 39% fewer instructions and 44% fewer allocator calls in the lowering: `product` needs
-  `#[inline(never)]`, and the labels in `FunctionBuilder::finish`. Then rebase, bench, and lower the budgets.
+- `wip/resolver`, overloads in two passes, R-282: eight findings, bench not run, a rebase from 7ef79f6b0. Two tests in
+  `tests/properties.rs` of the parked `wip/p2-resolver` are worth a look meanwhile.
+- `refactor/gates`: only four axes, a thread argument without effect, a fallen row that is only printed, rows with
+  `instructions = 0`, and seven checklist failures to confirm.
 - `refactor/memory`: a size overflow in `Column::grow`, lists that `floor_depth` keeps until the batch ends, missing
   shuttle, AddressSanitizer and 2,000-database tests, and a const assert that only Linux passes, R-301. Its run under
   Miri did not finish. It meets `refactor/gates` in nine files.
-- `refactor/gates`: only four axes, a thread argument without effect, a fallen row that is only printed, rows with
-  `instructions = 0`, and seven checklist failures to confirm.
-- `refactor/codegen-local`, allocator calls from 13,070 to 3,403 in `debug` and from 23,046 to 13,043 in `release`:
-  review up to 37773a1c2. The last commit was never compiled. The `codegen_sharing` bench and the backend suite come
-  first. Moving its record writer needs rows in PROJECT_SPEC and `benches/budgets.toml`.
-- `refactor/constants-local`, 43% off the check of floats: review up to 36d16b776.
+- `refactor/batch-run` and `refactor/batch-scratch`: a panic outside an item in a batch that a worker started hangs it
+  for good, and no test counts the calls, `.git/findings-2026-12-25/review-batch-and-log.md`. The second holds the
+  first, so only its last two commits land, after `refactor/memory`.
 - `refactor/net`, `cargo xtask same`, three crash fixes and the cycle tests: `same` never finished a run.
-- `refactor/llvm-arena-trial`: the arena is sound, its output byte-equal, and it saves 1 to 3% for about 700 lines. That
-  the output stays equal without LLVM's teardown, where it saves most, is not proven.
-- `wip/prelude-format`, `io.Writer` and the default forms, R-209: every program would load 165 files of `std/`.
-- `wip/fix-stack`: the test `no_path_reads_a_slot_after_another_value_took_it` fails, one fix was never compiled, and
-  seven findings of the audit are not begun.
-- `wip/editors`, Emacs and VSCodium: the `properties grammar` test, determinism, checklist, clippy, trace, the check in
-  the devenv, and the plain word `release` of `wip/build-words`. The number R-441 may be taken twice. Its VSCodium test
-  adds about two minutes to a run.
-- `wip/raylib-targets`, raylib for Windows with hashes: its Decisions entry, and a rebase with `git -c
-  rerere.enabled=false rebase`. `wip/raylib-targets-waiting` holds the recipes for `aarch64` and `riscv64` Linux, whose
-  headers may now be downloaded, and SDL's for Windows. No hash is recorded in it.
-- `wip/std-prelude-2` stays until `or_error`, `map_error`, `String.bytes` and `String.copy` are ported from it, and with
-  it `worktree-agent-a474f734f93d5f3b5` 9a0cf9884.
-- `wip/one-file` alone holds `examples/image`. It waits for the prelude, `gpu.shader_info`, `gpu.pipeline`,
-  `meta.c_union_read` and `meta.caller`.
-- `wip/p3-values`: its 48f3fb568 contradicts "a copy of a struct with changes".
-- A replaced branch is searched once more for what is left on it, after its successor landed, and then deleted.
+- `refactor/lower-local`, 39% fewer instructions and 44% fewer allocator calls in the lowering: `product` needs
+  `#[inline(never)]`, and the labels in `FunctionBuilder::finish`. Then rebase, bench, and lower the budgets.
+- `refactor/codegen-local`, allocator calls from 13,070 to 3,403 in `debug` and from 23,046 to 13,043 in `release`: 216
+  lines over the line budget. The approved 4,900 leaves about 150 beside the refactor's own rises, so it has to shrink a
+  little. Rewritten since its review, `.git/findings-2026-12-25/review-codegen-and-constants.md`: review again.
+- `refactor/constants-local`, 43% off the check of floats: passed by reading but for its last commit, and was rewritten
+  since: review again.
+- `refactor/llvm-arena-trial`: its output is byte-equal and it saves 1 to 3%. It lands with the teardown kept; that the
+  output stays equal without it is still to be proven.
 
-Gate tests of later phases, each kept until its phase begins:
-`wip/p5-gate-macros-prefixed-literals-and-std-core-templates` 2a23a0367, whose tests can be listed now that `Result`
-stands at P5; P7's `land/gates` 14460b6d7 and `wip/p7-gate-assemble` 4258d7145; `wip/p8-gate-nc-ns` 9fe111f9a;
-`wip/p9-gate-assembly` 8bb038bde; `wip/p10-gate-assembly` 9e606820a; `wip/p11-gate-assembly` 4152c9b53;
-`wip/p12-gate-assembly` 1808574ed; `wip/p13-gate-assembly` 76a0cef0c; `wip/p13-gate-debug-and-editor-module-ports`
-ee78d511a; and `wip/p13-gate-no-preprocessor-build-nl-only-nya-build-of-gnyame-from-a-clean-clone` 236a02cb9.
+Parked: a branch whose content landed, was replaced or waits for a later phase is no branch but a ref under
+`refs/parked/<old name>`, kept local. `git for-each-ref refs/parked` lists them, and
+`.git/findings-2026-12-25/branches.md` holds the verdict on each. `wip/p2-resolver` still stands as a branch and joins
+them. On `origin` eight old branches are left beside `master`, to delete once their parked refs are confirmed:
+`wip/p2-resolver`, `wip/p5-char-t33`, `wip/p5-format-land`, `wip/p5-format-scalars`, `wip/std-prelude-2`,
+`wip/triangle-sdl`, `wip/triangle-spirv` and `wip/triangle-std-by-need`. What is worth taking:
 
-Nine `worktree-agent-*` branches at 7ef79f6b0 hold nothing and may go.
+- First after the refactor: `wip/prelude-char` 810f15f00, `char`, R-108; then `wip/prelude-scalars`, its commit
+  b131aafaf; then the four commits of `wip/prelude-format`, once files of `std/` load by need, R-258.
+- `wip/editors` 898c198ea, Emacs and VSCodium, after the refactor: a first review, `properties grammar`, determinism,
+  checklist, clippy. R-441, new on that branch, may be taken twice, and its VSCodium test adds about two minutes to a
+  run.
+- With the library: `wip/raylib-targets` 7a2df0537, its last commit alone; `wip/raylib-targets-waiting`, whose headers
+  may now be downloaded; `wip/std-prelude-2`, until `or_error`, `map_error`, `String.bytes` and `String.copy` are ported
+  from it; `wip/one-file`, which holds `examples/image`.
+- At their phase, gate tests: `wip/p5-gate-macros-prefixed-literals-and-std-core-templates`, 18 tests that can be listed
+  now; `land/gates` for P7; `wip/p8-gate-nc-ns`; and `wip/p9-gate-assembly` to `wip/p13-gate-assembly` with P13's two
+  others.
+- The rest is replaced by what landed or by a branch above, and may go: `part1-before`, `wip/p2-resolver` 503bcdda5,
+  `wip/p3-values`, `wip/p5-char-t33`, `wip/p5-format-land`, `wip/p5-format-scalars`, `wip/p7-gate-assemble`,
+  `wip/triangle-frontend`, which is not `wip/triangle-frontend-enums`, `wip/triangle-spirv`, `wip/triangle-sdl`,
+  `wip/triangle-std-by-need`, `worktree-agent-a474f734f93d5f3b5` and, once `land/next` is on `master`, `wip/text-logo`.
 
 ### The refactor: no allocation per item, flat data, all threads
 
@@ -220,7 +216,7 @@ Wave 1, local fixes, side by side:
 - [ ] The cycle tests with two real threads, and a `cycle_result` for `variant_order`.
 - [ ] Measure: after wave 1.
 
-Wave 2, threads, which needs `memory.rs`, in this order:
+Wave 2, threads, in this order:
 
 - [ ] `batch_run`, with the bound for the calls that do not grow.
 - [ ] Borrowed answers, and cache hits counted for each handle. Measure.
@@ -289,35 +285,46 @@ Open points that later work must settle:
   that outlives its part is open, P10.
 - The peak of IR memory in a build has no budget: all functions' IR lives at once, 131 MB of instructions at a million
   lines, the other columns not measured. The measurement after wave 5 sets the row.
-- The 1 GB of memory for one evaluation stands only in COMPILER_SPEC's memory table, while R-080 states the step budget
-  alone. R-080 is to state both.
 
 Left for the rebase after `wip/resolver` and `wip/build-words` have landed:
 
 - Overload resolution, COMPILER_SPEC: the `Arc<[DeclarationId]>` of `overload_set` and the per-body `FxHashMap` over
   argument keys contradict R-378. `wip/resolver` rewrites both sentences and keeps the map.
-- R-337: memory the machine refuses is exit 4, while exit 3, "when the environment fails", can be read to cover it. One
-  clause settles it.
 
 The ceilings of R-014 are judged for each program by wall time on the reference machine; instruction counts only help to
 find the cause.
 
 ### Open work: compiler
 
-Findings not repeated here, since this file is public:
+Raw findings and reviews that are not repeated here, since this file is public. Each open item they lead to stands in
+this file:
 
 - `.git/findings-2026-12-24/audit.md`, the audit of `crates/`: 141 findings, A0 to A140. None is fixed on `master`.
   `wip/fix-crashes`, `wip/fix-calls` and `wip/fix-stack` name those they take, and the rest have no fixer.
 - `.git/findings-2026-12-24/error-messages.md`: 59 causes of a bad error message. Four are on `wip/fix-crashes` and 55
   have no fix. 5 to 18 are the parser's and can start; 3 and 19 to 24 wait for `wip/resolver`.
+- `.git/findings-2026-12-25/architecture.md`: 25 rules of the skills broken and 6 in conflict with the specs.
+- `.git/findings-2026-12-25/code-style.md`: 22 broken, 2 in conflict.
+- `.git/findings-2026-12-25/copy.md`, the texts a user reads: 9 broken, 4 in conflict.
+- `.git/findings-2026-12-25/documents.md`: 11 broken, 6 in conflict. The branches `docs/skills` and `docs/todo` answer
+  them.
+- `.git/findings-2026-12-25/testing.md`: 23 broken, 7 in conflict.
+- `.git/findings-2026-12-25/tooling.md`: 15 broken, 4 in conflict.
+- `.git/findings-2026-12-25/data-oriented/`, seven reports on where the code is not data-oriented: 35 findings that no
+  step of the refactor covered and 37 local ones.
+- `.git/findings-2026-12-25/refactor-order.md`, the seven reports merged into the waves: 104 steps.
+- `.git/findings-2026-12-25/review-project-root.md`: 6 findings.
+- `.git/findings-2026-12-25/review-batch-and-log.md`: 4 findings, B1, B2, S1 and S2.
+- `.git/findings-2026-12-25/review-codegen-and-constants.md`: 2 findings, C1 and K1.
+- `.git/findings-2026-12-25/branches.md`: the verdicts on 35 old branches.
+- `.git/findings-2026-12-25/fix-calls-programs/`: 25 programs that show findings of the audit.
 
 Left by answers of the designer, PROJECT_SPEC, Decisions, 2026-12-24 where no other date stands:
 
 - A clause's phase. Gate tests that hold clauses of two phases are to be split:
-  `r112_strings_have_no_concatenation_...`, `r335_semantics_fixtures_...` and the two `r349_reference_mode_...`. P2's
-  row still holds what it cannot reach and wants the agent's dated entry: R-141's shape attachment, missing `case` and
-  container copy, R-272's clause that generated code never warns, R-140's `source` other than `compiler`. The adapters
-  of `std/iter` that take only `#pure` steps, R-391, have no phase.
+  `r112_strings_have_no_concatenation_...`, `r335_semantics_fixtures_...` and the two `r349_reference_mode_...`. Tests
+  of the clauses that P2's row gave to P5 and P6 on 2026-12-25, R-140, R-141, R-144, R-272, are listed there. The
+  adapters of `std/iter` that take only `#pure` steps, R-391, have no phase.
 - Tests of the faults that were given a phase: a cancelled request, P2; running out of memory, P3; a refused spawn of
   the executor and an edit that races a build, P4; a refused spawn of a runner, P8.
 - `cpu_hours` of `[gate.P1a]`, `[gate.P1b]`, `[gate.P2]`, `[gate.P3]` and `[gate.P4]`: each after its first green `cargo
@@ -337,8 +344,8 @@ Left by answers of the designer, PROJECT_SPEC, Decisions, 2026-12-24 where no ot
 - The inlay hint at `!` and `?`, R-036; `meta.Diagnostic.trust`, R-341; `text.holes` and `meta.parse_expression`, R-195;
   `meta.Location`'s function, R-242; `iter`'s P6 test whose `Countdown` attaches its own `walk`, R-194; a hot reload
   that waits for every thread, R-019.
-- `nya lsp` lowers nothing, R-381. R-081 has to say that `N0026` and what only the lowering refuses, as a body's `let x
-  := 1e-9;`, show in `nya check` alone, and a comment in `tests/session.rs` still says that this waits.
+- R-081 says since 2026-12-25 what `nya check` alone shows, since `nya lsp` lowers nothing; its generated test has to
+  except that, and a comment in `tests/session.rs` still says that this waits.
 - The port table of R-190 needs its two rows in the code that reads it, and `PROBE_FILES` of `tests/fuzz/oracle.rs` P3's
   file and P5's.
 - 2026-12-22, a `.` in the name of a file, R-306: whether the loader refuses it was not tried.
@@ -351,63 +358,75 @@ Left by answers of the designer, PROJECT_SPEC, Decisions, 2026-12-24 where no ot
 - Typed literals are written `let a := Type.{ ... }`; about 2,550 places in nya code have the old form. A `defer` of one
   statement takes no block, which `nya format` is to fold. Both after the refactor.
 
-Decided by the agent on 2026-12-25 under the designer's "do best effort decisions for now". Each still needs its text in
-the requirement, its entry in PROJECT_SPEC, Decisions, where that is missing, and code or a test unless it says built:
+To build: what the specs say since the agent's entries of 2026-12-25, PROJECT_SPEC, Decisions, and no code does yet. A
+gate test that changes with one is named again, in that change, by a line of its own in the entry; `cargo xtask hash`
+writes its new hash.
 
-- Files of `std/` load once a declaration that a program reaches needs them, R-258, so `wip/prelude-format` can land.
-  LLVM's arena lands with the teardown kept, and the teardown goes once the output without it is proven equal, R-378.
-- The five choices of `wip/build-words` that change a requirement stand as built, R-001, R-134, R-165, R-166.
-- P3's oracle probe ports a small file of nyangine's mathematics; the arena and the pool move to P5, R-191.
-- Parsing: a split of an unspaced run is certain only where it has one likely reading, R-257, built. `{` and `;` count
-  as space on an operator's left and `}` on its right, R-257; the parser still reads them unspaced. A form opens at a
-  name where a statement or an operand starts that a spaced operand or a `{` follows, R-270, built.
-- `nya format` leaves a file with syntax errors and names it, built. A list whose last item holds a block keeps its
-  first line, `run(a, fn() {`, R-004.
-- The tree-sitter grammar parses the content of an f-string's hole, R-402, and gains an external `scanner.c` beside
-  `grammar.js` for a run before `//` and a reserved word after a block, R-257, R-270.
-- Inline assembly, R-241: an empty operand list is left out and `[]` is an error with a fix; `[inout total: u64 = rax =
-  start + 1]`; one register both `in` and `out` is an error whose fix writes `inout`; Intel's syntax on `x86_64`.
-- `@naked` for another architecture is left out, an error only at a call that is reached; `@naked @interrupt` takes no
-  parameters; `@interrupt` alone is the handler of R-181, which calls `std/mmio` and `Atomic` alone, R-180.
-- `pub` stands on a forward declaration exactly when on its definition, R-256. `//!` below the scope line is an error
-  whose fix moves it, R-122. A literal without braces may initialize a field, R-219. The last segment of a path names a
-  `OneOf` payload, so two of one name are an error, R-120.
-- `cli.Diagnostics` gains `record`, so a built program writes a recording, R-178. A mark `@grammar("sql")` names a
-  literal's grammar, `std/re` holds `re"..."`, and a scope brings its own literal function, R-195.
-- An annotation's literal is a use of `literal_struct`, R-401. An arm of the wrong type is told at the arm's value,
-  R-051. An unwritten slot at compile time comes from `push_uninitialized`, P5; `freeze` and an index's sign extension
-  are held over `-compiler_dump llvm`; a hole `values[_]` is `u64`, R-277, R-278.
-- A trap's message names `lane <n>` and the default line keeps its form, R-032, P7. A constructor's function parameter
-  takes only a declared function, R-311. `meta.Variant(U)` counts in tag order, R-211. `meta.payload` and
-  `meta.elements` read a union and an array, R-237. A copy moves padding as it is, R-330. A `Slice(*noreturn)` is empty
-  for a `switch`, R-060. A use of an `@allocates` operator gets an inlay hint, R-193.
-- FastISel, R-294: `debug` counts the shapes it cannot select apart, and every other fallback stays a bug. The shapes: a
-  parameter past the sixth register on `x86_64` or the eighth on `aarch64`, 128-bit rows, the scalar float rows
-  COMPILER_SPEC lists, vectors, `f16`, atomics, and C calls whose types clang gives.
-- Tests: `golden_render` places `std/` and honours `.read_fails`, R-145; the `command_line` fuzz target takes the runner
-  as an argument; `cargo-mutants` covers expansion and lowering too, R-346; the P0 checklist accepts
-  `compile_<file>::<input>`; `[stage.render]` is an infrastructure row; the narrower test of each doubled pair of P2
-  goes, R-003, R-014, R-309, R-346, R-381; `cargo xtask ci fast` runs a fixed slice of a seed budget; the test of `!`'s
-  cold path finds the block by the tag it writes, R-036; a memo is held by the `memo_identity` target, R-289.
-- Measures: R-003's memory table is the counters at a session's end, `intern.names` and its kin, built; the stage and
-  memory rows of R-014 land with their first measurement, unless the refactor's gates hold them.
-- `nya query`'s summary holds `database` and `stale`, R-336; `nya check` runs cold when the database's socket refuses
-  it, and says so, R-351. An open that repeats a file's text sets nothing, built, `Database::apply_edit`.
-- At P2 only a function that calls itself directly warns, R-144; the rest of the call graph is P5's.
-- Two files' uses of one template share one copy, R-271. A root of `std` never inlines a project's `main`, R-248.
-- `nya develop cc` builds the oracle's C twin with the clang `nya` links, R-191. A build for another target ends in "not
-  supported yet: P8", built. A dump event carries a function's LLVM text under ORC, R-019. `nya watch` removes its
-  socket and token on every exit, R-353. The cache's header gets a stated layout, R-017. "The revision it first failed
-  in" is of a check at a safe point, P7, printed `[revision N]`, R-018, R-242.
-- The language server checks for the `target` of `build.nl`'s first executable, R-081. A command of the skill that
-  serves runs over a file as its input, R-324. COMPILER_SPEC, Backends, states a 64-byte copy as `llvm.memcpy`, the
-  place of `freeze`, and a slice argument from parameter 5 on.
-- `README.md` leaves `land/next`, since only the designer writes it.
+- Loading, R-258: an import in a file of `std/` that is followed only once a reached declaration names it. To be
+  narrowed in that change: an import whose scope declares free operators, foreign attachments, `@implicit` conversions
+  or literal functions loads as today, with the file that states it. Which imports those are must be known without
+  reading the imported file: a mark, a list that a test checks, or loading every import of a reached file that has such
+  uses.
+- P3's probe, R-191: `tests/fuzz/oracle.rs::r191_arena_and_pool_probe_equals_its_c_twin_for_100_seeds` moves to P5 in
+  `tests/requirements.toml`, and P3 gets a test that ports a small file of the mathematics.
+- LLVM's arena without the teardown: a test that both outputs are equal, then the teardown goes, R-378.
+- Parsing: `{`, `;` and `}` as space, R-257; `pub` on a forward declaration, R-256; the place of `//!`, R-122; a field's
+  initializer, R-219; the name of a `OneOf` payload, R-120.
+- `nya format`: a list whose last item holds a block keeps its first line, R-004, with golden cases and
+  `lib/std/core.nl` laid out anew.
+- The grammar, R-007, R-402: a hole's content as an expression, and `scanner.c`, which needs its row in File system
+  structure and its copy in the tests and in `:Nya parser`.
+- Inline assembly and `@naked`, `@interrupt`, R-241, R-180, P8.
+- `std/re` and the literal functions of an import, R-195; the order of `meta.Variant`, R-211; a closure refused at its
+  argument, R-311.
+- The arm of the wrong type told at its value, R-143. An unwritten slot at compile time, P5, and the tests over
+  `-compiler_dump llvm` for `freeze` and an index's sign extension, R-277, R-278. A hole as an index is a `u64`.
+- `lane <n>` in a trap's message, P7, R-032. A copy that moves its padding, R-330. A pointer to an empty type in the
+  coverage of a `switch`, R-060.
+- FastISel, R-294: `codegen.fastisel_fallbacks_apart` counts the listed shapes, and the tests of
+  `tests/backend/codegen_llvm.rs` hold every other at zero. The narrow float conversions run at a wider signed integer,
+  and leave the table of shapes with it.
+- Tests: `golden_render` with `std/` and `.read_fails`, R-145; `command_line(input, run)`; `[mutants.backend]`;
+  `BENCH_PREFIX` of `tests/checklist.rs` for `compile_<file>::<input>`; `[stage.render]`; the test of `!`'s cold path,
+  R-036. The narrower of each doubled pair of P2 goes once both have run, R-003, R-014, R-309, R-346, R-381.
+- The language server publishes an open file's own errors first and the whole program's after them. Its tests that take
+  the first publish as settled are named in the entry of 2026-12-22 on `didChange`.
+- `limit depth` counted per thread, R-067, P5.
+- `nya query`'s summary with `stale`, R-336, and `nya check` that runs cold when the socket refuses it, R-351. The
+  warning of a function that calls itself directly, R-144.
+- One table of expansions for the compilation, R-271. A root of `std` that never inlines `main`, R-248. `nya develop
+  cc`, R-191. The socket and token removed at every exit, R-353. The cache's header, R-017, P4, target features in its
+  key at P5. `[revision N]`, R-018, R-242, P7.
+- The target of `build.nl`'s first executable in the language server, R-081, and serving commands with their input in
+  the skill's lines, R-324, both P5.
+- The gate `reservation` for the growth of arenas, in the axes of `refactor/gates`. The rule on assertions and overflow
+  checks in `release`: each one that costs a row more than 1% moves to the debug and fuzz builds and to `nya-sim`.
+- `[component.nya_native]` of `benches/budgets.toml` still says 3,720 and a test of `xtask/src/lines.rs` a total of
+  147,720: 4,900 and 148,900 since the approval.
 - Comments that say "TODO.md, Questions" in `crates/` and `tests/`, among them `syntax.rs`, `tests/session.rs`,
   `tests/incremental.rs`, `tests/cli/commands.rs` and `tests/fuzz/executors.rs`, now point to nothing.
 
+New public syntax, which is the designer's to set. Each waits for the refactor's end and then for the designer's word;
+until then the specs stay as they are:
+
+- `-record <file>`, a fifth field `record: ?String = .none` of `cli.Diagnostics`, R-178, with which a built program
+  writes the recording that `-replay` reads. Recommended, at P10 with `replay`: without it only `nya run` records.
+- `@grammar("sql")`, a mark on a literal's function that names the tree-sitter grammar the language server colours the
+  literal by, R-195, which says "the grammar the function's module names" and no form for it. Recommended: the mark, and
+  plain text for a literal without one.
+- `meta.payload(value, variant)` and `meta.elements(T)` in `std/meta`, R-237, which read a union's payload and walk an
+  array's elements in an `induced` function. Recommended: both, since no primitive does either, and
+  `r237_program_shape_induced_over_parts` covers structs, tuples and attachments alone until then.
+- The inlay hint `allocates` behind an operator marked `@allocates`, a fourth kind under `nya.hints`, R-193, R-437.
+  Recommended: the hint, since R-193 has the server mark every use and names no way to see it.
+- `induced` for a shape that requires several functions or a constant, R-237, as `Monoid` with `empty`: the text shows
+  the form of one function alone. Recommended: a struct literal of the shape's functions, each generic over the member.
+
 Tests, gates and tools:
 
+- The wall time of `cargo xtask ci fast`: 1,281 s at a load of about 90, 504 s of them the slow tests and 291 s the
+  comparison with the parent. The gate keeps its whole seed and input budgets, so the time has to come from elsewhere,
+  first from those two.
 - The `SimulatedExecutor` runs each job to its end on one OS thread, so no seed shows one query waiting for another
   thread's run of it, or what a waiting thread is told when that run panics. Such a fault passed every simulated
   session. Two tests on real threads cover it, in `crates/frontend/src/database.rs` and in
@@ -772,7 +791,7 @@ the library does. Nothing below holds a phase; each is a point a review left, by
 ## Spec gaps decided by the agent
 
 PROJECT_SPEC, Decisions, holds every gap the agent decided. Here stand only those with something open, beside the
-decisions of 2026-12-25 under Open work and the refactor's "Open points":
+refactor's "Open points":
 
 - 2026-12-23, a macro's tree lives in the memory of its evaluation: COMPILER_SPEC, Compile time memory, still calls
   `meta.Code` a handle into the type pool, which the change that builds R-255 amends.
@@ -858,7 +877,7 @@ None. No requirement of the designer is known that cannot be met. Everything els
 ## Last stop
 
 2026-12-25. The refactor of R-378 was approved with all its recommendations, and wave 0 and parts of waves 1, 4 and 5
-were written on the `refactor/*` branches while the open branches were being landed. `master` stands at 015a9bfc3,
-pushed. The gate over `land/next` was cut off. The documents and the code are being brought under the rules of the
-skills. No branch of the refactor has landed, so nothing was measured after it. The work goes on with the first item of
-the order under Next.
+were written on the `refactor/*` branches while the open branches were being landed. The documents were brought under
+the rules of the skills and hold every decision that was open, with the requirement each one changes. `master` stands at
+015a9bfc3, pushed; `land/next` waits for its gate, which was cut off. No branch of the refactor has landed, so nothing
+was measured after it. The work goes on with the first item of the order under Next.
