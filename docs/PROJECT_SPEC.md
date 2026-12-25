@@ -1367,7 +1367,7 @@ of a cargo that named no finding stand the last twelve lines it wrote to standar
 <line>`, which count as no failure, and for a listed target that does not build they stand before its tests' lines, `ci:
 open` ones too; and the last lines print the timebox's days remaining from `TODO.md`, `ci: took <s>` with each part of
 the run that took a second or more, the longest first, and `ci: PASS` or `ci: FAIL <count>`; the exit code is 0 only on
-`PASS`. A hosted runner may later run the same command; it adds no step of its own. A few runs work at once on a
+`PASS`. No hosted runner runs it: every check runs on this machine. A few runs work at once on a
 machine, one for every ten of its cores and at least one, over every checkout of the user, since runs that share the
 cores each take as long as all of them; the others wait in the order they came. A run's ticket is a file under
 `XDG_RUNTIME_DIR` which it holds locked from its first step that builds to its end, so the kernel frees it however the
@@ -9828,6 +9828,12 @@ Requirement ids point to where the rule lives now.
   should not grow on normal sized project. However, if you're going be like, okay, let's compile 50,000 lines of code,
   it's okay to grow like once or twice. That's not gonna kill the performance." COMPILER_SPEC, The memory system, R-378.
   Rejected: no growth at any size, which would reserve for the largest program in every run.
+
+- 2026-12-25, where checks run and what proofs are for, decided by the designer, by voice: "We won't have hosted CI.
+  Everything will run locally on the machine, and you can add" Kani "and Flux, but only if it actually makes sense."
+  `cargo xtask ci` on the reference machine is the only gate. Kani or Flux joins for a function where a proof finds what
+  the simulation, the properties and the fuzz targets cannot, each named with its reason in COMPILER_SPEC, Dependencies.
+  A test that serves no requirement gets a name that says what it proves. Rejected: a proof tier over whole crates.
 
 - 2026-12-25, the documents follow the skills, decided by the designer, by voice: "update all documentations, agent
   files, and whatnot. To make it follow the instructions in the skills more." and "focus on fixing all mismatches to the
