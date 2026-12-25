@@ -1497,26 +1497,26 @@ fn parse_gives_the_block_after_a_returned_function_type_to_the_outer_function() 
 #[test]
 fn parse_reports_every_semicolon_after_a_block_and_the_errors_inside_it() {
     let cases = [
-        ("const f := fn() { if a { {}§ }§ go(); };", "const f := fn() { if a { {} }\n go(); };"),
-        ("loop { if a { b(); }§ if c { d(); }§ }§", "loop { if a { b(); } if c { d(); } }"),
-        ("if a { }§§ go();", "if a { }\n go();"),
-        ("if a { }§ with b { }", "if a { }\n with b { }"),
-        ("if a { }§\ngo();", "if a { }\ngo();"),
-        ("if a { }§ else { }", "if a { } else { }"),
-        ("if a { }§§ else { }", "if a { } else { }"),
-        ("if a { }§ else { }§ else { }§", "if a { } else { } else { }"),
-        ("if a { }§ else { }§ go();", "if a { } else { }\n go();"),
-        ("if a { }§ else loop { }§ go();", "if a { } else loop { }\n go();"),
-        ("defer if a { }§ else { }", "defer if a { } else { }"),
-        ("if a { }§ else if b { }§ else { c(); }", "if a { } else if b { } else { c(); }"),
-        ("if a { }\n§ go();", "if a { }\n go();"),
-        ("{ }§ go();", "{ } go();"),
-        ("switch x { case _ { } }§ go();", "switch x { case _ { } } go();"),
-        ("loop { break; }§ go();", "loop { break; } go();"),
-        ("block:done { break done; }§ go();", "block:done { break done; } go();"),
-        ("[x] { go(); }§ go();", "[x] { go(); } go();"),
-        ("@trace { go(); }§ go();", "@trace { go(); } go();"),
-        ("defer { if a { }§ }§", "defer { if a { } }"),
+        ("const f := fn() { if a { {}$ }$ go(); };", "const f := fn() { if a { {} }\n go(); };"),
+        ("loop { if a { b(); }$ if c { d(); }$ }$", "loop { if a { b(); } if c { d(); } }"),
+        ("if a { }$$ go();", "if a { }\n go();"),
+        ("if a { }$ with b { }", "if a { }\n with b { }"),
+        ("if a { }$\ngo();", "if a { }\ngo();"),
+        ("if a { }$ else { }", "if a { } else { }"),
+        ("if a { }$$ else { }", "if a { } else { }"),
+        ("if a { }$ else { }$ else { }$", "if a { } else { } else { }"),
+        ("if a { }$ else { }$ go();", "if a { } else { }\n go();"),
+        ("if a { }$ else loop { }$ go();", "if a { } else loop { }\n go();"),
+        ("defer if a { }$ else { }", "defer if a { } else { }"),
+        ("if a { }$ else if b { }$ else { c(); }", "if a { } else if b { } else { c(); }"),
+        ("if a { }\n$ go();", "if a { }\n go();"),
+        ("{ }$ go();", "{ } go();"),
+        ("switch x { case _ { } }$ go();", "switch x { case _ { } } go();"),
+        ("loop { break; }$ go();", "loop { break; } go();"),
+        ("block:done { break done; }$ go();", "block:done { break done; } go();"),
+        ("[x] { go(); }$ go();", "[x] { go(); } go();"),
+        ("@trace { go(); }$ go();", "@trace { go(); } go();"),
+        ("defer { if a { }$ }$", "defer { if a { } }"),
     ];
     for (marked, expected) in cases {
         let (source, wrong) = marks_take(marked);
@@ -1529,16 +1529,16 @@ fn parse_reports_every_semicolon_after_a_block_and_the_errors_inside_it() {
     }
     // The first of each is another error, inside a block or before the statement's last one.
     for marked in [
-        "if a { let b §1; }§",
-        "if a { let b §1; c(); }§",
-        "if (1 §2) { c(); }§",
-        "if a { } else if b { let c §1; }§",
-        "block §{ go(); }§",
-        "if a { if b { } else x = §{ 1 }; }§",
-        "if a { }§\n§else { }",
-        "x = if a { 1 }; §else { 2 }",
-        "defer x = if a { 1 } else if b { 2 }; §else { 3 }",
-        "let x := if a { 1 }; §else { 2 }",
+        "if a { let b $1; }$",
+        "if a { let b $1; c(); }$",
+        "if (1 $2) { c(); }$",
+        "if a { } else if b { let c $1; }$",
+        "block ${ go(); }$",
+        "if a { if b { } else x = ${ 1 }; }$",
+        "if a { }$\n$else { }",
+        "x = if a { 1 }; $else { 2 }",
+        "defer x = if a { 1 } else if b { 2 }; $else { 3 }",
+        "let x := if a { 1 }; $else { 2 }",
     ] {
         let (source, wrong) = marks_take(marked);
         let found: Vec<u32> = problems(source.as_bytes()).iter().map(|problem| problem.1).collect();
@@ -1560,13 +1560,13 @@ fn parse_reports_a_statement_no_scope_holds_once_and_never_beside_the_lexers_err
     }
 }
 
-/// `marked` as the body of a function in a file, and where its reported tokens start: a section sign after a `}` or
-/// after another stands for a `;`, and any other only before the token.
+/// `marked` as the body of a function in a file, and where its reported tokens start: a `$` after a `}` or a `$` stands
+/// for a `;`, and any other only before the token.
 fn marks_take(marked: &str) -> (String, Vec<u32>) {
     let mut source = "scope main;\nconst body := fn() {\n".to_owned();
     let mut starts = Vec::new();
-    for part in marked.split_inclusive('§') {
-        let text = part.trim_end_matches('§');
+    for part in marked.split_inclusive('$') {
+        let text = part.trim_end_matches('$');
         source.push_str(text);
         if text.len() < part.len() {
             starts.push(source.len() as u32);
@@ -1693,14 +1693,14 @@ fn parse_reads_with_inside_a_form_as_its_word_whatever_stands_before_it() {
 fn parse_reports_an_assignment_on_the_line_of_a_form_s_block_once() {
     let body = |statements: &str| format!("scope main;\nconst body := fn() {{\n{statements}\n}};\n");
     let statements = [
-        ("if a { b }§ c = 1;", "if a { b }\n c = 1;"),
-        ("if a { b } else if d { e }§ c += 1;", "if a { b } else if d { e }\n c += 1;"),
-        ("defer if a { b }§ c = 1;", "defer if a { b }\n c = 1;"),
-        ("loop { if a { b }§ c = if d { 1 } else { 2 }; }", "loop { if a { b }\n c = if d { 1 } else { 2 }; }"),
+        ("if a { b }$ c = 1;", "if a { b }\n c = 1;"),
+        ("if a { b } else if d { e }$ c += 1;", "if a { b } else if d { e }\n c += 1;"),
+        ("defer if a { b }$ c = 1;", "defer if a { b }\n c = 1;"),
+        ("loop { if a { b }$ c = if d { 1 } else { 2 }; }", "loop { if a { b }\n c = if d { 1 } else { 2 }; }"),
     ];
     for (marked, expected) in statements {
-        let source = body(&marked.replace('§', ""));
-        let name = body("").len() - "\n};\n".len() + marked.find('§').unwrap_or(0) + 1;
+        let source = body(&marked.replace('$', ""));
+        let name = body("").len() - "\n};\n".len() + marked.find('$').unwrap_or(0) + 1;
         let fix = vec![(Applicability::Certain, "\n".to_owned())];
         assert_eq!(problems(source.as_bytes()), [(Code::UnexpectedToken, name as u32, fix)], "{source:?}");
         let fixed = certain_edits_apply(source.as_bytes(), &parse(source.as_bytes(), FileId(0), "main"));

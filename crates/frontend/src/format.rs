@@ -527,7 +527,7 @@ impl<'tree> Layout<'tree> {
         (0..token).rev().find(|&index| !self.kind(index).is_trivia()).unwrap_or(0)
     }
 
-    // Roles from the tree.
+    // --------------------------------------------------------------------------------------------- roles from the tree
 
     fn spacings_from_tree(&mut self) {
         let tree = self.tree;
@@ -766,7 +766,7 @@ impl<'tree> Layout<'tree> {
         }
     }
 
-    // Statements kept as written.
+    // -------------------------------------------------------------------------------------- statements kept as written
 
     /// Marks each statement holding a syntax error, a child of the file, a block or a struct's members, so it is kept
     /// as written and its file formatted around it: the innermost one holding an `Error` node, and the innermost ones
@@ -831,7 +831,7 @@ impl<'tree> Layout<'tree> {
         }
     }
 
-    // The separators.
+    // ------------------------------------------------------------------------------------------------------ separators
 
     fn trivia_between(&self, previous: u32, next: u32) -> GapTrivia {
         let mut trivia = GapTrivia { newlines: 0, has_comment: false };
@@ -940,7 +940,7 @@ impl<'tree> Layout<'tree> {
         owner == NO_OWNER || self.modes[owner as usize] != LineBreaks::Broken
     }
 
-    // Measuring.
+    // ------------------------------------------------------------------------------------------------------- measuring
 
     /// The width from `from` to `to` on one line, `None` when a line break is forced between them; past `WIDTH_MAX`
     /// it stops, so a breakable is measured in time bounded by a line's width, not by its length.
@@ -1082,7 +1082,7 @@ impl<'tree> Layout<'tree> {
         false
     }
 
-    // Writing.
+    // --------------------------------------------------------------------------------------------------------- writing
 
     /// Lays the file out; the blank lines it starts and ends with stay as written, R-004, and a file with content ends
     /// in a line break.

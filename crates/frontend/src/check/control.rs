@@ -160,7 +160,7 @@ impl BodyChecker<'_> {
         )
     }
 
-    // Joins.
+    // ----------------------------------------------------------------------------------------------------------- joins
 
     pub(super) fn join_open(&mut self, wanted: Wanted) -> usize {
         self.joins.push(Join { wanted, found: None, reached: false, reported: false, refused: false });
@@ -249,7 +249,7 @@ impl BodyChecker<'_> {
         }
     }
 
-    // Blocks.
+    // ---------------------------------------------------------------------------------------------------------- blocks
 
     /// Opens a block's names, R-210.
     pub(super) fn scope_open(&mut self) -> OpenScope {
@@ -421,7 +421,7 @@ impl BodyChecker<'_> {
         index
     }
 
-    // Statements.
+    // ------------------------------------------------------------------------------------------------------ statements
 
     fn statement_check(&mut self, statement: NodeIndex) -> Option<Statement> {
         match self.view.kind(statement) {
@@ -628,7 +628,7 @@ impl BodyChecker<'_> {
     }
 }
 
-// The checker's own check.
+// ------------------------------------------------------------------------------------------------- checker's own check
 
 /// How many rows a clean body has of what each node of its syntax gives one of.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]

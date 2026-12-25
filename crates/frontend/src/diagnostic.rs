@@ -1034,7 +1034,7 @@ impl Page {
         }
     }
 
-    // The parts of the human form, in the order `human_render` writes them.
+    // ----------------------------------------------------------------------------------------- parts of the human form
 
     /// Each file's labels: where its first one lies, `-->` for the diagnostic's first file and `:::` for another, then
     /// its underlined source lines.

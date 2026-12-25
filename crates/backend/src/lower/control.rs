@@ -186,7 +186,7 @@ impl Lowerer<'_, '_> {
         }
     }
 
-    // Deferred blocks.
+    // ------------------------------------------------------------------------------------------------- deferred blocks
 
     /// Runs the deferred blocks of the `defer`s live here past the first `around`, the last one first, on the path that
     /// leaves them, `failed` whether it returns a failure where one of them asks; `false` when one ended the path. They
@@ -255,7 +255,7 @@ impl Lowerer<'_, '_> {
         self.exits[target as usize].expect("a `break` or `continue` stands inside its target")
     }
 
-    // Edges and joins.
+    // ------------------------------------------------------------------------------------------------- edges and joins
 
     pub(super) fn entry(&mut self) -> Entry {
         Entry { label: self.builder.label(), entered: false, cleanups: self.cleanups.len() }
@@ -326,7 +326,7 @@ impl Lowerer<'_, '_> {
         })
     }
 
-    // Blocks and loops.
+    // ------------------------------------------------------------------------------------------------ blocks and loops
 
     /// A block used as an expression: its statements where it stands, then its value, joined with those of the
     /// `break`s that name it, R-284.

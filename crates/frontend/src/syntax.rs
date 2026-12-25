@@ -1942,7 +1942,7 @@ impl<'source> Parser<'source> {
         self.tree
     }
 
-    // Tokens.
+    // ---------------------------------------------------------------------------------------------------------- tokens
 
     fn token_ahead(&self, offset: usize) -> u32 {
         match self.significant.get(self.position + offset) {
@@ -2089,7 +2089,7 @@ impl<'source> Parser<'source> {
         !self.line_breaks_before(0) && !matches!(self.kind_here(), TokenKind::Eof | TokenKind::BraceClose)
     }
 
-    // Nodes.
+    // ----------------------------------------------------------------------------------------------------------- nodes
 
     fn node_add(&mut self, kind: NodeKind, first: u32, data: [u32; 2]) -> u32 {
         let index = self.tree.count();
@@ -2153,7 +2153,7 @@ impl<'source> Parser<'source> {
         node
     }
 
-    // Diagnostics.
+    // ----------------------------------------------------------------------------------------------------- diagnostics
 
     fn lex_errors_report(&mut self) {
         // A source is UTF-8 text without a NUL, its strings and comments too, whose tokens hold any byte.
@@ -2556,7 +2556,7 @@ impl<'source> Parser<'source> {
         self.tree.named_items.truncate(kept);
     }
 
-    // The file and statements.
+    // --------------------------------------------------------------------------------------------- file and statements
 
     fn file_read(&mut self) {
         let root = self.node_add(NodeKind::File, 0, [0, 0]);
@@ -3238,7 +3238,7 @@ impl<'source> Parser<'source> {
         self.list_node_add(NodeKind::Limit, first, children_start)
     }
 
-    // Expressions.
+    // ----------------------------------------------------------------------------------------------------- expressions
 
     /// An operator chain, flat: operands and the operators between them, R-269, fixity by spacing, R-257. One
     /// operand alone is returned as itself, and so is an expression that stands whole.
