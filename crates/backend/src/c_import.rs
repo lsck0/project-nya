@@ -33,6 +33,8 @@ pub struct CSignatureView<'table> {
     pub result: Passing,
     pub parameters: &'table [Passing],
     pub prototype: &'table CPrototype,
+    /// Its row, which `CSignatureTable::prototype` takes.
+    pub row: u32,
     calls: &'table CCalls,
 }
 
@@ -122,10 +124,16 @@ impl CSignatureTable {
         let index = signature as usize;
         Some(CSignatureView {
             prototype: self.build.prototypes.get(index)?,
+            row: signature,
             result: self.build.calls.result(index),
             parameters: self.build.calls.parameters(index),
             calls: &self.build.calls,
         })
+    }
+
+    /// The prototype of the signature at `row`.
+    pub fn prototype(&self, row: u32) -> Option<&CPrototype> {
+        self.build.prototypes.get(row as usize)
     }
 
     /// The module has no C call.
@@ -202,7 +210,7 @@ struct TypeKey {
     fields: Vec<CField>,
 }
 
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Default)]
 struct SignatureKey {
     result: u32,
     parameters: Vec<u32>,
@@ -215,6 +223,10 @@ struct Describer {
     tables: CSignatures,
     types: BTreeMap<TypeKey, u32>,
     signatures: BTreeMap<SignatureKey, u32>,
+    /// The signature being described, whose parameters are gathered in memory every signature shares.
+    signature: SignatureKey,
+    /// The row of each class that has one, by the class.
+    classes: [Option<u32>; Class::ALL.len()],
     /// The rows of the current function's layouts by their index.
     layouts: BTreeMap<u32, u32>,
 }
@@ -244,38 +256,44 @@ impl Describer {
         for signature in &tables.signatures {
             let start = signature.parameters_start as usize;
             let parameters = &tables.parameters[start..start + signature.parameters_count as usize];
-            rows.push(self.signature_add(SignatureKey {
-                result: types[signature.result as usize],
-                parameters: parameters.iter().map(|parameter| types[*parameter as usize]).collect(),
-                fixed_count: signature.fixed_count,
-            }));
+            self.signature.parameters.clear();
+            self.signature.parameters.extend(parameters.iter().map(|parameter| types[*parameter as usize]));
+            self.signature.result = types[signature.result as usize];
+            self.signature.fixed_count = signature.fixed_count;
+            rows.push(self.signature_add());
         }
         rows
     }
 
     fn function_describe(&mut self, function: &IrFunction) -> Result<u32, NativeError> {
-        let mut parameters = Vec::with_capacity(function.parameters().len());
+        self.signature.parameters.clear();
         for parameter in function.parameters() {
-            parameters.push(self.type_add(function, Type(*parameter))?);
+            let parameter = self.type_add(function, Type(*parameter))?;
+            self.signature.parameters.push(parameter);
         }
-        let result = self.type_add(function, function.result)?;
-        Ok(self.signature_add(SignatureKey { result, parameters, fixed_count: NONE }))
+        self.signature.result = self.type_add(function, function.result)?;
+        self.signature.fixed_count = NONE;
+        Ok(self.signature_add())
     }
 
     fn call_describe(&mut self, function: &IrFunction, instruction: &Instruction) -> Result<u32, NativeError> {
         let call = function.c_call(instruction).ok_or_else(|| c_abi_error("a C call without arguments"))?;
-        let mut parameters = Vec::with_capacity(call.arguments.len());
+        self.signature.parameters.clear();
         for argument in call.arguments {
             let argument_type = function.value_type(Value(*argument));
             let argument_type = argument_type.ok_or_else(|| c_abi_error("a C argument without a type"))?;
-            parameters.push(self.type_add(function, argument_type)?);
+            let parameter = self.type_add(function, argument_type)?;
+            self.signature.parameters.push(parameter);
         }
-        let result = self.type_add(function, instruction.type_word)?;
-        Ok(self.signature_add(SignatureKey { result, parameters, fixed_count: call.fixed.unwrap_or(NONE) }))
+        self.signature.result = self.type_add(function, instruction.type_word)?;
+        self.signature.fixed_count = call.fixed.unwrap_or(NONE);
+        Ok(self.signature_add())
     }
 
-    fn signature_add(&mut self, key: SignatureKey) -> u32 {
-        if let Some(known) = self.signatures.get(&key) {
+    /// The row of `self.signature`.
+    fn signature_add(&mut self) -> u32 {
+        let key = &self.signature;
+        if let Some(known) = self.signatures.get(key) {
             return *known;
         }
         let index = self.tables.signatures.len() as u32;
@@ -286,7 +304,7 @@ impl Describer {
             fixed_count: key.fixed_count,
         });
         self.tables.parameters.extend(&key.parameters);
-        self.signatures.insert(key, index);
+        self.signatures.insert(key.clone(), index);
         index
     }
 
@@ -313,7 +331,7 @@ impl Describer {
 
     fn type_add(&mut self, function: &IrFunction, value_type: Type) -> Result<u32, NativeError> {
         if let Some(class) = value_type.as_class() {
-            return Ok(self.type_without_fields_add(scalar_row(class)?));
+            return self.class_add(class);
         }
         if value_type.as_layout().is_some() {
             return self.aggregate_add(function, value_type);
@@ -321,11 +339,20 @@ impl Describer {
         self.vector_add(function, value_type)
     }
 
+    fn class_add(&mut self, class: Class) -> Result<u32, NativeError> {
+        if let Some(known) = self.classes[class as usize] {
+            return Ok(known);
+        }
+        let row = self.type_without_fields_add(scalar_row(class)?);
+        self.classes[class as usize] = Some(row);
+        Ok(row)
+    }
+
     fn vector_add(&mut self, function: &IrFunction, vector: Type) -> Result<u32, NativeError> {
         let (class, count) = vector.as_lanes().ok_or_else(|| c_abi_error("a type that is none of the IR's"))?;
         let (size_bytes, align_bytes) =
             function.size_align(vector).ok_or_else(|| c_abi_error("a vector without a size"))?;
-        let lane = self.type_without_fields_add(scalar_row(class)?);
+        let lane = self.class_add(class)?;
         Ok(self.type_without_fields_add(CType { kind: CTypeKind::Vector, align_bytes, size_bytes, first: lane, count }))
     }
 
@@ -610,7 +637,7 @@ fn llvm_prototype(tables: &CSignatures, calls: &CCalls, index: usize) -> Result<
     let result = calls.result(index);
     let result_parts = calls.parts(result);
     let mut prototype = CPrototype {
-        parameters: Vec::new(),
+        parameters: Vec::with_capacity(signature.parameters_count as usize + 1),
         fixed: None,
         results: result_parts.iter().map(part_type).collect(),
         result_extension: result_parts.first().map_or(Extension::None, part_extension),

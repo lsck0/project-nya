@@ -109,7 +109,8 @@ impl<'part> PartWriter<'part, '_, '_> {
         let result = CValue::new(function, instruction.type_word, &signature, signature.result);
         let callee = caller.operand(call.callee)?.value;
 
-        let mut c_arguments = Vec::with_capacity(signature.prototype.parameters.len());
+        let mut c_arguments = std::mem::take(&mut self.passed);
+        c_arguments.clear();
         let result_slot = self.result_slot_add(&result)?;
         c_arguments.extend(result_slot);
         for (argument, passing) in call.arguments.iter().zip(signature.parameters) {
@@ -118,6 +119,7 @@ impl<'part> PartWriter<'part, '_, '_> {
             self.value_to_c(&parameter, argument.value, &mut c_arguments)?;
         }
         let returned = self.writer.call_c(callee, signature.prototype, &c_arguments)?;
+        self.passed = c_arguments;
         match result_slot {
             Some(slot) => self.value_in_place(&result, slot).map(Some),
             None => self.value_from_c(&result, &returned),
@@ -251,10 +253,13 @@ impl<'part> PartWriter<'part, '_, '_> {
         // temporary(empty_context): until P5
         let context = self.writer.stack_slot(0, 8)?;
         let result_address = self.nya_result_address(&result)?;
-        let mut nya_arguments = vec![context];
+        let mut nya_arguments = std::mem::take(&mut self.passed);
+        nya_arguments.clear();
+        nya_arguments.push(context);
         nya_arguments.extend(result_address);
         self.nya_arguments_read(function, &signature, &mut nya_arguments)?;
         let returned = self.writer.call(nya_function, &nya_arguments)?;
+        self.passed = nya_arguments;
         match result_address {
             Some(address) => self.nya_result_in_memory_return(&result, address),
             None => self.nya_result_return(&result, returned),
@@ -283,10 +288,11 @@ impl<'part> PartWriter<'part, '_, '_> {
     ) -> Result<(), NativeError> {
         // The address C passes for the result comes first.
         let mut next_index = u32::from(signature.result.kind == PassingKind::Indirect);
+        let mut llvm_values = std::mem::take(&mut self.c_values);
         for (type_word, passing) in function.parameters().iter().zip(signature.parameters) {
             let parameter = CValue::new(function, Type(*type_word), signature, *passing);
             let count = if parameter.is_passed_by_address() { 1 } else { parameter.parts.len() as u32 };
-            let mut llvm_values = Vec::with_capacity(count as usize);
+            llvm_values.clear();
             for index in next_index..next_index + count {
                 llvm_values.push(self.writer.parameter(index)?);
             }
@@ -295,6 +301,7 @@ impl<'part> PartWriter<'part, '_, '_> {
             let value = value.ok_or_else(|| invalid("a parameter without a value"))?;
             nya_arguments.push(self.value_widen_for_convention(value, parameter.nya_type)?);
         }
+        self.c_values = llvm_values;
         Ok(())
     }
 
@@ -325,9 +332,12 @@ impl<'part> PartWriter<'part, '_, '_> {
     }
 
     fn c_result_return(&mut self, result: &CValue<'_>, value: ValueId) -> Result<(), NativeError> {
-        let mut llvm_values = Vec::new();
+        let mut llvm_values = std::mem::take(&mut self.c_values);
+        llvm_values.clear();
         self.value_to_c(result, value, &mut llvm_values)?;
-        self.writer.return_values(&llvm_values)
+        self.writer.return_values(&llvm_values)?;
+        self.c_values = llvm_values;
+        Ok(())
     }
 }
 

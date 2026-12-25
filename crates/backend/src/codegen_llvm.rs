@@ -402,6 +402,7 @@ fn import_signatures(module: &Module, order: &[u32]) -> ImportSignatures<LlvmSig
     if addressed.is_empty() {
         return signatures;
     }
+    let mut signature = LlvmSignature::default();
     for function in order.iter().filter_map(|index| module.functions.get(*index as usize)) {
         for instruction in &function.instructions {
             if !matches!(instruction.opcode, Opcode::Call | Opcode::TailCall) {
@@ -415,24 +416,24 @@ fn import_signatures(module: &Module, order: &[u32]) -> ImportSignatures<LlvmSig
             }
             let arguments = function.list(arguments).unwrap_or_default();
             let types = arguments.iter().filter_map(|argument| function.value_type(Value(*argument)));
-            let signature = convention_signature(instruction.type_word, types);
-            import_signature_record(&mut signatures, name, signature, PartialEq::eq);
+            signature.fill(instruction.type_word, types);
+            import_signature_record(&mut signatures, name, &signature, PartialEq::eq);
         }
     }
     signatures
 }
 
-fn import_signature_record<Signature>(
+fn import_signature_record<Signature: Clone>(
     signatures: &mut ImportSignatures<Signature>,
     name: &[u8],
-    signature: Signature,
+    signature: &Signature,
     is_same: impl Fn(&Signature, &Signature) -> bool,
 ) {
     if let Some(first) = signatures.get_mut(name) {
-        first.agreed &= is_same(&first.signature, &signature);
+        first.agreed &= is_same(&first.signature, signature);
         return;
     }
-    signatures.insert(name.into(), ImportSignature { signature, agreed: true });
+    signatures.insert(name.into(), ImportSignature { signature: signature.clone(), agreed: true });
 }
 
 /// The names of the nya functions a module's constants and their data hold the address of.
@@ -500,8 +501,8 @@ struct OrderedModule {
     /// Indices into the module's functions, sorted by their symbols' bytes, which the verifier made unique.
     order: Vec<u32>,
     import_signatures: ImportSignatures<LlvmSignature>,
-    /// Likewise of each C function, one that C calls by its definition's.
-    c_prototypes: ImportSignatures<CPrototype>,
+    /// Likewise of each C function, one that C calls by its definition's, as a row of `c_signatures`.
+    c_prototype_rows: ImportSignatures<u32>,
     c_signatures: CSignatureTable,
     /// Whether an instruction of the module can trap, so its output needs the default handler.
     can_trap: bool,
@@ -511,11 +512,11 @@ impl OrderedModule {
     fn new(classified: ClassifiedModule) -> Self {
         let ClassifiedModule { verified, c_signatures } = classified;
         let VerifiedModule { module, order, import_signatures, .. } = verified;
-        let c_prototypes = c_import_prototypes(&module, &order, &c_signatures);
+        let c_prototype_rows = c_import_prototype_rows(&module, &order, &c_signatures);
         let mut functions = module.functions.iter();
         let can_trap =
             functions.any(|function| function.instructions.iter().any(|item| instruction_can_trap(function, item)));
-        Self { module, order, import_signatures, c_prototypes, c_signatures, can_trap }
+        Self { module, order, import_signatures, c_prototype_rows, c_signatures, can_trap }
     }
 
     /// One module that is a build of its own.
@@ -534,28 +535,32 @@ impl OrderedModule {
     }
 }
 
-/// The prototype of each C function a module names, by the first of its calls, or its definition's where C calls a
-/// function of the module by that name.
-fn c_import_prototypes(module: &Module, order: &[u32], c_signatures: &CSignatureTable) -> ImportSignatures<CPrototype> {
-    let mut prototypes = BTreeMap::new();
+/// The row in `c_signatures` of the prototype of each C function a module names, by the first of its calls, or its
+/// definition's where C calls a function of the module by that name.
+fn c_import_prototype_rows(module: &Module, order: &[u32], c_signatures: &CSignatureTable) -> ImportSignatures<u32> {
+    let mut rows = BTreeMap::new();
+    let have_same_type = |left: &u32, right: &u32| {
+        let prototypes = c_signatures.prototype(*left).zip(c_signatures.prototype(*right));
+        left == right || prototypes.is_some_and(|(left, right)| has_same_type(left, right))
+    };
     let calling = if c_signatures.is_without_calls() { &[] } else { order };
     for function_index in calling {
         let Some(function) = module.functions.get(*function_index as usize) else { continue };
         for (index, signature) in c_signatures.calls_of(*function_index) {
             let call = function.instructions.get(index as usize);
             let Some(name) = call.and_then(|call| c_callee_name(module, function, call)) else { continue };
-            import_signature_record(&mut prototypes, name, signature.prototype.clone(), has_same_type);
+            import_signature_record(&mut rows, name, &signature.row, have_same_type);
         }
     }
     for (index, function) in (0..).zip(&module.functions) {
         let Some(symbol) = function.c_symbol.and_then(|symbol| module.symbols.get(symbol)) else { continue };
         let Some(signature) = c_signatures.wrapper(index) else { continue };
         let name = module.symbols.symbol_bytes(symbol);
-        let called = prototypes.get(name);
-        let agreed = called.is_none_or(|called| called.agreed && has_same_type(&called.signature, signature.prototype));
-        prototypes.insert(name.into(), ImportSignature { signature: signature.prototype.clone(), agreed });
+        let called = rows.get(name);
+        let agreed = called.is_none_or(|called| called.agreed && have_same_type(&called.signature, &signature.row));
+        rows.insert(name.into(), ImportSignature { signature: signature.row, agreed });
     }
-    prototypes
+    rows
 }
 
 /// Whether two C functions are of one LLVM function type.
@@ -891,6 +896,8 @@ struct PartWriter<'part, 'writer, 'context> {
     /// passes.
     signature: LlvmSignature,
     passed: Vec<ValueId>,
+    /// The LLVM values that carry the C value being read or returned.
+    c_values: Vec<ValueId>,
     /// Those of the function written last, empty, for the next one's.
     values: FunctionValues,
 }
@@ -930,6 +937,7 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
             constant_lanes: Vec::new(),
             signature: LlvmSignature::default(),
             passed: Vec::new(),
+            c_values: Vec::new(),
             values: FunctionValues::default(),
         })
     }
@@ -1312,7 +1320,8 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
             SymbolKind::Text => self.string_global(bytes).map(Address::Global),
             SymbolKind::Data => self.data_global(symbol).map(Address::Global),
             SymbolKind::CFunction => {
-                let prototype = self.import_signature(&self.ordered.c_prototypes, bytes)?;
+                let row = self.import_signature(&self.ordered.c_prototype_rows, bytes)?;
+                let prototype = row.and_then(|row| self.ordered.c_signatures.prototype(*row));
                 self.c_function_declare(symbol, prototype).map(Address::Function)
             }
             SymbolKind::Function => self.nya_function_by_name(symbol, bytes).map(Address::Function),

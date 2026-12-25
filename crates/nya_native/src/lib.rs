@@ -257,13 +257,6 @@ mod llvm {
         }
     }
 
-    /// An attribute of a function or call and the result or parameter it stands at.
-    struct PlacedAttribute {
-        location: AttributeLoc,
-        attribute: Attribute,
-    }
-    const _: () = assert!(size_of::<PlacedAttribute>() == 16);
-
     /// The integer operations LLVM gives without flags: no `nsw`, `nuw` or `exact`, R-348.
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
     pub enum IntegerOperation {
@@ -1165,9 +1158,9 @@ mod llvm {
             let function_type = self.function_type_c(prototype)?;
             let declared = self.function_push(name, function_type)?;
             let function = self.function(declared)?;
-            for placed in self.c_attributes(prototype, prototype.declared()) {
-                function.add_attribute(placed.location, placed.attribute);
-            }
+            self.c_attributes_add(prototype, prototype.declared(), |location, attribute| {
+                function.add_attribute(location, attribute);
+            });
             Ok(declared)
         }
 
@@ -1193,35 +1186,35 @@ mod llvm {
             Ok(self.function_type_of_members(result, prototype.fixed.is_some()))
         }
 
-        /// The attributes of a C function's or call's result and `parameters`.
-        fn c_attributes(&self, prototype: &CPrototype, parameters: &[CParameter]) -> Vec<PlacedAttribute> {
-            let mut placed = Vec::new();
-            if let Some(attribute) = self.extension_attribute(prototype.result_extension) {
-                placed.push(PlacedAttribute { location: AttributeLoc::Return, attribute });
+        /// Calls `add` with each attribute of a C function's or call's result and `parameters`, and where it stands.
+        fn c_attributes_add(
+            &self,
+            prototype: &CPrototype,
+            parameters: &[CParameter],
+            mut add: impl FnMut(AttributeLoc, Attribute),
+        ) {
+            if let Some(extension) = self.extension_attribute(prototype.result_extension) {
+                add(AttributeLoc::Return, extension);
             }
             for (index, parameter) in (0..).zip(parameters) {
                 let location = AttributeLoc::Param(index);
-                let attributes = self.role_attributes(parameter.role);
-                placed.extend(attributes.into_iter().map(|attribute| PlacedAttribute { location, attribute }));
-            }
-            placed
-        }
-
-        fn role_attributes(&self, role: CParameterRole) -> Vec<Attribute> {
-            match role {
-                CParameterRole::Value(extension) => self.extension_attribute(extension).into_iter().collect(),
-                CParameterRole::StackAligned(align) => vec![self.number_attribute(ATTRIBUTE_KINDS.alignstack, align)],
-                CParameterRole::ResultAddress { size, align } => {
-                    vec![
-                        self.bytes_attribute(ATTRIBUTE_KINDS.sret, size),
-                        self.number_attribute(ATTRIBUTE_KINDS.align, align),
-                    ]
-                }
-                CParameterRole::CopiedBytes { size, align } => {
-                    vec![
-                        self.bytes_attribute(ATTRIBUTE_KINDS.byval, size),
-                        self.number_attribute(ATTRIBUTE_KINDS.align, align),
-                    ]
+                match parameter.role {
+                    CParameterRole::Value(extension) => {
+                        if let Some(extension) = self.extension_attribute(extension) {
+                            add(location, extension);
+                        }
+                    }
+                    CParameterRole::StackAligned(align) => {
+                        add(location, self.number_attribute(ATTRIBUTE_KINDS.alignstack, align));
+                    }
+                    CParameterRole::ResultAddress { size, align } => {
+                        add(location, self.bytes_attribute(ATTRIBUTE_KINDS.sret, size));
+                        add(location, self.number_attribute(ATTRIBUTE_KINDS.align, align));
+                    }
+                    CParameterRole::CopiedBytes { size, align } => {
+                        add(location, self.bytes_attribute(ATTRIBUTE_KINDS.byval, size));
+                        add(location, self.number_attribute(ATTRIBUTE_KINDS.align, align));
+                    }
                 }
             }
         }
@@ -2283,9 +2276,9 @@ mod llvm {
         ) -> Result<Vec<ValueId>, NativeError> {
             let function_type = self.function_type_c(prototype)?;
             let call = self.indirect_call_build(callee, function_type, arguments)?;
-            for placed in self.c_attributes(prototype, &prototype.parameters) {
-                call.add_attribute(placed.location, placed.attribute);
-            }
+            self.c_attributes_add(prototype, &prototype.parameters, |location, attribute| {
+                call.add_attribute(location, attribute);
+            });
             let Some(returned) = call.try_as_basic_value().basic() else { return Ok(Vec::new()) };
             if prototype.results.len() <= 1 {
                 return Ok(vec![self.value_push(returned)]);
