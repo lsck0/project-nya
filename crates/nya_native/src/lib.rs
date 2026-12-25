@@ -1185,12 +1185,10 @@ mod llvm {
         }
 
         /// Calls `add` with each attribute of a C function's or call's result and `parameters`, and where it stands.
-        fn c_attributes_add(
-            &self,
-            prototype: &CPrototype,
-            parameters: &[CParameter],
-            mut add: impl FnMut(AttributeLoc, Attribute),
-        ) {
+        fn c_attributes_add<Add>(&self, prototype: &CPrototype, parameters: &[CParameter], mut add: Add)
+        where
+            Add: FnMut(AttributeLoc, Attribute),
+        {
             if let Some(extension) = self.extension_attribute(prototype.result_extension) {
                 add(AttributeLoc::Return, extension);
             }

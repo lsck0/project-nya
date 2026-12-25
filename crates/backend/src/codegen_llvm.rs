@@ -423,12 +423,15 @@ fn import_signatures(module: &Module, order: &[u32]) -> ImportSignatures<LlvmSig
     signatures
 }
 
-fn import_signature_record<Signature: Clone>(
+fn import_signature_record<Signature, IsSame>(
     signatures: &mut ImportSignatures<Signature>,
     name: &[u8],
     signature: &Signature,
-    is_same: impl Fn(&Signature, &Signature) -> bool,
-) {
+    is_same: IsSame,
+) where
+    Signature: Clone,
+    IsSame: Fn(&Signature, &Signature) -> bool,
+{
     if let Some(first) = signatures.get_mut(name) {
         first.agreed &= is_same(&first.signature, signature);
         return;
@@ -2720,7 +2723,10 @@ struct LlvmSignature {
 impl LlvmSignature {
     /// Makes it the one nya's calling convention gives a function returning `result` and taking `parameters`: the
     /// hidden parameters first, R-315, and an 8- or 16-bit class as `i32`. A `call_c` passes no hidden parameter.
-    fn fill(&mut self, result: Type, parameters: impl Iterator<Item = Type>) {
+    fn fill<Parameters>(&mut self, result: Type, parameters: Parameters)
+    where
+        Parameters: Iterator<Item = Type>,
+    {
         self.parameters.clear();
         self.parameters.resize(hidden_parameter_count(result) as usize, ValueType::Pointer);
         self.parameters.extend(parameters.map(convention_type));
@@ -2728,7 +2734,10 @@ impl LlvmSignature {
     }
 }
 
-fn convention_signature(result: Type, parameters: impl Iterator<Item = Type>) -> LlvmSignature {
+fn convention_signature<Parameters>(result: Type, parameters: Parameters) -> LlvmSignature
+where
+    Parameters: Iterator<Item = Type>,
+{
     let mut signature = LlvmSignature::default();
     signature.fill(result, parameters);
     signature
