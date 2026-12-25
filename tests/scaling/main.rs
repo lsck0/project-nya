@@ -37,8 +37,13 @@ const WORKERS: u32 = 8;
 /// the files and the lowering.
 const HANDLES_PER_WORKER: i64 = 3;
 /// The keys of `[scaling]` beside its owners.
-const BOUNDS: [&str; 4] =
-    ["calls_fixed_max", "calls_per_worker_max", "check_calls_per_worker_max", "salsa_calls_per_handle_max"];
+const BOUNDS: [&str; 5] = [
+    "calls_fixed_max",
+    "calls_per_worker_max",
+    "check_calls_per_worker_max",
+    "salsa_calls_per_handle_max",
+    "salsa_calls_per_deep_handle_max",
+];
 
 // ------------------------------------------------------------------------------------------------------------- the law
 
@@ -151,12 +156,14 @@ fn axis_judge(axis: &Axis, scaling: &toml::Table) -> Result<String, String> {
 /// The calls that the workers beside the first may add for `owner`, whatever the items: `calls_per_worker_max` of
 /// `scaling` for each, or `check_calls_per_worker_max` for the checker, whose scratch has a list for each thing it
 /// builds. salsa keeps pages and a list of questions for each handle on the database and makes a call when one waits for
-/// another, so its bound is `salsa_calls_per_handle_max` for each of a worker's `HANDLES_PER_WORKER`.
-fn worker_calls_max(owner: Owner, scaling: &toml::Table) -> u64 {
+/// another, so its bound is `salsa_calls_per_handle_max` for each of a worker's `HANDLES_PER_WORKER`. It also keeps a
+/// frame for each query that stood within another on that handle, for which a deep axis has a bound of its own.
+fn worker_calls_max(axis: &Axis, owner: Owner, scaling: &toml::Table) -> u64 {
     let bound_of = |name: &str| scaling.get(name).and_then(toml::Value::as_integer);
     let shared = bound_of("calls_per_worker_max").unwrap_or(0);
     let per_worker = if owner == Owner::Salsa {
-        bound_of("salsa_calls_per_handle_max").map_or(shared, |bound| bound * HANDLES_PER_WORKER)
+        let bound = if axis.is_deep { "salsa_calls_per_deep_handle_max" } else { "salsa_calls_per_handle_max" };
+        bound_of(bound).map_or(shared, |bound| bound * HANDLES_PER_WORKER)
     } else if owner == Owner::Check {
         bound_of("check_calls_per_worker_max").unwrap_or(shared)
     } else {
@@ -175,7 +182,7 @@ fn workers_judge(axis: &Axis, scaling: &toml::Table) -> Result<(), String> {
         let shared = prepared_run((axis.run)(RunSize { items, threads: WORKERS }));
         for &owner in Owner::ALL {
             let added = shared.calls.owner_calls(owner).saturating_sub(alone.calls.owner_calls(owner));
-            if added > worker_calls_max(owner, scaling) {
+            if added > worker_calls_max(axis, owner, scaling) {
                 let (kind, name) = (axis.kind, owner.name());
                 writeln!(failures, "{kind}: {WORKERS} workers add {added} calls to {name} over {items} items").unwrap();
             }
@@ -380,7 +387,7 @@ where
 
 fn planted_judge(run: fn(RunSize) -> Prepared) -> Result<String, String> {
     let bound: toml::Table = "calls_fixed_max = 100".parse().unwrap();
-    axis_judge(&Axis { kind: "planted", count: 100, on_workers: true, run }, &bound)
+    axis_judge(&Axis { kind: "planted", count: 100, on_workers: true, is_deep: false, run }, &bound)
 }
 
 #[test]
@@ -421,14 +428,15 @@ fn law_fails_an_allocation_per_item_of_more_workers() {
             }
         })
     };
-    let judged = workers_judge(&Axis { kind: "planted", count: 100, on_workers: true, run: boxed }, &scaling);
+    let judged =
+        workers_judge(&Axis { kind: "planted", count: 100, on_workers: true, is_deep: false, run: boxed }, &scaling);
     let expected = "planted: 8 workers add 100 calls to check over 100 items\n\
                     planted: 8 workers add 200 calls to check over 200 items\n";
     assert_eq!(judged, Err(expected.to_owned()));
     let constant = |size: RunSize| {
         planted(size.items, move |_| (1..size.threads).for_each(|worker| drop(std::hint::black_box(Box::new(worker)))))
     };
-    let constant = Axis { kind: "planted", count: 100, on_workers: true, run: constant };
+    let constant = Axis { kind: "planted", count: 100, on_workers: true, is_deep: false, run: constant };
     assert_eq!(workers_judge(&constant, &scaling), Ok(()));
     let owned: toml::Table = "calls_per_worker_max = 10\ncheck_calls_per_worker_max = 0".parse().unwrap();
     let expected = "planted: 8 workers add 7 calls to check over 100 items\n\
@@ -460,7 +468,7 @@ fn law_fails_a_row_that_fell() {
     let run = |size: RunSize| {
         planted(size.items, |items: &[u32]| items.iter().for_each(|item| drop(std::hint::black_box(Box::new(*item)))))
     };
-    let judged = axis_judge(&Axis { kind: "planted", count: 100, on_workers: true, run }, &scaling);
+    let judged = axis_judge(&Axis { kind: "planted", count: 100, on_workers: true, is_deep: false, run }, &scaling);
     assert_eq!(judged, Err("ci: scaling check.planted 1500 now 1000\n".to_owned()));
 }
 

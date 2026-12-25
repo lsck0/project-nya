@@ -22,11 +22,13 @@ mod board_program;
 
 /// A program that grows by one kind of item, or a session that grows by one kind of request. `kind` is the key of its
 /// rows, `[scaling.<owner>] <kind> = <calls>`. The smaller program holds `count` items and the larger twice as many,
-/// and `RunSize::threads` reaches the run only `on_workers`.
+/// and `RunSize::threads` reaches the run only `on_workers`. The queries of a `is_deep` program nest as deep as a row of
+/// its items is long.
 pub struct Axis {
     pub kind: &'static str,
     pub count: u32,
     pub on_workers: bool,
+    pub is_deep: bool,
     pub run: fn(RunSize) -> Prepared,
 }
 
@@ -45,20 +47,20 @@ pub struct Prepared {
 }
 
 pub const AXES: &[Axis] = &[
-    Axis { kind: "functions", count: 200, on_workers: true, run: functions_build },
-    Axis { kind: "files", count: 100, on_workers: true, run: files_build },
-    Axis { kind: "instances", count: 200, on_workers: true, run: instances_build },
-    Axis { kind: "held_types", count: 100, on_workers: true, run: held_types_build },
-    Axis { kind: "captures", count: 200, on_workers: true, run: captures_build },
-    Axis { kind: "signature_constants", count: 200, on_workers: true, run: signature_constants_build },
-    Axis { kind: "nested_counts", count: 200, on_workers: true, run: nested_counts_build },
-    Axis { kind: "held_generics", count: 200, on_workers: true, run: held_generics_build },
-    Axis { kind: "shaders", count: 50, on_workers: false, run: shaders_generate },
-    Axis { kind: "errors", count: 200, on_workers: true, run: errors_check },
-    Axis { kind: "headers", count: 200, on_workers: true, run: header_bind },
-    Axis { kind: "requests", count: 200, on_workers: false, run: requests_serve },
-    Axis { kind: "references", count: 100, on_workers: false, run: references_serve },
-    Axis { kind: "renames", count: 100, on_workers: false, run: rename_serve },
+    Axis { kind: "functions", count: 200, on_workers: true, is_deep: false, run: functions_build },
+    Axis { kind: "files", count: 100, on_workers: true, is_deep: false, run: files_build },
+    Axis { kind: "instances", count: 200, on_workers: true, is_deep: false, run: instances_build },
+    Axis { kind: "held_types", count: 100, on_workers: true, is_deep: true, run: held_types_build },
+    Axis { kind: "captures", count: 200, on_workers: true, is_deep: false, run: captures_build },
+    Axis { kind: "signature_constants", count: 200, on_workers: true, is_deep: false, run: signature_constants_build },
+    Axis { kind: "nested_counts", count: 200, on_workers: false, is_deep: true, run: nested_counts_build },
+    Axis { kind: "held_generics", count: 200, on_workers: true, is_deep: false, run: held_generics_build },
+    Axis { kind: "shaders", count: 50, on_workers: false, is_deep: false, run: shaders_generate },
+    Axis { kind: "errors", count: 200, on_workers: true, is_deep: false, run: errors_check },
+    Axis { kind: "headers", count: 200, on_workers: true, is_deep: false, run: header_bind },
+    Axis { kind: "requests", count: 200, on_workers: false, is_deep: false, run: requests_serve },
+    Axis { kind: "references", count: 100, on_workers: false, is_deep: false, run: references_serve },
+    Axis { kind: "renames", count: 100, on_workers: false, is_deep: false, run: rename_serve },
 ];
 
 const LIBRARY_PATH: &str = "/toolchain";
