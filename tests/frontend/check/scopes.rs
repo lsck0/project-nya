@@ -161,6 +161,11 @@ type LinkForm = (&'static str, &'static str, fn(String) -> String);
 const LINK_FORMS: &[LinkForm] = &[
     ("alias", " := 7", |before| format!(" := {before}")),
     ("typed constant", ": u8 = 7", |before| format!(": u8 = {before}")),
+    ("operator", ": u64 = 7", |before| format!(": u64 = {before} + 1")),
+    ("untyped operator", " := 7", |before| format!(" := 1 + {before}")),
+    ("operator over a typed one", ": u64 = 7", |before| format!(" := {before} + 1")),
+    ("pointer", ": u8 = 7", |before| format!(" := &{before}")),
+    ("choice", ": u8 = 7", |before| format!(" := if true {{ {before} }} else {{ {before} }}")),
     ("struct", " := struct { value: u8; }", |before| format!(" := struct {{ held: {before}; }}")),
     ("tuple", " := struct { value: u8; }", |before| format!(" := struct {{ held: (u8, {before}); }}")),
 ];

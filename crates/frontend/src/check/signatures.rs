@@ -1302,6 +1302,10 @@ impl SignatureReader<'_> {
     /// A constant without a type whose value has one of its own, R-070: its type is its value's, and what is wrong with
     /// a value that has none is said here.
     fn constant_untyped_read(&mut self, declaration: Declaration) -> SignatureKind {
+        // `body_check` says which constant is too far, or that it needs itself.
+        if queries::needs_too_long(self.db, declaration) {
+            return SignatureKind::Error;
+        }
         let body = queries::constant_body(self.db, declaration);
         let written = body.result();
         if written.is_error() {
@@ -2096,6 +2100,10 @@ pub(super) fn signature_copy_read<'read>(
             }
         }
         (None, Some(_)) if marks.item.is_some_and(|(row, _)| row.name == "precedence") => SignatureKind::Skipped,
+        // `body_check` says which constant is too far, or that it needs itself.
+        (_, Some((_, NodeKind::Chain | NodeKind::Paren))) if queries::needs_too_long(db, declaration) => {
+            SignatureKind::Error
+        }
         (_, Some((value, NodeKind::Chain | NodeKind::Paren)))
             if let Ok(folded) = reader.untyped_value_read(value, None) =>
         {
