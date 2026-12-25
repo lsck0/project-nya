@@ -2476,7 +2476,7 @@ Requirement ids point to where the rule lives now.
     TPDE once its trial passes, whatever that gate gives, the compiler's speed and memory. Drops the `Backend` trait
     gate. Rejected: a P4 gate for Cranelift or a hand-written backend.
   - Line budgets: the table scaled to 100k for v1, the type checker largest, then less 2.5k for the dropped flow checks,
-    97.5k, then 100.5k, 102.5k and 110.5k since 2026-12-20. Since 2026-12-20: the total rises in steps, 149.4k on
+    97.5k, then 100.5k, 102.5k and 110.5k since 2026-12-20. Since 2026-12-20: the total rises in steps, 149.49k on
     2026-12-25, Line budgets holding the current one. Rejected: budgets set only after each phase gate (never a target).
   - LLVM: `inkwell` on one LLVM major, the newest at P1a, C++ shims for its gaps, `llvm-sys` only where it blocks,
     R-069. Rejected: `llvm-sys` alone (more `unsafe` to own).
@@ -2707,7 +2707,7 @@ Requirement ids point to where the rule lives now.
   fails CI when passed, Line budgets. First the 102.5k table stood, decided by the designer; then the total rises to
   110.5k since 2026-12-20 for what moved into v1: the SPIR-V backend 4k, the debug adapter with record and replay 3k,
   and 1k more for linking and targets. The designer accepted the agent's proposal. Since 2026-12-20: 130k, line budgets
-  after the research, and raised in steps to 149.4k by 2026-12-25, Line budgets holding the current one.
+  after the research, and raised in steps to 149.49k by 2026-12-25, Line budgets holding the current one.
 - 2026-12-20, the review's decisions. The designer decided each of these on the second full review:
   - Running on other targets: `nya run`, `nya watch`, `nya test` and `nya debug` start a non-host target through a
     runner per target, `qemu-user`, `qemu-system` for `none`, Wine, `adb` and a headless browser; hot reload patches
@@ -3282,7 +3282,7 @@ Requirement ids point to where the rule lives now.
     `crates/fuzz/src/model.rs`, and from P1a a C twin built by nya's pinned clang; the brute-force overload resolver
     stays a permanent fuzz target; the interpreter and the lowering are briefed as separate agent tasks, R-346. The
     generator's Line budgets row rises from 4k to 5.5k and the total from 130k to 131.5k. Rejected: a second independent
-    checker (a second front end for one oracle). Since 2026-12-22: the total is raised further, 149.4k on 2026-12-25,
+    checker (a second front end for one oracle). Since 2026-12-22: the total is raised further, 149.49k on 2026-12-25,
     Line budgets holding the current one.
   - A6. nya IR gets one opcode table, meaning, operands and traps per opcode, and an IR verifier after every lowering in
     debug and fuzz builds, R-347; an IR interpreter only if P3's failures cannot be placed, so the 2026-12-18 tree
@@ -10473,3 +10473,13 @@ Requirement ids point to where the rule lives now.
     same. Rejected: reading the laws only once the diagnostics are asked for (a broken revision would answer first).
   - In a release build, which reads one item of 64, the laws cost 0.9% of the instructions of `stage.load`, 1.4% of
     `stage.language_server`, 1.4% of `bench.check_literal` and 0.8% of `bench.check_program`.
+- 2026-12-25, the line budget of the harness for the memory system, decided by the agent under the principles of R-378,
+  whose Line budgets let the refactor raise it as counted. `component.harness` rises from 4,000 to 4,087 lines, those
+  measured, and the total from 149.4k to 149.49k: the memory a job works in and the number of its worker, the ceiling as
+  a fault, and the laws of the memory. Rejected: a rounded budget, which leaves room nobody decided on.
+- 2026-12-25, the memory of a simulated run ends at a fault of the one table, decided by the agent under the principles
+  of "Every fault is a rate of one table". `FaultKind::MemoryCeiling` replaces the budget's own draw, so a refused take
+  stands in `fired` and in the log a failing seed prints, and `reseed` and `rates_set` alone draw it anew. Its laws,
+  `MEMORY_LAWS`, stand in the harness beside `Law`, since `nya_native` lies below it, and read an account that a
+  `Memory` counts under its lock. Rejected: a rate drawn at each take (the takes of a thread pool come in no order, so a
+  seed would not replay), and the laws over a sample of the units (their sum needs each one).

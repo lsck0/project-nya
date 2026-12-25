@@ -2168,7 +2168,7 @@ only in `sim.rs`.
 | editor           | `lsp_server::Connection` | stdio                       | a seeded script of edits and requests         |
 | hot reload agent | `AgentLink`              | local socket, TCP over adb  | an in-memory model of the program             |
 | debugger client  | the DAP connection       | stdio                       | a seeded script of DAP requests               |
-| memory           | `Budget`                 | the counted bytes of the platform's `Memory` | counted, with a seeded ceiling per platform |
+| memory           | `Budget`                 | the counted bytes of the platform's `Memory` | counted, with a ceiling drawn by `Platform::faults` |
 | network, git     | `GitRemote`              | `gix` over `rustls`, R-286  | seeded in-memory repositories, tags, commits  |
 | processes        | `Processes`              | `std::process::Command`     | scripted exits, output and spawn failures by seed |
 | environment      | `Environment`            | `std::env` and the host's thread count | a fixed map and a fixed thread count from the scenario |
@@ -2188,7 +2188,10 @@ standard output, every spawn, every job start. Those of the simulated platform a
 `sim.rs`, drawn by its one `FaultPoints`, `Platform::faults`. Each kind that fires is kept in order with the path it hit
 and logged as `fault.fired`, so a failing seed's log tells its faults. A test opens a window of faults with `rates_set`
 and closes it so too, ends the process at a chosen change with `end_schedule`, and starts the next over what is left
-with `restart`. A test's own reads and writes, outside a trace session, draw nothing.
+with `restart`. A test's own reads and writes, outside a trace session, draw nothing. `MemoryCeiling` is drawn once for
+each seed and table of rates, the most units the memory gives, 1,023 at the highest: when a take is refused depends on
+the bytes held, and a draw at each take would differ between a real pool's runs. It refuses inside a trace session
+alone and fires at each refusal.
 
 | fault                 | injected as                     | expected outcome                                |
 | :-------------------- | :------------------------------ | :---------------------------------------------- |
@@ -2198,7 +2201,7 @@ with `restart`. A test's own reads and writes, outside a trace session, draw not
 | edit racing a build   | a `FileSystem` write mid-build  | output equals a fresh build of one revision     |
 | worker crash          | a panic in a seeded job         | an internal error, Failure modes 9; other jobs finish |
 | evaluation past its memory | R-080's budget hit at a seeded lower ceiling | a budget diagnostic with the call stack |
-| memory refused        | the platform's `Budget` refuses a take | an internal error naming the bytes asked for and held, exit 4; in the server the end of that check alone |
+| memory refused        | the platform's `Budget` refuses a take above its seed's `MemoryCeiling` | an internal error naming the bytes asked for and held, exit 4; in the server the end of that check alone |
 | agent loss            | socket closed mid-patch         | program keeps old code, `nya watch` reconnects  |
 | unreachable host      | `GitRemote` refuses to connect  | a diagnostic at the import naming the host      |
 | missing tag or commit | the remote lacks the `@`'s name | a diagnostic at the import naming the `@`       |
@@ -2259,12 +2262,14 @@ the server serves the next message. A `Sometimes` law must hold once in a run, a
 run without one of them proved little.
 
 A simulated run and a debug build read every item. A release build reads one of 64, from an offset
-`draw_hash(seed, point, law)` moves, so the points add up to every item; a broken law is read again whole.
+`draw_hash(seed, point, law)` moves, so the points add up to every item; a broken law is read again whole. The laws of
+the memory are read whole in every build, since they cost a byte's read for each 64 KiB unit in use.
 
 | table | its laws |
 | :---- | :------- |
 | `FrontendState::LAWS` | held trees at most the cap and the files just read; tokens cover the file; nodes, names and types below the ends of their arrays and pools; a file's diagnostics inside it |
 | `ServerState::LAWS` | every request answered once, none left when no job runs; every open document held by a program; every check of a program the server holds, none of a later revision |
+| `MEMORY_LAWS`, read after a batch, the lowering and a message | every unit taken flagged in a reservation or mapped apart, and none still flagged once it was given back; no free unit where no take looks; no scope of scratch open on the thread that reads |
 | `ReportState::LAWS`, `REPORT_LAWS` | every label inside the file it names, on the command line and in the server |
 
 The laws that compare a run with another one, or need the whole run, are held by the suites:
@@ -2630,6 +2635,7 @@ it the total to 148.9k: about 700 lines for The memory system, which measures 1,
 which measures 149, 250 for LLVM's arena, and the shims of ORC, lld and TPDE. The designer's second of the same day
 raises it to 5.4k and the total to 149.4k, for what was measured and LLVM's arena. The refactor of R-378 raises the
 harness as counted; the change that brings the code writes its count into the row below and into `benches/budgets.toml`.
+The memory system brought it from 4,000 to 4,087 lines and the total to 149.49k.
 
 Each row is calibrated against the prototypes' code lines per component, counted by `tokei` over `src/`, code only,
 set against how much of that component's v1 scope they cover, then the v1 scope bottom-up (design repo:
@@ -2640,7 +2646,7 @@ unmeasured is reset at its first measurement, P3's spikes or P10.
 | component | paths | lines | basis |
 | :-- | :-- | --: | :-- |
 | CLI and driver: commands, output forms, query table, `nya mcp`, `nya-sim` | `crates/cli/src/{lib,commands,queries,format_command,fix_command,bind_command}.rs`, `crates/cli/src/bin/**`, `crates/nya/src/main.rs` | 4.5k | measured 250 to 820 for 7 to 8 commands without JSON; v1 has about 30 commands with R-178's flag forms, help and completions 0.8k, dispatch 1k, R-336's three forms and R-341's trust section 0.5k, R-351's query table generating four surfaces 0.6k, `nya mcp` 0.4k, the warm database attach 0.3k, test and fuzz orchestration 0.5k, `nya-sim` 0.3k |
-| harness: simulation, executor, interners, tracing, logger and counters, crash funnel | `crates/harness/src/**` | 4k | measured 0.72 to 0.99k with interner, both executors, trace, crash, log and simulated files; adds the lock-free `TypeId` pool 0.4k, `GitRemote` and its seeded remote 0.5k, the watcher with its polling fallback 0.3k, the five traits of processes, environment, sockets, terminal and entropy 0.4k, the shuttle facade, `Budget` and fault probes 0.3k |
+| harness: simulation, executor, interners, tracing, logger and counters, crash funnel | `crates/harness/src/**` | 4.09k | measured 0.72 to 0.99k with interner, both executors, trace, crash, log and simulated files; adds the lock-free `TypeId` pool 0.4k, `GitRemote` and its seeded remote 0.5k, the watcher with its polling fallback 0.3k, the five traits of processes, environment, sockets, terminal and entropy 0.4k, the shuttle facade, `Budget` and fault probes 0.3k |
 | lexer, parser, tree, fold, precedence and shape families | `crates/frontend/src/{syntax,precedence}.rs` | 6k | measured 1.1 to 1.5k for the P1a grammar, about a third of v1's; 4.5k for the grammar and tree, 1k for the group graph, families and import rules, 0.5k for recovery, dumps and asserts; Zig's tokenizer, parser and AST are about 8k for a larger grammar |
 | formatter | `crates/frontend/src/format.rs` | 2.5k | measured 307 for a slice without width breaking; R-004's 120-column list and pipeline breaking, clause placement and kept comments over the whole grammar; Zig's `render.zig` is about 3k; its own row, since the formatter is a deliverable with its own users |
 | scopes, modules, packages, `.ni` | `crates/frontend/src/{loader,checkout,summary,interface,outline}.rs` | 6k | measured 0.06 to 0.36k without packages; summaries and scope tables 1.5k, the loader fixpoint and import graph 1k, fetch, repository keys, R-291 and `nya update` 1.2k, the checkout writer about 1k, `.ni` 0.8k, `file.embed` and R-306 0.3k |
@@ -2662,14 +2668,14 @@ unmeasured is reset at its first measurement, P3's spikes or P10.
 | language server | `crates/lsp/src/**`, frontend `completion.rs`, `editor.rs` | 7k | measured 0.17 to 0.26k for diagnostics and hover; completion with speculative expansion, definition, references, rename, symbols, semantic tokens, formatting, code actions, the custom requests, cancellation, the macro host |
 | `nya doc` | `crates/documentation/src/**` | 1.5k | unmeasured |
 | generator with its typed model, fuzzer, reducer, brute-force oracles | `crates/fuzz/src/**` | 12k | measured 0.26 to 1.29k, 1.2k for the P1a slice's generator and model; this repository's P1a generator without its model 2.06k, 2026-12-22; the generator and model grow with every phase to the whole language, 5k; the brute-force resolver, the exhaustiveness enumerator and the reference scope-set resolver 1.2k; 20 target bodies 1k; reducer and mutator 0.8k; measured 8.18k on 2026-12-23 with the generator of the interpreter's bodies, about 10k estimated with the generators of the open work |
-| total, Rust and C++ | | 149.4k | |
+| total, Rust and C++ | | 149.49k | |
 | Neovim plugin, R-402 | `editors/nvim/**` | 1k | filetype, parser build and registration, `vim.lsp.config`, format on save and the `:Nya` commands with the quickfix list, about 0.55k of Lua; highlight, injection, fold and text object queries about 0.3k, the text objects' Lua about 0.1k; its headless test outside |
 
 R-378's per-stage dumps, probes, log events and counters are inside each stage's row, about 5% of it. `std`, the
 tree-sitter grammar, `xtask`, the checklist test and every other test stand outside the budget; the executor side of hot
 reload, `std/hot`, is nya and counts under `std`.
 
-The total aims at 100k lines; a little past it is fine, and 149.4k of Rust and C++ with 1k for the Neovim plugin is
+The total aims at 100k lines; a little past it is fine, and 149.49k of Rust and C++ with 1k for the Neovim plugin is
 accepted. A component past its own budget still fails CI until a dated decision raises that budget.
 
 ## Security
