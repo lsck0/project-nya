@@ -38,6 +38,7 @@ use crate::trace::{
     Mode, TestFunction, TestTarget, line_print, listed_function, manifest_names, table_row_cells, target_is_full,
     test_targets_parse,
 };
+use crate::tree_writes::TreeTimes;
 use crate::{
     BUDGETS_PATH, Failures, ListedTest, PHASES, PROJECT_SPEC_PATH, REQUIREMENTS_PATH, SlowMark, TODO_PATH,
     listed_tests_parse, phase_index, toml_parse,
@@ -538,11 +539,13 @@ impl Ci {
         self.part_end("clippy");
         self.nya_build(false, &inputs.plan);
         self.part_end("build");
+        let tree_times = TreeTimes::read(&self.root)?;
         self.tests_run(&inputs.tier(false), &inputs.plan);
         self.nvim_plugin_test();
         self.part_end("nvim");
         // Before `full`'s steps, whose wall-time clauses no other test may run beside.
         self.tests_beside_await(phase.index);
+        self.failures_add(tree_times.written_since(&self.root));
         self.part_end("slow tests");
 
         if self.mode == Mode::Full {
@@ -552,8 +555,10 @@ impl Ci {
             // Before the tests that link them.
             self.xtask_command_run(&["archives", "--check"]);
             self.part_end("archives");
+            let tree_times = TreeTimes::read(&self.root)?;
             self.tests_run(&inputs.tier(true), &inputs.plan);
             self.shuttle_tests_run(&inputs);
+            self.failures_add(tree_times.written_since(&self.root));
             self.simulation_driver_build();
             self.part_end("nya-sim");
             self.xtask_command_run(&["fuzz-smoke"]);
@@ -2292,6 +2297,9 @@ mod tests {
         ];
         assert_eq!(calls, expected);
         assert!(ci.printed.last().is_some_and(|line| line.starts_with("ci: took ")), "{:?}", ci.printed);
+        // The stand-in for cargo writes into it at every call.
+        let written = "ci: FAIL tree docs/TODO.md was written while the tests ran";
+        assert_eq!(ci.printed.iter().filter(|line| line.starts_with(written)).count(), 1, "{:?}", ci.printed);
     }
 
     #[test]

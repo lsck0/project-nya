@@ -487,26 +487,43 @@ fn bench_check_fails_a_planted_regression_of_a_row_per_byte() {
     }
 }
 
-/// Compiles every bench and returns the name and the path of each executable, and what cargo compiled for them anew.
-fn benches_compiled(platform: &Platform) -> (Vec<(String, String)>, Vec<String>) {
+/// The benches as cargo compiles them: the name of each executable, and the files whose edit compiles one again.
+struct BenchBuild {
+    executables: Vec<String>,
+    watched: Vec<String>,
+}
+
+/// Compiles every bench and reads what cargo watches from its own files, not by an edit of the tree: the dependencies
+/// rustc wrote beside each output, and the paths each build script printed.
+fn benches_build(platform: &Platform) -> BenchBuild {
     let compiled = cargo_run(platform, &["bench", "--locked", "--benches", "--no-run", "--message-format", "json"]);
     assert_eq!(compiled.code, Some(0), "cargo bench --no-run: {}", String::from_utf8_lossy(&compiled.stderr));
-    let (mut executables, mut anew) = (Vec::new(), Vec::new());
+    let mut build = BenchBuild { executables: Vec::new(), watched: Vec::new() };
     for line in String::from_utf8_lossy(&compiled.stdout).lines() {
         let message: serde_json::Value = serde_json::from_str(line).expect("cargo writes JSON lines");
-        if message["reason"] != "compiler-artifact" {
+        // A package of the registry is locked to its version, so no edit reaches it.
+        if !message["package_id"].as_str().unwrap_or_default().starts_with("path+") {
             continue;
         }
-        let name = message["target"]["name"].as_str().expect("an artifact names its target").to_owned();
-        if message["fresh"] == false {
-            anew.push(name.clone());
+        if let Some(directory) = message["out_dir"].as_str() {
+            let printed = text_read(&Path::new(directory).with_file_name("run").join("stdout"));
+            let paths = printed.lines().filter_map(|line| line.split_once("rerun-if-changed="));
+            build.watched.extend(paths.map(|(_, path)| path.to_owned()));
         }
-        if let Some(path) = message["executable"].as_str() {
-            executables.push((name, path.to_owned()));
+        if message["executable"].is_string() {
+            build.executables.push(message["target"]["name"].as_str().expect("an artifact has a name").to_owned());
+        }
+        for output in message["filenames"].as_array().into_iter().flatten().filter_map(serde_json::Value::as_str) {
+            let output = Path::new(output);
+            let stem = output.file_stem().and_then(|stem| stem.to_str()).expect("an output has a name");
+            let dependencies = output.with_file_name(format!("{}.d", stem.strip_prefix("lib").unwrap_or(stem)));
+            if output.extension().is_none_or(|extension| extension == "rlib") && dependencies.exists() {
+                let listed = text_read(&dependencies);
+                build.watched.extend(listed.split_whitespace().map(str::to_owned));
+            }
         }
     }
-    executables.sort();
-    (executables, anew)
+    build
 }
 
 /// Only the `nya` executable records the commit and the state of the tree, so a commit or an edit of a document leaves
@@ -514,19 +531,20 @@ fn benches_compiled(platform: &Platform) -> (Vec<(String, String)>, Vec<String>)
 #[test]
 fn an_edit_of_a_document_compiles_no_bench_again() {
     let platform = Platform::real();
-    let (executables, _) = benches_compiled(&platform);
-    let names: Vec<&str> = executables.iter().map(|(name, _)| name.as_str()).collect();
+    let BenchBuild { executables, watched } = benches_build(&platform);
     for bench in ["compile_frontend", "compile_frontend_ir", "hot_reload", "hot_reload_ir"] {
-        assert!(names.contains(&bench), "{bench} is compiled: {names:?}");
+        assert!(executables.iter().any(|name| name == bench), "{bench} is compiled: {executables:?}");
     }
-    let touch = ProcessCommand {
-        program: "touch".into(),
-        arguments: vec!["docs/TODO.md".to_owned()],
-        directory: None,
-        environment: Vec::new(),
-    };
-    assert_eq!(platform.processes.run(&touch).expect("touch runs").code, Some(0));
-    assert_eq!(benches_compiled(&platform), (executables, Vec::new()), "what an edit of TODO.md compiles again");
+    for source in ["benches/compile_frontend.rs", "crates/frontend/src/lib.rs", "src/signal.c"] {
+        assert!(watched.iter().any(|path| path == source), "cargo watches {source}: {watched:?}");
+    }
+    let root = platform.environment.current_directory().expect("the test knows its directory");
+    let documents = root.join("docs");
+    for path in &watched {
+        let path = root.join(path);
+        assert!(!path.starts_with(&documents), "a document compiles a bench again: {}", path.display());
+        assert!(!documents.starts_with(&path), "an edit below {} compiles a bench again", path.display());
+    }
     // The commit reaches a build through that package's build script alone.
     let nya =
         cargo_run(&platform, &["tree", "--locked", "--package", "nya-tests", "--edges", "all", "--prefix", "none"]);
@@ -638,7 +656,8 @@ fn stages_held_over_the_corpus(stages: &[&str]) {
         assert_eq!(items, Some(CORPUS_LINES), "[stage.{stage}]'s bench {bench:?} runs over the 1M-line corpus");
     }
     let platform = Platform::real();
-    let checked = cargo_run(&platform, &["xtask", "bench", "--check"]);
+    // Named, the budgets are compared with and never written: a test leaves the tracked tree as it is.
+    let checked = cargo_run(&platform, &["xtask", "bench", "--check", "--budgets", BUDGETS_PATH]);
     let stdout = String::from_utf8_lossy(&checked.stdout).into_owned();
     assert_eq!(checked.code, Some(0), "cargo xtask bench --check holds every budget:\n{stdout}");
     for stage in stages {

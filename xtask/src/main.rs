@@ -45,6 +45,7 @@ mod parent;
 mod queue;
 mod style;
 mod trace;
+mod tree_writes;
 
 use change::{Change, NOTHING_LINE};
 use counts::{Counts, bench_id, counts_measure};

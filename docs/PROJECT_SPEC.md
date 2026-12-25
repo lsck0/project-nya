@@ -140,6 +140,7 @@ xtask/                      every project command, cargo xtask <command>, outsid
   src/style.rs              the rules of code style the sources still break, counted by file against benches/style.toml
   src/trace.rs              traceability through tests/requirements.toml, the test targets and their tiers
   src/documents.rs          the width, the characters and the limits of the documents, and what an entry rejected
+  src/tree_writes.rs        whether a test wrote into the tracked tree, by the time and the size of each file
   src/fuzz_smoke.rs         cargo xtask fuzz, one wrapper by hand, and fuzz-smoke, every fuzz/fuzz_targets/ wrapper at
                             once, on the pinned nightly, each target with a body wrapped with the features it reaches
   archives.toml             the hash of every prebuilt archive per target, R-404; the archives are built, not checked in
@@ -10186,3 +10187,7 @@ Requirement ids point to where the rule lives now.
     of the gate; and one feature set for the release too, which would ship what the tests ask for.
   - The Neovim test checks each file once, through a script that keeps what `nya` printed for the comparison: 203 s in
     place of 511 s, and of over 900 s with the build before. Rejected: fewer files, which weakens the test.
+  - A test writes into no tracked file, and the gate fails one that does. The test that an edit of a document compiles
+    no bench again reads the files cargo watches instead of touching `docs/TODO.md`, and the checks of the budgets name
+    the file they compare with, which is then never rewritten. Rejected: a copy of the tree for that test, which would
+    compile every bench a second time.
