@@ -436,12 +436,12 @@ instructions = 285883
 # The `check` row's program over a `std/core` of ten times the size, so what a declaration no program names costs.
 [bench.check_grown_std]
 bench = "compile_frontend::check_grown_std"
-instructions_per_byte = 332
+instructions_per_byte = 330
 
 # `nya check` whole over the generated program of 84,305 lines the compiler's speed is measured with, on one worker.
 [bench.check_program]
 bench = "compile_frontend::check_program"
-instructions = 3362560421
+instructions = 3264521696
 
 # The lowering that hashes each function, beside the `lower` row, over ten files of that program.
 [bench.lower_hash]
@@ -455,7 +455,7 @@ instructions = 1461297496
 # Types in wide, deep layers, beside the `names` row, whose input holds one cycle.
 [bench.names_layers]
 bench = "compile_frontend::names_layers"
-instructions = 215265292
+instructions = 206496315
 # hover, completion, definition and references of one place, the last over the project's files loaded cold
 [bench.language_server_place]
 bench = "compile_frontend::language_server_place"
@@ -531,7 +531,7 @@ check_calls_per_worker_max = 18
 salsa_calls_per_handle_max = 28
 
 [scaling.salsa]
-functions = 48640
+functions = 48635
 files = 67290
 instances = 91770
 captures = 24460
