@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="8 42 509 258" role="img" aria-label="nya">
+  <style>
+    path { fill: none; stroke: #17171c; stroke-miterlimit: 10 }
+    @media (prefers-color-scheme: dark) { path { stroke: #f4f4f0 } }
+  </style>
+  <!-- n, y, a (cat head + tail) -->
+  <path stroke-width="24" d="M44 216V108H64M78 108H116L140 132V216"/>
+  <path stroke-width="24" d="M188 96V180L212 204H258M284 96V240L260 264H196"/>
+  <path stroke-width="24" d="M373 204H356L332 180V88L362 108H398L428 88V204M387 204H464L484 184"/>
+  <!-- eyes -->
+  <path stroke-width="7" d="M350 161L361 148L372 161M388 161L399 148L410 161"/>
+</svg>

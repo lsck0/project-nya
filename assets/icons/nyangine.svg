@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="nya">
+  <!-- the cat of the logo, nyangine.svg, on a tile that shows on light and dark backgrounds -->
+  <rect width="256" height="256" rx="48" fill="#f4f4f0"/>
+  <g transform="translate(128 128) scale(1.2) translate(-406 -141)" fill="none" stroke="#17171c" stroke-miterlimit="10">
+    <path stroke-width="24" d="M373 204H356L332 180V88L362 108H398L428 88V204M387 204H464L484 184"/>
+    <path stroke-width="7" d="M350 161L361 148L372 161M388 161L399 148L410 161"/>
+  </g>
+</svg>

@@ -316,8 +316,9 @@ assets/                     fonts, logos and icons that the examples and the pro
                             and the prebuilt C libraries, so an asset that std or the engine embeds stands in its
                             scope's own folder of `lib/`, R-105, `lib/engine/render2d/fonts/` for one
   fonts/                    IBM Plex Mono and Inter, in the files the engine has too
-  logos/                    nya.txt, the banner of hello_cli
-  icons/                    nyangine's icon as a png and as an ico for Windows
+  logos/                    nyangine.svg, the logo, at the top of README.md; nya.txt, the banner of hello_cli
+  icons/                    nyangine.svg, the logo's cat on a tile; the png and the ico for Windows drawn from it, and
+                            nyangine-16.svg for the ico's smallest size
 games/
   gnyame/                   the game written anew in nya, a directory with build.nl, its tests ported beside it
 editors/                    editor support
