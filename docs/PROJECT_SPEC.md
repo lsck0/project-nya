@@ -313,11 +313,10 @@ crates/
   nya_native/               the one crate allowing unsafe code: the safe LLVM facade, C++ shims, clang, signal handler,
                             the tree-sitter grammar's loader behind `tree_sitter`, R-007, OrcTargetProcess mapping and
                             relocating for std/hot until P10, marked temporary
-    src/meter.rs            the counter of allocator calls and its owners, installed by tests/frontend/ alone, R-378
     src/signal.c            behind `signal`, the crash funnel's signal handler, COMPILER_SPEC, Failure modes 9, which
                             hands a fatal signal to the thread that reports it
     src/meter.rs            the counter of allocator calls and its owners, `harness::meter`, installed by
-                            tests/scaling/ alone, R-378
+                            tests/scaling/ and tests/frontend/, R-378
     src/c_abi.rs c_abi.cpp  C signatures classified by clang into flat tables, behind the `clang` feature, R-303
     src/clang.rs clang.cpp  a C header read by clang into flat tables, behind the `clang` feature, R-304
 lib/                        all the code of the language, in nya, shipped along with it as this one folder

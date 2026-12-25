@@ -9,7 +9,7 @@
 //! 5. `MeterRun::counts` reads what was counted.
 //!
 //! The owners are named only in a build with debug assertions, so a release build spends nothing on them, and
-//! `tests/scaling/` alone installs the allocator.
+//! only `tests/scaling/` and `tests/frontend/` install the allocator.
 
 use std::alloc::{GlobalAlloc, Layout};
 use std::cell::Cell;

@@ -1,5 +1,5 @@
 //! `crates/nya_native/src/meter.rs`: which owner a thread counts for. The counts themselves are read in
-//! `tests/scaling/main.rs`, the one binary whose allocator counts.
+//! `tests/scaling/` and `tests/frontend/`, whose allocator counts.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 

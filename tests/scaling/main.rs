@@ -10,7 +10,7 @@
 //! `workers_judge` runs the axes on more workers too, which may add a number of calls for each worker, that grows with
 //! no item.
 //!
-//! The allocator counts here alone, a debug build's, whose owners `nya_native::meter` names. LLVM's own memory comes
+//! The allocator counts here and in `tests/frontend/`, a debug build's, whose owners `nya_native::meter` names. LLVM's own memory comes
 //! from `malloc`, which no Rust allocator sees.
 
 mod axes;

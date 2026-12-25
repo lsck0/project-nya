@@ -12,8 +12,8 @@ use std::sync::Arc;
 use super::clauses::evaluated_nodes;
 use super::enums::enum_name_taken;
 use super::names::{
-    Named, OwnMembers, Scope, first_names, import_split, member_name, member_owner, path_names, path_texts,
-    path_walk, scope_bound, target_walk, type_members,
+    Named, OwnMembers, Scope, first_names, import_split, member_name, member_owner, path_names, path_texts, path_walk,
+    scope_bound, target_walk, type_members,
 };
 use super::operators::attached_named;
 use super::signatures::names_function_type;
