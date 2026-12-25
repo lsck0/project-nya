@@ -116,7 +116,7 @@ dump = "check"
 sources = ["crates/backend/src/lower.rs", "crates/backend/src/lower/**"]
 bench = "compile_frontend::lower"
 gate = "compile_frontend::lower"
-instructions = 47482819
+instructions = 36604711
 speedup_8 = 0
 fuzz = "check"
 tests = { unit = "crates/backend/src/lower.rs", property = "tests/fuzz/generate_body.rs::a_program_lowers_to_ir_that_verifies_and_to_the_hash_of_its_twin", simulation = "tests/simulation/main.rs::lower_schedules" }
@@ -129,7 +129,7 @@ dump = "codegen"
 sources = ["crates/backend/src/ir.rs", "crates/backend/src/ir/opcode.rs"]
 bench = "compile_frontend::ir"
 gate = "compile_frontend::ir"
-instructions = 12165436
+instructions = 10001570
 fuzz = "codegen"
 tests = { unit = "crates/backend/src/ir.rs", property = "tests/fuzz/generate_ir.rs::generated_modules_verify_and_repeat_from_their_seed", simulation = "tests/simulation/main.rs::lower_schedules" }
 probes = ["ir.verify"]
@@ -450,7 +450,7 @@ instructions = 3264521696
 # The lowering that hashes each function, beside the `lower` row, over ten files of that program.
 [bench.lower_hash]
 bench = "compile_frontend::lower_hash"
-instructions = 53925723
+instructions = 50960907
 speedup_8 = 0
 
 [bench.shader]
