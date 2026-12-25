@@ -200,6 +200,7 @@ const OUTLINE_INPUTS: &[&str] = &[
     "scope outlined;\nconst T.a := b; const (_ <+> _) := join; const plain := join;\n",
     "scope outlined;\nconst origin := struct { x: u8; }.{ x = 1 };\n",
     "scope outlined;\nconst same := struct { x: u8; } == struct { x: u8; }; const f := fn() { } == fn() { };\n",
+    "scope outlined;\nconst a := scope \"std/\\u{69}o\";\nconst b := scope \"\\u{std/io\";\n",
 ];
 
 fn outline_corpus() -> Vec<Vec<u8>> {
