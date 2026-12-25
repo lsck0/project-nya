@@ -536,6 +536,29 @@ fn a_chain_of_enum_values_never_takes_the_stack() {
     }
 }
 
+/// Sizes of types beside a field of a later phase: the phase ends no search for the row, and a circle is its one error.
+/// It runs on a worker, whose stack holds a row as long as one may be.
+#[test]
+fn a_chain_of_sizes_of_types_with_a_form_of_a_later_phase_ends_in_the_phase_or_its_circle() {
+    let chain_check = |(first, wanted): (&str, (u8, usize))| {
+        let head = "const Holder := struct(T: type) { v: T[]; };\nconst meta := scope \"std/meta\";\n";
+        let mut source = format!("scope main;\n{head}");
+        for index in (0..=2_000).rev() {
+            let held = if index == 0 { first.to_owned() } else { format!("u8[c{}]", index - 1) };
+            source.push_str(&format!(
+                "const c{index} := meta.size_of(S{index});\nconst S{index} := struct {{ h: {held}; id: Holder(u8); }};\n"
+            ));
+        }
+        let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
+        assert_eq!((code, diagnostics.len()), wanted, "{first}: {diagnostics:?}");
+        assert!(diagnostics.iter().all(|diagnostic| diagnostic["code"] == "N0041"), "{diagnostics:?}");
+    };
+    let forms = vec![("u8", (2, 0)), ("u8[c2000]", (1, 1))];
+    for checked in jobs::map(&ThreadExecutor::new(2), forms, Arc::new(chain_check)) {
+        checked.unwrap_or_else(|panic| panic!("{panic:?}"));
+    }
+}
+
 /// The mistakes in a type are each reported, whether a length before them stands on a cycle or needs too much, R-142.
 #[test]
 fn a_type_written_after_a_cycle_or_a_long_chain_keeps_its_own_errors() {
