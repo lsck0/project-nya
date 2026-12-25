@@ -57,6 +57,7 @@ scope job(workers_max: u64 = 8) requires workers_max > 0;
 
 const arena := scope "std/arena";
 const atomic := scope "std/atomic";
+const bits := scope "std/bits";
 const build := scope "std/build";
 const contexts := scope "std/context";
 const convert := scope "std/convert";
@@ -103,6 +104,9 @@ const TAG_MASK: u64 = 4095;
 
 const NONE: u32 = u32.maximum;
 
+/// The low bits of `Pool.free_first` that hold a slot.
+const FREE_BITS: u32 = 32;
+
 /// The queue of every thread that is no worker. Worker `n` has queue `n`, from 1.
 const INBOX: u64 = 0;
 /// The queue of jobs that wait for each other outside.
@@ -119,6 +123,9 @@ const CHAIN_PLACES: u64 = 2048;
 const REPORT_STEPS_MAX: u64 = 16;
 /// How many steps of a chain a waiting thread remembers.
 const PATH_MAX: u64 = 256;
+/// The slots of a pool in words of bits, which note where a thread sleeps.
+const SLEEP_WORD_BITS: u64 = 64;
+const SLEEP_WORDS: u64 = (1 << PLACE_BITS) / SLEEP_WORD_BITS;
 
 // The states of a job, the low bits of its word. The rest is the generation of its slot, so that a ticket kept past
 // the end matches nothing.
@@ -143,7 +150,7 @@ const POOL_ENDING: u64 = 1;
 const POOL: live.Kind = .{
     name = "job pool",
     numbers = .{
-        .{ name = "unfinished" },
+        .{ name = "unfinished", measured_only = true },
         .{ name = "submitted", measured_only = true },
         .{ name = "dropped" },
         .{ name = "refused" },
@@ -187,7 +194,11 @@ const GROUP_WAITED: u64 = 1;
 
 const GROUP: live.Kind = .{
     name = "job group",
-    numbers = .{ .{ name = "jobs" }, .{ name = "spawned" }, .{ name = "skipped" } },
+    numbers = .{
+        .{ name = "jobs", measured_only = true },
+        .{ name = "spawned", measured_only = true },
+        .{ name = "skipped" },
+    },
     states = .{ "open", "waited for" },
     links = .{ "of", "waited for by" },
 };
@@ -226,23 +237,39 @@ const Slot := struct {
     /// Generation and state. It turns to `QUEUED` and to `RUNNING` only under the lock of the job's queue, and to `FREE`
     /// under `guard`.
     word: atomic.Atomic(u64) = .{};
-    /// How many threads sleep until the job ends, on `ended`, which moves when they should look again.
-    waiters: atomic.Atomic(u32) = .{};
-    ended: atomic.Atomic(u32) = .{};
     /// How many of `after` have not ended, and one more until `submit` is through with them.
     pending: atomic.Atomic(u32) = .{};
     queue: atomic.Atomic(u32) = .{};
-    after: atomic.Atomic(u64)[AFTER_MAX] = .{};
-    after_count: atomic.Atomic(u32) = .{};
-    /// The ticket the running job waits for now.
-    waits_for: atomic.Atomic(u64) = .{};
+    /// Under the lock of its queue.
+    previous: u32 = NONE;
+    next: u32 = NONE;
+    priority: Priority = .normal;
     /// Whether its group has yet to let it begin, which counts in `pending`.
     is_held: atomic.Atomic(b8) = .{};
+    /// How many threads sleep until the job ends, on `ended`, which moves when they should look again.
+    waiters: atomic.Atomic(u32) = .{};
+    ended: atomic.Atomic(u32) = .{};
+    /// The next free slot while this one is free. Only the pool's free list reads and writes it.
+    free_next: atomic.Atomic(u32) = .{ value = NONE };
+    /// How many groups that wait outside the running job has. Only its thread looks.
+    groups: u32 = 0;
+    /// The ticket the running job waits for now.
+    waits_for: atomic.Atomic(u64) = .{};
 
+    // What the thread that runs the job reads, behind the scheduling words above.
+    run: fn(value: meta.Any) = nothing;
+    value: ?meta.Any = .none;
+    tracing: trace.Thread = .{};
+    /// What the job's `context.random` is made of.
+    random_key: u64 = 0;
     /// Guards the jobs that come after this one, and what a report reads.
     guard: thread.SpinLock = .{};
     /// The first edge to such a job: its place times `AFTER_MAX`, plus which of its `after` this one is.
     successors: u32 = NONE;
+    after_count: atomic.Atomic(u32) = .{};
+
+    // What only the edges between jobs and a report read.
+    after: atomic.Atomic(u64)[AFTER_MAX] = .{};
     /// The edge behind each of this job's own, under the guard of the job that one starts from.
     edge_next: u32[AFTER_MAX] = .{};
     site: meta.Location = error.NOWHERE;
@@ -253,24 +280,36 @@ const Slot := struct {
     began: u64 = 0;
     runner: ?u32 = .none;
     runner_object: live.Object = .{};
-
-    /// Under the lock of its queue.
-    previous: u32 = NONE;
-    next: u32 = NONE;
-    priority: Priority = .normal;
-    /// Under the pool's `free_lock`.
-    free_next: u32 = NONE;
-    /// How many groups that wait outside the running job has. Only its thread looks.
-    groups: u32 = 0;
-
-    run: fn(value: meta.Any) = nothing;
-    value: ?meta.Any = .none;
-    tracing: trace.Thread = .{};
-    /// What the job's `context.random` is made of.
-    random_key: u64 = 0;
 };
 
 const nothing := fn(_: meta.Any) {};
+
+/// How many cells a count that every submitting thread adds to is spread over.
+const STRIPES: u64 = 16;
+
+/// One cell of `Stripes`, alone on its cache line.
+@align(64)
+const Stripe := struct {
+    value: atomic.Atomic(u64) = .{};
+};
+
+/// A count that many threads add to, each to the cell of its own line, and that is read as the sum of them.
+const Stripes := struct {
+    cells: Stripe[STRIPES] = .{};
+};
+
+const Stripes.add := fn(stripes: *mut Stripes) {
+    let place := convert.exact(u64, context.thread.index) % STRIPES;
+    stripes.cells[place].value.add(1, .relaxed);
+};
+
+const Stripes.total := fn(stripes: *Stripes) -> u64 {
+    let mut total: u64 = 0;
+    for cell in &stripes.cells {
+        total += cell.value.load(.relaxed);
+    }
+    return total;
+};
 
 @align(64)
 const Queue := struct {
@@ -350,13 +389,18 @@ pub const Pool := struct {
     seats_of_threads: atomic.Atomic(u32) = .{};
 
     @align(64)
-    free_lock: thread.SpinLock = .{};
-    free_first: u32 = 0;
+    helpers_lock: thread.SpinLock = .{};
     helpers: ?*mut Helper = .none;
+
+    /// The first free slot below the low `FREE_BITS`, and above them how often the list changed, so that a pop which
+    /// found a slot taken and put back meanwhile does not match.
+    @align(64)
+    free_first: atomic.Atomic(u64) = .{};
     unfinished: atomic.Atomic(u32) = .{};
 
     @align(64)
-    submitted: atomic.Atomic(u64) = .{};
+    submitted: Stripes = .{};
+    @align(64)
     refused: atomic.Atomic(u64) = .{};
     /// Jobs that a waiting thread ran itself, and how long threads slept for jobs.
     helped: atomic.Atomic(u64) = .{};
@@ -370,6 +414,8 @@ pub const Pool := struct {
     waking: atomic.Atomic(u32) = .{};
     /// How many threads are about to sleep or asleep for the end of a job.
     blocked: atomic.Atomic(u32) = .{};
+    /// A bit for each slot that a thread sleeps at or did, see `Pool.waiters_wake`.
+    sleeping_slots: atomic.Atomic(u64)[SLEEP_WORDS] = .{};
 
     queues: Queue[QUEUES] = .{};
     workers: Worker[workers_max] = .{};
@@ -411,7 +457,7 @@ requires options.jobs_max > 0 and options.jobs_max <= JOBS_MAX and options.worke
     let word := ((tag << USE_BITS) | 1) << STATE_BITS;
     for index in 0 .. options.jobs_max {
         let free_next := if index + 1 < options.jobs_max { index + 1 } else { NONE };
-        pool.slots[index] = .{ word = .{ value = word }, free_next };
+        pool.slots[index] = .{ word = .{ value = word }, free_next = .{ value = free_next } };
     }
     context.live.capacity_set(object, POOL_UNFINISHED, options.jobs_max);
     let mut refusal: ?error.Error = .none;
@@ -626,7 +672,7 @@ requires options.after.count <= AFTER_MAX
     let more: u32 = if is_held { 2 } else { 1 };
     slot.pending.store(after_count + more, .relaxed);
     slot.word.store((generation << STATE_BITS) | PENDING, .sequential);
-    pool.submitted.add(1, .relaxed);
+    pool.submitted.add();
     if live.IS_MEASURING {
         context.live.add(pool.object, POOL_SUBMITTED);
     }
@@ -664,29 +710,50 @@ const Pool.pending_less := fn(pool: *mut Pool, index: u32) {
     }
 };
 
+/// Takes the first slot off the free list, which no lock guards: the head changes by one compare and exchange.
 const Pool.slot_take := fn(pool: *mut Pool) -> ?u32 {
-    pool.free_lock.acquire();
-    let index := pool.free_first;
-    if index != NONE {
-        pool.free_first = pool.slots[index].free_next;
-        pool.unfinished.add(1, .relaxed);
+    let mut head := pool.free_first.load(.acquire);
+    let mut index: u32 = NONE;
+    loop limit none {
+        index = convert.truncate(u32, head);
+        if index == NONE {
+            return .none;
+        }
+        let next := pool.slots[index].free_next.load(.relaxed);
+        switch pool.free_first.compare_exchange_weak(head, free_head_made(head, next), .acquire_release) {
+            case .value(_) { break; }
+            case .error(newer) { head = newer; }
+        }
     }
-    pool.free_lock.release();
-    if index == NONE {
-        return .none;
+    pool.unfinished.add(1, .relaxed);
+    if live.IS_MEASURING {
+        context.live.add(pool.object, POOL_UNFINISHED);
     }
-    context.live.add(pool.object, POOL_UNFINISHED);
     return .some(index);
 };
 
 const Pool.slot_return := fn(pool: *mut Pool, index: u32) {
     // Before the slot is free, or the number would run ahead of the slots there are.
-    context.live.subtract(pool.object, POOL_UNFINISHED);
-    pool.free_lock.acquire();
-    pool.slots[index].free_next = pool.free_first;
-    pool.free_first = index;
+    if live.IS_MEASURING {
+        context.live.subtract(pool.object, POOL_UNFINISHED);
+    }
     pool.unfinished.subtract(1, .release);
-    pool.free_lock.release();
+    let slot := &mut pool.slots[index];
+    let mut head := pool.free_first.load(.relaxed);
+    loop limit none {
+        slot.free_next.store(convert.truncate(u32, head), .relaxed);
+        switch pool.free_first.compare_exchange_weak(head, free_head_made(head, index), .acquire_release) {
+            case .value(_) { break; }
+            case .error(newer) { head = newer; }
+        }
+    }
+};
+
+/// The free list's head after `head` is replaced by one that points to `first`: the change count moves on, which a
+/// pop that read the old head cannot match even where the same slot is its first again.
+const free_head_made := fn(head: u64, first: u32) -> u64 {
+    let changes: u32 = convert.truncate(u32, head >> FREE_BITS) +% 1;
+    return (convert.exact(u64, changes) << FREE_BITS) | convert.exact(u64, first);
 };
 
 /// The state of a ticket's job, `FREE` once it has ended.
@@ -746,7 +813,7 @@ const Pool.enqueue := fn(pool: *mut Pool, index: u32) {
         pool.slots[slot.previous].next = index;
     }
     queue.last[priority] = index;
-    slot.word.store((slot.word.load(.relaxed) & ~STATE_MASK) | QUEUED, .sequential);
+    slot.word.store((slot.word.load(.relaxed) & ~STATE_MASK) | QUEUED, .release);
     queue.waiting[priority].add(1, .relaxed);
     let depth := queue.depth.add(1, .sequential) + 1;
     queue.lock.release();
@@ -782,12 +849,46 @@ const Pool.sleepers_wake := fn(pool: *mut Pool) {
 };
 
 /// Threads asleep for the end of a job take a group's jobs that wait outside too, since every worker may be one of them.
-/// It looks at each slot, and so is asked once for a whole group.
+/// It looks at the slots that a thread slept at, `sleeping_slots`, and not at each slot of the pool, and so is asked once
+/// for a whole group.
 const Pool.waiters_wake := fn(pool: *mut Pool) {
-    if pool.blocked.load(.sequential) > 0 {
-        for slot in pool.slots {
-            slot.waiters_wake();
+    if pool.blocked.load(.sequential) == 0 {
+        return;
+    }
+    let words := (pool.slots.count + SLEEP_WORD_BITS - 1) / SLEEP_WORD_BITS;
+    for word_place in 0 .. words {
+        let mut marked := pool.sleeping_slots[word_place].load(.sequential);
+        while marked != 0 limit iterations SLEEP_WORD_BITS {
+            let bit := bits.trailing_zeros(marked);
+            marked = marked & (marked -% 1);
+            pool.sleeping_wake(word_place * SLEEP_WORD_BITS + bit);
         }
+    }
+};
+
+/// Wakes the sleepers at one slot. A slot where none sleeps is forgotten, and put back where one came meanwhile: its
+/// `waiters` is counted before the mark is made, so one of the two looks finds the other.
+const Pool.sleeping_wake := fn(pool: *mut Pool, place: u64) {
+    let slot := &mut pool.slots[place];
+    if slot.waiters.load(.sequential) > 0 {
+        slot.waiters_wake();
+        return;
+    }
+    let word := &mut pool.sleeping_slots[place / SLEEP_WORD_BITS];
+    let bit: u64 = 1 << convert.exact(u32, place % SLEEP_WORD_BITS);
+    _ = word.and(~bit, .sequential);
+    if slot.waiters.load(.sequential) > 0 {
+        _ = word.or(bit, .sequential);
+        slot.waiters_wake();
+    }
+};
+
+/// Notes that a thread sleeps or is about to at this slot, behind the count of `waiters`.
+const Pool.sleeping_mark := fn(pool: *mut Pool, place: u64) {
+    let word := &mut pool.sleeping_slots[place / SLEEP_WORD_BITS];
+    let bit: u64 = 1 << convert.exact(u32, place % SLEEP_WORD_BITS);
+    if (word.load(.sequential) & bit) == 0 {
+        _ = word.or(bit, .sequential);
     }
 };
 
@@ -820,7 +921,7 @@ const Pool.unlink := fn(pool: *mut Pool, queue: *mut Queue, index: u32) {
     }
     queue.waiting[priority].subtract(1, .relaxed);
     queue.depth.subtract(1, .sequential);
-    slot.word.store((slot.word.load(.relaxed) & ~STATE_MASK) | RUNNING, .sequential);
+    slot.word.store((slot.word.load(.relaxed) & ~STATE_MASK) | RUNNING, .release);
 };
 
 /// The last or the first job of one priority put into a queue.
@@ -1045,6 +1146,12 @@ const Pool.inside := fn(pool: *mut Pool, $body: fn()) {
         }
         return;
     }
+    if context.job.lent_pool == meta.address(pool) and let .some(own) := context.job.lent {
+        with context.allocator = own {
+            under(0, &pool.given, body);
+        }
+        return;
+    }
     let helper := pool.helper_take();
     let lent := &mut helper.child.memory;
     if is_inside {
@@ -1062,12 +1169,12 @@ const Pool.inside := fn(pool: *mut Pool, $body: fn()) {
 
 /// An arena for the jobs that a thread which is no worker runs, its own until `helper_return`.
 const Pool.helper_take := fn(pool: *mut Pool) -> *mut Helper {
-    pool.free_lock.acquire();
+    pool.helpers_lock.acquire();
     let found := pool.helpers;
     if let .some(helper) := found {
         pool.helpers = helper.next;
     }
-    pool.free_lock.release();
+    pool.helpers_lock.release();
     if let .some(helper) := found {
         return helper;
     }
@@ -1081,10 +1188,33 @@ const Pool.helper_take := fn(pool: *mut Pool) -> *mut Helper {
 };
 
 const Pool.helper_return := fn(pool: *mut Pool, helper: *mut Helper) {
-    pool.free_lock.acquire();
+    pool.helpers_lock.acquire();
     helper.next = pool.helpers;
     pool.helpers = .some(helper);
-    pool.free_lock.release();
+    pool.helpers_lock.release();
+};
+
+/// For a thread that is in no job of the pool, the helper its waits run their jobs in, taken once for the outermost wait
+/// and not for each job. `.none` where the thread is in a job of the pool, which has an arena of its own, or holds one
+/// already.
+const Pool.helper_hold := fn(pool: *mut Pool) -> ?*mut Helper {
+    let address := meta.address(pool);
+    if context.job.pool == address or context.job.lent_pool == address {
+        return .none;
+    }
+    let helper := pool.helper_take();
+    context.job.lent_pool = address;
+    context.job.lent = .some(&mut helper.child.memory);
+    return .some(helper);
+};
+
+const Pool.helper_release := fn(pool: *mut Pool, held: ?*mut Helper) {
+    let .some(helper) := held else {
+        return;
+    };
+    context.job.lent_pool = 0;
+    context.job.lent = .none;
+    pool.helper_return(helper);
 };
 
 /// Runs a job that this thread took, on top of whatever it is in.
@@ -1094,6 +1224,8 @@ const Pool.run := fn(pool: *mut Pool, index: u32) {
     let number := (generation << PLACE_BITS) | index;
     let before := context.job;
     let is_inside := before.pool == meta.address(pool);
+    // What a thread that waits for the pool and is in none of its jobs holds for them.
+    let lent_here: ?*mut arena.Arena = if before.lent_pool == meta.address(pool) { before.lent } else { .none };
     let began := if live.IS_MEASURING { now() } else { 0 };
     slot.guard.acquire();
     slot.runner = .some(context.thread.index);
@@ -1111,7 +1243,9 @@ const Pool.run := fn(pool: *mut Pool, index: u32) {
         ticket = number,
         below = if before.ticket != 0 { .some(&before) } else { .none },
         depth = before.depth + 1,
-        memory = if is_inside { before.memory } else { .none },
+        memory = if is_inside { before.memory } else { lent_here },
+        lent_pool = before.lent_pool,
+        lent = before.lent,
         print = .some(job_print),
         ending = .some(&pool.ending),
     };
@@ -1189,6 +1323,8 @@ pub const Pool.wait := fn(pool: *mut Pool, ticket: Ticket, site: meta.Location =
     if pool.is_done(ticket) {
         return;
     }
+    let held := pool.helper_hold();
+    defer pool.helper_release(held);
     let mut earlier: u64 = 0;
     if own != 0 {
         let slot := &pool.slots[own & JOBS_MAX];
@@ -1198,7 +1334,8 @@ pub const Pool.wait := fn(pool: *mut Pool, ticket: Ticket, site: meta.Location =
             pool.circle_trap(own, site);
         }
     }
-    let mut waiting: Waiting = .{ site };
+    let mut path: u64[PATH_MAX] = meta.unwritten(u64[PATH_MAX]);
+    let mut waiting: Waiting = .{ site, path = path[..] };
     waiting.path[0] = ticket.number;
     while pool.state_of(ticket.number) != FREE limit none {
         pool.advance(&mut waiting);
@@ -1222,8 +1359,8 @@ const Waiting := struct {
     slept: u64 = 0;
     report_after: u64 = WAIT_REPORT_NANOSECONDS;
     /// The job waited for, then one it comes after, and so on, so that the end of a long chain is not sought anew after
-    /// each link.
-    path: u64[PATH_MAX] = .{};
+    /// each link. Only the first `count` are read, so it is made without being written, as a local of `Pool.wait`.
+    path: Slice(*mut u64);
     count: u64 = 1;
 };
 
@@ -1277,6 +1414,7 @@ const Pool.advance := fn(pool: *mut Pool, waiting: *mut Waiting) {
     let slot := &mut pool.slots[target & JOBS_MAX];
     pool.blocked.add(1, .sequential);
     slot.waiters.add(1, .sequential);
+    pool.sleeping_mark(target & JOBS_MAX);
     let seen := slot.ended.load(.sequential);
     let mut taken: ?u32 = .none;
     // Looked at behind the count, as whoever ends the job looks at the count behind its end.
@@ -1585,6 +1723,8 @@ pub const Pool.for_chunks := fn(
     let mut tickets: Ticket[workers_max] = .{};
     let mut started: u64 = 0;
     let wanted := math.min(u64.(pool.count()), sweep.chunks - 1);
+    let held := pool.helper_hold();
+    defer pool.helper_release(held);
     @trace("job.sweep") {
         while started < wanted limit iterations workers_max {
             // With no room the sweep is done by fewer.
@@ -1659,7 +1799,8 @@ pub const Pool.reduce := fn(
 ) -> T
 requires T: Defaultable and meta.size_of(T) <= 256
 {
-    let mut values: T[CHUNKS_MAX] = .{};
+    // Only the first `chunks_count` are written and read.
+    let mut values: T[CHUNKS_MAX] = meta.unwritten(T[CHUNKS_MAX]);
     let out: Slice(*mut T) = values[..];
     pool.for_chunks(count, fn[out, value_of](chunk) { out[chunk.index] = value_of(chunk); }, options, site);
     let mut total := start;
@@ -1827,8 +1968,10 @@ requires group.count < group.members.count
         group.is_open = true;
         group.guard.release();
     }
-    context.live.set(group.object, GROUP_JOBS, group.count);
-    context.live.add(group.object, GROUP_SPAWNED);
+    if live.IS_MEASURING {
+        context.live.set(group.object, GROUP_JOBS, group.count);
+        context.live.add(group.object, GROUP_SPAWNED);
+    }
     if group.seats == 0 {
         member.ticket = pool.submit(member_run, member, options, site);
         return member.ticket;
@@ -1908,6 +2051,8 @@ pub const Group.wait := fn(group: *mut Group, site: meta.Location = meta.caller(
     context.live.state_set(group.object, GROUP_WAITED);
     context.live.link_set(group.object, GROUP_WAITED_BY, thread.object());
     group.members_begin();
+    let held := pool.helper_hold();
+    defer pool.helper_release(held);
     let earlier := if own != 0 { pool.slots[own & JOBS_MAX].waits_for.load(.relaxed) } else { 0 };
     @trace("job.group.wait") {
         // First what nobody has begun, all of which is waited for, and only then to sleep.
@@ -1930,7 +2075,9 @@ pub const Group.wait := fn(group: *mut Group, site: meta.Location = meta.caller(
     }
     context.live.state_set(group.object, GROUP_OPEN);
     context.live.link_set(group.object, GROUP_WAITED_BY, .{});
-    context.live.set(group.object, GROUP_JOBS, 0);
+    if live.IS_MEASURING {
+        context.live.set(group.object, GROUP_JOBS, 0);
+    }
     group.count = 0;
     group.begun = 0;
     group.guard.acquire();
@@ -2262,7 +2409,7 @@ pub const Pool.statistics := fn(pool: *Pool) -> PoolStatistics {
         workers = pool.count(),
         jobs_max = pool.slots.count,
         unfinished = pool.unfinished.load(.relaxed),
-        submitted = pool.submitted.load(.relaxed),
+        submitted = pool.submitted.total(),
         refused = pool.refused.load(.relaxed),
         helped = pool.helped.load(.relaxed),
         waited = duration(pool.waited.load(.relaxed)),

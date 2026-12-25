@@ -25,6 +25,10 @@ pub const Current := struct {
     depth: u32 = 0;
     /// What a job on this thread has as `context.allocator`.
     memory: ?*mut arena.Arena = .none;
+    /// The pool whose jobs this thread runs while it waits, though it is in none of them, and the arena it holds for
+    /// them, so that each job it runs there takes none anew. 0 and `.none` where it waits for no pool.
+    lent_pool: u64 = 0;
+    lent: ?*mut arena.Arena = .none;
     /// Prints one job of a pool as a line, by that pool's address and the job's number.
     print: ?fn(pool: u64, ticket: u64) = .none;
     /// Set once the pool ends.

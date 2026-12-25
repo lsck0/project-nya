@@ -71,8 +71,13 @@ pub const Timeline.create := fn(memory: *mut arena.Arena) -> Timeline {
     return .{ memory, events = .create(memory) };
 };
 
+/// Whether the next event is dropped, in which case nothing of it is worth formatting.
+pub const Timeline.is_full := fn(timeline: *Timeline) -> b8 {
+    return timeline.events.items.count >= EVENTS_MAX;
+};
+
 pub const Timeline.push := fn(timeline: *mut Timeline, event: Event) -> Result(void, arena.OutOfMemory) {
-    if timeline.events.items.count >= EVENTS_MAX {
+    if timeline.is_full() {
         timeline.dropped += 1;
         return;
     }
@@ -98,9 +103,17 @@ pub const Timeline.copy := fn(
     memory: *mut arena.Arena,
 ) -> Result(Slice(*Event), arena.OutOfMemory) {
     let copied := memory.copy(timeline.events.items)!;
+    // A thread's name is the same string in each of its events, so it is copied once for each run of them.
+    let mut name_before: String = "";
+    let mut name_copy: String = "";
     for index in 0 .. copied.count {
         copied[index].text = copied[index].text.copy(memory)!;
-        copied[index].thread_name = copied[index].thread_name.copy(memory)!;
+        let name := copied[index].thread_name;
+        if index == 0 or name.start != name_before.start or name.count != name_before.count {
+            name_before = name;
+            name_copy = name.copy(memory)!;
+        }
+        copied[index].thread_name = name_copy;
     }
     return copied;
 };

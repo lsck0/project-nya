@@ -71,7 +71,10 @@ pub const Child := struct {
 pub const Processes := struct {
     world: *mut worlds.World;
     programs: Slice(*Program);
+    /// Every child ever started, by its id less `PROCESS_ID` and one: reaped ones stay, as their ids are positions.
     children: Child[];
+    /// The ids of the children that may not be reaped, in the order they started, so no walk visits the reaped.
+    live: u32[];
     /// The name this program goes by.
     name: String;
 };
@@ -83,6 +86,7 @@ pub const create := fn(world: *mut worlds.World, programs: Slice(*Program), name
         world,
         programs = worlds.kept(memory.copy(programs)),
         children = .create(memory),
+        live = .create(memory),
         name = worlds.kept(name.copy(memory)),
     };
     return simulated;
@@ -108,9 +112,16 @@ const Processes.child := fn(simulated: *mut Processes, id: u32) -> ?*mut Child {
 
 /// Nothing that was started here is left.
 pub const Processes.program_end := fn(simulated: *mut Processes) {
-    for index in 0 .. simulated.children.items.count {
-        simulated.children[index].is_reaped = true;
+    for id in simulated.live.items {
+        simulated.children[*id - PROCESS_ID - 1].is_reaped = true;
     }
+    simulated.live.clear();
+};
+
+/// Takes the children that were reaped since out of `live`.
+const Processes.live_compact := fn(simulated: *mut Processes) {
+    let children := simulated.children.items;
+    simulated.live.retain(fn[children](id) not children[*id - PROCESS_ID - 1].is_reaped);
 };
 
 const Processes.child_of := fn(
@@ -208,7 +219,10 @@ const process_start := fn(
                     },
                 ),
             );
+            worlds.kept(simulated.live.push(id));
+            // Room for every variable that stays and every one that is given, so the pushes below grow nothing.
             let mut variables: environment.Variable[] = .create(&mut world.memory);
+            worlds.kept(variables.reserve(context.environment.variables.count + options.environment.count));
             for variable in context.environment.variables {
                 if environment.variable_find(options.environment, variable.name) is .none {
                     worlds.kept(variables.push(*variable));
@@ -332,6 +346,7 @@ const process_exit := fn(table: *mut processes.Table, exit_code: u8) -> noreturn
         child.has_left = true;
         child.runner.is_ending = true;
         child.runner.state = .ready;
+        simulated.world.schedule.pick_forget();
         simulated.world.schedule.leave();
     }
     simulated.world.program_exit(context.simulated.host, exit_code);
@@ -495,10 +510,9 @@ const process_list := fn(
     simulated.cross(.process_read, "processes", .list)!;
     let mut ids: u32[] = .create(memory);
     let mut is_kept := ids.push(PROCESS_ID) is .value(_);
-    for child in simulated.children.items {
-        if not child.is_reaped {
-            is_kept = is_kept and ids.push(child.id) is .value(_);
-        }
+    simulated.live_compact();
+    for id in simulated.live.items {
+        is_kept = is_kept and ids.push(*id) is .value(_);
     }
     return if is_kept { .value(ids.items) } else { .error(failed("processes", .list, code.NO_MEMORY)) };
 };

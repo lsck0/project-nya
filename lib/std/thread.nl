@@ -51,6 +51,9 @@ const CHAIN_MAX: u64 = 1024;
 /// Pauses between two looks at a held spin lock double up to here, about a microsecond, and then the waiter yields.
 const SPIN_PAUSES_MAX: u32 = 64;
 
+/// Pauses between two looks at a held lock double up to here, a few microseconds in all, before the waiter sleeps.
+const LOCK_SPIN_PAUSES_MAX: u32 = 128;
+
 const CROSSES: b8 = switch build.mode {
     case .test, .fuzz { true }
     case _ { false }
@@ -671,27 +674,54 @@ const Record.system_id_list := fn(record: *Record) {
     }
 };
 
-/// Takes back the records of the threads of C that have ended, since nothing tells when they do.
+/// Takes back the records of the threads of C that have ended, since nothing tells when they do. One pass over the
+/// records, the question to the system outside `Records.lock`, which every other thread takes to find its record.
 const Records.sweep := fn(records: *mut Records) {
-    let next_ended := fn[records]() -> ?*mut Record {
-        for record in records.slots[..records.used_count] {
-            if records.is_foreign_ended(record) {
-                // So that no other thread finds it too, one that got its id included.
-                record.is_finished.store(true, .relaxed);
-                return .some(record);
-            }
+    let mut place: u32 = 0;
+    while let .some(candidate) := records.guarded(fn[records, place]() records.foreign_find(place)) limit none {
+        place = candidate.place + 1;
+        if system_has(candidate.system_id) {
+            continue;
         }
-        return .none;
-    };
-    while let .some(record) := records.guarded(next_ended) limit none {
-        records.release(record);
+        let ended := records.guarded(fn[records, candidate]() records.foreign_end(candidate));
+        if let .some(record) := ended {
+            records.release(record);
+        }
     }
 };
 
-/// Whether the record is that of a thread of C which has ended and which no `sweep` has found yet.
-const Records.is_foreign_ended := fn(records: *Records, record: *Record) -> b8 {
+/// A record of a thread of C that has not been asked about since `place`, and the id it had.
+const ForeignCandidate := struct {
+    place: u32;
+    system_id: u64;
+};
+
+/// The first record from `place` on that may be that of a thread of C which has ended, to be asked inside `guarded`.
+const Records.foreign_find := fn(records: *Records, place: u32) -> ?ForeignCandidate {
+    for index in place .. records.used_count {
+        let record := &records.slots[index];
+        if records.is_foreign_unfinished(record) {
+            return .some(.{ place = index, system_id = record.system_id });
+        }
+    }
+    return .none;
+};
+
+/// Marks the record of a thread of C as finished, so that no other thread finds it too, one that got its id included.
+/// `.none` where the record is another thread's by now, or already marked. To be asked inside `guarded`.
+const Records.foreign_end := fn(records: *mut Records, candidate: ForeignCandidate) -> ?*mut Record {
+    let record := &mut records.slots[candidate.place];
+    if not records.is_foreign_unfinished(record) or record.system_id != candidate.system_id {
+        return .none;
+    }
+    record.is_finished.store(true, .relaxed);
+    return .some(record);
+};
+
+/// Whether the record is that of a thread of C which no `sweep` has found ended yet.
+const Records.is_foreign_unfinished := fn(records: *Records, record: *Record) -> b8 {
     let is_foreign := record.is_used and not record.is_started and record.system_id != records.main_id;
-    return is_foreign and not record.is_finished.load(.relaxed) and not system_has(record.system_id);
+    return is_foreign and not record.is_finished.load(.relaxed);
 };
 
 /// Whether a thread of this program with that id of the system still runs.
@@ -706,6 +736,8 @@ pub const system_has := fn(id: u64) -> b8 {
 /// How many waits there were so far when every thread is in one that only another thread ends, otherwise `.none`. The
 /// same number twice means that nothing happened in between. A thread that has finished wakes nobody, joined or not.
 const Records.standstill := fn(records: *mut Records) -> ?u64 {
+    // Threads of C that ended are taken back first, outside the lock, so that the pass below asks the system nothing.
+    records.sweep();
     return records.guarded(
         fn[records]() -> ?u64 {
             let mut count: u64 = 0;
@@ -714,7 +746,7 @@ const Records.standstill := fn(records: *mut Records) -> ?u64 {
                     continue;
                 }
                 let is_waiting := record.is_endless.load(.relaxed);
-                if not is_waiting and not record.is_finished.load(.acquire) and not records.is_foreign_ended(record) {
+                if not is_waiting and not record.is_finished.load(.acquire) {
                     return .none;
                 }
                 count += record.waits_count.load(.relaxed);
@@ -1153,12 +1185,22 @@ const Worker := struct {
     /// The arena its options named, `.none` for one of its own. What its context says changes as it runs.
     named: ?*mut arena.Arena;
     next: ?*mut Worker;
+    /// The one spawned before it among those that named an arena, so a check walks no other.
+    named_next: ?*mut Worker;
 };
+
+/// How many `Worker`s a group takes from its arena at once.
+const WORKERS_PER_SLAB: u64 = 16;
 
 /// The threads of one `group` block.
 pub const Group := struct {
     /// The last one spawned.
     last: ?*mut Worker = .none;
+    /// The last one spawned that named an arena.
+    last_named: ?*mut Worker = .none;
+    /// What is taken from the arena for workers, `slab_used` of it handed out.
+    slab: Slice(*mut Worker) = .{};
+    slab_used: u64 = 0;
 };
 
 /// Runs `body`, which spawns workers, and joins them all before it returns, also when `body` fails. What the workers
@@ -1194,21 +1236,37 @@ pub const Group.spawn := fn(
     if let .some(shared) := named {
         workers.allocator_check(shared);
     }
-    let worker := memory.push_uninitialized(Worker, 1)!.start;
+    let worker := workers.worker_take(memory)!;
     worker.thread = started(options, body, site)!;
     worker.named = named;
     worker.next = workers.last;
     workers.last = .some(worker);
+    if named is .some(_) {
+        worker.named_next = workers.last_named;
+        workers.last_named = .some(worker);
+    }
+};
+
+/// The next free `Worker` of the group's slab, which a new push of a few of them follows once it is used up.
+const Group.worker_take := fn(workers: *mut Group, memory: *mut arena.Arena) -> Result(*mut Worker, arena.OutOfMemory) {
+    if workers.slab_used == workers.slab.count {
+        workers.slab = memory.push_uninitialized(Worker, WORKERS_PER_SLAB)!;
+        workers.slab_used = 0;
+    }
+    let worker := &mut workers.slab[workers.slab_used];
+    workers.slab_used += 1;
+    worker.named_next = .none;
+    return worker;
 };
 
 const Group.allocator_check := fn(workers: *Group, named: *arena.Arena) {
     let mut is_shared := meta.same(named, context.allocator);
-    let mut next := workers.last;
+    let mut next := workers.last_named;
     while let .some(worker) := next limit none {
         if let .some(other) := worker.named {
             is_shared = is_shared or meta.same(named, other);
         }
-        next = worker.next;
+        next = worker.named_next;
     }
     if is_shared {
         meta.trap(.assert, "two threads of a group name one arena, which takes pushes from one thread alone");
@@ -1282,10 +1340,31 @@ const Lock.guarded := fn(lock: *Lock, $body: fn() -> $R) -> R {
 pub const Lock.acquire := fn(lock: *Lock, site: meta.Location = meta.caller()) {
     _ = crossed(.lock, meta.address(&lock.word));
     let record := current();
-    if lock.word.compare_exchange(FREE, HELD, .acquire) is .error(_) {
+    if lock.word.compare_exchange(FREE, HELD, .acquire) is .error(_) and not lock.spin_take() {
         lock.wait(record, site);
     }
     lock.taken(record, site);
+};
+
+/// Looks at a held lock for a short while, and takes it if it comes free, so that a critical section of a few hundred
+/// nanoseconds costs the waiter no sleep, no clock read and no entry in the queue. False where the lock stayed held,
+/// and where a simulation runs, whose schedule gives the holder its turn only when this thread waits.
+const Lock.spin_take := fn(lock: *Lock) -> b8 {
+    if book().is_simulated {
+        return false;
+    }
+    let mut pauses: u32 = 1;
+    while pauses <= LOCK_SPIN_PAUSES_MAX limit none {
+        // The exchange comes only on a lock seen free, so waiters share its cache line instead of passing it round.
+        if lock.word.load(.relaxed) == FREE and lock.word.compare_exchange(FREE, HELD, .acquire) is .value(_) {
+            return true;
+        }
+        for _ in 0 .. pauses {
+            pause();
+        }
+        pauses *= 2;
+    }
+    return false;
 };
 
 /// Whether the lock was free, and is now held.
@@ -1310,15 +1389,17 @@ pub const Lock.acquire_now := fn(lock: *Lock, site: meta.Location = meta.caller(
 const Lock.taken := fn(lock: *Lock, record: *Record, site: meta.Location) {
     lock.holder.store(.some(record), .relaxed);
     if live.IS_MEASURING {
+        lock.acquired.add(1, .relaxed);
         lock.guarded(
             fn[lock, site]() {
                 lock.held_site = site;
                 lock.held_since = now();
-                lock.acquired.add(1, .relaxed);
             },
         );
     }
-    lock.listed().link_set(LOCK_HELD_BY, &record.listed);
+    if lock.is_listed.load(.acquire) == 1 {
+        lock.listing.link_set(LOCK_HELD_BY, &record.listed);
+    }
     _ = crossed(.locked, meta.address(&lock.word));
 };
 
@@ -1329,13 +1410,18 @@ pub const Lock.release := fn(lock: *Lock) {
         assert is_held;
         looking(
             fn[lock]() {
-                // Only the holder writes `held_since`.
-                raise(&lock.held_longest, math.subtract_saturate(now(), lock.held_since));
-                lock.listed().set(LOCK_HELD_LONGEST, lock.held_longest.load(.relaxed));
+                // Only the holder writes `held_since`. The registry is written only when the longest hold grew.
+                let held := math.subtract_saturate(now(), lock.held_since);
+                if held > lock.held_longest.load(.relaxed) {
+                    raise(&lock.held_longest, held);
+                    lock.listed().set(LOCK_HELD_LONGEST, lock.held_longest.load(.relaxed));
+                }
             },
         );
     }
-    lock.listed().link_set(LOCK_HELD_BY, &live.Listed.{});
+    if lock.is_listed.load(.acquire) == 1 {
+        lock.listing.link_set(LOCK_HELD_BY, &live.Listed.{});
+    }
     if CROSSES {
         _ = context.threads.cross(.{ kind = .unlock, address = meta.address(&lock.word) });
     }
@@ -1845,13 +1931,16 @@ const SemaphoreState.count_word := fn(state: *mut SemaphoreState) -> *atomic.Ato
 pub const SemaphoreOptions := struct {
     count: u32 = 0;
     name: String = "";
+    /// Where the state lives, `.none` for `context.allocator`.
+    memory: ?*mut arena.Arena = .none;
 };
 
 pub const Semaphore.create := fn(
     options: SemaphoreOptions = .{},
     site: meta.Location = meta.caller(),
 ) -> Result(Semaphore, error.Error) {
-    let state := context.allocator.push_uninitialized(SemaphoreState, 1)!.start;
+    let memory := options.memory.or(context.allocator);
+    let state := memory.push_uninitialized(SemaphoreState, 1)!.start;
     let listed := live.Listed.open(&SEMAPHORE, options.name, site);
     listed.set(SEMAPHORE_COUNT, options.count);
     *state = .{ word = .{ value = options.count }, listed };
@@ -1862,7 +1951,9 @@ pub const Semaphore.create := fn(
 pub const Semaphore.post := fn(semaphore: Semaphore) {
     let state := semaphore.state;
     let count_word := state.count_word();
-    state.listed.add(SEMAPHORE_COUNT);
+    if live.IS_MEASURING {
+        state.listed.add(SEMAPHORE_COUNT);
+    }
     let before := state.word.add(1, .sequential);
     // From here on only the address is used.
     meta.check(count_of(before) != u32.maximum, .overflow, "a semaphore was posted past its largest count");
@@ -1941,7 +2032,9 @@ const SemaphoreState.take_now := fn(state: *SemaphoreState, share: u64) -> b8 {
     while count_of(found) > 0 limit none {
         switch state.word.compare_exchange_weak(found, found - share, .acquire) {
             case .value(_) {
-                state.listed.subtract(SEMAPHORE_COUNT);
+                if live.IS_MEASURING {
+                    state.listed.subtract(SEMAPHORE_COUNT);
+                }
                 return true;
             }
             case .error(newer) { found = newer; }
@@ -2041,6 +2134,8 @@ const ChannelState := struct(T: type) {
     slots: Slice(*mut T);
     /// The slot of the oldest value.
     head: u64 = 0;
+    /// The slot the next value goes to. Both wrap by comparison, since the capacity is no power of two.
+    next_slot: u64 = 0;
     count: u64 = 0;
     is_closed: b8 = false;
     /// Each counts up under the lock when a value came in or went out, so a thread sleeps on what it saw there.
@@ -2103,11 +2198,18 @@ pub const Channel.send := fn(
             return .error(.closed);
         }
         if state.count < state.slots.count {
-            state.slots[(state.head + state.count) % state.slots.count] = value;
+            state.slots[state.next_slot] = value;
+            state.next_slot += 1;
+            if state.next_slot == state.slots.count {
+                state.next_slot = 0;
+            }
             state.count += 1;
-            listed.set(CHANNEL_QUEUED, state.count);
-            listed.add(CHANNEL_SENT);
-            filled.add(1, .sequential);
+            if live.IS_MEASURING {
+                listed.set(CHANNEL_QUEUED, state.count);
+                listed.add(CHANNEL_SENT);
+            }
+            // The lock orders the counts against what waiters read under it; the release is for the read without it.
+            filled.add(1, .release);
             let is_awaited := state.receivers_waiting > 0;
             state.lock.release();
             if is_awaited {
@@ -2118,7 +2220,7 @@ pub const Channel.send := fn(
         state.senders_waiting += 1;
         listed.add(CHANNEL_SENDERS_WAITING);
         has_waited = true;
-        let seen := state.emptied.load(.sequential);
+        let seen := state.emptied.load(.relaxed);
         state.lock.release();
         listed.add(CHANNEL_SEND_WAITED, change_wait(&state.emptied, seen, .send, listed, site));
     }
@@ -2138,11 +2240,16 @@ pub const Channel.receive := fn(channel: Channel($T), site: meta.Location = meta
         }
         if state.count > 0 {
             let value := state.slots[state.head];
-            state.head = (state.head + 1) % state.slots.count;
+            state.head += 1;
+            if state.head == state.slots.count {
+                state.head = 0;
+            }
             state.count -= 1;
-            listed.set(CHANNEL_QUEUED, state.count);
-            listed.add(CHANNEL_RECEIVED);
-            emptied.add(1, .sequential);
+            if live.IS_MEASURING {
+                listed.set(CHANNEL_QUEUED, state.count);
+                listed.add(CHANNEL_RECEIVED);
+            }
+            emptied.add(1, .release);
             let is_awaited := state.senders_waiting > 0;
             state.lock.release();
             if is_awaited {
@@ -2157,7 +2264,7 @@ pub const Channel.receive := fn(channel: Channel($T), site: meta.Location = meta
         state.receivers_waiting += 1;
         listed.add(CHANNEL_RECEIVERS_WAITING);
         has_waited = true;
-        let seen := state.filled.load(.sequential);
+        let seen := state.filled.load(.relaxed);
         state.lock.release();
         listed.add(CHANNEL_RECEIVE_WAITED, change_wait(&state.filled, seen, .receive, listed, site));
     }
@@ -2170,8 +2277,8 @@ pub const Channel.close := fn(channel: Channel($T), site: meta.Location = meta.c
     state.lock.acquire(site);
     state.is_closed = true;
     state.listed.state_set(CHANNEL_CLOSED);
-    filled.add(1, .sequential);
-    emptied.add(1, .sequential);
+    filled.add(1, .release);
+    emptied.add(1, .release);
     let has_receivers := state.receivers_waiting > 0;
     let has_senders := state.senders_waiting > 0;
     state.lock.release();
@@ -2231,7 +2338,7 @@ const change_wait := fn(
     let since := record.wait_begin(wait, target, site);
     let mut patience: Patience = .{ record, since };
     @trace("thread.channel.wait") {
-        while changed.load(.sequential) == seen limit none {
+        while changed.load(.acquire) == seen limit none {
             context.threads.wait(changed, seen, patience.look());
         }
     }

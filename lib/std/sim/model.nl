@@ -182,6 +182,9 @@ pub const Run := struct {
     at: String = "";
     failures: Failure[];
     memory: *mut arena.Arena;
+    /// How many times each host had lost its power when the step's action last looked, one for each host, written for each
+    /// step anew.
+    seen: Slice(*mut u32) = .{};
 };
 
 /// A number from the range, its start the simplest.
@@ -373,6 +376,7 @@ const model_run := fn(
     if build.mode != .fuzz and options.shrink.runs > 0 {
         let mut shrinker := Shrinker(S).create(model, &options, shortest, &first, failure, memory);
         shrinker.run();
+        shrinker.finish();
         shortest = shrinker.best;
         result.failure = .some(shrinker.failure);
         result.steps = shortest.steps;
@@ -535,7 +539,7 @@ const Room.create := fn() -> Room {
         state,
         kept,
         temporary = created("simulated temporary", TEMPORARY_CAPACITY_BYTES),
-        before = worlds.kept(arena.Snapshot.create(STATE_CAPACITY_BYTES)),
+        before = worlds.kept(arena.Snapshot.create_growing(state.used_bytes, STATE_CAPACITY_BYTES)),
         globals,
     };
 };
@@ -589,6 +593,7 @@ const attempt_run := fn(
 
     let mut attempt: Attempt = .{ start = values_of(source.taken.items[begun..], memory), steps = .create(memory) };
     let mut current: Run = .{ seed, source, platform = &mut simulated, failures = .create(memory), memory };
+    current.seen = worlds.kept(memory.push_uninitialized(u32, simulated.hosts.count));
     let (step_count, healed_after) := plan.extent();
     attempt.healed_after = healed_after;
     let mut whole := hash.Hasher.create(0);
@@ -776,7 +781,7 @@ const exits_tell := fn(model: *Model($S), run: *mut Run) {
 /// step's beginning. Among several hosts the others went on, so nothing goes back and the action does not run again.
 const action_run := fn(model: *Model($S), action: *Action(S), state: *mut S, run: *mut Run, room: *mut Room) {
     let hosts := run.platform.hosts;
-    let seen := worlds.kept(run.memory.push_uninitialized(u32, hosts.count));
+    let seen := run.seen;
     for index in 0 .. hosts.count {
         seen[index] = hosts[index].power_losses;
     }
@@ -922,9 +927,15 @@ const Shrinker := struct(S: type) {
     failure: Failure;
     runs: u32 = 0;
     deadline: time.Duration;
+    /// The caller's, where `finish` leaves the best.
     memory: *mut arena.Arena;
     /// Where a candidate and its run stand, empty again for the next.
     trial: arena.Arena;
+    /// Where the best run stands once there is one found: one of these two, the other empty, so that the one it replaces
+    /// is given back and the arena of the caller does not hold every best there was. `holding` is the one in use.
+    holds: arena.Arena[2];
+    holding: u64 = 0;
+    is_held: b8 = false;
 };
 
 const Shrinker.create := fn(
@@ -944,11 +955,56 @@ const Shrinker.create := fn(
         deadline = context.clock.elapsed() + options.shrink.duration,
         memory,
         trial = created("shrinking", STATE_CAPACITY_BYTES),
+        holds = .{ created("shrinking best", STATE_CAPACITY_BYTES), created("shrinking best", STATE_CAPACITY_BYTES) },
     };
 };
 
 const Shrinker.destroy := fn(shrinker: *mut Shrinker($S)) {
     shrinker.trial.destroy();
+    shrinker.holds[0].destroy();
+    shrinker.holds[1].destroy();
+};
+
+/// Leaves the best, and what goes with it, in the arena of the caller, which outlives the shrinker.
+const Shrinker.finish := fn(shrinker: *mut Shrinker($S)) {
+    if not shrinker.is_held {
+        return;
+    }
+    let memory := shrinker.memory;
+    shrinker.failure = failure_copy(&shrinker.failure, shrinker.failure.name, memory);
+    shrinker.best = steps_copy(&shrinker.best, memory);
+    shrinker.is_held = false;
+};
+
+/// The failure with its texts in `memory`, under another name.
+const failure_copy := fn(failure: *Failure, name: String, memory: *mut arena.Arena) -> Failure {
+    return .{
+        kind = failure.kind,
+        name,
+        message = worlds.kept(failure.message.copy(memory)),
+        step = failure.step,
+        trap = if let .some(found) := failure.trap {
+            let mut trap := found;
+            trap.message = worlds.kept(found.message.copy(memory));
+            trap.thread = worlds.kept(found.thread.copy(memory));
+            .some(trap)
+        } else {
+            .none
+        },
+    };
+};
+
+const steps_copy := fn(source: *Steps, memory: *mut arena.Arena) -> Steps {
+    let kept := worlds.kept(memory.push_uninitialized(Step, source.steps.count));
+    for index in 0 .. kept.count {
+        kept[index] = .{ name = source.steps[index].name, draws = worlds.kept(memory.copy(source.steps[index].draws)) };
+    }
+    return .{
+        start = worlds.kept(memory.copy(source.start)),
+        steps = kept,
+        healed_after = source.healed_after,
+        platform = source.platform,
+    };
 };
 
 const digests_of := fn(attempt: *Attempt, memory: *mut arena.Arena) -> Slice(*u64) {
@@ -1112,34 +1168,25 @@ const Shrinker.is_kept := fn(
     if attempt.failures.count == 0 or not attempt.failures[0].is_like(&shrinker.failure) {
         return false;
     }
-    // What the attempt took may be less than it was offered, so its own record is what is kept.
-    let memory := shrinker.memory;
-    shrinker.failure = .{
-        kind = attempt.failures[0].kind,
-        name = shrinker.failure.name,
-        message = worlds.kept(attempt.failures[0].message.copy(memory)),
-        step = attempt.failures[0].step,
-        trap = if let .some(found) := attempt.failures[0].trap {
-            let mut trap := found;
-            trap.message = worlds.kept(found.message.copy(memory));
-            trap.thread = worlds.kept(found.thread.copy(memory));
-            .some(trap)
-        } else {
-            .none
-        },
-    };
-    let kept := worlds.kept(memory.push_uninitialized(Step, attempt.steps.items.count));
+    // What the attempt took may be less than it was offered, so its own record is what is kept, in the arena of the two
+    // that is empty. The one that held the best until now is given back.
+    let target := &mut shrinker.holds[1 - shrinker.holding];
+    shrinker.failure = failure_copy(&attempt.failures[0], shrinker.failure.name, target);
+    let kept := worlds.kept(target.push_uninitialized(Step, attempt.steps.items.count));
     for index in 0 .. kept.count {
         let taken := attempt.steps[index].step;
-        kept[index] = .{ name = taken.name, draws = worlds.kept(memory.copy(taken.draws)) };
+        kept[index] = .{ name = taken.name, draws = worlds.kept(target.copy(taken.draws)) };
     }
     shrinker.best = .{
-        start = worlds.kept(memory.copy(attempt.start)),
+        start = worlds.kept(target.copy(attempt.start)),
         steps = kept,
         healed_after = attempt.healed_after,
         platform = candidate.platform,
     };
-    shrinker.digests = digests_of(&attempt, memory);
+    shrinker.digests = digests_of(&attempt, target);
+    shrinker.holds[shrinker.holding].reset();
+    shrinker.holding = 1 - shrinker.holding;
+    shrinker.is_held = true;
     return true;
 };
 

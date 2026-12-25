@@ -69,9 +69,31 @@ const Listener := struct {
 
 /// One end of a connection. The two are neighbours: `index ^ 1` is the other.
 const End := struct {
+    /// What it received, of which those before `head` are read.
     received: u8[];
+    head: u64 = 0;
     /// Its holder closed it, or the connection broke. What it received before a break is still read.
     is_open: b8 = true;
+    /// Nobody holds its number any more, so the pair may be made again once both ends are.
+    is_released: b8 = false;
+};
+
+/// What it received and nobody read.
+const End.unread := fn(end: *End) -> Slice(*u8) {
+    return end.received.items[end.head..];
+};
+
+/// Takes `count` of the unread bytes as read. The array is cut back once the read part is half of it, so a reader of small
+/// pieces moves each byte once at most.
+const End.read_count := fn(end: *mut End, count: u64) {
+    end.head += count;
+    if end.head == end.received.items.count {
+        end.received.clear();
+        end.head = 0;
+    } else if end.head * 2 >= end.received.items.count {
+        end.received.remove_range(0 .. end.head);
+        end.head = 0;
+    }
 };
 
 pub const Host := struct {
@@ -82,6 +104,8 @@ pub const Host := struct {
     secrets: Secret[];
     listeners: Listener[];
     ends: End[];
+    /// The even numbers of the pairs of ends that nobody holds, to be made again by the next `connect`.
+    ends_free: u64[];
 };
 
 pub const create := fn(world: *mut worlds.World, number: u32, options: HostOptions) -> *mut Host {
@@ -95,6 +119,7 @@ pub const create := fn(world: *mut worlds.World, number: u32, options: HostOptio
         secrets = .create(memory),
         listeners = .create(memory),
         ends = .create(memory),
+        ends_free = .create(memory),
     };
     return host;
 };
@@ -176,8 +201,14 @@ pub const Host.program_end := fn(host: *mut Host) {
         host.listeners[index].is_open = false;
         host.listeners[index].is_held = false;
     }
+    // Nobody holds a number any more, so each pair of ends is there for the next `connect`.
+    host.ends_free.clear();
     for index in 0 .. host.ends.items.count {
         host.ends[index].is_open = false;
+        host.ends[index].is_released = true;
+        if index % 2 == 0 {
+            worlds.kept(host.ends_free.push(index));
+        }
     }
 };
 
@@ -392,6 +423,20 @@ const host_listen := fn(
     let index := host.world.quietly(
         fn[host, endpoint]() {
             let memory := &mut host.world.memory;
+            // The slot of a listener that is gone is made again, with its name where that is the same.
+            for place in 0 .. host.listeners.items.count {
+                let gone := &mut host.listeners[place];
+                if gone.is_held {
+                    continue;
+                }
+                if gone.endpoint != endpoint.text() {
+                    gone.endpoint = worlds.kept(endpoint.text().copy(memory));
+                }
+                gone.waiting.clear();
+                gone.is_open = false;
+                gone.is_held = true;
+                return place;
+            }
             let kept := worlds.kept(endpoint.text().copy(memory));
             worlds.kept(host.listeners.push(.{ endpoint = kept, waiting = .create(memory) }));
             return host.listeners.items.count - 1;
@@ -419,7 +464,7 @@ const host_accept := fn(
     }
     let taken := heard.waiting.remove(0);
     if fault == .some(.stranger) {
-        host.ends[taken].is_open = false;
+        host.end_release(taken);
         return .stranger(.some(STRANGER_ID));
     }
     return .connection(connected(taken));
@@ -431,7 +476,7 @@ const host_unlisten := fn(table: *mut platforms.Table, _: *interprocess.Endpoint
     let closing := &mut host.listeners[u64.(listener)];
     closing.is_open = false;
     for waiting in closing.waiting.items {
-        host.ends[*waiting].is_open = false;
+        host.end_release(*waiting);
     }
     closing.waiting.clear();
     // Nobody reaches it any more, and its name goes after that.
@@ -463,14 +508,47 @@ const host_connect := fn(
     }
     return host.world.quietly(
         fn[host, listener]() {
-            let own := host.ends.items.count;
-            for _ in 0 .. 2 {
-                worlds.kept(host.ends.push(.{ received = .create(&mut host.world.memory) }));
-            }
+            let own := host.end_pair_take();
             worlds.kept(listener.waiting.push(own + 1));
             return .value(connected(own));
         },
     );
+};
+
+/// Two ends side by side, the numbers of a pair that nobody holds any more made again, else new ones.
+const Host.end_pair_take := fn(host: *mut Host) -> u64 {
+    let free := host.ends_free.items.count;
+    if free == 0 {
+        let own := host.ends.items.count;
+        for _ in 0 .. 2 {
+            worlds.kept(host.ends.push(.{ received = .create(&mut host.world.memory) }));
+        }
+        return own;
+    }
+    let own := host.ends_free[free - 1];
+    host.ends_free.truncate(free - 1);
+    for place in 0 .. 2 {
+        let end := &mut host.ends[own + place];
+        end.received.clear();
+        end.head = 0;
+        end.is_open = true;
+        end.is_released = false;
+    }
+    return own;
+};
+
+/// Closes the end for good: its holder lets go of its number, or it was never given to one.
+const Host.end_release := fn(host: *mut Host, index: u64) {
+    let end := &mut host.ends[index];
+    end.is_open = false;
+    if end.is_released {
+        return;
+    }
+    end.is_released = true;
+    if host.ends[index ^ 1].is_released {
+        let pair := index - index % 2;
+        host.world.quietly(fn[host, pair]() { worlds.kept(host.ends_free.push(pair)); });
+    }
 };
 
 const host_receive := fn(table: *mut platforms.Table, connection: interprocess.Handle, into: Slice(*mut u8)) -> ?u64 {
@@ -485,17 +563,18 @@ const host_receive := fn(table: *mut platforms.Table, connection: interprocess.H
     }
     // After the crossing, since another thread may connect in it, which moves the ends.
     let own := &mut host.ends[index];
-    if own.received.items.count == 0 {
+    let unread := own.unread();
+    if unread.count == 0 {
         return if own.is_open and host.ends[index ^ 1].is_open { .some(0) } else { .none };
     }
-    let mut count := math.min(into.count, own.received.items.count);
+    let mut count := math.min(into.count, unread.count);
     if fault == .some(.short_receive) {
         count = host.world.part_draw(count);
     } else if count > PIECE_BYTES and host.world.jitter.below(2) == 0 {
         count = PIECE_BYTES;
     }
-    storage.copy(into[..count], own.received.items[..count]);
-    own.received.remove_range(0 .. count);
+    storage.copy(into[..count], unread[..count]);
+    own.read_count(count);
     return .some(count);
 };
 
@@ -515,7 +594,7 @@ const host_send := fn(table: *mut platforms.Table, connection: interprocess.Hand
     if not host.ends[index].is_open or not other.is_open {
         return .none;
     }
-    let mut count := math.min(bytes.count, PIPE_BYTES_MAX - other.received.items.count);
+    let mut count := math.min(bytes.count, PIPE_BYTES_MAX - other.unread().count);
     if fault == .some(.short_send) {
         count = host.world.part_draw(count);
     }
@@ -531,7 +610,7 @@ const Host.connection_break := fn(host: *mut Host, index: u64) {
 const host_close := fn(table: *mut platforms.Table, connection: interprocess.Handle) {
     let host := host_of(table);
     host.world.schedule.step();
-    host.ends[u64.(connection)].is_open = false;
+    host.end_release(u64.(connection));
 };
 
 const host_names := fn(

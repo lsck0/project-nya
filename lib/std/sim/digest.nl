@@ -159,11 +159,7 @@ const Walker.enter := fn(walker: *mut Walker, value: *$T) -> Result(void, arena.
         return;
     }
     if meta.generic(T) == Slice {
-        walker.hasher.write_word(value.count);
-        for index in 0 .. value.count {
-            walker.enter(&value[index])!;
-        }
-        return;
+        return walker.run(*value);
     }
     switch meta.kind(T) {
         case .struct, .tuple {
@@ -183,10 +179,7 @@ const Walker.enter := fn(walker: *mut Walker, value: *$T) -> Result(void, arena.
             }
         }
         case .array {
-            for index in 0 .. value.count {
-                let element := value[index];
-                walker.enter(&element)!;
-            }
+            return walker.run(value[..]);
         }
         case .distinct {
             let base := meta.part_types(T)[0].(*value);
@@ -206,6 +199,25 @@ const Walker.leaf := fn(walker: *mut Walker, value: *$T)
 requires T: Hashable
 {
     value.hash(&mut walker.hasher);
+};
+
+/// The elements of a run, each by its place. A run of bytes has no clause or pointer to look at, so it is hashed as one
+/// piece of bytes and not one word for each.
+const Walker.run := fn(walker: *mut Walker, elements: Slice(*u8)) -> Result(void, arena.OutOfMemory) {
+    walker.hasher.write_word(elements.count);
+    walker.hasher.write(elements);
+};
+
+const Walker.run := fn(walker: *mut Walker, elements: Slice(*mut u8)) -> Result(void, arena.OutOfMemory) {
+    walker.hasher.write_word(elements.count);
+    walker.hasher.write(elements);
+};
+
+const Walker.run := fn(walker: *mut Walker, elements: Slice($P)) -> Result(void, arena.OutOfMemory) {
+    walker.hasher.write_word(elements.count);
+    for index in 0 .. elements.count {
+        walker.enter(&elements[index])!;
+    }
 };
 
 /// `void`, which holds nothing.

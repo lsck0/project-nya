@@ -220,6 +220,10 @@ pub const World.happened := fn(
     if not world.timeline.is_kept {
         return;
     }
+    if world.timeline.is_full() {
+        world.timeline.dropped += 1;
+        return;
+    }
     world.quietly(
         fn[world, kind]() {
             let own := world.schedule.running();

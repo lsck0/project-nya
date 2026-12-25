@@ -401,6 +401,7 @@ const threads_suite := fn(suite: *mut Suite, memory: *mut arena.Arena) -> Result
             context.threads.wake(word, 1);
         },
     )!;
+    defer(.error) worker.join();
     let deadline := context.clock.monotonic() + PATIENCE;
     while word.load(.acquire) == 0 and context.clock.monotonic() < deadline limit none {
         _ = table.wait(word, 0, .some(1000000));
@@ -432,6 +433,12 @@ const network_suite := fn(suite: *mut Suite) -> Result(void, error.Error) {
         suite.expect(false, "`accept` gives the connection that waits")!;
         return;
     };
+    let mut is_server_open := true;
+    defer(.error) {
+        if is_server_open {
+            table.close(server);
+        }
+    }
     suite.expect(became_ready(client, .{ writable = true })!, "a connection becomes writable")!;
     suite.expect(table.pending_error(client) is .value(_), "a connection that stands has no error")!;
     let mut into: u8[32] = .{};
@@ -451,6 +458,7 @@ const network_suite := fn(suite: *mut Suite) -> Result(void, error.Error) {
     }
     suite.expect(has_ended, "`close_send` ends what the other side reads")!;
     table.close(server);
+    is_server_open = false;
 
     let from := table.bind(.{ name = "conformance", host = .some(net.Host.loopback_v4) })!;
     defer table.close(from);
@@ -474,6 +482,8 @@ const processes_suite := fn(
     let missing := process.start(.{ "conformance-that-is-no-program" }, .{});
     suite.expect(missing is .error(.not_found(_)), "`start` of nothing is `not_found`")!;
     let mut started := process.start(program, .{ streams = .captured, memory = .some(memory) })!;
+    // Nothing happens to one that ended.
+    defer started.abandon();
     let end := started.wait()!;
     suite.expect(end.exit_code == 3, "`wait` gives the exit code")!;
     suite.expect(started.output() == TEXT.bytes(), "a captured program's output is kept")!;
@@ -496,11 +506,23 @@ const platform_suite := fn(suite: *mut Suite) -> Result(void, error.Error) {
     suite.expect(table.accept(&endpoint, &mut listener) is .nobody, "nobody connected yet")!;
     suite.expect(table.listen(&endpoint) is .error(.name_taken), "a name has one listener")!;
     let client := table.connect(&endpoint)!.handle;
+    let mut is_client_open := true;
+    defer(.error) {
+        if is_client_open {
+            table.close(client);
+        }
+    }
     let .connection(accepted) := table.accept(&endpoint, &mut listener) else {
         suite.expect(false, "`accept` gives the connection that waits")!;
         return;
     };
     let server := accepted.handle;
+    let mut is_server_open := true;
+    defer(.error) {
+        if is_server_open {
+            table.close(server);
+        }
+    }
     let mut into: u8[32] = .{};
     suite.expect(table.receive(server, into[..]) == .some(0), "`receive` with nothing there gives 0")!;
     let sent := table.send(client, TEXT.bytes()).or(0);
@@ -510,26 +532,47 @@ const platform_suite := fn(suite: *mut Suite) -> Result(void, error.Error) {
     let was_sent := table.send(client, TEXT.bytes()) == .some(TEXT.count);
     let was_answered := table.send(server, TEXT.bytes()) == .some(TEXT.count);
     table.close(client);
+    is_client_open = false;
     suite.expect(table.send(server, TEXT.bytes()) is .none, "`send` is `.none` once the other end is gone")!;
     let last := table.receive(server, into[..]).or(0);
     let is_kept := was_sent and was_answered and into[..last] == TEXT.bytes();
     suite.expect(is_kept, "what was sent before a close is read after it")!;
     suite.expect(table.receive(server, into[..]) is .none, "`receive` is `.none` once all of that was read")!;
     table.close(server);
+    is_server_open = false;
     let early := table.connect(&endpoint)!.handle;
+    let mut is_early_open := true;
+    defer(.error) {
+        if is_early_open {
+            table.close(early);
+        }
+    }
     let was_left := table.send(early, TEXT.bytes()) == .some(TEXT.count);
     table.close(early);
+    is_early_open = false;
     let .connection(accepted_late) := table.accept(&endpoint, &mut listener) else {
         suite.expect(false, "`accept` gives a connection whose other end is gone already")!;
         return;
     };
     let late := accepted_late.handle;
+    let mut is_late_open := true;
+    defer(.error) {
+        if is_late_open {
+            table.close(late);
+        }
+    }
     let left := table.receive(late, into[..]).or(0);
     suite.expect(was_left and into[..left] == TEXT.bytes(), "and what that one sent is read")!;
     table.close(late);
+    is_late_open = false;
     let mut full: ?interprocess.Error = .none;
     let mut waiting: interprocess.Handle[16] = .{};
     let mut waiting_count: u64 = 0;
+    defer(.error) {
+        for index in 0 .. waiting_count {
+            table.close(waiting[index]);
+        }
+    }
     while waiting_count < waiting.count and full is .none limit iterations 16 {
         switch table.connect(&endpoint) {
             case .value(connected) {

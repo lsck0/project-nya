@@ -50,7 +50,7 @@ const EXIT_TRAPPED: u8 = 101;
 /// How often one run starts again after a power loss, before it counts as one that never gets on.
 pub const RESTARTS_MAX: u32 = 64;
 
-const OBJECTS_MAX: u64 = 65536;
+const OBJECTS_MAX_DEFAULT: u64 = 1024;
 
 /// Whether the program has a `context.state`.
 pub const HAS_STATE: b8 = meta.tagged(contexts.State).count > 0;
@@ -103,6 +103,9 @@ pub const PlatformOptions := struct {
     schedule: schedule.ScheduleOptions = .{};
     /// Whether everything that happens is written down in `world.timeline`.
     keeps_timeline: b8 = false;
+    /// How many objects the program of each host has open at once, `live.OBJECTS_MAX` at most. The slots take memory of
+    /// the world when the platform is made, and a program past them has the rest counted as dropped.
+    objects_max: u64 = OBJECTS_MAX_DEFAULT;
 };
 
 /// One host as its programs see it, and what stands behind that.
@@ -256,7 +259,7 @@ const host_create := fn(
     let machine := machines.create(world, convert.exact(u32, number), settings.machine);
     let programs := process.create(world, settings.programs, settings.name);
     let registry := worlds.kept(memory.push_uninitialized(live.Registry, 1)).start;
-    *registry = worlds.kept(live.Registry.create(memory, OBJECTS_MAX));
+    *registry = worlds.kept(live.Registry.create(memory, options.objects_max));
     return .{
         name = settings.name,
         files = disk.table_of(storage),
@@ -328,7 +331,7 @@ const host_end := fn(world: *mut worlds.World, number: u32, how: worlds.HostEnd)
 
 /// Nothing is open any more, which is no leak: the program did not end.
 const registry_clear := fn(registry: *mut live.Registry) {
-    for index in 0 .. registry.used_count {
+    for index in 0 .. registry.used_count.load(.acquire) {
         registry.slots[index] = .{};
     }
     for index in 0 .. registry.metrics.count {

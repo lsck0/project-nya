@@ -3,6 +3,7 @@
 scope fault;
 
 const arena := scope "std/arena";
+const convert := scope "std/convert";
 const log := scope "std/log";
 const meta := scope "std/meta";
 const net := scope "std/net";
@@ -306,6 +307,14 @@ pub const Faults := struct {
     /// How many calls each script could have struck.
     met: Slice(*mut u64);
     struck: Struck[];
+    /// Which scripts and which weights can strike each operation, found once: the indices of all operations stand one
+    /// after the other in `scripts_for` and `weights_for`, and those of operation `n` from `first[n]` to `first[n + 1]`.
+    scripts_first: u32[OPERATIONS + 1] = .{};
+    scripts_for: Slice(*mut u32) = .{};
+    weights_first: u32[OPERATIONS + 1] = .{};
+    weights_for: Slice(*mut u32) = .{};
+    /// The weights that can strike each operation, added up.
+    weight_totals: u64[OPERATIONS] = .{};
 };
 
 pub const Faults.create := fn(
@@ -314,7 +323,7 @@ pub const Faults.create := fn(
     source: *mut sources.Source,
     memory: *mut arena.Arena,
 ) -> Result(Faults, arena.OutOfMemory) {
-    return .{
+    let mut faults: Faults = .{
         weights,
         scripts,
         source,
@@ -322,6 +331,58 @@ pub const Faults.create := fn(
         met = memory.push_slice(u64, scripts.count)!,
         struck = .create(memory),
     };
+    faults.tables_make()!;
+    return faults;
+};
+
+/// Finds for each operation the scripts and the weights that can strike it, so that a crossing looks at those alone.
+const Faults.tables_make := fn(faults: *mut Faults) -> Result(void, arena.OutOfMemory) {
+    let mut scripts_total: u64 = 0;
+    let mut weights_total: u64 = 0;
+    for place in 0 .. OPERATIONS {
+        let operation := operation_at(place);
+        for script in faults.scripts {
+            scripts_total += if script.strikes(operation) { 1 } else { 0 };
+        }
+        for entry in faults.weights {
+            weights_total += if entry.kind.strikes(operation) { 1 } else { 0 };
+        }
+    }
+    faults.scripts_for = faults.memory.push_uninitialized(u32, scripts_total)!;
+    faults.weights_for = faults.memory.push_uninitialized(u32, weights_total)!;
+    let mut scripts_next: u64 = 0;
+    let mut weights_next: u64 = 0;
+    for place in 0 .. OPERATIONS {
+        let operation := operation_at(place);
+        faults.scripts_first[place] = convert.exact(u32, scripts_next);
+        faults.weights_first[place] = convert.exact(u32, weights_next);
+        for index in 0 .. faults.scripts.count {
+            if faults.scripts[index].strikes(operation) {
+                faults.scripts_for[scripts_next] = convert.exact(u32, index);
+                scripts_next += 1;
+            }
+        }
+        for index in 0 .. faults.weights.count {
+            if faults.weights[index].kind.strikes(operation) {
+                faults.weights_for[weights_next] = convert.exact(u32, index);
+                weights_next += 1;
+                faults.weight_totals[place] += faults.weights[index].weight;
+            }
+        }
+    }
+    faults.scripts_first[OPERATIONS] = convert.exact(u32, scripts_next);
+    faults.weights_first[OPERATIONS] = convert.exact(u32, weights_next);
+};
+
+const operation_at := fn(place: u64) -> Operation {
+    let operation := meta.values(Operation)[place];
+    meta.check(meta.enum_value(operation) == place, .assert, "the operations are numbered from 0 without a gap");
+    return operation;
+};
+
+/// Whether the script counts a call of `operation` and may strike it.
+const Script.strikes := fn(script: *Script, operation: Operation) -> b8 {
+    return operation == script.operation.or(operation) and script.fault.strikes(operation);
 };
 
 pub const Faults.tally := fn(faults: *Faults, operation: Operation) -> Tally {
@@ -339,12 +400,11 @@ pub const Faults.all_scripts_struck := fn(faults: *Faults) -> b8 {
 };
 
 const Faults.scripted := fn(faults: *mut Faults, operation: Operation) -> ?Fault {
+    let place := meta.enum_value(operation);
     let mut found: ?Fault = .none;
-    for index in 0 .. faults.scripts.count {
+    for slot in faults.scripts_first[place] .. faults.scripts_first[place + 1] {
+        let index := faults.scripts_for[slot];
         let script := &faults.scripts[index];
-        if operation != script.operation.or(operation) or not script.fault.strikes(operation) {
-            continue;
-        }
         if faults.met[index] == script.call and found is .none {
             found = .some(script.fault);
         }
@@ -387,12 +447,8 @@ const Faults.weighted := fn(faults: *mut Faults, operation: Operation) -> ?Fault
     if faults.is_healed {
         return .none;
     }
-    let mut total: u64 = 0;
-    for entry in faults.weights {
-        if entry.kind.strikes(operation) {
-            total += entry.weight;
-        }
-    }
+    let place := meta.enum_value(operation);
+    let total := faults.weight_totals[place];
     if total == 0 {
         return .none;
     }
@@ -403,10 +459,8 @@ const Faults.weighted := fn(faults: *mut Faults, operation: Operation) -> ?Fault
         return .none;
     }
     drawn -= FAULTLESS_WEIGHT;
-    for entry in faults.weights {
-        if not entry.kind.strikes(operation) {
-            continue;
-        }
+    for slot in faults.weights_first[place] .. faults.weights_first[place + 1] {
+        let entry := &faults.weights[faults.weights_for[slot]];
         if drawn < entry.weight {
             return .some(entry.kind);
         }

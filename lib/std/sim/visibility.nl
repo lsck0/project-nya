@@ -67,9 +67,19 @@ const Store := struct {
 const Location := struct {
     /// Of the value, 0 for a pointer, which shows none.
     bytes_count: u64;
-    /// The oldest first.
+    /// A ring, the oldest at `first`. A push past `STORES_MAX` drops the oldest and moves no store.
     stores: Store[STORES_MAX] = .{};
+    first: u64 = 0;
     count: u64 = 0;
+};
+
+/// The store `index` places after the oldest.
+const Location.store_read := fn(location: *Location, index: u64) -> *Store {
+    return &location.stores[(location.first + index) % STORES_MAX];
+};
+
+const Location.store_write := fn(location: *mut Location, index: u64) -> *mut Store {
+    return &mut location.stores[(location.first + index) % STORES_MAX];
 };
 
 pub const Visibility := struct {
@@ -157,7 +167,7 @@ pub const Visibility.crossed := fn(
         if chosen == newest {
             return false;
         }
-        storage.copy(crossing.older, location.stores[chosen].value[..location.bytes_count]);
+        storage.copy(crossing.older, location.store_read(chosen).value[..location.bytes_count]);
         return true;
     }
 
@@ -167,20 +177,22 @@ pub const Visibility.crossed := fn(
     if is_change {
         visibility.read(location, newest, view, slot, crossing.ordering);
     }
-    let carried := if is_change { location.stores[newest].released } else { Clock.{} };
-    storage.copy(location.stores[newest].value[..location.bytes_count], crossing.current);
-    let mut store: Store = .{ slot, released = carried };
+    let previous := location.store_write(newest);
+    let carried := if is_change { previous.released } else { Clock.{} };
+    storage.copy(previous.value[..location.bytes_count], crossing.current);
+    let mut step: u32 = 0;
     if slot < THREADS_MAX {
-        store.step = visibility.advance(view, slot);
+        step = visibility.advance(view, slot);
     } else {
         // Nobody could tell what happens before it, so nothing older is ever read again.
         location.count = 0;
     }
+    let store := location.push_place();
+    *store = .{ slot, step, released = carried };
     store.released.join(if releases(crossing.ordering) { &view.seen } else { &view.fenced });
     if crossing.ordering == .sequential {
         visibility.sequential.join(&view.seen);
     }
-    location.push(&store);
     return false;
 };
 
@@ -215,30 +227,31 @@ const Visibility.location := fn(
     return location;
 };
 
-const Location.push := fn(location: *mut Location, store: *Store) {
+const Location.push_place := fn(location: *mut Location) -> *mut Store {
     if location.count == STORES_MAX {
-        for index in 1 .. STORES_MAX {
-            location.stores[index - 1] = location.stores[index];
-        }
+        location.first = (location.first + 1) % STORES_MAX;
         location.count -= 1;
     }
-    location.stores[location.count] = *store;
+    let place := location.store_write(location.count);
     location.count += 1;
+    return place;
 };
 
-/// The first store a load of the thread may still read.
+/// The first store a load of the thread may still read: the newest of those it knows, found from the newest back.
 const Location.oldest_for := fn(location: *Location, view: *View) -> u64 {
-    let mut oldest: u64 = 0;
-    for index in 0 .. location.count {
-        let store := &location.stores[index];
+    for back in 0 .. location.count {
+        let index := location.count - 1 - back;
+        let store := location.store_read(index);
         let mut is_known := store.step > 0 and view.seen.steps[store.slot] >= store.step;
         for reader in 0 .. THREADS_MAX {
             let step := store.readers.steps[reader];
             is_known = is_known or (step > 0 and view.seen.steps[reader] >= step);
         }
-        oldest = if is_known { index } else { oldest };
+        if is_known {
+            return index;
+        }
     }
-    return oldest;
+    return 0;
 };
 
 const Visibility.read := fn(
@@ -249,7 +262,7 @@ const Visibility.read := fn(
     slot: u64,
     ordering: atomic.Ordering,
 ) {
-    let store := &mut location.stores[index];
+    let store := location.store_write(index);
     if slot < THREADS_MAX and store.readers.steps[slot] == 0 {
         store.readers.steps[slot] = visibility.advance(view, slot);
     }

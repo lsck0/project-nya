@@ -49,7 +49,8 @@ pub const State := struct {
     /// What `sim.platform` puts here. A terminal alone fails at nothing.
     world: ?*mut worlds.World = .none;
     memory: *mut arena.Arena;
-    input: Slice(*u8);
+    /// What the program reads, `position` bytes of it read.
+    input: u8[];
     position: u64 = 0;
     size: ?terminals.Size;
     is_raw: b8 = false;
@@ -72,12 +73,13 @@ pub const create := fn(options: TerminalOptions = .{}, world: ?*mut worlds.World
     *state = .{
         world,
         memory,
-        input = worlds.kept(memory.copy(options.input.bytes())),
+        input = .create(memory),
         size = options.size,
         output = .create(memory),
         error_output = .create(memory),
         turns = .create(memory),
     };
+    worlds.kept(state.input.append(options.input.bytes()));
     let mut made: Terminal = .{
         input = .{
             read = input_read,
@@ -123,24 +125,31 @@ pub const Terminal.parts := fn(
     return parts.items;
 };
 
-/// A byte that is no UTF-8 is replaced by U+FFFD.
+/// A byte that is no UTF-8 is replaced by U+FFFD. Output that is valid is shown where it stands, and only the rest is
+/// copied. The text stays as it is when more is written, which only adds behind it.
 pub const Terminal.output_text := fn(terminal: *Terminal) -> String {
-    return worlds.kept(text.from_utf8_lossy(terminal.state.memory, terminal.state.output.items));
+    return text_of(terminal.state.memory, terminal.state.output.items);
 };
 
 pub const Terminal.error_text := fn(terminal: *Terminal) -> String {
-    return worlds.kept(text.from_utf8_lossy(terminal.state.memory, terminal.state.error_output.items));
+    return text_of(terminal.state.memory, terminal.state.error_output.items);
 };
 
-/// More for the program to read, as when somebody types on.
+const text_of := fn(memory: *mut arena.Arena, bytes: Slice(*u8)) -> String {
+    if let .value(valid) := text.from_utf8(bytes) {
+        return valid;
+    }
+    return worlds.kept(text.from_utf8_lossy(memory, bytes));
+};
+
+/// More for the program to read, as when somebody types on. What was read is dropped once it is half of the bytes.
 pub const Terminal.type_in := fn(terminal: *mut Terminal, typed: String) {
     let state := terminal.state;
-    let rest := state.input[state.position..];
-    let whole := worlds.kept(state.memory.push_uninitialized(u8, rest.count + typed.count));
-    storage.copy(whole[..rest.count], rest);
-    storage.copy(whole[rest.count..], typed.bytes());
-    state.input = whole;
-    state.position = 0;
+    if state.position > 0 and state.position * 2 >= state.input.items.count {
+        state.input.remove_range(0 .. state.position);
+        state.position = 0;
+    }
+    worlds.kept(state.input.append(typed.bytes()));
 };
 
 const State.cross := fn(state: *mut State, operation: faults.Operation, subject: String) -> ?faults.Fault {
@@ -155,8 +164,9 @@ const State.part := fn(state: *mut State, count: u64, is_short: b8) -> u64 {
 };
 
 const State.take := fn(state: *mut State, into: Slice(*mut u8), is_short: b8) -> u64 {
-    let count := state.part(math.min(into.count, state.input.count - state.position), is_short);
-    storage.copy(into[..count], state.input[state.position .. state.position + count]);
+    let unread := state.input.items[state.position..];
+    let count := state.part(math.min(into.count, unread.count), is_short);
+    storage.copy(into[..count], unread[..count]);
     state.position += count;
     return count;
 };

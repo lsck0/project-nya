@@ -41,6 +41,7 @@ const list := scope "std/list";
 const live := scope "std/live";
 const log := scope "std/log";
 const interprocess := scope "std/platform/interprocess";
+const map := scope "std/map";
 const math := scope "std/math";
 const meta := scope "std/meta";
 const net := scope "std/net";
@@ -76,6 +77,10 @@ const CAPACITY_BYTES: u64 = 1 << 36;
 
 /// What is recorded goes to the file once this much is kept.
 const BUFFER_BYTES: u64 = 65536;
+
+/// How many words the threads of a replay wait on for their turn. Threads whose numbers differ by this share one, and
+/// wake one another for nothing at worst.
+const TURN_WORDS: u64 = 1024;
 
 const SEVEN_BITS: u64 = 0x7F;
 /// Set in each byte of a number but the last.
@@ -125,10 +130,14 @@ pub const Log := struct {
     entries: Entry[];
     /// Every operation met, `std/file.Table.read`, in that order.
     operations: String[];
+    /// The place of each of those in `operations`, which a recording looks it up by.
+    operation_ids: map.Map(String, u32);
     /// The next entry a replay hands out.
     position: u64 = 0;
     /// Handles the tables gave out as `meta.Any`, by the order they were met in.
     opaques: u64[];
+    /// Where each of those stands in `opaques`, by address.
+    opaque_ids: map.Map(u64, u64);
     /// The threads that were started and not joined. The system names them differently in each run.
     started: Started[];
     /// The clock before anything was put in front of it, which a replay's own waits are measured by.
@@ -136,14 +145,21 @@ pub const Log := struct {
     lock: thread.SpinLock = .{};
     /// Who has `lock`, `context.thread.index` and 1, so that a crash within an entry does not wait for itself.
     holder: atomic.Atomic(u32) = .{};
-    /// Changes with `position`, for the threads that wait for their turn.
-    turn: atomic.Atomic(u32) = .{};
+    /// What a replay's threads wait on for their turn, one word for each `context.thread.index % TURN_WORDS`. The word
+    /// of the thread whose entry comes next changes when it does, and `turns_waiting` counts who sleeps on it.
+    turns: Slice(*mut atomic.Atomic(u32));
+    turns_waiting: Slice(*mut atomic.Atomic(u32));
     /// Where the entries go, `.none` for a log in memory.
     path: ?String = .none;
     out: ?file.File = .none;
     buffer: u8[];
     /// How much of `buffer` is whole entries.
     buffer_whole: u64 = 0;
+    /// Where the part that is being written has its bytes: the thread that fills `buffer` swaps it for this one, and
+    /// writes outside the lock. Set while `is_writing`.
+    writing: u8[];
+    /// A thread writes a part to the file, outside `lock`. Others keep filling the buffer until it is done.
+    is_writing: b8 = false;
     /// Where an entry is put together before it goes into the buffer.
     scratch: u8[];
     /// The clocks as the program last saw them.
@@ -154,14 +170,23 @@ pub const Log := struct {
 };
 
 pub const Log.create := fn(memory: *mut arena.Arena) -> Log {
+    let turns := worlds.kept(memory.push_uninitialized(atomic.Atomic(u32), TURN_WORDS));
+    let turns_waiting := worlds.kept(memory.push_uninitialized(atomic.Atomic(u32), TURN_WORDS));
+    storage.fill(turns, .{});
+    storage.fill(turns_waiting, .{});
     return .{
         memory,
         entries = .create(memory),
         operations = .create(memory),
+        operation_ids = .create(memory),
         opaques = .create(memory),
+        opaque_ids = .create(memory),
         started = .create(memory),
         clock = context.clock,
+        turns,
+        turns_waiting,
         buffer = .create(memory),
+        writing = .create(memory),
         scratch = .create(memory),
     };
 };
@@ -203,6 +228,23 @@ pub const Current := struct {
 const Link := struct(T: type) {
     inner: *mut T;
     log: *mut Log;
+    /// What `operation_name` made for each field of `T`, by the field's number, once `is_named` says so.
+    names: Slice(*mut String);
+    is_named: Slice(*mut atomic.Atomic(u32));
+};
+
+/// The name of the operation of a field of `T` as the log keeps it, formatted the first time any thread asks.
+const Link.name_of := fn(link: *mut Link($T), number: u64, field_name: String) -> String {
+    if link.is_named[number].load(.acquire) == 1 {
+        return link.names[number];
+    }
+    link.log.acquire();
+    defer link.log.release();
+    if link.is_named[number].load(.relaxed) == 0 {
+        link.names[number] = worlds.kept(operation_name(T, field_name).copy(link.log.memory));
+        link.is_named[number].store(1, .release);
+    }
+    return link.names[number];
 };
 
 pub const Recorder := struct(T: type) {
@@ -261,7 +303,12 @@ const is_kept := fn(T: type, name: String) -> b8 {
 
 const link_make := fn(inner: *mut $T, history: *mut Log) -> meta.Any {
     let link := worlds.kept(history.memory.push_uninitialized(Link(T), 1)).start;
-    *link = .{ inner, log = history };
+    let fields_count := meta.fields(T).count;
+    let names := worlds.kept(history.memory.push_uninitialized(String, fields_count));
+    let is_named := worlds.kept(history.memory.push_uninitialized(atomic.Atomic(u32), fields_count));
+    storage.fill(names, "");
+    storage.fill(is_named, .{});
+    *link = .{ inner, log = history, names, is_named };
     return meta.any(link);
 };
 
@@ -289,11 +336,11 @@ const recorded := fn(T: type, $field: meta.Field(T)) -> field.type {
         with context.recording.is_inside = true {
             if T == thread.Table and field.name == "cross" {
                 if arguments.0.kind == .locked or arguments.0.kind == .refused {
-                    link.log.add(operation_name(T, field.name), meta.enum_value(arguments.0.kind));
+                    link.log.add(link.name_of(meta.enum_value(field), field.name), meta.enum_value(arguments.0.kind));
                 }
                 return call(inner, ..arguments);
             }
-            let name := operation_name(T, field.name);
+            let name := link.name_of(meta.enum_value(field), field.name);
             let asked := link.log.asked(T, field.name, &arguments);
             if meta.result(field.type) == noreturn {
                 // Nothing comes after it, so what is kept goes out now.
@@ -344,7 +391,7 @@ const replayed := fn(T: type, $field: meta.Field(T)) -> field.type {
             }
         }
         with context.recording.is_inside = true {
-            let name := operation_name(T, field.name);
+            let name := link.name_of(meta.enum_value(field), field.name);
             if T == thread.Table and field.name == "cross" {
                 // The lock is asked for only once it is this thread's turn. Another thread that took it earlier than
                 // recorded would hold it while it waits for its own turn.
@@ -538,18 +585,18 @@ const Log.stop := fn(history: *Log, reason: String) -> noreturn {
 // The log.
 
 const Log.operation_index := fn(history: *mut Log, name: String) -> (u32, b8) {
-    for (known, index) in history.operations.items {
-        if *known == name {
-            return (convert.exact(u32, index), false);
-        }
+    if let .some(known) := history.operation_ids.get(name) {
+        return (known, false);
     }
-    worlds.kept(history.operations.push(worlds.kept(name.copy(history.memory))));
-    return (convert.exact(u32, history.operations.items.count - 1), true);
+    let kept_name := worlds.kept(name.copy(history.memory));
+    let index := convert.exact(u32, history.operations.items.count);
+    worlds.kept(history.operations.push(kept_name));
+    worlds.kept(history.operation_ids.put(kept_name, index));
+    return (index, true);
 };
 
 const Log.keep := fn(history: *mut Log, name: String, asked: u64, result: *$R, arguments: *$A) {
     history.acquire();
-    defer history.release();
     history.scratch.clear();
     let mut writer: Writer = .{ out = history.scratch, log = history };
     writer.value(result);
@@ -558,12 +605,21 @@ const Log.keep := fn(history: *mut Log, name: String, asked: u64, result: *$R, a
     }
     history.scratch = writer.out;
     history.push(name, asked, writer.out.items);
+    let has_part := history.part_begin();
+    history.release();
+    if has_part {
+        history.part_flush();
+    }
 };
 
 const Log.add := fn(history: *mut Log, name: String, asked: u64) {
     history.acquire();
-    defer history.release();
     history.push(name, asked, .{});
+    let has_part := history.part_begin();
+    history.release();
+    if has_part {
+        history.part_flush();
+    }
 };
 
 /// The log is locked, and `written` stands in its scratch.
@@ -588,9 +644,6 @@ const Log.push := fn(history: *mut Log, name: String, asked: u64, written: Slice
     writer.value(&named);
     history.buffer = writer.out;
     history.buffer_whole = history.buffer.items.count;
-    if history.buffer_whole >= BUFFER_BYTES {
-        history.write_out();
-    }
 };
 
 /// Writes one part, so that a damaged one is known before anything in it is read. The first holds the header alone.
@@ -633,7 +686,8 @@ const broken_part := fn(from: u64, after: Slice(*u8)) -> Broken {
     return if after |> iter.all(fn(byte) *byte == 0) { .cut(from) } else { .damaged(from) };
 };
 
-/// The log is locked.
+/// The log is locked, and no other thread writes a part. Writes what is whole in the buffer, here and now: the crash
+/// and `save` come this way, where nothing may be left for another thread.
 const Log.write_out := fn(recording: *mut Log) {
     let .some(out) := &mut recording.out else {
         return;
@@ -650,11 +704,71 @@ const Log.write_out := fn(recording: *mut Log) {
     recording.buffer_whole = 0;
 };
 
+/// The log is locked. Whether this thread has to write a part now: the buffer is full and none is being written. The
+/// buffer goes to `writing` and an empty one takes its place, so that the other threads keep recording meanwhile.
+const Log.part_begin := fn(history: *mut Log) -> b8 {
+    if history.out is .none or history.is_writing or history.buffer_whole < BUFFER_BYTES {
+        return false;
+    }
+    history.part_swap();
+    return true;
+};
+
+const Log.part_swap := fn(history: *mut Log) {
+    let full := history.buffer;
+    history.buffer = history.writing;
+    history.buffer.clear();
+    history.buffer_whole = 0;
+    history.writing = full;
+    history.is_writing = true;
+};
+
+/// Called by the thread that `part_begin` told, with the log not locked, so that the others never wait for the disk.
+/// Writes the part, and then the next if the buffer filled up meanwhile.
+const Log.part_flush := fn(history: *mut Log) {
+    loop limit none {
+        let .some(out) := &mut history.out else {
+            unreachable("a part is only taken where the file is open");
+        };
+        let is_failed := part_write(out, history.writing.items) is .error(_);
+        history.acquire();
+        history.writing.clear();
+        if is_failed {
+            // A program is not stopped because its recording cannot go on.
+            history.out = .none;
+            history.buffer.clear();
+            history.buffer_whole = 0;
+        }
+        let is_more := history.out is .some(_) and history.buffer_whole >= BUFFER_BYTES;
+        if is_more {
+            history.part_swap();
+        } else {
+            history.is_writing = false;
+        }
+        history.release();
+        if is_failed {
+            log.error("the recording ends early", .{ path = history.path.or("") });
+        }
+        if not is_more {
+            return;
+        }
+    }
+};
+
 pub const Log.save := fn(history: *mut Log) {
     with context.recording.is_inside = true {
-        history.acquire();
-        defer history.release();
-        history.write_out();
+        loop limit none {
+            history.acquire();
+            if history.is_writing {
+                // Another thread writes a part, which has to be in the file before this one.
+                history.release();
+                thread.yield();
+                continue;
+            }
+            history.write_out();
+            history.release();
+            return;
+        }
     }
 };
 
@@ -666,17 +780,44 @@ const Log.take := fn(history: *mut Log, name: String, asked: u64) -> Entry {
     }
     history.acquire();
     history.position += 1;
+    let owner: ?u32 = if history.position < history.entries.items.count {
+        .some(history.entries[history.position].thread)
+    } else {
+        .none
+    };
     history.release();
-    _ = history.turn.add(1, .release);
-    context.threads.wake(&history.turn, u32.maximum);
+    // Only the thread whose entry is next can go on, so it alone is woken, and only where it sleeps.
+    if let .some(thread_next) := owner and thread_next != context.thread.index {
+        let word := history.turn_word(thread_next);
+        _ = word.add(1, .sequential);
+        if history.turn_waiting(thread_next).load(.sequential) > 0 {
+            context.threads.wake(word, u32.maximum);
+        }
+    }
     return next;
+};
+
+/// The word the thread with that number waits on for its turn, and the count of those that do.
+const Log.turn_word := fn(history: *mut Log, thread_index: u32) -> *mut atomic.Atomic(u32) {
+    return &mut history.turns[u64.(thread_index) % TURN_WORDS];
+};
+
+const Log.turn_waiting := fn(history: *mut Log, thread_index: u32) -> *mut atomic.Atomic(u32) {
+    return &mut history.turns_waiting[u64.(thread_index) % TURN_WORDS];
 };
 
 /// Waits until another thread took the entry at `position`. False once every thread waits, so that none ever does.
 const Log.turn_wait := fn(history: *mut Log, position: u64, seen: u32) -> b8 {
+    let own := context.thread.index;
+    let waiting := history.turn_waiting(own);
+    // Counted before the word is looked at again, so that a thread that changes it after that sees the sleeper.
+    _ = waiting.add(1, .sequential);
+    defer {
+        _ = waiting.subtract(1, .sequential);
+    }
     with context.clock = history.clock {
         return thread.turn_wait(
-            &history.turn,
+            history.turn_word(own),
             seen,
             TURN_REPORT_NANOSECONDS,
             fn[history, position]() {
@@ -695,7 +836,7 @@ const Log.turn_await := fn(history: *mut Log, name: String) -> Entry {
     loop limit none {
         history.acquire();
         let position := history.position;
-        let seen := history.turn.load(.acquire);
+        let seen := history.turn_word(context.thread.index).load(.acquire);
         let entry: ?Entry = if position < history.entries.items.count { .some(
             history.entries[position],
         ) } else { .none };
@@ -734,12 +875,18 @@ const Writer := struct {
 };
 
 const Writer.word := fn(writer: *mut Writer, word: u64) {
+    // The bytes of the number are made on the stack and go out with one append, which checks the size once.
+    let mut encoded: u8[varint.VARINT_BYTES_MAX] = .{};
+    let mut count: u64 = 0;
     let mut rest := word;
     while rest > SEVEN_BITS limit iterations varint.VARINT_BYTES_MAX {
-        worlds.kept(writer.out.push(convert.truncate(u8, rest & SEVEN_BITS) | MORE));
+        encoded[count] = convert.truncate(u8, rest & SEVEN_BITS) | MORE;
+        count += 1;
         rest = rest >> 7;
     }
-    worlds.kept(writer.out.push(convert.truncate(u8, rest)));
+    encoded[count] = convert.truncate(u8, rest);
+    count += 1;
+    worlds.kept(writer.out.append(encoded[..count]));
 };
 
 const Writer.bytes := fn(writer: *mut Writer, bytes: Slice(*u8)) {
@@ -846,13 +993,11 @@ const Writer.written := fn(_: *mut Writer, _: *mut thread.Start, _: *$R) {};
 /// The log is locked. Two copies of a handle have one address in them.
 const Log.opaque_index := fn(history: *mut Log, handle: *meta.Any) -> u64 {
     let address := if let .some(pointer) := handle.pointer { meta.address(pointer) } else { 0 };
-    for (known, index) in history.opaques.items {
-        if *known == address {
-            return index;
-        }
+    let ensured := worlds.kept(history.opaque_ids.ensure(address, history.opaques.items.count));
+    if ensured.is_new {
+        worlds.kept(history.opaques.push(address));
     }
-    worlds.kept(history.opaques.push(address));
-    return history.opaques.items.count - 1;
+    return *ensured.value;
 };
 
 /// Why a value cannot be read back.
@@ -1478,14 +1623,21 @@ const crashed_save := fn(status: ?u8) {
         return;
     }
     with context.recording.is_inside = true {
-        // It trapped within an entry, which then is no whole one and stays out.
-        if history.holder.load(.relaxed) == context.thread.index + 1 {
-            history.write_out();
-            return;
+        // It trapped within an entry, which then is no whole one and stays out. The lock is given back, so that a
+        // thread that is writing a part can finish, and the loop below takes it again.
+        let is_inside_entry := history.holder.load(.relaxed) == context.thread.index + 1;
+        if is_inside_entry {
+            history.release();
         }
         for _ in 0 .. CRASH_YIELDS_MAX {
             if history.lock.acquire_now() {
-                if let .some(number) := status {
+                if history.is_writing {
+                    // The part that another thread writes comes before what is left.
+                    history.lock.release();
+                    thread.yield();
+                    continue;
+                }
+                if let .some(number) := status and not is_inside_entry {
                     history.push(CRASHED, number, .{});
                 }
                 history.write_out();

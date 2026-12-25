@@ -1,6 +1,6 @@
 //! A network in memory behind `context.network`: streams, datagrams, watchers and lookups between any hosts, with latency,
-//! loss, reordering, partitions and resets. `Wires.sockets`, `Wires.partitions` and `Socket.arriving` are readable at any
-//! time.
+//! loss, reordering, partitions and resets. `Wires.sockets`, `Wires.partitions` and `Socket.arriving`, through its `live`,
+//! are readable at any time.
 //!
 //! ```nya
 //! let names := .{ .{ name = "database", host = DATABASE } };
@@ -20,6 +20,7 @@ const code := scope "std/os/linux/code";
 const convert := scope "std/convert";
 const faults := scope "std/sim/fault";
 const list := scope "std/list";
+const map := scope "std/map";
 const math := scope "std/math";
 const meta := scope "std/meta";
 const net := scope "std/net";
@@ -69,6 +70,119 @@ pub const PacketKind := enum u8 {
     reset;
 };
 
+/// The packets on their way to a socket and not yet received, a queue that takes from its front. What a send and a
+/// readiness check ask of it stands in counts, so none of them walks the queue.
+pub const Arrivals := struct {
+    /// Those before `head` are received.
+    packets: Packet[];
+    head: u64 = 0;
+    /// What is sent and not received, arrived or not.
+    queued_bytes: u64 = 0;
+    /// Whether a reset was queued since the last `clear`: the only packet that `Socket.reset_find` looks for.
+    has_reset: b8 = false;
+    /// What the last walk at some moment found: the bytes that had arrived, and when the next packet arrives, the
+    /// largest number for none. It holds until a packet changes, or until that moment comes.
+    is_walk_fresh: b8 = false;
+    arrived_bytes: u64 = 0;
+    arrived_count: u64 = 0;
+    next_arrival: u64 = 0;
+};
+
+/// The packets not yet received, the first to arrive in line first.
+pub const Arrivals.live := fn(arrivals: *Arrivals) -> Slice(*Packet) {
+    return arrivals.packets[arrivals.head .. arrivals.packets.items.count];
+};
+
+const Arrivals.live_mut := fn(arrivals: *mut Arrivals) -> Slice(*mut Packet) {
+    return arrivals.packets[arrivals.head .. arrivals.packets.items.count];
+};
+
+const Arrivals.count := fn(arrivals: *Arrivals) -> u64 {
+    return arrivals.packets.items.count - arrivals.head;
+};
+
+/// Says that a packet was changed from outside, as a partition that let go of it does.
+const Arrivals.invalidate := fn(arrivals: *mut Arrivals) {
+    arrivals.is_walk_fresh = false;
+};
+
+const Arrivals.push := fn(arrivals: *mut Arrivals, packet: Packet) -> Result(void, arena.OutOfMemory) {
+    arrivals.packets.push(packet)!;
+    arrivals.queued_bytes += packet.bytes.count - packet.taken;
+    arrivals.has_reset = arrivals.has_reset or packet.kind == .reset;
+    arrivals.is_walk_fresh = false;
+};
+
+/// `count` more bytes of the packet are received.
+const Arrivals.take := fn(arrivals: *mut Arrivals, packet: *mut Packet, count: u64) {
+    packet.taken += count;
+    arrivals.queued_bytes -= count;
+    arrivals.is_walk_fresh = false;
+};
+
+/// Drops the first packet, and the ones before it that were received, once they are half of the array.
+const Arrivals.pop_front := fn(arrivals: *mut Arrivals) {
+    let first := &arrivals.packets[arrivals.head];
+    arrivals.queued_bytes -= first.bytes.count - first.taken;
+    arrivals.head += 1;
+    arrivals.is_walk_fresh = false;
+    let total := arrivals.packets.items.count;
+    if arrivals.head == total {
+        arrivals.packets.clear();
+        arrivals.head = 0;
+    } else if arrivals.head >= COMPACT_AFTER and arrivals.head * 2 >= total {
+        arrivals.packets.remove_range(0 .. arrivals.head);
+        arrivals.head = 0;
+    }
+};
+
+/// Takes the packet `index` places after the first out. One from the middle moves those behind it.
+const Arrivals.remove := fn(arrivals: *mut Arrivals, index: u64) -> Packet {
+    let packet := arrivals.live()[index];
+    if index == 0 {
+        arrivals.pop_front();
+        return packet;
+    }
+    arrivals.queued_bytes -= packet.bytes.count - packet.taken;
+    arrivals.is_walk_fresh = false;
+    _ = arrivals.packets.remove(arrivals.head + index);
+    return packet;
+};
+
+const Arrivals.clear := fn(arrivals: *mut Arrivals) {
+    arrivals.packets.clear();
+    arrivals.head = 0;
+    arrivals.queued_bytes = 0;
+    arrivals.has_reset = false;
+    arrivals.is_walk_fresh = false;
+};
+
+/// Looks at every packet again if one changed or one has arrived since the last look.
+const Arrivals.walk_refresh := fn(arrivals: *mut Arrivals, now: u64) {
+    if arrivals.is_walk_fresh and now < arrivals.next_arrival {
+        return;
+    }
+    let mut arrived: u64 = 0;
+    let mut arrived_count: u64 = 0;
+    let mut next: u64 = u64.maximum;
+    for packet in arrivals.live() {
+        let moment := packet.arrives.or(u64.maximum);
+        if moment <= now {
+            arrived += packet.bytes.count - packet.taken;
+            arrived_count += 1;
+        } else {
+            next = math.min(next, moment);
+        }
+    }
+    arrivals.arrived_bytes = arrived;
+    arrivals.arrived_count = arrived_count;
+    arrivals.next_arrival = next;
+    arrivals.is_walk_fresh = true;
+};
+
+/// Received packets stay in front of the array until this many, so that taking one moves nothing.
+const COMPACT_AFTER: u64 = 32;
+
 /// Something on its way or arrived and not yet received.
 pub const Packet := struct {
     kind: PacketKind;
@@ -100,7 +214,7 @@ pub const Socket := struct {
     /// What `pending_error` takes.
     error: ?net.Error = .none;
     /// In the order they arrive, but for datagrams that overtake each other.
-    arriving: Packet[];
+    arriving: Arrivals;
     /// Connections nobody accepted yet, the numbers of this side's sockets.
     waiting: u64[];
     backlog: u64 = 0;
@@ -110,6 +224,11 @@ pub const Socket := struct {
     sent_bytes: u64 = 0;
     received_bytes: u64 = 0;
     dropped: u64 = 0;
+    /// The next socket, by number, that was opened at the same machine, kind and port, 0 for none.
+    bound_next: u64 = 0;
+    /// What `Wires.subject` printed for it, kept until its addresses change.
+    subject: String = "";
+    has_subject: b8 = false;
 };
 
 /// A connection asked for and not answered yet.
@@ -161,6 +280,8 @@ const Watched := struct {
 const Watcher := struct {
     capacity: u64;
     watched: Watched[];
+    /// Where each socket number stands in `watched`.
+    positions: map.Map(u64, u64);
     is_open: b8 = true;
 };
 
@@ -183,6 +304,11 @@ pub const Wires := struct {
     options: WireOptions;
     /// By number less one, those that are closed included.
     sockets: list.DynamicArray(*mut Socket);
+    /// The numbers of the sockets that were opened and may still be, so a walk over the open ones skips the closed.
+    open: list.DynamicArray(u64);
+    /// The first listener or datagram socket of each machine, kind and port, by `bound_key`, and the rest through
+    /// `Socket.bound_next`, in the order they were made. Closed ones leave it when a lookup passes them.
+    bound: map.Map(u64, u64);
     machines: Slice(*mut Machine);
     attempts: Attempt[];
     partitions: Partition[];
@@ -197,6 +323,8 @@ pub const create := fn(world: *mut worlds.World, options: WireOptions, addresses
         world,
         options,
         sockets = .create(memory),
+        open = .create(memory),
+        bound = .create(memory),
         machines = worlds.kept(memory.push_uninitialized(Machine, addresses.count)),
         attempts = .create(memory),
         partitions = .create(memory),
@@ -263,11 +391,12 @@ const Wires.is_held := fn(wires: *Wires, from: net.Host, to: net.Host, is_answer
 
 /// Sends on what no partition holds back any more, in its old order.
 const Wires.held_release := fn(wires: *mut Wires) {
-    for socket in wires.sockets.items {
+    wires.open_compact();
+    for number in wires.open.items {
+        let socket := wires.sockets.items[*number - 1];
         let own_host := socket.address.host;
         let mut last: u64 = wires.world.time.elapsed;
-        for index in 0 .. socket.arriving.items.count {
-            let packet := &mut socket.arriving[index];
+        for packet in socket.arriving.live_mut() {
             if let .some(arrives) := packet.arrives {
                 // What comes after it on the way does not get there before it.
                 last = math.max(last, arrives);
@@ -276,6 +405,7 @@ const Wires.held_release := fn(wires: *mut Wires) {
                 packet.arrives = .some(last);
             }
         }
+        socket.arriving.invalidate();
     }
     for index in 0 .. wires.attempts.items.count {
         let attempt := &mut wires.attempts[index];
@@ -289,7 +419,9 @@ const Wires.held_release := fn(wires: *mut Wires) {
 /// The programs of a host are gone, so every socket there is. Nobody else is told: a peer learns it from the answer to
 /// what it sends, once the host is up again.
 pub const Wires.power_lose := fn(wires: *mut Wires, machine: u32) {
-    for socket in wires.sockets.items {
+    wires.open_compact();
+    for number in wires.open.items {
+        let socket := wires.sockets.items[*number - 1];
         if socket.is_open and socket.machine == machine {
             socket.is_open = false;
             socket.is_lost = true;
@@ -301,14 +433,21 @@ pub const Wires.power_lose := fn(wires: *mut Wires, machine: u32) {
 
 /// The program of a host has left, and the system closes every socket it had.
 pub const Wires.program_end := fn(wires: *mut Wires, machine: u32) {
-    for index in 0 .. wires.sockets.items.count {
-        let socket := wires.sockets.items[index];
+    wires.open_compact();
+    for number in wires.open.items {
+        let socket := wires.sockets.items[*number - 1];
         if socket.is_open and socket.machine == machine {
-            wires.close(handle_of(index + 1, socket.address));
+            wires.close(handle_of(*number, socket.address));
             socket.is_lost = true;
         }
     }
     wires.changed();
+};
+
+/// Takes the sockets that were closed since out of `open`. The order of the rest does not matter.
+const Wires.open_compact := fn(wires: *mut Wires) {
+    let sockets := wires.sockets.items;
+    wires.open.retain(fn[sockets](number) sockets[*number - 1].is_open);
 };
 
 /// The machine an address leads to from another.
@@ -356,10 +495,35 @@ const Wires.socket_add := fn(wires: *mut Wires, kind: SocketKind, address: net.A
     }
     let memory := &mut wires.world.memory;
     let added := worlds.kept(memory.push_uninitialized(Socket, 1)).start;
-    *added = .{ kind, machine, address, arriving = .create(memory), waiting = .create(memory) };
+    *added = .{ kind, machine, address, arriving = .{ packets = .create(memory) }, waiting = .create(memory) };
     worlds.kept(wires.sockets.push(added));
+    let number := wires.sockets.items.count;
+    worlds.kept(wires.open.push(number));
+    wires.bound_add(added, number);
     wires.machines[machine].open_count += 1;
-    return wires.sockets.items.count;
+    return number;
+};
+
+/// The key of the sockets of one kind at one port of a machine.
+const bound_key := fn(machine: u32, kind: SocketKind, port: u16) -> u64 {
+    return (u64.(machine) << 32) | (u64.(meta.enum_value(kind)) << 16) | u64.(port);
+};
+
+/// Lists a listener or datagram socket where `bound_find` looks, behind those made before it with the same port.
+const Wires.bound_add := fn(wires: *mut Wires, added: *mut Socket, number: u64) {
+    if added.kind == .stream {
+        return;
+    }
+    let key := bound_key(added.machine, added.kind, added.address.port);
+    let .some(first) := wires.bound.get(key) else {
+        worlds.kept(wires.bound.put(key, number));
+        return;
+    };
+    let mut last := wires.sockets.items[first - 1];
+    while last.bound_next != 0 limit none {
+        last = wires.sockets.items[last.bound_next - 1];
+    }
+    last.bound_next = number;
 };
 
 const is_any := fn(host: net.Host) -> b8 {
@@ -378,15 +542,44 @@ const meets := fn(bound: net.Address, wanted: net.Address) -> b8 {
     return bound.port == wanted.port and is_host;
 };
 
-/// The open listener or datagram socket at an address of a machine.
-const Wires.bound_find := fn(wires: *Wires, kind: SocketKind, machine: u32, address: net.Address) -> ?*mut Socket {
-    for socket in wires.sockets.items {
-        let is_there := socket.is_open and socket.kind == kind and socket.machine == machine;
-        if is_there and meets(socket.address, address) {
-            return .some(*socket);
+/// The open listener or datagram socket at an address of a machine. The first made that meets it, as a scan of every
+/// socket would find, but only those of its port are looked at, and the closed ones among them leave the list.
+const Wires.bound_find := fn(wires: *mut Wires, kind: SocketKind, machine: u32, address: net.Address) -> ?*mut Socket {
+    if kind == .stream {
+        return .none;
+    }
+    let key := bound_key(machine, kind, address.port);
+    let .some(first) := wires.bound.get(key) else {
+        return .none;
+    };
+    let mut previous: ?*mut Socket = .none;
+    let mut number := first;
+    while number != 0 limit none {
+        let socket := wires.sockets.items[number - 1];
+        let after := socket.bound_next;
+        if not socket.is_open {
+            wires.bound_unlink(key, previous, after);
+        } else if meets(socket.address, address) {
+            return .some(socket);
+        } else {
+            previous = .some(socket);
         }
+        number = after;
     }
     return .none;
+};
+
+/// Takes the socket behind `previous` out of the list of its port: the one after `previous`, or the first for `.none`.
+const Wires.bound_unlink := fn(wires: *mut Wires, key: u64, previous: ?*mut Socket, after: u64) {
+    if let .some(before) := previous {
+        before.bound_next = after;
+        return;
+    }
+    if after == 0 {
+        _ = wires.bound.remove(key);
+        return;
+    }
+    worlds.kept(wires.bound.put(key, after));
 };
 
 const Wires.address_take := fn(
@@ -419,8 +612,9 @@ const Wires.deliver := fn(wires: *mut Wires, to: *mut Socket, sent: Packet, dela
     let mut packet := sent;
     let is_held := wires.is_held(packet.from.host, to.address.host, packet.is_answer);
     let mut arrives: ?u64 = if is_held { .none } else { .some(wires.arrival_draw() + delay) };
-    if to.kind == .stream and to.arriving.items.count > 0 {
-        let last := to.arriving[to.arriving.items.count - 1].arrives;
+    if to.kind == .stream and to.arriving.count() > 0 {
+        let live := to.arriving.live();
+        let last := live[live.count - 1].arrives;
         arrives = if let (.some(before), .some(moment)) := (last, arrives) {
             .some(math.max(before, moment))
         } else {
@@ -515,12 +709,13 @@ const Wires.connected := fn(wires: *mut Wires, attempt: *Attempt, client: *mut S
         peer_address = .some(client.address),
         peer = .some(attempt.socket),
         is_connected = true,
-        arriving = .create(memory),
+        arriving = .{ packets = .create(memory) },
         waiting = .create(memory),
     };
     worlds.kept(wires.sockets.push(server));
-    wires.machines[heard.machine].open_count += 1;
     let number := wires.sockets.items.count;
+    worlds.kept(wires.open.push(number));
+    wires.machines[heard.machine].open_count += 1;
     client.peer = .some(number);
     worlds.kept(heard.waiting.push(number));
     wires.deliver(client, .{ kind = .connected, from = attempt.to, arrives = .none }, 0);
@@ -536,8 +731,8 @@ const Wires.settle := fn(wires: *mut Wires, socket: *mut Socket) {
     if socket.kind != .stream {
         return;
     }
-    while socket.arriving.items.count > 0 limit none {
-        let packet := socket.arriving[0];
+    while socket.arriving.count() > 0 limit none {
+        let packet := socket.arriving.live()[0];
         if not packet.is_there(now) {
             return;
         }
@@ -545,6 +740,7 @@ const Wires.settle := fn(wires: *mut Wires, socket: *mut Socket) {
             case .connected {
                 socket.is_connected = true;
                 socket.address.host = if is_any(socket.address.host) { packet.from.host } else { socket.address.host };
+                socket.has_subject = false;
             }
             case .refused { socket.error = .some(.refused); }
             case .reset {
@@ -556,7 +752,7 @@ const Wires.settle := fn(wires: *mut Wires, socket: *mut Socket) {
             case .end { socket.is_ended = true; }
             case .data { return; }
         }
-        _ = socket.arriving.remove(0);
+        socket.arriving.pop_front();
     }
 };
 
@@ -566,7 +762,10 @@ const Socket.has_failed := fn(socket: *Socket) -> b8 {
 
 /// Whether a reset waits among what has arrived, which throws the data before it away.
 const Socket.reset_find := fn(socket: *mut Socket, now: u64) -> b8 {
-    for packet in socket.arriving.items {
+    if not socket.arriving.has_reset {
+        return false;
+    }
+    for packet in socket.arriving.live() {
         if packet.kind == .reset and packet.is_there(now) {
             socket.is_reset = true;
             socket.error = .some(.reset);
@@ -577,23 +776,15 @@ const Socket.reset_find := fn(socket: *mut Socket, now: u64) -> b8 {
     return false;
 };
 
-const Socket.unread_bytes := fn(socket: *Socket, now: u64) -> u64 {
-    let mut sum: u64 = 0;
-    for packet in socket.arriving.items {
-        if packet.is_there(now) {
-            sum += packet.bytes.count - packet.taken;
-        }
-    }
-    return sum;
+/// What arrived and is not received.
+const Socket.unread_bytes := fn(socket: *mut Socket, now: u64) -> u64 {
+    socket.arriving.walk_refresh(now);
+    return socket.arriving.arrived_bytes;
 };
 
 /// All that is sent to the socket and not received, arrived or not.
 const Socket.queued_bytes := fn(socket: *Socket) -> u64 {
-    let mut sum: u64 = 0;
-    for packet in socket.arriving.items {
-        sum += packet.bytes.count - packet.taken;
-    }
-    return sum;
+    return socket.arriving.queued_bytes;
 };
 
 const Wires.peer_of := fn(wires: *Wires, socket: *Socket) -> ?*mut Socket {
@@ -619,7 +810,7 @@ const Wires.readiness := fn(wires: *mut Wires, socket: *mut Socket) -> net.Ready
         case .listener {
             .{ readable = socket.waiting.items.count > 0 }
         }
-        case .datagram { .{ readable = socket.unread_find(now) is .some(_), writable = true } }
+        case .datagram { .{ readable = socket.has_arrived(now), writable = true } }
         case .stream {
             .{
                 readable = is_closed or socket.is_ended or socket.unread_bytes(now) > 0,
@@ -630,10 +821,16 @@ const Wires.readiness := fn(wires: *mut Wires, socket: *mut Socket) -> net.Ready
     };
 };
 
+/// Whether a packet has arrived and is not received.
+const Socket.has_arrived := fn(socket: *mut Socket, now: u64) -> b8 {
+    socket.arriving.walk_refresh(now);
+    return socket.arriving.arrived_count > 0;
+};
+
 /// The datagram that arrived first.
 const Socket.unread_find := fn(socket: *Socket, now: u64) -> ?u64 {
     let mut first: ?(u64, u64) = .none;
-    for (packet, index) in socket.arriving.items {
+    for (packet, index) in socket.arriving.live() {
         if not packet.is_there(now) {
             continue;
         }
@@ -647,17 +844,14 @@ const Socket.unread_find := fn(socket: *Socket, now: u64) -> ?u64 {
 };
 
 /// When something next arrives anywhere or a partition heals, which is when a wait has to look again.
-const Wires.next_change := fn(wires: *Wires) -> ?u64 {
+const Wires.next_change := fn(wires: *mut Wires) -> ?u64 {
     let now := wires.world.time.elapsed;
     let mut next: u64 = u64.maximum;
-    for socket in wires.sockets.items {
-        if not socket.is_open {
-            continue;
-        }
-        for packet in socket.arriving.items {
-            let moment := packet.arrives.or(u64.maximum);
-            next = if moment > now { math.min(next, moment) } else { next };
-        }
+    wires.open_compact();
+    for number in wires.open.items {
+        let socket := wires.sockets.items[*number - 1];
+        socket.arriving.walk_refresh(now);
+        next = math.min(next, socket.arriving.next_arrival);
     }
     for attempt in wires.attempts.items {
         next = math.min(next, attempt.arrives.or(u64.maximum));
@@ -857,17 +1051,17 @@ const Wires.receive := fn(
         into.count
     };
     let mut count: u64 = 0;
-    while count < room and receiver.arriving.items.count > 0 limit none {
-        let packet := &mut receiver.arriving[0];
+    while count < room and receiver.arriving.count() > 0 limit none {
+        let packet := &mut receiver.arriving.live_mut()[0];
         if packet.kind != .data or not packet.is_there(now) {
             break;
         }
         let part := math.min(room - count, packet.bytes.count - packet.taken);
         storage.copy(into[count .. count + part], packet.bytes[packet.taken .. packet.taken + part]);
-        packet.taken += part;
+        receiver.arriving.take(packet, part);
         count += part;
         if packet.taken == packet.bytes.count {
-            _ = receiver.arriving.remove(0);
+            receiver.arriving.pop_front();
         }
     }
     receiver.received_bytes += count;
@@ -1018,19 +1212,24 @@ const Wires.call := fn(
     return result;
 };
 
-/// The addresses of a socket as a fault's line shows them.
+/// The addresses of a socket as a fault's line shows them. Printed once for a socket, and again when its address changes.
 const Wires.subject := fn(wires: *mut Wires, socket: net.Socket) -> String {
     return wires.world.quietly(
         fn[wires, socket]() {
             let .value(found) := wires.socket(socket) else {
                 return "a closed socket";
             };
+            if found.has_subject {
+                return found.subject;
+            }
             let memory := &mut wires.world.memory;
-            return if let .some(peer) := found.peer_address {
+            found.subject = if let .some(peer) := found.peer_address {
                 worlds.kept(arena.print(memory, f"{found.address} to {peer}"))
             } else {
                 worlds.kept(arena.print(memory, f"{found.address}"))
             };
+            found.has_subject = true;
+            return found.subject;
         },
     );
 };
@@ -1291,7 +1490,7 @@ const wire_watcher_open := fn(network: *mut net.Network, capacity: u32) -> Resul
         fn[wires, capacity](_) {
             let memory := &mut wires.world.memory;
             let watcher := worlds.kept(memory.push_uninitialized(Watcher, 1)).start;
-            *watcher = .{ capacity, watched = .create(memory) };
+            *watcher = .{ capacity, watched = .create(memory), positions = .create(memory) };
             return .value(meta.any(watcher));
         },
     );
@@ -1303,6 +1502,7 @@ const wire_watcher_close := fn(network: *mut net.Network, watcher: meta.Any) {
     wires.world.schedule.step();
     closing.is_open = false;
     closing.watched.clear();
+    closing.positions.clear();
     wires.changed();
 };
 
@@ -1325,15 +1525,14 @@ const wire_watcher_watch := fn(
         "a watcher",
         fn[wires, watching, socket, key, interest](_) {
             _ = wires.socket(socket)!;
-            for index in 0 .. watching.watched.items.count {
-                if watching.watched[index].socket == socket.handle {
-                    watching.watched[index] = .{ socket = socket.handle, key, interest };
-                    return .value(.{});
-                }
+            if let .some(position) := watching.positions.get(socket.handle) {
+                watching.watched[position] = .{ socket = socket.handle, key, interest };
+                return .value(.{});
             }
             if watching.watched.items.count >= watching.capacity {
                 return .error(.full);
             }
+            worlds.kept(watching.positions.put(socket.handle, watching.watched.items.count));
             worlds.kept(watching.watched.push(.{ socket = socket.handle, key, interest }));
             return .value(.{});
         },
@@ -1342,8 +1541,15 @@ const wire_watcher_watch := fn(
 
 const wire_watcher_unwatch := fn(network: *mut net.Network, watcher: meta.Any, socket: net.Socket) {
     wires_of(network).world.schedule.step();
-    let number := socket.handle;
-    watcher_of(watcher).watched.retain(fn[number](watched) watched.socket != number);
+    let watching := watcher_of(watcher);
+    let .some(position) := watching.positions.remove(socket.handle) else {
+        return;
+    };
+    // The last one takes its place.
+    _ = watching.watched.remove_swap(position);
+    if position < watching.watched.items.count {
+        worlds.kept(watching.positions.put(watching.watched[position].socket, position));
+    }
 };
 
 const wire_watcher_wait := fn(

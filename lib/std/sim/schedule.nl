@@ -23,6 +23,7 @@ const log := scope "std/log";
 const math := scope "std/math";
 const meta := scope "std/meta";
 const property := scope "std/test/property";
+const text := scope "std/text";
 const thread := scope "std/thread";
 const time := scope "std/time";
 const visibility := scope "std/sim/visibility";
@@ -226,6 +227,13 @@ pub const Schedule := struct {
     has_older_loads: b8;
     /// Places in the clocks that threads have left.
     slots_free: u64[];
+    /// What `pick` found, good until a thread changes its state or priority, or a timer is due: `is_pick_fresh` says so.
+    is_pick_fresh: b8 = false;
+    pick_best: ?*mut Simulated = .none;
+    /// The earliest moment a blocked thread stops waiting at, as of the last `pick`.
+    pick_due: ?u64 = .none;
+    /// The threads `wake` chose among, kept to be used again.
+    waiters: list.DynamicArray(*mut Simulated);
     /// No thread is held up for long any more, in a run that has healed.
     is_calm: b8 = false;
     /// The first thread looks at what the others did: it gives no turn away unless it waits.
@@ -256,6 +264,7 @@ pub const Schedule.create := fn(
         visibility = visibility.Visibility.create(memory),
         has_older_loads,
         slots_free = .create(memory),
+        waiters = .create(memory),
     };
     _ = schedule.add("main")!;
     return schedule;
@@ -263,7 +272,7 @@ pub const Schedule.create := fn(
 
 const Schedule.add := fn(schedule: *mut Schedule, name: String) -> Result(*mut Simulated, arena.OutOfMemory) {
     let world := schedule.world;
-    let added := world.memory.push(Simulated)!;
+    let added := world.memory.push_uninitialized(Simulated, 1)!.start;
     let index := schedule.threads.items.count;
     // A place that is used again goes on counting where its last thread stopped, so the new one seems to have seen all
     // that did: it finds fewer older values and never a wrong one.
@@ -280,6 +289,7 @@ const Schedule.add := fn(schedule: *mut Schedule, name: String) -> Result(*mut S
     };
     schedule.threads.push(added)!;
     schedule.living.push(added)!;
+    schedule.pick_forget();
     return added;
 };
 
@@ -288,14 +298,27 @@ pub const Schedule.running := fn(schedule: *Schedule) -> *mut Simulated {
     return schedule.threads.items[schedule.current];
 };
 
-/// The ready thread of the highest priority, once the timers that are due have rung.
+/// Whoever changes the state or the priority of a thread, or the threads that live, says so, for `pick` to look again.
+pub const Schedule.pick_forget := fn(schedule: *mut Schedule) {
+    schedule.is_pick_fresh = false;
+};
+
+/// The ready thread of the highest priority, once the timers that are due have rung. What it found stands until
+/// `pick_forget` or the moment of the first timer, so a crossing that changes nothing costs no pass over the threads.
 const Schedule.pick := fn(schedule: *mut Schedule) -> ?*mut Simulated {
     let now := schedule.world.time.elapsed;
+    if schedule.is_pick_fresh and now < schedule.pick_due.or(u64.maximum) {
+        return schedule.pick_best;
+    }
     let mut best: ?*mut Simulated = .none;
+    let mut due: ?u64 = .none;
     for entry in schedule.living.items {
         let candidate := *entry;
         if candidate.state == .blocked and candidate.until.or(u64.maximum) <= now {
             candidate.state = .ready;
+        }
+        if candidate.state == .blocked and let .some(until) := candidate.until {
+            due = .some(math.min(due.or(until), until));
         }
         if candidate.state != .ready {
             continue;
@@ -305,10 +328,16 @@ const Schedule.pick := fn(schedule: *mut Schedule) -> ?*mut Simulated {
         }
         best = .some(candidate);
     }
+    schedule.pick_best = best;
+    schedule.pick_due = due;
+    schedule.is_pick_fresh = true;
     return best;
 };
 
 const Schedule.timer_next := fn(schedule: *Schedule) -> ?u64 {
+    if schedule.is_pick_fresh {
+        return schedule.pick_due;
+    }
     let mut earliest: ?u64 = .none;
     for entry in schedule.living.items {
         if entry.state == .blocked and let .some(until) := entry.until {
@@ -372,12 +401,15 @@ const Schedule.found := fn(schedule: *mut Schedule, reason: String) {
     let own := schedule.running();
     let message := world.quietly(
         fn[schedule, world, reason]() {
-            let mut message := reason;
+            // One buffer for all lines, since each print of the growing message would copy it whole again.
+            let mut lines := text.Buffer.create(&mut world.memory);
+            worlds.kept(lines.write(reason));
             for entry in schedule.living.items {
                 let told := worlds.kept(entry.describe(&mut world.memory));
-                message = worlds.kept(arena.print(&mut world.memory, f"{message}\n{told}"));
+                worlds.kept(lines.write("\n"));
+                worlds.kept(lines.write(told));
             }
-            return message;
+            return lines.view();
         },
     );
     world.telling(
@@ -415,6 +447,7 @@ const Schedule.end_with := fn(schedule: *mut Schedule, reason: Stop) {
     let first := schedule.threads.items[0];
     first.is_ending = true;
     first.state = .ready;
+    schedule.pick_forget();
 };
 
 /// Lets `to` run, and returns once it is the caller's turn again.
@@ -510,6 +543,7 @@ pub const Schedule.settle := fn(schedule: *mut Schedule) -> ?Stop {
     schedule.current = 0;
     first.is_ending = false;
     first.state = .ready;
+    schedule.pick_forget();
     switch stopped {
         case .some(.power_lost) { schedule.threads_end(.{ host = .some(0) }); }
         case .some(_) { schedule.threads_end(.{}); }
@@ -567,6 +601,7 @@ const Schedule.threads_end_inside := fn(schedule: *mut Schedule, ended: Ended) {
             entry.left_with = ended.exit_code;
             entry.is_ending = true;
             entry.state = if entry.state == .blocked { .ready } else { entry.state };
+            schedule.pick_forget();
         }
     }
 };
@@ -575,6 +610,7 @@ const Schedule.thread_end := fn(schedule: *mut Schedule, own: *mut Simulated, en
     if entry.state == .ready or entry.state == .blocked {
         entry.is_ending = true;
         entry.state = .ready;
+        schedule.pick_forget();
         let outer := schedule.ended_by;
         schedule.ended_by = .some(own);
         schedule.give(own, entry);
@@ -696,12 +732,14 @@ const Schedule.stretch_begin := fn(schedule: *mut Schedule) {
     for entry in schedule.living.items {
         entry.priority = world.jitter.below(PRIORITIES);
     }
+    schedule.pick_forget();
     schedule.lowest = -1;
 };
 
 const Simulated.fall_behind := fn(own: *mut Simulated, schedule: *mut Schedule) {
     schedule.lowest -= 1;
     own.priority = schedule.lowest;
+    schedule.pick_forget();
 };
 
 /// What the call takes, and once in a while much more.
@@ -797,8 +835,12 @@ pub const Schedule.block := fn(schedule: *mut Schedule, key: u64, until: ?u64) -
     own.until = until;
     own.was_woken = false;
     own.blocked_at = schedule.crossing;
-    own.stack = error.Stack.capture();
+    // Only a run that keeps its timeline reports where each thread waits, which costs a walk of the frames per block.
+    if schedule.world.timeline.is_kept {
+        own.stack = error.Stack.capture();
+    }
     own.record = context.thread.record;
+    schedule.pick_forget();
     schedule.hand_over(own, schedule.pick_waiting());
     return own.was_woken;
 };
@@ -811,30 +853,37 @@ pub const Schedule.sleep := fn(schedule: *mut Schedule, nanoseconds: u64) {
     _ = schedule.block(0, .some(math.add_saturate(schedule.world.time.elapsed, nanoseconds)));
 };
 
-/// Wakes up to `count` of those that wait for `key`, in a drawn order, since no system promises one.
+/// Wakes up to `count` of those that wait for `key`, in a drawn order, since no system promises one. One pass over the
+/// threads finds them; each round draws one of those left by the reservoir of the order they stand in, one draw for
+/// each waiter after the first, so that a seed stored before replays the same schedule.
 pub const Schedule.wake := fn(schedule: *mut Schedule, key: u64, count: u32)
 requires key != 0
 {
-    for _ in 0 .. math.min(u64.(count), schedule.living.items.count) {
-        let mut waiting: u32 = 0;
-        let mut chosen: ?*mut Simulated = .none;
-        for entry in schedule.living.items {
-            if entry.state != .blocked or entry.key != key {
-                continue;
-            }
-            waiting += 1;
-            if waiting == 1 or schedule.world.jitter.below(waiting) == 0 {
-                chosen = .some(*entry);
+    schedule.waiters.clear();
+    for entry in schedule.living.items {
+        if entry.state == .blocked and entry.key == key {
+            worlds.kept(schedule.waiters.push(*entry));
+        }
+    }
+    let found := schedule.waiters.items.count;
+    if found == 0 {
+        return;
+    }
+    for _ in 0 .. math.min(u64.(count), found) {
+        let waiters := schedule.waiters.items;
+        let mut chosen: u64 = 0;
+        for waiting in 2 ..= u32.(waiters.count) {
+            if schedule.world.jitter.below(waiting) == 0 {
+                chosen = u64.(waiting) - 1;
             }
         }
-        let .some(next) := chosen else {
-            return;
-        };
+        let next := schedule.waiters.remove(chosen);
         next.state = .ready;
         next.was_woken = true;
         // The system's own lock around the wait hands over what the waker had seen.
         next.view.join(&schedule.running().view);
     }
+    schedule.pick_forget();
 };
 
 /// Falls behind every other thread. With nobody else ready, time moves on towards the next timer.
@@ -923,6 +972,7 @@ const Schedule.start := fn(schedule: *mut Schedule, begun: *mut thread.Start) ->
         case .error(.refused(number)) {
             _ = schedule.threads.pop();
             _ = schedule.living.pop();
+            schedule.pick_forget();
             worlds.kept(schedule.slots_free.push(entry.slot));
             return .error(.refused(number));
         }
@@ -975,6 +1025,7 @@ const Schedule.thread_ended := fn(
     }
     schedule.wake(meta.address(own), u32.maximum);
     schedule.living.retain(fn[own](entry) not meta.same(*entry, own));
+    schedule.pick_forget();
     worlds.kept(schedule.slots_free.push(own.slot));
     schedule.world.happened(.thread, fn[own](memory) arena.print(memory, f"{own.name} {own.index} is {own.state}"));
     let next := if let .some(ending) := schedule.ended_by { ending } else { schedule.pick_waiting() };

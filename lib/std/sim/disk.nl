@@ -84,6 +84,8 @@ pub const Node := struct {
     /// The contents a power loss leaves.
     flushed: u8[];
     pending: durability.Pending[];
+    /// The bytes of all `pending` writes in one list, which is emptied when they are flushed or settled.
+    pending_bytes: u8[];
     /// The names in a directory, and those a power loss leaves for sure.
     entries: Entry[];
     entries_flushed: Entry[];
@@ -197,6 +199,7 @@ const node_create := fn(world: *mut worlds.World, kind: file.Kind, permissions: 
         bytes = .create(memory),
         flushed = .create(memory),
         pending = .create(memory),
+        pending_bytes = .create(memory),
         entries = .create(memory),
         entries_flushed = .create(memory),
         ranges = .create(memory),
@@ -469,9 +472,10 @@ const Disk.write_at := fn(
     disk.used_bytes += node.bytes.items.count - before;
     node.modified = disk.world.wall();
     if fault != .some(.write_dropped) {
-        let kept := worlds.kept(disk.world.memory.copy(part));
+        let held_start := node.pending_bytes.items.count;
+        worlds.kept(node.pending_bytes.append(part));
         let is_early := fault == .some(.write_reordered);
-        worlds.kept(node.pending.push(.{ offset = start, bytes = kept, is_early }));
+        worlds.kept(node.pending.push(.{ offset = start, start = held_start, count = part.count, is_early }));
     }
     return part.count;
 };
@@ -523,14 +527,15 @@ const Disk.truncate := fn(disk: *mut Disk, node: *mut Node, size_bytes: u64) -> 
         disk.used_bytes -= before - size_bytes;
     }
     node.modified = disk.world.wall();
-    worlds.kept(node.pending.push(.{ offset = size_bytes, bytes = .{}, is_truncate = true }));
+    worlds.kept(node.pending.push(.{ offset = size_bytes, start = 0, count = 0, is_truncate = true }));
 };
 
 const Node.flush := fn(node: *mut Node) {
     for write in node.pending.items {
-        write.apply(&mut node.flushed);
+        write.apply(node.pending_bytes.items, &mut node.flushed);
     }
     node.pending.clear();
+    node.pending_bytes.clear();
 };
 
 const Disk.keeps_draw := fn(disk: *mut Disk, what: String) -> durability.Keeps {
@@ -617,9 +622,12 @@ const Disk.node_restore := fn(disk: *mut Disk, node: *mut Node, keeps: durabilit
     node.handles = 0;
     node.names = 1;
     if node.kind == .file {
-        durability.settle(disk.world, &mut node.flushed, &mut node.pending, keeps);
-        node.bytes.clear();
-        worlds.kept(node.bytes.append(node.flushed.items));
+        durability.settle(disk.world, &mut node.flushed, &mut node.pending, &mut node.pending_bytes, keeps);
+        // A file that no write was left of, and whose flush a drive did not fake, reads as it did.
+        if not (node.bytes.items == node.flushed.items) {
+            node.bytes.clear();
+            worlds.kept(node.bytes.append(node.flushed.items));
+        }
         disk.used_bytes += node.bytes.items.count;
     }
     node.entries.clear();
@@ -642,7 +650,7 @@ const Disk.node_restore := fn(disk: *mut Disk, node: *mut Node, keeps: durabilit
 /// is there.
 const Disk.writeback_fail := fn(disk: *mut Disk, node: *mut Node) {
     let keeps := disk.keeps_draw("the bytes a failed flush wrote");
-    durability.settle(disk.world, &mut node.flushed, &mut node.pending, keeps);
+    durability.settle(disk.world, &mut node.flushed, &mut node.pending, &mut node.pending_bytes, keeps);
 };
 
 const Disk.handle_of := fn(disk: *mut Disk, opened: *file.File) -> Result(*mut Handle, s32) {
@@ -697,17 +705,25 @@ const Disk.open := fn(
         disk.entry_add(found.directory, found.name, made);
         made
     };
-    let kept := worlds.kept(path.copy(&mut disk.world.memory));
     node.handles += 1;
-    let opened: Handle = .{ node, path = kept, options };
+    // The slot that a closed handle left is the lowest, and keeps the path it had, which is the same where a file is
+    // opened and closed in a loop.
+    let mut place := disk.handles.items.count;
     for index in 0 .. disk.handles.items.count {
         if not disk.handles[index].is_open {
-            disk.handles[index] = opened;
-            return convert.exact(s64, index + HANDLE_FIRST);
+            place = index;
+            break;
         }
     }
-    worlds.kept(disk.handles.push(opened));
-    return convert.exact(s64, disk.handles.items.count - 1 + HANDLE_FIRST);
+    let is_known := place < disk.handles.items.count and disk.handles[place].path == path;
+    let kept := if is_known { disk.handles[place].path } else { worlds.kept(path.copy(&mut disk.world.memory)) };
+    let opened: Handle = .{ node, path = kept, options };
+    if place < disk.handles.items.count {
+        disk.handles[place] = opened;
+    } else {
+        worlds.kept(disk.handles.push(opened));
+    }
+    return convert.exact(s64, place + HANDLE_FIRST);
 };
 
 /// Whether the lock is the handle's now.
@@ -826,21 +842,43 @@ const Node.information := fn(node: *Node) -> file.Information {
     };
 };
 
-/// The path of a node from the root.
+/// The path of a node from the root, written once into a string of its own size.
 const Disk.path_of := fn(disk: *mut Disk, node: *mut Node) -> String {
     let memory := &mut disk.world.memory;
-    let mut path := "";
+    let mut total: u64 = 0;
     let mut at := node;
     while let .some(above) := at.parent limit none {
-        for entry in above.entries.items {
-            if meta.same(entry.node, at) {
-                path = worlds.kept(arena.print(memory, f"/{entry.name}{path}"));
-                break;
-            }
+        if let .some(name) := above.name_of(at) {
+            total += paths.SEPARATOR.count + name.count;
         }
         at = above;
     }
-    return if path.count == 0 { paths.SEPARATOR } else { path };
+    if total == 0 {
+        return paths.SEPARATOR;
+    }
+    let bytes := worlds.kept(memory.push_uninitialized(u8, total));
+    let mut start := total;
+    at = node;
+    while let .some(above) := at.parent limit none {
+        if let .some(name) := above.name_of(at) {
+            start -= name.count;
+            storage.copy(bytes[start .. start + name.count], name.bytes());
+            start -= paths.SEPARATOR.count;
+            storage.copy(bytes[start .. start + paths.SEPARATOR.count], paths.SEPARATOR.bytes());
+        }
+        at = above;
+    }
+    return text.from_utf8(bytes).or(paths.SEPARATOR);
+};
+
+/// The name that `directory` gives `child`.
+const Node.name_of := fn(directory: *Node, child: *Node) -> ?String {
+    for entry in directory.entries.items {
+        if meta.same(entry.node, child) {
+            return .some(entry.name);
+        }
+    }
+    return .none;
 };
 
 const Disk.rename := fn(disk: *mut Disk, source: String, destination: String) -> Result(void, s32) {
@@ -1510,6 +1548,9 @@ const disk_list := fn(
         },
     )!;
     let mut names := list.DynamicArray(Slice(*u8)).create(memory);
+    if names.reserve(entries.count) is .error(_) {
+        return answer(.error(code.NO_MEMORY), path, .list);
+    }
     for entry in entries {
         let is_kept := if let .value(name) := memory.copy(entry.name.bytes()) { names.push(name) is .value(
             _,
