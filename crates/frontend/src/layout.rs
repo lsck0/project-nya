@@ -4,7 +4,7 @@
 //! alignment of its payloads. Every target of R-002 has 8-byte pointers and these scalar alignments, so the layout
 //! names no target until one differs.
 
-use std::cell::Cell;
+use std::cell::{Cell, OnceCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -142,10 +142,11 @@ pub fn type_layout(db: Db<'_>, written: Type) -> Arc<TypeLayout> {
 }
 
 thread_local! {
-    /// The layouts of a pointer and of each scalar in the order of `Scalar::ALL`, made once for each thread, so that no
-    /// two count their uses in one place.
+    /// The layouts of a pointer and of each scalar in the order of `Scalar::ALL`, each made for a thread that asks for
+    /// it, so that no two count their uses in one place.
     static POINTER_LAYOUT: Arc<TypeLayout> = Arc::new(pointer_layout());
-    static SCALAR_LAYOUTS: Vec<Arc<TypeLayout>> = Scalar::ALL.iter().map(|&scalar| scalar_layout(scalar)).collect();
+    static SCALAR_LAYOUTS: [OnceCell<Arc<TypeLayout>>; Scalar::ALL.len()] =
+        const { [const { OnceCell::new() }; Scalar::ALL.len()] };
 }
 
 /// The layouts of the types without a declaration that one is written over, by the type's index: one that holds another
@@ -187,7 +188,9 @@ fn type_layout_among(db: Db<'_>, written: Type, within: &mut LayoutsWithin) -> A
             }
             Arc::new(members_layout(db, &members_of(db, written), within))
         }
-        TypeKey::Scalar(scalar) => SCALAR_LAYOUTS.with(|layouts| Arc::clone(&layouts[*scalar as usize])),
+        TypeKey::Scalar(scalar) => {
+            SCALAR_LAYOUTS.with(|layouts| layouts[*scalar as usize].get_or_init(|| scalar_layout(*scalar)).clone())
+        }
         TypeKey::Lanes(lanes) => {
             let size = u64::from(lanes.bytes()) * u64::from(lanes.columns);
             Arc::new(TypeLayout::of(size, lanes.bytes(), LayoutKind::Lanes(*lanes)))
