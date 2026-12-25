@@ -7,8 +7,8 @@ designer_days: 0
 ## Now
 
 The designer's request of 2026-12-25, word for word: "good. now in a single workspace, FIX ALL.", every finding of the
-performance and memory audit of `lib/std` and `lib/engine`, fixed in one worktree and landed here; what stays open is
-under Questions.
+performance and memory audit of `lib/std` and `lib/engine`, landed on `master` as ten commits. What it left to the
+compiler stands under Open work: compiler, and the rest waits with the library.
 
 Phase P0, started 2026-12-22, timebox 28 days. Week 1 to week 4 of the first four weeks are on `master`, and parts of
 P1a, P1b, P2, P3, P5, P6, P8 and P10 landed ahead of their phases. Git and PROJECT_SPEC, Decisions, hold what each
@@ -58,37 +58,39 @@ is used yet.
 
 ### Order of work
 
-1. Land `land/stack3`, which joins the crash fixes, the gate's checks, the constants, the lookups, the C interop with
-   SDL and the refactor's foundation.
-2. The fourth stack, each branch rebased onto the third by its writer: `wip/fix-crashes` and `wip/crashes2`, then
-   `refactor/threads`, `refactor/codegen-local`, `skills/simulation`, `skills/style-debt`, `wip/project-root` with
-   `wip/rename` on top of it, and this file.
-3. `refactor/memory`, then `refactor/net`, `refactor/lower-local` and `refactor/llvm-arena-trial`. The waves below are
-   the order, but the threads of wave 2 do not wait for `memory.rs`, since their state needs no scratch before wave 4.
-4. The part of `wip/fix-calls` that touches no overload choice, A22 of the audit.
-5. `wip/build-words`.
-6. `wip/resolver`, then the rest of `wip/fix-calls` written anew over it.
-7. The refactor's next waves, its lane of the type checker once every branch that touches the checker has landed.
-8. The report of the speedup to the designer, measured on a quiet machine, allocations and threads apart.
-9. The trial of TPDE for `debug` on Linux, R-294.
-10. The rest of Open work, then the next unticked item of the phase. Library work stays parked.
+Three stacks are on `master`, with the refactor's foundation, the crash fixes that were ready, `refactor/codegen-local`
+and the audit pass of the library. Next, each after a review that passes and a gate:
+
+1. `skills/simulation`, then `refactor/memory2`, which stands on it.
+2. The crash fixes, `wip/crashes2` and `land/crash-stack`, as one stack, then `land/glob-test`, tests alone.
+3. `refactor/threads`, then `fix/language-server-allocations` with rename, then `skills/style-debt`.
+4. The parked branches with open work: `net`, `lower-local`, `llvm-arena-trial`, `build-words`, then `resolver` with
+   what is left of `fix-calls` written anew over it, and `fix-stack` last.
+5. The refactor's next waves, its lane of the type checker once every branch that touches the checker has landed.
+6. The report of the speedup to the designer, measured on a quiet machine, allocations and threads apart.
+7. The trial of TPDE for `debug` on Linux, R-294.
+8. The rest of Open work, then the next unticked item of the phase. Library work stays parked.
 
 ### Open branches
 
 Only open compiler work stays a branch, on this machine alone; `.git/branch-backup-2026-12-25/` holds a bundle. A
 branch goes once it has landed or the designer dropped it. `git log master..<branch>` says what one holds.
 
-- `wip/fix-crashes`: refused twice. The second time it refused a valid program beyond 64 instances, hung on constants
-  and walked types in square time, `.git/findings-2026-12-25/review-fix-crashes.md`. It is written anew with one local
-  rule. It lands only after a review that passes.
-- `wip/crashes2`: a mistake in a constant of a `std/` function's body, or in the body of a generic one, that a program
-  reaches ends the compiler with an internal error, exit 4.
-- `refactor/threads`: bodies, constants and files are checked on all threads. Its batches do not name the owner of an
-  allocator call yet, and no wall time was measured on a quiet machine.
-- `skills/simulation`: a bench seed fixed by a rule, never by its count, and the budget compared with the same seed.
-- `skills/style-debt`: the places that the third stack added to `benches/style.toml`.
-- `wip/project-root`, R-442, and `wip/rename`: six findings, `.git/findings-2026-12-25/review-project-root.md`, and
-  conflicts with the loader of the third stack.
+- `skills/simulation`: seeds by counter and hash, seeded faults, live invariants and synced writes of `nya format` and
+  `nya fix`. Its gate passed; a second review reads it.
+- `refactor/memory2`, landing as `land/memory`: the memory system of the refactor. Its repairs are under review, and it
+  is rebased onto the simulation.
+- `wip/crashes2` and `land/crash-stack`: long rows and circles of declarations, instances that grow, and clauses that
+  nest. Refused for a false N0041 by the order of declarations, a stack overflow through nested evaluators, exponential
+  and square time, and the `names` bench 15 % over its budget. They land together.
+- `refactor/threads`: bodies, constants and files are checked on all threads. No wall time was measured on a quiet
+  machine, and its bounds on calls for each worker want a reviewer's word.
+- `fix/language-server-allocations`: rename and references over a project, R-005, R-442. Refused for two uses that a
+  rename left behind, in a file behind a symbolic link and under an import path with escapes.
+- `skills/style-debt`: the places that the third stack added to `benches/style.toml`. It wants a rebase and a review.
+
+The branches from here on stand under `refs/parked/1225/`, each with its name:
+
 - `wip/fix-stack`: its first commit landed. Slot sharing, `b04eb47c0`, is wrong as it stands,
   `no_path_reads_a_slot_after_another_value_took_it` fails, and it comes last.
 - `wip/fix-calls`: A22, `converts_into` and `result_span`, wants a test and is taken apart early. A9, A10, A23, A24, A84
@@ -99,9 +101,6 @@ branch goes once it has landed or the designer dropped it. `git log master..<bra
   R-323, R-324, R-336, R-337, R-340 and the table of commands.
 - `wip/resolver`, overloads in two passes, R-282: eight findings, bench not run, a rebase from 7ef79f6b0. Two tests in
   `tests/properties.rs` of the parked `wip/p2-resolver` are worth a look meanwhile.
-- `refactor/memory`: a size overflow in `Column::grow`, lists that `floor_depth` keeps until the batch ends, missing
-  shuttle, AddressSanitizer and 2,000-database tests, and a const assert that only Linux passes, R-301. Its run under
-  Miri did not finish.
 - `refactor/net`, `cargo xtask same`, three crash fixes and the cycle tests: `same` never finished a run.
 - `refactor/lower-local`, 39% fewer instructions and 44% fewer allocator calls in the lowering: `product` needs
   `#[inline(never)]`, and the labels in `FunctionBuilder::finish`. Then rebase, bench, and lower the budgets.
@@ -638,6 +637,31 @@ Language server:
 - `tests/checklist.rs` lost `stored_types_are_checked_in_every_file_a_glob_matches` in the third stack: it passes on the
   parent, and a change of sources may add no such test. It comes back in a change of tests alone, right after the stack.
 
+#### What the audit of the library asks of the compiler
+
+Left by the audit pass of 2026-12-25 over `lib/std` and `lib/engine`, whose summary, `~/projects/AUDIT_SUMMARY.md`
+outside the repository, gives each with its options. The recommended option is taken, by "take the defaults", and enters
+the specs with the change that builds it. Each is new to the language or its intrinsics, so none starts before the
+refactor's wave 5 ends.
+
+- The interpreter does `memory.copy`, `move` and `fill`, `hash.word_read` and `Arena.grow` itself, as intrinsics of
+  R-247: they reach the C library and `meta.address`, which R-077 and R-327 bar at compile time. Not taken: a
+  `meta.in_interpreter()` and a table of C functions the interpreter evaluates.
+- `meta.in_shader`, R-095, still ends as a form of a later phase. Until it stands, `memory.copy`, `move`, `fill` and
+  `hash.word_read` go element by element, which every formatted string, growing list and hash pays for. It is the first
+  to do.
+- `meta.field_pointer` is used by `std/validate`, `std/job`, `std/console/variable` and `engine/ui/form` and declared
+  nowhere. It enters `std/meta` and COMPILER_SPEC's table of intrinsics, with a form that only reads, `meta.field_ref`.
+- Intrinsics for `sqrt`, `floor`, `ceil`, `trunc`, `round`, `abs` and `copy_sign`, the cast between a float and its
+  bits, `count_ones`, the counts of leading and trailing zeros and the swap of bytes. IEEE fixes the bits, so R-042
+  holds.
+  Choosing an instruction by the processor at run time is not taken: `build.target.features` says it.
+- `nya bind` marks what gives a resource back with `#resource.Release`, by a list of pairs, wraps what C allocated, and
+  links the generated `.inline.c` as bitcode before the optimizer.
+- R-188's trap on a pointer into a list's buffer that is kept across its growth does not exist yet. The old block is
+  poisoned where growth copies, and `Snapshot` skips it. Once the interpreter runs `std`.
+- `io.println`'s one write for each line uses a form the lowering takes from P5.
+
 ### Open work: library, engine and shaders, waiting
 
 These wait by the designer's order of 2026-12-25, "ignore the library so far. We only focus on the compiler."
@@ -646,6 +670,12 @@ These wait by the designer's order of 2026-12-25, "ignore the library so far. We
   image, mixer and ttf libraries, SQLite, Lua, monocypher, tomcrypt and curl.
 - The language's own part moves out of `lib/std` into `lib/language`, ordered on 2026-12-24, once the open branches have
   landed. Open: which files, `std/meta` among them, and whether their scope names change.
+- The audit pass of 2026-12-25 left about 250 findings done in part and 58 as questions, each with its options in
+  `~/projects/AUDIT_SUMMARY.md`. Those over many files: the arena of an http worker, `context.allocator` of every
+  handler, is never reset and grows until its cap, and a reset for each request breaks what a handler keeps for its
+  thread, so it wants the designer's rule; a lock for many readers in `std/thread`, which no requirement names;
+  `io.Writer.reserve`, with `io.Writer` at P5; and Ryu or Schubfach with Eisel-Lemire in `text/number.nl`, whose tables
+  want a build to be checked.
 - The library's answers of 2026-12-24 that no code follows yet: `std/capability` out of `std/platform`, the whole list
   of `std` modules that import C in `std/check`, with `PLATFORMS` of `lib/std/build.nl`, and `html.each` taking
   `html.Script`, R-172. `lib/std/meta.nl` lacks `Limit`, `LoopBody`, `written` and `names_bound`.
@@ -866,34 +896,7 @@ Open, whether the file, `std` or the compiler is to change:
 
 ## Questions
 
-- 2026-12-25, the open points of the audit pass (performance and memory of `lib/std` and `lib/engine`, 694 findings;
-  every finding's status and each question in full with its options and recommendation in `~/projects/AUDIT_SUMMARY.md`,
-  outside the repository). About 400 findings are fixed whole and about 250 in part; the rest of each waits on one of
-  these decisions. The ones across many files:
-  - R-077 at compile time: `memory.copy`, `move`, `fill`, `hash.word_read` and `Arena.grow` now reach the C library's
-    `memcpy`, `memmove` and `memset` and `meta.address`, which R-077 and R-327 bar at compile time, as the arena's
-    pushes already reached `raw.fill`. Options: the interpreter implements them natively as R-247 intrinsics
-    (recommended), a `meta.in_interpreter()` beside `meta.in_shader()`, or a table of C functions the interpreter
-    evaluates.
-  - `meta.field_pointer`, used by the engine before this pass and now by `std/validate`, `std/job`,
-    `std/console/variable` and `engine/ui/form`, is declared in neither `std/meta` nor COMPILER_SPEC's table of
-    intrinsics; nor is the read-only field pointer two findings want (`meta.field_ref`).
-  - Hardware `sqrt`, `floor`, `ceil`, `trunc`, `round`, `abs`, the bit counts and a Dekker product in `std/math` and
-    `std/bits`: exact in IEEE, so R-042 holds, but each is a new name in COMPILER_SPEC's table of intrinsics.
-  - A reader/writer lock in `std/thread` for `permission`'s table and other read-mostly state: no requirement names one.
-  - `lib/bindings` is written by `nya bind`: ownership of C-allocated returns, `#resource.Release` pairings and inline
-    wrappers belong in the generator.
-  - `io.Writer` has no source in `lib/std` before P5, so `io.Writer.reserve` waits.
-  - Ryu or Schubfach float printing and Eisel-Lemire float parsing in `text/number.nl` are not written: the tables need
-    a build to be checked.
-  - R-188's trap on a pointer into a list buffer kept across its growth is still not implemented; an in-place growth
-    now also keeps such a pointer valid.
-  - The http server's worker arena, `context.allocator` of every handler, is never reset, so a handler's `.{}`
-    containers grow it each request until its cap (STD-HTTP-B-002); resetting it per request breaks per-thread state a
-    handler keeps, so the fix needs the designer's rule.
-  - The bulk copies of `memory.copy`, `move`, `fill` and `hash.word_read` are not landed: the compiler raises
-    `meta.in_shader`, R-095, as a later-phase intrinsic, so `std/meta` cannot declare it yet; and `io.println`'s one
-    write per line uses a form the lowering does not take before P5.
+None is open.
 
 ## Last stop
 
