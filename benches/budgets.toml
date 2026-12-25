@@ -139,7 +139,7 @@ dump = "codegen"
 sources = ["crates/frontend/src/check_ahead.rs"]
 bench = "compile_frontend::check_ahead"
 gate = "compile_frontend::check_ahead"
-instructions = 1
+instructions = 185882849
 fuzz = "check"
 tests = { unit = "crates/frontend/src/lang.rs", property = "tests/properties.rs::check_literals_take_their_type_or_one_error", simulation = "tests/simulation/main.rs::check_schedules" }
 probes = ["check_ahead", "check_ahead.declarations", "check_ahead.instances", "check_ahead.constants", "check_ahead.walk"]

@@ -10365,6 +10365,11 @@ Requirement ids point to where the rule lives now.
   checklist's tests write small trees under `target/`, where git lists no file, so each landed row failed there before
   the rule under test was read. The check compares nothing when git lists nothing, and one tracked file is enough to
   compare the whole tree. Rejected: each such test writing the whole layout.
+- 2026-12-25, a row of its own for the check ahead, decided by the agent under the principles of R-378: a check asks its
+  signatures, bodies, instances and constants on all threads before one thread reads them in order. `stage.check_ahead`
+  counts that at one thread, 185,882,849 instructions, over the program the checks of bodies are measured with, which
+  the walk alone then finds ready. It is a count of its own and no cost on top: at one thread `nya check` asks nothing
+  ahead. Rejected: the work left in the `check` row, whose bench checks two functions and would show none of it.
 - 2026-12-25, what the system's `nya` is, set by the designer: "the last release build and the master lib/plugin is what
   everything on the system gets", by symlink into the main checkout and never by a copy. `nya` on `PATH` is its
   `target/release/nya`, which reads its `lib/`, and Neovim loads its `editors/nvim`. Rebuilding is a manual step, whose
