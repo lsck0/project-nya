@@ -470,6 +470,7 @@ struct GenericSyntax {
     declaration: Declaration,
     syntax: Option<Arc<DeclarationSyntax>>,
 }
+const _: () = assert!(size_of::<GenericSyntax>() == 16);
 
 /// A type written in the generic of that index, which a value of it holds.
 #[derive(Clone, Copy)]
@@ -477,6 +478,7 @@ struct HeldPart {
     generic: u32,
     written: NodeIndex,
 }
+const _: () = assert!(size_of::<HeldPart>() == 8);
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct HeldParameter {
