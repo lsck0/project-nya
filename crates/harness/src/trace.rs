@@ -340,6 +340,11 @@ macro_rules! probe {
     }};
 }
 
+/// Whether the calling thread's session takes `level`, so that a caller makes a log event's text only then.
+pub fn level_is_recorded(level: Level) -> bool {
+    thread_session_with(|thread| Some(level <= thread.session.log_level)).unwrap_or(false)
+}
+
 /// A log event, recorded when the calling thread's session takes its level.
 pub(crate) fn log_record(level: Level, name: TraceName, arguments: [u64; 2], text: Option<&str>) {
     thread_session_with(|thread| {
@@ -821,6 +826,21 @@ mod tests {
     impl Clock for ZeroClock {
         fn now_ns(&self) -> u64 {
             0
+        }
+    }
+
+    #[test]
+    fn a_level_is_recorded_where_a_log_event_of_it_is() {
+        assert!(!level_is_recorded(Level::Error), "no session records");
+        let name = name_register("trace.unit.level");
+        let levels = [Level::Error, Level::Warn, Level::Info, Level::Debug, Level::Trace];
+        for log_level in levels {
+            let session = session_begin(SessionOptions { clock: Arc::new(ZeroClock), fault_probe: None, log_level });
+            let asked = levels.map(level_is_recorded);
+            levels.iter().for_each(|&level| log_record(level, name, [0, 0], None));
+            let trace = session.end();
+            let recorded = levels.map(|level| trace.events.iter().any(|event| event.level == level as u8));
+            assert_eq!(asked, recorded, "a session at {}", log_level.name());
         }
     }
 
