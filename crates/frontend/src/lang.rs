@@ -356,13 +356,17 @@ pub enum StringProblem {
 }
 
 /// The bytes of a `"..."` token, its quotes stripped and its escapes of R-106 applied: `\n`, `\t`, `\0`, `\\`, `\"`,
-/// `\'` and `\u{...}`. The result is valid UTF-8 or a problem.
+/// `\'` and `\u{...}`. A line break is a `\n` in a file of `\r\n` too. The result is valid UTF-8 or a problem.
 pub fn string_decode(token: &[u8]) -> Result<Vec<u8>, StringProblem> {
     let inner = token.get(1..token.len().saturating_sub(1)).unwrap_or_default();
     let mut bytes = Vec::with_capacity(inner.len());
     let mut index = 0;
     while index < inner.len() {
         let offset = index as u32 + 1;
+        if breaks_line_in_two_bytes(&inner[index..]) {
+            index += 1;
+            continue;
+        }
         if inner[index] != b'\\' {
             bytes.push(inner[index]);
             index += 1;
@@ -414,6 +418,11 @@ pub fn string_text(token: &[u8]) -> Result<String, StringProblem> {
     string_decode(token).map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
 }
 
+/// Whether a text starts with the `\r` of a `\r\n`, of which only the `\n` is part of a literal.
+fn breaks_line_in_two_bytes(text: &[u8]) -> bool {
+    text.starts_with(b"\r\n")
+}
+
 /// The bytes a UTF-8 sequence starting with `first` takes, 1 for a byte no sequence starts with.
 fn utf8_width(first: u8) -> u32 {
     match first {
@@ -430,6 +439,10 @@ fn source_offset(inner: &[u8], decoded: usize) -> u32 {
     let mut produced = 0;
     let mut index = 0;
     while index < inner.len() && produced < decoded {
+        if breaks_line_in_two_bytes(&inner[index..]) {
+            index += 1;
+            continue;
+        }
         if inner[index] == b'\\' && inner.get(index + 1) == Some(&b'u') {
             let close = inner[index..].iter().position(|byte| *byte == b'}').map_or(inner.len(), |close| index + close);
             let digits = std::str::from_utf8(&inner[(index + 3).min(close)..close]).unwrap_or_default();
@@ -1094,6 +1107,13 @@ mod tests {
         assert_eq!(string_decode(br#""\u{}""#), Err(StringProblem::InvalidScalar(1, 4)));
         assert_eq!(string_decode(b"\"ab\xff\""), Err(StringProblem::InvalidUtf8(3)));
         assert_eq!(string_decode(b"\"\\u{e9}\xff\""), Err(StringProblem::InvalidUtf8(7)));
+    }
+
+    #[test]
+    fn a_line_break_in_a_string_is_one_newline_in_a_file_of_either_line_ending() {
+        assert_eq!(string_decode(b"\"one\r\n\r\n two\""), Ok(b"one\n\n two".to_vec()));
+        assert_eq!(string_decode(b"\"one\rtwo\r\""), Ok(b"one\rtwo\r".to_vec()), "a `\\r` alone breaks no line");
+        assert_eq!(string_decode(b"\"a\r\nb\xff\""), Err(StringProblem::InvalidUtf8(5)), "its place in the file");
     }
 
     #[test]
