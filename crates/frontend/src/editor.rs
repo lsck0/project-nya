@@ -126,11 +126,21 @@ fn declared_at(database: &Database, declared: Location) -> String {
     format!("declared at {}", shown_place(database, declared))
 }
 
-/// `main.nl:8:11`.
-pub(crate) fn shown_place(database: &Database, place: Location) -> String {
+/// A place as messages name it, `main.nl:8:11`.
+pub(crate) struct ShownPlace {
+    path: String,
+    position: crate::diagnostic::Position,
+}
+
+impl std::fmt::Display for ShownPlace {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "{}:{}:{}", self.path, self.position.line, self.position.column)
+    }
+}
+
+pub(crate) fn shown_place(database: &Database, place: Location) -> ShownPlace {
     let lines = crate::diagnostic::LineIndex::new(database.text(place.file).bytes());
-    let position = lines.position(place.start);
-    format!("{}:{}:{}", shown_path(database, place.file), position.line, position.column)
+    ShownPlace { path: shown_path(database, place.file), position: lines.position(place.start) }
 }
 
 /// A file's path from the project, or whole for one outside it.
