@@ -131,6 +131,7 @@ public:
     Types(Unit &unit, const Request &request, Answer &answer) : ast(unit.ast()), request(request), answer(answer) {}
 
     bool build() {
+        all.reserve(request.types_count);
         for (size_t index = 0; index < request.types_count; index++) {
             const CType &type = request.types[index];
             clang::QualType built = type_build(type);
@@ -353,9 +354,16 @@ void classify(const Request &request, Answer &answer) {
     Types types(unit, request, answer);
     if (!types.build()) return;
     auto &ast = unit.ast();
+    size_t passings_count = request.signatures_count;
+    for (size_t index = 0; index < request.signatures_count; index++) {
+        passings_count += request.signatures[index].parameters_count;
+    }
+    answer.passings.reserve(passings_count);
+    auto name_of = [](size_t index) { return "C signature " + std::to_string(index); };
+    llvm::SmallVector<clang::CanQualType, 16> parameters;
     for (size_t index = 0; index < request.signatures_count; index++) {
         const CSignature &signature = request.signatures[index];
-        std::vector<clang::CanQualType> parameters;
+        parameters.clear();
         auto is_over_aligned = [&](uint32_t type_id) {
             const CType &type = request.types[type_id];
             bool is_record = type.kind == CTypeKind::Record || type.kind == CTypeKind::Union;
@@ -367,9 +375,8 @@ void classify(const Request &request, Answer &answer) {
             is_refused |= is_over_aligned(type_id);
             parameters.push_back(ast.getCanonicalParamType(types[type_id]));
         }
-        std::string name = "C signature " + std::to_string(index);
         if (is_refused) {
-            answer.error = name + " passes a record aligned over 16 bytes by value";
+            answer.error = name_of(index) + " passes a record aligned over 16 bytes by value";
             return;
         }
         clang::CodeGen::RequiredArgs required = clang::CodeGen::RequiredArgs::All;
@@ -383,7 +390,7 @@ void classify(const Request &request, Answer &answer) {
             unknown = passing_add(argument.info, false, unit.data_layout(), answer);
         }
         if (unknown) {
-            answer.error = name + " takes a decision of clang's not copied yet, " + unknown;
+            answer.error = name_of(index) + " takes a decision of clang's not copied yet, " + unknown;
             return;
         }
     }

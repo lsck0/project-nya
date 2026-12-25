@@ -291,11 +291,13 @@ impl CSignatures {
         if !error.is_empty() {
             return Err(NativeError::new(String::from_utf8_lossy(&error)));
         }
-        let mut starts = vec![0];
-        starts.extend(self.signatures.iter().scan(0, |end, signature| {
-            *end += signature.parameters_count + 1;
-            Some(*end)
-        }));
+        let mut starts = Vec::with_capacity(self.signatures.len() + 1);
+        let mut end = 0;
+        starts.push(end);
+        for signature in &self.signatures {
+            end += signature.parameters_count + 1;
+            starts.push(end);
+        }
         Ok(CCalls { starts, passings, parts })
     }
 }
