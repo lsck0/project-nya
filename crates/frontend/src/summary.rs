@@ -594,10 +594,11 @@ pub(crate) fn declaration_edited(
     Some(EditedDeclaration { declaration, start: entry.start, syntax, constants })
 }
 
-/// The summary of a text the database does not hold, its declarations not interned.
-pub(crate) fn text_summary(path: &Path, text: Vec<u8>) -> FileSummary {
+/// The scope name and the entries of a text the database does not hold, its declarations not interned.
+pub(crate) fn text_entries(path: &Path, text: Vec<u8>) -> FileSummary {
     let text = SourceText::read(text);
-    summary_build(&tree_of(path, &text), text.bytes(), false)
+    let tree = tree_of(path, &text);
+    entries_read(&tree, text.bytes(), &tokens_find(&tree, text.bytes()), true)
 }
 
 /// The tree of a file's text; a file that did not read is an empty file without diagnostics, R-380.
@@ -1026,7 +1027,7 @@ fn entry_push<'source>(
         }
     });
     let signature = match kind {
-        DeclarationKind::Function => signature_hash(tree, source, statement, body, &tags),
+        DeclarationKind::Function if !by_name => signature_hash(tree, source, statement, body, &tags),
         _ => 0,
     };
     let declaring = body.or(value_of_constant(tree, declaration));
@@ -1569,21 +1570,8 @@ pub(crate) const EMBED_NAME: &[u8] = b"embed";
 
 /// The summary of a file's tree, its declarations not yet interned; `by_name` for a file of `std/`.
 pub(crate) fn summary_build(tree: &SyntaxTree, source: &[u8], by_name: bool) -> FileSummary {
-    let mut summary = FileSummary::default();
-    let mut ordinals = Ordinals::new();
-    let found = TokensFound { faults: fault_tokens(tree), chains: chain_tokens(tree, source) };
-    for statement in tree.children(SyntaxTree::ROOT) {
-        if tree.kind(statement) == NodeKind::ScopeLine {
-            if let Some(name) = tree.slot(statement, 0).filter(|&name| tree.kind(name) == NodeKind::Identifier) {
-                let scope_name = String::from_utf8_lossy(tree.tokens.text(tree.main_token(name), source));
-                summary.scope_name = text_push(&mut summary.text, &scope_name);
-                let bytes = tree.byte_range(name);
-                summary.scope_name_span = [bytes.start, bytes.end];
-            }
-            continue;
-        }
-        entry_push(&mut summary, &mut ordinals, tree, source, &found, statement, by_name);
-    }
+    let found = tokens_find(tree, source);
+    let mut summary = entries_read(tree, source, &found, by_name);
     summary.entries_order();
     let mut imports: Vec<(u32, Import)> = Vec::new();
     for (index, kind) in tree.kinds.iter().enumerate() {
@@ -1611,6 +1599,29 @@ pub(crate) fn summary_build(tree: &SyntaxTree, source: &[u8], by_name: bool) -> 
     diagnostics.extend(pattern_names_check(tree, source, FileId(0)));
     summary.diagnostics = Arc::new(diagnostics);
     summary.names_lost = Arc::new(names_lost_build(tree, source, &found.faults));
+    summary
+}
+
+fn tokens_find(tree: &SyntaxTree, source: &[u8]) -> TokensFound {
+    TokensFound { faults: fault_tokens(tree), chains: chain_tokens(tree, source) }
+}
+
+/// The scope line's name and an entry for each declaration; the rest of a summary is empty.
+fn entries_read(tree: &SyntaxTree, source: &[u8], found: &TokensFound, by_name: bool) -> FileSummary {
+    let mut summary = FileSummary::default();
+    let mut ordinals = Ordinals::new();
+    for statement in tree.children(SyntaxTree::ROOT) {
+        if tree.kind(statement) == NodeKind::ScopeLine {
+            if let Some(name) = tree.slot(statement, 0).filter(|&name| tree.kind(name) == NodeKind::Identifier) {
+                let scope_name = String::from_utf8_lossy(tree.tokens.text(tree.main_token(name), source));
+                summary.scope_name = text_push(&mut summary.text, &scope_name);
+                let bytes = tree.byte_range(name);
+                summary.scope_name_span = [bytes.start, bytes.end];
+            }
+            continue;
+        }
+        entry_push(&mut summary, &mut ordinals, tree, source, found, statement, by_name);
+    }
     summary
 }
 

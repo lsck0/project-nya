@@ -27,7 +27,7 @@ use harness::log::Level;
 use crate::check::{self, Found, SignatureKind, Type, type_symbol};
 use crate::database::{
     Database, Declaration, DeclarationKind, ScopeTarget, SourceFile, alias_target, directory_scopes, name_text,
-    scope_entries, supported, text_summary,
+    scope_entries, supported, text_entries,
 };
 use crate::editor::{ImportEdit, documentation_above, import_edit, import_of, token_at, type_spelled};
 use crate::lang::Scalar;
@@ -140,7 +140,7 @@ impl OutsideScope {
 
     /// The public names of the file at `path` from its text alone.
     pub fn read(path: &Path, text: Vec<u8>) -> Self {
-        let summary = text_summary(path, text);
+        let summary = text_entries(path, text);
         let mut names = Vec::new();
         for entry in &summary.entries {
             let name = summary.text_of(entry.name);

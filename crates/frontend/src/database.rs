@@ -51,7 +51,7 @@ pub use crate::summary::{
 };
 pub(crate) use crate::summary::{
     EditedDeclaration, LITERAL_NAME, TAG_NAME_START, aliases_of, body_declares, body_summary_build, declaration_edited,
-    declaration_expands, declaration_node, import_target, literal_declare, literal_is_declared, path_root, path_tokens, pattern_bindings, signature_of, subtree_copy, summary_build, text_push, text_summary, tree_of, value_names,
+    declaration_expands, declaration_node, import_target, literal_declare, literal_is_declared, path_root, path_tokens, pattern_bindings, signature_of, subtree_copy, summary_build, text_entries, text_push, tree_of, value_names,
 };
 use crate::syntax::{NodeKind, SyntaxTree, statement_parse};
 
