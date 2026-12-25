@@ -253,6 +253,87 @@ fn batch_raises_a_panic_outside_its_items_and_drops_every_state() {
     }
 }
 
+/// How long a batch of a few empty items may take on a loaded machine before it counts as hung.
+const BATCH_LIMIT_NS: u64 = 60_000_000_000;
+
+/// Runs `work` on a thread of its own and fails when it panics or hangs, whose threads are left behind.
+#[track_caller]
+fn batch_ends(case: &str, work: impl Fn() + Send + Sync + 'static) {
+    let watched = watched_run(Arc::new(move |_| work()), 0, 1, &RealClock::new(), BATCH_LIMIT_NS).unwrap();
+    assert_eq!(watched.hang, None, "{case}: the batch hangs");
+    assert!(watched.panics.is_empty(), "{case}: {:?}", watched.panics);
+}
+
+/// The message of the panic that ends a batch of two ranges whose work never claims one.
+fn unclaimed_batch_message(executor: &dyn Executor, work_panics: bool) -> Option<String> {
+    let outcome = catch_unwind(AssertUnwindSafe(|| {
+        batch_run(executor, vec![(); 2], 2, 1, move |(): (), _claims: &mut Claims<'_, ()>| {
+            assert!(!work_panics, "the state cannot be made");
+        })
+    }));
+    let payload = outcome.err()?;
+    panic_message(payload.as_ref()).map(str::to_owned)
+}
+
+/// The start of what `unclaimed_batch_message` gives.
+fn unclaimed_batch_start(work_panics: bool) -> &'static str {
+    match work_panics {
+        true => "the state cannot be made",
+        false => "item 0 of a batch ran a number of times other than once",
+    }
+}
+
+/// Every worker is inside a batch of its own whose work left by a panic or returned early, so none is free to claim what
+/// it left.
+#[test]
+fn batches_of_workers_that_all_wait_end_when_their_work_claims_nothing() {
+    for work_panics in [true, false] {
+        batch_ends(&format!("the work panics: {work_panics}"), move || {
+            let executor = Arc::new(ThreadExecutor::new(2));
+            let (inner, both_started) = (executor.clone(), Barrier::new(2));
+            let messages = batch_of(executor.as_ref(), 2, 1, move |_| {
+                both_started.wait();
+                unclaimed_batch_message(inner.as_ref(), work_panics)
+            });
+            for message in messages.outputs_or_resume() {
+                let message = message.expect("the batch ends with a panic");
+                assert!(message.starts_with(unclaimed_batch_start(work_panics)), "{message}");
+            }
+        });
+    }
+}
+
+/// One worker waits in a nested run for the job that another took from it, whose batch leaves its ranges unclaimed.
+#[test]
+fn batch_of_a_stolen_job_ends_when_its_work_claims_nothing() {
+    for work_panics in [true, false] {
+        batch_ends(&format!("the work panics: {work_panics}"), move || {
+            let executor = Arc::new(ThreadExecutor::new(2));
+            let message = Arc::new(Mutex::new(None));
+            let (inner, found) = (executor.clone(), message.clone());
+            executor.run(Box::new(move |_: &Spawner| {
+                let waiting_thread = std::thread::current().id();
+                let both_started = Arc::new(Barrier::new(2));
+                let batch_executor = inner.clone();
+                inner.run(Box::new(move |spawner: &Spawner| {
+                    for _ in 0..2 {
+                        let (executor, found, both_started) =
+                            (batch_executor.clone(), found.clone(), both_started.clone());
+                        spawner.spawn(Box::new(move |_: &Spawner| {
+                            both_started.wait();
+                            if std::thread::current().id() != waiting_thread {
+                                *found.lock().unwrap() = unclaimed_batch_message(executor.as_ref(), work_panics);
+                            }
+                        }));
+                    }
+                }));
+            }));
+            let message = message.lock().unwrap().take().expect("the stolen job's batch ends with a panic");
+            assert!(message.starts_with(unclaimed_batch_start(work_panics)), "{message}");
+        });
+    }
+}
+
 /// Work that leaves an item out is a mistake of the caller, never an output missing in silence.
 #[test]
 fn batch_that_skips_an_item_panics() {

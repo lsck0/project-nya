@@ -307,7 +307,8 @@ pub trait Executor: Send + Sync {
     fn run(&self, root: Job);
     /// Calls `run.work` on up to `run.worker_count` threads at once, which claim each of the ranges once between them,
     /// and returns when all of them have left and nothing holds the work any more. The half of `batch_run` that knows no
-    /// types. A panic that leaves the work is raised on the caller, the one caught first in time.
+    /// types. A worker that leaves before the last range, by a panic or a return, ends the claims of all. A panic that
+    /// leaves the work is raised on the caller, the one caught first in time.
     fn ranges_run(&self, run: RangeRun);
     fn thread_count(&self) -> usize;
 }
@@ -672,9 +673,12 @@ impl PoolBatch {
         Some(JoinedWorker { batch: self.clone(), work, hook_contexts })
     }
 
-    /// Counts a worker out, which holds nothing of the batch's work any more, and ends the batch with the last.
+    /// Counts a worker out, which holds nothing of the batch's work any more, and ends the batch with the last. The
+    /// ranges it leaves unclaimed, by a panic or an early return, nobody claims: every other worker may be waiting for a
+    /// batch or a run of its own, and none would come for them.
     fn worker_leave(&self, result: Result<(), Caught>) {
         let mut door = lock(&self.door);
+        self.cursor.fetch_max(self.range_count, Ordering::Relaxed);
         if let Err(caught) = result {
             door.panic_first.get_or_insert(caught);
         }
@@ -684,10 +688,9 @@ impl PoolBatch {
         }
     }
 
-    /// Whether nobody is inside and nobody will come: no range is left, or every worker that may join has been inside and
-    /// left by a panic or before the last range.
+    /// Whether nobody is inside and no range is left, so that nobody will come.
     fn is_finished(&self, door: &BatchDoor) -> bool {
-        door.joined == 0 && (self.ranges_are_claimed() || door.hook_contexts.is_empty())
+        door.joined == 0 && self.ranges_are_claimed()
     }
 
     /// Waits for the last worker and takes the work back out, so no thread that still holds the batch holds the work.
@@ -1281,7 +1284,8 @@ pub fn batch_worker_count(executor: &dyn Executor, count: u32, grain: u32) -> us
 ///
 /// A batch of one range runs on the calling thread and wakes nobody. A panicking item gives its `PanicRecord`, and every
 /// other item runs; an item that reaches `harness::not_supported` ends the batch with that panic, the first such item's,
-/// once every other has run. A panic in `work` outside `Claims::item` is raised on the caller, as in `Executor::run`.
+/// once every other has run. A panic in `work` outside `Claims::item` is raised on the caller, and the items that no
+/// worker has claimed by then do not run.
 pub fn batch_run<State, Output, Work>(
     executor: &dyn Executor,
     states: Vec<State>,
