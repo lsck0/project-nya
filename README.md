@@ -3,5 +3,5 @@
 </p>
 
 ```bash
-fence devenv shell -- cargo build --release --package nya --bin nya
+devenv shell -- cargo build --release --package nya --bin nya
 ```

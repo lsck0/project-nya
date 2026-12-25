@@ -55,8 +55,8 @@ then the refactor, the compiler alone.
   on `lib/`, the examples, the ports and shaders is listed below and waits.
 - Crashes "are unacceptable and they need to be fixed": one is fixed before any other work.
 - "Move forward mostly independently, [...] do best effort um, decisions for now." So what is open gets decided.
-- "Yes, I want the README logo centered in the top": the one change of `README.md` that is ordered, landed. Any
-  other is the designer's own.
+- "Yes, I want the README logo centered in the top" and "remove the "fence" from the readme command": the two changes
+  of `README.md` that are ordered, landed. Any other is the designer's own.
 
 At most three `cargo xtask ci` run at once: at a load above 70 a gate took 93 minutes in place of 35. What the designer
 approved, three downloads and 5,400 lines for `crates/nya_native`, stands in PROJECT_SPEC, Decisions, 2026-12-25.
