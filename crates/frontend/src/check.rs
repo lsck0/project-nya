@@ -1141,12 +1141,13 @@ impl BodyConstants {
 fn type_body_build(db: Db<'_>, instance: Instance) -> CheckedBody {
     let declaration = instance.declaration(db);
     // A count in a type may need too much where the type's layout does not, an enum's or that of a pointer.
-    if queries::needs_too_long(db, declaration) || queries::declaration_layout(db, instance).kind == LayoutKind::Cyclic
-    {
-        let growing = depth::growing_type_diagnostic(db, declaration, HeldBy::Value);
-        return CheckedBody::refused(
-            growing.map_or_else(|| scopes::needs_diagnostics(db, declaration), |growing| vec![growing]),
-        );
+    let growing = || depth::growing_type_diagnostic(db, declaration, HeldBy::Value).map(|growing| vec![growing]);
+    if queries::needs_too_long(db, declaration) {
+        return CheckedBody::refused(growing().unwrap_or_else(|| scopes::needs_diagnostics(db, declaration)));
+    }
+    // What it holds stands on a cycle that no need foresees, `instance_cycle_diagnostic`, and has the error.
+    if queries::declaration_layout(db, instance).kind == LayoutKind::Cyclic {
+        return CheckedBody::refused(growing().unwrap_or_default());
     }
     if let Some(deep) = layout::deep_type_held(db, instance) {
         return CheckedBody::refused(depth::deep_type_diagnostic(db, declaration, deep).into_iter().collect());

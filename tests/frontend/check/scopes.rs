@@ -645,6 +645,23 @@ fn a_count_that_a_branch_not_run_names_closes_no_circle() {
     }
 }
 
+/// A type that holds one whose size stands in a circle needs no long row, whatever its layout misses: the circle is the
+/// one error, R-142.
+#[test]
+fn a_type_that_holds_one_of_a_circle_is_no_long_row() {
+    for size in ["const n: u64 = meta.size_of(E);", "const n := meta.size_of(E);"] {
+        let source = format!(
+            "scope main;\n\nconst meta := scope \"std/meta\";\nconst E := struct {{ v: u8[n]; }};\n{size}\n\
+             const H := struct {{ e: E; }};\nconst K := struct {{ h: H; }};\n"
+        );
+        for source in [reversed(&source), source] {
+            let (_, _, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
+            let codes: Vec<_> = diagnostics.iter().map(|diagnostic| diagnostic["code"].clone()).collect();
+            assert_eq!(codes, ["N0041"], "{size}: {diagnostics:?}");
+        }
+    }
+}
+
 /// Cycles that share steps: every use through which the smallest step needs itself, then what is left without it.
 #[test]
 fn cycles_that_share_steps_are_each_reported_once() {
