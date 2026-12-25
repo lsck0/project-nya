@@ -43,6 +43,7 @@ mod layout;
 mod lines;
 mod parent;
 mod queue;
+mod scaling;
 mod style;
 mod trace;
 mod tree_writes;
@@ -608,18 +609,30 @@ fn benches_build(budgets: &toml::Table) {
 
 /// Runs cargo to its end and returns its stdout, or a one-line reason naming the command and its first error.
 fn cargo_stdout(arguments: &[&str]) -> Result<String, String> {
+    let run = cargo_run(arguments)?;
+    run.failure.map_or(Ok(run.stdout), Err)
+}
+
+/// What a cargo that started wrote to standard output, and why it failed.
+struct CargoRun {
+    stdout: String,
+    failure: Option<String>,
+}
+
+fn cargo_run(arguments: &[&str]) -> Result<CargoRun, String> {
     let command = format!("cargo {}", arguments.join(" "));
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let output =
         Command::new(cargo).args(arguments).output().map_err(|error| format!("{command} does not start: {error}"))?;
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
     if output.status.success() {
-        return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
+        return Ok(CargoRun { stdout, failure: None });
     }
     let stderr = String::from_utf8_lossy(&output.stderr);
     let lines: Vec<&str> = stderr.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
     let error = lines.iter().find(|line| line.contains("panicked at") || line.starts_with("error"));
     let reason = error.or(lines.last()).copied().unwrap_or("no output");
-    Err(format!("{command} failed: {reason}"))
+    Ok(CargoRun { stdout, failure: Some(format!("{command} failed: {reason}")) })
 }
 
 fn target_directory() -> PathBuf {

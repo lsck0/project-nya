@@ -72,8 +72,8 @@ The layout is fixed from the first commit, decided 2026-12-19: a new file needs 
 tests mirror the source tree, each `crates/<crate>/src/<part>.rs` but a crate root, `lib.rs`, `main.rs` or a file under
 `bin/`, tested by `tests/<crate>/<part>.rs` beside the cross-cutting suites listed; a crate root's items are tested
 through the parts that call them, `cli::run` in `tests/cli/commands.rs`, and `crates/nya_native` through its callers:
-the LLVM facade through `tests/backend/`, the signal handler through `tests/cli/executable.rs` and the grammar's parser
-through `tests/fuzz/grammar.rs`. Unit tests of private items stay in a `#[cfg(test)] mod tests` beside the code; each
+the LLVM facade and the meter through `tests/backend/`, the signal handler through `tests/cli/executable.rs` and the
+grammar's parser through `tests/fuzz/grammar.rs`. Unit tests of private items stay in a `#[cfg(test)] mod tests` beside the code; each
 `tests/<crate>/` is one integration target, `tests/<crate>/main.rs` holding `mod <part>;`, and the root package sets
 `autotests = false` and declares every target, each named for its path: `tests/<name>.rs` is the target `<name>`, and
 `tests/<dir>/main.rs` the target `<dir>`, whose test `<function>` in `tests/<dir>/<part>.rs` is `<part>::<function>`; a
@@ -120,7 +120,7 @@ devenv.lock                 the locked inputs of devenv.yaml
 .typos.toml                 the words and paths `cargo xtask typos` leaves alone, each with its reason
 .cargo/config.toml          clang driving mold as linker for the compiler's own builds, the xtask alias
 xtask/                      every project command, cargo xtask <command>, outside the line budget: ci, the gate, what it
-                            calls, bench, budgets, fuzz-smoke, lines, hash, trace, parent, structure and
+                            calls, bench, budgets, fuzz-smoke, lines, hash, trace, parent, scaling, structure and
                             archives; fuzz and commands; coverage, not written yet; bench builds gungraun-runner into
                             target/
   src/ci.rs                 the gate, Development: `cargo xtask ci fast` before every commit, `cargo xtask ci full` at a
@@ -316,6 +316,8 @@ crates/
     src/meter.rs            the counter of allocator calls and its owners, installed by tests/frontend/ alone, R-378
     src/signal.c            behind `signal`, the crash funnel's signal handler, COMPILER_SPEC, Failure modes 9, which
                             hands a fatal signal to the thread that reports it
+    src/meter.rs            the counter of allocator calls and its owners, `harness::meter`, installed by
+                            tests/scaling/ alone, R-378
     src/c_abi.rs c_abi.cpp  C signatures classified by clang into flat tables, behind the `clang` feature, R-303
     src/clang.rs clang.cpp  a C header read by clang into flat tables, behind the `clang` feature, R-304
 lib/                        all the code of the language, in nya, shipped along with it as this one folder
@@ -409,6 +411,9 @@ tests/
                             and run through NYA_BIN, one per shipped library and target, R-403, R-404, and the
                             examples that open a window, the full tier
     window/                 one over SDL's binding that opens a window on the offscreen driver, main.nl, main.expected
+  scaling/                  R-378's gate on allocator calls: the one binary with the counting allocator
+    main.rs                 the law, its planted breaks and the rows of `[scaling]`
+    axes.rs                 the programs that grow by one kind of item each
   simulation/               seeded whole-compiler scenarios: edits racing builds, cancelled requests, faults
     main.rs eio.rs          the target with each stage's schedule test, and failing reads, R-380
     session.rs              simulated editor sessions against a fresh database and `nya check`, R-081, R-381
@@ -440,6 +445,8 @@ benches/                    harness = false benchmarks, one per pipeline stage a
   compile_frontend_ir.rs    the same functions under gungraun, the instruction-count gate, from week 1
   inputs.rs                 every bench's input as one function, which both bench files, tests/checklist.rs and
                             tests/lsp/ call
+  board_program.rs          the generated program the compiler's speed is measured with, 100 files of 841 lines, which
+                            inputs.rs and tests/scaling/axes.rs take files of
   hot_reload.rs             benches/hot_reload of R-016: a real nya watch session's rebuild, save to pending and pending
                             to swap, with divan and `-wall`, from P4, the row `[bench.hot_reload]`
   hot_reload_ir.rs          the simulated session under gungraun, the row's instruction-count gate, from P4
@@ -1361,20 +1368,20 @@ xtask ci full` at a finished feature, every few hours of work and at each gate, 
 simulation, fuzz and bench tiers against it, since optimizations expose bugs only the shipped build has. `cargo xtask
 ci` alone, or with any other argument, prints `usage: cargo xtask ci fast | cargo xtask ci full` and exits 2. A run
 takes nothing from the calling shell that steers a test or a build: `cargo xtask ci` first clears every `NYA_*` variable
-it inherits but the devenv's own and its own re-entry's `NYA_FENCED` and `NYA_CI_DEVENV`, `NYA_SEED`, which cuts each
-seed budget to one seed, and `NYA_BLESS` among them; every `CARGO_*` variable but `CARGO_HOME`, `CARGO_INSTALL_ROOT` and
-`CARGO_TARGET_DIR`; every flag, wrapper and test setting that rustc, rustdoc, clippy, libtest, divan, gungraun,
-valgrind, the sanitizers and `rg` read from a variable; those that point git at another repository or index;
-`SOURCE_DATE_EPOCH`; and `LD_LIBRARY_PATH`, which the cargo that runs xtask sets for it. The one wrapper its builds run
-through is the devenv's compiler cache, COMPILER_SPEC, Dependencies, which it sets itself. It then resolves the change's
-parent commit before a step can write a tracked file, the `xtask` alias passing `--locked` so that building the command
-writes none, prints it, `ci: parent <commit>`, and hands it to every check of the change. `cargo xtask ci fast` runs, in
-this order: `cargo fmt --check`; the line budgets through `cargo xtask lines`; the budgets the change loosens, `cargo
-xtask budgets`: an `instructions`, `instructions_per_byte`, `lines`, `gate_ms`, `budget_ms`, `target_ms` or `survivors`
-of `benches/budgets.toml` raised or dropped, a measured count reset to 0 or a `one_mutation_pass_rate` or `speedup_8`
-lowered or dropped fails unless a dated Decisions entry the change adds, or a line it adds to one, names its row,
-`stage.lex`; the honesty checks below, frozen gate hashes and the `harness::not_supported` calls a search finds under
-`crates/` and in the files of the listed gate tests, where a stub stands, a test of the mechanism itself living in
+it inherits but the devenv's own and its own re-entry's `NYA_FENCED` and `NYA_CI_DEVENV`, `NYA_SEED`,
+which cuts each seed budget to one seed, and `NYA_BLESS` among them; every `CARGO_*` variable but `CARGO_HOME`,
+`CARGO_INSTALL_ROOT` and `CARGO_TARGET_DIR`; every flag, wrapper and test setting that rustc, rustdoc, clippy, libtest,
+divan, gungraun, valgrind, the sanitizers and `rg` read from a variable; those that point git at another repository or
+index; `SOURCE_DATE_EPOCH`; and `LD_LIBRARY_PATH`, which the cargo that runs xtask sets for it. The one wrapper its
+builds run through is the devenv's compiler cache, COMPILER_SPEC, Dependencies, which it sets itself. It then resolves
+the change's parent commit before a step can write a tracked file, the `xtask` alias passing `--locked` so that building
+the command writes none, prints it, `ci: parent <commit>`, and hands it to every check of the change. `cargo xtask ci
+fast` runs, in this order: `cargo fmt --check`; the line budgets through `cargo xtask lines`; the budgets the change
+loosens, `cargo xtask budgets`: an `instructions`, `instructions_per_byte`, `lines`, `gate_ms`, `budget_ms`, `target_ms`
+or `survivors` of `benches/budgets.toml` raised or dropped, a measured count reset to 0 or a `one_mutation_pass_rate` or
+`speedup_8` lowered or dropped, or a number of `[scaling]` raised or added, fails unless a dated Decisions entry the
+change adds, or a line it adds to one, names its row, `stage.lex` or `scaling.check`; the honesty checks below, frozen gate hashes and the `harness::not_supported` calls a search finds
+under `crates/` and in the files of the listed gate tests, where a stub stands, a test of the mechanism itself living in
 neither; the temporary markers below; the tool versions of `[tools]` on `PATH`; the structure checks of `cargo xtask
 structure`: LLVM crates only in `crates/nya_native` from P1a, salsa's macros only in `crates/frontend/src/database.rs`
 from P2, with the refactor of R-378 no owned container in a stored type and a size assert on each, every version in
@@ -10279,3 +10286,17 @@ Requirement ids point to where the rule lives now.
 - 2026-12-25, the files a stage's sources name, decided by the agent under the principles of R-378: the checklist read a
   row's `sources` as paths, so that a type stored in a file which only a glob names was never asked for its size. It now
   reads every file a glob matches and fails a glob that matches none. 35 types had no size assert and have one.
+- 2026-12-25, the form of the scaling gate, decided by the agent under the principles of R-378 and COMPILER_SPEC, Gates of
+  memory and threads. `tests/scaling/` runs whole commands over programs of n and 2n items and counts the calls to the
+  allocator by the part of the compiler that makes them. What breaks the law today is written in calls for 1,000 more
+  items as the rows `scaling.salsa`, `scaling.harness`, `scaling.load`, `scaling.syntax`, `scaling.names`,
+  `scaling.fold`, `scaling.expand`, `scaling.check`, `scaling.constants`, `scaling.layout`, `scaling.lower`,
+  `scaling.codegen`, `scaling.link`, `scaling.bind`, `scaling.driver`, `scaling.language_server`, `scaling.exempt` and
+  `scaling.assertion`. The items are functions, files, instances, captures, constants in signatures, shaders, errors, C
+  declarations and requests to the server. What no item adds stays under
+  `calls_fixed_max`, 12,000, and eight workers may add `calls_per_worker_max`, 16, for each worker and owner. A row that rose fails, and so does one
+  that fell and was not written, since the gap would let the next rise pass; `cargo xtask scaling` writes it. The ten
+  tests `r378_calls_do_not_grow_in_...` fail while a stage has a row. The counter lives in `crates/nya_native`, since a
+  global allocator is unsafe code, and a job carries the owner of its spawner in its `JobContext`, where a hook of the
+  executor would be a second way to do the same. Owners are named in builds with debug assertions alone, so a release
+  build spends nothing.

@@ -435,10 +435,165 @@ bench = "compile_frontend::generate"
 instructions = 255148295
 tests = ["tests/fuzz/generate.rs"]
 
+# Calls to the allocator for 1,000 more items of each axis of tests/scaling/axes.rs, by who makes them, R-378. The law is
+# a missing row; `cargo xtask scaling` writes what fell. `calls_fixed_max` bounds what no item adds.
+[scaling]
+calls_fixed_max = 12000
+calls_per_worker_max = 16
+
+[scaling.salsa]
+functions = 48670
+files = 67280
+instances = 91755
+captures = 24450
+signature_constants = 54675
+shaders = 19620
+errors = 16455
+requests = 47000
+
+[scaling.exempt]
+requests = 80000
+
+[scaling.harness]
+functions = 2390
+files = 23730
+instances = 3465
+captures = 1315
+signature_constants = 2355
+shaders = 1280
+errors = 1245
+requests = 7000
+
+[scaling.load]
+functions = 36350
+files = 78810
+instances = 48495
+captures = 24175
+signature_constants = 36325
+shaders = 24240
+errors = 24170
+requests = 38000
+
+[scaling.syntax]
+functions = 10
+files = 12000
+instances = 10
+captures = 10
+signature_constants = 10
+shaders = 20
+errors = 10
+headers = 30
+requests = 12000
+
+[scaling.names]
+functions = 25010
+files = 27190
+instances = 14010
+captures = 1010
+signature_constants = 21010
+shaders = 1040
+errors = 1010
+requests = 71000
+
+[scaling.fold]
+functions = 3000
+files = 10150
+instances = 3005
+captures = 3000
+signature_constants = 5
+shaders = 3000
+requests = 4000
+
+[scaling.expand]
+functions = 3000
+files = 1020
+instances = 7000
+captures = 1000
+signature_constants = 2000
+shaders = 4000
+errors = 1000
+
+[scaling.check]
+functions = 834590
+files = 208290
+instances = 1260395
+captures = 213230
+signature_constants = 569230
+shaders = 321000
+errors = 70005
+requests = 38000
+
+[scaling.constants]
+functions = 1160
+files = 8180
+instances = 41675
+captures = 1160
+signature_constants = 48840
+errors = 1160
+requests = 14000
+
+[scaling.layout]
+functions = 13000
+instances = 78000
+signature_constants = 21000
+shaders = 9000
+
+[scaling.lower]
+functions = 275755
+files = 69770
+instances = 243310
+captures = 63560
+signature_constants = 125545
+shaders = 130000
+
+[scaling.codegen]
+functions = 144695
+files = 80460
+instances = 159670
+captures = 59205
+signature_constants = 42520
+shaders = 1674000
+
+[scaling.link]
+functions = 60
+files = 7000
+instances = 120
+captures = 60
+signature_constants = 60
+
+[scaling.bind]
+headers = 1207020
+
+[scaling.driver]
+files = 9000
+errors = 2010
+requests = 10065
+
+[scaling.language_server]
+requests = 162060
+
+[scaling.assertion]
+functions = 94010
+files = 18020
+instances = 59010
+captures = 27010
+signature_constants = 17010
+shaders = 29000
+
 [gate.P0]
 cpu_hours = 2
 
 [gate.P0.tests]
+"tests/scaling/main.rs::r378_calls_do_not_grow_in_the_harness" = "11a3ec6144fc7209c56db9463721d92f"
+"tests/scaling/main.rs::r378_calls_do_not_grow_in_the_driver_and_the_server" = "14c29e6c08dd2a4ff96bd8d1164f6f34"
+"tests/scaling/main.rs::r378_calls_do_not_grow_in_syntax" = "c790ce9ec065229fee8c197bf19c074d"
+"tests/scaling/main.rs::r378_calls_do_not_grow_in_names" = "5e257db87dfff0c8e2efb7a164159c33"
+"tests/scaling/main.rs::r378_calls_do_not_grow_in_lower" = "b36d85f7a05347b187b7c76df4af77be"
+"tests/scaling/main.rs::r378_calls_do_not_grow_in_load" = "a20d008fceb237d92c3b4843b16b17fa"
+"tests/scaling/main.rs::r378_calls_do_not_grow_in_fold_and_expand" = "223da1b210585bafeb90f4f3670f0ac7"
+"tests/scaling/main.rs::r378_calls_do_not_grow_in_constants" = "c9cf719efc4c3cceab8a0919bf454815"
+"tests/scaling/main.rs::r378_calls_do_not_grow_in_codegen" = "fc8856b57be8f909bc63e78fdc6a91ea"
+"tests/scaling/main.rs::r378_calls_do_not_grow_in_check" = "bf6f8e31c670d6d51d073c2d42a17879"
 "tests/golden.rs::golden_document_cases_of_the_phase_pass" = "51a1565a0b99162892230d69ff237ecb"
 "tests/frontend/check.rs::r106_string_literal_is_utf8_with_escapes_and_alone_takes_a_pointer" = "5ca2df48e89ab5f5788db0443dfb83f8"
 "tests/determinism.rs::r106_literal_has_a_zero_byte_after_its_count" = "e9830e9a70493cba714c000ecba95d86"

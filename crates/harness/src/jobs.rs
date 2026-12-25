@@ -34,6 +34,7 @@ use std::time::Duration;
 use crossbeam_deque::{Injector, Steal, Stealer, Worker};
 
 use crate::crash::{Caught, NotSupported, PanicRecord, panic_catch, panic_message_or_phase};
+use crate::meter::{Owned, Owner, OwnerGuard, owned_capture, owned_install, owner_enter};
 use crate::sim::{Clock, Random, Seed, SimulatedClock};
 use crate::trace::SESSION_THREAD_LIMIT;
 
@@ -186,8 +187,8 @@ struct Task {
 }
 
 impl Task {
-    fn new(job: Job, run: Arc<Run>) -> Self {
-        Self { job, job_context: JobContext::capture(), hook_contexts: hook_contexts_capture(), run }
+    fn new(job: Job, job_context: JobContext, run: Arc<Run>) -> Self {
+        Self { job, job_context, hook_contexts: hook_contexts_capture(), run }
     }
 
     /// Runs the job under its context, catching its panic into the run; true when it finished the run.
@@ -229,7 +230,9 @@ pub struct Spawner {
 impl Spawner {
     pub fn spawn(&self, job: Job) {
         self.run.pending.fetch_add(1, Ordering::AcqRel);
-        let task = Task::new(job, self.run.clone());
+        let job_context = JobContext::capture();
+        let _owner = owner_enter(Owner::Harness);
+        let task = Task::new(job, job_context, self.run.clone());
         match &self.target {
             SpawnTarget::Pool(pool) => pool.push(task),
             SpawnTarget::Local(ready) => lock(ready).tasks.push_back(task),
@@ -244,7 +247,9 @@ impl Spawner {
             return self.spawn(job);
         }
         self.run.pending.fetch_add(1, Ordering::AcqRel);
-        let task = Task::new(job, self.run.clone());
+        let job_context = JobContext::capture();
+        let _owner = owner_enter(Owner::Harness);
+        let task = Task::new(job, job_context, self.run.clone());
         match &self.target {
             SpawnTarget::Pool(pool) => {
                 pool.background.push(task);
@@ -266,18 +271,24 @@ pub trait Executor: Send + Sync {
 }
 
 /// What a job carries from the thread that spawned it: the executor captures it at `spawn` and installs it on the
-/// thread running the job, so the job records into the spawner's trace session, or into none, and a panic the
-/// spawner's `crash::catch` will report prints nothing on the worker.
+/// thread running the job, so the job records into the spawner's trace session, or into none, a panic the spawner's
+/// `crash::catch` will report prints nothing on the worker, and the job's allocator calls count for the spawner's owner.
 #[derive(Clone)]
 pub struct JobContext {
     trace: crate::trace::SpawnerSession,
     panic_reported: bool,
+    owned: Owned,
 }
 
 impl JobContext {
-    /// The calling thread's context: the trace session it records into and whether its panics are reported.
+    /// The calling thread's context: the trace session it records into, whether its panics are reported and whom its
+    /// allocator calls count for.
     pub fn capture() -> Self {
-        Self { trace: crate::trace::spawner_session_capture(), panic_reported: crate::crash::reported_capture() }
+        Self {
+            trace: crate::trace::spawner_session_capture(),
+            panic_reported: crate::crash::reported_capture(),
+            owned: owned_capture(),
+        }
     }
 
     /// Makes the calling thread run under this context until the guard drops.
@@ -285,6 +296,7 @@ impl JobContext {
         JobContextGuard {
             _trace: crate::trace::spawner_session_install(&self.trace),
             _reported: crate::crash::reported_enter(self.panic_reported),
+            _owner: owned_install(self.owned),
         }
     }
 }
@@ -293,14 +305,17 @@ impl JobContext {
 pub struct JobContextGuard {
     _trace: Option<crate::trace::PreviousSession>,
     _reported: crate::crash::ReportedGuard,
+    _owner: OwnerGuard,
 }
 
 /// Runs `root` and its jobs on the calling thread, `pick` choosing the next among the ready ones, of the background
 /// only when no other is ready.
 fn run_local(root: Job, mut pick: impl FnMut(usize) -> usize) {
+    let job_context = JobContext::capture();
+    let _owner = owner_enter(Owner::Harness);
     let run = Run::new(false);
     let ready = Arc::new(Mutex::new(Ready::default()));
-    lock(&ready).tasks.push_back(Task::new(root, run.clone()));
+    lock(&ready).tasks.push_back(Task::new(root, job_context, run.clone()));
     loop {
         let task = {
             let mut ready = lock(&ready);
@@ -503,9 +518,11 @@ impl Executor for ThreadExecutor {
             run_local(root, |_| 0);
             return;
         };
+        let job_context = JobContext::capture();
+        let _owner = owner_enter(Owner::Harness);
         let nested = pool.is_own_worker();
         let run = Run::new(nested);
-        pool.push(Task::new(root, run.clone()));
+        pool.push(Task::new(root, job_context, run.clone()));
         if nested {
             pool.work_until(true, || run.is_finished());
         } else {
@@ -822,6 +839,8 @@ where
     Output: Send + 'static,
     Work: Fn(Item) -> Output + Send + Sync + 'static,
 {
+    let caller = owned_capture();
+    let _owner = owner_enter(Owner::Harness);
     let results: Arc<Vec<MapSlot<Output>>> = Arc::new((0..items.len()).map(|_| Mutex::new(None)).collect());
     let root_results = results.clone();
     executor.run(Box::new(move |spawner: &Spawner| {
@@ -829,7 +848,10 @@ where
             let work = work.clone();
             let results = root_results.clone();
             spawner.spawn(Box::new(move |_: &Spawner| {
-                let result = panic_catch(|| work(item));
+                let result = {
+                    let _owner = owned_install(caller);
+                    panic_catch(|| work(item))
+                };
                 *lock(&results[index]) = Some(result);
             }));
         }

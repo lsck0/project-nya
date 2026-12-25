@@ -21,6 +21,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 
+use harness::meter::{self, owner_enter};
+
 use self::names::{Binding, Scope};
 use crate::database::{
     self as queries, BodySummary, Declaration, DeclarationKind, DeclarationSyntax, DeclarationTable, Instance, Program,
@@ -239,7 +241,7 @@ fn path_within(db: Db<'_>, scope: &str, declaration: Declaration, name: &str) ->
     let Some(owner) = declaration.owner(db) else {
         return format!("{scope}.{name}");
     };
-    let owner_path = match queries::declaration_signature_or_phase(db, owner) {
+    let owner_path = match queries::salsa_ask(|| queries::declaration_signature_or_phase(db, owner)) {
         Ok(_) => function_symbol(db, owner),
         Err(_) => declaration_path(db, owner),
     };
@@ -1373,6 +1375,7 @@ fn body_copy_read<'read>(
     }
     checker.function_block_check(block, syntax);
     if cfg!(debug_assertions) && checker.body.is_clean() {
+        let _owner = owner_enter(meter::Owner::Assertion);
         checker.rows_complete_assert(block);
     }
     sizes_checked(db, declaration, function.result, checker.body)

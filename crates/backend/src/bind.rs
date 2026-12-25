@@ -15,6 +15,7 @@ use frontend::syntax::{TokenKind, parse};
 use harness::crash::panic_resume;
 use harness::jobs::{Executor, map};
 use harness::log::Level;
+use harness::meter::{Owner, owner_enter};
 use harness::sim::{FileSystem, Platform};
 use nya_native::clang::{
     self, C_LIBRARY_HEADERS, Enum, Field, Function, Header, HeaderFile, Macro, MacroKind, NONE, Record, Symbol, Text,
@@ -357,6 +358,7 @@ fn include_root(header: &Path) -> &Path {
 
 /// Binds the header at the absolute path `header` for every target of R-012.
 pub fn header_bind(platform: &Platform, executor: &dyn Executor, header: &Path) -> Result<Binding, BindError> {
+    let _owner = owner_enter(Owner::Bind);
     let _span = harness::probe!("bind");
     let stem = scope_name(header)?;
     let path_text = |path: &Path| match path.to_str() {

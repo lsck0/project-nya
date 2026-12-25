@@ -37,6 +37,7 @@ mod wasm;
 use harness::crash::PanicRecord;
 use harness::jobs::{Executor, map};
 use harness::log::Level;
+use harness::meter::{Owner, owner_enter};
 pub use nya_native::Optimization;
 use nya_native::{
     Address, Architecture, ArgumentId, AtomicUpdate, BlockId, CParameter, CPrototype, Definition, EmitOptions,
@@ -308,6 +309,7 @@ pub fn modules_generate(
     modules: Vec<Arc<Module>>,
     options: &CodegenOptions,
 ) -> Vec<Result<Object, CodegenError>> {
+    let _owner = owner_enter(Owner::Codegen);
     let names: Vec<String> = modules.iter().map(|module| module.name.clone()).collect();
     let verified = modules_verify(executor, modules, &names);
     let classified = modules_classify(verified, &options.target.triple);
@@ -328,6 +330,7 @@ pub fn modules_generate(
 /// Generates one module whole, on the calling thread, as one part, which holds the default handler if it can trap: its
 /// object links alone.
 pub fn module_generate(module: &Arc<Module>, options: &CodegenOptions) -> Result<Object, CodegenError> {
+    let _owner = owner_enter(Owner::Codegen);
     let ordered = Arc::new(OrderedModule::of_module(module.clone(), &options.target.triple)?);
     let end = ordered.order.len() as u32;
     let part = ModulePart { module: ordered, module_index: 0, name: module.name.clone(), start: 0, end };

@@ -26,6 +26,7 @@ use xxhash_rust::xxh3::xxh3_64;
 
 use crate::jobs::{CacheAligned, lock};
 use crate::log::Level;
+use crate::meter::{Owner, owner_enter};
 
 /// A name's id, dense from 0 in the order its interner first saw each name. It has no `Ord`: ids differ between runs
 /// whose threads interleave differently, so nothing is ordered by one, COMPILER_SPEC, Interned ids and arenas.
@@ -166,6 +167,7 @@ impl NameInterner {
         if let Some(id) = thread_cache_with(|cache| cache.find(self, hash, name)).flatten() {
             return id;
         }
+        let _owner = owner_enter(Owner::Harness);
         let interned = self.shard_find_or_insert(hash, name);
         thread_cache_with(|cache| cache.insert(&self.cache_bytes, &interned));
         interned.entry.id
@@ -489,6 +491,7 @@ impl<Key: Hash + Eq> TypePool<Key> {
         };
         let (chunk, slot) = chunk_locate(id);
         let nodes = self.chunks[chunk].get_or_init(|| {
+            let _owner = owner_enter(Owner::Harness);
             let slots = chunk_slots(chunk);
             crate::log!(Level::Debug, "intern.type_chunk", chunk as u64, slots as u64);
             let bytes = (slots * size_of::<KeyNode<Key>>()) as u64;

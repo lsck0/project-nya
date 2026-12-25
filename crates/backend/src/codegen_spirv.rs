@@ -21,6 +21,7 @@ use std::sync::Arc;
 
 use harness::jobs::{Executor, map};
 use harness::log::Level;
+use harness::meter::{Owner, owner_enter};
 use rspirv::binary::{Assemble, Disassemble};
 
 pub use regions::{BLOCK_NONE, REGION_DEPTH_MAX, Region, RegionKind};
@@ -344,6 +345,7 @@ pub fn shaders_generate(
     shaders: Vec<Arc<Shader>>,
     form: Form,
 ) -> Vec<Result<ShaderCode, ShaderError>> {
+    let _owner = owner_enter(Owner::Codegen);
     let names: Vec<String> = shaders.iter().map(|shader| shader.name.clone()).collect();
     let work = Arc::new(move |shader: Arc<Shader>| shader_generate(&shader, form));
     map(executor, shaders, work)
@@ -355,6 +357,7 @@ pub fn shaders_generate(
 
 /// Compiles one shader.
 pub fn shader_generate(shader: &Shader, form: Form) -> Result<ShaderCode, ShaderError> {
+    let _owner = owner_enter(Owner::Codegen);
     let function_count = shader.module.functions.len() as u64;
     let _span = harness::probe!("spirv", function_count);
     module_verify(&shader.module).map_err(ShaderError::Invalid)?;

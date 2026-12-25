@@ -1,9 +1,10 @@
 //! `crates/nya_native/src/meter.rs`: which owner a thread counts for. The counts themselves are read in
-//! `tests/frontend/`, the one binary whose allocator counts.
+//! `tests/scaling/main.rs`, the one binary whose allocator counts.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use nya_native::meter::{Exemption, Owner, exempt_enter, owner_current, owner_enter};
+use harness::jobs::{Executor, ThreadExecutor};
+use harness::meter::{Exemption, Owner, exempt_enter, owner_current, owner_enter};
 
 #[test]
 fn an_owner_ends_with_its_guard() {
@@ -29,4 +30,14 @@ fn an_unwind_puts_the_owner_before_it_back() {
     }));
     assert!(unwound.is_err());
     assert_eq!(owner_current(), Owner::Load);
+}
+
+#[test]
+fn a_job_works_for_its_spawners_owner() {
+    let _owner = owner_enter(Owner::Fold);
+    ThreadExecutor::new(3).run(Box::new(|spawner| {
+        for _ in 0..8 {
+            spawner.spawn(Box::new(|_| assert_eq!(owner_current(), Owner::Fold)));
+        }
+    }));
 }

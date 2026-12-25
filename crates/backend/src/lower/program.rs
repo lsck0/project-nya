@@ -9,6 +9,7 @@ use frontend::check::Implementation;
 use frontend::database::{Database, Declaration, DeclarationKind, Instance, SourceFile, instance_index, name_text};
 use frontend::diagnostic::LineIndex;
 use frontend::loader::{self, Layout, Loaded};
+use harness::meter::{Owner, owner_enter};
 
 use super::{functions_sites_place, module_lower};
 use crate::ir::Module;
@@ -44,6 +45,7 @@ pub fn entry_declared(loaded: &Loaded, root: &Path) -> bool {
 /// The modules of every function of the program, called or not: what `nya check -compiler_dump codegen` shows and the
 /// differential runs compare.
 pub fn program_lower(loaded: &Loaded, root: &Path, path_shown: impl Fn(&Path) -> String) -> Vec<Arc<Module>> {
+    let _owner = owner_enter(Owner::Lower);
     let reached = instances_reach(&loaded.database, functions_declared(&loaded.database));
     modules_lower(loaded, root, &reached, path_shown)
 }
@@ -61,6 +63,7 @@ pub fn modules_lower(
     reached: &InstancesReached,
     path_shown: impl Fn(&Path) -> String,
 ) -> Vec<Arc<Module>> {
+    let _owner = owner_enter(Owner::Lower);
     let database = &loaded.database;
     let entry_declaration = entry_declaration(loaded, root);
     let mut lines: BTreeMap<&Path, LineIndex> = BTreeMap::new();
@@ -142,6 +145,7 @@ fn functions_declared(database: &Database) -> Vec<Instance> {
 
 /// What the program's entry reaches; nothing where the root file declares none.
 pub fn entry_reach(loaded: &Loaded, root: &Path) -> InstancesReached {
+    let _owner = owner_enter(Owner::Lower);
     let database = &loaded.database;
     let entry = entry_declaration(loaded, root).map(|entry| Instance::of(database, entry));
     instances_reach(database, entry.into_iter().collect())
@@ -191,6 +195,7 @@ fn file_instances(database: &Database, file: SourceFile, reached: &InstancesReac
 /// `modules_lower`'s modules takes, R-403. A call on a side that never runs, R-197, or in a function the entry never
 /// reaches adds none.
 pub fn program_libraries(loaded: &Loaded, reached: &InstancesReached) -> BTreeSet<String> {
+    let _owner = owner_enter(Owner::Lower);
     let database = &loaded.database;
     let mut libraries = BTreeSet::new();
     for instance in loaded.files.iter().flat_map(|loaded_file| file_instances(database, loaded_file.file, reached)) {

@@ -111,10 +111,24 @@ impl Script {
         })
     }
 
-    /// Runs the session to its `shutdown` and `exit`, the server's jobs in the order `seed` draws.
-    pub fn run(mut self, platform: &Platform, seed: Seed) -> Transcript {
+    /// The session to its `shutdown` and `exit` as `nya lsp` reads it from its standard input.
+    pub fn frames(mut self) -> Vec<u8> {
+        self.end();
+        let mut frames = Vec::new();
+        for message in &self.messages {
+            message.write(&mut frames).expect("a vector takes every byte");
+        }
+        frames
+    }
+
+    fn end(&mut self) {
         self.request("shutdown", Value::Null);
         self.notify("exit", Value::Null);
+    }
+
+    /// Runs the session to its `shutdown` and `exit`, the server's jobs in the order `seed` draws.
+    pub fn run(mut self, platform: &Platform, seed: Seed) -> Transcript {
+        self.end();
         let (server, client) = Connection::memory();
         for message in self.messages {
             if client.sender.send(message).is_err() {

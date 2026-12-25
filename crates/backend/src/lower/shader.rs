@@ -14,6 +14,7 @@ use frontend::check::{
     ParameterRole, SampledTexture, ShaderFunction, ShaderInput, ShaderMark, ShaderPlaces, ShaderRefusal, ShaderStage,
 };
 use frontend::lang::Scalar;
+use harness::meter::{Owner, owner_enter};
 
 use super::{Arithmetic, SymbolTable, class_of, function_lower_with_regions, functions_sites_place, ir_type};
 use crate::codegen_spirv::{
@@ -34,6 +35,7 @@ pub fn spirv_compile(input: ShaderInput) -> Result<Vec<u8>, ShaderRefusal> {
 
 /// The shader of an entry that checked. Its module names the lines of its checks where `places` are given, R-094.
 pub fn shader_lower(input: ShaderInput, places: Option<&ShaderPlaces>) -> Shader {
+    let _owner = owner_enter(Owner::Lower);
     let _span = harness::probe!("lower.shader", input.functions.len() as u64);
     let mut table = SymbolTable::default();
     let mut functions = Vec::with_capacity(input.functions.len());

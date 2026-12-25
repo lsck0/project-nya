@@ -33,6 +33,7 @@ use std::time::Instant;
 
 use crate::crash::PanicRecord;
 use crate::jobs::{ThreadExecutor, lock, map};
+use crate::meter::{Exemption, Owner, exempt_enter, owner_enter};
 
 // ------------------------------------------------------------------------------------------------------------ seeds
 
@@ -672,6 +673,12 @@ fn with_parent_directory(path: &Path, place: impl Fn() -> io::Result<()>) -> io:
     place()
 }
 
+/// The path of the next entry `listed` holds, which std makes a block for and joins with the directory's.
+fn directory_entry_next(listed: &mut std::fs::ReadDir) -> Option<io::Result<PathBuf>> {
+    let _exempt = exempt_enter(Exemption::DirectoryEntries);
+    Some(listed.next()?.map(|entry| entry.path()))
+}
+
 impl FileSystem for RealFileSystem {
     fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
         let bytes = std::fs::read(path)?;
@@ -685,8 +692,9 @@ impl FileSystem for RealFileSystem {
 
     fn read_dir(&self, path: &Path) -> io::Result<Vec<PathBuf>> {
         let mut entries = Vec::new();
-        for entry in std::fs::read_dir(path)? {
-            entries.push(entry?.path());
+        let mut listed = std::fs::read_dir(path)?;
+        while let Some(entry) = directory_entry_next(&mut listed) {
+            entries.push(entry?);
         }
         entries.sort();
         Ok(entries)
@@ -900,6 +908,7 @@ impl RealProcesses {
 const STREAM_READ_BYTES: usize = 64 * 1024;
 
 fn std_command_build(command: &ProcessCommand) -> std::process::Command {
+    let _exempt = exempt_enter(Exemption::ProcessArguments);
     let mut process = std::process::Command::new(&command.program);
     process.args(&command.arguments).envs(command.environment.iter().map(|(name, value)| (name, value)));
     if let Some(directory) = &command.directory {
@@ -1243,6 +1252,7 @@ fn path_resolve(path: &Path) -> io::Result<Cow<'_, Path>> {
 
 impl FileSystem for SimulatedFileSystem {
     fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
+        let _owner = owner_enter(Owner::Harness);
         let mut guard = lock(&self.state);
         let state = &mut *guard;
         if !crate::trace::session_is_active() {
@@ -1273,6 +1283,7 @@ impl FileSystem for SimulatedFileSystem {
     }
 
     fn write(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        let _owner = owner_enter(Owner::Harness);
         let mut state = lock(&self.state);
         let place = state.path_follow(path)?;
         file_place_check(&state.files, &place)?;
@@ -1281,6 +1292,7 @@ impl FileSystem for SimulatedFileSystem {
     }
 
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        let _owner = owner_enter(Owner::Harness);
         let mut state = lock(&self.state);
         let (source, target) = (state.entry_follow(from)?, state.entry_follow(to)?);
         if !state.files.contains_key(&source) && !state.links.contains_key(&source) {
@@ -1301,6 +1313,7 @@ impl FileSystem for SimulatedFileSystem {
     }
 
     fn read_dir(&self, path: &Path) -> io::Result<Vec<PathBuf>> {
+        let _owner = owner_enter(Owner::Harness);
         let state = lock(&self.state);
         let directory = state.path_follow(path)?;
         if state.files.contains_key(&directory) {
@@ -1330,11 +1343,13 @@ impl FileSystem for SimulatedFileSystem {
     }
 
     fn exists(&self, path: &Path) -> bool {
+        let _owner = owner_enter(Owner::Harness);
         let state = lock(&self.state);
         state.path_follow(path).is_ok_and(|path| state.files.contains_key(&path) || state.is_directory(&path))
     }
 
     fn remove_file(&self, path: &Path) -> io::Result<()> {
+        let _owner = owner_enter(Owner::Harness);
         let mut state = lock(&self.state);
         let entry = state.entry_follow(path)?;
         if state.links.remove(&entry).is_some() || state.files.remove(&entry).is_some() {
@@ -1344,6 +1359,7 @@ impl FileSystem for SimulatedFileSystem {
     }
 
     fn symlink(&self, target: &Path, link: &Path) -> io::Result<()> {
+        let _owner = owner_enter(Owner::Harness);
         let mut state = lock(&self.state);
         let entry = state.entry_follow(link)?;
         if state.files.contains_key(&entry) || state.links.contains_key(&entry) {
@@ -1355,6 +1371,7 @@ impl FileSystem for SimulatedFileSystem {
     }
 
     fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
+        let _owner = owner_enter(Owner::Harness);
         let state = lock(&self.state);
         let resolved = state.links_follow(&path_absolute(path)?)?;
         if state.files.contains_key(&resolved) || state.is_directory(&resolved) {
@@ -1365,6 +1382,7 @@ impl FileSystem for SimulatedFileSystem {
     }
 
     fn is_symlink(&self, path: &Path) -> bool {
+        let _owner = owner_enter(Owner::Harness);
         let state = lock(&self.state);
         state.entry_follow(path).is_ok_and(|entry| state.links.contains_key(&entry))
     }

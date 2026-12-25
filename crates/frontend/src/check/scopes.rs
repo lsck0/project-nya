@@ -986,8 +986,9 @@ pub(crate) type Cycles = BTreeMap<u32, Vec<Vec<Step>>>;
 /// the ways lead through tags too, and a tag alone reports it: each constant on it is on the tag's cycle, R-380.
 pub(crate) fn instance_cycle_diagnostic(db: Db<'_>, instance: Instance) -> Option<Diagnostic> {
     // One that waits for a later phase met no cycle.
-    let is_body_cyclic =
-        |instance: Instance| queries::body_check_or_phase(db, instance).is_ok_and(|body| body.is_cyclic);
+    let is_body_cyclic = |instance: Instance| {
+        queries::salsa_ask(|| queries::body_check_or_phase(db, instance)).is_ok_and(|body| body.is_cyclic)
+    };
     if !is_body_cyclic(instance) {
         return None;
     }
@@ -1099,11 +1100,11 @@ fn tag_span(db: Db<'_>, tag: Declaration) -> Option<Span> {
 
 /// Whether the evaluation of a constant met itself, which says nothing of one that only reads such a constant.
 fn is_value_cyclic(db: Db<'_>, constant: Declaration) -> bool {
-    let signature = queries::declaration_signature_or_phase(db, constant);
+    let signature = queries::salsa_ask(|| queries::declaration_signature_or_phase(db, constant));
     if !signature.is_ok_and(|signature| signature.constant().is_some()) {
         return false;
     }
-    let evaluation = queries::constant_value_or_phase(db, Instance::of(db, constant));
+    let evaluation = queries::salsa_ask(|| queries::constant_value_or_phase(db, Instance::of(db, constant)));
     evaluation.is_ok_and(|evaluation| {
         evaluation.outcome.as_ref().is_err_and(|failure| matches!(failure.cause, Cause::NeedsItself))
     })

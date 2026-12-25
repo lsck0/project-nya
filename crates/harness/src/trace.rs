@@ -22,6 +22,7 @@ use std::thread::ThreadId;
 
 use crate::jobs::lock;
 use crate::log::Level;
+use crate::meter::{Owner, owner_enter};
 use crate::sim::Clock;
 
 /// The events a thread's ring keeps before it overwrites its oldest, 32 MiB of events.
@@ -359,6 +360,7 @@ struct RegisteredRing {
 impl SessionShared {
     /// The calling thread's ring, registered at its first event; `None` past `SESSION_THREAD_LIMIT` threads.
     fn ring_register(&self) -> Option<SharedRing> {
+        let _owner = owner_enter(Owner::Harness);
         let thread_id = std::thread::current().id();
         let mut rings = lock(&self.rings);
         if let Some(registered) = rings.iter().find(|registered| registered.thread_id == thread_id) {
@@ -703,6 +705,7 @@ fn open_spans_read(ring: &SharedRing) -> ThreadStack {
 /// lock is taken for the insert alone, so jobs that read side by side hash side by side.
 pub(crate) fn input_hash_record(path: &Path, bytes: &[u8]) {
     if let Some(session) = thread_session_shared() {
+        let _owner = owner_enter(Owner::Harness);
         let hash = xxhash_rust::xxh3::xxh3_64(bytes);
         let path = path.to_path_buf();
         lock(&session.inputs).insert(path, hash);

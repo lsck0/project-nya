@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 
 use frontend::check::C_LIBRARY;
 use harness::log::Level;
+use harness::meter::{Owner, owner_enter};
 use harness::sim::{Platform, ProcessCommand};
 
 use crate::codegen_llvm::{Object, Target};
@@ -101,6 +102,7 @@ pub struct Libraries {
 
 /// The names of the libraries shipped under `archives` for `target`, R-403; none where the directory is absent.
 pub fn libraries_shipped(platform: &Platform, target: &Target, archives: &Path) -> BTreeSet<String> {
+    let _owner = owner_enter(Owner::Link);
     let entries = platform.files.read_dir(&archives.join(target.archives_directory)).unwrap_or_default();
     entries.iter().filter_map(|path| Some(path.file_name()?.to_str()?.to_owned())).collect()
 }
@@ -112,6 +114,7 @@ pub fn libraries_read(
     archives: &Path,
     names: &BTreeSet<String>,
 ) -> Result<Libraries, LinkError> {
+    let _owner = owner_enter(Owner::Link);
     let directory = archives.join(target.archives_directory);
     let mut walk = LibraryWalk { platform, directory, visited: BTreeSet::new(), finished: Vec::new() };
     // The linker finds the platform's own without a name.
@@ -232,6 +235,7 @@ pub fn executable_link(
     object_directory: &Path,
     output: &Path,
 ) -> Result<(), LinkError> {
+    let _owner = owner_enter(Owner::Link);
     let object_count = objects.len() as u64;
     let _span = harness::probe!("link", object_count);
     let linked = link_path(platform, object_directory);
@@ -269,6 +273,7 @@ pub fn objects_write(
     objects: &[Object],
     object_directory: &Path,
 ) -> Result<Vec<String>, LinkError> {
+    let _owner = owner_enter(Owner::Link);
     let object_count = objects.len() as u64;
     let _span = harness::probe!("objects_write", object_count);
     let mut arguments = Vec::with_capacity(objects.len() + 2);

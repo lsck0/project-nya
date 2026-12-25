@@ -13,7 +13,7 @@
 //! `budgets_run` is such a check: `budgets_check` fails a budget of `benches/budgets.toml` that is loosened, reset or
 //! dropped, unless a dated decision of the change names its row.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::process::{Command, Output};
 
@@ -32,6 +32,9 @@ pub const REMOTE_MISSING_LINE: &str =
 /// The keys of `benches/budgets.toml` that bound a cost: none rises, none is dropped.
 const CEILINGS: &[&str] =
     &["instructions", "instructions_per_byte", "lines", "gate_ms", "budget_ms", "target_ms", "survivors"];
+/// The table whose every number bounds the calls to the allocator, R-378: a missing one is 0, so none is added and one
+/// that is dropped tightened.
+const SCALING_TABLE: &str = "scaling";
 /// The keys that bound a rate from below: none falls, none is dropped.
 const FLOORS: &[&str] = &["one_mutation_pass_rate", "speedup_8"];
 /// The keys whose 0 means unmeasured, so a first count is no rise and a reset to 0 lifts the gate.
@@ -396,16 +399,24 @@ fn budgets_change_check(change: &Change, root: &Path) -> Result<bool, Failures> 
     })
 }
 
-/// Fails every budget `parent` holds that `now` loosens and `decides` does not name.
+/// Fails every budget `parent` holds that `now` loosens, and every scaling row it adds, that `decides` does not name.
 fn budgets_check(parent: &toml::Table, now: &toml::Table, decides: impl Fn(&str) -> bool) -> Failures {
     let mut budgets_before = BTreeMap::new();
     budgets_collect("", parent, &mut budgets_before);
     let mut budgets_now = BTreeMap::new();
     budgets_collect("", now, &mut budgets_now);
     let mut failures = Failures::default();
-    for (place, before) in &budgets_before {
+    let places: BTreeSet<&BudgetPlace> = budgets_before.keys().chain(budgets_now.keys()).collect();
+    for place in places {
         let BudgetPlace { row, key } = place;
-        let Some(how) = budget_loosened(key, *before, budgets_now.get(place).copied()) else { continue };
+        let before = budgets_before.get(place).copied();
+        let now = budgets_now.get(place).copied();
+        let loosened = match before {
+            _ if row_is_scaling(row) => scaling_loosened(before, now),
+            Some(before) => budget_loosened(key, before, now),
+            None => None,
+        };
+        let Some(how) = loosened else { continue };
         // A table that is itself one row, `[diagnostics]`, is too common a word to name it by.
         let name = if row.contains('.') { row } else { key };
         if !decides(name) {
@@ -430,11 +441,24 @@ fn budgets_collect(row: &str, table: &toml::Table, budgets: &mut BTreeMap<Budget
             budgets_collect(&name, inner, budgets);
             continue;
         }
-        let is_budget = CEILINGS.contains(&key.as_str()) || FLOORS.contains(&key.as_str());
+        let is_budget = row_is_scaling(row) || CEILINGS.contains(&key.as_str()) || FLOORS.contains(&key.as_str());
         let number = value.as_float().or_else(|| value.as_integer().map(|integer| integer as f64));
         if is_budget && let Some(number) = number {
             budgets.insert(BudgetPlace { row: row.to_owned(), key: key.clone() }, number);
         }
+    }
+}
+
+fn row_is_scaling(row: &str) -> bool {
+    row.split('.').next() == Some(SCALING_TABLE)
+}
+
+/// How `now` loosens a row of allocator calls, 0 where there is none, `None` when it does not.
+fn scaling_loosened(before: Option<f64>, now: Option<f64>) -> Option<String> {
+    let now = now?;
+    match before {
+        Some(before) => (now > before).then(|| format!("raised from {before} to {now}")),
+        None => (now > 0.0).then(|| format!("added at {now}")),
     }
 }
 
@@ -1063,5 +1087,31 @@ mod tests {
                 format!("ci: FAIL budgets stage.query instructions_per_byte raised from 6 to 7 {without} stage.query"),
             ]
         );
+    }
+
+    /// A missing row of allocator calls is 0, so one more row is a rise and one less a fall.
+    #[test]
+    fn budgets_check_holds_every_row_of_allocator_calls() {
+        let parse = |text: &str| text.parse::<toml::Table>().expect("the budgets parse");
+        let parent = parse(
+            "[scaling]\ncalls_fixed_max = 9\n[scaling.load]\nfiles = 5\nerrors = 6\n[scaling.check]\nfiles = 7\n",
+        );
+        let fallen = parse("[scaling]\ncalls_fixed_max = 8\n[scaling.load]\nfiles = 4\n");
+        assert_eq!(budgets_check(&parent, &fallen, |_| false).lines, [""; 0]);
+        let grown = parse(
+            "[scaling]\ncalls_fixed_max = 10\n[scaling.load]\nfiles = 8\nerrors = 6\nnames = 1\n[scaling.check]\nfiles = 7\n\
+             [scaling.lower]\nfiles = 2\n",
+        );
+        let without = "without a dated Decisions entry naming";
+        assert_eq!(
+            budgets_check(&parent, &grown, |_| false).lines,
+            [
+                format!("ci: FAIL budgets scaling calls_fixed_max raised from 9 to 10 {without} calls_fixed_max"),
+                format!("ci: FAIL budgets scaling.load files raised from 5 to 8 {without} scaling.load"),
+                format!("ci: FAIL budgets scaling.load names added at 1 {without} scaling.load"),
+                format!("ci: FAIL budgets scaling.lower files added at 2 {without} scaling.lower"),
+            ]
+        );
+        assert_eq!(budgets_check(&parent, &grown, |_| true).lines, [""; 0]);
     }
 }

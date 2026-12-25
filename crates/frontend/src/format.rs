@@ -27,6 +27,7 @@ use std::fmt;
 use std::ops::Range;
 
 use harness::log::Level;
+use harness::meter::{Owner, owner_enter};
 
 use crate::diagnostic::{Code, Diagnostic, FileId};
 use crate::syntax::{Fixity, NodeIndex, NodeKind, SyntaxTree, TokenIndex, TokenKind, number_fault, parse};
@@ -103,6 +104,7 @@ pub fn format(source: &[u8], file: FileId, stem: &str) -> Result<Vec<u8>, Refusa
 /// Formats a parsed file; a statement holding a syntax error stays as written.
 /// `stem` is the one the tree was parsed with, which the output's parse takes too.
 pub fn tree_format(tree: &SyntaxTree, source: &[u8], stem: &str) -> Result<Vec<u8>, Refusal> {
+    let _owner = owner_enter(Owner::Syntax);
     let bytes = source.len() as u64;
     let _span = harness::probe!("format", bytes);
     let formatted = tree_layout(tree, source, stem);

@@ -16,6 +16,7 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 
 use harness::log::Level;
+use harness::meter::{Owner, owner_enter};
 
 use crate::diagnostic::{Applicability, Code, Diagnostic, FileId, Span};
 
@@ -1600,6 +1601,7 @@ impl NodeItem<'_> {
 /// fails: the tree spans every token, and what does not parse is an `Error` node or a missing child, each with a
 /// diagnostic. The first line must be the scope line, R-238, else N0001 with its fix naming `stem`.
 pub fn parse(source: &[u8], file: FileId, stem: &str) -> SyntaxTree {
+    let _owner = owner_enter(Owner::Syntax);
     let bytes = source.len() as u64;
     let _span = harness::probe!("parse", bytes);
     let tokens = lex(source);
@@ -1616,6 +1618,7 @@ pub fn parse(source: &[u8], file: FileId, stem: &str) -> SyntaxTree {
 /// whose scope line stands elsewhere, as a tree of its own whose root it is; `None` when `source` holds another number
 /// of them or a syntax error.
 pub fn statement_parse(source: &[u8]) -> Option<SyntaxTree> {
+    let _owner = owner_enter(Owner::Syntax);
     let _span = harness::probe!("statement_parse", source.len() as u64);
     let mut tree = tree_build(tokens_scan(source), source, FileId(0), None);
     harness::counter!("parse.nodes", u64::from(tree.count()));

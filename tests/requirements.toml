@@ -2035,6 +2035,16 @@ tests = [
     { test = "tests/determinism.rs::r378_trace_sequence_equal_for_1000_seeds", phase = "P0" },
     { test = "tests/determinism.rs::r378_job_graph_one_result_under_100_schedules", phase = "P0" },
     { test = "tests/fuzz/fuzz.rs::r378_mutator_million_inputs_never_panic", phase = "P0" },
+    { test = "tests/scaling/main.rs::r378_calls_do_not_grow_in_the_harness", phase = "P0" },
+    { test = "tests/scaling/main.rs::r378_calls_do_not_grow_in_load", phase = "P0" },
+    { test = "tests/scaling/main.rs::r378_calls_do_not_grow_in_syntax", phase = "P0" },
+    { test = "tests/scaling/main.rs::r378_calls_do_not_grow_in_names", phase = "P0" },
+    { test = "tests/scaling/main.rs::r378_calls_do_not_grow_in_fold_and_expand", phase = "P0" },
+    { test = "tests/scaling/main.rs::r378_calls_do_not_grow_in_check", phase = "P0" },
+    { test = "tests/scaling/main.rs::r378_calls_do_not_grow_in_constants", phase = "P0" },
+    { test = "tests/scaling/main.rs::r378_calls_do_not_grow_in_lower", phase = "P0" },
+    { test = "tests/scaling/main.rs::r378_calls_do_not_grow_in_codegen", phase = "P0" },
+    { test = "tests/scaling/main.rs::r378_calls_do_not_grow_in_the_driver_and_the_server", phase = "P0" },
 ]
 
 [R-380]

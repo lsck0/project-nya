@@ -8,6 +8,8 @@ use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use harness::meter::{Owner, owner_enter};
+
 use crate::check::{Db, EnumSignature, INSTANCE_DEPTH_MAX, Members, Type, TypeKey, TypeList, members_of};
 use crate::database::{Instance, declaration_layout, instance_index, needs_too_long};
 use crate::lang::{Lanes, Scalar};
@@ -136,6 +138,7 @@ fn overlaid_place(members: &[(u64, u32)]) -> TypeLayout {
 
 /// The layout of a type: a declared type's from its query, any other's here, since it follows from the key alone.
 pub fn type_layout(db: Db<'_>, written: Type) -> Arc<TypeLayout> {
+    let _owner = owner_enter(Owner::Layout);
     match written.key(db) {
         TypeKey::Named(declaration) => declaration_layout(db, Instance::of(db, *declaration)),
         TypeKey::Instance { declaration, arguments } => {

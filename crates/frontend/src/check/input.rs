@@ -233,7 +233,7 @@ pub fn declaration_path_within(db: Db<'_>, scope: &str, declaration: Declaration
 /// The path of a declaration whose signature alone tells its name. One that waits for a later phase is named as it is
 /// written, so that a list of names holds it and all the others.
 fn signature_path(db: Db<'_>, scope: &str, declaration: Declaration) -> String {
-    let Ok(signature) = queries::declaration_signature_or_phase(db, declaration) else {
+    let Ok(signature) = queries::salsa_ask(|| queries::declaration_signature_or_phase(db, declaration)) else {
         return path_within(db, scope, declaration, &name_written(db, declaration));
     };
     match &signature.kind {
@@ -289,7 +289,9 @@ fn is_attached_elsewhere(db: Db<'_>, declaration: Declaration) -> bool {
         return false;
     }
     // One that waits for a later phase is named as it is written.
-    let Ok(signature) = queries::declaration_signature_or_phase(db, declaration) else { return false };
+    let Ok(signature) = queries::salsa_ask(|| queries::declaration_signature_or_phase(db, declaration)) else {
+        return false;
+    };
     let SignatureKind::Attached(attached) = &signature.kind else { return false };
     matches!(attached.owner, Owner::Declared(owner) if owner.file(db) != declaration.file(db))
 }

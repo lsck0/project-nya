@@ -30,6 +30,7 @@ use frontend::syntax::{NodeIndex, NodeKind, SyntaxTree, parse};
 use harness::crash::{self, Crash, CrashContext, CrashesReported};
 use harness::jobs::{Executor, Job, Spawner, lock};
 use harness::log::Level;
+use harness::meter::{Exemption, Owner, exempt_enter, owner_enter};
 use harness::sim::{FileSystem, Platform};
 use lsp_server::{Connection, ErrorCode, Message, Notification, Request, RequestId, Response};
 use lsp_types::{
@@ -89,20 +90,22 @@ pub enum Frame {
 /// the session at a content that is no message; this reads what is there, up to `FRAME_BYTES_MAX`, and answers such a
 /// content, COMPILER_SPEC, LSP and the tool surface. An error is a header after which no next frame can be found.
 pub fn frame_read(input: &mut dyn BufRead) -> io::Result<Frame> {
+    let _owner = owner_enter(Owner::LanguageServer);
     let invalid = |message: String| io::Error::new(io::ErrorKind::InvalidData, message);
     let mut length = None;
     let mut started = false;
+    let mut line_read = Vec::new();
     loop {
-        let mut line = Vec::new();
-        input.take(HEADER_LINE_BYTES_MAX).read_until(b'\n', &mut line)?;
-        if line.is_empty() && !started {
+        line_read.clear();
+        input.take(HEADER_LINE_BYTES_MAX).read_until(b'\n', &mut line_read)?;
+        if line_read.is_empty() && !started {
             return Ok(Frame::End);
         }
         started = true;
-        let Some(line) = line.strip_suffix(b"\n") else {
+        let Some(line) = line_read.strip_suffix(b"\n") else {
             return Err(invalid("a header line does not end".to_owned()));
         };
-        let line = String::from_utf8_lossy(line.strip_suffix(b"\r").unwrap_or(line)).into_owned();
+        let line = String::from_utf8_lossy(line.strip_suffix(b"\r").unwrap_or(line));
         if line.is_empty() {
             break;
         }
@@ -123,7 +126,11 @@ pub fn frame_read(input: &mut dyn BufRead) -> io::Result<Frame> {
     if (content.len() as u64) < length {
         return Err(invalid(format!("the input ends after {} of {length} bytes", content.len())));
     }
-    Ok(match serde_json::from_slice(&content) {
+    let message = {
+        let _exempt = exempt_enter(Exemption::IncomingMessages);
+        serde_json::from_slice(&content)
+    };
+    Ok(match message {
         Ok(message) => Frame::Message(message),
         Err(error) => {
             let (code, id) = match serde_json::from_slice::<Value>(&content) {
@@ -164,6 +171,7 @@ pub struct Settings {
 /// executor of one thread each message's jobs end before the next message is read, so a seeded session replays; on
 /// more, the loop is the run's root job and the jobs run beside it.
 pub fn serve(connection: Connection, platform: &Platform, executor: &Arc<dyn Executor>, settings: Settings) -> u8 {
+    let _owner = owner_enter(Owner::LanguageServer);
     let connection = Arc::new(connection);
     let mut server = LanguageServer::new(connection.clone(), platform, executor.clone(), settings);
     if executor.thread_count() == 1 {

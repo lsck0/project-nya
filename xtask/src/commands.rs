@@ -9,7 +9,7 @@ use std::process::ExitCode;
 use crate::trace::line_print;
 use crate::{
     Failures, archives, arguments_end, bench_run, change, ci, commits, documents, fuzz_smoke, hash_run, hook, lines,
-    parent, structure_run, style, trace,
+    parent, scaling, structure_run, style, trace,
 };
 
 /// `forms` is what may follow the name, one line of usage each.
@@ -154,6 +154,13 @@ const COMMANDS: &[XtaskCommand] = &[
             PARENT_FLAG,
         ],
         run: parent::parent_run,
+    },
+    XtaskCommand {
+        name: "scaling",
+        forms: &[""],
+        summary: "write the calls to the allocator that fell into benches/budgets.toml",
+        flags: &[],
+        run: |arguments| succeeded(scaling::scaling_run(arguments)),
     },
     XtaskCommand {
         name: "structure",

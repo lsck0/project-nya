@@ -37,6 +37,7 @@ use fuzz::generate::Corpus;
 use harness::crash::{self, Crash, CrashContext, NotSupported};
 use harness::jobs::{self, Executor, SimulatedExecutor, THREAD_COUNT_MAX, ThreadExecutor, lock};
 use harness::log::Level;
+use harness::meter::{Owner, owner_enter};
 use harness::sim::{ArgumentsNotUtf8, Console, Platform, ProcessCommand, ProcessStream, Seed, StreamEnd};
 use harness::trace::{self, SessionOptions};
 use lsp::language_server::{self, Frame, Settings};
@@ -191,6 +192,7 @@ fn line_run(
     started_ns: u64,
     counts: Counts,
 ) -> u8 {
+    let _owner = owner_enter(Owner::Driver);
     let parsed = commands::parse(arguments, platform.environment.as_ref());
     let output = Output::new(format_of(&parsed, arguments), platform.console.as_ref(), counts);
     let exit_code = match parsed {

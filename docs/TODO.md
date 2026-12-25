@@ -200,6 +200,9 @@ Wave 0, ground, in this order:
   `check/scopes.rs:310`.
 - [ ] The gates with today's numbers, the counting allocator, `cargo xtask same` with its three planted changes, and the
   bench rows that are missing.
+  - The scaling gate stands. Open of it: LLVM's own calls, which no Rust allocator sees, as the row `scaling.llvm`, by
+    DHAT until LLVM's arena lands; the calls of `gpu.spirv` through a build, whose axis calls the library until P10; and
+    the axis of requests, which one session thread serves.
 - [ ] Measure: before the refactor.
 
 Wave 1, local fixes, side by side:

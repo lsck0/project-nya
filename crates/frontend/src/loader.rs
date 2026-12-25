@@ -19,6 +19,7 @@ use std::sync::Arc;
 use harness::crash::{NotSupported, PanicRecord, panic_resume};
 use harness::jobs::{Executor, map};
 use harness::log::Level;
+use harness::meter::{Owner, owner_enter};
 use harness::sim::{FileSystem, Platform};
 
 use crate::database::{CheckRun, Database, EmbedContent, EmbedKey, FileHead, ShaderCompiler, SourceFile, SourceText};
@@ -652,6 +653,7 @@ impl Loaded {
     /// diagnostic, carrying its OS error, R-380. A job that crashed ends the load once its round's other jobs finished,
     /// through the crash funnel, which keeps the job's own panic.
     pub fn refresh(&mut self, platform: &Platform, executor: &dyn Executor) {
+        let _owner = owner_enter(Owner::Load);
         let _span = harness::probe!("load");
         let database = &mut self.database;
         let prelude = database.layout().library.std_file(crate::check::PRELUDE_FILE);
@@ -951,6 +953,7 @@ pub fn load_roots(
     roots: &[PathBuf],
     shader_compiler: ShaderCompiler,
 ) -> Loaded {
+    let _owner = owner_enter(Owner::Load);
     let mut loaded = Loaded::new(layout, executor.thread_count(), roots, shader_compiler);
     loaded.refresh(platform, executor);
     loaded

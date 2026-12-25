@@ -60,7 +60,8 @@ owners! {
 }
 
 /// What the designer exempts from the rule by name, PROJECT_SPEC, Decisions. Its calls are counted under
-/// `Owner::Exempt`, so they are seen and may not grow either.
+/// `Owner::Exempt`, whose row holds those a program of `tests/scaling/` reaches: of the three the messages alone, since
+/// its files and processes are simulated.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Exemption {
     /// The block std makes per entry of a directory it lists.

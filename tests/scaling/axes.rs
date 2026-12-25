@@ -1,0 +1,382 @@
+//! The inputs of the scaling gate, each an axis that grows by one kind of item and runs through the whole command, on
+//! the simulated files and the real executor. A stage's calls are found by the axis whose items reach it.
+
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use backend::codegen_spirv::{Form, shader_generate};
+use backend::lower::{function_hash, shader_lower};
+use frontend::loader::{self, Layout, Library};
+use fuzz::checkout::std_write;
+use fuzz::session::Script;
+use harness::jobs::SimulatedExecutor;
+use harness::sim::{
+    Faults, FileSystem, Platform, ProcessCommand, ProcessOutput, Processes, Seed, SimulatedConsole,
+    SimulatedEnvironment,
+};
+
+#[path = "../../benches/board_program.rs"]
+mod board_program;
+
+/// A program that grows by one kind of item, or a session that grows by one kind of request.
+pub struct Axis {
+    /// The key of its rows, `[scaling.<owner>] <kind> = <calls>`.
+    pub kind: &'static str,
+    /// The items the smaller program holds; the larger holds twice as many.
+    pub count: u32,
+    /// Whether `RunSize::threads` reaches the run.
+    pub on_workers: bool,
+    pub run: fn(RunSize) -> Prepared,
+}
+
+/// The size of one run.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct RunSize {
+    pub items: u32,
+    pub threads: u32,
+}
+
+/// A run with all its input made.
+pub struct Prepared {
+    /// What is counted.
+    pub work: Box<dyn FnOnce() + Send>,
+    /// A size of what the work gave, which grows with its items, asked once it has run: an axis whose items reach
+    /// nothing would measure nothing.
+    pub output_size: Box<dyn FnOnce() -> u64 + Send>,
+}
+
+pub const AXES: &[Axis] = &[
+    Axis { kind: "functions", count: 200, on_workers: true, run: functions_build },
+    Axis { kind: "files", count: 100, on_workers: true, run: files_build },
+    Axis { kind: "instances", count: 200, on_workers: true, run: instances_build },
+    Axis { kind: "captures", count: 200, on_workers: true, run: captures_build },
+    Axis { kind: "signature_constants", count: 200, on_workers: true, run: signature_constants_build },
+    Axis { kind: "shaders", count: 50, on_workers: false, run: shaders_generate },
+    Axis { kind: "errors", count: 200, on_workers: true, run: errors_check },
+    Axis { kind: "headers", count: 200, on_workers: true, run: header_bind },
+    Axis { kind: "requests", count: 200, on_workers: false, run: requests_serve },
+];
+
+const LIBRARY_PATH: &str = "/toolchain";
+const PROJECT_PATH: &str = "/project";
+const OBJECTS_PATH: &str = "/project/out/cache";
+const INTERFACES_PATH: &str = "/project/vendor";
+const PROGRAM_PATH: &str = "/project/main.nl";
+const HEADER_PATH: &str = "/project/items.h";
+
+fn functions_build(size: RunSize) -> Prepared {
+    let call = |index| format!("unit.solutions_count_{index}(.{{ full = 3, columns = 3, rising = 0, falling = 0 }})");
+    let main = ["scope main;\n\nconst unit := scope \"unit\";\n", &main_text(size, call)].concat();
+    let unit = board_program::unit_text("unit", size.items);
+    build_prepare(size, vec![("main.nl".to_owned(), main), ("unit.nl".to_owned(), unit)])
+}
+
+/// A file per item, each holding one function, called by `main`.
+fn files_build(size: RunSize) -> Prepared {
+    let mut main = "scope main;\n\n".to_owned();
+    let mut files = Vec::new();
+    for index in 0..size.items {
+        main.push_str(&format!("const unit_{index} := scope \"unit_{index}\";\n"));
+        let text = format!(
+            "scope unit_{index};\n\npub const next := fn(value: u32) -> u32 {{\n    return value + {index};\n}};\n"
+        );
+        files.push((format!("unit_{index}.nl"), text));
+    }
+    main.push_str(&main_text(size, |index| format!("unit_{index}.next({index})")));
+    files.push(("main.nl".to_owned(), main));
+    build_prepare(size, files)
+}
+
+/// Per item an instance of a generic struct and of a generic function, a constant that a call gives, and a function
+/// that holds a form of the prelude and uses the three.
+fn instances_build(size: RunSize) -> Prepared {
+    let mut main = "scope main;
+
+const Held := struct(T: type) {
+    value: T;
+};
+
+const hold := fn(value: $T) -> Held(T) {
+    return .{ value = value };
+};
+
+const twice := fn(value: u32) -> u32 {
+    return value * 2;
+};
+"
+    .to_owned();
+    main.push_str(&main_text(size, |index| format!("total_{index}(2)")));
+    for index in 0..size.items {
+        main.push_str(&format!(
+            "
+const Row{index} := struct {{
+    size: u32;
+}};
+
+const SIZE_{index}: u32 = twice({index});
+
+const total_{index} := fn(count: u32) -> u32 {{
+    let row := hold(Row{index}.{{ size = SIZE_{index} }});
+    let mut total := row.value.size;
+    for step in 0..count {{
+        total = total ^ step;
+    }}
+    return total;
+}};
+"
+        ));
+    }
+    build_prepare(size, vec![("main.nl".to_owned(), main)])
+}
+
+/// Per item a function whose block captures a local to read and one to write.
+fn captures_build(size: RunSize) -> Prepared {
+    let mut main = "scope main;\n".to_owned();
+    main.push_str(&main_text(size, |index| format!("total_{index}(2)")));
+    for index in 0..size.items {
+        main.push_str(&format!(
+            "
+const total_{index} := fn(count: u32) -> u32 {{
+    let mut total: u32 = {index};
+    let doubled := [count, mut total] {{
+        total = total + count;
+        total * 2
+    }};
+    return doubled + total;
+}};
+"
+        ));
+    }
+    build_prepare(size, vec![("main.nl".to_owned(), main)])
+}
+
+/// Per item a function whose signature reads a constant, which is evaluated before any body is checked.
+fn signature_constants_build(size: RunSize) -> Prepared {
+    let mut main = "scope main;
+
+const one := fn(value: u64) -> u64 {
+    return 1 + value - value;
+};
+"
+    .to_owned();
+    main.push_str(&main_text(size, |index| format!("first_{index}(.{{ {index} }})")));
+    for index in 0..size.items {
+        main.push_str(&format!(
+            "
+const COUNT_{index} := one({index});
+
+const first_{index} := fn(values: u32[COUNT_{index}]) -> u32 {{
+    return values[0];
+}};
+"
+        ));
+    }
+    build_prepare(size, vec![("main.nl".to_owned(), main)])
+}
+
+/// Per item a vertex entry, checked, lowered and written as SPIR-V by the calls a build will make: no command reaches
+/// an entry before `gpu.spirv` is a constant, P10.
+fn shaders_generate(size: RunSize) -> Prepared {
+    let mut main = "scope main;
+
+const gpu := scope \"std/gpu\";
+
+const Corner := struct {
+    position: f32x2;
+};
+
+const Varying := struct {
+    @gpu.position position: f32x4;
+    uv: f32x2;
+};
+"
+    .to_owned();
+    for index in 0..size.items {
+        main.push_str(&format!(
+            "
+@shader(.vertex)
+const place_{index} := fn(corner: Corner) -> Varying {{
+    let x := corner.position.x;
+    let y := corner.position.y;
+    return .{{ position = .{{ x, y, {index}, 1 }}, uv = .{{ 0.5 + 0.5 * x, 0.5 - 0.5 * y }} }};
+}};
+"
+        ));
+    }
+    let platform = platform_write(vec![("main.nl".to_owned(), main)]);
+    // The compiler owns the marks, R-092. The library's own file imports half of it, which no item adds.
+    platform.files.write(&Path::new(LIBRARY_PATH).join("std/gpu.nl"), b"scope gpu;\n").expect("the scope writes");
+    let written = Arc::new(AtomicU64::new(0));
+    let output_size = written.clone();
+    let work = move || {
+        let library = Library::of_scopes(LIBRARY_PATH, &["std"]);
+        let layout = Layout { library, project: PathBuf::from(PROJECT_PATH) };
+        let mut loaded = loader::load(&platform, &SimulatedExecutor::new(Seed(0)), layout, Path::new(PROGRAM_PATH));
+        loaded.database.code_hasher_install(function_hash);
+        let database = &loaded.database;
+        let mut files = database.files().iter().copied();
+        let root = files.find(|&file| database.path(file) == Path::new(PROGRAM_PATH)).expect("the program is loaded");
+        let diagnostics = database.file_check_diagnostics(root);
+        assert!(diagnostics.is_empty(), "the shaders check: {diagnostics:?}");
+        for declaration in database.declarations(root) {
+            let path_text = |path: &Path| path.to_string_lossy().into_owned();
+            let Some(shader) = shader_lower(&loaded, declaration, path_text, true) else { continue };
+            let code = shader_generate(&shader, Form::Combined).expect("the entry is a shader");
+            written.fetch_add(code.words.len() as u64, Ordering::Relaxed);
+        }
+    };
+    Prepared { work: Box::new(work), output_size: Box::new(move || output_size.load(Ordering::Relaxed)) }
+}
+
+/// Per item a function with a mistake of its type and one of a name.
+fn errors_check(size: RunSize) -> Prepared {
+    let mut main = "scope main;\n\nconst main := fn() {};\n".to_owned();
+    for index in 0..size.items {
+        main.push_str(&format!(
+            "\nconst wrong_{index} := fn() -> u32 {{\n    let ready: b8 = {index};\n    return missing_{index};\n}};\n"
+        ));
+    }
+    command_prepare(CommandInput {
+        arguments: arguments_make("check", PROGRAM_PATH, size),
+        exit_code: 1,
+        files: vec![("main.nl".to_owned(), main)],
+        input: Vec::new(),
+    })
+}
+
+/// A `main` that calls `call` for each item, since a build generates only what `main` reaches.
+fn main_text<Call>(size: RunSize, call: Call) -> String
+where
+    Call: Fn(u32) -> String,
+{
+    let mut main = "\nconst main := fn() {\n    let mut sum: u32 = 0;\n".to_owned();
+    for index in 0..size.items {
+        main.push_str(&format!("    sum = sum ^ {};\n", call(index)));
+    }
+    main.push_str("};\n");
+    main
+}
+
+/// Per item a struct, a function over it and a macro of a C header.
+fn header_bind(size: RunSize) -> Prepared {
+    let mut header = String::new();
+    for index in 0..size.items {
+        header.push_str(&format!(
+            "\n#define LIMIT_{index} {index}\nstruct row_{index} {{ unsigned size; float scale; }};\n\
+             unsigned row_{index}_size(const struct row_{index} *row);\n"
+        ));
+    }
+    command_prepare(CommandInput {
+        arguments: arguments_make("bind", HEADER_PATH, size),
+        exit_code: 0,
+        files: vec![("items.h".to_owned(), header)],
+        input: Vec::new(),
+    })
+}
+
+/// Per item an edit of an open file and a hover over the name it wrote. The seed makes the server read the whole
+/// session first, so that no request cancels another.
+fn requests_serve(size: RunSize) -> Prepared {
+    let uri = format!("file://{PROGRAM_PATH}");
+    let text = |index: u32| format!("scope main;\n\nconst value := {index};\n\nconst main := fn() {{}};\n");
+    let mut script = Script::new();
+    script.open(&uri, 0, &text(0));
+    for index in 1..=size.items {
+        script.edit(&uri, i32::try_from(index).expect("few edits"), &text(index - 1), &text(index));
+        script.request(
+            "textDocument/hover",
+            serde_json::json!({ "textDocument": { "uri": uri }, "position": { "line": 2, "character": 7 } }),
+        );
+    }
+    let seed = ["lsp", "-compiler_seed", "0"].map(str::to_owned);
+    command_prepare(CommandInput {
+        arguments: seed.to_vec(),
+        exit_code: 0,
+        files: vec![("main.nl".to_owned(), text(0))],
+        input: script.frames(),
+    })
+}
+
+fn build_prepare(size: RunSize, files: Vec<(String, String)>) -> Prepared {
+    command_prepare(CommandInput {
+        arguments: arguments_make("build", PROGRAM_PATH, size),
+        exit_code: 0,
+        files,
+        input: Vec::new(),
+    })
+}
+
+fn arguments_make(command: &str, path: &str, size: RunSize) -> Vec<String> {
+    [command, path, "-compiler_threads", &size.threads.to_string()].map(str::to_owned).to_vec()
+}
+
+struct CommandInput {
+    arguments: Vec<String>,
+    exit_code: u8,
+    /// Each file's path from the project root and its text.
+    files: Vec<(String, String)>,
+    /// What standard input holds.
+    input: Vec<u8>,
+}
+
+/// The run of `nya` over `CommandInput::files`.
+fn command_prepare(command: CommandInput) -> Prepared {
+    let CommandInput { arguments, exit_code, files, input } = command;
+    let console = Arc::new(SimulatedConsole::with_input(input));
+    let platform = Platform { console: console.clone(), ..platform_write(files) };
+    let ran = platform.clone();
+    let messages = move || {
+        let mut messages = console.error();
+        messages.extend(console.output());
+        messages
+    };
+    let failure = messages.clone();
+    let work = move || {
+        let exited = cli::run(&arguments, &platform);
+        if exited != exit_code {
+            panic!("nya {arguments:?} exits {exited}: {}", String::from_utf8_lossy(&failure()));
+        }
+    };
+    let output_size = move || {
+        let written = [OBJECTS_PATH, INTERFACES_PATH]
+            .iter()
+            .flat_map(|directory| ran.files.read_dir(Path::new(directory)).unwrap_or_default());
+        let sizes = written.map(|path| ran.files.read(&path).map_or(0, |bytes| bytes.len() as u64));
+        messages().len() as u64 + sizes.sum::<u64>()
+    };
+    Prepared { work: Box::new(work), output_size: Box::new(output_size) }
+}
+
+/// A project of `files` beside the library, in simulated files. The platform says it is real, so that
+/// `-compiler_threads` makes its workers. A linker that writes nothing worth reading stands in for the system's.
+fn platform_write(files: Vec<(String, String)>) -> Platform {
+    let environment = SimulatedEnvironment::new(Vec::new(), vec![("NYA_LIB".to_owned(), LIBRARY_PATH.to_owned())], 1);
+    let simulated = Platform::simulated(Seed(0), Faults::NONE);
+    let platform = Platform {
+        simulated: false,
+        environment: Arc::new(environment),
+        processes: Arc::new(LinkerStandIn { files: simulated.files.clone() }),
+        ..simulated
+    };
+    std_write(platform.files.as_ref(), &Path::new(LIBRARY_PATH).join("std"));
+    for (name, text) in files {
+        let path = Path::new(PROJECT_PATH).join(name);
+        platform.files.write(&path, text.as_bytes()).expect("the simulated file system writes");
+    }
+    platform
+}
+
+/// A linker that writes an empty executable.
+struct LinkerStandIn {
+    files: Arc<dyn FileSystem>,
+}
+
+impl Processes for LinkerStandIn {
+    fn run(&self, command: &ProcessCommand) -> io::Result<ProcessOutput> {
+        let output = command.arguments.iter().skip_while(|argument| *argument != "-o").nth(1);
+        self.files.write(&PathBuf::from(output.expect("a link names its output")), b"")?;
+        Ok(ProcessOutput { code: Some(0), stdout: Vec::new(), stderr: Vec::new() })
+    }
+}

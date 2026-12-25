@@ -31,6 +31,7 @@ gungraun.workspace = true
 harness.workspace = true
 lsp.workspace = true
 lsp-server.workspace = true
+mimalloc.workspace = true
 nya_native = { workspace = true, features = ["clang"] }
 num-bigint.workspace = true
 num-rational.workspace = true
@@ -147,6 +148,10 @@ path = "tests/lsp/main.rs"
 [[test]]
 name = "properties"
 path = "tests/properties.rs"
+
+[[test]]
+name = "scaling"
+path = "tests/scaling/main.rs"
 
 [[test]]
 name = "shaders"

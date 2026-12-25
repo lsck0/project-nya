@@ -17,6 +17,7 @@ use frontend::constant::{ConstantData, DataTarget};
 use frontend::database::FunctionCode;
 use frontend::lang::{self, Scalar};
 use harness::log::Level;
+use harness::meter::{Owner, owner_enter};
 
 use crate::codegen_spirv::{BLOCK_NONE, Region, RegionKind};
 use crate::ir::opcode::TrapKind;
@@ -102,6 +103,7 @@ impl SymbolTable {
 
 /// One module of `name` from its functions' inputs, in their order; `entry` the index of the root file's `main`.
 pub fn module_lower(name: &str, inputs: &[FunctionInput], entry: Option<u32>) -> Module {
+    let _owner = owner_enter(Owner::Lower);
     let _span = harness::probe!("lower.module", inputs.len() as u64);
     let mut table = SymbolTable::default();
     let functions: Vec<IrFunction> = inputs.iter().map(|input| function_lower(input, &mut table)).collect();
@@ -110,6 +112,7 @@ pub fn module_lower(name: &str, inputs: &[FunctionInput], entry: Option<u32>) ->
 
 /// The IR hash of the function, R-017, and the bytes of its stack slots, which `function_code` answers.
 pub fn function_hash(input: &FunctionInput) -> FunctionCode {
+    let _owner = owner_enter(Owner::Lower);
     let mut table = SymbolTable::default();
     let function = function_lower(input, &mut table);
     FunctionCode { hash: function.hash(&table.symbols).0, frame_bytes: function.frame_bytes() }

@@ -333,6 +333,8 @@ struct Ci {
     beside: Vec<BesideRun>,
     /// The `ci: skip <test> wall time` lines printed, each once.
     clauses_skipped: BTreeSet<String>,
+    /// The `ci: scaling` lines printed, each once.
+    scaling_said: BTreeSet<String>,
     /// The machine's, `None`, or a test's own.
     queue: Option<Queue>,
     /// `OPEN_LIMIT`, or a test's own.
@@ -490,6 +492,7 @@ impl Ci {
             failing: Vec::new(),
             beside: Vec::new(),
             clauses_skipped: BTreeSet::new(),
+            scaling_said: BTreeSet::new(),
             queue,
             open_limit: OPEN_LIMIT,
             lines_said: BTreeSet::new(),
@@ -856,6 +859,7 @@ impl Ci {
     fn tests_unlisted_run(&mut self, run: &TestRun) {
         let outcome = self.cargo_outcome(&unlisted_arguments(run));
         self.skipped_wall_time_print(&outcome.stdout);
+        self.scaling_lines_print(&outcome.stdout);
         let started = targets_started(&outcome.stdout);
         let failed = if outcome.succeeded() { Vec::new() } else { failed_tests_read(&outcome.stdout) };
         for test in &failed {
@@ -1007,6 +1011,17 @@ impl Ci {
             }
             let line = format!("ci: skip {test} wall time");
             if self.clauses_skipped.insert(line.clone()) {
+                self.print(&line);
+            }
+        }
+    }
+
+    /// Prints what the scaling gate says of the rows of `[scaling]`, their sum and each that changed, once a run.
+    fn scaling_lines_print(&mut self, stdout: &str) {
+        for line in stdout.lines() {
+            let Some((_, said)) = line.split_once("ci: scaling ") else { continue };
+            let line = format!("ci: scaling {said}");
+            if self.scaling_said.insert(line.clone()) {
                 self.print(&line);
             }
         }
@@ -1945,6 +1960,7 @@ mod tests {
             *'--exact gone') echo 'test result: ok. 0 passed' ;;\n\
             *'--exact dies') exit 101 ;;\n\
             *--skip*) echo 'ci: ran nya-tests t-0'; echo 'test a ... ci: skip a wall time'; echo ok\n\
+                echo 'test c ... ci: scaling 4 rows above 0, 9 calls'; echo ok\n\
                 echo 'test result: ok. 1 passed' ;;\n\
             *) exit 1 ;;\nesac";
         let (_scratch, mut ci) = stand_in("ci-verdicts", Mode::Fast, body, "");
@@ -1955,6 +1971,7 @@ mod tests {
             ci.printed,
             [
                 "ci: skip a wall time",
+                "ci: scaling 4 rows above 0, 9 calls",
                 "ci: skip b wall time",
                 "ci: open tests/t.rs::bad",
                 "ci: FAIL test tests/t.rs::past fails, and P0 has passed",
