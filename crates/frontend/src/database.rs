@@ -1000,6 +1000,12 @@ fn needs_too_long_or_phase(db: &dyn salsa::Database, declaration: Declaration) -
     answer_or_phase(Owner::Names, || check::needs_too_long_build(db, declaration))
 }
 
+/// `needs_too_long` for a reader whose own answer does not wait for all the declaration needs: a form of a later phase
+/// among them stops the declaration alone, and not each one that names it.
+pub(crate) fn is_known_too_long(db: &dyn salsa::Database, declaration: Declaration) -> bool {
+    salsa_ask(|| needs_too_long_or_phase(db, declaration)).unwrap_or(false)
+}
+
 /// The cycles of the constants, aliases and types of the files read whole, R-198, found by one search over all of them;
 /// asked only once a declaration cannot be computed.
 #[salsa::tracked(returns(clone))]

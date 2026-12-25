@@ -219,6 +219,16 @@ fn a_chain_written_from_its_end_is_too_long_and_never_takes_the_stack() {
     }
 }
 
+/// What a named type needs may hold a form of a later phase, which leaves out that type alone, R-142.
+#[test]
+fn a_function_naming_a_type_that_needs_a_later_phase_keeps_its_own_errors() {
+    let source = "scope main;\n\nconst P := Slice(*Row);\nconst Row := struct { id: Holder(u8); };\n\
+                  const Holder := struct(T: type) { v: T[]; };\nconst main := fn(id: P, b: gone) {};\n";
+    let found = errors(source);
+    let codes: Vec<&str> = found.iter().map(|(code, _)| code.as_str()).collect();
+    assert_eq!(codes, ["N0008"], "{found:?}");
+}
+
 #[test]
 fn a_chain_of_counts_written_from_its_end_never_takes_the_stack() {
     let form_check = |(form, first, next): LinkForm| {

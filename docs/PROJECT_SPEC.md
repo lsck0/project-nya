@@ -10343,6 +10343,7 @@ Requirement ids point to where the rule lives now.
   tree gives the ids other keys, and so a table doubles at another count of items. The number is the same on every run.
   All other rows are equal or lower. What the branches had added for each function, capture, instance, signature
   constant, file and shader is out again: the list of expressions that wait for an operand, copies of layouts, the paths
-  of an import, the lists of declarations a file was searched through, and the names an error of a stage might need.
+  of an import, the lists of declarations a file was searched through, and the names an error of a stage might need. A
+  part of the fall of `scaling.lower` for shaders is no saving: the shader queries count for the check, which runs them.
   From here on a row only falls. Rejected: the rises of the stages written into their rows, which spends the gate on the
   first day; a margin of a few calls for salsa's tables, which would hide the first call of a new cause.
