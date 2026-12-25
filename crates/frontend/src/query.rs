@@ -308,10 +308,8 @@ fn placed_before(database: &Database, summary: &FileSummary, base: u32, offset: 
     let last = after.checked_sub(1)?;
     let start = summary.entries[last].start;
     let first = summary.entries.partition_point(|entry| entry.start < start);
-    let names_offset = |&index: &usize| {
-        let names = database.declaration_names(summary.declarations[index]);
-        names.name_at(within - start).is_some()
-    };
+    let names_offset =
+        |&index: &usize| database.declaration_names(summary.declarations[index]).name_at(within - start).is_some();
     let named = if first == last { None } else { (first..after).find(names_offset) };
     Some(PlacedDeclaration::of(summary, named.unwrap_or(last), base))
 }

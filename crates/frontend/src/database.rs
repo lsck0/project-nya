@@ -353,11 +353,13 @@ pub(crate) fn type_pool(db: &dyn salsa::Database) -> &TypePool<TypeKey> {
     Types::get(db).pool(db)
 }
 
-/// What lowering a function tells the front end: the hash of its code, R-017, and the bytes of its stack slots.
+/// What lowering a function tells the front end: the hash of its code, R-017, the bytes of its stack slots and whether its
+/// deferred blocks lowered past `layout::DEFER_ROWS_MAX` rows, so the lowering left the rest of them out.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct FunctionCode {
     pub hash: u128,
     pub frame_bytes: u64,
+    pub defers_too_many: bool,
 }
 const _: () = assert!(size_of::<FunctionCode>() == 32);
 

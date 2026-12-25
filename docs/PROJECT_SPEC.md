@@ -10980,3 +10980,13 @@ Requirement ids point to where the rule lives now.
   format` reads the two settings from the build program run as `nya check` runs it and writes nothing under a project
   whose build program has an error. Rejected: nothing; the designer set no other choice, and the alternatives of each
   stand in the answered Questions of the branch's `docs/TODO.md`, which this entry replaces.
+- 2026-12-25, a bound for the deferred code of a function, decided by the agent under the principles of R-056, R-378 and
+  COMPILER_SPEC's fuzz table, where `check` gives a diagnostic or success and never a hang. Each exit of a scope lowers
+  its deferred block once more, so `defer`s nested in deferred blocks multiplied by their exits at every level: 89 lines
+  of two exits per level ran past 20 s and 1.2 GB, and 1 KB with three per level ended in `LLVM ERROR: out of memory`.
+  The rows that deferred blocks lower to are counted per function, an expansion inside another once, and past
+  `layout::DEFER_ROWS_MAX`, 2^18, the lowering leaves out the expansions that follow and the function is `N0051` at its
+  name, reported with the frames of `N0026` from `nya check` on. 2^18 rows is a few ms of lowering and holds a function
+  of 100 exits and 2,500 rows of deferred code. Rejected: lowering a deferred block once with a selector of the exit,
+  which gives up R-056's "evaluated where the exit is" and the one expansion per exit of COMPILER_SPEC; and a bound on
+  nesting, which does not bound the product of the exits.

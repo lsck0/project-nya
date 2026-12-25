@@ -151,8 +151,13 @@ pub fn module_lower(name: &str, inputs: &[FunctionInput], entry: Option<u32>) ->
 pub fn function_hash(input: &FunctionInput) -> FunctionCode {
     let _owner = owner_enter(Owner::Lower);
     let mut table = SymbolTable::default();
-    let function = function_lower(input, &mut table);
-    FunctionCode { hash: function.hash(&table.symbols).0, frame_bytes: function.frame_bytes() }
+    let lowered = function_lower_with_regions(input, &mut table, Arithmetic::Checked);
+    let function = lowered.function;
+    FunctionCode {
+        hash: function.hash(&table.symbols).0,
+        frame_bytes: function.frame_bytes(),
+        defers_too_many: lowered.defers_too_many,
+    }
 }
 
 /// Gives each function's trap sites their file and position, R-121: `path` as the file's diagnostics name it, and
@@ -237,9 +242,11 @@ enum Arithmetic {
 }
 
 /// A lowered function, and for a shader the regions of its blocks, `codegen_spirv::Region`, outer before inner.
+/// `defers_too_many` is whether the deferred blocks passed `DEFER_ROWS_MAX` rows, and the lowering left the rest out.
 struct LoweredFunction {
     function: IrFunction,
     regions: Vec<Region>,
+    defers_too_many: bool,
 }
 
 /// A C function by its type alone, whose signature `c_import.rs` describes: `input` has no body.
@@ -313,6 +320,7 @@ fn function_lower_with_regions(
         regions: Vec::new(),
         outer_expressions: Vec::new(),
         first_operand: None,
+        deferred: control::DeferredRows::default(),
     };
     let mut position = 0;
     for (local, parameter) in parameters.iter().enumerate() {
@@ -324,7 +332,8 @@ fn function_lower_with_regions(
     harness::log!(Level::Debug, "lower.function", text = &input.symbol);
     harness::counter!("lower.expressions", input.body.expressions.len() as u64);
     let regions = std::mem::take(&mut lowerer.regions);
-    LoweredFunction { function: builder.finish(), regions }
+    let defers_too_many = lowerer.deferred.is_over;
+    LoweredFunction { function: builder.finish(), regions, defers_too_many }
 }
 
 /// An aggregate as the IR lays it out: its parts each at its offset, those of a C union all at 0.
@@ -441,7 +450,8 @@ struct InlinedCall {
 }
 
 /// `outer_expressions` past `OUTER_EXPRESSIONS_NEAR` wait for their first operand, outermost first, and `first_operand`
-/// is the one lowered for the expression around it, which takes it first.
+/// is the one lowered for the expression around it, which takes it first. `deferred` counts the rows the deferred
+/// blocks lowered to, which `DEFER_ROWS_MAX` bounds.
 struct Lowerer<'input, 'function> {
     input: &'input FunctionInput,
     table: &'function mut SymbolTable,
@@ -468,6 +478,7 @@ struct Lowerer<'input, 'function> {
     regions: Vec<Region>,
     outer_expressions: Vec<u32>,
     first_operand: Option<LoweredOperand>,
+    deferred: control::DeferredRows,
 }
 
 /// How many expressions wait for their first operand without a call to the allocator, more than nearly every chain has.

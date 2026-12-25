@@ -681,7 +681,7 @@ held_generics = 10
 shaders = 43000
 
 [scaling.codegen]
-functions = 32815
+functions = 32805
 files = 49460
 instances = 45035
 held_types = 10

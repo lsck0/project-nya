@@ -852,7 +852,7 @@ fn check(
             FrontendState { database: &loaded.database, files: &[], trees_before: 0, instances: &instances.reached };
         platform.invariants.laws_check("check.lowered", &state, FrontendState::LAWS);
         platform.invariants.laws_check("check.lowered", &platform.memory.account(), MEMORY_LAWS);
-        if lowered.has_frames_too_large() {
+        if lowered.has_code_errors() {
             let read = |file| loaded.database.file_code_diagnostics(file, &lowered);
             exit_code = program_report(&loaded, read, output);
         }

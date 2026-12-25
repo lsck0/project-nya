@@ -1214,28 +1214,19 @@ pub(crate) fn constant_type(db: Db<'_>, constant: Instance) -> Option<Type> {
 
 /// The error of a function whose stack slots pass `layout::FRAME_BYTES_MAX`, R-330, at its name in its copy.
 pub(crate) fn frame_diagnostic(db: Db<'_>, declaration: Declaration, frame_bytes: u64) -> Option<Diagnostic> {
-    let syntax = queries::declaration_syntax(db, declaration)?;
-    let view = View::new(&syntax);
-    let declared = view.declaration()?;
-    let name = view.slot(declared, 0).unwrap_or(declared);
-    let message = format!(
-        "`{}` needs {frame_bytes} bytes of stack for its values, more than a function may, {} bytes",
-        declaration_name(db, declaration),
-        layout::FRAME_BYTES_MAX
-    );
-    let error =
-        Diagnostic::error(Code::FrameTooLarge, message).with_primary(view.token_span(name), "too large a frame");
-    Some(error.with_help("pass a large value by pointer, or keep it out of the stack"))
+    let span = declaration_name_span(db, declaration)?;
+    Some(Diagnostic::frame_too_large(span, declaration_name(db, declaration), frame_bytes))
+}
+
+/// The error of a function whose deferred blocks lower to more than `layout::DEFER_ROWS_MAX` rows, R-056, at its name in
+/// its copy.
+pub(crate) fn defer_diagnostic(db: Db<'_>, declaration: Declaration) -> Option<Diagnostic> {
+    Some(Diagnostic::defers_too_many(declaration_name_span(db, declaration)?, declaration_name(db, declaration)))
 }
 
 /// The error of a type past the largest size, at the name of the declaration that first holds it.
 fn too_large(db: Db<'_>, declaration: Declaration, written: &str) -> Option<Diagnostic> {
-    let syntax = queries::declaration_syntax(db, declaration)?;
-    let view = View::new(&syntax);
-    let declared = view.declaration()?;
-    let name = view.slot(declared, 0).unwrap_or(declared);
-    let message = format!("`{written}` is larger than a type may be, {} bytes", layout::SIZE_MAX);
-    Some(Diagnostic::error(Code::TypeTooLarge, message).with_primary(view.token_span(name), "too large"))
+    Some(Diagnostic::type_too_large(declaration_name_span(db, declaration)?, written))
 }
 
 /// `body_check`'s body: an instance's function body, when it has one, a declared type's layout, or the cycle a constant

@@ -1157,6 +1157,11 @@ impl FunctionBuilder {
         block
     }
 
+    /// The instructions appended so far.
+    pub fn instruction_count(&self) -> u32 {
+        self.function.instructions.len() as u32
+    }
+
     /// Whether the block begun last has its terminator, so nothing more is appended to it.
     pub fn is_terminated(&self) -> bool {
         let ends = |block: &Block| block.instruction_count > 0;

@@ -29,6 +29,10 @@ pub const SIZE_MAX: u64 = (1 << 61) - 1;
 /// pointer.
 pub const FRAME_BYTES_MAX: u64 = i32::MAX as u64;
 
+/// The most rows a function's deferred blocks lower to, all of their expansions together, R-056: each exit of a scope
+/// lowers its deferred block once more, so nested ones multiply, and this bound ends that in a diagnostic.
+pub const DEFER_ROWS_MAX: u64 = 1 << 18;
+
 /// What a type's bytes hold. The members of a C union, R-227, are `Overlaid`, all at offset 0.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum LayoutKind {

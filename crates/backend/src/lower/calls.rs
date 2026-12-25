@@ -78,11 +78,14 @@ impl<'input> Lowerer<'input, '_> {
             regions: Vec::new(),
             outer_expressions: Vec::new(),
             first_operand: None,
+            deferred: self.deferred,
         };
         for (local, &argument) in arguments.iter().enumerate() {
             lowerer.local_define(local as u32, argument);
         }
-        lowerer.body_inlined(call)
+        let value = lowerer.body_inlined(call);
+        self.deferred = lowerer.deferred;
+        value
     }
 
     /// The body's value, `None` when no path returns: the one its last statement returns, or, where a `return` stands

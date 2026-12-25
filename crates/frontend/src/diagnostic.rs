@@ -281,6 +281,7 @@ pub enum Code {
     /// first function that holds it, R-091.
     ShaderInvalid = 49,
     InstancesTooDeep = 50,
+    DeferExpansionsTooMany = 51,
 }
 
 /// The digits every code is written with, R-145.
@@ -343,6 +344,7 @@ pub const CODES: &[CodeEntry] = &[
     CodeEntry { code: Code::EvaluationFailed, summary: "a constant without a value" },
     CodeEntry { code: Code::ShaderInvalid, summary: "code no shader may hold" },
     CodeEntry { code: Code::InstancesTooDeep, summary: "instances nested too deep" },
+    CodeEntry { code: Code::DeferExpansionsTooMany, summary: "deferred code expanded too often" },
 ];
 
 impl Code {
@@ -559,6 +561,34 @@ impl Diagnostic {
     pub fn write_failed(file: FileId, path: &str, error: &dyn fmt::Display) -> Self {
         Self::error(Code::EnvironmentFailed, format!("`{path}` was not written: {error}"))
             .with_primary(Span::new(file, 0, 0), "left as it was")
+    }
+
+    /// N0026, R-330: a function named `name` whose stack slots take `bytes`, past `layout::FRAME_BYTES_MAX`, at its name.
+    pub fn frame_too_large(span: Span, name: &str, bytes: u64) -> Self {
+        let max = crate::layout::FRAME_BYTES_MAX;
+        let message =
+            format!("`{name}` needs {bytes} bytes of stack for its values, more than a function may, {max} bytes");
+        Self::error(Code::FrameTooLarge, message)
+            .with_primary(span, "too large a frame")
+            .with_help("pass a large value by pointer, or keep it out of the stack")
+    }
+
+    /// N0051, R-056: a function named `name` whose deferred blocks lower to more than `layout::DEFER_ROWS_MAX` rows, at
+    /// its name.
+    pub fn defers_too_many(span: Span, name: &str) -> Self {
+        let max = crate::layout::DEFER_ROWS_MAX;
+        let message = format!(
+            "`{name}` lowers its deferred blocks to more than {max} rows, since each exit of a scope runs them again"
+        );
+        Self::error(Code::DeferExpansionsTooMany, message)
+            .with_primary(span, "too much deferred code to expand")
+            .with_help("defer less, or move deferred code that has a `defer` of its own into a function")
+    }
+
+    /// N0025: a type named `written` past the largest size, `layout::SIZE_MAX`, at the name of the declaration.
+    pub fn type_too_large(span: Span, written: &str) -> Self {
+        let message = format!("`{written}` is larger than a type may be, {} bytes", crate::layout::SIZE_MAX);
+        Self::error(Code::TypeTooLarge, message).with_primary(span, "too large")
     }
 
     /// Puts each span of the labels and the edits through `map`, as a caller holding the files they name places them.

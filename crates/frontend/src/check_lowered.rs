@@ -27,6 +27,7 @@ const LOWERED_RANGE_ITEMS: u32 = 16;
 #[derive(Clone, Copy)]
 struct InstanceLowered {
     frame_bytes: Option<u64>,
+    defers_too_many: bool,
     stopped: Option<&'static str>,
     waits_for: Option<&'static str>,
     is_in_error: bool,
@@ -44,41 +45,50 @@ impl InstanceLowered {
 }
 
 /// What `Database::functions_lower` found in a program that lowered whole. `waits_for` is the phase that the first body
-/// with a value of a later one waits for, in load order.
+/// with a value of a later one waits for, in load order, and `too_large` the functions past a bound of their lowering.
 pub struct FunctionsLowered {
     pub count: u64,
     pub waits_for: Option<&'static str>,
-    frames_too_large: Vec<FrameTooLarge>,
+    too_large: Vec<FunctionTooLarge>,
 }
 
-/// A function whose stack frame is past `FRAME_BYTES_MAX`, with the most bytes that an instance of it takes.
-struct FrameTooLarge {
+/// A function whose stack frame is past `FRAME_BYTES_MAX`, with the most bytes that an instance of it takes, or whose
+/// deferred blocks lowered past `DEFER_ROWS_MAX` rows in one of its instances.
+struct FunctionTooLarge {
     function: Declaration,
     bytes: u64,
+    defers_too_many: bool,
 }
 
-const _: () = assert!(size_of::<FrameTooLarge>() == 16);
+const _: () = assert!(size_of::<FunctionTooLarge>() == 16);
 
 impl FunctionsLowered {
     fn new(database: &Database, instances: &[Instance], rows: &[InstanceLowered]) -> Self {
-        let mut frames_too_large: Vec<FrameTooLarge> = Vec::new();
+        let mut too_large: Vec<FunctionTooLarge> = Vec::new();
         for (instance, row) in instances.iter().zip(rows) {
-            let Some(bytes) = row.frame_bytes.filter(|&bytes| bytes > FRAME_BYTES_MAX) else { continue };
-            let function = instance.declaration(database);
-            match frames_too_large.iter_mut().find(|frame| frame.function == function) {
-                Some(known) => known.bytes = known.bytes.max(bytes),
-                None => frames_too_large.push(FrameTooLarge { function, bytes }),
+            let bytes = row.frame_bytes.filter(|&bytes| bytes > FRAME_BYTES_MAX).unwrap_or(0);
+            if bytes == 0 && !row.defers_too_many {
+                continue;
+            }
+            let (function, defers_too_many) = (instance.declaration(database), row.defers_too_many);
+            match too_large.iter_mut().find(|known| known.function == function) {
+                Some(known) => {
+                    (known.bytes, known.defers_too_many) =
+                        (known.bytes.max(bytes), known.defers_too_many | defers_too_many)
+                }
+                None => too_large.push(FunctionTooLarge { function, bytes, defers_too_many }),
             }
         }
         Self {
             count: rows.iter().filter(|row| row.frame_bytes.is_some()).count() as u64,
             waits_for: rows.iter().find_map(|row| row.waits_for),
-            frames_too_large,
+            too_large,
         }
     }
 
-    pub fn has_frames_too_large(&self) -> bool {
-        !self.frames_too_large.is_empty()
+    /// Whether `file_code_diagnostics` has an error to report.
+    pub fn has_code_errors(&self) -> bool {
+        !self.too_large.is_empty()
     }
 }
 
@@ -144,6 +154,7 @@ impl Database {
         let waits_for = body.as_ref().and_then(|body| body.waits_for);
         InstanceLowered {
             frame_bytes: code.unwrap_or_default().map(|code| code.frame_bytes),
+            defers_too_many: code.unwrap_or_default().is_some_and(|code| code.defers_too_many),
             stopped: code.err().map(|NotSupported(phase)| phase),
             waits_for,
             is_in_error: waits_for.is_none() && body.is_some_and(|body| !body.is_clean()),
@@ -151,12 +162,15 @@ impl Database {
     }
 
     /// The errors of a file's lowered functions, a generic one's in its instances: each whose stack slots pass
-    /// `layout::FRAME_BYTES_MAX`, R-330.
+    /// `layout::FRAME_BYTES_MAX`, R-330, and each whose deferred blocks lower to more than `layout::DEFER_ROWS_MAX`
+    /// rows, R-056.
     pub fn file_code_diagnostics(&self, file: SourceFile, lowered: &FunctionsLowered) -> Vec<Diagnostic> {
         let mut diagnostics = Vec::new();
-        for frame in lowered.frames_too_large.iter().filter(|frame| frame.function.file(self) == file) {
-            let error = check::frame_diagnostic(self, frame.function, frame.bytes);
-            diagnostics.extend(self.diagnostics_move(frame.function, error.iter()));
+        for large in lowered.too_large.iter().filter(|large| large.function.file(self) == file) {
+            let frame = (large.bytes > 0).then(|| check::frame_diagnostic(self, large.function, large.bytes));
+            let defers = large.defers_too_many.then(|| check::defer_diagnostic(self, large.function));
+            let errors: Vec<Diagnostic> = frame.into_iter().chain(defers).flatten().collect();
+            diagnostics.extend(self.diagnostics_move(large.function, errors.iter()));
         }
         diagnostics
     }

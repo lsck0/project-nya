@@ -408,7 +408,7 @@ fn a_line_inserted_above_a_body_s_functions_checks_nothing() {
 #[test]
 fn sibling_signature_edit_executes_no_code_of_a_function_that_reads_nothing_of_it() {
     let mut loaded = program_load();
-    loaded.database.code_hasher_install(|_| FunctionCode { hash: 1, frame_bytes: 0 });
+    loaded.database.code_hasher_install(|_| FunctionCode { hash: 1, frame_bytes: 0, defers_too_many: false });
     let every_code_ask = |database: &Database| {
         for &declaration in &database.file_summary(loaded.files[0].file).declarations {
             database.function_code(declaration);

@@ -2224,7 +2224,8 @@ const Socket.close := fn(socket: *mut Socket) {
       `language/core` attaches it to `Result` (`.error`, R-035), `Option` (`.none`) and `Branch` (`.stop`).
       `defer(.success)` runs it only when the block exits any other way, a commit only a clean exit makes. A
       `defer(.error)` or `defer(.success)` in a function whose return type is not `Fallible` is a compile error. The
-      parentheses hold the parameter as everywhere, R-221.
+      parentheses hold the parameter as everywhere, R-221. A deferred statement runs at each exit, so nested `defer`s
+      multiply; a function whose deferred statements lower to more than 2^18 rows together is `N0051` at its name.
 - [ ] ~~**R-062** A type marked `@must_destroy(function)` is moved, never copied, and a path that drops one is a compile
       error.~~ Dropped 2026-12-19: a forgotten destroy and a use after move are found by simulation and the leak
       checker, R-188, not by the compiler. Nothing destroys a value implicitly at the end of a scope.

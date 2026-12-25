@@ -12,6 +12,7 @@
 
 use frontend::check::{DeferWhen, Expression, Shape, Statement, Target};
 use frontend::lang::Scalar;
+use frontend::layout::DEFER_ROWS_MAX;
 
 use super::{Arithmetic, Lowerer, OpenRegion, RegionExit};
 use crate::codegen_spirv::RegionKind;
@@ -40,6 +41,26 @@ pub(super) struct Counted {
     entry: Entry,
     region: OpenRegion,
     pub(super) value: Value,
+}
+
+/// The rows the deferred blocks of a function lower to, an expansion inside another one counted once, bounded by
+/// `DEFER_ROWS_MAX`: those of the expansions that `ended`, how many are `open` with the one inside another among them,
+/// the instruction the outermost open one `began` at, and whether the rows passed the bound, `is_over`, so that the
+/// expansions after that are left out.
+#[derive(Clone, Copy, Default, Debug)]
+pub(super) struct DeferredRows {
+    ended: u32,
+    open: u32,
+    began: u32,
+    pub(super) is_over: bool,
+}
+
+impl DeferredRows {
+    /// The rows lowered for deferred blocks when the function has `instructions`.
+    fn total(&self, instructions: u32) -> u64 {
+        let open = if self.open > 0 { instructions - self.began } else { 0 };
+        u64::from(self.ended) + u64::from(open)
+    }
 }
 
 /// A live `defer`.
@@ -226,10 +247,26 @@ impl Lowerer<'_, '_> {
         !self.builder.is_terminated()
     }
 
+    /// Lowers a deferred block at one exit, R-056, unless the function's deferred blocks have lowered to
+    /// `DEFER_ROWS_MAX` rows: then the block is left out and the function is an error, which is how nested `defer`s
+    /// stop multiplying by their exits at each level.
     fn deferred_run(&mut self, block: u32) {
+        let instructions = self.builder.instruction_count();
+        if self.deferred.total(instructions) > DEFER_ROWS_MAX {
+            self.deferred.is_over = true;
+            return;
+        }
+        if self.deferred.open == 0 {
+            self.deferred.began = instructions;
+        }
+        self.deferred.open += 1;
         self.rows_again(|lowerer| {
             lowerer.block_run(block);
         });
+        self.deferred.open -= 1;
+        if self.deferred.open == 0 {
+            self.deferred.ended += self.builder.instruction_count() - self.deferred.began;
+        }
     }
 
     /// Lowers rows that are lowered once more at every exit, whose places are computed anew each time.

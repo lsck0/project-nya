@@ -449,7 +449,7 @@ Tests, gates and tools:
 - `DISALLOWED_EXEMPT` in `xtask/src/main.rs` still names `log.rs`. The golden case
   `s24_r014_unreached_function_still_checked` expects `N0142` where the compiler gives `N0008`. No test compares
   `lang.rs` with the specs' table of items.
-- `tests/diagnostics/` has no golden for `N0002`, `N0014`, `N0018`, `N0022` to `N0026` and `N0041`, among others, R-145.
+- `tests/diagnostics/` has no golden for `N0002`, `N0014`, `N0018`, `N0022` to `N0026`, `N0041` and `N0051`, among others, R-145.
   `N0002`, `N0014` and `N0022` wait for `golden_render` with `std/`, `N0018` for the overload choice of R-186.
 - R-004 and `r007_parse_differential_accepts_alike_on_generated_and_mutated_source` wait for
   `fuzz::model::first_light_case`, which answers "not supported yet: P1a". R-262 waits for the checker's literal rules.
