@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use backend::codegen_spirv::{Form, shader_generate};
-use backend::lower::{function_hash, shader_lower};
+use backend::lower::{function_hash, shader_lower, spirv_compile};
 use frontend::loader::{self, Layout, Library};
 use fuzz::checkout::std_write;
 use fuzz::session::Script;
@@ -213,7 +213,8 @@ const place_{index} := fn(corner: Corner) -> Varying {{
     let work = move || {
         let library = Library::of_scopes(LIBRARY_PATH, &["std"]);
         let layout = Layout { library, project: PathBuf::from(PROJECT_PATH) };
-        let mut loaded = loader::load(&platform, &SimulatedExecutor::new(Seed(0)), layout, Path::new(PROGRAM_PATH));
+        let executor = SimulatedExecutor::new(Seed(0));
+        let mut loaded = loader::load(&platform, &executor, layout, Path::new(PROGRAM_PATH), spirv_compile);
         loaded.database.code_hasher_install(function_hash);
         let database = &loaded.database;
         let mut files = database.files().iter().copied();
@@ -221,8 +222,9 @@ const place_{index} := fn(corner: Corner) -> Varying {{
         let diagnostics = database.file_check_diagnostics(root);
         assert!(diagnostics.is_empty(), "the shaders check: {diagnostics:?}");
         for declaration in database.declarations(root) {
-            let path_text = |path: &Path| path.to_string_lossy().into_owned();
-            let Some(shader) = shader_lower(&loaded, declaration, path_text, true) else { continue };
+            let Some(input) = database.shader_input(declaration) else { continue };
+            let places = database.shader_places(&input);
+            let shader = shader_lower(input, Some(&places));
             let code = shader_generate(&shader, Form::Combined).expect("the entry is a shader");
             written.fetch_add(code.words.len() as u64, Ordering::Relaxed);
         }

@@ -561,12 +561,12 @@ impl<'checker> BodyChecker<'checker> {
     pub(super) fn inherited_operator_call(
         &mut self,
         declaration: Declaration,
-        operands: Vec<u32>,
+        operands: &[u32],
         distinct: Type,
         operator: NodeIndex,
     ) -> u32 {
         let base = distinct.distinct_base(self.db);
-        for &operand in &operands {
+        for &operand in operands {
             self.body.converted[operand as usize] = base.unwrap_or(distinct);
         }
         self.seen_at(operator).uses(self.view.token_span(operator), Target::Declaration(declaration));
@@ -910,7 +910,7 @@ impl<'checker> BodyChecker<'checker> {
             && let Some(base) = left_type.distinct_base(self.db)
             && let Some(declaration) = operators_find(self.db, symbol, base, base).0.only()
         {
-            return self.inherited_operator_call(declaration, vec![left, right], left_type, operator);
+            return self.inherited_operator_call(declaration, &[left, right], left_type, operator);
         }
         let reads = match found.count {
             0 if !lost => self.operands_read(symbol, left_type, right_type),

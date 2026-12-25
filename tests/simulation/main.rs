@@ -766,7 +766,7 @@ fn lower_outcome(platform: &Platform, schedule: Seed) -> Result<Option<Vec<Strin
     let layout =
         Layout { library: Library::of_scopes(LIBRARY_PATH, &["engine", "std"]), project: PathBuf::from("/project") };
     let executor = SimulatedExecutor::with_clock(schedule, platform.clock.clone());
-    let mut loaded = loader::load(platform, &executor, layout, Path::new(ROOT_PATH));
+    let mut loaded = loader::load(platform, &executor, layout, Path::new(ROOT_PATH), spirv_compile);
     loaded.database.code_hasher_install(lower::function_hash);
     let database = &loaded.database;
     for loaded_file in &loaded.files {

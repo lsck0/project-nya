@@ -577,7 +577,7 @@ impl BodyChecker<'_> {
         if let Some(base) = written.distinct_base(self.db)
             && let Some(declaration) = operators_find(self.db, &name, base, base).0.only()
         {
-            return self.inherited_operator_call(declaration, vec![checked], written, operator);
+            return self.inherited_operator_call(declaration, &[checked], written, operator);
         }
         // The other prefix operators of R-116 and a type's own are P2's.
         self.value_waits("P2")
