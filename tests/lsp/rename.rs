@@ -162,6 +162,13 @@ fn renamed_beside(
     transcript.response(asked).cloned().map_err(str::to_owned)
 }
 
+/// Why a rename that edits the file `target`, or one below it, is refused once a link leads there.
+fn refusal_by_link(link: &str, target: &str) -> String {
+    format!(
+        "`{link}` is a symbolic link to `{target}`, and a use of the name that goes through it could be left behind"
+    )
+}
+
 const MAIN_TWICE: [&str; 3] = [MAIN_URI, MAIN, "shapes.twice"];
 
 /// No rename is done in part without a word: a file above the project is read for it, whether it is in no project or in
@@ -199,16 +206,18 @@ fn a_rename_through_a_symbolic_link_looks_where_the_file_stands() {
         platform
     };
     let loose = linked(script_platform_loose(&[("main.nl", MAIN)]), "/other/shapes.nl", "/project/shapes.nl");
-    assert_eq!(renamed_beside(&loose, &[], MAIN_TWICE), Err(refusal_of("/other/user.nl")));
+    let refused = Err(refusal_by_link("/project/shapes.nl", "/other/shapes.nl"));
+    assert_eq!(renamed_beside(&loose, &[], MAIN_TWICE), refused);
 
     let main = MAIN.replace("\"shapes\"", "\"src/shapes\"");
     let of_directory = linked(script_platform(&[("main.nl", &main)]), "/other", "/project/src");
-    let outside = "`/other/shapes.nl` is outside the project `/project`, where other files could use the name";
+    let refused = Err(refusal_by_link("/project/src", "/other"));
     let asked = [MAIN_URI, main.as_str(), "shapes.twice"];
-    assert_eq!(renamed_beside(&of_directory, &[], asked), Err(outside.to_owned()));
+    assert_eq!(renamed_beside(&of_directory, &[], asked), refused);
     file_write(&of_directory, "/other/build.nl", "scope build;\n");
-    let of_other = "`/other/shapes.nl` is of the project `/other`, whose files could use the name too";
-    assert_eq!(renamed_beside(&of_directory, &[], asked), Err(of_other.to_owned()));
+    assert_eq!(renamed_beside(&of_directory, &[], asked), refused);
+    let through = ["file:///project/src/shapes.nl", SHAPES, "twice := fn"];
+    assert_eq!(renamed_beside(&of_directory, &[], through), refused, "the path the client sent tells of the link");
 }
 
 #[test]
@@ -229,7 +238,8 @@ fn an_importer_by_a_link_to_the_document_refuses_a_rename() {
     let link = platform.files.symlink(Path::new("/project/shapes.nl"), Path::new("/project/again.nl"));
     link.expect("the link is made");
     let asked = [SHAPES_URI, SHAPES, "twice := fn"];
-    assert_eq!(renamed_beside(&platform, &[], asked), Err(refusal_of("/project/main.nl")));
+    let refused = Err(refusal_by_link("/project/again.nl", "/project/shapes.nl"));
+    assert_eq!(renamed_beside(&platform, &[], asked), refused);
 }
 
 /// `platform` with reads of the project's `path` that end as `failure` says.
@@ -580,9 +590,9 @@ fn a_rename_is_refused_while_a_link_in_the_project_leads_to_a_file_that_uses_the
     file_write(&around, "/elsewhere/user.nl", &MAIN.replace("\"shapes\"", "\"project/shapes\""));
     assert_eq!(renamed_beside(&around, &[], MAIN_TWICE), Err(refusal_in_project_of("/elsewhere/user.nl")));
 
-    let known = linking(platform(), &[("/project/again.nl", "/project/main.nl")]);
-    let answer = renamed_beside(&known, &[], MAIN_TWICE).expect("the link leads to a file that the rename edits");
-    assert_eq!(answer["changes"].as_object().expect("edits by file").len(), 2, "{answer}");
+    let edited = linking(platform(), &[("/project/again.nl", "/project/main.nl")]);
+    let refused = Err(refusal_by_link("/project/again.nl", "/project/main.nl"));
+    assert_eq!(renamed_beside(&edited, &[], MAIN_TWICE), refused);
 }
 
 /// The imports of a file in a linked directory resolve from where that stands, so only a link back leads from there to
@@ -593,32 +603,64 @@ fn a_rename_is_refused_while_a_linked_directory_leads_back_to_the_project() {
     let platform = || {
         let platform = script_platform(&[("main.nl", MAIN), ("shapes.nl", SHAPES)]);
         file_write(&platform, "/elsewhere/deep/user.nl", &user);
-        linking(platform, &[("/project/vendor/there", "/elsewhere")])
+        linking(platform, &[("/project/vendor/there", "/elsewhere"), ("/elsewhere/deep/round", "/elsewhere")])
     };
-    let refused = Err(refusal_in_project_of("/elsewhere/deep/user.nl"));
     let answer = renamed_beside(&platform(), &[], MAIN_TWICE);
     assert!(answer.is_ok(), "nothing leads back: {answer:?}");
-    let back = linking(platform(), &[("/elsewhere/deep/back", "/project"), ("/project/round", "/project")]);
+    let back = linking(platform(), &[("/elsewhere/deep/back", "/project")]);
+    let refused = Err(refusal_by_link("/elsewhere/deep/back", "/project"));
     assert_eq!(renamed_beside(&back, &[], MAIN_TWICE), refused);
-    let of_project = linking(platform(), &[("/elsewhere/back", "/project")]);
-    file_write(&of_project, "/elsewhere/build.nl", "scope build;\n");
-    assert_eq!(renamed_beside(&of_project, &[], MAIN_TWICE), refused, "the project around the linked directory");
-
-    let nested = script_platform(&[("main.nl", MAIN), ("shapes.nl", SHAPES), ("tools/build.nl", "")]);
-    file_write(&nested, "/project/tools/user.nl", &user);
-    let nested = linking(nested, &[("/project/tools/back", "/project")]);
-    assert_eq!(renamed_beside(&nested, &[], MAIN_TWICE), Err(refusal_in_project_of("/project/tools/user.nl")));
 }
 
-/// A file that the rename edits and that a link brings into another project reads the name of that one's file there.
+/// Layouts in which a rename once left a file behind: a link in a nested project to a file it edits or to the declaring
+/// one, a link to a directory above the project, and the declaring file opened through a link into another project.
 #[test]
-fn a_rename_is_refused_while_a_file_it_edits_means_another_name_through_a_link() {
-    let other = [("tools/build.nl", ""), ("tools/shapes.nl", SHAPES)];
-    let files = [("main.nl", MAIN), ("shapes.nl", SHAPES), other[0], other[1]];
-    let platform = linking(script_platform(&files), &[("/project/tools/main.nl", "/project/main.nl")]);
-    let reason = "`/project/tools/main.nl`, which leads to `/project/main.nl`, finds its imports from a second \
-                  directory, where the name could mean something else";
-    assert_eq!(renamed_beside(&platform, &[], MAIN_TWICE), Err(reason.to_owned()));
+fn a_rename_is_refused_while_a_link_leads_to_a_file_it_edits_or_to_a_directory_that_holds_one() {
+    let nested = |link: &str| {
+        let files = [("main.nl", MAIN), ("shapes.nl", SHAPES), ("tools/build.nl", ""), ("tools/own.nl", SHAPES)];
+        linking(script_platform(&files), &[(&format!("/project/tools/{link}"), &format!("/project/{link}"))])
+    };
+    for link in ["main.nl", "shapes.nl"] {
+        let refused = Err(refusal_by_link(&format!("/project/tools/{link}"), &format!("/project/{link}")));
+        assert_eq!(renamed_beside(&nested(link), &[], MAIN_TWICE), refused);
+    }
+
+    let above = script_platform(&[("main.nl", MAIN), ("shapes.nl", SHAPES)]);
+    file_write(&above, "/beside/build.nl", "scope build;\n");
+    file_write(&above, "/beside/user.nl", &MAIN.replace("\"shapes\"", "\"back/shapes\""));
+    let above = linking(above, &[("/project/root", "/"), ("/beside/back", "/project")]);
+    assert_eq!(renamed_beside(&above, &[], MAIN_TWICE), Err(refusal_by_link("/project/root", "/")));
+
+    let using = MAIN.replace("\"shapes\"", "\"ext/shapes\"");
+    let through = script_platform(&[("main.nl", &using)]);
+    for file in [("/elsewhere/build.nl", "scope build;\n"), ("/elsewhere/shapes.nl", SHAPES)] {
+        file_write(&through, file.0, file.1);
+    }
+    let through = linking(through, &[("/project/ext", "/elsewhere")]);
+    let asked = ["file:///project/ext/shapes.nl", SHAPES, "twice := fn"];
+    let refused = Err(refusal_by_link("/project/ext", "/elsewhere"));
+    assert_eq!(renamed_beside(&through, &[], asked), refused);
+    assert_eq!(renamed_beside(&through, &[(MAIN_URI, &using)], asked), refused, "its user open");
+}
+
+/// A link out of the project may lead to what no one but another user can list. What is in no project imports nothing
+/// of this one but through a link.
+#[test]
+fn a_linked_directory_that_does_not_list_refuses_a_rename_only_in_a_project() {
+    let platform = || {
+        let platform = script_platform(&[("main.nl", MAIN), ("shapes.nl", SHAPES)]);
+        file_write(&platform, "/elsewhere/sealed/made", "");
+        linking(platform, &[("/project/there", "/elsewhere")])
+    };
+    let sealed = |platform| failing(platform, "/elsewhere/sealed", ReadFailure::Error);
+    let answer = renamed_beside(&sealed(platform()), &[], MAIN_TWICE);
+    assert!(answer.is_ok(), "{answer:?}");
+    let of_project = platform();
+    file_write(&of_project, "/elsewhere/build.nl", "scope build;\n");
+    let reason = renamed_beside(&sealed(of_project), &[], MAIN_TWICE).expect_err("a file there could import it");
+    let named =
+        "`/elsewhere/sealed`, which the link `/project/there` leads to, cannot be read, and it could lead to a use";
+    assert!(reason.starts_with(named), "{reason}");
 }
 
 /// The loader decodes the path of an import, whatever stands between `scope` and it.
@@ -754,6 +796,10 @@ fn world_generated(random: &mut Random) -> Platform {
     if random.below(3) == 0 {
         let directory = *draw(random, &["/home/project/tools", "/home/other", "/home/project/out"]);
         file_write(&platform, &format!("{directory}/shapes.nl"), &shapes);
+    } else if random.below(3) == 0 {
+        // A project within has the declaring file as its own by a link.
+        let target = format!("{declaring}/shapes.nl");
+        platform.files.symlink(Path::new(&target), Path::new("/home/project/tools/shapes.nl")).expect("it is made");
     }
     let mut directories: Vec<&str> = WORLD_DIRECTORIES[..6].to_vec();
     // The directories a link may lead to stand from the start.
@@ -769,7 +815,8 @@ fn world_generated(random: &mut Random) -> Platform {
     for link in 0..random.below(WORLD_LINKS_MAX) {
         let directory = Path::new(*draw(random, &directories));
         let made = if random.below(2) == 0 {
-            platform.files.symlink(Path::new(*draw(random, &WORLD_DIRECTORIES)), &directory.join(format!("way_{link}")))
+            let target = if random.below(6) == 0 { "/home" } else { *draw(random, &WORLD_DIRECTORIES) };
+            platform.files.symlink(Path::new(target), &directory.join(format!("way_{link}")))
         } else {
             let paths = world_paths(platform.files.as_ref());
             platform.files.symlink(draw(random, &paths), &directory.join(format!("link_{link}.nl")))
@@ -828,7 +875,13 @@ fn a_rename_leaves_no_file_on_disk_with_another_diagnostic_or_is_refused() {
             .iter()
             .filter(|path| path.starts_with("/home/project") && path.ends_with("shapes.nl") && !files.is_symlink(path))
             .collect();
-        let path = *draw(random, &declaring);
+        let by_link: Vec<PathBuf> = world_imports(files, Path::new("/home/project"))
+            .iter()
+            .filter(|import| import.ends_with("/shapes"))
+            .map(|import| Path::new("/home/project").join(import).with_extension("nl"))
+            .collect();
+        let is_by_link = random.below(4) == 0 && !by_link.is_empty();
+        let path = if is_by_link { draw(random, &by_link) } else { *draw(random, &declaring) };
         let source = text(path);
         let uri = format!("file://{}", path.display());
         let mut script = Script::new();

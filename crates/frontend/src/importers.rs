@@ -4,8 +4,8 @@
 //!    itself only to see whether it is a link.
 //! 2. `file_named_twice` finds a file that the program has under two paths.
 //! 3. `import_roots` finds the directories that imports of a file can resolve from. `RootWalk::around_add` goes up from
-//!    the file, `RootWalk::trees_walk` down through each project there and through what its links lead to, and
-//!    `RootWalk::roots_found` keeps those from which an import can lead out to the file.
+//!    the file, and `RootWalk::trees_walk` down through each project there and through the directories that its links
+//!    lead to. `RootWalk::link_add` ends the search at a link that leads to an edited file.
 //! 4. `importer_find` finds a file that holds the name and leads to a file that declares it, in rounds over an
 //!    `ImportGraph` for each of the directories. `files_scan` reads the files of a round on all threads, each worker
 //!    with buffers of its own, and `Scan::file_add` takes from each whether it holds the name and the paths it imports.
@@ -23,6 +23,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use harness::jobs::{Executor, map};
+use harness::log::Level;
 use harness::meter::{Owner, owner_enter};
 use harness::sim::{DirectoryEntry, EntryKind, FileSystem, Platform, READ_ERROR_CODE};
 
@@ -144,27 +145,46 @@ pub fn file_named_twice<'path>(
 /// Whether a search is to end without an answer, asked between its batches on every thread. Once it is, it stays so.
 pub type StopCheck = Arc<dyn Fn() -> bool + Send + Sync>;
 
-/// Why a search has no answer: it was stopped, or what is there and cannot be read could hold one.
+/// Why a search has no answer: it was stopped, what is there and cannot be read could hold one, or a link brings an
+/// edited file to a second place, whose uses no search finds for certain.
 #[derive(Debug)]
 pub enum SearchEnd {
     Stopped,
-    Unread(PathBuf, io::Error),
+    Unread(UnreadPlace),
+    Linked(LinkFollowed),
+}
+
+/// A file or a directory that is there and cannot be read, and the link that led out of the project to it.
+#[derive(Debug)]
+pub struct UnreadPlace {
+    pub path: PathBuf,
+    pub link: Option<PathBuf>,
+    pub error: io::Error,
+}
+
+/// A symbolic link and where it leads, without links.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct LinkFollowed {
+    pub link: PathBuf,
+    pub target: PathBuf,
 }
 
 impl From<(PathBuf, io::Error)> for SearchEnd {
     fn from((path, error): (PathBuf, io::Error)) -> Self {
-        Self::Unread(path, error)
+        Self::Unread(UnreadPlace { path, link: None, error })
     }
 }
 
 /// What no walk for importers enters: git's own files, among which no source is.
 const GIT_DIRECTORY: &str = ".git";
 
-/// Files in the directories `declaring`, for which `import_roots` asks who could import them. No link stands on any of
-/// the paths here, those of `projects` among them. `home` is the last directory around them that counts, and `folders`
-/// are the toolchain's where one of the files is the toolchain's.
+/// The files `edited`, for which `import_roots` asks who could import them, and the directories `declaring` that they
+/// stand in or are written to stand in. No link stands on any of the paths here, those of `projects` among them. `home`
+/// is the last directory around them that counts, and `folders` are the toolchain's where one of the files is the
+/// toolchain's.
 pub struct RootsAsked<'asked> {
     pub projects: Projects<'asked>,
+    pub edited: BTreeSet<PathBuf>,
     pub declaring: BTreeSet<PathBuf>,
     pub home: Option<PathBuf>,
     pub folders: Vec<PathBuf>,
@@ -181,55 +201,52 @@ pub struct ImportRoot {
 
 const _: () = assert!(size_of::<ImportRoot>() == 48);
 
-/// The directories from which an import could lead to a file in one of `declaring`, the last by path first. Such a file
-/// lies below each directory around it. From any other directory only a symbolic link leads there: it is among them
-/// where it lies in a project around the file, or where a link of such a project leads to it, and has a link below it.
+/// The directories from which an import could lead to a file in one of `declaring`, the last by path first: those around
+/// it, and `folders`. From any other directory only a symbolic link leads there, and the search ends at one that leads to
+/// an edited file or to a directory that holds one. It looks at each link of the projects around, in `out/`, `vendor/`,
+/// hidden directories and nested projects too, and of what those links lead to.
 pub fn import_roots(asked: &RootsAsked<'_>) -> Result<Vec<ImportRoot>, SearchEnd> {
-    let mut walk = RootWalk {
-        asked,
-        roots: Vec::new(),
-        tops: BTreeSet::new(),
-        trees: Vec::new(),
-        linked: Vec::new(),
-        linking: BTreeSet::new(),
-    };
+    let mut walk = RootWalk { asked, roots: Vec::new(), tops: BTreeSet::new(), trees: Vec::new(), links: Vec::new() };
     walk.around_add()?;
     for folder in &asked.folders {
         walk.project_add(folder.clone());
     }
     walk.trees_walk()?;
-    Ok(walk.roots_found())
+    let mut roots = walk.roots;
+    roots.retain(|root| !root.starts.is_empty());
+    roots.iter_mut().for_each(|root| root.starts.sort());
+    roots.sort_by(|left, right| right.directory.cmp(&left.directory));
+    Ok(roots)
 }
 
 /// A walk down from the directories `tops`, of which `trees` still wait: it enters no directory twice, since it follows
-/// a link only to a tree that is new and stops where another one starts. `linked` are the files that links lead to, and
-/// `linking` the directories in which a link stands.
+/// a link only to a tree that is new and stops where another one starts. `links` are those it followed to a directory.
 struct RootWalk<'walk, 'asked> {
     asked: &'walk RootsAsked<'asked>,
     roots: Vec<ImportRoot>,
     tops: BTreeSet<PathBuf>,
     trees: Vec<EnteredDirectory>,
-    linked: Vec<LinkedFile>,
-    linking: BTreeSet<PathBuf>,
+    links: Vec<PathBuf>,
 }
 
-/// A directory that a walk has met and not listed yet; `root` is that of its project, none outside one.
+/// A directory that a walk has met and not listed yet, or a file or a link in it.
 struct EnteredDirectory {
     path: PathBuf,
+    place: WalkedPlace,
+}
+
+const _: () = assert!(size_of::<EnteredDirectory>() == 48);
+
+/// Where a walk is. `root` is where the imports of the files there resolve from, none where only a link can lead from
+/// them to an edited file. `link` is the one of `RootWalk::links` that led there.
+#[derive(Clone, Copy)]
+struct WalkedPlace {
     root: Option<u32>,
+    link: Option<u32>,
+    is_in_project: bool,
 }
 
-const _: () = assert!(size_of::<EnteredDirectory>() == 32);
-
-/// A link to a source file, by where it leads, and the root its imports resolve from.
-#[derive(PartialEq, Eq, PartialOrd, Ord)]
-struct LinkedFile {
-    root: u32,
-    target: PathBuf,
-    path: PathBuf,
-}
-
-const _: () = assert!(size_of::<LinkedFile>() == 56);
+const _: () = assert!(size_of::<WalkedPlace>() == 20);
 
 /// A directory on the way up from a declaring file.
 struct AroundDirectory {
@@ -276,15 +293,23 @@ impl RootWalk<'_, '_> {
         Ok(())
     }
 
-    /// Adds a directory of no project with the files that stand directly in it.
+    /// Adds a directory of no project with the files that stand directly in it. What a link there to a directory holds is
+    /// not walked.
     fn loose_add(&mut self, directory: &Path) -> Result<(), SearchEnd> {
-        let mut starts = match self.asked.projects.files.read_dir(directory) {
+        let entries = match self.asked.projects.files.entries(directory) {
             Ok(entries) => entries,
             Err(error) if is_absent(&error) => Vec::new(),
-            Err(error) => return Err(SearchEnd::Unread(directory.to_path_buf(), error)),
+            Err(error) => return Err((directory.to_path_buf(), error).into()),
         };
-        starts.retain(|path| is_of_nya(path));
-        self.roots.push(ImportRoot { directory: directory.to_path_buf(), starts });
+        let place =
+            WalkedPlace { root: Some(self.root_add(directory.to_path_buf())), link: None, is_in_project: false };
+        for DirectoryEntry { path, kind } in entries {
+            match kind {
+                EntryKind::File => self.file_add(path, place),
+                EntryKind::Symlink => drop(self.link_add(path, place)?),
+                EntryKind::Directory | EntryKind::Special => {}
+            }
+        }
         Ok(())
     }
 
@@ -292,7 +317,8 @@ impl RootWalk<'_, '_> {
     fn project_add(&mut self, directory: PathBuf) {
         if self.tops.insert(directory.clone()) {
             let root = Some(self.root_add(directory.clone()));
-            self.trees.push(EnteredDirectory { path: directory, root });
+            let place = WalkedPlace { root, link: None, is_in_project: true };
+            self.trees.push(EnteredDirectory { path: directory, place });
         }
     }
 
@@ -305,7 +331,7 @@ impl RootWalk<'_, '_> {
     /// Lists each directory of the trees, and of those that links on the way add.
     fn trees_walk(&mut self) -> Result<(), SearchEnd> {
         let projects = self.asked.projects;
-        while let Some(EnteredDirectory { mut path, root }) = self.trees.pop() {
+        while let Some(EnteredDirectory { mut path, mut place }) = self.trees.pop() {
             if (self.asked.is_stopped)() {
                 return Err(SearchEnd::Stopped);
             }
@@ -313,84 +339,92 @@ impl RootWalk<'_, '_> {
                 Ok(entries) => entries,
                 // One removed since its own directory was listed holds nothing.
                 Err(error) if is_absent(&error) => continue,
-                Err(error) => return Err(SearchEnd::Unread(path, error)),
+                Err(error) => {
+                    self.unread_check(EnteredDirectory { path, place }, error)?;
+                    continue;
+                }
             };
-            let is_new_project = root.is_none_or(|root| self.roots[root as usize].directory != path)
-                && projects.is_listed_project(&mut path, &entries);
-            let root = if is_new_project { Some(self.root_add(path.clone())) } else { root };
-            self.entries_add(EnteredDirectory { path, root }, entries)?;
-        }
-        Ok(())
-    }
-
-    /// Adds the files among the entries of one directory, and the directories to those that wait.
-    fn entries_add(
-        &mut self,
-        EnteredDirectory { path: directory, root }: EnteredDirectory,
-        entries: Vec<DirectoryEntry>,
-    ) -> Result<(), SearchEnd> {
-        // Outside a project each directory is a root of its own, once a file stands in it.
-        let mut own = root;
-        for DirectoryEntry { path, kind } in entries {
-            match kind {
-                EntryKind::File if is_of_nya(&path) => {
-                    let own = *own.get_or_insert_with(|| self.root_add(directory.clone()));
-                    self.roots[own as usize].starts.push(path);
+            let is_root = place.root.is_some_and(|root| self.roots[root as usize].directory == path);
+            if !is_root && projects.is_listed_project(&mut path, &entries) {
+                // The imports of its files resolve from it, and one around a declaring file is a tree of its own.
+                place = WalkedPlace { root: None, is_in_project: true, ..place };
+            }
+            for DirectoryEntry { path, kind } in entries {
+                match kind {
+                    EntryKind::File => self.file_add(path, place),
+                    EntryKind::Directory if !path.ends_with(GIT_DIRECTORY) && !self.tops.contains(&path) => {
+                        self.trees.push(EnteredDirectory { path, place });
+                    }
+                    EntryKind::Symlink if !path.ends_with(GIT_DIRECTORY) => {
+                        if let Some(followed) = self.link_add(path, place)? {
+                            self.linked_directory_add(followed);
+                        }
+                    }
+                    // The read of a pipe may never end.
+                    EntryKind::Directory | EntryKind::Symlink | EntryKind::Special => {}
                 }
-                EntryKind::Directory if !path.ends_with(GIT_DIRECTORY) && !self.tops.contains(&path) => {
-                    self.trees.push(EnteredDirectory { path, root });
-                }
-                EntryKind::Symlink if !path.ends_with(GIT_DIRECTORY) => {
-                    let Some(target) = self.link_follow(&path)? else { continue };
-                    let root = *own.get_or_insert_with(|| self.root_add(directory.clone()));
-                    self.linked.push(LinkedFile { root, target, path });
-                }
-                // The read of a pipe may never end.
-                EntryKind::File | EntryKind::Directory | EntryKind::Symlink | EntryKind::Special => {}
             }
         }
         Ok(())
     }
 
-    /// The source file a link leads to, `None` where it leads to a directory, whose tree is added, or to neither.
-    fn link_follow(&mut self, link: &Path) -> Result<Option<PathBuf>, SearchEnd> {
+    /// Refuses what cannot be read, but for a place that only a link leads to and that is in no project.
+    fn unread_check(
+        &self,
+        EnteredDirectory { path, place }: EnteredDirectory,
+        error: io::Error,
+    ) -> Result<(), SearchEnd> {
+        if place.link.is_some() && !place.is_in_project {
+            harness::log!(Level::Debug, "load.link_unread", text = &path.to_string_lossy());
+            return Ok(());
+        }
+        let link = place.link.map(|link| self.links[link as usize].clone());
+        Err(SearchEnd::Unread(UnreadPlace { path, link, error }))
+    }
+
+    fn file_add(&mut self, path: PathBuf, place: WalkedPlace) {
+        if let Some(root) = place.root
+            && is_of_nya(&path)
+        {
+            self.roots[root as usize].starts.push(path);
+        }
+    }
+
+    /// Adds the source file that a link leads to, under the link's own path, or gives the directory it leads to. No
+    /// rename follows a link to an edited file or to a directory that holds one, so the search ends there.
+    fn link_add(&mut self, link: PathBuf, place: WalkedPlace) -> Result<Option<LinkFollowed>, SearchEnd> {
         let files = self.asked.projects.files;
-        let target = match files.canonicalize(link) {
+        let target = match files.canonicalize(&link) {
             Ok(target) => target,
-            Err(error) if is_link_unread(&error) => return Err(SearchEnd::Unread(link.to_path_buf(), error)),
+            Err(error) if is_link_unread(&error) => {
+                return self.unread_check(EnteredDirectory { path: link, place }, error).map(|()| None);
+            }
             // It leads to nothing, or back to itself.
             Err(_) => return Ok(None),
         };
-        let kind = files.entry_kind(&target);
-        let is_source = kind == Some(EntryKind::File) && is_of_nya(link);
-        if is_source || kind == Some(EntryKind::Directory) {
-            self.linking.extend(link.parent().map(Path::to_path_buf));
+        if holds_any(&self.asked.edited, &target) {
+            return Err(SearchEnd::Linked(LinkFollowed { link, target }));
         }
-        if is_source {
-            return Ok(Some(target));
-        }
-        if kind == Some(EntryKind::Directory) {
-            self.linked_directory_add(target);
+        match files.entry_kind(&target) {
+            Some(EntryKind::File) => self.file_add(link, place),
+            Some(EntryKind::Directory) => return Ok(Some(LinkFollowed { link, target })),
+            Some(EntryKind::Symlink | EntryKind::Special) | None => {}
         }
         Ok(None)
     }
 
-    /// Adds the project that a linked directory is in, or the directory itself outside one, since the way up from a
-    /// file there is that of the directory, not of the link.
-    fn linked_directory_add(&mut self, target: PathBuf) {
+    /// Adds the project that a linked directory is in, or the directory itself outside one, for the links in it.
+    fn linked_directory_add(&mut self, LinkFollowed { link, target }: LinkFollowed) {
         let project = self.asked.projects.project_above(&target);
-        let is_project = project.is_some();
+        let is_in_project = project.is_some();
         let top = project.unwrap_or(target);
-        // One around the declaring files is looked into already as far as `home` lets it.
-        if self.is_walked(&top) || holds_any(&self.asked.declaring, &top) {
+        if self.is_walked(&top) {
             return;
         }
-        if is_project {
-            self.project_add(top);
-        } else {
-            self.tops.insert(top.clone());
-            self.trees.push(EnteredDirectory { path: top, root: None });
-        }
+        let place = WalkedPlace { root: None, link: Some(number_next(self.links.len())), is_in_project };
+        self.links.push(link);
+        self.tops.insert(top.clone());
+        self.trees.push(EnteredDirectory { path: top, place });
     }
 
     /// Whether a directory lies in one of the trees, and not in a part that no walk enters.
@@ -405,32 +439,12 @@ impl RootWalk<'_, '_> {
         }
         false
     }
-
-    /// The roots from which an import can lead to a declaring file, each with every file once: a link to one that is
-    /// among the root's files, or that another link of it leads to, says nothing new.
-    fn roots_found(self) -> Vec<ImportRoot> {
-        let Self { asked, mut roots, mut linked, linking, .. } = self;
-        roots.iter_mut().for_each(|root| root.starts.sort());
-        linked.sort();
-        linked.dedup_by(|later, first| later.root == first.root && later.target == first.target);
-        linked.retain(|link| roots[link.root as usize].starts.binary_search(&link.target).is_err());
-        for link in linked {
-            roots[link.root as usize].starts.push(link.path);
-        }
-        roots.retain(|root| {
-            let is_near = holds_any(&asked.declaring, &root.directory) || asked.folders.contains(&root.directory);
-            !root.starts.is_empty() && (is_near || holds_any(&linking, &root.directory))
-        });
-        roots.iter_mut().for_each(|root| root.starts.sort());
-        roots.sort_by(|left, right| right.directory.cmp(&left.directory));
-        roots
-    }
 }
 
-/// Whether one of the directories is `top` or lies below it: they stand right behind it in path order.
-fn holds_any(directories: &BTreeSet<PathBuf>, top: &Path) -> bool {
+/// Whether one of the paths is `top` or lies below it: they stand right behind it in path order.
+fn holds_any(paths: &BTreeSet<PathBuf>, top: &Path) -> bool {
     let from_top = (Bound::Included(top), Bound::Unbounded);
-    directories.range::<Path, _>(from_top).next().is_some_and(|directory| directory.starts_with(top))
+    paths.range::<Path, _>(from_top).next().is_some_and(|path| path.starts_with(top))
 }
 
 /// Whether a path is of one of nya's files.
@@ -647,17 +661,19 @@ impl ImportGraph {
     ///
     /// - One outside the program, where it is one of the targets or its imports lead to one.
     /// - One of the program that the rename does not change, where its imports lead to a target from here.
-    /// - One that it changes, where its imports lead to a file with the name from here and not to the declaration.
+    /// - One that it changes, where its imports lead from here to another file with the name than the declaration's,
+    ///   which its use could mean.
     fn importer_among(&self, canonical: &mut CanonicalFiles<'_>, known: RenamedProgram<'_>) -> Option<Importer> {
         let mut declaring = self.files_among(canonical, known.targets);
         declaring.sort_unstable();
         let of_target = self.importers_of(&declaring);
         // What a file of the program means from its own directory was checked with it.
-        let (of_origin, of_holder) = if known.is_own {
-            (Vec::new(), Vec::new())
+        let of_other = if known.is_own {
+            Vec::new()
         } else {
             let origins = self.files_among(canonical, std::slice::from_ref(known.origin));
-            (self.importers_of(&origins), self.importers_of(&self.holders))
+            let others: Vec<u32> = self.holders.iter().copied().filter(|holder| !origins.contains(holder)).collect();
+            self.importers_of(&others)
         };
         let mut holders = self.holders.clone();
         holders.sort_by(|&left, &right| self.paths[left as usize].cmp(&self.paths[right as usize]));
@@ -670,8 +686,7 @@ impl ImportGraph {
             }
             let file = canonical.file(path);
             let of_program = known.program.binary_search(&file).is_ok();
-            let is_known = of_program && (known.is_own || file == *known.origin);
-            if is_known || (of_program && is_target && (of_origin[place] || !of_holder[place])) {
+            if of_program && (known.is_own || is_target && !of_other[place]) {
                 continue;
             }
             return Some(Importer { path: path.clone(), of_program });
@@ -787,7 +802,7 @@ fn files_scan(
     }
     let unread = scans.iter_mut().filter_map(|scan| scan.unread.take()).min_by_key(|unread| unread.file);
     match unread {
-        Some(UnreadFile { file, error }) => Err(SearchEnd::Unread(graph.paths[file as usize].clone(), error)),
+        Some(UnreadFile { file, error }) => Err((graph.paths[file as usize].clone(), error).into()),
         None => Ok(scans),
     }
 }
@@ -823,8 +838,8 @@ impl Scan {
         self.imports_add(file, buffers);
     }
 
-    /// Adds the path of each `scope "..."` in a file's text, decoded as the loader's `string_text` does. Its tokens alone
-    /// say so, so a file that does not parse has its imports too.
+    /// Adds the path of each `scope "..."` in a file's text, decoded as the loader's `string_text` does. Its tokens
+    /// alone say so, so a file that does not parse has its imports too.
     fn imports_add(&mut self, file: u32, buffers: &mut ScanBuffers) {
         let ScanBuffers { text, tokens, imported } = buffers;
         tokens_scan_into(text, tokens);

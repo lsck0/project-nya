@@ -84,8 +84,8 @@ branch goes once it has landed or the designer dropped it. `git log master..<bra
   and square time, and the `names` bench 15 % over its budget. They land together.
 - `refactor/threads`: bodies, constants and files are checked on all threads. No wall time was measured on a quiet
   machine, and its bounds on calls for each worker want a reviewer's word.
-- `land/rename`, which was `fix/language-server-allocations`: rename and references over a project, R-005, R-442. The
-  two uses that a rename left behind are found, and it stands on the simulation. A second review reads it.
+- `land/rename`, which was `fix/language-server-allocations`: rename and references over a project, R-005, R-442. A
+  rename is refused at each link to a file it edits, after a third review. That rule is not reviewed yet.
 - `skills/style-debt`: the places that the third stack added to `benches/style.toml`. It wants a rebase and a review.
 
 The branches from here on stand under `refs/parked/1225/`, each with its name:
@@ -653,8 +653,16 @@ Language server:
   name but a local, a use in a file that is not read, R-005.
 - A rename misses one importer without a word: a file that reaches the renamed one through a symbolic link of its own,
   `b/user.nl` over `b/link`, which leads to `a`, where `b` is in no project around `a` and no link of such a project
-  leads to `b`. Nothing at `a` tells of the link, so only a walk over the whole disk would find it. Links within a
-  project around the file, and out of one and back, are followed.
+  leads to `b`. Nothing at `a` tells of the link, so only a walk over the whole disk would find it. Four more, all from
+  `.git/findings-2026-12-25/review-rename-3.md` or its rule:
+  - A linked file is looked into at the link's place alone: where `p/l.nl` leads to `e/u.nl`, which uses the name through
+    `e/back` where it stands, that use is missed, since a link to a file does not make the walk enter its directory.
+  - An open document is known by the path it was opened with: its unsaved text is not seen by another path that a link
+    makes of it. No file on disk changes its diagnostics.
+  - Where `HOME` lies inside the file's own project, `out/` and `vendor/` of that project are not looked into, since the
+    search ends at `HOME`.
+  - Outside a project a link to a directory is looked at but not walked, and a document opened through a link in no
+    project is searched for where it stands alone, so a user beside the link is missed.
 - References and a rename load the whole project again for each request, which the rows `references` and `renames` of
   `scaling.*` hold. Of about 305 allocator calls that a rename makes for each file of the project, about 259 are the
   load's and salsa's, as for references, and 46 its own: 25 in `scaling.language_server` and 21 in `scaling.harness`.

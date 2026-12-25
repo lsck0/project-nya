@@ -128,6 +128,7 @@ fn the_files_everywhere_in_a_project_are_those_whose_imports_resolve_from_it() {
             let own: Vec<PathBuf> = written.iter().filter(is_own).cloned().collect();
             let asked = RootsAsked {
                 projects,
+                edited: BTreeSet::new(),
                 declaring: BTreeSet::from([directory.to_path_buf()]),
                 home: None,
                 folders: Vec::new(),

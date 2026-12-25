@@ -34,7 +34,7 @@ pub struct FilePlace {
 /// Finds projects on one file system, whose toolchain has its `lib/` at `library`.
 #[derive(Clone, Copy)]
 pub struct Projects<'files> {
-    pub(crate) files: &'files dyn FileSystem,
+    pub files: &'files dyn FileSystem,
     library: &'files Path,
 }
 

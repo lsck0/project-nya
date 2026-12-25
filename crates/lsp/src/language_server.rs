@@ -30,8 +30,8 @@ use frontend::diagnostic::{self, Applicability, Code, Diagnostic, FileId, Severi
 use frontend::editor::HintKinds;
 use frontend::format::tree_format;
 use frontend::importers::{
-    CanonicalFile, CanonicalFiles, ImportRoot, Importer, ImporterSearch, RootsAsked, SearchEnd, StopCheck,
-    canonical_or_written, file_named_twice, import_roots, importer_find,
+    CanonicalFile, CanonicalFiles, ImportRoot, Importer, ImporterSearch, LinkFollowed, RootsAsked, SearchEnd,
+    StopCheck, UnreadPlace, canonical_or_written, file_named_twice, import_roots, importer_find,
 };
 use frontend::laws::{FrontendState, LawRead, labels_check};
 use frontend::loader::{self, ImportPath, Layout, Library, Loaded};
@@ -1548,10 +1548,12 @@ impl ProjectSearch {
 
     /// Refuses a rename that would be done in part, R-005. Every file is taken where its links lead.
     ///
-    /// 1. `refusal_by_project` finds a file it edits that is no file of the document's project, whose importers were
+    /// 1. `project_left` finds a link by which the document or a file it edits is written in a project that is not its
+    ///    own.
+    /// 2. `OwnProject::refusal` finds a file it edits that is no file of the document's project, whose importers were
     ///    not read.
-    /// 2. `file_named_twice` finds a file it edits that the program has under two paths, whose uses it cannot join.
-    /// 3. `importer_outside` finds a file that was not read and could use the name.
+    /// 3. `file_named_twice` finds a file it edits that the program has under two paths, whose uses it cannot join.
+    /// 4. `importer_outside` finds a file that was not read and could use the name, or a link to a file it edits.
     fn rename_check(&self, shared: &Arc<Shared>, renamed: &Renamed) -> Result<(), Stop> {
         let files = self.platform.files.as_ref();
         let library = canonical_or_written(files, &renamed.layout.library.root);
@@ -1560,8 +1562,15 @@ impl ProjectSearch {
         let own = canonical.file(&self.path);
         let own_project = projects.project_above(canonical.directory_of(&own));
         let mut program: Vec<CanonicalFile<'_>> = renamed.program.iter().map(|path| canonical.file(path)).collect();
-        let changed = renamed.changed.iter().filter_map(|path| renamed.program.binary_search(path).ok());
-        let mut targets: Vec<CanonicalFile<'_>> = changed.map(|place| program[place].clone()).collect();
+        let changed = || renamed.changed.iter().filter_map(|path| renamed.program.binary_search(path).ok());
+        let left = changed().find_map(|place| {
+            let stands = canonical.path(&program[place]);
+            project_left(projects, &renamed.program[place], &stands)
+        });
+        if let Some(followed) = left.or_else(|| project_left(projects, &self.path, &canonical.path(&own))) {
+            return Err(Stop::Refused(link_message(&followed)));
+        }
+        let mut targets: Vec<CanonicalFile<'_>> = changed().map(|place| program[place].clone()).collect();
         targets.sort();
         targets.dedup();
         let project = OwnProject { projects, directory: own_project.as_deref() };
@@ -1580,9 +1589,13 @@ impl ProjectSearch {
             Ok(Some(importer)) => importer,
             Ok(None) => return Ok(()),
             Err(SearchEnd::Stopped) => return self.wanted(shared).and(Err(Stop::Cancelled)),
-            Err(SearchEnd::Unread(path, error)) => {
+            Err(SearchEnd::Linked(followed)) => return Err(Stop::Refused(link_message(&followed))),
+            Err(SearchEnd::Unread(UnreadPlace { path, link, error })) => {
                 let path = path.display();
-                let reason = format!("`{path}` cannot be read, and it could lead to a use of the name: {error}");
+                let by_link =
+                    link.map_or(String::new(), |link| format!(", which the link `{}` leads to,", link.display()));
+                let reason =
+                    format!("`{path}`{by_link} cannot be read, and it could lead to a use of the name: {error}");
                 return Err(Stop::Refused(reason));
             }
         };
@@ -1628,6 +1641,7 @@ impl ProjectSearch {
         let folder = |scope: &String| canonical_or_written(files, &library.join(scope));
         let asked = RootsAsked {
             projects: Projects::new(files, &library),
+            edited: targets.iter().map(|target| canonical.path(target)).collect(),
             declaring,
             home: home.map(|home| canonical_or_written(files, Path::new(&home))),
             folders: if is_shipped { shipped.scopes.iter().map(folder).collect() } else { Vec::new() },
@@ -1695,6 +1709,28 @@ impl ProjectSearch {
             }
         })
     }
+}
+
+/// The link by which the path `written` lies in a project that the file is not in, which `stands` without links.
+fn project_left(projects: Projects<'_>, written: &Path, stands: &Path) -> Option<LinkFollowed> {
+    if written == stands {
+        return None;
+    }
+    let files = projects.files;
+    let is_left = |around: &&Path| {
+        projects.is_project(&mut around.to_path_buf()) && !stands.starts_with(canonical_or_written(files, around))
+    };
+    let left = written.ancestors().skip(1).find(is_left)?;
+    let below = written.ancestors().take_while(|&path| path != left);
+    let link = below.filter(|path| files.is_symlink(path)).last()?;
+    Some(LinkFollowed { link: link.to_path_buf(), target: canonical_or_written(files, link) })
+}
+
+fn link_message(LinkFollowed { link, target }: &LinkFollowed) -> String {
+    let (link, target) = (link.display(), target.display());
+    format!(
+        "`{link}` is a symbolic link to `{target}`, and a use of the name that goes through it could be left behind"
+    )
 }
 
 /// The project of the document that a rename is asked in, `None` for one in none.

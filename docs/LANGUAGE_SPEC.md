@@ -5362,19 +5362,21 @@ const main := fn() {
       for that are the files whose imports can name it from a directory around it, up to the home directory: those of a
       project there, and in no project those directly in it; and for a file of the toolchain those of `lib/`'s other
       folders. The files in `out/`, `vendor/` and hidden directories, which are no files of the project, are among them,
-      `.git/` alone left out. The symbolic links in such a project are followed, each file and directory once, by where
-      it stands. A file that a link leads to is looked into as one at the link's place, where its imports resolve, and a
-      directory with the project it is in, or by itself in none, since only a link leads back from there. A rename is
-      refused too when a link brings a file it would edit to a place from which the file's imports find another
-      declaration of the name. The answer never depends on which files are open. What files use without an import,
-      R-258, R-268, is not renamed: a public name of `std/core`, of a file it imports or of `std/meta`, and a field of
-      any type declared in one of them, which a public function may hand out. A rename writes a short form in full where
-      one of the two things it names keeps its name, `.{ width }` as `.{ breadth = width }`, R-117, and `.{ shapes }` as
-      `.{ shapes as forms }`, R-212. No second rename makes it short again: the way back to the old name is refused
-      where that is still written, or it keeps the long form. A form of a later phase that could hide a use refuses
-      references and a rename, and the reason names the file and the place that holds it. Neither answers for a text
-      that has changed: an edit or a cancel ends it at any time until its answer is sent, and a client that takes
-      `documentChanges` gets with each open document's edits the version they are for.
+      `.git/` alone left out. The symbolic links in such a project are followed to the directories they lead to, each
+      once, with the project around that one. A rename is refused, and names the link and where it leads, when one of
+      them, wherever it stands, leads to a file it would edit or to a directory that holds one at any depth. It is
+      refused likewise when a link brings the path of the document, or that of a file it would edit, into a project that
+      the file itself is not in. A file that any other link leads to is looked into as one at the link's place, where
+      its imports resolve. A directory in no project, to which only a link leads, refuses nothing where it cannot be
+      read. No link in the project refuses references. The answer never depends on which files are open. What files use
+      without an import, R-258, R-268, is not renamed: a public name of `std/core`, of a file it imports or of
+      `std/meta`, and a field of any type declared in one of them, which a public function may hand out. A rename writes
+      a short form in full where one of the two things it names keeps its name, `.{ width }` as `.{ breadth = width }`,
+      R-117, and `.{ shapes }` as `.{ shapes as forms }`, R-212. No second rename makes it short again: the way back to
+      the old name is refused where that is still written, or it keeps the long form. A form of a later phase that could
+      hide a use refuses references and a rename, and the reason names the file and the place that holds it. Neither
+      answers for a text that has changed: an edit or a cancel ends it at any time until its answer is sent, and a
+      client that takes `documentChanges` gets with each open document's edits the version they are for.
 - [ ] **R-006** `nya doc <symbol>` prints a declaration's signature, `///` comment and examples as text, and `nya doc
       +html` writes one HTML page per module from the `///` comments on exported declarations.
 - [ ] **R-007** A tree-sitter grammar, whose queries are R-402's, parses every file under `lib/std/` and `examples/`

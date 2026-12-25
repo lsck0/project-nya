@@ -7,8 +7,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use frontend::importers::{
-    CanonicalFile, CanonicalFiles, ImportRoot, Importer, ImporterSearch, NamedTwice, RootsAsked, SearchEnd, StopCheck,
-    file_named_twice, import_roots, importer_find,
+    CanonicalFile, CanonicalFiles, ImportRoot, Importer, ImporterSearch, LinkFollowed, NamedTwice, RootsAsked,
+    SearchEnd, StopCheck, file_named_twice, import_roots, importer_find,
 };
 use frontend::loader::{Layout, Library};
 use frontend::project::Projects;
@@ -17,6 +17,7 @@ use harness::sim::{Faults, Platform, Random, Seed};
 
 const SEEDS: u64 = 300;
 const FILES_MAX: u64 = 60;
+const EDITED: &str = "/project/geo/a.nl";
 
 fn platform(files: &[(&str, &str)]) -> Platform {
     let platform = Platform::simulated(Seed(0), Faults::NONE);
@@ -47,10 +48,11 @@ fn paths_through_links_lead_to_one_file() {
     assert_eq!(named, Some(NamedTwice { first: &paths[1], second: &paths[3] }), "the other file is no target");
 }
 
-/// The roots of what could import a file in `/project`, searched until `is_stopped`.
+/// The roots of what could import `EDITED`, searched until `is_stopped`.
 fn roots_found(platform: &Platform, is_stopped: StopCheck) -> Result<Vec<ImportRoot>, SearchEnd> {
     let asked = RootsAsked {
         projects: Projects::new(platform.files.as_ref(), Path::new("/toolchain")),
+        edited: BTreeSet::from([PathBuf::from(EDITED)]),
         declaring: BTreeSet::from([PathBuf::from("/project")]),
         home: None,
         folders: Vec::new(),
@@ -59,31 +61,46 @@ fn roots_found(platform: &Platform, is_stopped: StopCheck) -> Result<Vec<ImportR
     import_roots(&asked)
 }
 
-#[test]
-fn a_file_that_several_links_lead_to_is_among_the_files_of_a_root_once() {
-    let platform = platform(&[("/project/build.nl", ""), ("/project/a.nl", ""), ("/other/b.nl", ""), ("/other/c", "")]);
+/// `/project` with `EDITED` and links out of it, and what `import_roots` gives once `link` leads to `target`.
+fn roots_linked(link: &str, target: &str) -> Result<Vec<ImportRoot>, SearchEnd> {
+    let platform =
+        platform(&[("/project/build.nl", ""), (EDITED, ""), ("/project/tools/build.nl", ""), ("/other/b.nl", "")]);
+    platform.files.write(Path::new("/other/deep/c"), b"").expect("the file writes");
     let links = [
-        ("/project/a.nl", "/project/again.nl"),
         ("/other/b.nl", "/project/out/one.nl"),
-        ("/other/b.nl", "/project/out/two.nl"),
-        ("/other/c", "/project/out/note"),
+        ("/other/deep/c", "/project/out/note"),
         ("/nowhere.nl", "/project/out/gone.nl"),
         ("/project/out/round.nl", "/project/out/round.nl"),
-        ("/project", "/project/out/round"),
-        ("/", "/project/out/top"),
-        ("/other", "/project/other"),
-        ("/project", "/other/project"),
+        ("/other/deep", "/project/vendor/other"),
+        ("/other", "/other/deep/round"),
+        (target, link),
     ];
     for (target, link) in links {
         platform.files.symlink(Path::new(target), Path::new(link)).expect("the link is made");
     }
-    let root = |directory: &str, starts: &[&str]| ImportRoot {
-        directory: directory.into(),
-        starts: starts.iter().map(PathBuf::from).collect(),
-    };
-    let own = ["/project/a.nl", "/project/build.nl", "/project/out/one.nl"];
-    let found = roots_found(&platform, Arc::new(|| false)).expect("every directory lists");
-    assert_eq!(found, [root("/project", &own), root("/other", &["/other/b.nl"])]);
+    roots_found(&platform, Arc::new(|| false))
+}
+
+#[test]
+fn a_file_by_a_link_is_among_the_files_of_its_root_and_one_in_a_linked_directory_is_not() {
+    let starts = ["build.nl", "geo/a.nl", "out/one.nl", "tools.nl"].map(|path| Path::new("/project").join(path));
+    let own = ImportRoot { directory: PathBuf::from("/project"), starts: starts.to_vec() };
+    assert_eq!(roots_linked("/project/tools.nl", "/other/b.nl").expect("no link leads to the edited file"), [own]);
+}
+
+/// Wherever the link stands that the walk meets, and to whatever depth the directory it leads to holds the file.
+#[test]
+fn a_link_to_an_edited_file_or_to_a_directory_that_holds_one_ends_the_search() {
+    let places =
+        ["/project", "/project/vendor", "/project/out", "/project/.cache", "/project/tools", "/other/deep", "/"];
+    for place in places {
+        for target in [EDITED, "/project/geo", "/project", "/"] {
+            let link = Path::new(place).join("link.nl");
+            let ended = roots_linked(link.to_str().expect("a name of the test"), target);
+            let Err(SearchEnd::Linked(followed)) = ended else { panic!("{} to {target}: {ended:?}", link.display()) };
+            assert_eq!(followed, LinkFollowed { link, target: PathBuf::from(target) });
+        }
+    }
 }
 
 /// The searches look before each batch whether they are to end, and take none after.
