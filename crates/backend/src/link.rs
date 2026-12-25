@@ -316,13 +316,23 @@ fn objects_store(
         return Err(LinkError::DuplicateObject { name: pair[0].name.clone() });
     }
     for object in order {
-        let path = object_directory.join(format!("{}.o", object.name));
-        let text = path_text(&path)?;
-        platform.files.write(&path, &object.bytes).map_err(|error| write_error(&path, error.to_string()))?;
+        let text = object_path(object_directory, &object.name)?;
+        let path = Path::new(&text);
+        platform.files.write(path, &object.bytes).map_err(|error| write_error(path, error.to_string()))?;
         arguments.push(text);
         *bytes += object.bytes.len() as u64;
     }
     Ok(())
+}
+
+/// `object_directory/<name>.o` as the linker's argument, gathered in the memory of the argument itself.
+fn object_path(object_directory: &Path, name: &str) -> Result<String, LinkError> {
+    let extension = ".o";
+    let mut path = PathBuf::with_capacity(object_directory.as_os_str().len() + 1 + name.len() + extension.len());
+    path.push(object_directory);
+    path.push(name);
+    path.as_mut_os_string().push(extension);
+    path.into_os_string().into_string().or_else(|path| path_text(Path::new(&path)))
 }
 
 fn write_error(path: &Path, message: String) -> LinkError {
@@ -355,9 +365,9 @@ fn linker_run(platform: &Platform, objects: &[String], libraries: &Libraries, li
         })
     };
     let output = ["-o".to_owned(), linked];
-    let link = [objects, &libraries.archives, &libraries.system, &output].concat();
+    let link = || [objects, &libraries.archives, &libraries.system, &output].concat();
     let tool = LINKER.to_owned();
-    let ran = match run(link.clone()) {
+    let ran = match run(link()) {
         Err(error) => return Err(LinkError::Spawn { tool, message: error.to_string() }),
         Ok(ran) if ran.code == Some(0) => return Ok(()),
         Ok(ran) => ran,
@@ -366,7 +376,7 @@ fn linker_run(platform: &Platform, objects: &[String], libraries: &Libraries, li
     let copied = [objects, &libraries.archives].concat();
     let control = [&[CONTROL_MAIN.to_owned(), data][..], &copied, &[default], &libraries.system, &output].concat();
     let exits = |arguments, code| run(arguments).is_ok_and(|ran| ran.code == Some(code));
-    let refused = ran.code == Some(REFUSED_CODE) && exits(link, REFUSED_CODE) && exits(control, 0);
+    let refused = ran.code == Some(REFUSED_CODE) && exits(link(), REFUSED_CODE) && exits(control, 0);
     let stderr = String::from_utf8_lossy(&ran.stderr).into_owned();
     Err(if refused { LinkError::Refused { tool, stderr } } else { LinkError::Failed { tool, code: ran.code, stderr } })
 }
