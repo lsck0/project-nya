@@ -453,7 +453,7 @@ struct Check {
     failure: Option<String>,
 }
 
-const _: () = assert!(size_of::<Check>() == 304);
+const _: () = assert!(size_of::<Check>() == 312);
 
 impl Check {
     /// Publishes the next target's diagnostics, and goes on in the background, until an edit ends its revision. A
@@ -492,7 +492,7 @@ struct OutlinedChecks {
     imported: Vec<Check>,
 }
 
-const _: () = assert!(size_of::<OutlinedChecks>() == 280);
+const _: () = assert!(size_of::<OutlinedChecks>() == 288);
 
 impl OutlinedChecks {
     /// Finds what the checks share, once and before the first of them, then starts them, those of the imported files in

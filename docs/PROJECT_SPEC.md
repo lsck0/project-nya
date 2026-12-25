@@ -5803,24 +5803,26 @@ Requirement ids point to where the rule lives now.
   `incremental`, which conflicts with its build directory names, and `cargo xtask fuzz-smoke` holds each wrapper to a
   `[[bin]]` of its own name. Every tracked function takes `&dyn salsa::Database`: executions are counted from the
   trace's query events, a cache hit is a method's answer with no query executing or blocking on its thread as salsa's
-  `WillExecute` and `WillBlockOn` events report them, and `file_parse` counts the trees it holds in a singleton input,
-  `TreeLedger`, set once at `HIGH` durability. `file_parse` keeps one tree per thread under salsa's LRU, read only by
-  `file_summary` and `declaration_syntax`, the summary carrying the parse diagnostics; a round's job asks every query of
-  its file while that tree is cached, so no tree parses twice, a test counting `file_parse`'s executions on the
-  simulated executor and on 3 threads. Salsa evicts past the LRU only at a write, which waits for every handle, so a
-  round runs its jobs in batches of one file per thread, largest file first, and evicts after each: a load holds at most
-  the LRU's trees and one batch's, twice the threads, and after the load the LRU's alone, the trace counting the peak
-  trees and bytes and the cache hits. Measured 2026-12-22 on this machine, 32 cores under a load average of 38, inside
-  `fence`, release, fastest of 15, over 64 files of which every eighth holds 4000 functions and the rest 80 each:
-  batches in path order took 184 ms at 8 threads against 121 ms for one map per round, which holds all 65 trees, since
-  each batch waited for its largest file; largest first took 89 ms at 8 threads, 99 at 4 and 162 at 1, under one map's
-  129, 150 and 200, holding 16 trees at most. A single file's project root is its directory joined onto the current one,
-  so it is absolute, and its root file the path from there, the form an import naming it resolves to, so a cycle back to
-  it loads it once; superseded 2026-12-24 for a file below a `build.nl`, whose directory is the root, R-442. A job's
-  panic resumes on the loader's thread once its round ends, the crash funnel keeping the job's record. Rejected: a
-  loader that loads `std/core.nl` for every file (`scope main;` would stop checking without a `std/`), absolute spans
-  in the copies (R-381's measurement), a db trait carrying an execution count beside the probe (a second count of what
-  the trace counts), and one map per round (every tree of a round held at once).
+  `WillExecute` and `WillBlockOn` events report them (since 2026-12-25: with no query executing on its thread, counted
+  by each handle as its bodies run, since salsa's events cost at every read), and `file_parse` counts the trees it holds
+  in a singleton input, `TreeLedger`, set once at `HIGH` durability. `file_parse` keeps one tree per thread under
+  salsa's LRU, read only by `file_summary` and `declaration_syntax`, the summary carrying the parse diagnostics; a
+  round's job asks every query of its file while that tree is cached, so no tree parses twice, a test counting
+  `file_parse`'s executions on the simulated executor and on 3 threads. Salsa evicts past the LRU only at a write, which
+  waits for every handle, so a round runs its jobs in batches of one file per thread, largest file first, and evicts
+  after each: a load holds at most the LRU's trees and one batch's, twice the threads, and after the load the LRU's
+  alone, the trace counting the peak trees and bytes and the cache hits. Measured 2026-12-22 on this machine, 32 cores
+  under a load average of 38, inside `fence`, release, fastest of 15, over 64 files of which every eighth holds 4000
+  functions and the rest 80 each: batches in path order took 184 ms at 8 threads against 121 ms for one map per round,
+  which holds all 65 trees, since each batch waited for its largest file; largest first took 89 ms at 8 threads, 99 at 4
+  and 162 at 1, under one map's 129, 150 and 200, holding 16 trees at most. A single file's project root is its
+  directory joined onto the current one, so it is absolute, and its root file the path from there, the form an import
+  naming it resolves to, so a cycle back to it loads it once; superseded 2026-12-24 for a file below a `build.nl`, whose
+  directory is the root, R-442. A job's panic resumes on the loader's thread once its round ends, the crash funnel
+  keeping the job's record. Rejected: a loader that loads `std/core.nl` for every file (`scope main;` would stop
+  checking without a `std/`), absolute spans in the copies (R-381's measurement), a db trait carrying an execution count
+  beside the probe (a second count of what the trace counts), and one map per round (every tree of a round held at
+  once).
 
 - 2026-12-22, the codegen dump's items, decided by the agent, under the principles of R-378 (each stage's data seen
   through `-compiler_dump <stage>`, one `dump` event per item) and R-025 (every lowered function has a stable symbol):

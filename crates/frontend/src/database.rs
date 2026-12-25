@@ -4,7 +4,7 @@
 //! plain function below it. A query keeps its answer or the phase that stops it, `Kept`, and `queries_asked` declares
 //! the function under its plain name that every other reader calls. Every result keyed below the file is position-free.
 //! The rest of the compiler calls `Database`'s methods, never salsa, and `Database::apply_edit` is the one write path.
-//! A method answered without a query executing or waiting on its thread, as salsa's events report them, is a cache hit,
+//! A method answered without a query executing on its thread is a cache hit, counted by its own handle, `CacheHits`,
 //! and every tree `file_parse` holds is counted from its parse to its eviction in the singleton `TreeLedger`, so the
 //! loader's trace carries the cache hits and the peak of trees and of their bytes, R-378.
 //!
@@ -511,6 +511,7 @@ type Kept<Answer> = Result<Answer, &'static str>;
 /// the body allocates counts for `owner`, what salsa does around it for salsa.
 fn answer_or_phase<Answer>(owner: Owner, build: impl FnOnce() -> Answer) -> Kept<Answer> {
     let _owner = owner_enter(owner);
+    QUERIES_EXECUTED.with(|executed| executed.set(executed.get() + 1));
     supported(build).map_err(|NotSupported(phase)| phase)
 }
 
@@ -1894,8 +1895,8 @@ fn tree_bytes(tree: &SyntaxTree) -> u64 {
 #[salsa::db]
 #[derive(Clone)]
 pub struct Database {
+    cache_hits: CacheHits,
     storage: salsa::Storage<Self>,
-    cache_hits: Arc<AtomicU64>,
     /// The files that left the program, by path: an input is never freed, so a file that comes back takes its own.
     files_left: Arc<BTreeMap<PathBuf, SourceFile>>,
     outlined: Arc<Mutex<Option<(salsa::Revision, OutlinedReads)>>>,
@@ -1934,15 +1935,34 @@ struct NamesChecked {
 impl salsa::Database for Database {}
 
 thread_local! {
-    /// The queries this thread executed or waited on another thread for, as salsa's events report them.
-    static QUERY_WORK: Cell<u64> = const { Cell::new(0) };
+    /// The queries this thread executed, counted by `answer_or_phase`, which every query runs its body through.
+    static QUERIES_EXECUTED: Cell<u64> = const { Cell::new(0) };
 }
 
-/// salsa's event hook: counts on the event's own thread each query that executes or blocks on another thread's
-/// execution, the work a cache hit has none of.
-fn query_event(event: salsa::Event) {
-    if let salsa::EventKind::WillExecute { .. } | salsa::EventKind::WillBlockOn { .. } = event.kind {
-        QUERY_WORK.with(|work| work.set(work.get() + 1));
+/// The cache hits of one handle, which writes no memory that another thread reads until it ends: only then its count
+/// joins those of the handles that ended before.
+#[derive(Default)]
+struct CacheHits {
+    own: Cell<u64>,
+    ended: Arc<AtomicU64>,
+}
+
+impl CacheHits {
+    fn total(&self) -> u64 {
+        self.ended.load(Ordering::Relaxed) + self.own.get()
+    }
+}
+
+impl Clone for CacheHits {
+    /// The count of a new handle, which has none of its own yet.
+    fn clone(&self) -> Self {
+        Self { own: Cell::new(0), ended: self.ended.clone() }
+    }
+}
+
+impl Drop for CacheHits {
+    fn drop(&mut self) {
+        self.ended.fetch_add(self.own.get(), Ordering::Relaxed);
     }
 }
 
@@ -2021,19 +2041,28 @@ pub fn supported<Answer>(work: impl FnOnce() -> Answer) -> Result<Answer, NotSup
 impl Database {
     /// An empty program over `layout`; `file_parse` keeps the trees of `threads` files, one per thread.
     pub fn new(layout: Layout, threads: usize, shader_compiler: ShaderCompiler) -> Self {
-        Self::with_events(layout, threads, shader_compiler, Box::new(query_event))
+        Self::over_storage(layout, threads, shader_compiler, salsa::Storage::new(None))
     }
 
-    /// `new` over `events` as salsa's event hook.
+    /// `new` over `events` as salsa's event hook, which salsa calls at every read of a query, not only where one runs.
+    #[cfg(test)]
     fn with_events(
         layout: Layout,
         threads: usize,
         shader_compiler: ShaderCompiler,
         events: Box<dyn Fn(salsa::Event) + Send + Sync>,
     ) -> Self {
-        let storage = salsa::Storage::new(Some(events));
+        Self::over_storage(layout, threads, shader_compiler, salsa::Storage::new(Some(events)))
+    }
+
+    fn over_storage(
+        layout: Layout,
+        threads: usize,
+        shader_compiler: ShaderCompiler,
+        storage: salsa::Storage<Self>,
+    ) -> Self {
         let mut database =
-            Self { storage, cache_hits: Arc::default(), files_left: Arc::default(), outlined: Arc::default() };
+            Self { cache_hits: CacheHits::default(), storage, files_left: Arc::default(), outlined: Arc::default() };
         let _program = Program::builder(Vec::new(), Vec::new(), Vec::new(), layout, Vec::new())
             .durability(Durability::HIGH)
             .layout_durability(Durability::NEVER_CHANGE)
@@ -3294,20 +3323,20 @@ impl Database {
         self.asked(|database| signature_syntax(database, declaration))
     }
 
-    /// A query's answer, counting a cache hit when no query executed or waited on this thread to give it: exact at
-    /// any thread count, though which of two handles asking one query at once finds the memo is the schedule's.
+    /// A query's answer, counting a cache hit when no query executed on this thread to give it, so one that another
+    /// thread executed while this one waited is a hit too.
     fn asked<Answer>(&self, query: impl FnOnce(&Self) -> Answer) -> Answer {
-        let before = QUERY_WORK.with(Cell::get);
+        let executed_before = QUERIES_EXECUTED.with(Cell::get);
         let answer = query(self);
-        if QUERY_WORK.with(Cell::get) == before {
-            self.cache_hits.fetch_add(1, Ordering::Relaxed);
+        if QUERIES_EXECUTED.with(Cell::get) == executed_before {
+            self.cache_hits.own.set(self.cache_hits.own.get() + 1);
         }
         answer
     }
 
-    /// The answers `Database`'s query methods gave without executing a query, over every handle.
+    /// The answers that this handle's query methods, and those of the handles that ended, gave without executing a query.
     pub fn cache_hits(&self) -> u64 {
-        self.cache_hits.load(Ordering::Relaxed)
+        self.cache_hits.total()
     }
 
     /// The trees `file_parse` holds now, across every handle.
