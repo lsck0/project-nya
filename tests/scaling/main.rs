@@ -33,6 +33,12 @@ const BUDGETS_PATH: &str = "benches/budgets.toml";
 const ITEMS_PER_ROW: u64 = 1000;
 /// The workers of the runs beside the one worker's.
 const WORKERS: u32 = 8;
+/// The batches of a command that ask the database, each through a handle for each worker: the check ahead, the reports of
+/// the files and the lowering.
+const HANDLES_PER_WORKER: i64 = 3;
+/// The keys of `[scaling]` beside its owners.
+const BOUNDS: [&str; 4] =
+    ["calls_fixed_max", "calls_per_worker_max", "check_calls_per_worker_max", "salsa_calls_per_handle_max"];
 
 // ------------------------------------------------------------------------------------------------------------- the law
 
@@ -144,11 +150,26 @@ fn axis_judge(axis: &Axis, scaling: &toml::Table) -> Result<String, String> {
     growth_judge(axis, &growth_of(axis, &axis_measure(axis))?, scaling)
 }
 
-/// Holds what `WORKERS` workers add to one worker's calls to `calls_per_worker_max` of `scaling` for each worker more
-/// and each owner. The schedule moves the calls by a few, so they are held to a bound and to no exact number.
+/// The calls that the workers beside the first may add for `owner`, whatever the items: `calls_per_worker_max` of
+/// `scaling` for each, or `check_calls_per_worker_max` for the checker, whose scratch has a list for each thing it
+/// builds. salsa keeps pages and a list of questions for each handle on the database and makes a call when one waits for
+/// another, so its bound is `salsa_calls_per_handle_max` for each of a worker's `HANDLES_PER_WORKER`.
+fn worker_calls_max(owner: Owner, scaling: &toml::Table) -> u64 {
+    let bound_of = |name: &str| scaling.get(name).and_then(toml::Value::as_integer);
+    let shared = bound_of("calls_per_worker_max").unwrap_or(0);
+    let per_worker = if owner == Owner::Salsa {
+        bound_of("salsa_calls_per_handle_max").map_or(shared, |bound| bound * HANDLES_PER_WORKER)
+    } else if owner == Owner::Check {
+        bound_of("check_calls_per_worker_max").unwrap_or(shared)
+    } else {
+        shared
+    };
+    u64::from(WORKERS - 1) * u64::try_from(per_worker).unwrap_or(0)
+}
+
+/// Holds what `WORKERS` workers add to one worker's calls to `worker_calls_max` for each owner. The schedule moves the
+/// calls, so they are held to a bound and to no exact number.
 fn workers_judge(axis: &Axis, scaling: &toml::Table) -> Result<(), String> {
-    let per_worker = scaling.get("calls_per_worker_max").and_then(toml::Value::as_integer).unwrap_or(0);
-    let added_max = u64::from(WORKERS - 1) * u64::try_from(per_worker).unwrap_or(0);
     let mut failures = String::new();
     for items in [axis.count, 2 * axis.count] {
         let _first = prepared_run((axis.run)(RunSize { items, threads: WORKERS }));
@@ -156,7 +177,7 @@ fn workers_judge(axis: &Axis, scaling: &toml::Table) -> Result<(), String> {
         let shared = prepared_run((axis.run)(RunSize { items, threads: WORKERS }));
         for &owner in Owner::ALL {
             let added = shared.calls.of(owner).saturating_sub(alone.calls.of(owner));
-            if added > added_max {
+            if added > worker_calls_max(owner, scaling) {
                 let (kind, name) = (axis.kind, owner.name());
                 writeln!(failures, "{kind}: {WORKERS} workers add {added} calls to {name} over {items} items").unwrap();
             }
@@ -247,7 +268,7 @@ fn calls_of_more_workers_stay_in_their_bound() {
     let scaling = scaling_read();
     let judged = AXES.iter().filter(|axis| axis.on_workers).filter_map(|axis| workers_judge(axis, &scaling).err());
     let failures: String = judged.collect();
-    assert_eq!(failures, "", "more than calls_per_worker_max of benches/budgets.toml");
+    assert_eq!(failures, "", "more than a worker may add by benches/budgets.toml");
 }
 
 /// A row names an owner and an axis and is above 0, so none stays that nothing holds; their sum is told in each run.
@@ -258,10 +279,7 @@ fn rows_name_an_owner_and_an_axis() {
     let mut calls = 0;
     for (owner, row) in &scaling {
         let Some(row) = row.as_table() else {
-            assert!(
-                ["calls_fixed_max", "calls_per_worker_max"].contains(&owner.as_str()),
-                "[scaling] {owner} is unknown"
-            );
+            assert!(BOUNDS.contains(&owner.as_str()), "[scaling] {owner} is unknown");
             continue;
         };
         assert!(Owner::ALL.iter().any(|known| known.name() == owner), "[scaling.{owner}] names no owner");
@@ -394,8 +412,12 @@ fn law_fails_an_allocation_per_item_of_more_workers() {
     let constant = |size: RunSize| {
         planted(size.items, move |_| (1..size.threads).for_each(|worker| drop(std::hint::black_box(Box::new(worker)))))
     };
-    let judged = workers_judge(&Axis { kind: "planted", count: 100, on_workers: true, run: constant }, &scaling);
-    assert_eq!(judged, Ok(()));
+    let constant = Axis { kind: "planted", count: 100, on_workers: true, run: constant };
+    assert_eq!(workers_judge(&constant, &scaling), Ok(()));
+    let owned: toml::Table = "calls_per_worker_max = 10\ncheck_calls_per_worker_max = 0".parse().unwrap();
+    let expected = "planted: 8 workers add 7 calls to check over 100 items\n\
+                    planted: 8 workers add 7 calls to check over 200 items\n";
+    assert_eq!(workers_judge(&constant, &owned), Err(expected.to_owned()));
 }
 
 #[test]

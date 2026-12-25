@@ -1584,6 +1584,9 @@ bench = "hot_reload::session"            # <file>::<input>, timed by -wall and c
 instructions = 0
 [scaling]                       # R-378: calls to the allocator, held by tests/scaling/, written by cargo xtask scaling
 calls_fixed_max = 12000         # what no item adds, a bound and no ratchet
+calls_per_worker_max = 16       # what a worker beside the first may add for an owner, whatever the items
+check_calls_per_worker_max = 18 # the same for the checker, whose scratch has more lists
+salsa_calls_per_handle_max = 28 # the same for salsa, for each handle a worker holds on the database
 [scaling.check]                 # by who makes them, for 1,000 more items of each axis; a missing number is 0
 functions = 834590
 [component.type_checker]        # Line budgets: one row per row of the table, its paths that table's column
@@ -10347,6 +10350,22 @@ Requirement ids point to where the rule lives now.
   allocator is unsafe code, and a job carries the owner of its spawner in its `JobContext`. Owners are named in builds
   with debug assertions alone, so a release build spends nothing. Rejected: a hook of the executor that carries the
   owner, a second way to do the same.
+- 2026-12-25, what a further worker may add to the calls, by owner, decided by the agent under the principles of R-378.
+  Bodies, constants, files and lowering now run on all threads, so a worker beside the first makes first calls of its
+  own, and none that grows with the items. The checker's are the lists of its scratch, each reserved at 1,024 entries
+  with its first use: `check_calls_per_worker_max`, 18, 116 calls the most of 350 measured runs for seven workers, 188
+  before the lists were reserved. salsa's are a page for each kind of value a handle makes, the list of the questions a
+  query asks, and one call whenever a handle waits for a query that another runs: `salsa_calls_per_handle_max`, 28, for
+  each of the three handles of a worker, that of the check ahead, of the files and of the lowering. The most of 350 runs
+  was 486 calls for 21 handles, half of them made 205 or fewer. The list doubles as it grows, so it costs a handle two
+  calls at most for each doubling of the most questions one query asks, whatever the count of queries. The waits follow
+  the schedule and no count of items: 16 times the items brought the middle run of functions from 226 to 294 calls and
+  that of instances from 280 to 342. Every other owner keeps `calls_per_worker_max`. Five rows of `scaling.salsa` had
+  risen by one or two calls between n and 2n: it was that list, which the lowering's handle grew anew at one thread. One
+  thread now lowers through the caller's handle, and the rows are what they were. Rejected: the five rows raised, which
+  hides a cost each time; one bound for all owners, which would let the parser or the driver add what only salsa needs;
+  salsa left out of the law; the scratch reserved when the pool starts, which charges a command that checks nothing for
+  lists it never uses.
 - 2026-12-25, rows of their own for the lowering and the IR, decided by the agent under the principles of R-378: their
   cost stood hidden in the `check` and `codegen` rows, whose inputs lower two functions and verify generated modules.
   `[stage.lower]` and `[stage.ir]` take `lower.rs` and `ir.rs` out of those rows and count over ten files of the

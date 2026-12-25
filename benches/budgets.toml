@@ -521,10 +521,13 @@ instructions = 255148295
 tests = ["tests/fuzz/generate.rs"]
 
 # Calls to the allocator for 1,000 more items of each axis of tests/scaling/axes.rs, by who makes them, R-378. The law is
-# a missing row; `cargo xtask scaling` writes what fell. `calls_fixed_max` bounds what no item adds.
+# a missing row; `cargo xtask scaling` writes what fell. `calls_fixed_max` bounds what no item adds,
+# and the other three what a worker beside the first, or its handle on the database, may add.
 [scaling]
 calls_fixed_max = 12000
 calls_per_worker_max = 16
+check_calls_per_worker_max = 18
+salsa_calls_per_handle_max = 28
 
 [scaling.salsa]
 functions = 48640
@@ -623,12 +626,10 @@ references = 11000
 renames = 11000
 
 [scaling.constants]
-functions = 10
-files = 3030
-instances = 24025
-captures = 10
-signature_constants = 36045
-errors = 10
+files = 3010
+instances = 24015
+signature_constants = 36005
+errors = 5
 requests = 12000
 
 [scaling.layout]
