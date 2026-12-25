@@ -103,13 +103,13 @@ mod llvm {
     use inkwell::basic_block::BasicBlock;
     use inkwell::builder::Builder;
     use inkwell::context::Context;
+    use inkwell::data_layout::DataLayout;
     use inkwell::intrinsics::Intrinsic;
     use inkwell::module::{FlagBehavior, Linkage, Module};
     use inkwell::passes::PassBuilderOptions;
     use inkwell::support::LLVMString;
     use inkwell::targets::{
-        CodeModel, FileType, InitializationConfig, RelocMode, Target, TargetData, TargetMachine, TargetMachineOptions,
-        TargetTriple,
+        CodeModel, FileType, InitializationConfig, RelocMode, Target, TargetMachine, TargetMachineOptions, TargetTriple,
     };
     use inkwell::types::{
         ArrayType, AsTypeRef, BasicType, BasicTypeEnum, FloatType, FunctionType, IntType, StructType,
@@ -128,7 +128,6 @@ mod llvm {
         LLVMSetValueName2, LLVMStructTypeInContext, LLVMValueAsMetadata,
     };
     use llvm_sys::prelude::{LLVMDiagnosticInfoRef, LLVMTypeRef, LLVMValueRef};
-    use llvm_sys::target::LLVMSetModuleDataLayout;
     use llvm_sys::{LLVMAtomicRMWBinOp, LLVMDiagnosticSeverity, LLVMInlineAsmDialect};
 
     /// The widest integer a value may have, R-347's `u128` and `s128`.
@@ -727,7 +726,7 @@ mod llvm {
                 i32::from(selection.global_isel),
             );
         }
-        let (module_triple, data_layout) = (machine.get_triple(), machine.get_target_data());
+        let (module_triple, data_layout) = (machine.get_triple(), machine.get_target_data().get_data_layout());
         Ok(KeptMachine {
             triple: target.triple.clone(),
             optimization,
@@ -746,7 +745,7 @@ mod llvm {
         architecture: Architecture,
         /// The triple and the data layout every module of the machine has.
         module_triple: TargetTriple,
-        data_layout: TargetData,
+        data_layout: DataLayout,
     }
 
     thread_local! {
@@ -792,8 +791,7 @@ mod llvm {
         let module = context.create_module(name);
         module.set_source_file_name(name);
         module.set_triple(&kept.module_triple);
-        // SAFETY: the module and the data layout are live, and LLVM copies the layout before the call returns.
-        unsafe { LLVMSetModuleDataLayout(module.as_mut_ptr(), kept.data_layout.as_mut_ptr()) };
+        module.set_data_layout(&kept.data_layout);
         if let Some(abi) = kept.architecture.abi() {
             module.add_metadata_flag("target-abi", FlagBehavior::Error, context.metadata_string(abi));
         }
