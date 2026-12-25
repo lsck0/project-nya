@@ -10347,3 +10347,9 @@ Requirement ids point to where the rule lives now.
   part of the fall of `scaling.lower` for shaders is no saving: the shader queries count for the check, which runs them.
   From here on a row only falls. Rejected: the rises of the stages written into their rows, which spends the gate on the
   first day; a margin of a few calls for salsa's tables, which would hide the first call of a new cause.
+- 2026-12-25, `scaling.salsa`'s `instances` goes to 91,770 from 91,765, decided by the agent under the principles of
+  R-378 and R-142. A mistake in a constant or a type that the body of a function of `std/` declares ended the compiler
+  with an internal error, so the check now reads these declarations, `declarations_held`. The program of the row has 200
+  items more in its second run, and the rise is one call over all of them and none for each: without that reading it is
+  gone, and what is read are the same few functions of `std/` in both runs. It is a table that doubles at another count,
+  as in the entry before. Rejected: the reading left out, which brings the internal error back.

@@ -479,7 +479,7 @@ calls_per_worker_max = 16
 [scaling.salsa]
 functions = 48640
 files = 67290
-instances = 91765
+instances = 91770
 captures = 24460
 signature_constants = 54690
 shaders = 19580
@@ -582,19 +582,19 @@ signature_constants = 125545
 shaders = 56000
 
 [scaling.codegen]
-functions = 144695
-files = 80460
-instances = 159670
-captures = 59205
-signature_constants = 42520
+functions = 52815
+files = 52460
+instances = 64030
+captures = 6425
+signature_constants = 7370
 shaders = 1671000
 
 [scaling.link]
-functions = 60
-files = 7000
-instances = 120
-captures = 60
-signature_constants = 60
+functions = 20
+files = 2000
+instances = 40
+captures = 20
+signature_constants = 20
 
 [scaling.bind]
 headers = 1207020

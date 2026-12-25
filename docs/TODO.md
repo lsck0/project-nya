@@ -81,8 +81,6 @@ branch goes once it has landed or the designer dropped it. `git log master..<bra
   reaches ends the compiler with an internal error, exit 4.
 - `refactor/threads`: bodies, constants and files are checked on all threads. Its batches do not name the owner of an
   allocator call yet, and no wall time was measured on a quiet machine.
-- `refactor/codegen-local`, allocator calls from 13,070 to 3,403 in `debug` and from 23,046 to 13,043 in `release`: a
-  review again, and the 4,900 lines of `nya_native`.
 - `skills/simulation`: a bench seed fixed by a rule, never by its count, and the budget compared with the same seed.
 - `skills/style-debt`: the places that the third stack added to `benches/style.toml`.
 - `wip/project-root`, R-442, and `wip/rename`: six findings, `.git/findings-2026-12-25/review-project-root.md`, and
@@ -274,7 +272,7 @@ this file:
 - `.git/findings-2026-12-25/refactor-order.md`, the seven reports merged into the waves: 104 steps.
 - `.git/findings-2026-12-25/review-project-root.md`: 6 findings.
 - `.git/findings-2026-12-25/review-batch-and-log.md`: 4 findings, B1, B2, S1 and S2.
-- `.git/findings-2026-12-25/review-codegen-and-constants.md`: 2 findings, C1 and K1.
+- `.git/findings-2026-12-25/review-codegen-and-constants.md`: 1 finding, K1.
 - `.git/findings-2026-12-25/branches.md`: the verdicts on 35 old branches.
 - `.git/findings-2026-12-25/fix-calls-programs/`: 25 programs that show findings of the audit.
 
@@ -544,6 +542,9 @@ Types, calls and generics:
 - `generic_value` of `check/scopes.rs` reads the members of a struct or a union that a declaration writes. Once
   `const G := made();` binds a macro's generic, R-255, P5, it has to read those of the expansion, or a cycle through
   `G` is told as a row that is too long.
+- Codegen still calls the allocator about 53 times for an added function, 64 for an instance and 52 for a file, R-378:
+  `aggregates_passed_without_copy`, the new data blocks, `writes` of a tail call, `edge_argument_blocks_create` and
+  `edges_required` in `codegen_llvm.rs`.
 - `held_parameters` keeps no answer, so each use of a chain of generics walks the chain again: 1.6 s in a debug build
   for 1,500 structs over a chain of 200.
 - Macros, R-255, P5. A call waits that runs code, that has a default, that is attached to a type, or that is declared in
