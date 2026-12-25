@@ -49,6 +49,29 @@ pub(crate) fn lock<Value>(mutex: &Mutex<Value>) -> MutexGuard<'_, Value> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// A value on cache lines of its own, a pair of them, since the processor fetches lines by twos: threads that write it
+/// take no line from threads that read what stands beside it.
+#[repr(align(128))]
+pub(crate) struct CacheAligned<Value> {
+    value: Value,
+}
+
+const _: () = assert!(align_of::<CacheAligned<u8>>() == 128 && size_of::<CacheAligned<u8>>() == 128);
+
+impl<Value> CacheAligned<Value> {
+    pub(crate) const fn new(value: Value) -> Self {
+        Self { value }
+    }
+}
+
+impl<Value> std::ops::Deref for CacheAligned<Value> {
+    type Target = Value;
+
+    fn deref(&self) -> &Value {
+        &self.value
+    }
+}
+
 // ---------------------------------------------------------------------------------------------------- context hook
 
 /// The spawning thread's context, captured at a spawn.

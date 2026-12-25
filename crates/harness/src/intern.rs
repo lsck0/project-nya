@@ -24,7 +24,7 @@ use hashbrown::HashTable;
 use rustc_hash::FxHasher;
 use xxhash_rust::xxh3::xxh3_64;
 
-use crate::jobs::lock;
+use crate::jobs::{CacheAligned, lock};
 use crate::log::Level;
 
 /// A name's id, dense from 0 in the order its interner first saw each name. It has no `Ord`: ids differ between runs
@@ -75,14 +75,9 @@ struct Shard {
     name_bytes: u64,
 }
 
-/// A shard on cache lines of its own, so two threads locking neighbouring shards never share a line.
-#[repr(align(128))]
-struct ShardLock(Mutex<Shard>);
-
 const _: () = assert!(size_of::<NameId>() == 4);
 const _: () = assert!(size_of::<Entry>() == 16);
 const _: () = assert!(size_of::<Slot>() == 24);
-const _: () = assert!(align_of::<ShardLock>() == 128);
 const _: () = assert!(CHUNK_COUNT == 23);
 const _: () = assert!(SHARD_COUNT.is_power_of_two() && SHARD_COUNT.ilog2() + SHARD_SHIFT <= 57);
 
@@ -133,9 +128,10 @@ pub struct NameInterner {
     /// another's.
     cache_bytes: Arc<AtomicU64>,
     /// The ids handed out, and those being handed out by a thread still inside its shard's lock.
-    name_count: AtomicU64,
+    name_count: CacheAligned<AtomicU64>,
     chunks: [OnceLock<Box<[Slot]>>; CHUNK_COUNT],
-    shards: [ShardLock; SHARD_COUNT],
+    /// Each on lines of its own, so two threads locking neighbouring shards never share one.
+    shards: [CacheAligned<Mutex<Shard>>; SHARD_COUNT],
 }
 
 const _: fn() = || {
@@ -154,9 +150,11 @@ impl NameInterner {
     pub fn new() -> Self {
         Self {
             cache_bytes: Arc::default(),
-            name_count: AtomicU64::new(0),
+            name_count: CacheAligned::new(AtomicU64::new(0)),
             chunks: [const { OnceLock::new() }; CHUNK_COUNT],
-            shards: std::array::from_fn(|_| ShardLock(Mutex::new(Shard { table: HashTable::new(), name_bytes: 0 }))),
+            shards: std::array::from_fn(|_| {
+                CacheAligned::new(Mutex::new(Shard { table: HashTable::new(), name_bytes: 0 }))
+            }),
         }
     }
 
@@ -174,7 +172,7 @@ impl NameInterner {
 
     /// The shard's entry for `name`, inserting it with the next id when the shard has none.
     fn shard_find_or_insert(&self, hash: u64, name: &str) -> ShardEntry {
-        let mut shard = lock(&self.shards[shard_index(hash)].0);
+        let mut shard = lock(&self.shards[shard_index(hash)]);
         if let Some(entry) = shard.table.find(hash, |entry| self.entry_holds_name(entry, hash, name)) {
             return ShardEntry { entry: *entry, inserted_bytes: None };
         }
@@ -248,7 +246,7 @@ impl NameInterner {
             cache_bytes: self.cache_bytes.load(Ordering::Relaxed),
         };
         for shard in &self.shards {
-            let shard = lock(&shard.0);
+            let shard = lock(shard);
             statistics.name_bytes += shard.name_bytes;
             statistics.table_bytes += shard.table.allocation_size() as u64;
         }
@@ -390,14 +388,19 @@ struct KeyNode<Key> {
 
 const _: () = assert!(size_of::<KeyNode<()>>() == 32);
 
-/// Canonical type keys to `TypeId`s and back, shared by every thread of a session, no operation taking a lock, since
-/// every checking thread interns. The keys lie in a hash trie: a key's hash picks a root, then a child per level, two
-/// bits each.
-pub struct TypePool<Key> {
+/// What a pool counts, written once per new key by the thread that brings it.
+struct TypeCounts {
     /// The ids taken, those of nodes that lost their race among them.
     taken: AtomicU64,
     /// The keys linked, each once.
     linked: AtomicU64,
+}
+
+/// Canonical type keys to `TypeId`s and back, shared by every thread of a session, no operation taking a lock, since
+/// every checking thread interns. The keys lie in a hash trie: a key's hash picks a root, then a child per level, two
+/// bits each.
+pub struct TypePool<Key> {
+    counts: CacheAligned<TypeCounts>,
     chunks: [OnceLock<Box<[KeyNode<Key>]>>; CHUNK_COUNT],
     roots: Box<[AtomicU32]>,
 }
@@ -412,8 +415,7 @@ impl<Key: Hash + Eq> TypePool<Key> {
     pub fn new(seeds: impl IntoIterator<Item = Key>) -> Self {
         const { assert!(!std::mem::needs_drop::<Key>(), "a key owns no memory, so `bytes` counts all the pool holds") }
         let pool = Self {
-            taken: AtomicU64::new(0),
-            linked: AtomicU64::new(0),
+            counts: CacheAligned::new(TypeCounts { taken: AtomicU64::new(0), linked: AtomicU64::new(0) }),
             chunks: [const { OnceLock::new() }; CHUNK_COUNT],
             roots: (0..ROOT_COUNT).map(|_| AtomicU32::new(0)).collect(),
         };
@@ -465,7 +467,7 @@ impl<Key: Hash + Eq> TypePool<Key> {
     /// Links the node of `id` into the empty `link`; the error is the link of the thread that was faster.
     fn key_node_link(&self, link: &AtomicU32, id: TypeId) -> Result<(), u32> {
         link.compare_exchange(0, id.0 + 1, Ordering::AcqRel, Ordering::Acquire)?;
-        self.linked.fetch_add(1, Ordering::Relaxed);
+        self.counts.linked.fetch_add(1, Ordering::Relaxed);
         thread_cache_with(|cache| cache.counts.types += 1);
         Ok(())
     }
@@ -480,7 +482,7 @@ impl<Key: Hash + Eq> TypePool<Key> {
 
     /// Takes the next id and sets its node's key, linked nowhere yet.
     fn key_node_create(&self, hash: u64, key: Key) -> TypeId {
-        let index = self.taken.fetch_add(1, Ordering::Relaxed);
+        let index = self.counts.taken.fetch_add(1, Ordering::Relaxed);
         let Some(id) = u32::try_from(index).ok().filter(|index| *index != u32::MAX) else {
             panic!("the type pool is full: every TypeId is taken")
         };
@@ -508,7 +510,7 @@ impl<Key: Hash + Eq> TypePool<Key> {
 
     /// The distinct keys interned.
     pub fn type_count(&self) -> u64 {
-        self.linked.load(Ordering::Relaxed)
+        self.counts.linked.load(Ordering::Relaxed)
     }
 
     /// The chunks' and roots' bytes, every node counted whether set or not, its row of R-003's memory table: all the
@@ -631,7 +633,7 @@ mod tests {
             assert_eq!(pool.key(TypeId(index)), &Colliding(index));
         }
         assert_eq!(pool.type_count(), 100);
-        assert_eq!(pool.taken.load(Ordering::Relaxed), 100, "a hit takes no id");
+        assert_eq!(pool.counts.taken.load(Ordering::Relaxed), 100, "a hit takes no id");
     }
 
     #[test]
