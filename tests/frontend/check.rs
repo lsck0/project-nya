@@ -1414,6 +1414,31 @@ fn r210_shadowing_only_parameters_and_read_only_locals() {
     }
 }
 
+const LOCAL_NAMED_AS_PRELUDE_TYPE: &str = "scope main;
+
+const Row := struct {
+    walk: u32;
+    next: u32;
+};
+
+const Row.within := fn(row: *Row, more: u32) -> u32 {
+    return row.walk + more;
+};
+
+const Row.chosen := fn(Range: Row) -> u32 {
+    let first := Range.walk;
+    let second: u32 = Range.next;
+    return first + second + Range.within(4);
+};
+";
+
+/// The prelude attaches `walk`, `next` and `within` to its own `Range`, and none of them is the local's, R-210.
+#[test]
+fn a_member_of_a_local_named_as_a_type_of_the_prelude_is_the_locals() {
+    let (code, diagnostics) = check_source(LOCAL_NAMED_AS_PRELUDE_TYPE);
+    assert_eq!((code, diagnostics.len()), (0, 0), "the local's fields and its method: {diagnostics:?}");
+}
+
 const PAYLOADS: &str = "scope main;
 
 const Pair := struct {

@@ -10202,3 +10202,12 @@ Requirement ids point to where the rule lives now.
 - 2026-12-25, an error says what to do next, decided by the agent, under the principles of LANGUAGE_SPEC on
   diagnostics: an internal error also names where its report and replay line go, Failure modes 9; a path that does not
   exist names the directory it was read from; `-compiler_dump` with an unknown stage lists those of the command.
+
+- 2026-12-25, a member of a local named as a type of the prelude, decided by the agent, under the principles of R-210
+  and of the entry on locals named as the prelude's names, 2026-12-23: after `let Range := row;` the member `Range.walk`
+  is the field or the method of the local, and what the prelude attaches to its own `Range` is not looked for. R-210;
+  P2, as before. No requirement turns round: R-210 already says the name means the local wherever the program writes it,
+  and the compiler found the prelude's `Range.walk` where the member stood as a value. The local is now asked for first,
+  so the object of a member read, nearly always a local, no longer costs a lookup among the file's and the prelude's
+  names. No frozen hash changes. Rejected: the attached function where the prelude's type has one and the local's member
+  otherwise (what `Range.walk` means would change with each function the prelude gains).

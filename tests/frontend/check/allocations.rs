@@ -17,7 +17,7 @@ struct Item {
 
 const ITEMS: &[Item] = &[
     Item { name: "a local read", program_of: |count| statements("total = total;", count), calls_max: 4 },
-    Item { name: "a field read", program_of: |count| statements("total = row.size;", count), calls_max: 8 },
+    Item { name: "a field read", program_of: |count| statements("total = row.size;", count), calls_max: 7 },
     Item { name: "an operator", program_of: |count| statements("total = total + total;", count), calls_max: 10 },
     Item { name: "a literal operand", program_of: |count| statements("total = total + 1;", count), calls_max: 10 },
     Item { name: "a shift", program_of: |count| statements("total = total << 1;", count), calls_max: 33 },

@@ -1815,8 +1815,9 @@ const main: fn() -> Result(void, error.Error);
       or a pattern binding in an inner block may shadow a parameter or a read-only local of an enclosing block, and
       inside that block the name means the inner binding. A `let`, a `let mut`, a pattern binding or a parameter, a `$`
       one included, may take a name of the prelude, R-258, at any level of a body, and in its block the name means the
-      local wherever the program writes it, `#tag.Key` included; what the prelude's own templates and shorthands write
-      still means the prelude's, R-271. A reserved word, R-270, is no name and stays refused. Shadowing an outer `let
+      local wherever the program writes it, `#tag.Key` included, and before a `.` as well: after `let Range := row;` the
+      member `Range.walk` is the field or the method of the local, whatever the prelude's type of that name has
+      attached; what the prelude's own templates and shorthands write still means the prelude's, R-271. A reserved word, R-270, is no name and stays refused. Shadowing an outer `let
       mut`, binding one name twice in one block, except as overloads of a function, R-186, or as `const _`, R-064, or
       shadowing a constant is a compile error naming both, a local over a prelude name alone excepted. `value` in a
       clause, R-154, and a name a macro's quote writes, R-255, shadow by their own rules.

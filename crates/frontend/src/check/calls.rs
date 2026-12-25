@@ -286,8 +286,12 @@ impl BodyChecker<'_> {
         Callees::NoFunction
     }
 
-    /// The functions attached to the type a node names, `Range.walk` or `u8.offset`; none for any other node.
+    /// The functions attached to the type a node names, `Range.walk` or `u8.offset`; none for any other node, a local
+    /// that has the name of a type of the prelude among them, R-210.
     pub(super) fn type_functions(&self, object: NodeIndex, name: &str) -> Vec<Declaration> {
+        if self.view.kind(object) == NodeKind::Identifier && self.local_find(object).is_some() {
+            return Vec::new();
+        }
         if let Some(argument) = self.type_argument_find(object) {
             let owner = Owner::of(self.db, argument);
             let candidates = owner.map(|owner| self.attached_candidates(owner, name)).unwrap_or_default();
