@@ -124,3 +124,29 @@ fn a_variant_through_its_type_waits_for_its_phase() {
         assert_eq!((&error["code"], &error["message"]), (&"N0008".into(), &message.into()), "{statement}: {error}");
     }
 }
+
+/// A literal builds its fields and binds none, R-212: `field as name` is one error in every place a literal has.
+#[test]
+fn r212_a_rename_in_a_value_literal_is_one_error() {
+    let types = "scope main;\nconst S := struct { a: s64; b: s64; };\nconst take := fn(s: S) { };\n\
+        const Shade := union { v: S; };\n";
+    for value in [
+        "let q := S.{ a = 1, i as c };",
+        "let q := S.{ a = 1, b as c };",
+        "let q: S = .{ a as c, b = 1 };",
+        "take(.{ a as c, b = 1 });",
+        "take(S.{ a as c, b = 1 });",
+        "take({ let q: S = .{ a as c, b = 1 }; q });",
+        "let q: Shade = .v(.{ a as c, b = 1 });",
+        "let q := Shade.v(.{ a as c, b = 1 });",
+        "let q: s64[2] = .{ i as k, 1 };",
+        "let q: s64[2] = .{ 1, i as k };",
+        "if .{ a as c } { }",
+        "const q := S.{ a = 1, b as d };",
+    ] {
+        let source = format!("{types}const main := fn() {{ let i: s64 = 3; {value} }};\n");
+        let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
+        let codes: Vec<&str> = diagnostics.iter().filter_map(|diagnostic| diagnostic["code"].as_str()).collect();
+        assert_eq!((code, codes), (1, vec!["N0032"]), "{value}: {diagnostics:?}");
+    }
+}

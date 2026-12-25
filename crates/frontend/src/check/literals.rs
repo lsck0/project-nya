@@ -65,6 +65,32 @@ pub(super) struct DefaultNeed {
     takes: Span,
 }
 
+impl View<'_> {
+    /// Whether `pattern_names_check` leaves an item of a `.{ }` to the checker, as `ItemPlace::Unresolved` says: one in
+    /// an argument, but a variant's, with no function and no block around it there.
+    fn is_item_unresolved(&self, item: NodeIndex) -> bool {
+        let mut open = vec![(NodeIndex(0), false)];
+        while let Some((node, is_unresolved)) = open.pop() {
+            if node == item {
+                return is_unresolved;
+            }
+            let callee_token = self.tree.main_token(node).0 as usize;
+            let is_template = self.expanded.is_some_and(|expanded| expanded.origins[callee_token].expansion != 0);
+            let is_argument = match self.kind(node) {
+                // The `.next(_)` that a form's template calls is none of the file.
+                _ if is_template => false,
+                NodeKind::Call => self.slot(node, 0).is_some_and(|callee| self.kind(callee) != NodeKind::EnumLiteral),
+                NodeKind::Index => true,
+                _ => false,
+            };
+            let ends_patterns = matches!(self.kind(node), NodeKind::Function | NodeKind::Block);
+            let is_unresolved = is_argument || is_unresolved && !ends_patterns;
+            open.extend(self.children(node).into_iter().map(|child| (child, is_unresolved)));
+        }
+        false
+    }
+}
+
 impl BodyChecker<'_> {
     /// Whether a node is a value only its place gives a type: `.{ ... }` without one, `.name` and `.name(value)`.
     pub(super) fn takes_its_type(&self, node: NodeIndex) -> bool {
@@ -230,10 +256,32 @@ impl BodyChecker<'_> {
         items.into_iter().map(read).collect()
     }
 
+    /// `field as name` in a value, which names nothing, R-212.
+    pub(super) fn rename_refuse(&mut self, rename: NodeIndex) -> u32 {
+        if self.view.is_item_unresolved(rename)
+            && let Some(field) = self.view.slot(rename, 0)
+        {
+            let label = format!("`{}` is a field to build", self.view.token_text(field));
+            let error = Diagnostic::error(Code::PatternNameInvalid, "a literal gives no new name")
+                .with_primary(self.view.span(rename), label)
+                .with_help("write `=` before the field's value");
+            self.body.diagnostics.push(error);
+        }
+        self.error_expression()
+    }
+
     /// A literal's items as a struct: every field once, by its name, R-049, `x` for `x = x`, R-102, or left to its
     /// default, each value of its field's type, in written order, R-326. A mistake in the names gives no value.
     fn struct_check(&mut self, node: NodeIndex, written: Type) -> u32 {
         let items = self.literal_items(node);
+        // `field as name` gives no field a value.
+        let nodes = self.view.slot(node, 1).map(|list| self.view.children(list)).unwrap_or_default();
+        if nodes.iter().any(|&item| self.view.kind(item) == NodeKind::Rename) {
+            for item in items {
+                self.fold_check(item.value, Some(Type::ERROR));
+            }
+            return self.error_expression();
+        }
         self.struct_fields_check(node, items, written)
     }
 

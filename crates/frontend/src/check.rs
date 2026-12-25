@@ -1770,6 +1770,7 @@ impl BodyChecker<'_> {
             // `@trace("name") { ... }`, R-134.
             NodeKind::Annotated => harness::not_supported("P7"),
             NodeKind::Asm => harness::not_supported("P8"),
+            NodeKind::Rename => self.rename_refuse(node),
             kind => panic!("the parser puts no `{}` node where a value stands", kind.name()),
         }
     }
