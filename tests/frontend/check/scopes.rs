@@ -600,6 +600,20 @@ fn wide_layers_of_types_count_their_longest_row_alone() {
     assert_eq!(errors(&far), [("N0043".to_owned(), 516), ("N0043".to_owned(), 517)]);
 }
 
+/// Every order of a few declarations.
+pub fn orders<'text>(declarations: &[&'text str]) -> Vec<Vec<&'text str>> {
+    let Some((&first, rest)) = declarations.split_first() else { return vec![Vec::new()] };
+    let mut found = Vec::new();
+    for order in orders(rest) {
+        for place in 0..=order.len() {
+            let mut with_first = order.clone();
+            with_first.insert(place, first);
+            found.push(with_first);
+        }
+    }
+    found
+}
+
 /// The scope that declares a type names its attachments, R-222: a name it attaches is refused in a body and in another
 /// file, and any other is free there.
 #[test]
@@ -638,4 +652,21 @@ fn r222_an_attachment_under_a_name_the_declaring_scope_attaches_is_an_error() {
     let source = main.replace("NAME", "thrice").replace(&thrice, &thrice.repeat(2));
     let (_, diagnostics) = project_check(&[("main.nl", source.as_str()), ("other.nl", other.as_str())]);
     assert_eq!(codes_and_lines(&diagnostics), [("N0030".to_owned(), 5)], "two of one file that are equal, R-186");
+}
+
+/// A `switch` over a type that needs itself leaves out the arms that name its values, whose error is the type's own.
+#[test]
+fn a_switch_over_a_type_that_needs_itself_is_the_cycle_s_one_error() {
+    let declarations = [
+        "const Level := enum u64 { low; middle = MIDDLE; high; };",
+        "const MIDDLE: u64 = middle_of(.high);",
+        "const middle_of := fn(level: Level) -> u64 { switch level { case .high { return 4; } case _ { return 3; } } };",
+        "const other := fn(level: Level) -> u64 { switch level { case .low { return 1; } case _ { return 0; } } };",
+    ];
+    for order in orders(&declarations) {
+        let source = format!("scope main;\n{}\nconst main := fn() {{}};\n", order.join("\n"));
+        let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
+        let codes: Vec<&str> = diagnostics.iter().filter_map(|found| found["code"].as_str()).collect();
+        assert_eq!((code, codes), (1, vec!["N0041"]), "{source}{diagnostics:?}");
+    }
 }

@@ -266,7 +266,11 @@ impl BodyChecker<'_> {
                 None => match members_of(self.db, written) {
                     Members::Variants(variants) => Matched::Union(variants.into()),
                     Members::Values(signature) => Matched::Enum(MatchedEnum::new(signature)),
-                    Members::Error => Matched::Unknown,
+                    // The error stands at the type's declaration, and this body lacks the arms it leaves out.
+                    Members::Error => {
+                        self.error_expression();
+                        Matched::Unknown
+                    }
                     Members::Fields(_) | Members::Overlaid(_) | Members::None => Matched::Opaque,
                 },
             },
