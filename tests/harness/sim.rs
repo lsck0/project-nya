@@ -6,10 +6,10 @@ use std::sync::{Arc, Mutex};
 
 use harness::log::Level;
 use harness::sim::{
-    Clock, Console, Faults, FileSystem, GATE_INPUT_FACTOR, GATE_SEED_FACTOR, Platform, ProcessCommand, Random,
-    RealEnvironment, RealFileSystem, SIMULATED_CURRENT_DIRECTORY, Seed, SeededTest, SimulatedConsole,
-    SimulatedEnvironment, SimulatedFileSystem, ci_budget, ci_full, ci_gate, directory_copy, directory_files,
-    files_remove, seeded_run, seeded_run_parallel, seeds_pick, splitmix64_next, wall_time_clause_runs,
+    Clock, Console, DIRECTORY_DEPTH_MAX, Faults, FileSystem, GATE_INPUT_FACTOR, GATE_SEED_FACTOR, Platform,
+    ProcessCommand, Random, RealEnvironment, RealFileSystem, SIMULATED_CURRENT_DIRECTORY, Seed, SeededTest,
+    SimulatedConsole, SimulatedEnvironment, SimulatedFileSystem, ci_budget, ci_full, ci_gate, directory_copy,
+    directory_files, files_remove, seeded_run, seeded_run_parallel, seeds_pick, splitmix64_next, wall_time_clause_runs,
 };
 use harness::trace::{SessionOptions, session_begin};
 
@@ -451,6 +451,32 @@ fn directory_files_lists_every_file_under_the_directory_depth_first() {
     assert_eq!(listed, expected);
     let missing = directory_files(&files, Path::new("/r")).map_err(|error| error.kind());
     assert_eq!(missing, Err(io::ErrorKind::NotFound));
+}
+
+/// The simulated files `/p/d/d/.../x.nl`, as many directories under `/p` as `depth`.
+fn nested_files(depth: usize) -> SimulatedFileSystem {
+    let files = SimulatedFileSystem::new(Seed(0), Faults::NONE);
+    files.write(Path::new(&format!("/p{}/x.nl", "/d".repeat(depth))), b"x").expect("the write succeeds");
+    files
+}
+
+#[test]
+fn a_tree_nested_past_the_bound_is_an_error_in_every_walk() {
+    let below = DIRECTORY_DEPTH_MAX as usize - 1;
+    let files = nested_files(below);
+    assert_eq!(directory_files(&files, Path::new("/p")).expect("the deepest tree lists").len(), 1);
+
+    let files = nested_files(below + 1);
+    let walks = [
+        directory_files(&files, Path::new("/p")).map(|_| ()),
+        directory_copy(&files, Path::new("/p"), &files, Path::new("/t")),
+        files_remove(&files, Path::new("/p")),
+    ];
+    for walk in walks {
+        let error = walk.expect_err("a deeper one does not").to_string();
+        assert!(error.contains("nests more than 256 directories"), "{error}");
+    }
+    assert!(!files.exists(Path::new("/t")), "a copy that fails wrote nothing");
 }
 
 #[test]

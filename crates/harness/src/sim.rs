@@ -387,35 +387,55 @@ fn file_restore(files: &dyn FileSystem, old: &Staged, replacement: &Replacement)
     is_in_place
 }
 
-/// Copies every file under `from_directory` of `from` to the same relative path under `to_directory` of `to`, an
-/// entry that does not read as a file listed as a directory.
+/// The deepest a walk of a directory tree goes. A path Linux takes holds 4096 bytes, so only a tree of symbolic links
+/// that leads back into itself, or one made to be deep, nests further.
+pub const DIRECTORY_DEPTH_MAX: u32 = 256;
+
+/// Copies every file under `from_directory` of `from` to the same relative path under `to_directory` of `to`.
 pub fn directory_copy(
     from: &dyn FileSystem,
     from_directory: &Path,
     to: &dyn FileSystem,
     to_directory: &Path,
 ) -> io::Result<()> {
-    for path in from.read_dir(from_directory)? {
-        let Some(name) = path.file_name() else { continue };
-        match from.read(&path) {
-            Ok(bytes) => to.write(&to_directory.join(name), &bytes)?,
-            Err(_) => directory_copy(from, &path, to, &to_directory.join(name))?,
-        }
+    for path in directory_files(from, from_directory)? {
+        let relative = path.strip_prefix(from_directory).map_err(io::Error::other)?;
+        to.write(&to_directory.join(relative), &from.read(&path)?)?;
     }
     Ok(())
 }
 
-/// Every file under `directory` of `files`, depth first in path order, an entry that lists as a directory descended
-/// into; a directory that does not list is its error.
+/// Every file under `directory` of `files`, depth first in path order; a directory that does not list and one deeper
+/// than `DIRECTORY_DEPTH_MAX` are errors.
 pub fn directory_files(files: &dyn FileSystem, directory: &Path) -> io::Result<Vec<PathBuf>> {
+    entries_files(files, files.read_dir(directory)?)
+}
+
+/// `directory_files` of a directory whose `entries` are read.
+fn entries_files(files: &dyn FileSystem, entries: Vec<PathBuf>) -> io::Result<Vec<PathBuf>> {
     let mut found = Vec::new();
-    for path in files.read_dir(directory)? {
+    let mut directories = vec![entries.into_iter()];
+    while let Some(entries) = directories.last_mut() {
+        let Some(path) = entries.next() else {
+            directories.pop();
+            continue;
+        };
         match files.read_dir(&path) {
-            Ok(_) => found.extend(directory_files(files, &path)?),
-            Err(_) => found.push(path),
+            Ok(_) if directories.len() == DIRECTORY_DEPTH_MAX as usize => return Err(depth_error(&path)),
+            Ok(entries) => directories.push(entries.into_iter()),
+            // Listed but not found, it is a symbolic link to nothing.
+            Err(error) if matches!(error.kind(), io::ErrorKind::NotADirectory | io::ErrorKind::NotFound) => {
+                found.push(path);
+            }
+            Err(error) => return Err(error),
         }
     }
     Ok(found)
+}
+
+fn depth_error(directory: &Path) -> io::Error {
+    let shown = directory.display();
+    io::Error::other(format!("{shown} nests more than {DIRECTORY_DEPTH_MAX} directories: move it up or remove it"))
 }
 
 /// Monotonic time in nanoseconds since the clock's creation.
@@ -595,14 +615,7 @@ pub fn files_remove(files: &dyn FileSystem, directory: &Path) -> io::Result<()> 
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         result => result?,
     };
-    for entry in entries {
-        match files.read_dir(&entry) {
-            Ok(_) => files_remove(files, &entry)?,
-            Err(error) if error.kind() == io::ErrorKind::NotADirectory => files.remove_file(&entry)?,
-            Err(error) => return Err(error),
-        }
-    }
-    Ok(())
+    entries_files(files, entries)?.iter().try_for_each(|path| files.remove_file(path))
 }
 
 /// One end of a connection over a local socket.
