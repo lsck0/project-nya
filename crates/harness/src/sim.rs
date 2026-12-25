@@ -638,6 +638,22 @@ impl RealFileSystem {
     }
 }
 
+/// Runs `place`, which puts a file at `path`, and only when its directory is missing or no directory makes the directory
+/// and runs it again, so a file whose directory stands costs no further call. The error is then that of making the
+/// directory, or the second run's once the directory stands.
+fn with_parent_directory(path: &Path, place: impl Fn() -> io::Result<()>) -> io::Result<()> {
+    let Err(error) = place() else {
+        return Ok(());
+    };
+    if !matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) {
+        return Err(error);
+    }
+    if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent)?;
+    }
+    place()
+}
+
 impl FileSystem for RealFileSystem {
     fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
         let bytes = std::fs::read(path)?;
@@ -646,10 +662,7 @@ impl FileSystem for RealFileSystem {
     }
 
     fn write(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
-        if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(path, bytes)
+        with_parent_directory(path, || std::fs::write(path, bytes))
     }
 
     fn read_dir(&self, path: &Path) -> io::Result<Vec<PathBuf>> {
@@ -670,10 +683,7 @@ impl FileSystem for RealFileSystem {
     }
 
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
-        if let Some(parent) = to.parent().filter(|parent| !parent.as_os_str().is_empty()) {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::rename(from, to)
+        with_parent_directory(to, || std::fs::rename(from, to))
     }
 
     #[cfg(unix)]

@@ -214,9 +214,16 @@ fn file_systems_follow_symbolic_links() {
 fn file_systems_rename_onto_a_target_and_refuse_what_cannot_move() {
     let directory = PathBuf::from("target/harness_rename");
     let real = RealFileSystem::new();
-    if real.exists(&directory.join("bin/main")) {
-        real.remove_file(&directory.join("bin/main")).expect("the last run's target is removed");
-    }
+    // Without its directories, which `files_remove` would leave, so that the first write and the first rename of every
+    // run meet a missing one.
+    let removed = Platform::real().processes.run(&ProcessCommand {
+        program: "rm".into(),
+        arguments: vec!["-rf".to_owned(), directory.to_string_lossy().into_owned()],
+        directory: None,
+        environment: Vec::new(),
+    });
+    assert!(removed.is_ok_and(|output| output.code == Some(0)), "the last run's directory is removed");
+    assert!(!real.exists(&directory));
     let simulated = SimulatedFileSystem::new(Seed(0), Faults::NONE);
     for (files, root) in [(&real as &dyn FileSystem, directory.as_path()), (&simulated, Path::new("/p"))] {
         let (from, to) = (root.join("cache/main.link"), root.join("bin/main"));
@@ -235,6 +242,9 @@ fn file_systems_rename_onto_a_target_and_refuse_what_cannot_move() {
         assert_eq!(files.read(&from).ok(), Some(b"a".to_vec()), "a refused rename keeps its source");
         files.remove_file(&from).expect("the source is removed");
     }
+    // The error is that of making the directory, which the linker's report prints, never that of the first try.
+    let below_file = directory.join("bin/main/below");
+    assert_eq!(real.write(&below_file, b"").map_err(|error| error.kind()), Err(io::ErrorKind::AlreadyExists));
 }
 
 /// A relative path names the file below the current directory in every call, on the simulated and the real file system
