@@ -14,9 +14,9 @@ use harness::jobs::{Executor, SimulatedExecutor, ThreadExecutor, map};
 use harness::log::Level;
 use harness::memory::{Memory, Unlimited};
 use harness::sim::{
-    AgentLink, Clock, Console, Entropy, Environment, FailingReads, FaultPoints, Faults, FileSystem, LocalSocket,
-    LocalStream, Platform, ProcessCommand, ProcessOutput, Processes, ReadFailure, Seed, SimulatedFileSystem,
-    UnreachableGitRemote,
+    AgentLink, Clock, Console, DirectoryEntry, Entropy, EntryKind, Environment, FaultKind, FaultPoints, Faults,
+    FileSystem, LocalSocket, LocalStream, Platform, ProcessCommand, ProcessOutput, Processes, Seed,
+    SimulatedFileSystem, UnreachableGitRemote,
 };
 use harness::trace::{name_register, span_begin};
 use harness::{not_supported, probe};
@@ -32,8 +32,9 @@ struct MemoryFiles {
 }
 
 impl FileSystem for MemoryFiles {
-    fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
-        self.files.lock().unwrap().get(path).cloned().ok_or_else(|| io::ErrorKind::NotFound.into())
+    fn read_into(&self, path: &Path, bytes: &mut Vec<u8>) -> io::Result<()> {
+        self.files.lock().unwrap().get(path).ok_or(io::ErrorKind::NotFound)?.clone_into(bytes);
+        Ok(())
     }
 
     fn write(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -41,9 +42,14 @@ impl FileSystem for MemoryFiles {
         Ok(())
     }
 
-    fn read_dir(&self, path: &Path) -> io::Result<Vec<PathBuf>> {
+    fn entries(&self, path: &Path) -> io::Result<Vec<DirectoryEntry>> {
         let files = self.files.lock().unwrap();
-        Ok(files.keys().filter(|file| file.parent() == Some(path)).cloned().collect())
+        let inside = files.keys().filter(|file| file.parent() == Some(path));
+        Ok(inside.map(|file| DirectoryEntry { path: file.clone(), kind: EntryKind::File }).collect())
+    }
+
+    fn entry_kind(&self, path: &Path) -> Option<EntryKind> {
+        self.exists(path).then_some(EntryKind::File)
     }
 
     fn exists(&self, path: &Path) -> bool {
@@ -552,23 +558,25 @@ fn report_names_each_input_with_its_hash() {
     );
 }
 
-/// A read that fails for its caller is no input of the run, though `FailingReads` reads the file for its length.
+/// A read that fails for its caller is no input of the run, though it knows the file's length.
 #[test]
 fn report_leaves_out_a_file_whose_read_came_short() {
     hook_install();
     let (platform, files) = platform_with_memory_files();
-    let inner: Arc<dyn FileSystem> = Arc::new(SimulatedFileSystem::new(Seed(1), Faults::NONE));
+    let faults = Arc::new(FaultPoints::new(Seed(1), Faults::NONE));
+    let sources = SimulatedFileSystem::with_fault_points(faults.clone());
     for path in ["/project/short.nl", "/project/whole.nl"] {
-        inner.write(Path::new(path), b"scope x;\n").expect("the simulated file system writes");
+        sources.write(Path::new(path), b"scope x;\n").expect("the simulated file system writes");
     }
-    let sources = FailingReads { inner, failing: vec![(PathBuf::from("/project/short.nl"), ReadFailure::Short)] };
     let session = session_counting(Level::Trace, None);
     let crash = catch(
         &context(),
         &platform,
         AssertUnwindSafe(|| {
-            let short = sources.read(Path::new("/project/short.nl")).expect_err("the named path reads short");
+            faults.rates_set(Faults::NONE.with(FaultKind::ReadShort, 1000));
+            let short = sources.read(Path::new("/project/short.nl")).expect_err("the read comes short");
             assert_eq!(short.kind(), io::ErrorKind::UnexpectedEof);
+            faults.rates_set(Faults::NONE);
             sources.read(Path::new("/project/whole.nl")).expect("another path reads");
             panic!("after the reads");
         }),

@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use fuzz::session::{Script, Transcript, position};
-use harness::sim::{FailingReads, Platform, ReadFailure, Seed, SimulatedEnvironment};
+use harness::sim::{Platform, Seed, SimulatedEnvironment};
 use serde_json::{Value, json};
 
 use crate::{cli_events, script_platform};
@@ -338,8 +338,7 @@ fn r442_a_directory_that_does_not_list_is_left_out_of_what_is_offered() {
     let sealed = path("projects/alpha/sealed");
     let platform = home();
     platform.files.write(&sealed.join("secret.nl"), source("secret", &[]).as_bytes()).expect("the file writes");
-    let failing = FailingReads { inner: platform.files.clone(), failing: vec![(sealed, ReadFailure::Error)] };
-    let platform = Platform { files: Arc::new(failing), ..platform };
+    platform.faults.paths_fail(vec![sealed]);
     assert_eq!(scopes_offered(&platform, DEEP), set(&["src/main", "tools/checkout/theirs"]));
     let refused = files_referring(&platform, &[PARTS], "shared_parts").expect_err("the walk is not whole");
     assert!(refused.contains("sealed"), "{refused}");

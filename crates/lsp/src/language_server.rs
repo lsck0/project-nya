@@ -2627,7 +2627,7 @@ pub fn symbols_dump(loaded: &Loaded) -> Vec<(Map<String, Value>, String)> {
 #[cfg(test)]
 mod tests {
     use harness::jobs::{SimulatedExecutor, ThreadExecutor};
-    use harness::sim::{FailingReads, Faults, ReadFailure, RealFileSystem, Seed, directory_files};
+    use harness::sim::{DirectoryEntry, EntryKind, Faults, RealFileSystem, Seed, directory_files};
     use harness::trace::{EventKind, SessionOptions, session_begin};
 
     use frontend::database::shaders_refused;
@@ -2921,9 +2921,9 @@ mod tests {
         let (server, client) = Connection::memory();
         let executor: Arc<dyn Executor> = Arc::new(SimulatedExecutor::new(Seed(0)));
         let mut server = LanguageServer::new(Arc::new(server), &platform, executor.clone(), settings());
-        let failing = vec![(PathBuf::from("/toolchain/engine"), ReadFailure::Error)];
-        let files = FailingReads { inner: platform.files.clone(), failing };
-        let unread = Library::listed(&files, PathBuf::from("/toolchain"));
+        platform.faults.paths_fail(vec![PathBuf::from("/toolchain/engine")]);
+        let unread = Library::listed(platform.files.as_ref(), PathBuf::from("/toolchain"));
+        platform.faults.paths_fail(Vec::new());
         let root = PathBuf::from("/project/main.nl");
         platform.files.write(&root, main.as_bytes()).expect("the file writes");
         let place = Projects::new(platform.files.as_ref(), Path::new("/toolchain")).file_place(&root, Path::new("/"));
@@ -3641,21 +3641,25 @@ mod tests {
     }
 
     impl FileSystem for WatchedFiles {
-        fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
+        fn read_into(&self, path: &Path, bytes: &mut Vec<u8>) -> io::Result<()> {
             if path == Path::new(self.watched)
                 && let Some(act) = lock(&self.at_read).take()
             {
                 act();
             }
-            self.files.read(path)
+            self.files.read_into(path, bytes)
         }
 
         fn write(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
             self.files.write(path, bytes)
         }
 
-        fn read_dir(&self, path: &Path) -> io::Result<Vec<PathBuf>> {
-            self.files.read_dir(path)
+        fn entries(&self, path: &Path) -> io::Result<Vec<DirectoryEntry>> {
+            self.files.entries(path)
+        }
+
+        fn entry_kind(&self, path: &Path) -> Option<EntryKind> {
+            self.files.entry_kind(path)
         }
 
         fn exists(&self, path: &Path) -> bool {

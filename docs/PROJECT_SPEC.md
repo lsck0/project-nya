@@ -10592,3 +10592,13 @@ Requirement ids point to where the rule lives now.
   and the answers after the window are a fresh database's. A directory that does not list is no file: one named
   `build.nl` makes no project then either. Rejected: a listing that fails at a probe of its own beside the table, and a
   draw where no directory stands, whose answer the file system knows without a read.
+- 2026-12-25, a file system answers through few calls of its own and a path fails by the fault table, decided by the
+  agent, under the entry of 2026-12-25 on a source file that outlasts a crash: "Every fault is a rate of one table and
+  none a wrapper of its own." `FileSystem` asks of an implementation `read_into`, `entries` and `entry_kind`, and gives
+  `read`, `read_dir`, `is_symlink` and `is_special` from them, so no two of its answers can differ. `FailingReads` of
+  the entry of 2026-12-22 on P2's diagnostics gate is gone: `FaultPoints::paths_fail` names the paths whose reads and
+  listings give `EIO` until it is called again, each kept in `fired` and in the log as any fault is. A short read is a
+  rate of the table, `ReadShort`, and has no path of its own, since one test asked for it and the rate serves it. The
+  streams of a seed are one array by their number. One gate test names its unreadable directory through `paths_fail`
+  now and asks the same, hashed again: `r442_a_directory_that_does_not_list_is_left_out_of_what_is_offered`. Rejected: a
+  rate for each path, which no test asks for.

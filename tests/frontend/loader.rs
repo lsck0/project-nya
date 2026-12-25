@@ -24,8 +24,8 @@ use frontend::project::{FilePlace, Projects};
 use harness::jobs::{Executor, SimulatedExecutor, ThreadExecutor};
 use harness::log::Level;
 use harness::sim::{
-    FailingReads, FaultKind, Faults, FileSystem, GitCommit, GitEntry, GitFailure, GitFaults, Platform, ProcessCommand,
-    ProcessOutput, Processes, Random, ReadFailure, Seed, SeededTest, SimulatedConsole, SimulatedEnvironment,
+    DirectoryEntry, EntryKind, FaultKind, Faults, FileSystem, GitCommit, GitEntry, GitFailure, GitFaults, Platform,
+    ProcessCommand, ProcessOutput, Processes, Random, Seed, SeededTest, SimulatedConsole, SimulatedEnvironment,
     SimulatedGitRemote, Submodule, directory_files, git_repository_write, seeded_run, seeds_pick,
 };
 use harness::trace::{EventKind, SessionOptions, session_begin};
@@ -2226,16 +2226,21 @@ fn a_std_file_reached_through_dots_loads_once() {
 struct Linked(Arc<dyn FileSystem>);
 
 impl FileSystem for Linked {
-    fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
-        self.0.read(path)
+    fn read_into(&self, path: &Path, bytes: &mut Vec<u8>) -> io::Result<()> {
+        self.0.read_into(path, bytes)
     }
 
     fn write(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
         self.0.write(path, bytes)
     }
 
-    fn read_dir(&self, path: &Path) -> io::Result<Vec<PathBuf>> {
-        self.0.read_dir(path)
+    fn entries(&self, path: &Path) -> io::Result<Vec<DirectoryEntry>> {
+        self.0.entries(path)
+    }
+
+    fn entry_kind(&self, path: &Path) -> Option<EntryKind> {
+        let is_link = [Path::new("/current/link"), Path::new("/current/dangling")].contains(&path);
+        if is_link { Some(EntryKind::Symlink) } else { self.0.entry_kind(path) }
     }
 
     fn exists(&self, path: &Path) -> bool {
@@ -2255,10 +2260,6 @@ impl FileSystem for Linked {
             Some("/current/link") => Ok(PathBuf::from("/real/directory")),
             _ => Err(io::Error::from(io::ErrorKind::NotFound)),
         }
-    }
-
-    fn is_symlink(&self, path: &Path) -> bool {
-        [Path::new("/current/link"), Path::new("/current/dangling")].contains(&path)
     }
 }
 
@@ -2467,19 +2468,23 @@ struct Refusing {
 }
 
 impl FileSystem for Refusing {
-    fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
+    fn read_into(&self, path: &Path, bytes: &mut Vec<u8>) -> io::Result<()> {
         if path == self.refused {
             return Err(io::Error::from(io::ErrorKind::PermissionDenied));
         }
-        self.files.read(path)
+        self.files.read_into(path, bytes)
     }
 
     fn write(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
         self.files.write(path, bytes)
     }
 
-    fn read_dir(&self, path: &Path) -> io::Result<Vec<PathBuf>> {
-        self.files.read_dir(path)
+    fn entries(&self, path: &Path) -> io::Result<Vec<DirectoryEntry>> {
+        self.files.entries(path)
+    }
+
+    fn entry_kind(&self, path: &Path) -> Option<EntryKind> {
+        self.files.entry_kind(path)
     }
 
     fn exists(&self, path: &Path) -> bool {
@@ -2536,19 +2541,23 @@ struct Vanishing {
 }
 
 impl FileSystem for Vanishing {
-    fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
+    fn read_into(&self, path: &Path, bytes: &mut Vec<u8>) -> io::Result<()> {
         if path == self.path && self.vanished.fetch_add(1, Ordering::Relaxed) < self.times {
             return Err(io::Error::from(io::ErrorKind::NotFound));
         }
-        self.files.read(path)
+        self.files.read_into(path, bytes)
     }
 
     fn write(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
         self.files.write(path, bytes)
     }
 
-    fn read_dir(&self, path: &Path) -> io::Result<Vec<PathBuf>> {
-        self.files.read_dir(path)
+    fn entries(&self, path: &Path) -> io::Result<Vec<DirectoryEntry>> {
+        self.files.entries(path)
+    }
+
+    fn entry_kind(&self, path: &Path) -> Option<EntryKind> {
+        self.files.entry_kind(path)
     }
 
     fn exists(&self, path: &Path) -> bool {
@@ -2631,10 +2640,10 @@ struct LinkedFiles {
 }
 
 impl FileSystem for LinkedFiles {
-    fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
+    fn read_into(&self, path: &Path, bytes: &mut Vec<u8>) -> io::Result<()> {
         match path.ancestors().skip(1).any(|parent| self.inner.read(parent).is_ok()) {
             true => Err(io::Error::from(io::ErrorKind::NotADirectory)),
-            false => self.inner.read(path),
+            false => self.inner.read_into(path, bytes),
         }
     }
 
@@ -2642,8 +2651,18 @@ impl FileSystem for LinkedFiles {
         self.inner.write(path, bytes)
     }
 
-    fn read_dir(&self, path: &Path) -> io::Result<Vec<PathBuf>> {
-        self.inner.read_dir(path)
+    fn entries(&self, path: &Path) -> io::Result<Vec<DirectoryEntry>> {
+        let mut entries = self.inner.entries(path)?;
+        entries
+            .iter_mut()
+            .filter(|entry| self.links.contains(&entry.path))
+            .for_each(|link| link.kind = EntryKind::Symlink);
+        Ok(entries)
+    }
+
+    fn entry_kind(&self, path: &Path) -> Option<EntryKind> {
+        let is_link = self.links.iter().any(|link| link == path);
+        if is_link { Some(EntryKind::Symlink) } else { self.inner.entry_kind(path) }
     }
 
     fn exists(&self, path: &Path) -> bool {
@@ -2656,10 +2675,6 @@ impl FileSystem for LinkedFiles {
 
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
         self.inner.rename(from, to)
-    }
-
-    fn is_symlink(&self, path: &Path) -> bool {
-        self.links.iter().any(|link| link == path)
     }
 }
 
@@ -2719,9 +2734,7 @@ fn a_directory_that_does_not_list_is_one_error_with_its_cause() {
     ];
     for unread in ["/project/game", "/project/game/deep"] {
         let platform = platform(&sources);
-        let failing = vec![(PathBuf::from(unread), ReadFailure::Error)];
-        let files = Arc::new(FailingReads { inner: platform.files.clone(), failing });
-        let platform = Platform { files, ..platform };
+        platform.faults.paths_fail(vec![PathBuf::from(unread)]);
         let loaded =
             load(&platform, &SimulatedExecutor::new(Seed(8)), layout(), Path::new("/project/main.nl"), spirv_compile);
         let [RefusedImport { diagnostic, .. }] = &loaded.imports_refused[..] else {
@@ -2743,9 +2756,7 @@ fn a_library_that_does_not_list_is_an_error_at_each_import_but_stds() {
     ];
     let listed = |failing: Option<&str>, root: &str| {
         let platform = platform(&sources);
-        let failing = failing.map(|path| (PathBuf::from(path), ReadFailure::Error)).into_iter().collect();
-        let files = Arc::new(FailingReads { inner: platform.files.clone(), failing });
-        let platform = Platform { files, ..platform };
+        platform.faults.paths_fail(failing.map(PathBuf::from).into_iter().collect());
         let library = Library::listed(platform.files.as_ref(), PathBuf::from(root));
         let layout = Layout { library: library.clone(), project: PathBuf::from("/project") };
         (
@@ -2898,9 +2909,9 @@ fn a_refreshed_program_is_the_one_a_fresh_load_gives() {
             }
             // What failed to read in one refresh is read again in the next.
             let failing = REFRESH_PATHS[random.below(REFRESH_PATHS.len() as u64) as usize].0;
-            let failing = vec![(PathBuf::from(failing), ReadFailure::Error)];
-            let files = Arc::new(FailingReads { inner: platform.files.clone(), failing });
-            loaded.refresh(&Platform { files, ..platform.clone() }, &SimulatedExecutor::new(seed));
+            platform.faults.paths_fail(vec![PathBuf::from(failing)]);
+            loaded.refresh(&platform, &SimulatedExecutor::new(seed));
+            platform.faults.paths_fail(Vec::new());
             loaded.refresh(&platform, &SimulatedExecutor::new(Seed(seed.0 ^ step)));
             let fresh = load(&platform, &SimulatedExecutor::new(seed), layout(), root, spirv_compile);
             let (refreshed, fresh) = (loaded_describe(&loaded), loaded_describe(&fresh));
@@ -2937,11 +2948,10 @@ fn a_refresh_keeps_an_edited_text_and_reads_again_what_failed() {
         ("/project/main.nl", "scope main;\nconst game := scope \"game/world\";\n"),
         ("/project/game/world.nl", "scope world;\n"),
     ]);
-    let failing = vec![(PathBuf::from("/project/game/world.nl"), ReadFailure::Error)];
-    let faulted =
-        Platform { files: Arc::new(FailingReads { inner: platform.files.clone(), failing }), ..platform.clone() };
+    platform.faults.paths_fail(vec![PathBuf::from("/project/game/world.nl")]);
     let executor = SimulatedExecutor::new(Seed(8));
-    let mut loaded = load(&faulted, &executor, layout(), Path::new("/project/main.nl"), spirv_compile);
+    let mut loaded = load(&platform, &executor, layout(), Path::new("/project/main.nl"), spirv_compile);
+    platform.faults.paths_fail(Vec::new());
     let [main, world] = loaded.files.as_slice() else { panic!("{:?}", loaded.files) };
     let (main, world) = (main.file, world.file);
     assert!(matches!(loaded.database.text(world), SourceText::Failed(_)));

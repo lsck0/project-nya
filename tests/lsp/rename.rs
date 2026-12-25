@@ -9,8 +9,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use frontend::project::Projects;
 use fuzz::session::{Script, Transcript, document_place, edits_apply, position};
 use harness::sim::{
-    DirectoryEntry, EntryKind, FailingReads, FileSystem, Platform, Random, ReadFailure, RealFileSystem, Seed,
-    SeededTest, SimulatedEnvironment, seeded_run_parallel,
+    DirectoryEntry, EntryKind, FileSystem, Platform, Random, RealFileSystem, Seed, SeededTest, SimulatedEnvironment,
+    seeded_run_parallel,
 };
 use serde_json::{Value, json};
 
@@ -242,11 +242,10 @@ fn an_importer_by_a_link_to_the_document_refuses_a_rename() {
     assert_eq!(renamed_beside(&platform, &[], asked), refused);
 }
 
-/// `platform` with reads of the project's `path` that end as `failure` says.
-fn failing(platform: Platform, path: &str, failure: ReadFailure) -> Platform {
-    let failing = vec![(PathBuf::from(path), failure)];
-    let files = Arc::new(FailingReads { inner: platform.files.clone(), failing });
-    Platform { files, ..platform }
+/// `platform`, on which `path` cannot be read.
+fn failing(platform: Platform, path: &str) -> Platform {
+    platform.faults.paths_fail(vec![PathBuf::from(path)]);
+    platform
 }
 
 /// What references and a rename of `twice` answer in main.
@@ -264,7 +263,7 @@ fn uses_and_rename(platform: &Platform) -> [Result<Value, String>; 2] {
 #[test]
 fn a_file_of_the_project_that_cannot_be_read_refuses_references_and_a_rename() {
     let platform = script_platform(&[("main.nl", MAIN), ("sealed.nl", MAIN), ("shapes.nl", SHAPES)]);
-    for answer in uses_and_rename(&failing(platform, "/project/sealed.nl", ReadFailure::Error)) {
+    for answer in uses_and_rename(&failing(platform, "/project/sealed.nl")) {
         let reason = answer.expect_err("a use could stand in the file");
         assert!(reason.starts_with("`/project/sealed.nl` cannot be read: "), "{reason}");
     }
@@ -274,7 +273,7 @@ fn a_file_of_the_project_that_cannot_be_read_refuses_references_and_a_rename() {
 fn a_pipe_in_a_project_or_in_a_directory_it_imports_is_no_file_of_it() {
     let importer = "scope importer;\n\nconst parts := scope \"parts\";\n";
     let files = [("main.nl", MAIN), ("shapes.nl", SHAPES), ("importer.nl", importer), ("parts/pipe.nl", "")];
-    for answer in uses_and_rename(&failing(script_platform(&files), "/project/parts/pipe.nl", ReadFailure::Endless)) {
+    for answer in uses_and_rename(&with_pipe(script_platform(&files), "/project/parts/pipe.nl")) {
         assert!(answer.is_ok(), "{answer:?}");
     }
 }
@@ -439,10 +438,18 @@ fn a_client_that_takes_versioned_edits_gets_the_version_of_each_open_document() 
     assert_eq!(edits_apply(SHAPES, &changes[1]["edits"]), SHAPES.replace("twice", "doubled"));
 }
 
-/// Files that count the calls that reach the disk.
+/// Files that count the calls that reach the disk, the one at `pipe` a pipe without a writer, whose read never ends.
 struct CountedFiles {
     files: Arc<dyn FileSystem>,
     calls: AtomicU64,
+    pipe: Option<PathBuf>,
+}
+
+/// `platform` with a pipe in place of the file at `path`.
+fn with_pipe(platform: Platform, path: &str) -> Platform {
+    let pipe = Some(PathBuf::from(path));
+    let files = Arc::new(CountedFiles { files: platform.files.clone(), calls: AtomicU64::new(0), pipe });
+    Platform { files, ..platform }
 }
 
 impl CountedFiles {
@@ -450,27 +457,31 @@ impl CountedFiles {
         self.calls.fetch_add(1, Ordering::Relaxed);
         self.files.as_ref()
     }
+
+    fn is_pipe(&self, path: &Path) -> bool {
+        self.pipe.as_deref() == Some(path)
+    }
 }
 
 impl FileSystem for CountedFiles {
-    fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
-        self.counted().read(path)
+    fn read_into(&self, path: &Path, bytes: &mut Vec<u8>) -> io::Result<()> {
+        assert!(!self.is_pipe(path), "{}: a read of a pipe never ends", path.display());
+        self.counted().read_into(path, bytes)
     }
 
     fn write(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
         self.counted().write(path, bytes)
     }
 
-    fn read_dir(&self, path: &Path) -> io::Result<Vec<PathBuf>> {
-        self.counted().read_dir(path)
-    }
-
     fn entries(&self, path: &Path) -> io::Result<Vec<DirectoryEntry>> {
-        self.counted().entries(path)
+        let mut entries = self.counted().entries(path)?;
+        entries.iter_mut().filter(|entry| self.is_pipe(&entry.path)).for_each(|pipe| pipe.kind = EntryKind::Special);
+        Ok(entries)
     }
 
     fn entry_kind(&self, path: &Path) -> Option<EntryKind> {
-        self.counted().entry_kind(path)
+        let kind = self.counted().entry_kind(path);
+        if self.is_pipe(path) { Some(EntryKind::Special) } else { kind }
     }
 
     fn exists(&self, path: &Path) -> bool {
@@ -488,19 +499,11 @@ impl FileSystem for CountedFiles {
     fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
         self.counted().canonicalize(path)
     }
-
-    fn is_symlink(&self, path: &Path) -> bool {
-        self.counted().is_symlink(path)
-    }
-
-    fn is_special(&self, path: &Path) -> bool {
-        self.counted().is_special(path)
-    }
 }
 
 /// The calls that a session of `script` makes, whose request `asked` is answered with a result.
 fn calls_counted(platform: Platform, script: Script, asked: i32) -> u64 {
-    let files = Arc::new(CountedFiles { files: platform.files.clone(), calls: AtomicU64::new(0) });
+    let files = Arc::new(CountedFiles { files: platform.files.clone(), calls: AtomicU64::new(0), pipe: None });
     let transcript = script.run(&Platform { files: files.clone(), ..platform }, Seed(0));
     transcript.crash_free();
     assert!(transcript.response(asked).is_ok(), "{:?}", transcript.response(asked));
@@ -652,7 +655,7 @@ fn a_linked_directory_that_does_not_list_refuses_a_rename_only_in_a_project() {
         file_write(&platform, "/elsewhere/sealed/made", "");
         linking(platform, &[("/project/there", "/elsewhere")])
     };
-    let sealed = |platform| failing(platform, "/elsewhere/sealed", ReadFailure::Error);
+    let sealed = |platform| failing(platform, "/elsewhere/sealed");
     let answer = renamed_beside(&sealed(platform()), &[], MAIN_TWICE);
     assert!(answer.is_ok(), "{answer:?}");
     let of_project = platform();
@@ -685,7 +688,7 @@ fn a_rename_ends_at_the_home_directory_by_whatever_path_it_is_written() {
         file_write(&platform, "/users/one/project/build.nl", "scope build;\n");
         file_write(&platform, "/users/one/project/shapes.nl", SHAPES);
         let environment = SimulatedEnvironment::new(Vec::new(), vec![("HOME".to_owned(), home.to_owned())], 1);
-        failing(Platform { environment: Arc::new(environment), ..platform }, "/users", ReadFailure::Error)
+        failing(Platform { environment: Arc::new(environment), ..platform }, "/users")
     };
     for home in ["/linked", "/users/one"] {
         for project in ["/linked/project", "/users/one/project"] {
@@ -1012,9 +1015,7 @@ fn a_file_above_that_does_not_import_the_document_stops_no_rename() {
 #[test]
 fn a_directory_above_that_does_not_list_refuses_a_rename_and_is_named() {
     let platform = script_platform_loose(&[("geo/shapes.nl", SHAPES)]);
-    let failing = vec![(PathBuf::from("/project"), ReadFailure::Error)];
-    let files = Arc::new(FailingReads { inner: platform.files.clone(), failing });
-    let reason = twice_rename_answer(&Platform { files, ..platform }).expect_err("a file there could import it");
+    let reason = twice_rename_answer(&failing(platform, "/project")).expect_err("a file there could import it");
     assert!(reason.starts_with("`/project` cannot be read, and it could lead to a use of the name: "), "{reason}");
 }
 
@@ -1032,9 +1033,7 @@ fn the_files_above_the_home_directory_stop_no_rename() {
 #[test]
 fn a_pipe_with_a_source_files_name_is_not_read_for_a_rename() {
     let platform = script_platform_loose(&[("geo/pipe.nl", ""), ("geo/shapes.nl", SHAPES)]);
-    let failing = vec![(PathBuf::from("/project/geo/pipe.nl"), ReadFailure::Endless)];
-    let files = Arc::new(FailingReads { inner: platform.files.clone(), failing });
-    let answer = twice_rename_answer(&Platform { files, ..platform });
+    let answer = twice_rename_answer(&with_pipe(platform, "/project/geo/pipe.nl"));
     assert!(answer.is_ok(), "{answer:?}");
     assert!(RealFileSystem::new().is_special(Path::new("/dev/null")), "a device reads as no file either");
     assert!(!RealFileSystem::new().is_special(Path::new("/dev")));

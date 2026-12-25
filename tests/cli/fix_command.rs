@@ -6,7 +6,9 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use harness::sim::{FileSystem, Platform, READ_ERROR_CODE, RealFileSystem, SimulatedConsole};
+use harness::sim::{
+    DirectoryEntry, EntryKind, FileSystem, Platform, READ_ERROR_CODE, RealFileSystem, SimulatedConsole,
+};
 
 use super::commands::platform_with_std;
 
@@ -229,7 +231,7 @@ impl ScriptedFiles {
 }
 
 impl FileSystem for ScriptedFiles {
-    fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
+    fn read_into(&self, path: &Path, bytes: &mut Vec<u8>) -> io::Result<()> {
         let mut script = self.script.lock().unwrap_or_else(PoisonError::into_inner);
         let steps = script.steps;
         let fails = |(after, failing): &(usize, &str)| steps >= *after && Path::new(failing) == path;
@@ -237,7 +239,7 @@ impl FileSystem for ScriptedFiles {
             script.reads_failing.remove(index);
             return Err(io::Error::from_raw_os_error(READ_ERROR_CODE));
         }
-        self.files.read(&self.target(path))
+        self.files.read_into(&self.target(path), bytes)
     }
 
     fn write(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -245,8 +247,13 @@ impl FileSystem for ScriptedFiles {
         self.files.write(path, bytes)
     }
 
-    fn read_dir(&self, path: &Path) -> io::Result<Vec<PathBuf>> {
-        self.files.read_dir(&self.target(path))
+    fn entries(&self, path: &Path) -> io::Result<Vec<DirectoryEntry>> {
+        self.files.entries(&self.target(path))
+    }
+
+    fn entry_kind(&self, path: &Path) -> Option<EntryKind> {
+        let is_link = self.links.iter().any(|(link, _)| Path::new(link) == path);
+        if is_link { Some(EntryKind::Symlink) } else { self.files.entry_kind(path) }
     }
 
     fn exists(&self, path: &Path) -> bool {
@@ -271,10 +278,6 @@ impl FileSystem for ScriptedFiles {
 
     fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
         self.files.canonicalize(&self.target(path))
-    }
-
-    fn is_symlink(&self, path: &Path) -> bool {
-        self.links.iter().any(|(link, _)| Path::new(link) == path)
     }
 }
 

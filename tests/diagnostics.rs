@@ -12,8 +12,8 @@ use frontend::diagnostic::{CODES, Code, LineIndex, Position};
 use frontend::syntax::{TokenKind, lex};
 use fuzz::checkout::std_write;
 use harness::sim::{
-    FailingReads, Faults, FileSystem, Platform, Random, ReadFailure, RealFileSystem, Seed, SeededTest,
-    SimulatedConsole, SimulatedEnvironment, seeds_pick,
+    Faults, FileSystem, Platform, Random, RealFileSystem, Seed, SeededTest, SimulatedConsole, SimulatedEnvironment,
+    seeds_pick,
 };
 use serde_json::Value;
 
@@ -36,18 +36,14 @@ fn golden_render(path: &Path, source: &[u8]) -> Vec<u8> {
 }
 
 /// The paths a golden's `.read_fails` names, each failing with `EIO`; none without one.
-fn golden_read_fails(path: &Path) -> Vec<(PathBuf, ReadFailure)> {
+fn golden_read_fails(path: &Path) -> Vec<PathBuf> {
     let Ok(list) = RealFileSystem::new().read(&path.with_extension(READ_FAILS_EXTENSION)) else { return Vec::new() };
-    String::from_utf8_lossy(&list)
-        .lines()
-        .filter(|line| !line.is_empty())
-        .map(|line| (PathBuf::from(line), ReadFailure::Error))
-        .collect()
+    String::from_utf8_lossy(&list).lines().filter(|line| !line.is_empty()).map(PathBuf::from).collect()
 }
 
 /// `nya check <path> -format <format>` over a golden on a simulated platform holding the checkout's `std/` at
-/// `STD_PATH`, `NYA_LIB` naming it, the golden's `.read_fails` honoured: the console's output and the fault-free
-/// file system the run read, which holds every file a span may name.
+/// `STD_PATH`, `NYA_LIB` naming it, the golden's `.read_fails` honoured: the console's output and the file
+/// system the run read, fault-free again, which holds every file a span may name.
 fn golden_check(path: &Path, source: &[u8], format: &str) -> (Vec<u8>, Arc<dyn FileSystem>) {
     let console = Arc::new(SimulatedConsole::new());
     let environment = SimulatedEnvironment::new(Vec::new(), vec![("NYA_LIB".to_owned(), LIBRARY_PATH.to_owned())], 1);
@@ -58,12 +54,11 @@ fn golden_check(path: &Path, source: &[u8], format: &str) -> (Vec<u8>, Arc<dyn F
     };
     std_write(platform.files.as_ref(), Path::new(STD_PATH));
     platform.files.write(path, source).expect("the simulated file system writes");
-    let files = platform.files.clone();
-    let failing = golden_read_fails(path);
-    let platform = Platform { files: Arc::new(FailingReads { inner: files.clone(), failing }), ..platform };
+    platform.faults.paths_fail(golden_read_fails(path));
     let path_text = path.to_string_lossy().into_owned();
     cli::run(&["check".to_owned(), path_text, "-format".to_owned(), format.to_owned()], &platform);
-    (console.output(), files)
+    platform.faults.paths_fail(Vec::new());
+    (console.output(), platform.files)
 }
 
 /// Every golden source under `GOLDEN_DIRECTORY`.

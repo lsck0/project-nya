@@ -44,10 +44,10 @@ use harness::invariant::LawCheck;
 use harness::jobs::{Executor, SimulatedExecutor, ThreadExecutor, map};
 use harness::log::Level;
 use harness::sim::{
-    Environment, FaultFired, FaultKind, Faults, FileSystem, Platform, ProcessCommand, ProcessOutput, ProcessScript,
-    ProgramObservation, ProgramStep, Random, RealClock, RealEnvironment, ScheduledEnd, Seed, SeededTest,
-    SimulatedConsole, SimulatedEnvironment, SimulatedProcesses, SimulatedProgram, failed_reads_assert, files_remove,
-    seeded_run, seeds_pick, wall_time_clause_runs,
+    DirectoryEntry, EntryKind, Environment, FaultFired, FaultKind, Faults, FileSystem, Platform, ProcessCommand,
+    ProcessOutput, ProcessScript, ProgramObservation, ProgramStep, Random, RealClock, RealEnvironment, ScheduledEnd,
+    Seed, SeededTest, SimulatedConsole, SimulatedEnvironment, SimulatedProcesses, SimulatedProgram,
+    failed_reads_assert, files_remove, seeded_run, seeds_pick, wall_time_clause_runs,
 };
 use harness::trace::{SessionOptions, session_begin};
 use lsp::language_server::ServerState;
@@ -795,9 +795,9 @@ impl SavedDuringRun {
 }
 
 impl FileSystem for SavedDuringRun {
-    fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
+    fn read_into(&self, path: &Path, bytes: &mut Vec<u8>) -> io::Result<()> {
         self.operation_count()?;
-        self.files.read(path)
+        self.files.read_into(path, bytes)
     }
 
     fn write(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -805,8 +805,12 @@ impl FileSystem for SavedDuringRun {
         self.files.write(path, bytes)
     }
 
-    fn read_dir(&self, path: &Path) -> io::Result<Vec<PathBuf>> {
-        self.files.read_dir(path)
+    fn entries(&self, path: &Path) -> io::Result<Vec<DirectoryEntry>> {
+        self.files.entries(path)
+    }
+
+    fn entry_kind(&self, path: &Path) -> Option<EntryKind> {
+        self.files.entry_kind(path)
     }
 
     fn exists(&self, path: &Path) -> bool {

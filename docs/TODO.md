@@ -85,7 +85,7 @@ branch goes once it has landed or the designer dropped it. `git log master..<bra
 - `refactor/threads`: bodies, constants and files are checked on all threads. No wall time was measured on a quiet
   machine, and its bounds on calls for each worker want a reviewer's word.
 - `land/rename`, which was `fix/language-server-allocations`: rename and references over a project, R-005, R-442. A
-  rename is refused at each link to a file it edits, after a third review. That rule is not reviewed yet.
+  rename is refused at each link to a file it edits, after a third review.
 - `skills/style-debt`: the places that the third stack added to `benches/style.toml`. It wants a rebase and a review.
 
 The branches from here on stand under `refs/parked/1225/`, each with its name:
@@ -668,9 +668,6 @@ Language server:
   `scaling.*` hold. Of about 305 allocator calls that a rename makes for each file of the project, about 259 are the
   load's and salsa's, as for references, and 46 its own: 25 in `scaling.language_server` and 21 in `scaling.harness`.
   Both numbers grow with the files, which AGENTS.md does not allow a stage.
-- `crates/harness` has 4,124 of its 4,000 lines since a directory is listed with what each entry is. About 40 go once
-  `FileSystem` derives `read_dir`, `is_symlink` and `is_special` from `entries` and `entry_kind`, and about 75 once
-  `FailingReads` is a path that `FaultPoints` fails.
 - The checker finds the marks of `std/gpu`, `Texture2D`, `position` and the others of `GPU_MARKS`, by their names,
   `check/shaders.rs`, so a rename of one there would leave the checker behind. No rename in today's `std/gpu.nl` gets
   that far, since forms of a later phase in `std/` refuse it. The refusal is to come with the phase that lifts the last

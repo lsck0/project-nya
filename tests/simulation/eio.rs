@@ -13,8 +13,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use fuzz::checkout;
 use harness::sim::{
-    FaultKind, Faults, FileSystem, Platform, READ_ERROR_CODE, Seed, SeededTest, SimulatedConsole, SimulatedEnvironment,
-    seeded_run,
+    DirectoryEntry, EntryKind, FaultKind, Faults, FileSystem, Platform, READ_ERROR_CODE, Seed, SeededTest,
+    SimulatedConsole, SimulatedEnvironment, seeded_run,
 };
 
 use super::{PART_COUNT, ROOT_PATH, part_imports, part_path, project_write, std_write};
@@ -42,8 +42,8 @@ struct RecordedReads {
 }
 
 impl FileSystem for RecordedReads {
-    fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
-        let result = self.inner.read(path);
+    fn read_into(&self, path: &Path, bytes: &mut Vec<u8>) -> io::Result<()> {
+        let result = self.inner.read_into(path, bytes);
         let outcome = result.as_ref().err().map(|error| (error.kind(), error.to_string()));
         let failure = match outcome {
             Some((io::ErrorKind::NotFound, _)) | None => None,
@@ -59,8 +59,12 @@ impl FileSystem for RecordedReads {
         self.inner.write(path, bytes)
     }
 
-    fn read_dir(&self, path: &Path) -> io::Result<Vec<PathBuf>> {
-        self.inner.read_dir(path)
+    fn entries(&self, path: &Path) -> io::Result<Vec<DirectoryEntry>> {
+        self.inner.entries(path)
+    }
+
+    fn entry_kind(&self, path: &Path) -> Option<EntryKind> {
+        self.inner.entry_kind(path)
     }
 
     fn exists(&self, path: &Path) -> bool {

@@ -22,7 +22,7 @@ use frontend::project::{FileKind, file_kind};
 use harness::crash::{self, NotSupported};
 use harness::jobs::Executor;
 use harness::log::Level;
-use harness::sim::{DirectoryEntry, FileSystem, Platform, ReplaceError, Replacement, files_replace};
+use harness::sim::{DirectoryEntry, EntryKind, FileSystem, Platform, ReplaceError, Replacement, files_replace};
 
 use crate::commands::Invocation;
 use crate::{EXIT_ENVIRONMENT, EXIT_USAGE, Output, Target, libraries_shipped, library, program_report};
@@ -397,23 +397,21 @@ impl HeldFiles {
 }
 
 impl FileSystem for HeldFiles {
-    fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
+    fn read_into(&self, path: &Path, bytes: &mut Vec<u8>) -> io::Result<()> {
         let key = self.key(path);
         if let Some(held) = self.texts.lock().unwrap_or_else(PoisonError::into_inner).get(&key) {
-            return held.clone().map_err(io::Error::from);
+            *bytes = held.clone()?;
+            return Ok(());
         }
         let read = self.files.read(path).map_err(ReadFault::from);
         // Two paths of one file may be read at once, and the first to finish is the one all rounds see.
         let mut texts = self.texts.lock().unwrap_or_else(PoisonError::into_inner);
-        texts.entry(key).or_insert(read).clone().map_err(io::Error::from)
+        *bytes = texts.entry(key).or_insert(read).clone()?;
+        Ok(())
     }
 
     fn write(&self, path: &Path, _bytes: &[u8]) -> io::Result<()> {
         Err(Self::refused(path))
-    }
-
-    fn read_dir(&self, path: &Path) -> io::Result<Vec<PathBuf>> {
-        self.files.read_dir(path)
     }
 
     fn entries(&self, path: &Path) -> io::Result<Vec<DirectoryEntry>> {
@@ -436,12 +434,8 @@ impl FileSystem for HeldFiles {
         self.files.canonicalize(path)
     }
 
-    fn is_symlink(&self, path: &Path) -> bool {
-        self.files.is_symlink(path)
-    }
-
-    fn is_special(&self, path: &Path) -> bool {
-        self.files.is_special(path)
+    fn entry_kind(&self, path: &Path) -> Option<EntryKind> {
+        self.files.entry_kind(path)
     }
 }
 

@@ -271,13 +271,6 @@ impl Overlay {
 }
 
 impl FileSystem for Overlay {
-    fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
-        match self.texts.get(path) {
-            Some(text) => Ok(text.as_ref().clone()),
-            None => self.inner.read(path),
-        }
-    }
-
     fn read_into(&self, path: &Path, bytes: &mut Vec<u8>) -> io::Result<()> {
         match self.texts.get(path) {
             Some(text) => text.as_slice().clone_into(bytes),
@@ -288,10 +281,6 @@ impl FileSystem for Overlay {
 
     fn write(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
         self.inner.write(path, bytes)
-    }
-
-    fn read_dir(&self, path: &Path) -> io::Result<Vec<PathBuf>> {
-        Ok(self.entries(path)?.into_iter().map(|entry| entry.path).collect())
     }
 
     /// The entries on disk, and those that only documents not saved yet make.
@@ -339,14 +328,6 @@ impl FileSystem for Overlay {
         let Some(directory) = path.parent() else { return Err(error) };
         let Some(name) = path.file_name() else { return Err(error) };
         Ok(self.canonicalize(directory)?.join(name))
-    }
-
-    fn is_symlink(&self, path: &Path) -> bool {
-        self.inner.is_symlink(path)
-    }
-
-    fn is_special(&self, path: &Path) -> bool {
-        !self.texts.contains_key(path) && self.inner.is_special(path)
     }
 
     fn remove_file(&self, path: &Path) -> io::Result<()> {

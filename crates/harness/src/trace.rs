@@ -287,11 +287,6 @@ pub(crate) fn spawner_session_install(spawner: &SpawnerSession) -> Option<Previo
     Some(thread_session_replace(spawner.session.as_ref().map(ThreadSession::new)))
 }
 
-/// Makes the calling thread record into no session until the guard drops.
-pub(crate) fn thread_session_suspend() -> Option<PreviousSession> {
-    spawner_session_install(&SpawnerSession { session: None })
-}
-
 // -------------------------------------------------------------------------------------------------------- recording
 
 /// What to record of one event; the ring adds the time and the thread.

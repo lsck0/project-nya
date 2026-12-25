@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use harness::sim::{FileSystem, Platform, ProcessCommand, SimulatedConsole};
+use harness::sim::{DirectoryEntry, EntryKind, FileSystem, Platform, ProcessCommand, SimulatedConsole};
 
 const PROJECTS_DIRECTORY: &str = "target/frontend_tests/cache";
 const MAIN_FILE: &str = "main.nl";
@@ -547,21 +547,25 @@ struct ChangingFiles {
 }
 
 impl FileSystem for ChangingFiles {
-    fn read(&self, path: &Path) -> std::io::Result<Vec<u8>> {
-        let bytes = self.inner.read(path)?;
+    fn read_into(&self, path: &Path, bytes: &mut Vec<u8>) -> std::io::Result<()> {
+        self.inner.read_into(path, bytes)?;
         let embedded = path.file_name().is_some_and(|name| name == EMBEDDED_FILE);
         if embedded && !self.read_once.swap(true, Ordering::AcqRel) {
             self.inner.write(path, EMBEDDED_CHANGED.as_bytes())?;
         }
-        Ok(bytes)
+        Ok(())
     }
 
     fn write(&self, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         self.inner.write(path, bytes)
     }
 
-    fn read_dir(&self, path: &Path) -> std::io::Result<Vec<PathBuf>> {
-        self.inner.read_dir(path)
+    fn entries(&self, path: &Path) -> std::io::Result<Vec<DirectoryEntry>> {
+        self.inner.entries(path)
+    }
+
+    fn entry_kind(&self, path: &Path) -> Option<EntryKind> {
+        self.inner.entry_kind(path)
     }
 
     fn exists(&self, path: &Path) -> bool {
