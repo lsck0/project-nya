@@ -235,16 +235,20 @@ impl BodyChecker<'_> {
         if bindings.len() != 1 {
             return None;
         }
-        *bound = bindings.pop()?.arguments;
+        let arguments = bindings.pop()?.arguments;
+        bound.clear();
+        bound.extend_from_slice(&arguments);
         Some(Passing::Converted)
     }
 
     /// Whether `given` is the pattern `parameter`, binding the parameters it names only where it is.
     pub(super) fn parameter_bind(&self, parameter: Type, given: Type, bound: &mut Vec<Option<Type>>) -> bool {
-        let mut tried = bound.clone();
+        let mut tried: Scratch<Option<Type>> = Scratch::new();
+        tried.extend_from_slice(bound);
         let is_bound = parameter.bind(self.db, given, &mut tried);
         if is_bound {
-            *bound = tried;
+            bound.clear();
+            bound.extend_from_slice(&tried);
         }
         is_bound
     }

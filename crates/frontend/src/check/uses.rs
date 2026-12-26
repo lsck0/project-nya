@@ -18,7 +18,7 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::ops::{Deref, DerefMut};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, Once, PoisonError};
 
 use super::calls::{Candidate, Receiver};
 use super::candidates::{Binding, CandidateMisfit, FitAsk};
@@ -36,46 +36,160 @@ use crate::syntax::NodeIndex;
 
 // ------------------------------------------------------------------------------------------------------- scratch
 
+/// The vectors kept for one kind of item, in `SLOTS` slots of the struct that holds them, so that no list of them grows.
+/// `drawn` counts the vectors a worker's pool has taken from the reserve.
+struct Pool<Item, const SLOTS: usize> {
+    slots: [Vec<Item>; SLOTS],
+    len: usize,
+    drawn: usize,
+}
+
+/// The vectors of one kind a worker thread keeps at most; a vector given back above that is freed.
+const LOCAL_SLOTS: usize = 24;
+
+/// The vectors of one kind a worker thread takes from the reserve, and leaves in it as it ends, at most. A body that
+/// holds more at once makes the rest anew in each thread, so that the calls of a run do not depend on the runs before.
+const RESERVE_SHARE: usize = 4;
+
+/// The vectors of one kind the reserve of all threads keeps, made at the first ask, for as many threads as
+/// `RESERVE_SHARE` of each takes them.
+const RESERVE_SLOTS: usize = 64;
+
+/// The room of a vector the first time anyone asks for one, so that it grows no more in a body of ordinary size.
+const POOL_FIRST_ROOM: usize = 32;
+
+impl<Item, const SLOTS: usize> Pool<Item, SLOTS> {
+    const fn new() -> Self {
+        Self { slots: [const { Vec::new() }; SLOTS], len: 0, drawn: 0 }
+    }
+
+    fn take(&mut self) -> Option<Vec<Item>> {
+        let last = self.len.checked_sub(1)?;
+        self.len = last;
+        Some(std::mem::take(&mut self.slots[last]))
+    }
+
+    /// Keeps `items` unless the pool is full, and then gives them back.
+    fn give(&mut self, items: Vec<Item>) -> Option<Vec<Item>> {
+        let Some(slot) = self.slots.get_mut(self.len) else { return Some(items) };
+        *slot = items;
+        self.len += 1;
+        None
+    }
+
+    /// Fills the pool with vectors of the first room.
+    fn fill(&mut self) {
+        while self.give(Vec::with_capacity(POOL_FIRST_ROOM)).is_none() {}
+    }
+
+    /// Takes the first `RESERVE_SHARE` vectors of `from`, each shrunk to the first room: a grown one would make a run's
+    /// calls depend on the runs before it, and what a body needs above that room it asks for again.
+    fn give_share<const FROM: usize>(&mut self, from: &mut Pool<Item, FROM>) {
+        for _ in 0..RESERVE_SHARE {
+            let Some(mut items) = from.take() else { return };
+            items.shrink_to(POOL_FIRST_ROOM);
+            if self.give(items).is_some() {
+                return;
+            }
+        }
+    }
+}
+
+/// What a thread that ended left, for the next worker of any thread: a command's batches each start their workers
+/// anew, and their vectors would be made again and again in place of being used again, R-378.
+static RESERVE: Mutex<Pools<RESERVE_SLOTS>> = Mutex::new(Pools::new());
+
+/// The reserve is filled once, by the first thread that asks, so that the calls of a run do not depend on the runs
+/// before it: they are the calls of the first, which a process pays once.
+static RESERVE_FILLED: Once = Once::new();
+
+fn reserve_lock() -> MutexGuard<'static, Pools<RESERVE_SLOTS>> {
+    RESERVE_FILLED.call_once(|| RESERVE.lock().unwrap_or_else(PoisonError::into_inner).fill());
+    RESERVE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+thread_local! {
+    static POOLS: RefCell<LocalPools> = const { RefCell::new(LocalPools(Pools::new())) };
+}
+
+/// The pools of one worker thread, whose vectors the reserve takes as the thread ends.
+struct LocalPools(Pools<LOCAL_SLOTS>);
+
+impl Drop for LocalPools {
+    fn drop(&mut self) {
+        reserve_lock().give_share(&mut self.0);
+    }
+}
+
 /// A kind of item whose vectors a worker thread keeps between uses: the checker asks one of them for each use and gives
 /// it back when the use is done, so that the allocator is called where a body holds more at once than any before it,
 /// never for each use, R-378.
 pub(super) trait Pooled: Sized + 'static {
-    fn pool_with<Answer, Ask>(ask: Ask) -> Answer
-    where
-        Ask: FnOnce(&mut Vec<Vec<Self>>) -> Answer;
+    fn local_take() -> Option<Vec<Self>>;
+    fn local_give(items: Vec<Self>) -> Option<Vec<Self>>;
+    fn reserve_draw() -> Option<Vec<Self>>;
 }
 
 macro_rules! pooled {
-    ($($item:ty => $pool:ident),* $(,)?) => {$(
-        thread_local! {
-            static $pool: RefCell<Vec<Vec<$item>>> = const { RefCell::new(Vec::new()) };
+    ($($item:ty => $field:ident),* $(,)?) => {
+        /// All the pools of one holder, one for each kind of item, R-378.
+        struct Pools<const SLOTS: usize> {
+            $($field: Pool<$item, SLOTS>,)*
         }
-        impl Pooled for $item {
-            fn pool_with<Answer, Ask>(ask: Ask) -> Answer
-            where
-                Ask: FnOnce(&mut Vec<Vec<Self>>) -> Answer,
-            {
-                $pool.with(|pool| ask(&mut pool.borrow_mut()))
+
+        impl<const SLOTS: usize> Pools<SLOTS> {
+            const fn new() -> Self {
+                Self { $($field: Pool::new(),)* }
+            }
+
+            fn give_share<const FROM: usize>(&mut self, from: &mut Pools<FROM>) {
+                $(self.$field.give_share(&mut from.$field);)*
+            }
+
+            fn fill(&mut self) {
+                $(self.$field.fill();)*
             }
         }
-    )*};
+
+        $(impl Pooled for $item {
+            fn local_take() -> Option<Vec<Self>> {
+                POOLS.with(|pools| pools.borrow_mut().0.$field.take())
+            }
+
+            fn local_give(items: Vec<Self>) -> Option<Vec<Self>> {
+                POOLS.with(|pools| pools.borrow_mut().0.$field.give(items))
+            }
+
+            fn reserve_draw() -> Option<Vec<Self>> {
+                POOLS.with(|pools| {
+                    let pool = &mut pools.borrow_mut().0.$field;
+                    if pool.drawn >= RESERVE_SHARE {
+                        return None;
+                    }
+                    let items = reserve_lock().$field.take()?;
+                    pool.drawn += 1;
+                    Some(items)
+                })
+            }
+        })*
+    };
 }
 
 pooled! {
-    Candidate => CANDIDATE_POOL,
-    Argument => ARGUMENT_POOL,
-    FoldRef => NODE_POOL,
-    Type => TYPE_POOL,
-    Option<Type> => BOUND_POOL,
-    Fit => FIT_POOL,
-    GivenTypes => GIVEN_POOL,
-    Binding => BINDING_POOL,
-    Attached => ATTACHED_POOL,
-    SourceFile => FILE_POOL,
-    u32 => INDEX_POOL,
-    Scratch<u32> => INDICES_POOL,
-    ChoiceAbove => CHOICE_POOL,
-    Option<Operand> => OPERAND_POOL,
+    Candidate => candidates,
+    Argument => arguments,
+    FoldRef => nodes,
+    Type => types,
+    Option<Type> => bounds,
+    Fit => fits,
+    GivenTypes => givens,
+    Binding => bindings,
+    Attached => attached,
+    SourceFile => files,
+    u32 => indices,
+    Scratch<u32> => index_lists,
+    ChoiceAbove => choices,
+    Option<Operand> => operands,
 }
 
 /// A vector on loan from its worker's pool, empty when taken and given back when dropped.
@@ -91,7 +205,8 @@ where
     Item: Pooled,
 {
     pub(super) fn new() -> Self {
-        Self { items: Item::pool_with(|pool| pool.pop().unwrap_or_default()) }
+        let room = || Vec::with_capacity(POOL_FIRST_ROOM);
+        Self { items: Item::local_take().or_else(Item::reserve_draw).unwrap_or_else(room) }
     }
 }
 
@@ -131,7 +246,7 @@ where
         let mut items = std::mem::take(&mut self.items);
         items.clear();
         if items.capacity() > 0 {
-            Item::pool_with(|pool| pool.push(items));
+            Item::local_give(items);
         }
     }
 }

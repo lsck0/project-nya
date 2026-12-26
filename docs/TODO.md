@@ -1113,19 +1113,17 @@ Open, whether the file, `std` or the compiler is to change:
 ## Questions
 
 - `component.generator` is 12,221 lines of 12,000: `crates/fuzz/src/overloads.rs`, the brute-force oracle of R-186,
-  R-282 and the generator of its cases, is about 1,200 of them and `master` stood at 11,029. The oracle shares nothing
-  with the checker, so `overload_resolution`, whose row holds `check/uses.rs`, `check/operator_uses.rs` and
-  `check/candidates.rs` at 2,888 of 3,500, has room for it; the row of the designer names the brute-force oracles in
+  R-282 and the generator of its cases, is about 1,110 code lines of them and `master` stood at 11,029. The oracle
+  shares nothing with the checker, so `overload_resolution`, whose row holds `check/uses.rs`, `check/operator_uses.rs`
+  and `check/candidates.rs` at 2,968 of 3,500, has room for it; the row of the designer names the brute-force oracles in
   the generator. Recommendation: the designer moves `crates/fuzz/src/overloads.rs` into the paths of
   `overload_resolution`, or lifts `generator` by 221 with a dated decision. Shortening the oracle by 221 lines would
   cut its derivations and its generator, which the gate tests `r346_overload_*` hold to 100k seeds.
-- `calls_of_more_workers_stay_in_their_bound` fails: eight workers add 213 calls to `check` over 200 `functions`, 324
-  over `instances` and 307 over `signature_constants`, against 7 x 18 = 126 of `check_calls_per_worker_max`. The
-  per-worker cost, about 30 to 46 calls, is the thread local pools of `check/uses.rs`, 14 of them, whose vectors each
-  worker creates and grows; a pool starting at 48 elements did not lower it. Recommendation: one arena for a worker's
-  scratch, a single allocation that the 14 kinds are cut from, written by the designer's memory system
-  (`crates/*/memory`), which is more than a change of this branch; or the designer lifts the bound to 50 with a dated
-  decision.
+- `salsa.files` of the axis `files` makes 69,290 calls for 1,000 files, over its row of 67,290 and `master`'s: the
+  backdating query `file_attachments`, which `file_attaches` of `check/candidates.rs` now asks for each file, so that
+  an import edit does not rerun the bodies of the importers, makes one salsa memo of 2 calls for each file. Both
+  cannot hold: `a_file_that_leaves_and_comes_back_checks_only_what_names_its_items_and_operators` or the row.
+  Recommendation: the designer lifts `salsa.files` by 2,000 with a dated decision.
 - `stage.check_ahead` stands at 191.2M instructions, as `master`'s, over its budget of 185.9M and under its limit of
   204.5M, and `check_program` at 3.051G, as `master`'s; the budget rows are not the resolver's to lower.
 

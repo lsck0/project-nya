@@ -654,10 +654,10 @@ renames = 2000
 [scaling.check]
 functions = 475590
 files = 154290
-instances = 1089250
+instances = 1085250
 held_types = 40330
 captures = 148230
-signature_constants = 457230
+signature_constants = 452230
 nested_counts = 265240
 held_generics = 31050
 shaders = 284000
