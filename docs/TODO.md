@@ -509,8 +509,8 @@ phases that are said to stand, 12 of P0 fail, see Bugs, 10 of P1a and 14 of P1b.
 failed in a fresh clone, most likely for want of `cargo xtask archives`: a missing archive is to be told as one.
 
 - [ ] `regression_targets_name_every_wrapped_fuzz_target`, listed for no phase: `overload` has a wrapper in
-  `fuzz/fuzz_targets/` and no row in `REGRESSION_TARGETS`, `tests/fuzz/targets.rs`. One line. That it is red on `master`
-  shows that no gate runs it.
+  `fuzz/fuzz_targets/` and no row in `REGRESSION_TARGETS`, `tests/fuzz/targets.rs`. One line. It fails every
+  `cargo xtask ci full`, that of 2026-12-26 among them, so `master` stood red without anyone reading the gate.
 - [ ] P1a: `r210_const_and_let_forms_name_every_value`, `r002_run_builds_ahead_of_time_and_runs_the_executable`, the two
   `r294_debug_...` on `first_light`, `r346_model_and_generator_read_no_checker`, `r346_model_c_twin_...`, the two
   `r346_planted_...`, `r007_parse_differential_...` and `r004_generated_programs_format_...`. The last seven end with
@@ -1479,9 +1479,12 @@ refactor's wave 5 ends.
   Measured 2026-12-26 at a load of 50 on 32 cores, `cargo xtask fuzz language_server` of `examples/hello_cli/main.nl`:
   5.8 to 7.2 s, `examples/hello` 0.15 s. About a quarter is `std_reached`, the target's own read of the library's
   closure once per process, and most of the rest the server's cold load of the same files, twice, once for the edited
-  session and once for the fresh one, over a build that traces every comparison; no request is slow by itself. It
-  passes the 10 s of the smoke only while the machine is not loaded, so it is no fault of the server and no fix lies
-  there; a bound that does not move with the load wants a step count of the harness's meter, not a clock.
+  session and once for the fresh one, over a build that traces every comparison; no request is slow by itself. A
+  bound that does not move with the load wants a step count of the harness's meter, not a clock.
+  Measured again after the gate of that day, whose smoke failed on 944 bytes of the same example: a program of eight
+  lines that imports `std/cli`, `std/file`, `std/io` and `std/text` and prints one line takes 18.7 and 19.8 s without
+  another job beside it, and the same without the print 1.7 s. So the load is not the whole cause. Over half the time is
+  the fuzzer's trace of comparisons; whether the server scans tokens again after the edit is not looked at yet.
 - From the review of the threads, `.git/findings-2026-12-25/review-threads-permit.md`: no test holds the permit for
   large constants in the lowering, `check_lowered.rs`; one `catch_unwind` stands around the whole list of
   `check_ahead.rs`, so one crash leaves the constants after it unasked; and the `one_large_*` tests fail under
@@ -1812,5 +1815,7 @@ For the designer. Each has a recommendation, and work that does not depend on on
 ## Last stop
 
 2026-12-26. The review of everything but the library is done and this file rewritten from it; the specs were corrected
-where they did not match, PROJECT_SPEC, Decisions. No compiler code was changed. `master` is the only branch, no agent
+where they did not match and hold the designer's answers, PROJECT_SPEC, Decisions. No compiler code was changed.
+`cargo xtask ci full` on `eae001dcc` took 66 minutes and failed twice, on `overload` in `REGRESSION_TARGETS` and on the
+smoke of `language_server`; its wall-time clauses did not run beside other jobs. `master` is the only branch, no agent
 runs. The next session starts at Order of work, step 1.
