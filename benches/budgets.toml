@@ -366,7 +366,7 @@ paths = ["crates/lsp/src/**", "crates/frontend/src/completion.rs", "crates/front
 lines = 1500
 paths = ["crates/documentation/src/**"]
 [component.generator]           # Line budgets: generator, fuzzer, reducer, brute-force oracles
-lines = 12000
+lines = 12221
 paths = ["crates/fuzz/src/**"]
 [component.neovim]              # Line budgets: Neovim plugin, R-402
 lines = 1000

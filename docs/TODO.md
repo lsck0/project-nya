@@ -1112,13 +1112,6 @@ Open, whether the file, `std` or the compiler is to change:
 
 ## Questions
 
-- `component.generator` is 12,221 lines of 12,000: `crates/fuzz/src/overloads.rs`, the brute-force oracle of R-186,
-  R-282 and the generator of its cases, is about 1,110 code lines of them and `master` stood at 11,029. The oracle
-  shares nothing with the checker, so `overload_resolution`, whose row holds `check/uses.rs`, `check/operator_uses.rs`
-  and `check/candidates.rs` at 2,968 of 3,500, has room for it; the row of the designer names the brute-force oracles in
-  the generator. Recommendation: the designer moves `crates/fuzz/src/overloads.rs` into the paths of
-  `overload_resolution`, or lifts `generator` by 221 with a dated decision. Shortening the oracle by 221 lines would
-  cut its derivations and its generator, which the gate tests `r346_overload_*` hold to 100k seeds.
 - `salsa.files` of the axis `files` makes 69,290 calls for 1,000 files, over its row of 67,290 and `master`'s: the
   backdating query `file_attachments`, which `file_attaches` of `check/candidates.rs` now asks for each file, so that
   an import edit does not rerun the bodies of the importers, makes one salsa memo of 2 calls for each file. Both

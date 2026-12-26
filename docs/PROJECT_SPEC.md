@@ -11097,3 +11097,10 @@ Requirement ids point to where the rule lives now.
   passes ends the run as not supported, P2. The checks a use asks of the files it stands beside, whether they attach
   anything and what they import, are asked once for a body, and `file_imports` is a query of its own. Rejected: a
   `Vec` for each use, which the rows of `check::allocations` measured at 30 calls for each overload call.
+- 2026-12-26, `component.generator` raised from 12,000 to 12,221 lines, confirmed by the designer 2026-12-26. The
+  brute-force overload oracle of R-186 and R-282 with the generator of its cases, `crates/fuzz/src/overloads.rs`, is
+  about 1,110 code lines, and the gate tests `r346_overload_*` hold its derivations and its generator rules. Asked
+  whether the budget may rise by the 221 lines that restructuring did not win back, the designer answered: "yes it
+  can". Compared line windows of `crates/fuzz/src` show no duplicate to share. The total rises from 150.48k to
+  150.707k, COMPILER_SPEC, Line budgets. Rejected: dropping oracle rules the gate tests hold.
+

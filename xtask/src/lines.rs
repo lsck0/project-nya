@@ -1396,6 +1396,6 @@ mod tests {
         let rows = components(&text);
         let total: usize = rows.iter().filter(|row| row.name != "neovim").map(|row| row.budget).sum();
         assert_eq!(rows.len(), 24);
-        assert_eq!(total, 150_936);
+        assert_eq!(total, 151_157);
     }
 }
