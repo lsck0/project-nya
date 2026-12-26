@@ -823,16 +823,17 @@ impl Parser {
             }
         }
         for choice in self.command.choices {
-            let given: Vec<String> = choice
-                .names
-                .iter()
-                .filter(|name| self.gives(name))
-                .map(|name| member_written(self.command, name))
-                .collect();
-            if given.len() > 1 {
+            let given_count = choice.names.iter().filter(|name| self.gives(name)).count();
+            if given_count > 1 {
+                let given: Vec<String> = choice
+                    .names
+                    .iter()
+                    .filter(|name| self.gives(name))
+                    .map(|name| member_written(self.command, name))
+                    .collect();
                 return Err(self.usage(format!("takes at most one of {}", given.join(" and "))));
             }
-            if choice.required && given.is_empty() {
+            if choice.required && given_count == 0 {
                 let names: Vec<String> = choice.names.iter().map(|name| member_written(self.command, name)).collect();
                 return Err(self.usage(format!("needs one of {}", names.join(" or "))));
             }
