@@ -89,9 +89,10 @@ what one holds.
 
 - `wip/resolver`, worktree `.claude/worktrees/resolver`, overloads in two passes, R-282: the eight findings of its
   second review are fixed, the scratch pools of all workers stand in one reserve, every bench row is in its limit
-  (`check_ahead` 191.8M against master's 191.2M), and `generator` is 12,221 lines by the designer's "yes it can". Left:
-  the `salsa.files` row raised to 69,290 by the designer's word, the rebase onto `master`, `ci fast`, and a fresh review
-  of its performance commits, which no review has seen.
+  (`check_ahead` 191.8M against master's 191.2M), `generator` is 12,221 lines by the designer's "yes it can", and
+  `salsa.files` is 69,290 by the designer's word, with its Decisions entry. Rebased onto `master` 5be7dc217, and
+  `cargo xtask ci fast` ran on it. Left: a fresh review of its performance commits, which no review has seen, and the
+  landing on `master`.
 - `fix-calls`, the rest, written anew over `wip/resolver` once it lands. A11 and A22 are on `master` (fc21490d2,
   9d1f5c627). What master and the resolver's binary give today, `.git/findings-2026-12-25/land-fix-calls.md`: A9 `a9`
   and A10 `a10` compile and print `WRONG`; `a9b`, `a10b`, `a10c`, `a23`, `a23b`, `a24`, `a84`, `a84b` and `a98` are
@@ -1112,18 +1113,12 @@ Open, whether the file, `std` or the compiler is to change:
 
 ## Questions
 
-- `salsa.files` of the axis `files` makes 69,290 calls for 1,000 files, over its row of 67,290, `master`'s: a use asks
-  `file_attaches` of its own file, whose memo of `file_attachments` costs 2 salsa calls for each file. Reading
-  `scope_declarations` in its place, with a flag for functions that may attach, holds the row but reruns `expansion`
-  after a body edit, which `r381_body_edit_executes_one_body_check_and_no_signature` forbids, and the importers of a
-  file whose import was edited, which `a_file_that_leaves_and_comes_back_checks_only_what_names_its_items_and_operators`
-  forbids. Recommendation: the designer lifts `salsa.files` by 2,000 with a dated decision.
 - `stage.check_ahead` stands at 191.8M instructions on this branch and 191.2M on `master` 22d405dc9, over its budget of
   185.9M and under its limit of 204.5M; `check_program` at 2.996G against `master`'s 2.991G. The budget rows are not
   the resolver's to lower.
 
 ## Last stop
 
-2026-12-26. Of the parked compiler branches all but `wip/resolver` are on `master` and `origin`; its worktree
-`.claude/worktrees/resolver` is the one left, and an agent is rebasing it with the designer's `salsa.files` decision.
+2026-12-26. Of the parked compiler branches all but `wip/resolver` are on `master` and `origin`; it stands rebased
+in `.claude/worktrees/resolver` with the designer's `salsa.files` decision, waiting for its landing.
 After it, the rest of `fix-calls`. The next session starts at Order of work.

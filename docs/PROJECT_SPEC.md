@@ -11103,4 +11103,11 @@ Requirement ids point to where the rule lives now.
   whether the budget may rise by the 221 lines that restructuring did not win back, the designer answered: "yes it
   can". Compared line windows of `crates/fuzz/src` show no duplicate to share. The total rises from 150.48k to
   150.707k, COMPILER_SPEC, Line budgets. Rejected: dropping oracle rules the gate tests hold.
+- 2026-12-26, `scaling.salsa.files` raised from 67,290 to 69,290, set by the designer: "Raise salsa.files to 69,290 with
+  a dated decision and land it now". The cause is 2 allocator calls for each file from the memo of
+  `file_attachments`, which a use asks through `file_attaches` of its own file: 69,290 calls for 1,000 files. R-381's
+  incremental tests need that memo, since reading `scope_declarations` in its place reruns `expansion` after a body edit
+  and the importers of a file whose import was edited, which `r381_body_edit_executes_one_body_check_and_no_signature`
+  and `a_file_that_leaves_and_comes_back_checks_only_what_names_its_items_and_operators` forbid. No other row rises.
+  Rejected: the flag for functions that may attach, which holds the row and breaks those two tests.
 

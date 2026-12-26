@@ -551,7 +551,7 @@ salsa_calls_per_deep_handle_max = 64
 
 [scaling.salsa]
 functions = 46635
-files = 67290
+files = 69290
 instances = 87770
 held_types = 26960
 captures = 24455
