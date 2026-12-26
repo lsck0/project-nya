@@ -184,6 +184,7 @@ crates/
     check/places.rs         places, fields and pointers
     check/scopes.rs         imports, directories, names bound twice, cycles
     check/calls.rs          what a callee names, the call of one function, and whether a candidate takes its arguments
+    check/candidates.rs     the functions a use may mean, whether each takes its arguments, R-186, R-282
     check/uses.rs           overloads chosen in two passes over an expression, its rows and its one error, R-282
     check/operator_uses.rs  the operators whose choice their operands' types leave open, and forms of words, R-192
     check/function_values.rs  functions as values: from a name to its address, and calls through it, R-263
@@ -412,6 +413,7 @@ tests/
   frontend/check/allocations.rs  the allocator calls one more of an item adds to a check, R-378
   frontend/check/constants.rs  constants whose value a body gives, R-070
   frontend/check/indexing.rs  arrays, slices and ranges, and the errors of each
+  frontend/check/candidates.rs  the functions a use may mean, found once, of one scope or two, R-186, R-222
   frontend/check/attachments.rs  the functions attached to a type: where they are found and refused, R-222
   frontend/check/operator_uses.rs  postfix, index and shift operands that wait, a third scope's attachment, R-116, R-192
   frontend/resolve.rs       what a call and an operator choose, seen through the checker's public API, R-186, R-282
@@ -11089,4 +11091,9 @@ Requirement ids point to where the rule lives now.
   `candidates_of` compares signatures where they stand: copying them out for each pair made the calls of the allocator
   grow with the square of the overloads, 8,024 for one more overload of a name called 100 times, against the row's 484.
   Rejected: a count of the allocator calls raised to what the first version made.
-
+- 2026-12-26, how the resolver holds its rows, decided by the agent under the principles of R-378. A use keeps what it
+  names in a `UseName` of at most 47 bytes, the types an argument may have in a `GivenTypes` of at most 24, and its
+  fits, tree and candidates in pooled `Scratch` columns that a thread keeps and hands back; a bound that a program
+  passes ends the run as not supported, P2. The checks a use asks of the files it stands beside, whether they attach
+  anything and what they import, are asked once for a body, and `file_imports` is a query of its own. Rejected: a
+  `Vec` for each use, which the rows of `check::allocations` measured at 30 calls for each overload call.

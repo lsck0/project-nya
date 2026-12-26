@@ -587,6 +587,7 @@ queries_asked! {
     scope_diagnostics = scope_diagnostics_or_phase(file: SourceFile) -> Arc<Vec<Diagnostic>>;
     names_lost = names_lost_or_phase(file: SourceFile) -> Arc<NamesLost>;
     file_attachments = file_attachments_or_phase(file: SourceFile) -> Arc<Attachments>;
+    file_imports = file_imports_or_phase(file: SourceFile) -> Option<Arc<[SourceFile]>>;
     outlined_attached = outlined_attached_or_phase(program: Program, key: u64) -> Arc<Vec<Attached>>;
     shape_functions = shape_functions_or_phase(shape: Declaration) -> Arc<Vec<(Declaration, String)>>;
     enum_value_names = enum_value_names_or_phase(declaration: Declaration) -> Arc<[NameId]>;
@@ -1248,7 +1249,14 @@ fn type_parameters_or_phase(db: &dyn salsa::Database, declaration: Declaration) 
 #[salsa::tracked(returns(clone))]
 fn file_attachments_or_phase(db: &dyn salsa::Database, file: SourceFile) -> Kept<Arc<Attachments>> {
     let _span = harness::probe!("file_attachments");
-    answer_or_phase(Owner::Names, || Arc::new(check::attachments_build(db, file)))
+    answer_or_phase(Owner::Names, || check::attachments_build(db, file))
+}
+
+/// The files a file imports directly, R-222, which a use of an attached function or an operator asks.
+#[salsa::tracked(returns(clone))]
+fn file_imports_or_phase(db: &dyn salsa::Database, file: SourceFile) -> Kept<Option<Arc<[SourceFile]>>> {
+    let _span = harness::probe!("file_imports");
+    answer_or_phase(Owner::Names, || check::imported_files_shared(db, file))
 }
 
 /// The functions the outlined files attach under one name, by `outline::name_key` of the whole of it, in file and source
@@ -3285,23 +3293,8 @@ impl Database {
     /// The error of a declaration that duplicates one above it, R-186, at the later name and naming the earlier. It is
     /// the file's, whose own result says nothing of its neighbours; so is a hidden attachment's, R-185, R-222.
     pub fn duplicate_diagnostic(&self, declaration: Declaration) -> Option<Diagnostic> {
-        let Some(earlier) = check::function_duplicated(self, declaration) else {
-            let unreached = check::attachment_unreached(self, declaration)?;
-            return self.declaration_start(declaration).map(|at| self.diagnostic_moved(&unreached, at));
-        };
-        let own = check::declaration_name_span(self, declaration)?;
-        let own = Span::new(FileId(0), own.start, own.end);
-        let message = if is_macro(self, declaration) || is_macro(self, earlier) {
-            "a macro is never overloaded, since what it returns is known only once it expands"
-        } else {
-            "a second function of one name in one scope, whose parameter and result types tell no use of it from the \
-             first"
-        };
-        let diagnostic = Diagnostic::error(Code::NameTaken, message.to_owned());
-        let diagnostic = diagnostic
-            .with_primary(own, "again here")
-            .with_secondary(check::declaration_name_span(self, earlier)?, "first here");
-        Some(self.diagnostic_moved(&diagnostic, self.declaration_start(declaration)?))
+        let found = check::duplicate_error(self, declaration)?;
+        self.declaration_start(declaration).map(|at| self.diagnostic_moved(&found, at))
     }
 
     /// Where the declaration's copy starts in its file.

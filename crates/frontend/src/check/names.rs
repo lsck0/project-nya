@@ -7,9 +7,10 @@ use std::sync::Arc;
 
 use harness::intern::NameId;
 
+use super::candidates::{AttachedKey, attached_in, attachment_unreached};
 use super::clauses::is_declared_as;
 use super::generics::{self, CompileTimeKind, Members, ParameterMeaning, members_of};
-use super::operators::{attached_in, is_alike};
+use super::operators::is_alike;
 use super::patterns::variant_find;
 use super::scopes::{self, Told, signature_told};
 use super::shaders::GpuMark;
@@ -1123,6 +1124,21 @@ pub(super) fn local_type_error(name: &str, span: Span, bound: Span) -> Diagnosti
         .with_secondary(bound, "bound here")
 }
 
+/// The error of a declaration that duplicates one above it, R-186, naming both, or of an attachment no use reaches, R-222.
+pub(crate) fn duplicate_error(db: Db<'_>, declaration: Declaration) -> Option<Diagnostic> {
+    let Some(earlier) = function_duplicated(db, declaration) else { return attachment_unreached(db, declaration) };
+    let own = declaration_name_span(db, declaration)?;
+    let own = Span::new(FileId(0), own.start, own.end);
+    let is_macro = queries::is_macro(db, declaration) || queries::is_macro(db, earlier);
+    let message = if is_macro {
+        "a macro is never overloaded, since what it returns is known only once it expands"
+    } else {
+        "a second function of one name in one scope, whose parameter and result types tell no use of it from the first"
+    };
+    let diagnostic = Diagnostic::error(Code::NameTaken, message.to_owned()).with_primary(own, "again here");
+    Some(diagnostic.with_secondary(declaration_name_span(db, earlier)?, "first here"))
+}
+
 /// The first function above `declaration` in its scope that it duplicates, R-186: of its name, a member's whichever alias
 /// of its type is written, or of its operator's or conversion's owner and symbol, and equal in parameter and result
 /// types. One whose signature is an error and a forward declaration, whose definition stands below it, R-256, duplicate
@@ -1198,7 +1214,11 @@ fn definition_told(db: Db<'_>, declaration: Declaration) -> Option<Option<Told>>
 
 /// `function_duplicated` of a free operator, or of a function attached to a type that another scope declares.
 fn attached_duplicated(db: Db<'_>, declaration: Declaration, attached: &AttachedSignature) -> Option<Declaration> {
-    let named = attached_in(db, &[declaration.file(db)], attached.owner, name_text(db, attached.name));
+    let named = attached_in(
+        db,
+        &[declaration.file(db)],
+        AttachedKey { owner: attached.owner, name: name_text(db, attached.name) },
+    );
     let others = named.into_iter().map(|named| named.declaration);
     let mut above = others.take_while(|&other| other != declaration).peekable();
     above.peek()?;

@@ -2490,10 +2490,13 @@ impl SignatureReader<'_> {
     /// Whether the name of an operator over `operand_count` operands is refused, with its error. An index and what takes
     /// a block have names of their own.
     fn operator_name_refused(&mut self, name: NodeIndex, operand_count: usize) -> bool {
-        let operator = match self.view.kind(name) {
-            NodeKind::OperatorName => Some(name),
-            NodeKind::MemberOperator => self.view.slot(name, 1),
-            _ => None,
+        let kind = self.view.kind(name);
+        let operator = if kind == NodeKind::OperatorName {
+            Some(name)
+        } else if kind == NodeKind::MemberOperator {
+            self.view.slot(name, 1)
+        } else {
+            None
         };
         let Some(operator) = operator.filter(|_| prelude(self.db) != Some(self.scope.file)) else { return false };
         let written = self.view.text(operator).trim();

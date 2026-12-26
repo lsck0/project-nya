@@ -247,6 +247,11 @@ impl Type {
         self.any_part(db, &|part| part.is_error())
     }
 
+    /// Whether it is the error or a scalar, whose ids stand before every other and which no pool lookup says more of.
+    const fn is_primitive(self) -> bool {
+        self.0.0 as usize <= Scalar::ALL.len()
+    }
+
     pub fn as_scalar(self) -> Option<Scalar> {
         Scalar::ALL.get((self.0.0 as usize).checked_sub(1)?).copied()
     }
@@ -281,6 +286,9 @@ impl Type {
 
     /// The type a pointer points to and whether the pointer is `*mut`.
     pub fn pointee(self, db: Db<'_>) -> Option<(Type, bool)> {
+        if self.is_primitive() {
+            return None;
+        }
         match *self.key(db) {
             TypeKey::Pointer { pointee, mutable } => Some((pointee, mutable)),
             _ => None,
@@ -292,6 +300,9 @@ impl Type {
     }
 
     pub fn as_named(self, db: Db<'_>) -> Option<Declaration> {
+        if self.is_primitive() {
+            return None;
+        }
         match *self.key(db) {
             TypeKey::Named(declaration) => Some(declaration),
             _ => None,
@@ -300,6 +311,9 @@ impl Type {
 
     /// A struct's or union's declaration and its arguments, none when it is not generic.
     pub fn as_declared(self, db: Db<'_>) -> Option<(Declaration, TypeList)> {
+        if self.is_primitive() {
+            return None;
+        }
         match *self.key(db) {
             TypeKey::Named(declaration) => Some((declaration, TypeList::EMPTY)),
             TypeKey::Instance { declaration, arguments } => Some((declaration, arguments)),
@@ -658,6 +672,9 @@ impl Type {
     /// Whether this is a union without variants, R-060: no value has it, so evaluating an expression of it ends the
     /// path, and it stands where any type is wanted.
     pub fn is_never(self, db: Db<'_>) -> bool {
+        if self.is_primitive() {
+            return false;
+        }
         if let TypeKey::Union(variants) = *self.key(db) {
             return variants == TypeList::EMPTY;
         }

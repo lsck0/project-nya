@@ -9,6 +9,7 @@
 use super::clauses::requirement_missed;
 use super::integers::Operand;
 use super::operators::operators_find;
+use super::uses::Scratch;
 use super::{BodyChecker, Implementation, Type, prelude_broken};
 use crate::database::{self as queries, Declaration};
 use crate::diagnostic::{Applicability, Code, Diagnostic, Span};
@@ -115,7 +116,7 @@ impl BodyChecker<'_> {
             return self.error_expression();
         }
         // Each operator after its operands, without recursion, since a chain has any length.
-        let mut checked: Vec<u32> = Vec::with_capacity(tree.len());
+        let mut checked: Scratch<u32> = Scratch::new();
         for &index in &tree {
             let OpenOperator { left, right, operator } = self.open_operators[index as usize];
             let [left, right] = [left, right].map(|operand| match operand {
@@ -132,8 +133,9 @@ impl BodyChecker<'_> {
     }
 
     /// The indices of an open operator and of every one below it, each after its operands, as they were added.
-    fn open_tree(&self, root: u32) -> Vec<u32> {
-        let mut tree = vec![root];
+    fn open_tree(&self, root: u32) -> Scratch<u32> {
+        let mut tree: Scratch<u32> = Scratch::new();
+        tree.push(root);
         let mut next = 0;
         while let Some(&index) = tree.get(next) {
             let OpenOperator { left, right, .. } = self.open_operators[index as usize];

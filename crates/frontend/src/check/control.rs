@@ -65,6 +65,7 @@ impl BodyChecker<'_> {
     /// The function's block, the last of the body's, which ends in `return` or an expression of `noreturn` unless the
     /// function returns `void`, and never in a value, R-050. `copy` is what the core forms were made of.
     pub(super) fn function_block_check(&mut self, block: NodeIndex, copy: &DeclarationSyntax) {
+        self.function_block = Some(block);
         let join = self.join_open(Wanted::Nothing);
         // The parameters are names of the function's own block, R-210.
         let own = self.block_statements(block, join);

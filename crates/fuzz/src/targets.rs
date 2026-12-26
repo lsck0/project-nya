@@ -1449,7 +1449,7 @@ pub fn overload_compare(bytes: &[u8], two_pass_hook: fn(Resolution) -> Resolutio
     Ok(OverloadVerdict {
         brute_force,
         two_pass,
-        nodes: set.nodes.len() as u32,
+        nodes: u32::try_from(set.nodes.len()).expect("a case has at most eight nodes"),
         widening: judged.joined,
         literal_class: judged.literal,
         conversion_tier: judged.converted,
@@ -1533,11 +1533,11 @@ pub fn overload_difference(set: &OverloadSet, expected: &overloads::Resolution) 
         .then(|| format!("{:?}, not {expected:?}, {:?}", checked.resolution, checked.messages))
 }
 
-/// The checker's answer over a case, and what its errors say.
+/// The checker's answer over a case, what its errors say, and whether each error is about the choice among overloads, so
+/// that it names the candidates.
 struct OverloadChecked {
     resolution: overloads::Resolution,
     messages: Vec<String>,
-    /// Whether each error is about the choice among overloads, so that it names the candidates.
     is_of_choices: bool,
 }
 
@@ -1554,12 +1554,15 @@ fn overload_check(set: &OverloadSet, source: &str) -> OverloadChecked {
         if !diagnostics.is_empty() {
             let named = candidates_named(&diagnostics, candidates, main);
             // A call of one function says what is wrong with it, and names no candidate.
-            let is_of_choice = |diagnostic: &Diagnostic| match diagnostic.code {
-                Code::OverloadAmbiguous | Code::OperatorUnknown | Code::TypeUnstated => true,
-                Code::ArgumentsInvalid => diagnostic.message.starts_with("no overload"),
+            let is_of_choice = |diagnostic: &Diagnostic| {
+                let is_no_overload =
+                    diagnostic.code == Code::ArgumentsInvalid && diagnostic.message.starts_with("no overload");
                 // No function of the root gives the type its place wants.
-                Code::TypeMismatch => diagnostic.labels.iter().any(|label| label.text == "not of the type"),
-                _ => false,
+                let is_unwanted = diagnostic.code == Code::TypeMismatch
+                    && diagnostic.labels.iter().any(|label| label.text == "not of the type");
+                let is_choice =
+                    matches!(diagnostic.code, Code::OverloadAmbiguous | Code::OperatorUnknown | Code::TypeUnstated);
+                is_choice || is_no_overload || is_unwanted
             };
             return OverloadChecked {
                 resolution: overloads::Resolution::Error { candidates: named },
@@ -1573,7 +1576,7 @@ fn overload_check(set: &OverloadSet, source: &str) -> OverloadChecked {
         let candidate = |callee: &u32| {
             let called = body.callees[*callee as usize].declaration(database);
             let index = candidates.iter().position(|one| one.declaration == called);
-            index.expect("the program calls its own functions alone") as u32
+            u32::try_from(index.expect("the program calls its own functions alone")).expect("a case has few candidates")
         };
         let taken = callees.iter().map(candidate).collect();
         OverloadChecked { resolution: overloads::Resolution::Unique(taken), messages: Vec::new(), is_of_choices: false }
@@ -1588,35 +1591,32 @@ fn candidates_named(
 ) -> Vec<u32> {
     let labels = diagnostics.iter().flat_map(|diagnostic| &diagnostic.labels);
     let starts = labels.map(|label| label.span.start).filter(|&start| start < main.start);
-    let named: BTreeSet<u32> =
-        starts.map(|start| candidates.partition_point(|one| one.start <= start) as u32 - 1).collect();
+    let named = starts
+        .map(|start| u32::try_from(candidates.partition_point(|one| one.start <= start)).expect("few candidates") - 1);
+    let named: BTreeSet<u32> = named.collect();
     named.into_iter().collect()
 }
 
 /// The value of the body's last statement, `let chosen := value;`.
 fn statement_value(body: &CheckedBody) -> u32 {
     let own = body.blocks.last().expect("a body has a block");
-    match body.statements[own.statements[1] as usize - 1] {
-        Statement::Let { value, .. } => value,
-        other => panic!("a case ends in its `let`, not in {other:?}"),
-    }
+    let last = body.statements[own.statements[1] as usize - 1];
+    let Statement::Let { value, .. } = last else { panic!("a case ends in its `let`, not in {last:?}") };
+    value
 }
 
 /// The callees an expression calls, arguments left to right before the call they feed, R-326.
 fn callees_collect(body: &CheckedBody, expression: u32, callees: &mut Vec<u32>) {
-    match body.expressions[expression as usize] {
-        Expression::Call { callee, arguments } => {
-            for &argument in body.list(arguments) {
-                callees_collect(body, argument, callees);
-            }
-            callees.push(callee);
+    let written = body.expressions[expression as usize];
+    if let Expression::Call { callee, arguments } = written {
+        for &argument in body.list(arguments) {
+            callees_collect(body, argument, callees);
         }
-        Expression::Read(place) | Expression::Address(place) => {
-            if let Place::Pointee(held) | Place::Value(held) = body.places[place as usize] {
-                callees_collect(body, held, callees);
-            }
-        }
-        _ => {}
+        callees.push(callee);
+    } else if let Expression::Read(place) | Expression::Address(place) = written
+        && let Place::Pointee(held) | Place::Value(held) = body.places[place as usize]
+    {
+        callees_collect(body, held, callees);
     }
 }
 

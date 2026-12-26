@@ -2,12 +2,12 @@
 //! P1a is this file's.
 
 use super::folding::NotFolded;
-use super::generics::members_of;
 use super::names::Found;
+use super::operator_uses::OperatorWritten;
 use super::operators::operators_find;
 use super::shifts::is_shift;
 use super::signatures::states_no_number;
-use super::uses::{GivenTypes, Use};
+use super::uses::{GivenTypes, Scratch, Use};
 use super::{BodyChecker, Expression, Place, SignatureKind, Type, View, prelude_broken};
 use crate::database::{self as queries, Declaration};
 use crate::diagnostic::{Applicability, Code, Diagnostic, FileId, Span};
@@ -71,6 +71,11 @@ pub(super) fn literal_value(number: &Number, literal: &str, scalar: Scalar) -> R
     value.map_err(|fault| number_refused(fault, literal, Some(scalar)))
 }
 
+/// Whether a number type holds the value of a number, without the text of its error.
+pub(super) fn number_holds(number: &Number, scalar: Scalar) -> bool {
+    if scalar.is_float() { number.float(scalar).is_ok() } else { number.integer(scalar).is_ok() }
+}
+
 /// What a number literal is called where a type takes none.
 pub(super) fn literal_noun(number: &Number) -> (&'static str, &'static str) {
     if number.form == Form::Integer { ("an integer literal", "an integer") } else { ("a float literal", "a float") }
@@ -102,7 +107,8 @@ fn number_refused(fault: NumberFault, literal: &str, scalar: Option<Scalar>) -> 
     LiteralError::Refused(Code::LiteralInvalid, message, label)
 }
 
-/// A chain's operand being folded: checked, a node not yet checked, or a literal not yet typed, R-261.
+/// A chain's operand being folded: checked, a node not yet checked, or a literal not yet typed, R-261; or a call or an
+/// operator that waits for its place to choose its functions, one of `BodyChecker::uses`, R-282.
 #[derive(Clone, Copy)]
 pub(super) enum Operand {
     Checked(u32),
@@ -117,7 +123,6 @@ pub(super) enum Operand {
     Folded(u32),
     /// An operator that waits for a type, one of `BodyChecker::open_operators`: `1 << n`, R-116.
     Open(u32),
-    /// A call or an operator that waits for its place to choose its functions, one of `BodyChecker::uses`, R-282.
     Use(u32),
 }
 
@@ -444,13 +449,18 @@ impl<'checker> BodyChecker<'checker> {
                 _ => {}
             }
         }
-        parameter.as_number(self.db).is_some_and(|scalar| !scalar.is_boolean() && self.number_fits(at, scalar))
+        let Some(scalar) = parameter.as_number(self.db).filter(|scalar| !scalar.is_boolean()) else { return false };
+        // A number written whole is read without a fold of its own.
+        match self.integer_written(at).filter(|_| scalar.is_integer()) {
+            Some(value) => lang::integer_literal(scalar, value).is_ok(),
+            None => self.number_fits(at, scalar),
+        }
     }
 
     /// Whether a number type holds the value of an untyped number, R-261, R-262.
     pub(super) fn number_fits(&self, tree: FoldRef, scalar: Scalar) -> bool {
         let Ok(FoldValue::Number(number)) = self.untyped_value(tree) else { return false };
-        literal_value(&number, &number.text(), scalar).is_ok()
+        number_holds(&number, scalar)
     }
 
     /// `T.(x)`, R-044: a literal into `T`, or a call of the one conversion `T.(_)` declared over `x`'s type, which
@@ -475,7 +485,12 @@ impl<'checker> BodyChecker<'checker> {
                 let source = self.conversion_source(waiting, target);
                 self.use_decide(waiting, source)
             }
-            operand => self.operand_place(operand, None),
+            operand @ (Operand::Checked(_)
+            | Operand::Node(_)
+            | Operand::Literal(_)
+            | Operand::Negated { .. }
+            | Operand::Folded(_)
+            | Operand::Open(_)) => self.operand_place(operand, None),
         };
         let source = self.type_of(checked);
         if target.is_error() || source.is_error() {
@@ -636,7 +651,12 @@ impl<'checker> BodyChecker<'checker> {
     pub(super) fn fold_check(&mut self, root: FoldRef, expected: Option<Type>) -> u32 {
         match self.fold_waiting_check(root, expected) {
             Operand::Checked(checked) => checked,
-            operand => {
+            operand @ (Operand::Node(_)
+            | Operand::Literal(_)
+            | Operand::Negated { .. }
+            | Operand::Folded(_)
+            | Operand::Open(_)
+            | Operand::Use(_)) => {
                 let checked = self.operand_place(operand, expected);
                 self.value_place(checked, self.fold_span(root), expected)
             }
@@ -670,11 +690,15 @@ impl<'checker> BodyChecker<'checker> {
         // A template's operand has the type its parameter declares, R-272.
         let has_declared_type =
             expected.is_none() && [node, inner].into_iter().any(|node| self.operand_type(node).is_some());
-        let operand = match self.view.kind(inner) {
-            NodeKind::Call if !has_declared_type && !self.takes_its_type(inner) => self.call_operand(inner, expected),
-            NodeKind::Chain if !has_declared_type => self.chain_operand(inner, expected),
-            NodeKind::Form if !has_declared_type && !self.view.is_incomplete() => self.form_operand(inner),
-            _ => return Operand::Checked(self.expression_check(node, expected)),
+        let kind = self.view.kind(inner);
+        let operand = if kind == NodeKind::Call && !has_declared_type && !self.takes_its_type(inner) {
+            self.call_operand(inner, expected)
+        } else if kind == NodeKind::Chain && !has_declared_type {
+            self.chain_operand(inner, expected)
+        } else if kind == NodeKind::Form && !has_declared_type && !self.view.is_incomplete() {
+            self.form_operand(inner)
+        } else {
+            return Operand::Checked(self.expression_check(node, expected));
         };
         match operand {
             Operand::Use(waiting) => {
@@ -682,7 +706,12 @@ impl<'checker> BodyChecker<'checker> {
                 return operand;
             }
             Operand::Open(_) if expected.is_none() => return operand,
-            _ => {}
+            Operand::Open(_)
+            | Operand::Checked(_)
+            | Operand::Node(_)
+            | Operand::Literal(_)
+            | Operand::Negated { .. }
+            | Operand::Folded(_) => {}
         }
         let checked = match self.folded.root(inner).filter(|_| self.view.kind(inner) == NodeKind::Chain) {
             Some(root) => self.chain_operand_check(operand, root, expected),
@@ -738,16 +767,17 @@ impl<'checker> BodyChecker<'checker> {
             let node = folded.nodes[index];
             matches!(self.view.token_text(node.operator), ".." | "..=") || self.compared_types(node).is_some()
         };
-        let mut sides = vec![false; nodes.len()];
+        let mut sides: Scratch<u32> = Scratch::new();
+        sides.resize(nodes.len(), 0);
         for index in nodes.clone().filter(|&index| takes_sides(index)) {
-            sides[folded.tree_nodes(index as u32).start - first..index - first].fill(true);
+            sides[folded.tree_nodes(index as u32).start - first..index - first].fill(1);
         }
         let reported = self.body.diagnostics.len();
         let is_assignment = self.assigns(folded.nodes[last as usize].operator);
-        let mut operands: Vec<Option<Operand>> = Vec::with_capacity(nodes.len());
+        let mut operands: Scratch<Option<Operand>> = Scratch::new();
         for index in nodes {
             let node = folded.nodes[index];
-            if sides[index - first] {
+            if sides[index - first] != 0 {
                 operands.push(None);
                 continue;
             }
@@ -801,7 +831,11 @@ impl<'checker> BodyChecker<'checker> {
                 (None, Some(operand)) => self.prefix_check(node, operand, FoldRef::operator(index)),
                 (Some(operand), None) => {
                     let operand = self.operand_reach(operand);
-                    match self.postfix_symbol_operand(operand, node.left, symbol, node.operator) {
+                    match self.postfix_symbol_operand(
+                        operand,
+                        node.left,
+                        OperatorWritten { name: symbol, operator: node.operator },
+                    ) {
                         Some(chosen) => chosen,
                         None => {
                             let start = self.body.expressions.len() as u32;
@@ -876,7 +910,11 @@ impl<'checker> BodyChecker<'checker> {
         }
         let Folded::Operator(index) = root.get() else { panic!("an operator's tree is one") };
         let folded = self.folded.nodes[index as usize];
-        self.binary_symbol_operand([left, right], [folded.left, folded.right], symbol, operator)
+        self.binary_symbol_operand(
+            [left, right],
+            [folded.left, folded.right],
+            OperatorWritten { name: symbol, operator },
+        )
     }
 
     /// `start..end`, `start..=end`, `start..` or `..end`: a call of the operator of its form, R-278.
@@ -1001,58 +1039,6 @@ impl<'checker> BodyChecker<'checker> {
             harness::not_supported("P2");
         }
         self.binary_values_check(left, right, symbol, operator)
-    }
-
-    /// The operands, one that waits chosen by the other where the language's own operator takes only one of its types
-    /// beside it, R-282.
-    fn waiting_operands_decide(&mut self, operands: [Operand; 2], symbol: &str) -> [Operand; 2] {
-        let [left, right] = operands;
-        match (left, right) {
-            (Operand::Use(_), Operand::Use(_)) => operands,
-            (Operand::Use(waiting), beside) => [self.waiting_operand_decide(waiting, beside, symbol, 0), right],
-            (beside, Operand::Use(waiting)) => [left, self.waiting_operand_decide(waiting, beside, symbol, 1)],
-            _ => operands,
-        }
-    }
-
-    /// The operand at `position` that waits, decided where the language's own operator takes one of its types beside
-    /// `beside`, R-282.
-    fn waiting_operand_decide(&mut self, waiting: u32, beside: Operand, symbol: &str, position: usize) -> Operand {
-        let mut results = self.uses[waiting as usize].results();
-        results.retain(|&written| self.is_taken_beside(written, beside, symbol, position));
-        match results[..] {
-            [wanted] => Operand::Checked(self.use_decide(waiting, Some(wanted))),
-            _ => Operand::Use(waiting),
-        }
-    }
-
-    /// Whether the language's own operators take a value of a type beside an operand: the lanes or the lane of a vector
-    /// or a matrix, R-045, and the enum of a value or of the `.name` it has, R-110.
-    fn is_taken_beside(&self, written: Type, beside: Operand, symbol: &str, position: usize) -> bool {
-        // A vector's shift takes any scalar or lanes that count, `shift_takes` says which, R-045, R-116.
-        if let Operand::Checked(value) = beside
-            && is_shift(symbol)
-            && self.lanes_read(self.type_of(value)).is_some()
-        {
-            let [value, count] =
-                if position == 0 { [written, self.type_of(value)] } else { [self.type_of(value), written] };
-            return self.shift_takes(symbol, value, count);
-        }
-        let own_enum = self.enum_of_value(written);
-        let beside = match beside {
-            Operand::Checked(value) => self.type_of(value),
-            Operand::Node(node) => {
-                let members = own_enum.map(|own| (own.written, members_of(self.db, own.written)));
-                return members.is_some_and(|(own, members)| !self.names_no_variant(node, own, &members));
-            }
-            _ => return false,
-        };
-        if let Some((vector, lanes)) = self.lanes_read(beside) {
-            let has_same_lanes = self.lanes_read(written).is_some_and(|(read, _)| read == vector);
-            return has_same_lanes || self.scalar_read(written) == Some(Type::scalar(lanes.lane));
-        }
-        let Some(enumeration) = self.enum_of_value(beside) else { return false };
-        own_enum.is_some_and(|own| own.written == enumeration.written)
     }
 
     /// `left symbol right` over operands that have their types.

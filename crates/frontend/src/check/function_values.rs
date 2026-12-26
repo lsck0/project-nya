@@ -30,6 +30,7 @@ use super::clauses::requirement_missed;
 use super::generics::{environment_parameter, instance_function};
 use super::names::{Binding, Found, name_find};
 use super::signatures::KnownFunctionTaken;
+use super::uses::GivenTypes;
 use super::{
     Block, BodyChecker, CheckedBody, Db, Expression, FunctionSignature, Implementation, Local, Place, SITE_NONE,
     Signature, Statement, Type,
@@ -59,9 +60,10 @@ impl BodyChecker<'_> {
 
     /// A function's name as an error writes it, and where it stands.
     pub(super) fn function_name_shown(&self, node: NodeIndex) -> (&'_ str, Span) {
-        match self.view.kind(node) {
-            NodeKind::OperatorName | NodeKind::MemberOperator => (self.view.text(node), self.view.span(node)),
-            _ => self.member_name(node),
+        if matches!(self.view.kind(node), NodeKind::OperatorName | NodeKind::MemberOperator) {
+            (self.view.text(node), self.view.span(node))
+        } else {
+            self.member_name(node)
         }
     }
 
@@ -73,7 +75,7 @@ impl BodyChecker<'_> {
         };
         let parameters =
             wanted.as_function(self.db).map(|(parameters, _)| parameters.to_vec(self.db)).unwrap_or_default();
-        let given: Vec<Vec<Type>> = parameters.into_iter().map(|parameter| vec![parameter]).collect();
+        let given: Vec<GivenTypes> = parameters.into_iter().map(GivenTypes::one).collect();
         self.operators_over(&name, &given, self.scope_at(node).file)
             .into_iter()
             .map(|candidate| candidate.declaration)
@@ -500,7 +502,7 @@ impl BodyChecker<'_> {
         let Some(node) = self.node_named(argument) else { return false };
         let functions = self.functions_of_type(node, taken.wanted.substitute_bound(self.db, bound));
         let mut matching = Vec::new();
-        for candidate in self.candidates_of(functions.into_iter()) {
+        for candidate in &self.candidates_of(functions.into_iter()) {
             if candidate.is_compile_time() {
                 harness::not_supported("P5");
             }
@@ -508,7 +510,7 @@ impl BodyChecker<'_> {
                 continue;
             }
             let mut bound_with_it = bound.clone();
-            if let Some(known) = self.named_candidate_bind(taken.wanted, &candidate, &mut bound_with_it) {
+            if let Some(known) = self.named_candidate_bind(taken.wanted, candidate, &mut bound_with_it) {
                 bound_with_it[taken.index] = Some(Type::known_function(self.db, known));
                 matching.push(bound_with_it);
             }

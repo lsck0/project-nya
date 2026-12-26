@@ -45,7 +45,7 @@ pub(super) fn body_named(database: &Database, name: &str) -> (Arc<CheckedBody>, 
 }
 
 /// `body_named` of `f`, which checks clean.
-fn body_of(source: &str) -> (Arc<CheckedBody>, Vec<String>) {
+pub(super) fn body_of(source: &str) -> (Arc<CheckedBody>, Vec<String>) {
     let (body, callees) = body_named(&database_of(source), "f");
     assert!(body.diagnostics.is_empty(), "{source}\n{:?}", body.diagnostics);
     assert!(body.is_clean(), "{source}");
@@ -59,10 +59,10 @@ fn priced(parameters: &str, statements: &str) -> String {
 
 /// An error: its code, the source under its primary span and under each other one.
 pub(super) struct Located {
-    code: String,
-    primary: String,
-    others: Vec<String>,
-    message: String,
+    pub(super) code: String,
+    pub(super) primary: String,
+    pub(super) others: Vec<String>,
+    pub(super) message: String,
 }
 
 /// The errors of a program.
@@ -86,7 +86,7 @@ pub(super) fn errors_of(source: &str) -> Vec<Located> {
 }
 
 /// The one error of a program.
-fn error_of(source: &str) -> Located {
+pub(super) fn error_of(source: &str) -> Located {
     let mut errors = errors_of(source);
     let found: Vec<&String> = errors.iter().map(|error| &error.message).collect();
     assert_eq!(errors.len(), 1, "{source}\n{found:?}");
@@ -102,7 +102,7 @@ pub(super) fn located(declarations: &str, parameters: &str, statements: &str) ->
         .collect()
 }
 
-fn beside_struct(declarations: &str, parameters: &str, statements: &str) -> String {
+pub(super) fn beside_struct(declarations: &str, parameters: &str, statements: &str) -> String {
     format!(
         "scope main;\n\nconst A := struct {{\n    x: u32;\n}};\n\n{declarations}\n\n\
          const f := fn({parameters}) {{\n    {statements}\n}};\n"
@@ -113,8 +113,16 @@ pub(super) fn one(code: &str, primary: &str) -> Vec<(String, String)> {
     vec![(code.to_owned(), primary.to_owned())]
 }
 
+/// The choice among overloads by the type a place wants, R-282, which the one-pass checker ended as not supported: every
+/// test that holds what stands beside such a choice asks for it first.
+pub(super) fn assert_choice_waits_for_its_place() {
+    let two = function("w", "a: u8", ("u8", "a")) + &function("w", "a: u8", ("u16", "1"));
+    assert_eq!(located(&two, "", "let r: u16 = w(1);"), []);
+}
+
 /// A function `name` of `parameters` and a result whose value is `value`.
-fn function(name: &str, parameters: &str, result: &str, value: &str) -> String {
+pub(super) fn function(name: &str, parameters: &str, result_and_value: (&str, &str)) -> String {
+    let (result, value) = result_and_value;
     format!("const {name} := fn({parameters}) -> {result} {{\n    return {value};\n}};\n")
 }
 
@@ -133,6 +141,7 @@ fn an_operator_is_found_attached_to_its_operands_or_free() {
 
 #[test]
 fn an_attached_function_is_called_on_its_receiver_and_through_its_type() {
+    assert_choice_waits_for_its_place();
     let source = "    let first := pointer.scale(small).scale(2);\n    let second := Price.scale(price, small);\n";
     let (body, callees) = body_of(&priced("pointer: *Price, price: Price, small: u8", source));
     assert_eq!(callees, [SCALE]);
@@ -142,6 +151,7 @@ fn an_attached_function_is_called_on_its_receiver_and_through_its_type() {
 
 #[test]
 fn a_writing_receiver_is_declared_mutable() {
+    assert_choice_waits_for_its_place();
     body_of(&priced("price: Price", "    let mut copy := price;\n    copy.clear();\n"));
     body_of(&priced("price: *mut Price", "    price.clear();\n"));
     let error = error_of(&priced("price: Price", "    price.clear();\n"));
@@ -171,6 +181,7 @@ fn scalar_operands_that_never_join_are_refused_by_type_and_never_for_a_missing_p
 
 #[test]
 fn a_name_as_an_argument_takes_the_overload_its_parameter_wants() {
+    assert_choice_waits_for_its_place();
     let source = "scope main;\n\nconst less := fn(left: u8, right: u8) -> b8 {\n    return left < right;\n};\n\n\
         const less := fn(left: u32, right: u32) -> b8 {\n    return left < right;\n};\n\n\
         const sort := fn(by: fn(left: u32, right: u32) -> b8, first: u32) {};\n\n\
@@ -200,6 +211,7 @@ fn beside_scopes(imports: &str, statements: &str) -> Vec<(String, u64)> {
 
 #[test]
 fn an_attachment_goes_with_its_type_and_a_foreign_one_with_the_import() {
+    assert_choice_waits_for_its_place();
     let money = "const .{ Price } := scope \"money\";\n";
     let both = "const .{ Price } := scope \"money\";\nconst shop := scope \"shop\";\n";
     assert_eq!(beside_scopes(money, "    let half := price.half();\n"), []);
@@ -293,11 +305,11 @@ fn in_is_an_infix_operator_any_scope_declares() {
 
 #[test]
 fn a_method_takes_its_type_first_and_any_other_attached_function_is_called_through_it() {
-    let make = function("u8.g", "a: u32", "u32", "a");
+    let make = function("u8.g", "a: u32", ("u32", "a"));
     assert_eq!(located(&make, "v: u8", "let r := u8.g(5);"), []);
     assert_eq!(located(&make, "v: u8", "let r := v.g();"), one("N0008", "g"), "R-185");
     assert_eq!(located(&make, "v: *u8", "let r := v.g();"), one("N0008", "g"));
-    let both = function("s32.g", "a: s32", "s32", "a") + &function("u8.g", "a: s32", "u8", "1");
+    let both = function("s32.g", "a: s32", ("s32", "a")) + &function("u8.g", "a: s32", ("u8", "1"));
     assert_eq!(located(&both, "", "let r := s32.(5).g();"), [], "`u8.g` is no method of an `s32`");
 }
 
@@ -324,6 +336,7 @@ fn a_reading_and_writing_pair_is_the_reading_one_unless_the_place_demands_writin
 /// no reading and writing pair.
 #[test]
 fn a_pair_of_two_results_is_chosen_by_the_receivers_place() {
+    assert_choice_waits_for_its_place();
     let pair = "const Reader := struct { a: *A; };\nconst Writer := struct { a: *mut A; };\n\
         const A.walk := fn(a: *A) -> Reader {\n    return .{ a = a };\n};\n\
         const A.walk := fn(a: *mut A) -> Writer {\n    return .{ a = a };\n};\n";
@@ -414,7 +427,7 @@ fn a_shift_keeps_its_left_type_and_widens_its_amount() {
 
 #[test]
 fn untyped_arguments_default_together_over_the_whole_expression() {
-    let two = function("g", "a: s32", "s32", "a") + &function("g", "a: s64", "s64", "a");
+    let two = function("g", "a: s32", ("s32", "a")) + &function("g", "a: s64", ("s64", "a"));
     assert_eq!(located(&two, "", "let r: s32 = g(2) + g(3);"), [], "R-261");
     assert_eq!(located(&two, "", "let r: s32 = g(g(2)) + g(3);"), []);
     assert_eq!(located(&two, "w: s64", "let r: s64 = g(2) + w;"), []);
@@ -426,10 +439,10 @@ fn untyped_arguments_default_together_over_the_whole_expression() {
 /// The receiver of a method waits as an argument does, and each type that it may have brings its functions.
 #[test]
 fn a_receiver_that_waits_is_chosen_by_what_its_method_takes() {
-    let declared = function("pick", "a: u32", "A", ".{ x = a }")
-        + &function("pick", "a: u64", "u64", "a")
-        + &function("A.g", "a: A, b: b8", "u8", "1")
-        + &function("u64.g", "a: u64, b: u64", "u8", "2");
+    let declared = function("pick", "a: u32", ("A", ".{ x = a }"))
+        + &function("pick", "a: u64", ("u64", "a"))
+        + &function("A.g", "a: A, b: b8", ("u8", "1"))
+        + &function("u64.g", "a: u64, b: u64", ("u8", "2"));
     let symbols = |statement: &str| body_of(&beside_struct(&declared, "b: b8, w: u64", statement)).1;
     assert_eq!(symbols("let r := pick(1).g(b);"), ["main.pick(u32) -> main.A", "main.A.g(main.A, b8) -> u8"]);
     assert_eq!(symbols("let r := pick(1).g(w);"), ["main.pick(u64) -> u64", "main.u64.g(u64, u64) -> u8"]);
@@ -437,7 +450,7 @@ fn a_receiver_that_waits_is_chosen_by_what_its_method_takes() {
 
 #[test]
 fn several_derivations_are_one_error_at_the_root_call_with_each_use_they_differ_at() {
-    let two = |name: &str| function(name, "a: u8", "u8", "a") + &function(name, "a: u64", "u64", "a");
+    let two = |name: &str| function(name, "a: u8", ("u8", "a")) + &function(name, "a: u64", ("u64", "a"));
     let both = two("p") + &two("g");
     let named = |declared: &str, statement: &str| {
         let error = error_of(&beside_struct(declared, "", statement));
@@ -446,7 +459,7 @@ fn several_derivations_are_one_error_at_the_root_call_with_each_use_they_differ_
     };
     let told = |primary: &str, others: &str| (primary.to_owned(), others.to_owned());
     assert_eq!(named(&both, "let r := p(g(1));"), told("p", "g g g p p"), "R-282: neither is an `s32`");
-    let pick = function("pick", "a: u8", "u8", "a") + &function("pick", "a: u64", "u8", "1");
+    let pick = function("pick", "a: u8", ("u8", "a")) + &function("pick", "a: u64", ("u8", "1"));
     let inside = both + &pick + "const h := fn(a: u8) {};\n";
     assert_eq!(named(&inside, "h(pick(1));"), told("h", "pick pick pick"), "the outermost call");
     assert_eq!(named(&inside, "let r := pick(1);"), told("pick", "pick pick"));
@@ -454,7 +467,7 @@ fn several_derivations_are_one_error_at_the_root_call_with_each_use_they_differ_
 
 #[test]
 fn a_type_wanted_that_no_overload_gives_is_an_error_naming_what_they_give() {
-    let two = function("g", "a: u8", "u8", "a") + &function("g", "a: u64", "u64", "a");
+    let two = function("g", "a: u8", ("u8", "a")) + &function("g", "a: u64", ("u64", "a"));
     let error = error_of(&beside_struct(&two, "", "let r: b8 = g(1);"));
     assert_eq!((error.code.as_str(), error.primary.as_str()), ("N0009", "g"));
     assert_eq!(error.message, "expected `b8`, found one of `u8`, `u64`");
@@ -471,6 +484,7 @@ fn independent_mistakes_are_one_error_each_and_a_consequence_none() {
 
 #[test]
 fn an_unread_overload_is_the_one_error_of_its_calls() {
+    assert_choice_waits_for_its_place();
     let free = "const g := fn(a: gone) -> u8 {\n    return 1;\n};\nconst g := fn(a: b8) -> u8 {\n    return 1;\n};\n";
     assert_eq!(located(free, "", "let r := g(5);"), one("N0008", "gone"), "R-309");
     assert_eq!(located(free, "c: b8", "let r := g(c);"), one("N0008", "gone"));
@@ -481,16 +495,17 @@ fn an_unread_overload_is_the_one_error_of_its_calls() {
 
 #[test]
 fn an_attached_function_of_a_fields_name_is_an_error_at_its_name() {
-    let method = function("A.x", "a: A", "u32", "1");
+    let method = function("A.x", "a: A", ("u32", "1"));
     assert_eq!(located(&method, "", ""), one("N0030", "A.x"), "R-185");
-    assert_eq!(located(&function("A.y", "a: A", "u32", "1"), "a: A", "let r := a.y();"), []);
+    assert_eq!(located(&function("A.y", "a: A", ("u32", "1")), "a: A", "let r := a.y();"), []);
 }
 
 #[test]
 fn a_second_function_no_use_tells_apart_is_one_error_at_the_later() {
-    let twice = function("g", "a: u8", "u8", "a") + &function("g", "a: u8", "u8", "a");
+    assert_choice_waits_for_its_place();
+    let twice = function("g", "a: u8", ("u8", "a")) + &function("g", "a: u8", ("u8", "a"));
     assert_eq!(located(&twice, "a: u8", "let r := g(a) + g(a);"), one("N0030", "g"), "the uses take the first, R-186");
-    let owners = function("u8.g", "a: u8", "u8", "a") + &function("u16.g", "a: u8", "u8", "a");
+    let owners = function("u8.g", "a: u8", ("u8", "a")) + &function("u16.g", "a: u8", ("u8", "a"));
     assert_eq!(located(&owners, "", ""), [], "two owners' are two");
 }
 
@@ -505,6 +520,7 @@ fn a_refused_attachment_is_the_one_error_of_the_uses_that_meant_it() {
 
 #[test]
 fn a_new_infix_symbol_names_its_group_and_keeps_it() {
+    assert_choice_waits_for_its_place();
     let ungrouped = "const (_ <+> _) := fn(a: u8, b: u8) -> u8 {\n    return a;\n};\n";
     let errors = located(ungrouped, "a: u8", "let r := a <+> a;");
     assert_eq!(errors.iter().map(|error| error.0.as_str()).collect::<Vec<_>>(), ["N0024"], "{errors:?}");
@@ -545,44 +561,12 @@ fn a_shift_of_an_untyped_number_that_is_a_whole_statement_names_those_that_fit()
 
 #[test]
 fn a_count_that_the_shifted_type_does_not_hold_is_an_error_at_the_literal() {
+    assert_choice_waits_for_its_place();
     let shift = SIGNED_SHIFT.replace("s32", "s8");
     assert_eq!(located(&shift, "a: s8", "let r := a << 300;"), one("N0010", "300"));
 }
 
-#[test]
-fn an_associated_function_is_called_through_its_type_alone() {
-    let made = function("A.made", "from: u32", "u32", "from");
-    let error = error_of(&beside_struct(&made, "a: A", "let r := a.made();"));
-    assert_eq!((error.code.as_str(), error.primary.as_str()), ("N0008", "made"), "R-185: {}", error.message);
-    assert!(error.message.contains("`A.made(...)`"), "{}", error.message);
-    let beside = format!("{made}{}", function("A.made", "a: A", "u32", "a.x"));
-    let (_, callees) = body_of(&beside_struct(&beside, "a: A", "let r := a.made(); let s := A.made(1);"));
-    assert_eq!(callees, ["main.A.made(main.A) -> u32", "main.A.made(u32) -> u32"]);
-}
-
-#[test]
-fn a_receiver_whose_two_types_attach_one_function_finds_it_once() {
-    let pair = "const A.at := fn(a: *A) -> *A {\n    return a;\n};\nconst A.at := fn(a: *mut A) -> *mut A {\n    return a;\n};\n\
-        const A.sum := fn(a: A) -> u32 {\n    return a.x;\n};\n";
-    let errors = located(pair, "", "let mut a: A = .{ x = 1 }; let r := a.at().sum();");
-    assert_eq!(errors, one("N0018", "a.at()"), "R-282: the one parameter takes both of the pair");
-}
-
 // ------------------------------------------------------------------------------------------------- many and edited
-
-#[test]
-fn a_name_of_three_thousand_overloads_is_checked() {
-    let mut source = String::from("scope main;\n\n");
-    for index in 0..3_000 {
-        source.push_str(&format!(
-            "const T{index} := struct {{\n    x: u32;\n}};\n\n\
-             const g := fn(value: T{index}) -> u32 {{\n    return {index};\n}};\n\n"
-        ));
-    }
-    source.push_str("const f := fn(value: T1500, other: T2999) -> u32 {\n    return g(value) + g(other);\n};\n");
-    let (_, callees) = body_of(&source);
-    assert_eq!(callees, ["main.g(main.T1500) -> u32", "main.g(main.T2999) -> u32"], "`+` is an intrinsic");
-}
 
 #[test]
 fn an_edited_program_resolves_as_a_fresh_one() {
@@ -614,22 +598,6 @@ fn an_edited_program_resolves_as_a_fresh_one() {
         edited.apply_edit(&[path.to_owned()], vec![SourceText::read(text.clone().into_bytes())]);
         assert_eq!(answer(&edited), answer(&database_of(&text)), "after the edit to {edit:?}");
     }
-}
-
-/// Two scopes' functions of one signature are two, though no error stands at either, R-222.
-#[test]
-fn two_scopes_functions_of_one_signature_are_ambiguous_at_a_use() {
-    let base = ("a.nl", "scope a;\n\npub const P := struct {\n    x: u32;\n};\n");
-    let attaches = |name: &str, result: u32| {
-        format!(
-            "scope {name};\n\nconst .{{ P }} := scope \"a\";\n\npub const P.go := fn(p: P) -> u32 {{\n    return {result};\n}};\n"
-        )
-    };
-    let (first, second) = (attaches("b", 1), attaches("c", 2));
-    let main = "scope main;\n\nconst .{ P } := scope \"a\";\nconst b := scope \"b\";\nconst c := scope \"c\";\n\n\
-        const f := fn(p: P) {\n    let r := p.go();\n};\n";
-    let (_, diagnostics) = project_check(&[(MAIN, main), base, ("b.nl", &first), ("c.nl", &second)]);
-    assert!(codes_and_lines(&diagnostics).contains(&("N0018".to_owned(), 8)), "{diagnostics:?}");
 }
 
 /// R-186: `.{ ... }` and `.name` exclude each candidate whose parameter they cannot build.

@@ -25,13 +25,14 @@ pub struct Candidate {
 /// uses whose candidates come with their operands: `(_ <+> _)` is the operator over two operands, whose candidates are
 /// named so when free and `Price.(_ <+> _)` when attached, and `.scale` is a call on its first argument as the
 /// receiver, of the candidates `Price.scale`.
+///
+/// - `Call`: A call of the overload set `name`, its arguments node indices, left to right.
+/// - `Local`: A local of `main`, declared before the statement with this type's text, by `let mut` when `mutable`.
+/// - `Literal`: An untyped integer literal, R-261.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum OverloadNode {
-    /// A call of the overload set `name`, its arguments node indices, left to right.
     Call { name: String, arguments: Vec<u32> },
-    /// A local of `main`, declared before the statement with this type's text, by `let mut` when `mutable`.
     Local { name: String, type_text: String, mutable: bool },
-    /// An untyped integer literal, R-261.
     Literal { value: u64 },
 }
 
@@ -47,41 +48,44 @@ pub struct OverloadSet {
 
 /// A generated overload case and its complete program: the result types, each candidate printing its label, and
 /// `main` holding the statement on one line.
+///
+/// - `pub`: The 1-based line of the statement.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct OverloadCase {
     pub set: OverloadSet,
     pub source: String,
-    /// The 1-based line of the statement.
     pub statement_line: u32,
 }
 
 /// The brute-force resolver's answer over every assignment of candidates to the call nodes, widening, literal
 /// classes, defaults and the per-node conversion tier of R-282 included.
+///
+/// - `Unique`: The one derivation: the candidate each call node takes, in evaluation order, arguments left to right
+///   before the call they feed, R-326, which is the order the program prints the candidates' labels.
+/// - `Error`: No derivation or several: the candidates the errors name, ascending. With none, the union over every node
+///   that no candidate fits though each of its arguments resolves, each an error of its own, R-142, R-282, a node whose
+///   only fit needs a `*mut` its value cannot give adding none; with several, the candidates of every node where two
+///   derivations differ, R-282, so one root candidate reached by two choices below it names those choices. A shift of
+///   an untyped literal that is the whole expression of a statement without a type names every shift that fits, one or
+///   several, R-116.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Resolution {
-    /// The one derivation: the candidate each call node takes, in evaluation order, arguments left to right before
-    /// the call they feed, R-326, which is the order the program prints the candidates' labels.
     Unique(Vec<u32>),
-    /// No derivation or several: the candidates the errors name, ascending. With none, the union over every node that
-    /// no candidate fits though each of its arguments resolves, each an error of its own, R-142, R-282, a node whose
-    /// only fit needs a `*mut` its value cannot give adding none; with several, the candidates of every node where two
-    /// derivations differ, R-282, so one root candidate reached by two choices below it names those choices. A shift
-    /// of an untyped literal that is the whole expression of a statement without a type names every shift that fits,
-    /// one or several, R-116.
     Error { candidates: Vec<u32> },
 }
 
 /// The answer, and how it was reached.
+///
+/// - `pub`: Some operator of the one answer took its candidate by joining its operand types: two widths, R-031, or a
+///   `*mut T` and a `*T`, which "join as `*T`, as R-031 joins widths", R-283.
+/// - `pub`: Some call node of the one answer fitted only through the second tier, R-282. A conversion of the root into
+///   the expected type happens at the statement, not at a node, and is not counted.
+/// - `pub`: The answer is unique and an untyped literal is an argument of some call node, R-261.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Judged {
     pub resolution: Resolution,
-    /// Some operator of the one answer took its candidate by joining its operand types: two widths, R-031, or a
-    /// `*mut T` and a `*T`, which "join as `*T`, as R-031 joins widths", R-283.
     pub joined: bool,
-    /// Some call node of the one answer fitted only through the second tier, R-282. A conversion of the root into the
-    /// expected type happens at the statement, not at a node, and is not counted.
     pub converted: bool,
-    /// The answer is unique and an untyped literal is an argument of some call node, R-261.
     pub literal: bool,
 }
 
@@ -157,7 +161,7 @@ impl<'a> Base<'a> {
     fn holds(self, value: u64) -> bool {
         match self {
             Base::Integer { signed, bits } => u128::from(value) <= u128::MAX >> (128 - bits + u32::from(signed)),
-            _ => false,
+            Base::Boolean | Base::Struct(_) => false,
         }
     }
 }
@@ -205,7 +209,7 @@ struct Signature<'a> {
 }
 
 impl<'a> Signature<'a> {
-    fn of(candidate: &'a Candidate) -> Signature<'a> {
+    fn from_candidate(candidate: &'a Candidate) -> Signature<'a> {
         let name = candidate.name.as_str();
         let (owner, symbol) = match name.split_once('.') {
             Some((owner, symbol)) if !name.starts_with('(') => (Some(Base::parse(owner)), symbol),
@@ -243,7 +247,7 @@ enum Use<'a> {
 }
 
 impl<'a> Use<'a> {
-    fn of(name: &'a str) -> Use<'a> {
+    fn from_name(name: &'a str) -> Use<'a> {
         if name.starts_with('(') {
             Use::Operator(name)
         } else if let Some(symbol) = name.strip_prefix('.') {
@@ -269,28 +273,44 @@ impl<'a> Use<'a> {
 }
 
 /// How far a candidate may go to fit a node.
+///
+/// - `Joining`: Two operand types joined into one, R-031: still no conversion of the second tier, but "an operator over
+///   exactly the two types fits before they join", R-282.
+/// - `Demanding`: No tier of the language: the second one with every value able to give a `*mut`. A candidate that fits
+///   only here is "the only fit needs a `*mut` the value cannot give", R-282, whose error names the value.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tier {
     Exact,
-    /// Two operand types joined into one, R-031: still no conversion of the second tier, but "an operator over exactly
-    /// the two types fits before they join", R-282.
     Joining,
     Converting,
-    /// No tier of the language: the second one with every value able to give a `*mut`. A candidate that fits only here
-    /// is "the only fit needs a `*mut` the value cannot give", R-282, whose error names the value.
     Demanding,
 }
 
 /// An argument of a node in one derivation.
+///
+/// - `mutable_place`: A `let mut` local, which alone gives an `&mut`, R-185.
+/// - `several`: Its set holds several types, so it "fits only exactly", R-282.
+/// - `widened`: Widened into a temporary by joining, so no `*mut` to it is one "the value cannot give".
 #[derive(Clone, Copy)]
 struct Argument<'a> {
     kind: ArgumentKind<'a>,
-    /// A `let mut` local, which alone gives an `&mut`, R-185.
     mutable_place: bool,
-    /// Its set holds several types, so it "fits only exactly", R-282.
     several: bool,
-    /// Widened into a temporary by joining, so no `*mut` to it is one "the value cannot give".
     widened: bool,
+}
+
+/// How an argument is passed to a parameter: as a receiver does, and whether it may widen.
+#[derive(Clone, Copy)]
+struct Passing {
+    as_receiver: bool,
+    widening: bool,
+}
+
+/// What a candidate is asked: the use that is written and the tier it may fit at.
+#[derive(Clone, Copy)]
+struct Asked<'a> {
+    written: Use<'a>,
+    tier: Tier,
 }
 
 #[derive(Clone, Copy)]
@@ -317,7 +337,8 @@ impl<'a> Argument<'a> {
         }
     }
 
-    fn fits(&self, parameter: Type, tier: Tier, as_receiver: bool, widening: bool) -> bool {
+    fn fits(&self, parameter: Type, tier: Tier, passing: Passing) -> bool {
+        let Passing { as_receiver, widening } = passing;
         let gives_writing = self.mutable_place || tier == Tier::Demanding && !self.widened;
         // R-185: a receiver gives `&` of itself, in a temporary where it is no place, and `&mut` from a `mut` place.
         let gives_pointer = as_receiver
@@ -346,10 +367,11 @@ impl<'a> Argument<'a> {
 
 /// One way to resolve a subexpression: the candidate of every call node in it, in evaluation order, R-326. The nodes
 /// stand in one order in every derivation of an expression.
+///
+/// - `result`: `None` for an untyped literal.
 #[derive(Clone, PartialEq)]
 struct Derivation<'a> {
     choices: Vec<Choice>,
-    /// `None` for an untyped literal.
     result: Option<Type<'a>>,
     joined: bool,
     converted: bool,
@@ -362,11 +384,12 @@ struct Choice {
 }
 
 /// A candidate of a use.
+///
+/// - `by_literal_alone`: Only an untyped literal beside an operand of a known type brings it, so it fits "exactly or
+///   not at all" and the error of a node nothing fits does not name it, R-192.
 #[derive(Clone, Copy)]
 struct Brought {
     candidate: u32,
-    /// Only an untyped literal beside an operand of a known type brings it, so it fits "exactly or not at all" and the
-    /// error of a node nothing fits does not name it, R-192.
     by_literal_alone: bool,
 }
 
@@ -420,10 +443,10 @@ fn candidates_differing(derivations: &[Derivation]) -> Vec<u32> {
 
 impl<'a> Oracle<'a> {
     fn new(set: &'a OverloadSet) -> Oracle<'a> {
-        Oracle { set, signatures: set.candidates.iter().map(Signature::of).collect() }
+        Oracle { set, signatures: set.candidates.iter().map(Signature::from_candidate).collect() }
     }
 
-    fn node(&self, node: u32) -> &'a OverloadNode {
+    fn node_read(&self, node: u32) -> &'a OverloadNode {
         &self.set.nodes[node as usize]
     }
 
@@ -461,7 +484,8 @@ impl<'a> Oracle<'a> {
     }
 
     /// Whether the arguments fit the candidate at the tier, and if so whether only by joining.
-    fn fits(&self, written: Use, signature: &Signature, arguments: &[Argument], tier: Tier) -> Option<bool> {
+    fn fits(&self, asked: Asked, signature: &Signature, arguments: &[Argument]) -> Option<bool> {
+        let Asked { written, tier } = asked;
         let parameters = &signature.parameters;
         if parameters.len() != arguments.len() {
             return None;
@@ -475,7 +499,9 @@ impl<'a> Oracle<'a> {
             && matches!(known[..], [left, right] if left.is_apart(right));
         let all_pass = |arguments: &[Argument], widening: [bool; 2]| {
             arguments.iter().zip(parameters).enumerate().all(|(position, (argument, parameter))| {
-                argument.fits(*parameter, tier, written.passes_as_receiver(position), widening[position.min(1)])
+                let passing =
+                    Passing { as_receiver: written.passes_as_receiver(position), widening: widening[position.min(1)] };
+                argument.fits(*parameter, tier, passing)
             })
         };
         let all_fit =
@@ -533,17 +559,17 @@ impl<'a> Oracle<'a> {
     /// R-282 decides the tier per node, over every choice below it.
     fn derivations(&self, node: u32) -> Result<Vec<Derivation<'a>>, Vec<u32>> {
         let leaf = |result| vec![Derivation { choices: Vec::new(), result, joined: false, converted: false }];
-        let (name, children) = match self.node(node) {
+        let (name, children) = match self.node_read(node) {
             OverloadNode::Local { type_text, .. } => return Ok(leaf(Some(Type::parse(type_text)))),
             OverloadNode::Literal { .. } => return Ok(leaf(None)),
             OverloadNode::Call { name, arguments } => (name, arguments),
         };
         let mut lists = Vec::new();
         let mut named = Vec::new();
-        let written = Use::of(name);
+        let written = Use::from_name(name);
         for (position, &child) in children.iter().enumerate() {
             // R-185, R-261: a receiver has a type before its functions are found, so a literal's is its default.
-            if let (0, Use::Receiver(_), OverloadNode::Literal { value }) = (position, written, self.node(child)) {
+            if let (0, Use::Receiver(_), OverloadNode::Literal { value }) = (position, written, self.node_read(child)) {
                 if DEFAULT_INTEGER.holds(*value) {
                     lists.push(leaf(Some(Type::value(DEFAULT_INTEGER))));
                 }
@@ -564,7 +590,7 @@ impl<'a> Oracle<'a> {
             let mut found = Vec::new();
             for row in &rows {
                 let argument = |position: usize| {
-                    let (mutable_place, literal) = match self.node(children[position]) {
+                    let (mutable_place, literal) = match self.node_read(children[position]) {
                         OverloadNode::Local { mutable, .. } => (*mutable, None),
                         OverloadNode::Literal { value } => (false, Some(*value)),
                         OverloadNode::Call { .. } => (false, None),
@@ -582,7 +608,7 @@ impl<'a> Oracle<'a> {
                         continue;
                     }
                     let signature = &self.signatures[candidate as usize];
-                    let Some(joined) = self.fits(written, signature, &arguments, tier) else { continue };
+                    let Some(joined) = self.fits(Asked { written, tier }, signature, &arguments) else { continue };
                     let mut choices: Vec<Choice> = row.iter().flat_map(|below| below.choices.iter().copied()).collect();
                     choices.push(Choice { node, candidate });
                     found.push(Derivation {
@@ -629,16 +655,16 @@ impl<'a> Oracle<'a> {
     /// R-116: with nothing expected, a shift of an untyped literal that is the whole expression is an error, whatever
     /// fits.
     fn root_shifts_untyped(&self) -> bool {
-        let OverloadNode::Call { name, arguments } = self.node(self.set.root) else { return false };
+        let OverloadNode::Call { name, arguments } = self.node_read(self.set.root) else { return false };
         self.set.expected.is_none()
-            && Use::of(name).is_shift()
-            && matches!(self.node(arguments[0]), OverloadNode::Literal { .. })
+            && Use::from_name(name).is_shift()
+            && matches!(self.node_read(arguments[0]), OverloadNode::Literal { .. })
     }
 
     /// The derivations whose root the statement's place takes, R-282, or the candidates of the root's set.
     fn expected(&self, derivations: Vec<Derivation<'a>>) -> Result<Vec<Derivation<'a>>, Vec<u32>> {
         let Some(expected) = self.set.expected.as_deref().map(Type::parse) else { return Ok(derivations) };
-        if let OverloadNode::Literal { value } = self.node(self.set.root) {
+        if let OverloadNode::Literal { value } = self.node_read(self.set.root) {
             return if expected.fits_exactly(Type::value(expected.base)) && expected.base.holds(*value) {
                 Ok(derivations)
             } else {
@@ -662,9 +688,9 @@ impl<'a> Oracle<'a> {
     /// of such a pair fit [...] is an error where their results differ".
     fn clash_at_parameter(&self, one: &Derivation, other: &Derivation) -> bool {
         let pairs = || one.choices.iter().zip(&other.choices);
-        let takes = |parent: &Choice, node: u32| match self.node(parent.node) {
+        let takes = |parent: &Choice, node: u32| match self.node_read(parent.node) {
             OverloadNode::Call { arguments, .. } => arguments.contains(&node),
-            _ => false,
+            OverloadNode::Local { .. } | OverloadNode::Literal { .. } => false,
         };
         pairs().any(|(&below, &below_other)| {
             self.signature(below).result != self.signature(below_other).result
@@ -690,11 +716,11 @@ impl<'a> Oracle<'a> {
     /// that it neither tells candidates apart nor defaults.
     fn follows_shifted(&self, derivation: &Derivation, position: usize, index: usize) -> bool {
         let choice = derivation.choices[position];
-        let OverloadNode::Call { name, arguments } = self.node(choice.node) else { return false };
-        if !Use::of(name).is_shift() || index == 0 {
+        let OverloadNode::Call { name, arguments } = self.node_read(choice.node) else { return false };
+        if !Use::from_name(name).is_shift() || index == 0 {
             return false;
         }
-        let shifted = match self.node(arguments[0]) {
+        let shifted = match self.node_read(arguments[0]) {
             OverloadNode::Local { type_text, .. } => Type::parse(type_text),
             OverloadNode::Literal { .. } => self.signature(choice).parameters[0],
             OverloadNode::Call { .. } => {
@@ -710,7 +736,7 @@ impl<'a> Oracle<'a> {
     fn defaulted(&self, derivations: &[Derivation<'a>]) -> Option<Vec<Derivation<'a>>> {
         let mut defaulting: Vec<(usize, usize)> = Vec::new();
         for position in positions_differing(derivations) {
-            let OverloadNode::Call { name, arguments } = self.node(derivations[0].choices[position].node) else {
+            let OverloadNode::Call { name, arguments } = self.node_read(derivations[0].choices[position].node) else {
                 unreachable!("a choice is made at a call node")
             };
             for (index, &argument) in arguments.iter().enumerate() {
@@ -718,9 +744,9 @@ impl<'a> Oracle<'a> {
                 if derivations.iter().all(|one| parameter(one) == parameter(&derivations[0])) {
                     continue;
                 }
-                match self.node(argument) {
+                match self.node_read(argument) {
                     OverloadNode::Local { .. } => return None,
-                    OverloadNode::Literal { .. } if index == 0 && matches!(Use::of(name), Use::Receiver(_)) => {
+                    OverloadNode::Literal { .. } if index == 0 && matches!(Use::from_name(name), Use::Receiver(_)) => {
                         return None;
                     }
                     OverloadNode::Literal { .. } => defaulting.push((position, index)),
@@ -775,7 +801,7 @@ pub fn overload_judge(set: &OverloadSet) -> Judged {
     let is_literal = |node: &u32| matches!(set.nodes[*node as usize], OverloadNode::Literal { .. });
     let takes_literal = |choice: &Choice| match &set.nodes[choice.node as usize] {
         OverloadNode::Call { arguments, .. } => arguments.iter().any(is_literal),
-        _ => false,
+        OverloadNode::Local { .. } | OverloadNode::Literal { .. } => false,
     };
     let literal = choices.iter().any(takes_literal);
     let resolution = Resolution::Unique(choices.into_iter().map(|choice| choice.candidate).collect());
@@ -803,7 +829,8 @@ fn type_text(shown: Type, scope: &str) -> String {
 
 const PARAMETER_NAMES: [&str; 4] = ["first", "second", "third", "fourth"];
 
-fn candidate_of(index: usize, name: &str, parameters: &[Type], result: Type) -> Candidate {
+fn candidate_of(index: usize, declared: &Declaration) -> Candidate {
+    let (name, parameters, result) = (declared.name(), &declared.parameters, declared.result);
     let named = |scope: &str| -> Vec<(String, String)> {
         let pairs = PARAMETER_NAMES.iter().zip(parameters);
         pairs.map(|(parameter, shown)| (parameter.to_string(), type_text(*shown, scope))).collect()
@@ -811,7 +838,7 @@ fn candidate_of(index: usize, name: &str, parameters: &[Type], result: Type) -> 
     let shown: Vec<String> = named("main.").iter().map(|(name, shown)| format!("{name}: {shown}")).collect();
     Candidate {
         label: format!("candidate {index}"),
-        name: name.to_string(),
+        name: name.clone(),
         parameters: named(""),
         result: type_text(result, ""),
         display: format!("main.{name}: fn({}) -> {}", shown.join(", "), type_text(result, "main.")),
@@ -826,7 +853,7 @@ fn expression_text(set: &OverloadSet, node: u32) -> String {
         OverloadNode::Call { name, arguments } => (name, arguments),
     };
     let mut written: Vec<String> = arguments.iter().map(|&argument| expression_text(set, argument)).collect();
-    match Use::of(name) {
+    match Use::from_name(name) {
         Use::Name(name) => format!("{name}({})", written.join(", ")),
         Use::Receiver(symbol) => {
             let receiver = written.remove(0);
@@ -871,8 +898,8 @@ pub(crate) fn program_text(set: &OverloadSet) -> (String, u32) {
         let named: Vec<String> = candidate.parameters.iter().map(|(name, shown)| format!("{name}: {shown}")).collect();
         // One symbol has one group in the whole program, a shift the one of `std/core`'s table, R-269, and a form of
         // words none.
-        let mark = match Signature::of(candidate).symbol {
-            symbol if Use::of(symbol).is_shift() => "@precedence(.shift) ",
+        let mark = match Signature::from_candidate(candidate).symbol {
+            symbol if Use::from_name(symbol).is_shift() => "@precedence(.shift) ",
             symbol if symbol.starts_with("(_") => "@precedence(.add) ",
             _ => "",
         };
@@ -933,11 +960,22 @@ const LOCAL_NAMES: [&str; NODE_COUNT_MAX] = ["alpha", "beta", "gamma", "delta", 
 /// The widths a literal's largest values are drawn at: the most an integer of so many bits holds, or one more.
 const LIMIT_BITS: [u32; 8] = [7, 8, 15, 16, 31, 32, 63, 64];
 
+/// Where an argument is drawn: the parameter it goes to, the use that is written, its position and depth, and whether an
+/// untyped literal may stand there.
+struct ArgumentAt<'a> {
+    parameter: Type<'static>,
+    written: Use<'a>,
+    position: usize,
+    depth: usize,
+    untyped: bool,
+}
+
+/// The case being drawn; `remaining` counts the nodes still free beside those the calls above reserved for their
+/// arguments.
 struct Generator {
     random: Random,
     declarations: Vec<Declaration>,
     nodes: Vec<OverloadNode>,
-    /// The nodes still free beside those the calls above reserved for their arguments.
     remaining: usize,
 }
 
@@ -991,7 +1029,7 @@ impl Generator {
     fn shift(&mut self, wanted: Type<'static>) -> Declaration {
         let unsigned = |base| match base {
             Base::Integer { bits, .. } => Base::Integer { signed: false, bits },
-            other => other,
+            Base::Boolean | Base::Struct(_) => base,
         };
         let shifted = match self.random.below(100) {
             0..25 => PRICE,
@@ -1142,7 +1180,8 @@ impl Generator {
                 && arguments
                     .first()
                     .is_some_and(|&left: &u32| matches!(self.nodes[left as usize], OverloadNode::Literal { .. }));
-            let argument = self.argument(parameter, written, position, depth + 1, !folds);
+            let argument =
+                self.argument(ArgumentAt { parameter, written, position, depth: depth + 1, untyped: !folds });
             arguments.push(argument);
         }
         let name = if let Use::Receiver(symbol) = written { format!(".{symbol}") } else { primary.symbol.to_string() };
@@ -1192,14 +1231,8 @@ impl Generator {
     }
 
     /// An argument that mostly fits the parameter: a call, an untyped literal where `untyped` allows one, or a local.
-    fn argument(
-        &mut self,
-        parameter: Type<'static>,
-        written: Use,
-        position: usize,
-        depth: usize,
-        untyped: bool,
-    ) -> u32 {
+    fn argument(&mut self, at: ArgumentAt) -> u32 {
+        let ArgumentAt { parameter, written, position, depth, untyped } = at;
         let as_receiver = written.passes_as_receiver(position);
         if self.remaining > 0 && self.percent(if depth == 1 { 60 } else { 50 }) {
             if parameter.pointer == Pointer::None && self.percent(12) {
@@ -1291,8 +1324,7 @@ pub fn overload_generate(seed: Seed) -> OverloadCase {
         generator.declarations.swap(last, other);
     }
     let candidates = generator.declarations.iter().enumerate();
-    let candidates =
-        candidates.map(|(index, one)| candidate_of(index, &one.name(), &one.parameters, one.result)).collect();
+    let candidates = candidates.map(|(index, one)| candidate_of(index, one)).collect();
     let set = OverloadSet { candidates, nodes: generator.nodes, root, expected };
     let (source, statement_line) = program_text(&set);
     OverloadCase { set, source, statement_line }

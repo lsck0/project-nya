@@ -6,10 +6,11 @@
 //! 2. `constant_missing`: the constants and types attached to it without a value.
 //! 3. `function_missing`: the functions and operators attached to it without a body, `Self` read as the type.
 
+use super::candidates::{AttachedKey, attached_in};
 use super::clauses::{Asks, Missed, Requirement, SELF_PARAMETER, TypeRule, entry_failure, entry_help, member_missing};
 use super::generics::{Members, function_substitute, members_of};
 use super::names::{Found, attachment_unseen, type_constant_seen, type_member_find};
-use super::operators::{attached_in, operators_in, shape_constants, shape_functions_build, shape_unvalued_outlined};
+use super::operators::{operators_in, shape_constants, shape_functions_build, shape_unvalued_outlined};
 use super::{
     Db, FunctionSignature, Implementation, Owner, Signature, SignatureKind, Type, TypeKey, View, declaration_table,
     prelude, type_name,
@@ -243,7 +244,7 @@ impl<'database> Membership<'database> {
             return self.has_operator(member, shape, symbol, wanted);
         }
         let files = self.member_files(member, shape);
-        let own = Owner::of(self.db, member).map(|owner| attached_in(self.db, &files, owner, name));
+        let own = Owner::of(self.db, member).map(|owner| attached_in(self.db, &files, AttachedKey { owner, name }));
         let own = own.unwrap_or_default();
         if own.is_empty() {
             return self.is_induced(shape, wanted);
@@ -259,7 +260,11 @@ impl<'database> Membership<'database> {
     /// Whether an `induced` function of the shape gives a function it requires. One without a `requires` is induced over
     /// the parts of a type, which no phase before P6 reads, so it gives nothing yet.
     fn is_induced(&mut self, shape: Declaration, wanted: &FunctionSignature) -> bool {
-        let induced = attached_in(self.db, &[shape.file(self.db)], Owner::Declared(shape), "induced");
+        let induced = attached_in(
+            self.db,
+            &[shape.file(self.db)],
+            AttachedKey { owner: Owner::Declared(shape), name: "induced" },
+        );
         induced.into_iter().any(|attached| {
             let signature = queries::declaration_signature(self.db, attached.declaration);
             !signature.requirements.is_empty()

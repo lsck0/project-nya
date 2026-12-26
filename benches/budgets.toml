@@ -312,7 +312,7 @@ paths = ["crates/frontend/src/check.rs", "crates/frontend/src/check_ahead.rs", "
          "crates/frontend/src/check/**"]
 [component.overload_resolution] # Line budgets: overload resolution
 lines = 3500
-paths = ["crates/frontend/src/check/uses.rs", "crates/frontend/src/check/operator_uses.rs"]
+paths = ["crates/frontend/src/check/uses.rs", "crates/frontend/src/check/operator_uses.rs", "crates/frontend/src/check/candidates.rs"]
 [component.expansion]           # Line budgets: expansion
 lines = 5000
 paths = ["crates/frontend/src/expand.rs"]
@@ -625,8 +625,8 @@ held_generics = 121300
 shaders = 1040
 errors = 1010
 requests = 59000
-references = 45000
-renames = 45000
+references = 43000
+renames = 43000
 
 [scaling.fold]
 functions = 3000
@@ -640,7 +640,7 @@ requests = 4000
 
 [scaling.expand]
 functions = 3000
-files = 1020
+files = 1010
 instances = 7000
 captures = 1000
 signature_constants = 2000
@@ -648,19 +648,19 @@ nested_counts = 10000
 held_generics = 3000
 shaders = 4000
 errors = 1000
-references = 3000
-renames = 3000
+references = 2000
+renames = 2000
 
 [scaling.check]
-functions = 515590
-files = 160290
-instances = 1125250
-held_types = 42330
-captures = 158230
-signature_constants = 465230
-nested_counts = 271240
-held_generics = 34050
-shaders = 288000
+functions = 475590
+files = 154290
+instances = 1089250
+held_types = 40330
+captures = 148230
+signature_constants = 457230
+nested_counts = 265240
+held_generics = 31050
+shaders = 284000
 errors = 69005
 requests = 27000
 references = 11000
@@ -670,7 +670,7 @@ renames = 11000
 files = 3010
 instances = 24015
 signature_constants = 35005
-nested_counts = 201510
+nested_counts = 197510
 errors = 5
 requests = 12000
 
@@ -893,7 +893,7 @@ cpu_hours = 2
 "tests/backend/c_import.rs::r057_c_import_symbol_names_another_and_scalar_calls_match_c" = "07a6569f1fa07ca9001cb38ced5ba5d1"
 [mutants.frontend]
 survivors = 0.0
-files = ["crates/frontend/src/check.rs", "crates/frontend/src/check/*.rs"]
+files = ["crates/frontend/src/check.rs", "crates/frontend/src/check/*.rs", "crates/frontend/src/resolve.rs"]
 [diagnostics]
 one_mutation_pass_rate = 0.9
 rename_candidate_rate = 0.0

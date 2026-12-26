@@ -118,7 +118,7 @@
 "crates/frontend/src/check/integers.rs" = 11
 "crates/frontend/src/check/literals.rs" = 4
 "crates/frontend/src/check/names.rs" = 13
-"crates/frontend/src/check/operators.rs" = 3
+"crates/frontend/src/check/operators.rs" = 2
 "crates/frontend/src/check/patterns.rs" = 12
 "crates/frontend/src/check/places.rs" = 9
 "crates/frontend/src/check/scopes.rs" = 5
@@ -209,7 +209,6 @@
 "crates/cli/src/commands.rs" = 2
 "crates/cli/src/lib.rs" = 2
 "crates/frontend/src/check.rs" = 4
-"crates/frontend/src/check/calls.rs" = 1
 "crates/frontend/src/check/control.rs" = 1
 "crates/frontend/src/check/coverage.rs" = 1
 "crates/frontend/src/check/integers.rs" = 5
@@ -312,7 +311,7 @@
 "crates/cli/src/lib.rs" = 22
 "crates/cli/src/queries.rs" = 6
 "crates/frontend/src/check.rs" = 95
-"crates/frontend/src/check/calls.rs" = 8
+"crates/frontend/src/check/calls.rs" = 6
 "crates/frontend/src/check/clauses.rs" = 6
 "crates/frontend/src/check/control.rs" = 7
 "crates/frontend/src/check/coverage.rs" = 21
@@ -450,7 +449,7 @@
 "crates/cli/src/format_command.rs" = 1
 "crates/cli/src/lib.rs" = 1
 "crates/frontend/src/check.rs" = 5
-"crates/frontend/src/check/calls.rs" = 5
+"crates/frontend/src/check/calls.rs" = 3
 "crates/frontend/src/check/captures.rs" = 4
 "crates/frontend/src/check/clauses.rs" = 4
 "crates/frontend/src/check/control.rs" = 8
@@ -467,7 +466,7 @@
 "crates/frontend/src/check/names.rs" = 3
 "crates/frontend/src/check/operators.rs" = 5
 "crates/frontend/src/check/patterns.rs" = 12
-"crates/frontend/src/check/places.rs" = 6
+"crates/frontend/src/check/places.rs" = 5
 "crates/frontend/src/check/scopes.rs" = 7
 "crates/frontend/src/check/shifts.rs" = 1
 "crates/frontend/src/check/show.rs" = 1
@@ -586,7 +585,7 @@
 "crates/cli/src/lib.rs" = 18
 "crates/cli/src/queries.rs" = 2
 "crates/frontend/src/check.rs" = 9
-"crates/frontend/src/check/calls.rs" = 13
+"crates/frontend/src/check/calls.rs" = 8
 "crates/frontend/src/check/clauses.rs" = 11
 "crates/frontend/src/check/coverage.rs" = 5
 "crates/frontend/src/check/dead_arms.rs" = 3
@@ -599,7 +598,7 @@
 "crates/frontend/src/check/integers.rs" = 4
 "crates/frontend/src/check/literals.rs" = 5
 "crates/frontend/src/check/names.rs" = 15
-"crates/frontend/src/check/operators.rs" = 7
+"crates/frontend/src/check/operators.rs" = 5
 "crates/frontend/src/check/patterns.rs" = 13
 "crates/frontend/src/check/places.rs" = 4
 "crates/frontend/src/check/scopes.rs" = 12

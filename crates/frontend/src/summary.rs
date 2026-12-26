@@ -193,6 +193,7 @@ pub struct DeclarationTable {
     /// The positions in `order` of the types' members, `Counter.doubled`, sorted by the name after the last `.`, then
     /// source order, for `members_named`.
     pub members: Vec<u32>,
+    pub has_imports: bool,
     pub text: String,
 }
 
@@ -219,6 +220,8 @@ impl DeclarationTable {
             run.sort_unstable();
         }
         names.order_set(order);
+        names.has_imports =
+            names.entries.iter().any(|entry| matches!(entry.kind, DeclarationKind::Import | DeclarationKind::Alias));
         names
     }
 

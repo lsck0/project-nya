@@ -2,9 +2,11 @@
 //! writes or points to, R-047, R-113, R-278. The item "structs and places" of P1a is this file's.
 
 use super::calls::Receiver;
+use super::candidates::WaitingCall;
 use super::generics::{Members, members_of, parameter_field};
 use super::integers::Operand;
 use super::names::{Found, type_constant_seen};
+use super::operator_uses::OperatorWritten;
 use super::operators::operators_find;
 use super::uses::CallSite;
 use super::{Block, BodyChecker, Expression, FieldSignature, Place, SITE_NONE, Statement, Type, scope_path};
@@ -118,7 +120,7 @@ impl BodyChecker<'_> {
             let checked = self.declaration_value(found, name, node, None);
             return self.place_of(checked);
         }
-        let start = self.body.expressions.len() as u32;
+        let start = self.expression_count();
         let object = self.place_check(object, writing);
         let written = self.body.place_types[object as usize];
         if written.is_never(self.db) {
@@ -252,13 +254,14 @@ impl BodyChecker<'_> {
     /// `index_place`, whose choice may wait for what its place is used for, R-282, as a call's does.
     pub(super) fn index_operand(&mut self, node: NodeIndex, writing: bool) -> Indexed {
         let Some((object, arguments)) = self.index_pieces(node) else { return Indexed::Place(self.error_place()) };
-        let start = self.body.expressions.len() as u32;
+        let start = self.expression_count();
         // A call or a chain that waits is the receiver that waits, as before a method, R-282.
         let receiver = match self.object_operand(object) {
             None => self.receiver_reach(object, writing),
             Some(Operand::Use(waiting)) if !self.waiting_candidates(waiting, "_[_]").is_empty() => {
                 let site = CallSite { named: object, span: self.view.token_span(node), trap: self.index_site(node) };
-                let called = self.waiting_receiver_call(waiting, object, "_[_]", &arguments, writing, site);
+                let call = WaitingCall { waiting, object, name: "_[_]", arguments: &arguments, writing, site };
+                let called = self.waiting_receiver_call(call);
                 return self.index_result(called);
             }
             Some(Operand::Use(waiting)) if self.is_attached_to_none(&self.uses[waiting as usize].results(), "_[_]") => {
@@ -269,7 +272,7 @@ impl BodyChecker<'_> {
             Some(operand) => {
                 let value = self.operand_place(operand, None);
                 let place = self.place_of(value);
-                Receiver { place, node: object, reached: [start, self.body.expressions.len() as u32], writing }
+                Receiver { place, node: object, reached: [start, self.expression_count()], writing }
             }
         };
         self.index_reached(node, receiver, &arguments, writing)
@@ -313,7 +316,12 @@ impl BodyChecker<'_> {
     fn index_result(&mut self, called: Operand) -> Indexed {
         match called {
             Operand::Use(waiting) => Indexed::Waiting(waiting),
-            called => Indexed::Place(self.index_called(called)),
+            called @ (Operand::Checked(_)
+            | Operand::Node(_)
+            | Operand::Literal(_)
+            | Operand::Negated { .. }
+            | Operand::Folded(_)
+            | Operand::Open(_)) => Indexed::Place(self.index_called(called)),
         }
     }
 
@@ -444,7 +452,11 @@ impl BodyChecker<'_> {
         let read = self.push(Expression::Read(place), place_type);
         let operand = self.fold_operand(right, None);
         let operand = self.paren_open(operand);
-        let joined = self.binary_symbol_operand([Operand::Checked(read), operand], [left, right], symbol, operator);
+        let joined = self.binary_symbol_operand(
+            [Operand::Checked(read), operand],
+            [left, right],
+            OperatorWritten { name: symbol, operator },
+        );
         let joined = self.operand_place(joined, Some(place_type));
         self.coerce_at(joined, span, place_type);
         joined
@@ -604,7 +616,8 @@ impl BodyChecker<'_> {
                 return folded;
             }
             let operand = self.operand_reach(operand);
-            if let Some(chosen) = self.prefix_symbol_operand(operand, side, symbol, operator) {
+            if let Some(chosen) = self.prefix_symbol_operand(operand, side, OperatorWritten { name: symbol, operator })
+            {
                 return chosen;
             }
             let checked = self.operand_value(operand, None);

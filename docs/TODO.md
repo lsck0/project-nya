@@ -840,6 +840,36 @@ refactor's wave 5 ends.
   - LANGUAGE_SPEC writes `develop corpus -lines n -seed s`, the `driver` bench line `develop lex -lines 100 -seed 1`.
   - `lib/std/test/run.nl` writes the flags `-child-first` and `-child-step` while its `Options` fields are
     `child_first` and `child_step`; whether a child process ever receives them is not checked.
+- R-270's rule that an operator whose body applies its own shape, unconditionally, to arguments of its own parameter
+  types is a compile error with a fix that adds parentheses is checked for the infix and prefix operators, in P2 where
+  the resolver lands, `own_shape_report` of `check/operator_uses.rs`, `N0023` with the parentheses as its edits; the
+  index `A.(_[_])` with `return a[i];` is not, a use that is a method of its receiver, and recurses for ever, as it did
+  on `master`.
+- The overload generator, `crates/fuzz/src/overloads.rs`, attaches shifts to unsigned integers, which `language/core`
+  alone may do, R-222; the `overload` target therefore checks its cases over a prelude without the scalars' operators,
+  and the oracle knows no core shift, no postfix operator and no vector. Before `r282_return_type_overload_differential`
+  runs the same programs through `nya run` at P6, the generator draws a symbol of its own for them.
+- `const (_ plus _) := fn(...)` and `const u8.(_ plus _) := ...`, names that lead with a hole and have words alone, read
+  as patterns of names: the declaration is `not supported yet: P6` and a use of it is `N0003`, where R-192 wants the
+  error of a form that no use reaches at the declaration. The hand parser and the tree-sitter grammar must learn it
+  together, since `parse_compare` holds their trees equal.
+- An attachment that names its type through a scope, `const money.Price.twice := ...`, is `not supported yet: P1b`
+  where R-222 wants it to attach nothing and be no error; one over an imported name, `const Price.twice`, attaches.
+- Two scopes that each declare a form of one shape and are imported together are `not supported yet: P2` at a use, and
+  no error at the import, where R-270 wants the error at the import; its gate test is open.
+- A member lookup in a template's quote, `$walked.walk()`, takes the attachments of the expansion site as R-271 says;
+  an operator the quote writes is the free one of the template's own scope.
+- A `$T` parameter given a pointer binds the pointer, where R-120 and R-283 read it as its pointee.
+- An untyped literal alone binds a generic parameter to its default at once, R-261: with `id := fn(a: $T) -> T`,
+  `id(5) + w` over a `u64` and `let y: u8 = id(id(5))` are errors, where R-282's hole takes the type of its place.
+- A generic candidate over several arguments that wait has a fit for each choice of their types, and past 1,024 it is
+  reported as not supported yet, P2: R-282 wants work that grows with the candidates, never with their combinations.
+- The right operand of `and` and `or` is an arm of the template's `switch`, which wants no type where the whole
+  expression stands in none: `let r := b and t(1)` with a `t` to `b8` and one to `u64` is ambiguous, R-101, R-282.
+- `lib/std/http/auth/attestation.nl:110` divides an `s64` by an `s64`, which R-116 refuses;
+  `accounts/internal/moment.nl` has the right form. The file stands in the list of files of `std/` that do not check
+  yet, as `moment.nl` and `crypto/totp.nl` do, whose `Ordered` the prelude lacks until `wip/std-prelude-2`.
+
 
 ### Open work: library, engine and shaders, waiting
 
@@ -1082,22 +1112,22 @@ Open, whether the file, `std` or the compiler is to change:
 
 ## Questions
 
-- The resolver, R-282, over three budgets that it would raise, which the designer lifts: `component.type_checker` is
-  25,343 lines of 24,448 (the new checks of `check/**` that are not `uses.rs` or `operator_uses.rs`),
-  `component.generator` 12,204 of 12,000 (the oracle of `crates/fuzz/src/overloads.rs`) and `component.queries` 3,640
-  of 3,637. `stage.check_ahead` reads 228.1M instructions against a budget of 185.9M, master 191.2M, +19%: the calls
-  of `check_ahead` over `std/` ask one `operator_use` for each operator, whose allocation and `waiting_check`
-  arguments the checker did not have. The allocator rows of `check::allocations` stand at an operator 14 over 10, a
-  shift 36 over 33, a call by name 15 over 13, a call of an overload 33 over 18, a method call 31 over 21; the one
-  that grew with the square of the overloads is fixed. Recommendation: raise the three line budgets by their measured
-  excess with a dated decision, and make `GivenTypes` and `arguments_given` inline arrays before the allocator rows are
-  held again. The scaling rows of `benches/budgets.toml` rise as well, the calls of the whole gate: `check.functions`
-  515,590 to 646,590, `check.instances` 1,125,250 to 1,202,250, `check.signature_constants` 465,230 to 537,230,
-  `check.shaders` 288,000 to 341,000, `check.captures` 158,230 to 193,230, `check.files` 160,290 to 181,330,
-  `check.nested_counts` 271,240 to 294,240, `check.held_generics` 34,050 to 39,050 and `check.held_types` 42,330 to
-  46,330, `names.references` and `names.renames` 45,000 to 51,000, and four rows by under 3,000. The allocations of
-  `uses.rs`, `operator_uses.rs` and `calls.rs` are per use: `Use`'s `String` and vectors, `Fit`'s, `GivenTypes`, the
-  `Binding.bound` clones and `operators_attached`' keys.
+- `component.generator` is 12,221 lines of 12,000: `crates/fuzz/src/overloads.rs`, the brute-force oracle of R-186,
+  R-282 and the generator of its cases, is about 1,200 of them and `master` stood at 11,029. The oracle shares nothing
+  with the checker, so `overload_resolution`, whose row holds `check/uses.rs`, `check/operator_uses.rs` and
+  `check/candidates.rs` at 2,888 of 3,500, has room for it; the row of the designer names the brute-force oracles in
+  the generator. Recommendation: the designer moves `crates/fuzz/src/overloads.rs` into the paths of
+  `overload_resolution`, or lifts `generator` by 221 with a dated decision. Shortening the oracle by 221 lines would
+  cut its derivations and its generator, which the gate tests `r346_overload_*` hold to 100k seeds.
+- `calls_of_more_workers_stay_in_their_bound` fails: eight workers add 213 calls to `check` over 200 `functions`, 324
+  over `instances` and 307 over `signature_constants`, against 7 x 18 = 126 of `check_calls_per_worker_max`. The
+  per-worker cost, about 30 to 46 calls, is the thread local pools of `check/uses.rs`, 14 of them, whose vectors each
+  worker creates and grows; a pool starting at 48 elements did not lower it. Recommendation: one arena for a worker's
+  scratch, a single allocation that the 14 kinds are cut from, written by the designer's memory system
+  (`crates/*/memory`), which is more than a change of this branch; or the designer lifts the bound to 50 with a dated
+  decision.
+- `stage.check_ahead` stands at 191.2M instructions, as `master`'s, over its budget of 185.9M and under its limit of
+  204.5M, and `check_program` at 3.051G, as `master`'s; the budget rows are not the resolver's to lower.
 
 ## Last stop
 

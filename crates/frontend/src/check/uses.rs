@@ -17,28 +17,332 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::ops::{Deref, DerefMut};
+use std::sync::Arc;
 
-use super::calls::{Candidate, CandidateMisfit, Receiver};
+use super::calls::{Candidate, Receiver};
+use super::candidates::{Binding, CandidateMisfit, FitAsk};
 use super::integers::Operand;
-use super::operators::operator_shown;
-use super::{BodyChecker, Db, FunctionSignature, Owner, Place, SignatureKind, Type, declaration_name_span, prelude};
-use crate::database::{Declaration, Instance, name_text};
+use super::operators::{Attached, operator_key, operator_shown};
+use super::{
+    BodyChecker, Db, FunctionSignature, Owner, Place, Signature, SignatureKind, Type, declaration_name_span, prelude,
+};
+use crate::database::{Declaration, Instance, SourceFile, name_text};
 use crate::diagnostic::{Applicability, Code, Diagnostic, Span};
 use crate::lang::Scalar;
 use crate::precedence::FoldRef;
 use crate::query::Target;
 use crate::syntax::NodeIndex;
 
-/// What a use writes, which decides how its arguments pass.
+// ------------------------------------------------------------------------------------------------------- scratch
+
+/// A kind of item whose vectors a worker thread keeps between uses: the checker asks one of them for each use and gives
+/// it back when the use is done, so that the allocator is called where a body holds more at once than any before it,
+/// never for each use, R-378.
+pub(super) trait Pooled: Sized + 'static {
+    fn pool_with<Answer, Ask>(ask: Ask) -> Answer
+    where
+        Ask: FnOnce(&mut Vec<Vec<Self>>) -> Answer;
+}
+
+macro_rules! pooled {
+    ($($item:ty => $pool:ident),* $(,)?) => {$(
+        thread_local! {
+            static $pool: RefCell<Vec<Vec<$item>>> = const { RefCell::new(Vec::new()) };
+        }
+        impl Pooled for $item {
+            fn pool_with<Answer, Ask>(ask: Ask) -> Answer
+            where
+                Ask: FnOnce(&mut Vec<Vec<Self>>) -> Answer,
+            {
+                $pool.with(|pool| ask(&mut pool.borrow_mut()))
+            }
+        }
+    )*};
+}
+
+pooled! {
+    Candidate => CANDIDATE_POOL,
+    Argument => ARGUMENT_POOL,
+    FoldRef => NODE_POOL,
+    Type => TYPE_POOL,
+    Option<Type> => BOUND_POOL,
+    Fit => FIT_POOL,
+    GivenTypes => GIVEN_POOL,
+    Binding => BINDING_POOL,
+    Attached => ATTACHED_POOL,
+    SourceFile => FILE_POOL,
+    u32 => INDEX_POOL,
+    Scratch<u32> => INDICES_POOL,
+    ChoiceAbove => CHOICE_POOL,
+    Option<Operand> => OPERAND_POOL,
+}
+
+/// A vector on loan from its worker's pool, empty when taken and given back when dropped.
+pub(super) struct Scratch<Item>
+where
+    Item: Pooled,
+{
+    items: Vec<Item>,
+}
+
+impl<Item> Scratch<Item>
+where
+    Item: Pooled,
+{
+    pub(super) fn new() -> Self {
+        Self { items: Item::pool_with(|pool| pool.pop().unwrap_or_default()) }
+    }
+}
+
+impl<Item> Default for Scratch<Item>
+where
+    Item: Pooled,
+{
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<Item> Deref for Scratch<Item>
+where
+    Item: Pooled,
+{
+    type Target = Vec<Item>;
+    fn deref(&self) -> &Vec<Item> {
+        &self.items
+    }
+}
+
+impl<Item> DerefMut for Scratch<Item>
+where
+    Item: Pooled,
+{
+    fn deref_mut(&mut self) -> &mut Vec<Item> {
+        &mut self.items
+    }
+}
+
+impl<Item> Drop for Scratch<Item>
+where
+    Item: Pooled,
+{
+    fn drop(&mut self) {
+        let mut items = std::mem::take(&mut self.items);
+        items.clear();
+        if items.capacity() > 0 {
+            Item::pool_with(|pool| pool.push(items));
+        }
+    }
+}
+
+impl<Item> FromIterator<Item> for Scratch<Item>
+where
+    Item: Pooled,
+{
+    fn from_iter<Items>(items: Items) -> Self
+    where
+        Items: IntoIterator<Item = Item>,
+    {
+        let mut scratch = Self::new();
+        scratch.extend(items);
+        scratch
+    }
+}
+
+impl<'scratch, Item> IntoIterator for &'scratch Scratch<Item>
+where
+    Item: Pooled,
+{
+    type Item = &'scratch Item;
+    type IntoIter = std::slice::Iter<'scratch, Item>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.items.iter()
+    }
+}
+
+impl<Item> PartialEq for Scratch<Item>
+where
+    Item: Pooled + PartialEq,
+{
+    fn eq(&self, other: &Self) -> bool {
+        self.items == other.items
+    }
+}
+
+impl<Item> Clone for Scratch<Item>
+where
+    Item: Pooled + Clone,
+{
+    fn clone(&self) -> Self {
+        let mut copy = Self::new();
+        copy.extend_from_slice(&self.items);
+        copy
+    }
+}
+
+/// The most types that one argument may have before the choice.
+const GIVEN_MAX: usize = 24;
+
+/// The types an argument may have: none for an untyped one, and several for a use whose fits differ in their results.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) struct GivenTypes {
+    len: u8,
+    types: [Type; GIVEN_MAX],
+}
+
+impl GivenTypes {
+    pub(super) const fn new() -> Self {
+        Self { len: 0, types: [Type::ERROR; GIVEN_MAX] }
+    }
+
+    pub(super) fn one(written: Type) -> Self {
+        let mut given = Self::new();
+        given.push(written);
+        given
+    }
+
+    pub(super) fn push(&mut self, written: Type) {
+        if usize::from(self.len) == GIVEN_MAX {
+            harness::not_supported("P2");
+        }
+        self.types[usize::from(self.len)] = written;
+        self.len += 1;
+    }
+
+    pub(super) fn extend<Written>(&mut self, written: Written)
+    where
+        Written: IntoIterator<Item = Type>,
+    {
+        written.into_iter().for_each(|written| self.push(written));
+    }
+
+    pub(super) fn as_slice(&self) -> &[Type] {
+        self
+    }
+
+    pub(super) fn retain<Keep>(&mut self, keep: Keep)
+    where
+        Keep: Fn(&Type) -> bool,
+    {
+        let kept: Self = self.iter().copied().filter(|written| keep(written)).collect();
+        *self = kept;
+    }
+}
+
+impl Deref for GivenTypes {
+    type Target = [Type];
+    fn deref(&self) -> &[Type] {
+        &self.types[..usize::from(self.len)]
+    }
+}
+
+impl FromIterator<Type> for GivenTypes {
+    fn from_iter<Types>(written: Types) -> Self
+    where
+        Types: IntoIterator<Item = Type>,
+    {
+        let mut given = Self::new();
+        given.extend(written);
+        given
+    }
+}
+
+impl IntoIterator for GivenTypes {
+    type Item = Type;
+    type IntoIter = std::iter::Take<std::array::IntoIter<Type, GIVEN_MAX>>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.types.into_iter().take(usize::from(self.len))
+    }
+}
+
+impl<'given> IntoIterator for &'given GivenTypes {
+    type Item = &'given Type;
+    type IntoIter = std::slice::Iter<'given, Type>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+/// A count of rows as the `u32` that indexes them: a body has no more.
+pub(super) fn row_count(len: usize) -> u32 {
+    u32::try_from(len).expect("a body has fewer rows than a `u32` counts")
+}
+
+/// A length of a use's name as the `u8` it is kept in: at most `NAME_INLINE_MAX`.
+fn row_count_u8(len: usize) -> u8 {
+    u8::try_from(len).expect("a name kept in a use is short")
+}
+
+/// The most bytes of a use's name that it keeps in itself.
+const NAME_INLINE_MAX: usize = 47;
+
+/// The name a use's functions are found by: an operator's key, which is short, kept in the use; a form of words longer
+/// than the rest is kept apart.
+#[derive(Clone, PartialEq, Eq)]
+pub(super) enum UseName {
+    Inline { len: u8, bytes: [u8; NAME_INLINE_MAX] },
+    Long(String),
+}
+
+impl Default for UseName {
+    fn default() -> Self {
+        Self::Inline { len: 0, bytes: [0; NAME_INLINE_MAX] }
+    }
+}
+
+impl UseName {
+    /// The key of an operator's symbol, `_+_` of `+`, as `operator_key` gives it.
+    pub(super) fn operator(symbol: &str) -> Self {
+        let is_plain = |byte: u8| b"+-*/%&|^~<>=!?@#$.:".contains(&byte);
+        if symbol.is_empty() || symbol.len() + 2 > NAME_INLINE_MAX || !symbol.bytes().all(is_plain) {
+            return Self::from(operator_key(symbol).as_str());
+        }
+        let mut bytes = [b'_'; NAME_INLINE_MAX];
+        bytes[1..=symbol.len()].copy_from_slice(symbol.as_bytes());
+        Self::Inline { len: row_count_u8(symbol.len() + 2), bytes }
+    }
+}
+
+impl UseName {
+    /// The bytes of the name, which compare as its text does without reading it as text.
+    pub(super) fn as_bytes(&self) -> &[u8] {
+        match self {
+            Self::Inline { len, bytes } => &bytes[..usize::from(*len)],
+            Self::Long(name) => name.as_bytes(),
+        }
+    }
+}
+
+impl From<&str> for UseName {
+    fn from(name: &str) -> Self {
+        if name.len() > NAME_INLINE_MAX {
+            return Self::Long(name.to_owned());
+        }
+        let mut bytes = [0; NAME_INLINE_MAX];
+        bytes[..name.len()].copy_from_slice(name.as_bytes());
+        Self::Inline { len: row_count_u8(name.len()), bytes }
+    }
+}
+
+impl Deref for UseName {
+    type Target = str;
+    fn deref(&self) -> &str {
+        match self {
+            Self::Inline { len, bytes } => std::str::from_utf8(&bytes[..usize::from(*len)]).expect("a name is text"),
+            Self::Long(name) => name,
+        }
+    }
+}
+
+/// What a use writes, which decides how its arguments pass: a call `f(x)` of values, a method `x.f(y)` or an index
+/// `x[y]` whose first argument is the receiver, R-185, an operator `x + y` whose operands pass as receivers do, R-192,
+/// and join, R-031, and a shift `x << y` whose left operand keeps its type and never joins the count, R-116.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum UseForm {
-    /// `f(x)`, whose arguments are values.
     Call,
-    /// `x.f(y)` or `x[y]`, whose first argument is the receiver, R-185.
     Method,
-    /// `x + y`, whose operands pass as receivers do, R-192, and join, R-031.
     Operator,
-    /// `x << y`, whose left operand keeps its type and never joins the count, R-116.
     Shift,
 }
 
@@ -53,18 +357,15 @@ impl UseForm {
     }
 }
 
-/// An argument of a use, before the choice.
+/// An argument of a use, before the choice: a checked value, a receiver or an operand reached and not read, what takes
+/// its type from its parameter (a literal, `.name` or a function's name), an operator that waits for a type, an index
+/// of `BodyChecker::open_operators` (`1 << n`, R-116), or a use that waits itself, an index of `BodyChecker::uses`.
 #[derive(Clone, Copy)]
 pub(super) enum Argument {
-    /// A checked value.
     Value(u32),
-    /// A receiver or an operand, reached and not read.
     Place(Receiver),
-    /// What takes its type from its parameter: a literal, `.name`, or a function's name.
     Untyped,
-    /// An operator that waits for a type, an index of `BodyChecker::open_operators`: `1 << n`, R-116.
     Open(u32),
-    /// A use that waits itself, an index of `BodyChecker::uses`.
     Use(u32),
 }
 
@@ -78,14 +379,13 @@ pub(super) struct CallSite {
 const _: () = assert!(size_of::<CallSite>() == 20);
 
 /// How a value stands where a parameter wants its type, R-282, the closest first. A use's is that of its farthest
-/// argument.
+/// argument. Exact is as it is, read through its pointer, R-283, by its address as a receiver, or a value of `noreturn`
+/// as any type; converted is by a conversion, a `*mut T` as a `*T`, a number widened, a value wrapped; unwritable is
+/// for a position whose argument could not be written, so the use is an error.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Passing {
-    /// As it is, read through its pointer, R-283, by its address as a receiver, or a value of `noreturn` as any type.
     Exact,
-    /// By a conversion: a `*mut T` as a `*T`, a number widened, a value wrapped.
     Converted,
-    /// Only if the argument at this position could be written, which it cannot, so the use is an error.
     Unwritable(u32),
 }
 
@@ -93,37 +393,48 @@ pub(super) enum Passing {
 pub(super) struct Fit {
     pub(super) candidate: usize,
     pub(super) arguments: Vec<Type>,
-    pub(super) function: FunctionSignature,
+    pub(super) function: FitFunction,
     pub(super) passing: Passing,
 }
 
-/// A call or an operator with the functions it may mean.
-pub(super) struct Use {
-    pub(super) form: UseForm,
-    /// The name its functions are found by, an operator's as `operator_key` gives it; empty for a call.
-    pub(super) name: String,
-    pub(super) candidates: Vec<Candidate>,
-    /// The types it gives the parameters written `T: type`, R-084.
-    pub(super) types: Vec<Type>,
-    pub(super) nodes: Vec<FoldRef>,
-    pub(super) arguments: Vec<Argument>,
-    pub(super) site: CallSite,
-    /// Whether its place demands the writing one of a reading and writing pair, R-278.
-    pub(super) writing: bool,
-    /// The node whose value it is, where it is an argument of its own.
-    pub(super) node: Option<NodeIndex>,
-    pub(super) fits: Vec<Fit>,
+/// The function of a fit: the candidate's own where it has no compile time arguments, else its instance's.
+pub(super) enum FitFunction {
+    Declared(Arc<Signature>),
+    Substituted(FunctionSignature),
 }
 
-/// The types an argument may have: none for an untyped one, and several for a use whose fits differ in their results.
-pub(super) type GivenTypes = Vec<Type>;
+impl Deref for FitFunction {
+    type Target = FunctionSignature;
+    fn deref(&self) -> &FunctionSignature {
+        match self {
+            Self::Declared(signature) => signature.function().expect("a fit has a function"),
+            Self::Substituted(function) => function,
+        }
+    }
+}
 
-/// Where a use's value goes.
+/// A call or an operator with the functions it may mean. Its `name` is what its functions are found by, an operator's
+/// as `operator_key` gives it, empty for a call; `types` are those it gives the parameters written `T: type`, R-084;
+/// `writing` is whether its place demands the writing one of a reading and writing pair, R-278; and `node` is the node
+/// whose value it is, where it is an argument of its own.
+pub(super) struct Use {
+    pub(super) form: UseForm,
+    pub(super) name: UseName,
+    pub(super) candidates: Scratch<Candidate>,
+    pub(super) types: Scratch<Type>,
+    pub(super) nodes: Scratch<FoldRef>,
+    pub(super) arguments: Scratch<Argument>,
+    pub(super) site: CallSite,
+    pub(super) writing: bool,
+    pub(super) node: Option<NodeIndex>,
+    pub(super) fits: Scratch<Fit>,
+}
+
+/// Where a use's value goes; an operand or a receiver passes by its address too.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PlaceKind {
     Statement,
     Argument,
-    /// An operand or a receiver, which passes by its address too.
     Operand,
 }
 
@@ -137,16 +448,15 @@ struct Wanted {
 /// The fits left of one use.
 struct FitsLeft {
     index: u32,
-    fits: Vec<u32>,
+    fits: Scratch<u32>,
 }
+const _: () = assert!(size_of::<FitsLeft>() == 32);
 
-/// Why a tree of uses has no one answer.
+/// Why a tree of uses has no one answer: the place takes none of the several types that the root gives, one parameter
+/// takes what the reading and what the writing one of a pair gives, R-282, or several derivations differ at some uses.
 enum Undecided {
-    /// The place takes none of the several types that the root gives.
-    Unwanted { fits: Vec<u32> },
-    /// One parameter takes what the reading and what the writing one of a pair gives, R-282.
-    Pair { index: u32, reading: u32, fits: Vec<u32> },
-    /// Several derivations, by the uses that they differ at.
+    Unwanted { fits: Scratch<u32> },
+    Pair { index: u32, reading: u32, fits: Scratch<u32> },
     Several(Vec<FitsLeft>),
 }
 
@@ -162,7 +472,7 @@ struct FitPair {
 struct ChoicesAbove {
     above: u32,
     position: usize,
-    choices: Vec<ChoiceAbove>,
+    choices: Scratch<ChoiceAbove>,
 }
 
 #[derive(Clone, Copy)]
@@ -171,13 +481,13 @@ struct ChoiceAbove {
     below: u32,
 }
 
-/// Pass two over the uses below one root, by their indices ascending, so that arguments stand before their use.
+/// Pass two over the uses below one root, by their indices ascending, so that arguments stand before their use. Its
+/// `allowed` fits are those still allowed of each use of `tree`: all, or those whose literals took their defaults.
 struct FitChooser<'uses> {
     db: Db<'uses>,
     uses: &'uses [Use],
     tree: &'uses [u32],
-    /// The fits still allowed of each use of `tree`: all, or those whose literals took their defaults.
-    allowed: Vec<Vec<u32>>,
+    allowed: Scratch<Scratch<u32>>,
     pairs: RefCell<BTreeMap<FitPair, bool>>,
     pairs_covered: RefCell<BTreeMap<FitPair, bool>>,
 }
@@ -192,10 +502,10 @@ impl BodyChecker<'_> {
         if let Some(refused) = self.count_refused(&checked, &given) {
             return Operand::Checked(refused);
         }
-        let mut misfits = Vec::with_capacity(checked.candidates.len());
-        checked.fits = self.fits_find(&checked, &given, expected, &mut misfits);
+        checked.fits = self.fits_find(&checked, &given, expected);
         self.receiver_pair_pick(&mut checked);
         let Some(closest) = checked.fits.first() else {
+            let misfits = self.misfits_find(&checked, &given, expected);
             self.none_fits_report(&checked, &given, &misfits);
             return Operand::Checked(self.error_expression());
         };
@@ -205,15 +515,16 @@ impl BodyChecker<'_> {
         let has_waiting = checked.arguments.iter().any(|argument| matches!(argument, Argument::Use(_)));
         let waits = has_waiting || self.shifts_untyped(&checked);
         if checked.fits.len() == 1 && !waits {
-            return Operand::Checked(self.use_build(&checked, 0, &[], &[]));
+            return Operand::Checked(self.use_build(&mut checked, 0, TreeBuilt { tree: &[], rows: &[] }));
         }
         self.uses.push(checked);
-        Operand::Use(self.uses.len() as u32 - 1)
+        Operand::Use(row_count(self.uses.len()) - 1)
     }
 
-    pub(super) fn arguments_given(&self, checked: &Use) -> Vec<GivenTypes> {
+    pub(super) fn arguments_given(&self, checked: &Use) -> Scratch<GivenTypes> {
         let arguments = checked.arguments.iter().zip(&checked.nodes);
-        let mut given: Vec<GivenTypes> = arguments.map(|(&argument, &node)| self.types_given(argument, node)).collect();
+        let mut given: Scratch<GivenTypes> =
+            arguments.map(|(&argument, &node)| self.types_given(argument, node)).collect();
         if self.counts_untyped(checked)
             && let [shifted] = given[0][..]
         {
@@ -261,28 +572,20 @@ impl BodyChecker<'_> {
     /// The types an argument has before the choice.
     pub(super) fn types_given(&self, argument: Argument, node: FoldRef) -> GivenTypes {
         match argument {
-            Argument::Value(value) => vec![self.type_of(value)],
-            Argument::Place(receiver) => vec![self.receiver_type(receiver)],
+            Argument::Value(value) => GivenTypes::one(self.type_of(value)),
+            Argument::Place(receiver) => GivenTypes::one(self.receiver_type(receiver)),
             Argument::Untyped => self.known_function_type(node).into_iter().collect(),
-            Argument::Open(_) => Vec::new(),
+            Argument::Open(_) => GivenTypes::new(),
             Argument::Use(index) => self.uses[index as usize].results(),
         }
     }
 
-    /// The candidates the arguments fit, those of the first tier that leaves any, and why each other one does not.
-    pub(super) fn fits_find(
-        &self,
-        checked: &Use,
-        given: &[GivenTypes],
-        expected: Option<Type>,
-        misfits: &mut Vec<CandidateMisfit>,
-    ) -> Vec<Fit> {
-        let mut fits = Vec::new();
+    /// The candidates the arguments fit, those of the first tier that leaves any.
+    pub(super) fn fits_find(&self, checked: &Use, given: &[GivenTypes], expected: Option<Type>) -> Scratch<Fit> {
+        let mut fits: Scratch<Fit> = Scratch::new();
+        let ask = FitAsk { checked, given, expected, index: 0 };
         for index in 0..checked.candidates.len() {
-            match self.candidate_fits(checked, index, given, expected) {
-                Ok(found) => fits.extend(found),
-                Err(misfit) => misfits.push(CandidateMisfit { candidate: index, misfit }),
-            }
+            let _ = self.candidate_fits(&FitAsk { index, ..ask }, &mut fits);
         }
         // A place that demands the writing one of a pair takes no reading one, whether or not its receiver is written.
         let writes = |fit: &Fit| {
@@ -307,10 +610,12 @@ impl BodyChecker<'_> {
             return fits;
         }
         if let Some(joined) = self.operands_join(checked.form, given) {
-            let candidates = 0..checked.candidates.len();
-            let found = candidates.filter_map(|index| self.candidate_fits(checked, index, &joined, expected).ok());
-            let mut joined_fits: Vec<Fit> =
-                found.flatten().filter(|fit| self.takes_joined(fit, given, &joined)).collect();
+            let mut joined_fits: Scratch<Fit> = Scratch::new();
+            let ask = FitAsk { given: &joined, ..ask };
+            for index in 0..checked.candidates.len() {
+                let _ = self.candidate_fits(&FitAsk { index, ..ask }, &mut joined_fits);
+            }
+            joined_fits.retain(|fit| self.takes_joined(fit, given, &joined));
             if joined_fits.iter().any(is_exact) {
                 joined_fits.retain(is_exact);
                 return joined_fits;
@@ -319,7 +624,7 @@ impl BodyChecker<'_> {
             joined_fits.retain(|joined| {
                 !fits.iter().any(|fit| fit.candidate == joined.candidate && fit.passing <= joined.passing)
             });
-            fits.extend(joined_fits);
+            fits.extend(joined_fits.drain(..));
         }
         // An operator that only a literal's class brings fits exactly or not at all, R-192.
         fits.retain(|fit| !self.is_brought_by_literal(checked, fit.candidate, given));
@@ -328,6 +633,23 @@ impl BodyChecker<'_> {
             fits.retain(is_converted);
         }
         fits
+    }
+
+    /// Why each candidate that the arguments do not fit does not.
+    pub(super) fn misfits_find(
+        &self,
+        checked: &Use,
+        given: &[GivenTypes],
+        expected: Option<Type>,
+    ) -> Vec<CandidateMisfit> {
+        let mut misfits = Vec::new();
+        let ask = FitAsk { checked, given, expected, index: 0 };
+        for index in 0..checked.candidates.len() {
+            if let Err(misfit) = self.candidate_fits(&FitAsk { index, ..ask }, &mut Vec::new()) {
+                misfits.push(CandidateMisfit { candidate: index, misfit });
+            }
+        }
+        misfits
     }
 
     /// Whether a fit takes two joined operands as they are but for a pointer that narrows, since joining widened them
@@ -351,13 +673,13 @@ impl BodyChecker<'_> {
         }
         if left.narrows_to(self.db, right) || right.narrows_to(self.db, left) {
             let reading = if left.narrows_to(self.db, right) { right } else { left };
-            return Some([vec![reading], vec![reading]]);
+            return Some([GivenTypes::one(reading), GivenTypes::one(reading)]);
         }
         let [left_read, right_read] = [left, right].map(|written| self.scalar_read(written).unwrap_or(written));
         if left_read.widens_to(right_read) {
-            return Some([vec![right_read], vec![right]]);
+            return Some([GivenTypes::one(right_read), GivenTypes::one(right)]);
         }
-        right_read.widens_to(left_read).then(|| [vec![left], vec![left_read]])
+        right_read.widens_to(left_read).then(|| [GivenTypes::one(left), GivenTypes::one(left_read)])
     }
 
     /// The scalar a value is or points to.
@@ -368,13 +690,8 @@ impl BodyChecker<'_> {
 
     /// Whether the operand at `position` may widen into a parameter of a function: never the value a shift moves, R-116,
     /// and never either of two scalars that join in neither direction, R-192.
-    pub(super) fn operand_widens(
-        &self,
-        form: UseForm,
-        given: &[GivenTypes],
-        parameters: &[Type],
-        position: usize,
-    ) -> bool {
+    pub(super) fn operand_widens(&self, ask: WidenAsk<'_>) -> bool {
+        let WidenAsk { form, given, parameters, position } = ask;
         if form == UseForm::Shift {
             return position > 0;
         }
@@ -397,7 +714,7 @@ impl BodyChecker<'_> {
     /// Whether an operator is attached to a scalar that no operand has, so that only a literal's class brought it
     /// beside an operand of a known type.
     pub(super) fn is_brought_by_literal(&self, checked: &Use, candidate: usize, given: &[GivenTypes]) -> bool {
-        if !checked.form.is_operator() || given.iter().all(Vec::is_empty) {
+        if !checked.form.is_operator() || given.iter().all(|types| types.is_empty()) {
             return false;
         }
         let Some(Owner::Scalar(owner)) = checked.candidates[candidate].owner(self.db) else { return false };
@@ -423,10 +740,13 @@ impl BodyChecker<'_> {
                 && !is_read_as(self.db, read.result, written.result)
                 && !is_read_as(self.db, written.result, read.result)
         };
-        let is_dropped: Vec<bool> =
-            checked.fits.iter().map(|reading| checked.fits.iter().any(|writing| picks(reading, writing))).collect();
-        let mut dropped = is_dropped.into_iter();
-        checked.fits.retain(|_| dropped.next() != Some(true));
+        let is_dropped: Scratch<u32> = checked
+            .fits
+            .iter()
+            .map(|reading| u32::from(checked.fits.iter().any(|writing| picks(reading, writing))))
+            .collect();
+        let mut dropped = is_dropped.iter();
+        checked.fits.retain(|_| dropped.next() != Some(&1));
     }
 
     // ------------------------------------------------------------------------------------------------------ pass two
@@ -465,18 +785,19 @@ impl BodyChecker<'_> {
         let checked = &self.uses[root as usize];
         let [given] = checked.results()[..] else { return None };
         let passes = given.is_never(self.db) || self.value_bind(expected?, given, &mut Vec::new()).is_some();
-        (!passes).then(|| Undecided::Unwanted { fits: (0..checked.fits.len() as u32).collect() })
+        (!passes).then(|| Undecided::Unwanted { fits: (0..row_count(checked.fits.len())).collect() })
     }
 
     /// The uses of a tree, ascending: an argument was added before the use it stands in.
-    fn uses_below(&self, root: u32) -> Vec<u32> {
-        let mut tree = vec![root];
+    fn uses_below(&self, root: u32) -> Scratch<u32> {
+        let mut tree: Scratch<u32> = Scratch::new();
+        tree.push(root);
         let mut next = 0;
         while let Some(&index) = tree.get(next) {
             let arguments = &self.uses[index as usize].arguments;
             tree.extend(arguments.iter().filter_map(|argument| match argument {
                 Argument::Use(below) => Some(*below),
-                _ => None,
+                Argument::Value(_) | Argument::Place(_) | Argument::Untyped | Argument::Open(_) => None,
             }));
             next += 1;
         }
@@ -485,7 +806,7 @@ impl BodyChecker<'_> {
     }
 
     /// The one fit left of each use of a tree.
-    fn fits_choose(&self, tree: &[u32], wanted: Option<Wanted>) -> Result<Vec<u32>, Undecided> {
+    fn fits_choose(&self, tree: &[u32], wanted: Option<Wanted>) -> Result<Scratch<u32>, Undecided> {
         let mut chooser = FitChooser::new(self.db, &self.uses, tree);
         let mut left = chooser.fits_pick(wanted)?;
         if left.iter().any(|fits| fits.len() > 1)
@@ -503,8 +824,8 @@ impl BodyChecker<'_> {
     /// Allows only the fits in which every literal that tells the fits left apart takes its default type, R-261, all
     /// over the expression at once. `false` where a value of a known type tells some apart, where no literal does, and
     /// where no derivation is left.
-    fn literals_default(&self, chooser: &mut FitChooser<'_>, left: &[Vec<u32>]) -> bool {
-        let mut allowed = left.to_vec();
+    fn literals_default(&self, chooser: &mut FitChooser<'_>, left: &[Scratch<u32>]) -> bool {
+        let mut allowed: Scratch<Scratch<u32>> = left.iter().cloned().collect();
         let mut has_default = false;
         for (position, fits) in left.iter().enumerate().filter(|(_, fits)| fits.len() > 1) {
             let index = chooser.tree[position];
@@ -543,26 +864,30 @@ impl BodyChecker<'_> {
 
     /// The rows of every use of a tree, arguments first, by the fit chosen of each; the value of the root.
     fn uses_build(&mut self, tree: &[u32], chosen: &[u32]) -> u32 {
-        let mut built: Vec<u32> = Vec::with_capacity(tree.len());
+        let mut built: Scratch<u32> = Scratch::new();
         for (&index, &fit) in tree.iter().zip(chosen) {
             let fits = std::mem::take(&mut self.uses[index as usize].fits);
-            let checked = Use { fits, ..self.uses[index as usize].taken() };
-            built.push(self.use_build(&checked, fit as usize, tree, &built));
+            let mut checked = Use { fits, ..self.uses[index as usize].taken() };
+            let row = self.use_build(&mut checked, fit as usize, TreeBuilt { tree, rows: &built });
+            built.push(row);
         }
         *built.last().expect("a tree holds its root")
     }
 
     /// The call of one fit: each argument as its parameter takes it, a use among them by the row `built` for it.
-    fn use_build(&mut self, checked: &Use, fit: usize, tree: &[u32], built: &[u32]) -> u32 {
-        let Fit { candidate, arguments, function, .. } = &checked.fits[fit];
-        let mut passed = Vec::with_capacity(checked.arguments.len());
+    fn use_build(&mut self, checked: &mut Use, fit: usize, below: TreeBuilt<'_>) -> u32 {
+        let TreeBuilt { tree, rows: built } = below;
+        // The fit is built once, so its compile time arguments go to the instance as they are.
+        let arguments = std::mem::take(&mut checked.fits[fit].arguments);
+        let Fit { candidate, function, .. } = &checked.fits[fit];
+        let mut passed: Scratch<u32> = Scratch::new();
         for (position, &argument) in checked.arguments.iter().enumerate() {
             let (node, parameter) = (checked.nodes[position], function.parameters[position]);
             let is_place = checked.form.is_place(position);
             passed.push(match argument {
                 Argument::Value(value) => {
                     let declaration = checked.candidates[*candidate].declaration;
-                    self.argument_coerce(value, node, parameter, declaration, position);
+                    self.argument_coerce(Coerced { value, node, parameter, declaration, position });
                     value
                 }
                 Argument::Place(receiver) => self.receiver_value(receiver, parameter),
@@ -573,7 +898,7 @@ impl BodyChecker<'_> {
                         self.use_place_value(value, node, parameter)
                     } else {
                         let declaration = checked.candidates[*candidate].declaration;
-                        self.argument_coerce(value, node, parameter, declaration, position);
+                        self.argument_coerce(Coerced { value, node, parameter, declaration, position });
                         value
                     }
                 }
@@ -588,8 +913,11 @@ impl BodyChecker<'_> {
             });
         }
         let candidate = &checked.candidates[*candidate];
+        if candidate.declaration == self.holder.declaration(self.db) {
+            self.own_shape_report(checked);
+        }
         self.seen_at(checked.site.named).uses(checked.site.span, Target::Declaration(candidate.declaration));
-        let instance = Instance::new(self.db, candidate.declaration, arguments.clone());
+        let instance = Instance::new(self.db, candidate.declaration, arguments);
         let called = self.call_push(instance, function, &passed, checked.site.trap);
         if let Some(node) = checked.node {
             self.seen_at(node).typed(|| self.view.span(node), self.type_of(called));
@@ -599,14 +927,8 @@ impl BodyChecker<'_> {
     }
 
     /// A checked argument into its parameter's type, a mismatch naming the parameter.
-    fn argument_coerce(
-        &mut self,
-        value: u32,
-        node: FoldRef,
-        parameter: Type,
-        declaration: Declaration,
-        position: usize,
-    ) {
+    fn argument_coerce(&mut self, coerced: Coerced) {
+        let Coerced { value, node, parameter, declaration, position } = coerced;
         let reported = self.body.diagnostics.len();
         self.coerce_at(value, self.fold_span(node), parameter);
         if self.body.diagnostics.len() > reported {
@@ -687,7 +1009,7 @@ impl BodyChecker<'_> {
             let candidate = &checked.candidates[checked.fits[fit as usize].candidate];
             Some(candidate.declaration.file(self.db)) != core
         };
-        let declared: Vec<u32> = (0..checked.fits.len() as u32).filter(is_declared).collect();
+        let declared: Scratch<u32> = (0..row_count(checked.fits.len())).filter(is_declared).collect();
         let error = self.fits_named(error, checked, &declared);
         self.body.diagnostics.push(error);
         self.error_expression()
@@ -779,9 +1101,25 @@ fn is_read_as(db: Db<'_>, reading: Type, writing: Type) -> bool {
 }
 
 impl Use {
+    /// A use that names nothing yet, with nothing to choose from.
+    pub(super) fn new(form: UseForm, site: CallSite) -> Self {
+        Self {
+            form,
+            name: UseName::default(),
+            candidates: Scratch::new(),
+            types: Scratch::new(),
+            nodes: Scratch::new(),
+            arguments: Scratch::new(),
+            site,
+            writing: false,
+            node: None,
+            fits: Scratch::new(),
+        }
+    }
+
     /// The types that its fits give, each once.
     pub(super) fn results(&self) -> GivenTypes {
-        let mut results: Vec<Type> = Vec::new();
+        let mut results = GivenTypes::new();
         for fit in &self.fits {
             if !results.contains(&fit.function.result) {
                 results.push(fit.function.result);
@@ -802,28 +1140,28 @@ impl Use {
             site: self.site,
             writing: self.writing,
             node: self.node,
-            fits: Vec::new(),
+            fits: Scratch::new(),
         }
     }
 }
 
 impl<'uses> FitChooser<'uses> {
     fn new(db: Db<'uses>, uses: &'uses [Use], tree: &'uses [u32]) -> Self {
-        let allowed = tree.iter().map(|&index| (0..uses[index as usize].fits.len() as u32).collect()).collect();
+        let allowed = tree.iter().map(|&index| (0..row_count(uses[index as usize].fits.len())).collect()).collect();
         Self { db, uses, tree, allowed, pairs: RefCell::default(), pairs_covered: RefCell::default() }
     }
 
     // --------------------------------------------------------------------------------------------- from the root down
 
     /// The fits left of each use of the tree, those that some choice above takes.
-    fn fits_pick(&self, wanted: Option<Wanted>) -> Result<Vec<Vec<u32>>, Undecided> {
+    fn fits_pick(&self, wanted: Option<Wanted>) -> Result<Scratch<Scratch<u32>>, Undecided> {
         let root = *self.tree.last().expect("a tree holds its root");
         if let Some(wanted) = wanted
             && self.gives_unwanted(root, wanted.written)
         {
             return Err(Undecided::Unwanted { fits: self.allowed[self.position(root)].clone() });
         }
-        let mut left: Vec<Vec<u32>> = vec![Vec::new(); self.tree.len()];
+        let mut left: Scratch<Scratch<u32>> = self.tree.iter().map(|_| Scratch::new()).collect();
         let mut above = BTreeMap::new();
         left[self.position(root)] = self.fits_for_place(root, wanted);
         for position in (0..self.tree.len()).rev() {
@@ -834,7 +1172,7 @@ impl<'uses> FitChooser<'uses> {
                 let Argument::Use(below) = argument else { continue };
                 left[self.position(below)] = match taken.as_slice() {
                     &[only] => self.fits_for_place(below, Some(self.wanted_by(index, only, place))),
-                    several => self.fits_below(index, place, below, several, &mut above),
+                    several => self.fits_below(ArgumentOf { index, position: place, below }, several, &mut above),
                 };
             }
             left[position] = taken;
@@ -853,11 +1191,11 @@ impl<'uses> FitChooser<'uses> {
 
     /// The fits of a use whose result its place takes: those of a type that passes, or, where none does and the use
     /// gives one type, that type, which converts; of a reading and writing pair the reading one, R-282.
-    fn fits_for_place(&self, index: u32, wanted: Option<Wanted>) -> Vec<u32> {
+    fn fits_for_place(&self, index: u32, wanted: Option<Wanted>) -> Scratch<u32> {
         let allowed = &self.allowed[self.position(index)];
         let takes =
             |fit: &u32| wanted.is_none_or(|wanted| self.passes(self.result(index, *fit), wanted.written, wanted.place));
-        let mut picked: Vec<u32> = allowed.iter().copied().filter(takes).collect();
+        let mut picked: Scratch<u32> = allowed.iter().copied().filter(takes).collect();
         if picked.is_empty() {
             picked.clone_from(allowed);
         }
@@ -880,18 +1218,17 @@ impl<'uses> FitChooser<'uses> {
     /// stands for.
     fn fits_below(
         &self,
-        index: u32,
-        position: usize,
-        below: u32,
+        argument: ArgumentOf,
         above: &[u32],
         choices_above: &mut BTreeMap<u32, ChoicesAbove>,
-    ) -> Vec<u32> {
-        let mut choices = Vec::new();
+    ) -> Scratch<u32> {
+        let ArgumentOf { index, position, below } = argument;
+        let mut choices: Scratch<ChoiceAbove> = Scratch::new();
         for &above in above {
             let taken = self.fits_for_place(below, Some(self.wanted_by(index, above, position)));
-            choices.extend(taken.into_iter().map(|fit| ChoiceAbove { above, below: fit }));
+            choices.extend(taken.iter().map(|&fit| ChoiceAbove { above, below: fit }));
         }
-        let mut fits: Vec<u32> = choices.iter().map(|choice| choice.below).collect();
+        let mut fits: Scratch<u32> = choices.iter().map(|choice| choice.below).collect();
         fits.sort_unstable();
         fits.dedup();
         choices_above.insert(below, ChoicesAbove { above: index, position, choices });
@@ -907,8 +1244,8 @@ impl<'uses> FitChooser<'uses> {
 
     /// Allows only some fits of each use, less those whose arguments no longer give what they take; `false` where a use
     /// is left with none.
-    fn allow(&mut self, allowed: Vec<Vec<u32>>) -> bool {
-        let gave_one: Vec<bool> = self.tree.iter().map(|&index| !self.gives_types_apart(index)).collect();
+    fn allow(&mut self, allowed: Scratch<Scratch<u32>>) -> bool {
+        let gave_one: Scratch<u32> = self.tree.iter().map(|&index| u32::from(!self.gives_types_apart(index))).collect();
         self.allowed = allowed;
         self.pairs.borrow_mut().clear();
         self.pairs_covered.borrow_mut().clear();
@@ -922,7 +1259,7 @@ impl<'uses> FitChooser<'uses> {
                     let wanted = self.wanted_by(index, fit, place);
                     let position = self.position(below);
                     let passes = |&given: &u32| self.passes(self.result(below, given), wanted.written, wanted.place);
-                    !self.allowed[position].is_empty() && gave_one[position]
+                    !self.allowed[position].is_empty() && gave_one[position] != 0
                         || self.allowed[position].iter().any(passes)
                 })
             });
@@ -935,7 +1272,7 @@ impl<'uses> FitChooser<'uses> {
     }
 
     /// Whether the fits left of a use give several types.
-    fn gives_several(&self, index: u32, left: &[Vec<u32>]) -> bool {
+    fn gives_several(&self, index: u32, left: &[Scratch<u32>]) -> bool {
         let fits = &left[self.position(index)];
         fits.iter().any(|&fit| self.result(index, fit) != self.result(index, fits[0]))
     }
@@ -949,13 +1286,13 @@ impl<'uses> FitChooser<'uses> {
     // -------------------------------------------------------------------------------------------- reading and writing
 
     /// Why the fits left are several: a pair that one parameter takes both of, or derivations that differ.
-    fn undecided_find(&self, left: Vec<Vec<u32>>) -> Undecided {
+    fn undecided_find(&self, left: Scratch<Scratch<u32>>) -> Undecided {
         let several: Vec<FitsLeft> = self
             .tree
             .iter()
-            .zip(left)
+            .zip(left.iter())
             .filter(|(_, fits)| fits.len() > 1)
-            .map(|(&index, fits)| FitsLeft { index, fits })
+            .map(|(&index, fits)| FitsLeft { index, fits: fits.clone() })
             .collect();
         if let [FitsLeft { index, fits }] = several.as_slice() {
             let reads_all = |&&reading: &&u32| {
@@ -1066,15 +1403,47 @@ impl<'uses> FitChooser<'uses> {
     }
 
     fn passes(&self, given: Type, wanted: Type, place: PlaceKind) -> bool {
-        is_passed(self.db, given, wanted, place == PlaceKind::Operand)
+        is_passed(self.db, given, Wanted { written: wanted, place })
     }
 }
 
 /// Whether a use's value of type `given` passes to a parameter as it is, by the address of a temporary as an operand,
 /// R-185.
-pub(super) fn is_passed(db: Db<'_>, given: Type, wanted: Type, is_place: bool) -> bool {
-    given == wanted
-        || given.reads_as(db, wanted)
+fn is_passed(db: Db<'_>, given: Type, wanted: Wanted) -> bool {
+    let Wanted { written, place } = wanted;
+    given == written
+        || given.reads_as(db, written)
         || given.is_never(db)
-        || is_place && wanted.pointee(db) == Some((given, false))
+        || place == PlaceKind::Operand && written.pointee(db) == Some((given, false))
+}
+
+/// A tree of uses, ascending, and the rows built for the uses before the one being built.
+pub(super) struct TreeBuilt<'tree> {
+    pub(super) tree: &'tree [u32],
+    pub(super) rows: &'tree [u32],
+}
+
+/// What `operand_widens` is asked of: the use's form, the types its arguments are given, the parameters of the function
+/// and the position of the operand.
+pub(super) struct WidenAsk<'ask> {
+    pub(super) form: UseForm,
+    pub(super) given: &'ask [GivenTypes],
+    pub(super) parameters: &'ask [Type],
+    pub(super) position: usize,
+}
+
+/// A value passed as an argument: its row, its node, the parameter it goes to and where, for its declaration.
+struct Coerced {
+    value: u32,
+    node: FoldRef,
+    parameter: Type,
+    declaration: Declaration,
+    position: usize,
+}
+
+/// The argument of a use, by the use, its position and the use that stands there.
+struct ArgumentOf {
+    index: u32,
+    position: usize,
+    below: u32,
 }

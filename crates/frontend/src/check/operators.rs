@@ -2,20 +2,20 @@
 //! attached functions, R-185. Those of an outlined file of `std/` are in no index: a use looks its own up by name, so
 //! none is read before a program names it.
 
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
+use super::candidates::{AttachedKey, attached_in, body_attached};
 use super::generics::attached_name;
-use super::names::{Found, OwnMembers, Scope, path_walk, type_members};
-use super::scopes::imported_files;
+use super::names::{Found, Scope, path_walk};
 use super::signatures::operator_written;
 use super::{
     BodyChecker, Db, OperatorSignature, Owner, Signature, SignatureKind, Type, View, declaration_kind,
-    declaration_name, declaration_name_span, name_lost, prelude, program_files,
+    declaration_name, name_lost, prelude, program_files,
 };
 use crate::database::{
     self as queries, Declaration, DeclarationKind, Expands, NameEntry, Program, SourceFile, name_text,
 };
-use crate::diagnostic::{Code, Diagnostic, FileId, Span};
+use crate::diagnostic::{Code, Diagnostic, Span};
 use crate::outline::{Outline, OutlineEntry, name_key};
 use crate::syntax::{NodeKind, TokenKind};
 
@@ -111,7 +111,7 @@ impl BodyChecker<'_> {
         let signature = queries::declaration_signature(self.db, declaration);
         let SignatureKind::Operator(operator) = &signature.kind else { return false };
         let Some(owner) = Owner::of(self.db, operator.owner) else { return false };
-        let attached = attached_in(self.db, &[file], owner, &operator_key(symbol));
+        let attached = attached_in(self.db, &[file], AttachedKey { owner, name: &operator_key(symbol) });
         attached.iter().any(|attached| attached.declaration == declaration && !attached.public)
     }
 }
@@ -249,7 +249,7 @@ impl Operators {
 
 /// The type that an owner's spelling names where `declaration` stands, from names alone; `None` where it takes a
 /// signature to tell.
-fn owner_named(db: Db<'_>, declaration: Declaration, spelled: &str) -> Option<Owner> {
+pub(super) fn owner_named(db: Db<'_>, declaration: Declaration, spelled: &str) -> Option<Owner> {
     if spelled.is_empty() {
         return Some(Owner::Free);
     }
@@ -291,12 +291,16 @@ pub struct Attachments {
 }
 
 impl Attachments {
+    pub(super) fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
     fn text_of(&self, range: [u32; 2]) -> &str {
         &self.text[range[0] as usize..range[1] as usize]
     }
 
     /// The candidates named `name`, each with its owner's spelling, a free operator's empty.
-    fn find(&self, name: &str) -> impl Iterator<Item = (&str, Attached)> {
+    pub(super) fn find(&self, name: &str) -> impl Iterator<Item = (&str, Attached)> {
         let start = self.entries.partition_point(|entry| self.text_of(entry.name) < name);
         let count = self.entries[start..].partition_point(|entry| self.text_of(entry.name) == name);
         self.entries[start..start + count].iter().map(|entry| (self.text_of(entry.owner), entry.attached))
@@ -314,89 +318,13 @@ impl Attachments {
 
 /// The key of what `owner.name` finds in an outline, the name given in parts: a member's is a word, an operator's stands
 /// in parentheses.
-fn attached_key(owner: &str, name: [&str; 3]) -> u64 {
+pub(super) fn attached_key(owner: &str, name: [&str; 3]) -> u64 {
     let is_word_byte = |byte: u8| byte == b'_' || byte.is_ascii_alphanumeric();
     let is_word = name != ["_", "", ""] && name.iter().all(|part| part.bytes().all(is_word_byte));
     let dot = if owner.is_empty() { "" } else { "." };
     let [open, close] = if is_word { ["", ""] } else { ["(", ")"] };
     let [first, second, third] = name;
     name_key([owner, dot, open, first, second, third, close].map(str::as_bytes))
-}
-
-/// The functions `owner.name`, a free operator's owner empty, that a use in `around` finds, R-222: those of the scope
-/// declaring the owner, `language/core` for a scalar, which win over what `around` and the scopes that it imports attach to
-/// the type. A free operator is found in `language/core`, in `around` and in the scopes it imports, together, R-192.
-pub(super) fn attached_find(db: Db<'_>, around: SourceFile, owner: Owner, name: &str) -> Vec<Attached> {
-    let declaring = match owner {
-        // A type of a body has its members in the body.
-        Owner::Declared(declared) if declared.owner(db).is_some() => return body_attached(db, declared, name),
-        Owner::Declared(declared) => Some(declared.file(db)),
-        Owner::Scalar(_) | Owner::Free => prelude(db),
-    };
-    let mut found = declaring.map(|file| attached_seen(db, around, &[file], owner, name)).unwrap_or_default();
-    if owner != Owner::Free && (!found.is_empty() || declaring == Some(around)) {
-        return found;
-    }
-    let mut foreign = vec![around];
-    foreign.extend(&imported_files(db, around).files);
-    foreign.retain(|&file| Some(file) != declaring);
-    found.extend(attached_seen(db, around, &foreign, owner, name));
-    found
-}
-
-/// The functions `owner.name` of `files` that `around` sees: its own, and the `pub` ones of any other.
-fn attached_seen(db: Db<'_>, around: SourceFile, files: &[SourceFile], owner: Owner, name: &str) -> Vec<Attached> {
-    let mut found = attached_in(db, files, owner, name);
-    found.retain(|attached| attached.public || attached.declaration.file(db) == around);
-    found
-}
-
-/// Why no use reaches an attached function: a field of its type has its name, R-185, or the scope that declares its
-/// type attaches one of the name itself, R-222.
-pub(crate) fn attachment_unreached(db: Db<'_>, declaration: Declaration) -> Option<Diagnostic> {
-    let signature = queries::declaration_signature(db, declaration);
-    // One with an error of its own says nothing more.
-    if signature.is_mistaken() {
-        return None;
-    }
-    let (owner, name) = match &signature.kind {
-        SignatureKind::Attached(attached) => (attached.owner, name_text(db, attached.name).to_owned()),
-        SignatureKind::Operator(operator) => {
-            let symbol = name_text(db, operator.operator);
-            // A conversion belongs to either of its types, R-044.
-            if symbol.is_empty() {
-                return None;
-            }
-            (Owner::of(db, operator.owner)?, operator_key(symbol))
-        }
-        _ => return None,
-    };
-    let own_name = || {
-        let span = declaration_name_span(db, declaration)?;
-        Some(Span::new(FileId(0), span.start, span.end))
-    };
-    if let Owner::Declared(owner) = owner
-        && struct_fields_named(db, owner, &name)
-    {
-        let message =
-            format!("`{}` has a field `{name}`, which every use of the name means", declaration_name(db, owner));
-        return Some(Diagnostic::error(Code::NameTaken, message).with_primary(own_name()?, "a field's name"));
-    }
-    // A member of a type, `P.g`, has its error from `member_diagnostics`, at its declaration, once.
-    if matches!(owner, Owner::Declared(_)) && declaration_name(db, declaration).contains('.') {
-        return None;
-    }
-    let around: SourceFile = declaration.file(db);
-    let declaring = match owner {
-        Owner::Free => None,
-        Owner::Scalar(_) => prelude(db),
-        Owner::Declared(owner) => Some(owner.file(db)),
-    };
-    let declaring = declaring.filter(|&file| file != around)?;
-    let taken = attached_seen(db, around, &[declaring], owner, &name).first()?.declaration;
-    let message = "the scope that declares this type attaches this name to it, and a use finds that one alone";
-    let error = Diagnostic::error(Code::NameTaken, message.to_owned()).with_primary(own_name()?, "attached again here");
-    Some(error.with_secondary(declaration_name_span(db, taken)?, "attached here"))
 }
 
 /// Whether a declared struct has a field of the name.
@@ -420,89 +348,28 @@ pub(super) fn operator_key(symbol: &str) -> String {
 
 /// An operator's name as a declaration writes it, `(_ + _)` of `_+_`, from the name `Attachments` hold it by.
 pub(super) fn operator_form(name: &str) -> String {
-    match operator_parts(name)[..] {
-        ["_", symbol, "_"] => format!("(_ {symbol} _)"),
-        _ => format!("({})", name.replace("]=_", "] = _")),
+    match operator_infix_symbol(name) {
+        Some(symbol) => format!("(_ {symbol} _)"),
+        None => format!("({})", name.replace("]=_", "] = _")),
     }
 }
 
 /// An operator as an error writes it: the symbol between its operands, or its whole form, `(shout _)`.
 pub(super) fn operator_shown(name: &str) -> String {
-    match operator_parts(name)[..] {
-        ["_", symbol, "_"] => symbol.to_owned(),
-        _ => operator_form(name),
+    match operator_infix_symbol(name) {
+        Some(symbol) => symbol.to_owned(),
+        None => operator_form(name),
     }
 }
 
 /// The first word or symbol of an operator's name, which every use of it writes: `+` of `_+_` and `[` of `_[_]`.
 pub(super) fn operator_word(name: &str) -> &str {
-    operator_parts(name).into_iter().find(|&part| part != "_").unwrap_or_default()
+    operator_parts_in(name).find(|&part| part != "_").unwrap_or_default()
 }
 
 /// Whether a name that `Attachments` hold is an operator's and no function's.
 pub(super) fn is_operator_name(name: &str) -> bool {
-    operator_parts(name).len() > 1
-}
-
-/// The functions `owner.name` of a type that a function's body declares, which stand in the same block.
-fn body_attached(db: Db<'_>, owner: Declaration, name: &str) -> Vec<Attached> {
-    let found = type_members(db, owner, name, &|alias| Some(queries::alias_target(db, alias)));
-    let Ok(OwnMembers { table, positions }) = found else { return Vec::new() };
-    let members = positions.iter().map(|&position| table.ordered(position as usize));
-    let functions = members.filter(|entry| entry.kind == DeclarationKind::Function);
-    functions.map(|entry| Attached { declaration: entry.declaration, public: true }).collect()
-}
-
-/// The functions `owner.name` that one of `files` declares, so what else the program holds of `std/` changes no call.
-/// One with an error of its own that hides which type it is attached to is among them, so a call of it says nothing
-/// more.
-pub(super) fn attached_in(db: Db<'_>, files: &[SourceFile], owner: Owner, name: &str) -> Vec<Attached> {
-    let written = match owner {
-        Owner::Free => String::new(),
-        Owner::Scalar(scalar) => scalar.to_string(),
-        Owner::Declared(declared) => declaration_name(db, declared).to_owned(),
-    };
-    let is_owners = |spelled: &str, attached: Attached| {
-        // The signature of another type's function may need the constant that asks, R-198.
-        if spelled != written && owner_named(db, attached.declaration, spelled).is_some_and(|named| named != owner) {
-            return false;
-        }
-        let signature = queries::declaration_signature(db, attached.declaration);
-        match &signature.kind {
-            SignatureKind::Attached(found) => found.owner == owner,
-            SignatureKind::Operator(found) => Owner::of(db, found.owner) == Some(owner),
-            _ => spelled == written && signature.is_mistaken(),
-        }
-    };
-    let mut found = Vec::new();
-    for &file in files.iter().filter(|&&file| !queries::is_outlined(db, file)) {
-        let attachments = queries::file_attachments(db, file);
-        let named = attachments.find(name).filter(|&(spelled, attached)| is_owners(spelled, attached));
-        found.extend(named.map(|(_, attached)| attached));
-    }
-    let outlined = queries::outlined_attached(db, Program::get(db), attached_key(&written, [name, "", ""]));
-    let named = outlined.iter().copied().filter(|attached| files.contains(&attached.declaration.file(db)));
-    found.extend(named.filter(|&attached| is_owners(&written, attached)));
-    found
-}
-
-/// Whether a file other than `language/core` attaches `owner.name`, which `around` sees: `attached_find` of it without the
-/// prelude's own, which most uses have only. What the files that `around` reads attach under the name is looked at
-/// first, since nothing there ends it, and only a name found there is asked again whole.
-pub(super) fn attached_beside_core(db: Db<'_>, around: SourceFile, owner: Owner, name: &str) -> bool {
-    let core = prelude(db);
-    let mut files = vec![around];
-    files.extend(&imported_files(db, around).files);
-    // A type of a body has its members in the body, which no file's attachments hold.
-    let is_local = matches!(owner, Owner::Declared(declared) if declared.owner(db).is_some());
-    if let Owner::Declared(declared) = owner {
-        files.push(declared.file(db));
-    }
-    files.retain(|&file| Some(file) != core);
-    if !is_local && attached_in(db, &files, owner, name).is_empty() {
-        return false;
-    }
-    attached_find(db, around, owner, name).iter().any(|found| Some(found.declaration.file(db)) != core)
+    operator_parts_in(name).nth(1).is_some()
 }
 
 /// A function `owner.name` that any file attaches to a declared type.
@@ -510,7 +377,7 @@ pub(crate) fn attached_anywhere(db: Db<'_>, owner: Declaration, name: &str) -> O
     let attached = if owner.owner(db).is_some() {
         body_attached(db, owner, name)
     } else {
-        attached_in(db, Program::get(db).files(db), Owner::Declared(owner), name)
+        attached_in(db, Program::get(db).files(db), AttachedKey { owner: Owner::Declared(owner), name })
     };
     attached.first().map(|found| found.declaration)
 }
@@ -641,7 +508,7 @@ pub(super) fn shape_constants(db: Db<'_>, shape: Declaration) -> Vec<(Declaratio
 pub(crate) fn operator_name_key(written: &str) -> String {
     let mut key = String::new();
     let mut follows_word = false;
-    for part in operator_parts(written) {
+    for part in operator_parts_in(written) {
         let is_word = !is_symbol(part);
         if follows_word && is_word {
             key.push(' ');
@@ -661,21 +528,36 @@ fn is_symbol(part: &str) -> bool {
     !part.starts_with(|first: char| first.is_alphanumeric() || first == '_')
 }
 
-/// The words, symbols and `_`s of an operator's name between its parentheses.
-fn operator_parts(written: &str) -> Vec<&str> {
+/// The words, symbols and `_`s of an operator's name between its parentheses, one at a time.
+fn operator_parts_in(written: &str) -> impl Iterator<Item = &str> {
     let inner = written.trim().strip_prefix('(').and_then(|rest| rest.strip_suffix(')')).unwrap_or(written);
-    let mut parts = Vec::new();
-    for spaced in inner.split_whitespace() {
+    inner.split_whitespace().flat_map(|spaced| {
         let mut rest = spaced;
-        while !rest.is_empty() {
+        std::iter::from_fn(move || {
+            if rest.is_empty() {
+                return None;
+            }
             let of_symbol = is_symbol(rest);
             let end = rest.char_indices().find(|&(index, _)| is_symbol(&rest[index..]) != of_symbol);
             let (part, after) = rest.split_at(end.map_or(rest.len(), |(index, _)| index));
-            parts.push(part);
             rest = after;
-        }
-    }
-    parts
+            Some(part)
+        })
+    })
+}
+
+/// The symbol of an infix operator's name, `+` of `_+_`; `None` for any other form.
+fn operator_infix_symbol(written: &str) -> Option<&str> {
+    let mut parts = operator_parts_in(written);
+    let (Some("_"), Some(symbol), Some("_"), None) = (parts.next(), parts.next(), parts.next(), parts.next()) else {
+        return None;
+    };
+    Some(symbol)
+}
+
+/// The words, symbols and `_`s of an operator's name between its parentheses.
+fn operator_parts(written: &str) -> Vec<&str> {
+    operator_parts_in(written).collect()
 }
 
 /// What is wrong with the name of an operator over `operand_count` operands, R-192, `None` for a right one: a form of
@@ -762,7 +644,7 @@ fn is_symbol_declarable(symbol: &str) -> bool {
 }
 
 /// `file_attachments`' body.
-pub(crate) fn attachments_build(db: Db<'_>, file: SourceFile) -> Attachments {
+pub(crate) fn attachments_build(db: Db<'_>, file: SourceFile) -> Arc<Attachments> {
     let mut found: Vec<(String, String, Declaration, bool)> = Vec::new();
     let names = queries::scope_declarations(db, file);
     // A type's member has its name, `Counter.doubled`, in the table; an operator has none.
@@ -780,6 +662,11 @@ pub(crate) fn attachments_build(db: Db<'_>, file: SourceFile) -> Attachments {
             found.push((name, owner, entry.declaration, entry.public));
         }
     }
+    // Most files attach nothing, and all of them share this one answer.
+    if found.is_empty() {
+        static NONE: LazyLock<Arc<Attachments>> = LazyLock::new(Arc::default);
+        return NONE.clone();
+    }
     found.sort_by(|left, right| left.0.cmp(&right.0));
     let mut attachments = Attachments::default();
     for (name, owner, declaration, public) in found {
@@ -794,7 +681,7 @@ pub(crate) fn attachments_build(db: Db<'_>, file: SourceFile) -> Attachments {
     let mut by_owner: Vec<u32> = (0..attachments.entries.len() as u32).collect();
     by_owner.sort_by_key(|&index| attachments.text_of(attachments.entries[index as usize].owner));
     attachments.by_owner = by_owner;
-    attachments
+    Arc::new(attachments)
 }
 
 /// `file_operators`' body.

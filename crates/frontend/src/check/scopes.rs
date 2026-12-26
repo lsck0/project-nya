@@ -19,6 +19,7 @@ use super::names::{
 use super::operators::attached_named;
 use super::signatures::{names_function_type, string_value};
 use super::tags::declaration_tags;
+use super::uses::Scratch;
 use super::{
     Db, FunctionSignature, Implementation, NEEDS_MAX, SignatureKind, Type, TypeArgument, View, binding_spans,
     declaration_kind, declaration_name_span, declaration_table, file_at, is_held_constant, layout, marks, prelude,
@@ -57,7 +58,7 @@ pub(crate) fn import_scope_find(db: Db<'_>, text: &str) -> Option<ScopeTarget> {
 }
 
 /// The other files a file imports directly, R-222, each once and in the order of its imports.
-#[derive(Default)]
+#[derive(Default, PartialEq, Eq)]
 pub(crate) struct ImportedFiles {
     pub files: Vec<SourceFile>,
     /// Whether an import names no scope of the program, which is an error of its own.
@@ -67,35 +68,56 @@ pub(crate) struct ImportedFiles {
 /// What a file's imports and its scope patterns over an import name, R-021.
 pub(crate) fn imported_files(db: Db<'_>, file: SourceFile) -> ImportedFiles {
     let mut imported = ImportedFiles::default();
-    for target in import_targets(db, file) {
-        match target {
-            Some(ScopeTarget::File(target)) if target != file && !imported.files.contains(&target) => {
-                imported.files.push(target);
-            }
-            // A directory's scope holds scopes alone.
-            Some(_) => {}
-            None => imported.incomplete = true,
+    import_targets_each(db, file, |target| match target {
+        Some(ScopeTarget::File(target)) if target != file && !imported.files.contains(&target) => {
+            imported.files.push(target);
         }
-    }
+        // A directory's scope holds scopes alone.
+        Some(_) => {}
+        None => imported.incomplete = true,
+    });
     imported
 }
 
-/// What each import of a file names, `None` for one that names no scope of the program.
-fn import_targets(db: Db<'_>, file: SourceFile) -> Vec<Option<ScopeTarget>> {
+/// The files a file imports directly, as `imported_files` finds them, in one allocation; none for a file with none.
+pub(crate) fn imported_files_shared(db: Db<'_>, file: SourceFile) -> Option<Arc<[SourceFile]>> {
+    let mut files: Scratch<SourceFile> = Scratch::new();
+    // A file read whole has at most as many imports as names, which one reserve holds, however many it has.
+    if !queries::is_outlined(db, file) {
+        files.reserve(queries::scope_declarations(db, file).entries.len());
+    }
+    import_targets_each(db, file, |target| {
+        if let Some(ScopeTarget::File(target)) = target
+            && target != file
+            && !files.contains(&target)
+        {
+            files.push(target);
+        }
+    });
+    (!files.is_empty()).then(|| Arc::from(&files[..]))
+}
+
+/// What each import of a file names, `None` for one that names no scope of the program, one at a time.
+fn import_targets_each<Visit>(db: Db<'_>, file: SourceFile, mut visit: Visit)
+where
+    Visit: FnMut(Option<ScopeTarget>),
+{
     let pattern_target = |target: &str| import_split(target).map(|(path, bound)| pattern_scope(db, path, bound));
     // An outlined file is not read whole for its imports.
     if let Some(outline) = queries::file_outline(db, file) {
         let imports = queries::outlined_imports(db, file, &outline).into_iter();
         // One that does not parse names no scope either.
-        return imports.filter_map(|import| import.map_or(Some(None), |target| pattern_target(&target))).collect();
+        imports.filter_map(|import| import.map_or(Some(None), |target| pattern_target(&target))).for_each(visit);
+        return;
     }
     let names = queries::scope_declarations(db, file);
-    let targets = names.entries.iter().filter_map(|entry| match entry.kind {
-        DeclarationKind::Import => Some(scope_bound(db, entry).flatten()),
-        DeclarationKind::Alias => pattern_target(names.text_of(entry.target)),
-        _ => None,
-    });
-    targets.collect()
+    for entry in &names.entries {
+        match entry.kind {
+            DeclarationKind::Import => visit(scope_bound(db, entry).flatten()),
+            DeclarationKind::Alias => pattern_target(names.text_of(entry.target)).into_iter().for_each(&mut visit),
+            _ => {}
+        }
+    }
 }
 
 /// The scope a name of a pattern over `scope "path"` imports: `.{ io = .{ println } }` over a directory's scope is as

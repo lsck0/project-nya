@@ -42,6 +42,7 @@ use crate::syntax::{Fixity, NodeIndex, NodeKind, SyntaxTree, TokenIndex, TokenKi
 
 mod c_interop;
 mod calls;
+mod candidates;
 mod captures;
 mod clauses;
 mod control;
@@ -100,21 +101,21 @@ pub(crate) use input::{
     input_missing, name_last, shader_input_build, written_as,
 };
 pub(crate) use names::{
-    Found, MacroNames, alias_target_build, compile_time_names_build, function_duplicated, macro_at_build,
-    macro_names_build, scope_bound,
+    Found, MacroNames, alias_target_build, compile_time_names_build, duplicate_error, function_duplicated,
+    macro_at_build, macro_names_build, scope_bound,
 };
 pub use operators::{Attached, Attachments, OperatorEntry, OperatorMatches, Operators};
 pub(crate) use operators::{
-    attached_anywhere, attached_named, attachment_unreached, attachments_build, form_unreached, operator_name_key,
-    operators_build, outlined_attached_build, shape_functions_build,
+    attached_anywhere, attached_named, attachments_build, form_unreached, operator_name_key, operators_build,
+    outlined_attached_build, shape_functions_build,
 };
 pub(crate) use patterns::variant_order_build;
 pub(crate) use scopes::{
     Cycles, GenericsHeld, Needs, cycles_build, declaration_needs_build, directory_diagnostics, directory_scopes_build,
-    generics_held_build, held_parameters, import_scope, import_scope_find, imported_files, instance_cycle_diagnostic,
-    is_clause_circular, is_name_of_every_file, is_signature_of_scalars, name_diagnostics, names_told_apart,
-    needs_past_build, needs_too_long_build, outlined_cycles_build, scope_diagnostics_build, scope_path_diagnostics,
-    scope_paths_build, stable_key,
+    generics_held_build, held_parameters, import_scope, import_scope_find, imported_files, imported_files_shared,
+    instance_cycle_diagnostic, is_clause_circular, is_name_of_every_file, is_signature_of_scalars, name_diagnostics,
+    names_told_apart, needs_past_build, needs_too_long_build, outlined_cycles_build, scope_diagnostics_build,
+    scope_path_diagnostics, scope_paths_build, stable_key,
 };
 pub use shaders::{
     SampledTexture, ShaderMark, ShaderPlace, ShaderPlaces, ShaderRefusal, ShaderSignature, ShaderStage, texture_of,
@@ -1045,6 +1046,11 @@ impl CheckedBody {
     }
 }
 
+/// The checker of one body. Its `uses` are the calls and operators that wait for the type of their place, R-282; those
+/// of one function whose arguments hold an error have their type known and are chosen over by none. `operators_attached`
+/// holds what the last uses found attached beside `language/core`, `scope_attached` whether the file and what it
+/// imports attach anything else, asked of the first operator, and `function_block` the block whose operator uses may
+/// apply their own shape to itself, R-270.
 struct BodyChecker<'checker> {
     db: Db<'checker>,
     /// The function or constant whose body is being checked.
@@ -1089,12 +1095,8 @@ struct BodyChecker<'checker> {
     untyped: Vec<folding::FoldedOperator>,
     /// The operators that wait for the type of their place, as `1 << n` does, R-116.
     open_operators: Vec<shifts::OpenOperator>,
-    /// The calls and operators that wait for the type of their place, R-282.
     uses: Vec<uses::Use>,
-    /// The calls of one function whose arguments hold an error: their type is known, and no choice is made over them.
     calls_mistaken: BTreeSet<u32>,
-    /// Which owners a program attaches an operator to, by the names of those the body has asked for.
-    operators_attached: BTreeMap<String, Vec<operator_uses::OwnerAsked>>,
     /// Whether a statement or an expression of `noreturn` ended the path being checked, R-060: nothing after it runs.
     /// A call in error that may have been one ends it too, so a missing `return` is no second mistake.
     path_ended: bool,
@@ -1103,6 +1105,9 @@ struct BodyChecker<'checker> {
     unreached: Vec<u32>,
     /// The receivers whose call writes them, by node, so that one checked again is reached to be written at once.
     receivers_written: BTreeSet<NodeIndex>,
+    operators_attached: operator_uses::OwnersAsked,
+    scope_attached: Option<bool>,
+    function_block: Option<NodeIndex>,
     /// The rows beside those the syntax asks for: a field's default, what a literal kept of a part it dropped, a receiver
     /// reached a second time, and one statement less for a `let` of the core tree that only names a place.
     rows_extra: control::RowCount,
@@ -1574,10 +1579,12 @@ impl<'checker> BodyChecker<'checker> {
             open_operators: Vec::new(),
             uses: Vec::new(),
             calls_mistaken: BTreeSet::new(),
-            operators_attached: BTreeMap::new(),
             path_ended: false,
             unreached: Vec::new(),
             receivers_written: BTreeSet::new(),
+            operators_attached: operator_uses::OwnersAsked::new(),
+            scope_attached: None,
+            function_block: None,
             operands: Vec::new(),
             rows_extra: control::RowCount::default(),
             seen,

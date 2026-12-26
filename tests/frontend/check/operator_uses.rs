@@ -102,3 +102,18 @@ fn an_operator_a_program_declares_over_a_vector_the_language_lacks_is_found() {
     let refused = located(signed, "v: s32x4, c: s8", "let r := v << c;");
     assert_eq!(refused, one("N0015", "<<"), "a count of another type is refused still");
 }
+
+/// R-270: an operator whose body applies its own shape, unconditionally, to arguments of its own parameter types calls
+/// itself for ever, which is an error whose fix adds parentheses; the same use under a condition, or over other types,
+/// is none.
+#[test]
+fn an_operator_that_applies_its_own_shape_to_its_own_parameter_types_is_an_error() {
+    let plus = |body: &str| format!("@precedence(.add) const A.(_ <+> _) := fn(a: A, b: A) -> A {{\n{body}\n}};\n");
+    assert_eq!(located(&plus("    return a <+> b;"), "", ""), one("N0023", "<+>"));
+    let negate = "const A.(-_) := fn(a: A) -> A {\n    return -a;\n};\n";
+    assert_eq!(located(negate, "", ""), one("N0023", "-"));
+    let guarded = plus("    if a.x > 3 {\n        return a <+> b;\n    }\n    return a;");
+    assert_eq!(located(&guarded, "", ""), []);
+    let fields = plus("    return .{ x = a.x + b.x };");
+    assert_eq!(located(&fields, "", ""), []);
+}

@@ -16,6 +16,7 @@ mod allocations;
 mod attachments;
 mod c_interop;
 mod calls;
+mod candidates;
 mod captures;
 mod clauses;
 mod constants;
@@ -11744,7 +11745,6 @@ const Span := struct(T: type) {
 };
 
 const (_ in _) := fn(value: $T, span: *Span(T)) -> b8
-requires T: Ordered
 {
     return value >= span.start and value < span.end;
 };

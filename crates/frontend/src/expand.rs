@@ -192,12 +192,12 @@ pub struct Splice {
     pub parameter: u32,
 }
 
-/// A macro that is no template of this phase, or a template that is wrong.
+/// A macro that is no template of this phase, or a template that is wrong; `Function` is no template but a plain
+/// function, R-192, whose uses stay as written for the checker.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Fault {
     /// The phase that brings what the operator is: a macro that runs code.
     Later(&'static str),
-    /// It is no template but a plain function, R-192, whose uses stay as written for the checker.
     Function,
     /// Positioned in the declaration's copy: its one report, so its uses stay as written without another.
     Broken(Vec<Diagnostic>),
