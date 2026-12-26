@@ -16,9 +16,9 @@ fast` and a fresh review; `ci full` is not run for it.
 
 Where it stands, 2026-12-26: on `master` and `origin` are `net` (`cargo xtask same`), `lower-local`, the end of the two
 tests that never ended (`fix/hangs`), `build-words` with the designer's "pik sane defaults" for its eleven choices,
-`fix-stack` rebuilt (slot sharing, `N0051`), the `driver` bench back under its budget, and `llvm-arena-trial`. Left:
-`wip/resolver`, then the rest of `fix-calls` over it; see Open branches. The designer's words on the last row it
-missed: "Raise salsa.files to 69,290 with a dated decision and land it now".
+`fix-stack` rebuilt (slot sharing, `N0051`), the `driver` bench back under its budget, `llvm-arena-trial`, and
+`wip/resolver`, whose last row the designer settled: "Raise salsa.files to 69,290 with a dated decision and land it
+now". The rest of `fix-calls` waits for a later session; see Open branches.
 
 The request before it, word for word: "good. now in a single workspace, FIX ALL.", every finding of the performance and
 memory audit of `lib/std` and `lib/engine`, landed on `master` as ten commits. What it left to the compiler stands under
@@ -75,7 +75,7 @@ arena raised it to 5,850, which the designer confirmed: "allowed to raise."
 Every branch that was open on 2026-12-25 is on `master`, and the designer ordered a stop there. Next, each after a
 review that passes and a gate:
 
-1. The parked branches with open work: `resolver`, then what is left of `fix-calls` written anew over it.
+1. The rest of `fix-calls`, written anew over `master`; see Open branches.
 2. The refactor's next waves, its lane of the type checker once every branch that touches the checker has landed.
 3. The report of the speedup to the designer, measured on a quiet machine, allocations and threads apart.
 4. The trial of TPDE for `debug` on Linux, R-294.
@@ -87,17 +87,19 @@ review that passes and a gate:
 machine alone, each with its name, and `.git/branch-backup-2026-12-25/` holds a bundle. `git log master..<ref>` says
 what one holds.
 
-- `wip/resolver`, worktree `.claude/worktrees/resolver`, overloads in two passes, R-282: the eight findings of its
-  second review are fixed, the scratch pools of all workers stand in one reserve, every bench row is in its limit
-  (`check_ahead` 191.8M against master's 191.2M), `generator` is 12,221 lines by the designer's "yes it can", and
-  `salsa.files` is 69,290 by the designer's word, with its Decisions entry. Rebased onto `master` 5be7dc217, and
-  `cargo xtask ci fast` ran on it. Left: a fresh review of its performance commits, which no review has seen, and the
-  landing on `master`.
-- `fix-calls`, the rest, written anew over `wip/resolver` once it lands. A11 and A22 are on `master` (fc21490d2,
-  9d1f5c627). What master and the resolver's binary give today, `.git/findings-2026-12-25/land-fix-calls.md`: A9 `a9`
-  and A10 `a10` compile and print `WRONG`; `a9b`, `a10b`, `a10c`, `a23`, `a23b`, `a24`, `a84`, `a84b` and `a98` are
-  refused with N0009 or N0015 where they are correct programs. `a10d` is itself a parse error, N0003 at line 14, and
-  wants a look; A85 has no program. The programs are in `.git/findings-2026-12-25/fix-calls-programs/`.
+- `fix-calls`, the rest, for a later session by the designer's word, 2026-12-26: "write them into the todo for a later
+  session and stop for now." No branch holds it; each finding is written anew over `master`, whose two-pass resolver
+  landed, as its own commit with its failing test first. A11 and A22 are on `master` (fc21490d2, 9d1f5c627). What
+  `master` gives today, `.git/findings-2026-12-25/land-fix-calls.md`, the audit's text in
+  `.git/findings-2026-12-24/audit.md`:
+  - A9, `a9`, and A10, `a10`: they compile and print `WRONG`, wrong code, so they come first.
+  - `a9b`, `a10b`, `a10c`, `a23`, `a23b`, `a24`, `a84`, `a84b` and `a98`: correct programs refused with N0009 or
+    N0015.
+  - `a10d` is itself a parse error, N0003 at line 14: the program or the parser is wrong.
+  - A85 has no program; one is written from its text.
+  - The programs are in `.git/findings-2026-12-25/fix-calls-programs/`. A start that was stopped before its first
+    commit, against `master` 9b631a567, is `.git/findings-2026-12-25/fix-calls-3-unfinished.patch`: unreviewed and
+    untested, a sketch only.
 
 A branch whose content landed, was replaced or waits for a later phase is a ref under `refs/parked/<old name>`, kept
 local. `git for-each-ref refs/parked` lists them, and `.git/findings-2026-12-25/branches.md` holds the verdict on each.
@@ -1115,6 +1117,6 @@ None open.
 
 ## Last stop
 
-2026-12-26. Of the parked compiler branches all but `wip/resolver` are on `master` and `origin`; it stands rebased
-in `.claude/worktrees/resolver` with the designer's `salsa.files` decision, waiting for its landing.
-After it, the rest of `fix-calls`. The next session starts at Order of work.
+2026-12-26. Every parked compiler branch the designer listed is on `master` and `origin`, `wip/resolver` last, and
+`master` is the only branch. The designer stopped the work there: the rest of `fix-calls` waits for a later session,
+Open branches. No agent runs. The next session starts at Order of work.
