@@ -841,11 +841,9 @@ refactor's wave 5 ends.
   - LANGUAGE_SPEC writes `develop corpus -lines n -seed s`, the `driver` bench line `develop lex -lines 100 -seed 1`.
   - `lib/std/test/run.nl` writes the flags `-child-first` and `-child-step` while its `Options` fields are
     `child_first` and `child_step`; whether a child process ever receives them is not checked.
-- R-270's rule that an operator whose body applies its own shape, unconditionally, to arguments of its own parameter
-  types is a compile error with a fix that adds parentheses is checked for the infix and prefix operators, in P2 where
-  the resolver lands, `own_shape_report` of `check/operator_uses.rs`, `N0023` with the parentheses as its edits; the
-  index `A.(_[_])` with `return a[i];` is not, a use that is a method of its receiver, and recurses for ever, as it did
-  on `master`.
+- `stage.check_ahead` stands at 191.8M instructions on `wip/resolver` and 191.2M on `master` 22d405dc9, over its budget
+  of 185.9M and under its limit of 204.5M; `check_program` at 2.996G against `master`'s 2.991G. `master` is over that
+  budget too, so the resolver is no cause; the rows are lowered by the next change that makes the check ahead cheaper.
 - The overload generator, `crates/fuzz/src/overloads.rs`, attaches shifts to unsigned integers, which `language/core`
   alone may do, R-222; the `overload` target therefore checks its cases over a prelude without the scalars' operators,
   and the oracle knows no core shift, no postfix operator and no vector. Before `r282_return_type_overload_differential`
@@ -1113,9 +1111,7 @@ Open, whether the file, `std` or the compiler is to change:
 
 ## Questions
 
-- `stage.check_ahead` stands at 191.8M instructions on this branch and 191.2M on `master` 22d405dc9, over its budget of
-  185.9M and under its limit of 204.5M; `check_program` at 2.996G against `master`'s 2.991G. The budget rows are not
-  the resolver's to lower.
+None open.
 
 ## Last stop
 
