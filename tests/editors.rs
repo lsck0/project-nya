@@ -405,14 +405,17 @@ probe.run(function()
     return probe.requested(buffer, 'textDocument/semanticTokens/')
   end, 'a semantic tokens request')
   local configured = vim.lsp.config[client.name]
+  -- The plugin's `cmd` is a function that starts `nya lsp` and keeps the tail of its standard error, so the command
+  -- is what was spawned, and the configuration holds the very function the client runs.
   local spawned = {}
   for _, entry in ipairs(probe.spawned('nya', 'lsp')) do
     table.insert(spawned, entry.argv)
   end
+  local command = spawned[1] or vim.NIL
   return {
     clients = #vim.lsp.get_clients({ bufnr = buffer }),
-    command = client.config.cmd,
-    configured = configured ~= nil and configured.cmd or vim.NIL,
+    command = command,
+    configured = configured ~= nil and configured.cmd == client.config.cmd and command or vim.NIL,
     semantic_tokens = vim.lsp.semantic_tokens.is_enabled({ bufnr = buffer, client_id = client.id }),
     spawned = spawned,
   }
