@@ -1112,11 +1112,12 @@ Open, whether the file, `std` or the compiler is to change:
 
 ## Questions
 
-- `salsa.files` of the axis `files` makes 69,290 calls for 1,000 files, over its row of 67,290 and `master`'s: the
-  backdating query `file_attachments`, which `file_attaches` of `check/candidates.rs` now asks for each file, so that
-  an import edit does not rerun the bodies of the importers, makes one salsa memo of 2 calls for each file. Both
-  cannot hold: `a_file_that_leaves_and_comes_back_checks_only_what_names_its_items_and_operators` or the row.
-  Recommendation: the designer lifts `salsa.files` by 2,000 with a dated decision.
+- `salsa.files` of the axis `files` makes 69,290 calls for 1,000 files, over its row of 67,290, `master`'s: a use asks
+  `file_attaches` of its own file, whose memo of `file_attachments` costs 2 salsa calls for each file. Reading
+  `scope_declarations` in its place, with a flag for functions that may attach, holds the row but reruns `expansion`
+  after a body edit, which `r381_body_edit_executes_one_body_check_and_no_signature` forbids, and the importers of a
+  file whose import was edited, which `a_file_that_leaves_and_comes_back_checks_only_what_names_its_items_and_operators`
+  forbids. Recommendation: the designer lifts `salsa.files` by 2,000 with a dated decision.
 - `stage.check_ahead` stands at 191.2M instructions, as `master`'s, over its budget of 185.9M and under its limit of
   204.5M, and `check_program` at 3.051G, as `master`'s; the budget rows are not the resolver's to lower.
 
