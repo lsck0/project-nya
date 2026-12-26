@@ -391,7 +391,7 @@ fn program_lines(main: &str, compilations: &Compilations) -> Vec<CommandLine> {
         }
     }
     for mode in MODES {
-        let words = ["build", main, "-format", "json", "-mode", mode];
+        let words = ["build", main, mode, "-format", "json"];
         lines.push(CommandLine::new(&words, THREADS, Reached::Checked));
     }
     for stage in build_dumps {
@@ -406,7 +406,7 @@ fn target_lines(main: &str) -> Vec<CommandLine> {
     let mut lines = Vec::new();
     for target in TARGETS {
         for mode in MODES {
-            let words = ["build", main, "-format", "json", "-target", target, "-mode", mode];
+            let words = ["build", main, mode, "-format", "json", "-target", target];
             lines.push(CommandLine::new(&words, THREADS_MANY, Reached::Checked));
         }
     }
@@ -1039,7 +1039,7 @@ mod tests {
     /// `THREADS` is the count of the run, and `MODE` its build mode.
     const NYA: &str = r#"#!/bin/sh
 case "$*" in *"-compiler_threads 8"*) THREADS=8 ;; *) THREADS=1 ;; esac
-case "$*" in *"-mode release"*) MODE=release ;; *) MODE=debug ;; esac
+case "$*" in *" release "*|*" release") MODE=release ;; *) MODE=debug ;; esac
 case "$*" in
     *-compiler_dump*)
         echo '{"event":"dump","item":"first"}'
