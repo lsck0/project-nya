@@ -14,6 +14,12 @@ fixes, stack fixes." That is item 1 of Order of work: `net`, `lower-local`, `llv
 in that order. The gate for this landing, the designer's words: "do only fast ci". Each branch lands on `cargo xtask ci
 fast` and a fresh review; `ci full` is not run for it.
 
+Where it stands, 2026-12-26: on `master` and `origin` are `net` (`cargo xtask same`), `lower-local`, the end of the two
+tests that never ended (`fix/hangs`), `build-words` with the designer's "pik sane defaults" for its eleven choices,
+`fix-stack` rebuilt (slot sharing, `N0051`), the `driver` bench back under its budget, and `llvm-arena-trial`. Left:
+`wip/resolver`, then the rest of `fix-calls` over it; see Open branches. The designer's words on the last row it
+missed: "Raise salsa.files to 69,290 with a dated decision and land it now".
+
 The request before it, word for word: "good. now in a single workspace, FIX ALL.", every finding of the performance and
 memory audit of `lib/std` and `lib/engine`, landed on `master` as ten commits. What it left to the compiler stands under
 Open work: compiler, and the rest waits with the library.
@@ -69,8 +75,7 @@ arena raised it to 5,850, which the designer confirmed: "allowed to raise."
 Every branch that was open on 2026-12-25 is on `master`, and the designer ordered a stop there. Next, each after a
 review that passes and a gate:
 
-1. The parked branches with open work: `net`, `lower-local`, then `resolver` with
-   what is left of `fix-calls` written anew over it, and `fix-stack` last.
+1. The parked branches with open work: `resolver`, then what is left of `fix-calls` written anew over it.
 2. The refactor's next waves, its lane of the type checker once every branch that touches the checker has landed.
 3. The report of the speedup to the designer, measured on a quiet machine, allocations and threads apart.
 4. The trial of TPDE for `debug` on Linux, R-294.
@@ -82,17 +87,16 @@ review that passes and a gate:
 machine alone, each with its name, and `.git/branch-backup-2026-12-25/` holds a bundle. `git log master..<ref>` says
 what one holds.
 
-- `wip/fix-stack-2`, over `refactor/lower-local`: slot sharing rebuilt from the blocks' edges, A8, with the lifetimes
-  the lowering writes; the bound on deferred code, `N0051`, A54 and A111; a test for A5. A0, A3, A4, A5, A7 and A31
-  were fixed on `master` already. Left open: the language server's death on long rows of A5 is not measured again, and a
-  temporary whose address is kept past its statement, R-185, is a pointer past its lifetime and shares its slot.
-- `wip/fix-calls`: A22, `converts_into` and `result_span`, wants a test and is taken apart early. A9, A10, A23, A24, A84
-  and A85 are written anew over `wip/resolver`. The programs that show them are kept in
-  `.git/findings-2026-12-25/fix-calls-programs/`.
-- `wip/resolver`, overloads in two passes, R-282: eight findings, bench not run, a rebase from 7ef79f6b0. Two tests in
-  `tests/properties.rs` of the parked `wip/p2-resolver` are worth a look meanwhile.
-- `refactor/lower-local`, 39% fewer instructions and 44% fewer allocator calls in the lowering: `product` needs
-  `#[inline(never)]`, and the labels in `FunctionBuilder::finish`. Then rebase, bench, and lower the budgets.
+- `wip/resolver`, worktree `.claude/worktrees/resolver`, overloads in two passes, R-282: the eight findings of its
+  second review are fixed, the scratch pools of all workers stand in one reserve, every bench row is in its limit
+  (`check_ahead` 191.8M against master's 191.2M), and `generator` is 12,221 lines by the designer's "yes it can". Left:
+  the `salsa.files` row raised to 69,290 by the designer's word, the rebase onto `master`, `ci fast`, and a fresh review
+  of its performance commits, which no review has seen.
+- `fix-calls`, the rest, written anew over `wip/resolver` once it lands. A11 and A22 are on `master` (fc21490d2,
+  9d1f5c627). What master and the resolver's binary give today, `.git/findings-2026-12-25/land-fix-calls.md`: A9 `a9`
+  and A10 `a10` compile and print `WRONG`; `a9b`, `a10b`, `a10c`, `a23`, `a23b`, `a24`, `a84`, `a84b` and `a98` are
+  refused with N0009 or N0015 where they are correct programs. `a10d` is itself a parse error, N0003 at line 14, and
+  wants a look; A85 has no program. The programs are in `.git/findings-2026-12-25/fix-calls-programs/`.
 
 A branch whose content landed, was replaced or waits for a later phase is a ref under `refs/parked/<old name>`, kept
 local. `git for-each-ref refs/parked` lists them, and `.git/findings-2026-12-25/branches.md` holds the verdict on each.
@@ -819,6 +823,27 @@ refactor's wave 5 ends.
   checks goes unseen until P7. First step, before P7: `cargo xtask ci` parses each block as the body of a function in
   its declaration's scope, and checks it once its file checks whole.
 - `examples/hello_engine` does not compile yet, since `engine/` waits for later phases.
+- Left by the landing of the parked branches, 2026-12-26, reviews in `.git/findings-2026-12-25/review-land-*.md`:
+  - `ci full` has not run on any of them, by the designer's "do only fast ci"; nor `cargo xtask parent --tier full`.
+    The first `ci full` after them is owed, and so is a whole `cargo xtask same` over a real compiler change.
+  - `cargo xtask same` prints only the first 20 differences, so one kind can hide another; and it has never compared a
+    program with C libraries, since `cargo xtask archives` had not run.
+  - `fix-stack`: a temporary whose address is kept past its statement shares its slot afterwards, which R-185 and R-327
+    make illegal but which a debug build used to survive by accident; the language server's death on the long rows of
+    A5 is not measured again; `N0051` has no golden, since reaching the bound needs the prelude (`golden_render`).
+  - LLVM's arena: without `protect`, a stale pointer freed in the next part on the same slice is taken as its own; a
+    thread-local whose constructor allocates may leave a block past a reset (its destructor is counted, `thread_exits`,
+    held 0 by the corpus test); the arena's counters have no budget row of their own in `ci full`; the static LLVM test
+    of the trial, M6, was not run; the 1 to 3% gain is the trial's measure, not taken again on the landed code; a
+    thread that finds no slice runs its part on glibc, counted as `no_slice`.
+  - `fix/hangs`: `r081_nya_check_equals_the_replayed_session_for_every_seed` and the two `r381_` session tests end and
+    fail at P2's open requests (above); the rest of the simulation suite was not run after the fix.
+  - A11 has its unit test but no golden run over a file with CRLF line ends, which the audit asked for.
+  - `tests/frontend/project.rs:88` and `:104` name `lib/std/build.nl` as a made-up path in a simulated tree, where the
+    file is now `lib/std/build/index.nl`; renaming it rehashes a gate test.
+  - LANGUAGE_SPEC writes `develop corpus -lines n -seed s`, the `driver` bench line `develop lex -lines 100 -seed 1`.
+  - `lib/std/test/run.nl` writes the flags `-child-first` and `-child-step` while its `Options` fields are
+    `child_first` and `child_step`; whether a child process ever receives them is not checked.
 
 ### Open work: library, engine and shaders, waiting
 
@@ -1064,6 +1089,6 @@ None is open.
 
 ## Last stop
 
-2026-12-25. The designer's order: "stop working. Get everything on master and then stop working." The memory system, the
-threads of a check, rename, the style rows, the crash fixes and the move of the prelude to `lib/language/core.nl` are on
-`master`, no branch is left, and no agent runs. The next session starts at Order of work.
+2026-12-26. Of the parked compiler branches all but `wip/resolver` are on `master` and `origin`; its worktree
+`.claude/worktrees/resolver` is the one left, and an agent is rebasing it with the designer's `salsa.files` decision.
+After it, the rest of `fix-calls`. The next session starts at Order of work.
