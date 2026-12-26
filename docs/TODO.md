@@ -772,6 +772,12 @@ refactor's wave 5 ends.
 - Two inputs take more than 10 s in the fuzz build, so `cargo xtask fuzz-smoke` ends their targets with a timeout:
   `examples/hello_cli` in `language_server` and `lib/std/text/bidi_table.nl` in `query`. A release `nya check` of either
   takes about 50 ms. The other 24 targets are clean.
+  Measured 2026-12-26 at a load of 50 on 32 cores, `cargo xtask fuzz language_server` of `examples/hello_cli/main.nl`:
+  5.8 to 7.2 s, `examples/hello` 0.15 s. About a quarter is `std_reached`, the target's own read of the library's
+  closure once per process, and most of the rest the server's cold load of the same files, twice, once for the edited
+  session and once for the fresh one, over a build that traces every comparison; no request is slow by itself. It
+  passes the 10 s of the smoke only while the machine is not loaded, so it is no fault of the server and no fix lies
+  there; a bound that does not move with the load wants a step count of the harness's meter, not a clock.
 - From the review of the threads, `.git/findings-2026-12-25/review-threads-permit.md`: no test holds the permit for
   large constants in the lowering, `check_lowered.rs`; one `catch_unwind` stands around the whole list of
   `check_ahead.rs`, so one crash leaves the constants after it unasked; and the `one_large_*` tests fail under
