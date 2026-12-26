@@ -806,8 +806,6 @@ refactor's wave 5 ends.
   with a message: `r402_nya_test_fills_quickfix_from_diagnostic_events`, the text object test of `if`, the
   injection of an f-string hole, `r402_nya_watch_replaces_quickfix_at_each_watch_event`, and the headless walk over
   every file, which waits 120 s for the diagnostics of `examples/hello_cli/main.nl`.
-- The row of the driver bench stands 7 instructions below its bound: 51,331 of 51,338, the budget of 46,671 and a tenth.
-  The next step that touches parsing the command fails it, so it wants a look first.
 - The designer on 2026-12-25: "code examples in doc strings can be compile checked and even tested with given expected
   output". R-168, at P7, already compiles a block fenced `nya` and runs it as a test. New is the expected output: how a
   comment writes it, as a block fenced `output` below the example for instance, enters R-168 with a Decisions entry

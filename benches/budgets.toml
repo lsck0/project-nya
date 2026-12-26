@@ -275,7 +275,7 @@ instructions = 6708871
 infrastructure = true
 sources = ["crates/cli/src/**", "crates/nya/src/**", "crates/nya/build.rs"]
 bench = "compile_frontend::command_parse"
-instructions = 46671
+instructions = 42672
 tests = ["tests/cli/main.rs"]
 
 [stage.generator]

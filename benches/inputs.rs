@@ -458,7 +458,7 @@ const COMMAND_LINES: &[&[&str]] = &[
     &["bind", "/project/sdl.h"],
     &["debug"],
     &["crash", "/project/report.json"],
-    &["develop"],
+    &["develop", "lex", "-lines", "100", "-seed", "1"],
 ];
 
 /// Parses every R-001 command line through the command table alone, `cli::commands::parse`.
