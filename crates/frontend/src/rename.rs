@@ -15,6 +15,7 @@
 //!    keeps its name.
 
 use std::ops::Range;
+use std::slice;
 
 use crate::check::{self, Implementation, SignatureKind};
 use crate::completion::is_written_name;
@@ -103,20 +104,34 @@ fn no_meaning_reason(database: &Database, file: SourceFile, offset: u32) -> Opti
     })
 }
 
+/// The word that every enum is declared with.
+const ENUM_WORD: &str = "enum";
+
 /// Whether a name without a meaning is that of an enum's value: it stands behind a `.`, or in the enum itself, and an
-/// enum of the program has a value of that name. The checker records no use of one yet.
+/// enum of the program has a value of that name. The checker records no use of one yet. Of a file that holds both the
+/// name and an enum the search reads the summary, and then the types alone, since reading the syntax of every
+/// declaration would take most of a rename's time.
 fn is_enum_value(database: &Database, name: &str, place: Location) -> bool {
     let is_behind_dot = database.text(place.file).bytes()[..place.start as usize].ends_with(b".");
+    let files = if is_behind_dot { database.files() } else { slice::from_ref(&place.file) };
+    let mut files = files.iter().filter(|&&file| {
+        let text = database.text(file).bytes();
+        query::holds(text, name) && query::holds(text, ENUM_WORD)
+    });
     let has_value = |declaration| {
         // The value of an enum that waits for a later phase is not known, and the name keeps the reason it had.
         supported(|| check::has_enum_value(database, declaration, name)).unwrap_or(false)
     };
-    let is_value_of = |&declaration: &Declaration| {
+    let is_value_of = |declaration: Declaration| {
         has_value(declaration)
             && (is_behind_dot || declaration_name_places(database, declaration, name).contains(&place))
     };
-    let mut files = database.files().iter().filter(|&&file| query::holds(database.text(file).bytes(), name));
-    files.any(|&file| database.file_summary(file).declarations.iter().any(is_value_of))
+    files.any(|&file| {
+        let summary = database.file_summary(file);
+        let declared = summary.entries.iter().zip(&summary.declarations);
+        let mut types = declared.filter(|(entry, _)| entry.kind == DeclarationKind::Type);
+        types.any(|(_, &declaration)| is_value_of(declaration))
+    })
 }
 
 fn enum_value_reason(database: &Database, name: &str, place: Location) -> String {

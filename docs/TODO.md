@@ -55,7 +55,7 @@ place and its test. Steps 1 to 4 are small changes and make the refactor safe; s
 1. **Crashes, wrong results, red tests.** Bugs, its first three groups, each its own commit with its failing test first:
    the `b1` literal, A29, A32 to A34, `gpu.spirv`, `nya bind`, memory that is refused, the self call; then A9, A10, A80,
    A21, the index pair, `meta.kind`, the order of `Option`, two builds at once, the lost error of the server, the
-   arena's alignment; then the red tests, `overload` in `REGRESSION_TARGETS` among them.
+   arena's alignment; then the red tests.
 2. **Correct programs refused.** One design for how an argument is judged, `check/uses.rs`, `candidates.rs` and
    `operator_uses.rs`: by its place, by the type already bound, with literals kept open until a type is known. It closes
    `a[..]`, the `for` variable, tuples as an index, inherited operators, the branches of an `if`, and the rest of
@@ -503,14 +503,11 @@ simulation, differential, property, determinism, scaling of allocator calls, mut
 What is wrong with them, then what is missing.
 
 Every test ran on 2026-12-26 on `master`, `cargo test --workspace --no-fail-fast` in a fresh clone: about 850 fail, and
-all but one of them are listed gate tests that wait: 316 for P5, 161 for P6, 101 for P2, 97 for P3, 82 for P4. Of the
-phases that are said to stand, 12 of P0 fail, see Bugs, 10 of P1a and 14 of P1b. Two more of `tests/shipped`,
+all but one, fixed since, are listed gate tests that wait: 316 for P5, 161 for P6, 101 for P2, 97 for P3, 82 for P4. Of
+the phases that are said to stand, 12 of P0 fail, see Bugs, 10 of P1a and 14 of P1b. Two more of `tests/shipped`,
 `a_window_opens_through_the_binding_of_sdl` and `r403_a_library_only_a_function_main_never_reaches_calls_costs_nothing`,
 failed in a fresh clone, most likely for want of `cargo xtask archives`: a missing archive is to be told as one.
 
-- [ ] `regression_targets_name_every_wrapped_fuzz_target`, listed for no phase: `overload` has a wrapper in
-  `fuzz/fuzz_targets/` and no row in `REGRESSION_TARGETS`, `tests/fuzz/targets.rs`. One line. It fails every
-  `cargo xtask ci full`, that of 2026-12-26 among them, so `master` stood red without anyone reading the gate.
 - [ ] P1a: `r210_const_and_let_forms_name_every_value`, `r002_run_builds_ahead_of_time_and_runs_the_executable`, the two
   `r294_debug_...` on `first_light`, `r346_model_and_generator_read_no_checker`, `r346_model_c_twin_...`, the two
   `r346_planted_...`, `r007_parse_differential_...` and `r004_generated_programs_format_...`. The last seven end with
@@ -1473,18 +1470,14 @@ refactor's wave 5 ends.
 - R-188's trap on a pointer into a list's buffer that is kept across its growth does not exist yet. The old block is
   poisoned where growth copies, and `Snapshot` skips it. Once the interpreter runs `std`.
 - `io.println`'s one write for each line uses a form the lowering takes from P5.
-- Two inputs take more than 10 s in the fuzz build, so `cargo xtask fuzz-smoke` ends their targets with a timeout:
-  `examples/hello_cli` in `language_server` and `lib/std/text/bidi_table.nl` in `query`. A release `nya check` of either
-  takes about 50 ms. The other 24 targets are clean.
-  Measured 2026-12-26 at a load of 50 on 32 cores, `cargo xtask fuzz language_server` of `examples/hello_cli/main.nl`:
-  5.8 to 7.2 s, `examples/hello` 0.15 s. About a quarter is `std_reached`, the target's own read of the library's
-  closure once per process, and most of the rest the server's cold load of the same files, twice, once for the edited
-  session and once for the fresh one, over a build that traces every comparison; no request is slow by itself. A
-  bound that does not move with the load wants a step count of the harness's meter, not a clock.
-  Measured again after the gate of that day, whose smoke failed on 944 bytes of the same example: a program of eight
-  lines that imports `std/cli`, `std/file`, `std/io` and `std/text` and prints one line takes 18.7 and 19.8 s without
-  another job beside it, and the same without the print 1.7 s. So the load is not the whole cause. Over half the time is
-  the fuzzer's trace of comparisons; whether the server scans tokens again after the edit is not looked at yet.
+- One input takes more than 10 s in the fuzz build, so `cargo xtask fuzz-smoke` can end its target with a timeout:
+  `lib/std/text/bidi_table.nl` in `query`. A release `nya check` of it takes about 50 ms.
+- `examples/hello_cli/main.nl` in `language_server` takes 4.6 s in the fuzz build, under half its limit. It timed out
+  the gate of 2026-12-26: a rename of a name without a meaning read the syntax of every declaration of each file that
+  holds the name, the library's too. It reads that of the types alone now, in the files that hold an enum, and a program
+  of eight lines went from 20.6 s to 4.3 s. What is left is mostly the target's own read of the library and the server's
+  cold load, done twice. A bound that does not move with the load wants a step count of the harness's meter, not a
+  clock.
 - From the review of the threads, `.git/findings-2026-12-25/review-threads-permit.md`: no test holds the permit for
   large constants in the lowering, `check_lowered.rs`; one `catch_unwind` stands around the whole list of
   `check_ahead.rs`, so one crash leaves the constants after it unasked; and the `one_large_*` tests fail under
@@ -1815,7 +1808,7 @@ For the designer. Each has a recommendation, and work that does not depend on on
 ## Last stop
 
 2026-12-26. The review of everything but the library is done and this file rewritten from it; the specs were corrected
-where they did not match and hold the designer's answers, PROJECT_SPEC, Decisions. No compiler code was changed.
-`cargo xtask ci full` on `eae001dcc` took 66 minutes and failed twice, on `overload` in `REGRESSION_TARGETS` and on the
-smoke of `language_server`; its wall-time clauses did not run beside other jobs. `master` is the only branch, no agent
-runs. The next session starts at Order of work, step 1.
+where they did not match and hold the designer's answers, PROJECT_SPEC, Decisions. `cargo xtask ci full` on `eae001dcc`
+took 66 minutes and failed twice, on `overload` in `REGRESSION_TARGETS` and on the smoke of `language_server`; its
+wall-time clauses did not run beside other jobs. Both causes are fixed, and `ci full` has not run again since. `master`
+is the only branch, no agent runs. The next session starts at Order of work, step 1.

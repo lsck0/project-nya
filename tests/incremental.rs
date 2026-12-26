@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 use backend::lower::spirv_compile;
 use frontend::database::{Database, FunctionCode, SourceText};
 use frontend::loader::{self, Layout, Library, Loaded};
+use frontend::rename::name_renamable;
 use harness::jobs::SimulatedExecutor;
 use harness::log::Level;
 use harness::sim::{Faults, Platform, Seed};
@@ -343,6 +344,32 @@ fn an_inserted_line_searches_what_the_generics_hold_no_second_time() {
     };
     assert_eq!(executed(&source.replace("G0(u32)", "G0(u8)")), 1, "the row is long enough to be searched whole");
     assert_eq!(executed(&source.replace("G0(u32)", "G0(u8)").replacen("\n\n", "\n\n// A line.\n", 1)), 0);
+}
+
+/// The declarations whose syntax the rename of a name without a meaning reads, `asked` in a function of the main file,
+/// beside a library file of `functions` functions that each use the name and one enum.
+fn declarations_read_by_a_rename(asked: &str, functions: usize) -> usize {
+    let main = format!("scope main;\n\nconst shapes := scope \"std/shapes\";\n\nconst used := fn() {{ {asked}; }};\n");
+    let function = |index: usize| format!("pub const f{index} := fn(other: u32) -> u32 {{ return other; }};\n");
+    let functions: String = (0..functions).map(function).collect();
+    let shapes = format!("scope shapes;\n\npub const Side := enum u8 {{ left; }};\n{functions}");
+    let loaded = files_load(&[(MAIN_PATH, &main), ("/toolchain/std/shapes.nl", &shapes)]);
+    let database = &loaded.database;
+    let file = database.file(Path::new(MAIN_PATH)).expect("the program holds the file");
+    let place = main.find("other").expect("the name stands in the main file");
+    let place = u32::try_from(place).expect("the file is small");
+    database_executions_of(&["declaration_syntax"], || {
+        let reason = name_renamable(database, file, place).expect_err("the name has no meaning");
+        assert_eq!(reason, "what `other` means here is not known");
+    })["declaration_syntax"]
+}
+
+#[test]
+fn a_rename_of_a_name_without_a_meaning_reads_the_syntax_of_no_library_function() {
+    for asked in ["other", "shapes.other"] {
+        let beside_one = declarations_read_by_a_rename(asked, 1);
+        assert_eq!(declarations_read_by_a_rename(asked, 40), beside_one, "`{asked}` beside 40 functions");
+    }
 }
 
 /// The queries of a body's own constants beside the checker's.
