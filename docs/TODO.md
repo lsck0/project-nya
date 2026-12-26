@@ -1118,8 +1118,9 @@ Open, whether the file, `std` or the compiler is to change:
   after a body edit, which `r381_body_edit_executes_one_body_check_and_no_signature` forbids, and the importers of a
   file whose import was edited, which `a_file_that_leaves_and_comes_back_checks_only_what_names_its_items_and_operators`
   forbids. Recommendation: the designer lifts `salsa.files` by 2,000 with a dated decision.
-- `stage.check_ahead` stands at 191.2M instructions, as `master`'s, over its budget of 185.9M and under its limit of
-  204.5M, and `check_program` at 3.051G, as `master`'s; the budget rows are not the resolver's to lower.
+- `stage.check_ahead` stands at 191.8M instructions on this branch and 191.2M on `master` 22d405dc9, over its budget of
+  185.9M and under its limit of 204.5M; `check_program` at 2.996G against `master`'s 2.991G. The budget rows are not
+  the resolver's to lower.
 
 ## Last stop
 
