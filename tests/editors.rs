@@ -72,6 +72,9 @@ const FIRST_EMPTIED: &str = "scope main;const first := fn() -> u32 {};const seco
 
 /// Loaded through `--cmd` before the plugin, so nothing the plugin does at load time escapes it.
 const PROBE: &str = r##"
+-- Longer than the slowest wait of a body, the 600 s of the parser build.
+local WATCHDOG_MILLISECONDS = 900000
+
 probe = {
   spawns = {},
   requests = {},
@@ -251,11 +254,30 @@ function probe.parser_offers()
   return found
 end
 
+-- Writes the case's one JSON value, the body's result or its error, which a value that JSON cannot hold is too.
+local function result_write(result)
+  local encoded, text = pcall(vim.json.encode, result)
+  if not encoded then
+    text = vim.json.encode({ error = 'the result is no JSON value: ' .. tostring(text) })
+  end
+  local file = assert(io.open(os.getenv('NYA_TEST_RESULT'), 'w'))
+  file:write(text)
+  file:close()
+end
+
+-- Ends the run with an error that the test reports, where a body that never returns would leave it waiting for good.
+local watchdog = assert(vim.uv.new_timer())
+watchdog:start(WATCHDOG_MILLISECONDS, 0, function()
+  result_write({ error = 'the body did not end within ' .. WATCHDOG_MILLISECONDS .. ' ms' })
+  os.exit(1, true)
+end)
+
+-- Runs `body`, writes what it returns or the error it raised, and quits whatever happened: an error that left the
+-- command line would stop Neovim at a prompt that headless nobody answers.
 function probe.run(body)
   local ok, result = xpcall(body, debug.traceback)
-  local file = assert(io.open(os.getenv('NYA_TEST_RESULT'), 'w'))
-  file:write(vim.json.encode(ok and result or { error = result }))
-  file:close()
+  result_write(ok and result or { error = result })
+  watchdog:stop()
   vim.cmd('qall!')
 end
 "##;
@@ -659,11 +681,14 @@ fn neovim_run_from(
         environment,
     );
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    // The result first: a probe that stopped itself, its watchdog, exits 1 and has written why.
+    let written = platform.files.exists(&result_path).then(|| file_text(platform, &result_path));
+    let result: Option<serde_json::Value> = written.and_then(|text| serde_json::from_str(&text).ok());
+    if let Some(error) = result.as_ref().and_then(|result| result.get("error")) {
+        panic!("case {case} fails in nvim (exit {:?}): {error}", output.code);
+    }
     assert_eq!(output.code, Some(0), "nvim exits 0 in case {case}: {stderr}");
-    let result: serde_json::Value =
-        serde_json::from_str(&file_text(platform, &result_path)).expect("the probe writes one JSON value");
-    assert!(result.get("error").is_none(), "case {case} fails in nvim: {}", result["error"]);
-    result
+    result.expect("the probe writes one JSON value")
 }
 
 /// `:Nya parser` run once per test binary into the checkout's `editors/nvim/parser/nya.so`, from no library.
