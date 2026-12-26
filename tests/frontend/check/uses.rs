@@ -116,13 +116,21 @@ pub(super) fn one(code: &str, primary: &str) -> Vec<(String, String)> {
 /// The choice among overloads by the type a place wants, R-282, which the one-pass checker ended as not supported: every
 /// test that holds what stands beside such a choice asks for it first.
 pub(super) fn assert_choice_waits_for_its_place() {
-    let two = function("w", "a: u8", ("u8", "a")) + &function("w", "a: u8", ("u16", "1"));
+    let two = function("w", "a: u8", Returns { result: "u8", value: "a" })
+        + &function("w", "a: u8", Returns { result: "u16", value: "1" });
     assert_eq!(located(&two, "", "let r: u16 = w(1);"), []);
 }
 
-/// A function `name` of `parameters` and a result whose value is `value`.
-pub(super) fn function(name: &str, parameters: &str, result_and_value: (&str, &str)) -> String {
-    let (result, value) = result_and_value;
+/// The type a test function returns and the expression it returns.
+#[derive(Clone, Copy)]
+pub(super) struct Returns<'text> {
+    pub(super) result: &'text str,
+    pub(super) value: &'text str,
+}
+
+/// A function `name` of `parameters` that returns `returns.value` as a `returns.result`.
+pub(super) fn function(name: &str, parameters: &str, returns: Returns<'_>) -> String {
+    let Returns { result, value } = returns;
     format!("const {name} := fn({parameters}) -> {result} {{\n    return {value};\n}};\n")
 }
 
@@ -305,11 +313,12 @@ fn in_is_an_infix_operator_any_scope_declares() {
 
 #[test]
 fn a_method_takes_its_type_first_and_any_other_attached_function_is_called_through_it() {
-    let make = function("u8.g", "a: u32", ("u32", "a"));
+    let make = function("u8.g", "a: u32", Returns { result: "u32", value: "a" });
     assert_eq!(located(&make, "v: u8", "let r := u8.g(5);"), []);
     assert_eq!(located(&make, "v: u8", "let r := v.g();"), one("N0008", "g"), "R-185");
     assert_eq!(located(&make, "v: *u8", "let r := v.g();"), one("N0008", "g"));
-    let both = function("s32.g", "a: s32", ("s32", "a")) + &function("u8.g", "a: s32", ("u8", "1"));
+    let both = function("s32.g", "a: s32", Returns { result: "s32", value: "a" })
+        + &function("u8.g", "a: s32", Returns { result: "u8", value: "1" });
     assert_eq!(located(&both, "", "let r := s32.(5).g();"), [], "`u8.g` is no method of an `s32`");
 }
 
@@ -427,7 +436,8 @@ fn a_shift_keeps_its_left_type_and_widens_its_amount() {
 
 #[test]
 fn untyped_arguments_default_together_over_the_whole_expression() {
-    let two = function("g", "a: s32", ("s32", "a")) + &function("g", "a: s64", ("s64", "a"));
+    let two = function("g", "a: s32", Returns { result: "s32", value: "a" })
+        + &function("g", "a: s64", Returns { result: "s64", value: "a" });
     assert_eq!(located(&two, "", "let r: s32 = g(2) + g(3);"), [], "R-261");
     assert_eq!(located(&two, "", "let r: s32 = g(g(2)) + g(3);"), []);
     assert_eq!(located(&two, "w: s64", "let r: s64 = g(2) + w;"), []);
@@ -439,10 +449,10 @@ fn untyped_arguments_default_together_over_the_whole_expression() {
 /// The receiver of a method waits as an argument does, and each type that it may have brings its functions.
 #[test]
 fn a_receiver_that_waits_is_chosen_by_what_its_method_takes() {
-    let declared = function("pick", "a: u32", ("A", ".{ x = a }"))
-        + &function("pick", "a: u64", ("u64", "a"))
-        + &function("A.g", "a: A, b: b8", ("u8", "1"))
-        + &function("u64.g", "a: u64, b: u64", ("u8", "2"));
+    let declared = function("pick", "a: u32", Returns { result: "A", value: ".{ x = a }" })
+        + &function("pick", "a: u64", Returns { result: "u64", value: "a" })
+        + &function("A.g", "a: A, b: b8", Returns { result: "u8", value: "1" })
+        + &function("u64.g", "a: u64, b: u64", Returns { result: "u8", value: "2" });
     let symbols = |statement: &str| body_of(&beside_struct(&declared, "b: b8, w: u64", statement)).1;
     assert_eq!(symbols("let r := pick(1).g(b);"), ["main.pick(u32) -> main.A", "main.A.g(main.A, b8) -> u8"]);
     assert_eq!(symbols("let r := pick(1).g(w);"), ["main.pick(u64) -> u64", "main.u64.g(u64, u64) -> u8"]);
@@ -450,7 +460,10 @@ fn a_receiver_that_waits_is_chosen_by_what_its_method_takes() {
 
 #[test]
 fn several_derivations_are_one_error_at_the_root_call_with_each_use_they_differ_at() {
-    let two = |name: &str| function(name, "a: u8", ("u8", "a")) + &function(name, "a: u64", ("u64", "a"));
+    let two = |name: &str| {
+        function(name, "a: u8", Returns { result: "u8", value: "a" })
+            + &function(name, "a: u64", Returns { result: "u64", value: "a" })
+    };
     let both = two("p") + &two("g");
     let named = |declared: &str, statement: &str| {
         let error = error_of(&beside_struct(declared, "", statement));
@@ -459,7 +472,8 @@ fn several_derivations_are_one_error_at_the_root_call_with_each_use_they_differ_
     };
     let told = |primary: &str, others: &str| (primary.to_owned(), others.to_owned());
     assert_eq!(named(&both, "let r := p(g(1));"), told("p", "g g g p p"), "R-282: neither is an `s32`");
-    let pick = function("pick", "a: u8", ("u8", "a")) + &function("pick", "a: u64", ("u8", "1"));
+    let pick = function("pick", "a: u8", Returns { result: "u8", value: "a" })
+        + &function("pick", "a: u64", Returns { result: "u8", value: "1" });
     let inside = both + &pick + "const h := fn(a: u8) {};\n";
     assert_eq!(named(&inside, "h(pick(1));"), told("h", "pick pick pick"), "the outermost call");
     assert_eq!(named(&inside, "let r := pick(1);"), told("pick", "pick pick"));
@@ -467,7 +481,8 @@ fn several_derivations_are_one_error_at_the_root_call_with_each_use_they_differ_
 
 #[test]
 fn a_type_wanted_that_no_overload_gives_is_an_error_naming_what_they_give() {
-    let two = function("g", "a: u8", ("u8", "a")) + &function("g", "a: u64", ("u64", "a"));
+    let two = function("g", "a: u8", Returns { result: "u8", value: "a" })
+        + &function("g", "a: u64", Returns { result: "u64", value: "a" });
     let error = error_of(&beside_struct(&two, "", "let r: b8 = g(1);"));
     assert_eq!((error.code.as_str(), error.primary.as_str()), ("N0009", "g"));
     assert_eq!(error.message, "expected `b8`, found one of `u8`, `u64`");
@@ -495,17 +510,19 @@ fn an_unread_overload_is_the_one_error_of_its_calls() {
 
 #[test]
 fn an_attached_function_of_a_fields_name_is_an_error_at_its_name() {
-    let method = function("A.x", "a: A", ("u32", "1"));
+    let method = function("A.x", "a: A", Returns { result: "u32", value: "1" });
     assert_eq!(located(&method, "", ""), one("N0030", "A.x"), "R-185");
-    assert_eq!(located(&function("A.y", "a: A", ("u32", "1")), "a: A", "let r := a.y();"), []);
+    assert_eq!(located(&function("A.y", "a: A", Returns { result: "u32", value: "1" }), "a: A", "let r := a.y();"), []);
 }
 
 #[test]
 fn a_second_function_no_use_tells_apart_is_one_error_at_the_later() {
     assert_choice_waits_for_its_place();
-    let twice = function("g", "a: u8", ("u8", "a")) + &function("g", "a: u8", ("u8", "a"));
+    let twice = function("g", "a: u8", Returns { result: "u8", value: "a" })
+        + &function("g", "a: u8", Returns { result: "u8", value: "a" });
     assert_eq!(located(&twice, "a: u8", "let r := g(a) + g(a);"), one("N0030", "g"), "the uses take the first, R-186");
-    let owners = function("u8.g", "a: u8", ("u8", "a")) + &function("u16.g", "a: u8", ("u8", "a"));
+    let owners = function("u8.g", "a: u8", Returns { result: "u8", value: "a" })
+        + &function("u16.g", "a: u8", Returns { result: "u8", value: "a" });
     assert_eq!(located(&owners, "", ""), [], "two owners' are two");
 }
 

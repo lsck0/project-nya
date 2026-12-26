@@ -2,7 +2,9 @@
 //! R-186, R-222, R-282.
 
 use super::super::check::{MAIN, codes_and_lines, project_check};
-use super::uses::{assert_choice_waits_for_its_place, beside_struct, body_of, error_of, function, located, one};
+use super::uses::{
+    Returns, assert_choice_waits_for_its_place, beside_struct, body_of, error_of, function, located, one,
+};
 
 #[test]
 fn a_receiver_whose_two_types_attach_one_function_finds_it_once() {
@@ -45,11 +47,11 @@ fn two_scopes_functions_of_one_signature_are_ambiguous_at_a_use() {
 
 #[test]
 fn an_associated_function_is_called_through_its_type_alone() {
-    let made = function("A.made", "from: u32", ("u32", "from"));
+    let made = function("A.made", "from: u32", Returns { result: "u32", value: "from" });
     let error = error_of(&beside_struct(&made, "a: A", "let r := a.made();"));
     assert_eq!((error.code.as_str(), error.primary.as_str()), ("N0008", "made"), "R-185: {}", error.message);
     assert!(error.message.contains("`A.made(...)`"), "{}", error.message);
-    let beside = format!("{made}{}", function("A.made", "a: A", ("u32", "a.x")));
+    let beside = format!("{made}{}", function("A.made", "a: A", Returns { result: "u32", value: "a.x" }));
     let (_, callees) = body_of(&beside_struct(&beside, "a: A", "let r := a.made(); let s := A.made(1);"));
     assert_eq!(callees, ["main.A.made(main.A) -> u32", "main.A.made(u32) -> u32"]);
 }
