@@ -1000,6 +1000,38 @@ find the cause.
 What stood here before the review of 2026-12-26, corrected where the review found it stale. A line that Bugs, Error
 messages, Tests or Speed has too is worked on from there.
 
+Designer's order of 2026-12-26:
+
+- [ ] `lib/std/meta.nl` moves into `lib/language/`, as `lib/language/meta.nl`: reflection and compile time are the
+  language's own, which no program has to import. Its scope is `language`, not `std`: every `scope "std/meta"` import
+  becomes `scope "language/meta"`, as the prelude is `language/core`. The `lib/std/` row of PROJECT_SPEC's library
+  layout, the `language/` row of its File system structure, R-160, R-243, R-247 and the tests and tools that name the
+  path change in the same commit.
+- [ ] `lib/language/core.nl` does not have all of C's types: `short` is missing. It holds `c_int`, `c_long`, `c_ulong`
+  and `c_char` only, and R-304 names the same four. Every integer and floating type C has binds to a distinct type
+  there, whose width and signedness are the target's: `c_short`, `c_ushort`, `c_uint`, `c_longlong`, `c_ulonglong`,
+  `c_schar`, `c_uchar`, `c_float`, `c_double` and `c_longdouble` besides the four, and what `nya bind` writes for a
+  `short` is `c_short`, never a fixed `s16`. R-304's list grows in the same change, with the test of each type's size
+  for each target of R-012.
+- [ ] A new `lib/wrappers/` beside `lib/bindings/`: the convenient ways of what `bindings/` binds raw, written by hand
+  in nya, one module per library (`scope "wrappers/sdl"`). `bindings/` stays raw and untouched. The change adds its row
+  to PROJECT_SPEC's File system structure, its import rule beside R-403 and R-021, and a Decisions entry; it also
+  settles what stays the engine's, since the spec says whatever wraps SDL is the engine's, P12 and P13, and `std/gpu`
+  and the GPU device row of the library table (R-406) are the first overlap to decide.
+- [ ] Syntax sugar for a one-line `if` that is a simple guard: `if shown.count == 0 { return; }` carries braces that say
+  nothing. The designer suggests Jai's form, a braceless body after the condition, `if shown.count == 0 return;`
+  (their sketch ended `return _;`, the `_` is theirs to say). There is never an `else` after the shorthand: a guard
+  that needs one takes the braces. Open for the spec before any code: what may stand
+  braceless (one statement, only `return`, `break`, `continue`, or any), how it reads next to a
+  condition that ends in a struct literal, and what the formatter writes. It lands in LANGUAGE_SPEC with a requirement,
+  its tests and a Decisions entry, and the book's chapters and `lib/` follow only when it is accepted.
+- [ ] Everything is properly an expression and treated well: `if`, `switch`, blocks, `loop` and the other control forms
+  give a value where a value is wanted, in any place an expression may stand (a `let`, an argument, a `return`, the body
+  of a braceless guard above), and the checker, the lowering, the interpreter, the formatter and the language server
+  treat each the same way. First an audit of what is a statement today and what is an expression, with each form that
+  is not one listed with its place in LANGUAGE_SPEC; then the spec's rule, a requirement with tests for each form, the
+  type of a form whose branches end differently (`noreturn`, `void`, a value), and a Decisions entry.
+
 Raw findings and reviews that are not repeated here, since this file is public. Each open item they lead to stands in
 this file:
 
