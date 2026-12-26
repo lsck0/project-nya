@@ -77,8 +77,8 @@ place and its test. Steps 1 to 4 are small changes and make the refactor safe; s
      block, which `nya format` folds.
    - The test that reads `tests/syntax/exposition.nl`, below.
 5. **Ground of the refactor**, wave 0: the corpus that reaches every function, `salsa.bookkeeping_ns`, the spike of
-   TPDE, circles from the syntax alone, the line budgets of Questions, and the measurement on a quiet machine. Each may
-   change what the waves do, so none is skipped.
+   TPDE, circles from the syntax alone, the line budgets under Accepted on 2026-12-26, and the measurement on a quiet
+   machine. Each may change what the waves do, so none is skipped.
 6. **The refactor**, waves 1 to 6, its nine lanes joined into at most five branches: harness and driver; syntax and
    fold; names and check; constants; lowering and code generation. Interleaving and ThreadSanitizer tests of the pool
    before wave 2 goes on. The quadratic costs of Speed and memory go with the lane that owns the file.
@@ -91,17 +91,39 @@ place and its test. Steps 1 to 4 are small changes and make the refactor safe; s
    interpreter over all of it.
 10. **P4**: the spike of ORC with `std/hot` first, then the caches, hot reload, and the server under its limits, see The
     language server.
-11. **P5**: after the designer's answers on macros in the editor and on grants, Questions; macros, generics checked
+11. **P5**: trust and grants first, R-081, R-307; macros, generics checked
     once, reflection, `build.nl`. The library wakes up here: `lib/std` checks file by file, and the list at the end
     falls.
 12. **P6 to P13** as PROJECT_SPEC, Phases, has them. The machines that P8 and P13 need are a question now, not then.
 
 From each phase on, the 40 programs of the review and every open entry of its own sections below are part of its exit.
 
+### Accepted on 2026-12-26
+
+The designer's answers stand in the specs, PROJECT_SPEC, Decisions. What each asks of the code, in the order of work:
+
+- [ ] With step 1: a pattern that takes every value refused, with the fix `.some(x)`, R-212; a statement without effect
+  refused, R-064, after a count over `lib/` and the goldens of what it hits.
+- [ ] With step 2: an untyped branch beside a typed one, R-061; the variable of an untyped range, R-261; a batch
+  function that travels with its element, R-222; a bare name as the last arm, R-046.
+- [ ] With step 4, the syntax: members named by reserved words, R-122; a string literal in a hole, R-281; a label on a
+  declared form, R-230; statements, arms and blank lines in `nya format`, R-004, which rewrites `lib/` once.
+- [ ] Steps as instructions and bytes, and 1 GB for all evaluations of a process, R-080, with the refactor of the
+  constants. Its test: 40 constants of 1 GB each, behind one hover.
+- [ ] `trap` events, helps in `short`, `NO_COLOR` and `FORCE_COLOR`, the hint for `--format`, R-336, with the messages.
+- [ ] References and rename under 500 ms at a million lines, 0.3 to 1.1 s today, with rows in `benches/budgets.toml`.
+- [ ] Before P5: `trusted` in `nya lsp` and the plugin, R-081; grants from the root alone and `out/generated/`, R-307.
+  At P5: `unroll for:label`, spliced arms, R-255.
+- [ ] `core.nl`'s `Result.(_!)` takes the `site` of R-036.
+- [ ] The log of PROJECT_SPEC split into `docs/decisions/<day>.md`, and with it `xtask/src/change.rs`, `documents.rs`
+  and `parent.rs`, which read it there.
+- [ ] `cargo xtask ci night` and the reduced budget of `ci full`, `cargo xtask lines` with the ceiling of 1.5 for tests
+  and tooling, 1.42 today, and the raise of 2%.
+
 ### `tests/syntax/exposition.nl`
 
 By the designer, 2026-12-26: "create a syntax exposition file, that contains ALL OF THE SYNTAX and syntax variants.
-basically all of legal syntax. we can use this to regression test too." The file stands, 374 declarations, 201 of them
+basically all of legal syntax. we can use this to regression test too." The file stands, 385 declarations, 212 of them
 marked for a later phase, and beside it one small file for each thing that cannot stand in it: `scope_line.nl`,
 `interface.ni`, `configuration.nc`, `serialization.ns`, and `spellings.nl` with `spellings.formatted`. Left:
 
@@ -311,7 +333,8 @@ Accepted without a word:
   RESOLUTION-11).
 - [ ] A dropped `Result`, `work();`, R-064, and two `*mut` arguments that alias, R-087, both P6. The first is one small
   check: pull it forward, since each program written now collects errors that P6 will refuse (LANGUAGE-1-7).
-- [ ] `if let x := optional` and `while let x := optional` always run, the `while` for ever; see Questions (BODIES-5).
+- [ ] `if let x := optional` and `while let x := optional` always run, the `while` for ever; refused since 2026-12-26,
+R-212 (BODIES-5).
 - [ ] `"\033[0m"` is read as `\0` and `33`: refuse a digit behind `\0` (MESSAGES-22).
 
 Missing and in no list until now:
@@ -385,7 +408,7 @@ raise an error without one.
 - [ ] Diagnostics print absolute paths and traps the written one. Both print the written one, R-140, before more goldens
   are blessed (MESSAGES-11).
 - [ ] "was ended by a signal" names no signal, though it is known, `cli/src/lib.rs:1075` (MESSAGES-9). A trap says
-  neither index nor length, and is no event under `json`, see Questions (MESSAGES-10).
+  neither index nor length, and is no `trap` event under `json`, R-336 (MESSAGES-10).
 - [ ] One mistake gives several errors for `let mut t := 0;` with later uses, `while heap.pop()`, a branch error with
   uses behind it, and one missing C library, 20 errors inside `lib/bindings` and none at the user's import (PROGRAMS-9).
 - [ ] A literal without a field that has no default blames the fields that have one, `check/values.rs:62`, R-117
@@ -712,8 +735,8 @@ parentheses, a 50 MB string and 5,000 imports in a row. The whole table with pla
 
 - [ ] Line budgets: six components stand at their limit at P0 with most of their phases ahead: `nya_native` 5,848 of
   5,850, `harness` 4,497 of 4,501, queries 3,628 of 3,637, syntax 5,973 of 6,000, type checker 24,412 of 24,448,
-  `generator` 12,222 of 12,221. The whole is 102,000 of 151,157, so the total is right and the split is wrong. See
-  Questions (COMPILER-SPEC-1).
+  `generator` 12,222 of 12,221. The whole is 102,000 of 151,157, so the total is right and the split is wrong. An
+  agent may move room and raise a row by 2%, COMPILER_SPEC, Line budgets (COMPILER-SPEC-1).
 - [ ] One table in place of several copies: `TrapKind`, `Operation` and `Opcode`, `Scalar` and its class, the constants,
   the diagnostic codes, the assignment operators, the tree's declarations. 132 JSON inserts by hand become one derived
   writer. A salsa query is declared in four places. Together about 1,300 lines less (STYLE-6 to 8, SYN-17).
@@ -737,7 +760,6 @@ parentheses, a 50 MB string and 5,000 imports in a row. The whole table with pla
 - [ ] Headers that no longer hold: "week 4" in `lang.rs`, `std/core` for `language/core` at 14 places of the checker,
   `calls.rs`, `early_return.rs`, `check.rs:1479`; 305 comment lines are wider than 120 columns, most in `database.rs`
   (RESOLUTION-18, SYN-19).
-- [ ] The rule of two assertions for each function: 0.019 stand today. See Questions (STYLE).
 - [ ] `nya format` writes `.{ x = x }` as `.{ x }`, R-102 (SYN-8); its other work stands under Open work.
 
 ### The specs
@@ -745,7 +767,8 @@ parentheses, a 50 MB string and 5,000 imports in a row. The whole table with pla
 What did not match was corrected on 2026-12-26, PROJECT_SPEC, Decisions. What is left:
 
 - [ ] A session starts with 83,000 tokens of reading before a line of code, and "reads that file whole" means 302,000
-  for PROJECT_SPEC, of which 247,000 are its log. No agent can have obeyed it. See Questions (WORKFLOW-2, PS-1).
+  for PROJECT_SPEC, of which 247,000 are its log. The rule asks for less since
+  2026-12-26, and the log moves out, Accepted on 2026-12-26 (WORKFLOW-2, PS-1).
 - [ ] Requirements too large to tick: 32 of the first 147 pass 500 words, R-240 has 1,451, and many span up to six
   phases, so 5 are ticked where over 60 hold. Clauses with letters, `R-121a`, each with one phase and its tests, split
   when a phase starts and without a word changed (LANGUAGE-1-15).
@@ -1778,70 +1801,13 @@ Open, whether the file, `std` or the compiler is to change:
 
 For the designer. Each has a recommendation, and work that does not depend on one goes on.
 
-How the work goes:
-
-1. PROJECT_SPEC's log is 82% of it. Split it off as `docs/decisions/<day>.md`, and let "reads that file whole" mean the
-   section, those that name its ids, and the entries that name them? Recommended: yes. It ends a third of the merge
-   conflicts too.
-2. "`cargo xtask ci fast` before every commit": 1,187 commits would have taken 344 hours of gate in a project 85 hours
-   old. "Before every landing" instead, with the hook for each commit? Recommended: yes.
-3. A gate is to take 2 CPU hours and 15 minutes; `ci full` takes 35 to 93 minutes and twenty wrappers of up to an hour.
-   Fewer seeds for each change and the full budget once a night? Recommended: yes.
-4. Line budgets: move room between the components at an unchanged total, and let an agent raise a row by 2% with a dated
-   entry? Recommended: both. The refactor stops at each step otherwise.
-5. A ceiling for tests and tooling, which are 1.42 times the compiler: "Tests and tooling I did not ask for stay in
-   proportion". Recommended: 1.5.
-6. Two assertions for each function, of the style skill: 0.019 stand. Keep the rule for the compiler? Recommended: live
-   invariants and the verifier count for it, and no sweep.
-7. P13's exits and P8's need an aarch64 device, a Windows host and a soak of 24 hours. Which of them exist?
-8. `.git` holds 1.2 GB of recorded conflicts, tags, a stash and parked refs of work that landed. May they go?
-   Recommended: yes, once the bundle of 2026-12-24 is checked.
-9. R-312 gives references and rename no number; they take 0.3 to 1.1 s at a million lines. Recommended: 500 ms.
-
-The language:
-
-10. `if let x := optional` always runs, and `while let x := optional` never ends. A pattern that takes every value an
-    error in `if let`, `while let` and `let ... else`, with the fix `.some(x)`? Recommended: yes.
-11. A statement without effect, `stop;` or `n == 2;`: an error? Recommended: yes, as a dropped `Result`.
-12. `nya lsp` runs a project's macros as native code, so opening a hostile checkout runs its code. Interpreted there
-    unless the user trusts the project? Recommended: yes, before P5.
-13. Two ways round the grants of R-307: a vendored package may call `build.grant` itself, and may write `out/cache/` and
-    `out/bin/`, which nya trusts. Grants from the root package alone, and a package writes below
-    `out/generated/<package>/`? Recommended: yes, before P5.
-14. The evaluations of one file have 1 GB each, so 40 constants may take 40 GB behind a hover. One budget for the
-    server? Recommended: yes.
-15. What is a step of R-080's 10^9? Recommended: an instruction, and one more for each 64 bytes it writes, so that a
-    copy of 100 MB cannot hang a check.
-16. A batch method does not travel with its element type: `Slice.hurt` over `Slice(*mut E)`, declared beside `E`, is
-    foreign where `E.poke` is not, against the Principles. Count it as the element's own? Recommended: yes.
-17. Reserved words as member names, `enum { limit; tail; }`, since `.limit` is legal behind a dot? Recommended: yes.
-18. Should an untyped `0 .. n` in a `for` take its type from the first typed use of the variable, where it is `s32`
-    today and every count is unsigned? Recommended: yes.
-19. May `nya format` also fix several statements on one line, runs of blank lines and a `switch` on one line?
-    Recommended: yes, the formatter is opinionated.
-20. A `trap` event under `-format json`, R-336, and helps in the `short` format? Recommended: both.
-21. `--format` beside `-format`? Recommended: a hint alone.
-22. Smaller ones, `L-3` to `L-11` in `.git/findings-2026-12-26/language-1.md`: a `let` that keeps a pointer in `for v in
-    &mut xs`, shadowing that depends on `mut`, options of a scope and of a type in two forms, a library for a whole
-    scope of C imports, a new `pub` name in the prelude that breaks programs, `b1` beside `b8`, `case 1 ..`.
-23. `NO_COLOR` and `FORCE_COLOR` for `nya` itself, as R-317 has programs do? Recommended: yes.
-
-What the specs leave open about syntax, found by writing `tests/syntax/exposition.nl`. The agent settles each in the
-spec as recommended unless you say otherwise:
-
-24. `let a := if c { size } else { 1 };` with `size: u32`: no rule joins an untyped branch with a typed one, for `if`,
-    `switch` and `break name value` alike, R-261, R-061. Recommended: the untyped one takes the other's type.
-25. A string literal inside a hole of an f-string: R-281 calls a hole ordinary code, R-106 ends the text at the next
-    `"`. Recommended: legal, the hole is lexed as code.
-26. A label on a user's own word template, and how such a template breaks out of it, R-230, R-270. Recommended: as the
-    prelude's forms, `retry:name 3 { ... }`.
-27. `switch x { $arms }` with spliced arms, with or without a `;`, R-255. Recommended: without.
-28. A bare name as the last arm over an integer, where R-046 asks for `case _`. Recommended: it covers, as it takes
-    every value.
-29. Whether `with` takes several assignments and `unroll for` a label. Recommended: a label yes, several assignments no.
-30. R-249 gives the literal hook one parameter and `core.nl` two, `Result.(_!)` in `core.nl` lacks the `site` of R-036,
-    and `.multiply = .{` as a key of the precedence literal, R-269, is a form R-102 does not define. Recommended: the
-    first and the last as `core.nl` has them, and `core.nl` gets the `site`.
+1. P13's exits and P8's need an aarch64 device, a Windows host and a soak of 24 hours. Which of them exist?
+2. Smaller points of the language, `L-3` to `L-11` in `.git/findings-2026-12-26/language-1.md`, which had no
+   recommendation before. Recommended: a warning where `let kept := v` in `for v in &mut xs` keeps a pointer that is
+   written through while `kept` lives; shadowing by scope alone, whether `mut` or not; `case 1 ..` legal, as `xs[1 ..]`
+   is; a write through a `mut` capture checks the variable's clause as any write does; the own scope's attachment wins
+   over a new one of the prelude, with a warning; a table of the three brackets after a type in the spec; and as they
+   are, the options of a scope and of a type, `@c_import` on each function, `b1` beside `b8`.
 
 ## Last stop
 

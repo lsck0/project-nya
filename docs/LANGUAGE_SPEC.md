@@ -947,36 +947,38 @@ let (width, height) := wheel.bounds();
       Patterns stand in `for pattern in`, `switch`, `if let pattern := value { } else { }`, `while let`, `let pattern :=
       value;` for a pattern that cannot fail, and `let pattern := value else { ... };` whose `else` ends its path; a
       `let ... else` value ends in `}` only inside parentheses, R-270, and its `else` block splices as any block operand
-      does, R-268, so a `continue`, `break` or `return` in it acts on the enclosing loop or function. `value is pattern`
-      is a `b8` test that binds nothing. `if let`, `while let`, `let ... else` and `is` are `language/core` templates
-      over `switch`, R-275, and a pattern operand is parsed as an expression that admits pattern forms, read as a
-      pattern once resolved, R-270. Matching through a pointer binds pointers of the same mutability, and a payload that
-      is a pointer binds as itself, never as a pointer to a pointer: `switch &mut shape { case .circle(c): c.radius *=
-      2; }`, and a pattern looks through a `*T` payload, so nested patterns walk a tree. It looks through one pointer at
-      a time, so only `_` and a name match a pointer to a pointer, and no name binds a `b1` behind a pointer, which has
-      no address, R-239; `true` and `false` match it. Reading a union field by name, `shape.circle`, does not exist.
-      Destructuring by name has this one shape, `.{ }`, for a struct and for any scope alike, R-021, R-238, and a tuple
-      destructures by position, `(a, b)`, R-213. In every such pattern `as` alone gives a new name, the field on its
-      left and the name on its right as in `const .{ println as say } := scope "std/io";`, `let .{ width as w, height as
-      h } := size;` and `case .circle(.{ radius as r })`, and `=` matches what is inside the field with another pattern:
-      `.{ io = .{ println } }`, `.{ x = 3 }`, `.{ state = .open(name) }`, `.{ ends = (first, last) }`, `.{ width = _ }`,
-      or a constant's value, `.{ width = LIMIT }`. So a plain name after `=` that names no constant the pattern sees,
-      and in a `const` pattern, which cannot fail, any plain name, is an error whose `certain` fix writes `as`, R-141,
-      `suggested` where the name is a compile time parameter's or an `unroll for`'s, since its value may be meant and
-      only a constant's is matched. After `as` stands one name. `width as _` is an error whose `certain` fix writes
-      `width = _`, since `_` is no name, and `width as width` and `width = width` are errors whose `certain` fix writes
-      `width`. No mark stands after `as`: a `let mut` makes every name its pattern binds mutable, `let mut .{ width as w
-      } := size;`. A field is renamed with `as` or taken apart with `=`, and `name @` before the inner pattern gives
-      both, `.{ state = whole @ .open(name) }`. `name @ pattern` stands wherever a pattern does, matches exactly what
-      its pattern matches, so coverage is that pattern's, and binds the name as a plain name in its place would: a copy
-      of the value, or a pointer when the match goes through one. It takes one pattern and ends at a `,`, so each of
-      several patterns writes its own, `case whole @ .a(x), whole @ .b(x)`; over a bare name or `_` it is an error whose
-      `certain` fix writes the one name; and `is`, which binds nothing, refuses it. A mark, `@c_import`, has no space
-      after its `@`, and none stands in a pattern. A literal builds and binds nothing, so `.{ width = w }` there is the
-      field `width` with the value `w`, R-102, and an `as` in one is an error. `a .. b` and `a ..= b` over integer and
-      character constants are pattern forms of the language, never calls of `(_ .. _)` or `(_ ..= _)`, which build range
-      values outside patterns, R-236. A library type matches a range only through a guard, `case n if n in span`. A rest
-      `..` where a pattern refuses it is an error at that `..`.
+      does, R-268, so a `continue`, `break` or `return` in it acts on the enclosing loop or function. A pattern that
+      takes every value is an error in `if let`, `while let` and `let ... else`, at the pattern, since the test would
+      always pass: `if let x := optional` has the `certain` fix `.some(x)` over an option, and over any other value the
+      help is a plain `let`. `value is pattern` is a `b8` test that binds nothing. `if let`, `while let`, `let ... else`
+      and `is` are `language/core` templates over `switch`, R-275, and a pattern operand is parsed as an expression that
+      admits pattern forms, read as a pattern once resolved, R-270. Matching through a pointer binds pointers of the
+      same mutability, and a payload that is a pointer binds as itself, never as a pointer to a pointer: `switch &mut
+      shape { case .circle(c): c.radius *= 2; }`, and a pattern looks through a `*T` payload, so nested patterns walk a
+      tree. It looks through one pointer at a time, so only `_` and a name match a pointer to a pointer, and no name
+      binds a `b1` behind a pointer, which has no address, R-239; `true` and `false` match it. Reading a union field by
+      name, `shape.circle`, does not exist. Destructuring by name has this one shape, `.{ }`, for a struct and for any
+      scope alike, R-021, R-238, and a tuple destructures by position, `(a, b)`, R-213. In every such pattern `as` alone
+      gives a new name, the field on its left and the name on its right as in `const .{ println as say } := scope
+      "std/io";`, `let .{ width as w, height as h } := size;` and `case .circle(.{ radius as r })`, and `=` matches what
+      is inside the field with another pattern: `.{ io = .{ println } }`, `.{ x = 3 }`, `.{ state = .open(name) }`, `.{
+      ends = (first, last) }`, `.{ width = _ }`, or a constant's value, `.{ width = LIMIT }`. So a plain name after `=`
+      that names no constant the pattern sees, and in a `const` pattern, which cannot fail, any plain name, is an error
+      whose `certain` fix writes `as`, R-141, `suggested` where the name is a compile time parameter's or an `unroll
+      for`'s, since its value may be meant and only a constant's is matched. After `as` stands one name. `width as _` is
+      an error whose `certain` fix writes `width = _`, since `_` is no name, and `width as width` and `width = width`
+      are errors whose `certain` fix writes `width`. No mark stands after `as`: a `let mut` makes every name its pattern
+      binds mutable, `let mut .{ width as w } := size;`. A field is renamed with `as` or taken apart with `=`, and `name
+      @` before the inner pattern gives both, `.{ state = whole @ .open(name) }`. `name @ pattern` stands wherever a
+      pattern does, matches exactly what its pattern matches, so coverage is that pattern's, and binds the name as a
+      plain name in its place would: a copy of the value, or a pointer when the match goes through one. It takes one
+      pattern and ends at a `,`, so each of several patterns writes its own, `case whole @ .a(x), whole @ .b(x)`; over a
+      bare name or `_` it is an error whose `certain` fix writes the one name; and `is`, which binds nothing, refuses
+      it. A mark, `@c_import`, has no space after its `@`, and none stands in a pattern. A literal builds and binds
+      nothing, so `.{ width = w }` there is the field `width` with the value `w`, R-102, and an `as` in one is an error.
+      `a .. b` and `a ..= b` over integer and character constants are pattern forms of the language, never calls of `(_
+      .. _)` or `(_ ..= _)`, which build range values outside patterns, R-236. A library type matches a range only
+      through a guard, `case n if n in span`. A rest `..` where a pattern refuses it is an error at that `..`.
 - [ ] **R-046** `switch value { case <pattern>: <body>; }`, R-212, with no fallthrough and no arrow. A `:` stands behind
       the pattern, or behind its guard, and a `;` ends the arm. The body is one expression or statement, `case .north:
       .east;` and `case .none: break;`, or a block, `case .push(message): { ... };`, and an arm that does nothing is
@@ -984,25 +986,26 @@ let (width, height) := wheel.bounds();
       last expression, R-061. A missing `:` or `;` is one error whose `certain` fix writes it, R-141. The arms are tried
       in order. A switch over a closed enum, a union or a `b8` covers every value, which the compiler checks through
       nested patterns, and an arm no value can reach is an error. A switch over an open enum, an integer, a `char` or a
-      `String` ends in exactly one `case _: { ... };` arm. There is no `default`. A `case _` the other arms leave
-      unreachable over such a type is required and never an error. `switch` is core, R-267, and an expression, R-061.
-      The coverage check counts the matrix rows it visits against a fixed budget of 10,000,000 rows, rustc's default
-      pattern complexity limit, the constant `ROWS_MAX` of `crates/frontend/src/check/coverage.rs`, and a `switch` past
-      it, as a generated table may be, is an error at the `switch`, "`switch` needs more than 10000000 coverage rows".
-      Coverage and reachability are judged once at the definition, `noreturn` payloads left out, R-215, so an arm that
-      is dead for one instance of a generic body, the error arm of a `Result(T, E)` with `E = noreturn`, is never an
-      error, and in a copy checked per instance, R-084, an unreachable arm never errors. A variant with an empty payload
-      is unreachable only in a `switch` on the value itself. Behind a pointer, wherever it comes from and however deep
-      the variant lies there, its arm may be written and is never required, since memory from C may hold what the
-      program never builds. A `switch` that such a value reaches without an arm for it traps with kind `tag`, R-121, in
-      every build, and so does a pattern that reads the payload, which has no bytes: `_` and a name take it. A value no
-      arm covers is one error at the `switch`, its primary span the `switch` keyword, naming the first such value as a
-      pattern, `_` for what stands behind a pointer inside it and for what is left once its text passes 400 bytes, and
-      each arm no value reaches is one error, its primary span that arm's `case`. Values are ordered as the check walks
-      them: `false` before `true`, an enum's values, a union's variants and a struct's fields in declaration order, an
-      integer's values ascending, a tuple's or a struct's parts lexicographically with the first part slowest; of a
-      `char`, a `String` or an open enum only the values a pattern names count, ascending by code point or by bytes, or
-      in declaration order, and after them one value none names, which the pattern writes `_`, as it writes a type
+      `String` ends in exactly one arm that takes every value and has no guard, `case _: { ... };` or a bare name, `case
+      other: use(other);`. There is no `default`. Such an arm that the other arms leave unreachable over such a type is
+      required and never an error. `switch` is core, R-267, and an expression, R-061. The coverage check counts the
+      matrix rows it visits against a fixed budget of 10,000,000 rows, rustc's default pattern complexity limit, the
+      constant `ROWS_MAX` of `crates/frontend/src/check/coverage.rs`, and a `switch` past it, as a generated table may
+      be, is an error at the `switch`, "`switch` needs more than 10000000 coverage rows". Coverage and reachability are
+      judged once at the definition, `noreturn` payloads left out, R-215, so an arm that is dead for one instance of a
+      generic body, the error arm of a `Result(T, E)` with `E = noreturn`, is never an error, and in a copy checked per
+      instance, R-084, an unreachable arm never errors. A variant with an empty payload is unreachable only in a
+      `switch` on the value itself. Behind a pointer, wherever it comes from and however deep the variant lies there,
+      its arm may be written and is never required, since memory from C may hold what the program never builds. A
+      `switch` that such a value reaches without an arm for it traps with kind `tag`, R-121, in every build, and so does
+      a pattern that reads the payload, which has no bytes: `_` and a name take it. A value no arm covers is one error
+      at the `switch`, its primary span the `switch` keyword, naming the first such value as a pattern, `_` for what
+      stands behind a pointer inside it and for what is left once its text passes 400 bytes, and each arm no value
+      reaches is one error, its primary span that arm's `case`. Values are ordered as the check walks them: `false`
+      before `true`, an enum's values, a union's variants and a struct's fields in declaration order, an integer's
+      values ascending, a tuple's or a struct's parts lexicographically with the first part slowest; of a `char`, a
+      `String` or an open enum only the values a pattern names count, ascending by code point or by bytes, or in
+      declaration order, and after them one value none names, which the pattern writes `_`, as it writes a type
       parameter's value: `.text(_)` for a `.text(String)` that only `.text("a")` covers.
 - [ ] **R-276** A `switch` arm's guard is conditions and `let pattern := value` entries joined by `and`, bound left to
       right, so an entry reads the names of the ones before it:
@@ -1858,12 +1861,13 @@ const main: fn() -> Result(void, error.Error);
       `limit`, `break`, `continue`, `return`, `defer`, `asm`, `quote`, `requires`, `block`, `enum` and `as`, and
       `language/core`'s `if`, `else`, `while`, `for`, `in`, `unroll`, `and`, `or`, `not`, `is`, `with`, `tail`, `true`
       and `false`, R-270; a word after `limit`, as `iterations` and `calls`, is a word of that form, never reserved.
-      `limit` itself is reserved everywhere, so it names no declaration, parameter, field or label, and stands elsewhere
-      only after a `.`, R-257; one that neither a word of a clause nor a bound follows, `return count limit;`, or that a
-      statement goes on with on its line, `const x := 1 limit;`, is an error at that word, which offers no `;`. No
-      `struct`, `union` or `enum` in source writes a member named by a reserved word, `std`'s included: a type that has
-      one, `meta.TrapKind` with its `limit`, is supplied by the compiler, R-401, unless it is an intrinsic whose
-      declaration writes no member, R-247. Numbers lex by R-262.
+      `limit` itself is reserved everywhere, so it names no declaration, parameter or label, and stands elsewhere only
+      after a `.`, R-257, or as a member's name; one that neither a word of a clause nor a bound follows, `return count
+      limit;`, or that a statement goes on with on its line, `const x := 1 limit;`, is an error at that word, which
+      offers no `;`. A member of a `struct`, a `union` or an `enum` may be named by a reserved word, `enum { limit;
+      tail; }`, since it is read behind a `.`, `.limit`. A pattern or a literal names such a field with its value, `.{
+      limit = 3 }` and `.{ limit as bound }`, never in the short form, which would bind or read the word. Numbers lex by
+      R-262.
 
 ## Functions
 
@@ -1907,11 +1911,13 @@ const InputAction.display_name := fn(action: InputAction) -> String {
       which the body never sees.
 - [ ] **R-061** `if` and `switch` are expressions. `switch` is core and `if` a prelude template over it, R-275, under
       the same rule: used as a value, every branch ends in an expression without `;`, and a missing `else` or case is a
-      compile error, one that names the `if` as written, R-272. A function still returns such a value with `return`,
-      R-050. `else _` takes a block or another `if`, a `requires` entry over its `meta.Code` operand,
-      `requires (otherwise.kind == .block or otherwise.word == "if")`, R-268, so `else if` and `else if let`, R-212,
-      chain, `else 2` fails the build, and a chain used as a value needs its final `else`. An `if` used as a value
-      without its final `else` is an error at the last `if`, where the `else` goes.
+      compile error, one that names the `if` as written, R-272. Its branches give one type: a branch whose value is
+      untyped takes the type of the typed ones, `if c { size } else { 1 }` being a `u32` with `size`, and where every
+      branch is untyped the whole is, R-261. The same holds for the values a `loop` gives with `break name value;`. A
+      function still returns such a value with `return`, R-050. `else _` takes a block or another `if`, a `requires`
+      entry over its `meta.Code` operand, `requires (otherwise.kind == .block or otherwise.word == "if")`, R-268, so
+      `else if` and `else if let`, R-212, chain, `else 2` fails the build, and a chain used as a value needs its final
+      `else`. An `if` used as a value without its final `else` is an error at the last `if`, where the `else` goes.
 - [ ] **R-060** `noreturn` is `language/core`'s `pub const noreturn := union {};`, the return type of a function that
       never returns and the type of `return`, `break`, `continue` and a `loop` without `break`, R-401. A call to a
       function returning any union without variants ends its path for exhaustiveness and initialization, R-212. Such a
@@ -1920,18 +1926,22 @@ const InputAction.display_name := fn(action: InputAction) -> String {
       it, the induction of R-237; `noreturn[0]` holds one value, as `void` does, and a `Slice(*noreturn)` is always
       empty. For coverage a pointer to an empty type is itself empty, so a payload that holds one, `(*noreturn,
       Slice(*noreturn))`, needs no arm in a `switch` on the value; behind a pointer R-046 holds.
-- [ ] **R-064** A result of a type `Result(T, E)` or of a function marked `@must_use` is used or discarded with
-      `_ = call;`, and any other result may be dropped. `_ = call;` is the one discard form: `let _ := call;` is an
-      error, and its `nya fix` rewrite is a library check's, R-246, the error carrying the certain edit to `_ = call;`
-      that `nya fix` applies. A parameter named `_` is discarded the same way: the
-      function takes the argument and has no name for it. `const _ := value;` declares a tagged declaration with no
-      name, which only its tag reaches, R-175, any number per scope: its identity, for its symbol, hot reload and crash
-      reports, R-025, is the tag's type and the values of the tag's key fields, which the tag type marks `#tag.Key`, so
-      a command's name or a route's method and path, never its help text, and moving or editing it keeps it. A tag may
-      attach `label`, `const Tag.label: fn(value: *Tag) -> String`, R-185, whose text is printed in place of `_`
-      wherever a symbol of the declaration is shown: traces, crash reports and `nya query` output. Two `_` with equal
-      keys in one scope, or a `_` without a tag, fail the build. The compiler's errors about a `_` declaration stand at
-      its declared name, the `_`, R-143: of two with equal keys the later, the earlier a secondary span.
+- [ ] **R-064** A result of a type `Result(T, E)` or of a function marked `@must_use` is used or discarded with `_ =
+      call;`, and any other result may be dropped. `_ = call;` is the one discard form: `let _ := call;` is an error,
+      and its `nya fix` rewrite is a library check's, R-246, the error carrying the certain edit to `_ = call;` that
+      `nya fix` applies. A parameter named `_` is discarded the same way: the function takes the argument and has no
+      name for it. `const _ := value;` declares a tagged declaration with no name, which only its tag reaches, R-175,
+      any number per scope: its identity, for its symbol, hot reload and crash reports, R-025, is the tag's type and the
+      values of the tag's key fields, which the tag type marks `#tag.Key`, so a command's name or a route's method and
+      path, never its help text, and moving or editing it keeps it. A tag may attach `label`, `const Tag.label:
+      fn(value: *Tag) -> String`, R-185, whose text is printed in place of `_` wherever a symbol of the declaration is
+      shown: traces, crash reports and `nya query` output. Two `_` with equal keys in one scope, or a `_` without a tag,
+      fail the build. The compiler's errors about a `_` declaration stand at its declared name, the `_`, R-143: of two
+      with equal keys the later, the earlier a secondary span. A statement that does nothing is an error at the
+      statement: an expression whose value is dropped and whose outermost form is a name, a literal, a field, an index
+      or an operator that is not a call, `stop;` or `n == 2;`, where `stop();` or `n = 2;` was meant, and the help
+      offers the call where the name is a function's. A postfix `!` or `?`, `|>`, an assignment and an arm's value,
+      R-046, are no such statement.
 - [ ] **R-216** `todo` is a typed hole, a `language/core` macro over the core primitive `meta.hole(T)`, R-267, which
       stands for a value of any expected type and traps with kind `hole`, R-121, if reached; no keyword. `todo` stands
       for any expression and takes the type its place demands, so a function whose body is not written yet is `{ todo;
@@ -2458,8 +2468,11 @@ let nodes := root.walk() |> iter.count();
       the templates `(for:_ _ in _ {_})`, `(while:_ _ {_})`, `(while:_ _ limit _ {_})`, `(while:_ let _ := _ {_})` and
       `(while:_ let _ := _ limit _ {_})`, and each `while` form with a guard, `(while:_ _ and _ {_})` and `(while:_ let
       _ := _ and _ {_})`, with and without a `limit`, over a labelled `loop`, R-284, R-275; a tuple binding labels
-      nothing. A template names its loop by the label it was given, `loop:$label { ... }`, the operand after the `:` of
-      its pattern, typed `meta.Code`, R-268; a `$` label stands only inside a `quote` and is an error anywhere else.
+      nothing. A form a program declares takes a label the same way, behind its first word: `(retry:_ _ {_})` beside
+      `(retry _ {_})`, used as `retry:upload 3 { ... break upload; }`, and `unroll for:fields field in meta.fields(T) {
+      ... }` is the prelude's `(unroll for:_ _ in _ {_})`. A template names its loop by the label it was given,
+      `loop:$label { ... }`, the operand after the `:` of its pattern, typed `meta.Code`, R-268; a `$` label stands only
+      inside a `quote` and is an error anywhere else.
 - [ ] **R-231** Containers offer `retain(fn(entry) -> b8)`, which drops the entries the predicate rejects in one pass,
       and the body of a walk over a handle pool, R-187, may free any value of it, the one the walk is on included: the
       free takes effect at once, and the slot is not reused before the walk moves on or ends. Removing from any other
@@ -2543,13 +2556,13 @@ let nodes := root.walk() |> iter.count();
       `walk`, R-059, R-230, whose loop gets a fresh label and, for a binding of one name, that name as a second label;
       `(_ and _)` and `(_ or _)`, whose left operand is eager and right lazy, so the right runs only when needed, R-101;
       `(not _)`, R-101; and `(let _ := _ else {_})`, one `switch` whose other arm ends the path, R-212. A `for` over a
-      value known at compile time stays a run time loop. `(unroll for _ in _ {_})` is a macro that unrolls a walk known
-      at compile time into one copy of the body per element, each type-checked for its own element, so a walk over
-      `meta.fields(T)` may meet a new type each time, R-075. Each copy is a core labelled block, R-284: `continue`
-      leaves the copy and `break` leaves them all. The macro walks with `loop`, never with `for`, ends the walk after
-      its last entry as `for` does, R-194, and no macro is overloaded, R-255. These use only `switch` and `loop`, and
-      `for` one `defer`, which ends its walk, R-194; the rest of the prelude uses them freely, and a definition whose
-      expansion needs itself is a cycle error, R-198.
+      value known at compile time stays a run time loop. `(unroll for _ in _ {_})`, with its labelled form, R-230, is a
+      macro that unrolls a walk known at compile time into one copy of the body per element, each type-checked for its
+      own element, so a walk over `meta.fields(T)` may meet a new type each time, R-075. Each copy is a core labelled
+      block, R-284: `continue` leaves the copy and `break` leaves them all. The macro walks with `loop`, never with
+      `for`, ends the walk after its last entry as `for` does, R-194, and no macro is overloaded, R-255. These use only
+      `switch` and `loop`, and `for` one `defer`, which ends its walk, R-194; the rest of the prelude uses them freely,
+      and a definition whose expansion needs itself is a cycle error, R-198.
 
 ## Expressions and literals
 
@@ -2579,31 +2592,33 @@ let query := sql"select t.id, g.name from todos t left join tags g on g.todo_id 
       operand and a division by zero are compile errors at the operator. `/` over two untyped integers divides as
       integers truncating toward zero and `%` is the truncating remainder, as Go's constants do, while `/` with an
       untyped float operand is exact: `const X := 7 / 2;` is `3`, `-7 / 2` is `-3` and `7 / 2.0` is `3.5`. An operator
-      that does not fold, a library's `~=`, takes the one overload of its symbol that fits its untyped operands, so
-      `0.1 + 0.2 ~= 0.3` is `f32` where only `f32` attaches `~=`. Calls and operators default alike: where several
-      candidates fit and only untyped arguments tell them apart, those take their defaults below once, over the whole
-      expression, and the filter runs again, R-282, so `math.sqrt(2.0)` over `f32` and `f64` overloads is the `f64` one.
-      A literal as a receiver has its default type, since its type finds the function, R-185. An untyped value takes the
-      type its place expects, R-120, the other operand's type in an operator, R-192, or its parameter's in the one
-      overload that fits, R-186. It takes a distinct type wherever it would take the base, in any module, R-033, R-044,
-      so `Money(Euro).(250) * 2` is a `Money(Euro)`, and the distinct type's `requires` clause is checked on it while
+      that does not fold, a library's `~=`, takes the one overload of its symbol that fits its untyped operands, so `0.1
+      + 0.2 ~= 0.3` is `f32` where only `f32` attaches `~=`. Calls and operators default alike: where several candidates
+      fit and only untyped arguments tell them apart, those take their defaults below once, over the whole expression,
+      and the filter runs again, R-282, so `math.sqrt(2.0)` over `f32` and `f64` overloads is the `f64` one. A literal
+      as a receiver has its default type, since its type finds the function, R-185. An untyped value takes the type its
+      place expects, R-120, the other operand's type in an operator, R-192, or its parameter's in the one overload that
+      fits, R-186. It takes a distinct type wherever it would take the base, in any module, R-033, R-044, so
+      `Money(Euro).(250) * 2` is a `Money(Euro)`, and the distinct type's `requires` clause is checked on it while
       compiling, so `let t: Celsius = 200;` is a compile error where `Celsius` requires `value <= 60`, R-154. A `$T`
       binds in R-084's order, an untyped literal given for it last and its default only after that, so `lanes[..] |>
       iter.fold(u32.(0), fn(total, lane) total + lane)` folds in `u32`, and with a bare `0` the accumulator is `s32`. In
       a generic body a literal takes a `T` only through `IntegerLiteral` or `FloatLiteral`, R-310. A literal its type
       cannot hold exactly is a compile error, except a decimal float into a binary float type, which rounds, R-262, and
       an integral float literal takes an integer type when it is exact, `const NS: u64 = 1e9;`. Where nothing gives a
-      type, an integer is `s32`, a float is `f64` and a character `char`, R-100, so `for _ in 0 .. 4` walks `s32` and
-      `let offset := -1;` is an `s32`; where the body then uses such a loop variable as another integer type, the
-      error's `certain` help types the range, `for value in u32.(0) .. 100`, R-141. A count or an index states its type
-      where it is declared, `let count: u64 = 0;`, or takes it from its place, and a `let mut` initialized only from
-      untyped literals must state it, but for a bare `true` or `false`, R-210. An untyped float is an exact rational or
-      negative zero, and a fold with a
-      float operand whose exact result is zero takes the sign IEEE 754 gives it rounding to nearest: prefix `-` flips
-      it, so `-0.0` is negative zero and `-(-0.0)` is `0.0`; a product or quotient is negative zero when exactly one
-      operand is negative, `0.0 * -2` and `-0.0 * 2` alike; a sum or difference only when both terms are negative zero,
-      `-0.0 + -0.0` and `-0.0 - 0.0`, so `-0.0 + 0.0` and `1.0 - 1.0` are `0.0`. Negative zero takes a float type as
-      `-0.0` and an integer type as `0`. A comparison folds as IEEE 754 compares, so `-0.0 == 0.0` is `true` and
+      type, an integer is `s32`, a float is `f64` and a character `char`, R-100, so `let offset := -1;` is an `s32`. The
+      variable of a `for` over a range of untyped integers takes the type of its first use in the body, in source order,
+      whose place expects an integer type, an index, an argument, an operand or an assignment, so in `for i in 0 .. 4 {
+      sum += values[i]; }` it is a `u64`, and `s32` where no use states one, `for _ in 0 .. 4`. A bound that type cannot
+      hold is an error at the bound, and where a later use wants another integer type, the error's `certain` help types
+      the range, `for value in u32.(0) .. 100`, R-141. A count or an index states its type where it is declared, `let
+      count: u64 = 0;`, or takes it from its place, and a `let mut` initialized only from untyped literals must state
+      it, but for a bare `true` or `false`, R-210. An untyped float is an exact rational or negative zero, and a fold
+      with a float operand whose exact result is zero takes the sign IEEE 754 gives it rounding to nearest: prefix `-`
+      flips it, so `-0.0` is negative zero and `-(-0.0)` is `0.0`; a product or quotient is negative zero when exactly
+      one operand is negative, `0.0 * -2` and `-0.0 * 2` alike; a sum or difference only when both terms are negative
+      zero, `-0.0 + -0.0` and `-0.0 - 0.0`, so `-0.0 + 0.0` and `1.0 - 1.0` are `0.0`. Negative zero takes a float type
+      as `-0.0` and an integer type as `0`. A comparison folds as IEEE 754 compares, so `-0.0 == 0.0` is `true` and
       `-0.0 < 0.0` is `false`. An untyped integer has no sign at zero: `-0` is `0`, and `0.0` in a float type.
 - [ ] **R-262** A number literal is one token: a digit, then any run of digits, letters and `_`, a `.` when the token
       holds no `.` yet and a digit follows it, or in a `0x` token hexadecimal digits, `_` only between two of them,
@@ -2760,8 +2775,9 @@ let line := text.join(memory, parts);
       written. A `\` at the end of a line joins it with the next: the `\`, the line break and the spaces and tabs the
       next line starts with are no part of the text, so a space between two words stands before the `\`. A `\` with only
       spaces or tabs between it and the line's end is an error at the `\`, whose fix deletes them. `f"..."` reads its
-      text as this literal does, these two rules among them; any other prefixed literal gets it raw, R-195. `nya format`
-      changes nothing between the quotes, R-004, and the grammar of R-007 needs no new token.
+      text as this literal does, these two rules among them, and a `"` inside one of its holes belongs to the hole,
+      R-281; any other prefixed literal gets it raw, R-195. `nya format` changes nothing between the quotes, R-004, and
+      the grammar of R-007 needs no new token.
 - [ ] **R-107** `String` is the one text type, a read-only view of bytes that are always valid UTF-8; it holds
       `start: *u8` and `count: u64`, the byte count. A literal is a `String` in read-only memory. Text is built in a
       `text.Buffer`, which writes a whole `char` at a time, never by index, so the encoding holds, and whose `view()` is
@@ -2847,15 +2863,16 @@ let line := text.join(memory, parts);
       `f"..."`, `sql"..."` and `html"..."`. `f"..."` is a compile time literal from `language/core`, a macro over
       `meta.Literal`, R-195, R-255: it finds its own holes, `{expression}` with options after `:`, and `{{` and `}}` for
       the braces, a lone `}` outside a hole being an error at its byte; a hole ends at the `}` that balances its `{`, so
-      a `.{ ... }` or a block inside it is ordinary code; each hole is a typed tree bound as a value, never spliced as
-      text, and an option that does not fit its value fails at its byte. A hole is ordinary code, so a `$name` in a
-      `quote` splices into it, R-255. A hole whose value is untyped takes the defaults of R-261, so `{2 + 3}` prints an
-      `s32`. Its value is a `String` built in an `io.Writer`, R-209, over `context.temporary`, R-200, except where a
-      printing call takes it straight, R-209. It is in v1, the prelude's one formatter, and `io.println` and `io.print`
-      take a `String` or an `f"..."`, R-209, so `f` is the one way to format. `meta.Code.prefixed: fn(code: meta.Code,
-      name: String) -> ?meta.Literal` in `std/meta` is how a macro tells the two apart, and any library's macro may ask
-      it: the literal whose prefix is written `name`, its `text` raw between the quotes, and `.none` for any other code,
-      a value that such a literal made earlier included.
+      a `.{ ... }`, a block or a string literal inside it is ordinary code: in `f"{names["a"]}"` the quotes in the hole
+      do not end the text, since the hole is lexed as code, a nested `f"..."` among it; each hole is a typed tree bound
+      as a value, never spliced as text, and an option that does not fit its value fails at its byte. A hole is ordinary
+      code, so a `$name` in a `quote` splices into it, R-255. A hole whose value is untyped takes the defaults of R-261,
+      so `{2 + 3}` prints an `s32`. Its value is a `String` built in an `io.Writer`, R-209, over `context.temporary`,
+      R-200, except where a printing call takes it straight, R-209. It is in v1, the prelude's one formatter, and
+      `io.println` and `io.print` take a `String` or an `f"..."`, R-209, so `f` is the one way to format.
+      `meta.Code.prefixed: fn(code: meta.Code, name: String) -> ?meta.Literal` in `std/meta` is how a macro tells the
+      two apart, and any library's macro may ask it: the literal whose prefix is written `name`, its `text` raw between
+      the quotes, and `.none` for any other code, a value that such a literal made earlier included.
 
 ### Pointers, null and zero
 
@@ -2998,12 +3015,12 @@ const crashed := fn(trap: *meta.Trap) -> noreturn {
       time, and `checks = .off` removes it for the kinds this requirement lists as removable, never by turning it into
       an assumption. Any trap while compile time code runs is a compile error naming the kind and the compile time call
       stack, R-143. Every trap ends in the one function the program marks `@crash_handler`, with a default in `std`.
-      `meta.TrapKind`, which the compiler supplies since `limit` is reserved, R-401, is the one list of trap kinds:
-      `assert`, `bounds`, `overflow`, `shift`, `division`, `tag`, `alias`, `predicate`, `limit`, `handle`, `hole`,
-      `unreachable`, `unimplemented`, R-216, `uninitialized`, R-277, `memory`, an AddressSanitizer or reference mode
-      finding routed into the capture, R-188, R-349, `out_of_memory`, `stack`, a guard page hit, and `fault`, a hardware
-      fault or a signal from C: segmentation, bus error, illegal instruction, a memory tag mismatch or a Windows access
-      violation, R-316. `checks = .off`, R-240, removes `assert`, `predicate` but a distinct type's, R-154, `alias`,
+      `meta.TrapKind`, which the compiler supplies, R-401, is the one list of trap kinds: `assert`, `bounds`,
+      `overflow`, `shift`, `division`, `tag`, `alias`, `predicate`, `limit`, `handle`, `hole`, `unreachable`,
+      `unimplemented`, R-216, `uninitialized`, R-277, `memory`, an AddressSanitizer or reference mode finding routed
+      into the capture, R-188, R-349, `out_of_memory`, `stack`, a guard page hit, and `fault`, a hardware fault or a
+      signal from C: segmentation, bus error, illegal instruction, a memory tag mismatch or a Windows access violation,
+      R-316. `checks = .off`, R-240, removes `assert`, `predicate` but a distinct type's, R-154, `alias`,
       `uninitialized`, whose loads then `freeze`, R-277, and `limit`; every build keeps `bounds`, `overflow`, `shift`,
       `division`, `tag`, `handle`, `hole`, `unreachable`, `unimplemented`, `memory`, `stack`, `fault` and
       `out_of_memory`. `debug`, `test` and `fuzz` builds ignore `checks = .off`, since there the checks are the oracle,
@@ -3145,18 +3162,20 @@ let port := u16.parse(text)!;
       has its primary span on the receiver, the value the error names, R-282.
 - [ ] **R-222** A `pub` attachment from the scope that declares a type goes wherever the type goes. A non-`pub` one is
       seen only where the declaring scope's non-`pub` names are, R-022, and makes the type meet a shape only there, for
-      a clause that stands there and for a call or a type written there. One from any other scope, a foreign attachment,
-      is seen only in that scope and in the scopes that import it directly, an import that counts as used, R-124, never
-      further, so two libraries attaching to one type never meet unless one scope imports both, and there a call both
-      answer is an error naming both. The declaring scope's attachments and operators always win: another scope
-      attaching a name the type already has is an error at the attachment. A foreign attachment serves calls,
-      `velocity.length()`, and never makes a type meet a shape, R-223, or an induced one, R-237: membership comes only
-      from attachments in the type's declaring scope or in the shape's, `std` for the built-in types. To give a foreign
-      type a membership, a scope wraps it in a `distinct`, which inherits the base's attachments, R-033, and attaches
-      there. So membership is the same in every scope outside the declaring one, coherence is local, and `Map(Point,
-      u32)` hashes one way in the whole program with no program-wide check. Go to definition lands on the attachment,
-      and `nya query symbols '<Type>.*'` lists every attachment of a type, each one a symbol, R-340. Replaces the
-      `@extension` mark: attaching is the one form.
+      a clause that stands there and for a call or a type written there. A batch function counts as its element's own:
+      one attached to `Slice` whose first parameter is a `Slice` of `E` or of a pointer to `E`, `const Slice.hurt :=
+      fn(entities: Slice(*mut Entity))`, R-185, and that stands in the scope that declares `E`, goes wherever `E` goes,
+      as `E.poke` does. One from any other scope, a foreign attachment, is seen only in that scope and in the scopes
+      that import it directly, an import that counts as used, R-124, never further, so two libraries attaching to one
+      type never meet unless one scope imports both, and there a call both answer is an error naming both. The declaring
+      scope's attachments and operators always win: another scope attaching a name the type already has is an error at
+      the attachment. A foreign attachment serves calls, `velocity.length()`, and never makes a type meet a shape,
+      R-223, or an induced one, R-237: membership comes only from attachments in the type's declaring scope or in the
+      shape's, `std` for the built-in types. To give a foreign type a membership, a scope wraps it in a `distinct`,
+      which inherits the base's attachments, R-033, and attaches there. So membership is the same in every scope outside
+      the declaring one, coherence is local, and `Map(Point, u32)` hashes one way in the whole program with no
+      program-wide check. Go to definition lands on the attachment, and `nya query symbols '<Type>.*'` lists every
+      attachment of a type, each one a symbol, R-340. Replaces the `@extension` mark: attaching is the one form.
 
 ### Overloading
 
@@ -3641,30 +3660,31 @@ x = -1;
 - [ ] **R-269** Precedence is a directed acyclic graph of named groups. `language/core` declares its groups with
       `meta.precedence_groups(.{ ... })`, each entry naming the groups it is `higher_than` or `lower_than` and its
       `associativity`, `.left` by default, `.right` or `.none`; the argument is a literal the syntax pass reads without
-      running code. An operator joins a group with `@precedence(group)` on its declaration. A new infix symbol without
-      one is an error at its declaration; a further overload keeps the symbol's group; one symbol has one group in the
-      whole program, and declaring it in a second is an error naming both. A group's name is qualified by its declaring
-      scope, `types.alternative`, so two libraries' groups never collide by name; a file names an imported group through
-      the constant that binds its declaring scope, as any other name, R-238, `const ops := scope "groups";` then
-      `@precedence(ops.combine)`, and messages write it under the declaring scope's stated name, and a library may put a
-      new symbol into an imported group. A library may add a group placed against imported ones,
-      `.{ lower_than = .{ .add }, higher_than = .{ .compare } }`, never a relation between two imported groups, and a
-      group that would close a cycle is an error where it is declared. `language/core`'s order, tightest first:
-      `multiply`, `add`, `shift`, `range`, `annotation`, `pipe`, `compare`, `equal`, `test`, then `not`; `bit_and`,
-      `bit_xor`, `bit_or`, then `not`; and `not` above `and` and `or`, which are unrelated; `std/types` places the
-      tower's groups, R-375. A group's name in the literal and in `@precedence(group)`, `.and`, `.or` and `.not` among
-      them, is a member of a type the compiler supplies, R-401, which no source declares. The table below gives each
-      `language/core` symbol its group; `annotation` holds none of them and is the group for a library's conversion
-      operators, as a parser's `:>`. So `a + b << c` and `a < b == c` parse, `< > <= >= == !=` do not chain, and `xs |>
-      iter.count() == 0` compares the count, R-218. Two adjacent operators from groups with no path between them are an
-      error whose fix adds parentheses: comparison and bitwise, `a & m == 0`, or `and` and `or`. A prefix or postfix
-      operator without a group, calls, fields, indexing, `?` and `!` bind tighter than every group, R-036; one with a
-      group stays in the flat chain and folds at its group, so with every `..` form in `range`, `length + 2..` is
-      `(length + 2)..` and `not a == b` is `not (a == b)`. As in Haskell, a grouped prefix right of a tighter infix, or
-      a grouped postfix left of one, is an error offering parentheses: `a == not b`, `x * ..n`. The parser keeps a chain
-      flat, and a syntax-only query folds it with the groups read from imported files, so a parse survives a missing
-      import or an import cycle, R-024. Assignment is a statement and has no value; inside a form operand, as `with
-      context.clock = &mut simulated {`, `=` folds in a built-in group looser than `and` and `or`, and nowhere else.
+      running code, whose keys are the groups' names behind a `.`, `.multiply = .{ higher_than = .{ .add } }`, a form of
+      this literal alone. An operator joins a group with `@precedence(group)` on its declaration. A new infix symbol
+      without one is an error at its declaration; a further overload keeps the symbol's group; one symbol has one group
+      in the whole program, and declaring it in a second is an error naming both. A group's name is qualified by its
+      declaring scope, `types.alternative`, so two libraries' groups never collide by name; a file names an imported
+      group through the constant that binds its declaring scope, as any other name, R-238, `const ops := scope
+      "groups";` then `@precedence(ops.combine)`, and messages write it under the declaring scope's stated name, and a
+      library may put a new symbol into an imported group. A library may add a group placed against imported ones, `.{
+      lower_than = .{ .add }, higher_than = .{ .compare } }`, never a relation between two imported groups, and a group
+      that would close a cycle is an error where it is declared. `language/core`'s order, tightest first: `multiply`,
+      `add`, `shift`, `range`, `annotation`, `pipe`, `compare`, `equal`, `test`, then `not`; `bit_and`, `bit_xor`,
+      `bit_or`, then `not`; and `not` above `and` and `or`, which are unrelated; `std/types` places the tower's groups,
+      R-375. A group's name in the literal and in `@precedence(group)`, `.and`, `.or` and `.not` among them, is a member
+      of a type the compiler supplies, R-401, which no source declares. The table below gives each `language/core`
+      symbol its group; `annotation` holds none of them and is the group for a library's conversion operators, as a
+      parser's `:>`. So `a + b << c` and `a < b == c` parse, `< > <= >= == !=` do not chain, and `xs |> iter.count() ==
+      0` compares the count, R-218. Two adjacent operators from groups with no path between them are an error whose fix
+      adds parentheses: comparison and bitwise, `a & m == 0`, or `and` and `or`. A prefix or postfix operator without a
+      group, calls, fields, indexing, `?` and `!` bind tighter than every group, R-036; one with a group stays in the
+      flat chain and folds at its group, so with every `..` form in `range`, `length + 2..` is `(length + 2)..` and `not
+      a == b` is `not (a == b)`. As in Haskell, a grouped prefix right of a tighter infix, or a grouped postfix left of
+      one, is an error offering parentheses: `a == not b`, `x * ..n`. The parser keeps a chain flat, and a syntax-only
+      query folds it with the groups read from imported files, so a parse survives a missing import or an import cycle,
+      R-024. Assignment is a statement and has no value; inside a form operand, as `with context.clock = &mut simulated
+      {`, `=` folds in a built-in group looser than `and` and `or`, and nowhere else.
 
 | group        | `language/core` symbols                                                                |
 | :----------- | :------------------------------------------------------------------------------------- |
@@ -3877,62 +3897,62 @@ with context.allocator = memory {
       its own struct `#context.Field.{ name = "ui" }`, the tag naming the field, as Jai's `#add_context` does, so
       `context.ui` is the UI library's. `with context.allocator = memory { ... }` stores into the field in place for one
       block and restores it at the block's exit, a `defer`, R-056, so a closure or a stored `*Context` sees the
-      replacement while the block runs. The pointer reaches each function as a hidden parameter, never through
-      thread-local storage; only entries from C, callback trampolines and the crash capture, R-315, read it from a
-      per-thread slot, which on `none` is a register the target names, `tpidr_el1`, the `gs` base or `tp`, set by the
-      entry the program writes and documented by `std/os/none`. A thread does not inherit its parent's context whole:
-      `thread.start` and `workers.spawn` take an options struct, `.{ name, context }`, before the function the thread
-      runs, R-250, its `context` the new thread's, built by the caller with `context.for_thread(.{ ... })`, which keeps
-      the parent's effect tables, R-224, as `with` replaced them, so a simulated program stays simulated on every
-      thread, gives the thread an arena of its own as `allocator`, with the capacity of the starting thread's, and a
-      fresh `temporary`, both made by `thread.start`, gives `random` a child generator split from the parent's by the
-      new thread's index, so the streams differ and are fixed by the seed, never by start order, keeps the parent's
-      `environment`, so a thread started in a simulation sees the simulated platform, gives `logger`, `profiler` and
-      `live` those of `context.defaults`, the one record of the program's observers that all its threads share, never
-      what a `with` of the parent had put there, whose block may end before the thread does, R-188, keeps the parent's
-      `defaults`, so a sink set in it, R-265, holds on every thread started after that and one list shows what the whole
-      program holds open, R-432, keeps the parent's `hash_key`, so a map crosses threads as it is, R-226, starts every
-      other field from its defaults, carries none of the parent's other `with` replacements, and sets only what the call
-      names, such as `logger`, `context.for_thread(.{ logger = own })`, or `state`, the struct the program tags
-      `#context.State`, passed as a value that must be `Sendable`, R-250, usually a struct of `Mutex` handles, or the
-      call is a compile error. Mutable data both threads write lives in a `thread.Mutex(T)` handle, R-235, that the
-      creator passes. A pool, a job system or a server's workers take one such context in their options, `.{ context =
-      context.for_thread(.{ ... }) }`, and each worker starts from a copy of it with an `allocator` and a `temporary`
-      arena of its own. `join` hands the arena `thread.start` made as `allocator` over to the `context.allocator` of the
-      thread that joins, `adopt`, R-188, which cannot fail; one the call named stays its owner's: what the thread
-      allocated, a container it grew first, R-277, among it, stays valid as if the joining thread had pushed it there,
-      and the container may grow again on that thread. A worker of `thread.group`, and so of `iter`'s parallel folds,
-      follows the same rule, its arena handed over at the end of the block, and so does a pool's or a server's worker
-      when the pool or the server ends. A thread that is never joined keeps its arena until the process ends. An arena
-      takes pushes from one thread at a time, so sharing one is asked for by name, `context.for_thread(.{ allocator =
-      memory })`, by a caller that sees to it that no other thread pushes into `memory` until the join; the race
-      detector of R-297 reports one that does. An `allocator` named in the context a pool or a server takes is refused
-      with kind `assert`, R-121, where more than one worker starts from it. A container that several threads grow under
-      one lock, R-235, is created with an arena named for it and used under that lock alone, since otherwise it keeps
-      the arena of whichever thread grew it first. A test or a simulation gives its own. Before `main` and before each
-      test, every field starts from its struct's defaults, R-117, and the environment from the process, or from the
-      test's own. Context fields lay out ordered by the stable key of their declaring scope, R-025, so entry from C and
-      the crash capture read them by offset, and a patch that adds or removes a field reruns `main` under `nya watch`,
-      R-029. The context is the one state not passed as a parameter, and every function reaches it without naming it: no
-      signature lists it and nothing propagates through callers. The language server shows on each function the context
-      fields it and its callees read and write, and `nya query context` lists them, so the dependency is seen without
-      being written. The field list is a library, `std/context`, not the language: `context.environment` is the
-      program's start: `program`, the name it was started under, argv's first entry; `arguments`, the rest of argv;
-      `variables`, the environment variables; `executable`, the path of the running file; `working_directory`;
-      `process_id`; and `platform`, the operating system, architecture, CPU features, page size and processor count,
-      R-232. Beside it stand `context.allocator`, the default arena, and `context.temporary`, a scratch arena reset per
-      frame or request; the observers `context.logger` and `context.profiler`, and `context.live`, the list of what the
-      program holds open, R-432, `context.allocations`, the ledger of who holds how much memory, and `context.crashing`,
-      the state the crash capture of R-208 was given at the start, and `context.defaults`, a `*mut` to the record of the
-      `logger`, `profiler` and `live` that threads start with, whose type is `@synchronizes`, R-250, so one thread may
-      set a field while another starts a thread, and which a test and a simulation replace by one of their own, so that
-      they see what their threads log, trace and open, and which ends only once those threads have, while the crash
-      handler is only the one `@crash_handler` function, R-121, never a context field; `context.random`, the seeded
-      generator, and `context.entropy`; `context.hash_key: (u64, u64)`, the key of every `Map` and `Set`, R-226; the
-      effect tables of R-224 and the registries of R-263; `context.thread`, the index and the name of the thread that
-      owns this context, `main`'s and each started thread's from its first instruction; and `context.state`, the one
-      struct the program tags `#context.State`. A program reads its arguments as `context.environment.arguments` and
-      nowhere else, so a test runs `main` with any command line.
+      replacement while the block runs. A `with` takes one assignment, and two replacements are two nested ones. The
+      pointer reaches each function as a hidden parameter, never through thread-local storage; only entries from C,
+      callback trampolines and the crash capture, R-315, read it from a per-thread slot, which on `none` is a register
+      the target names, `tpidr_el1`, the `gs` base or `tp`, set by the entry the program writes and documented by
+      `std/os/none`. A thread does not inherit its parent's context whole: `thread.start` and `workers.spawn` take an
+      options struct, `.{ name, context }`, before the function the thread runs, R-250, its `context` the new thread's,
+      built by the caller with `context.for_thread(.{ ... })`, which keeps the parent's effect tables, R-224, as `with`
+      replaced them, so a simulated program stays simulated on every thread, gives the thread an arena of its own as
+      `allocator`, with the capacity of the starting thread's, and a fresh `temporary`, both made by `thread.start`,
+      gives `random` a child generator split from the parent's by the new thread's index, so the streams differ and are
+      fixed by the seed, never by start order, keeps the parent's `environment`, so a thread started in a simulation
+      sees the simulated platform, gives `logger`, `profiler` and `live` those of `context.defaults`, the one record of
+      the program's observers that all its threads share, never what a `with` of the parent had put there, whose block
+      may end before the thread does, R-188, keeps the parent's `defaults`, so a sink set in it, R-265, holds on every
+      thread started after that and one list shows what the whole program holds open, R-432, keeps the parent's
+      `hash_key`, so a map crosses threads as it is, R-226, starts every other field from its defaults, carries none of
+      the parent's other `with` replacements, and sets only what the call names, such as `logger`,
+      `context.for_thread(.{ logger = own })`, or `state`, the struct the program tags `#context.State`, passed as a
+      value that must be `Sendable`, R-250, usually a struct of `Mutex` handles, or the call is a compile error. Mutable
+      data both threads write lives in a `thread.Mutex(T)` handle, R-235, that the creator passes. A pool, a job system
+      or a server's workers take one such context in their options, `.{ context = context.for_thread(.{ ... }) }`, and
+      each worker starts from a copy of it with an `allocator` and a `temporary` arena of its own. `join` hands the
+      arena `thread.start` made as `allocator` over to the `context.allocator` of the thread that joins, `adopt`, R-188,
+      which cannot fail; one the call named stays its owner's: what the thread allocated, a container it grew first,
+      R-277, among it, stays valid as if the joining thread had pushed it there, and the container may grow again on
+      that thread. A worker of `thread.group`, and so of `iter`'s parallel folds, follows the same rule, its arena
+      handed over at the end of the block, and so does a pool's or a server's worker when the pool or the server ends. A
+      thread that is never joined keeps its arena until the process ends. An arena takes pushes from one thread at a
+      time, so sharing one is asked for by name, `context.for_thread(.{ allocator = memory })`, by a caller that sees to
+      it that no other thread pushes into `memory` until the join; the race detector of R-297 reports one that does. An
+      `allocator` named in the context a pool or a server takes is refused with kind `assert`, R-121, where more than
+      one worker starts from it. A container that several threads grow under one lock, R-235, is created with an arena
+      named for it and used under that lock alone, since otherwise it keeps the arena of whichever thread grew it first.
+      A test or a simulation gives its own. Before `main` and before each test, every field starts from its struct's
+      defaults, R-117, and the environment from the process, or from the test's own. Context fields lay out ordered by
+      the stable key of their declaring scope, R-025, so entry from C and the crash capture read them by offset, and a
+      patch that adds or removes a field reruns `main` under `nya watch`, R-029. The context is the one state not passed
+      as a parameter, and every function reaches it without naming it: no signature lists it and nothing propagates
+      through callers. The language server shows on each function the context fields it and its callees read and write,
+      and `nya query context` lists them, so the dependency is seen without being written. The field list is a library,
+      `std/context`, not the language: `context.environment` is the program's start: `program`, the name it was started
+      under, argv's first entry; `arguments`, the rest of argv; `variables`, the environment variables; `executable`,
+      the path of the running file; `working_directory`; `process_id`; and `platform`, the operating system,
+      architecture, CPU features, page size and processor count, R-232. Beside it stand `context.allocator`, the default
+      arena, and `context.temporary`, a scratch arena reset per frame or request; the observers `context.logger` and
+      `context.profiler`, and `context.live`, the list of what the program holds open, R-432, `context.allocations`, the
+      ledger of who holds how much memory, and `context.crashing`, the state the crash capture of R-208 was given at the
+      start, and `context.defaults`, a `*mut` to the record of the `logger`, `profiler` and `live` that threads start
+      with, whose type is `@synchronizes`, R-250, so one thread may set a field while another starts a thread, and which
+      a test and a simulation replace by one of their own, so that they see what their threads log, trace and open, and
+      which ends only once those threads have, while the crash handler is only the one `@crash_handler` function, R-121,
+      never a context field; `context.random`, the seeded generator, and `context.entropy`; `context.hash_key: (u64,
+      u64)`, the key of every `Map` and `Set`, R-226; the effect tables of R-224 and the registries of R-263;
+      `context.thread`, the index and the name of the thread that owns this context, `main`'s and each started thread's
+      from its first instruction; and `context.state`, the one struct the program tags `#context.State`. A program reads
+      its arguments as `context.environment.arguments` and nowhere else, so a test runs `main` with any command line.
 - [ ] **R-315** nya's calling convention passes `context` to every nya function as an implicit first parameter in a
       register, as Odin does, and no signature shows it, R-200. A `@c_import` call passes none. One thread-local slot
       per thread holds the pointer only for entry from C, a `@c_export` function or a callback trampoline, R-227, and
@@ -4224,33 +4244,40 @@ const Bullets := meta.soa(Bullet);
       R-077, as a clock read is.
 - [ ] **R-080** Compile time execution has the target's sizes, layouts and float semantics, not the host's, its float
       math from `std/math`, never the host's `libm`, R-042, and two budgets per top level evaluation, fixed at 10^9
-      steps and 1 GB of memory. Exceeding either is an error with the call stack. Every memoized result stores the steps
-      and bytes its first evaluation charged, and a hit, in memory, from the cache of R-017 or in a journal replay,
-      R-260, charges them again, so a budget depends only on the program, never on what is cached: a constant fails at
-      the same point cold, warm and in `nya lsp`. A constant is a top level evaluation of its own: one that reads it is
-      charged its value's bytes and none of its steps.
+      steps and 1 GB of memory. A step is one instruction, and an instruction that writes memory counts one more for
+      each 64 bytes it writes, so a copy of 100 MB costs what it takes. The evaluations that run at one time in one
+      process share 1 GB in all: one that meets that limit while others run gives its memory back and starts again once
+      it runs alone, so it waits and fails only where it would alone. Exceeding either is an error with the call stack.
+      Every memoized result stores the steps and bytes its first evaluation charged, and a hit, in memory, from the
+      cache of R-017 or in a journal replay, R-260, charges them again, so a budget depends only on the program, never
+      on what is cached: a constant fails at the same point cold, warm and in `nya lsp`. A constant is a top level
+      evaluation of its own: one that reads it is charged its value's bytes and none of its steps.
 - [ ] **R-081** The language server evaluates compile time code exactly as `nya build` does and never carries out
       `Builder` requests, so a constant has the same value in the editor and in the build. It never clones or fetches,
       so opening a file pulls no code from the network and never prompts for credentials: a repository missing under
-      `vendor/` is a diagnostic at the import offering `nya build`, R-286. Native macros, R-274, run there in one child
-      process, `nya` started as a macro host, restarted after a crash, which becomes a diagnostic at the macro's use;
-      `nya build` may run them in its own process. A generated test holds the property: for each seed, the diagnostics
-      and checked types of every declaration from `nya check` equal those the server reports after replaying a seeded
-      edit sequence, but for what only the lowering refuses, `N0026`, a `not supported yet` it gives and a body's `let x
-      := 1e-9;`, which shows in `nya check` alone, since `nya lsp` lowers nothing, R-381. The server takes what it must
-      know of a project, its target, grants, options and the formatter's two settings, from the project's build program,
-      R-440, and from no other file: the one of the nearest `build.nl` above the file, or the default one. It runs that
-      program's `main` as `nya check` without a word does, `builder.command` being `.check` and `builder.words` empty,
-      so the editor and that command agree. Opening a file so runs code that can do nothing to the machine: `main` runs
-      in the interpreter without effects, R-078, under the budget of R-080, its requests are never carried out, nothing
-      is fetched, and a vendored package's `build.nl` never runs, R-307. A build program with an error gives its
-      diagnostics, and the server goes on with the settings of its last run without one, else with the default
-      program's. The server checks one active target, the one the build program states, else the host's. `nya check`
-      checks that one too, and beside it each pair of `build.check(builder, .{ targets })`, `build.TARGETS` being every
-      pair of R-012, as a full build would; `-target <pair>` checks that pair alone. Of the pairs a program states it
-      skips `none` where no executable has a `layout`, R-181, R-288, printing each skipped pair and why. Compile time
-      code, interpreted or native, polls salsa's cancellation every 4096 steps, so a heavy constant never blocks the
-      next request, and a cancelled result is never memoized.
+      `vendor/` is a diagnostic at the import offering `nya build`, R-286. Opening a checkout runs none of its code
+      natively: in a project the user has not trusted every macro but the toolchain's own runs in the interpreter, under
+      the budget of R-080 and with the same result, R-274. The editor states the trust, as the initialization option
+      `trusted` of `nya lsp`, by the project's path in the user's own settings, and no file of the project can state it.
+      In a trusted project native macros, R-274, run in one child process, `nya` started as a macro host, restarted
+      after a crash, which becomes a diagnostic at the macro's use; `nya build` may run them in its own process. A
+      generated test holds the property: for each seed, the diagnostics and checked types of every declaration from `nya
+      check` equal those the server reports after replaying a seeded edit sequence, but for what only the lowering
+      refuses, `N0026`, a `not supported yet` it gives and a body's `let x := 1e-9;`, which shows in `nya check` alone,
+      since `nya lsp` lowers nothing, R-381. The server takes what it must know of a project, its target, grants,
+      options and the formatter's two settings, from the project's build program, R-440, and from no other file: the one
+      of the nearest `build.nl` above the file, or the default one. It runs that program's `main` as `nya check` without
+      a word does, `builder.command` being `.check` and `builder.words` empty, so the editor and that command agree.
+      Opening a file so runs code that can do nothing to the machine: `main` runs in the interpreter without effects,
+      R-078, under the budget of R-080, its requests are never carried out, nothing is fetched, and a vendored package's
+      `build.nl` never runs, R-307. A build program with an error gives its diagnostics, and the server goes on with the
+      settings of its last run without one, else with the default program's. The server checks one active target, the
+      one the build program states, else the host's. `nya check` checks that one too, and beside it each pair of
+      `build.check(builder, .{ targets })`, `build.TARGETS` being every pair of R-012, as a full build would; `-target
+      <pair>` checks that pair alone. Of the pairs a program states it skips `none` where no executable has a `layout`,
+      R-181, R-288, printing each skipped pair and why. Compile time code, interpreted or native, polls salsa's
+      cancellation every 4096 steps, so a heavy constant never blocks the next request, and a cancelled result is never
+      memoized.
 - [ ] **R-289** Compile time values have one canonical encoding: a scalar by its bits, every NaN as the canonical quiet
       NaN, R-042, so `-0.0` and `0.0` are different arguments and every NaN is one; a pointer followed, its allocations
       renumbered in depth-first order, so two equal value graphs encode equally whatever their allocation ids; padding
@@ -4816,34 +4843,34 @@ const (timed _ {_}) := fn($label: String, $body: meta.Code) -> meta.Code {
       returns code, a typed tree, never text, carrying its kind: expression, block, statements, arms, pattern, type or
       entries. `.block` is the kind of a `{ ... }` operand, apart from a bare expression, so a template's `requires
       otherwise.kind == .block` takes `else { 2 }` and refuses `else 2`, R-061; an accumulator of statements is
-      `.statements`.
-      A call to a macro expands where it stands, except inside the body of another function returning `meta.Code`, where
-      it is an ordinary compile time call returning the tree as a value, so a macro splits into helpers like any
-      function, `setters_derive` building each entry with `setter_build`. `meta.Code` exists only at compile time, never
-      in a run time value. `quote` takes the kind of what it holds, `meta.Code.empty(.arms)` starts an accumulator,
-      `code.append(part)` adds a tree of the accumulator's kind, an error at the splice otherwise, and a splice is
-      checked against the kind its place takes, a wrong one being an error at the splice. A macro's result is an
+      `.statements`. A call to a macro expands where it stands, except inside the body of another function returning
+      `meta.Code`, where it is an ordinary compile time call returning the tree as a value, so a macro splits into
+      helpers like any function, `setters_derive` building each entry with `setter_build`. `meta.Code` exists only at
+      compile time, never in a run time value. `quote` takes the kind of what it holds, `meta.Code.empty(.arms)` starts
+      an accumulator, `code.append(part)` adds a tree of the accumulator's kind, an error at the splice otherwise, and a
+      splice is checked against the kind its place takes, a wrong one being an error at the splice. Arms are spliced
+      into a `switch` without a `;`, `switch value { $arms }`, since each arm brings its own. A macro's result is an
       expression: a `quote` of several statements it returns is a block expression whose value is its last statement's,
       a hygienic block, R-271. `quote { ... }` builds one, and `$name` inside it places an argument, a `$` parameter of
       type `meta.Code` or a compile time value, the tree of a `meta.Expression` parameter, or a local of the macro. A
-      macro never injects a declaration: its caller binds what it returns,
-      `const DoorState.step := machine_derive(DoorState, DOOR[..]);`, and a macro with several outputs returns a scope
-      built with `meta.scope_make`, R-243, which the caller binds, `const settings_with := setters_derive(Settings);`.
-      Names follow the scope sets of R-271: a name written in a quote never captures or shadows a name of its caller, a
-      name built with `meta.name(...)` or spliced in binds in the caller, and a free name in a quote resolves where the
-      macro is defined. A macro reaches the caller's locals only through its arguments. The call is checked after
-      expansion like code written by hand; an error names the call as written, R-272, the language server shows the
-      expansion on hover, an operand spliced twice in both places, and completes inside a `meta.Code` operand by one
-      speculative expansion per request with a placeholder name at the cursor, cancelled with the request, as
-      rust-analyzer does, and the debugger shows the call as an inlined frame, R-273. It compiles once to native code,
-      R-274. It is Rust's procedural macro with what `syn`, `quote` and `darling` add built in: the typed tree to read,
-      R-244, `quote` to build one, and tags read as typed structs, R-175. A macro never rewrites a declaration someone
-      wrote, R-074. No function returning `meta.Code` is overloaded, R-186, nor is a compile time literal function,
-      R-195: a macro's result type is known only after expansion, so overloading could not resolve before it. A macro
-      whose body is one `quote` is a template, R-268, which runs no code; unrolling is the separate form `unroll for`,
-      R-275, never an overload of `for`. `from_residual` overloads as an ordinary function, one per residual type,
-      R-236. A `meta.Code` in a run time `let` is an error at its type annotation where one is written, otherwise at its
-      initializer's first token.
+      macro never injects a declaration: its caller binds what it returns, `const DoorState.step :=
+      machine_derive(DoorState, DOOR[..]);`, and a macro with several outputs returns a scope built with
+      `meta.scope_make`, R-243, which the caller binds, `const settings_with := setters_derive(Settings);`. Names follow
+      the scope sets of R-271: a name written in a quote never captures or shadows a name of its caller, a name built
+      with `meta.name(...)` or spliced in binds in the caller, and a free name in a quote resolves where the macro is
+      defined. A macro reaches the caller's locals only through its arguments. The call is checked after expansion like
+      code written by hand; an error names the call as written, R-272, the language server shows the expansion on hover,
+      an operand spliced twice in both places, and completes inside a `meta.Code` operand by one speculative expansion
+      per request with a placeholder name at the cursor, cancelled with the request, as rust-analyzer does, and the
+      debugger shows the call as an inlined frame, R-273. It compiles once to native code, R-274. It is Rust's
+      procedural macro with what `syn`, `quote` and `darling` add built in: the typed tree to read, R-244, `quote` to
+      build one, and tags read as typed structs, R-175. A macro never rewrites a declaration someone wrote, R-074. No
+      function returning `meta.Code` is overloaded, R-186, nor is a compile time literal function, R-195: a macro's
+      result type is known only after expansion, so overloading could not resolve before it. A macro whose body is one
+      `quote` is a template, R-268, which runs no code; unrolling is the separate form `unroll for`, R-275, never an
+      overload of `for`. `from_residual` overloads as an ordinary function, one per residual type, R-236. A `meta.Code`
+      in a run time `let` is an error at its type annotation where one is written, otherwise at its initializer's first
+      token.
 - [ ] **R-271** Names in an expansion follow scope sets, as Racket's do. A template's or macro's names are the
       definition's, and operands keep the scopes they were written in, so an expansion never captures or shadows a
       caller's name and a caller's name never reaches the template's. Member lookup on a value, as `for`'s
@@ -4867,18 +4894,18 @@ const (timed _ {_}) := fn($label: String, $body: meta.Code) -> meta.Code {
       the use; binding the operand once is the explicit form that silences it.
 - [ ] **R-274** A user macro compiles once to native code, R-345 in `COMPILER_SPEC.md`, so a later build and the
       language server call the compiled code, and the interpreter, R-080, stays the reference: compiled and interpreted
-      macros return the same tree, which a differential fuzz target checks. An expansion containing a macro call
-      expands again, to a depth of 64, past which it is an error showing the expansion chain. The expansion of the call
-      written in source is depth 1, so a chain of 64 expansions passes and the 65th is the error, at the call written in
-      source. The prelude's macros ship compiled with the toolchain. Every expansion is keyed by the macro's code key,
-      which covers everything the macro reaches, plus the hash of its input, so an edit expands again only its own uses
-      and a helper edit every use of a macro that reaches it. A template, R-268, is not compiled: a use copies its tree
-      during checking. Macros run within the bounds of R-077 and R-078. A vendored package's macros run in the
-      interpreter unless the root `build.nl` grants that package native macros, the request `.native_macros` in
+      macros return the same tree, which a differential fuzz target checks. An expansion containing a macro call expands
+      again, to a depth of 64, past which it is an error showing the expansion chain. The expansion of the call written
+      in source is depth 1, so a chain of 64 expansions passes and the 65th is the error, at the call written in source.
+      The prelude's macros ship compiled with the toolchain. Every expansion is keyed by the macro's code key, which
+      covers everything the macro reaches, plus the hash of its input, so an edit expands again only its own uses and a
+      helper edit every use of a macro that reaches it. A template, R-268, is not compiled: a use copies its tree during
+      checking. Macros run within the bounds of R-077 and R-078. A vendored package's macros run in the interpreter
+      unless the root `build.nl` grants that package native macros, the request `.native_macros` in
       `build.grant_requests`, as it grants platform modules, R-132, R-307, and the expansion is the same with the grant
-      and without it; the project's own macros are native by default. Purity is checked on the nya a macro is written
-      in, but native code that writes out of bounds owns the compiler's process, so only the grant decides what runs
-      native.
+      and without it; the project's own macros are native by default, but under `nya lsp` only in a project the user
+      trusts, R-081. Purity is checked on the nya a macro is written in, but native code that writes out of bounds owns
+      the compiler's process, so only the grant decides what runs native.
 
 ### Checks, diagnostics and the build's message loop
 
@@ -5038,18 +5065,17 @@ started.add(1, .relaxed);
       items, since the compiler never finds them: `meta.tail_call`, `meta.hole` and the intrinsic `bench.keep` are what
       it reads. An untyped literal in an annotation, `@c_import(.{ library = "c" })`, is a use of `literal_struct` like
       any other. `from_residual` is found by name on the return type, R-236, as a shape's `induced`, a tag type's
-      `check` and a tag's `label` are, COMPILER_SPEC's Language items. A type with a member named by a reserved word,
-      R-122, is an item the compiler supplies: `meta.TrapKind`, R-121, `meta.Kind`, R-279, the enums of a `meta.Code`'s
-      and a `meta.Node`'s `kind`, R-255, R-244, with `.block` and the statements' keywords, and the names of the
-      precedence groups, R-269. No source declares or marks a supplied item; a program reads one with a name,
-      `meta.TrapKind` or `meta.Kind`, through its binding of `std/meta` as any `pub` declaration there, and a
-      declaration of that name in `std/meta` is the duplicate error above, at the declaration. A type whose values the
-      compiler builds and whose declaration writes no member, `meta.Declaration` with its `.union`, stays an intrinsic,
-      R-247. An item may have a native implementation, used where it runs per node or before the interpreter exists, so
-      P2's overload resolution applies `types.subtype` and `types.converts` before P3's interpreter runs nya: its `std`
-      body is then the reference, and a differential test holds the two equal on generated inputs. A new item is a table
-      row and a dated decision, so a search for `@lang` lists every crossing `std` declares and the table's `supplied`
-      rows the rest.
+      `check` and a tag's `label` are, COMPILER_SPEC's Language items. These are items the compiler supplies:
+      `meta.TrapKind`, R-121, `meta.Kind`, R-279, the enums of a `meta.Code`'s and a `meta.Node`'s `kind`, R-255, R-244,
+      with `.block` and the statements' keywords, and the names of the precedence groups, R-269. No source declares or
+      marks a supplied item; a program reads one with a name, `meta.TrapKind` or `meta.Kind`, through its binding of
+      `std/meta` as any `pub` declaration there, and a declaration of that name in `std/meta` is the duplicate error
+      above, at the declaration. A type whose values the compiler builds and whose declaration writes no member,
+      `meta.Declaration` with its `.union`, stays an intrinsic, R-247. An item may have a native implementation, used
+      where it runs per node or before the interpreter exists, so P2's overload resolution applies `types.subtype` and
+      `types.converts` before P3's interpreter runs nya: its `std` body is then the reference, and a differential test
+      holds the two equal on generated inputs. A new item is a table row and a dated decision, so a search for `@lang`
+      lists every crossing `std` declares and the table's `supplied` rows the rest.
 - [ ] **R-247** A function marked `@intrinsic("name")` has no body and lowers to the named backend operation, as
       `@c_import` lowers to a C call: wrapping and checked arithmetic, atomics, volatile access, target features. It
       runs at compile time where the interpreter implements it, R-077. Only `std` declares intrinsics. `std/meta`
@@ -5072,10 +5098,10 @@ started.add(1, .relaxed);
       and a batch receiver, R-185, is a `Slice` of the receiver's type. Nothing else about slices is a compiler rule.
 - [ ] **R-249** The bitwise `& | ^ ~` are operators like the rest, R-192, and a type attaches the `(.{ _ })` hook,
       R-280, to be built from a `.{ }` literal: `Array` fills its storage, `Slice` places a constant array, and
-      `flags(E)` sets its bits. R-116 and R-118 then name no library type. The hook is a macro over the literal, `const
-      T.(.{ _ }) := fn(literal: meta.Literal) -> meta.Code`: `literal.is_list` tells an element list from a field
-      literal, `literal.elements: Slice(*meta.Expression)` holds a list's elements and `literal.fields: Slice(*(String,
-      meta.Expression))` a field literal's names and values, R-280.
+      `flags(E)` sets its bits. R-116 and R-118 then name no library type. The hook is a macro over the type to build
+      and the literal, `const T.(.{ _ }) := fn(T: type, literal: meta.Literal) -> meta.Code`: `literal.is_list` tells an
+      element list from a field literal, `literal.elements: Slice(*meta.Expression)` holds a list's elements and
+      `literal.fields: Slice(*(String, meta.Expression))` a field literal's names and values, R-280.
 - [ ] **R-250** A struct marked `@synchronizes` may be written by its own scope's functions through `*T`. A type crosses
       to another thread only if its type is in the induced shape `Sendable`, R-237. Scalars, `@synchronizes` types and
       every struct, tuple, array or union of members are members; a constant crosses by its name, which every thread
@@ -5425,17 +5451,18 @@ const main := fn() {
       written, never an expansion, R-272, and reads operator chains with the precedence table of the syntax pass alone,
       R-269, so it runs on a file whose imports do not check. It refuses to write a file whose comments it would lose,
       and leaves a file with a syntax error as it is and names it, exit 1, while the library behind the command formats
-      around the error for an editor. Blank lines, comment placement and anything else these rules do not fix are kept
-      as written, so formatting is idempotent. The style is opinionated and has exactly two settings, both stated by the
-      build program, `build.format(builder, .{ columns = 100, skipped = .{ "src/generated" } })`: how wide a line may
-      be, 120 without it, and the files and directories the formatter leaves alone, by their paths in the project, none
-      without it. A setting stands only for a nitpick such as the line width, never for a choice of style, and another
-      one needs a designer's decision. The command line has none: `nya format` takes paths or `-`, and `+check`. It
-      reads a file's settings from the build program of the file's project as the language server does,
-      `builder.command` being `.check`, R-081, so the command and the editor write the same bytes; a file of no project
-      has the default ones. A skipped file is left alone when a path names it too. Where the build program has an error,
-      `nya format` reports it, exits 1 and writes nothing under that project, and the server answers with no edit beside
-      the diagnostic.
+      around the error for an editor. Each statement stands on a line of its own, but for the one statement of a block
+      that fits its line; a `switch` with more than one arm has each arm on its own line; and of several blank lines one
+      is kept. A single blank line, comment placement and anything else these rules do not fix are kept as written, so
+      formatting is idempotent. The style is opinionated and has exactly two settings, both stated by the build program,
+      `build.format(builder, .{ columns = 100, skipped = .{ "src/generated" } })`: how wide a line may be, 120 without
+      it, and the files and directories the formatter leaves alone, by their paths in the project, none without it. A
+      setting stands only for a nitpick such as the line width, never for a choice of style, and another one needs a
+      designer's decision. The command line has none: `nya format` takes paths or `-`, and `+check`. It reads a file's
+      settings from the build program of the file's project as the language server does, `builder.command` being
+      `.check`, R-081, so the command and the editor write the same bytes; a file of no project has the default ones. A
+      skipped file is left alone when a path names it too. Where the build program has an error, `nya format` reports
+      it, exits 1 and writes nothing under that project, and the server answers with no edit beside the diagnostic.
 - [ ] **R-005** `nya lsp` serves the language server protocol over stdio with diagnostics on open and change,
       formatting, document symbols, hover, completion, go to definition, references, rename and semantic tokens, each
       of them over the project of the file asked about, R-442, the last for user operators, R-007.
@@ -5506,43 +5533,47 @@ const main := fn() {
 - [ ] **R-336** Every command writes its output in one of three forms, `-format human|short|json`: `human` on a
       terminal, `short` when stdout is not one, `json` on request. `json` is JSON lines on stdout, every object one
       event under one versioned envelope, `{"nya":1,"event":"test",...}`: `diagnostic`, R-140, `test`, `bench`, `fuzz`,
-      `watch`, R-018, `output`, `difference`, `hole`, R-216, `stack`, R-054, `instances`, R-085, `query`, R-340,
-      `version`, R-010, `dump`, one item of a stage's data, R-378, and `help`, `-help`'s text, and last exactly one
-      `summary` naming the command, `null` when the line names none, its exit code, its counts, its time and the trust
-      section of R-341. A usage error, `not supported yet`, an internal error and a failure of the command's own run
-      that no source file can carry, its worker threads, its current directory, the `-compiler_trace` file or standard
-      output itself, are text on stderr, the `summary` their event. A `difference` event names a file `nya format
-      +check` finds unformatted, R-004, and the first place that would change, `file`, `line` and `column`,
-      `<file>:<line>:<column>: not formatted` in `short` and `human`. A `query` event carries one answer of `nya query`,
-      its `kind` and its `answer`, a kind without an event of its own; a `callees` answer of an `@naked` function is an
-      empty list, R-180. A finding of a test, a race or a leak, R-297, a deadlock, R-333, or no progress, R-314, is a
-      `finding` object on the failing `test` event, `{kind, message, stacks, seed}`, `stacks` holding each thread's
-      frames, so each outcome stays one event; `short` writes each finding to stderr as one line `file:line:column:
-      error[<kind>]: <message>` with each frame an indented `note:` line, and `human` as `<test symbol>: <kind>`
-      followed by the frames indented in R-242's frame form. A `diagnostic` event carries `severity`, `code`, `message`,
-      `spans`, each `{file, byte_start, byte_end, line, column, end_line, end_column, text, label, primary}`, `notes`,
-      `edits`, each `{applicability, span, text}`, R-141, and `source`; a `watch` event carries `kind`, one of
-      `pending`, `applied`, `rejected`, `rerun` and `held`, `revision`, `symbols`, each `{symbol, file, line}`, in
-      source order, those the revision patches or would patch, `time_ms`, in milliseconds with microsecond precision,
-      from the save to the patch pending on `pending` and waited since on every later event of the revision,
-      `rebuild_ms` on `pending`, from the debounced change to the ORC hand-off, `caller` where R-018 names one, and
-      `threads` on `held`, each thread that has not reached a safe point by its index in start order, the main thread 0,
-      `null` where a field does not apply, its `short` and `human` lines naming each symbol beside its `file:line`,
-      R-352; the `summary` carries `command`, `exit_code`, `counts`, `time_ms` and `trust`, and that of a command which
-      can attach, R-351, `database`, `"attached"` or `"cold"`, and `stale: true` where an answer comes from a last good
-      tree, R-340. Under `nya test`, `nya fuzz` and `nya bench`, `counts` holds `passed` and `failed`, the tests, inputs
-      or benches that passed and failed, beside any key a command adds. The program's own output under `run`, `watch`
-      and `test` is an `output` event with its stream and test, never interleaved raw. `short` is one line per event,
-      `file:line:column: severity[code]: message`, the frame form of R-242, with secondary spans as indented `note:`
-      lines, ` file:line:column: note: label`; an `output` event is the program's bytes as it wrote them, on the stream
-      it wrote them to, under `short` and `human`, where nya's next line on a stream the program left inside a line
-      starts a new one, and under `json` its text, a byte that is not UTF-8 as U+FFFD. The bytes come as the program
-      writes them, not at its end, under `run` the program reads `nya`'s own standard input, and a stream whose reader
-      is gone, or that takes no more, is closed to the program too, so a prompt and a pipe work as they do without
-      `nya`. `nya test` says of a test that has run for 10 s, and again each time that time has doubled, `<test symbol>:
-      still running after <time>`, on standard error in every format and never on stdout, since it is no event and no
-      result. Events from parallel tests are written as each finishes, and the summary lists failures sorted by symbol,
-      so two runs compare. One module renders the three forms from one schema, and a CLI test checks every event kind
+      `watch`, R-018, `output`, `difference`, `hole`, R-216, `stack`, R-054, `trap`, R-121, `instances`, R-085, `query`,
+      R-340, `version`, R-010, `dump`, one item of a stage's data, R-378, and `help`, `-help`'s text, and last exactly
+      one `summary` naming the command, `null` when the line names none, its exit code, its counts, its time and the
+      trust section of R-341. A usage error, `not supported yet`, an internal error and a failure of the command's own
+      run that no source file can carry, its worker threads, its current directory, the `-compiler_trace` file or
+      standard output itself, are text on stderr, the `summary` their event. A `difference` event names a file `nya
+      format +check` finds unformatted, R-004, and the first place that would change, `file`, `line` and `column`,
+      `<file>:<line>:<column>: not formatted` in `short` and `human`. A `trap` event is a trap that ended a program
+      under `run`, `test` or `watch`: its `kind`, `message`, `file`, `line`, `column`, its `values`, as an index and a
+      length, and its `stack`. A `query` event carries one answer of `nya query`, its `kind` and its `answer`, a kind
+      without an event of its own; a `callees` answer of an `@naked` function is an empty list, R-180. A finding of a
+      test, a race or a leak, R-297, a deadlock, R-333, or no progress, R-314, is a `finding` object on the failing
+      `test` event, `{kind, message, stacks, seed}`, `stacks` holding each thread's frames, so each outcome stays one
+      event; `short` writes each finding to stderr as one line `file:line:column: error[<kind>]: <message>` with each
+      frame an indented `note:` line, and `human` as `<test symbol>: <kind>` followed by the frames indented in R-242's
+      frame form. A `diagnostic` event carries `severity`, `code`, `message`, `spans`, each `{file, byte_start,
+      byte_end, line, column, end_line, end_column, text, label, primary}`, `notes`, `edits`, each `{applicability,
+      span, text}`, R-141, and `source`; a `watch` event carries `kind`, one of `pending`, `applied`, `rejected`,
+      `rerun` and `held`, `revision`, `symbols`, each `{symbol, file, line}`, in source order, those the revision
+      patches or would patch, `time_ms`, in milliseconds with microsecond precision, from the save to the patch pending
+      on `pending` and waited since on every later event of the revision, `rebuild_ms` on `pending`, from the debounced
+      change to the ORC hand-off, `caller` where R-018 names one, and `threads` on `held`, each thread that has not
+      reached a safe point by its index in start order, the main thread 0, `null` where a field does not apply, its
+      `short` and `human` lines naming each symbol beside its `file:line`, R-352; the `summary` carries `command`,
+      `exit_code`, `counts`, `time_ms` and `trust`, and that of a command which can attach, R-351, `database`,
+      `"attached"` or `"cold"`, and `stale: true` where an answer comes from a last good tree, R-340. Under `nya test`,
+      `nya fuzz` and `nya bench`, `counts` holds `passed` and `failed`, the tests, inputs or benches that passed and
+      failed, beside any key a command adds. The program's own output under `run`, `watch` and `test` is an `output`
+      event with its stream and test, never interleaved raw. `short` is one line per event, `file:line:column:
+      severity[code]: message`, the frame form of R-242, with secondary spans as indented `note:` lines, `
+      file:line:column: note: label`, and each help as an indented `help:` line; an `output` event is the program's
+      bytes as it wrote them, on the stream it wrote them to, under `short` and `human`, where nya's next line on a
+      stream the program left inside a line starts a new one, and under `json` its text, a byte that is not UTF-8 as
+      U+FFFD. The bytes come as the program writes them, not at its end, under `run` the program reads `nya`'s own
+      standard input, and a stream whose reader is gone, or that takes no more, is closed to the program too, so a
+      prompt and a pipe work as they do without `nya`. `nya test` says of a test that has run for 10 s, and again each
+      time that time has doubled, `<test symbol>: still running after <time>`, on standard error in every format and
+      never on stdout, since it is no event and no result. Events from parallel tests are written as each finishes, and
+      the summary lists failures sorted by symbol, so two runs compare. Colour in `human` follows `NO_COLOR` and
+      `FORCE_COLOR` as a program's does, R-317. A flag written with two dashes, `--format`, is a usage error whose hint
+      names `-format`. One module renders the three forms from one schema, and a CLI test checks every event kind
       against it.
 - [ ] **R-337** Every command exits with one of five codes: 0 on success; 1 when the program is wrong, an error
       diagnostic, a warning `nya check` was told to fail on, R-144, a failed test, a surviving mutant, R-323, a bench
@@ -5733,12 +5764,15 @@ pub const line_read := fn(builder: *mut build.Builder) {
 - [ ] **R-307** Only the root project's `build.nl` runs, or without one the default of R-440. A vendored package's
       `build.nl` never runs on its own: its functions run only where the root `build.nl` calls them, and every `Builder`
       request carries the package its code came from. A request from a vendored package to run a process, or to write
-      outside `out/`, needs a grant in the root `build.nl`, `build.grant_requests(builder, "github.com/someone/engine",
-      .{ .run })`, and without one is an error naming the package and the request. The requests are `build.Request`,
-      `.run`, `.write` and `.native_macros`: `build.request_run(builder, .{ "program", "argument" })` asks to run a
-      process by its argument vector, R-317, returns nothing and runs it after `main` returns, and `.write` covers any
-      write outside `out/`; a grant names the kinds it allows. `.native_macros` lets the package's macros run as native
-      code, R-274.
+      outside its own directory under `out/`, needs a grant in the root `build.nl`, `build.grant_requests(builder,
+      "github.com/someone/engine", .{ .run })`, and without one is an error naming the package and the request. A grant
+      counts only where the root project's own code calls `build.grant_requests`: a call from a vendored package's
+      function is an error naming the package. Without a grant a vendored package writes only below
+      `out/generated/<package>/`, never into `out/cache/`, `out/bin/` or another package's directory, which `nya` and
+      the build trust. The requests are `build.Request`, `.run`, `.write` and `.native_macros`:
+      `build.request_run(builder, .{ "program", "argument" })` asks to run a process by its argument vector, R-317,
+      returns nothing and runs it after `main` returns, and `.write` covers any write outside that directory; a grant
+      names the kinds it allows. `.native_macros` lets the package's macros run as native code, R-274.
 
 ### The build's message loop
 
@@ -6353,11 +6387,11 @@ const square_update := fn(view: *mut window.Window, delta_time_s: f32) {
 ```
 
 - [ ] **R-312** The language server answers completion, hover, signature help and the inlay hints of the range shown at
-      a p99 under 50 ms, a completion that reads the index of public names, R-438, among them, and publishes diagnostics
-      for the open file at a p99 under 50 ms after a body edit and under 200 ms after an edit that changes a summary, on
-      the 1M-line corpus, measured in the simulated session suite. `nya check` attached to a warm database, R-351,
-      reports a one-file body edit's diagnostics under 200 ms from the command's start; cold, it reports its time
-      against the frontend budget of R-014.
+      a p99 under 50 ms, a completion that reads the index of public names, R-438, among them, references and a rename
+      at a p99 under 500 ms, and publishes diagnostics for the open file at a p99 under 50 ms after a body edit and
+      under 200 ms after an edit that changes a summary, on the 1M-line corpus, measured in the simulated session suite.
+      `nya check` attached to a warm database, R-351, reports a one-file body edit's diagnostics under 200 ms from the
+      command's start; cold, it reports its time against the frontend budget of R-014.
 - [ ] **R-016** An edit to one function body that keeps its summary, its signature, the values of the constants it
       defines and the layouts it uses, is rebuilt in under 8 ms, ending when the changed function's object, compiled
       alone as its revision's ORC module, is handed to the agent, and is pending in the hot reload agent under 10 ms

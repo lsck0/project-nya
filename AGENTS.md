@@ -87,8 +87,8 @@ point of why we're doing this." No port, refactor or simplification drops intros
 
 - Every project command is `cargo xtask <command>`, `cargo xtask commands` lists them, and a new one is added there,
   never as a script. PROJECT_SPEC, Development, says what each step of the gate runs.
-- `cargo xtask ci fast` before every commit; `cargo xtask ci full` at a finished feature, every few hours of work and,
-  with `gate: <phase>` in `TODO.md`'s header, at a phase's exit. A failure is one line starting `ci: FAIL`.
+- `cargo xtask ci fast` before every landing on `master`; `cargo xtask ci full` at a finished feature, every few hours
+  of work and, with `gate: <phase>` in `TODO.md`'s header, at a phase's exit. A failure is one line starting `ci: FAIL`.
 - A refactor passes `cargo xtask same --quick --parent HEAD^` at each step and `cargo xtask same` before it lands.
 - Week 1's command: `cargo test --no-fail-fast --test determinism --test checklist -- --skip hello`. A later week's is
   added once it passes `cargo xtask ci full`. A test listed for a phase after P0 may fail in it.

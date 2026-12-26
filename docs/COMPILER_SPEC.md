@@ -1233,15 +1233,15 @@ type pool, never raw structures. The type pool and every interned kind compile t
 session, R-003, so a handle stored in a memoized constant never names a recycled entry.
 
 Evaluation is on the critical path of checking, because types are built by calls. It runs inside the query that needs
-the value, on that query's worker. Each top-level evaluation counts steps and bytes against its budget, R-080, and
-exceeding it is an error with the compile time call stack. Results are memoized by `(InstanceId, canonical argument
-encoding)`, R-289, legal because compile time code has no effects, and each memo entry keeps the steps and bytes its
-first evaluation charged, which a hit charges again, R-080. A call is remembered within its evaluation, from 256 steps
-up, for arguments and results of at most 1024 bytes each and at most 65536 results, and no longer for a function whose
-lookups mostly miss. Memoization never defines identity: a type's identity is its constructing expression's stable key
-plus its captures, R-071, so the memo, the disk cache, eviction and the language server can disagree on hits without
-splitting a type in two. Zig still runs with comptime memoization off in incremental builds, having defined identity by
-the call until 0.12.
+the value, on that query's worker. Each top-level evaluation counts steps, one for each instruction and one more for
+each 64 bytes it writes, and bytes against its budget, R-080, and exceeding it is an error with the compile time call
+stack. Results are memoized by `(InstanceId, canonical argument encoding)`, R-289, legal because compile time code has
+no effects, and each memo entry keeps the steps and bytes its first evaluation charged, which a hit charges again,
+R-080. A call is remembered within its evaluation, from 256 steps up, for arguments and results of at most 1024 bytes
+each and at most 65536 results, and no longer for a function whose lookups mostly miss. Memoization never defines
+identity: a type's identity is its constructing expression's stable key plus its captures, R-071, so the memo, the disk
+cache, eviction and the language server can disagree on hits without splitting a type in two. Zig still runs with
+comptime memoization off in incremental builds, having defined identity by the call until 0.12.
 
 A constant's allocations serialize into read-only data with relocations, R-070, after the interning walk of R-290. That
 serializer is its own fuzz target. Pointers carry their allocation, so comparing or ordering two from different
@@ -2189,14 +2189,15 @@ is settled at the second publish. Compile time code runs with the same budgets a
 diagnostic, never a hung editor, and `Builder` requests are never carried out, R-081. Tests drive the server through
 `lsp_server::Connection::memory()`, in process, with no stdio.
 
-`catch_unwind` does not catch a signal, so native macros, R-274, never run in the server's process: one child, `nya`
-started as a macro host, runs them over a pipe and is restarted after a crash, which becomes a diagnostic at the use,
-R-081. The server never clones or fetches; a repository missing under `vendor/` is a diagnostic offering `nya build`.
-Completion and hover answer at a p99 under 50 ms, and the open file's diagnostics arrive at a p99 under 50 ms after a
-body edit and under 200 ms after a summary change, on the 1M-line corpus, R-312; three tiny compilers took 0.1 to 0.9 ms
-for a body edit at 110k lines. A generated test replays a seeded edit sequence into the server and compares its
-diagnostics and the checked type of every declaration with what `nya check` computes from the same files, from P2. User
-operators are highlighted by semantic tokens, never by the tree-sitter grammar, R-007.
+`catch_unwind` does not catch a signal, so native macros, R-274, never run in the server's process, and in a project the
+user has not trusted, R-081, they do not run at all, the interpreter expanding them instead: one child, `nya` started as
+a macro host, runs them over a pipe and is restarted after a crash, which becomes a diagnostic at the use, R-081. The
+server never clones or fetches; a repository missing under `vendor/` is a diagnostic offering `nya build`. Completion
+and hover answer at a p99 under 50 ms, and the open file's diagnostics arrive at a p99 under 50 ms after a body edit and
+under 200 ms after a summary change, on the 1M-line corpus, R-312; three tiny compilers took 0.1 to 0.9 ms for a body
+edit at 110k lines. A generated test replays a seeded edit sequence into the server and compares its diagnostics and the
+checked type of every declaration with what `nya check` computes from the same files, from P2. User operators are
+highlighted by semantic tokens, never by the tree-sitter grammar, R-007.
 
 Hints, R-437, are read from `declaration_names` of the declarations the asked range meets. Completion and signature help
 check a copy of the function around the cursor with the name being written replaced, which writes no revision. The index
@@ -2732,25 +2733,28 @@ code: no comment, doc comment or blank line, no `#[cfg(test)]` item, nothing und
 query files under `editors/nvim/` count. A file that one row names whole counts there and not in a row whose glob holds
 it. The budgets are kept in `benches/budgets.toml` beside the speed budgets, one `[component.<name>]` per row below with
 the row's paths as its map from source path to component. A change that pushes a component past its budget fails CI
-until a dated decision raises it. The v1 budgets, for a Rust compiler over LLVM and its own SPIR-V writer, are the
+until a dated decision raises it. An agent may take room from one row and give it to another at an unchanged total, and
+may raise a row by up to 2% of what the designer last set, each with a dated entry; any further raise is the designer's.
+Tests and tooling, everything the count leaves out but `lib/`, stay under 1.5 times the lines the budgets count, which
+`cargo xtask lines` prints and checks. The v1 budgets, for a Rust compiler over LLVM and its own SPIR-V writer, are the
 review's table scaled to 100k lines, less the 2.5k the type checker no longer spends on move, destroy and alias checks,
 plus the rows for the LLVM facade and `nya bind` added 2026-12-20, which raised the total to 100.5k. Moving control
 flow, arrays and slices into `std` and adding expansion raise it to 102.5k, and moving every target, shaders, bare metal
 and the debugger into v1 raises it to 110.5k. Writing the five research notes of 2026-12-20 into the spec raises it to
-130k, the generator's typed model of 2026-12-22, R-346, to 131.5k, and its
-re-derivation of 2026-12-22, which added the formatter, Neovim and path map rows, to 143.5k and 1k, and the generator's
-row of 2026-12-23 to 147.5k and `nya_native`'s of the same day to 147.7k, and again on 2026-12-24 to 147.72k. Each raise
-is a dated decision in Decisions. The designer's approval of 2026-12-25 raises `nya_native` from 3.72k to 4.9k and with
-it the total to 148.9k: about 700 lines for The memory system, which measures 1,026, 80 for the counting allocator,
-which measures 149, 250 for LLVM's arena, and the shims of ORC, lld and TPDE. The designer's second of the same day
-raises it to 5.4k and the total to 149.4k, for what was measured and LLVM's arena. The refactor of R-378 raises the
-harness as counted; the change that brings the code writes its count into the row below and into `benches/budgets.toml`.
-The memory system brought it from 4,000 to 4,108 lines and its batches to 4,501. The checks on all threads brought the
-queries from 3,500 to 3,550, and with long rows and circles of declarations that end without the stack to 3,637 and the
-type checker from 24,000 to 24,448, the total to 150.48k. LLVM's arena measures 715 lines, 450 over the 250 the designer
-approved, which raises `nya_native` from 5.4k to 5.85k and the total to 150.94k, a decision of the agent that the
-designer confirmed: "allowed to raise." The brute-force overload oracle of R-186 and R-282 brought the generator from
-12,000 to 12,221 lines and the total to 151.157k, the designer's approval of 2026-12-26.
+130k, the generator's typed model of 2026-12-22, R-346, to 131.5k, and its re-derivation of 2026-12-22, which added the
+formatter, Neovim and path map rows, to 143.5k and 1k, and the generator's row of 2026-12-23 to 147.5k and
+`nya_native`'s of the same day to 147.7k, and again on 2026-12-24 to 147.72k. Each raise is a dated decision in
+Decisions. The designer's approval of 2026-12-25 raises `nya_native` from 3.72k to 4.9k and with it the total to 148.9k:
+about 700 lines for The memory system, which measures 1,026, 80 for the counting allocator, which measures 149, 250 for
+LLVM's arena, and the shims of ORC, lld and TPDE. The designer's second of the same day raises it to 5.4k and the total
+to 149.4k, for what was measured and LLVM's arena. The refactor of R-378 raises the harness as counted; the change that
+brings the code writes its count into the row below and into `benches/budgets.toml`. The memory system brought it from
+4,000 to 4,108 lines and its batches to 4,501. The checks on all threads brought the queries from 3,500 to 3,550, and
+with long rows and circles of declarations that end without the stack to 3,637 and the type checker from 24,000 to
+24,448, the total to 150.48k. LLVM's arena measures 715 lines, 450 over the 250 the designer approved, which raises
+`nya_native` from 5.4k to 5.85k and the total to 150.94k, a decision of the agent that the designer confirmed: "allowed
+to raise." The brute-force overload oracle of R-186 and R-282 brought the generator from 12,000 to 12,221 lines and the
+total to 151.157k, the designer's approval of 2026-12-26.
 
 Each row is calibrated against the prototypes' code lines per component, counted by `tokei` over `src/`, code only,
 set against how much of that component's v1 scope they cover, then the v1 scope bottom-up (design repo:

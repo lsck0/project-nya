@@ -1432,6 +1432,81 @@ const fors := fn(items: Slice(*u32), grid: u8[3][4], lines: Slice(*Line)) {
     for item in items { say("on one line"); }
 };
 
+// A branch whose value is untyped, beside a typed one: R-061, R-261.
+// not checked yet: P1a
+const branches_joined := fn(size: u32, ready: b8) -> u32 {
+    let joined := if ready { size } else { 1 };
+    return joined;
+};
+
+// The variable of a range of untyped integers takes the type of its first use: R-261.
+// not checked yet: P1a
+const range_typed := fn() -> u32 {
+    let mut sum: u32 = 0;
+    for index in 0 .. 4 {
+        sum += index;
+    }
+    return sum;
+};
+
+// A last arm that is a bare name, over an integer: R-046.
+// not yet: P0
+const arm_name_last := fn(value: u32) -> u32 {
+    return switch value {
+        case 0: 1;
+        case other: other;
+    };
+};
+
+// Members named by reserved words: R-122.
+// not yet: P1a
+const ReservedMembers := struct {
+    limit: u32 = 0;
+    case: u32 = 0;
+};
+// not yet: P1a
+const ReservedValues := enum {
+    limit;
+    tail;
+};
+
+// A string literal inside a hole: R-281.
+// not yet: P1b
+const hole_with_text := fn(ready: b8) -> String {
+    return f"{if ready { "yes" } else { "no" }}";
+};
+
+// A label on a form the program declares: R-230.
+const (attempt _ {_}) := fn(count: u32, $body: meta.LoopBody) -> meta.Code {
+    return quote { while $count > 0 limit none { $body; } };
+};
+// not yet: P1b
+const (attempt:_ _ {_}) := fn($label: meta.Code, count: u32, $body: meta.LoopBody) -> meta.Code {
+    return quote { while:$label $count > 0 limit none { $body; } };
+};
+// not yet: P1b
+const attempts := fn() {
+    attempt:upload 3 {
+        break upload;
+    }
+};
+
+// Arms spliced into a `switch`: R-255.
+// not yet: P5
+const arms_spliced := fn(value: u32, $arms: meta.Code) -> meta.Code {
+    return quote {
+        switch $value { $arms }
+    };
+};
+
+// `unroll for` with a label: R-230, R-275.
+// not yet: P5
+const unrolled_labelled := fn(line: *Line) {
+    unroll for:fields field in meta.fields(Line) {
+        break fields;
+    }
+};
+
 // `unroll for`: R-075, R-275.
 // not checked yet: P5
 const unrolled := fn(line: *Line) {
@@ -1507,7 +1582,10 @@ const arm_bodies := fn(value: u32) {
 // A `switch` as a value, an arm's value, a block's value, one inside another: R-046, R-061.
 // not yet: P0
 const arm_values := fn(value: u32, ready: b8) -> String {
-    let named := switch value { case 0: "none"; case _: "some"; };
+    let named := switch value {
+        case 0: "none";
+        case _: "some";
+    };
     return switch value {
         case 0: named;
         case 1: {
