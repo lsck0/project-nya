@@ -333,6 +333,12 @@ const REGRESSION_TARGETS: &[RegressionTarget] = &[
     RegressionTarget { name: "lex", run: fuzz::targets::lex },
     RegressionTarget { name: "memory", run: fuzz::targets::memory },
     RegressionTarget { name: "outline", run: fuzz::targets::outline },
+    RegressionTarget {
+        name: "overload",
+        run: |bytes| {
+            fuzz::targets::overload(bytes);
+        },
+    },
     RegressionTarget { name: "parse", run: fuzz::targets::parse },
     RegressionTarget { name: "parse_differential", run: fuzz::targets::parse_differential },
     RegressionTarget { name: "query", run: fuzz::targets::query },
