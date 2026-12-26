@@ -1,0 +1,23 @@
+ns 1 2 0
+.{
+    // A comment is read as in code. The checksum `0` is the one a person writes: R-408.
+    title = "a line\nand a \"quote\"",
+    is_shown = true,
+    initial = 'n',
+    count = 3,
+    lowest = -42,
+    ratio = 10.0,
+    large = 1.0e16,
+    small = 1.25e-7,
+    unknown = f32.nan,
+    endless = -f32.infinity,
+    difficulty = .hard,
+    shape = .circle(2.5),
+    parent = .none,
+    token = <redacted>,
+    position = .{ 12.0, 0.0, -3.25 },
+    inventory = .{
+        .{ item = "lantern", count = 1 },
+        .{ item = "rope", count = 3 },
+    },
+}

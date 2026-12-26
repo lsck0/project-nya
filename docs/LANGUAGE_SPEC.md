@@ -534,11 +534,11 @@ let doubled := [items, mut total] {
 
 - [x] **R-027** Every declaration ends with `;`, whatever its value: a number, a `struct`, a `union`, a `scope` or a
       function with its body, `const main := fn() { ... };`. Every statement ends with `;` except one that ends in a
-      block: `switch`, `loop`, a labelled `block`, a bare or capture block, an `asm` block, `@trace`, any operator
-      whose pattern ends in `{_}`, R-268, and one whose trailing operand, as the `_` of `else _`, is given a block or
-      a form that ends in one, so `if`, `if ... else`, `for`, `while`, `unroll for` and `with`. A `;` after such a
-      statement is no empty statement, which nya has none of, but a parse error at that `;`, whose certain fix, R-141,
-      deletes it. Struct fields are declarations and end with `;` too.
+      block: `switch`, `loop`, a labelled `block`, a bare or capture block, an `asm` block, `@trace`, a `defer` given a
+      block, any operator whose pattern ends in `{_}`, R-268, and one whose trailing operand, as the `_` of `else _`, is
+      given a block or a form that ends in one, so `if`, `if ... else`, `for`, `while`, `unroll for` and `with`. A `;`
+      after such a statement is no empty statement, which nya has none of, but a parse error at that `;`, whose certain
+      fix, R-141, deletes it. Struct fields are declarations and end with `;` too.
 - [ ] **R-221** Brackets never depend on types: `()` holds parameters, compile time and run time alike, on a function,
       on `struct`, `union` and `distinct`, and on `defer`, R-056, and `[]` holds captures, so every function reads
       `fn[captures](parameters) -> Return`, each list left out when empty, R-050, except a block's, where `[]` lists no
@@ -606,7 +606,7 @@ const solid_count := fn(walls: bits.BitSlice(*u64)) -> u64 {
       operators, `Equatable` and `Hashable` by value, as `b1` is, and its vectors `b8x2` to `b8x64` exist only as
       results of lane-wise comparisons, R-045, with `math.all` and `math.any` reading them. There is no `int` and no
       implicit conversion from an integer to `b8`.
-- [ ] **R-043** `f32` and `f64` exist with the rules of R-030 and R-031.
+- [ ] **R-043** `f32` and `f64` exist with the rules of R-042 and R-031.
 - [ ] **R-031** Widening, a numeric conversion that keeps every value, is implicit, one case of `types.converts` that
       the prelude's `widen` applies, R-279: an integer to a float included where every value converts exactly, 8 and 16
       bit integers to `f32`, up to 32 bit to `f64`, a `b1` to `b8` and a `b8` to `b1`, which keeps every value of a
@@ -634,17 +634,18 @@ const solid_count := fn(walls: bits.BitSlice(*u64)) -> u64 {
       infinities, so into one they pass, and a finite value past its range traps with kind `overflow`, as
       `convert.round_nearest(f16, 1.0e6)` does.
 - [ ] **R-032** Integer overflow traps in every build mode, except in code a shader entry reaches, whose integer
-      arithmetic wraps, R-095. Wrapping arithmetic is `std`'s, not the language's: the operators `+%`, `-%` and `*%`,
-      R-116, attached over the wrapping intrinsics, R-247, as Zig's are, since hashes, random generators and checksums
-      are all of them. The checked `math.add_checked`, `math.sub_checked` and `math.mul_checked` return `Result(T, union
-      { overflow; })`, so `math.mul_checked(a, b)!` propagates in a function whose errors hold `overflow`, R-253, and
-      arithmetic over input data reports instead of trapping, R-240, and the batch form `math.sum_wrap(values)`, so a
-      loop that wants vector adds writes them where the checked loop stays scalar. Its signature is
-      `math.sum_wrap(values: Slice(*$T)) -> T requires T: Integer`: it sums in `T`, wrapping as `+%` does, so its result
-      type is the operand type, as `+%`'s is, and LLVM may vectorize it. `benches/runtime_release` compares a checked
-      summing loop with its `math.sum_wrap` twin. Vector integer arithmetic is checked lane by lane: one trap of kind
-      `overflow` for the whole vector names the first lane that overflowed, `lane <n>` in its message, while the line of
-      the default handler keeps its form, R-121, and `+%`, `-%` and `*%` take vectors as the unchecked form.
+      arithmetic wraps, R-095. Wrapping arithmetic is `language/core`'s, not the core's: the operators `+%`, `-%` and
+      `*%`, R-116, attached over the wrapping intrinsics, R-247, as Zig's are, since hashes, random generators and
+      checksums are all of them. The checked `math.add_checked`, `math.sub_checked` and `math.mul_checked` return
+      `Result(T, union { overflow; })`, so `math.mul_checked(a, b)!` propagates in a function whose errors hold
+      `overflow`, R-253, and arithmetic over input data reports instead of trapping, R-240, and the batch form
+      `math.sum_wrap(values)`, so a loop that wants vector adds writes them where the checked loop stays scalar. Its
+      signature is `math.sum_wrap(values: Slice(*$T)) -> T requires T: Integer`: it sums in `T`, wrapping as `+%` does,
+      so its result type is the operand type, as `+%`'s is, and LLVM may vectorize it. `benches/runtime_release`
+      compares a checked summing loop with its `math.sum_wrap` twin. Vector integer arithmetic is checked lane by lane:
+      one trap of kind `overflow` for the whole vector names the first lane that overflowed, `lane <n>` in its message,
+      while the line of the default handler keeps its form, R-121, and `+%`, `-%` and `*%` take vectors as the unchecked
+      form.
 - [ ] **R-042** Floating point has fixed semantics in every build and at compile time: no contraction, no fast math, and
       one `libm`, `std/math`'s, for the interpreter and every mode, never the host's, so a seed and a constant replay
       the same floats on every host. C compiled by `nya` follows the same rule, R-013. No LLVM module nya emits may fold
@@ -832,11 +833,11 @@ const Shape := union {
 
 const Shape.kind_name := fn(shape: Shape) -> String {
     return switch shape {
-        case .circle(.{ radius }) if radius < 1 { "dot" }
-        case .circle(_) { "circle" }
-        case .rectangle(.{ width, height }) if width == height { "square" }
-        case .rectangle(_), .triangle(_) { "polygon" }
-        case .point { "point" }
+        case .circle(.{ radius }) if radius < 1: "dot";
+        case .circle(_): "circle";
+        case .rectangle(.{ width, height }) if width == height: "square";
+        case .rectangle(_), .triangle(_): "polygon";
+        case .point: "point";
     };
 };
 ```
@@ -851,18 +852,16 @@ const Expr := union {
 
 const score_grade := fn(score: u8) -> String {
     return switch score {
-        case 0 { "none" }
-        case 1 .. 5 { "low" }
-        case 5 ..= SCORE_MAX { "high" }
-        case _ { "out of range" }
+        case 0: "none";
+        case 1 .. 5: "low";
+        case 5 ..= SCORE_MAX: "high";
+        case _: "out of range";
     };
 };
 
 switch &mut wheel {
-    case .circle(circle) {
-        circle.radius *= 2;
-    }
-    case _ {}
+    case .circle(circle): circle.radius *= 2;
+    case _: {};
 }
 let (width, height) := wheel.bounds();
 ```
@@ -938,44 +937,54 @@ let (width, height) := wheel.bounds();
       field = pattern, other, third as name }` over a struct, where a bare field name binds that field, `third as name`
       binds the field `third` under the new name `name`, and `..` stands for the fields not named, without which every
       field is named, the same `.{ }` over a scope, which names any subset of its declarations and takes no `..`, R-021,
-      `(pattern, pattern)` over a tuple; an array or slice is taken apart by `slice.split_first(values) -> ?(*T,
-      Slice(*T))`, R-372, never by a pattern, since `Array` and `Slice` are library types the pattern grammar does not
-      know. No float literal, constant or range is a pattern: `case 0.0` is an error, since `-0.0` and NaN would make it
-      ambiguous, and a float matches through a guard. `case p1, p2` takes either and binds only names both bind, each of
-      one type in both, its mutability included, so `case .a(x), .b(x)` where one binds a `*T` and the other a `*mut T`
-      is an error naming both. `case pattern if condition` adds a guard, R-276, ignored by the coverage check. Patterns
-      stand in `for pattern in`, `switch`, `if let pattern := value { } else { }`, `while let`, `let pattern := value;`
-      for a pattern that cannot fail, and `let pattern := value else { ... };` whose `else` ends its path; a `let ...
-      else` value ends in `}` only inside parentheses, R-270, and its `else` block splices as any block operand does,
-      R-268, so a `continue`, `break` or `return` in it acts on the enclosing loop or function. `value is pattern` is a
-      `b8` test that binds nothing. `if let`, `while let`, `let ... else` and `is` are `language/core` templates over
-      `switch`, R-275, and a pattern operand is parsed as an expression that admits pattern forms, read as a pattern
-      once resolved, R-270. Matching through a pointer binds pointers of the same mutability, and a payload that is a
-      pointer binds as itself, never as a pointer to a pointer: `switch &mut shape { case .circle(c) { c.radius *= 2; }
-      }`, and a pattern looks through a `*T` payload, so nested patterns walk a tree. It looks through one pointer at a
-      time, so only `_` and a name match a pointer to a pointer, and no name binds a `b1` behind a pointer, which has no
-      address, R-239; `true` and `false` match it. Reading a union field by name,
-      `shape.circle`, does not exist. Destructuring by name has this one shape, `.{ }`, for a struct and for any scope
-      alike, R-021, R-238, and a tuple destructures by position, `(a, b)`, R-213. In every such pattern `as` alone gives
-      a new name, the field on its left and the name on its right as in `const .{ println as say } := scope
-      "std/io";`, `let .{ width as w, height as h } := size;` and `case .circle(.{ radius as r })`, and `=` matches what
-      is inside the field with another pattern: `.{ io = .{ println } }`, `.{ x = 3 }`, `.{ state = .open(name) }`,
-      `.{ ends = (first, last) }`, `.{ width = _ }`, or a constant's value, `.{ width = LIMIT }`. So a plain name after
-      `=` that names no constant the pattern sees, and in a `const` pattern, which cannot fail, any plain name, is an
-      error whose `certain` fix writes `as`, R-141, `suggested` where the name is a compile time parameter's or an
-      `unroll for`'s, since its value may be meant and only a constant's is matched. After `as` stands one name. `width
-      as _` is an error whose `certain` fix writes `width = _`, since `_` is no name, and `width as width` and `width =
-      width` are errors whose `certain` fix writes `width`. No mark stands after `as`: a `let mut` makes every name its
-      pattern binds mutable, `let mut .{ width as w } := size;`. A field is renamed or taken apart, never both, since no
-      pattern binds a value beside its parts. A literal builds and binds nothing, so `.{ width = w }` there is the field
-      `width` with the value `w`, R-102, and an `as` in one is an error. `a .. b` and `a ..= b` over integer and
+      `(pattern, pattern)` over a tuple, and `name @ pattern`, which binds the whole value the pattern beside it
+      matches, as in `case whole @ .ok(value): ...;`; an array or slice is taken apart by `slice.split_first(values) ->
+      ?(*T, Slice(*T))`, R-372, never by a pattern, since `Array` and `Slice` are library types the pattern grammar does
+      not know. No float literal, constant or range is a pattern: `case 0.0` is an error, since `-0.0` and NaN would
+      make it ambiguous, and a float matches through a guard. `case p1, p2` takes either and binds only names both bind,
+      each of one type in both, its mutability included, so `case .a(x), .b(x)` where one binds a `*T` and the other a
+      `*mut T` is an error naming both. `case pattern if condition` adds a guard, R-276, ignored by the coverage check.
+      Patterns stand in `for pattern in`, `switch`, `if let pattern := value { } else { }`, `while let`, `let pattern :=
+      value;` for a pattern that cannot fail, and `let pattern := value else { ... };` whose `else` ends its path; a
+      `let ... else` value ends in `}` only inside parentheses, R-270, and its `else` block splices as any block operand
+      does, R-268, so a `continue`, `break` or `return` in it acts on the enclosing loop or function. `value is pattern`
+      is a `b8` test that binds nothing. `if let`, `while let`, `let ... else` and `is` are `language/core` templates
+      over `switch`, R-275, and a pattern operand is parsed as an expression that admits pattern forms, read as a
+      pattern once resolved, R-270. Matching through a pointer binds pointers of the same mutability, and a payload that
+      is a pointer binds as itself, never as a pointer to a pointer: `switch &mut shape { case .circle(c): c.radius *=
+      2; }`, and a pattern looks through a `*T` payload, so nested patterns walk a tree. It looks through one pointer at
+      a time, so only `_` and a name match a pointer to a pointer, and no name binds a `b1` behind a pointer, which has
+      no address, R-239; `true` and `false` match it. Reading a union field by name, `shape.circle`, does not exist.
+      Destructuring by name has this one shape, `.{ }`, for a struct and for any scope alike, R-021, R-238, and a tuple
+      destructures by position, `(a, b)`, R-213. In every such pattern `as` alone gives a new name, the field on its
+      left and the name on its right as in `const .{ println as say } := scope "std/io";`, `let .{ width as w, height as
+      h } := size;` and `case .circle(.{ radius as r })`, and `=` matches what is inside the field with another pattern:
+      `.{ io = .{ println } }`, `.{ x = 3 }`, `.{ state = .open(name) }`, `.{ ends = (first, last) }`, `.{ width = _ }`,
+      or a constant's value, `.{ width = LIMIT }`. So a plain name after `=` that names no constant the pattern sees,
+      and in a `const` pattern, which cannot fail, any plain name, is an error whose `certain` fix writes `as`, R-141,
+      `suggested` where the name is a compile time parameter's or an `unroll for`'s, since its value may be meant and
+      only a constant's is matched. After `as` stands one name. `width as _` is an error whose `certain` fix writes
+      `width = _`, since `_` is no name, and `width as width` and `width = width` are errors whose `certain` fix writes
+      `width`. No mark stands after `as`: a `let mut` makes every name its pattern binds mutable, `let mut .{ width as w
+      } := size;`. A field is renamed with `as` or taken apart with `=`, and `name @` before the inner pattern gives
+      both, `.{ state = whole @ .open(name) }`. `name @ pattern` stands wherever a pattern does, matches exactly what
+      its pattern matches, so coverage is that pattern's, and binds the name as a plain name in its place would: a copy
+      of the value, or a pointer when the match goes through one. It takes one pattern and ends at a `,`, so each of
+      several patterns writes its own, `case whole @ .a(x), whole @ .b(x)`; over a bare name or `_` it is an error whose
+      `certain` fix writes the one name; and `is`, which binds nothing, refuses it. A mark, `@c_import`, has no space
+      after its `@`, and none stands in a pattern. A literal builds and binds nothing, so `.{ width = w }` there is the
+      field `width` with the value `w`, R-102, and an `as` in one is an error. `a .. b` and `a ..= b` over integer and
       character constants are pattern forms of the language, never calls of `(_ .. _)` or `(_ ..= _)`, which build range
       values outside patterns, R-236. A library type matches a range only through a guard, `case n if n in span`. A rest
       `..` where a pattern refuses it is an error at that `..`.
-- [ ] **R-046** `switch value { case <pattern> { ... } }`, R-212, with no fallthrough and no arrow. The arms are tried
+- [ ] **R-046** `switch value { case <pattern>: <body>; }`, R-212, with no fallthrough and no arrow. A `:` stands behind
+      the pattern, or behind its guard, and a `;` ends the arm. The body is one expression or statement, `case .north:
+      .east;` and `case .none: break;`, or a block, `case .push(message): { ... };`, and an arm that does nothing is
+      `case _: {};`. That `;` ends the arm and drops no value: `case 0: "none";` gives `"none"`, and a block gives its
+      last expression, R-061. A missing `:` or `;` is one error whose `certain` fix writes it, R-141. The arms are tried
       in order. A switch over a closed enum, a union or a `b8` covers every value, which the compiler checks through
       nested patterns, and an arm no value can reach is an error. A switch over an open enum, an integer, a `char` or a
-      `String` ends in exactly one `case _ { ... }` arm. There is no `default`. A `case _` the other arms leave
+      `String` ends in exactly one `case _: { ... };` arm. There is no `default`. A `case _` the other arms leave
       unreachable over such a type is required and never an error. `switch` is core, R-267, and an expression, R-061.
       The coverage check counts the matrix rows it visits against a fixed budget of 10,000,000 rows, rustc's default
       pattern complexity limit, the constant `ROWS_MAX` of `crates/frontend/src/check/coverage.rs`, and a `switch` past
@@ -997,7 +1006,7 @@ let (width, height) := wheel.bounds();
       parameter's value: `.text(_)` for a `.text(String)` that only `.text("a")` covers.
 - [ ] **R-276** A `switch` arm's guard is conditions and `let pattern := value` entries joined by `and`, bound left to
       right, so an entry reads the names of the ones before it:
-      `case .some(entry) if let .some(port) := entry.port and port > 1024 { ... }`. That `and` is a word of the core
+      `case .some(entry) if let .some(port) := entry.port and port > 1024: { ... };`. That `and` is a word of the core
       `switch`'s guard grammar, never the `(_ and _)` template, R-275, which the guard's conditions may still use
       inside parentheses. The `language/core` forms lower onto it: `if let .some(port) := found and port > 1024 { ... }`
       is one arm with a guard, as Rust's let-chains are. The entries of an `if`'s or a `while`'s condition stand in any
@@ -1035,8 +1044,8 @@ pub const type.(?_) := fn(T: type) -> type {
 
 pub const Option.(_?) := fn(option: Option($T)) -> Branch(T, void) {
     return switch option {
-        case .some(value) { .proceed(value) }
-        case .none { .stop(.{}) }
+        case .some(value): .proceed(value);
+        case .none: .stop(.{});
     };
 };
 
@@ -1063,8 +1072,8 @@ const Validated := union(T: type) {
 
 const Validated.(_!) := fn(checked: Validated($T)) -> Branch(T, String) {
     return switch checked {
-        case .valid(value) { .proceed(value) }
-        case .invalid(reason) { .stop(reason) }
+        case .valid(value): .proceed(value);
+        case .invalid(reason): .stop(reason);
     };
 };
 
@@ -1120,8 +1129,8 @@ const ages_sum := fn(first: u32, second: u32) -> Validated(u32) {
       field, R-269, and chains, `source.read_all(memory)!.count`. The language holds only what a function cannot do
       itself, the early return: a postfix operator whose result is a `Branch` continues with the value on `.proceed(v)`,
       and on `.stop(r)` returns `from_residual(r)` of the enclosing function's return type, which must accept that
-      residual, R-236. `std`'s `!` is `pub const Result.(_!) := fn(result: Result($T, $E), site: meta.Location =
-      meta.caller()) -> Branch(T, E)`, R-063, with `requires E: Propagating`. On `.error(failure)` it copies the error
+      residual, R-236. `language/core`'s `!` is `pub const Result.(_!) := fn(result: Result($T, $E), site: meta.Location
+      = meta.caller()) -> Branch(T, E)`, R-063, with `requires E: Propagating`. On `.error(failure)` it copies the error
       into a `let mut` local, calls `propagated(&mut copy, site)` on it and stops with the copy. `Propagating`, of
       `std/error`, is the shape of `propagated: fn(error: *mut Self, site: meta.Location)`; every error union, R-253,
       `error.Error` and `noreturn` are members, so the ring of R-242 records each `!` a failure passes. `Result`'s
@@ -1292,22 +1301,21 @@ const Point.compare := Ordered.lexicographic(Point);
       `$R`, `from_residual: fn(residual: $R) -> Self`, is met by the member's overloads together, R-186, R-236, checked
       once per residual a `!` or `?` hands it. An attached function declared without a body is a requirement exactly
       when its type mentions `Self`, and a forward declaration otherwise, R-256. A constant attached to a struct without
-      a value, and given none elsewhere in its scope, is a requirement whatever its type, `const Integer.bits: u32;`
-      and an associated type among them; one given a value there is a forward declaration. The two differ because a
-      function can nearly always mention `Self`, so a forgotten body is an error at its declaration, while a constant
-      like `bits: u32` cannot. Either stands anywhere in its scope. A struct holding a requirement is a shape and never
-      a value, and the error at a value of one names the declaration without its value, since a forgotten value makes a
-      shape of any struct. One declared with a body is a default, as in a Haskell type class. Only the scope that
-      declares a struct gives it bodiless functions or defaults. A member's own attachment wins; otherwise a default of
-      a shape the type is a member of supplies the function, found through the index below, for a concrete type wherever
-      its membership counts, R-222, and in a generic body only from the shapes its `requires` names, the shapes in the
-      subject's declaring scope tried before those in the caller's, so a program's shape defaulting `map` leaves `.map`
-      on a `std` `Monad` alone. Two such defaults at one step are an error at each use that needs the function, naming
-      both, never at the declarations, R-186: a type meeting two shapes that both default `(_ < _)` errors at every `<`
-      on it. `nya check` reports each type that meets two shapes defaulting one name as a `note` diagnostic, its message
-      `<type> meets <ShapeA> and <ShapeB>, which both default <name>`, the two defaults its secondary spans, which
-      leaves the exit code unchanged, under `nya check release` too, and `std` adds a default to a name another of its
-      shapes
+      a value, and given none elsewhere in its scope, is a requirement whatever its type, `const Integer.bits: u32;` and
+      an associated type among them; one given a value there is a forward declaration. The two differ because a function
+      can nearly always mention `Self`, so a forgotten body is an error at its declaration, while a constant like `bits:
+      u32` cannot. Either stands anywhere in its scope. A struct holding a requirement is a shape and never a value, and
+      the error at a value of one names the declaration without its value, since a forgotten value makes a shape of any
+      struct. One declared with a body is a default, as in a Haskell type class. Only the scope that declares a struct
+      gives it bodiless functions or defaults. A member's own attachment wins; otherwise a default of a shape the type
+      is a member of supplies the function, found through the index below, for a concrete type wherever its membership
+      counts, R-222, and in a generic body only from the shapes its `requires` names, the shapes in the subject's
+      declaring scope tried before those in the caller's, so a program's shape defaulting `map` leaves `.map` on a `std`
+      `Monad` alone. Two such defaults at one step are an error at each use that needs the function, naming both, never
+      at the declarations, R-186: a type meeting two shapes that both default `(_ < _)` errors at every `<` on it. `nya
+      check` reports each type that meets two shapes defaulting one name as a `note` diagnostic, its message `<type>
+      meets <ShapeA> and <ShapeB>, which both default <name>`, the two defaults its secondary spans, which leaves the
+      exit code unchanged, under `nya check release` too, and `std` adds a default to a name another of its shapes
       already defaults only in a breaking release. The checker finds a default through an index from each attached name
       and operator to the shapes that default it, and membership is a memoized query per type and shape, so an operator
       on a concrete type never scans every shape. Only attached functions count, operators among them, never a free
@@ -1322,15 +1330,15 @@ const Point.compare := Ordered.lexicographic(Point);
       `Equatable`, `Ordered`, `Hashable`, `Addable`, `Numeric`, `Integer`, `Signed`, `Unsigned`, `Float`,
       `IntegerLiteral`, `FloatLiteral`, R-310, `Vector`, `Enumeration`, `Structure` and `Sized(bytes)` this way, each
       requiring what the table below lists: `Ordered` requires `compare: fn(left: *Self, right: *Self) -> Order` and
-      supplies `(_ < _)`, `(_ <= _)`, `(_ > _)` and `(_ >= _)` as defaults, `std` attaches `compare` to every integer,
-      and `Integer` is the types `std` attaches the integer operations to. A float is neither `Equatable`, `Ordered` nor
-      `Hashable`, though it keeps the comparison operators, R-110: `f32.total_order` is IEEE 754's total order, and
-      `Ordered.total(f32)` is the distinct `f32` ordered by it, declared `pub distinct`, R-044, so any module converts a
-      run time `f32` into it, which attaches its own `(_ == _)`, `(_ < _)`, `(_ <= _)`, `(_ > _)` and `(_ >= _)` from
-      `total_order`, R-033, never the IEEE ones of `f32` nor `Ordered`'s defaults, so `-0.0` and `0.0` differ and a NaN
-      equals itself. A program declares its own shapes the same way. A shape whose defaults reach each other without a
-      requirement between them is a compile error at the shape, naming the cycle, since every type would meet it and
-      recurse.
+      supplies `(_ < _)`, `(_ <= _)`, `(_ > _)` and `(_ >= _)` as defaults, `language/core` attaches `compare` to every
+      integer, and `Integer` is the types `language/core` attaches the integer operations to. A float is neither
+      `Equatable`, `Ordered` nor `Hashable`, though it keeps the comparison operators, R-110: `f32.total_order` is IEEE
+      754's total order, and `Ordered.total(f32)` is the distinct `f32` ordered by it, declared `pub distinct`, R-044,
+      so any module converts a run time `f32` into it, which attaches its own `(_ == _)`, `(_ < _)`, `(_ <= _)`, `(_ >
+      _)` and `(_ >= _)` from `total_order`, R-033, never the IEEE ones of `f32` nor `Ordered`'s defaults, so `-0.0` and
+      `0.0` differ and a NaN equals itself. A program declares its own shapes the same way. A shape whose defaults reach
+      each other without a requirement between them is a compile error at the shape, naming the cycle, since every type
+      would meet it and recurse.
 
 | shape                  | requires                                                                                           | members                                                                     |
 | :--------------------- | :------------------------------------------------------------------------------------------------- | :-------------------------------------------------------------------------- |
@@ -1718,17 +1726,13 @@ const build := scope "std/build"; // `build.target` and `build.mode`, R-197
 
 const cycles_read := fn() -> u64 {
     return switch build.target.arch {
-        case .x86_64 {
+        case .x86_64: {
             let (low, high) := asm(.x86_64)[out low: u32 = eax, out high: u32 = edx] { "rdtsc" };
             let high_wide: u64 = high;
             (high_wide << 32) | low
-        }
-        case .aarch64 {
-            asm(.aarch64)[out ticks: u64 = x0] { "mrs x0, cntvct_el0" }
-        }
-        case _ {
-                        context.profiler.now()
-        }
+        };
+        case .aarch64: asm(.aarch64)[out ticks: u64 = x0] { "mrs x0, cntvct_el0" };
+        case _: context.profiler.now();
     };
 };
 ```
@@ -1871,18 +1875,18 @@ line. A typed hole lets the signature and its tests come before the body.
 ```nya
 const Direction.turn_right := fn(direction: Direction) -> Direction {
     return switch direction {
-        case .north { .east }
-        case .east { .south }
-        case .south { .west }
-        case .west { .north }
+        case .north: .east;
+        case .east: .south;
+        case .south: .west;
+        case .west: .north;
     };
 };
 
 const InputAction.display_name := fn(action: InputAction) -> String {
     return switch action {
-        case .jump { "jump" }
-        case .fire { "fire" }
-        case _ { "game action" }
+        case .jump: "jump";
+        case .fire: "fire";
+        case _: "game action";
     };
 };
 ```
@@ -2102,10 +2106,10 @@ const Expr.evaluate := fn(expr: *Expr) -> f64
 limit depth TREE_DEPTH_MAX
 {
     return switch *expr {
-        case .number(value) { value }
-        case .negate(inner) { -inner.evaluate() }
-        case .add(.{ left, right }) { left.evaluate() + right.evaluate() }
-        case .multiply(.{ left, right }) { left.evaluate() * right.evaluate() }
+        case .number(value): value;
+        case .negate(inner): -inner.evaluate();
+        case .add(.{ left, right }): left.evaluate() + right.evaluate();
+        case .multiply(.{ left, right }): left.evaluate() * right.evaluate();
     };
 };
 
@@ -2217,15 +2221,16 @@ const Socket.close := fn(socket: *mut Socket) {
       deferred statement `return`, `!`, `?` and a `break` or `continue` that would leave it, with a label or without,
       are compile errors, while one of a loop inside it is legal, and a failure there is handled or dropped with `_ =`,
       R-064, `defer _ = log_file.flush();`. A single statement is written without a block, `defer sdl.SDL_Quit();`, and
-      `defer { ... };` holds two or more. A trap runs no defer, and a deferred statement that traps leaves the block's
-      later defers unrun. `with` is a `defer`, R-200, so its restore takes its place in this order. `defer(.error)` runs
-      it only when the block exits by returning a value whose type meets `language/core`'s shape `Fallible`,
-      `is_failure: fn(value: *Self) -> b8`, and for which it returns `true`, the cleanup of a half-built value.
-      `language/core` attaches it to `Result` (`.error`, R-035), `Option` (`.none`) and `Branch` (`.stop`).
-      `defer(.success)` runs it only when the block exits any other way, a commit only a clean exit makes. A
-      `defer(.error)` or `defer(.success)` in a function whose return type is not `Fallible` is a compile error. The
-      parentheses hold the parameter as everywhere, R-221. A deferred statement runs at each exit, so nested `defer`s
-      multiply; a function whose deferred statements lower to more than 2^18 rows together is `N0051` at its name.
+      `defer { ... }` holds two or more, with no `;` after it, R-027. A trap runs no defer, and a deferred statement
+      that traps leaves the block's later defers unrun. `with` is a `defer`, R-200, so its restore takes its place in
+      this order. `defer(.error)` runs it only when the block exits by returning a value whose type meets
+      `language/core`'s shape `Fallible`, `is_failure: fn(value: *Self) -> b8`, and for which it returns `true`, the
+      cleanup of a half-built value. `language/core` attaches it to `Result` (`.error`, R-035), `Option` (`.none`) and
+      `Branch` (`.stop`). `defer(.success)` runs it only when the block exits any other way, a commit only a clean exit
+      makes. A `defer(.error)` or `defer(.success)` in a function whose return type is not `Fallible` is a compile
+      error. The parentheses hold the parameter as everywhere, R-221. A deferred statement runs at each exit, so nested
+      `defer`s multiply; a function whose deferred statements lower to more than 2^18 rows together is `N0051` at its
+      name.
 - [ ] ~~**R-062** A type marked `@must_destroy(function)` is moved, never copied, and a path that drops one is a compile
       error.~~ Dropped 2026-12-19: a forgotten destroy and a use after move are found by simulation and the leak
       checker, R-188, not by the compiler. Nothing destroys a value implicitly at the end of a scope.
@@ -2279,8 +2284,8 @@ requires T != b1 and I: Integer
 {
     let at := index.offset();
     switch at < count {
-        case true {}
-        case false { meta.trap(.bounds, "index out of bounds"); }
+        case true: {};
+        case false: meta.trap(.bounds, "index out of bounds");
     }
     return meta.element(meta.storage_start(&array.items), at);
 };
@@ -2418,8 +2423,8 @@ pub const (for _ in _ {_}) := fn($binding: meta.Pattern, walked: $T, $body: meta
         defer walk_end(&mut walk); // `walk.end()` where the walk's type attaches `end`, else nothing, R-194
         loop limit none {
             switch walk.next() {
-                case .some($binding) { $body }
-                case .none { break; }
+                case .some($binding): $body;
+                case .none: break;
             }
         }
     };
@@ -2445,16 +2450,16 @@ let nodes := root.walk() |> iter.count();
       integer, and `'a' ..= 'z'` builds a `RangeInclusive(char)` that walks too, R-108, R-278, so `for index in 0 ..
       count` and `for value in values` are the same mechanism. `while condition` loops, bounded by its `limit` clause or
       listed by the check, R-067. `break` and `continue` act on the innermost loop.
-- [x] **R-230** `break name;` and `continue name;` name the loop by its loop variable,
-      `for row in grid { for cell in row { if cell is .wall { continue row; } } }`; a loop without one is named by a
-      label, `for:outer _ in 0 .. n`. A bare `break` and `continue` act on the innermost loop. A `while` has no loop
-      variable and is named only by a label, `while:retry pending > 0`, and so is a `while let`, whose label stands
-      before its `let`, `while:jobs let .some(job) := queue.next()`. The forms are the templates `(for:_ _ in _ {_})`,
-      `(while:_ _ {_})`, `(while:_ _ limit _ {_})`, `(while:_ let _ := _ {_})` and `(while:_ let _ := _ limit _ {_})`,
-      and each `while` form with a guard, `(while:_ _ and _ {_})` and `(while:_ let _ := _ and _ {_})`, with and without
-      a `limit`, over a labelled `loop`, R-284, R-275; a tuple binding labels nothing. A template names its loop by the
-      label it was given, `loop:$label { ... }`, the operand after the `:` of its pattern, typed `meta.Code`, R-268; a
-      `$` label stands only inside a `quote` and is an error anywhere else.
+- [x] **R-230** `break name;` and `continue name;` name the loop by its loop variable, `for row in grid { for cell in
+      row { if cell is .wall { continue row; } } }`; a loop without one is named by a label, `for:outer _ in 0 .. n`. A
+      bare `break` and `continue` act on the innermost loop, and a name that several enclosing loops have means the
+      innermost of them. A `while` has no loop variable and is named only by a label, `while:retry pending > 0`, and so
+      is a `while let`, whose label stands before its `let`, `while:jobs let .some(job) := queue.next()`. The forms are
+      the templates `(for:_ _ in _ {_})`, `(while:_ _ {_})`, `(while:_ _ limit _ {_})`, `(while:_ let _ := _ {_})` and
+      `(while:_ let _ := _ limit _ {_})`, and each `while` form with a guard, `(while:_ _ and _ {_})` and `(while:_ let
+      _ := _ and _ {_})`, with and without a `limit`, over a labelled `loop`, R-284, R-275; a tuple binding labels
+      nothing. A template names its loop by the label it was given, `loop:$label { ... }`, the operand after the `:` of
+      its pattern, typed `meta.Code`, R-268; a `$` label stands only inside a `quote` and is an error anywhere else.
 - [ ] **R-231** Containers offer `retain(fn(entry) -> b8)`, which drops the entries the predicate rejects in one pass,
       and the body of a walk over a handle pool, R-187, may free any value of it, the one the walk is on included: the
       free takes effect at once, and the slot is not reused before the walk moves on or ends. Removing from any other
@@ -2523,9 +2528,10 @@ let nodes := root.walk() |> iter.count();
       step is a call with the piped value alone, `content |> text.fields |> iter.count`, never a function value passed
       on, and a step whose head is already a call is never called again, so `a |> f(x)` is never `f(x)(a)`. A step is a
       plain call that go to definition and the debugger see, so its left operand is an argument like any other, copied
-      where the parameter takes a value, R-217. A pipeline is unwrapped whole, `(rows |> iter.collect(memory))!`, R-036.
-      A call of an attached function, R-185, is the same call where the function's module declares the type. That it
-      needs nothing more is the acceptance test of R-192 and R-255.
+      where the parameter takes a value, R-217. So a postfix `!` or `?` after a step unwraps the pipeline's result up to
+      it, `rows |> iter.collect(memory)!`, R-036, with no parentheses. A call of an attached function, R-185, is the
+      same call where the function's module declares the type. That it needs nothing more is the acceptance test of
+      R-192 and R-255.
 - [ ] **R-275** `if`, `while`, `for`, `unroll for`, `let ... else`, `and`, `or` and `not` are `language/core` templates,
       R-268, over the core `switch` and `loop`, R-267, never compiler forms: `(if _ {_})`, `(if _ {_} else _)`, whose
       `else _` takes a block or another `if`, R-061, so `else if` is an `if` in the other arm; `if let` and its
@@ -2621,12 +2627,11 @@ let query := sql"select t.id, g.name from todos t left join tags g on g.todo_id 
       value. A decimal float rounds to nearest even into a binary float type, `0.1` and `16777217.0` into `f32`
       included, and is an error only when it overflows the type; a hexadecimal float, an integer literal into a float
       type and a float literal into an integer type are exact or a compile error naming the nearest values, so
-      `16777217` into `f32` fails and `const NS: u64 = 1e9;` holds. `nya format` writes hex digits uppercase and
-      prefixes and exponents lowercase. Other spellings, other bases among them, are prefixed literals, R-195,
-      `base36"ZZ"`, and a complex number is written with `std/math`'s constant, `3 + 4 * math.i`. Its primary span
-      starts at that first wrong byte, a decimal's leading `0` at that `0`; a hex float without its `p`, `0x1.8`, has no
-      wrong byte and stands at the literal's first byte, a certain fix inserting `p0` at its end, and a prefix without
-      digits, `0x`, stands there too.
+      `16777217` into `f32` fails and `const NS: u64 = 1e9;` holds. `nya format` writes hex digits uppercase. Other
+      spellings, other bases among them, are prefixed literals, R-195, `base36"ZZ"`, and a complex number is written
+      with `std/math`'s constant, `3 + 4 * math.i`. Its primary span starts at that first wrong byte, a decimal's
+      leading `0` at that `0`; a hex float without its `p`, `0x1.8`, has no wrong byte and stands at the literal's first
+      byte, a certain fix inserting `p0` at its end, and a prefix without digits, `0x`, stands there too.
 - [ ] **R-100** `'c'` is a character constant of one Unicode scalar value or one escape, untyped like an integer
       literal. Its escapes are R-106's and `\x00` to `\x7F`, so `'\u{1F600}'` and `'\x7F'` are characters, and `'ab'` is
       a compile error, never C's `int`. A character literal is an integer literal of its scalar value for typing, R-310,
@@ -2900,16 +2905,16 @@ let name: ?String = .none;
       the null address, R-254, R-266: `meta.zero(?*T)` and `meta.zero(?c_fn(...))` are `.none`, and `meta.zero` of a
       type holding a bare `*T` is a compile error. A zero is never the `.none` of any other optional, R-120. Every other
       union has no zero, `?T` over a non-pointer and `Result` included, because absence is always written `.none`,
-      R-120, so `meta.zero` refuses it and zero bytes never read as a silent success. No zero exists either for a
-      distinct type whose predicate rejects zero, R-154, for a `@link_sized` one, R-041, for a closed enum naming no
+      R-120, so `meta.zero` refuses it, and no zero bytes become a silent success or a `some`. No zero exists either for
+      a distinct type whose predicate rejects zero, R-154, for a `@link_sized` one, R-041, for a closed enum naming no
       `0`, or for a type whose declared `@niche` is its zero bytes, `Handle(T)` among them, R-187, R-330, since a niche
       is no value of its type. Where a value must be made without an initializer, in a container's unused slots, a field
       default or a generic fill, `meta.default(T)` gives `T`'s declared default, its `Defaultable` membership, R-237:
       `.{}` over its field defaults when every field has one, an array's element default repeated, a tuple's part by
       part, and `.none` for any `?T`; only for a type with no declared default its zero, R-266. A type with neither is a
       compile error at the instantiation naming the type and the use. So `Stack(T, N)` fills its slots with `T`'s
-      default: `Stack(String, 8)` builds with empty strings, `Stack(SpawnOptions, 8)` with default options,
-      `Stack(?u32, 8)` with `.none`, and `Stack(*Entity, 8)` fails naming `*Entity`.
+      default: `Stack(String, 8)` builds with empty strings, `Stack(SpawnOptions, 8)` with default options, `Stack(?u32,
+      8)` with `.none`, and `Stack(*Entity, 8)` fails naming `*Entity`.
 - [ ] **R-120** A union is built only by R-118, with one exception a library chooses: a variant marked `@implicit` is
       built from its payload wherever the union is expected and a payload is given. A union may mark any number of
       variants: a value whose type is one payload exactly takes that variant, and one that converts, R-279, into two
@@ -3283,16 +3288,16 @@ const Entity.damage := fn(entity: *mut Entity, amount: u32) {
       ambiguous derivation stands at the root call, each node where the choices diverge a secondary span. Every node
       that no candidate fits though each of its arguments resolves is an error of its own, R-142, `(p * c) + (c * p)`
       two, and a node over one of them says nothing more.
-- [ ] **R-313** A function literal without parameter types, R-219, and a name written as a value, `(_ < _)` or
-      `spawn`, R-186, are postponed arguments: they take no part in choosing an overload. The other arguments and the
-      expected type must first leave one candidate, or several whose parameter type at that position is the same
-      function type; then the literal or name is checked once against that type, with every variable the other
-      arguments bound substituted, so a constructor an operand binds gives the literal's arms their union:
-      `port >>- fn(p) if p < 100 { p } else { .none }` checks as `port.bind(...)` does. Otherwise the use is an error
-      naming the candidates and asking for the literal's parameter types or an annotation. A literal with every
-      parameter type written takes part like any argument, its result type computed once. Nothing refines the choice by
-      a literal's return type. So overloads by parameter type and literals typed by their candidate, the two parts of
-      Lippert's encoding of 3-SAT into C#'s resolution, never meet, and a nest of literals checks in linear time.
+- [ ] **R-313** A function literal without parameter types, R-219, and a name written as a value, `(_ < _)` or `spawn`,
+      R-186, are postponed arguments: they take no part in choosing an overload. The other arguments and the expected
+      type must first leave one candidate, or several whose parameter type at that position is the same function type;
+      then the literal or name is checked once against that type, with every variable the other arguments bound
+      substituted, so a constructor an operand binds gives the literal's arms their union: `port >>- (fn(p) if p < 100 {
+      p } else { .none })` checks as `port.bind(...)` does. Otherwise the use is an error naming the candidates and
+      asking for the literal's parameter types or an annotation. A literal with every parameter type written takes part
+      like any argument, its result type computed once. Nothing refines the choice by a literal's return type. So
+      overloads by parameter type and literals typed by their candidate, the two parts of Lippert's encoding of 3-SAT
+      into C#'s resolution, never meet, and a nest of literals checks in linear time.
 - [ ] **R-279** A function marked `@implicit` is a declared conversion, the second tier of R-282: where no candidate
       fits a node exactly, the overload filter counts an argument of its parameter type as fitting its return type, and
       the node converts through it, at every wrap site of R-120. After the binding pass, an argument whose parameter
@@ -3390,13 +3395,13 @@ board[.{ row = 1, column = 2 }] = .wall;
 pub const (if _ {_} else _) := fn(condition: b8, $then: meta.Code, $otherwise: meta.Code) -> meta.Code
 requires (otherwise.kind == .block or otherwise.word == "if")
 {
-    return quote { switch $condition { case true { $then } case false { $otherwise } } };
+    return quote { switch $condition { case true: $then; case false: $otherwise; } };
 };
 
 // The right side is lazy, so it runs only when the left is true.
 @precedence(.and)
 pub const (_ and _) := fn(left: b8, $right: meta.Code) -> meta.Code {
-    return quote { switch $left { case true { $right } case false { false } } };
+    return quote { switch $left { case true: $right; case false: false; } };
 };
 ```
 
@@ -3420,23 +3425,23 @@ pub const (_ and _) := fn(left: b8, $right: meta.Code) -> meta.Code {
       `const (_ in _) := fn(value: $T, span: *Span(T)) -> b8` with `requires T: Ordered`. Each requires what its test
       uses, so `std`'s `in` over a slice requires only `Equatable`. A free operator, a template of R-268 from P1b among
       them, is seen like a foreign attachment, R-222, in its scope and the scopes that import it directly, an import
-      that counts as used, R-124; it serves calls and never makes a type meet a shape. `(for _ in _ {_})` is not
-      `(_ in _)`: its first `_` is the loop's binding, a pattern operand. Operators overload like any function, R-186,
-      and an untyped literal operand takes the type of its parameter in the one overload that fits, so `3 * price`
-      resolves to `fn(count: s64, price: Price)`. `(_ != _)` is `Equatable`'s default from `(_ == _)`, and `(_ < _)`,
-      `(_ <= _)`, `(_ > _)` and `(_ >= _)` are `Ordered`'s defaults from `compare`, R-223, so an order is consistent
-      unless a type overrides one on purpose. A library may use a new symbol: two or more of
-      `+ - * / % < > = ! & ^ | ~ :`, and `$` between two of them, as in `<$>`, so `$T` still binds, never one the
-      language keeps, `=`, `:=`, `->` or `//`, nor `|>`, which only `language/core` declares, R-218; `?` stands in a
-      name only as `(_?)` and `(?_)`. The single characters `+ - * / % < > ! & ^ | ~`, and `..` and `..=`, which hold a
-      `.`, are `language/core`'s symbols outside that rule; any scope may overload them, R-186, and none may declare
-      another single-character symbol or another symbol holding a `.`. A symbol binds by the precedence group its
-      declaration joins, `@precedence(group)`, R-269, and R-257 decides fixity from spacing. Any constant so named may
-      carry the mark, `@precedence(.add) const (_ <+> _) := join;` included, whether its value is a function being
-      typing's to judge. The compound assignments are R-116's fixed list, each calling its operator, `a += b` being `a =
-      a + b`. A symbol is seen where its declaring scope is imported, R-222. Never redefined: `and`, `or` and `not` over
-      `b8`, of which `and` and `or` short-circuit, R-101, `=`, `.`, prefix `&` and prefix `*`, `|>` and `is`. The use is
-      a plain call: go to definition, the debugger and `std/check` see the function. A `(_ == _)` a type attaches is the
+      that counts as used, R-124; it serves calls and never makes a type meet a shape. `(for _ in _ {_})` is not `(_ in
+      _)`: its first `_` is the loop's binding, a pattern operand. Operators overload like any function, R-186, and an
+      untyped literal operand takes the type of its parameter in the one overload that fits, so `3 * price` resolves to
+      `fn(count: s64, price: Price)`. `(_ != _)` is `Equatable`'s default from `(_ == _)`, and `(_ < _)`, `(_ <= _)`,
+      `(_ > _)` and `(_ >= _)` are `Ordered`'s defaults from `compare`, R-223, so an order is consistent unless a type
+      overrides one on purpose. A library may use a new symbol: two or more of `+ - * / % < > = ! & ^ | ~`, a `:` before
+      them, as in `:>`, R-257, and `$` between two of them, as in `<$>`, so `$T` still binds, never one the language
+      keeps, `=`, `:=`, `->` or `//`, nor `|>`, which only `language/core` declares, R-218; `?` stands in a name only as
+      `(_?)` and `(?_)`. The single characters `+ - * / % < > ! & ^ | ~`, and `..` and `..=`, which hold a `.`, are
+      `language/core`'s symbols outside that rule; any scope may overload them, R-186, and none may declare another
+      single-character symbol or another symbol holding a `.`. A symbol binds by the precedence group its declaration
+      joins, `@precedence(group)`, R-269, and R-257 decides fixity from spacing. Any constant so named may carry the
+      mark, `@precedence(.add) const (_ <+> _) := join;` included, whether its value is a function being typing's to
+      judge. The compound assignments are R-116's fixed list, each calling its operator, `a += b` being `a = a + b`. A
+      symbol is seen where its declaring scope is imported, R-222. Never redefined: `and`, `or` and `not` over `b8`, of
+      which `and` and `or` short-circuit, R-101, `=`, `.`, prefix `&` and prefix `*`, `|>` and `is`. The use is a plain
+      call: go to definition, the debugger and `std/check` see the function. A `(_ == _)` a type attaches is the
       decision a struct's equality needs, R-110. An operator use's candidates are the operators attached to its
       operands' types, every operand's and not only the first's, seen as R-222 says, and the free operators visible
       where it stands, an operand of type `*T` or `*mut T` bringing `T`'s attachments as a receiver does, R-185, R-283,
@@ -3449,9 +3454,10 @@ pub const (_ and _) := fn(left: b8, $right: meta.Code) -> meta.Code {
       and `let t: u64 = a * b` over two `u32` multiplies as `u32`, then widens; `u8 + s8` widens neither way and is an
       error, a converted operand picking: no operator over a third type, `(_ + _)` over two `s32`, takes them, only one
       over exactly a `u8` and an `s8`, while two `u8`, or a `u8` and a `u16`, reach it through the second tier of R-282
-      where none closer takes them. A call by name stays exact, R-186. A distinct type inherits its base's attached
-      operators, R-033, never a free one over the base. A free operator over the same operand types as an attached one
-      is legal; a use that sees both cannot choose and is the error of R-186, naming both.
+      where none closer takes them. A call by name never joins its operands; its arguments convert only in the second
+      tier of R-282, as those of any call. A distinct type inherits its base's attached operators, R-033, never a free
+      one over the base. A free operator over the same operand types as an attached one is legal; a use that sees both
+      cannot choose and is the error of R-186, naming both.
 - [ ] **R-193** `container[key]` returns what the `(_[_])` operator returns, `?V` for a map. `container[key] = value`
       calls the `(_[_] = _)` operator where the container's family declares it, and otherwise writes through the writing
       `(_[_])`, R-278; the assignment shape takes only the rightmost index, so its left side resolves on its own as a
@@ -3509,29 +3515,30 @@ let ready := (count > 0 and open) or forced;
       `math.div_exact` on an inexact quotient traps with kind `division`, a division whose precondition failed. A signed
       type's minimum divided by `-1` traps with kind `overflow` in every `math.div_` function,
       `math.div_truncate(s64.minimum, -1)` included, and every `math.rem_` function gives `0` for it,
-      `math.rem_truncate(s64.minimum, -1)` and `math.rem_euclid(s64.minimum, -1)` alike; every division
-      lowers with its checks before LLVM's `sdiv`, `srem`, `udiv` and `urem`, so none reaches their undefined cases. A
-      shift's right operand never joins its left, R-192: it is any unsigned integer, `std` attaching the shifts over a
-      `$U` that requires `Unsigned`, and the result has the left operand's type, so `x << n` with `x: u32` and `n: u64`
-      is a `u32`, and a shift by the bit width or more, `n >= 32` there, traps with kind `shift`. An untyped literal
-      right operand takes the left operand's type where that is an integer, so `x << 3` over a `u32` shifts by a `u32`
-      and `byte << 300` over a `u8` is an error at the literal; a negative literal there is a compile error. Beside any
+      `math.rem_truncate(s64.minimum, -1)` and `math.rem_euclid(s64.minimum, -1)` alike; every division lowers with its
+      checks before LLVM's `sdiv`, `srem`, `udiv` and `urem`, so none reaches their undefined cases. A shift's right
+      operand never joins its left, R-192: it is any unsigned integer, `std` attaching the shifts over a `$U` that
+      requires `Unsigned`, and the result has the left operand's type, so `x << n` with `x: u32` and `n: u64` is a
+      `u32`, and a shift by the bit width or more, `n >= 32` there, traps with kind `shift`. An untyped literal right
+      operand takes the left operand's type where that is an integer, so `x << 3` over a `u32` shifts by a `u32` and
+      `byte << 300` over a `u8` is an error at the literal; a negative literal there is a compile error. Beside any
       other left operand, a struct whose scope attaches the shift, it takes its parameter's type, R-192. An untyped
       literal left operand takes the type the expected type picks among the shifts, R-282, so `let mask: u64 = 1 << n`
       shifts a `u64`; with nothing expected, where the shift is the whole expression and its statement states no type,
       it is an error naming the shifts that fit, one or several, whose `certain` help writes `u64.(1)`. `<<` discards
       the bits shifted out, as Zig's plain `<<` does, and `math.shl_exact` traps with kind `overflow` when a set bit
       would leave. The compound assignments `+= -= *= /= %= &= |= ^= <<= >>=` are statements: `a op= b` is `a = a op b`
-      with `a` evaluated once, before `b`, R-326. The list is fixed, and any other symbol ending in `=` is an ordinary
-      operator, R-192. `std` attaches each operator to each scalar type it serves, both operands of that type,
-      `@intrinsic("u32.add") const u32.(_ + _): fn(left: u32, right: u32) -> u32;`, R-247, R-256, so the shapes of R-223
-      see them. A vector with a scalar is the vector's attached `(_ * _)` and a free `(_ * _)` over the scalar first,
-      R-045: `f32x2.(_ * _)` over `(f32x2, f32)` and a free `(_ * _)` over `(f32, f32x2)`, R-192. Prefix `-` is attached
-      to signed integers, floats and their vectors only; on floats it is `float_negate`, flipping the sign, so `-x` of
-      `0.0` is `-0.0`; `-s32.minimum` traps with kind `overflow`. A signed value's bits are reached through
-      `math.bits(x)`, the unsigned of its width, and `math.shift_right_arithmetic(x: $S, n: $U)` keeps the sign, `S`
-      signed and `U` `Unsigned` as a shift's count is, its result of `x`'s type and a count at or past the width
-      trapping with kind `shift`, R-121, so `s32` at a count of 31 gives -1 for a negative `x`.
+      with `a` evaluated once and its value read, before `b`, R-326, so a write of `b` to `a` is overwritten. The list
+      is fixed, and any other symbol ending in `=` is an ordinary operator, R-192. `language/core` attaches each
+      operator to each scalar type it serves, both operands of that type, `@intrinsic("u32.add") const u32.(_ + _):
+      fn(left: u32, right: u32) -> u32;`, R-247, R-256, so the shapes of R-223 see them. A vector with a scalar is the
+      vector's attached `(_ * _)` and a free `(_ * _)` over the scalar first, R-045: `f32x2.(_ * _)` over `(f32x2, f32)`
+      and a free `(_ * _)` over `(f32, f32x2)`, R-192. Prefix `-` is attached to signed integers, floats and their
+      vectors only; on floats it is `float_negate`, flipping the sign, so `-x` of `0.0` is `-0.0`; `-s32.minimum` traps
+      with kind `overflow`. A signed value's bits are reached through `math.bits(x)`, the unsigned of its width, and
+      `math.shift_right_arithmetic(x: $S, n: $U)` keeps the sign, `S` signed and `U` `Unsigned` as a shift's count is,
+      its result of `x`'s type and a count at or past the width trapping with kind `shift`, R-121, so `s32` at a count
+      of 31 gives -1 for a negative `x`.
 - [ ] **R-101** `and`, `or` and `not` are the boolean operators. They take `b8` only, and `and` and `or` short-circuit:
       they are `language/core` templates whose left operand is eager and right lazy, `$right: meta.Code`, R-268, R-275,
       and still never redefined, R-192. `and` and `or` sit in unrelated groups, so mixing them needs parentheses, R-269.
@@ -3566,26 +3573,26 @@ let ready := (count > 0 and open) or forced;
       imports: a form opens at a leading word, a name where a statement or an operand starts that a spaced operand or a
       `{` follows, as `retry` in `retry 3 { send() }`; inside it a name where the expression cannot go on is a word and
       a `{` at depth zero is a block, so a form parses before its declaration is known. The same holds wherever the core
-      puts a block after an expression: a `switch` scrutinee, a `case` pattern and a function type's result. There a `{`
-      at depth zero ends the expression and only a reserved leading word opens a form, so `switch shape {` and `-> u32
-      {` open none. Beside the reserved words of R-122, `limit` among them, only a leading word is reserved, so in
-      `while count < bound {}` `bound` is a variable. After a block, a name continues the form only on the line of the
-      closing `}`, as in `} else {`, and any name there does, so the next statement starts on a line of its own, `if a {
-      b }` and below it `c = 1;`; both on one line are an error, at `c` with a fix that breaks the line unless the form
-      assigns itself, `with x = 1 { b }`. Inside a form only a reserved leading word, `switch`, `loop`, `if`, `for`,
-      `while`, `unroll` or `tail`, opens a nested form; any other name is a word of the outer form, so `else if` nests
-      and `while ... limit iterations 8 {` has `iterations` as a word. `in` ends an operand inside a form and is a word
-      there; elsewhere it is the operator `(_ in _)`, so a membership test in a `for` operand takes parentheses, `for x
-      in (a in b) {`. `let` starts an operand in a form and in a value, for `if let`, `while let` and `let ... else`,
-      and `requires` may follow a binding's value. A use's skeleton writes `{_}` for a block and `_` for any other
-      operand. A block also matches a declared `_`, so `} else { ... }` uses `(if _ {_} else _)`; a declared `{_}`
-      matches only a block. The longest declared skeleton that fits wins. A hole parses as an expression that admits
-      pattern forms, read as a pattern once resolved; a trailing hole, as `else _`, parses as the loosest expression, so
-      parsing needs no declaration; a declared group tighter than that is checked after the fold, an error asking for
-      parentheses. No pattern starts with `_ {`, a `let ... else` value ends in `}` only inside parentheses, and a `[`
-      after a space opens a capture list, never an index, R-066. Operator declarations stand at top level and never come
-      from a macro, and the table is built from their heads, so a body edit leaves importers parsed and the language
-      server keeps a file's last good table.
+      puts a block after an expression: a `switch` scrutinee and a function type's result. A `case` pattern and its
+      guard end at the arm's `:`, R-046. There a `{` at depth zero ends the expression and only a reserved leading word
+      opens a form, so `switch shape {` and `-> u32 {` open none. Beside the reserved words of R-122, `limit` among
+      them, only a leading word is reserved, so in `while count < bound {}` `bound` is a variable. After a block, a name
+      continues the form only on the line of the closing `}`, as in `} else {`, and any name there does, so the next
+      statement starts on a line of its own, `if a { b }` and below it `c = 1;`; both on one line are an error, at `c`
+      with a fix that breaks the line unless the form assigns itself, `with x = 1 { b }`. Inside a form only a reserved
+      leading word, `switch`, `loop`, `if`, `for`, `while`, `unroll` or `tail`, opens a nested form; any other name is a
+      word of the outer form, so `else if` nests and `while ... limit iterations 8 {` has `iterations` as a word. `in`
+      ends an operand inside a form and is a word there; elsewhere it is the operator `(_ in _)`, so a membership test
+      in a `for` operand takes parentheses, `for x in (a in b) {`. `let` starts an operand in a form and in a value, for
+      `if let`, `while let` and `let ... else`, and `requires` may follow a binding's value. A use's skeleton writes
+      `{_}` for a block and `_` for any other operand. A block also matches a declared `_`, so `} else { ... }` uses
+      `(if _ {_} else _)`; a declared `{_}` matches only a block. The longest declared skeleton that fits wins. A hole
+      parses as an expression that admits pattern forms, read as a pattern once resolved; a trailing hole, as `else _`,
+      parses as the loosest expression, so parsing needs no declaration; a declared group tighter than that is checked
+      after the fold, an error asking for parentheses. No pattern starts with `_ {`, a `let ... else` value ends in `}`
+      only inside parentheses, and a `[` after a space opens a capture list, never an index, R-066. Operator
+      declarations stand at top level and never come from a macro, and the table is built from their heads, so a body
+      edit leaves importers parsed and the language server keeps a file's last good table.
 
 ### Binding and fixity
 
@@ -3621,7 +3628,7 @@ const f32.(_ ~= _) := fn(left: f32, right: f32) -> b8 {
 
 let close := 0.1 + 0.2 ~= 0.3;
 let empty := xs |> iter.count() == 0;
-let lines := (rows |> iter.collect(memory))!;
+let lines := rows |> iter.collect(memory)!;
 let first := x!.bytes();
 x = -1;
 ```
@@ -4726,7 +4733,9 @@ to a scope someone wrote, R-074. A constructed struct may carry its own layout.
 const RangedSettings := meta.struct_make(
     meta.fields(Settings) |> iter.filter(fn(field) meta.tag_find(field, Bounds) is .some(_)),
 );
-const settings_default := meta.scope_make(meta.fields(Settings) |> iter.map(fn(field) (field.name, field.default)));
+const settings_default := meta.scope_make(
+    meta.fields(Settings) |> iter.map(fn(field) (field.name, meta.field_default(field))),
+);
 ```
 
 - [ ] **R-243** `meta.scope_make(entries)` returns a scope, R-238, from compile time tuples of name and value, R-213, a
@@ -4891,15 +4900,15 @@ const main := fn(builder: *mut build.Builder) {
     build.grant(builder, "src/simulation", .{});
     for message in build.messages(builder, game) {
         switch message {
-            case .linked(artifact) { build.copy_file(builder, artifact.path, "dist/game"); }
-            case _ {}
+            case .linked(artifact): build.copy_file(builder, artifact.path, "dist/game");
+            case _: {};
         }
     }
 };
 
 @check
 const layering_check := fn(checked: *meta.Program) -> Slice(*meta.Diagnostic) {
-        return (meta.imports(checked)
+    return (meta.imports(checked)
         |> iter.filter(fn(edge) layer_index(edge.target.path) > layer_index(edge.source.path))
         |> iter.map(fn(edge) meta.Diagnostic.error(edge.location, "import of a higher layer"))
         |> iter.collect(meta.arena())).or(.{});
@@ -5543,15 +5552,16 @@ const main := fn() {
       what only `build.nl` states, R-288, R-440, or a `-only` naming no test, R-009; 3 when the environment fails, a
       missing runner or tool, a tool that dies, a file or an output that does not write, an unreachable host or a
       refused credential; and 4 on an internal error, a compiler crash or memory the machine refuses, with its report
-      under `out/crash/compiler/`. In the language server either ends that check alone. A missing runner is one error
-      diagnostic naming the target and the runner it needs, and exits 3, while `nya build` for that target, which needs
-      no runner, still writes `out/bin/`, R-287. A linker that refused the program's objects, a `@c_import` no library
-      defines, is the program's error and exits 1, and one that failed over anything else exits 3. A program under `nya
-      run` that a signal ended has no code of its own: it is one error diagnostic and exits 1, or 3 when a write of its
-      output had failed, which closes the program's stream. A declared command that has not landed exits 2 with `not
-      supported yet`, Failure modes in `COMPILER_SPEC.md`. These are `nya`'s own outcomes: `nya run` and `nya watch`
-      exit with the program's own code, which for a `std/cli` program is one of R-242's, so a usage error is 2 from
-      `nya` and 64 from a program.
+      under `out/crash/compiler/`. In the language server either ends that check alone; `nya lsp` itself exits 0 after
+      `shutdown` and 1 when its client leaves without it, as the protocol asks. A missing runner is one error diagnostic
+      naming the target and the runner it needs, and exits 3, while `nya build` for that target, which needs no runner,
+      still writes `out/bin/`, R-287. A linker that refused the program's objects, a `@c_import` no library defines, is
+      the program's error and exits 1, and one that failed over anything else exits 3. A program under `nya run` that a
+      signal ended has no code of its own: it is one error diagnostic and exits 1, or 3 when a write of its output had
+      failed, which closes the program's stream. A declared command that has not landed exits 2 with `not supported
+      yet`, Failure modes in `COMPILER_SPEC.md`. These are `nya`'s own outcomes: `nya run` and `nya watch` exit with the
+      program's own code, which for a `std/cli` program is one of R-242's, so a usage error is 2 from `nya` and 64 from
+      a program.
 - [ ] **R-340** `nya query <kind>` answers from the queries the language server uses, warm when a server or `nya watch`
       runs, R-351, in the forms of R-336, every symbol written as its stable symbol, R-025: `type -at
       <file:line:column>`, the checked type, its span and the overload chosen; `definition -at <location>`, through
@@ -5563,12 +5573,13 @@ const main := fn() {
       schema differs from that type's, a text one giving its first line and any failure to read it as that type, all by
       `std/serde` in the interpreter, R-409; `effects <symbol or module>`, the effect tables and platform modules it
       reaches and its grant, R-130; `context [symbol]`, the context fields each function and its callees read and write,
-      R-200; `tagged <Tag>`, R-175; `expand -at <location>`, R-272; `instances [symbol]`, R-085; and `holes [path]`,
-      R-216. `symbols '<Type>.*'` lists every attachment of a type, each attachment being a symbol, R-222. A query on a
-      file that does not parse answers from its last tree that did, flagged `stale`. `nya eval '<expression>' -in
-      <file>` evaluates one compile time expression in that file's scope and prints the value through reflection, under
-      the build's budgets and carrying out no request, R-081; an expression that cannot run at compile time gives
-      R-077's error. `nya mcp` serves the same table, with check, test and fix, over MCP on stdio only.
+      R-200; `tagged <Tag>`, R-175; `expand -at <location>`, R-272; `instances [symbol]`, R-085; `holes [path]`, R-216,
+      and `compiler-stats`, the compiler's own counters, R-378. `symbols '<Type>.*'` lists every attachment of a type,
+      each attachment being a symbol, R-222. A query on a file that does not parse answers from its last tree that did,
+      flagged `stale`. `nya eval '<expression>' -in <file>` evaluates one compile time expression in that file's scope
+      and prints the value through reflection, under the build's budgets and carrying out no request, R-081; an
+      expression that cannot run at compile time gives R-077's error. `nya mcp` serves the same table, with check, test
+      and fix, over MCP on stdio only.
 
 ### Programs and build.nl
 
@@ -5611,13 +5622,13 @@ const Words := struct {
 
 const main := fn(builder: *mut build.Builder) {
     switch command_line.parse(builder, Words).kind {
-        case .debug {}
-        case .release { build.settings(builder, .{ mode = .some(.release) }); }
-        case .nightly {
+        case .debug: {};
+        case .release: build.settings(builder, .{ mode = .some(.release) });
+        case .nightly: {
             build.test(builder, .{ seeds = .some(10000), timeout = .some(time.seconds(600)) });
             build.fuzz(builder, .{ duration = .some(time.seconds(3600)) });
             build.check(builder, .{ warnings = .failed, targets = build.TARGETS });
-        }
+        };
     }
     build.add_executable(builder, .{ name = "game", root = "src/main.nl" });
     build.grant_all(builder);
@@ -5655,13 +5666,13 @@ pub const line_read := fn(builder: *mut build.Builder) {
         return;
     };
     switch kind {
-        case .debug { build.settings(builder, .{ mode = .some(.debug) }); }
-        case .dev { build.settings(builder, .{ mode = .some(.dev) }); }
-        case .release {
+        case .debug: build.settings(builder, .{ mode = .some(.debug) });
+        case .dev: build.settings(builder, .{ mode = .some(.dev) });
+        case .release: {
             build.settings(builder, .{ mode = .some(.release) });
             build.check(builder, .{ warnings = .failed });
-        }
-        case .profile { build.settings(builder, .{ mode = .some(.profile) }); }
+        };
+        case .profile: build.settings(builder, .{ mode = .some(.profile) });
     }
 };
 ```
@@ -5748,27 +5759,23 @@ const main := fn(builder: *mut build.Builder) {
     let game := build.add_executable(builder, .{ name = "game", root = "src/main.nl" });
     build.grant(builder, "src/game", .{ "std/file", "std/thread" });
     build.grant(builder, "src/simulation", .{});
-        let mut phases := list.DynamicArray(String).create(meta.arena());
+    let mut phases := list.DynamicArray(String).create(meta.arena());
     let wanted := build.Subscription.{ kinds = .{ .file, .declaration, .checked, .linked }, tags = .{ System } };
     for message in build.messages(builder, game, wanted) {
         switch message {
-            case .file(file) {
+            case .file(file): {
                 if text.ends_with(file.path, "_editor.nl") and builder.mode == .release {
                     build.report(builder, meta.Diagnostic.error(file.span, "editor code in a release build"));
                 }
-            }
-            case .declaration(declaration) {
+            };
+            case .declaration(declaration): {
                 if let .some(system) := meta.tag_find(declaration, System) {
-                                        _ = phases.push(system.phase);
+                    _ = phases.push(system.phase);
                 }
-            }
-            case .checked {
-                build.write_data(builder, "out/gen/phases.ns", phases.items);
-            }
-            case .linked(artifact) {
-                build.copy_file(builder, artifact.path, "dist/game");
-            }
-            case _ {}
+            };
+            case .checked: build.write_data(builder, "out/gen/phases.ns", phases.items);
+            case .linked(artifact): build.copy_file(builder, artifact.path, "dist/game");
+            case _: {};
         }
     }
 };
@@ -5857,17 +5864,13 @@ R-403.
 // One source for every architecture: the branch for another target is checked, then dropped.
 const cycles_read := fn() -> u64 {
     return switch build.target.arch {
-        case .x86_64 {
+        case .x86_64: {
             let (low, high) := asm(.x86_64)[out low: u32 = eax, out high: u32 = edx] { "rdtsc" };
             let high_wide: u64 = high;
             (high_wide << 32) | low
-        }
-        case .aarch64 {
-            asm(.aarch64)[out ticks: u64 = x0] { "mrs x0, cntvct_el0" }
-        }
-        case _ {
-            context.profiler.now()
-        }
+        };
+        case .aarch64: asm(.aarch64)[out ticks: u64 = x0] { "mrs x0, cntvct_el0" };
+        case _: context.profiler.now();
     };
 };
 ```
@@ -5928,7 +5931,7 @@ const cycles_read := fn() -> u64 {
       `std/process` and `std/jit` do not exist on web, so granting either to a `wasm64-web` executable is a compile
       error. The target has a stated price: it runs in Chromium and Firefox, and Safari is not a target until it ships
       memory64; memory64's bounds checks cost 10% to over 100% in loads and stores against memory32, which
-      `benches/runtime_web` measures on the bench corpus against native and records without a gate. The executable's
+      `benches/runtime_release` measures on the bench corpus against native and records without a gate. The executable's
       option `web = .{ threads = false }`, `build.add_executable(builder, .{ name = "game", root = "src/main.nl", web =
       .{ threads = false } })`, links without shared memory for a host that cannot send the two headers, and there
       `std/thread` reports one hardware thread. Asynchronous browser calls, fetch and storage, go through JSPI in
@@ -6134,30 +6137,32 @@ help: a function with a similar name exists
 ```
 - [ ] **R-140** Diagnostics are as good as Rust's, by R-309's measure. Each has a severity, a stable code such as
       `N0008`, a message, a primary span with a label, secondary spans with labels in any file, notes, and help. It
-      renders with the source lines, underlines and `--> file:line:column`, in colour on a terminal and plain otherwise,
-      by the compiler's own renderer, 10k diagnostics in under 10 ms, Observability and accessibility in
-      `COMPILER_SPEC.md`, and as a `diagnostic` event under `-format json`, R-336. Every span there carries its byte
-      range, its lines and columns with their ends, and the source text it covers. A name, field, variant, overload or
-      import that does not resolve lists every candidate in scope of the right kind, closest first, capped at 32 with
-      the count beyond, its types printed in source syntax with their scope path, ready to paste. No text of a
-      diagnostic names a requirement id. `source` says who wrote the message: `compiler`, `std`, `project` or the
-      package path of the compile time code that emitted it, R-175, R-246; a diagnostic from a vendored package renders
-      with that path in front, `[github.com/someone/engine] ...`, and its message is capped at 1 KiB, so a reader,
-      person or agent, sees whose text it is. `nya explain N0008` prints the long explanation as Markdown with an
-      example, and `nya explain +list` every code with its one-line summary. Lines and columns count from 1, columns in
-      bytes. An overload candidate is listed as `<scope path>.<name>: fn(<parameter>: <type>, ...) -> <result>`,
-      `main.origin: fn() -> main.Transform`, a core scalar bare, in the message, a note or a label.
+      names a file as the command line wrote it, or from the project's root, as a trap does, R-121. It renders with the
+      source lines, underlines and `--> file:line:column`, in colour on a terminal and plain otherwise, by the
+      compiler's own renderer, 10k diagnostics in under 10 ms, Observability and accessibility in `COMPILER_SPEC.md`,
+      and as a `diagnostic` event under `-format json`, R-336. Every span there carries its byte range, its lines and
+      columns with their ends, and the source text it covers. A name, field, variant, overload or import that does not
+      resolve lists every candidate in scope of the right kind, closest first, capped at 32 with the count beyond, its
+      types printed in source syntax with their scope path, ready to paste. No text of a diagnostic names a requirement
+      id. `source` says who wrote the message: `compiler`, `std`, `project` or the package path of the compile time code
+      that emitted it, R-175, R-246; a diagnostic from a vendored package renders with that path in front,
+      `[github.com/someone/engine] ...`, and its message is capped at 1 KiB, so a reader, person or agent, sees whose
+      text it is. `nya explain N0008` prints the long explanation as Markdown with an example, and `nya explain +list`
+      every code with its one-line summary. Lines and columns count from 1, columns in bytes. An overload candidate is
+      listed as `<scope path>.<name>: fn(<parameter>: <type>, ...) -> <result>`, `main.origin: fn() -> main.Transform`,
+      a core scalar bare, in the message, a note or a label.
 - [ ] **R-141** Help carries edits of two applicabilities: `certain`, which `nya fix` applies and the editor offers
       first, and `suggested`, shown and never applied by `nya fix`. Edits are `certain` where the fix is certain: a
       misspelt name gets the closest name in scope or the import that provides it, a missing `;`, `mut`, case or field
       gets the text to insert. The primary span of a missing `;` is the empty span at the byte after the last token of
       its statement or declaration, where its fix inserts it, the scope line's `N0001` excepted, R-145. That fix is
-      certain where the next token is on a later line, is `}` or is the file's end, and suggested where the statement
-      goes on on the same line, `const x := 1 const y := 2;`, since an operator or a comma may be missing there instead;
-      a `limit` it goes on with is R-122's error. A type mismatch offers its fix as code: a missing shape attachment as
-      its signature, an unimported `@implicit` with its import, R-279, the copying call for a container that does not
-      convert, and `T.{ ... }` for an untyped literal, R-102. The language server offers them as code actions and `nya
-      fix` applies them.
+      certain where the next token is on a later line, is `}` or is the file's end, and suggested where a token that can
+      start a statement or a member follows on the same line, `const x := 1 const y := 2;`, since an operator or a comma
+      may be missing there instead; before any other token there is no such edit, and a `,` that stands for the `;`, `x:
+      f32,` in a struct, is replaced by it; a `limit` it goes on with is R-122's error. A type mismatch offers its fix
+      as code: a missing shape attachment as its signature, an unimported `@implicit` with its import, R-279, the
+      copying call for a container that does not convert, and `T.{ ... }` for an untyped literal, R-102. The language
+      server offers them as code actions and `nya fix` applies them.
 - [ ] **R-142** One cause gives one diagnostic. Parsing and checking recover and report every independent error in one
       run, and a value whose type failed is silent downstream instead of cascading.
 - [ ] **R-143** Errors point at the code the reader wrote. An error's primary span starts at the first byte of the token
@@ -6220,14 +6225,13 @@ help: a function with a similar name exists
 - [ ] **R-437** The language server shows inlay hints: after the name of a `let` without a written type, `let x := ...`,
       of a name a pattern binds and of a loop's variable, its type, `: u64`. There is none where the text names the type
       already: a value written `T.{ ... }`, `T.(value)` or as a string or boolean literal. A second kind stands before a
-      call's argument, the parameter's name, `amount:`, but where the argument is written with it, `amount = 3`, or is a
-      name or a member of that name, or the parameter has none. A third kind marks each `!` and `?` that may return
-      early, R-036, `returns` behind the operator. Each kind is on by default and switched off by itself, `types`,
-      `arguments` and `returns` under `nya.hints` in the client's settings. A type is written as that file would write
-      it; a hint leads to the declaration of the type, and one after a `let` is usable as an edit that writes the type,
-      `let x: u64 = ...`, with the import that needs, R-438, and carries no edit where the file cannot name the type.
-      Only the range the client shows is answered. A type or a call the checker cannot tell yet has no hint, never a
-      guess.
+      call's argument, the parameter's name, `amount:`, but where the argument is a name or a member of that name, or
+      the parameter has none. A third kind marks each `!` and `?` that may return early, R-036, `returns` behind the
+      operator. Each kind is on by default and switched off by itself, `types`, `arguments` and `returns` under
+      `nya.hints` in the client's settings. A type is written as that file would write it; a hint leads to the
+      declaration of the type, and one after a `let` is usable as an edit that writes the type, `let x: u64 = ...`, with
+      the import that needs, R-438, and carries no edit where the file cannot name the type. Only the range the client
+      shows is answered. A type or a call the checker cannot tell yet has no hint, never a guess.
 - [ ] **R-438** The language server imports by itself. Completion offers the public names of scopes the file does not
       import, each naming its scope beside its label, and accepting one writes `scope.name` and adds the scope's import;
       the prelude's names, which every file sees, R-258, are offered as they are and never with an import. The same is a
@@ -6248,14 +6252,15 @@ help: a function with a similar name exists
       client asks again as the name grows.
 - [ ] **R-439** What the server says of a place. Hover shows a declaration as it is written, without a function's body,
       its `///` text, a constant's value, a type's size and alignment, and where it is declared; of any other expression
-      its type. Completion offers, where a value goes, the names in scope, the keywords and the prelude's forms; after
-      `scope.` that scope's public names; in an import's path the directories and files there; after a `.` before which
-      no value stands the variants of the type the place wants; in a call its named arguments and in a literal the
-      fields not yet written. What gives a value of the type the place wants, a function by its result, comes first, but
-      that after `value.` the fields stand before the functions, R-146, and it orders each of the two. Signature help
-      shows each overload of the call around the cursor, the parameter being written marked. Completion and signature
-      help answer in a file whose text at the cursor does not parse. What needs a part of the checker that is not there
-      yet is left out, never guessed.
+      its type. A place belongs to the name it stands in, and to the one that ends there where no other starts, for
+      hover, definition, references and rename alike. Completion offers, where a value goes, the names in scope, the
+      keywords and the prelude's forms; after `scope.` that scope's public names; in an import's path the directories
+      and files there; after a `.` before which no value stands the variants of the type the place wants; in a literal
+      the fields not yet written. What gives a value of the type the place wants, a function by its result, comes first,
+      but that after `value.` the fields stand before the functions, R-146, and it orders each of the two. Signature
+      help shows each overload of the call around the cursor, the parameter being written marked. Completion and
+      signature help answer in a file whose text at the cursor does not parse. What needs a part of the checker that is
+      not there yet is left out, never guessed.
 - [ ] **R-272** An expansion keeps the identity of the form it came from. An error inside one names the form as written,
       `if let`, `for` or the user's operator, at the use, with a note showing the expansion for a user operator or macro
       and none for the prelude's. An arm, a binding or a temporary a template generates never warns, and a `std/check`
@@ -6966,15 +6971,15 @@ const mailbox_is_a_bounded_queue := fn(operations: Operation[OPERATIONS]) {
     let mut model_count: u64 = 0;
     for operation in operations {
         switch operation {
-            case .push(message) {
+            case .push(message): {
                 let is_pushed := queue.push(message) is .value(_);
                 assert is_pushed == (model_count < MAILBOX_CAPACITY);
                 if is_pushed {
                     model[model_head + model_count] = message;
                     model_count += 1;
                 }
-            }
-            case .pop {
+            };
+            case .pop: {
                 if let .some(message) := queue.pop() {
                     assert message == model[model_head];
                     model_head += 1;
@@ -6982,7 +6987,7 @@ const mailbox_is_a_bounded_queue := fn(operations: Operation[OPERATIONS]) {
                 } else {
                     assert model_count == 0;
                 }
-            }
+            };
         }
         assert queue.count == model_count;
     }
@@ -7060,9 +7065,9 @@ const number_parse_speed := fn(run: *mut benchmark.Run) {
       benchmark the best run, the median and the tail with their spread, `best_ns`, `median_ns`, `p99_ns`, `spread`,
       `previous_median_ns`, `threshold` and `verdict`, `ok`, `faster` or `regressed`, under `json`, R-336, compares them
       with the stored previous run, with no stored previous run comparing nothing, each verdict `ok` and no benchmark
-      failing, and fails past the regression threshold `build.nl` states, `build.bench(.{ threshold = 0.05 })`, a
-      relative rise of the median past the previous median plus its spread, or past `std/bench`'s default threshold of 5
-      percent where no `build.nl` states one. That it needs nothing more is the acceptance test of R-134 and R-175.
+      failing, and fails past the regression threshold `build.nl` states, `build.bench(builder, .{ threshold = 0.05 })`,
+      a relative rise of the median past the previous median plus its spread, or past `std/bench`'s default threshold of
+      5 percent where no `build.nl` states one. That it needs nothing more is the acceptance test of R-134 and R-175.
 
 ### Logging and metrics
 
@@ -7852,7 +7857,7 @@ const ROUTES := meta.tagged_in(meta.module(), http.Route);
 const TODOS_ROUTER := http.router("todos", ROUTES);
 ```
 
-```nya
+```nc
 // assets/monsters.nc: a table a designer edits, so configuration; it has no scope line.
 const monsters: Slice(*MonsterKind) = .{
     .{ id = "rat", name = "rat", glyph = 'r', faction = "vermin", damage = "1d3", health = 10 },
@@ -7860,7 +7865,7 @@ const monsters: Slice(*MonsterKind) = .{
 };
 ```
 
-```nya
+```nc
 // settings.nc: configuration a person writes. A `const` is a field and may name any other; a `let` is a helper.
 const title := f"gnyame, {window.width} by {window.height}";
 const window := .{ width = 1280, height = window_height };
@@ -7871,7 +7876,7 @@ const theme: Theme = .dark;
 const text_contrast := if theme == .dark { 0.9 } else { 0.75 };
 ```
 
-```nya
+```ns
 ns 1 2 096b6a9c12d76735
 .{
     slot = "autumn",

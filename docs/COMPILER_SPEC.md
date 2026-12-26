@@ -20,7 +20,7 @@ core, R-015. The goal is one million lines per second for a whole debug build, R
 ## Which parts stand
 
 This document describes the whole compiler, in the present tense, the parts not written yet among them. The table says
-which stand on 2026-12-24. A part that is not in it stands for the forms of the phases worked on so far, and a row
+which stand on 2026-12-26. A part that is not in it stands for the forms of the phases worked on so far, and a row
 leaves the table in the change that lands its part. The refactor of R-378 was approved on 2026-12-25; `docs/TODO.md`
 holds its steps and which are done, and what the text below says of it is the design, never the state. PROJECT_SPEC,
 Phases, says what each phase closes, and a form of a later phase is a reported error, Failure modes.
@@ -28,14 +28,16 @@ Phases, says what each phase closes, and a form of a later phase is a reported e
 | part | stands today | what is missing, and its phase |
 | :--- | :----------- | :----------------------------- |
 | simulation driver | `cli::run` over the simulated platform, in the tests | the `nya-sim` binary and the `simulation` feature, P0, before its gate run; until then `cargo xtask ci full` skips that step, and a failure replays through `NYA_SEED` or `-compiler_seed` |
-| injected faults | those of files, the clock, standard output and the linker's spawn, and a panic at a named probe | each other row of the fault table, with its mechanism: a failed spawn P4 for the executor and P8 for a runner; a cancelled request P2; an evaluation past its memory P3; memory the machine refuses, with the refactor of R-378, P0; an edit racing a build, the agent loss and the corrupt cache file P4; the git remote's and the macro host death P5 |
+| injected faults | those of files, the clock, standard output and the linker's spawn, memory the machine refuses, and a panic at a named probe | each other row of the fault table, with its mechanism: a failed spawn P4 for the executor and P8 for a runner; a cancelled request P2; an evaluation past its memory P3;  an edit racing a build, the agent loss and the corrupt cache file P4; the git remote's and the macro host death P5 |
 | schedule exploration | seeded schedules of the `SimulatedExecutor` | the `sync` facade and its runs under `shuttle`, P4 |
 | live invariants | the tables of Live invariants and the properties the seeded suites check | the reorder buffer's invariant, P5 |
 | parallel stages | parsing and code generation run in jobs, one job per file or module, each with a database clone of its own; the declarations, instances, constants, reports and the lowering of a check run in ranges through `batch_run`, Checking on all threads | the rounds of the names used of outlined files, which one thread finds, and code generation in ranges: the refactor of R-378, P0 |
 | loading of `std/` | every import of a file of `std/` is followed, and each file behind it read into its outline, of which nothing is checked or reported | an import that is followed only once a declaration the program reaches names it, R-258, `docs/TODO.md`, Open work |
-| memory | `mimalloc`; a vector for each list, answers as vectors behind an `Arc`, scratch as vectors kept per thread, `FxHashMap` and `BTreeMap`, a `Box<str>` per name; a debug build of 84 100 lines makes about 4.6 million allocator calls | the four holders of The memory system, the kept forms of What the queries keep, and LLVM's arena: the refactor of R-378, P0 |
+| memory | `mimalloc`; a vector for each list, answers as vectors behind an `Arc`, scratch as vectors kept per thread, `FxHashMap` and `BTreeMap`, a `Box<str>` per name; a debug build of 84 100 lines makes about 4.6 million allocator calls | the stages' use of the four holders of The memory system, which stand, the kept forms of What the queries keep, and the interned lists `TypeList` and `OffsetsId`, for which an instance's key holds a vector: the refactor of R-378, P0 |
 | one lowering in a build | a build lowers each function twice, once to hash it and once for its module | One lowering in a build: the refactor of R-378, P0 |
-| gates of memory and threads | none | every row of Gates of memory and threads, the counting allocator and `cargo xtask same`: the refactor of R-378, P0 |
+| the scheduler | none, an edit asks through the program's files | the project's scheduler with its reverse index and `schedule.asked`, and `salsa.bookkeeping_ns`, P4 |
+| loops over flat arrays | scalar, the outline in blocks of 64 bytes | `crates/frontend/src/blocks.rs`: the refactor of R-378, P0 |
+| gates of memory and threads | the counting allocator, the scaling gate but for LLVM's own calls, stored types, salsa's macros in one file, and `cargo xtask same` | overlap by a meeting point, growth, reservation, cache, the ceilings and the check of `cycle_result` over spans: the refactor of R-378, P0 |
 | TPDE | none, `debug` through LLVM `-O0` everywhere | `debug` on Linux through TPDE, R-294, after its trial, ahead of P4 |
 | `nya doc` | the command's row | `crates/documentation`, P2 |
 | caches on disk | none, objects written under `out/cache/` for the link alone | the machine code cache of R-017, mapped by `memmap2`, P4 |
@@ -191,7 +193,7 @@ so an inserted line leaves every result below it equal and salsa backdates it.
 | build loop       | `build_loop(program)`, P5            | `BuildJournal`                                               | one thread       |
 | lowerable        | `declaration_lowers(declaration)`    | whether its file parsed and it duplicates none above it      | per declaration  |
 | machine code     | `function_code(instance)`            | `CodeHash` of the IR lowered inline and the function's frame size, which mode and target join in the cache's key; objects into `out/cache/`, R-017 | per instance, objects per file |
-| shader code      | `shader_code(entry)`, P10            | SPIR-V bytes, `gpu.spirv`'s value, R-090, R-093              | per entry        |
+| shader code      | `shader_code(entry)`                 | SPIR-V bytes, `gpu.spirv`'s value, R-090, R-093              | per entry        |
 | link or patch    | outside salsa                        | ELF, PE, wasm, or patches to the agent                       | serial           |
 
 The table holds the queries of the plan and those other text names; `crates/frontend/src/database.rs` lists every one. A
@@ -470,14 +472,14 @@ lives, a file, a declaration or the session. The last handle gives the bytes bac
 from an arena between the start and the end of a module's part, which is reset when the part ends; every other call goes
 to glibc under its internal names. Its slices of 256 MiB lie in one range apart from the block, so `free` knows its
 memory by one comparison. There are as many as the run has workers, `-compiler_threads` or the host's count, and one for
-the calling thread, twice that under `protect`: 8 GiB of address space at 32 threads and 64 GiB at the 255 that
-`-compiler_threads` allows, reserved and not used. A thread that finds no slice runs its part on the system's allocator
-and is counted, `no_slice`, and the gate wants 0. A full slice spills to the system's allocator, `spilled_calls`. The
-target machine is made once inside a slice, and its image, only the bytes in use, is copied back after each reset. What
-LLVM makes once and keeps, statics, `pthread_once` and thread-local destructors, goes to the normal allocator through
-three doors that pause the arena, counted as `guards`, `once_calls` and `thread_exits`; LLVM's two pass timer groups
-have no door and are made before the first arena opens. ORC gets finished objects, never a module of IR, which its
-compile layer would compile outside a part.
+the calling thread, twice that under `protect`, and 256 MiB more to align them: 8.5 GiB of address space at 32 threads
+and 64.25 GiB at the 255 that `-compiler_threads` allows, reserved and not used. A thread that finds no slice runs its
+part on the system's allocator and is counted, `no_slice`, and the gate wants 0. A full slice spills to the system's
+allocator, `spilled_calls`. The target machine is made once inside a slice, and its image, only the bytes in use, is
+copied back after each reset. What LLVM makes once and keeps, statics, `pthread_once` and thread-local destructors, goes
+to the normal allocator through three doors that pause the arena, counted as `guards`, `once_calls` and `thread_exits`;
+LLVM's two pass timer groups have no door and are made before the first arena opens. ORC gets finished objects, never a
+module of IR, which its compile layer would compile outside a part.
 
 Only a binary that asks for the arena has it, since its `malloc` answers every call of the process and costs a binary
 that does not use it a tenth or more of the instructions of its allocator-heavy benches. `llvm_arena.cpp` is the one
@@ -509,7 +511,8 @@ test takes the names to compare from the line `stats` prints.
 
 A thread-local object that LLVM made inside a part would keep a block of its slice past the reset, and its destructor's
 registration passes the third door, counted as `thread_exits`: the corpus test holds that count 0, so LLVM makes none
-while a part runs, and a version of it that did would fail the test.
+while a part runs, and a version of it that did would fail the test. A thread-local of Rust's with a destructor that is
+first touched while a part runs passes the same door, so a part's scratch is taken before the part opens.
 
 Tests: the arena's calls over random sizes and alignments, a pointer that survives a reset being unreadable, a function
 static made once by a hundred jobs, and a worker that changes targets and writes the objects of a thread that does
@@ -636,26 +639,26 @@ mutator, reducer and every fuzz target's body in `targets.rs`), each tool depend
 `crates/nya_native` beside them is the only crate where `unsafe_code` is allowed: the safe LLVM facade over `inkwell`,
 `llvm_sys::orc2` and the C++ shims for ORC's out-of-process executor control and `lldMain`, clang for C sources, the
 signal handler, the four holders and LLVM's arena of The memory system, the counter of allocator calls,
-`harness::meter`, and, behind its `tree_sitter` feature, the
-loader of the tree-sitter grammar's C parser, R-007; its LLVM parts stand behind a feature of their own, so a build that
-needs only the loader links no LLVM; every other crate is `unsafe_code = "forbid"`, and `crates/backend` reaches LLVM
-only through that facade. No other crate names an LLVM type, `inkwell` and `llvm_sys` included, which a CI check over
-`crates/` holds from P1a, so the facade is the whole diff of an LLVM upgrade. ORC's executor side, which maps memory,
-applies relocations and runs wrapper calls inside the program, is `std/hot`, written in nya and speaking ORC's simple
-remote executor protocol, so a program links no LLVM, R-011; its safe points, slot swap and token check are nya from P4,
-and until P10 its memory mapping and relocation are LLVM's `OrcTargetProcess`, Hot reload (compiler side). Each crate
-holds one file per stage, listed under The toolchain repository, in File system structure. The simulation driver is the
-`nya-sim` binary of `crates/cli`, behind the `simulation` feature. `crates/cli` is a library, `src/lib.rs`, with
-`cli::run(arguments, &Platform) -> u8` over the traits of `sim.rs`, which `crates/nya/src/main.rs`, as `process_run`,
-and `bin/nya-sim.rs` call; `crates/nya` is that binary and the build script recording R-010's metadata, a package
-nothing depends on, so a commit links it alone again; tests drive the compiler through `cli::run` in process, real or
-simulated. A test that needs the process itself, an exit code from a panic or a built executable run, spawns
-`target/<profile>/nya` through `Processes`, which `cargo xtask ci fast` builds first in the profile
-`test` and `cargo xtask ci full` with `--release`, and finds it through `NYA_BIN`; such a test's target is of the
-full tier, PROJECT_SPEC, Development. `Platform`, in `crates/harness/src/sim.rs`, is a `Clone` struct of one `Arc<dyn
-Trait + Send + Sync>` per trait of Deterministic simulation's table but the executor, `files`, `clock`, `budget`, `git`,
-`processes`, `environment`, `sockets`, `agent`, `console` and `entropy`, each field joining with its trait and its first
-user, the seed, and the `Memory` of The memory system; a job and the database each hold a clone. The simulated
+`harness::meter`, and, behind its `tree_sitter` feature, the loader of the tree-sitter grammar's C parser, R-007; its
+LLVM parts stand behind a feature of their own, so a build that needs only the loader links no LLVM; every other crate
+is `unsafe_code = "forbid"`, and `crates/backend` reaches LLVM only through that facade. No other crate names an LLVM
+type, `inkwell` and `llvm_sys` included, which a CI check over `crates/` holds from P1a, so the facade is the whole diff
+of an LLVM upgrade. ORC's executor side, which maps memory, applies relocations and runs wrapper calls inside the
+program, is `std/hot`, written in nya and speaking ORC's simple remote executor protocol, so a program links no LLVM,
+R-011; its safe points, slot swap and token check are nya from P4, and until P10 its memory mapping and relocation are
+LLVM's `OrcTargetProcess`, Hot reload (compiler side). Each crate holds one file per stage, listed under The toolchain
+repository, in File system structure. The simulation driver is the `nya-sim` binary of `crates/cli`, behind the
+`simulation` feature. `crates/cli` is a library, `src/lib.rs`, with `cli::run(arguments, &Platform) -> u8` over the
+traits of `sim.rs`, which `crates/nya/src/main.rs`, as `process_run`, and `bin/nya-sim.rs` call; `crates/nya` is that
+binary and the build script recording R-010's metadata, a package nothing depends on, so a commit links it alone again;
+tests drive the compiler through `cli::run` in process, real or simulated. A test that needs the process itself, an exit
+code from a panic or a built executable run, spawns `target/<profile>/nya` through `Processes`, which `cargo xtask ci
+fast` builds first in the profile `test` and `cargo xtask ci full` with `--release`, and finds it through `NYA_BIN`;
+such a test's target is of the full tier, PROJECT_SPEC, Development. `Platform`, in `crates/harness/src/sim.rs`, is a
+`Clone` struct of one `Arc<dyn Trait + Send + Sync>` per trait of Deterministic simulation's table but the executor,
+`files`, `clock`, `git`, `processes`, `environment`, `sockets`, `agent`, `console` and `entropy`, each field joining
+with its trait and its first user, the seed, whether it is simulated, its fault points and live invariants, and the
+`Memory` of The memory system, which holds the `Budget`; a job and the database each hold a clone. The simulated
 implementations, which run on the `SimulatedExecutor`'s one thread, keep their state behind a `Mutex` for the bound. The
 executor is no field: `cli::run` builds it after parsing its flags, a `SimulatedExecutor` seeded by `-compiler_seed`
 when that flag is given, else by the platform's seed when the platform is simulated, else a `ThreadExecutor` of
@@ -799,18 +802,18 @@ components of the call graph, Tarjan over per-instance `callees`, and one `compo
 iterates each component to its fixed point; salsa's `cycle_fn` is not used, since its fixed point is quadratic in a
 component's size, measured at 4.2 s for a ring of 10 000 functions against 24 ms for the same chain without its back
 edge. Every query that may cycle as an error, `constant_value`, `constant_count_value`, `constant_body`,
-`declaration_signature`, `body_check`, `function_bytecode`, `declaration_lowers`, `declaration_layout` and, from the
-refactor of R-378 on, `shape_requirement` and `variant_order`, declares `cycle_result`, salsa's immediate fallback,
-which becomes the diagnostic of R-198; a cycle salsa does not handle would panic. Salsa gives the fallback to every
-query on a cycle, whichever thread entered it, as long as each declares one. A template's own cycle is
-`template_cycle`'s, and a macro's expansion, P5, will declare `cycle_result`. Name and type resolution read a
-declaration's kind, type, function, constant or import, from its file's summary, never from its signature, so `const f
-:= fn(a: f)` never asks `f`'s signature from inside it. Every query user text reaches is acyclic by construction or
-declares `cycle_result`, and the `check` fuzz target gates it: measured 2026-12-22, it found that panic in 30 s where
-the kind came from the signature (design repo: `experiments/mini-a/`). The fallback marks its result cyclic, and the
-steps are the shortest way of names back to it, found by `cycles` and `instance_cycle_diagnostic` over what each
-declaration needs and the names in the bodies; the cycles of constants through their values have their steps from the
-suspended evaluations instead, `constants_failed`, which asks for no constant that needs itself, and
+`declaration_signature`, `body_check`, `function_bytecode`, `declaration_lowers`, `declaration_layout`,
+`shape_requirement`, `shader_diagnostics` and `shader_code`, and `variant_order` if a cycle is found that its head is
+met at, declares `cycle_result`, salsa's immediate fallback, which becomes the diagnostic of R-198; a cycle salsa does
+not handle would panic. Salsa gives the fallback to every query on a cycle, whichever thread entered it, as long as each
+declares one. A template's own cycle is `template_cycle`'s, and a macro's expansion, P5, will declare `cycle_result`.
+Name and type resolution read a declaration's kind, type, function, constant or import, from its file's summary, never
+from its signature, so `const f := fn(a: f)` never asks `f`'s signature from inside it. Every query user text reaches is
+acyclic by construction or declares `cycle_result`, and the `check` fuzz target gates it: measured 2026-12-22, it found
+that panic in 30 s where the kind came from the signature (design repo: `experiments/mini-a/`). The fallback marks its
+result cyclic, and the steps are the shortest way of names back to it, found by `cycles` and `instance_cycle_diagnostic`
+over what each declaration needs and the names in the bodies; the cycles of constants through their values have their
+steps from the suspended evaluations instead, `constants_failed`, which asks for no constant that needs itself, and
 `constant_count_value` for a count, whose own cycle through signatures ends in the fallback. Which query meets a cycle
 first depends on thread timing, so the diagnostic is rotated to start at the step with the smallest stable key and
 reported once per cycle, from whichever query found it, R-198.
@@ -909,17 +912,17 @@ of a run holds one database clone, salsa's handle for a reader: salsa's database
 `&Database` crosses a thread, and the calling thread clones it once per worker, the step a prototype that checked its
 files serially lacked (design repo: `experiments/mini-d/`). Worker threads run with 64 MB stacks, since a 10 000-deep
 query chain overflows 8 MB, and so does the process's main work, which `deep_stack_run` starts on a thread of its own.
-Every phase calls `batch_run` on one persistent pool. It gives each worker a cursor over ranges of indexes, 64 at a time
-unless a measurement says otherwise, so a run allocates for each worker and never for an item. A worker builds its state
-in its own scratch, The memory system, and drops it and its clone before the run returns. Results are stored by index,
-never in completion order, so a phase's output order is its input order whatever thread ran it, and objects are sorted
-by module name before the link. A run of few items wakes nobody and runs on the caller. A counter that several threads
-write has a cache line of its own. The `Executor` also runs a long-lived task, the build loop's, and two priorities, the
-language server's open files first. A long-lived task is resumable: the build loop suspends at each `next` with its
-frames in the interpreter's arena, so `SimulatedExecutor` steps it as one more job in its seeded queue and the real
-executor gives it its own thread. Measured 2026-12-22 (design repo: `experiments/mini-a/`): 3.6 times on parse, 4.9 on
-check and 7.2 on codegen at 8 threads, and byte-identical executables over 1, 2 and 8 threads and four simulated orders
-on the first run.
+Every phase calls `batch_run` on one persistent pool. It gives each worker a cursor over ranges of indexes, 16 bodies or
+functions at a time and one file or constant, unless a measurement says otherwise, so a run allocates for each worker
+and never for an item. A worker builds its state in its own scratch, The memory system, and drops it and its clone
+before the run returns. Results are stored by index, never in completion order, so a phase's output order is its input
+order whatever thread ran it, and objects are sorted by module name before the link. A run of few items wakes nobody and
+runs on the caller. A counter that several threads write has a cache line of its own. The `Executor` also runs a
+long-lived task, the build loop's, and two priorities, the language server's open files first. A long-lived task is
+resumable: the build loop suspends at each `next` with its frames in the interpreter's arena, so `SimulatedExecutor`
+steps it as one more job in its seeded queue and the real executor gives it its own thread. Measured 2026-12-22 (design
+repo: `experiments/mini-a/`): 3.6 times on parse, 4.9 on check and 7.2 on codegen at 8 threads, and byte-identical
+executables over 1, 2 and 8 threads and four simulated orders on the first run.
 
 | phase               | work                                 | waits on                         |
 | :------------------ | :----------------------------------- | :------------------------------- |
@@ -1282,7 +1285,7 @@ what kind each is: a `mirror` is a native implementation of the item's `std` bod
 `types.subtype` run per node of overload resolution from P2, before P3's interpreter, and the scalars' literal hooks per
 literal; `layout, no body` is `std.Context`, laid out by one whole-program query, R-175; `supplied` is a type `lang.rs`
 builds and names itself, since a member of it is a reserved word, R-122, so no file declares or marks it and a
-declaration of its name in its scope is a duplicate. the `language_item` fuzz target holds each `mirror` equal to its
+declaration of its name in its scope is a duplicate. The `language_item` fuzz target holds each `mirror` equal to its
 `std` body, and `tests/frontend/lang.rs` runs it, on generated types and literals, natively against a hand-written
 oracle from the phase each native lands, the scalars' literal conversion from P0 and the relations from P2, and against
 the interpreted `std` body from P5, when the `meta` primitives those bodies read land, R-247; `std.Context`'s layout is
@@ -1348,7 +1351,7 @@ R-110. A new name is a row change and a dated decision.
 | atomics            | `atomic.load`, `atomic.store`, `atomic.rmw`, `atomic.compare_exchange`, `atomic.compare_exchange_weak`, `atomic.fence` | `std/atomic` | the atomic opcodes, R-297 |
 | volatile           | `volatile.load`, `volatile.store`                                                           | `std/mmio`   | a load or store LLVM keeps, R-181                        |
 | target features    | `cpu.<arch>.<instruction>`, `cpu.x86.popcnt`, `cpu.arm.crc32`; `cpu.cycles`, the cycle counter `context.profiler.now()` reads, R-134                               | `std/cpu`    | that instruction, under the function's target features, R-232 |
-| `meta` primitives  | every bodiless function of `std/meta`, `meta.fields`, `meta.element`, `meta.storage_bit`, `meta.storage_bit_set`, `meta.tagged`, `meta.trap`, `meta.check`, `meta.require`, `meta.hole`, `meta.tail_call`, `meta.trace`, `meta.trace_set`, `meta.is_structural`, `meta.same`, `meta.address_order`, `meta.in_shader`, callable from `std` alone, R-095, among them | `std/meta` | the interpreter; `meta.element`, `meta.storage_bit`, `meta.storage_bit_set`, `meta.trap`, `meta.check`, `meta.hole`, `meta.tail_call`, `meta.same`, `meta.address_order`, `meta.trace` and `meta.trace_set` also lower to nya IR, the last two as a field load and store of the union's trace handle, R-213; so do `meta.value_broken`, a `call` of the clause's asking instance, `meta.unwritten`, a `local`, and `meta.field_set`, a `store`, R-240, R-247, R-267, R-277 |
+| `meta` primitives  | every bodiless function of `std/meta`, `meta.fields`, `meta.element`, `meta.storage_bit`, `meta.storage_bit_set`, `meta.tagged`, `meta.trap`, `meta.check`, `meta.require`, `meta.hole`, `meta.tail_call`, `meta.trace`, `meta.trace_set`, `meta.is_structural`, `meta.same`, `meta.address_order`, `meta.in_shader`, callable from `std` alone, R-095, among them | `std/meta`, `meta.c_fn` in `language/core` | the interpreter; `meta.element`, `meta.storage_bit`, `meta.storage_bit_set`, `meta.trap`, `meta.check`, `meta.hole`, `meta.tail_call`, `meta.same`, `meta.address_order`, `meta.trace` and `meta.trace_set` also lower to nya IR, the last two as a field load and store of the union's trace handle, R-213; so do `meta.value_broken`, a `call` of the clause's asking instance, `meta.unwritten`, a `local`, and `meta.field_set`, a `store`, R-240, R-247, R-267, R-277 |
 | files              | `file.embed`                                                                                | `std/file`   | the checker, over the bytes the loader read, R-105       |
 | `meta` types       | `meta.Code`, `meta.Expression`, `meta.Pattern`, `meta.LoopBody`, `meta.Limit`, `meta.Literal`, `meta.Diagnostic`, `meta.Program`, `meta.Declaration`, `meta.Span`, `meta.Any`, `meta.Scope`, `meta.Local`, `meta.Integer`, `meta.Number`, `meta.Edit`, `meta.Node`, `meta.Operator`; `literal.Error` | `std/meta`; `literal.Error` `language/core` | compile time handles, R-067, R-160, R-245, R-255, R-268, R-310; the `meta.Expression` of `meta.value_broken` also a text and a span at run time, R-240 |
 | `meta` results     | `meta.Use := struct { span: meta.Span; user: meta.Declaration; field: ?String; }`, `field` the field that the same word names in a `.{ width }`; `meta.Body := struct { statements: Slice(*meta.Node); expressions: Slice(*meta.Expression); stores: Slice(*meta.Expression); }`, R-244; `meta.Origin := enum u8 { own; handed; foreign; }`, what the handle field `meta.Expression.origin` gives, R-244; `meta.Written := struct { form: String; span: meta.Span; sign_span: meta.Span; operands: Slice(**meta.Written); type_span: ?meta.Span; expression: ?meta.Expression; callee: ?meta.Declaration; expected: ?type; reads_expected: b8; }`, a piece of a body as it was written, before any template was expanded, R-268, `expected` the type its place states and `reads_expected` whether that type had a part in what stands there | `std/meta` | what `meta.uses(declaration) -> Slice(*meta.Use)`, `meta.body(function) -> meta.Body` and `meta.written(function) -> Slice(*meta.Written)`, over a `meta.Scope` too, return, built by the checker for `@check` functions, R-244 to R-246; beside them `meta.names_bound(scope) -> Slice(*String)`, every name a file declares or binds, once each |
@@ -1598,11 +1601,11 @@ flags that collect unreached sections. A build for a row other than the host's w
 `out/cache/<target>/`.
 
 Ahead of time, a debug or dev job lowers the function instances of one file that the program reaches, R-197, into one
-LLVM module, which `nya build -compiler_dump codegen` prints, where `nya check` prints every function, and runs `-O0`
-with fast instruction selection, or `-O1`, and in `debug` on Linux TPDE once its trial passes, R-294. LLVM selects by
-FastISel on `x86_64`, `aarch64` and `wasm64`, by SelectionDAG on `riscv64` and by GlobalISel nowhere, over IR shaped for
-FastISel with its fallbacks counted, R-294, below. The object is rebuilt only when a function's IR hash changed, R-017,
-so a million lines make about as many objects and DWARF units as files, not functions. A file over 100 function
+LLVM module, whose nya IR `nya build -compiler_dump codegen` prints, where `nya check` prints every function, and runs
+`-O0` with fast instruction selection, or `-O1`, and in `debug` on Linux TPDE once its trial passes, R-294. LLVM selects
+by FastISel on `x86_64`, `aarch64` and `wasm64`, by SelectionDAG on `riscv64` and by GlobalISel nowhere, over IR shaped
+for FastISel with its fallbacks counted, R-294, below. The object is rebuilt only when a function's IR hash changed,
+R-017, so a million lines make about as many objects and DWARF units as files, not functions. A file over 100 function
 instances splits into modules of at most 100, in symbol order, so one huge file cannot cost hundreds of ms per edit. An
 instance of a generic declaration is emitted in the module of the function that reaches it first in the walk from the
 program's roots, R-197, so a function the program does not reach moves no code between modules; an instance under 64 IR
@@ -1613,11 +1616,12 @@ before ThinLTO exists. Measured 2026-12-22 over 2M uses each at `-O2` (design re
 interpreter 19.2, 19.7 and 35 steps more per use; the instances are small, `Range.next` 50 IR instructions, `Result._!`
 43, `Option._?` 37, `Result.or` 35, `Option.or` 31. Compile time cost is small either way: per use, std `?` lowers to 16
 fewer IR instructions and checks 0.8 us faster than the hand-written switch, std `for` 5 more and 1.6 us slower than
-`loop`, and an expansion copies about 13 nodes. Modules pass between jobs as in-memory LLVM IR, never as bitcode. Ahead
-of time builds hand the objects to lld in symbol order. Under `nya run` the code goes to LLVM's ORC JIT, whose executor
-runs in the program's process, ORC's out-of-process execution: `std/hot`, with LLVM's `OrcTargetProcess` mapping and
-relocating until P10, so the code runs in the program, not in the compiler. Each function carries its debug info from
-`DIBuilder`.
+`loop`, and an expansion copies about 13 nodes. One job makes a module and compiles it, so no LLVM IR outlives a
+module's part, The memory system; how a unit of `release` reaches ThinLTO is decided at P10, never as bitcode in `debug`
+or `dev`. Ahead of time builds hand the objects to lld in symbol order. Under `nya run` the code goes to LLVM's ORC JIT,
+whose executor runs in the program's process, ORC's out-of-process execution: `std/hot`, with LLVM's `OrcTargetProcess`
+mapping and relocating until P10, so the code runs in the program, not in the compiler. Each function carries its debug
+info from `DIBuilder`.
 
 Measured 2026-12-22 on 6 000 generated functions, 98 929 lines at 4.9 LLVM instructions per line, with DWARF (design
 repo: `experiments/bench-pipeline/REPORT.md` 1 and 4, `notes/2026-12-22-spikes/llvm.md`): LLVM, emission and `-O0`
@@ -2291,10 +2295,11 @@ to standard output, every spawn, every job start. Those of the simulated platfor
 `sim.rs`, drawn by its one `FaultPoints`, `Platform::faults`. Each kind that fires is kept in order with the path it hit
 and logged as `fault.fired`, so a failing seed's log tells its faults. A test opens a window of faults with `rates_set`
 and closes it so too, ends the process at a chosen change with `end_schedule`, and starts the next over what is left
-with `restart`. A test's own reads and writes, outside a trace session, draw nothing. `MemoryCeiling` is drawn once for
-each seed and table of rates, the most units the memory gives, 1,023 at the highest: when a take is refused depends on
-the bytes held, and a draw at each take would differ between a real pool's runs. It refuses inside a trace session
-alone and fires at each refusal.
+with `restart`. A test's own reads and writes of files, outside a trace session, draw nothing; a write to the console
+draws always, since a command prints its summary after its session. `MemoryCeiling` is drawn once for each seed and
+table of rates, the most units the memory gives, 1,023 at the highest: when a take is refused depends on the bytes held,
+and a draw at each take would differ between a real pool's runs. It refuses inside a trace session alone and fires at
+each refusal.
 
 | fault                 | injected as                     | expected outcome                                |
 | :-------------------- | :------------------------------ | :---------------------------------------------- |
@@ -2399,12 +2404,12 @@ clock must plug in. The build loop's messages and the trace share stable keys, s
 produced.
 
 `crates/harness/src/log.rs` is the one logger: leveled, structured events in the same per-thread rings, never a
-`println!` or `eprintln!` outside it, which clippy forbids. `-compiler_log <level>` or
-`NYA_COMPILER_LOG` sets the level, log events replay under the seed as trace events do, and the crash funnel writes the
-last ones into the crash file. Counters, items processed, cache hits, bytes and arena peak, are events too, exported
-in the trace and by `nya query compiler-stats`. A log event is a level, a `NameId` of its static message and two `u64`
-arguments; text beyond that, a path or an OS error, goes to a per-thread byte ring the event points into, both
-replaying under the seed. The crash file decodes both through the name table.
+`println!` or `eprintln!` outside it, which clippy forbids. `-compiler_log <level>` or `NYA_COMPILER_LOG` sets the
+level, log events replay under the seed as trace events do, and the crash funnel writes the last ones into the crash
+file. Counters, items processed, cache hits, bytes and arena peak, are events too, exported in the trace and by `nya
+query compiler-stats`. A log event is a level, a `TraceName` of its static message, its row in the trace's own table of
+names, and two `u64` arguments; text beyond that, a path or an OS error, goes to a per-thread byte ring the event points
+into, both replaying under the seed. The crash file decodes both through the name table.
 
 - [ ] **R-378** From the first commit, every stage and crate ships with all of these, and a checklist test over
       `crates/` fails CI for a stage lacking one: its data-oriented layout, flat arrays, `u32` ids and no per-node heap
@@ -2520,7 +2525,7 @@ again in the same commit.
 | `lex`                        | bytes                         | no panic; the tokens' texts give the input   |
 | `parse`                      | bytes                         | no panic; printing the tree gives the input  |
 | `parse_differential`         | generated and mutated source  | hand parser and tree-sitter accept alike     |
-| `check`                      | mutated source and generated program structure | a diagnostic or success, never panic or hang, a later phase's not supported yet leaving out its declaration alone; every span lies inside the file it names and an edit comes with a help, R-140; from week 4 a success is also lowered, LLVM's verifier accepts every module, and each gives one object, a split one an object per part |
+| `check`                      | mutated source; generated program structure is not written yet | a diagnostic or success, never panic or hang, a later phase's not supported yet leaving out its declaration alone; every span lies inside the file it names and an edit comes with a help, R-140; from week 4 a success is also lowered, LLVM's verifier accepts every module, and each gives one object, a split one an object per part |
 | `query`                      | bytes                         | the queries of R-340 at every place: each span lies in its file, a name's use is among its declaration's references |
 | `codegen`                    | generated IR of the opcode table's rows for a row of the target table, both seeded by the input | the IR verifier, LLVM's verifier and code generation accept it, one object per module or per part of a split one, never panic |
 | `interpret`                  | generated terminating program | equals the LLVM `-O0` and `-O2` output, NaN and denormal inputs included, by canonical encoding |
@@ -2577,12 +2582,12 @@ when their program is freed. Measured 2026-12-22: three absent-child bugs found 
 without ASan, 13k with it.
 
 A grammar-aware generator of well-typed programs from a seed, in the manner of Csmith and YARPGen, grows with each
-phase's features. Its programs run three ways, through the interpreter, the `debug` build and the `release` build, and
-must agree on output and traps: differential testing of the executors, judged from P10 by the interpreter's reference
-mode, R-349. A reducer shrinks the generator's choice sequence, then the tree, and writes the smallest failing case to
-`tests/regressions/` with its seed as a golden test. The interpreter and the lowering are written as separate agent
-tasks whose brief is the requirement text, never the other implementation, so one misreading does not give two
-executors that agree on it.
+phase's features. From P1a on, once `crates/fuzz/src/model.rs` evaluates them, not written yet, its programs run three
+ways, through the interpreter, the `debug` build and the `release` build, and must agree on output and traps:
+differential testing of the executors, judged from P10 by the interpreter's reference mode, R-349. A reducer shrinks the
+generator's choice sequence, then the tree, and writes the smallest failing case to `tests/regressions/` with its seed
+as a golden test. The interpreter and the lowering are written as separate agent tasks whose brief is the requirement
+text, never the other implementation, so one misreading does not give two executors that agree on it.
 
 - [ ] **R-346** Every executor reads the same `CheckedBody`, so the checker is the blind spot of every differential
       above, and it gets oracles that never read it, each kept permanently. The program generator carries its own typed
@@ -2693,7 +2698,7 @@ decide it:
 | LLVM `-O0` debug codegen      | 100k lines/s, gated as LLVM instructions per source line, about 5 | 1000 ms | 140 ms | FastISel; measured 154k lines/s with DWARF at 4.9 LLVM instructions per line, 1.16 us per instruction; 105k to 174k without DWARF, the slowest at 5 IR instructions per line |
 | lld link, debug, with DWARF   | measured MB/s, serial  | measured           | measured            | measured about 60 us per 1k lines, 100 objects in 6 ms; `--threads=4` gains nothing at this size |
 | LLVM release                  | from measurement       | measured           | measured            | Odin: LLVM is "the slowest part"                 |
-| salsa revalidation, body edit | under 3 ms at 1M lines, over the edited files' declaration queries and their dependants; whole-program diagnostics through one root per file over its functions' `function_code` hashes, off the edit path | 3 ms | 3 ms | measured 0.21 to 0.26 ms at 100k declarations on the edit path; every file's diagnostics 1.3 to 1.95 ms at 110k lines, 12 to 19 ms projected at 1M; rust-analyzer 300 ms before durability |
+| salsa revalidation, body edit | under 3 ms at 1M lines, over the edited files' declaration queries and their dependants; whole-program diagnostics through one root per file over its functions' `function_code` hashes, off the edit path | 3 ms | 3 ms | measured 0.21 to 0.26 ms at 100k declarations on the edit path; every file's diagnostics 1.3 to 1.95 ms at 110k lines in a prototype, 12 to 19 ms projected at 1M, and in the server on 2026-12-26, under load and without the one root per file, 22 to 58 ms of CPU at 100k and 0.23 to 1.1 s at 1M; rust-analyzer 300 ms before durability |
 | body edit, rebuilt            | under 8 ms, any size, to the ORC hand-off | 8 ms | 8 ms             | R-016; measured 1.4 to 4.5 ms at 110k on ORC, 16 to 22.5 ms with a relink; Zig 37 to 70 ms |
 | save to pending in agent      | under 10 ms from the first inotify event, any size | 10 ms | 10 ms     | R-016, `benches/hot_reload`; 1.3 ms of it the debounce; windows of 2 to 10 ms took 70 to 90% of it |
 | body edit, executable rewritten | under 60 ms at 1M lines, off the hot path | 16 ms at 165k lines | measured | R-016's "afterwards"; measured 16 to 22.5 ms at 110k |
@@ -2761,7 +2766,7 @@ unmeasured is reset at its first measurement, P3's spikes or P10.
 | formatter | `crates/frontend/src/format.rs` | 2.5k | measured 307 for a slice without width breaking; R-004's 120-column list and pipeline breaking, clause placement and kept comments over the whole grammar; Zig's `render.zig` is about 3k; its own row, since the formatter is a deliverable with its own users |
 | scopes, modules, packages, `.ni` | `crates/frontend/src/{loader,project,checkout,summary,interface,outline}.rs` | 6k | measured 0.06 to 0.36k without packages; summaries and scope tables 1.5k, the loader fixpoint and import graph 1k, fetch, repository keys, R-291 and `nya update` 1.2k, the checkout writer about 1k, `.ni` 0.8k, `file.embed` and R-306 0.3k |
 | type checker: guards, places, shapes, variance, the conversion memo, layouts and niches, exact literals, language items with native mirrors | `crates/frontend/src/{check,check_ahead,check_lowered,lang,layout,exact}.rs`, `crates/frontend/src/check/**` | 24.45k | types-impl's 4.7k cover about 38% of the static semantics, so 12.5k, times 1.4 for diagnostics with candidates and fixes and the `Error` type, 17.5k; plus Maranget 0.8k, layouts and niches 0.6k, the items and mirrors 0.8k, variance and the per-thread memo 0.4k, `#pure` 0.3k, error-set SCCs 0.3k, exact arithmetic 1k: 21.7k to 23.5k, and one margin |
-| overload resolution | `crates/frontend/src/check/{uses,operator_uses}.rs` | 3.5k | two passes, literal classes, postponed literals, return types, reading and writing pairs, defaults in arity, the per-body cache |
+| overload resolution | `crates/frontend/src/check/{uses,operator_uses,candidates}.rs` | 3.5k | two passes, literal classes, postponed literals, return types, reading and writing pairs, defaults in arity, the per-body cache |
 | expansion | `crates/frontend/src/expand.rs` | 5k | measured 391 for copy templates without marks or origins; templates 1.5k, hygiene 1.5k, origins, interning, conflicts and `nya query expand` 0.5k each |
 | compile time interpreter, reflection, macros, message loop | `crates/frontend/src/{interpret,constant,constant_order,instances,meta,build_loop}.rs`, `crates/frontend/src/{interpret,instances}/**` | 16k | a register VM with heap frames, traps, budget and tail measured 1.2k, about 15% of the bytecode scope; bytecode compiler 3k, VM with the Miri memory model 2k, R-349's reference mode 2k, serializer and canonical encoding 1.4k, `meta` primitives and constructed types 2.5k, macros and the host process 0.6k, the loop's reorder buffer, journal, rounds and checkpoints 2k, the interpreter side of tier-up 0.5k, the walk over the program's instances with what grows in it 0.7k: 14.7k to 15.2k, the slack kept for R-349's unmeasured threaded mode |
 | incremental queries, scheduler, on-disk cache | `crates/frontend/src/{database,query,schedule,cache}.rs` | 3.64k | measured 0.16 to 0.44k for about 12 queries; v1 declares about 30 with immortal adapters, `cycle_result` with the rotated backtrace, `file_diagnostics`; the project-owned scheduler and its reverse index 0.6k, the raw-array mapped cache 0.8k |
@@ -3103,7 +3108,7 @@ pub const type.(?_) := fn(T: type) -> type {
 pub const (if _ {_} else _) := fn(condition: b8, $then: meta.Code, $otherwise: meta.Code) -> meta.Code
 requires (otherwise.kind == .block or otherwise.word == "if")
 {
-    return quote { switch $condition { case true { $then } case false { $otherwise } } };
+    return quote { switch $condition { case true: $then; case false: $otherwise; } };
 };
 ```
 
@@ -3136,8 +3141,8 @@ Reading one is matching a pattern, R-212.
 ```nya
 const config_require := fn(path: String, memory: *mut arena.Arena) -> Config {
     return switch config_load(path, memory) {
-        case .value(config) { config }
-        case .error(_) { unreachable(f"no valid config at {path}") }
+        case .value(config): config;
+        case .error(_): unreachable(f"no valid config at {path}");
     };
 };
 ```
@@ -3208,8 +3213,8 @@ const main := fn(builder: *mut build.Builder) {
     build.grant(builder, "src/simulation", .{});
     for message in build.messages(builder, game) {
         switch message {
-            case .linked(artifact) { build.copy_file(builder, artifact.path, "dist/game"); }
-            case _ {}
+            case .linked(artifact): build.copy_file(builder, artifact.path, "dist/game");
+            case _: {};
         }
     }
 };
