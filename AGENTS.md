@@ -18,8 +18,7 @@ places it. The `skills/nya/` of R-324, from P5, is a product and no skill for wo
 - `docs/COMPILER_SPEC.md`: how the compiler is built, tested and measured. Read it whole before each phase.
 - `docs/LANGUAGE_SPEC.md`: the language and the `nya` command. Read the requirements the current phase lists, and the
   section around each, before writing code for them.
-- `docs/necronyamicon/`: the book, taught from the specs and never a rule; `src/writing-order.md` says how one writes
-  it.
+- `docs/necronyamicon/`: the book, taught from the specs and never a rule; `src/writing-order.md` says how to write it.
 
 They take the place of a `specs/` directory. Ids `R-NNN` are one space across the three. A requirement is done, `- [x]`,
 only when every test `tests/requirements.toml` lists for it passes. A rule the designer states goes into the spec it
@@ -126,8 +125,10 @@ point of why we're doing this." No port, refactor or simplification drops intros
   lists, and an exemption stands only in COMPILER_SPEC, Deterministic simulation with seeds and faults.
 - A fix starts with a failing test. Budgets in `benches/budgets.toml` never rise without a dated decision.
 - Merge policy: agent. Trunk based: each change lands on `master` once review, tests and `cargo xtask ci fast` pass, in
-  small steps, and is pushed to `origin`, where `master` is to be the only branch. No tags, no versions.
-- Commits: one line, `type(scope): summary`, imperative, lowercase, no body, the types those of `l-style-tooling`.
+  small steps, and is pushed to `origin`, where `master` is to be the only branch. No tags, no versions. Commits: one
+  line, `type(scope): summary`, imperative, lowercase, no body, the types those of `l-style-tooling`.
+- At most 5 feature branches are open at once, however many agents run. What is open is merged before anything new
+  starts; with 5 open, all work goes into reviewing them and getting them merged.
 - `README.md` is written by the designer only: never edit, stage or land a change to it.
 - This repository is public. A bug a port finds in the C nyangine is never written into it.
 - The interpreter and the lowering are written by separate agents, each briefed with the requirement ids, their text and
@@ -145,6 +146,5 @@ stays on `master`, work happens in worktrees, and its `target/release/nya` is ne
 ## Gotchas
 
 - The specs cite the design repository, where they were written: "design repo: ..." paths, `experiments/`, the glyphs
-  prototype, and `examples/overview.nl` until the designer brings it before P6. They are provenance, never look for
-  them.
+  prototype, and `examples/overview.nl` until the designer brings it before P6. Never look for them.
 - An xtask that does not build ends with cargo's own error and no `ci: FAIL` line.

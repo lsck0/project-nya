@@ -1,8 +1,7 @@
 # State is plain data
 
-> **Ready.** A switch over a union that misses a case is refused today, with a help that names the case. The section on
-> distinct types waits for P2 and the one on enums for P6, and the rest of patterns comes with P5 and P6. This page is
-> the plan of the chapter.
+> **Ready.** A switch over a union that misses a case is refused today, with a help that names the case. The rest of
+> patterns comes with P5 and P6. This page is the plan of the chapter.
 
 A program is data and functions that change it. The data is structs, unions and arrays with nothing hidden in them, and
 a function takes many of a thing as easily as one.

@@ -15,8 +15,8 @@ This is the whole of `if`, copied from the prelude.
 pub const (if _ {_}) := fn(condition: b8, $then: meta.Code) -> meta.Code {
     return quote {
         switch $condition {
-            case true { $then }
-            case false {}
+            case true: $then;
+            case false: {};
         }
     };
 };
@@ -46,8 +46,8 @@ const meta := scope "std/meta";
 const (unless _ {_}) := fn(condition: b8, $body: meta.Code) -> meta.Code {
     return quote {
         switch $condition {
-            case true {}
-            case false { $body }
+            case true: {};
+            case false: $body;
         }
     };
 };
@@ -277,7 +277,7 @@ formatter and people who have never seen your form can all still read the file.
 ## What is still planned
 
 - Operators for your own types, `bowl + bowl` for a struct `Bowl`, are declared the same way, with a name like
-  `Bowl.(_ + _)`. Checking them comes with P2.
+  `Bowl.(_ + _)`. They work today and get a chapter of their own.
 - `requires` on a template says what its operands must be, so a wrong use fails at the use with your message. It comes
   with P5.
 - Macros that run code while compiling, instead of copying one `quote`, come with P5. They are the subject of

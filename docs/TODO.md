@@ -6,80 +6,118 @@ designer_days: 0
 
 ## Now
 
-The designer's request of 2026-12-25, word for word: "check the TODO and finish and land on master ALL PARKED
-UNFINISHED WORK. The order in docs/TODO.md: Parked compiler branches, in this order: networking refactor, faster
-lowering (39% fewer instructions in that stage), LLVM memory trial, build words, new overload resolver with the call
-fixes, stack fixes." That is item 1 of Order of work: `net`, `lower-local`, `llvm-arena-trial`, `build-words`,
-`resolver` with the rest of `fix-calls` written anew over it, and `fix-stack`, each finished, reviewed, gated and landed
-in that order. The gate for this landing, the designer's words: "do only fast ci". Each branch lands on `cargo xtask ci
-fast` and a fresh review; `ci full` is not run for it.
+Phase P0, timebox 28 days. Weeks 1 to 4 of the first four weeks are on `master`, and parts of P1a, P1b, P2, P3, P5, P6,
+P8 and P10 landed ahead of their phases. Every branch that was parked has landed, the resolver last, and `master` is the
+only branch, here and on `origin`. No agent works on the compiler. On 2026-12-26 the whole compiler, every spec, the
+book, the tests and the tooling were read and tried in 19 areas; this file is what came of it, and the raw reports with
+their programs are in `.git/findings-2026-12-26/`, one file an area, on this machine alone.
 
-Where it stands, 2026-12-26: on `master` and `origin` are `net` (`cargo xtask same`), `lower-local`, the end of the two
-tests that never ended (`fix/hangs`), `build-words` with the designer's "pik sane defaults" for its eleven choices,
-`fix-stack` rebuilt (slot sharing, `N0051`), the `driver` bench back under its budget, `llvm-arena-trial`, and
-`wip/resolver`, whose last row the designer settled: "Raise salsa.files to 69,290 with a dated decision and land it
-now". The rest of `fix-calls` waits for a later session; see Open branches.
+The designer's orders in force, in their own words, and the order of work they give:
 
-The request before it, word for word: "good. now in a single workspace, FIX ALL.", every finding of the performance and
-memory audit of `lib/std` and `lib/engine`, landed on `master` as ten commits. What it left to the compiler stands under
-Open work: compiler, and the rest waits with the library.
-
-Phase P0, started 2026-12-22, timebox 28 days. Week 1 to week 4 of the first four weeks are on `master`, and parts of
-P1a, P1b, P2, P3, P5, P6, P8 and P10 landed ahead of their phases. Git and PROJECT_SPEC, Decisions, hold what each
-landing brought.
+- The refactor of R-378 comes next, and no new feature before its wave 5 ends. "ignore the library so far. We only
+  focus on the compiler." Work on `lib/`, the examples, the ports and shaders is listed below and waits.
+- "let's set a limit of 5 feature branches at once that can be open. And ideally, before doing anything, merge
+  everything, of course." With five open, all work goes into reviewing and merging them.
+- Crashes "are unacceptable and they need to be fixed": one is fixed before any other work.
+- "Move forward mostly independently, [...] do best effort um, decisions for now." So what is open gets decided.
+- "add to the syntax that i want a : behind cases", and `case whole_object @ .ok(asdf):`, of 2026-12-26.
+- "write them into the todo for a later session and stop for now", of the rest of `fix-calls`.
+- `README.md` is the designer's own.
 
 What stands on `master`:
 
 - `nya check`, `build`, `run`, `format`, `fix`, `bind`, `query` with `type`, `definition`, `references` and `symbols`,
   the first `nya lsp`, and the Neovim plugin. `nya build` and `nya run` link the shipped archives of SDL and raylib on
   `x86_64` Linux.
-- The checker, the lowering and code generation for the core, templates, generics in instances, shapes, tags, `Result`,
-  `!` and `?`, nested patterns, enums, tuples, vectors, constants, the vertex and fragment entries of a shader and
-  `gpu.spirv`. What is missing reports `not supported yet: P<n>` or stands under Open work.
+- The checker, the lowering and code generation for the core, templates, generics in instances, overloads by parameter
+  and by result, shapes, tags, `Result`, `!` and `?`, nested patterns, enums, tuples, vectors, constants, the vertex and
+  fragment entries of a shader and `gpu.spirv`. What is missing reports `not supported yet: P<n>` or stands below.
 - `lib/` with `language/`, `std/`, `engine/` and `bindings/`. Only `core.nl`, `io.nl` and `meta.nl` are the trunk's own;
   most of the other files have never been checked whole or run.
 
 What P0's exit waits for:
 
-- The refactor of R-378, by the designer's decision of 2026-12-25. Its gate tests stay open until it lands.
-- `crates/cli/src/bin/nya-sim.rs`, wanted before the gate's run. It does not exist, so `cargo xtask ci full` skips its
-  step.
-- `speedup_8` of `[stage.parse]`, still 0. The first `cargo xtask ci full` on the idle reference machine writes it.
-- The gate's own run: `gate: P0` in the header and `cargo xtask ci full` on a quiet machine. It was never run.
-
-Measured against the ceilings, 2026-12-24, on a loaded machine: 107,000 lines of the corpus took 1.2 s in `debug`,
-`clang -O0` took 0.63 s for as much C. `nya check` makes 36,181 allocator calls per 1,000 lines, 23,323 of them in the
-checker. The rule is none per item, so the compiler breaks it today and the refactor is what ends that.
-
-The designer's orders by voice that are in force, of 2026-12-25, and the order of work they give: land what is open,
-then the refactor, the compiler alone.
-
-- "Yes, focus on landing all open work and focus on fixing all mismatches to the skills." and "Get it done to master
-  ASAP." A worktree goes once its branch has landed, and in the end only `master` is open, here and on `origin`.
-- The refactor of R-378 comes next, and no new feature before its wave 5 ends.
-- "ignore the library so far. We only focus on the compiler." and "Good. Continue iterating only on the compiler." Work
-  on `lib/`, the examples, the ports and shaders is listed below and waits.
-- Crashes "are unacceptable and they need to be fixed": one is fixed before any other work.
-- "Move forward mostly independently, [...] do best effort um, decisions for now." So what is open gets decided.
-- "Yes, I want the README logo centered in the top" and "remove the "fence" from the readme command": the two changes
-  of `README.md` that are ordered, landed. Any other is the designer's own.
-
-At most three `cargo xtask ci` run at once: at a load above 70 a gate took 93 minutes in place of 35. What the designer
-approved, three downloads and 5,400 lines for `crates/nya_native`, stands in PROJECT_SPEC, Decisions, 2026-12-25; LLVM's
-arena raised it to 5,850, which the designer confirmed: "allowed to raise."
+- [ ] The refactor, every gate test of R-378 green. Ten that count allocator calls are red until it lands, and one is a
+  fault of its own, Bugs, Red tests of P0.
+- [ ] `nya-sim`, `crates/cli/src/bin/nya-sim.rs`, which the gate calls for and which does not exist.
+- [ ] The rows of `speedup_8`, and the ceilings of R-014 with `benches/compile_twins.rs`, which does not exist either.
+- [ ] A `cargo xtask ci full` with `gate: P0` in the header, after the gate itself fails on a red test, GATES-2, on an
+  idle machine.
 
 ## Next
 
 ### Order of work
 
-Every branch that was open on 2026-12-25 is on `master`, and the designer ordered a stop there. Next, each after a
-review that passes and a gate:
+The roadmap. A step starts when the one before it has landed, unless it says otherwise; at most five branches are open
+at once, and with five open all work goes into reviewing and merging them. What a step names stands below with its
+place and its test. Steps 1 to 4 are small changes and make the refactor safe; steps 5 and 6 are most of the work.
 
-1. The rest of `fix-calls`, written anew over `master`; see Open branches.
-2. The refactor's next waves, its lane of the type checker once every branch that touches the checker has landed.
-3. The report of the speedup to the designer, measured on a quiet machine, allocations and threads apart.
-4. The trial of TPDE for `debug` on Linux, R-294.
-5. The rest of Open work, then the next unticked item of the phase. Library work stays parked.
+1. **Crashes, wrong results, red tests.** Bugs, its first three groups, each its own commit with its failing test first:
+   the `b1` literal, A29, A32 to A34, `gpu.spirv`, `nya bind`, memory that is refused, the self call; then A9, A10, A80,
+   A21, the index pair, `meta.kind`, the order of `Option`, two builds at once, the lost error of the server, the
+   arena's alignment; then the red tests, `overload` in `REGRESSION_TARGETS` among them.
+2. **Correct programs refused.** One design for how an argument is judged, `check/uses.rs`, `candidates.rs` and
+   `operator_uses.rs`: by its place, by the type already bound, with literals kept open until a type is known. It closes
+   `a[..]`, the `for` variable, tuples as an index, inherited operators, the branches of an `if`, and the rest of
+   `fix-calls`. Not one point fix for each: a third of the fixes so far repaired a fix.
+3. **A gate that says what is true.** Fail early and `cargo xtask checks`; the hooks installed; `cargo xtask test`; red
+   listed tests fail a gate run; "passed once"; `tests/golden/passing.txt`; the generated programs run three ways and
+   compared; the `interpret` target; the growth gate; then the first `cargo xtask ci full` on `master`.
+4. **One sweep of the syntax**, a single branch, the one feature that comes before the refactor, since it touches 400
+   files that its lanes would then share:
+   - `case pattern: statement` and `case pattern: { ... }`, and `case name @ pattern:`, R-046, R-212, by the designer on
+     2026-12-26: "i want a : behind cases, so case asdf: ...; or case asdf: {...};" and "similar to rust, i want
+     something to name the match so for example case whole_object @ .ok(asdf):". On the form of `@`: "maybe we needa
+     improve on that syntax down the line... but add it so far."
+   - In the same change: the hand parser, the tree-sitter grammar, `nya format`, a `certain` fix for the old form, the
+     generators of `crates/fuzz`, the templates of `core.nl`, the editors' queries, and every `.nl` file and nya text in
+     a test: 6,158 lines in 357 files of `lib/`, 2,246 in 69 of `tests/`, 117 in 12 of `crates/`. The fix itself does
+     the sweep, which is its test.
+   - With it `let a := Type.{ ... }` for `let a: Type = .{ ... }`, about 2,550 places, and `defer call();` without a
+     block, which `nya format` folds.
+   - The test that reads `tests/syntax/exposition.nl`, below.
+5. **Ground of the refactor**, wave 0: the corpus that reaches every function, `salsa.bookkeeping_ns`, the spike of
+   TPDE, circles from the syntax alone, the line budgets of Questions, and the measurement on a quiet machine. Each may
+   change what the waves do, so none is skipped.
+6. **The refactor**, waves 1 to 6, its nine lanes joined into at most five branches: harness and driver; syntax and
+   fold; names and check; constants; lowering and code generation. Interleaving and ThreadSanitizer tests of the pool
+   before wave 2 goes on. The quadratic costs of Speed and memory go with the lane that owns the file.
+7. **P0's exit**, above, and the speedup reported to the designer, allocations and threads apart, on a quiet machine.
+8. **P1a and P1b closed**: the 16 golden cases, `first_light` against its C twin, and what of the core is missing. Then
+   the messages: names of types, candidates and foreign spellings, no harmful edit, all cases of a `switch`, and a
+   golden for each code.
+9. **P2**: parameter defaults, R-063; unused imports, R-124; `@implicit`, R-279; the small prelude, prefix `-`, `~`, `/`
+   and `%` with their named functions. Then P3: `+%`, `release` whole, `char`, the walk of a `String`, `tail`, the
+   interpreter over all of it.
+10. **P4**: the spike of ORC with `std/hot` first, then the caches, hot reload, and the server under its limits, see The
+    language server.
+11. **P5**: after the designer's answers on macros in the editor and on grants, Questions; macros, generics checked
+    once, reflection, `build.nl`. The library wakes up here: `lib/std` checks file by file, and the list at the end
+    falls.
+12. **P6 to P13** as PROJECT_SPEC, Phases, has them. The machines that P8 and P13 need are a question now, not then.
+
+From each phase on, the 40 programs of the review and every open entry of its own sections below are part of its exit.
+
+### `tests/syntax/exposition.nl`
+
+By the designer, 2026-12-26: "create a syntax exposition file, that contains ALL OF THE SYNTAX and syntax variants.
+basically all of legal syntax. we can use this to regression test too." The file stands, 374 declarations, 201 of them
+marked for a later phase, and beside it one small file for each thing that cannot stand in it: `scope_line.nl`,
+`interface.ni`, `configuration.nc`, `serialization.ns`, and `spellings.nl` with `spellings.formatted`. Left:
+
+- [ ] Its test, in `tests/frontend/`, listed under R-004: each declaration at file scope is read alone. One without a
+  mark parses, and `nya format` leaves it as it is; one under `// not yet: P<n>` is refused. So a form that lands makes
+  the test fail until its mark goes, and one that breaks is seen at once. The tree-sitter grammar reads the same pieces
+  and agrees. Without both marks the file checks clean; each piece under `// not checked yet: P<n>`, with what it needs,
+  is refused, but for `operators_range`, which waits for the entry on ranges under Bugs; no mark names a finished phase.
+- [ ] The same for the files beside it. `spellings.nl` formatted equals `spellings.formatted`, which fails today on
+  `let v: T = .{ ... }` and on `x = x`, see Bugs. The `.nc` and `.ns` files were compared with the formatter as nya
+  source, since nothing reads them before P8; there a list's structs stand one per line, R-408, where `nya format` joins
+  two short ones.
+- [ ] `name @ pattern` in the file follows the text of R-212 alone, since no tool reads it yet. `@intrinsic` and `@lang`
+  are legal in the library only and stand there.
+- [ ] A form that enters a spec enters the file in the same change; a check compares the node kinds of the parser with
+  those the file reaches, and names one that is missing.
 
 ### Open branches
 
@@ -88,15 +126,12 @@ machine alone, each with its name, and `.git/branch-backup-2026-12-25/` holds a 
 what one holds.
 
 - `fix-calls`, the rest, for a later session by the designer's word, 2026-12-26: "write them into the todo for a later
-  session and stop for now." No branch holds it; each finding is written anew over `master`, whose two-pass resolver
-  landed, as its own commit with its failing test first. A11 and A22 are on `master` (fc21490d2, 9d1f5c627). What
-  `master` gives today, `.git/findings-2026-12-25/land-fix-calls.md`, the audit's text in
-  `.git/findings-2026-12-24/audit.md`:
-  - A9, `a9`, and A10, `a10`: they compile and print `WRONG`, wrong code, so they come first.
+  session and stop for now." No branch holds it; it is step 2 above. `.git/findings-2026-12-25/land-fix-calls.md` says
+  what `master` gives, the audit's text is `.git/findings-2026-12-24/audit.md`:
+  - A9, `a9`, and A10, `a10`: they compile and print `WRONG`, wrong code, so they come first, in step 1.
   - `a9b`, `a10b`, `a10c`, `a23`, `a23b`, `a24`, `a84`, `a84b` and `a98`: correct programs refused with N0009 or
-    N0015.
-  - `a10d` is itself a parse error, N0003 at line 14: the program or the parser is wrong.
-  - A85 has no program; one is written from its text.
+    N0015. `a10d` is a mistake of the program itself.
+  - A85 has programs since the review of 2026-12-26, `resolution/oldp/a85_1` to `a85_3`.
   - The programs are in `.git/findings-2026-12-25/fix-calls-programs/`. A start that was stopped before its first
     commit, against `master` 9b631a567, is `.git/findings-2026-12-25/fix-calls-3-unfinished.patch`: unreviewed and
     untested, a sketch only.
@@ -120,6 +155,646 @@ What is worth taking:
   `wip/p3-values`, `wip/p5-char-t33`, `wip/p5-format-land`, `wip/p5-format-scalars`, `wip/p7-gate-assemble`,
   `wip/triangle-frontend`, which is not `wip/triangle-frontend-enums`, `wip/triangle-spirv`, `wip/triangle-sdl`,
   `wip/triangle-std-by-need`, `worktree-agent-a474f734f93d5f3b5` and `wip/text-logo`.
+
+### Bugs
+
+Each has a program or a place in `.git/findings-2026-12-26/<area>.md` under the id in brackets, on this machine alone,
+so the line here says enough to find it again. A fix starts with its failing test. Within a group the order is the
+order of work.
+
+Crashes, before any other work:
+
+- [ ] A `b1` array literal with an item that never returns, `b1[2].{ true, exit(4) }`, ends `nya build` with "the IR
+  verifier rejects module", exit 4, and `nya check` passes it. `lower/places.rs:348` takes the slot before `values?`:
+  swap the two, and drop the allowance for it at `ir.rs:1662` and the unit test that holds it (BACKEND-1).
+- [ ] A29, a field read through a pointer to an oversized generic struct, and A32 and A33, a `@c_import` whose symbol
+  starts with `__nya_`: `nya check` passes all, the build ends in exit 4. A layout check at the instance, a refusal at
+  the mark (TRIAGE-2).
+- [ ] `gpu.spirv(entry)` in a `const` over an entry that holds a form of a later phase, `case 5..9`, ends `nya check`
+  with "the body of `main` is in error and none is reported", exit 4, `database.rs:2411`: the phase of the entry's
+  bodies is lost on that way (SPIRV-BIND-2).
+- [ ] `nya bind` never ends on `#define N ::f`, valid C, with every thread at work, met in 8 of 2,746 system headers.
+  clang 23.1.7 hangs over `(::f)` in C, and the parentheses are the binder's, `nya_native/src/clang.cpp:783`: leave out
+  a macro that holds `::`, and tell clang. 30 macros that each double the one before take all memory (SPIRV-BIND-1,
+  SPIRV-BIND-13).
+- [ ] A34: `nya bind` aborts on an enum with a 128 bit underlying type. A97 in part: `scope "pipe"` straight to a fifo
+  named `pipe.nl` hangs (TRIAGE-2).
+- [ ] Memory the machine refuses ends in 30 s of silence and exit 142, or in exit 134 and a core dump, never in the
+  report of COMPILER_SPEC, Failure modes 9, and `nya lsp` falls silent for good. `harness/src/trace.rs:412` makes a ring
+  of 32 MiB under the lock of all rings, which the crash report then waits for; in the other form the report itself
+  allocates. The ring before the lock, a report that tries each lock for a moment, a few MiB kept back for it, and the
+  bytes named. Its test: `prlimit` in steps, exit codes 0, 1, 3 and 4 alone (LSP-MEM-1, HARNESS-4).
+- [ ] A self call in `return`, A18: `return triangle(count - 1, total + count);` takes a frame each time and dies by
+  SIGSEGV 3,000,000 deep, in both modes, where R-390 makes it a tail call. The opcode `tail_call` is made by no
+  lowering. Apart from it, a stack overflow is to be reported as a trap, "stack overflow in `triangle`" (PROGRAMS-3,
+  TRIAGE-8).
+
+- [ ] A template with `$bound: meta.Limit` whose quote writes `loop limit $bound {` ends in "the parser puts no `limit`
+  node where a value stands", exit 4; `loop limit iterations $bound` works (LANGUAGE-1, section 7).
+
+Wrong code or wrong results, before anything else but a crash:
+
+- [ ] A9, `a9`, and A10, `a10`, of the audit of 2026-12-24: two programs compile and print `WRONG`. Programs in
+  `.git/findings-2026-12-25/fix-calls-programs/`.
+- [ ] A80, a program accepted that runs the wrong operator, and A21, five programs accepted that are wrong, one of which
+  prints 8; both in the audit of 2026-12-24 and in `resolution/old/`.
+- [ ] An index pair whose two functions differ in more than the pointer takes the converting one in silence, R-186,
+  R-282, where the same pair as a method takes the exact one, `check/uses.rs:719` (RESOLUTION-3).
+- [ ] `meta.kind` in a clause is known by its text, so a user's own `meta.kind` is never called and the real one under
+  another name is refused, R-084, `check/clauses.rs:307`. So are `type` and `u64` of a parameter,
+  `check/signatures.rs:1671`, `check/generics.rs:72`. Resolve, never compare text (RESOLUTION-5).
+- [ ] `Option` declares `none` first, `lib/language/core.nl` and `crates/frontend/src/lang.rs`, where R-034 gives `some`
+  the first place and tag 0. It moves the tag of each optional in every object and golden, so it comes before more
+  goldens are written (COMPILER-SPEC-2).
+- [ ] Two builds of one project at once, `debug` beside `release`: 18 times of 60 the release build exits 0 and
+  `out/bin/main` does not exist, A51 and A52. `backend/link.rs:304` writes each object in place under one name for both
+  modes, and a failed link removes the executable the other build made. A directory for each mode, written beside and
+  renamed, and a failed link removes only its own (TRIAGE-3).
+- [ ] `nya lsp` loses a cycle error after a cancelled edit and shows the file clean until a function is added, A12: 1 of
+  300 sessions, then 1 of 1,784. A simulated session that cancels at each query in turn, against a fresh database
+  (TRIAGE-4).
+- [ ] LLVM's arena gives misaligned memory once a slice of 256 MiB is full: `memalign` falls back to a `malloc` that
+  aligns to 16, `crates/nya_native/src/llvm_arena.cpp`. 1,500 of 2,000 calls in a driver (HARNESS-3).
+
+Red tests of P0:
+
+- [ ] `r378_build_is_byte_equal_with_llvm_arena_on_off_protected_and_without_teardown` wants `thread_exits == 0` and an
+  empty `main` gives 2: `FRAME_SLOTS` and `FRAME_SCRATCH` are first touched inside an open part. Take both before the
+  part opens; never loosen the test (HARNESS-1).
+- [ ] `tests/backend/llvm_arena.rs` always fails: a refused arena counts `refused: 1`. Expect it, and run the test in a
+  process of its own, since the flag is one for the process (HARNESS-2).
+
+Correct programs refused:
+
+- [ ] `a[..]` of a `mut` array is refused by every generic function, overload set and method that takes `Slice(*mut
+  ..)`, R-278: `fill(a[..], 7)`. Pass one drops the writing index before pass two may choose, `check/uses.rs:717`.
+  Without that filter A24 and the index pair above close too (RESOLUTION-1).
+- [ ] A literal beside a generic candidate that it cannot bind stops with "not supported yet: P2", though another
+  overload fits, R-186: `f("x")` over `f(String)` and `f(Slice(*$T))`. That candidate is a misfit and no stop,
+  `check/candidates.rs:550` (RESOLUTION-2). The same place gives a false N0042 for a generic result as an argument
+  (RESOLUTION-4).
+- [ ] The rest of `fix-calls`, see Open branches: `a9b`, `a10b`, `a10c`, `a23`, `a23b`, `a24`, `a84`, `a84b`, `a98`, and
+  `a38`, `a20_3`, `a70`, `a71`, which are to be judged first. `a24` is the batch form the Principles ask for:
+  `xs[..].hurt(1)` over a method on `Slice(*mut E)` is N0009 (LANGUAGE-1-1).
+- [ ] A `for` variable, a pointer, given where `T` is already bound: `larger(x, 1)` is N0009, "expected `$T`, found
+  `*u32`", R-283. A bare `$T` binds the pointee, and an argument is judged against the bound type, which closes A9 and
+  A84 too (PROGRAMS-2).
+- [ ] An operator attached to a generic type, `V.(_ + _)` over `V($T)`, is refused at its declaration, A92,
+  `check/signatures.rs:881`; the index operators take the right path (PROGRAMS-4).
+- [ ] A tuple literal as an index, `v[(1, 2)]` for `(u64, u64)`, is N0009, and so is one before an overload set: its
+  holes are lost, R-261 (PROGRAMS-5). `x & ~(1 << n)` finds no type where `x & (1 << n)` does, `~` once it exists
+  (PROGRAMS-12).
+- [ ] An operator that a distinct type inherits, with an overloaded call as operand: `let x: A = make(1) + make(2);` is
+  N0015, R-033, R-282. The resolver collects no candidate for an inherited operator, `check/operator_uses.rs:229`
+  (BODIES-1).
+- [ ] The same over vectors, `let x: f32x4 = make(1) + make(2);`, two false N0018, R-045 (BODIES-2). One change with the
+  one before: the resolver decides operators alone, and the second path in `integers.rs` goes (BODIES-13).
+- [ ] A25: `if v == 3 { v } else { 0 }` over a `u32` is N0009, "each branch gives one type". The false error met most
+  often. `true and 1` blames the wrong side for the same reason (BODIES-9): a join keeps an untyped literal until a
+  branch gives a type.
+- [ ] More than 24 result types of a call that is an operand end the whole run as "not supported yet: P2",
+  `check/uses.rs:305`, R-282. A range in a flat scratch column (BODIES-3).
+
+Wrong behaviour of a command:
+
+- [ ] `nya query symbols` ignores `*` and matches any part of a path, `crates/frontend/src/query.rs:781`, R-340. Its
+  unit test holds the wrong form, and `r222_query_symbols_lists_every_attachment_of_a_type` the right one
+  (LANGUAGE-2-1).
+- [ ] `nya run` waits for a process the program left behind: 6.1 s against 0.00 s (HARNESS-5).
+- [ ] `file.embed` calls a file of the same git repository foreign where there is no `build.nl`, `loader.rs:965`: say
+  which root was taken and why (PROGRAMS-8).
+- [ ] A program under `nya run` never sees a terminal on its output, so colour, prompts and `std/terminal` cannot be
+  tried with it, R-336 (HARNESS-6).
+- [ ] `-compiler_trace` loses events without a word once a thread wrote 1,048,576 of them: a check of 225,000 lines on
+  one thread keeps no `parse` event, and counters come out too small. Totals beside the ring, and the number lost in the
+  file and on standard error. A107 (HARNESS-8).
+- [ ] An error of a `main` that takes parameters, returns a value or is called `Main`: `nya check` passes it and `run`
+  says the file "declares no `main := fn()`" at 1:1 (MESSAGES-2, LANGUAGE-1-11).
+- [ ] `nya run main.nl -- -compiler_threads 1` sizes the compiler by an argument of the program,
+  `crates/nya/src/main.rs:27` (STYLE-2).
+- [ ] Every command reserves 8.5 GiB for LLVM's arena, `check` and `lsp` too, which generate no code,
+  `crates/nya/src/main.rs:44`. Under a limit of 8 GB each prints "LLVM's arena could not be turned on", `nya version`
+  too, and at 12 to 14 GB, where it is granted, 32 threads no longer start. Reserve it at the first code generation,
+  halved down to one slice, and go on with the threads that started (HARNESS-12, LSP-MEM-7).
+- [ ] `NYA_LLVM_ARENA=protct`, a misspelt word, is ignored in silence (HARNESS-13).
+- [ ] `nya format` and `nya fix` give their temporary file its rights after its text, so a file of mode 0600 is open to
+  others for a moment, `sim.rs:1238` (HARNESS-14).
+
+`nya bind`, wrong without a warning:
+
+- [ ] A K&R inline function's `float` arrives as garbage, A50 (SPIRV-BIND-3). An `.inline.c` that does not compile, for
+  a type named `a0` or a parameter of an unnamed struct, which also writes an absolute path of the machine into a file,
+  A82 (SPIRV-BIND-5).
+- [ ] A C type named as one of the prelude's, `Range`, `Array`, `Branch`, gives an interface that no program can use:
+  take the names from the prelude, not from a list of four, `backend/bind.rs:661` (SPIRV-BIND-10).
+- [ ] The `.ni` it writes to `vendor/` cannot be imported before P5, and the error says that the file does not exist,
+  `loader.rs:289`. An `extern const` binds as an import that the checker refuses for good, `check/signatures.rs:2312`;
+  R-057 speaks of functions alone and has to say when a constant comes (SPIRV-BIND-6, SPIRV-BIND-7).
+- [ ] `main`, a label in parentheses, `_`, all overloads but the first, a `static` without a body, `_Thread_local` and
+  `_Noreturn` bind wrong in silence, A127, A136 (SPIRV-BIND-12). A header named with a `-` or a second `.` cannot be
+  bound at all, 287 of 2,746: a `-name` option (SPIRV-BIND-15).
+- [ ] Tests: check each generated `.ni` and compile each `.inline.c`, which would have shown four of these
+  (SPIRV-BIND-18).
+
+Accepted without a word:
+
+- [ ] A72, A74, A75 and A81 of the audit of 2026-12-24, all still accepted. Of the resolver's 34 items there 11 are
+  fixed: A11, A20, A22, A26, A27, A70, A71, A73, A76, A86, A88. Of all 141 findings 39 are fixed, 5 in part, 97 open.
+  Open beside those named here: A23, A77 to A79, A82, A83, A85, A87, A89 to A91, A93 to A95, A127 to A132, A135 to A140,
+  each with a program and today's output in `triage.md` (TRIAGE-7).
+- [ ] An unused import, R-124, P2, was in no list until now (LANGUAGE-1-2).
+- [ ] 54 more golden cases that want an error and get none, the list in `test-strategy.md`: a constant that hides a name
+  of the prelude, R-258; five indexes in one `(_[_])`, one whose body is its own shape, R-270; a `b8x4` of `true` and
+  `false`, R-030; a generic body that divides under `T: Integer`, R-223; a scope named unlike its file, R-238
+  (TEST-STRATEGY-3).
+- [ ] A user's `@implicit` function, R-279, is not used and not reported: its use is a false N0009 (LANGUAGE-1-3,
+  RESOLUTION-11).
+- [ ] A dropped `Result`, `work();`, R-064, and two `*mut` arguments that alias, R-087, both P6. The first is one small
+  check: pull it forward, since each program written now collects errors that P6 will refuse (LANGUAGE-1-7).
+- [ ] `if let x := optional` and `while let x := optional` always run, the `while` for ever; see Questions (BODIES-5).
+- [ ] `"\033[0m"` is read as `\0` and `33`: refuse a digit behind `\0` (MESSAGES-22).
+
+Missing and in no list until now:
+
+- [ ] Prefix `-` over integers and `~`, R-116, P2; `+%`, `-%` and `*%`, R-032, P3; `(_ in _)` and `is` in the prelude,
+  R-269, so that the spec's own `(_ in _)` is N0024 today; `return tail`, R-390, P3; the walk, slice and `.bytes()` of a
+  `String`, P3 (LANGUAGE-1-4, LANGUAGE-1-8, LANGUAGE-2-8).
+- [ ] `nya query data <file>` answers "no query" where a command of a later phase says so, R-337 (LANGUAGE-2-14).
+
+Found by writing `tests/syntax/exposition.nl`, LANGUAGE-1, section 7:
+
+- [ ] A range `a .. b` or `a ..= b` in a file that imports `std`, `std/sql`, `std/iter`, `std/gpu` or `std/text` is
+  refused with "not supported yet: P5" at `lib/std/index/index.nl:14:20`, and works without the import.
+- [ ] A free `(_ * _)` over `(s64, Price)` in scope makes `f32.(length) * 0.3048` fail with "expected `f32`, found
+  `Feet`"; bound to a `let` first it works.
+- [ ] The checker refuses the `\` that joins two lines of a string, R-106, as an unknown escape; overloads of `T.(_)`,
+  `(_ in _)`, `+%` and prefix `~`; a scope's own precedence groups, R-269; and `@niche` as an unknown mark. Each is
+  built or told as a form of its phase.
+- [ ] `nya format` leaves `let v: T = .{ ... };`, `const v: T = .{ ... };` and `let v: T = T.{ ... };` as they are, and
+  `x = x` in a literal, where R-102 has it write `T.{ ... }` and `x`.
+Limits met, each a dead end that names a phase which will not lift it:
+
+- [ ] 24 result types of a use, 32 owners of an operator, 1,024 bindings, `check/uses.rs`, `check/operator_uses.rs`,
+  `check/candidates.rs`. The first two go into a flat scratch column; what stays is stated in COMPILER_SPEC with an
+  error of its own (RESOLUTION-10). 21 stops in the checker still say "P2" for work that the resolver was to bring:
+  build each or name its phase (RESOLUTION-17).
+- [ ] In a shader, a plain `for` is refused as "a pointer to what no slot binds", at the entry's name and without its
+  line; `@gpu.target(4000000000)` is accepted. P10; R-091 is to say that a `for` over a range is allowed, recommended
+  (SPIRV-BIND-8, SPIRV-BIND-11). 900 random shaders passed `spirv-val`, and the 500 that ran gave what the CPU gives.
+- [ ] An `else if` chain of 265 arms is "nesting deeper than 256": parse the chain in a loop (SYN-14, LSP-MEM-12).
+- [ ] A source past 4 GiB is an internal error of `nya check`, `syntax.rs:28` (LSP-MEM-9).
+- [ ] `nya check` of an empty program does not start under an address space of 4 GB, "worker threads cannot start"
+  (SYN-12).
+
+### Error messages
+
+Measured with 341 faulty programs, of which 280 gave a diagnostic; judged by one reader but for the edits, which were
+applied and checked. The place is right in 91%, one mistake gives one error in 95%, no compiler word stands in 92%, the
+message says what is wrong in 77% and how to mend it in 28%. All five hold for 23%. None of the programs ended the
+compiler. So the messages point well and help badly: that is the work. Causes of 2026-12-24 that are still open are in
+`.git/findings-2026-12-24/error-messages.md`: of 59, 4 are fixed, 1 in part, 54 open with the same text as then. All may
+start now that the resolver has landed, and one constructor of a diagnostic that demands a help comes first: 199 places
+raise an error without one.
+
+- [ ] Two types of one name in two files read "expected `Point`, found `Point`". R-140 wants the scope path. One
+  function names a type for a message, in source syntax, `u32[4]` and never `Array(u32, 4)`, never `$T`, never an empty
+  name (MESSAGES-1, MESSAGES-12, BODIES-11).
+- [ ] "insert the missing `;`" is offered inside foreign syntax, `x: f32,`, `return a, b;`, `Kind::small`: 16 programs,
+  and none checks after it, `syntax.rs:2416`. R-141 has the rule since 2026-12-26 (MESSAGES-3).
+- [ ] `nya fix` applies `certain` edits that leave the file broken: `scope "main";`, a stray `};`, `n is not 3`. Three
+  of ten. Seventeen of 23 `suggested` edits are nonsense (MESSAGES-4).
+- [ ] A misspelt name never gets the right one, 0 of 24, R-140, P2. A table of the names other languages use, `i32`,
+  `int`, `string`, `null`, `println`, beside the closest name, about 60 rows, read by the parser too: the largest lever
+  on the 28% (MESSAGES-13).
+- [ ] One misspelt name is an error at each use, 10,000 uses 10,000 errors, R-142 (MESSAGES-13).
+- [ ] A `switch` names the first missing case alone, R-143: name them all up to a cap, one edit adds them
+  (MESSAGES-5).
+- [ ] A refused conversion is marked at the type and not at the value, R-143, `check/integers.rs:512` (MESSAGES-6).
+- [ ] "not supported yet" is no diagnostic: under `-format json` there is no event, only exit 2. And a foreign spelling,
+  `u32?`, `u32 | String`, is an error with nya's own, never a phase (MESSAGES-7).
+- [ ] "not supported yet" stops at the first form and hides every type error of the file, so moving one program to what
+  works took a run for each form. Collected as diagnostics with a place, beside the others (PROGRAMS-7, PROGRAMS-6).
+- [ ] The phase a notice names is wrong for `type` in a function type, `distinct ... requires`, `tail`, a `switch` over
+  a `String`, `let .{ x, .. }`, an anonymous struct as a result; and `meta.fields`, `_ = f();`, `assert`, a forward
+  declaration and a generic `distinct` read as the user's mistake. One table from form to phase, compared with
+  PROJECT_SPEC's Phases by `cargo xtask ci` (LANGUAGE-1-10, LANGUAGE-2-9).
+- [ ] An error inside a user's template points at the use and names neither the template nor the quote, R-272. The first
+  mistake everybody makes, `c` for `$c`, reads "no value named `c`" at a line without a `c` (LANGUAGE-2-6).
+- [ ] A syntax error in a body hides each type error of the same body, R-142 (LANGUAGE-2-7).
+- [ ] A shader call that breaks several rules gives an error for each, R-091 wants the first (LANGUAGE-2-11).
+- [ ] Diagnostics print absolute paths and traps the written one. Both print the written one, R-140, before more goldens
+  are blessed (MESSAGES-11).
+- [ ] "was ended by a signal" names no signal, though it is known, `cli/src/lib.rs:1075` (MESSAGES-9). A trap says
+  neither index nor length, and is no event under `json`, see Questions (MESSAGES-10).
+- [ ] One mistake gives several errors for `let mut t := 0;` with later uses, `while heap.pop()`, a branch error with
+  uses behind it, and one missing C library, 20 errors inside `lib/bindings` and none at the user's import (PROGRAMS-9).
+- [ ] A literal without a field that has no default blames the fields that have one, `check/values.rs:62`, R-117
+  (PROGRAMS-11). An ambiguous call as an operand is told as "2 operators `==`", `check/uses.rs:1176` (TRIAGE-13). A
+  group literal gets a second, false N0003, `check/integers.rs:880` (TRIAGE-14). An oversized type is reported inside
+  `core.nl` (TRIAGE-15).
+- [ ] A statement on the line of a closing `}`, `if a { } print.line("x");`, is the message met most often while writing
+  programs, and it speaks of "a space between the form's word and its operand", R-270 (PROGRAMS-13, BODIES-10).
+- [ ] Memory that runs out, a mistake of nobody, is told as an internal error to be reported (BACKEND-8). A compile time
+  loop without an end is silent for 14 s (PROGRAMS-14).
+- [ ] A form of a later phase in one constant hides the errors of every other constant, `database.rs:3058` (QUERIES-5).
+- [ ] An index of the wrong kind reads "no overload for `Array(s32, 3)` takes a literal" (BODIES-6).
+- [ ] `@c_import const f := fn() -> void;` reads "a function with a body": the mistake is `:=` for `:`,
+  `check/signatures.rs:2196` (COMPILER-SPEC-9).
+- [ ] A file with a byte order mark gives two false errors, A45, and one in UTF-16 one for each two bytes (MESSAGES-14).
+- [ ] The promised help of R-261 at `0 .. 4` into a `u32` is missing (LANGUAGE-1-9); a named argument is a bare parse
+  error, R-063 (LANGUAGE-1-12).
+- [ ] Small ones: "takes 1 arguments" in eight places; every wrong `mut` speaks of parameters; a wrong field of a mark
+  is marked at the `@`; two equal functions are told in a sentence that names neither; invisible characters are shown as
+  nothing; `--format json` and `--help` get no hint; `short` drops each help; 200 KB of junk give 23 MB of errors
+  (MESSAGES-16 to 22).
+- [ ] Goldens: 27 of 51 codes have none, R-145: `N0002`, `N0014`, `N0018`, `N0021` to `N0029`, `N0033` to `N0045`,
+  `N0049`, `N0051`. They are written once the two entries on names and paths above have landed, or each is written
+  twice. The 341 programs become a corpus with the wanted code, place and count: two minutes a run.
+
+### The command line and the language server's answers
+
+Framing, cancels, surrogate pairs, 23 sessions of random edits against a fresh server, 30 renames, two builds at once
+and a full disk were tried without a fault. No crash, no lost file.
+
+- [ ] Hover, definition, references and rename answer nothing right behind a name, `shape|`, which is where the cursor
+  is after typing: the range is half open, `query.rs:90`. R-439 states the rule since 2026-12-26 (TOOLS-2).
+- [ ] Completion inside a struct literal offers 66 wrong names, imports and keywords, and no field, against R-439's
+  "left out, never guessed". `Type.{` can be answered today (TOOLS-3). No hover on a field's name there (TOOLS-7).
+- [ ] The replay line of a crashed `nya run` with arguments for the program puts the seed behind `--`, so it does not
+  replay, `cli/src/lib.rs:597` (TOOLS-1).
+- [ ] One `.ni`, `.nc` or `.ns` file stops `nya format` for its whole directory (TOOLS-4).
+- [ ] `nya fix` changes imported files and names none of them (TOOLS-5); `nya bind` neither names what it wrote nor
+  keeps two headers of one name apart: the second overwrites the first (TOOLS-12).
+- [ ] `nya fix` picks its edits in quadratic time, 1.07 s for 32,000 (TOOLS-15).
+- [ ] `nya help` and `nya --help` are errors, and help lists commands that only refuse (TOOLS-8). `nya query references`
+  wants the whole signature and an empty answer says "query: cold" alone (TOOLS-13).
+- [ ] Small: a run whose output pipe closes ends in exit 1 without a word (TOOLS-10); arguments behind `--` that are not
+  UTF-8 are refused (TOOLS-11); commands that need no directory fail in a deleted one (TOOLS-14); an absent key of the
+  settings turns hints on again, A125, and an address that cannot be read is dropped in silence, A140 (TOOLS-16); the
+  Neovim plugin falls back to the debug binary (TOOLS-20).
+- [ ] The server builds the line table anew for each answer, and publishes every open document after each edit
+  (TOOLS-17, TOOLS-18).
+- [ ] As gates: random edits against a fresh server, which found nothing in 23 sessions and is 100 lines; a rename and
+  its way back over a corpus; every request at every byte of a file.
+
+### The language server: is it fast enough
+
+To 100,000 lines, yes. At a million an edit just meets R-312's 50 ms or misses it. Measured on 2026-12-26 with a release
+build at a load of 35 to 73, in ms, p50 and p99, where a p99 is about the worst of 50 to 100 tries:
+
+| what                              | 10,000 lines | 100,000   | 1,000,000 | asked, R-312 |
+| :-------------------------------- | :----------- | :-------- | :-------- | :----------- |
+| first diagnostics after opening   | 29           | 135       | 471       |              |
+| edit of a body to its diagnostics | 3.3, 20      | 4.6, 14   | 20.5, 49  | 50           |
+| edit of a signature, all users    | 4.3, 6.5     | 9.2, 18   | 97, 219   | 200          |
+| hover, at rest and behind an edit | 0.1, 1.4     | 0.1, 3.6  | 0.1, 27   | 50           |
+| completion, the same              | 3.9, 5.6     | 4.8, 7.8  | 14, 39    | 50           |
+| references and rename of a function | 6, 23      | 57, 64    | 292, 658  | none         |
+| memory at the start and the end   | 282, 430 MB  | 288, 580 MB | 0.9, 1.7 GB | 1.2 GB   |
+
+A million lines of small functions, which code looks more like than the corpus, end at 2.45 GB, and a body edit there
+has a p99 of 56 to 95. 2,000 edits in a row leak nothing.
+
+- [ ] An edit waits for a serial walk over all files before its own check starts, 17 of the 22 ms at a million lines,
+  `language_server.rs:1023`: the open file first, the rest behind it. Depends on nothing (LSP-MEM-2).
+- [ ] Every edit asks the whole program again, 0.23 to 1.1 s of CPU at a million lines where the budget says 12 to 19
+  ms: one answer for each file over the hashes of what it asked, and `lib/` at a high durability. With wave 5
+  (LSP-MEM-3).
+- [ ] What a rename or a search took is never given back: `free_pages_return`, `nya_native/src/memory.rs:356`, has no
+  caller, though COMPILER_SPEC wants the pages returned when idle (LSP-MEM-4). Both load the project a second time, even
+  for a local name, which the server's own database can answer (LSP-MEM-5).
+- [ ] A runaway constant withholds the other errors of its file for 17 s, A17, A61: publish what needs no evaluation
+  first (LSP-MEM-6).
+- [ ] Rows in `benches/budgets.toml` for the CPU from an edit until the server is quiet and for its memory. None holds
+  either, so the first two entries went unseen (LSP-MEM-11).
+- [ ] The tests of R-312 are listed at P5. One run by hand on an idle machine comes before wave 5, to know whether the
+  p99 is the compiler's or the load's.
+- [ ] Not measured: the edits of a paste sent one by one, five loose files beside a project, the attached check of
+  R-351.
+
+### Tests and gates
+
+Do we have enough tests? In number yes: 3,876 test functions, 1,324 named for a requirement, 139,000 lines of tests over
+137,000 of compiler and tooling. In kind and in what the gate asks of them, no. Present: unit, golden, fuzz, seeded
+simulation, differential, property, determinism, scaling of allocator calls, mutation, benches, Miri for `memory.rs`.
+What is wrong with them, then what is missing.
+
+Every test ran on 2026-12-26 on `master`, `cargo test --workspace --no-fail-fast` in a fresh clone: about 850 fail, and
+all but one of them are listed gate tests that wait: 316 for P5, 161 for P6, 101 for P2, 97 for P3, 82 for P4. Of the
+phases that are said to stand, 12 of P0 fail, see Bugs, 10 of P1a and 14 of P1b. Two more of `tests/shipped`,
+`a_window_opens_through_the_binding_of_sdl` and `r403_a_library_only_a_function_main_never_reaches_calls_costs_nothing`,
+failed in a fresh clone, most likely for want of `cargo xtask archives`: a missing archive is to be told as one.
+
+- [ ] `regression_targets_name_every_wrapped_fuzz_target`, listed for no phase: `overload` has a wrapper in
+  `fuzz/fuzz_targets/` and no row in `REGRESSION_TARGETS`, `tests/fuzz/targets.rs`. One line. That it is red on `master`
+  shows that no gate runs it.
+- [ ] P1a: `r210_const_and_let_forms_name_every_value`, `r002_run_builds_ahead_of_time_and_runs_the_executable`, the two
+  `r294_debug_...` on `first_light`, `r346_model_and_generator_read_no_checker`, `r346_model_c_twin_...`, the two
+  `r346_planted_...`, `r007_parse_differential_...` and `r004_generated_programs_format_...`. The last seven end with
+  the stubs of the generator and the model.
+- [ ] P1b, the compiler against the test: `r185_attached_function_is_called_through_its_receiver`,
+  `r278_slicing_is_indexing_with_a_range` and `r277_the_empty_slice_...`, which `a[..]` in Bugs may explain;
+  `r257_a_dot_spaced_on_its_left_...`, `r257_a_symbol_run_...`, `r257_any_word_after_a_dot_...`,
+  `r269_unrelated_groups_...`, `r275_for_over_a_constant_range_...` and `r401_slice_item_...`. Judge each: test or
+  compiler. The five `r271_...` wait for the stub `hygiene`.
+- [ ] 145 tests panic where `NYA_BIN` is not set, so `cargo test` alone shows 18 false failures: say so in one line, or
+  build it. `cargo xtask test`, below, sets it.
+
+The gate says less than it seems:
+
+- [ ] `cargo xtask ci full` has not run on `master` since eight branches landed on `fast`. It, and `cargo xtask parent
+  --tier full`, come before the refactor goes on, so that the waves measure against a green base (WORKFLOW-9).
+- [ ] A red listed test of the current phase is `ci: open` and no failure, even in a run with `gate: P0`,
+  `xtask/src/ci.rs:1042`. In a gate run it has to fail (GATES-2).
+- [ ] A listed test that once passed and breaks again stays `ci: open`, and `ci fast` leaves 317 listed tests out. A
+  mark "passed once" for each test in `tests/requirements.toml`, set by the run that sees it pass (GATES-3).
+- [ ] The golden document runs 2 of its 3,207 cases, A19. All of them against `master` took five minutes: 825 pass,
+  1,471 report a later phase, 498 valid ones fail, mostly for want of `std`, 257 give another diagnostic, 55 are
+  accepted and should not be; no crash, no hang, no wrong output. So 823 passing cases guard nothing. A kept list,
+  `tests/golden/passing.txt`: what it names runs whatever its phase, a new pass is listed, a failure is red; 60 lines
+  and 30 s (TEST-STRATEGY-1, GATES-1).
+- [ ] Sixteen cases of P1a and P1b contradict the compiler, most by the place of an error: decide each
+  (TEST-STRATEGY-4). `s15_call_by_name_does_not_join` goes, by the decision of 2026-12-26.
+- [ ] The differential targets `interpret`, `hygiene`, `expansion` and `implicit_relations`, and `codegen_planted`, are
+  stubs that end in "not supported", though all they compare runs today. `interpret` comes first: it is the net under
+  the refactor, since `cargo xtask same` cannot see a fault both compilers have (GATES-4, COMPILER-SPEC-6).
+- [ ] `[mutants.frontend]` names `resolve.rs`, which does not exist (COMPILER-SPEC-17). The mutation step fails from P2
+  on (GATES-12).
+- [ ] About 14 tests of wall time pass without measuring what their clause says (GATES-9). The ratchet of `benches/`
+  lets a row grow 21% in steps (GATES-10).
+- [ ] Stages without a row of their own: `render`, and `speedup_8` for `check_ahead`, `codegen` and `load`; it is 0 for
+  `parse`, `check`, `lower` and `lower_hash`. The ceilings of R-014 have no row, and `benches/compile_twins.rs` does
+  not exist (GATES-11, COMPILER-SPEC-7, PS-4).
+- [ ] No scan of emitted IR for `nsw`, `nuw`, `exact`, `inbounds` and `noundef` (GATES-13).
+- [ ] Rules without a check: `.0` and `.1` of the project's own tuples, 578; a `match` over a tuple, 111; functions past
+  100 lines, 31, of 24 before; comments of three lines and more, 616; 179 `bool` parameters; comments wider than 120
+  columns, 305. `cargo xtask style` counts them in rows that only fall (STYLE-1).
+
+Kinds that are missing, by worth:
+
+- [ ] No generated program is ever run and its result compared, R-346: `crates/fuzz/src/model.rs` ends in "not
+  supported". A typed model with a checksum of every value and a planted fault, printed as a constant, a `debug` and a
+  `release` program, about 400 lines and 60 s. Three generators written for this review ran 5,700 programs and found no
+  difference in scalars, structs, arrays, loops, `defer` and `switch`, so the core is sound; none draws overloads or
+  generics, where A9 and A10 are (TEST-STRATEGY-2). Before wave 1.
+- [ ] The generator of programs draws none of `defer`, `distinct`, `enum`, `while`, `for`, `if let`, a vector, a tuple,
+  a slice or an overload, all on `master`, so no differential run sees them. Overloads and `distinct` before the
+  refactor touches the resolver (BODIES-8).
+- [ ] The operator tests of the back end leave out `u128` and `s128`, and no generator draws a `b1` array, which is why
+  BACKEND-1 was missed. 460 random programs and 4,994 checks of 128 bit operators found no difference of `debug` and
+  `release` (BACKEND-6, BACKEND-7).
+- [ ] The 40 programs of `programs`, 2,012 lines from sorts to a brainfuck interpreter, 39 run and right, as goldens
+  once the two entries on `a[..]` and `T` have landed: they would have caught A18, A24 and A92 (PROGRAMS).
+- [ ] A metamorphic test: a program and the same one with each waiting call bound to a typed local first give one
+  result. BODIES-1 and BODIES-2 fall out of it at once.
+- [ ] Three more rules of that kind over the examples and the passing golden cases: CRLF for LF, one module or split
+  ones, dead code added. Three bugs of the last days were of these (TEST-STRATEGY-11).
+- [ ] `tests/syntax/exposition.nl`, every legal form of the language in one file, by the designer's order. The test that
+  reads it is in Order of work.
+- [ ] Each `nya` block of the specs and of the book parsed, and those that are whole programs run. Five of 93 blocks of
+  the specs failed on the day of this review, and three pages of the book called forms planned that run
+  (COMPILER-SPEC-12, LANGUAGE-1, LANGUAGE-2).
+- [ ] The 385 probe programs of `language-1` and the 341 of `messages`, kept under `.git/findings-2026-12-26/`, as an
+  accept and a refuse corpus, by requirement.
+- [ ] A property over edits: `nya fix` never leaves more errors than it found, and each span lies on character bounds.
+- [ ] Interleaving of the thread pool, `jobs.rs`, `memory.rs`'s lanes and the interner under `shuttle`. It is planned
+  for P4, while all of P0 stands on that pool (HARNESS-11). A simulated batch has one worker and one state, so no seed
+  shows a fault in what a worker keeps: draw the number of workers from the seed (HARNESS-9).
+- [ ] A limit on memory, a full arena slice, a child that outlives the program, a real signal inside a parallel check, a
+  refused directory and a file without rights in the simulator (HARNESS-10); ThreadSanitizer over
+  `nya_native`, `tests/harness` and `tests/determinism.rs`, before the wave that changes the jobs (TEST-STRATEGY-9).
+- [ ] Fuzzing is wide and shallow: 20 of 31 targets run, 30 s each, with AddressSanitizer, no dictionary, no kept
+  corpus, and no long run ever took place. `codegen`, `shader`, `bind` and `overload` read their input as a seed, so
+  coverage leads nowhere: draw from the bytes, as `program_replay` does. A dictionary from the table of tokens and one
+  night over `check` are worth more than a new target (TEST-STRATEGY-7, TEST-STRATEGY-8).
+- [ ] Mutation testing never ran and its budget is 0 survivors: 200 mutants of `check/` by hand first, to know the
+  number (TEST-STRATEGY-10). Coverage of lines as a command, which nobody can ask for today (TEST-STRATEGY-12).
+- [ ] No test holds that a source reaches each opcode, item and primitive whose phase has landed (TEST-STRATEGY-14).
+- [ ] A fuzz target for `format`, twice and equal, and one for LLVM's arena over a small slice that fills.
+- [ ] Twelve golden cases that Decisions orders were never written, PS-14, and duties on the parked gate branches,
+  PS-15, both named in `project-spec.md`.
+
+### How the work itself goes
+
+- [ ] `cargo xtask ci fast` takes a median of 1,043 s over 28 runs, 474 to 2,311: tests that are not listed 27%, the
+  Neovim plugin 23%, the comparison with the parent 15%. Its checks that build nothing fail after 7 s and the run goes
+  on to its end, one of three slots taken. Stop there, and add `cargo xtask checks` for them alone,
+  `xtask/src/ci.rs:518` (WORKFLOW-1). At least five landing runs were lost to it.
+- [ ] The Neovim step runs `nya check` over 316 files, 300 of them the parked `lib/std`. `ci fast` takes the examples,
+  `lib/language`, the fixtures and what changed, `ci full` all. It wants a dated entry, R-402 stays whole
+  (WORKFLOW-4).
+- [ ] A change of documents alone runs the checks, `trace` and the documentation tests and prints what it left out
+  (WORKFLOW-5).
+- [ ] `cargo xtask test <target>`: prints only the failures that are not open. Of 1,632 frontend tests 500 are open by
+  design, and each agent compares names by hand (WORKFLOW-6).
+- [ ] The verdicts of the parent are kept by commit, test and hash, since the parent does not change (GATES-6). Tests
+  that pass are not run twice (GATES-5). The wrappers of a gate build side by side (GATES-8).
+- [ ] The hooks of the repository exist and are not installed: `cargo xtask hook install`, and a line in `ci fast` where
+  they are not (WORKFLOW-8).
+- [ ] 893 of 2,916 recorded merge conflicts are in PROJECT_SPEC, this file, COMPILER_SPEC and `budgets.toml`. The hashes
+  of gate tests get a file of their own, sorted, and the total of the line budgets is derived and not written in three
+  places. The rest hangs on the question on Decisions (WORKFLOW-3).
+- [ ] Two of three reviews fail, for the same causes: tuples, vague names, comments. The counts above in `style` show
+  them to the author first; a second round is briefed with the change since the first (WORKFLOW-7).
+- [ ] A third of the fixes repair a fix, most in the evaluation of counts, constants and clauses. No further point fix
+  there: one design in COMPILER_SPEC first, before the check lane of wave 4 (WORKFLOW-14, and wave 0 below).
+- [ ] Supply chain: 9.8 MB of generated C, `vendor/sqlcipher/generated/`, `vendor/sdl/generated/` and
+  `generated/sqlite-vec.h`, are compared with no pin in `ci fast` (WORKFLOW-10). No check of advisories, licences or
+  sources for 304 crates and the vendored C: `cargo-deny`, a change of `devenv.nix` and COMPILER_SPEC, Dependencies, at
+  P0's exit (WORKFLOW-11).
+- [ ] `nya` does not build from a tree without git, as a source download is (WORKFLOW-15). `resolver-fold-test.patch` in
+  `.git/findings-2026-12-25/` is a good test that the rule on vacuous tests kept out: land it alone (WORKFLOW-18).
+- [ ] `tests/bind/sdl3`, 2.3 MB, equals `vendor/sdl/include/SDL3`; `crates/cli` links `fuzz`, 15,084 lines, for one
+  hidden command (WORKFLOW-17).
+
+### Speed and memory of the compiler
+
+Measured on 2026-12-26 with a release build of 9b631a567, at a load of 17 to 76, so instruction counts are the evidence
+and times are upper bounds. A million generated lines in 1,525 files:
+
+| what                                 | measured                                              | asked for, R-014, R-378 |
+| :----------------------------------- | :---------------------------------------------------- | :---------------------- |
+| `check`, 1 thread                    | 2.9 s, 348,000 lines/s, 719 MB, 21,756 instructions a line | 1,000,000 lines/s       |
+| `check`, 8, 16, 32 threads           | 0.74 s, 1.1 s, 1.1 to 1.4 s; 0.8, 0.85, 1.0 GB         | faster with each core   |
+| `build` in `debug`, 1 and 8 threads  | 3.6 s, 1.1 s; 1.2 GB                                  | 2 times `clang -O0`; within it, 0.55 times its instructions |
+| `build release` of 73,000 lines, 32  | 1.5 to 1.7 s against 0.74 s of `clang -O2`            | 1.5 times               |
+| allocator calls per 1,000 lines      | `check` 10,106, `build` 38,133                        | none per item           |
+| one constant, one function of 3 lines | 62,797 and 142,699 instructions                       | about a third           |
+| `nya version`                        | 18 to 20 ms, three quarters the dynamic linker over LLVM | 2 ms to a first error  |
+
+A corpus with functions of ten lines, 85,339 in a million, where the usual one has 15,151 of 66, takes 5.3 s and 1.4 GB
+for a debug build at 8 threads. So "near a million lines a second" holds for the corpus and not for such code.
+
+What are our memory limits? Peaks of `nya check` and of a debug build, in MB:
+
+| lines     | 1 thread | 8 threads  | 32 threads   |
+| :-------- | :------- | :--------- | :----------- |
+| 3         | 60, 84   | 97, 115    | 111, 134     |
+| 10,000    | 70, 101  | 141, 200   | 302, 378     |
+| 100,000   | 135, 167 | 231, 292   | 430, 552     |
+| 1,000,000 | 728, 791 | 847, 912   | 1,063, 1,258 |
+
+So 0.7 to 1.5 KB for each line over a floor, within the budget of 3 GB. Each thread also reserves, and does not use, 64
+MB of stack, a block of 1 GB and a slice of 256 MiB of address space, so an empty program wants 4 to 8 GB of address
+space at 32 threads. No limit stops a check before the machine does: `memory.rs` has ceilings and no stage uses one. The
+server's numbers stand in the section on it.
+
+The limits a program can meet: a source of 4 GiB; nesting of 256; 256 declarations that need each other in a row; 64
+instances in one another, 128 nested arguments, 4,096 lists of arguments, 256 parts of a type; 2,048 levels of core
+forms; 16 operands of a template; 10^7 rows of a `switch`; integers of 65,536 bits; types of 2^61 bytes, frames of 2^31;
+10^9 steps and 1 GB for one evaluation; 255 threads. Nearly all end in an error that names them, tried with 100,000
+parentheses, a 50 MB string and 5,000 imports in a row. The whole table with places is in
+`.git/findings-2026-12-26/lsp-memory.md`, 2b.
+
+- [ ] About a dozen of these limits stand in no spec: one table in COMPILER_SPEC, and a test that compares it with the
+  constants.
+- [ ] The corpus reaches 843 of 2,689 functions, where COMPILER_SPEC says all, so every number of a build on it leaves
+  most code generation out. Reach them all, and add overloads, generics, attached functions and `std`. Before the
+  measurement before the refactor (PERFORMANCE-11).
+- [ ] A gate on growth: instructions at n and at 2n, at most 2.2 times, for each axis below. The scaling gate counts
+  allocator calls, so a scan passes it (PERFORMANCE-12).
+- [ ] Quadratic or worse, each with a program and its numbers. One index for each file, by name, holder and member, ends
+  the first four:
+  - types of one file with a member of one name, 4,000 in 10.3 s, `check/names.rs:513`, A13, A14, A57 (PERFORMANCE-2);
+  - calls over an overload set, cubic, 800 in 3.2 s, `check/candidates.rs:1135` (PERFORMANCE-3, RESOLUTION-8), and
+    its declaration, quadratic in time and memory, 1 GB at 8,000 (RESOLUTION-9, SYN-13);
+  - errors of one name (PERFORMANCE-9); lost names, 16,000 in 2.7 s, `summary.rs:118` (SYN-2);
+  - the fields of a struct with defaults, 10,000 in 7.2 s, `expand.rs:1387` (LSP-MEM-8);
+  - the locals of a function, `check/names.rs:1574`; shadowed ones, 8,000 in 8.7 s, `summary.rs:1230`; function
+    literals in one body (PERFORMANCE-6, SYN-1, RESOLUTION-12);
+  - a scope pattern of n names, 796 MB at 4,000, `summary.rs:1648` (PERFORMANCE-8);
+  - a struct's defaults, checked again for each literal, 100 literals of 800 fields in 2.6 s,
+    `check/literals.rs:863` (BODIES-4); its member list, copied for each access, A112 (PERFORMANCE-7);
+  - nested shapes, 2 to the power of the depth, 7.7 s at 20, A59; a large zero in `release`, 1,000 literals in 32 s,
+    A55; `pub` lines, A114; 300 nested generic calls, 7.2 s until they are refused (TRIAGE-5, TRIAGE-16);
+  - the check for recursion in a shader, cubic or worse, 320 functions in 5.5 s, `check/shaders.rs:716` (SPIRV-BIND-9);
+  - undeclared operators, A113 (SYN-6); a chain of imports (PERFORMANCE-17); a `switch` over a tuple (PERFORMANCE-18);
+    the edits of `nya fix` (TOOLS-15).
+- [ ] The step budget of 10^9 does not bound an evaluation, R-080, R-081: a step is one instruction however many bytes
+  it copies, `interpret.rs:544`, `:827`. A loop that copies 100 MB ran past 100 s without an error, and in the server a
+  hover after the edit that removes it got no answer. Recommended: an instruction that writes n bytes counts 1 + n / 64
+  steps, in the spec first, since the native tier has to count alike (QUERIES-1).
+- [ ] A constant that counts read is evaluated anew for each count, `constant_order.rs:107`: 20 counts over one constant
+  of 0.3 s take 5.67 s for 0.41 s. Kept evaluations end the square chain of counts too; before constants run in
+  parallel, R-015 (QUERIES-2).
+- [ ] Each constant holds a copy of all it points to, `interpret/memory.rs:431`: 6,000 linked ones take 8.2 s and 4.4
+  GB, below every budget. A pointer to a constant stays a reference and an offset; before the cache of R-017 writes the
+  encoding to disk (QUERIES-3).
+- [ ] A program in error may take three times as long at 8 threads as at one, or 1.8 GB for 62 MB, since what met a
+  circle is asked again in an empty database, `check_ahead.rs`. After the entry on counts (QUERIES-4). An evaluation
+  takes half more than its budget of 1 GB, as its registers double (QUERIES-6). An edit copies the precedence of every
+  file, `database.rs:3629` (QUERIES-8).
+- [ ] `build release` misses its ceiling at 32 threads: the module of `main` takes a copy of every small function it
+  calls, one job of 0.9 s in a build of 1.06 s. Count copies toward the split of a module or bound them,
+  `codegen_llvm/sharing.rs:86` (PERFORMANCE-5).
+- [ ] Three local steps that end most allocator calls now, wave 1: `function_substitute` gives back a borrow where there
+  are no arguments, `check/generics.rs:116`; one scope path for each file and not for each declaration, `check.rs:222`;
+  symbols written into one buffer, `check/input.rs:185` (PERFORMANCE-1).
+- [ ] A build of 3,000 files with 63,000 small functions, 135,000 lines, takes 1.07 GB, six times the memory a line of
+  the large corpus. A row in `benches/budgets.toml` for many instances (BACKEND-5). 39% of its main thread walks all
+  instances once for each file and builds each scope path anew for every symbol, `lower/program.rs:178`, `check.rs:216`
+  (BACKEND-2, BACKEND-3).
+- [ ] A vector goes through memory lane by lane in `debug`: `v.wzyx` is 18 instructions, `f32x4x4 * f32x4x4` 237 lines.
+  Rows `lane_get`, `lane_set`, `splat` and `shuffle` in the opcode table, R-045, after the refactor and before P10
+  (BACKEND-4).
+- [ ] All 32 threads are slower than 8 and take up to four times the memory for a small program: workers by the amount
+  of work and by cores (PERFORMANCE-14). The serial walk is 94 ms of 1,027 at 8 threads (PERFORMANCE-16).
+- [ ] Each function is lowered twice in a build: wave 5 (PERFORMANCE-10).
+- [ ] Tracing reads the clock for each event in every run, 4 to 8% (PERFORMANCE-15, HARNESS-19). `-compiler_trace` takes
+  2.2 GB where the run takes 0.5, for a tree of JSON (HARNESS-7).
+- [ ] R-378's clause on SIMD is planned in no wave: `crates/frontend/src/blocks.rs` in wave 1, the syntax lane
+  (COMPILER-SPEC-4). The resolver's new lists stand in no lane either: `GivenTypes`, `Fit.arguments`, the maps of
+  `FitChooser` (BODIES-7, RESOLUTION-14). Two scratch systems of one name end in wave 4 (PERFORMANCE-21).
+- [ ] Not measured yet: the edit path of R-016, hot reload, and page faults, which take a quarter of a check of 200,000
+  lines without huge pages.
+
+### Style, structure and what to streamline
+
+- [ ] Line budgets: six components stand at their limit at P0 with most of their phases ahead: `nya_native` 5,848 of
+  5,850, `harness` 4,497 of 4,501, queries 3,628 of 3,637, syntax 5,973 of 6,000, type checker 24,412 of 24,448,
+  `generator` 12,222 of 12,221. The whole is 102,000 of 151,157, so the total is right and the split is wrong. See
+  Questions (COMPILER-SPEC-1).
+- [ ] One table in place of several copies: `TrapKind`, `Operation` and `Opcode`, `Scalar` and its class, the constants,
+  the diagnostic codes, the assignment operators, the tree's declarations. 132 JSON inserts by hand become one derived
+  writer. A salsa query is declared in four places. Together about 1,300 lines less (STYLE-6 to 8, SYN-17).
+- [ ] The pipeline cannot be seen in `cli/src/lib.rs`, `check` and `build` (STYLE-5); in `check/signatures.rs`,
+  `signature_copy_read` of 293 lines, which folds twice (STYLE-4); in `check/uses.rs`, which opens with 250 lines of a
+  memory pool (RESOLUTION-15); in `check/input.rs`, nine jobs in 1,100 lines (BODIES-12); in `sim.rs`, four files in one
+  of 2,792 lines (HARNESS-18); in `object_emit`, ten steps in 128 lines. 66 of 123 large files have no numbered header.
+- [ ] Two paths decide one operator, `binary_values_check` and `operator_use`: the resolver alone, with a table for
+  scalars in front of it (BODIES-13, RESOLUTION-16).
+- [ ] Which circle is reported follows from the order of the declarations, and three mechanisms answer one circle. Find
+  all circles from the syntax first and report from there alone (COMPILER-SPEC-11, To try).
+- [ ] `ir.rs` holds the types, the builder, the verifier, the hash and the dump in 3,903 lines: the verifier and the
+  dump become files of their own (BACKEND-10). A failed check keeps the old executable and a failed link removes it: one
+  rule for both (BACKEND-9).
+- [ ] `database.rs`, 4,477 lines: the assembly of diagnostics and the edit path become modules, with the refactor's step
+  for `file_syntax`; `Loader::refresh`, 145 lines, one function for each step (QUERIES-9, A66). Five queries with a
+  `cycle_result` do not give up a circle met beside other threads, where COMPILER_SPEC says all do: one helper
+  (QUERIES-7).
+- [ ] Dead or for tests alone: `Opcode::is_float_binary`, `context_hook_set` with its abort (HARNESS-17), three tables
+  for each command (STYLE-10 to 14).
+- [ ] Headers that no longer hold: "week 4" in `lang.rs`, `std/core` for `language/core` at 14 places of the checker,
+  `calls.rs`, `early_return.rs`, `check.rs:1479`; 305 comment lines are wider than 120 columns, most in `database.rs`
+  (RESOLUTION-18, SYN-19).
+- [ ] The rule of two assertions for each function: 0.019 stand today. See Questions (STYLE).
+- [ ] `nya format` writes `.{ x = x }` as `.{ x }`, R-102 (SYN-8); its other work stands under Open work.
+
+### The specs
+
+What did not match was corrected on 2026-12-26, PROJECT_SPEC, Decisions. What is left:
+
+- [ ] A session starts with 83,000 tokens of reading before a line of code, and "reads that file whole" means 302,000
+  for PROJECT_SPEC, of which 247,000 are its log. No agent can have obeyed it. See Questions (WORKFLOW-2, PS-1).
+- [ ] Requirements too large to tick: 32 of the first 147 pass 500 words, R-240 has 1,451, and many span up to six
+  phases, so 5 are ticked where over 60 hold. Clauses with letters, `R-121a`, each with one phase and its tests, split
+  when a phase starts and without a word changed (LANGUAGE-1-15).
+- [ ] The phases' table cannot be read (PS-9); the paragraph Development neither (PS-10); the log is not in the order of
+  its days (PS-18); the commands of weeks 2 to 4 were never admitted (PS-8).
+- [ ] COMPILER_SPEC holds a table of what stands today, which is this file's to hold, twelve raises of line budgets and
+  39 paths of the design repository: 500 lines less (COMPILER-SPEC-13).
+- [ ] The library's requirements, 700 lines of LANGUAGE_SPEC, could stand in a file of their own (LANGUAGE-2-13).
+- [ ] `lib/` names intrinsics that COMPILER_SPEC's table does not list: `build.target_of`, `build.usage_fail`,
+  `testing.bounded`; the test that holds both equal is not written (COMPILER-SPEC-8).
+- [ ] The disallowed lists miss `var_os`, `vars_os`, `args_os`, `stdin`, `available_parallelism`, `spawn_scoped`,
+  `symlink` and the sockets of `std::net`. No code uses one beyond the traits today. COMPILER_SPEC and `.clippy.toml` in
+  one change (HARNESS, edit 5).
+- [ ] Cannot be tested or built as written: R-323's mutation through `meta.body`, which nothing turns back into code,
+  P9; R-321's replay of every test, P7; R-243's example, which its own text refuses, P5; `nya watch release`, P4; R-041
+  says what a `@link_sized` struct may not do and never what makes one, P9; a rerun of `main`, R-029, says nothing of
+  defers, threads, locks and files the old one held, P10 (LANGUAGE-2-5, LANGUAGE-2-12). Each is settled by the agent in
+  the spec before its phase's gate tests.
+- [ ] R-326 leaves a hole: an operand taken by `*T` sees what a later operand writes, one by value does not
+  (LANGUAGE-1-5).
+- [ ] The book: nothing builds it or runs its programs. Chapters missing: a program of several files, functions as
+  values, operators for one's own types, integers, the editor, and memory and threads of the compiler
+  (COMPILER-SPEC-12).
+
+### To try
+
+Each settles a question that no reading settles. The first four are cheap and change the order of what follows.
+
+- [ ] A quiet run now: check and debug build of the 843,000 lines at 1, 8 and 32 threads, before waves 3 to 5.
+- [ ] `salsa.bookkeeping_ns`, which the exit criterion is to be read from and which does not exist. A check runs 10.6
+  spans for each declaration where the measurement that chose salsa had 3.7 queries. Above 15%, fuse the small queries
+  before views are built on them (COMPILER-SPEC-5).
+- [ ] TPDE for `debug`, as a spike, R-294: does it build against LLVM 23.1.7, and what does it refuse? LLVM is 97% of a
+  debug build's CPU by COMPILER_SPEC's own measure, so this answer weighs more than all waves.
+- [ ] All circles from the syntax alone, before anything is asked: drops the second database and the order.
+- [ ] One lowering that streams: lower a file, hash it, write its module, drop its IR.
+- [ ] A spike of ORC with `std/hot` over two functions, before P4, which joins four absent parts.
+- [ ] `interpret` over the present generators for 100,000 seeds. A9, A10 and A80 say that the calls hold more.
+- [ ] Shuffled declarations as a fuzz target: 1,200 programs gave the same outcome in every order. Literals beside
+  generic candidates and index pairs in the oracle of `overloads.rs`.
+- [ ] Each `suggested` edit parsed again and dropped when the first error does not move on: it would drop 17 of 23 and
+  keep each right one that checks.
+- [ ] A table of foreign spellings, and the 28% measured again.
+- [ ] The memory of a build after one huge module: `nya_arena_close` gives no page back. Huge pages over the 1 GB block.
+- [ ] The listed test targets of `ci fast` side by side, about 160 s in a row today; `nya` of the Neovim step built with
+  `-O3`.
+- [ ] A build from a clean clone on another machine. It was never done.
+- [ ] `requires` clauses with thousands of entries; `converts_within`, which keeps a `false` found under an assumption,
+  with two unions that name each other, in both orders; a float chain of 60,000 operands past the bound of `exact.rs`.
 
 ### The refactor: no allocation per item, flat data, all threads
 
@@ -145,7 +820,8 @@ Wave 0, ground, in this order:
 - [x] The decisions entry and the specs.
 - [ ] Two rows take the square of their length in time: a struct of n fields whose types each hold a count,
   `const S1 := struct { v: u8[c1]; };`, 4.6 s at 200 in a debug build, and counts attached to a type,
-  `const Counter.N1: u64 = Counter.N0;`.
+  `const Counter.N1: u64 = Counter.N0;`. On 2026-12-26 both grew in a line in a release build: confirm in a debug one,
+  then tick.
 - [ ] Types whose instances double at each level and end, R-311: 30 of `const A0 := struct(T: type) { l: A1(?T); r:
   A1(*T); };` do not finish, as each layout is asked for alone. A bound for what one type leads to, as calls have.
 - [ ] Found by the fourth review of the crash stack, `.git/findings-2026-12-25/review-crash-stack-4.md`, inputs beside
@@ -176,9 +852,8 @@ Wave 0, ground, in this order:
     written over `T` ends and is N0050, `grown_refused.nl`, where the parent accepts it. For the designer to know.
   - `order-code-2.nl`, 17 lines with a circle, takes 1.5 to 4 seconds, where 0.02 did before: the evaluation runs to the
     limit of 1 GB, N0048, before the circle is reported.
-- [ ] Two suspected crashes, each with its failing test first: `shape_requirement` can meet itself through a signature
-  and has no `cycle_result`, which salsa answers with a panic, read and not reproduced; and the case at
-  `check/scopes.rs:310`.
+- [ ] A suspected crash, with its failing test first: the case at `check/scopes.rs:310`. The other one,
+  `shape_requirement`, has its `cycle_result` since, `database.rs:1273`.
 - [ ] The gates with today's numbers, the counting allocator and the bench rows that are missing.
   - `cargo xtask same --parent master` ran whole on 2026-12-25, over the compiler itself, no file of it differing: 5525
     programs, 161,582 runs, built in 1 s, compared in 6,157 s; 1525 end with exit 0, 2138 with 1, 1862 with 2; 754
@@ -193,7 +868,7 @@ Wave 0, ground, in this order:
     row of constants: `InstanceNumbers::number_add` fills `page_starts` and `numbers`, and `ConstantEvaluator::new`
     makes `states`, `crates/frontend/src/constant_order.rs`. They end with wave 4, once these lists are scratch
     columns.
-- [ ] Measure: before the refactor.
+- [ ] The corpus reaches every function, see Speed and memory, and then: measure, before the refactor.
 
 Wave 1, local fixes, side by side:
 
@@ -212,7 +887,8 @@ Wave 1, local fixes, side by side:
     `harness` needs it, before a compiler for Windows, R-301.
 - [x] The spike of LLVM's arena: the output is equal with it on, protected and without the teardown over a generated
   corpus in `debug` and `release`,
-  `tests/determinism.rs::r378_build_is_byte_equal_with_llvm_arena_on_off_protected_and_without_teardown`, and a
+  `tests/determinism.rs::r378_build_is_byte_equal_with_llvm_arena_on_off_protected_and_without_teardown`, which is red
+  today, see Bugs, Red tests, and a
   pointer that survives a reset is unreadable, `llvm_arena::tests`. Kept states without a known way out: one, LLVM's
   two pass timer groups, which are made before the first arena opens. The test builds one corpus of 40,000 lines under
   4 settings in 2 modes; a run by hand of 4 seeds of 60,000 lines at 1, 8 and 32 threads in both modes gave equal
@@ -236,7 +912,8 @@ Wave 2, threads, in this order:
 - [ ] Lowering in ranges, and beside it one lowering job for each file. The ranges of a check stand, those of a build do
   not.
 - [ ] What the threads cost in memory, measured 2026-12-25 at 32 threads against one thread before them: 513 for 487 MB
-  over 73,000 lines, 406 for 225 MB over 10,000 constants, 111 for 87 MB for an empty program.
+  over 73,000 lines, 406 for 225 MB over 10,000 constants, 111 for 87 MB for an empty program. On 2026-12-26: 430 for
+  135 MB over 100,000 lines, 302 for 70 over 10,000. Fewer threads for a small program.
 - [ ] Still on one thread: `phase_awaited` in `nya fix`, `import_candidates`, and `declarations_held` of the walk.
 - [ ] Measure: after wave 2. It says whether threads wait at the signatures, and gives the first real speedup of checks
   at 8 threads.
@@ -268,8 +945,8 @@ Wave 6, the rest:
 
 - [ ] `nya fix`, `nya format`, the dumps, the editor's queries, the language server, SPIR-V and the bindings, the macro
   rounds of `nya bind` among them.
-- [ ] The arena tried around `nya_c_abi_classify`, and whether the language server renews its database, by the seeded
-  long session.
+- [ ] The arena tried around `nya_c_abi_classify`, and the pages the language server gives back when idle, by the
+  seeded long session. Its database needs no renewal: 2,000 edits do not grow it.
 - [ ] Measure: after wave 6. Every gate test of R-378 passes and P0's exit no longer waits for them.
 
 At each measurement: the time at one thread, for work and allocations, the ratio of one thread to n within one commit,
@@ -281,7 +958,7 @@ share of its 1,121,000; the 64 items of a range; whether the counts of shared an
 borrowed; and whether copying the target machine's image beats making a new one.
 
 Left as it is and to be reported apart, since changing it changes behaviour: a receiver checked twice, duplicate rows of
-callees, and what `bits_make` and `elements_make` do.
+callees, and what `elements_make` does. What `bits_make` does was a crash, see Bugs.
 
 Open points that later work must settle:
 
@@ -291,10 +968,7 @@ Open points that later work must settle:
   `function_code` is asked, which would lower twice; R-017 and R-381 are to say which.
 - Salsa's exit criterion first fuses `body_check` into `function_code` for `nya build`, but a build no longer asks
   `function_code`. COMPILER_SPEC, Salsa, with a fence around it, needs another first step.
-- Modules between jobs and LLVM's arena: the arena is reset at the end of a module's part, while COMPILER_SPEC,
-  Backends, lets modules pass between jobs as LLVM IR in memory. For `debug` and `dev` that sentence is to go or to say
-  that one job makes and compiles a module, from the refactor on. How a unit of `release` reaches ThinLTO without IR
-  that outlives its part is open, P10.
+- How a unit of `release` reaches ThinLTO without IR that outlives its part of LLVM's arena is open, P10.
 - The peak of IR memory in a build has no budget: all functions' IR lives at once, 131 MB of instructions at a million
   lines, the other columns not measured. The measurement after wave 5 sets the row.
 
@@ -302,6 +976,9 @@ The ceilings of R-014 are judged for each program by wall time on the reference 
 find the cause.
 
 ### Open work: compiler
+
+What stood here before the review of 2026-12-26, corrected where the review found it stale. A line that Bugs, Error
+messages, Tests or Speed has too is worked on from there.
 
 Raw findings and reviews that are not repeated here, since this file is public. Each open item they lead to stands in
 this file:
@@ -314,10 +991,10 @@ this file:
   reload steps of COMPILER_SPEC say the first call into a file generates the functions of it that the program reaches,
   in one module. The commit parked under `refs/parked/1225/wip/build-words` has the form of the tests that holds: the
   functions that never run stand in a file of their own, `cold.nl`.
-- `.git/findings-2026-12-24/audit.md`, the audit of `crates/`: 141 findings, A0 to A140. None is fixed on `master`.
-  `wip/fix-crashes`, `wip/fix-calls` and `wip/fix-stack` name those they take, and the rest have no fixer.
-- `.git/findings-2026-12-24/error-messages.md`: 59 causes of a bad error message. Four are on `wip/fix-crashes` and 55
-  have no fix. 5 to 18 are the parser's and can start; 3 and 19 to 24 wait for `wip/resolver`.
+- `.git/findings-2026-12-26/triage.md`: the state of every older finding on 2026-12-26, tried or read again. It is read
+  before any of the reports below, whose own words are of the day they were written.
+- `.git/findings-2026-12-24/audit.md`, the audit of `crates/`: 141 findings, A0 to A140: 39 fixed, 5 in part, 97 open.
+- `.git/findings-2026-12-24/error-messages.md`: 59 causes of a bad error message: 4 fixed, 1 in part, 54 open.
 - `.git/findings-2026-12-25/architecture.md`: 25 rules of the skills broken and 6 in conflict with the specs.
 - `.git/findings-2026-12-25/code-style.md`: 22 broken, 2 in conflict.
 - `.git/findings-2026-12-25/copy.md`, the texts a user reads: 9 broken, 4 in conflict.
@@ -327,10 +1004,8 @@ this file:
 - `.git/findings-2026-12-25/data-oriented/`, seven reports on where the code is not data-oriented: 35 findings that no
   step of the refactor covered and 37 local ones.
 - `.git/findings-2026-12-25/refactor-order.md`, the seven reports merged into the waves: 104 steps.
-- `.git/findings-2026-12-25/review-project-root.md`: 6 findings.
-- `.git/findings-2026-12-25/review-batch-and-log.md`: 4 findings, B1, B2, S1 and S2.
+- `.git/findings-2026-12-25/review-project-root.md`: 6 findings, 4 of them fixed.
 - `.git/findings-2026-12-25/review-threads.md`: B1 is fixed, T3 and T4 done, and T1, T2, T5 and T6 stand under Wave 2.
-- `.git/findings-2026-12-25/review-codegen-and-constants.md`: 1 finding, K1.
 - `.git/findings-2026-12-25/review-simulation-2.md`: 8 findings, 7 fixed; the fifth is the entry after this list.
 - `.git/findings-2026-12-25/branches.md`: the verdicts on 35 old branches.
 - `.git/findings-2026-12-25/fix-calls-programs/`: 25 programs that show findings of the audit.
@@ -354,14 +1029,13 @@ Left by answers of the designer, PROJECT_SPEC, Decisions, 2026-12-24 where no ot
   xtask ci full`.
 - Chromium and Firefox pinned in `devenv.nix` and COMPILER_SPEC, Dependencies, with P3's gate test of `first_light` on
   `wasm64-web`.
-- The checker refuses `$s: scope`, R-051, and imports of one C symbol that differ in their C ABI, R-057, R-325, which
-  `wip/sdl-scope` brings. `some` stands first in `Option`, in `lib/language/core.nl` and `lang.rs`, R-034.
-- `nya format` spaces a range, R-004, with golden cases. A lone `}` in an f-string is an error, R-281, in `syntax.rs`
-  and `lib/std/text/hole.nl`. `0XFF` and `1E9` are errors with a fix, R-262. `convert.round_nearest`, R-031.
+- The checker refuses `$s: scope`, R-051. Imports of one C symbol that differ in their C ABI are N0045 since.
+- `nya format` spaces a range, R-004, and has no golden case of it. A lone `}` in an f-string is an error, R-281, in
+  `syntax.rs` and `lib/std/text/hole.nl`. `0XFF` and `1E9` are errors with a fix, R-262. `convert.round_nearest`, R-031.
 - Symbols, R-025, R-065: the name of an instance made for a closure, and the prefix `vendor:`. A fresh clone notices
   that a tag moved, R-286.
 - A golden may name its command in `<code>.command`, R-145: the three runners of `tests/diagnostics.rs` read it, and
-  `N0021`, `N0027`, `N0028`, `N0029`, `N0046` and `N0047` get their goldens that way.
+  `N0021`, `N0027`, `N0028` and `N0029` get their goldens that way.
 - `tests/frontend/meta.rs` reads `.padding_after` in place of `.padding`, R-072. `c_fn(fn(...) -> R)`, R-201: neither
   the checker nor the lowering makes a `c_fn` value of a literal without captures or of a named function.
 - The inlay hint at `!` and `?`, R-036; `meta.Diagnostic.trust`, R-341; `text.holes` and `meta.parse_expression`, R-195;
@@ -371,15 +1045,12 @@ Left by answers of the designer, PROJECT_SPEC, Decisions, 2026-12-24 where no ot
   except that, and a comment in `tests/session.rs` still says that this waits.
 - The port table of R-190 needs its two rows in the code that reads it, and `PROBE_FILES` of `tests/fuzz/oracle.rs` P3's
   file and P5's.
-- 2026-12-22, a `.` in the name of a file, R-306: whether the loader refuses it was not tried.
 - 2026-12-22, a trap inside `std` names the innermost frame outside `std`:
   `r231_removing_from_a_container_during_its_walk_traps_through_assert` still expects `lib/std/list.nl`.
 - 2026-12-22, the step budget of 10^9, R-080: whether P3's tail cycle of 10^8 calls,
   `r390_tail_cycle_and_self_call_run_in_constant_stack_in_the_interpreter`, fits was not measured.
-- The ceilings of 1.5x C run time and 1.5x clang compile time in `release` and 2x in `debug`, R-014, have no row in
-  `benches/budgets.toml`.
 - Typed literals are written `let a := Type.{ ... }`; about 2,550 places in nya code have the old form. A `defer` of one
-  statement takes no block, which `nya format` is to fold. Both after the refactor.
+  statement takes no block, which `nya format` is to fold. See Order of work, the sweep of the syntax.
 
 To build: what the specs say since the agent's entries of 2026-12-25, PROJECT_SPEC, Decisions, and no code does yet. A
 gate test that changes with one is named again, in that change, by a line of its own in the entry; `cargo xtask hash`
@@ -414,7 +1085,8 @@ writes its new hash.
 - Tests: `golden_render` with `std/` and `.read_fails`, R-145; `command_line(input, run)`; `[mutants.backend]`;
   `BENCH_PREFIX` of `tests/checklist.rs` for `compile_<file>::<input>`; `[stage.render]`; the test of `!`'s cold path,
   R-036. The narrower of each doubled pair of P2 goes once both have run, R-003, R-014, R-309, R-346, R-381.
-- The language server publishes an open file's own errors first and the whole program's after them. Its tests that take
+- The language server is to publish an open file's own errors first and the whole program's after them; today it
+  publishes once for a file and check. Its tests that take
   the first publish as settled are named in the entry of 2026-12-22 on `didChange`.
 - `limit depth` counted per thread, R-067, P5.
 - `nya query`'s summary with `stale`, R-336, and `nya check` that runs cold when the socket refuses it, R-351. The
@@ -447,19 +1119,15 @@ until then the specs stay as they are:
 
 Tests, gates and tools:
 
-- The wall time of `cargo xtask ci fast`: 1,281 s at a load of about 90, 504 s of them the slow tests and 291 s the
-  comparison with the parent. The gate keeps its whole seed and input budgets, so the time has to come from elsewhere,
-  first from those two.
 - The `SimulatedExecutor` runs each job to its end on one OS thread, so no seed shows one query waiting for another
   thread's run of it, or what a waiting thread is told when that run panics. Such a fault passed every simulated
   session. Two tests on real threads cover it, in `crates/frontend/src/database.rs` and in
   `crates/lsp/src/language_server.rs`.
-- `DISALLOWED_EXEMPT` in `xtask/src/main.rs` still names `log.rs`. The golden case
+- The golden case
   `s24_r014_unreached_function_still_checked` expects `N0142` where the compiler gives `N0008`. No test compares
   `lang.rs` with the specs' table of items.
-- `tests/diagnostics/` has no golden for `N0002`, `N0014`, `N0018`, `N0022` to `N0026`, `N0041` and `N0051`, among
-  others, R-145. `N0002`, `N0014` and `N0022` wait for `golden_render` with `std/`, `N0018` for the overload choice of
-  R-186.
+- Of the codes without a golden, see Error messages, `N0002`, `N0014`, `N0022` and `N0051` wait for `golden_render` with
+  `std/`.
 - R-004 and `r007_parse_differential_accepts_alike_on_generated_and_mutated_source` wait for
   `fuzz::model::first_light_case`, which answers "not supported yet: P1a". R-262 waits for the checker's literal rules.
 - P1a's exit has clauses no gate test holds: `first_light` equal to its C twin; `hello` to an object for every target;
@@ -478,8 +1146,6 @@ Tests, gates and tools:
   programs and retires its own rules, and the interpreter and both builds run them. It draws no `not` before `(`,
   `.name` or a prefix symbol, no constants, no pointer types for the coverage of a `switch`, and no `quote` with a `let
   ... else`. No generator writes struct literals, blocks or loops as an index.
-- Before the speed gates of P4 the corpus' root has to reach every function: a unit's `main` calls only some, and a
-  build leaves the others out, R-197.
 - A property that applies each edit a diagnostic of an expansion offers and parses again, `tests/properties.rs`.
   `parse_print_parse_equal` over 10,000 seeds of `program_generate`. The `parse` and `format` benches still take one
   hand-made input beside generated ones, and a change of input is a budget change.
@@ -685,7 +1351,8 @@ Language server:
 
 - In a generic body, so in most of `std/`: every hint, a local's type on hover, fields after `value.`. P5.
 - `r437_patterns_and_loops_show_the_types_of_their_names`: the hint of a `for`'s variable, P5's member calls.
-  `r437_an_argument_written_with_its_name_has_no_hint`: named arguments, P2. A hover on an expansion, R-272, P5.
+  `r437_an_argument_written_with_its_name_has_no_hint` goes, since R-063 has no named arguments. A hover on an
+  expansion, R-272, P5.
 - Attached functions of another scope's type after `value.`, R-146. Variants after a bare `.` and fields not written
   yet, R-439, `member_context`; the vector and matrix types and a lane after a vector's `.`.
 - Locals and the wanted type inside a function declared in another's body, `declaration_edited`.
@@ -721,7 +1388,6 @@ Language server:
     `~/data/p`, as R-005 says.
 - A link in a project to one source file outside every project has a rename walk all below that file's directory, all of
   the home directory where the file stands right in it, R-005.
-- An import of a pipe hangs `nya check`, whose read never ends; a rename leaves such a file out.
   - An npm workspace that links its own root into `node_modules/` refuses every rename, by the same rule.
   - A link to `/usr` is accepted and takes 4.4 s in a debug build, one to `/run` 1.3 s.
 - References and a rename load the whole project again for each request, which the rows `references` and `renames` of
@@ -734,7 +1400,7 @@ Language server:
   of them. The `main` of a `build.nl`, R-008, is refused as any program's is.
 - `textDocument/prepareRename` answers nothing where a rename is refused, and drops the reason, which the client shows
   only once the new name is typed. It also asks for no other file, so it can offer a name whose rename is refused.
-- An import that names a pipe reads it, `nya check` and the server alike, and may wait for ever.
+- A pipe named straight by an import hangs `nya check` and the server, A97; a rename leaves such a file out.
 - A load is not cancelled by the next edit. Of two open files of a project that import each other the first opened is
   the root, so what shows can depend on the order. The dump shows no documents and programs of the server.
 - A form of a later phase in a file of `std/`, met only by an instance or by another file's body, has no note; the
@@ -753,7 +1419,7 @@ Language server:
 - `current_replace` gives no guard when the job's memory is the thread's already, so a guard leaked in such a job is
   neither reported nor undone. A guard kept past a caught refusal can match the number of a later one.
 - Two guards of context hooks that both panic in one job end the process, `crates/harness/src/jobs.rs`. No production
-  code sets a hook.
+  code sets a hook, so the whole mechanism may go (HARNESS-17).
 - `SimulatedBudget::take_refused` logs a refusal by the machine as `MemoryCeiling` whenever a ceiling is set, and
   `fault_add` logs under the lock of the faults, which would lock twice once trace rings take from a `Memory`.
 - `nya bind`: of two runs on one header at once the second ends with "it changed during the run"; a `.ni` file that may
@@ -843,9 +1509,8 @@ refactor's wave 5 ends.
   - LANGUAGE_SPEC writes `develop corpus -lines n -seed s`, the `driver` bench line `develop lex -lines 100 -seed 1`.
   - `lib/std/test/run.nl` writes the flags `-child-first` and `-child-step` while its `Options` fields are
     `child_first` and `child_step`; whether a child process ever receives them is not checked.
-- `stage.check_ahead` stands at 191.8M instructions on `wip/resolver` and 191.2M on `master` 22d405dc9, over its budget
-  of 185.9M and under its limit of 204.5M; `check_program` at 2.996G against `master`'s 2.991G. `master` is over that
-  budget too, so the resolver is no cause; the rows are lowered by the next change that makes the check ahead cheaper.
+- `stage.check_ahead` stands at 191.8M instructions, over its budget of 185.9M and under its limit of 204.5M; the next
+  change that makes the check ahead cheaper lowers the row.
 - The overload generator, `crates/fuzz/src/overloads.rs`, attaches shifts to unsigned integers, which `language/core`
   alone may do, R-222; the `overload` target therefore checks its cases over a prelude without the scalars' operators,
   and the oracle knows no core shift, no postfix operator and no vector. Before `r282_return_type_overload_differential`
@@ -860,7 +1525,6 @@ refactor's wave 5 ends.
   no error at the import, where R-270 wants the error at the import; its gate test is open.
 - A member lookup in a template's quote, `$walked.walk()`, takes the attachments of the expansion site as R-271 says;
   an operator the quote writes is the free one of the template's own scope.
-- A `$T` parameter given a pointer binds the pointer, where R-120 and R-283 read it as its pointee.
 - An untyped literal alone binds a generic parameter to its default at once, R-261: with `id := fn(a: $T) -> T`,
   `id(5) + w` over a `u64` and `let y: u8 = id(id(5))` are errors, where R-282's hole takes the type of its place.
 - A generic candidate over several arguments that wait has a fit for each choice of their types, and past 1,024 it is
@@ -870,7 +1534,6 @@ refactor's wave 5 ends.
 - `lib/std/http/auth/attestation.nl:110` divides an `s64` by an `s64`, which R-116 refuses;
   `accounts/internal/moment.nl` has the right form. The file stands in the list of files of `std/` that do not check
   yet, as `moment.nl` and `crypto/totp.nl` do, whose `Ordered` the prelude lacks until `wip/std-prelude-2`.
-
 
 ### Open work: library, engine and shaders, waiting
 
@@ -894,7 +1557,7 @@ These wait by the designer's order of 2026-12-25, "ignore the library so far. We
   `std/text` or `std/math` comes once those files check, since every program loads the prelude.
 - `examples/hello_cli/` waits for `std/cli`, P5 and P7; `hello_raylib/` for `std/process`, P7; `hello_sdl/` for
   `io.eprintln`, P8, and a `main` that returns `process.Exit`, P10; `hello_engine/` for `engine/app`, whose files the
-  compiler of 2026-12-25 meets with 655 errors. All need a `build.nl`, P5, one at the root too, which would stop
+  compiler of 2026-12-26 meets with 658 errors. All need a `build.nl`, P5, one at the root too, which would stop
   `nya run examples/hello/main.nl` until it runs.
 - `tests/shipped/raylib.nl` over the binding in place of its own imports. No test draws a frame of raylib: it wants a
   headless display in the devenv. No one has seen the triangle in a window.
@@ -1113,10 +1776,75 @@ Open, whether the file, `std` or the compiler is to change:
 
 ## Questions
 
-None open.
+For the designer. Each has a recommendation, and work that does not depend on one goes on.
+
+How the work goes:
+
+1. PROJECT_SPEC's log is 82% of it. Split it off as `docs/decisions/<day>.md`, and let "reads that file whole" mean the
+   section, those that name its ids, and the entries that name them? Recommended: yes. It ends a third of the merge
+   conflicts too.
+2. "`cargo xtask ci fast` before every commit": 1,187 commits would have taken 344 hours of gate in a project 85 hours
+   old. "Before every landing" instead, with the hook for each commit? Recommended: yes.
+3. A gate is to take 2 CPU hours and 15 minutes; `ci full` takes 35 to 93 minutes and twenty wrappers of up to an hour.
+   Fewer seeds for each change and the full budget once a night? Recommended: yes.
+4. Line budgets: move room between the components at an unchanged total, and let an agent raise a row by 2% with a dated
+   entry? Recommended: both. The refactor stops at each step otherwise.
+5. A ceiling for tests and tooling, which are 1.42 times the compiler: "Tests and tooling I did not ask for stay in
+   proportion". Recommended: 1.5.
+6. Two assertions for each function, of the style skill: 0.019 stand. Keep the rule for the compiler? Recommended: live
+   invariants and the verifier count for it, and no sweep.
+7. P13's exits and P8's need an aarch64 device, a Windows host and a soak of 24 hours. Which of them exist?
+8. `.git` holds 1.2 GB of recorded conflicts, tags, a stash and parked refs of work that landed. May they go?
+   Recommended: yes, once the bundle of 2026-12-24 is checked.
+9. R-312 gives references and rename no number; they take 0.3 to 1.1 s at a million lines. Recommended: 500 ms.
+
+The language:
+
+10. `if let x := optional` always runs, and `while let x := optional` never ends. A pattern that takes every value an
+    error in `if let`, `while let` and `let ... else`, with the fix `.some(x)`? Recommended: yes.
+11. A statement without effect, `stop;` or `n == 2;`: an error? Recommended: yes, as a dropped `Result`.
+12. `nya lsp` runs a project's macros as native code, so opening a hostile checkout runs its code. Interpreted there
+    unless the user trusts the project? Recommended: yes, before P5.
+13. Two ways round the grants of R-307: a vendored package may call `build.grant` itself, and may write `out/cache/` and
+    `out/bin/`, which nya trusts. Grants from the root package alone, and a package writes below
+    `out/generated/<package>/`? Recommended: yes, before P5.
+14. The evaluations of one file have 1 GB each, so 40 constants may take 40 GB behind a hover. One budget for the
+    server? Recommended: yes.
+15. What is a step of R-080's 10^9? Recommended: an instruction, and one more for each 64 bytes it writes, so that a
+    copy of 100 MB cannot hang a check.
+16. A batch method does not travel with its element type: `Slice.hurt` over `Slice(*mut E)`, declared beside `E`, is
+    foreign where `E.poke` is not, against the Principles. Count it as the element's own? Recommended: yes.
+17. Reserved words as member names, `enum { limit; tail; }`, since `.limit` is legal behind a dot? Recommended: yes.
+18. Should an untyped `0 .. n` in a `for` take its type from the first typed use of the variable, where it is `s32`
+    today and every count is unsigned? Recommended: yes.
+19. May `nya format` also fix several statements on one line, runs of blank lines and a `switch` on one line?
+    Recommended: yes, the formatter is opinionated.
+20. A `trap` event under `-format json`, R-336, and helps in the `short` format? Recommended: both.
+21. `--format` beside `-format`? Recommended: a hint alone.
+22. Smaller ones, `L-3` to `L-11` in `.git/findings-2026-12-26/language-1.md`: a `let` that keeps a pointer in `for v in
+    &mut xs`, shadowing that depends on `mut`, options of a scope and of a type in two forms, a library for a whole
+    scope of C imports, a new `pub` name in the prelude that breaks programs, `b1` beside `b8`, `case 1 ..`.
+23. `NO_COLOR` and `FORCE_COLOR` for `nya` itself, as R-317 has programs do? Recommended: yes.
+
+What the specs leave open about syntax, found by writing `tests/syntax/exposition.nl`. The agent settles each in the
+spec as recommended unless you say otherwise:
+
+24. `let a := if c { size } else { 1 };` with `size: u32`: no rule joins an untyped branch with a typed one, for `if`,
+    `switch` and `break name value` alike, R-261, R-061. Recommended: the untyped one takes the other's type.
+25. A string literal inside a hole of an f-string: R-281 calls a hole ordinary code, R-106 ends the text at the next
+    `"`. Recommended: legal, the hole is lexed as code.
+26. A label on a user's own word template, and how such a template breaks out of it, R-230, R-270. Recommended: as the
+    prelude's forms, `retry:name 3 { ... }`.
+27. `switch x { $arms }` with spliced arms, with or without a `;`, R-255. Recommended: without.
+28. A bare name as the last arm over an integer, where R-046 asks for `case _`. Recommended: it covers, as it takes
+    every value.
+29. Whether `with` takes several assignments and `unroll for` a label. Recommended: a label yes, several assignments no.
+30. R-249 gives the literal hook one parameter and `core.nl` two, `Result.(_!)` in `core.nl` lacks the `site` of R-036,
+    and `.multiply = .{` as a key of the precedence literal, R-269, is a form R-102 does not define. Recommended: the
+    first and the last as `core.nl` has them, and `core.nl` gets the `site`.
 
 ## Last stop
 
-2026-12-26. Every parked compiler branch the designer listed is on `master` and `origin`, `wip/resolver` last, and
-`master` is the only branch. The designer stopped the work there: the rest of `fix-calls` waits for a later session,
-Open branches. No agent runs. The next session starts at Order of work.
+2026-12-26. The review of everything but the library is done and this file rewritten from it; the specs were corrected
+where they did not match, PROJECT_SPEC, Decisions. No compiler code was changed. `master` is the only branch, no agent
+runs. The next session starts at Order of work, step 1.

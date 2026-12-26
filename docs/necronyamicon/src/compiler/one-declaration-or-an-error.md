@@ -1,7 +1,7 @@
 # One declaration or an error
 
-> **Waits for P6.** Overloads by parameter come with P2, those by return type with P6. This page is the plan of the
-> chapter.
+> **Waits for P6.** Overloads by parameter and by return type resolve today; the rest of their rules comes with P6. This
+page is the plan of the > chapter.
 
 Every use of a name resolves to exactly one declaration, or it is an error that lists the candidates. A slow and obvious
 resolver checks the fast one.
