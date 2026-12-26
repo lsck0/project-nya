@@ -15,11 +15,11 @@ use super::calls::{Candidate, Receiver, is_postfix_operator};
 use super::candidates::{AttachedKey, attached_beside_core, file_reaches_attachments};
 use super::generics::members_of;
 use super::integers::Operand;
-use super::operators::{operator_form, operator_name_key, operator_shown};
+use super::operators::{is_operator_name, operator_form, operator_name_key, operator_shown};
 use super::shifts::is_shift;
 use super::uses::{Argument, CallSite, GivenTypes, Scratch, Use, UseForm, UseName, is_integer};
-use super::{BodyChecker, Owner, Type, name_lost};
-use crate::database::SourceFile;
+use super::{BodyChecker, Owner, Signature, SignatureKind, Type, name_lost};
+use crate::database::{SourceFile, name_text};
 use crate::diagnostic::{Applicability, Code, Diagnostic, Span};
 use crate::lang::Scalar;
 use crate::precedence::FoldRef;
@@ -487,15 +487,25 @@ impl BodyChecker<'_> {
         known
     }
 
-    /// An operator whose body applies its own shape, unconditionally, to arguments of its own parameter types calls itself
-    /// for ever: an error whose fix adds parentheses, R-270.
-    pub(super) fn own_shape_report(&mut self, checked: &Use) {
+    /// A use of the shape the holder declares, with arguments of its own parameter types, calls it for ever when nothing
+    /// of the function's flow can skip it: an error whose fix adds parentheses, R-270. The shape is an operator's, an
+    /// index `(_[_])` or a postfix one `(_!)`, which a method's form carries.
+    pub(super) fn own_shape_report(&mut self, checked: &Use, candidate: &Candidate) {
         let Some(block) = self.function_block else { return };
-        if !checked.form.is_operator() || !self.is_reached_always(block, checked.site.named) {
+        let attached_name = |signature: &Signature| {
+            let SignatureKind::Attached(attached) = &signature.kind else { return None };
+            Some(name_text(self.db, attached.name))
+        };
+        let attached = attached_name(&candidate.signature);
+        let is_attached_shape = checked.form == UseForm::Method && attached.is_some_and(is_operator_name);
+        if !checked.form.is_operator() && !is_attached_shape {
+            return;
+        }
+        if !self.is_reached_always(block, checked.site.named) {
             return;
         }
         let whole = checked.nodes.iter().map(|&node| self.fold_span(node)).fold(checked.site.span, Span::joined);
-        let symbol = operator_shown(&checked.name);
+        let symbol = operator_shown(if checked.name.is_empty() { attached.unwrap_or_default() } else { &checked.name });
         let message = format!(
             "this operator's body applies its own shape `{symbol}` to its own parameter types, which calls it for ever"
         );
@@ -508,28 +518,25 @@ impl BodyChecker<'_> {
         self.body.diagnostics.push(error);
     }
 
-    /// Whether `target` stands under `node` where nothing of the function's flow can skip it: in no loop, `switch`, arm,
-    /// `defer` or function of its own.
-    fn is_reached_always(&self, node: NodeIndex, target: NodeIndex) -> bool {
-        if node == target {
-            return true;
-        }
+    /// Whether `target` stands under `root` where nothing of the function's flow can skip it: in no loop, arm, guard,
+    /// `defer` or function of its own. A `switch`'s subject is reached, which is where `and`, `or` and `if` put their
+    /// left operand and condition, R-101; their right operand and blocks stand in arms. The walk keeps its stack in one
+    /// pooled list, so a node costs no allocation.
+    fn is_reached_always(&self, root: NodeIndex, target: NodeIndex) -> bool {
         let is_flow = |kind: NodeKind| {
-            matches!(
-                kind,
-                NodeKind::Loop
-                    | NodeKind::Switch
-                    | NodeKind::Case
-                    | NodeKind::Guard
-                    | NodeKind::Defer
-                    | NodeKind::Function
-            )
+            matches!(kind, NodeKind::Loop | NodeKind::Case | NodeKind::Guard | NodeKind::Defer | NodeKind::Function)
         };
-        let children = self.view.children(node);
-        children
-            .into_iter()
-            .filter(|&child| !is_flow(self.view.kind(child)))
-            .any(|child| self.is_reached_always(child, target))
+        let mut pending: Scratch<u32> = Scratch::new();
+        pending.push(root.0);
+        while let Some(node) = pending.pop() {
+            let node = NodeIndex(node);
+            if node == target {
+                return true;
+            }
+            let reached = self.view.tree.children(node).filter(|&child| !is_flow(self.view.kind(child)));
+            pending.extend(reached.map(|child| child.0));
+        }
+        false
     }
 
     fn operand_argument(&mut self, read: OperandRead, operator: NodeIndex) -> Argument {

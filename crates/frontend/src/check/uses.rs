@@ -82,7 +82,7 @@ impl<Item, const SLOTS: usize> Pool<Item, SLOTS> {
         while self.give(Vec::with_capacity(POOL_FIRST_ROOM)).is_none() {}
     }
 
-    /// Takes the first `RESERVE_SHARE` vectors of `from`, each shrunk to the first room: a grown one would make a run's
+    /// Takes the last `RESERVE_SHARE` vectors of `from`, each shrunk to the first room: a grown one would make a run's
     /// calls depend on the runs before it, and what a body needs above that room it asks for again.
     fn give_share<const FROM: usize>(&mut self, from: &mut Pool<Item, FROM>) {
         for _ in 0..RESERVE_SHARE {
@@ -108,6 +108,8 @@ fn reserve_lock() -> MutexGuard<'static, Pools<RESERVE_SLOTS>> {
     RESERVE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+// A pool is asked through `try_with`: a `Scratch` that a thread-local destructor drops after `POOLS` is gone has no pool to
+// go back to and frees its vector, where `with` would panic.
 thread_local! {
     static POOLS: RefCell<LocalPools> = const { RefCell::new(LocalPools(Pools::new())) };
 }
@@ -153,23 +155,26 @@ macro_rules! pooled {
 
         $(impl Pooled for $item {
             fn local_take() -> Option<Vec<Self>> {
-                POOLS.with(|pools| pools.borrow_mut().0.$field.take())
+                POOLS.try_with(|pools| pools.borrow_mut().0.$field.take()).ok().flatten()
             }
 
             fn local_give(items: Vec<Self>) -> Option<Vec<Self>> {
-                POOLS.with(|pools| pools.borrow_mut().0.$field.give(items))
+                POOLS.try_with(|pools| pools.borrow_mut().0.$field.give(items)).unwrap_or(None)
             }
 
             fn reserve_draw() -> Option<Vec<Self>> {
-                POOLS.with(|pools| {
-                    let pool = &mut pools.borrow_mut().0.$field;
-                    if pool.drawn >= RESERVE_SHARE {
-                        return None;
-                    }
-                    let items = reserve_lock().$field.take()?;
-                    pool.drawn += 1;
-                    Some(items)
-                })
+                POOLS
+                    .try_with(|pools| {
+                        let pool = &mut pools.borrow_mut().0.$field;
+                        if pool.drawn >= RESERVE_SHARE {
+                            return None;
+                        }
+                        let items = reserve_lock().$field.take()?;
+                        pool.drawn += 1;
+                        Some(items)
+                    })
+                    .ok()
+                    .flatten()
             }
         })*
     };
@@ -1029,7 +1034,7 @@ impl BodyChecker<'_> {
         }
         let candidate = &checked.candidates[*candidate];
         if candidate.declaration == self.holder.declaration(self.db) {
-            self.own_shape_report(checked);
+            self.own_shape_report(checked, candidate);
         }
         self.seen_at(checked.site.named).uses(checked.site.span, Target::Declaration(candidate.declaration));
         let instance = Instance::new(self.db, candidate.declaration, arguments);

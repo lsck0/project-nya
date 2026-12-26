@@ -153,12 +153,20 @@ fn axis_judge(axis: &Axis, scaling: &toml::Table) -> Result<String, String> {
     growth_judge(axis, &growth_of(axis, &axis_measure(axis))?, scaling)
 }
 
+/// The owner of the calls and the count of workers that a bound is asked for.
+#[derive(Clone, Copy)]
+struct WorkersOf {
+    owner: Owner,
+    workers: u32,
+}
+
 /// The calls that the workers beside the first may add for `owner`, whatever the items: `calls_per_worker_max` of
 /// `scaling` for each, or `check_calls_per_worker_max` for the checker, whose scratch has a list for each thing it
 /// builds. salsa keeps pages and a list of questions for each handle on the database and makes a call when one waits for
 /// another, so its bound is `salsa_calls_per_handle_max` for each of a worker's `HANDLES_PER_WORKER`. It also keeps a
 /// frame for each query that stood within another on that handle, for which a deep axis has a bound of its own.
-fn worker_calls_max(axis: &Axis, owner: Owner, scaling: &toml::Table) -> u64 {
+fn worker_calls_max(axis: &Axis, owned: WorkersOf, scaling: &toml::Table) -> u64 {
+    let WorkersOf { owner, workers } = owned;
     let bound_of = |name: &str| scaling.get(name).and_then(toml::Value::as_integer);
     let shared = bound_of("calls_per_worker_max").unwrap_or(0);
     let per_worker = if owner == Owner::Salsa {
@@ -169,22 +177,22 @@ fn worker_calls_max(axis: &Axis, owner: Owner, scaling: &toml::Table) -> u64 {
     } else {
         shared
     };
-    u64::from(WORKERS - 1) * u64::try_from(per_worker).unwrap_or(0)
+    u64::from(workers - 1) * u64::try_from(per_worker).unwrap_or(0)
 }
 
 /// Holds what `WORKERS` workers add to one worker's calls to `worker_calls_max` for each owner. The schedule moves the
 /// calls, so they are held to a bound and to no exact number.
-fn workers_judge(axis: &Axis, scaling: &toml::Table) -> Result<(), String> {
+fn workers_judge(axis: &Axis, workers: u32, scaling: &toml::Table) -> Result<(), String> {
     let mut failures = String::new();
     for items in [axis.count, 2 * axis.count] {
-        let _first = prepared_run((axis.run)(RunSize { items, threads: WORKERS }));
+        let _first = prepared_run((axis.run)(RunSize { items, threads: workers }));
         let alone = prepared_run((axis.run)(RunSize { items, threads: 1 }));
-        let shared = prepared_run((axis.run)(RunSize { items, threads: WORKERS }));
+        let shared = prepared_run((axis.run)(RunSize { items, threads: workers }));
         for &owner in Owner::ALL {
             let added = shared.calls.owner_calls(owner).saturating_sub(alone.calls.owner_calls(owner));
-            if added > worker_calls_max(axis, owner, scaling) {
+            if added > worker_calls_max(axis, WorkersOf { owner, workers }, scaling) {
                 let (kind, name) = (axis.kind, owner.name());
-                writeln!(failures, "{kind}: {WORKERS} workers add {added} calls to {name} over {items} items").unwrap();
+                writeln!(failures, "{kind}: {workers} workers add {added} calls to {name} over {items} items").unwrap();
             }
         }
     }
@@ -282,12 +290,21 @@ fn calls_of_renames_stay_in_their_rows() {
     axis_hold("renames");
 }
 
+/// The checker's reserve of scratch lists holds the share of 16 workers, `RESERVE_SLOTS / RESERVE_SHARE`; a worker past
+/// them makes its lists anew, and adds no more calls than a worker of the reserve is bound to. One test runs both, the
+/// larger count last, since the reserve stands for the whole process and a run beside it would move the other's calls.
+const WORKERS_PAST_RESERVE: u32 = 24;
+
 /// The axes a command builds, the only ones that take `-compiler_threads`.
 #[test]
 fn calls_of_more_workers_stay_in_their_bound() {
     let scaling = scaling_read();
-    let judged = AXES.iter().filter(|axis| axis.on_workers).filter_map(|axis| workers_judge(axis, &scaling).err());
-    let failures: String = judged.collect();
+    let mut failures = String::new();
+    for workers in [WORKERS, WORKERS_PAST_RESERVE] {
+        let judged =
+            AXES.iter().filter(|axis| axis.on_workers).filter_map(|axis| workers_judge(axis, workers, &scaling).err());
+        failures.extend(judged);
+    }
     assert_eq!(failures, "", "more than a worker may add by benches/budgets.toml");
 }
 
@@ -428,8 +445,11 @@ fn law_fails_an_allocation_per_item_of_more_workers() {
             }
         })
     };
-    let judged =
-        workers_judge(&Axis { kind: "planted", count: 100, on_workers: true, is_deep: false, run: boxed }, &scaling);
+    let judged = workers_judge(
+        &Axis { kind: "planted", count: 100, on_workers: true, is_deep: false, run: boxed },
+        WORKERS,
+        &scaling,
+    );
     let expected = "planted: 8 workers add 100 calls to check over 100 items\n\
                     planted: 8 workers add 200 calls to check over 200 items\n";
     assert_eq!(judged, Err(expected.to_owned()));
@@ -437,11 +457,11 @@ fn law_fails_an_allocation_per_item_of_more_workers() {
         planted(size.items, move |_| (1..size.threads).for_each(|worker| drop(std::hint::black_box(Box::new(worker)))))
     };
     let constant = Axis { kind: "planted", count: 100, on_workers: true, is_deep: false, run: constant };
-    assert_eq!(workers_judge(&constant, &scaling), Ok(()));
+    assert_eq!(workers_judge(&constant, WORKERS, &scaling), Ok(()));
     let owned: toml::Table = "calls_per_worker_max = 10\ncheck_calls_per_worker_max = 0".parse().unwrap();
     let expected = "planted: 8 workers add 7 calls to check over 100 items\n\
                     planted: 8 workers add 7 calls to check over 200 items\n";
-    assert_eq!(workers_judge(&constant, &owned), Err(expected.to_owned()));
+    assert_eq!(workers_judge(&constant, WORKERS, &owned), Err(expected.to_owned()));
 }
 
 #[test]

@@ -117,3 +117,33 @@ fn an_operator_that_applies_its_own_shape_to_its_own_parameter_types_is_an_error
     let fields = plus("    return .{ x = a.x + b.x };");
     assert_eq!(located(&fields, "", ""), []);
 }
+
+/// R-270 names the family shape `(_[_])` and the postfix operators beside the infix and prefix ones: an index and a
+/// postfix operator whose body applies its own shape, unconditionally, to its own parameter types is the same error.
+#[test]
+fn an_index_or_postfix_operator_that_applies_its_own_shape_is_an_error() {
+    let index = |body: &str| format!("const A.(_[_]) := fn(a: A, i: u32) -> u32 {{\n{body}\n}};\n");
+    let found = located(&index("    return a[i];"), "", "");
+    assert_eq!(found.iter().map(|(code, _)| code.as_str()).collect::<Vec<_>>(), ["N0023"], "{found:?}");
+    let guarded = index("    if i > 3 {\n        return a[i];\n    }\n    return i;");
+    assert_eq!(located(&guarded, "", ""), []);
+    let other = "const A.(_[_]) := fn(a: A, i: u32) -> u32 {\n    let j: u8 = 1;\n    return a[j];\n};\n\
+                 const A.(_[_]) := fn(a: A, i: u8) -> u32 {\n    return 1;\n};\n";
+    assert_eq!(located(other, "", ""), [], "an index over other types is another overload");
+    let postfix = |body: &str| format!("const A.(_%%) := fn(a: A) -> A {{\n{body}\n}};\n");
+    let found = located(&postfix("    return a%%;"), "", "");
+    assert_eq!(found.iter().map(|(code, _)| code.as_str()).collect::<Vec<_>>(), ["N0023"], "{found:?}");
+    let guarded = postfix("    if a.x > 3 {\n        return a%%;\n    }\n    return a;");
+    assert_eq!(located(&guarded, "", ""), []);
+}
+
+/// R-101: `and` and `or` short-circuit, their right operand is lazy, so a use of the operator's own shape there is not
+/// reached unconditionally; one on the left, which is eager, is.
+#[test]
+fn the_right_side_of_and_and_or_is_conditional_for_the_own_shape_rule() {
+    let flag = |body: &str| format!("@precedence(.add) const A.(_ <+> _) := fn(a: A, b: A) -> b8 {{\n{body}\n}};\n");
+    assert_eq!(located(&flag("    return a.x == 0 or (a <+> b);"), "", ""), []);
+    assert_eq!(located(&flag("    return a.x == 0 and (a <+> b);"), "", ""), []);
+    let left = located(&flag("    return a <+> b or a.x == 0;"), "", "");
+    assert_eq!(left.iter().map(|(code, _)| code.as_str()).collect::<Vec<_>>(), ["N0023"], "{left:?}");
+}
