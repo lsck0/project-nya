@@ -11208,3 +11208,10 @@ Requirement ids point to where the rule lives now.
   symbol has one group. The second is an error naming both when it names another group; the same group said twice stays
   legal, as every overload of a symbol may say it. The parse keeps the first. Rejected: to take the last, which the
   checker did while the parse folded by the first.
+- 2026-12-30, the names of compile time parameters: decided by the agent, under the principles of R-210. `$T`, `$count`
+  and `T: type` are names of their function's own block, as its other parameters are, so one that names a constant the
+  scope sees or a type of the language is an error, and so is a `let`, a run time parameter or a constant that takes the
+  name again there. Two parameters of one type have two names, and one may still have the name of a constant of the
+  file, which nothing in the type then means. A `let` of an inner block may shadow a function's parameter, and there
+  the name means the local, which is no type. `type` itself is a name of the language that nothing declares. Rejected:
+  to look up types and values apart, which gave one name two meanings in one block.

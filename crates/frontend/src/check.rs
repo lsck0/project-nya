@@ -478,6 +478,15 @@ impl<'syntax> View<'syntax> {
         (self.kind(node) == NodeKind::EnumLiteral).then(|| self.text(node).trim_start_matches('.').trim())
     }
 
+    /// Whether a node is the type of a type, `type`, a name no declaration takes, in parentheses or not.
+    fn names_type_of_types(&self, node: NodeIndex) -> bool {
+        match self.kind(node) {
+            NodeKind::Paren => self.slot(node, 0).is_some_and(|inner| self.names_type_of_types(inner)),
+            NodeKind::Identifier => self.token_text(node) == lang::TYPE_OF_TYPES,
+            _ => false,
+        }
+    }
+
     /// Where an operator node stands among its operands.
     fn fixity(&self, operator: NodeIndex) -> Fixity {
         Fixity::from_word(self.tree.data(operator)[0])
@@ -1074,6 +1083,8 @@ struct BodyChecker<'checker> {
     enclosing_reads: Vec<Span>,
     /// Where the names of the block being checked start in `names`; the parameters are the function's own block's.
     block_names: usize,
+    /// How many blocks are open within the function's own.
+    block_depth: u32,
     /// What each capture block around the statement being checked hides of `names`, innermost last, R-066.
     hidden_names: Vec<captures::HiddenNames>,
     result: Type,
@@ -1566,6 +1577,7 @@ impl<'checker> BodyChecker<'checker> {
             enclosing_names: 0,
             enclosing_reads: Vec::new(),
             block_names: 0,
+            block_depth: 0,
             hidden_names: Vec::new(),
             result,
             in_constant: false,

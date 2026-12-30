@@ -255,10 +255,12 @@ impl BodyChecker<'_> {
     /// Opens a block's names, R-210.
     pub(super) fn scope_open(&mut self) -> OpenScope {
         let names = self.names.len();
+        self.block_depth += 1;
         OpenScope { names, outer: std::mem::replace(&mut self.block_names, names) }
     }
 
     pub(super) fn scope_close(&mut self, scope: OpenScope) {
+        self.block_depth -= 1;
         self.names.truncate(scope.names);
         self.block_names = scope.outer;
     }

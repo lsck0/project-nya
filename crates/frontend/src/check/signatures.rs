@@ -19,7 +19,7 @@ use super::names::{
     path_seen, path_texts, path_walk, target_walk,
 };
 use super::operators::operator_name_error;
-use super::scopes::{constants_in_types, import_scope, type_head};
+use super::scopes::{self, constants_in_types, import_scope, type_head};
 use super::shaders::{FunctionMarks, GpuMark, ShaderMark, ShaderSignature, ShaderStage};
 use super::union_conversions::implicit_variants;
 use super::{
@@ -742,7 +742,7 @@ impl SignatureReader<'_> {
             NodeKind::CompileTime => self.parameter_declare(node, CompileTimeKind::Type),
             NodeKind::Call => self.application_read(node),
             NodeKind::Index => self.sizes_read(node),
-            NodeKind::Identifier if let Some(parameter) = self.parameter_find(view.token_text(node)) => {
+            NodeKind::Identifier if let Some(parameter) = self.parameter_named_by(node) => {
                 if parameter.kind == CompileTimeKind::Type {
                     return parameter.meaning;
                 }
@@ -915,6 +915,23 @@ impl SignatureReader<'_> {
         Some(ParameterMeaning { meaning, kind: self.parameters[index].kind })
     }
 
+    /// The compile time parameter a node names, `None` where a local of an inner block has the name, R-210. A function
+    /// known at compile time and a capture are locals themselves.
+    fn parameter_named_by(&self, node: NodeIndex) -> Option<ParameterMeaning> {
+        let name = self.view.token_text(node);
+        let parameter = self.parameter_find(name)?;
+        let may_be_shadowed = matches!(parameter.kind, CompileTimeKind::Type | CompileTimeKind::Value);
+        let is_shadowed =
+            may_be_shadowed && local_named(self.db, self.scope, self.locals, name, self.view.mark(node)).is_some();
+        (!is_shadowed).then_some(parameter)
+    }
+
+    /// Reports a compile time parameter that shadows a constant, R-210.
+    fn parameter_shadow_check(&mut self, name: NodeIndex) {
+        let (text, span) = (self.view.token_text(name), self.view.token_span(name));
+        self.diagnostics.extend(scopes::local_shadow_error(self.db, self.scope, text, span));
+    }
+
     /// `*T`, `*mut T`, `?T` and any run of them. Neighbouring symbols are one token, `**T` and `??T`, and each applies to
     /// what stands after it. `children` are the operators and the type after them.
     pub(super) fn prefixed_type_read(&mut self, children: &[NodeIndex]) -> Type {
@@ -975,8 +992,8 @@ impl SignatureReader<'_> {
     /// use, R-051.
     fn parameter_declare(&mut self, node: NodeIndex, kind: CompileTimeKind) -> Type {
         let name = self.view.slot(node, 0).filter(|&name| self.view.kind(name) == NodeKind::Identifier);
-        let Some(name) = name else { harness::not_supported("P5") };
-        let name = self.view.token_text(name);
+        let Some(declared) = name else { harness::not_supported("P5") };
+        let name = self.view.token_text(declared);
         if !self.declares {
             return self.parameter_misplaced_refuse(node, name);
         }
@@ -988,6 +1005,7 @@ impl SignatureReader<'_> {
             self.error(Code::KindWrong, format!("`${name}` is both a type and a value"), span, "declared before");
             return Type::ERROR;
         }
+        self.parameter_shadow_check(declared);
         self.parameter_add(name, kind)
     }
 
@@ -1078,7 +1096,7 @@ impl SignatureReader<'_> {
             NodeKind::Identifier | NodeKind::Member => {
                 let name = self.view.token_text(node);
                 if self.view.kind(node) == NodeKind::Identifier {
-                    match self.parameter_find(name) {
+                    match self.parameter_named_by(node) {
                         Some(parameter) if parameter.kind == CompileTimeKind::Value => return parameter.meaning,
                         Some(parameter) => {
                             let found = match parameter.kind {
@@ -1675,7 +1693,7 @@ impl SignatureReader<'_> {
         let (Some(name), Some(kind)) = (self.view.slot(parameter, 0), self.view.slot(parameter, 1)) else {
             return false;
         };
-        if self.view.text(kind) != "type" {
+        if !self.view.names_type_of_types(kind) {
             return false;
         }
         if self.view.slot(parameter, 2).is_some() {
@@ -1692,6 +1710,7 @@ impl SignatureReader<'_> {
             let message = format!("this function already has a parameter `{text}`");
             self.error(Code::NameTaken, message, self.view.token_span(name), "named twice");
         }
+        self.parameter_shadow_check(declared);
         self.type_arguments.push(TypeArgument { position, parameter: self.parameters.len() as u32 });
         self.parameters.push(CompileTimeParameter { name: name_intern(self.db, text), kind: CompileTimeKind::Type });
         true

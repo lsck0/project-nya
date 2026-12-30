@@ -16,7 +16,7 @@ use super::{
 use crate::database::{
     self as queries, Declaration, DeclarationKind, Instance, declaration_name, name_intern, name_text,
 };
-use crate::diagnostic::Diagnostic;
+use crate::diagnostic::{Code, Diagnostic};
 use crate::query::Seen;
 use crate::syntax::{NodeIndex, NodeKind};
 use harness::intern::NameId;
@@ -92,7 +92,12 @@ pub(crate) fn type_parameters_build(db: Db<'_>, declaration: Declaration) -> Typ
         if view.slot(parameter, 2).is_some() {
             harness::not_supported("P5");
         }
-        found.parameters.push(CompileTimeParameter { name: name_intern(db, view.token_text(name)), kind });
+        let (text, span) = (view.token_text(name), view.token_span(name));
+        if found.parameters.iter().any(|parameter| name_text(db, parameter.name) == text) {
+            let message = format!("this type already has a parameter `{text}`");
+            found.diagnostics.push(Diagnostic::error(Code::NameTaken, message).with_primary(span, "named twice"));
+        }
+        found.parameters.push(CompileTimeParameter { name: name_intern(db, text), kind });
     }
     if let Some(requires) = view.slot(value, 3) {
         // A clause on `Self` includes another shape, R-223.

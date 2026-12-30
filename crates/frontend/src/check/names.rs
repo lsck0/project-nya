@@ -141,7 +141,7 @@ pub(crate) fn compile_time_names_build(db: Db<'_>, function: Declaration) -> Arc
     let Some(syntax) = queries::signature_syntax(db, function) else { return Arc::default() };
     let view = View::new(&syntax);
     let nodes = (0..scopes::row_number(syntax.tree.kinds.len())).map(NodeIndex);
-    let is_type = |node: NodeIndex| view.slot(node, 1).is_some_and(|written| view.text(written) == "type");
+    let is_type = |node: NodeIndex| view.slot(node, 1).is_some_and(|written| view.names_type_of_types(written));
     let declared = nodes.filter(|&node| {
         let kind = view.kind(node);
         kind == NodeKind::CompileTime || kind == NodeKind::Parameter && is_type(node)
@@ -1253,7 +1253,7 @@ impl<'checker> BodyChecker<'checker> {
                     .with_primary(span, "bound again here")
                     .with_secondary(bound.span, "first bound here"),
             ),
-            None => scopes::shadow_error(self.db, around, name, span),
+            None => self.parameter_name_error(name, span).or_else(|| scopes::shadow_error(self.db, around, name, span)),
         };
         let table = queries::body_declarations(self.db, owner);
         let errors = scopes::names_diagnostics(self.db, &table.names, |name| table.named(name, index), shadowed);
@@ -1317,13 +1317,47 @@ impl<'checker> BodyChecker<'checker> {
             let shadows = || name_bound_again(format!("`{text}` shadows an outer `let mut`"), span, bound.span);
             bound.is_mutable.then(shadows)
         });
-        if let Some(error) = refused {
+        let is_of_function = self.block_depth == 0 && mark == 0;
+        let parameter = || if is_of_function { self.parameter_name_error(text, span) } else { None };
+        if let Some(error) = refused.or_else(parameter) {
             self.error_once(error);
         } else if let Some(error) = scopes::local_shadow_error(self.db, self.scope_at(name), text, span) {
             self.error_once(error);
         }
         let is_mutable = matches!(binding, Binding::Local(local) if self.body.locals[local as usize].mutable);
         self.names.push(Bound { text, mark, is_mutable, binding, span, is_read_only: false });
+    }
+
+    /// The error of a name bound where a compile time parameter of the function has it, R-210, `$T` and `T: type`, which
+    /// are names of its own block; `None` for any other name. `$step: fn()` is bound as a local too.
+    fn parameter_name_error(&self, name: &str, span: Span) -> Option<Diagnostic> {
+        let parameter = self.parameters.iter().find(|parameter| name_text(self.db, parameter.name) == name)?;
+        if !matches!(parameter.kind, CompileTimeKind::Type | CompileTimeKind::Value) {
+            return None;
+        }
+        Some(name_bound_twice(name, span, self.parameter_name_span(name)?))
+    }
+
+    /// Where the signature of the function being checked first writes the compile time parameter `name`.
+    fn parameter_name_span(&self, name: &str) -> Option<Span> {
+        let function = self.view.declaration().and_then(|node| self.view.slot(node, 2))?;
+        let mut open: Vec<NodeIndex> = [2, 1].into_iter().filter_map(|slot| self.view.slot(function, slot)).collect();
+        while let Some(node) = open.pop() {
+            let declared = match self.view.kind(node) {
+                NodeKind::CompileTime => self.view.slot(node, 0),
+                NodeKind::Parameter
+                    if self.view.slot(node, 1).is_some_and(|kind| self.view.names_type_of_types(kind)) =>
+                {
+                    self.view.slot(node, 0)
+                }
+                _ => None,
+            };
+            if let Some(declared) = declared.filter(|&declared| self.view.token_text(declared) == name) {
+                return Some(self.view.token_span(declared));
+            }
+            open.extend(self.view.tree.children(node).rev());
+        }
+        None
     }
 
     /// Adds an error that a template hands on with what it is about: `let pattern := value else { }` binds the names of

@@ -454,8 +454,14 @@ fn a_parameter_of_the_function_around_a_body_constant_waits_for_its_phase() {
                 "scope main;\n{declared_too}const g := fn(value: $T) {{ {statement} }};\n\
                  const f := fn(n: u32) {{ g(n); }};\n"
             );
-            let (code, errors) = check_error_text(&platform, source.as_bytes());
-            assert_eq!((code, errors.as_str()), (2, "nya check: not supported yet: P5\n"), "{source}");
+            if declared_too.is_empty() {
+                let (code, errors) = check_error_text(&platform, source.as_bytes());
+                assert_eq!((code, errors.as_str()), (2, "nya check: not supported yet: P5\n"), "{source}");
+                continue;
+            }
+            // The `$T` itself shadows the file's constant, which is the error there.
+            let (_, code, diagnostics) = check_run(&platform, source.as_bytes());
+            assert_eq!((code, codes_and_lines(&diagnostics)), (1, vec![("N0030".to_owned(), 3)]), "{source}");
         }
     }
 }
@@ -491,4 +497,57 @@ fn a_body_that_declares_a_constant_reads_its_own_compile_time_parameters() {
         );
         assert_eq!(check_error_text(&platform, converted.as_bytes()), (0, String::new()), "{converted}");
     }
+}
+
+/// A compile time parameter is a name of its function's own block, R-210: it shadows no constant, and nothing else of
+/// that block has its name.
+#[test]
+fn a_compile_time_parameter_takes_its_name_as_any_other_does() {
+    let platform = platform_with_std(Seed(0));
+    let refused = [
+        ("const T: s32 = 3;\nconst f := fn(T: type, x: T) -> T { return x; };", "a `T: type` over a constant"),
+        ("const T: s32 = 3;\nconst f := fn(x: $T) -> T { return x; };", "a `$T` over a constant"),
+        (
+            "const count: u64 = 3;\nconst f := fn(x: *$T[$count]) -> u64 { return count; };",
+            "a `$count` over a constant",
+        ),
+        ("const Held := struct(T: type, T: u64) { x: u8; };", "a second parameter of its name"),
+        ("const f := fn(u32: type, x: s32) -> s32 { return x; };", "a type of the language"),
+        ("const f := fn(T: type, T: s32) -> s32 { return T; };", "a run time parameter of its name"),
+        ("const f := fn(T: type, x: T) -> T { let T: s32 = 3; return x; };", "a local of its block"),
+        ("const f := fn(x: $T) -> $T { let T: s32 = 3; return x; };", "a local of the block of `$T`"),
+        ("const f := fn(T: type, x: T) -> T { const T := u64; return x; };", "a constant of its block"),
+        ("const f := fn(T: type, x: T) -> T { { const T := u64; } return x; };", "a constant of an inner block"),
+    ];
+    for (declarations, what) in refused {
+        let call = match declarations {
+            _ if declarations.contains("T: u64") => "let held := Held(u8, 3).{ x = 1 };",
+            _ if declarations.contains("struct(") => "let held := Held(u8).{ x = 1 };",
+            _ if declarations.contains("$count") => "let values: Array(s32, 2) = .{ 1, 2 };\n    f(&values);",
+            _ if declarations.contains("T: type, T") => "f(s32, a);",
+            _ if declarations.contains(": type") => "f(s32, a);",
+            _ => "f(a);",
+        };
+        let source =
+            format!("scope main;\n\n{declarations}\n\nconst main := fn() {{\n    let a: s32 = 1;\n    {call}\n}};\n");
+        let (_, code, diagnostics) = check_run(&platform, source.as_bytes());
+        let codes: Vec<String> = codes_and_lines(&diagnostics).into_iter().map(|(code, _)| code).collect();
+        assert_eq!((code, codes), (1, vec!["N0030".to_owned()]), "{what}: {diagnostics:?}");
+    }
+}
+
+/// A local of an inner block may take a parameter's name, R-210, and there the name means the local, which is no type.
+#[test]
+fn a_local_of_an_inner_block_shadows_a_compile_time_parameter() {
+    let platform = platform_with_std(Seed(0));
+    let source = |body: &str| {
+        format!(
+            "scope main;\n\nconst f := fn(T: type, x: T) -> s32 {{\n    {{\n        let T: s32 = 3;\n        {body}\n    \
+             }}\n    return 0;\n}};\n\nconst main := fn() {{\n    let a: s32 = 1;\n    f(s32, a);\n}};\n"
+        )
+    };
+    let (_, code, diagnostics) = check_run(&platform, source("return T;").as_bytes());
+    assert_eq!((code, diagnostics.len()), (0, 0), "{diagnostics:?}");
+    let (_, code, diagnostics) = check_run(&platform, source("let y: T = 1;").as_bytes());
+    assert_eq!((code, codes_and_lines(&diagnostics)), (1, vec![("N0017".to_owned(), 6)]), "{diagnostics:?}");
 }

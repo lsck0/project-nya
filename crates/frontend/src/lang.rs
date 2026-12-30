@@ -205,9 +205,13 @@ fn lane_count_parse(written: &str) -> Option<u8> {
 /// The bytes of the widest vector.
 const VECTOR_BYTES_MAX: u32 = 64;
 
-/// Whether the language itself gives a name to a type, a scalar's or a vector's, which no declaration takes, R-210.
+/// The type of a type, which the language names, R-210.
+pub const TYPE_OF_TYPES: &str = "type";
+
+/// Whether the language itself gives a name to a type, a scalar's, a vector's or `type` itself, which no declaration
+/// takes, R-210.
 pub fn is_type_name(name: &str) -> bool {
-    Scalar::from_name(name).is_some() || Lanes::from_name(name).is_some()
+    name == TYPE_OF_TYPES || Scalar::from_name(name).is_some() || Lanes::from_name(name).is_some()
 }
 
 impl Lanes {
