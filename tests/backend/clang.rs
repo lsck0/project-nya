@@ -74,6 +74,10 @@ fn r304_a_macro_too_large_for_clang_is_told_of() {
         let steps: String = (1..=40).map(|index| format!("#define A{index} {}\n", step(index - 1))).collect();
         format!("#define TW(x) (x + x)\n#define F() TW\n#define CALL(f, x) f(x)\n#define A0 1\n{steps}")
     };
+    let doubling = |defined: &str, first: &str| {
+        let steps: String = (1..=40).map(|index| format!("#define A{index} G(A{})\n", index - 1)).collect();
+        format!("#define G{defined}\n#define A0 {first}\n{steps}")
+    };
     let long = format!("(x{})", " + x".repeat(200));
     let headers = [
         (chain(&|before| format!("F()(A{before})")), "A40"),
@@ -81,15 +85,44 @@ fn r304_a_macro_too_large_for_clang_is_told_of() {
         (format!("#define T(x) {long}\n#define CALL(f, x) f(x)\n#define TALL CALL(T, CALL(T, CALL(T, 1)))\n"), "TALL"),
         (format!("#define T(x) {long}\n#define U(x) T(T(x))\n#define TALL U(U(U(U(U(1)))))\n"), "TALL"),
         (format!("#define TALL {}\n", "1 +".repeat(70_000) + "1"), "TALL"),
+        // One token whose text doubles.
+        (doubling("(a) G_(a)\n#define G_(a) a##a", "x"), "A40"),
+        (doubling("(a) G_(a)\n#define G_(a) #a", "\"x\""), "A40"),
+        (doubling("(a) G_(a, 1)\n#define G_(a, ...) #__VA_OPT__(a a)", "\"x\""), "A40"),
+        // A name that an argument still open repeats.
+        (
+            format!("#define X {}\n#define ID(x) x\n#define TALL ID({})\n", "1 ".repeat(10_000), "X ".repeat(1_000)),
+            "TALL",
+        ),
     ];
     for (header, last) in headers {
         let binding = bind_text("tall", &format!("{header}#define KEPT 7\n"));
         let text = &binding.interfaces[0].text;
         assert!(text.contains("pub const KEPT: c_int = 7;"), "{header:.200}: {text}");
         assert!(!text.contains(&format!("{last}:")), "{header:.200}: {text}");
-        let told = format!("`{last}` is not bound: it takes more than 65536 tokens to expand");
-        let is_told = binding.diagnostics.iter().any(|found| found.message == told);
+        let told = format!("`{last}` is not bound: it takes more than 65536 tokens or bytes of text to expand");
+        let is_told = binding.diagnostics.iter().any(|found| found.message.starts_with(&told));
         assert!(is_told, "{header:.200}: {:?}", binding.diagnostics);
+    }
+}
+
+/// What a header's own lines use is counted over all of them, since clang keeps each.
+#[test]
+fn r304_a_header_whose_own_uses_are_too_large_is_an_error() {
+    let steps: String = (1..=40).map(|index| format!("#define A{index} (A{0} + A{0})\n", index - 1)).collect();
+    let uses: String = (0..200).map(|index| format!("static const int x{index} = A16;\n")).collect();
+    let table: String = (0..20_000).map(|index| format!("ROW({index}) ")).collect();
+    let enumerated = format!("#define ROWS {table}\n#define ROW(x) NAME_##x,\nenum Row {{ ROWS }};\n");
+    for (header, is_refused) in [
+        (format!("#define A0 1\n{steps}static const int x = A40;\n#ifndef A0\n#error lost\n#endif\n"), true),
+        (format!("#define A0 1\n{steps}{uses}"), true),
+        (enumerated, false),
+    ] {
+        let binding = bind_text("used", &header);
+        assert_eq!(binding.interfaces.is_empty(), is_refused, "{header:.80}: {:?}", binding.diagnostics);
+        let messages: Vec<&str> = binding.diagnostics.iter().map(|found| found.message.as_str()).collect();
+        let is_told = messages == ["the macros up to here take too much to expand"];
+        assert_eq!(is_told, is_refused, "{header:.80}: {messages:?}");
     }
 }
 

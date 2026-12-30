@@ -12,7 +12,7 @@ use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use frontend::diagnostic::{Code, Diagnostic, FileId, Severity, Span};
 use frontend::format::tree_format;
 use frontend::lang;
-use frontend::loader::file_read;
+use frontend::loader::{file_read, path_normalize};
 use frontend::outline::outline_read;
 use frontend::syntax::{TokenKind, parse};
 use harness::crash::panic_resume;
@@ -21,8 +21,8 @@ use harness::log::Level;
 use harness::meter::{Owner, owner_enter};
 use harness::sim::{FileSystem, Platform};
 use nya_native::clang::{
-    self, C_LIBRARY_HEADERS, Enum, Field, Function, Header, HeaderFile, MACRO_TOKENS_MAX, Macro, MacroKind, NONE,
-    Obstacle, Record, Symbol, Text, Type, TypeKind, WRAPPER_PREFIX, header_read,
+    self, C_LIBRARY_HEADERS, Enum, Field, Function, HEADER_SIZE_MAX, Header, HeaderFile, MACRO_SIZE_MAX, Macro,
+    MacroKind, NONE, Obstacle, Record, Symbol, Text, Type, TypeKind, WRAPPER_PREFIX, header_read,
 };
 use serde_json::{Map, Value};
 
@@ -86,7 +86,8 @@ impl Target {
         let mut arguments: Vec<String> = ["-triple", self.triple, "-fsyntax-only", "-x", "c", "-std=gnu17", "-w"]
             .into_iter()
             .chain(["-ferror-limit", "0", "-fgnuc-version=4.2.1", "-nostdsysteminc", "-I", include_root])
-            .chain(["-internal-isystem", CLANG_HEADERS, "-disable-pragma-debug-crash"])
+            // Its search for a name like an unknown one takes the square of the name's length.
+            .chain(["-internal-isystem", CLANG_HEADERS, "-disable-pragma-debug-crash", "-fno-spell-checking"])
             .map(str::to_owned)
             .collect();
         // What `clang` tells `-cc1` of each target's processor and `char`.
@@ -380,6 +381,8 @@ fn include_root(header: &Path) -> &Path {
 pub fn header_bind(platform: &Platform, executor: &dyn Executor, header: &Path) -> Result<Binding, BindError> {
     let _owner = owner_enter(Owner::Bind);
     let _span = harness::probe!("bind");
+    // As clang names each file it asks for.
+    let header = &path_normalize(platform.files.as_ref(), Path::new("/"), header);
     let stem = scope_name(header)?;
     let path_text = |path: &Path| match path.to_str() {
         Some(text) if !text.contains(['"', '\n', '\0']) => Ok(text.to_owned()),
@@ -1737,7 +1740,10 @@ impl<'header> Writer<'header> {
                 return self.tell(found.symbol, written, ItemKind::Valueless, reason);
             }
             MacroKind::Oversized => {
-                let reason = format!("it takes more than {MACRO_TOKENS_MAX} tokens to expand");
+                let reason = format!(
+                    "it takes more than {MACRO_SIZE_MAX} tokens or bytes of text to expand, or its header more than \
+                     {HEADER_SIZE_MAX}"
+                );
                 return self.skip(found.symbol, written, &reason);
             }
             MacroKind::Formless => None,

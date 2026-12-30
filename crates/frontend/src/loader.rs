@@ -181,7 +181,7 @@ pub struct Layout {
 /// `path` joined onto `current` without `.` and `..`, so two spellings of one file are one path. A `..` takes back the
 /// name before it, but after a symbolic link it is the parent of the directory the link leads to, the file the operating
 /// system opens; any other link stays as written, so an error names the path the user knows.
-pub(crate) fn path_normalize(files: &dyn FileSystem, current: &Path, path: &Path) -> PathBuf {
+pub fn path_normalize(files: &dyn FileSystem, current: &Path, path: &Path) -> PathBuf {
     let mut normal = PathBuf::new();
     for component in current.join(path).components() {
         match component {

@@ -16,7 +16,7 @@ use frontend::format::format;
 use frontend::loader::LIBRARY_VARIABLE;
 use frontend::syntax::{TokenKind, parse};
 use fuzz::checkout::std_write;
-use fuzz::differential::process_run;
+use fuzz::differential::{CLANG, process_run};
 use fuzz::generate_header::{header_random, platform_with_clang_headers};
 use harness::crash::panic_resume;
 use harness::jobs::{ThreadExecutor, map};
@@ -260,6 +260,7 @@ fn wrappers_prove(name: &str, header: &str, binding: &Binding) -> Result<(), Str
     let checkout = platform.environment.current_directory().expect("the working directory reads");
     let directory = checkout.join(PROOF_DIRECTORY).join(name);
     let files = platform.files.clone();
+    files_remove(files.as_ref(), &directory).expect("an earlier run's files are removed");
     let write = |file_name: &str, text: &str| {
         files.write(&directory.join(file_name), text.as_bytes()).expect("the proof is written");
     };
@@ -267,7 +268,7 @@ fn wrappers_prove(name: &str, header: &str, binding: &Binding) -> Result<(), Str
     let compile = {
         let directory = directory.clone();
         Arc::new(move |target: Target| {
-            let clang = Path::new("clang");
+            let clang = Path::new(CLANG);
             let mut words = vec!["-cc1".to_owned()];
             words.extend(target.clang_arguments(".").into_iter().filter(|word| word != "-fsyntax-only"));
             words.extend(["-emit-obj", "-o", "/dev/null", "proof.c"].map(str::to_owned));
@@ -303,7 +304,9 @@ fn r337_an_include_of_a_device_is_an_error() {
     let is_told = found.iter().any(|error| error.message.contains("it is neither a file nor a directory"));
     assert!(is_told, "{found:?}");
     // The header itself may be one, as a shell's `<(...)` is.
-    assert_eq!(bind(&platform, Path::new("/dev/null")).diagnostics, []);
+    for header in ["/dev/null", "/dev/../dev/./null"] {
+        assert_eq!(bind(&platform, Path::new(header)).diagnostics, []);
+    }
 }
 
 #[test]
@@ -538,6 +541,21 @@ const EDGES: &[(&str, &[&str], &[&str])] = &[
         "int pick(int x);\nfloat pick(float x) __attribute__((overloadable));",
         &["@c_import(.{ library = \"edges\" })\npub const pick: fn(x: c_int) -> c_int;"],
         &["`pick` is not bound"],
+    ),
+    // x86_64 passes a vector by the features of both sides, and every other target by its own rule.
+    (
+        "#ifdef __x86_64__\n#define AVX __attribute__((target(\"avx\")))\n\
+         #define AVX512 __attribute__((target(\"avx512f\")))\n#else\n#define AVX\n#define AVX512\n#endif\n\
+         typedef float four __attribute__((vector_size(16)));\ntypedef float eight __attribute__((vector_size(32)));\n\
+         typedef float sixteen __attribute__((vector_size(64)));\n\
+         static inline AVX four small(four x) { return x + x; }\n\
+         static inline AVX eight twice(eight x) { return x + x; }\n\
+         static inline AVX void taken(int y, eight *x, eight z) { *x = z; }\n\
+         static inline AVX512 sixteen most(sixteen x) { return x + x; }\n\
+         static inline AVX sixteen half(sixteen x) { return x + x; }\n\
+         static inline eight plain(eight x) { return x + x; }",
+        &["pub const small:", "pub const twice:", "pub const half:", "pub const plain:"],
+        &["`twice`", "`taken`", "`most`"],
     ),
     // C refuses the call of a wrapper to some, a few of them only as it generates code.
     (
