@@ -584,7 +584,7 @@ queries_asked! {
     needs_past = needs_past_or_phase(program: Program, needs: Needs) -> Arc<BTreeSet<u32>>;
     growing_types = growing_types_or_phase(program: Program, held_by: HeldBy) -> Arc<GrowingTypes>;
     outlined_cycles = outlined_cycles_or_phase(declaration: Declaration) -> Arc<Cycles>;
-    import_scope = import_scope_or_phase(_program: Program, path: String) -> Option<ScopeTarget>;
+    import_scope = import_scope_or_phase(_program: Program, path: Arc<str>) -> Option<ScopeTarget>;
     directory_scopes = directory_scopes_or_phase(directory: SourceDirectory) -> Arc<DirectoryTable>;
     scope_diagnostics = scope_diagnostics_or_phase(file: SourceFile) -> Arc<Vec<Diagnostic>>;
     names_lost = names_lost_or_phase(file: SourceFile) -> Arc<NamesLost>;
@@ -1119,7 +1119,7 @@ fn scope_paths_or_phase(db: &dyn salsa::Database, _program: Program) -> Kept<Arc
 /// The scope an import's path names, R-021, a query of its own per path, so a file added to the program or taken from
 /// it executes nothing past this for an import that names what it named before.
 #[salsa::tracked(returns(copy))]
-fn import_scope_or_phase(db: &dyn salsa::Database, _program: Program, path: String) -> Kept<Option<ScopeTarget>> {
+fn import_scope_or_phase(db: &dyn salsa::Database, _program: Program, path: Arc<str>) -> Kept<Option<ScopeTarget>> {
     let _span = harness::probe!("import_scope");
     answer_or_phase(Owner::Names, || check::import_scope_find(db, &path))
 }

@@ -42,7 +42,7 @@ use crate::syntax::{NodeIndex, NodeKind, SyntaxTree};
 
 /// The scope an import's path names, `None` when it names nothing of the program, which the loader reports.
 pub(crate) fn import_scope(db: Db<'_>, text: &str) -> Option<ScopeTarget> {
-    queries::import_scope(db, Program::get(db), text.to_owned())
+    queries::import_scope(db, Program::get(db), Arc::from(text))
 }
 
 /// `import_scope`'s body.
