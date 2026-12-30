@@ -826,3 +826,32 @@ const main := fn() {
         assert_eq!((code, diagnostics.len()), (expected, 0), "{public}: {diagnostics:?}");
     }
 }
+
+/// A clause asks the kind of a type by the function it calls and not by how the call is written: `std/meta`'s under any
+/// name, and never another function that a program names `meta.kind`.
+#[test]
+fn the_kind_a_clause_asks_for_is_known_by_its_declaration() {
+    let platform = platform_with_std(Seed(0));
+    let checked = |declarations: &str, called: &str, argument: &str| {
+        let source = format!(
+            "scope main;\n\n{declarations}\n\nconst f := fn(T: type) requires {called}(T) is .pointer {{ }};\n\n\
+             const main := fn() {{\n    f({argument});\n}};\n"
+        );
+        let (_, code, diagnostics) = check_run(&platform, source.as_bytes());
+        let codes: Vec<String> = codes_and_lines(&diagnostics).into_iter().map(|(code, _)| code).collect();
+        (code, codes)
+    };
+    let named = "const types := scope \"std/meta\";";
+    let alias = "const meta := scope \"std/meta\";\nconst kind := meta.kind;";
+    for (declarations, called) in [(named, "types.kind"), (alias, "kind"), (alias, "meta.kind")] {
+        assert_eq!(checked(declarations, called, "*u8"), (0, Vec::new()), "`{called}` of a pointer");
+        assert_eq!(checked(declarations, called, "u8"), (1, vec!["N0012".to_owned()]), "`{called}` of a `u8`");
+    }
+    assert_eq!(checked("", "meta.kind", "*u8"), (1, vec!["N0008".to_owned()]), "`meta` names nothing here");
+    let of_value = "scope main;\n\nconst f := fn(shape: *u8) requires shape.kind() is .pointer { };\n";
+    let (code, errors) = check_error_text(&platform, of_value.as_bytes());
+    assert_eq!((code, errors.as_str()), (2, "nya check: not supported yet: P6\n"), "a test of a run time value waits");
+    let own = "const Shape := enum {\n    pointer;\n    round;\n};\n\nconst meta := struct { };\n\n\
+               const meta.kind := fn(T: type) -> Shape {\n    return .round;\n};";
+    assert_eq!(checked(own, "meta.kind", "*u8"), (2, Vec::new()), "the program's own function waits for its phase, P6");
+}

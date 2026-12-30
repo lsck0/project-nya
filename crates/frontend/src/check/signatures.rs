@@ -438,7 +438,7 @@ fn is_type_constructor(db: Db<'_>, declaration: Declaration) -> bool {
     let view = View::new(&syntax);
     let function = view.declaration().and_then(|node| view.slot(node, 1));
     let result = function.filter(|&node| view.kind(node) == NodeKind::Function).and_then(|node| view.slot(node, 2));
-    result.is_some_and(|node| view.kind(node) == NodeKind::Identifier && view.token_text(node) == "type")
+    result.is_some_and(|node| view.names_type_of_types(node))
 }
 
 /// Whether a declaration is `const heal := fn() -> u8;`, the name of a function type and no function.
@@ -2678,7 +2678,7 @@ impl SignatureReader<'_> {
             self.error(Code::BodyMissing, message.to_owned(), self.view.span(name), "no value");
             return SignatureKind::Error;
         }
-        if self.view.text(written) == "type" {
+        if self.view.names_type_of_types(written) {
             return SignatureKind::RequiredType;
         }
         self.parameters.push(CompileTimeParameter { name: name_intern(self.db, "Self"), kind: CompileTimeKind::Type });

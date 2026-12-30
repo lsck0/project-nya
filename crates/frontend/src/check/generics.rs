@@ -6,7 +6,7 @@
 use super::clauses::{Asks, Requirement, TypeRule, requirements_read};
 use super::enums::EnumSignature;
 use super::function_values::has_adapter_argument;
-use super::names::{Scope, name_declared};
+use super::names::{Found, Scope, name_declared, path_names, path_texts, path_walk};
 use super::operators::{operator_name_key, type_operators};
 use super::signatures::SignatureReader;
 use super::{
@@ -17,6 +17,7 @@ use crate::database::{
     self as queries, Declaration, DeclarationKind, Instance, declaration_name, name_intern, name_text,
 };
 use crate::diagnostic::{Code, Diagnostic};
+use crate::lang::Scalar;
 use crate::query::Seen;
 use crate::syntax::{NodeIndex, NodeKind};
 use harness::intern::NameId;
@@ -80,15 +81,12 @@ pub(crate) fn type_parameters_build(db: Db<'_>, declaration: Declaration) -> Typ
     if !matches!(view.kind(value), NodeKind::Struct | NodeKind::Union) {
         return found;
     }
+    let scope = Scope::of(db, declaration);
     for parameter in view.slot(value, 0).map(|list| view.children(list)).unwrap_or_default() {
         let (Some(name), Some(kind)) = (view.slot(parameter, 0), view.slot(parameter, 1)) else {
             harness::not_supported("P5")
         };
-        let kind = match view.text(kind) {
-            "type" => CompileTimeKind::Type,
-            "u64" => CompileTimeKind::Value,
-            _ => harness::not_supported("P5"),
-        };
+        let Some(kind) = parameter_kind(db, scope, &view, kind) else { harness::not_supported("P5") };
         if view.slot(parameter, 2).is_some() {
             harness::not_supported("P5");
         }
@@ -115,6 +113,21 @@ pub(crate) fn type_parameters_build(db: Db<'_>, declaration: Declaration) -> Typ
         }
     }
     found
+}
+
+/// What a type constructor's parameter of the type `written` is: a type, or a `u64` under any name; `None` for a value of
+/// another type.
+fn parameter_kind(db: Db<'_>, scope: Scope, view: &View<'_>, written: NodeIndex) -> Option<CompileTimeKind> {
+    if view.names_type_of_types(written) {
+        return Some(CompileTimeKind::Type);
+    }
+    if view.kind(written) == NodeKind::Paren {
+        return parameter_kind(db, scope, view, view.slot(written, 0)?);
+    }
+    let names = path_names(view, written)?;
+    let walk = path_walk(db, scope, &path_texts(&names));
+    let is_count = walk.steps.len() == names.len() && walk.found == Found::Scalar(Scalar::U64);
+    is_count.then_some(CompileTimeKind::Value)
 }
 
 /// A function's signature with its parameters replaced by an instance's arguments.
@@ -266,7 +279,7 @@ pub(super) fn type_operator(db: Db<'_>, name: &str, arguments: &[Type]) -> Optio
         .unwrap_or_default()
         .into_iter()
         .filter_map(|parameter| {
-            let is_type = view.slot(parameter, 1).is_none_or(|written| view.text(written) == "type");
+            let is_type = view.slot(parameter, 1).is_none_or(|written| view.names_type_of_types(written));
             let kind = if is_type { CompileTimeKind::Type } else { CompileTimeKind::Value };
             view.slot(parameter, 0)
                 .map(|name| CompileTimeParameter { name: name_intern(db, view.token_text(name)), kind })

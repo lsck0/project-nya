@@ -179,19 +179,24 @@ pub(super) fn requirements_read(
         let text = entry_text(db, view, entry);
         let lone = lone_membership(db, view, entry, parameters).map(|test| [test]);
         let entry = lone.as_ref().map_or(entry.as_slice(), |test| test.as_slice());
-        if let Some((subject, rules)) = parameter_rules_read(db, scope, view, entry, diagnostics) {
-            // A clause over a value, `value != 0`.
-            let subject = subject_read(db, view, subject, parameters).unwrap_or_else(|| harness::not_supported("P5"));
-            let asks = rules.into_iter().map(|rule| Asks::OfType { subject, rule });
-            requirements.extend(asks.map(|asks| Requirement { asks, text }));
-            continue;
+        match entry_read(db, scope, view, entry, &run_time, diagnostics) {
+            EntryRead::Refused => {}
+            EntryRead::Rules { subject, rules } => {
+                // A clause over a value, `value != 0`.
+                let subject =
+                    subject_read(db, view, subject, parameters).unwrap_or_else(|| harness::not_supported("P5"));
+                let asks = rules.into_iter().map(|rule| Asks::OfType { subject, rule });
+                requirements.extend(asks.map(|asks| Requirement { asks, text }));
+            }
+            EntryRead::Evaluated => {
+                // An entry over run time values is checked where they are known, R-240.
+                if entry_names_any(view, entry, &run_time) {
+                    harness::not_supported("P5");
+                }
+                let asks = Asks::Evaluated(entry_constant(db, declaration, ordinal));
+                requirements.push(Requirement { asks, text });
+            }
         }
-        // An entry over run time values is checked where they are known, R-240.
-        if entry_names_any(view, entry, &run_time) {
-            harness::not_supported("P5");
-        }
-        let asks = Asks::Evaluated(entry_constant(db, declaration, ordinal));
-        requirements.push(Requirement { asks, text });
     }
     requirements
 }
@@ -251,7 +256,7 @@ fn run_time_names<'syntax>(view: &View<'syntax>) -> Vec<&'syntax str> {
         let items = list.map(|list| view.children(list)).unwrap_or_default();
         let items = items.into_iter().filter_map(|item| view.unmarked(item));
         // A `T: type` is known at compile time.
-        let at_run_time = items.filter(|&item| view.slot(item, 1).is_none_or(|kind| view.text(kind) != "type"));
+        let at_run_time = items.filter(|&item| view.slot(item, 1).is_none_or(|kind| !view.names_type_of_types(kind)));
         let names = at_run_time.filter_map(|item| view.slot(item, 0));
         names.filter(|&name| view.kind(name) == NodeKind::Identifier).map(|name| view.token_text(name))
     };
@@ -283,37 +288,57 @@ fn entry_names_any(view: &View<'_>, entry: &[NodeIndex], names: &[&str]) -> bool
     false
 }
 
-/// What an entry over one parameter is about and what it asks: `T: Shape`, `T != b1`, `meta.kind(T) is .pointer` or
-/// `is .union`; `None` for an entry to evaluate.
-fn parameter_rules_read(
+/// What an entry of a clause asks.
+enum EntryRead {
+    /// Rules over the type written at `subject`: `T: Shape`, `T != b1`, `meta.kind(T) is .pointer` or `is .union`.
+    Rules { subject: NodeIndex, rules: Vec<TypeRule> },
+    /// Any other condition, which an instance evaluates.
+    Evaluated,
+    /// Nothing: a name in it is in error, reported here or where it is declared.
+    Refused,
+}
+
+/// Reads one entry of a clause. `run_time` holds the names that only run time gives a value.
+fn entry_read(
     db: Db<'_>,
     scope: Scope,
     view: &View<'_>,
     entry: &[NodeIndex],
+    run_time: &[&str],
     diagnostics: &mut Vec<Diagnostic>,
-) -> Option<(NodeIndex, Vec<TypeRule>)> {
+) -> EntryRead {
     match *entry {
         [entry] if view.kind(entry) == NodeKind::Named => {
             let shapes = view.slot(entry, 1).and_then(|shapes| shapes_read(db, scope, view, shapes, diagnostics));
             // A shape over arguments, `Sized(4)`.
             let Some((subject, shapes)) = view.slot(entry, 0).zip(shapes) else { harness::not_supported("P6") };
-            Some((subject, shapes))
+            if shapes.is_empty() {
+                return EntryRead::Refused;
+            }
+            EntryRead::Rules { subject, rules: shapes }
         }
         [subject, operator, scalar] if view.token_text(operator) == "!=" => {
-            Some((subject, vec![TypeRule::Not(Scalar::from_name(view.text(scalar))?)]))
+            let Some(scalar) = Scalar::from_name(view.text(scalar)) else { return EntryRead::Evaluated };
+            EntryRead::Rules { subject, rules: vec![TypeRule::Not(scalar)] }
         }
         [kind, is, wanted] if view.token_text(is) == "is" => {
-            let argument = view.slot(kind, 1).map(|list| view.children(list)).unwrap_or_default();
-            let is_kind = view.kind(kind) == NodeKind::Call
-                && view.slot(kind, 0).is_some_and(|callee| view.text(callee) == "meta.kind");
-            let [subject] = *argument else { harness::not_supported("P6") };
-            match view.enum_name(wanted).filter(|_| is_kind) {
-                Some("pointer") => Some((subject, vec![TypeRule::Pointer])),
-                Some("union") => Some((subject, vec![TypeRule::Union])),
-                _ => harness::not_supported("P6"),
+            if !entry_names_any(view, entry, run_time)
+                && let Some(error) = callee_missing(db, scope, view, kind)
+            {
+                diagnostics.push(error);
+                return EntryRead::Refused;
             }
+            let arguments = primitive_arguments(db, scope, view, kind, Primitive::Kind);
+            // Any other test with `is` is of a value the entry computes.
+            let Some([subject]) = arguments.as_deref() else { harness::not_supported("P6") };
+            let rule = match view.enum_name(wanted) {
+                Some("pointer") => TypeRule::Pointer,
+                Some("union") => TypeRule::Union,
+                _ => harness::not_supported("P6"),
+            };
+            EntryRead::Rules { subject: *subject, rules: vec![rule] }
         }
-        _ => None,
+        _ => EntryRead::Evaluated,
     }
 }
 
@@ -376,14 +401,30 @@ fn entry_constant(db: Db<'_>, holder: Declaration, ordinal: usize) -> Declaratio
     Declaration::new(db, holder.file(db), Some(holder), name_intern(db, ENTRY_NAME), 0, ordinal as u32)
 }
 
-/// The arguments of a call of `meta.require`; `None` for any other node.
-fn require_arguments(db: Db<'_>, scope: Scope, view: &View<'_>, call: NodeIndex) -> Option<Vec<NodeIndex>> {
+/// The arguments of a call of `primitive`, by whatever name the file has for it; `None` for any other node.
+fn primitive_arguments(
+    db: Db<'_>,
+    scope: Scope,
+    view: &View<'_>,
+    call: NodeIndex,
+    primitive: Primitive,
+) -> Option<Vec<NodeIndex>> {
     if view.kind(call) != NodeKind::Call {
         return None;
     }
     let callee = path_find(db, scope, view, view.slot(call, 0)?)?;
-    let is_require = queries::declaration_signature(db, callee).kind == SignatureKind::Primitive(Primitive::Require);
-    is_require.then(|| view.slot(call, 1).map(|list| view.children(list)).unwrap_or_default())
+    let is_called = queries::declaration_signature(db, callee).kind == SignatureKind::Primitive(primitive);
+    is_called.then(|| view.slot(call, 1).map(|list| view.children(list)).unwrap_or_default())
+}
+
+/// The error of a call whose function's path names nothing; `None` for any other node.
+fn callee_missing(db: Db<'_>, scope: Scope, view: &View<'_>, call: NodeIndex) -> Option<Diagnostic> {
+    let callee = view.slot(call, 0).filter(|_| view.kind(call) == NodeKind::Call)?;
+    let names = path_names(view, callee)?;
+    let walk = path_walk(db, scope, &path_texts(&names));
+    let PathName { text: name, span } = names[walk.steps.len().saturating_sub(1)];
+    let what = if walk.steps.len() == names.len() { "function" } else { "scope" };
+    walk.found.missing(db, what, name, span)
 }
 
 /// The declaration a path names, `None` for one that ends early or finds none.
@@ -484,7 +525,7 @@ impl BodyChecker<'_> {
                 None => self.error_expression(),
             };
         }
-        let Some(arguments) = require_arguments(self.db, self.scope, &self.view, first) else {
+        let Some(arguments) = primitive_arguments(self.db, self.scope, &self.view, first, Primitive::Require) else {
             return self.expression_check(first, boolean);
         };
         match *arguments {
@@ -670,7 +711,7 @@ pub(super) fn entry_help(db: Db<'_>, constant: Declaration) -> Option<String> {
     let entries = clause_entries(&view, clause_node(&view)?);
     let [call] = *entries.get(constant.ordinal(db) as usize)?.as_slice() else { return None };
     let scope = Scope::of(db, holder);
-    let help = require_arguments(db, scope, &view, call)?.get(1).copied()?;
+    let help = primitive_arguments(db, scope, &view, call, Primitive::Require)?.get(1).copied()?;
     if view.kind(help) == NodeKind::String {
         let bytes = lang::string_decode(view.token_bytes(help)).ok()?;
         return Some(String::from_utf8_lossy(&bytes).into_owned());

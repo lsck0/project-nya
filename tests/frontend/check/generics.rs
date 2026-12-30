@@ -223,3 +223,24 @@ fn the_pointer_of_a_loop_is_read_where_its_parameter_is_bound() {
 ";
     assert_pointer_program("bare_loop", body, "sum == 18");
 }
+
+/// A type's parameter is of `type`, written as itself, or of `u64` under any name, in parentheses or not.
+#[test]
+fn the_type_of_a_type_s_parameter_is_resolved() {
+    let platform = platform_with_std(Seed(0));
+    let program = |declarations: &str| {
+        format!(
+            "scope main;\n\n{declarations}\n\nconst main := fn() {{\n    let held := Held(u8, 3).{{ x = 1 }};\n}};\n"
+        )
+    };
+    for declarations in [
+        "const Size := u64;\nconst Held := struct(T: type, count: Size) { x: T; };",
+        "const Held := struct(T: (type), count: (u64)) { x: T; };",
+    ] {
+        let (_, code, diagnostics) = check_run(&platform, program(declarations).as_bytes());
+        assert_eq!((code, diagnostics.len()), (0, 0), "{declarations}: {diagnostics:?}");
+    }
+    let taken = program("const type := u32;\nconst Held := struct(T: type, count: u64) { x: T; };");
+    let (_, code, diagnostics) = check_run(&platform, taken.as_bytes());
+    assert_eq!((code, codes_and_lines(&diagnostics)), (1, vec![("N0030".to_owned(), 3)]), "{diagnostics:?}");
+}

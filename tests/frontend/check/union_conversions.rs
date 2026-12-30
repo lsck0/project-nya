@@ -121,7 +121,8 @@ fn a_switch_over_an_error_union_takes_no_written_wildcard() {
 }
 
 /// `Propagating` as `std/error` writes it, but for the call's site.
-const PROPAGATING: &str = "const Propagating := struct {};
+const PROPAGATING: &str = "const meta := scope \"std/meta\";
+const Propagating := struct {};
 const Propagating.propagated: fn(failure: *mut Self);
 const Propagating.induced := fn(failure: *mut $U) requires meta.kind(U) is .union {};
 const Report := struct { code: u8; };
