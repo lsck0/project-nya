@@ -428,7 +428,7 @@ fn primitive_arguments(
 }
 
 /// Whether a path is `kind` of a name for `std/meta`, by the import alone: most programs ask nothing else of `kind`, and
-/// one that looks it up reads its signature and `meta.Kind` with it.
+/// one that looks it up reads its signature and `meta.Kind` with it. `std/meta` declares one `kind`, the primitive.
 fn is_kind_of_meta(db: Db<'_>, scope: Scope, names: &[PathName<'_>]) -> bool {
     let [object, member] = names else { return false };
     if member.text != "kind" {

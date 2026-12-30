@@ -157,7 +157,7 @@ const Board := struct {
 /// as it is wins, R-186, as it does between two methods. Of a pair the reading one is taken where nothing writes, and an
 /// operator that fits exactly in both ways reads.
 #[test]
-fn an_index_that_only_a_conversion_reads_takes_the_exact_operator() {
+fn an_index_takes_the_exact_operator_and_of_a_pair_the_reading_one() {
     let method = |declared: &str, takes: &str, body: &str| {
         format!("const Board.{declared} := fn({takes} {{\n    {body}\n}};\n\n")
     };
