@@ -341,7 +341,7 @@
 "crates/frontend/src/diagnostic.rs" = 59
 "crates/frontend/src/editor.rs" = 12
 "crates/frontend/src/exact.rs" = 7
-"crates/frontend/src/expand.rs" = 102
+"crates/frontend/src/expand.rs" = 100
 "crates/frontend/src/format.rs" = 6
 "crates/frontend/src/interpret.rs" = 24
 "crates/frontend/src/interpret/bytecode.rs" = 66
@@ -365,7 +365,7 @@
 "crates/fuzz/src/generate_body.rs" = 13
 "crates/fuzz/src/generate_ir.rs" = 4
 "crates/fuzz/src/generate_shader.rs" = 2
-"crates/fuzz/src/grammar.rs" = 13
+"crates/fuzz/src/grammar.rs" = 12
 "crates/fuzz/src/kept.rs" = 1
 "crates/fuzz/src/model.rs" = 5
 "crates/fuzz/src/oracle.rs" = 53

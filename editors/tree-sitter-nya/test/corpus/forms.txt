@@ -349,6 +349,8 @@ const f := fn() {
 
 --------------------------------------------------------------------------------
 
+
+
 ================================================================================
 form with a limit clause
 ================================================================================
@@ -540,7 +542,6 @@ const f := fn() {
                 (identifier)
                 (arguments)))))))))
 
-
 ================================================================================
 a template's label, bound and let else
 ================================================================================
@@ -576,3 +577,53 @@ const g := quote {
             (dollar_identifier
               (identifier)))
           (block))))))
+
+================================================================================
+short if
+================================================================================
+
+scope t;
+const f := fn() {
+    if a: return;
+    if let .some(b) := c and d: return b;
+    if e: g();
+};
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (scope_line
+    (identifier))
+  (const_declaration
+    (identifier)
+    (function_literal
+      (parameters)
+      (block
+        (expression_statement
+          (form
+            (identifier)
+            (word)
+            (return_statement)))
+        (expression_statement
+          (form
+            (operator_chain
+              (let_condition
+                (call_expression
+                  (implicit_member
+                    (identifier))
+                  (arguments
+                    (identifier)))
+                (identifier))
+              (word_operator)
+              (identifier))
+            (word)
+            (return_statement
+              (identifier))))
+        (expression_statement
+          (form
+            (identifier)
+            (word)
+            (expression_statement
+              (call_expression
+                (identifier)
+                (arguments)))))))))

@@ -32,6 +32,16 @@ whether it runs.
 The body is one `quote`. It holds the code that a use of the form turns into, and every `$name` in it is replaced by
 that operand. A form whose body is a single `quote` is called a template.
 
+One picture has a colon in it, `(if _: _)`. It is for a guard, an `if` that does nothing but leave.
+
+```nya
+if count == 0: return .error(.empty);
+if let .some(cat) := found: return cat;
+```
+
+Behind the colon stands one statement that ends the path, a `return`, a `break`, a `continue` or a call that never
+returns. It has no `else` and no value. For everything else `if` keeps its braces.
+
 ## Your first form
 
 The familiar should refuse to purr until it was fed. You could write `if not cat.hunger == 0`, but `unless` reads

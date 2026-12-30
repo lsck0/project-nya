@@ -905,6 +905,7 @@ tests = [
 tests = [
     { test = "tests/frontend/check.rs::r142_independent_errors_all_reported_in_one_run", phase = "P2" },
     { test = "tests/frontend/check.rs::r142_value_whose_type_failed_is_silent_downstream", phase = "P2" },
+    { test = "tests/frontend/syntax.rs::r142_one_slip_in_a_short_if_is_at_most_one_error_and_its_certain_fix_parses", phase = "P2" },
     { test = "tests/frontend/syntax.rs::r142_one_slip_in_an_arm_is_at_most_one_error_and_its_certain_fix_parses", phase = "P2" },
 ]
 
@@ -1534,6 +1535,8 @@ tests = [
 
 [R-270]
 tests = [
+    { test = "tests/frontend/syntax.rs::r270_a_colon_in_a_form_takes_no_other_body_and_no_else", phase = "P1b" },
+    { test = "tests/frontend/syntax.rs::r270_a_right_statement_has_no_error_whatever_stands_before_it_on_its_line", phase = "P1b" },
     { test = "tests/cli/commands.rs::r270_family_longest_fitting_name_wins_and_otherwise_the_parts_apply", phase = "P2" },
     { test = "tests/frontend/precedence.rs::r270_family_choice_changes_the_call_and_never_the_tree", phase = "P2" },
     { test = "tests/frontend/precedence.rs::r270_family_composite_returns_its_parts_chained_up_to_four_indexes", phase = "P2" },
@@ -1606,6 +1609,11 @@ tests = [
     { test = "tests/frontend/expand.rs::r275_the_prelude_control_flow_expands_to_switch_and_loop_alone", phase = "P1b" },
     { test = "tests/frontend/expand.rs::r275_while_takes_a_lazy_condition_and_a_loop_body", phase = "P1b" },
     { test = "tests/frontend/expand.rs::r275_an_expansion_that_needs_itself_is_one_cycle_error", phase = "P1b" },
+    { test = "tests/frontend/syntax.rs::r275_a_short_if_is_a_condition_a_colon_and_one_statement_that_leaves", phase = "P1b" },
+    { test = "tests/frontend/check/control.rs::r275_a_short_if_takes_a_call_only_where_it_never_returns", phase = "P1b" },
+    { test = "tests/frontend/interpret/values.rs::r275_a_short_if_leaves_in_a_compile_time_run", phase = "P1b" },
+    { test = "tests/frontend/format.rs::r275_format_keeps_a_short_if_and_one_with_braces", phase = "P1b" },
+    { test = "tests/backend/lower/control.rs::r275_a_short_if_leaves_at_run_time", phase = "P1b" },
     { test = "tests/frontend/expand.rs::r275_unroll_for_checks_each_copy_for_its_element", phase = "P5" },
 ]
 

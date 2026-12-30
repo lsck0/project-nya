@@ -334,7 +334,7 @@ fn format_never_refuses_and_is_idempotent_on_any_input() {
     });
 }
 
-/// One mutated input in `PARSERS_SKIPPED_SHARE` at most may be one an open question of `TODO.md` excuses, 15 in 100,000
+/// One mutated input in `PARSERS_SKIPPED_SHARE` at most may be one an open question of `TODO.md` excuses, 10 in 100,000
 /// measured, and one in `PARSERS_ACCEPTED_SHARE` at least must still parse, two in five measured, so the outlines
 /// are compared and not the refusals alone.
 const PARSERS_SKIPPED_SHARE: u64 = 1_000;

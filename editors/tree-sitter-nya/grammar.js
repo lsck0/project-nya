@@ -110,6 +110,13 @@ module.exports = grammar({
     [$._operator_chain_after_operator, $._form_chain_after_operator],
     [$._operator_chain_after_operator, $._value_chain_after_operator, $._form_chain_after_operator],
     [$._user_form_closed, $._user_form_open, $._value],
+    [$._form_after_word_closed, $._form_after_word_open, $._form_after_word_short],
+    [$._form_after_word_closed, $._form_after_word_short],
+    [$._form_after_operand_closed, $._form_after_operand_open, $._form_after_operand_short],
+    [$._form_after_operand_closed, $._form_after_operand_short],
+    [$._form_after_block_closed, $._form_after_block_open, $._form_after_block_short],
+    [$._form_after_block_closed, $._form_after_block_short],
+    [$._form_after_second_word_closed, $._form_after_second_word_open, $._form_after_second_word_short],
     [$.tag, $.postfix_expression],
     [$._value_chain_after_operand, $._form_chain_after_operand],
     [$._operator_chain_after_operand, $._form_chain_after_operand],
@@ -124,6 +131,7 @@ module.exports = grammar({
     [$._operator_chain_after_operator, $._value_chain_after_operator, $._form_chain_after_operator, $._tested_chain_after_operator],
     [$._operator_chain_after_operand, $._value_chain_after_operand, $._form_chain, $._tested_chain_after_operand],
     [$._word_reserved, $._operator_chain_after_operand, $._value_chain_after_operand, $._tested_chain_after_operand],
+    [$.type_requirement, $._form_chain_after_operator],
   ],
 
   rules: {
@@ -396,6 +404,7 @@ module.exports = grammar({
         $.defer_statement,
         $.assignment,
         $.expression_statement,
+        alias($._short_form_statement, $.expression_statement),
         $._block_ended,
       ),
 
@@ -449,7 +458,14 @@ module.exports = grammar({
 
     defer_statement: ($) => choice($._defer_open, $._defer_closed),
 
-    _defer_open: ($) => seq($._defer_head, field("statement", choice($.assignment, $.expression_statement))),
+    _defer_open: ($) =>
+      seq(
+        $._defer_head,
+        field(
+          "statement",
+          choice($.assignment, $.expression_statement, alias($._short_form_statement, $.expression_statement)),
+        ),
+      ),
     /** A deferred block, which needs no `;` of its own, R-027. */
     _defer_closed: ($) => seq($._defer_head, field("statement", $._block_ended)),
     _defer_head: ($) => seq("defer", optional(field("condition", alias($._arguments_immediate, $.arguments)))),
@@ -471,7 +487,7 @@ module.exports = grammar({
         $._arm_body,
       ),
 
-    _case_pattern: ($) => choice($._head, $.whole_pattern),
+    _case_pattern: ($) => choice($._head, alias($._reserved_form_open, $.form), $.whole_pattern),
 
     /** The one `;` that ends an arm, R-046: after a value or a block, or a statement's own. */
     _arm_body: ($) =>
@@ -487,6 +503,7 @@ module.exports = grammar({
             $.continue_statement,
             alias($._defer_open, $.defer_statement),
             $.assignment,
+            alias($._short_form_statement, $.expression_statement),
           ),
         ),
       ),
@@ -662,6 +679,46 @@ module.exports = grammar({
       ),
     _form_after_block_open: ($) => seq(alias($._word_after_block, $.word), optional($._form_after_word_open)),
 
+    /** A form that ends in a `:` and one statement that leaves, `if ready: return;`, a statement of its own, R-270. */
+    _short_form_statement: ($) =>
+      prec(1, choice(alias($._user_form_short, $.form), alias($._reserved_form_short, $.form))),
+    _user_form_short: ($) =>
+      prec.dynamic(-1000, seq(field("leading", alias($.identifier, $.word)), $._form_after_word_short)),
+    _reserved_form_short: ($) =>
+      seq(field("leading", choice(...LEADING_FORM_WORDS, $._unroll)), optional($.label), $._form_after_word_short),
+    _form_after_word_short: ($) =>
+      choice(
+        prec.dynamic(1, seq(field("operand", $._form_operand), $._form_after_operand_short)),
+        seq(field("operand", choice($.switch_expression, $.loop_expression)), $._form_after_block_short),
+        seq(alias($._word_name, $.word), $._form_after_second_word_short),
+        seq(alias($._word_reserved, $.word), $._form_after_word_short),
+        seq($.limit_clause, $._form_after_operand_short),
+        seq($._form_block, $._form_after_block_short),
+      ),
+    _form_after_second_word_short: ($) =>
+      choice(
+        seq(alias($._word_reserved, $.word), $._form_after_word_short),
+        seq(field("operand", $._form_operand_unnamed), $._form_after_operand_short),
+        seq(field("operand", choice($.switch_expression, $.loop_expression)), $._form_after_block_short),
+      ),
+    _form_after_operand_short: ($) =>
+      choice(
+        seq($.word, $._form_after_word_short),
+        seq($.limit_clause, $._form_after_operand_short),
+        seq($._form_block, $._form_after_block_short),
+        seq(alias(":", $.word), field("body", $._leaving_statement)),
+      ),
+    _form_after_block_short: ($) => seq(alias($._word_after_block, $.word), $._form_after_word_short),
+    _leaving_statement: ($) =>
+      choice(
+        $.return_statement,
+        $.break_statement,
+        $.continue_statement,
+        alias($._leaving_call, $.expression_statement),
+      ),
+    /** The checker knows whether it returns, R-060. */
+    _leaving_call: ($) => seq(choice($.identifier, $.call_expression), ";"),
+
     /** A form's block, whose captures a `[` after a space opens, `if ready [total] { }`, R-066, R-270. */
     _form_block: ($) => choice(field("block", $.block), prec.dynamic(-3, field("block", $.capture_block))),
 
@@ -704,6 +761,19 @@ module.exports = grammar({
     word: ($) => choice($.identifier, "else", "in", "with"),
     _word_name: ($) => $.identifier,
     _word_reserved: (_) => choice("else", "in", "with"),
+
+    /** The name of the operator of a short form, `(if _: _)`, its body the hole behind the `:`, R-275. */
+    _short_form_name: ($) =>
+      choice(
+        prec.dynamic(-1000, seq(field("leading", alias($.identifier, $.word)), $._short_name_after_word)),
+        seq(field("leading", choice(...LEADING_FORM_WORDS)), $._short_name_after_word),
+      ),
+    _short_name_after_word: ($) => seq(field("operand", $._form_operand), $._short_name_after_operand),
+    _short_name_after_operand: ($) =>
+      choice(
+        seq($.word, $._short_name_after_word),
+        seq(alias(":", $.word), field("body", $.identifier)),
+      ),
 
     /** The `and` of a guard behind a form's block, which the next token would take for a word of the form. */
     _and_after_block: (_) => token.immediate(prec(1, /[ \t]*and/)),
@@ -880,7 +950,27 @@ module.exports = grammar({
       ),
 
     attached_operator: ($) =>
-      prec(2, seq(field("target", $._suffixed), $._touching_dot, field("operator", $.parenthesized_expression))),
+      prec(
+        2,
+        seq(
+          field("target", $._suffixed),
+          $._touching_dot,
+          field("operator", alias($._operator_name, $.parenthesized_expression)),
+        ),
+      ),
+
+    /** An operator's name after a type or a scope, `math.(_ + _)`, which holds no pattern, R-192. */
+    _operator_name: ($) =>
+      seq(
+        "(",
+        choice(
+          $._value,
+          alias($._inline_assignment, $.assignment),
+          $.let_else_pattern,
+          alias($._short_form_name, $.form),
+        ),
+        ")",
+      ),
 
     typed_literal: ($) =>
       prec(
@@ -917,6 +1007,7 @@ module.exports = grammar({
             $._argument,
             alias($._inline_assignment, $.assignment),
             $.let_else_pattern,
+            alias($._short_form_name, $.form),
             $.type_requirement,
             alias($._tested_chain, $.operator_chain),
           ),

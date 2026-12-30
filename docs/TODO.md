@@ -70,16 +70,9 @@ place and its test. Steps 1 to 4 are small changes and make the refactor safe; s
      form of `@` the designer said: "maybe we needa improve on that syntax down the line... but add it so far."
    - `let a := Type.{ ... }` for `let a: Type = .{ ... }`, about 2,550 places, and `defer call();` without a
      block, which `nya format` folds.
-   - The shorthand `if`, for guards alone, by the designer, 2026-12-30: "Shorthand if should be on the todo", "it's
-     specifically about simple if guards like if cond { return Err....}", "No else", "Yes good" to the form, "Shorthand
-     if is guard only." and "If let can be guard too": `if count == 0: return .error(.empty);` and
-     `if let .error(e) := result: return .error(e);`, one `return`, `break`, `continue` or call that never returns
-     behind the `:`, no value and no `else`; every other `if` keeps its braces. It needs R-270, R-275, R-276, templates
-     beside `core.nl`'s `(if _ {_})`, both grammars, `nya format` and `tests/syntax/exposition.nl`. Built on
-     `feat/short-case-if`, behind the `case` form.
    - A name padded with `\`, by the designer, 2026-12-30: "Also like jai, asdf_var and asdf\    _var should be the same
      to allow for nice alignment". The `\` and the spaces behind it are no part of the name, R-122; `nya format` keeps
-     them, and messages print the joined name. Built on `feat/short-case-if`, behind the shorthand `if`.
+     them, and messages print the joined name. Built on `feat/short-case-if`.
    - The test that reads `tests/syntax/exposition.nl`, below.
 5. **Ground of the refactor**, wave 0: the corpus that reaches every function, `salsa.bookkeeping_ns`, the spike of
    TPDE, circles from the syntax alone, the line budgets under Accepted on 2026-12-26, and the measurement on a quiet
@@ -205,6 +198,17 @@ Crashes, before any other work:
 
 Wrong code or wrong results, before anything else but a crash:
 
+- [ ] `for n in Array(u32, 8).{ ... }` in a compile-time run traps with `memory`, found by the review of the short `if`,
+  2026-12-30, and older than it.
+- [ ] The tree-sitter grammar refuses a right statement behind a form's `}` on its line, `if a { b(); } let c := d;`,
+  `for a in b { } let c := d;`, `if a { b(); } defer if a: c();`: its token for a word behind a block takes the reserved
+  word. `parse_compare` skips such texts, `SkippedReservedAfterBlock`. A second token for each such word, `/[ \t]*let/`,
+  was tried on 2026-12-30: it outranks a longer name that starts like it, so over 30 files of the library no longer
+  parsed.
+- [ ] The hand parser does not count `{` and `;` as space on an operator's left, nor `}` on its right, as R-257 does, so
+  `{-x}` reads an infix `-`, `is_spaced_left` and `is_spaced_right` in `syntax.rs`, and `is_blank_before` in
+  `crates/fuzz/src/grammar.rs`.
+- [ ] `if a return b: c;`, where the `:` stands too late, gives two errors for one slip, R-142.
 - [ ] `Option` declares `none` first, `lib/language/core.nl` and `crates/frontend/src/lang.rs`, where R-034 gives `some`
   the first place and tag 0. It moves the tag of each optional in every object and golden, so it comes before more
   goldens are written (COMPILER-SPEC-2).
@@ -1001,11 +1005,9 @@ Designer's order of 2026-12-26:
   to PROJECT_SPEC's File system structure, its import rule beside R-403 and R-021, and a Decisions entry; it also
   settles what stays the engine's, since the spec says whatever wraps SDL is the engine's, P12 and P13, and `std/gpu`
   and the GPU device row of the library table (R-406) are the first overlap to decide.
-- [ ] Syntax sugar for a one-line `if` that is a simple guard: decided on 2026-12-30 with a `:` behind the condition,
-  see Order of work, step 4, where it is being built.
 - [ ] Everything is properly an expression and treated well: `if`, `switch`, blocks, `loop` and the other control forms
   give a value where a value is wanted, in any place an expression may stand (a `let`, an argument, a `return`, the body
-  of a braceless guard above), and the checker, the lowering, the interpreter, the formatter and the language server
+  of a guard behind its `:`), and the checker, the lowering, the interpreter, the formatter and the language server
   treat each the same way. First an audit of what is a statement today and what is an expression, with each form that
   is not one listed with its place in LANGUAGE_SPEC; then the spec's rule, a requirement with tests for each form, the
   type of a form whose branches end differently (`noreturn`, `void`, a value), and a Decisions entry.

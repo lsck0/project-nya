@@ -1470,13 +1470,13 @@ fn fold_dump(loaded: &Loaded, output: &Output<'_>) {
 
 /// `-compiler_dump expand`: one event per function with a body, in load order, its body in core forms as `nya format`
 /// lays it out, R-275, and what the text does not say: the loop each `break` and `continue` leaves, R-271, and the
-/// `else` blocks no path may leave through their end, R-212, by line and column of that text.
+/// blocks no path may leave through their end, R-212, R-270, by line and column of that text.
 fn expand_dump(loaded: &Loaded, output: &Output<'_>) {
     let database = &loaded.database;
     for loaded_file in &loaded.files {
         for &declaration in &database.file_summary(loaded_file.file).declarations {
             let layout = database.expanded(declaration).and_then(|expanded| expanded.body_layout());
-            let Some(BodyLayout { text, jumps, let_elses }) = layout else { continue };
+            let Some(BodyLayout { text, jumps, leaving_blocks }) = layout else { continue };
             let function = database.function_symbol(declaration);
             let place = |at: &Position| format!("{}:{}", at.line, at.column);
             let mut line = format!("{function} {text}");
@@ -1495,12 +1495,12 @@ fn expand_dump(loaded: &Loaded, output: &Output<'_>) {
                 fields.insert("leaves".to_owned(), target.into());
                 left.push(Value::Object(fields));
             }
-            for block in &let_elses {
-                line.push_str(&format!("\n  the `else` of a `let` at {} must leave", place(block)));
+            for block in &leaving_blocks {
+                line.push_str(&format!("\n  the block at {} must leave", place(block)));
             }
             let mut fields = Map::new();
             fields.insert("jumps".to_owned(), left.into());
-            fields.insert("let_elses".to_owned(), let_elses.iter().map(place).collect::<Vec<_>>().into());
+            fields.insert("leaving_blocks".to_owned(), leaving_blocks.iter().map(place).collect::<Vec<_>>().into());
             fields.insert("function".to_owned(), function.into());
             fields.insert("text".to_owned(), text.into());
             output.event(&dump_event("expand", fields, &line));

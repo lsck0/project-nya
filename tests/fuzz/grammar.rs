@@ -182,6 +182,28 @@ const ACCEPTED: &[&str] = &[
     "switch x { case 0 if if a { b } else { c } and d: 1; case 1 if a and if b { c } and android: 2; }",
     "switch x { case 0 if if a { b } android { c } and d: 1; case 1 if if a { b }\n and d: 2; }",
     "switch x { case 0 if let .a(b) := c and switch b { case _: d; } and let e := f: 1; }",
+    "if a: return;",
+    "if a: return b; c;",
+    "if a and b == c: f(d);",
+    "if let .some(a) := b and c: return a;",
+    "loop { if a: break; if b: continue; }",
+    "loop:l { if a: break l b; if c: continue l; }",
+    "switch x { case 0: if a: return; case _: { if b: return; }; }",
+    "f a: return;",
+    "defer if a: b();",
+    "defer(.error) if a: b();",
+    "switch x { case 0: defer if a: b(); }",
+    "if a()!: return .b(1);",
+    "if a?: return;",
+    "if let .some(b) := a!: return b;",
+    "if b and a!: return;",
+    "switch x { case 0 if a()?: {}; case 1..: {}; case b!: {}; }",
+    "f a; if b: return; g c; f a: return;",
+    "if a:b; if (a):b();",
+    "switch x { case with false: {}; case with .a(b): {}; case _: {}; }",
+    "f a { b; } letter c { d; } with e { }",
+    "f a { b; } c d: return;",
+    "while a limit iterations 3: return;",
     "if let .some(a) := b and c <= d = e { }",
     "switch a in b { case _: {}; }",
     "loop:a limit iterations 3 and calls 4 { x; }",
@@ -324,6 +346,10 @@ const ACCEPTED: &[&str] = &[
     "x.as(y);",
     "quote { loop:$label limit $bound { while:$label a limit iterations $bound { b; } } };",
     "const (let _ := _ else {_}) := f;",
+    "const (if _: _) := f;",
+    "const (if let _ := _ and _: _) := f;",
+    "const (unless _ or _: _) := f;",
+    "const a := core.(if _: _);",
     "const (while let _ := _ and _ limit _ {_}) := f;",
     "const (for:_ _ in _ {_}) := f;",
     "const (while:_ _ limit _ {_}) := f;",
@@ -369,6 +395,14 @@ const REFUSED: &[&str] = &[
     "switch x { case @inline: {}; }",
     "switch x { case a @: {}; }",
     "let x := a @ .b;",
+    "if a: b = 1;",
+    "if a: { return; }",
+    "if a: b + 1;",
+    "if a: return; else { b; }",
+    "if a { b; } else if c: return;",
+    "let x := if a: return;",
+    "if a:",
+    "if: return;",
     "f(g @trace(\"a\") { x; });",
     "if let a := b = c { }",
     "switch g == fn() { case _: {}; }",
@@ -469,6 +503,12 @@ const REFUSED: &[&str] = &[
     "let .some(mut a) := b else { return; };",
     "const (_ := _) := f;",
     "const (let _ := _) := f;",
+    "const (if a: _) := f;",
+    "if a>= b: break;",
+    "if a: b 1.2c;",
+    "if a: 12kmc;",
+    "let x := (if a: b);",
+    "let x := (u32.(u@lang8.(0x0)) % 1);",
     "const (let _ := found else {_}) := f;",
     // Marks stand before a declaration, a field, a parameter, a result type and a block alone, R-073.
     "@trace f();",
@@ -591,14 +631,14 @@ fn only_the_open_questions_inputs_are_skipped() {
 }
 
 /// The hand parser alone judges a number, R-262: the trees around a malformed one are compared, and a `.` that misses
-/// its digit, which the grammar reads as a member's, is the one skip.
+/// its digit is refused.
 #[test]
-fn a_malformed_number_is_compared_and_a_bare_dot_skipped() {
+fn a_malformed_number_is_compared_and_a_bare_dot_refused() {
     for number in ["0755", "12km", "0x1.8", "0b12", "1__0"] {
         assert_eq!(agreement(&format!("let x := {number};")), Agreement::Accepted, "{number}");
     }
-    for dot in ["let x := 5. y;", "let x := 5.\ny();"] {
-        assert_eq!(agreement(dot), Agreement::SkippedNumberDot, "{dot}");
+    for dot in ["let x := 5. y;", "let x := 5.\ny();", "5. a = 4;", "f(5. (a) + b);", "5. 1;", "5.// c\ny();"] {
+        assert_eq!(agreement(dot), Agreement::Refused, "{dot}");
     }
     assert!(parse_compare(b"scope main;\nlet x := 0755;\n").is_ok_and(|agreement| agreement == Agreement::Refused));
     // Another error beside the number refuses the source.

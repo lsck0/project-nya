@@ -7,7 +7,8 @@ use super::{
     prelude_broken,
 };
 use crate::database::{self as queries, DeclarationSyntax};
-use crate::diagnostic::{Applicability, Code, Diagnostic, Span};
+use crate::diagnostic::{Applicability, Code, Diagnostic, FileId, Span};
+use crate::expand::{LeavingBehind, LeavingBlock};
 use crate::lang::Scalar;
 use crate::syntax::{NodeIndex, NodeKind, TokenKind};
 
@@ -289,7 +290,7 @@ impl BodyChecker<'_> {
         let ended_before = std::mem::replace(&mut self.path_ended, false);
         let mut nodes = self.view.children(block);
         let wanted = self.joins[join].wanted;
-        let left = self.view.expanded.and_then(|expanded| expanded.let_else(block));
+        let left = self.view.expanded.and_then(|expanded| expanded.leaving_block(block));
         let value_node = self.block_value(block).filter(|_| wanted != Wanted::Nothing && left.is_none());
         if value_node.is_some() {
             nodes.pop();
@@ -310,12 +311,10 @@ impl BodyChecker<'_> {
         let reported = matches!(last, Some((node, Statement::Expression(expression)))
             if value_node.is_none() && self.type_of(expression).is_error() && !self.is_call_statement(node));
         let value = value_node.map(|value| self.join_value(join, value));
-        if let Some(word) = left {
-            // The `else` of a `let` gives no value, whatever it ends in, and no path passes its end, R-212.
+        if let Some(left) = left {
+            // It gives no value, whatever it ends in, and no path passes its end, R-212, R-270.
             if !self.path_ended && !reported {
-                let message = "the `else` of a `let` ends its path, with a `return`, `break`, `continue` or a call that \
-                               never returns";
-                self.error(Code::BlockValueInvalid, message.to_owned(), word, "reaches the end of its block");
+                self.reached_end_refuse(left);
             }
             self.path_ended = true;
         }
@@ -345,6 +344,27 @@ impl BodyChecker<'_> {
         self.body.statements.extend(statements);
         self.body.blocks.push(Block { statements: [start, self.body.statements.len() as u32], value });
         (self.body.blocks.len() - 1) as u32
+    }
+
+    /// Reports a path to the end of a block that has none, behind the `else` of a `let` or the `:` of a form.
+    fn reached_end_refuse(&mut self, block: LeavingBlock) {
+        let [start, end] = block.word;
+        let word = Span::new(FileId(0), start, end);
+        let leaves = "with a `return`, `break`, `continue` or a call that never returns";
+        let behind = match block.behind {
+            LeavingBehind::LetElse => "the `else` of a `let`",
+            LeavingBehind::Colon => "the statement behind the `:` of a form",
+        };
+        let mut error = Diagnostic::error(Code::BlockValueInvalid, format!("{behind} ends its path, {leaves}"))
+            .with_primary(word, "reaches the end of its block");
+        let close = if block.is_in_arm { " };" } else { " }" };
+        if let Some(end) = block.end.filter(|_| block.behind == LeavingBehind::Colon) {
+            error = error
+                .with_help("write the block in braces")
+                .with_edit(Applicability::Certain, word, " {")
+                .with_edit(Applicability::Certain, Span::new(FileId(0), end.get(), end.get()), close);
+        }
+        self.body.diagnostics.push(error);
     }
 
     /// Whether a statement is a call alone, in parentheses or not.

@@ -11544,3 +11544,38 @@ Requirement ids point to where the rule lives now.
   `component.nya_native`, 6,560 to 6,645, and 102 to `component.harness`, 4,701 to 4,803. Rejected: a larger reserve for
   the report, which every command would hold; and one value for the process, which named an abort after memory that
   another thread was refused or that LLVM had done without in a part before.
+- 2026-12-30, a guard that only leaves is written short, `if count == 0: return .error(.empty);`, by the designer: "OK
+  so it's specifically about simple if guards like if cond { return Err....}", "No else", "Yes good", "Shorthand if is
+  guard only.", and then "If let can be guard too", R-270, R-275. So `if let .error(e) := found: return .error(e);` and
+  `if ready and let .some(port) := found: return port;` are legal, and every other `if` keeps its braces. Decided by the
+  agent, under the principles of R-270, R-275 and R-141: it is four templates of `language/core` over the skeleton `(if
+  _: _)` and no form of the compiler, so the rule about the `:` holds for every form, a program may declare its own as
+  `(unless _: _)`, and `while a: return;` reports that no such form is declared; a call that may return is refused by
+  the checker, which alone knows, as at the `else` of a `let`; an `else if` has no short body, since it stands behind an
+  `else`; the names of a pattern are seen by the one statement alone; the fix writes braces wherever that gives a right
+  program, and braces behind the `:` lose the `:`; a value has no fix. One slip is one error, R-142, held by generated
+  slips as for an arm, whose test `r142_one_slip_in_an_arm_is_at_most_one_error_and_its_certain_fix_parses` was rehashed
+  since both now share one check: a stray token in the condition leaves the later `:` on its line to the form, which a
+  `;` or `,` does only behind `if`, `while` or `for`, whose form cannot end there, and with no reserved word of another
+  statement before the `:`, a `;` behind braces that a mistaken `:` stands before goes with that `:`, and a missing `:`
+  is written by a fix that is `certain` before a `return`, `break` or `continue` on the same line, and `suggested`
+  before a call, which may lack an operator instead, and before a jump on the next line or with a `}` behind it on its
+  own, which may lack the `{` of a block. The braces written into an arm end in the arm's `;`, and a name behind them on
+  their line, which would go on with the form, moves to the next, but for the checker's fix, which is not offered there.
+  The `:` behind the value of a `:=` has one reading, since no expression goes on with a `:` at depth zero. The `:` of a
+  form or an arm counts as space on the right of an operator that touches its operand, R-257, so `if ask()!: return;`
+  reads the postfix `!`. Neither `nya format` nor `nya fix` writes one form as the other, and no file is swept.
+  Rejected: a special case for `if` in the parser, and a short body for `while` and `for`.
+- 2026-12-30, four rows of `scaling.salsa` raised for the four templates of the short `if`, decided by the agent, under
+  the principles of R-378 and as on 2026-12-25: `functions` 46,640 from 46,635, `instances` 87,785 from 87,770,
+  `held_types` 26,970 from 26,960 and `held_generics` 22,405 from 22,395. That is one to three calls over a whole run of
+  100 or 200 items and none for each. The templates are four more declarations of every program, up to 23 calls that no
+  item adds, so a table of salsa's that doubles as it fills doubles at another count of items. Counted from 1.5 to 2.5
+  times the items in place of 1 to 2 times, `functions` adds 9,327 calls with the templates and 9,328 without them,
+  `instances` 17,508 and 17,510, `held_types` 2,677 and 2,679, and `held_generics` 4,505 and 4,507. `files`, 69,290 by
+  the designer, does not rise: a query copied the path of each import, one call for each file, and now shares it, so the
+  row falls to 68,330. The templates cost 230,000 instructions of `nya check` on a program of one line, more than the
+  bound left, so a change before this one compares paths by their bytes, reads the bytes of a name from a table and
+  gives a short text's tokens their room at once: the count is lower than before the templates. Rejected: two templates
+  in place of four, which would take `and` before a `let` away; and a count at other sizes, which moves the same step to
+  other rows.

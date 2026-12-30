@@ -390,6 +390,48 @@ pub const (if _ and _ {_} else _) := fn(
     };
 };
 
+// A guard that only leaves, `if count == 0: return;`: the one statement behind the `:` is the body, R-270.
+pub const (if _: _) := fn(condition: b8, $leave: meta.Code) -> meta.Code {
+    return quote {
+        switch $condition {
+            case true: { $leave };
+            case false: {};
+        }
+    };
+};
+
+pub const (if let _ := _: _) := fn($binding: meta.Pattern, value: $T, $leave: meta.Code) -> meta.Code {
+    return quote {
+        switch $value {
+            case $binding: { $leave };
+            case _: {};
+        }
+    };
+};
+
+pub const (if let _ := _ and _: _) := fn(
+    $binding: meta.Pattern,
+    value: $T,
+    $guard: meta.Code,
+    $leave: meta.Code,
+) -> meta.Code {
+    return quote {
+        switch $value {
+            case $binding if $guard: { $leave };
+            case _: {};
+        }
+    };
+};
+
+pub const (if _ and _: _) := fn(condition: b8, $guard: meta.Code, $leave: meta.Code) -> meta.Code {
+    return quote {
+        switch $condition {
+            case true if $guard: { $leave };
+            case _: {};
+        }
+    };
+};
+
 // The names the pattern binds are the statement's, so the statements after it read them.
 pub const (let _ := _ else {_}) := fn($binding: meta.Pattern, value: $T, $otherwise: meta.Code) -> meta.Code {
     return quote {

@@ -1263,6 +1263,21 @@ const blocks := fn(items: Slice(*u32)) -> u32 {
     return value + captured + found;
 };
 
+// The short `if`, a guard whose one statement leaves, over a condition, a pattern and both: R-270, R-275.
+const guards := fn(ready: b8, found: ?u32) -> u32 {
+    let mut count: u32 = 0;
+    loop limit iterations 8 {
+        count += 1;
+        if count == 2: continue;
+        if count > 4: break;
+    }
+    if not ready: return 0;
+    if let .some(value) := found: return value;
+    if count > 4 and let .none := found: return count;
+    if let .some(value) := found and value > 3: return value;
+    return 1;
+};
+
 // `if` as a statement and as a value, `else if`, and with patterns and conditions in any order: R-061, R-276.
 // not checked yet: P6
 const conditions := fn(ready: b8, found: ?u32, other: ?u32) -> u32 {

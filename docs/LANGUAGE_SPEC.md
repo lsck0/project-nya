@@ -2557,14 +2557,19 @@ let nodes := root.walk() |> iter.count();
       condition is lazy and runs on every iteration, unlike `if`'s; `(for _ in _ {_})` and `(for:_ _ in _ {_})` over
       `walk`, R-059, R-230, whose loop gets a fresh label and, for a binding of one name, that name as a second label;
       `(_ and _)` and `(_ or _)`, whose left operand is eager and right lazy, so the right runs only when needed, R-101;
-      `(not _)`, R-101; and `(let _ := _ else {_})`, one `switch` whose other arm ends the path, R-212. A `for` over a
-      value known at compile time stays a run time loop. `(unroll for _ in _ {_})`, with its labelled form, R-230, is a
-      macro that unrolls a walk known at compile time into one copy of the body per element, each type-checked for its
-      own element, so a walk over `meta.fields(T)` may meet a new type each time, R-075. Each copy is a core labelled
-      block, R-284: `continue` leaves the copy and `break` leaves them all. The macro walks with `loop`, never with
-      `for`, ends the walk after its last entry as `for` does, R-194, and no macro is overloaded, R-255. These use only
-      `switch` and `loop`, and `for` one `defer`, which ends its walk, R-194; the rest of the prelude uses them freely,
-      and a definition whose expansion needs itself is a cycle error, R-198.
+      `(not _)`, R-101; and `(let _ := _ else {_})`, one `switch` whose other arm ends the path, R-212. A guard that
+      only leaves is written short, `if count == 0: return .error(.empty);`, by `(if _: _)`, `(if let _ := _: _)` and,
+      with conditions joined by `and`, `(if _ and _: _)` and `(if let _ := _ and _: _)`: the `switch` of the `if` with
+      braces, its body the one statement behind the `:`, R-270, which alone sees the names a pattern binds. It is no
+      second way to write any other `if`: `nya format` and `nya fix` leave `if c { return x; }` as written, and no other
+      form of `language/core` has a short one. A `for` over a value known at compile time stays a run time loop.
+      `(unroll for _ in _ {_})`, with its labelled form, R-230, is a macro that unrolls a walk known at compile time
+      into one copy of the body per element, each type-checked for its own element, so a walk over `meta.fields(T)` may
+      meet a new type each time, R-075. Each copy is a core labelled block, R-284: `continue` leaves the copy and
+      `break` leaves them all. The macro walks with `loop`, never with `for`, ends the walk after its last entry as
+      `for` does, R-194, and no macro is overloaded, R-255. These use only `switch` and `loop`, and `for` one `defer`,
+      which ends its walk, R-194; the rest of the prelude uses them freely, and a definition whose expansion needs
+      itself is a cycle error, R-198.
 
 ## Expressions and literals
 
@@ -3601,20 +3606,27 @@ let ready := (count > 0 and open) or forced;
       them, only a leading word is reserved, so in `while count < bound {}` `bound` is a variable. After a block, a name
       continues the form only on the line of the closing `}`, as in `} else {`, and any name there does, so the next
       statement starts on a line of its own, `if a { b }` and below it `c = 1;`; both on one line are an error, at `c`
-      with a fix that breaks the line unless the form assigns itself, `with x = 1 { b }`. Inside a form only a reserved
-      leading word, `switch`, `loop`, `if`, `for`, `while`, `unroll` or `tail`, opens a nested form; any other name is a
-      word of the outer form, so `else if` nests and `while ... limit iterations 8 {` has `iterations` as a word. `in`
-      ends an operand inside a form and is a word there; elsewhere it is the operator `(_ in _)`, so a membership test
-      in a `for` operand takes parentheses, `for x in (a in b) {`. `let` starts an operand in a form and in a value, for
-      `if let`, `while let` and `let ... else`, and `requires` may follow a binding's value. A use's skeleton writes
-      `{_}` for a block and `_` for any other operand. A block also matches a declared `_`, so `} else { ... }` uses
-      `(if _ {_} else _)`; a declared `{_}` matches only a block. The longest declared skeleton that fits wins. A hole
-      parses as an expression that admits pattern forms, read as a pattern once resolved; a trailing hole, as `else _`,
-      parses as the loosest expression, so parsing needs no declaration; a declared group tighter than that is checked
-      after the fold, an error asking for parentheses. No pattern starts with `_ {`, a `let ... else` value ends in `}`
-      only inside parentheses, and a `[` after a space opens a capture list, never an index, R-066. Operator
-      declarations stand at top level and never come from a macro, and the table is built from their heads, so a body
-      edit leaves importers parsed and the language server keeps a file's last good table.
+      with a fix that breaks the line unless the form assigns itself, `with x = 1 { b }`. A `:` at depth zero behind an
+      operand ends the operand and the form: behind it stands one statement that leaves, `return`, `break`, `continue`
+      or a call that never returns, R-060, with its own `;`, which a skeleton writes `: _`, as `(if _: _)`, R-275. Such
+      a form is a whole statement: it has no value, nests in no other form and goes on with no word, so an `else` behind
+      it is an error. Braces behind the `:` are an error whose `certain` fix takes the `:` away, and any other statement
+      or an `else` is one whose `certain` fix writes the braces, `if a: b = 1;` as `if a { b = 1; }`. A call that may
+      return is the checker's error with the same fix, where no name follows on its line. Used as a value it has no fix,
+      since braces give none either. Inside a form only a reserved leading word, `switch`, `loop`, `if`, `for`, `while`,
+      `unroll` or `tail`, opens a nested form; any other name is a word of the outer form, so `else if` nests and `while
+      ... limit iterations 8 {` has `iterations` as a word. `in` ends an operand inside a form and is a word there;
+      elsewhere it is the operator `(_ in _)`, so a membership test in a `for` operand takes parentheses, `for x in (a
+      in b) {`. `let` starts an operand in a form and in a value, for `if let`, `while let` and `let ... else`, and
+      `requires` may follow a binding's value. A use's skeleton writes `{_}` for a block and `_` for any other operand.
+      A block also matches a declared `_`, so `} else { ... }` uses `(if _ {_} else _)`; a declared `{_}` matches only a
+      block. The longest declared skeleton that fits wins. A hole parses as an expression that admits pattern forms,
+      read as a pattern once resolved; a trailing hole, as `else _`, parses as the loosest expression, so parsing needs
+      no declaration; a declared group tighter than that is checked after the fold, an error asking for parentheses. No
+      pattern starts with `_ {`, a `let ... else` value ends in `}` only inside parentheses, and a `[` after a space
+      opens a capture list, never an index, R-066. Operator declarations stand at top level and never come from a macro,
+      and the table is built from their heads, so a body edit leaves importers parsed and the language server keeps a
+      file's last good table.
 
 ### Binding and fixity
 
@@ -3715,7 +3727,8 @@ x = -1;
       likely way, and `suggested` where two readings are likely: `a&&b`, `a**b`, the statement `x<-1;` and the argument
       `f(x=-1)`. `nya format` spaces every infix operator on both sides, R-004, so formatted code never leans on the
       unspaced case. What no operand ends with, `[`, `(`, `{`, `,` and `;`, counts as space on an operator's left, and
-      what no operand starts with, `]`, `)`, `}`, `,` and `;`, on its right, so `{-x}` is a prefix `-`, `[1..]` is
+      what no operand starts with, `]`, `)`, `}`, `,` and `;`, on its right, and so does the `:` of an arm or a form
+      there behind an operator that touches its operand, `if ask()!: return;`, so `{-x}` is a prefix `-`, `[1..]` is
       postfix, `[..3]` prefix, `[1 .. 3]` infix, and `..` with no operand on either side, as in `[..]`, is the nullary
       `(..)`, R-278. The names `(_ ..)`, `(.. _)`, `(..)` and the type postfix `(_[])`, R-277, follow the same rule. The
       symbol characters are `+ - * / % < > = ! ? & | ^ ~`; `.` joins a run only after a leading `..`, and `:` leads a

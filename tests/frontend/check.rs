@@ -5603,7 +5603,7 @@ fn assert_text_error_on(platform: &Platform, source: &[u8], needle: &str, what: 
 }
 
 /// `source` with the `certain` edits of `diagnostic` applied, last span first.
-fn text_certain_edits_applied(source: &[u8], diagnostic: &serde_json::Value) -> String {
+pub fn text_certain_edits_applied(source: &[u8], diagnostic: &serde_json::Value) -> String {
     let mut edits: Vec<(usize, usize, String)> = diagnostic["edits"]
         .as_array()
         .expect("a diagnostic carries its edits")

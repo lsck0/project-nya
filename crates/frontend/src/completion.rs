@@ -231,7 +231,7 @@ fn context_read(tokens: &Tokens, source: &[u8], offset: u32, name_start: u32) ->
     let Some(last) = before.last_token() else { return Context::Declaration };
     match tokens.kind(last) {
         TokenKind::Dot => member_context(tokens, source, last),
-        TokenKind::Colon if before.ends_a_pattern(last) => Context::Value,
+        TokenKind::Colon if before.starts_a_statement(last) => Context::Value,
         TokenKind::Colon => Context::Type,
         TokenKind::Symbol if before.text(last) == "->" => Context::Type,
         TokenKind::Semicolon if before.open_bracket(before.end).is_none() => Context::Declaration,
@@ -314,16 +314,26 @@ impl<'source> TokensBefore<'source> {
         None
     }
 
-    /// Whether the `colon` stands behind the pattern or the guard of a `case`, R-046, and no type follows it.
-    fn ends_a_pattern(&self, colon: TokenIndex) -> bool {
+    /// Whether the `colon` stands behind the pattern or the guard of a `case`, R-046, or the condition of an `if`,
+    /// R-275, and no type follows it.
+    fn starts_a_statement(&self, colon: TokenIndex) -> bool {
         let around = self.open_bracket(colon);
-        let ends_before = |kind| matches!(kind, TokenKind::Case | TokenKind::Semicolon | TokenKind::Colon);
+        // The `let` of a condition goes on with it, and any other declares a name.
+        let is_condition = |token| {
+            let word = self.token_before(token);
+            word.is_some_and(|word| matches!(self.tokens.kind(word), TokenKind::If | TokenKind::And))
+        };
+        let ends_before = |token| {
+            let kind = self.tokens.kind(token);
+            matches!(kind, TokenKind::Case | TokenKind::If | TokenKind::Const | TokenKind::Semicolon | TokenKind::Colon)
+                || kind == TokenKind::Let && !is_condition(token)
+        };
         let nearest = (0..colon.0)
             .rev()
             .map(TokenIndex)
             .take_while(|&earlier| Some(earlier) != around)
-            .find(|&earlier| ends_before(self.tokens.kind(earlier)) && self.open_bracket(earlier) == around);
-        nearest.is_some_and(|nearest| self.tokens.kind(nearest) == TokenKind::Case)
+            .find(|&earlier| ends_before(earlier) && self.open_bracket(earlier) == around);
+        nearest.is_some_and(|nearest| matches!(self.tokens.kind(nearest), TokenKind::Case | TokenKind::If))
     }
 
     /// Whether the name being written is a declared one: behind `let`, `const` or `scope`, or a parameter's, a field's

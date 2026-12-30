@@ -2227,12 +2227,21 @@ impl<'program> Printer<'program> {
                 }
                 self.text(b";");
             }
-            NodeKind::Switch => {
-                self.text(b"switch ");
-                self.expression_write(entry.first)?;
-                self.text(b" ");
-                self.arms_write(entry.second, false)?;
-            }
+            NodeKind::Switch => match self.leaving_guard(entry.second)?.filter(|_| node.is_multiple_of(2)) {
+                // Every other guard that only leaves is the `if` whose expansion is this `switch`, R-275.
+                Some(leave) => {
+                    self.text(b"if ");
+                    self.expression_write(entry.first)?;
+                    self.text(b": ");
+                    self.statement_write(leave)?;
+                }
+                None => {
+                    self.text(b"switch ");
+                    self.expression_write(entry.first)?;
+                    self.text(b" ");
+                    self.arms_write(entry.second, false)?;
+                }
+            },
             NodeKind::Loop => {
                 let label = entry_get(&program.extra, "extra", entry.first)?;
                 let limit = entry_get(&program.extra, "extra", entry.first.saturating_add(1))?;
@@ -2255,6 +2264,16 @@ impl<'program> Printer<'program> {
             _ => return Err(Malformed::Misplaced { node }),
         }
         Ok(())
+    }
+
+    /// The one statement of `case true: { return; }; case false: {};`, where it leaves.
+    fn leaving_guard(&self, arms: u32) -> Result<Option<u32>, Malformed> {
+        let &[leave_arm, stay_arm] = self.list(arms)? else { return Ok(None) };
+        let (leave, stay) = (self.node(leave_arm)?, self.node(stay_arm)?);
+        let is_guard = leave.kind == NodeKind::CaseTrue && stay.kind == NodeKind::CaseFalse;
+        let (&[statement], []) = (self.list(leave.second)?, self.list(stay.second)?) else { return Ok(None) };
+        let leaves = matches!(self.node(statement)?.kind, NodeKind::Return | NodeKind::Break | NodeKind::Continue);
+        Ok((is_guard && leaves).then_some(statement))
     }
 
     fn arms_write(&mut self, arms: u32, tail: bool) -> Result<(), Malformed> {

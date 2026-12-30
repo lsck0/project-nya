@@ -461,7 +461,7 @@ impl Evaluator<'_> {
             }
             Ok(value)
         })?;
-        if self.core.is_some_and(|core| core.let_else(node).is_some()) { Err(Stop::ElseEnds) } else { Ok(value) }
+        if self.core.is_some_and(|core| core.leaving_block(node).is_some()) { Err(Stop::ElseEnds) } else { Ok(value) }
     }
 
     fn statement(&mut self, node: NodeIndex) -> Answer {

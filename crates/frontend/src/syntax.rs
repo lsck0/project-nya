@@ -1163,7 +1163,7 @@ node_kinds! {
     Defer = "defer" Pair,
     // An expression and its `;`, or a block's value without one: expression.
     ExpressionStatement = "expression_statement" Pair,
-    // `{ statements }`, or the one statement that stands for them behind the `:` of a `case`, R-046.
+    // `{ statements }`, or the one statement that stands for them behind the `:` of a `case`, R-046, or a form, R-270.
     Block = "block" Range,
     // `[captures] { ... }`: captures, block, R-066.
     CaptureBlock = "capture_block" Pair,
@@ -1473,6 +1473,23 @@ impl SyntaxTree {
                 _ => return false,
             }
         }
+    }
+
+    /// Whether the node is the block that one statement without braces stands for, R-046, R-270.
+    pub fn is_short_body(&self, node: NodeIndex) -> bool {
+        self.kind(node) == NodeKind::Block && self.tokens.kind(self.main_token(node)) != TokenKind::BraceOpen
+    }
+
+    /// Whether the one statement of a short body is of a kind that leaves, R-270: a jump, or a call or a macro's name,
+    /// of which the checker knows whether it returns.
+    fn may_leave(&self, body: NodeIndex) -> bool {
+        let Some(statement) = self.child_last(body) else { return true };
+        let kind = self.kind(statement);
+        if matches!(kind, NodeKind::Return | NodeKind::Break | NodeKind::Continue) {
+            return true;
+        }
+        let expression = self.slot(statement, 0).filter(|_| kind == NodeKind::ExpressionStatement);
+        expression.is_some_and(|expression| matches!(self.kind(expression), NodeKind::Call | NodeKind::Identifier))
     }
 
     /// Walks the tree from the root, handing `own` each run of tokens a node owns, in source order, and checks the
@@ -1868,7 +1885,8 @@ struct List {
     commas: u32,
 }
 
-/// What the previous element of a form is, for the word rule of R-270.
+/// What the previous element of a form is, for the word rule of R-270. A `Colon` stands before the one statement that ends
+/// the form, its `ShortBody`, behind which only a mistaken `else` goes on.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FormElement {
     Word,
@@ -1879,6 +1897,8 @@ enum FormElement {
     Block,
     /// A form after a word, `else if`, which takes the rest of this one.
     NestedForm,
+    Colon,
+    ShortBody,
 }
 
 /// A part of a form and what it is.
@@ -1887,16 +1907,24 @@ struct FormPart {
     element: FormElement,
 }
 
-/// A form being read, `if a { } else { }` or one a file declares.
+/// A form being read, `if a { } else { }` or one a file declares. It is nested behind a word of another, `else if`. A `:`
+/// behind an operand is its own in a statement and a value, never in a pattern or a guard of a `case`; one that is a
+/// mistake is mended by braces. `reported` counts the diagnostics before the form, and one led by `if`, `while` or `for`
+/// `lacks_body` until one stands, so no `;` ends it.
 struct FormRead {
     /// It is a whole statement.
     statement: bool,
+    is_nested: bool,
     /// A `for`, whose operand before the `in` is a pattern.
     walks: bool,
     /// Its leading word is a name, a form that a file declares.
     is_declared: bool,
+    lacks_body: bool,
     /// One of its operands is an assignment.
     assigns: bool,
+    takes_colon: bool,
+    colon_is_mistaken: bool,
+    reported: usize,
     previous: FormElement,
     /// The count of named items before the last operand.
     operand_items: usize,
@@ -1933,6 +1961,7 @@ struct Parser<'source> {
     /// Within a `requires` clause, whose parentheses take a membership test `T: Shape`, R-084.
     in_clause: bool,
     in_short_body: bool,
+    in_form_body: bool,
 }
 
 impl<'source> Parser<'source> {
@@ -1973,6 +2002,7 @@ impl<'source> Parser<'source> {
             quotes_open: 0,
             in_clause: false,
             in_short_body: false,
+            in_form_body: false,
         }
     }
 
@@ -2071,8 +2101,7 @@ impl<'source> Parser<'source> {
     }
 
     /// Space on the token's left for fixity, R-257: trivia, `[`, `(` or `,`, or the file's start, where nothing
-    /// stands to touch. `{` and `;` are not space while `TODO.md`, Questions, asks the designer whether they join
-    /// R-257's list, so `{-x}` is an infix `-`.
+    /// stands to touch.
     fn is_spaced_left(&self, offset: usize) -> bool {
         if self.in_operator_name {
             return !self.operand_ends_before(offset) || self.operand_starts_after(offset);
@@ -2092,7 +2121,7 @@ impl<'source> Parser<'source> {
     }
 
     /// Space on the token's right for fixity, R-257: trivia, `]`, `)`, `,` or `;`, or the file's end, where nothing
-    /// stands to touch. `}` is not space while `TODO.md`, Questions, asks the designer whether it joins R-257's list.
+    /// stands to touch, and the `:` of an arm or a form behind an operator that touches its operand.
     fn is_spaced_right(&self, offset: usize) -> bool {
         if self.in_operator_name {
             return self.operand_ends_before(offset) || !self.operand_starts_after(offset);
@@ -2107,6 +2136,7 @@ impl<'source> Parser<'source> {
                     | TokenKind::Comma
                     | TokenKind::Semicolon
             )
+            || (next == TokenKind::Colon && !self.is_spaced_left(offset))
     }
 
     /// Whether an operand of an operator's name ends before the token at `offset`.
@@ -2453,7 +2483,7 @@ impl<'source> Parser<'source> {
         // A `;` the statement ends in already went to the recovery from an error in it, which is the one to report,
         // R-142; a second `;` behind it would mend nothing.
         let found = self.token_take_if(TokenKind::Semicolon);
-        if found || self.kind_before() == TokenKind::Semicolon {
+        if found || self.kind_before() == TokenKind::Semicolon || self.else_ends_form_body() {
             return;
         }
         if self.arm_comma_stands() {
@@ -2881,12 +2911,14 @@ impl<'source> Parser<'source> {
             return;
         }
         if self.tree.ends_in_block(node) {
-            if self.kind_here() == TokenKind::Semicolon {
-                // Without the `;` a name on the `}`'s line would go on with the form, R-270: `if a { }; go();`.
-                let next = self.kind_after_semicolons();
-                let joins = self.tree.kind(node) == NodeKind::Form
-                    && matches!(next, Some(TokenKind::Identifier | TokenKind::PrefixedString | TokenKind::With));
-                self.semicolon_refuse(BLOCK_TAKES_NO_SEMICOLON, if joins { "\n" } else { "" });
+            if self.kind_before() == TokenKind::Semicolon {
+                return;
+            }
+            // Behind a form's `:` such a statement is a mistake, whose fix takes the `;` away too.
+            if self.kind_here() == TokenKind::Semicolon && !self.in_form_body {
+                let is_form = self.tree.kind(node) == NodeKind::Form;
+                let next = self.kind_after_semicolons().filter(|_| is_form);
+                self.semicolon_refuse(BLOCK_TAKES_NO_SEMICOLON, Self::block_separator(next));
             }
             return;
         }
@@ -2922,6 +2954,12 @@ impl<'source> Parser<'source> {
         matches!(self.kind_here(), TokenKind::Semicolon | TokenKind::BraceClose | TokenKind::Eof)
             || self.next_arm_starts()
             || self.arm_comma_stands()
+            || self.else_ends_form_body()
+    }
+
+    /// Whether an `else` ends the statement behind a form's `:`, a mistake that `short_body_check` reports.
+    fn else_ends_form_body(&self) -> bool {
+        self.in_form_body && self.kind_here() == TokenKind::Else
     }
 
     /// `pub const name: T := value requires ... ;` or `let mut name := value requires ... else { ... };`, R-027, R-210:
@@ -4130,7 +4168,9 @@ impl<'source> Parser<'source> {
                 TokenKind::BraceClose | TokenKind::BracketClose if depth == 0 => return false,
                 TokenKind::BraceClose | TokenKind::BracketClose => depth -= 1,
                 TokenKind::ColonEqual if self.is_let_of_name(offset, position) => has_more_than_names = true,
-                TokenKind::Colon if self.is_label_of_name(position) => has_more_than_names = true,
+                TokenKind::Colon if self.is_label_of_name(position) || self.is_body_of_name(offset, position) => {
+                    has_more_than_names = true;
+                }
                 // The words are those of `language/core`'s operators and forms, R-122.
                 TokenKind::Symbol
                 | TokenKind::Dot
@@ -4185,6 +4225,14 @@ impl<'source> Parser<'source> {
             && self.touches_previous(position)
             && self.touches_previous(position + 1)
             && self.text_ahead(position + 1) == b"_"
+    }
+
+    /// Whether the `:` at `position` is the one before the statement that ends the form named at `offset`, `(if _: _)`.
+    fn is_body_of_name(&self, offset: usize, position: usize) -> bool {
+        position > offset + 2
+            && self.text_ahead(position - 1) == b"_"
+            && self.text_ahead(position + 1) == b"_"
+            && self.kind_ahead(position + 2) == TokenKind::ParenClose
     }
 
     /// The count of words and holes from a leading word to the `)`, `None` where another token stands among them.
@@ -4456,8 +4504,10 @@ impl<'source> Parser<'source> {
         let children_start = self.stack.len();
         let items = self.tree.named_items.len();
         let is_in_short_body = std::mem::replace(&mut self.in_short_body, false);
+        let is_in_form_body = std::mem::replace(&mut self.in_form_body, false);
         self.statements_read(mode);
         self.in_short_body = is_in_short_body;
+        self.in_form_body = is_in_form_body;
         self.named_items_filter(items);
         self.closer_read(TokenKind::BraceClose, "`}`");
         self.list_node_add(NodeKind::Block, first, children_start)
@@ -4830,15 +4880,21 @@ impl<'source> Parser<'source> {
     /// The one statement behind a `:` that stands for a block, as that block, 0 where none stands. The `;` after a value
     /// or a block is left to what holds the body; any other statement holds its own.
     fn short_body_read(&mut self) -> u32 {
-        let first = self.token_ahead(0);
         if matches!(self.kind_here(), TokenKind::Semicolon | TokenKind::Case | TokenKind::BraceClose | TokenKind::Eof) {
             self.missing_body_report();
             return 0;
         }
-        let items = self.tree.named_items.len();
         let is_in_short_body = std::mem::replace(&mut self.in_short_body, true);
-        let statement = self.statement_read(StatementsOf::ShortBody);
+        let body = self.statement_block_read(StatementsOf::ShortBody);
         self.in_short_body = is_in_short_body;
+        body
+    }
+
+    /// One statement as the block it stands for, 0 where none is read.
+    fn statement_block_read(&mut self, mode: StatementsOf) -> u32 {
+        let first = self.token_ahead(0);
+        let items = self.tree.named_items.len();
+        let statement = self.statement_read(mode);
         self.named_items_filter(items);
         if statement == 0 {
             return 0;
@@ -4971,9 +5027,9 @@ impl<'source> Parser<'source> {
     }
 
     /// A form from its leading word, R-270: words, operands, `limit` clauses and blocks, `unroll for` one skeleton. An
-    /// operand ends at a `{`, at `in`, at `with` and at a name, which is then a word, and two never stand side by side; after a
-    /// block only a word on the `}`'s line goes on; and only a reserved word after a word opens a nested form, which
-    /// takes the rest of this one, so `else if` nests.
+    /// operand ends at a `{`, at `in`, at `with` and at a name, which is then a word, and two never stand side by side;
+    /// after a block only a word on the `}`'s line goes on; a `:` behind an operand ends the form with one statement;
+    /// and only a reserved word after a word opens a nested form, which takes the rest of this one, so `else if` nests.
     fn worded_form_read(&mut self, context: Context) -> u32 {
         let first = self.token_ahead(0);
         let children_start = self.stack.len();
@@ -4986,9 +5042,14 @@ impl<'source> Parser<'source> {
         }
         let mut form = FormRead {
             statement: context.statement,
+            is_nested: context.in_ends,
             walks: matches!(leading, TokenKind::Unroll | TokenKind::For),
             is_declared: leading == TokenKind::Identifier,
+            lacks_body: matches!(leading, TokenKind::If | TokenKind::While | TokenKind::For | TokenKind::Unroll),
             assigns: false,
+            colon_is_mistaken: false,
+            takes_colon: context.standalone == Standalone::All || context.in_ends,
+            reported: self.tree.diagnostics.len(),
             previous: FormElement::Word,
             operand_items: self.tree.named_items.len(),
         };
@@ -4996,6 +5057,7 @@ impl<'source> Parser<'source> {
         while let Some(part) = self.form_part_read(&mut form) {
             if part.element == FormElement::NestedForm {
                 self.stack.push(part.node);
+                form.previous = part.element;
                 break;
             }
             if part.node == 0 {
@@ -5007,7 +5069,81 @@ impl<'source> Parser<'source> {
         if self.stack.len() == parts_start {
             self.expected_report("an operand or a block of the form");
         }
+        if let Some(offset) = self.form_colon_find(&form) {
+            self.form_rest_read(&mut form, offset);
+        }
+        if form.statement && !self.in_short_body && self.kind_here() == TokenKind::Semicolon {
+            self.colon_semicolon_take(&form);
+        }
         self.list_node_add(NodeKind::Form, first, children_start)
+    }
+
+    /// Where the `:` of a form stands that broke off before it, on the same line: a stray token in its condition is one
+    /// error, and the statement behind the `:` is still the form's, R-142. A `;` or `,` is such a token only where the
+    /// form cannot end, and where no other statement starts behind it.
+    fn form_colon_find(&self, form: &FormRead) -> Option<usize> {
+        let is_at_separator = matches!(self.kind_here(), TokenKind::Semicolon | TokenKind::Comma);
+        let is_broken = self.tree.diagnostics.len() > form.reported;
+        let has_condition =
+            matches!(form.previous, FormElement::Word | FormElement::Operand | FormElement::OperandFailed);
+        let can_go_on = if is_at_separator { form.lacks_body } else { is_broken };
+        if !form.statement || !form.takes_colon || !has_condition || !can_go_on {
+            return None;
+        }
+        let from = usize::from(is_at_separator || self.kind_here() == TokenKind::Colon);
+        let offset = self.arm_colon_find(from)?;
+        let lacks_operand = form.previous != FormElement::Operand;
+        let is_of_form =
+            !is_at_separator || !(from..offset).any(|ahead| self.statement_word_stands(ahead, lacks_operand));
+        (is_of_form && !(0..=offset).any(|ahead| self.line_breaks_before(ahead))).then_some(offset)
+    }
+
+    /// Whether the token at `offset` is a reserved word that starts a statement, which a `let` does not where the form
+    /// `lacks_operand` or an `and` stands before it.
+    fn statement_word_stands(&self, offset: usize, lacks_operand: bool) -> bool {
+        let kind = self.kind_ahead(offset);
+        let is_let = kind == TokenKind::Let && !lacks_operand && self.kind_ahead(offset - 1) != TokenKind::And;
+        is_let
+            || matches!(kind, TokenKind::Const | TokenKind::Pub | TokenKind::Return | TokenKind::Break)
+            || matches!(kind, TokenKind::Continue | TokenKind::Defer | TokenKind::If | TokenKind::While)
+            || matches!(kind, TokenKind::For | TokenKind::Unroll | TokenKind::Tail)
+            || matches!(kind, TokenKind::Loop | TokenKind::Switch)
+    }
+
+    /// The rest of a broken form, from the stray token here over its `:`, `offset` ahead, to the end of its statement.
+    fn form_rest_read(&mut self, form: &mut FormRead, offset: usize) {
+        if self.tree.diagnostics.len() == form.reported {
+            self.expected_report("`:`");
+        }
+        let start = self.position;
+        self.position += offset;
+        let skipped = self.skipped_tokens_node_add(start);
+        if skipped != 0 {
+            self.stack.push(skipped);
+        }
+        self.token_take();
+        let body = self.form_short_body_read(form).node;
+        if body != 0 {
+            self.stack.push(body);
+        }
+    }
+
+    /// The `;` behind a block that a mistaken `:` stands before belongs to that mistake, whose fix takes it away too.
+    fn colon_semicolon_take(&mut self, form: &FormRead) {
+        let span = self.span_here();
+        let text = Self::block_separator(self.kind_after_semicolons()).to_owned();
+        let mut errors = self.tree.diagnostics.iter_mut().skip(form.reported);
+        let Some(diagnostic) = errors.find(|error| error.code != Code::LiteralInvalid) else { return };
+        if form.colon_is_mistaken {
+            diagnostic.edits.push(Edit { applicability: Applicability::Certain, span, text });
+            self.token_take();
+        }
+    }
+
+    /// What a fix writes between a form's `}` and `next`: a name on the `}`'s line would go on with the form, R-270.
+    fn block_separator(next: Option<TokenKind>) -> &'static str {
+        let goes_on = matches!(next, Some(TokenKind::Identifier | TokenKind::PrefixedString | TokenKind::With));
+        if goes_on { "\n" } else { "" }
     }
 
     /// Notes the part just read as the form's previous one.
@@ -5028,11 +5164,24 @@ impl<'source> Parser<'source> {
     /// The form's next part, `None` where it ends.
     #[inline]
     fn form_part_read(&mut self, form: &mut FormRead) -> Option<FormPart> {
-        if form.previous == FormElement::Block {
-            return self.form_part_after_block_read(form);
+        match form.previous {
+            FormElement::Block => return self.form_part_after_block_read(form),
+            FormElement::Colon => return Some(self.form_short_body_read(form)),
+            FormElement::ShortBody if self.kind_here() == TokenKind::Else => {
+                return Some(self.connecting_word_read(form));
+            }
+            FormElement::ShortBody => return None,
+            FormElement::Word | FormElement::Operand | FormElement::OperandFailed | FormElement::NestedForm => {}
         }
         let after_word = form.previous == FormElement::Word;
         match self.kind_here() {
+            TokenKind::Colon if !after_word && form.takes_colon && self.form_colon_find(form).is_none() => {
+                Some(self.form_colon_read(form))
+            }
+            _ if !after_word && form.statement && form.takes_colon && self.leaving_statement_stands(form) => {
+                self.form_colon_report();
+                Some(self.form_short_body_read(form))
+            }
             TokenKind::In | TokenKind::Else | TokenKind::With => Some(self.connecting_word_read(form)),
             TokenKind::Identifier if !self.is_operator_hole(0) && self.is_form_word(form.previous) => {
                 Some(FormPart { node: self.form_word_read(false), element: FormElement::Word })
@@ -5064,6 +5213,144 @@ impl<'source> Parser<'source> {
             _ if after_word && self.operand_starts(0, FORM) => Some(self.form_operand_read(form)),
             _ => None,
         }
+    }
+
+    /// Whether a statement that leaves stands here, where a form's word would: a jump, or behind a form that lacks its
+    /// body a call and its `;`.
+    fn leaving_statement_stands(&self, form: &FormRead) -> bool {
+        if matches!(self.kind_here(), TokenKind::Return | TokenKind::Break | TokenKind::Continue) {
+            return true;
+        }
+        let is_call = form.lacks_body
+            && self.kind_here() == TokenKind::Identifier
+            && self.kind_ahead(1) == TokenKind::ParenOpen
+            && self.touches_previous(1);
+        let ends = |close: usize| self.kind_ahead(close + 1) == TokenKind::Semicolon;
+        is_call && self.outside_brackets_find(2, TokenKind::closes_bracket).is_some_and(ends)
+    }
+
+    /// The next token from `offset` on that `is_sought` and stands in no bracket opened since, `None` where the bracket
+    /// around them closes first.
+    fn outside_brackets_find(&self, mut offset: usize, is_sought: fn(TokenKind) -> bool) -> Option<usize> {
+        let mut depth = 0u32;
+        while self.kind_ahead(offset) != TokenKind::Eof {
+            let kind = self.kind_ahead(offset);
+            if depth == 0 && is_sought(kind) {
+                return Some(offset);
+            }
+            if kind.opens_bracket() {
+                depth += 1;
+            } else if kind.closes_bracket() {
+                depth = depth.checked_sub(1)?;
+            }
+            offset += 1;
+        }
+        None
+    }
+
+    /// Reports the `:` that is missing before the statement here. A call may lack an operator before it instead, and a
+    /// jump on the next line or before a `}` on its own the `{` of a block, so the fix is certain before no other.
+    fn form_colon_report(&mut self) {
+        let is_jump_alone = self.kind_here() != TokenKind::Identifier
+            && !self.line_breaks_before(0)
+            && self.outside_brackets_find(0, |kind| kind == TokenKind::Semicolon).is_some_and(|end| {
+                self.kind_ahead(end + 1) != TokenKind::BraceClose || self.line_breaks_before(end + 1)
+            });
+        let applicability = if is_jump_alone { Applicability::Certain } else { Applicability::Suggested };
+        let after = self.span_after_previous();
+        if self.expected_report("`:`")
+            && let Some(diagnostic) = self.tree.diagnostics.pop()
+        {
+            let helped = diagnostic.with_help("write the statement that leaves behind a `:`, or a block in braces");
+            self.tree.diagnostics.push(helped.with_edit(applicability, after, ":"));
+        }
+    }
+
+    /// The `:` behind an operand, before the one statement that ends the form, R-270. Before a block it is a mistake that
+    /// changes nothing else.
+    fn form_colon_read(&mut self, form: &mut FormRead) -> FormPart {
+        if self.kind_ahead(1) != TokenKind::BraceOpen {
+            return FormPart { node: self.form_word_read(false), element: FormElement::Colon };
+        }
+        let span = self.span_here();
+        let message = "a form's block stands without a `:`, which one statement that leaves follows";
+        let diagnostic = Diagnostic::error(Code::UnexpectedToken, message)
+            .with_primary(span, "before a block")
+            .with_help("take the `:` away")
+            .with_edit(Applicability::Certain, span, "");
+        if self.tree.diagnostics.len() == form.reported {
+            form.colon_is_mistaken = true;
+            self.tree.diagnostics.push(diagnostic);
+        }
+        self.token_take();
+        FormPart { node: self.block_read(StatementsOf::Block), element: FormElement::Block }
+    }
+
+    /// The one statement behind a form's `:`, with its own `;`, as a block without braces.
+    fn form_short_body_read(&mut self, form: &mut FormRead) -> FormPart {
+        if self.in_operator_name {
+            return FormPart { node: self.operand_read(FORM), element: FormElement::ShortBody };
+        }
+        let colon = self.token_span(self.token_before());
+        if self.statement_ends() {
+            self.expected_report("a statement that leaves");
+            return FormPart { node: 0, element: FormElement::ShortBody };
+        }
+        let is_in_form_body = std::mem::replace(&mut self.in_form_body, true);
+        let body = self.statement_block_read(StatementsOf::Scope);
+        self.in_form_body = is_in_form_body;
+        let reported = self.tree.diagnostics.len();
+        // A malformed number is no mistake of the form's.
+        if self.tree.diagnostics[form.reported..].iter().all(|error| error.code == Code::LiteralInvalid) {
+            self.short_body_check(form, body, colon);
+            form.colon_is_mistaken = self.tree.diagnostics.len() > reported;
+        }
+        FormPart { node: body, element: FormElement::ShortBody }
+    }
+
+    /// Reports a short body where none stands: in a value, behind an `else`, before one, and one that does not leave.
+    fn short_body_check(&mut self, form: &FormRead, body: u32, colon: Span) {
+        let is_before_else = self.kind_here() == TokenKind::Else;
+        let message = if !form.statement {
+            "a form with a `:` is a statement and gives no value"
+        } else if form.is_nested {
+            "a form behind an `else` takes its block in braces"
+        } else if is_before_else {
+            "a form with a `:` has no `else`"
+        } else if body != 0 && !self.tree.may_leave(NodeIndex(body)) {
+            "behind the `:` of a form stands one statement that leaves, a `return`, `break`, `continue` or a call that \
+             never returns"
+        } else {
+            return;
+        };
+        let mut diagnostic =
+            Diagnostic::error(Code::UnexpectedToken, message).with_primary(colon, "ends the form's condition");
+        if form.statement {
+            let after = self.span_after_previous();
+            let next = self.span_here();
+            // An `else` goes on with the form on the line of the `}`, and nothing but spaces may go for that.
+            let between = Span::new(self.file, after.start, if is_before_else { next.start } else { after.start });
+            let gap = &self.source[between.start as usize..between.end as usize];
+            let close = if !is_before_else && self.in_short_body && self.kind_here() != TokenKind::Semicolon {
+                // Behind braces an arm ends in its own `;`.
+                " };".to_owned()
+            } else if !is_before_else {
+                " }".to_owned() + Self::block_separator((!self.line_breaks_before(0)).then_some(self.kind_here()))
+            } else if self.kind_before() == TokenKind::Semicolon {
+                " } ".to_owned()
+            } else {
+                "; } ".to_owned()
+            };
+            diagnostic = diagnostic.with_help("write the block in braces");
+            if gap.iter().all(u8::is_ascii_whitespace) {
+                diagnostic = diagnostic.with_edit(Applicability::Certain, colon, " {").with_edit(
+                    Applicability::Certain,
+                    between,
+                    close,
+                );
+            }
+        }
+        self.tree.diagnostics.push(diagnostic);
     }
 
     /// The part after a block: a word on the line of its `}`, or none.
@@ -5125,6 +5412,7 @@ impl<'source> Parser<'source> {
     fn is_form_word(&self, previous: FormElement) -> bool {
         match previous {
             FormElement::Operand | FormElement::OperandFailed | FormElement::Block | FormElement::NestedForm => true,
+            FormElement::Colon | FormElement::ShortBody => false,
             FormElement::Word => {
                 let has_suffix = self.is_postfix_operator(2)
                     || matches!(self.kind_ahead(2), TokenKind::Dot | TokenKind::ParenOpen | TokenKind::BracketOpen)

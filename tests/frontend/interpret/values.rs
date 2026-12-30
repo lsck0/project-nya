@@ -516,3 +516,17 @@ fn r212_short_arms_and_names_for_the_whole_evaluate() {
     assert_eq!(number(&run(&database, "answer", 3u32.to_le_bytes())), 30_000 + 100 + 7 + 4);
     assert_eq!(number(&run(&database, "answer", 5u32.to_le_bytes())), 5_000 + 100 + 7);
 }
+
+#[test]
+fn r275_a_short_if_leaves_in_a_compile_time_run() {
+    let database = database_of(
+        "scope main;\n\nconst found := fn(value: u32) -> ?u32 {\n    if value > 9: return .none;\n    return .some(value);\n};\n\n\
+         const answer := fn(value: u32) -> u32 {\n    let mut sum: u32 = 0;\n    loop limit none {\n        \
+         sum += 1;\n        if sum == 2: continue;\n        if sum > 5: break;\n    }\n    \
+         if value != 3 and let .some(kept) := found(value): return kept * 100 + sum;\n    \
+         if let .none := found(value): return 7;\n    return sum;\n};\n",
+    );
+    for (value, expected) in [(2u32, 206), (3, 6), (12, 7)] {
+        assert_eq!(number(&run(&database, "answer", value.to_le_bytes())), expected, "{value}");
+    }
+}

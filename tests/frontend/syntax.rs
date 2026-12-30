@@ -11,6 +11,7 @@ use frontend::format::print;
 use frontend::syntax::{
     NodeKind, SyntaxTree, TokenIndex, TokenKind, Tokens, lex, parse, pattern_names_check, scope_line_missing,
 };
+use fuzz::grammar::{Agreement, parse_compare};
 use harness::sim::Seed;
 
 use crate::check::{
@@ -2037,6 +2038,57 @@ fn r142_one_slip_in_an_arm_is_at_most_one_error_and_its_certain_fix_parses() {
             (2..arm.len()).filter(is_slip).map(|place| source_of_arm(&[&arm[..place], &arm[place + 1..]].concat())),
         );
     }
+    slips_check(&sources);
+}
+
+#[test]
+fn r142_one_slip_in_a_short_if_is_at_most_one_error_and_its_certain_fix_parses() {
+    let strays = [":", ",", ";", "and"];
+    let behind_colon = ["else { x(); }", "else if d { x(); }", "y();", "let b: u32 = c;"];
+    let bodies = ["1", "x + 1", "a = 1", "{ return; }", "{ 1 }", "let b: u32 = c", "if d: return", "switch x { }", ""];
+    let guards: [&[&str]; 7] = [
+        &["if", "a", ":", "return", ";"],
+        &["if", "a == 0", ":", "return .error(.empty)", ";"],
+        &["if", "a", "and", "not b", ":", "x()", ";"],
+        &["loop { if", "a", ":", "break", "; }"],
+        &["if", "let .some(b) := c", ":", "return b", ";"],
+        &["if", "a", "and", "let .some(b) := c", "and", "b > 1", ":", "return b", ";"],
+        &["switch x { case 0: if", "a", ":", "continue", "; }"],
+    ];
+    let source_of = |pieces: &[&str]| body_of_main(&format!("say a; {}\n    go();", pieces.join(" ")));
+    let mut sources = Vec::new();
+    for guard in guards {
+        for place in 1..=guard.len() {
+            sources.extend(strays.map(|slip| source_of(&[&guard[..place], &[slip], &guard[place..]].concat())));
+        }
+        let [colon, body, end] = [guard.len() - 3, guard.len() - 2, guard.len() - 1];
+        for place in body..=guard.len() {
+            // A declaration before the statement of an arm is two mistakes: it does not leave, and the arm has ended.
+            let is_one_slip = |slip: &&str| place > body || !guard[0].starts_with("switch") || !slip.starts_with("let");
+            let slips = behind_colon.iter().copied().filter(is_one_slip);
+            let written = |slip: &'static str| if place == end { slip.trim_end_matches(';') } else { slip };
+            sources.extend(slips.map(|slip| source_of(&[&guard[..place], &[written(slip)], &guard[place..]].concat())));
+        }
+        sources.push(source_of(&[&guard[..colon], &guard[body..]].concat()));
+        sources.push(source_of(&[&guard[..end], &[&guard[end][1..]]].concat()));
+        sources.push(source_of(&[&guard[..end], &[&guard[end].replace(';', ",")]].concat()));
+        sources.extend(bodies.map(|other| source_of(&[&guard[..body], &[other], &guard[end..]].concat())));
+    }
+    let lines = [
+        "if a; if b: return;",
+        "if a; b: return;",
+        "if a, b: return;",
+        "if a; const g := fn(T: type) requires T: Numeric { };",
+        "say a, b; if c: return;",
+        "if a: return b;; if c: return;",
+        "loop { if a; if b: break; }",
+    ];
+    sources.extend(lines.map(body_of_main));
+    slips_check(&sources);
+}
+
+/// Holds that each source with one slip has at most one error, and parses after fixes that are all `certain`.
+fn slips_check(sources: &[String]) {
     let mut problems = Vec::new();
     for source in sources {
         let tree = parse(source.as_bytes(), FileId(0), "main");
@@ -2111,5 +2163,139 @@ fn r212_a_mark_is_no_name_for_the_whole() {
     }
     for statement in ["switch x { case @inline: {}; }", "f(g @trace(\"a\") { x; });"] {
         assert_ne!(pattern_name_errors(&body_of_main(statement)), [], "{statement}");
+    }
+}
+
+#[test]
+fn r275_a_short_if_is_a_condition_a_colon_and_one_statement_that_leaves() {
+    for statements in [
+        "if a: return; go();",
+        "if count == 0: return .error(.empty);",
+        "if a and not b: exit(1);",
+        "if let .error(e) := result: return .error(e);",
+        "if ready and let .some(port) := found.get(0): return port;",
+        "if let whole @ .some(_) := f(.{ a = 1 }): return whole;",
+        "loop { if a: break; if b: continue; }",
+        "loop:outer { if a: break outer; if b: continue outer; }",
+        "switch x { case 0: if a: return; case _: { if b: return; }; }",
+        "if a { if b: return; } else { if c: return; }",
+        "if a: return if b { 1 } else { 2 };",
+        "defer { if a: go(); }",
+        "defer if a: b();",
+        "defer(.error) if a: b();",
+        "switch x { case 0: defer if a: b(); case _: {}; }",
+        "if ask(n)!: return .value(1);",
+        "if a?: return;",
+        "if let .some(x) := a!: return x;",
+        "if b and a!: return;",
+        "if a! and b: return;",
+        "retry a until (b); if c: go();",
+    ] {
+        let source = body_of_main(statements);
+        let tree = parse(source.as_bytes(), FileId(0), "main");
+        assert_eq!(tree.diagnostics.len(), 0, "{statements}: {:?}", tree.diagnostics);
+        assert_eq!(print(&tree, source.as_bytes()).as_deref(), Ok(source.as_bytes()), "{statements}");
+    }
+}
+
+#[test]
+fn r270_a_right_statement_has_no_error_whatever_stands_before_it_on_its_line() {
+    let statements = [
+        "f a;",
+        "say \"one\";",
+        "retry a until (b);",
+        "a = b;",
+        "go(a);",
+        "let b: u32 = c;",
+        "const g := fn(T: type) requires T: Numeric { };",
+        "if a: return;",
+        "if let .some(b) := c and d: return b;",
+        "if a { b(); }",
+        "f a: return;",
+        "for a in b { }",
+        "loop:l { if a: break l; }",
+        "switch x { case 0: f a; case 1 if a!: if b: go(); case _: {}; }",
+        "defer f a;",
+    ];
+    let mut problems = Vec::new();
+    for before in statements {
+        for middle in statements {
+            for behind in statements {
+                // A name on the line of a `}` goes on with its form.
+                let goes_on = |next: &str| {
+                    next.starts_with(['f', 's', 'r', 'a', 'g'])
+                        && !["for", "switch"].iter().any(|word| next.starts_with(word))
+                };
+                if [(before, middle), (middle, behind)].iter().any(|(one, two)| one.ends_with('}') && goes_on(two)) {
+                    continue;
+                }
+                let line = format!("{before} {middle} {behind}");
+                for source in [body_of_main(&line), body_of_main(&format!("loop {{ {line} }}"))] {
+                    let tree = parse(source.as_bytes(), FileId(0), "main");
+                    if let Some(diagnostic) = tree.diagnostics.first() {
+                        problems.push(format!("{line}: {}", diagnostic.message));
+                    }
+                    // The grammar takes a reserved word on the line of a form's `}` for a word of the form.
+                    match parse_compare(source.as_bytes()) {
+                        Ok(Agreement::Accepted | Agreement::SkippedReservedAfterBlock) => {}
+                        other => problems.push(format!("{line}: {other:?}")),
+                    }
+                }
+            }
+        }
+    }
+    assert!(problems.is_empty(), "{} problems: {:#?}", problems.len(), &problems[..problems.len().min(20)]);
+}
+
+/// A form with a `:` is one error where its body does not leave, and its fix writes the braces, R-270, R-275.
+#[test]
+fn r270_a_colon_in_a_form_takes_no_other_body_and_no_else() {
+    for (written, fixed) in [
+        ("if a: b = 1;", "if a { b = 1; }"),
+        ("if a: let b := 1;", "if a { let b := 1; }"),
+        ("if a: if b: return;", "if a { if b: return; }"),
+        ("if a: b { }", "if a { b { } }"),
+        ("if a: b + 1;", "if a { b + 1; }"),
+        ("if a: { return; }", "if a { return; }"),
+        ("if a: { return; } else { b(); }", "if a { return; } else { b(); }"),
+        ("if a: return; else { b(); }", "if a { return; } else { b(); }"),
+        ("if a: return;\n    else { b(); }", "if a { return; } else { b(); }"),
+        ("if a: return; else if b { c(); }", "if a { return; } else if b { c(); }"),
+        ("if a { b(); } else if c: return;", "if a { b(); } else if c { return; }"),
+        ("if a: return", "if a: return;"),
+        ("if a: return b;;", "if a: return b;"),
+        ("if a: return;; if b: return;", "if a: return; if b: return;"),
+        ("if a: b = 1; go();", "if a { b = 1; }\n go();"),
+        ("if a: switch b { }; go();", "if a { switch b { } }\n go();"),
+        ("switch x { case 0: if a: b = 1; }", "switch x { case 0: if a { b = 1; }; }"),
+        ("if a return;", "if a: return;"),
+        ("if a: return else { b(); }", "if a { return; } else { b(); }"),
+        ("if a: return else { b(); };", "if a { return; } else { b(); }"),
+        ("if a: { return; };", "if a { return; }"),
+    ] {
+        let source = body_of_main(written);
+        let tree = parse(source.as_bytes(), FileId(0), "main");
+        assert_eq!(tree.diagnostics.len(), 1, "{written}: {:?}", tree.diagnostics);
+        assert_eq!(tree.diagnostics[0].code, Code::UnexpectedToken, "{written}");
+        let applied = certain_edits_apply(source.as_bytes(), &tree);
+        assert_eq!(String::from_utf8_lossy(&applied), body_of_main(fixed), "{written}");
+        assert_eq!(problems(&applied), [], "{fixed}");
+    }
+    // Braces would give no value either, nothing stands for what is missing, and a comment would be lost.
+    for written in [
+        "let x := if a: return 1;",
+        "go(if a: return);",
+        "if a:",
+        "if a:; go();",
+        "if a: return; // b\n    else { }",
+        "if not a go();",
+        "if a\n        return;",
+        "loop { if a break; }",
+        "if a and, b: return;",
+    ] {
+        let source = body_of_main(written);
+        let found = problems(source.as_bytes());
+        assert_eq!(found.len(), 1, "{written}: {found:?}");
+        assert!(found[0].2.iter().all(|edit| edit.0 != Applicability::Certain), "{written}: {found:?}");
     }
 }

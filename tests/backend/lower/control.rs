@@ -1076,3 +1076,17 @@ fn r212_a_name_for_the_whole_behind_a_pointer_writes_through() {
         5 + 50,
     );
 }
+
+#[test]
+fn r275_a_short_if_leaves_at_run_time() {
+    answers(
+        "lower_short_if",
+        "const counted := fn(reading: Reading) -> s32 {\n    if let .counted(n) := reading: return n;\n    \
+         if let .scaled(pair) := reading and pair.left > 5: return pair.left;\n    return 100;\n};\n\n\
+         const answer := fn() -> s32 {\n    let mut total: s32 = 0;\n    let mut index: s32 = 0;\n    loop limit none {\n        \
+         index += 1;\n        if index == 2: continue;\n        if index > 4: break;\n        total += index;\n    }\n    \
+         return total + counted(.counted(20)) + counted(.scaled(.{ left = 7, right = 1 })) \
+         + counted(.scaled(.{ left = 2, right = 1 })) + counted(.missing);\n};\n",
+        1 + 3 + 4 + 20 + 7 + 100 + 100,
+    );
+}

@@ -168,6 +168,19 @@ fn r438_stds_scopes_are_offered_with_their_import() {
     assert_eq!(accepted(&text, printed.expect("`std/io` has the name")), expected);
 }
 
+/// The statement behind the `:` of an `if` or a `case` may call a function, and no type stands there.
+#[test]
+fn a_function_is_offered_behind_a_colon_that_a_statement_follows() {
+    for written in
+        ["if second == 1: alph|", "if let .some(found) := second: alph|", "switch second { case 1 if true: alph|"]
+    {
+        assert!(labels(&completed(written).1).contains(&"alpha_make"), "{written}");
+    }
+    for written in ["let made: alph|", "if second == 1 { let made: alph|"] {
+        assert!(!labels(&completed(written).1).contains(&"alpha_make"), "{written}");
+    }
+}
+
 /// The whole `std` is more than one request reads, so the first answers lack names and the index grows with each.
 #[test]
 fn a_client_that_asks_again_is_offered_all_of_std() {

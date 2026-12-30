@@ -18,6 +18,7 @@
 use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroU32;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -171,7 +172,11 @@ impl Skeleton {
         let mut text = "(".to_owned();
         for (index, &part) in self.parts.iter().enumerate() {
             let word = self.word_of(part);
-            if index > 0 && word != b":" && self.word_of(self.parts[index - 1]) != b":" {
+            // A label's `:` touches both sides, `(while:_ _ {_})`, and the one before a statement what it ends, R-270.
+            let is_label = index > 1
+                && self.word_of(self.parts[index - 1]) == b":"
+                && self.parts[index - 2].kind == PartKind::Word;
+            if index > 0 && word != b":" && !is_label {
                 text.push(' ');
             }
             match part.kind {
@@ -2461,7 +2466,7 @@ impl<'syntax, 'db> UseFinder<'syntax, 'db> {
                     let to = tree.children(slot).count() as u32;
                     self.operand(PartKind::Operand, Piece { node: slot, from: 0, to });
                 }
-                NodeKind::Block => self.operand(PartKind::Block, piece_of(tree, slot)),
+                NodeKind::Block if !tree.is_short_body(slot) => self.operand(PartKind::Block, piece_of(tree, slot)),
                 _ => self.operand(PartKind::Operand, piece_of(tree, slot)),
             }
         }
@@ -2643,19 +2648,30 @@ struct Placed {
     declared: NodeIndex,
 }
 
-/// The block after the `else` of a `let`, whose end no path reaches, R-212: the checker's to hold, since only it knows
-/// which calls do not return.
+/// What a block whose end no path reaches stands behind: the `else` of a `let`, R-212, or the `:` of a form, R-270, as
+/// the block of its one statement.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct LetElse {
-    /// The block in the core tree.
+pub enum LeavingBehind {
+    LetElse,
+    Colon,
+}
+
+/// A block of the core tree whose end no path reaches: the checker's to hold, since only it knows which calls do not
+/// return. Its error points in the declaration's copy at `word`, the `else` or the `:`, or the use's word when a template
+/// wrote it. The block ends there at `end`, `None` when a template wrote it or when a name behind it on its line would go
+/// on with a form in braces; in an arm those braces need a `;` of their own behind them, R-046.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct LeavingBlock {
     pub block: NodeIndex,
-    /// Where its error points in the declaration's copy: the `else`, or the use's word when a template wrote it.
+    pub behind: LeavingBehind,
     pub word: [u32; 2],
+    pub end: Option<NonZeroU32>,
+    pub is_in_arm: bool,
 }
 
 const _: () = assert!(size_of::<TokenOrigin>() == 8);
 const _: () = assert!(size_of::<Jump>() == 8);
-const _: () = assert!(size_of::<LetElse>() == 12);
+const _: () = assert!(size_of::<LeavingBlock>() == 20);
 const _: () = assert!(size_of::<JumpPlace>() == 24);
 const _: () = assert!(size_of::<Placed>() == 16);
 
@@ -2696,8 +2712,8 @@ pub struct Expanded {
     /// The declarations that hold an eager operand's value, by node. Where the operand is a place the name is that
     /// place and no copy of its value, R-268.
     pub temporaries: Vec<NodeIndex>,
-    /// The `else` blocks of its `let`s, by node.
-    pub let_elses: Vec<LetElse>,
+    /// The blocks whose end no path may reach, by node.
+    pub leaving_blocks: Vec<LeavingBlock>,
     /// Those of the expansion and the jumps', positioned in the declaration's copy.
     pub diagnostics: Vec<Diagnostic>,
     /// The tokens the outermost expansions wrote or placed, in order.
@@ -2781,11 +2797,10 @@ impl Expanded {
         Some(self.jumps[found].target).filter(|&target| target != SyntaxTree::ROOT)
     }
 
-    /// The `else` of the `let` this block stands behind, where its error points when a path reaches its end, R-212.
-    pub fn let_else(&self, block: NodeIndex) -> Option<Span> {
-        let found = self.let_elses.binary_search_by_key(&block, |known| known.block).ok()?;
-        let [start, end] = self.let_elses[found].word;
-        Some(Span::new(FileId(0), start, end))
+    /// What is known of this block when no path may reach its end.
+    pub fn leaving_block(&self, block: NodeIndex) -> Option<LeavingBlock> {
+        let found = self.leaving_blocks.binary_search_by_key(&block, |known| known.block).ok()?;
+        Some(self.leaving_blocks[found])
     }
 
     /// The tokens of the outermost expansions but their trivia, in order, each with its text and origin.
@@ -2836,7 +2851,7 @@ impl Expanded {
         Some(BodyLayout {
             text: String::from_utf8_lossy(text).into_owned(),
             jumps: self.jumps.iter().filter_map(jump).collect(),
-            let_elses: self.let_elses.iter().filter_map(|known| position(known.block)).collect(),
+            leaving_blocks: self.leaving_blocks.iter().filter_map(|known| position(known.block)).collect(),
         })
     }
 }
@@ -2846,8 +2861,8 @@ impl Expanded {
 pub struct BodyLayout {
     pub text: String,
     pub jumps: Vec<JumpPlace>,
-    /// The blocks whose end no path may reach, `Expanded::let_elses`.
-    pub let_elses: Vec<Position>,
+    /// The blocks whose end no path may reach, `Expanded::leaving_blocks`.
+    pub leaving_blocks: Vec<Position>,
 }
 
 /// A `break` or `continue`, by its kind, and the loop or labelled block it leaves.
@@ -2881,8 +2896,8 @@ enum Step {
     Close { kind: NodeKind, first: u32, mark: u32, leaf: [u32; 2] },
     /// The result before this is an operand of `expansion`, an id of the output.
     Placed { expansion: u32, owned: bool, declared: NodeIndex },
-    /// The result before this is the block behind the `else` of a `let`, whose word this is.
-    LetElse { word: [u32; 2] },
+    /// The result before this is a block whose end no path may reach, the rest as `LeavingBlock` has it.
+    Leaving { behind: LeavingBehind, word: [u32; 2], end: Option<NonZeroU32>, is_in_arm: bool },
     /// The result before this is an outermost expansion begun at token `first`.
     Region { first: u32 },
 }
@@ -3203,9 +3218,10 @@ impl<'syntax> Writer<'syntax> {
             self.output.placed.extend(placed);
             let [from, to] = [NodeIndex(first), node].map(|at| before.temporaries.partition_point(|&it| it < at));
             self.output.temporaries.extend(before.temporaries[from..to].iter().map(|&it| moved(it)));
-            let [from, to] = [NodeIndex(first), node].map(|at| before.let_elses.partition_point(|it| it.block < at));
-            let let_elses = before.let_elses[from..to].iter().map(|it| LetElse { block: moved(it.block), ..*it });
-            self.output.let_elses.extend(let_elses);
+            let [from, to] =
+                [NodeIndex(first), node].map(|at| before.leaving_blocks.partition_point(|it| it.block < at));
+            let blocks = before.leaving_blocks[from..to].iter();
+            self.output.leaving_blocks.extend(blocks.map(|it| LeavingBlock { block: moved(it.block), ..*it }));
         }
     }
 
@@ -3298,9 +3314,15 @@ impl<'syntax> Writer<'syntax> {
                     self.output.placed.push(Placed { node: NodeIndex(node), expansion, owned, declared });
                 }
             }
-            Step::LetElse { word } => {
+            Step::Leaving { behind, word, end, is_in_arm } => {
                 if let Some(&block) = self.scratch.results.last() {
-                    self.output.let_elses.push(LetElse { block: NodeIndex(block), word });
+                    self.output.leaving_blocks.push(LeavingBlock {
+                        block: NodeIndex(block),
+                        behind,
+                        word,
+                        end,
+                        is_in_arm,
+                    });
                 }
             }
             Step::Region { first } => {
@@ -3325,8 +3347,9 @@ impl<'syntax> Writer<'syntax> {
             owned,
             declared,
         }));
-        if let Ok(found) = before.let_elses.binary_search_by_key(&node, |known| known.block) {
-            self.scratch.steps.push(Step::LetElse { word: before.let_elses[found].word });
+        if let Ok(found) = before.leaving_blocks.binary_search_by_key(&node, |known| known.block) {
+            let LeavingBlock { behind, word, end, is_in_arm, .. } = before.leaving_blocks[found];
+            self.scratch.steps.push(Step::Leaving { behind, word, end, is_in_arm });
         }
     }
 
@@ -3646,9 +3669,25 @@ impl<'syntax> Writer<'syntax> {
                 self.scratch.steps.push(Step::TemporaryName { expansion, parameter: site.parameter, at });
             }
             SiteKind::Operand | SiteKind::Block => {
-                let word = self.let_else_word(expansion, piece);
-                self.scratch.steps.extend(word.map(|word| Step::LetElse { word }));
-                self.scratch.steps.extend([placed, Step::Piece { piece, depth }]);
+                self.scratch.steps.extend(self.leaving_of(expansion, piece));
+                self.scratch.steps.push(placed);
+                let short = Some(piece.node).filter(|&node| self.syntax.tree.is_short_body(node));
+                match short.and_then(|body| self.syntax.tree.slot(body, 0)) {
+                    Some(statement) if site_kind == SiteKind::Block => {
+                        let brace = |from| Step::Tokens { expansion, from, to: from + 1 };
+                        let space = Step::Added { expansion, kind: TokenKind::Whitespace, at };
+                        let steps = [
+                            brace(at),
+                            space,
+                            Step::Node { expansion: 0, node: statement, depth: depth + 1 },
+                            space,
+                            brace(template.last_token(node).0),
+                            self.close_step(NodeKind::Block, [0, 0]),
+                        ];
+                        self.schedule(steps.into_iter());
+                    }
+                    _ => self.scratch.steps.push(Step::Piece { piece, depth }),
+                }
             }
             SiteKind::Parenthesized => {
                 let added = |kind| Step::Added { expansion, kind, at };
@@ -3713,13 +3752,24 @@ impl<'syntax> Writer<'syntax> {
         }
     }
 
-    /// The `else` of the `let` this expansion is of, when the operand is the block behind it.
-    fn let_else_word(&self, expansion: u32, operand: Piece) -> Option<[u32; 2]> {
+    /// The step that notes what the operand stands behind, where no path may reach its end: the `else` of the `let` this
+    /// expansion is of, or the `:` of its form.
+    fn leaving_of(&self, expansion: u32, operand: Piece) -> Option<Step> {
         let tree = &self.syntax.tree;
         let used = self.expansion.get(expansion)?.piece.node;
-        let is_otherwise = tree.kind(used) == NodeKind::Declaration && tree.slot(used, 4) == Some(operand.node);
-        let before = (0..tree.main_token(operand.node).0).rev().map(TokenIndex);
-        let word = before.take_while(|_| is_otherwise).find(|&token| tree.tokens.kind(token) == TokenKind::Else)?;
+        let behind = if tree.kind(used) == NodeKind::Declaration && tree.slot(used, 4) == Some(operand.node) {
+            LeavingBehind::LetElse
+        } else if tree.is_short_body(operand.node) {
+            LeavingBehind::Colon
+        } else {
+            return None;
+        };
+        let word_kind = match behind {
+            LeavingBehind::LetElse => TokenKind::Else,
+            LeavingBehind::Colon => TokenKind::Colon,
+        };
+        let mut before = (0..tree.main_token(operand.node).0).rev().map(TokenIndex);
+        let word = before.find(|&token| tree.tokens.kind(token) == word_kind)?;
         let span = match self.before {
             Some(before) => before.place_by(&self.output.expansions, word),
             None => {
@@ -3727,7 +3777,21 @@ impl<'syntax> Writer<'syntax> {
                 Span::new(FileId(0), range.start, range.end)
             }
         };
-        Some([span.start, span.end])
+        let last = tree.last_token(operand.node);
+        let end = match self.before.map(|before| before.origins[last.0 as usize]) {
+            Some(origin) if origin.expansion != 0 => None,
+            Some(origin) => NonZeroU32::new(origin.start + tree.tokens.range(last).end - tree.tokens.range(last).start),
+            None => NonZeroU32::new(tree.tokens.range(last).end),
+        };
+        let text = |token| tree.tokens.text(token, &self.syntax.source);
+        let next = (last.0 + 1..tree.tokens.count())
+            .map(TokenIndex)
+            .find(|&token| !tree.tokens.kind(token).is_trivia() || text(token).contains(&b'\n'));
+        let end = end.filter(|_| next.is_none_or(|token| tree.tokens.kind(token) != TokenKind::Identifier));
+        let mut before_form = (0..tree.main_token(used).0).rev().map(TokenIndex);
+        let previous = before_form.find(|&token| !tree.tokens.kind(token).is_trivia());
+        let is_in_arm = previous.is_some_and(|token| tree.tokens.kind(token) == TokenKind::Colon);
+        Some(Step::Leaving { behind, word: [span.start, span.end], end, is_in_arm })
     }
 
     /// The names a pattern binds in place of its splice: one as itself, several as a tuple, and none as the empty
@@ -4026,12 +4090,16 @@ mod tests {
             "(for:_ _ in _ {_})",
             "(if _ and _ {_} else _)",
             "(if _ and _ {_})",
+            "(if _ and _: _)",
             "(if _ {_} else _)",
             "(if _ {_})",
+            "(if _: _)",
             "(if let _ := _ and _ {_} else _)",
             "(if let _ := _ and _ {_})",
+            "(if let _ := _ and _: _)",
             "(if let _ := _ {_} else _)",
             "(if let _ := _ {_})",
+            "(if let _ := _: _)",
             "(let _ := _ else {_})",
             "(not _)",
             "(while _ and _ limit _ {_})",
@@ -4105,6 +4173,23 @@ mod tests {
         for (source, expected) in cases {
             assert_eq!(core(source), expected, "{source}");
         }
+    }
+
+    #[test]
+    fn a_short_if_is_the_switch_of_the_one_with_braces() {
+        for (short, braces) in [
+            ("if a: return;", "if a { return; }"),
+            ("if a < 1: exit(1);", "if a < 1 { exit(1); }"),
+            ("if let .some(v) := o(): return v;", "if let .some(v) := o() { return v; }"),
+            (
+                "if a and let .some(v) := o() and v > 1: return v;",
+                "if a and let .some(v) := o() and v > 1 { return v; }",
+            ),
+            ("if let .some(v) := o() and v > 1: return v;", "if let .some(v) := o() and v > 1 { return v; }"),
+        ] {
+            assert_eq!(core(short), core(braces), "{short}");
+        }
+        assert_eq!(core("if a: return;"), "switch a { case true: { return; }; case false: {}; }");
     }
 
     #[test]
@@ -4799,12 +4884,12 @@ mod tests {
             let text = |source: &[u8], at: Range<u32>| {
                 String::from_utf8_lossy(&source[at.start as usize..at.end as usize]).into_owned()
             };
-            let place = |known: &LetElse| {
-                let span = expanded.let_else(known.block).expect("a block of its own");
+            let place = |known: &LeavingBlock| {
+                let [start, end] = expanded.leaving_block(known.block).expect("a block of its own").word;
                 let block = text(&expanded.syntax.source, expanded.syntax.tree.byte_range(known.block));
-                (block, text(&written.source, span.start..span.end))
+                (block, text(&written.source, start..end))
             };
-            expanded.let_elses.iter().map(place).collect()
+            expanded.leaving_blocks.iter().map(place).collect()
         };
         let own = |block: &str, word: &str| (block.to_owned(), word.to_owned());
         assert_eq!(marked("const main := fn() { let .some(v) := o() else { 0 }; use(v); };\n"), [own("{ 0 }", "else")]);
@@ -4867,7 +4952,7 @@ mod tests {
         let found: Vec<_> = layout.jumps.iter().map(|jump| (word(jump.at), jump.target.and_then(word))).collect();
         assert_eq!(found, [(Some("break"), Some("loop:outer")), (Some("break"), Some("loop"))], "{}", layout.text);
         let layout = expanded("let .some(v) := o() else { 0 };").body_layout().expect("main has a body");
-        let at = layout.let_elses[0];
+        let at = layout.leaving_blocks[0];
         assert!(
             layout.text.lines().nth(at.line as usize - 1).expect("a line")[at.column as usize - 1..].starts_with('{')
         );

@@ -558,8 +558,8 @@ impl<'tree> Layout<'tree> {
     fn node_spacings_set(&mut self, node: NodeIndex) {
         let tree = self.tree;
         match tree.kind(node) {
-            // The one statement behind the `:` of a `case`, which its `Case` puts on the line.
-            NodeKind::Block if self.kind(self.first_token(node)) != TokenKind::BraceOpen => {}
+            // The one statement behind a `:`, on the line of what holds it.
+            NodeKind::Block if tree.is_short_body(node) => self.flag_set(self.first_token(node), JOINS_LINE),
             NodeKind::File | NodeKind::Block | NodeKind::Members | NodeKind::Annotations => {
                 self.items_start_lines(tree.children(node));
             }
@@ -602,6 +602,9 @@ impl<'tree> Layout<'tree> {
             }
             NodeKind::Function => self.function_spacings_set(node),
             NodeKind::Requires => self.flag_set(self.first_token(node), JOINS_LINE),
+            NodeKind::Word if self.kind(self.first_token(node)) == TokenKind::Colon => {
+                self.sides_set(self.first_token(node), Sides { left: Glue::Touch, right: Glue::Space });
+            }
             NodeKind::Word | NodeKind::LabeledBlock | NodeKind::Loop => self.label_touches_word(tree.slot(node, 0)),
             NodeKind::OperatorName => {
                 for token in self.first_token(node) + 1..=self.last_token(node) {

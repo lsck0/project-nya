@@ -5,7 +5,10 @@ use std::path::Path;
 
 use harness::sim::Seed;
 
-use super::super::check::{CORE_PATH, check_error_text, check_run, codes_and_lines, platform_with_std, primary_span};
+use super::super::check::{
+    CORE_PATH, check_error_text, check_run, codes_and_lines, platform_with_std, primary_span,
+    text_certain_edits_applied,
+};
 
 #[test]
 fn a_body_ends_by_leaving_its_last_statement() {
@@ -444,4 +447,41 @@ fn r276_an_assignment_behind_a_let_in_a_condition_is_one_error() {
     ] {
         body_error(&format!("    if {condition} {{}}\n    return 1;\n"), "N0003", 1);
     }
+}
+
+#[test]
+fn r275_a_short_if_takes_a_call_only_where_it_never_returns() {
+    for body in [
+        "    if flag: leave();\n    return 1;\n",
+        "    if flag: return 1;\n    return 2;\n",
+        "    if let .counted(n) := sample: return n;\n    return 1;\n",
+        "    if flag and let .counted(n) := sample: return n;\n    return 1;\n",
+        "    loop { if flag: break; if count > 1: continue; }\n    return 1;\n",
+    ] {
+        body_checks(body);
+    }
+    body_error("    if flag: f(sample, flag, count, small);\n    return 1;\n", "N0040", 1);
+    let source = |body: &str| {
+        format!("scope main;\n\nconst go := fn() {{}};\n\nconst f := fn(flag: b8, count: u32) {{\n    {body}\n}};\n")
+    };
+    let error_of = |body: &str| {
+        let (_, _, diagnostics) = check_run(&platform_with_std(Seed(0)), source(body).as_bytes());
+        assert_eq!(diagnostics.len(), 1, "{body}: {diagnostics:?}");
+        diagnostics[0].clone()
+    };
+    for (written, fixed) in [
+        ("if flag: go();", "if flag { go(); }"),
+        (
+            "switch count { case 0: if flag: go(); case _: {}; }",
+            "switch count { case 0: if flag { go(); }; case _: {}; }",
+        ),
+    ] {
+        let applied = text_certain_edits_applied(source(written).as_bytes(), &error_of(written));
+        assert_eq!(applied, source(fixed), "{written}");
+    }
+    // Behind a `}` the `go` on its line would be a word of the form.
+    assert_eq!(error_of("if flag: go(); go();")["edits"], serde_json::json!([]));
+    // Its end is reached where the condition fails, and its names end with it.
+    body_error("    if flag: return 1;\n", "N0016", 2);
+    body_error("    if let .counted(n) := sample: return n;\n    return n;\n", "N0008", 2);
 }

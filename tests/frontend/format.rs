@@ -535,3 +535,13 @@ fn r046_format_writes_an_arm_in_one_form() {
     );
     formatted_assert(&body("let whole@.{x,y}:=point;"), &body("    let whole @ .{ x, y } := point;"));
 }
+
+/// Neither form of a guard is written as the other, R-275.
+#[test]
+fn r275_format_keeps_a_short_if_and_one_with_braces() {
+    let body = |statements: &str| format!("scope main;\nconst f := fn() {{\n{statements}\n}};\n");
+    formatted_assert(
+        &body("if   a==0 :return   1 ;\nif let .some(x):=y  and b:\n return x;\nif a{return 1;}"),
+        &body("    if a == 0: return 1;\n    if let .some(x) := y and b: return x;\n    if a { return 1; }"),
+    );
+}

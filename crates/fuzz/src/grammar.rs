@@ -401,6 +401,7 @@ impl GrammarTree {
     fn is_blank_after(&self, index: usize, source: &[u8]) -> bool {
         match source.get(self.ends[index] as usize..).unwrap_or_default() {
             [] | [b'/', b'/', ..] => true,
+            [b':', ..] => !self.is_blank_before(index, source),
             [next, ..] => is_blank(*next) || b"]),;".contains(next),
         }
     }
@@ -743,6 +744,7 @@ impl GrammarTree {
             match self.name(index) {
                 "operator_chain" => self.chain_read(index, parents[index], source).err(),
                 "form" => self.form_refusal(index, source),
+                "number" => self.number_dot_refusal(index, parents[index], source),
                 "operator" if ASSIGNMENTS.contains(&text) => {
                     Some(format!("the assignment `{}` at {at} is no operator, R-116", String::from_utf8_lossy(text)))
                 }
@@ -910,6 +912,17 @@ impl GrammarTree {
             .then(|| format!("the form at {} assigns as a statement, R-269", self.starts[index]))
     }
 
+    /// Why the number at `index` has no member, `5. x`: a `.` that touches it and stands before a space misses its digit,
+    /// R-262, where the grammar reads a member of the number.
+    fn number_dot_refusal(&self, index: usize, parent: usize, source: &[u8]) -> Option<String> {
+        if self.children(parent).next() != Some(index) {
+            return None;
+        }
+        let after = source[self.ends[index] as usize..].strip_prefix(b".")?;
+        let misses_digit = after.first().is_none_or(|&byte| is_blank(byte)) || after.starts_with(b"//");
+        misses_digit.then(|| format!("the `.` at {} misses its digit, R-262", self.ends[index]))
+    }
+
     /// Why the form at `index` is none: a name is a word only before a spaced operand, R-270, so neither `a'c'` nor
     /// `a - {` opens one, and a `limit` clause bounds what stands before it, which `in`, `else` and `with` still lack.
     fn form_refusal(&self, index: usize, source: &[u8]) -> Option<String> {
@@ -922,10 +935,20 @@ impl GrammarTree {
             if self.name(word) == "label" && self.name(next) != "block" && self.starts[next] == self.ends[word] {
                 return Some(format!("the label at {} touches its operand, R-270", self.starts[word]));
             }
+            if self.name(word) == "operator_chain" && self.text(next, source) == b":" {
+                let last = self.children(word).last();
+                let read = self.chain_read(word, index, source).ok()?;
+                return (read.words.last().copied() == last)
+                    .then(|| format!("no operand after the word before the `:` at {}, R-270", self.starts[next]));
+            }
             if self.name(word) != "word" {
                 return None;
             }
             let at = self.starts[word];
+            if self.text(word, source) == b":" {
+                return (self.name(next) == "identifier")
+                    .then(|| format!("a name and no statement stands behind the `:` at {at}, R-270"));
+            }
             if is_form_word(self.text(word, source)) {
                 return (self.name(next) == "limit_clause")
                     .then(|| format!("no operand after the word at {at}, R-270"));
@@ -984,7 +1007,7 @@ fn is_operator_name(text: &[u8]) -> bool {
         let next = inner.get(at + 1);
         match byte {
             b':' if next == Some(&b'=') && !inner.get(at + 2).is_some_and(is_symbol) => let_stands(inner, at),
-            b':' => next.is_some_and(is_symbol) || label_stands(inner, at),
+            b':' => next.is_some_and(is_symbol) || label_stands(inner, at) || body_stands(inner, at),
             b'$' => next.is_some_and(is_symbol) && at > 0 && is_symbol(&inner[at - 1]),
             _ => is_word(byte) || is_symbol(byte) || is_blank(*byte) || b"{}[].".contains(byte),
         }
@@ -1040,6 +1063,13 @@ fn label_stands(inner: &[u8], at: usize) -> bool {
     matches!(last_word(&inner[..at]).1, b"for" | b"while")
         && inner.get(at + 1) == Some(&b'_')
         && after_hole(&inner[at + 1..]).is_some()
+}
+
+/// Whether the `:` at `at` of an operator's name stands before the body of a short form, `(if _: _)`, R-275.
+fn body_stands(inner: &[u8], at: usize) -> bool {
+    let (before, hole) = last_word(inner[..at].trim_ascii_end());
+    let is_last = after_hole(&inner[at + 1..]).is_some_and(<[u8]>::is_empty);
+    hole == b"_" && !before.trim_ascii_end().is_empty() && is_last
 }
 
 /// The reserved words that stand in an operator's name, those of `language/core`'s operators and forms.
@@ -1470,9 +1500,6 @@ pub enum Agreement {
     SkippedReservedAfterBlock,
     /// The hand parser alone bounds nesting, R-378, and reports nothing else in it but malformed numbers, R-262.
     SkippedNesting,
-    /// `5. x`: a `.` beside a number that misses its digit, which the hand parser alone judges, R-262: the grammar reads
-    /// a member's.
-    SkippedNumberDot,
 }
 
 impl Agreement {
@@ -1507,16 +1534,6 @@ pub fn parse_compare(source: &[u8]) -> Result<Agreement, String> {
             tree.diagnostics.iter().all(|error| matches!(error.code, Code::NestingTooDeep | Code::LiteralInvalid));
         if is_nested && is_otherwise_whole {
             return Ok(Agreement::SkippedNesting);
-        }
-        // Past such a `.` the two read different programs, the grammar a member's name, so no later error is compared.
-        let bare_dot = structure_errors(&tree).next().is_some_and(|error| {
-            let at = error.primary().map_or(0, |label| label.span.start);
-            let mut tokens = (0..tree.tokens.count()).map(TokenIndex);
-            error.code == Code::LiteralInvalid
-                && tokens.any(|token| tree.tokens.kind(token) == TokenKind::Dot && tree.tokens.range(token).start == at)
-        });
-        if bare_dot {
-            return Ok(Agreement::SkippedNumberDot);
         }
         let Some(settled) = question_settle(&tree, source) else { return Err(disagreement) };
         let Settled { question, source: settled, breaks } = settled;
