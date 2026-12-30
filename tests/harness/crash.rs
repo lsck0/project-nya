@@ -8,11 +8,14 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use harness::crash::{Crash, CrashContext, CrashesReported, catch, catch_once, hook_install, panic_resume};
+use harness::crash::{
+    Crash, CrashContext, CrashesReported, catch, catch_once, hook_install, panic_resume, signal_report,
+};
 use harness::invariant::{Invariants, Law, LawCheck};
 use harness::jobs::{Executor, SimulatedExecutor, ThreadExecutor, map};
 use harness::log::Level;
 use harness::memory::{Memory, Unlimited};
+use harness::reserve::ThreadStop;
 use harness::sim::{
     AgentLink, Clock, Console, DirectoryEntry, Entropy, EntryKind, Environment, FaultKind, FaultPoints, Faults,
     FileSystem, LocalSocket, LocalStream, Platform, ProcessCommand, ProcessOutput, Processes, Seed,
@@ -590,4 +593,20 @@ fn report_leaves_out_a_file_whose_read_came_short() {
         report_read(&files, &report)["inputs"],
         serde_json::json!([{ "path": "/project/whole.nl", "xxh3": hash }])
     );
+}
+
+/// The report of a thread that a signal stopped names what the thread was refused last: an `abort` is for it, and
+/// another signal came after it.
+#[test]
+fn a_stopped_threads_report_names_the_bytes_it_was_refused() {
+    let (platform, files) = platform_with_memory_files();
+    for (signal, refused_bytes, wanted) in [
+        ("SIGABRT", 4096, "the compiler was stopped by SIGABRT: no memory for 4096 bytes"),
+        ("SIGSEGV", 4096, "the compiler was stopped by SIGSEGV after it was refused 4096 bytes"),
+        ("SIGSEGV", 0, "the compiler was stopped by SIGSEGV"),
+    ] {
+        let (message, report) = signal_report(ThreadStop { signal, refused_bytes }, context(), &platform);
+        assert!(message.starts_with(wanted), "{message}");
+        assert_eq!(report_read(&files, &report)["message"], message);
+    }
 }

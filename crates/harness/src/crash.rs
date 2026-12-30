@@ -226,13 +226,14 @@ fn refusal_is_raised() -> bool {
     reporter_capture() == PanicReporter::Work && !std::thread::panicking()
 }
 
-/// Unwinds with the memory the calling thread's work was refused for a file of `wanted_bytes`, which std gives back as
-/// an error of the read. It returns where `memory_refusal_raise` does, and the read's error stands.
+/// Unwinds with the memory the calling thread's work was refused for a file of `file_bytes`, which std gives back as
+/// an error of the read; a pipe has no length, so it is named after the bytes that stayed refused. It returns where
+/// `memory_refusal_raise` does, and the read's error stands.
 #[cold]
-pub(crate) fn read_refusal_raise(wanted_bytes: usize) {
-    let _told = reserve::unanswered_take();
+pub(crate) fn read_refusal_raise(file_bytes: usize) {
+    let refused_bytes = reserve::unanswered_take();
     if refusal_is_raised()
-        && let Some(refusal) = reserve::refusal_of(wanted_bytes)
+        && let Some(refusal) = reserve::refusal_of(file_bytes.max(refused_bytes))
     {
         std::panic::panic_any(refusal);
     }
@@ -360,6 +361,10 @@ pub fn signal_report(stop: ThreadStop, outside: CrashContext, platform: &Platfor
     let signal = stop.signal;
     let message = match stop.refusal() {
         Some(refusal) => format!("the compiler was stopped by {signal}: {refusal}"),
+        // Whoever uses a block without a look at whether it was given stops at a bad address.
+        None if stop.refused_bytes > 0 => {
+            format!("the compiler was stopped by {signal} after it was refused {} bytes", stop.refused_bytes)
+        }
         None => format!("the compiler was stopped by {signal}"),
     };
     let record = PanicRecord { message, location: None, stacks: reader.open_spans(), is_refusal: false };

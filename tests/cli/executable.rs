@@ -858,6 +858,27 @@ fn a_refused_read_of_a_source_ends_in_an_internal_error_that_names_its_bytes() {
     files_remove(platform.files.as_ref(), &directory).expect("the project is removed");
 }
 
+/// A source that is a pipe tells no length, so what it is refused is named by the call that stayed refused.
+#[test]
+fn a_refused_read_of_a_pipe_names_the_bytes_it_asked_for() {
+    let platform = Platform::real();
+    let nya = nya_path(&platform);
+    let directory = Path::new(PROGRAM_DIRECTORY).join("memory_pipe_refused");
+    files_remove(platform.files.as_ref(), &directory).expect("the last run's project is removed");
+    let path = directory.join("main.nl");
+    platform.files.write(&directory.join("build.nl"), b"scope build;\n").expect("the project writes");
+    let script = "mkfifo \"$1\" && { timeout 60 head -c 80000000 /dev/zero > \"$1\" & } && ulimit -S -v $(($2 / 1024)) \
+                  && exec timeout 60 \"$0\" check \"$1\" -compiler_threads 1";
+    let limit = (address_bytes_least(&platform, &nya) + LIMIT_STEP_BYTES).to_string();
+    let arguments = ["-c", script, &nya, &path.to_string_lossy(), &limit].map(str::to_owned).to_vec();
+    let checked = ProcessCommand { program: "bash".into(), arguments, directory: None, environment: Vec::new() };
+    let output = platform.processes.run(&crate::process::core_limited(&checked)).expect("nya runs under a limit");
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.code, Some(4), "{error}");
+    assert!(error.contains("internal error: no memory for "), "{error}");
+    files_remove(platform.files.as_ref(), &directory).expect("the project is removed");
+}
+
 /// Under any limit on its address space `nya` answers or ends as Failure modes 9 says, exit 4 with the bytes it asked
 /// for and a report, or exit 3 where its threads cannot start: never by a signal, and never in silence. The limits
 /// begin where the dynamic loader finds room for the libraries.
