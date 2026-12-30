@@ -2,15 +2,19 @@
 //! files' reports and its lowerings do run at once.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use frontend::database::{Database, SourceText};
+use frontend::diagnostic::Label;
+use frontend::loader::Loaded;
 use harness::jobs::watched_run;
 use harness::sim::{Platform, Random, Seed, SeededTest, seeded_run};
 use nya_native::meter::{MeterRun, Owner};
 use serde_json::Value;
 
 use crate::check::platform_with_std;
+use crate::query;
 use crate::refusals::{Ended, nya_run};
 
 const THREADS: &[&str] = &["2", "8", "32"];
@@ -223,11 +227,27 @@ fn number_draw(random: &mut Random, readable: Readable<'_>, depth: u32) -> Strin
     }
 }
 
+/// A call of a function, a template or a macro, of the file itself or through one of its imports.
+fn call_draw(random: &mut Random, imports: u64) -> String {
+    let called = ["f()", "over(true)", "read()"][random.below(3) as usize];
+    match random.below(imports + 1) {
+        0 => called.to_owned(),
+        import => format!("s{}.{called}", import - 1),
+    }
+}
+
 /// An import's scope and arguments, of the first `parameters` of `PARAMETERS`.
 fn import_draw(random: &mut Random, readable: Readable<'_>, parameters: usize) -> String {
     let scope = SCOPES[random.below(2) as usize];
     let set = PARAMETERS[..parameters].iter().filter(|_| random.below(3) > 0).collect::<Vec<_>>();
-    let set = set.into_iter().map(|name| format!("{name} = {}", number_draw(random, readable, 1)));
+    let is_of_scope = readable.own.contains(&"f()");
+    let set = set.into_iter().map(|name| {
+        let value = match is_of_scope && random.below(4) == 0 {
+            true => call_draw(random, readable.imports),
+            false => number_draw(random, readable, 1),
+        };
+        format!("{name} = {value}")
+    });
     format!("scope \"{scope}\"(.{{ {} }})", set.collect::<Vec<String>>().join(", "))
 }
 
@@ -264,7 +284,13 @@ fn scope_draw(random: &mut Random, name: &str, parameters: usize) -> String {
     let [quoted, over] = [1, 1].map(|depth| number(&named, depth));
     let called = if count > 0 { "s0.g()" } else { "g()" };
     let clause = number(&own, 1);
-    let clause = if random.below(3) == 0 { format!(" requires {clause} < 9") } else { String::new() };
+    let clause = match random.below(4) {
+        0 => format!(" requires {clause} < 9"),
+        1 => format!(" requires {} < 9", call_draw(random, count)),
+        _ => String::new(),
+    };
+    // A macro may lead back to itself: its calls end at 64 levels.
+    let quoted = if count > 0 && random.below(3) == 0 { "s0.read()".to_owned() } else { quoted };
     let single = if random.below(6) == 0 { "@single\n" } else { "" };
     let declared = if random.below(2) == 0 { ": u64 =" } else { " :=" };
     let inner = match random.below(3) {
@@ -308,14 +334,22 @@ fn scopes_check(case: &str, files: &[(String, String)], known: Known) -> Result<
             assert_eq!(said(&run(threads)), said(&expected), "{threads} threads");
         }
     };
+    let program = files.iter().map(|(_, text)| text.as_str()).collect::<String>();
+    check_watched(check, &program)
+}
+
+/// Runs a check of `program` on a thread with the stack of the compiler's own, and gives why it did not pass.
+fn check_watched<Check>(check: Check, program: &str) -> Result<(), String>
+where
+    Check: Fn(usize) + Send + Sync + 'static,
+{
     let clock = Platform::real().clock;
     let ended = watched_run(Arc::new(check), 0, 1, clock.as_ref(), SCOPE_CHECK_NS_LIMIT).expect("a thread starts");
-    let program = || files.iter().map(|(_, text)| text.as_str()).collect::<String>();
     if ended.hang.is_some() {
-        return Err(format!("it does not end:\n{}", program()));
+        return Err(format!("it does not end:\n{program}"));
     }
     match ended.panics.first() {
-        Some(panic) => Err(format!("{}\n{}", panic.message, program())),
+        Some(panic) => Err(format!("{}\n{program}", panic.message)),
         None => Ok(()),
     }
 }
@@ -329,15 +363,162 @@ fn scopes_that_read_each_other_under_arguments_end_alike_on_every_count_of_threa
         let mut random = Random::from_seed(seed);
         let parameters = 1 + random.below(3) as usize;
         let mut files = SCOPES.map(|name| (format!("{name}.nl"), scope_draw(&mut random, name, parameters))).to_vec();
-        let readable = Readable { own: &["m"], imports: 1 + random.below(3) };
-        let imports = imports_draw(&mut random, readable, parameters);
-        let read = number_draw(&mut random, readable, 2);
-        let text = format!(
-            "scope main;\n\nconst m: u64 = 2;\n{imports}const read: u64 = {read};\n\
-             const main := fn() {{\n    let last := s0.f() + s0.g() + s0.over(true) + s0.read() + read;\n}};\n"
-        );
-        files.push(("main.nl".to_owned(), text));
+        files.push(("main.nl".to_owned(), main_draw(&mut random, parameters)));
         scopes_check(&format!("threads_scopes_{}", seed.0), &files, Known::Nothing)
+    });
+}
+
+/// The text of `main.nl` over the files of `SCOPES`.
+fn main_draw(random: &mut Random, parameters: usize) -> String {
+    let readable = Readable { own: &["m"], imports: 1 + random.below(3) };
+    let imports = imports_draw(random, readable, parameters);
+    let read = number_draw(random, readable, 2);
+    format!(
+        "scope main;\n\nconst m: u64 = 2;\n{imports}const read: u64 = {read};\n\
+         const main := fn() {{\n    let last := s0.f() + s0.g() + s0.over(true) + s0.read() + read;\n}};\n"
+    )
+}
+
+/// Every error of a program, each place of it with its file: what an edited database and a new one are compared by.
+fn errors_shown(database: &Database) -> Vec<String> {
+    let mut shown = Vec::new();
+    for &file in database.files() {
+        for error in database.file_check_diagnostics(file) {
+            let place = |label: &Label| {
+                let path = database.path(database.diagnostic_file(file, label.span.file)).display();
+                format!(" | {path}:{}..{} {}", label.span.start, label.span.end, label.text)
+            };
+            let places: String = error.labels.iter().map(place).collect();
+            shown.push(format!("{} {} {:?}{places}", error.code, error.message, error.notes));
+        }
+    }
+    shown
+}
+
+/// One text of each file of `SESSION_FILES`.
+type Texts = [String; 3];
+
+const SESSION_FILES: [&str; 3] = ["/project/main.nl", "/project/ring.nl", "/project/pool.nl"];
+/// What keeps each file in the program, whatever an edit takes from it.
+const SESSION_IMPORTS: &str = "const held_ring := scope \"ring\";\nconst held_pool := scope \"pool\";\n";
+
+fn session_load(texts: &Texts) -> Loaded {
+    let files: Vec<(&str, &str)> = SESSION_FILES.into_iter().zip(texts.iter().map(String::as_str)).collect();
+    query::program(&files)
+}
+
+/// Files of `SESSION_FILES` and the edits made to them, each the place of a file and its new text.
+#[derive(Clone)]
+struct Session {
+    texts: Texts,
+    edits: Vec<(usize, String)>,
+}
+
+/// Makes each edit in one database, which then says what a new one says of the same texts. A build with the assertions
+/// on has salsa check what each query says it read.
+fn session_check(session: Session) -> Result<(), String> {
+    let program = session.texts.iter().chain(session.edits.iter().map(|(_, text)| text)).cloned().collect::<String>();
+    let check = move |_| {
+        let mut texts = session.texts.clone();
+        let mut loaded = session_load(&texts);
+        errors_shown(&loaded.database);
+        for (file, text) in &session.edits {
+            texts[*file] = text.clone();
+            let edited = SourceText::read(text.as_bytes().to_vec());
+            loaded.database.apply_edit(&[PathBuf::from(SESSION_FILES[*file])], vec![edited]);
+            let found = errors_shown(&loaded.database);
+            let expected = errors_shown(&session_load(&texts).database);
+            assert_eq!(found, expected, "after an edit of {} to\n{}", SESSION_FILES[*file], texts.concat());
+        }
+    };
+    check_watched(check, &program)
+}
+
+/// A text of a file of `SESSION_FILES`.
+fn session_draw(random: &mut Random, file: usize, parameters: usize) -> String {
+    match file {
+        0 => format!("{}{SESSION_IMPORTS}", main_draw(random, parameters)),
+        _ => scope_draw(random, SCOPES[file - 1], parameters),
+    }
+}
+
+/// A check that met a circle is followed by one that meets none and gives the same nothing.
+#[test]
+fn an_edit_that_takes_a_scope_off_a_circle_leaves_no_answer_of_it() {
+    let main = format!("scope main;\n{SESSION_IMPORTS}const zb := scope \"pool\";\n");
+    let texts = [main.clone(), "scope ring(n: u64 = 1);\n".to_owned(), "scope pool(n: u64 = 1);\n".to_owned()];
+    let pool = "scope pool(n: u64 = s1.v);
+const s1 := scope \"ring\";
+const .{ v as bd } := scope \"pool\"(.{ n = v });
+pub const v: u64 = ((if 2 == 2 { bd } else { s1.v }) + 1);
+";
+    let ring = "scope ring(n: u64 = 1);
+const s1 := scope \"pool\"(.{ n = v });
+pub const v: u64 = s1.v;
+";
+    let edits = vec![(2, pool.to_owned()), (0, format!("{main}\n")), (1, ring.to_owned())];
+    session_check(Session { texts, edits }).unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// The clause of `ring` keeps no error of the circle that the edit of `pool` ends, though all it reads stayed equal.
+#[test]
+fn an_edit_that_ends_a_circle_ends_its_error() {
+    let main = format!("scope main;\nconst s1 := scope \"ring\"(.{{ }});\n{SESSION_IMPORTS}");
+    let ring = "scope ring(n: u64 = 1) requires f() < 9;
+const s0 := scope \"pool\"(.{ n = 1 });
+pub const f := fn() -> u64 { return s0.w; };
+";
+    let pool = "scope pool(n: u64 = 1) requires s0.over1 < 9;\nconst s0 := scope \"ring\"(.{ });\n";
+    let texts = [main, ring.to_owned(), pool.to_owned()];
+    let edits = vec![(2, "scope pool(n: u64 = 0);\n".to_owned())];
+    session_check(Session { texts, edits }).unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// A count that needs itself has the same nothing after each edit, by whichever way its evaluation came to know it.
+#[test]
+fn a_count_that_followed_from_known_ones_is_read_again_after_an_edit() {
+    let main = format!("scope main;\n{SESSION_IMPORTS}");
+    let ring = "scope ring(n: u64 = 0) requires f() < 9;
+pub const v: u64 = f();
+pub const w: u64 = v;
+pub const f := fn() -> u64 { return w; };
+";
+    let pool = "scope pool(n: u64 = 0);\nconst s0 := scope \"ring\"(.{ n = w });\npub const w := 4;\n";
+    let pool_with_clause = "scope pool(n: u64 = 4) requires over(true) < 9;
+const s0 := scope \"pool\"(.{ });
+const s1 := scope \"ring\"(.{ n = n });
+pub const over := fn(value: $V) -> u64 { return s1.w; };
+pub const T := struct { items: u8[s1.v]; };
+";
+    let texts = [main.clone(), ring.to_owned(), pool.to_owned()];
+    let edits = vec![(2, pool_with_clause.to_owned()), (0, format!("{main}}};\n"))];
+    session_check(Session { texts, edits }).unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// The texts a session begins with and its edits: each writes a file anew or puts back a text it had before.
+fn session_drawn(random: &mut Random) -> Session {
+    const EDITS: usize = 6;
+    let parameters = 1 + random.below(3) as usize;
+    let mut now: Texts = [0, 1, 2].map(|file| session_draw(random, file, parameters));
+    let mut other: Texts = [0, 1, 2].map(|file| session_draw(random, file, parameters));
+    let texts = now.clone();
+    let edit = |_| {
+        let file = random.below(3) as usize;
+        if random.below(3) == 0 {
+            other[file] = session_draw(random, file, parameters);
+        }
+        std::mem::swap(&mut now[file], &mut other[file]);
+        (file, now[file].clone())
+    };
+    Session { texts, edits: (0..EDITS).map(edit).collect() }
+}
+
+/// The same over edits that nothing but a seed chose.
+#[test]
+fn every_edit_of_scopes_under_arguments_leaves_what_a_new_check_says() {
+    let name = "check_ahead::every_edit_of_scopes_under_arguments_leaves_what_a_new_check_says";
+    seeded_run(&SeededTest::new("frontend", name, 60), |seed| {
+        session_check(session_drawn(&mut Random::from_seed(seed)))
     });
 }
 

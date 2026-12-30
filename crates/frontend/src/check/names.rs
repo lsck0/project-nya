@@ -410,14 +410,14 @@ fn alias_follow(db: Db<'_>, found: Found) -> Found {
 
 /// Whether the names this thread follows lead through an import with arguments into the file as written, whose
 /// declarations have the names and the syntax that they have under any arguments, `names_as_written`.
-fn are_names_as_written() -> bool {
-    body_asks().reads_as_written
+pub(crate) fn are_names_as_written(db: Db<'_>) -> bool {
+    body_asks().reads_as_written && queries::program_gives_arguments(db)
 }
 
 /// Runs `read` with the names it follows read as written, so that it asks for no argument's value: what a declaration
 /// needs is the same under any arguments, and finite where the scopes are not. A program that gives none reads them
 /// so anyway.
-pub(super) fn names_as_written<Answer, Read>(db: Db<'_>, read: Read) -> Answer
+pub(crate) fn names_as_written<Answer, Read>(read: Read) -> Answer
 where
     Read: FnOnce() -> Answer,
 {
@@ -430,9 +430,6 @@ where
             body_asks_set(body_asks().reading_as_written(self.reads_as_written));
         }
     }
-    if !queries::program_gives_arguments(db) {
-        return read();
-    }
     let asks = body_asks();
     let _before = Before { reads_as_written: asks.reads_as_written };
     body_asks_set(asks.reading_as_written(true));
@@ -441,7 +438,7 @@ where
 
 /// What an alias names, as the names of this thread are read.
 pub(super) fn alias_named(db: Db<'_>, alias: Declaration) -> Found {
-    if are_names_as_written() {
+    if are_names_as_written(db) {
         queries::alias_as_written(db, alias.written(db))
     } else {
         queries::alias_target(db, alias)
@@ -451,7 +448,7 @@ pub(super) fn alias_named(db: Db<'_>, alias: Declaration) -> Found {
 /// The scope an import names, as the names of this thread are read; `None` when a diagnostic elsewhere says why it has
 /// none.
 fn import_scope_named(db: Db<'_>, import: Declaration) -> Option<ScopeTarget> {
-    if are_names_as_written() && holds_arguments(db, import) {
+    if are_names_as_written(db) && holds_arguments(db, import) {
         return import_as_written(db, import);
     }
     match queries::declaration_signature(db, import).kind {
@@ -839,8 +836,13 @@ impl MacroNames {
 }
 
 /// `macro_names`'s body: the file's own macros and those its aliases name, then the public ones of each file it binds
-/// a scope of. The prelude declares none.
+/// a scope of. The prelude declares none. It reads names as written, so it asks for no argument of a scope, which may
+/// need these names, R-229.
 pub(crate) fn macro_names_build(db: Db<'_>, file: SourceFile) -> MacroNames {
+    names_as_written(|| macro_names_as_written(db, file))
+}
+
+fn macro_names_as_written(db: Db<'_>, file: SourceFile) -> MacroNames {
     if prelude(db) == Some(file) {
         return MacroNames::default();
     }
@@ -858,7 +860,7 @@ pub(crate) fn macro_names_build(db: Db<'_>, file: SourceFile) -> MacroNames {
             continue;
         }
         let Some(Some(ScopeTarget::File(target))) = scope_bound(db, entry) else { continue };
-        if queries::is_outlined(db, target) {
+        if queries::is_outlined(db, target) || may_stand_under_arguments(db, entry, target) {
             unread.push(scope.to_owned());
         } else {
             macros_add(db, target, Some(scope), &mut paths, &mut unread);
@@ -893,6 +895,12 @@ fn leads_through_arguments(names: &DeclarationTable, entry: &NameEntry) -> bool 
     false
 }
 
+/// Whether an alias that leads to a file as written may mean the file under arguments, where one on the way sets them.
+fn may_stand_under_arguments(db: Db<'_>, entry: &NameEntry, file: SourceFile) -> bool {
+    let is_alias = entry.kind == DeclarationKind::Alias;
+    is_alias && queries::program_gives_arguments(db) && queries::scope_head(db, file).is_some()
+}
+
 /// Adds the macros of a file as it calls them itself, or as another file does that binds its scope as `scope`.
 fn macros_add(
     db: Db<'_>,
@@ -913,8 +921,12 @@ fn macros_add(
         }
         let first = Named::find(db, file, name, scope.is_some()).filter(|named| named.first() == entry.declaration);
         let Some(named) = first else { continue };
-        if let Some(declaration) = macro_found(&alias_follow(db, Found::Declarations(named))) {
-            paths.push((scope.map_or(name.to_owned(), |scope| format!("{scope}.{name}")), declaration));
+        let Some(declaration) = macro_found(&alias_follow(db, Found::Declarations(named))) else { continue };
+        let path = scope.map_or(name.to_owned(), |scope| format!("{scope}.{name}"));
+        if may_stand_under_arguments(db, entry, declaration.file(db)) {
+            unread.push(path);
+        } else {
+            paths.push((path, declaration));
         }
     }
 }
@@ -932,9 +944,14 @@ fn macro_found(found: &Found) -> Option<Declaration> {
 /// they give, whose parameters it reads.
 pub(crate) fn macro_at_build(db: Db<'_>, file: SourceFile, path: &str) -> Option<Declaration> {
     let names: Vec<&str> = path.split('.').collect();
-    let found = || macro_found(&path_walk(db, Scope::whole(db, file), &names).found);
-    names_as_written(db, found)?;
-    found()
+    macro_as_written(db, file, path)?;
+    macro_found(&path_walk(db, Scope::whole(db, file), &names).found)
+}
+
+/// The macro a path names with the names on its way read as written: the one a scope declares under any arguments.
+pub(crate) fn macro_as_written(db: Db<'_>, file: SourceFile, path: &str) -> Option<Declaration> {
+    let names: Vec<&str> = path.split('.').collect();
+    names_as_written(|| macro_found(&path_walk(db, Scope::whole(db, file), &names).found))
 }
 
 /// Records the macros a declaration calls, whose callees its core tree no longer holds, R-340.
@@ -1003,7 +1020,7 @@ fn target_open<'target>(
 ) -> (Found, std::str::Split<'target, char>) {
     if let Some((path, names)) = import_split(target) {
         let import = match queries::target_gives_arguments(target) {
-            true if !are_names_as_written() => import_under_arguments(db, alias),
+            true if !are_names_as_written(db) => import_under_arguments(db, alias),
             _ => scopes::import_scope(db, path),
         };
         return (import.map_or(Found::Nothing { silent: true }, Found::Scope), names);
@@ -1045,7 +1062,7 @@ pub(crate) fn alias_target_build(db: Db<'_>, alias: Declaration) -> Found {
 
 /// `alias_as_written`'s body.
 pub(crate) fn alias_as_written_build(db: Db<'_>, alias: Declaration) -> Found {
-    names_as_written(db, || alias_target_build(db, alias))
+    names_as_written(|| alias_target_build(db, alias))
 }
 
 /// What an alias names, `None` past `open_max` aliases that wait for each other.

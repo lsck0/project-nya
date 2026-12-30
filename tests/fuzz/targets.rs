@@ -584,7 +584,12 @@ const SCOPE_PROGRAMS: &[&[u8]] = &[
     b"scope main(n: u64 = 1);\nconst s := scope \"main\"(.{ n = n + 1 });\npub const T := struct { inner: ?*s.T; };\n",
     b"scope main(n: u64 = 1) requires s.v > 0;\nconst s := scope \"main\"(.{ n = n + 1 });\npub const v: u64 = n;\n",
     b"scope main(n: u64 = 1, m: u64 = s.v);\nconst s := scope \"main\"(.{ n = n + 1, m = 4 });\npub const v: u64 = n;\n",
+    b"scope main(k: u64 = 5) requires mk() < 9;\nconst meta := scope \"std/meta\";\nconst s := scope \"main\"(.{ k = 3 });\npub const mk := fn() -> meta.Code { return quote { s.mk() }; };\n",
+    b"scope main(k: u64 = 5) requires mk() < 9;\nconst meta := scope \"std/meta\";\nconst s := scope \"main\"(.{ k = 3 });\npub const v: u64 = k;\npub const mk := fn() -> meta.Code { return quote { s.v }; };\n",
+    b"scope main(n: u64 = 2);\nconst .{ v as bound } := scope \"main\"(.{ n = if 0 == 1 { 0 } else { bound } });\npub const v: u64 = 0;\npub const f := fn() -> u64 { return bound; };\n",
     b"scope main;\nconst base := scope \"std/accounts/base\";\nconst read := base.Store;\nconst main := fn() { let query: ?*base.Query = .none; };\n",
+    b"scope main(n: u64 = 2) requires f() < 9;\nconst .{ v as bound } := scope \"main\"(.{ n = n + 1 });\npub const w: u64 = bound;\npub const f := fn() -> u64 { return w; };\n",
+    b"scope main(n: u64 = 2, k: u64 = 1, j: u64 = n);\nconst meta := scope \"std/meta\";\nconst s1 := scope \"main\"(.{ k = if bound == 1 { 4 } else { 2 } });\nconst .{ v as bound } := scope \"main\"(.{ j = j + 1 });\npub const v: u64 = s1.read();\npub const read := fn() -> meta.Code { return quote { 1 }; };\n",
 ];
 
 /// The mutator's corpus: every source file the grammar holds to and the small programs.

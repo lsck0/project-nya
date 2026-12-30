@@ -19,7 +19,7 @@ use super::{
     file_is_std, is_constant, token_span_from, type_name, unsized_type_brought,
 };
 use crate::database::{
-    self as queries, Declaration, Instance, Program, declaration_index, declaration_name, instance_index, name_text,
+    self as queries, Declaration, Instance, declaration_index, declaration_name, instance_index, name_text,
 };
 use crate::diagnostic::{Code, Diagnostic, Span};
 use crate::instances::{
@@ -37,7 +37,7 @@ pub(super) fn growing_type_diagnostic(db: Db<'_>, declaration: Declaration, held
     if !has_grown_argument(db, declaration) {
         return None;
     }
-    let types = queries::growing_types(db, Program::get(db), held_by);
+    let types = queries::growing_types(db, held_by);
     let growing = types.reported.get(&declaration_index(declaration))?;
     let written = held_name_find(db, growing)?;
     let behind = if held_by == HeldBy::Value { "behind a pointer and " } else { "" };

@@ -11,9 +11,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::graph::Graph;
 use crate::check::{
     Db, INSTANCE_DEPTH_MAX, Members, SignatureKind, Type, TypeKey, TypeList, declaration_kind, held_parameters,
-    members_of, stable_key,
+    members_of, program_files, stable_key,
 };
-use crate::database::{self as queries, Declaration, DeclarationKind, Instance, Program, declaration_index};
+use crate::database::{self as queries, Declaration, DeclarationKind, Instance, declaration_index};
 
 // ---------------------------------------------------------------------------------------------------------- the rule
 
@@ -123,8 +123,8 @@ struct ParameterGraph {
 /// 2. `ParameterGraph::knots_find` finds the parameters that lead back to themselves. A type grows its argument where
 ///    a step within such a knot grows it.
 /// 3. Of each knot the type with the smallest stable key reports it, so no order of declarations decides.
-pub(crate) fn growing_types_build(db: Db<'_>, program: Program, held_by: HeldBy) -> GrowingTypes {
-    let graph = ParameterGraph::of_program(db, program, held_by);
+pub(crate) fn growing_types_build(db: Db<'_>, held_by: HeldBy) -> GrowingTypes {
+    let graph = ParameterGraph::of_program(db, held_by);
     harness::counter!("check.growth_steps", graph.steps.len() as u64);
     let knots = graph.knots_find();
     let mut growing_types = GrowingTypes::default();
@@ -159,9 +159,9 @@ fn number_of(place: usize) -> u32 {
 
 impl ParameterGraph {
     /// The graph of the generic types of the files read whole and of all that their members hold.
-    fn of_program(db: Db<'_>, program: Program, held_by: HeldBy) -> Self {
+    fn of_program(db: Db<'_>, held_by: HeldBy) -> Self {
         let mut graph = Self { parameter_starts: vec![0], ..Self::default() };
-        for &file in program.files(db).iter().filter(|&&file| !queries::is_outlined(db, file)) {
+        for &file in program_files(db).iter().filter(|&&file| !queries::is_outlined(db, file)) {
             for declaration in queries::declarations(db, file) {
                 if declaration_kind(db, declaration) == Some(DeclarationKind::Type) {
                     graph.type_list(db, declaration);
@@ -426,7 +426,7 @@ fn holds_instance(db: Db<'_>, declaration: Declaration) -> bool {
 /// since no two of its instances are one.
 pub(crate) fn is_growing_by_value(db: Db<'_>, declaration: Declaration) -> bool {
     let is_growing = || {
-        let growing_types = queries::growing_types(db, Program::get(db), HeldBy::Value);
+        let growing_types = queries::growing_types(db, HeldBy::Value);
         // The file under arguments writes the same types.
         growing_types.growing.contains(&declaration_index(declaration.written(db)))
     };

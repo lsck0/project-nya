@@ -233,6 +233,50 @@ pub const f := fn() -> u64 { return v; };
     assert!(found.iter().all(|error| error.contains("needs itself to be computed")), "{found:?}");
 }
 
+/// The clause expands the macro, which expands one of a scope that the clause gives.
+#[test]
+fn a_clause_that_calls_a_macro_through_its_own_scope_is_one_error() {
+    let ring = |quoted: &str, clause: &str| {
+        format!(
+            "scope ring(k: u64 = 5){clause};
+const meta := scope \"std/meta\";
+const s := scope \"ring\"(.{{ k = 3 }});
+pub const v: u64 = k;
+pub const mk := fn() -> meta.Code {{ return quote {{ {quoted} }}; }};
+"
+        )
+    };
+    let main = "const a := scope \"ring\"(.{ k = 2 });\n";
+    let own_need = ["ring.nl:5: `mk` needs itself to expand: it uses `mk`"];
+    for clause in [" requires mk() < 9", ""] {
+        for main in [main, BARE] {
+            assert_eq!(errors(&ring("s.mk()", clause), main), own_need, "{clause}, {main}");
+        }
+    }
+    let needing = ["ring.nl:3: `ring` requires `mk() < 9`, which is in error: it needs itself"];
+    assert_eq!(errors(&ring("s.v", " requires mk() < 9"), main), needing);
+}
+
+/// The name stands where no static need is counted, in an arm of the argument's `if`.
+#[test]
+fn an_argument_that_reads_what_its_own_pattern_binds_is_one_error() {
+    let ring = |read: &str| {
+        format!(
+            "scope ring(n: u64 = 2);
+const .{{ v as bound }} := scope \"ring\"(.{{ n = if 0 == 1 {{ 0 }} else {{ {read} }} }});
+pub const v: u64 = 0;
+pub const over := fn() -> u64 {{ return bound; }};
+const again: u64 = bound;
+"
+        )
+    };
+    let main = "const a := scope \"ring\"(.{ n = 3 });\nconst main := fn() { let last := a.over(); };\n";
+    let direct = ["ring.nl:2: `bound` needs itself to be computed: `bound` needs `bound`"];
+    assert_eq!(errors(&ring("bound"), main), direct);
+    let through = ["ring.nl:5: `again` needs itself to be computed: `again` needs `bound`, `bound` needs `again`"];
+    assert_eq!(errors(&ring("again"), main), through);
+}
+
 const BARE: &str = "const ring := scope \"ring\";\n";
 const ENDLESS: &str = "this import leads to more than 256 sets of arguments for one scope";
 const CIRCLING: &str = "what this import gives needs the import again under other arguments";
@@ -387,6 +431,28 @@ fn a_program_takes_as_many_sets_of_arguments_as_its_imports_write() {
     assert_eq!(errors(toggled, "const a := scope \"ring\"(.{ wide = true });\nconst b: u64 = a.bytes;\n"), [""; 0]);
     let ending = "scope ring(n: u64 = 200);\nconst s := scope \"ring\"(.{ n = if n == 0 { 0 } else { n - 1 } });\npub const f := fn() -> u64 { return s.f(); };\n";
     assert_eq!(errors(ending, BARE), [""; 0]);
+}
+
+/// Such an import stands behind the value that a constant, a clause or the argument of another import needs first.
+#[test]
+fn an_import_without_an_end_is_an_error_whatever_leads_to_it() {
+    let through_a_clause = "scope ring(n: u64 = 2) requires f() < 9;
+const .{ v as bound } := scope \"ring\"(.{ n = n + 1 });
+pub const w: u64 = bound;
+pub const f := fn() -> u64 { return w; };
+";
+    let through_a_macro = "scope ring(n: u64 = 2, k: u64 = 1, j: u64 = n);
+const meta := scope \"std/meta\";
+const s1 := scope \"ring\"(.{ k = if bound == 1 { 4 } else { 2 } });
+const .{ v as bound } := scope \"ring\"(.{ j = j + 1 });
+pub const v: u64 = s1.read();
+pub const read := fn() -> meta.Code { return quote { 1 }; };
+";
+    for ring in [through_a_clause, through_a_macro] {
+        let line = 1 + ring.lines().position(|line| line.contains("+ 1")).expect("one import adds to its own");
+        let expected = format!("ring.nl:{line}: this import leads to more than 256 sets of arguments for one scope");
+        assert_eq!(errors(ring, "const held := scope \"ring\";\n"), [expected], "{ring}");
+    }
 }
 
 #[test]

@@ -28,7 +28,7 @@ use std::sync::{Arc, Mutex};
 
 use super::{Code, ConstantRun, Functions, Progress, is_beside_others};
 use crate::check::{self, CheckedBody, Db, is_clause_circular, is_clause_entry, is_constant, is_signature_of_scalars};
-use crate::database::{self as queries, Declaration, Instance, Kept, declaration_index, instance_index};
+use crate::database::{self as queries, Asked, Declaration, Instance, Kept, declaration_index, instance_index};
 use crate::instances::{
     ARGUMENTS_GROWN_MAX, ARGUMENTS_NESTED_MAX, arguments_index, arguments_nest_past, is_written_over,
 };
@@ -176,15 +176,17 @@ enum Foresees {
 }
 
 /// The check of a body on a thread: what `body_foresee` looks at it for, and why an entry that it asked for has no
-/// answer. Where `reads_as_written`, the names it follows lead through an import with arguments into the file as
+/// answer. `follows_table` tells that what it read followed from `EntryTable`, which another revision knows other things
+/// in. Where `reads_as_written`, the names it follows lead through an import with arguments into the file as
 /// written, `check::names_as_written`.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct BodyAsks {
     foresees: Foresees,
     pub(crate) reads_as_written: bool,
+    pub(crate) follows_table: bool,
     pub(crate) refusal: Option<EntryRefusal>,
 }
-const _: () = assert!(size_of::<BodyAsks>() == 3);
+const _: () = assert!(size_of::<BodyAsks>() == 4);
 
 impl BodyAsks {
     pub(crate) fn reading_as_written(self, reads_as_written: bool) -> Self {
@@ -225,11 +227,11 @@ impl Subject {
 
     /// Asks the subject's query. A body that is only looked at for what it needs asks none that is not known yet: it goes
     /// on with the answer of one `in_error`.
-    pub(crate) fn query_ask<Answer, Ask>(self, db: Db<'_>, in_error: fn() -> Answer, ask: Ask) -> Kept<Arc<Answer>>
+    pub(crate) fn query_ask<Answer, Ask>(self, db: Db<'_>, in_error: fn() -> Answer, ask: Ask) -> Asked<Arc<Answer>>
     where
         Ask: FnOnce() -> Kept<Arc<Answer>>,
     {
-        if subject_foresee(db, self) { Ok(Arc::new(in_error())) } else { queries::salsa_ask(ask) }
+        if subject_foresee(db, self) { Ok(Arc::new(in_error())) } else { queries::query_read(ask) }
     }
 
     /// Runs the body of the subject's query. A member of a circle gives `cyclic`, as salsa has it where the circle closes
@@ -239,12 +241,12 @@ impl Subject {
         Build: FnOnce() -> Kept<Arc<Answer>>,
     {
         if is_circular(db, self) {
-            return Ok(Arc::new(cyclic()));
+            return queries::in_revision(Arc::new(cyclic()));
         }
         let asking = Asking::begin(self);
         let kept = build();
         drop(asking);
-        if is_circular(db, self) { Ok(Arc::new(cyclic())) } else { kept }
+        if is_circular(db, self) { queries::in_revision(Arc::new(cyclic())) } else { kept }
     }
 
     /// What is looked at first for what the subject needs: of a value the body that gives it.
@@ -316,6 +318,11 @@ pub(crate) fn body_asks_set(asks: BodyAsks) -> BodyAsks {
 /// What the body around has asked.
 pub(crate) fn body_asks() -> BodyAsks {
     BODY_ASKS.get()
+}
+
+/// Notes in the body in check that what it reads follows from what the table knows.
+fn table_follow() {
+    BODY_ASKS.set(BodyAsks { follows_table: true, ..BODY_ASKS.get() });
 }
 
 /// Whether a body on this thread is looked at for all that it needs.
@@ -424,6 +431,7 @@ pub(crate) fn is_circular(db: Db<'_>, subject: Subject) -> bool {
 /// and its evaluation may nest in them.
 pub(crate) fn count_foresee(db: Db<'_>, constant: Instance, nested: &NestedEvaluation) -> bool {
     if known_find(db, constant).is_some() {
+        table_follow();
         return true;
     }
     let foresees = nested.foresees == Foresees::All;
@@ -652,6 +660,7 @@ impl<'run> EntryEvaluator<'run> {
 
     fn evaluate(&mut self, entry: Instance) {
         let _span = harness::probe!("entries_evaluate");
+        table_follow();
         let _evaluating = Evaluating::begin(None);
         self.subject_start(Subject::Value(entry), false);
         while let Some(running) = self.running.last_mut() {

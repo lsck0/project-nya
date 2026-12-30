@@ -713,7 +713,43 @@ pub(crate) fn scope_table(db: &dyn salsa::Database) -> &ScopeTable {
 /// What a query keeps: its answer, or the phase of the form of a later phase that stopped it. Every query keeps one or
 /// the other, so no such form leaves a query as a panic: a query that panicked has no memo, a thread that waited for it
 /// is told only that it panicked, and salsa would record nothing of what it had read.
-pub(crate) type Kept<Answer> = Result<Answer, &'static str>;
+pub(crate) type Kept<Answer> = Result<Answer, Unkept<Answer>>;
+
+/// What a query keeps where it has no answer that a later revision could take over: the phase that stopped it, or an
+/// answer that `EntryTable` had a part in, which no query sees: that of a member of a circle, R-198, or of a query whose
+/// reads followed from what the table knew.
+#[derive(Clone, PartialEq)]
+pub(crate) enum Unkept<Answer> {
+    Phase(Arc<NotSupported>),
+    InRevision(InRevision<Answer>),
+}
+
+/// An answer that holds in its own revision alone. It equals none, not even itself: salsa takes an answer that equals
+/// the one before as old as that. A query that an edit took off a circle would then seem never to have changed to those
+/// that read it, since nothing it reads now says that it was on one.
+#[derive(Clone)]
+pub(crate) struct InRevision<Answer>(Answer);
+const _: () = assert!(size_of::<Kept<Arc<Signature>>>() == 16);
+
+impl<Answer> PartialEq for InRevision<Answer> {
+    fn eq(&self, _: &Self) -> bool {
+        false
+    }
+}
+
+/// What an asker takes from what a query keeps: the answer, whatever it stands for, or the phase.
+pub(crate) type Asked<Answer> = Result<Answer, &'static str>;
+
+fn kept_read<Answer>(kept: &Kept<Answer>) -> Asked<&Answer> {
+    match kept {
+        Ok(answer) => Ok(answer),
+        Err(Unkept::Phase(form)) => {
+            let NotSupported(phase) = **form;
+            Err(phase)
+        }
+        Err(Unkept::InRevision(InRevision(answer))) => Ok(answer),
+    }
+}
 
 /// Runs the body of a query to its answer or to the phase of the form that stopped it. Any other panic goes on. What
 /// the body allocates counts for `owner`, what salsa does around it for salsa.
@@ -721,14 +757,18 @@ fn answer_or_phase<Answer>(owner: Owner, build: impl FnOnce() -> Answer) -> Kept
     let _owner = owner_enter(owner);
     QUERIES_EXECUTED.with(|executed| executed.set(executed.get() + 1));
     let around = interpret::body_asks_set(BodyAsks::default());
-    let kept = supported(build).map_err(|NotSupported(phase)| phase);
-    interpret::body_asks_set(around);
-    kept
+    let kept = supported(build);
+    let asks = interpret::body_asks_set(around);
+    match kept {
+        Ok(answer) if asks.refusal.is_some() || asks.follows_table => in_revision(answer),
+        Ok(answer) => Ok(answer),
+        Err(form) => Err(Unkept::Phase(Arc::new(form))),
+    }
 }
 
-/// The answer a query kept, or its phase raised on the thread that asks.
-fn answer_or_raise<Answer>(kept: Kept<Answer>) -> Answer {
-    kept.unwrap_or_else(|phase| {
+/// The answer of a query, or its phase raised on the thread that asks.
+fn answer_or_raise<Answer>(asked: Asked<Answer>) -> Answer {
+    asked.unwrap_or_else(|phase| {
         check::kept_form_raised();
         #[cfg(test)]
         tests::PHASES_RAISED.with(|raised| raised.set(raised.get() + 1));
@@ -742,11 +782,23 @@ pub(crate) fn salsa_ask<Answer>(ask: impl FnOnce() -> Answer) -> Answer {
     ask()
 }
 
+/// Asks salsa for what a query gives by value.
+pub(crate) fn query_read<Answer, Ask>(ask: Ask) -> Asked<Answer>
+where
+    Answer: Clone,
+    Ask: FnOnce() -> Kept<Answer>,
+{
+    match salsa_ask(ask) {
+        Ok(answer) => Ok(answer),
+        unkept => kept_read(&unkept).cloned(),
+    }
+}
+
 /// Declares the function by which other code asks a query, `answer_or_raise` of what it keeps.
 macro_rules! queries_asked {
     ($($name:ident = $query:ident($($argument:ident: $type:ty),*) -> $answer:ty;)*) => {$(
         pub(crate) fn $name(db: &dyn salsa::Database, $($argument: $type),*) -> $answer {
-            answer_or_raise(salsa_ask(|| $query(db, $($argument),*)))
+            answer_or_raise(query_read(|| $query(db, $($argument),*)))
         }
     )*};
 }
@@ -758,7 +810,6 @@ queries_asked! {
     shape_constant_types = shape_constant_types_or_phase(shape: Declaration) -> Arc<[StatedConstant]>;
     type_parameters = type_parameters_or_phase(declaration: Declaration) -> Arc<TypeParameters>;
     template_table = template_table_or_phase(file: SourceFile) -> Arc<TemplateTable>;
-    expansion = expansion_or_phase(declaration: Declaration) -> Option<Arc<Expansion>>;
     body_check = body_check_or_phase(instance: Instance) -> Arc<CheckedBody>;
     live_body = live_body_or_phase(instance: Instance) -> Arc<CheckedBody>;
     shader_diagnostics = shader_diagnostics_or_phase(entry: Declaration) -> Arc<Vec<Diagnostic>>;
@@ -780,7 +831,6 @@ queries_asked! {
     alias_as_written = alias_as_written_or_phase(declaration: Declaration) -> Found;
     generics_held = generics_held_or_phase(program: Program) -> Arc<check::GenericsHeld>;
     needs_past = needs_past_or_phase(program: Program, needs: Needs) -> Arc<BTreeSet<u32>>;
-    growing_types = growing_types_or_phase(program: Program, held_by: HeldBy) -> Arc<GrowingTypes>;
     outlined_cycles = outlined_cycles_or_phase(declaration: Declaration) -> Arc<Cycles>;
     import_scope = import_scope_or_phase(_program: Program, path: Arc<str>) -> Option<ScopeTarget>;
     directory_scopes = directory_scopes_or_phase(directory: SourceDirectory) -> Arc<DirectoryTable>;
@@ -795,7 +845,6 @@ queries_asked! {
     compile_time_names = compile_time_names_or_phase(function: Declaration) -> Arc<[NameId]>;
     variant_order = variant_order_or_phase(declaration: Declaration) -> Arc<[u32]>;
     macro_names = macro_names_or_phase(file: SourceFile) -> Arc<MacroNames>;
-    macro_at = macro_at_or_phase(call: MacroCall) -> Option<Declaration>;
     template = template_or_phase(declaration: Declaration) -> Option<Arc<Template>>;
     template_needs = template_needs_or_phase(declaration: Declaration) -> Arc<TemplateNeeds>;
     template_cycle = template_cycle_or_phase(declaration: Declaration) -> Arc<TemplateCycle>;
@@ -813,7 +862,7 @@ queries_asked! {
 }
 
 /// `declaration_signature` for code that goes on where the signature waits for a later phase.
-pub(crate) fn signature_kept(db: &dyn salsa::Database, declaration: Declaration) -> Kept<Arc<Signature>> {
+pub(crate) fn signature_kept(db: &dyn salsa::Database, declaration: Declaration) -> Asked<Arc<Signature>> {
     Subject::Signature(declaration).query_ask(db, Signature::error, || declaration_signature_or_phase(db, declaration))
 }
 
@@ -842,7 +891,7 @@ pub(crate) fn import_instance(db: &dyn salsa::Database, import: Declaration) -> 
     if interpret::is_foreseeing() {
         return Arc::new(check::import_instance_build(db, import));
     }
-    answer_or_raise(salsa_ask(|| import_instance_or_phase(db, import)))
+    answer_or_raise(query_read(|| import_instance_or_phase(db, import)))
 }
 
 /// `import_prefix_or_phase` as other code asks it, read apart as `import_instance` is.
@@ -850,7 +899,7 @@ pub(crate) fn import_prefix(db: &dyn salsa::Database, prefix: ImportPrefix) -> A
     if interpret::is_foreseeing() {
         return Arc::new(check::import_prefix_build(db, prefix));
     }
-    answer_or_raise(salsa_ask(|| import_prefix_or_phase(db, prefix)))
+    answer_or_raise(query_read(|| import_prefix_or_phase(db, prefix)))
 }
 
 /// `alias_target_or_phase` as other code asks it, read apart as `import_instance` is where one may stand on the way.
@@ -858,7 +907,27 @@ pub(crate) fn alias_target(db: &dyn salsa::Database, alias: Declaration) -> Foun
     if interpret::is_foreseeing() && program_gives_arguments(db) {
         return check::alias_target_build(db, alias);
     }
-    answer_or_raise(salsa_ask(|| alias_target_or_phase(db, alias)))
+    answer_or_raise(query_read(|| alias_target_or_phase(db, alias)))
+}
+
+/// `macro_at_or_phase` as other code asks it, read apart as `alias_target` is.
+pub(crate) fn macro_at(db: &dyn salsa::Database, call: MacroCall) -> Option<Declaration> {
+    if interpret::is_foreseeing() && program_gives_arguments(db) {
+        return check::macro_at_build(db, call.file(db), call.path(db));
+    }
+    answer_or_raise(query_read(|| macro_at_or_phase(db, call)))
+}
+
+/// `expansion_or_phase` as other code asks it. The scope of a macro may stand under arguments, so where the asker is
+/// only looked at, the uses are found apart first: there is none while that needs what is not known.
+pub(crate) fn expansion(db: &dyn salsa::Database, declaration: Declaration) -> Option<Arc<Expansion>> {
+    if interpret::is_foreseeing() && program_gives_arguments(db) {
+        expand::expansion_build(db, declaration)?;
+        if interpret::is_wanting() {
+            return None;
+        }
+    }
+    answer_or_raise(query_read(|| expansion_or_phase(db, declaration)))
 }
 
 /// `constant_body_or_phase` as other code asks it. One that is only looked at is read apart, as what asks for it is.
@@ -866,7 +935,12 @@ pub(crate) fn constant_body(db: &dyn salsa::Database, constant: Declaration) -> 
     if interpret::is_foreseeing() {
         return Arc::new(check::constant_body_build(db, constant, Seen::NOTHING));
     }
-    answer_or_raise(salsa_ask(|| constant_body_or_phase(db, constant)))
+    answer_or_raise(query_read(|| constant_body_or_phase(db, constant)))
+}
+
+pub(crate) fn growing_types(db: &dyn salsa::Database, held_by: HeldBy) -> Arc<GrowingTypes> {
+    let search = salsa_ask(|| GrowthSearch::interned(db, held_by));
+    answer_or_raise(query_read(|| growing_types_or_phase(db, search)))
 }
 
 /// `queries_asked` of the queries about the whole program. Each has the one `Program` as its key: salsa registers an
@@ -874,7 +948,7 @@ pub(crate) fn constant_body(db: &dyn salsa::Database, constant: Declaration) -> 
 macro_rules! program_queries_asked {
     ($($name:ident = $query:ident -> $answer:ty;)*) => {$(
         pub(crate) fn $name(db: &dyn salsa::Database) -> $answer {
-            answer_or_raise(salsa_ask(|| $query(db, Program::get(db))))
+            answer_or_raise(query_read(|| $query(db, Program::get(db))))
         }
     )*};
 }
@@ -895,7 +969,7 @@ program_queries_asked! {
 
 /// The files that use the parameters of scope lines, which all else about them asks first.
 pub(crate) fn parameter_files(db: &dyn salsa::Database) -> &[ParameterFile] {
-    &Program::get(db).held(db).parameter_files
+    &salsa_ask(|| Program::get(db).held(db)).parameter_files
 }
 
 /// Whether any import of the program sets parameters of a scope line.
@@ -905,27 +979,27 @@ pub(crate) fn program_gives_arguments(db: &dyn salsa::Database) -> bool {
 
 /// Whether a scope line of the program takes parameters, apart from the file set, so that a file added or gone leaves
 /// what asks it for one file alone.
-#[salsa::tracked(returns(copy))]
+#[salsa::tracked(returns(clone))]
 fn takes_parameters_or_phase(db: &dyn salsa::Database, _program: Program) -> Kept<bool> {
     answer_or_phase(Owner::Names, || parameter_files(db).iter().any(|known| known.used.takes_parameters))
 }
 
 /// `scope_head_or_phase` as other code asks it, which a program without parameters never does.
 pub(crate) fn scope_head(db: &dyn salsa::Database, file: SourceFile) -> Option<Arc<ScopeHead>> {
-    if !answer_or_raise(salsa_ask(|| takes_parameters_or_phase(db, Program::get(db)))) {
+    if !answer_or_raise(query_read(|| takes_parameters_or_phase(db, Program::get(db)))) {
         return None;
     }
-    answer_or_raise(salsa_ask(|| scope_head_or_phase(db, file)))
+    answer_or_raise(query_read(|| scope_head_or_phase(db, file)))
 }
 
 /// `outline_keys_or_phase` as other code asks it.
 pub(crate) fn outline_keys(db: &dyn salsa::Database, file: SourceFile) -> Option<&[u64]> {
-    answer_or_raise(salsa_ask(|| outline_keys_or_phase(db, file)).as_ref().map_err(|phase| *phase)).as_deref()
+    answer_or_raise(kept_read(salsa_ask(|| outline_keys_or_phase(db, file)))).as_deref()
 }
 
 /// `destructured_names_or_phase` as other code asks it.
 pub(crate) fn destructured_names(db: &dyn salsa::Database, file: SourceFile) -> &Vec<Vec<u8>> {
-    answer_or_raise(salsa_ask(|| destructured_names_or_phase(db, file)).as_ref().map_err(|phase| *phase))
+    answer_or_raise(kept_read(salsa_ask(|| destructured_names_or_phase(db, file))))
 }
 
 /// The file's tree; a file that did not read is an empty file without diagnostics, R-380. Kept under an LRU of one
@@ -979,7 +1053,7 @@ fn file_outline_or_phase(db: &dyn salsa::Database, file: SourceFile) -> Kept<Opt
 }
 
 /// Whether the file has an outline, which no edit inside its declarations changes.
-#[salsa::tracked(returns(copy))]
+#[salsa::tracked(returns(clone))]
 fn is_outlined_or_phase(db: &dyn salsa::Database, file: SourceFile) -> Kept<bool> {
     answer_or_phase(Owner::Load, || file_outline(db, file).is_some())
 }
@@ -1282,6 +1356,16 @@ fn scope_declarations_or_phase(db: &dyn salsa::Database, file: SourceFile) -> Ke
     answer_or_phase(Owner::Names, || Arc::new(DeclarationTable::new(&file_summary(db, file))))
 }
 
+/// What a query on a circle through the values of a scope's arguments gives, R-229: nothing, since the query of a
+/// declaration on the circle reports it, R-198.
+fn circle_unanswered<Key, Answer>(db: &dyn salsa::Database, _id: salsa::Id, _key: Key) -> Kept<Answer>
+where
+    Answer: Default,
+{
+    interpret::circle_give_up(db);
+    cycle_member_answer(db, Answer::default())
+}
+
 /// What an alias names once every alias on the way is followed, R-198; the error's silent nothing for one on a cycle or
 /// past `check::NEEDS_MAX`. It follows them itself, asking no other alias's.
 #[salsa::tracked(returns(clone), cycle_result = alias_target_cyclic)]
@@ -1365,21 +1449,28 @@ pub(crate) fn needs_too_long(db: &dyn salsa::Database, declaration: Declaration)
 /// `needs_too_long` for a need of one that is, which mostly has needs itself and so is not asked for them first.
 pub(crate) fn need_too_long(db: &dyn salsa::Database, need: Declaration) -> bool {
     let need = need.written(db);
-    answer_or_raise(salsa_ask(|| needs_too_long_or_phase(db, need)))
+    answer_or_raise(query_read(|| needs_too_long_or_phase(db, need)))
 }
 
-#[salsa::tracked(returns(copy))]
+#[salsa::tracked(returns(clone))]
 fn needs_too_long_or_phase(db: &dyn salsa::Database, declaration: Declaration) -> Kept<bool> {
     let _span = harness::probe!("needs_too_long");
     answer_or_phase(Owner::Names, || check::needs_too_long_build(db, declaration))
 }
 
+/// How the types that `growing_types_or_phase` looks for hold themselves, its one key: a query on a circle has one.
+#[salsa::interned(unsafe(no_lifetime), revisions = usize::MAX, constructor = interned, debug)]
+struct GrowthSearch {
+    #[returns(copy)]
+    held_by: HeldBy,
+}
+
 /// The generic types that hold themselves over an ever larger argument, R-311, found by one pass over all of them; asked
 /// only for a type whose members grow an argument.
-#[salsa::tracked(returns(clone))]
-fn growing_types_or_phase(db: &dyn salsa::Database, program: Program, held_by: HeldBy) -> Kept<Arc<GrowingTypes>> {
+#[salsa::tracked(returns(clone), cycle_result = circle_unanswered)]
+fn growing_types_or_phase(db: &dyn salsa::Database, search: GrowthSearch) -> Kept<Arc<GrowingTypes>> {
     let _span = harness::probe!("growing_types");
-    answer_or_phase(Owner::Check, || Arc::new(instances::growing_types_build(db, program, held_by)))
+    answer_or_phase(Owner::Check, || Arc::new(instances::growing_types_build(db, search.held_by(db))))
 }
 
 /// The cycles of the constants, aliases and types of the files read whole, R-198, found by one search over all of them;
@@ -1408,7 +1499,7 @@ fn scope_paths_or_phase(db: &dyn salsa::Database, _program: Program) -> Kept<Arc
 
 /// The scope an import's path names, R-021, a query of its own per path, so a file added to the program or taken from
 /// it executes nothing past this for an import that names what it named before.
-#[salsa::tracked(returns(copy))]
+#[salsa::tracked(returns(clone))]
 fn import_scope_or_phase(db: &dyn salsa::Database, _program: Program, path: Arc<str>) -> Kept<Option<ScopeTarget>> {
     let _span = harness::probe!("import_scope");
     answer_or_phase(Owner::Names, || check::import_scope_find(db, &path))
@@ -1448,9 +1539,9 @@ fn outlined_diagnostics_or_phase(db: &dyn salsa::Database, declaration: Declarat
 
 /// The error of a declaration of an outlined file that duplicates one above it, in its copy.
 #[salsa::tracked(returns(clone))]
-fn outlined_duplicate_or_phase(db: &dyn salsa::Database, declaration: Declaration) -> Kept<Option<Diagnostic>> {
+fn outlined_duplicate_or_phase(db: &dyn salsa::Database, declaration: Declaration) -> Kept<Option<Box<Diagnostic>>> {
     let _span = harness::probe!("outlined_duplicate");
-    answer_or_phase(Owner::Names, || check::duplicate_error(db, declaration))
+    answer_or_phase(Owner::Names, || check::duplicate_error(db, declaration).map(Box::new))
 }
 
 /// The names the file's syntax errors could have lost, R-380, and those its patterns bind, which wait for a later phase.
@@ -1478,15 +1569,10 @@ fn scope_head_or_phase(db: &dyn salsa::Database, file: SourceFile) -> Kept<Optio
 
 /// The file that an import names under the arguments it sets, R-229, and what is wrong with them. An argument that
 /// needs the import it stands in is on a cycle, which the import's signature reports, R-198.
-#[salsa::tracked(returns(clone), cycle_result = import_instance_cyclic)]
+#[salsa::tracked(returns(clone), cycle_result = circle_unanswered)]
 fn import_instance_or_phase(db: &dyn salsa::Database, import: Declaration) -> Kept<Arc<ImportInstance>> {
     let _span = harness::probe!("import_instance");
     answer_or_phase(Owner::Constants, || Arc::new(check::import_instance_build(db, import)))
-}
-
-fn import_instance_cyclic(db: &dyn salsa::Database, _id: salsa::Id, _import: Declaration) -> Kept<Arc<ImportInstance>> {
-    interpret::circle_give_up(db);
-    cycle_member_answer(db, Arc::default())
 }
 
 /// The first `count` parameters of the scope line that an import sets.
@@ -1505,23 +1591,14 @@ impl ImportPrefix {
 }
 
 /// The values an import gives the first parameters of a scope line, for the type of the one behind them.
-#[salsa::tracked(returns(clone), cycle_result = import_prefix_cyclic)]
+#[salsa::tracked(returns(clone), cycle_result = circle_unanswered)]
 fn import_prefix_or_phase(db: &dyn salsa::Database, prefix: ImportPrefix) -> Kept<Arc<Vec<ScopeArgument>>> {
     let _span = harness::probe!("import_prefix");
     answer_or_phase(Owner::Constants, || Arc::new(check::import_prefix_build(db, prefix)))
 }
 
-fn import_prefix_cyclic(
-    db: &dyn salsa::Database,
-    _id: salsa::Id,
-    _prefix: ImportPrefix,
-) -> Kept<Arc<Vec<ScopeArgument>>> {
-    interpret::circle_give_up(db);
-    cycle_member_answer(db, Arc::default())
-}
-
 /// The arguments a file stands under in its symbols, which each function of the file asks for its own.
-#[salsa::tracked(returns(clone))]
+#[salsa::tracked(returns(clone), cycle_result = circle_unanswered)]
 fn arguments_symbol_or_phase(db: &dyn salsa::Database, file: SourceFile) -> Kept<Arc<str>> {
     let _span = harness::probe!("arguments_symbol");
     answer_or_phase(Owner::Names, || Arc::from(check::arguments_symbol_build(db, file)))
@@ -1551,7 +1628,7 @@ pub(crate) fn program_roots(db: &dyn salsa::Database) -> Vec<SourceFile> {
 }
 
 /// The prelude, `language/core.nl`, when the program holds it, R-258, found once per file set.
-#[salsa::tracked(returns(copy))]
+#[salsa::tracked(returns(clone))]
 fn prelude_or_phase(db: &dyn salsa::Database, _program: Program) -> Kept<Option<SourceFile>> {
     let _span = harness::probe!("prelude");
     answer_or_phase(Owner::Names, || check::prelude_find(db))
@@ -1566,7 +1643,7 @@ fn language_items_or_phase(db: &dyn salsa::Database, _program: Program) -> Kept<
 
 /// The declaration of one language item, a query of its own per name, so a file of `std` that joins the program or
 /// leaves it, with items of its own, executes nothing past this for a query that asks an item it leaves as it was.
-#[salsa::tracked(returns(copy))]
+#[salsa::tracked(returns(clone))]
 fn language_item_or_phase(
     db: &dyn salsa::Database,
     _program: Program,
@@ -1590,7 +1667,7 @@ pub(crate) fn language_item(db: &dyn salsa::Database, name: &'static str) -> Opt
 }
 
 /// Whether a declaration is any language item, a query of its own as `language_item_or_phase` is.
-#[salsa::tracked(returns(copy))]
+#[salsa::tracked(returns(clone))]
 fn is_language_item_or_phase(db: &dyn salsa::Database, declaration: Declaration) -> Kept<bool> {
     let _span = harness::probe!("is_language_item");
     answer_or_phase(Owner::Names, || language_items(db).holds(declaration))
@@ -1630,7 +1707,11 @@ fn signature_cyclic() -> Signature {
 /// again outside the cycle and give what stands in none.
 fn cycle_member_answer<Answer>(db: &dyn salsa::Database, answer: Answer) -> Kept<Answer> {
     db.report_untracked_read();
-    Ok(answer)
+    in_revision(answer)
+}
+
+pub(crate) fn in_revision<Answer>(answer: Answer) -> Kept<Answer> {
+    Err(Unkept::InRevision(InRevision(answer)))
 }
 
 fn declaration_signature_cyclic(db: &dyn salsa::Database, _: salsa::Id, _: Declaration) -> Kept<Arc<Signature>> {
@@ -1640,7 +1721,7 @@ fn declaration_signature_cyclic(db: &dyn salsa::Database, _: salsa::Id, _: Decla
 
 /// The compile time parameters of a struct or union and what they require, R-051, from its syntax alone, so a type may
 /// name itself over its own parameters.
-#[salsa::tracked(returns(clone))]
+#[salsa::tracked(returns(clone), cycle_result = circle_unanswered)]
 fn type_parameters_or_phase(db: &dyn salsa::Database, declaration: Declaration) -> Kept<Arc<TypeParameters>> {
     let _span = harness::probe!("type_parameters");
     answer_or_phase(Owner::Check, || Arc::new(check::type_parameters_build(db, declaration)))
@@ -1749,16 +1830,10 @@ impl MacroCall {
 
 /// The macro a file calls by a path that `macro_names` does not hold: a longer one, `std.io.println`, and one into an
 /// outlined file, whose declarations are read by name.
-#[salsa::tracked(returns(copy), cycle_result = macro_at_cyclic)]
+#[salsa::tracked(returns(clone), cycle_result = circle_unanswered)]
 fn macro_at_or_phase(db: &dyn salsa::Database, call: MacroCall) -> Kept<Option<Declaration>> {
     let _span = harness::probe!("macro_at");
     answer_or_phase(Owner::Names, || check::macro_at_build(db, call.file(db), call.path(db)))
-}
-
-/// A macro of a scope whose arguments need the call: the query of the argument reports the cycle, R-198.
-fn macro_at_cyclic(db: &dyn salsa::Database, _id: salsa::Id, _call: MacroCall) -> Kept<Option<Declaration>> {
-    interpret::circle_give_up(db);
-    cycle_member_answer(db, None)
 }
 
 /// The declaration as a template, R-268, `None` for any but a free operator's function and one returning `meta.Code`.
@@ -1869,7 +1944,7 @@ fn template_copy_or_phase(db: &dyn salsa::Database, copy: TemplateCopyId) -> Kep
 
 /// The uses of templates in a declaration and their diagnostics, COMPILER_SPEC, Expansion: what an expansion keeps,
 /// the core tree being written again for each reader by `expand::expanded_build`.
-#[salsa::tracked(returns(clone))]
+#[salsa::tracked(returns(clone), cycle_result = expansion_cyclic)]
 fn expansion_or_phase(db: &dyn salsa::Database, declaration: Declaration) -> Kept<Option<Arc<Expansion>>> {
     let _span = harness::probe!("expansion");
     answer_or_phase(Owner::Expand, || {
@@ -1887,10 +1962,20 @@ fn expansion_or_phase(db: &dyn salsa::Database, declaration: Declaration) -> Kep
     })
 }
 
+/// A declaration whose expansion needs the scope of a macro that its own value gives: its uses stay as written.
+fn expansion_cyclic(
+    db: &dyn salsa::Database,
+    _id: salsa::Id,
+    _declaration: Declaration,
+) -> Kept<Option<Arc<Expansion>>> {
+    interpret::circle_give_up(db);
+    cycle_member_answer(db, Some(Arc::new(Expansion { incomplete: true, ..Expansion::default() })))
+}
+
 /// The operator declarations of one file by symbol and owner, from names alone, so that it needs no constant, R-198: a
 /// use reads those of `language/core` and of the scopes declaring its operands' types, never the program's, so the edit
 /// path asks no whole-program query, COMPILER_SPEC, Incremental model and queries.
-#[salsa::tracked(returns(clone))]
+#[salsa::tracked(returns(clone), cycle_result = circle_unanswered)]
 fn file_operators_or_phase(db: &dyn salsa::Database, file: SourceFile) -> Kept<Arc<Operators>> {
     let _span = harness::probe!("file_operators");
     answer_or_phase(Owner::Fold, || Arc::new(check::operators_build(db, file)))
@@ -2018,7 +2103,7 @@ fn declaration_names_or_phase(db: &dyn salsa::Database, declaration: Declaration
 
 /// Whether a declaration of a file that parsed may lower: it duplicates none above it. A query of its own, so another
 /// declaration's new name or signature executes no `function_code` but its dependants'.
-#[salsa::tracked(returns(copy), cycle_result = declaration_lowers_cyclic)]
+#[salsa::tracked(returns(clone), cycle_result = declaration_lowers_cyclic)]
 fn declaration_lowers_or_phase(db: &dyn salsa::Database, declaration: Declaration) -> Kept<bool> {
     let _span = harness::probe!("declaration_lowers");
     answer_or_phase(Owner::Check, || check::function_duplicated(db, declaration).is_none())
@@ -2049,7 +2134,7 @@ impl salsa::plumbing::FromId for InvocationId {
 /// A call an evaluation begins with, its function and the value of its arguments, R-080.
 #[salsa::interned(unsafe(no_lifetime), revisions = usize::MAX, id = InvocationId, constructor = interned, debug)]
 pub struct Invocation {
-    #[returns(copy)]
+    #[returns(clone)]
     pub instance: Instance,
     #[returns(ref)]
     pub arguments: interpret::Value,
@@ -2153,7 +2238,7 @@ fn constant_data_or_phase(db: &dyn salsa::Database, instance: Instance) -> Kept<
 
 /// Whether a function is an index operator of `std` that reaches a trap, whose body the lowering puts in the place of a
 /// call from outside `std`, R-121.
-#[salsa::tracked(returns(copy))]
+#[salsa::tracked(returns(clone))]
 fn is_index_trapping_or_phase(db: &dyn salsa::Database, instance: Instance) -> Kept<bool> {
     answer_or_phase(Owner::Check, || check::index_reaches_trap(db, instance))
 }
@@ -2258,7 +2343,7 @@ fn chains_ask(db: &dyn salsa::Database, placed: PlacedDeclaration) {
 }
 
 /// Asks all a check of the program reads: the files read whole, what the language items name and the functions reached.
-#[salsa::tracked(returns(copy))]
+#[salsa::tracked(returns(clone))]
 fn program_read_or_phase(db: &dyn salsa::Database, _program: Program) -> Kept<()> {
     answer_or_phase(Owner::Check, || {
         precedence_table(db);
@@ -2297,15 +2382,15 @@ fn program_instances_or_phase(db: &dyn salsa::Database, _program: Program) -> Ke
 }
 
 /// The body of an instance the program reaches, without the arms that never run, R-197, or the phase that stops it.
-pub(crate) fn reached_body(db: &dyn salsa::Database, instance: Instance) -> Kept<Arc<CheckedBody>> {
+pub(crate) fn reached_body(db: &dyn salsa::Database, instance: Instance) -> Asked<Arc<CheckedBody>> {
     // A body that waits for a phase keeps it, and no second query raises it to keep it once more.
-    salsa_ask(|| body_check_or_phase(db, instance))?;
-    salsa_ask(|| live_body_or_phase(db, instance))
+    query_read(|| body_check_or_phase(db, instance))?;
+    query_read(|| live_body_or_phase(db, instance))
 }
 
 /// The hash and the stack of the function's lowered code, `None` for an instance that lowers to no function or when
 /// no lowering is installed, as on the check-only path.
-#[salsa::tracked(returns(copy))]
+#[salsa::tracked(returns(clone))]
 fn function_code_or_phase(db: &dyn salsa::Database, instance: Instance) -> Kept<Option<FunctionCode>> {
     let _span = harness::probe!("function_code");
     answer_or_phase(Owner::Check, || {
@@ -2686,8 +2771,8 @@ impl Database {
         answer_or_raise(self.declaration_signature_or_phase(declaration))
     }
 
-    pub(crate) fn declaration_signature_or_phase(&self, declaration: Declaration) -> Kept<Arc<Signature>> {
-        self.asked(|database| salsa_ask(|| declaration_signature_or_phase(database, declaration)))
+    pub(crate) fn declaration_signature_or_phase(&self, declaration: Declaration) -> Asked<Arc<Signature>> {
+        self.asked(|database| query_read(|| declaration_signature_or_phase(database, declaration)))
     }
 
     pub fn precedence_table(&self) -> Arc<PrecedenceTable> {
@@ -2801,8 +2886,8 @@ impl Database {
         answer_or_raise(self.instance_check_or_phase(instance))
     }
 
-    pub(crate) fn instance_check_or_phase(&self, instance: Instance) -> Kept<Arc<CheckedBody>> {
-        self.asked(|database| salsa_ask(|| body_check_or_phase(database, instance)))
+    pub(crate) fn instance_check_or_phase(&self, instance: Instance) -> Asked<Arc<CheckedBody>> {
+        self.asked(|database| query_read(|| body_check_or_phase(database, instance)))
     }
 
     /// The instances with arguments that the program's functions reach, each with the file that reaches it first.
@@ -2810,8 +2895,8 @@ impl Database {
         answer_or_raise(self.program_instances_or_phase())
     }
 
-    fn program_instances_or_phase(&self) -> Kept<Arc<ProgramInstances>> {
-        self.asked(|database| salsa_ask(|| program_instances_or_phase(database, Program::get(database))))
+    fn program_instances_or_phase(&self) -> Asked<Arc<ProgramInstances>> {
+        self.asked(|database| query_read(|| program_instances_or_phase(database, Program::get(database))))
     }
 
     /// The hash of the function's lowered code.
@@ -2888,7 +2973,7 @@ impl Database {
     /// part is then asked alone, so that such a form in one body hides no mistake of `std/` that another reads.
     fn program_ask(&self) {
         let whole = self.answer_ask(|| {
-            self.asked(|database| salsa_ask(|| program_read_or_phase(database, Program::get(database))))
+            self.asked(|database| query_read(|| program_read_or_phase(database, Program::get(database))))
         });
         if whole.is_some() {
             return;
@@ -2918,7 +3003,7 @@ impl Database {
 
     /// `part_ask` of a query that keeps the phase which stopped it: its answer is read as a value, since a panic for
     /// each reader costs more than the rest of the read.
-    fn answer_ask<Part>(&self, ask: impl FnOnce() -> Kept<Part>) -> Option<Part> {
+    fn answer_ask<Part>(&self, ask: impl FnOnce() -> Asked<Part>) -> Option<Part> {
         let answer = supported(ask).and_then(|answer| answer.map_err(NotSupported));
         match answer {
             Ok(part) => Some(part),
@@ -3160,10 +3245,11 @@ impl Database {
     /// command searches once, so it holds no memo that nothing asks again.
     fn kept_ask<Part, Query, Find>(&self, is_kept: bool, kept: Query, found: Find) -> Option<Part>
     where
+        Part: Clone,
         Query: FnOnce() -> Kept<Part>,
         Find: FnOnce() -> Part,
     {
-        self.answer_ask(|| if is_kept { salsa_ask(kept) } else { Ok(found()) })
+        self.answer_ask(|| if is_kept { query_read(kept) } else { Ok(found()) })
     }
 
     /// What a declaration of an outlined file has wrong beside its signature, `kept_ask`.
@@ -3207,8 +3293,11 @@ impl Database {
                 }
                 if !entry.operator {
                     let kept = || outlined_duplicate_or_phase(self, declaration);
-                    match self.kept_ask(is_kept, kept, || check::duplicate_error(self, declaration)) {
-                        Some(duplicate) => diagnostics.extend(self.diagnostics_move(declaration, duplicate.iter())),
+                    let found = || check::duplicate_error(self, declaration).map(Box::new);
+                    match self.kept_ask(is_kept, kept, found) {
+                        Some(duplicate) => {
+                            diagnostics.extend(self.diagnostics_move(declaration, duplicate.as_deref().into_iter()));
+                        }
                         None => is_whole = false,
                     }
                 }
@@ -3531,8 +3620,8 @@ impl Database {
         let is_reached_from_outside = is_outlined || self.has_generic_function(file);
         let failures = self.answer_ask(|| {
             self.asked(|database| match is_reached_from_outside {
-                true => salsa_ask(|| constants_failed_or_phase(database, Program::get(database))),
-                false => salsa_ask(|| file_constants_failed_or_phase(database, file)),
+                true => query_read(|| constants_failed_or_phase(database, Program::get(database))),
+                false => query_read(|| file_constants_failed_or_phase(database, file)),
             })
         });
         let Some(failures) = failures else { return Vec::new() };
@@ -3561,7 +3650,7 @@ impl Database {
             if !check::holds_arguments(self, import) {
                 continue;
             }
-            let kept = self.answer_ask(|| salsa_ask(|| import_instance_or_phase(self, import)));
+            let kept = self.answer_ask(|| query_read(|| import_instance_or_phase(self, import)));
             let Some(instance) = kept else { continue };
             for &constant in &instance.failed {
                 let evaluation = constant_count_value(self, constant);

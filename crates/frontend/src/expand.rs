@@ -263,7 +263,8 @@ pub struct DeclaredTemplate {
 impl DeclaredTemplate {
     /// The operator in the scope that a use of it means, `None` where the arguments of its import are in error.
     fn scoped(&self, db: Db<'_>) -> Option<Declaration> {
-        let Some(import) = self.import else { return Some(self.declaration) };
+        let import = self.import.filter(|_| !check::are_names_as_written(db));
+        let Some(import) = import else { return Some(self.declaration) };
         let file = queries::import_instance(db, import).file?;
         Some(self.declaration.within(db, file))
     }
@@ -409,7 +410,12 @@ fn is_function(db: Db<'_>, declaration: Declaration) -> bool {
 }
 
 /// The declaration as a template, `None` for any but a free operator's function and one whose result is `meta.Code`.
+/// It reads names as they are written, so it asks for no argument of a scope, which may need the template, R-229.
 pub(crate) fn template_read(db: Db<'_>, declaration: Declaration) -> Option<Template> {
+    check::names_as_written(|| template_as_written(db, declaration))
+}
+
+fn template_as_written(db: Db<'_>, declaration: Declaration) -> Option<Template> {
     let file = declaration.file(db);
     let syntax = queries::declaration_syntax(db, declaration)?;
     let tree = &syntax.tree;
@@ -492,7 +498,13 @@ fn macro_called(
     let names: Vec<_> = names.into_iter().map(|name| String::from_utf8_lossy(token_text(syntax, name))).collect();
     let path = names.join(".");
     let is_unknown = names.len() > 2 || macros.is_unread(&path);
-    if is_unknown { queries::macro_at(db, MacroCall::new(db, file, &path)) } else { macros.find(&path) }
+    if !is_unknown {
+        macros.find(&path)
+    } else if check::are_names_as_written(db) {
+        check::macro_as_written(db, file, &path)
+    } else {
+        queries::macro_at(db, MacroCall::new(db, file, &path))
+    }
 }
 
 impl Template {
@@ -895,7 +907,13 @@ pub struct Need {
     pub word: [u32; 2],
 }
 
+/// What it needs is the same under any arguments, so it reads names as `template_read` does. A template that leads back
+/// to itself as written does so in a scope too, since a program has a bounded number of scopes.
 pub(crate) fn template_needs_build(db: Db<'_>, declaration: Declaration) -> TemplateNeeds {
+    check::names_as_written(|| template_needs_as_written(db, declaration))
+}
+
+fn template_needs_as_written(db: Db<'_>, declaration: Declaration) -> TemplateNeeds {
     let Some(template) = queries::template(db, declaration).filter(|it| it.fault.is_none() && it.holds_uses) else {
         return TemplateNeeds::default();
     };

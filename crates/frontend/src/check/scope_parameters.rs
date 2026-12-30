@@ -367,9 +367,14 @@ pub(super) fn bare_import_error(db: Db<'_>, target: Option<ScopeTarget>, span: S
     ScopeLine::read(db, file)?.missing_error(&|_| false, span)
 }
 
-/// The file that the import of a declaration's statement names under the arguments it sets.
-pub(super) fn import_under_arguments(db: Db<'_>, declaration: Declaration) -> Option<ScopeTarget> {
-    queries::import_instance(db, statement_first(db, declaration)?).file.map(ScopeTarget::File)
+/// The file that the import of an alias's statement names under the arguments it sets. The signature of the alias says
+/// why there is none, and so stands itself on the circle of an argument that needs the alias, which it reports, R-198.
+pub(super) fn import_under_arguments(db: Db<'_>, alias: Declaration) -> Option<ScopeTarget> {
+    let file = queries::import_instance(db, statement_first(db, alias)?).file;
+    if file.is_none() {
+        queries::declaration_signature(db, alias);
+    }
+    file.map(ScopeTarget::File)
 }
 
 /// The scope that the import of a declaration's statement names, as its file is written.

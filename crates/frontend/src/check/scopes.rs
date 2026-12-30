@@ -623,7 +623,9 @@ pub(crate) fn is_signature_of_scalars(db: Db<'_>, declaration: Declaration) -> b
         view.kind(written) == NodeKind::Identifier && Scalar::from_name(view.token_text(written)).is_some()
     };
     if let Some(written) = view.slot(node, 1) {
-        return is_scalar(written);
+        // A constant that names another one alone reads its signature, which may stand in a scope that arguments give.
+        let names_another = || view.slot(node, 2).is_some_and(|value| queries::path_root(view.tree, value).is_some());
+        return is_scalar(written) && !(queries::program_gives_arguments(db) && names_another());
     }
     let Some(function) = view.slot(node, 2).filter(|&value| view.kind(value) == NodeKind::Function) else {
         return false;
@@ -1248,7 +1250,7 @@ pub(crate) fn declaration_needs_build(db: Db<'_>, declaration: Declaration) -> V
             | DeclarationKind::Import
             | DeclarationKind::Clause,
         ) => {
-            let uses = names_as_written(db, || declaration_uses(db, declaration));
+            let uses = names_as_written(|| declaration_uses(db, declaration));
             uses.into_iter().map(|(step, _)| step).collect()
         }
         _ => Vec::new(),
@@ -1292,7 +1294,7 @@ fn needs_of(db: Db<'_>, declaration: Declaration, needs: Needs) -> Cow<'_, [Decl
 /// `needs_past`' body: a declaration's run is one longer than the longest of what it needs, each found once, and what a
 /// cycle keeps waiting has no end.
 pub(crate) fn needs_past_build(db: Db<'_>, program: Program, needs: Needs) -> BTreeSet<u32> {
-    names_as_written(db, || runs_past(&NeedsGraph::of_whole_files(db, program, needs)))
+    names_as_written(|| runs_past(&NeedsGraph::of_whole_files(db, program, needs)))
 }
 
 /// The declarations of a graph whose runs are longer than `NEEDS_MAX`.
@@ -1360,7 +1362,7 @@ fn signature_nodes(view: &View<'_>, function: NodeIndex) -> impl Iterator<Item =
 /// written: needs that come back to it under other arguments have no end either.
 pub(super) fn needs_run_past(db: Db<'_>, declaration: Declaration, needs: Needs) -> bool {
     let declaration = declaration.written(db);
-    if names_as_written(db, || needs_end_near(db, declaration, needs)) {
+    if names_as_written(|| needs_end_near(db, declaration, needs)) {
         return false;
     }
     let index = declaration_index(declaration);
@@ -1403,7 +1405,7 @@ pub(crate) fn needs_too_long_build(db: Db<'_>, declaration: Declaration) -> bool
 /// grows its own argument and one through ever other arguments of a scope, `scopes_circled`, and, where each of its own
 /// needs is still computed, that it is the first one too far. Any other says nothing: what it needs is the error.
 pub(super) fn needs_diagnostics(db: Db<'_>, declaration: Declaration) -> Vec<Diagnostic> {
-    names_as_written(db, || needs_diagnostics_written(db, declaration.written(db)))
+    names_as_written(|| needs_diagnostics_written(db, declaration.written(db)))
 }
 
 fn needs_diagnostics_written(db: Db<'_>, declaration: Declaration) -> Vec<Diagnostic> {
@@ -1469,7 +1471,7 @@ pub(crate) type Cycles = BTreeMap<u32, Vec<Vec<Step>>>;
 pub(crate) fn instance_cycle_diagnostic(db: Db<'_>, instance: Instance) -> Option<Diagnostic> {
     // One that waits for a later phase met no cycle.
     let is_body_cyclic = |instance: Instance| {
-        queries::salsa_ask(|| queries::body_check_or_phase(db, instance)).is_ok_and(|body| body.is_cyclic)
+        queries::query_read(|| queries::body_check_or_phase(db, instance)).is_ok_and(|body| body.is_cyclic)
     };
     if !is_body_cyclic(instance) {
         return None;
@@ -1586,7 +1588,7 @@ fn is_value_cyclic(db: Db<'_>, constant: Declaration) -> bool {
     if !signature.is_ok_and(|signature| signature.constant().is_some()) {
         return false;
     }
-    let evaluation = queries::salsa_ask(|| queries::constant_value_or_phase(db, Instance::of(db, constant)));
+    let evaluation = queries::query_read(|| queries::constant_value_or_phase(db, Instance::of(db, constant)));
     evaluation.is_ok_and(|evaluation| {
         evaluation.outcome.as_ref().is_err_and(|failure| matches!(failure.cause, Cause::NeedsItself))
     })
@@ -1789,7 +1791,7 @@ fn repeated_part(way: &[(u32, u32)]) -> Option<Range<usize>> {
 /// cycle by each use through which it needs itself, the shortest way back, R-198; then what the others still are
 /// without it. So each cycle is found once, whatever query met it first.
 pub(crate) fn cycles_build(db: Db<'_>) -> Cycles {
-    names_as_written(db, || cycles_of(db, &NeedsGraph::of_whole_files(db, Program::get(db), Needs::All)))
+    names_as_written(|| cycles_of(db, &NeedsGraph::of_whole_files(db, Program::get(db), Needs::All)))
 }
 
 /// `outlined_cycles`' body. The cycle's other declarations find the same one, since each leads to all of them.
@@ -1889,7 +1891,7 @@ pub(super) fn imports_circled(db: Db<'_>) -> Vec<Declaration> {
         return Vec::new();
     }
     let mut found: Vec<Declaration> = Vec::new();
-    names_as_written(db, || {
+    names_as_written(|| {
         for steps in queries::cycles(db).values().flatten() {
             let import = import_circled(db, steps).filter(|import| !found.contains(import));
             found.extend(import);
