@@ -4802,6 +4802,10 @@ mod tests {
         waited
     }
 
+    /// How often the pairs of a program are asked until one thread waits for the other: nearly always the first round has
+    /// one that does.
+    const CYCLE_ROUNDS_MAX: usize = 1000;
+
     /// Two threads each inside a query of one cycle, where one comes to wait for the other and the other closes the
     /// cycle, R-198. The meeting puts both inside, and which of them runs on is the machine's to say: where neither came
     /// to wait, one having ended before the other went on, the program's pairs are asked again.
@@ -4813,7 +4817,7 @@ mod tests {
                 let pairs = questions.iter().flat_map(|first| questions.iter().map(move |second| [*first, *second]));
                 pairs.filter(|[first, second]| is_other(first, second)).map(|pair| cycle_pair_ask(program, pair)).sum()
             };
-            while pairs_ask() == 0 {}
+            assert!((0..CYCLE_ROUNDS_MAX).any(|_| pairs_ask() > 0), "no thread ever waited for the other: {program}");
         }
     }
 
