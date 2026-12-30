@@ -3890,6 +3890,9 @@ mod tests {
     const ASK_SHAPE: fn(&Database, Declaration) -> String =
         |database, declaration| format!("{}", shape_requirement(database, declaration).is_some());
 
+    const ASK_STATED: fn(&Database, Declaration) -> String =
+        |database, declaration| format!("{}", shape_constant_types(database, declaration).len());
+
     /// Programs with a cycle, each with two or more questions to members of it.
     const CYCLES: &[(&str, &[CycleQuestion])] = &[
         (
@@ -3928,6 +3931,17 @@ mod tests {
                 CycleQuestion { name: "Crate", ask: ASK_SHAPE },
                 CycleQuestion { name: "Crate.sum", ask: ASK_SIGNATURE },
                 CycleQuestion { name: "count_of", ask: ASK_BODY },
+            ],
+        ),
+        (
+            "const Wide := struct {};\nconst Wide.bits: u32;\nconst Wide.lanes: u8[WIDTH];\n\
+             const Byte := struct { held: u8; };\nconst Byte.bits := 5;\nconst Byte.lanes := 5;\n\
+             const WIDTH: u64 = width_of(Byte);\n\
+             const width_of := fn(T: type) -> u64 requires T: Wide { let bits := T.bits; return 1; };\n",
+            &[
+                CycleQuestion { name: "Wide", ask: ASK_STATED },
+                CycleQuestion { name: "Wide.lanes", ask: ASK_SIGNATURE },
+                CycleQuestion { name: "WIDTH", ask: ASK_VALUE },
             ],
         ),
     ];
