@@ -34,7 +34,7 @@ use crate::lang::Scalar;
 use crate::loader::{Layout, import_text};
 use crate::outline::{Outline, outline_read};
 use crate::query::{self, NameGap};
-use crate::syntax::{TokenIndex, TokenKind, Tokens};
+use crate::syntax::{TokenIndex, TokenKind, Tokens, name_joined};
 
 /// The names of scopes not imported that one answer offers; a longer prefix finds the others.
 const OUTSIDE_NAMES_MAX: usize = 100;
@@ -173,7 +173,7 @@ pub fn complete(database: &Database, file: SourceFile, offset: u32, outside: Out
         file,
         offset,
         name_start,
-        prefix: String::from_utf8_lossy(&source[name_start as usize..offset as usize]).into_owned(),
+        prefix: String::from_utf8_lossy(&name_joined(&source[name_start as usize..offset as usize])).into_owned(),
         outside,
         items: Vec::new(),
         incomplete: false,

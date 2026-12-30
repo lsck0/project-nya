@@ -169,6 +169,8 @@ const 1 := f;
 
 --------------------------------------------------------------------------------
 
+
+
 ================================================================================
 a postfix operator before a member
 ================================================================================
@@ -195,4 +197,17 @@ const (_ ..) := f;
       (operator_chain
         (identifier)
         (operator)))
+    (identifier)))
+
+==================
+padding inside a name
+==================
+
+const size\   _x := count\ er\ 1;
+
+---
+
+(source_file
+  (const_declaration
+    (identifier)
     (identifier)))

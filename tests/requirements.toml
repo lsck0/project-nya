@@ -45,6 +45,7 @@ tests = [
 tests = [
     { test = "tests/frontend/format.rs::r004_format_writes_the_one_fixed_style", phase = "P1a" },
     { test = "tests/frontend/format.rs::r004_format_keeps_comments_and_blank_lines_as_written", phase = "P1a" },
+    { test = "tests/frontend/format.rs::r004_format_keeps_the_padding_of_a_name", phase = "P1a" },
     { test = "tests/frontend/format.rs::r004_format_check_exits_1_on_a_difference_and_writes_nothing", phase = "P1a" },
     { test = "tests/frontend/format.rs::r004_format_runs_on_a_file_whose_imports_do_not_check", phase = "P1a" },
     { test = "tests/frontend/format.rs::r004_format_breaks_a_pipeline_that_does_not_fit_before_each_pipe", phase = "P1a" },
@@ -857,6 +858,8 @@ tests = [
 [R-122]
 tests = [
     { test = "tests/frontend/syntax.rs::r122_identifiers_are_ascii_letters_digits_and_underscores", phase = "P1a" },
+    { test = "tests/frontend/syntax.rs::r122_a_padded_name_is_the_joined_name", phase = "P1a" },
+    { test = "tests/frontend/syntax.rs::r122_padding_is_spaces_with_the_rest_of_a_name_behind", phase = "P1a" },
     { test = "tests/frontend/syntax.rs::r122_reserved_words_are_no_names_and_limit_words_are", phase = "P1a" },
     { test = "tests/frontend/syntax.rs::r122_limit_is_no_name_anywhere", phase = "P1a" },
     { test = "tests/frontend/syntax.rs::r122_comments_run_to_the_line_end_and_none_is_a_block", phase = "P1a" },

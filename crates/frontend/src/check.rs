@@ -425,9 +425,8 @@ impl<'syntax> View<'syntax> {
 
     /// The node's bytes, first token to last.
     fn text(&self, node: NodeIndex) -> &'syntax str {
-        let range = self.tree.byte_range(node);
-        std::str::from_utf8(self.source.get(range.start as usize..range.end as usize).unwrap_or_default())
-            .unwrap_or_default()
+        let bytes = self.tree.tokens.text_between(self.tree.byte_range(node), self.source);
+        std::str::from_utf8(bytes).unwrap_or_default()
     }
 
     /// The node's whole span in the copy.

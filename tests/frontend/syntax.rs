@@ -203,6 +203,52 @@ fn r122_identifiers_are_ascii_letters_digits_and_underscores() {
 }
 
 #[test]
+fn r122_a_padded_name_is_the_joined_name() {
+    let platform = platform_with_std(Seed(0));
+    let source = br"scope main;
+
+const Point := struct { x\    _1: u32; second_1: u32; };
+const Point.add\   _up := fn(point: Point) -> u32 { return point.x_1 + point.sec\ ond\ _1; };
+const main := fn() {
+    let position_x: u32 = 1;
+    let size\   _x: u32 = 2;
+    let point := Point.{ x_1 = position\ _x, second\  _1 = size_x };
+    let total: u32 = point.add_up();
+};
+";
+    let (_, code, diagnostics) = check_run(&platform, source);
+    assert_eq!((code, diagnostics.len()), (0, 0), "both spellings are one name: {diagnostics:?}");
+    let unknown = b"scope main;\n\nconst a: u32 = to\\   tal;\n";
+    let (_, code, diagnostics) = check_run(&platform, unknown);
+    errors_on_line_assert("an unknown padded name", code, &diagnostics, 3, Some(16));
+    let message = diagnostics[0]["message"].as_str().expect("an error has a message");
+    assert!(message.contains("`total`"), "the message prints the joined name: {message}");
+    let twice = b"scope main;\n\nconst first_x: u32 = 1;\nconst first\\ _x: u32 = 1;\n";
+    let (_, code, diagnostics) = check_run(&platform, twice);
+    assert_eq!((code, diagnostics.len()), (1, 1), "one name is declared twice: {diagnostics:?}");
+}
+
+#[test]
+fn r122_padding_is_spaces_with_the_rest_of_a_name_behind() {
+    let platform = platform_with_std(Seed(0));
+    let cases = [
+        (r"size\_x", "spaces stand behind the `\\` that pads a name"),
+        (r"si\ ze\_x", "spaces stand behind the `\\` that pads a name"),
+        ("size\\\t_x", "spaces alone pad a name, no tab"),
+        ("size\\  \n", "the rest of the name stands behind its padding, on the same line"),
+        (r"size\  ", "the rest of the name stands behind its padding, on the same line"),
+        (r"re\ turn", "a reserved word and the prefix of a literal take no padding"),
+    ];
+    for (name, message) in cases {
+        let source = format!("scope main;\n\nconst {name}: u32 = 1;\n");
+        let (_, code, diagnostics) = check_run(&platform, source.as_bytes());
+        errors_on_line_assert(name, code, &diagnostics, 3, Some(7));
+        let messages: Vec<_> = diagnostics.iter().map(|error| &error["message"]).collect();
+        assert_eq!(messages, [message], "{name:?} is one error that says why");
+    }
+}
+
+#[test]
 fn r122_reserved_words_are_no_names_and_limit_words_are() {
     let platform = platform_with_std(Seed(0));
     for word in RESERVED_WORDS {

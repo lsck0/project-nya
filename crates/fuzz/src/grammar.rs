@@ -11,7 +11,7 @@ use std::ops::Range;
 use std::sync::OnceLock;
 
 use frontend::diagnostic::{Code, Diagnostic, FileId};
-use frontend::syntax::{Fixity, NodeIndex, NodeKind, SyntaxTree, TokenIndex, TokenKind, lex, parse};
+use frontend::syntax::{Fixity, NodeIndex, NodeKind, SyntaxTree, TokenIndex, TokenKind, lex, name_joined, parse};
 
 /// The named nodes of a tree-sitter tree in source order, a parent before its children, as parallel arrays: the kind's
 /// id in the language, the depth below the root and the byte range. A form's word after a block starts at its first
@@ -807,8 +807,15 @@ impl GrammarTree {
                 "parameter" => {
                     let pattern = self.declared_name(index);
                     let word = pattern.map(|pattern| self.text(pattern, source)).unwrap_or_default();
-                    let is_reserved = RESERVED_WORDS.split(' ').any(|reserved| reserved.as_bytes() == word);
-                    is_reserved.then(|| format!("a reserved word names the parameter at {at}, R-122"))
+                    is_reserved_word(word).then(|| format!("a reserved word names the parameter at {at}, R-122"))
+                }
+                // Neither a reserved word nor the prefix of a literal is padded, and a `"` that touches a name makes one.
+                "identifier" | "word"
+                    if text.contains(&b'\\')
+                        && (is_reserved_word(&name_joined(text.trim_ascii_start()))
+                            || source.get(self.ends[index] as usize) == Some(&b'"')) =>
+                {
+                    Some(format!("the padding at {at} stands in no name, R-122"))
                 }
                 "break_statement" => {
                     let touches = self.touches_string(index, source);
@@ -816,8 +823,7 @@ impl GrammarTree {
                 }
                 // A name that touches its `:` or `$` is a token of its own, which the reserved words do not leave out.
                 "identifier" if matches!(self.name(parents[index]), "label" | "dollar_identifier") => {
-                    let is_reserved = RESERVED_WORDS.split(' ').any(|word| word.as_bytes() == text);
-                    is_reserved.then(|| format!("a reserved word names something at {at}, R-122"))
+                    is_reserved_word(text).then(|| format!("a reserved word names something at {at}, R-122"))
                 }
                 "assignment"
                     if self.name(parents[index]) == "parenthesized_expression"
@@ -997,9 +1003,14 @@ const WHOLE_KINDS: &[&str] = &[
     "switch_expression",
 ];
 
+fn is_reserved_word(word: &[u8]) -> bool {
+    RESERVED_WORDS.split(' ').any(|reserved| reserved.as_bytes() == word)
+}
+
 /// Whether the parenthesized `text` is an operator's name, R-192: a symbol alone, `(..)`, or a hole `_` beside names,
 /// and a symbol, a bracket or a reserved word among them, `(_[_] = _)`.
 fn is_operator_name(text: &[u8]) -> bool {
+    let text = name_joined(text);
     let inner = text.get(1..text.len().saturating_sub(1)).unwrap_or_default().trim_ascii();
     let is_word = |byte: &u8| byte.is_ascii_alphanumeric() || *byte == b'_';
     let is_symbol = |byte: &u8| is_symbol(*byte);
@@ -1012,7 +1023,7 @@ fn is_operator_name(text: &[u8]) -> bool {
             _ => is_word(byte) || is_symbol(byte) || is_blank(*byte) || b"{}[].".contains(byte),
         }
     });
-    let is_reserved = |word: &[u8]| RESERVED_WORDS.split(' ').any(|reserved| reserved.as_bytes() == word);
+    let is_reserved = is_reserved_word;
     let is_operator = |word: &[u8]| OPERATOR_NAME_WORDS.split(' ').any(|operator| operator.as_bytes() == word);
     let words: Vec<&[u8]> = inner.split(|byte| !is_word(byte)).filter(|word| !word.is_empty()).collect();
     let is_foreign = |word: &[u8]| word[0].is_ascii_digit() || (is_reserved(word) && !is_operator(word));

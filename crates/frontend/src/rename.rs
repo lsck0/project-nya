@@ -459,7 +459,7 @@ fn local_places(database: &Database, function: Declaration, target: Target) -> V
 /// Refuses to rename one of the overloads that a scope pattern or an alias brings by their one name, R-021.
 fn overload_check(database: &Database, renamed: &Renamable, places: &[Location]) -> Result<(), String> {
     let is_of_name = |&named: &Declaration| {
-        query::target_name_bytes(database, Target::Declaration(named)) == renamed.name.as_bytes()
+        *query::target_name_bytes(database, Target::Declaration(named)) == *renamed.name.as_bytes()
     };
     let names_several = |&&place: &&Location| named_at(database, place).filter(is_of_name).nth(1).is_some();
     let Some(&place) = places.iter().find(names_several) else { return Ok(()) };
@@ -527,7 +527,7 @@ fn kept_name(database: &Database, renamed: &Renamable, location: Location) -> Ke
     let is_field = |target| matches!(target, Target::Field { .. });
     let is_both = query::names_at(database, location).any(|other| {
         is_field(other.target) != is_field(renamed.target)
-            && query::target_name_bytes(database, other.target) == renamed.name.as_bytes()
+            && *query::target_name_bytes(database, other.target) == *renamed.name.as_bytes()
     });
     if is_both && is_field(renamed.target) {
         KeptName::Value

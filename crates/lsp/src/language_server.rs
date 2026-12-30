@@ -37,7 +37,7 @@ use frontend::importers::{
 use frontend::laws::{FrontendState, LawRead, labels_check};
 use frontend::loader::{self, ImportPath, Layout, Library, Loaded};
 use frontend::project::{BUILD_FILE, FilePlace, Projects, SourcesUnread, is_project_mark};
-use frontend::syntax::{NodeIndex, NodeKind, SyntaxTree, parse};
+use frontend::syntax::{NodeIndex, NodeKind, SyntaxTree, name_joined, parse};
 use frontend::{query, rename};
 use harness::crash::{self, Crash, CrashContext, CrashesReported};
 use harness::invariant::{Broken, Law, LawCheck, MEMORY_LAWS, Sample};
@@ -2738,7 +2738,8 @@ impl Report {
 
     /// What an edit does: "insert `;`", "remove `x`" or "replace `totla` with `total`".
     fn edit_title(&self, bytes: [u32; 2], text: &str) -> String {
-        let old = String::from_utf8_lossy(&self.text[bytes[0] as usize..bytes[1] as usize]);
+        let written = name_joined(&self.text[bytes[0] as usize..bytes[1] as usize]);
+        let old = String::from_utf8_lossy(&written);
         match (old.is_empty(), text.is_empty()) {
             (true, _) => format!("insert `{}`", title_text(text)),
             (false, true) => format!("remove `{}`", title_text(&old)),
@@ -2818,9 +2819,10 @@ struct Symbol {
 const _: () = assert!(size_of::<Symbol>() == 24);
 
 impl Symbol {
-    /// Its name as written, on one line.
+    /// Its name on one line, without padding.
     fn name(&self, text: &[u8]) -> String {
-        let name = String::from_utf8_lossy(&text[self.name[0] as usize..self.name[1] as usize]);
+        let written = name_joined(&text[self.name[0] as usize..self.name[1] as usize]);
+        let name = String::from_utf8_lossy(&written);
         name.split_whitespace().collect::<Vec<_>>().join(" ")
     }
 }

@@ -1016,7 +1016,7 @@ fn entry_push<'source>(
     let mut push =
         |name_text: Cow<'source, str>, (target, binding): (&str, u32), kind, signature: u128, holds_declarations| {
             let written = match tree.slot(declaration, 0).filter(|_| by_name && name_text.is_empty()) {
-                Some(name) => source.get(tree.byte_range(name).start as usize..tree.byte_range(name).end as usize),
+                Some(name) => Some(tree.tokens.text_between(tree.byte_range(name), source)),
                 None => Some(name_text.as_bytes()),
             };
             let signature = match by_name {
@@ -1692,7 +1692,11 @@ pub(crate) fn subtree_copy(
     let mut copy = DeclarationSyntax {
         source: Vec::with_capacity(runs().map(|run| bytes_of(run).len()).sum()),
         tree: SyntaxTree {
-            tokens: Tokens { kinds: Vec::with_capacity(kept_tokens + 1), starts: Vec::with_capacity(kept_tokens + 1) },
+            tokens: Tokens {
+                kinds: Vec::with_capacity(kept_tokens + 1),
+                starts: Vec::with_capacity(kept_tokens + 1),
+                ..Tokens::default()
+            },
             ..SyntaxTree::default()
         },
         fault: SyntaxFault::None,
@@ -1709,6 +1713,9 @@ pub(crate) fn subtree_copy(
     }
     copy.tree.tokens.kinds.push(TokenKind::Eof);
     copy.tree.tokens.starts.push(copy.source.len() as u32);
+    if !tree.tokens.joined.is_empty() {
+        copy.tree.tokens.names_join(&copy.source);
+    }
     let token_map = |token: u32| -> u32 {
         if token >= skipped.end {
             token - first - skipped.len() as u32

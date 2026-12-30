@@ -351,8 +351,7 @@ fn declaration_in(tree: &SyntaxTree) -> Option<NodeIndex> {
 }
 
 fn node_text(syntax: &DeclarationSyntax, node: NodeIndex) -> &[u8] {
-    let range = syntax.tree.byte_range(node);
-    syntax.source.get(range.start as usize..range.end as usize).unwrap_or_default()
+    syntax.tree.tokens.text_between(syntax.tree.byte_range(node), &syntax.source)
 }
 
 /// The error of a template's name of words that no use reaches, R-270.
@@ -2824,8 +2823,12 @@ impl Expanded {
         // The layout moves the body, never the braces before it.
         let is_brace = |kind: &TokenKind| *kind == TokenKind::BraceOpen;
         let before = tree.tokens.kinds[..body].iter().filter(|kind| is_brace(kind)).count();
-        let laid_out = format::tree_text(tree, &self.syntax.source);
-        let tokens = lex(&laid_out);
+        let mut laid_out = format::tree_text(tree, &self.syntax.source);
+        let mut tokens = lex(&laid_out);
+        if !tokens.joined.is_empty() {
+            laid_out = tokens.joined.text().to_vec();
+            tokens = lex(&laid_out);
+        }
         let open = (0..tokens.kinds.len()).filter(|&token| is_brace(&tokens.kinds[token])).nth(before)?;
         let close = tokens.kinds.iter().rposition(|&kind| kind == TokenKind::BraceClose)?;
         let range = tokens.starts[open] as usize..tokens.range(TokenIndex(close as u32)).end as usize;
@@ -2931,6 +2934,7 @@ struct Writer<'syntax> {
     /// The most tokens the passes write together, `TOKENS_MAX`, and what of them is left to this one.
     tokens_max: u32,
     tokens_left: u32,
+    has_padded_names: bool,
 }
 
 /// The passes over a declaration write at most this many tokens together, or 16 times the declaration's own: templates
@@ -3071,6 +3075,7 @@ fn expanded_write(
         open: 0,
         tokens_max,
         tokens_left,
+        has_padded_names: false,
     };
     writer.reserve();
     // Node 0 is the root, which closes last.
@@ -3142,6 +3147,7 @@ impl<'syntax> Writer<'syntax> {
         let output = &mut self.output;
         let shift = (output.syntax.source.len() as u32).wrapping_sub(start);
         let starts = &source.tree.tokens.starts[from..to];
+        self.has_padded_names |= !source.tree.tokens.joined.is_empty();
         output.syntax.tree.tokens.kinds.extend_from_slice(&source.tree.tokens.kinds[from..to]);
         output.syntax.tree.tokens.starts.extend(starts.iter().map(|start| start.wrapping_add(shift)));
         output.syntax.source.extend_from_slice(&source.source[start as usize..end as usize]);
@@ -3845,7 +3851,10 @@ impl<'syntax> Writer<'syntax> {
         let end = TokenOrigin { start: self.syntax.source.len() as u32, expansion: 0 };
         let origin = self.before.and_then(|before| before.origins.last().copied()).unwrap_or(end);
         self.token_push(TokenKind::Eof, b"", origin);
-        let tree = &mut self.output.syntax.tree;
+        let DeclarationSyntax { source, tree, .. } = &mut self.output.syntax;
+        if self.has_padded_names {
+            tree.tokens.names_join(source);
+        }
         let last = tree.tokens.count() - 1;
         if let (Some(kind), Some(data)) = (tree.kinds.pop(), tree.data.pop()) {
             tree.kinds[0] = kind;

@@ -232,7 +232,7 @@ impl<'syntax> CopyView<'syntax> {
     }
 
     fn text(&self, range: Range<u32>) -> &'syntax str {
-        let bytes = self.source.get(range.start as usize..range.end as usize).unwrap_or_default();
+        let bytes = self.tree.tokens.text_between(range, self.source);
         std::str::from_utf8(bytes).unwrap_or_default()
     }
 

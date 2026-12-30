@@ -1,5 +1,5 @@
 //! Bytes to tokens to the syntax tree, the first stage of the compiler. It never fails: what does not parse is an error
-//! node with a diagnostic, and the tokens' texts give the file back.
+//! node with a diagnostic, and the tokens' bytes give the file back.
 //!
 //! 1. `lex` cuts the file into `Tokens`, trivia included; `token_scan` reads one.
 //! 2. `parse` turns them into a `SyntaxTree`, by the steps of `tree_build`:
@@ -12,6 +12,7 @@
 //!
 //! COMPILER_SPEC, Pipeline and data structures, has the layout of the arrays.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::ops::Range;
 
@@ -55,7 +56,7 @@ macro_rules! token_kinds {
             #[allow(non_upper_case_globals)] // one constant per kind, under the kind's name
             pub fn keyword(word: &[u8]) -> Option<Self> {
                 $(const $keyword: u64 = word_packed($text.as_bytes());)*
-                if word.len() > size_of::<u64>() {
+                if word.len() > KEYWORD_LENGTH_MAX {
                     return None;
                 }
                 match word_packed(word) {
@@ -224,6 +225,52 @@ pub struct TokenIndex(pub u32);
 pub struct Tokens {
     pub kinds: Vec<TokenKind>,
     pub starts: Vec<u32>,
+    pub joined: JoinedText,
+}
+
+/// A text whose names have padding, `size\   _x`, R-122, without it: `size_x`. Empty for a text without one, which then
+/// costs one look at a length for each text that is read.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct JoinedText {
+    text: Vec<u8>,
+    paddings: Vec<Padding>,
+    has_paddings: bool,
+}
+
+/// One padding, by where it ends, and how many bytes it and those before it take.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Padding {
+    end: u32,
+    removed: u32,
+}
+const _: () = assert!(size_of::<Padding>() == 8);
+
+impl JoinedText {
+    pub fn is_empty(&self) -> bool {
+        !self.has_paddings
+    }
+
+    pub fn text(&self) -> &[u8] {
+        &self.text
+    }
+
+    fn clear(&mut self) {
+        self.text.clear();
+        self.paddings.clear();
+        self.has_paddings = false;
+    }
+
+    /// Where a place of the written text, in no padding, stands in the joined one.
+    fn position(&self, written: u32) -> usize {
+        let known = self.paddings.partition_point(|padding| padding.end <= written);
+        let removed = known.checked_sub(1).map_or(0, |last| self.paddings[last].removed);
+        (written - removed) as usize
+    }
+
+    #[cold]
+    fn between(&self, written: Range<u32>) -> &[u8] {
+        self.text.get(self.position(written.start)..self.position(written.end)).unwrap_or_default()
+    }
 }
 
 impl Tokens {
@@ -247,7 +294,50 @@ impl Tokens {
         }
     }
 
-    pub fn text<'source>(&self, index: TokenIndex, source: &'source [u8]) -> &'source [u8] {
+    /// What the token says: its bytes, and for a padded name the name, R-122.
+    pub fn text<'source>(&'source self, index: TokenIndex, source: &'source [u8]) -> &'source [u8] {
+        self.text_between(self.range(index), source)
+    }
+
+    /// The text between two tokens' ends, its names without their padding.
+    pub fn text_between<'source>(&'source self, written: Range<u32>, source: &'source [u8]) -> &'source [u8] {
+        if self.joined.is_empty() {
+            return source.get(written.start as usize..written.end as usize).unwrap_or_default();
+        }
+        self.joined.between(written)
+    }
+
+    /// Reads the paddings of the names again after the tokens and their text were put together.
+    #[cold]
+    pub(crate) fn names_join(&mut self, source: &[u8]) {
+        let mut joined = std::mem::take(&mut self.joined);
+        joined.clear();
+        let mut removed = 0;
+        for name in (0..self.count()).map(TokenIndex).filter(|&index| self.kind(index) == TokenKind::Identifier) {
+            let mut follows_padding = false;
+            for position in self.range(name) {
+                let is_padding = !is_identifier_continue(source[position as usize]);
+                if follows_padding && !is_padding {
+                    joined.paddings.push(Padding { end: position, removed });
+                }
+                removed += u32::from(is_padding);
+                follows_padding = is_padding;
+            }
+        }
+        joined.has_paddings = !joined.paddings.is_empty();
+        joined.text.reserve(source.len());
+        let mut copied = Padding { end: 0, removed: 0 };
+        for &padding in &joined.paddings {
+            let start = padding.end - (padding.removed - copied.removed);
+            joined.text.extend_from_slice(&source[copied.end as usize..start as usize]);
+            copied = padding;
+        }
+        joined.text.extend_from_slice(&source[copied.end as usize..]);
+        self.joined = joined;
+    }
+
+    /// The token's bytes, the padding of a name among them.
+    pub fn written<'source>(&self, index: TokenIndex, source: &'source [u8]) -> &'source [u8] {
         let range = self.range(index);
         source.get(range.start as usize..range.end as usize).unwrap_or_default()
     }
@@ -259,8 +349,8 @@ impl Tokens {
     }
 
     /// One item per token, `Eof` included, for `-compiler_dump tokens`.
-    pub fn items<'tokens, 'source>(&'tokens self, source: &'source [u8]) -> impl Iterator<Item = TokenItem<'source>> {
-        let tokens: &'tokens Tokens = self;
+    pub fn items<'source>(&'source self, source: &'source [u8]) -> impl Iterator<Item = TokenItem<'source>> {
+        let tokens = self;
         (0..self.count()).map(move |index| {
             let index = TokenIndex(index);
             let range = tokens.range(index);
@@ -328,6 +418,7 @@ pub(crate) fn tokens_scan(source: &[u8]) -> Tokens {
 pub(crate) fn tokens_scan_into(source: &[u8], tokens: &mut Tokens) {
     tokens.kinds.clear();
     tokens.starts.clear();
+    tokens.joined.clear();
     if source.len() > SOURCE_LENGTH_MAX {
         tokens.kinds.extend([TokenKind::TooLarge, TokenKind::Eof]);
         tokens.starts.extend([0, u32::MAX]);
@@ -338,13 +429,16 @@ pub(crate) fn tokens_scan_into(source: &[u8], tokens: &mut Tokens) {
     tokens.starts.reserve(capacity);
     let mut position = 0;
     while position < source.len() {
-        let token = token_scan(source, position, &tokens.kinds);
-        tokens.kinds.push(token.kind);
         tokens.starts.push(position as u32);
+        let token = token_scan(source, position, tokens);
+        tokens.kinds.push(token.kind);
         position = token.end;
     }
     tokens.kinds.push(TokenKind::Eof);
     tokens.starts.push(source.len() as u32);
+    if tokens.joined.has_paddings {
+        tokens.names_join(source);
+    }
 }
 
 /// A token as the lexer reads it, from its start to the byte `end`.
@@ -392,8 +486,8 @@ pub(crate) fn run_end(source: &[u8], position: usize, continues: impl Fn(u8) -> 
     source[position..].iter().position(|&byte| !continues(byte)).map_or(source.len(), |offset| position + offset)
 }
 
-/// The token starting at `position`; `previous` holds the kinds lexed so far.
-fn token_scan(source: &[u8], position: usize, previous: &[TokenKind]) -> ScannedToken {
+/// The token starting at `position`, the last start of `tokens`, which holds the tokens lexed so far.
+fn token_scan(source: &[u8], position: usize, tokens: &mut Tokens) -> ScannedToken {
     let byte = source[position];
     let next = source.get(position + 1).copied();
     let single = |kind: TokenKind| ScannedToken::new(kind, position + 1);
@@ -403,7 +497,7 @@ fn token_scan(source: &[u8], position: usize, previous: &[TokenKind]) -> Scanned
         }
         b'/' if next == Some(b'/') => comment_scan(source, position),
         b'a'..=b'z' | b'A'..=b'Z' | b'_' => word_scan(source, position),
-        b'0'..=b'9' => ScannedToken::new(TokenKind::Number, number_end(source, position, previous)),
+        b'0'..=b'9' => ScannedToken::new(TokenKind::Number, number_end(source, position, &tokens.kinds)),
         b'"' => string_scan(source, position + 1, TokenKind::String, TokenKind::StringUnterminated, true),
         b'\'' => character_scan(source, position),
         b'(' => single(TokenKind::ParenOpen),
@@ -426,6 +520,7 @@ fn token_scan(source: &[u8], position: usize, previous: &[TokenKind]) -> Scanned
         b'.' if next == Some(b'.') => ScannedToken::new(TokenKind::Symbol, symbol_end(source, position + 2, true)),
         b'.' => single(TokenKind::Dot),
         _ if is_symbol(byte) => ScannedToken::new(TokenKind::Symbol, symbol_end(source, position, false)),
+        b'\\' => backslash_scan(source, tokens),
         0x80.. => non_ascii_scan(source, position),
         _ => single(TokenKind::Invalid),
     }
@@ -452,6 +547,90 @@ fn word_scan(source: &[u8], position: usize) -> ScannedToken {
         return string_scan(source, end + 1, TokenKind::PrefixedString, TokenKind::PrefixedStringUnterminated, false);
     }
     ScannedToken::new(TokenKind::Identifier, end)
+}
+
+/// The `\` that the last start stands at. Behind a word it is padding, so the word's token is read again as a name with
+/// it: a word without padding, which nearly every one is, is not asked for it.
+#[cold]
+fn backslash_scan(source: &[u8], tokens: &mut Tokens) -> ScannedToken {
+    let position = tokens.starts.last().map_or(0, |&start| start as usize);
+    let word = tokens.kinds.pop_if(|kind| *kind == TokenKind::Identifier || kind.is_keyword());
+    if word.is_none() {
+        return ScannedToken::new(TokenKind::Invalid, position + 1);
+    }
+    tokens.starts.pop();
+    let name = tokens.starts.last().map_or(0, |&start| start as usize);
+    padded_name_scan(source, name, &mut tokens.joined)
+}
+
+/// A name with padding, R-122, or one `Invalid` token over all that was to be one, so that a slip in it is one error.
+fn padded_name_scan(source: &[u8], position: usize, joined: &mut JoinedText) -> ScannedToken {
+    let end = padded_name_end(source, position);
+    if source.get(end) == Some(&b'\\') {
+        let after = run_end(source, end + 1, |byte| matches!(byte, b' ' | b'\t'));
+        let part_end = run_end(source, after, is_identifier_continue);
+        // Blanks that no part of a name follows are whitespace, which the formatter may write otherwise.
+        return ScannedToken::new(TokenKind::Invalid, if part_end == after { end + 1 } else { part_end });
+    }
+    if source.get(end) == Some(&b'"') || hides_keyword(&source[position..end]) {
+        return ScannedToken::new(TokenKind::Invalid, end);
+    }
+    joined.has_paddings = true;
+    ScannedToken::new(TokenKind::Identifier, end)
+}
+
+/// A name's bytes without its padding, R-122, for a text that has no tokens at hand.
+pub fn name_joined(written: &[u8]) -> Cow<'_, [u8]> {
+    if !written.contains(&b'\\') {
+        return Cow::Borrowed(written);
+    }
+    let mut joined = Vec::with_capacity(written.len());
+    let mut position = 0;
+    while position < written.len() {
+        let is_padding = written[position] == b'\\' && joined.last().is_some_and(|&byte| is_identifier_continue(byte));
+        if is_padding {
+            position = run_end(written, position + 1, |byte| byte == b' ');
+        } else {
+            joined.push(written[position]);
+            position += 1;
+        }
+    }
+    Cow::Owned(joined)
+}
+
+/// Whether a text may hold a padded name. The `\` are counted and not searched, so that it is vector code.
+pub(crate) fn may_hold_padding(source: &[u8]) -> bool {
+    source.iter().filter(|&&byte| byte == b'\\').count() > 0
+        && source.windows(3).any(|bytes| is_identifier_continue(bytes[0]) && &bytes[1..] == b"\\ ")
+}
+
+/// Where the name from `position` ends, R-122: its first part, then a `\`, spaces and a further part, as often as the
+/// name has them. A `\` that pads nothing ends it.
+pub(crate) fn padded_name_end(source: &[u8], position: usize) -> usize {
+    let mut end = run_end(source, position, is_identifier_continue);
+    while source.get(end) == Some(&b'\\') {
+        let after = run_end(source, end + 1, |byte| byte == b' ');
+        let part_end = run_end(source, after, is_identifier_continue);
+        if after == end + 1 || part_end == after {
+            break;
+        }
+        end = part_end;
+    }
+    end
+}
+
+/// The longest word `TokenKind::keyword` packs into its `u64`.
+const KEYWORD_LENGTH_MAX: usize = size_of::<u64>();
+
+/// Whether a name is a reserved word once its padding is taken out.
+fn hides_keyword(written: &[u8]) -> bool {
+    let mut word = [0; KEYWORD_LENGTH_MAX + 1];
+    let mut length = 0;
+    for &byte in written.iter().filter(|&&byte| is_identifier_continue(byte)).take(word.len()) {
+        word[length] = byte;
+        length += 1;
+    }
+    TokenKind::keyword(&word[..length]).is_some()
 }
 
 /// R-262's one wide token: digits, letters and `_`, one `.` before a digit or, in a `0x` token, before hexadecimal
@@ -1574,7 +1753,7 @@ impl SyntaxTree {
     }
 
     /// One item per node but the root, in source order with its depth, for `-compiler_dump syntax`.
-    pub fn items<'source>(&self, source: &'source [u8]) -> Vec<NodeItem<'source>> {
+    pub fn items<'source>(&'source self, source: &'source [u8]) -> Vec<NodeItem<'source>> {
         let mut items = Vec::with_capacity(self.kinds.len());
         let mut stack: Vec<(NodeIndex, u32)> = Vec::new();
         let push_children = |stack: &mut Vec<(NodeIndex, u32)>, node: NodeIndex, depth: u32| {
@@ -2244,7 +2423,7 @@ impl<'source> Parser<'source> {
         }
         for (index, &kind) in self.tree.tokens.kinds.iter().enumerate() {
             let message = match kind {
-                TokenKind::Invalid => "invalid character",
+                TokenKind::Invalid => self.invalid_character_message(index),
                 TokenKind::InvalidUtf8 => "invalid UTF-8",
                 TokenKind::TooLarge => "file larger than 4 GiB",
                 TokenKind::StringUnterminated | TokenKind::PrefixedStringUnterminated => "unterminated string",
@@ -2259,6 +2438,26 @@ impl<'source> Parser<'source> {
             let range = self.tree.tokens.range(TokenIndex(index as u32));
             let span = Span::new(self.file, range.start, range.end);
             self.tree.diagnostics.push(Diagnostic::error(Code::InvalidToken, message).with_primary(span, message));
+        }
+    }
+
+    /// What is wrong at a character no token takes, or in a name whose padding is wrong, R-122.
+    fn invalid_character_message(&self, index: usize) -> &'static str {
+        let start = self.tree.tokens.starts[index] as usize;
+        if !is_identifier_continue(self.source[start]) {
+            return "invalid character";
+        }
+        let padding = padded_name_end(self.source, start);
+        if self.source.get(padding) != Some(&b'\\') {
+            return "a reserved word and the prefix of a literal take no padding";
+        }
+        let after = run_end(self.source, padding + 1, |byte| byte == b' ');
+        match self.source.get(after) {
+            Some(b'\t') => "spaces alone pad a name, no tab",
+            Some(&byte) if after == padding + 1 && is_identifier_continue(byte) => {
+                "spaces stand behind the `\\` that pads a name"
+            }
+            _ => "the rest of the name stands behind its padding, on the same line",
         }
     }
 
@@ -5690,7 +5889,7 @@ const _: () = assert!(size_of::<ConstantVisit>() == 12);
 
 /// Takes the names `patterns` bind, emptying it: a name, a new name, and the names of what is inside a field.
 pub fn names_bound<'source>(
-    tree: &SyntaxTree,
+    tree: &'source SyntaxTree,
     source: &'source [u8],
     patterns: &mut Vec<NodeIndex>,
     mut take: impl FnMut(&'source [u8]),
@@ -5710,7 +5909,7 @@ pub fn names_bound<'source>(
 
 /// Every name a `const` of the file, its scope line's parameters, a compile time parameter or an `unroll for` gives,
 /// with the scope that sees it.
-fn constants_find<'source>(tree: &SyntaxTree, source: &'source [u8]) -> Constants<'source> {
+fn constants_find<'source>(tree: &'source SyntaxTree, source: &'source [u8]) -> Constants<'source> {
     let root = SyntaxTree::ROOT;
     let mut constants = Constants::new();
     let mut open = vec![ConstantVisit { node: root, scope: root, holder: root }];

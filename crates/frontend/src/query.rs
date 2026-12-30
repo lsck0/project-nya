@@ -15,6 +15,7 @@
 //! declarations it cannot tell apart; and it leaves out the lowering, with the size of a function's frame. A checker's
 //! error is no part of an answer.
 
+use std::borrow::Cow;
 use std::cell::{RefCell, RefMut};
 use std::path::Path;
 use std::sync::Arc;
@@ -33,7 +34,10 @@ use crate::diagnostic::{Diagnostic, FileId, LineIndex, SourceView, Span, span_js
 use crate::editor::shown_place;
 use crate::loader::{Loaded, SOURCE_EXTENSION};
 use crate::outline::OutlineEntry;
-use crate::syntax::{TokenIndex, TokenKind, tokens_scan};
+use crate::syntax::{
+    TokenIndex, TokenKind, Tokens, is_identifier_continue, may_hold_padding, name_joined, padded_name_end, tokens_scan,
+    tokens_scan_into,
+};
 
 /// What a name, an operator or an import's path means.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -494,8 +498,16 @@ const _: () = assert!(size_of::<Member>() == 16);
 /// The name a place is checked with, since the one being written there is incomplete or missing.
 const PLACEHOLDER: &str = "completion_placeholder";
 
-fn is_name_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_'
+/// The start of the run of name bytes that ends a text.
+fn name_part_start(text: &[u8]) -> usize {
+    text.len() - text.iter().rev().take_while(|&&byte| is_identifier_continue(byte)).count()
+}
+
+/// The text before the padding that ends it, behind a part of a name, R-122.
+fn padding_strip(text: &[u8]) -> Option<&[u8]> {
+    let spaces = text.iter().rev().take_while(|&&byte| byte == b' ').count();
+    let part = text[..text.len() - spaces].strip_suffix(b"\\").filter(|_| spaces > 0)?;
+    part.last().is_some_and(|&byte| is_identifier_continue(byte)).then_some(part)
 }
 
 /// A file's text around the name at a place, which may be empty or half written.
@@ -506,10 +518,12 @@ pub(crate) struct NameGap<'text> {
 
 impl<'text> NameGap<'text> {
     pub fn at(text: &'text [u8], offset: u32) -> Option<Self> {
-        let (left, right) = text.split_at_checked(offset as usize)?;
-        let written_left = left.iter().rev().take_while(|&&byte| is_name_byte(byte)).count();
-        let written_right = right.iter().take_while(|&&byte| is_name_byte(byte)).count();
-        Some(Self { before: &left[..left.len() - written_left], after: &right[written_right..] })
+        let left = text.get(..offset as usize)?;
+        let mut before = &left[..name_part_start(left)];
+        while let Some(part) = padding_strip(before) {
+            before = &part[..name_part_start(part)];
+        }
+        Some(Self { before, after: &text[padded_name_end(text, left.len())..] })
     }
 
     /// The text with `name` in the gap.
@@ -766,7 +780,12 @@ pub(crate) fn holds(source: &[u8], written: &str) -> bool {
             return true;
         }
     }
-    false
+    may_hold_padding(source) && {
+        let mut tokens = Tokens::default();
+        tokens_scan_into(source, &mut tokens);
+        let names = (0..tokens.count()).map(TokenIndex);
+        names.into_iter().any(|token| tokens.text(token, source) == written.as_bytes())
+    }
 }
 
 /// The declarations whose scope path and name, `main.pick`, hold `pattern`, by file and source order, R-340; an
@@ -870,12 +889,13 @@ pub fn target_name(database: &Database, target: Target) -> String {
     if let Target::Scope(file) = target {
         return database.scope_path(file);
     }
-    String::from_utf8_lossy(target_name_bytes(database, target)).into_owned()
+    String::from_utf8_lossy(&target_name_bytes(database, target)).into_owned()
 }
 
-/// `target_name` where it stands in the program's text; empty for a scope, whose path no file writes whole.
-pub(crate) fn target_name_bytes(database: &Database, target: Target) -> &[u8] {
-    match target {
+/// `target_name` where it stands in the program's text, without its padding, R-122; empty for a scope, whose path no
+/// file writes whole.
+pub(crate) fn target_name_bytes(database: &Database, target: Target) -> Cow<'_, [u8]> {
+    let written: &[u8] = match target {
         Target::Scope(_) => &[],
         Target::Field { owner, index } => match &database.declaration_signature(owner).kind {
             SignatureKind::Struct(fields) | SignatureKind::CUnion(fields) => {
@@ -887,7 +907,8 @@ pub(crate) fn target_name_bytes(database: &Database, target: Target) -> &[u8] {
             let declared = definition(database, target);
             declared.map_or(&[], |location| location_text(database, location))
         }
-    }
+    };
+    name_joined(written)
 }
 
 /// The bytes of a file at a location.

@@ -11583,3 +11583,16 @@ Requirement ids point to where the rule lives now.
   gives a short text's tokens their room at once: the count is lower than before the templates. Rejected: two templates
   in place of four, which would take `and` before a `let` away; and a count at other sizes, which moves the same step to
   other rows.
+- 2026-12-30, a name may be padded, by the designer: "Also like jai, asdf_var and asdf\    _var should be the same to
+  allow for nice alignment", R-122. Decided by the agent, under the principles of R-122, R-141 and R-004: at least one
+  space stands behind the `\`, so that a `\` alone stays the error it was, and the rest of the name on the same line, a
+  digit or `_` first as well as a letter; a name may be padded more than once; a tab is refused, since its width is the
+  editor's; a reserved word or the prefix of a literal is never padded, so no word of the language hides in a name and
+  none is made by joining; messages, symbols, dumps and `nya query` write the joined name, and a place covers what is
+  written, so hover, references and rename work on both spellings; a rename writes the new name plain, since the padding
+  fitted the old one. `nya format` keeps padding as written and adds none, since which names are to line up is the
+  author's to say. Inside quotes a `\` stays what R-106 and R-195 make of it. No file is swept. COMPILER_SPEC, Line
+  budgets: 200 lines go to `component.syntax`, now 6,800, 30 to `component.queries`, now 3,700, and 30 to
+  `component.generator`, now 12,351, out of the 2,300 of `component.diagnostics`, which counts 1,062, at an unchanged
+  total. Rejected: `nya format` aligning padded names, which would need a rule for what belongs together, and names
+  compared as written, which would make two names of one.

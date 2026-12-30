@@ -42,7 +42,7 @@ pub fn print(tree: &SyntaxTree, source: &[u8]) -> Result<Vec<u8>, String> {
     let mut output = Vec::with_capacity(source.len());
     tree.spans_walk(|tokens: Range<u32>| {
         for index in tokens {
-            output.extend_from_slice(tree.tokens.text(TokenIndex(index), source));
+            output.extend_from_slice(tree.tokens.written(TokenIndex(index), source));
         }
     })?;
     Ok(output)
@@ -191,8 +191,8 @@ fn token_difference(before: ParsedText<'_>, after: ParsedText<'_>) -> Option<Str
             return Some("the output lacks tokens".to_owned());
         };
         let kind = before.tree.tokens.kind(token_before);
-        let text_before = before.tree.tokens.text(token_before, before.text);
-        let text_after = after.tree.tokens.text(token_after, after.text);
+        let text_before = before.tree.tokens.written(token_before, before.text);
+        let text_after = after.tree.tokens.written(token_after, after.text);
         let same_text = match kind {
             TokenKind::Number => number_canonical(text_before).eq(number_canonical(text_after)),
             _ => text_before == text_after,
@@ -452,7 +452,7 @@ impl<'tree> Layout<'tree> {
     }
 
     fn text(&self, token: u32) -> &'tree [u8] {
-        self.tree.tokens.text(TokenIndex(token), self.source)
+        self.tree.tokens.written(TokenIndex(token), self.source)
     }
 
     fn brackets_pair(&mut self) {

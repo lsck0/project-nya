@@ -1856,20 +1856,25 @@ const main: fn() -> Result(void, error.Error);
 
 - [ ] ~~**R-119** No variable lives at the top level.~~ Replaced by R-210, which keeps file scopes to `const` and
       says what a function sees.
-- [ ] **R-122** Identifiers are ASCII: a letter or `_`, then letters, digits and `_`. Comments are `//` to the line's
-      end, `///` documenting the declaration below and `//!` the file, standing above its scope line, a `//!` anywhere
-      else being an error whose `certain` fix moves it there; there is no block comment. The reserved words are the
-      core's `scope`, `const`, `let`, `mut`, `pub`, `fn`, `struct`, `union`, `distinct`, `switch`, `case`, `loop`,
-      `limit`, `break`, `continue`, `return`, `defer`, `asm`, `quote`, `requires`, `block`, `enum` and `as`, and
-      `language/core`'s `if`, `else`, `while`, `for`, `in`, `unroll`, `and`, `or`, `not`, `is`, `with`, `tail`, `true`
-      and `false`, R-270; a word after `limit`, as `iterations` and `calls`, is a word of that form, never reserved.
-      `limit` itself is reserved everywhere, so it names no declaration, parameter or label, and stands elsewhere only
-      after a `.`, R-257, or as a member's name; one that neither a word of a clause nor a bound follows, `return count
-      limit;`, or that a statement goes on with on its line, `const x := 1 limit;`, is an error at that word, which
-      offers no `;`. A member of a `struct`, a `union` or an `enum` may be named by a reserved word, `enum { limit;
-      tail; }`, since it is read behind a `.`, `.limit`. A pattern or a literal names such a field with its value, `.{
-      limit = 3 }` and `.{ limit as bound }`, never in the short form, which would bind or read the word. Numbers lex by
-      R-262.
+- [ ] **R-122** Identifiers are ASCII: a letter or `_`, then letters, digits and `_`. A `\` and one or more spaces
+      inside a name are no part of it, as in Jai, so that names line up: `let size\   _x := 2;` declares `size_x`, and
+      so everywhere a name stands. The rest of the name, a letter, a digit or `_` first, follows on the same line. A `\`
+      in a name without a space behind it, or with a tab, a line break or nothing of the name behind the spaces, is an
+      error there, and so are a reserved word and the prefix of a literal, R-195, written with padding, since neither is
+      a name. Names are compared, printed and written into symbols and dumps without their padding, a name's place
+      covers it, and a rename writes the new name without any. Comments are `//` to the line's end, `///` documenting
+      the declaration below and `//!` the file, standing above its scope line, a `//!` anywhere else being an error
+      whose `certain` fix moves it there; there is no block comment. The reserved words are the core's `scope`, `const`,
+      `let`, `mut`, `pub`, `fn`, `struct`, `union`, `distinct`, `switch`, `case`, `loop`, `limit`, `break`, `continue`,
+      `return`, `defer`, `asm`, `quote`, `requires`, `block`, `enum` and `as`, and `language/core`'s `if`, `else`,
+      `while`, `for`, `in`, `unroll`, `and`, `or`, `not`, `is`, `with`, `tail`, `true` and `false`, R-270; a word after
+      `limit`, as `iterations` and `calls`, is a word of that form, never reserved. `limit` itself is reserved
+      everywhere, so it names no declaration, parameter or label, and stands elsewhere only after a `.`, R-257, or as a
+      member's name; one that neither a word of a clause nor a bound follows, `return count limit;`, or that a statement
+      goes on with on its line, `const x := 1 limit;`, is an error at that word, which offers no `;`. A member of a
+      `struct`, a `union` or an `enum` may be named by a reserved word, `enum { limit; tail; }`, since it is read behind
+      a `.`, `.limit`. A pattern or a literal names such a field with its value, `.{ limit = 3 }` and `.{ limit as bound
+      }`, never in the short form, which would bind or read the word. Numbers lex by R-262.
 
 ## Functions
 
@@ -5488,16 +5493,17 @@ const main := fn() {
       and leaves a file with a syntax error as it is and names it, exit 1, while the library behind the command formats
       around the error for an editor. Each statement stands on a line of its own, but for the one statement of a block
       that fits its line; a `switch` with more than one arm has each arm on its own line; and of several blank lines one
-      is kept. A single blank line, comment placement and anything else these rules do not fix are kept as written, so
-      formatting is idempotent. The style is opinionated and has exactly two settings, both stated by the build program,
-      `build.format(builder, .{ columns = 100, skipped = .{ "src/generated" } })`: how wide a line may be, 120 without
-      it, and the files and directories the formatter leaves alone, by their paths in the project, none without it. A
-      setting stands only for a nitpick such as the line width, never for a choice of style, and another one needs a
-      designer's decision. The command line has none: `nya format` takes paths or `-`, and `+check`. It reads a file's
-      settings from the build program of the file's project as the language server does, `builder.command` being
-      `.check`, R-081, so the command and the editor write the same bytes; a file of no project has the default ones. A
-      skipped file is left alone when a path names it too. Where the build program has an error, `nya format` reports
-      it, exits 1 and writes nothing under that project, and the server answers with no edit beside the diagnostic.
+      is kept. A single blank line, comment placement, the padding inside a name, R-122, and anything else these rules
+      do not fix are kept as written, so formatting is idempotent. The style is opinionated and has exactly two
+      settings, both stated by the build program, `build.format(builder, .{ columns = 100, skipped = .{ "src/generated"
+      } })`: how wide a line may be, 120 without it, and the files and directories the formatter leaves alone, by their
+      paths in the project, none without it. A setting stands only for a nitpick such as the line width, never for a
+      choice of style, and another one needs a designer's decision. The command line has none: `nya format` takes paths
+      or `-`, and `+check`. It reads a file's settings from the build program of the file's project as the language
+      server does, `builder.command` being `.check`, R-081, so the command and the editor write the same bytes; a file
+      of no project has the default ones. A skipped file is left alone when a path names it too. Where the build program
+      has an error, `nya format` reports it, exits 1 and writes nothing under that project, and the server answers with
+      no edit beside the diagnostic.
 - [ ] **R-005** `nya lsp` serves the language server protocol over stdio with diagnostics on open and change,
       formatting, document symbols, hover, completion, go to definition, references, rename and semantic tokens, each
       of them over the project of the file asked about, R-442, the last for user operators, R-007.

@@ -409,6 +409,8 @@ impl<'source> Pass<'source> {
         match self.source[at] {
             b'(' | b'[' | b'{' => self.brackets_close(),
             b')' | b']' | b'}' => None,
+            // The padding of a name, R-122, which this pass does not read.
+            b'\\' => None,
             b'"' | b'\'' | b'/' => self.quoted_or_comment_skip(at),
             _ => Some(()),
         }
@@ -429,6 +431,7 @@ impl<'source> Pass<'source> {
                         return Some(());
                     }
                 }
+                b'\\' => return None,
                 b'"' | b'\'' | b'/' => {
                     self.position = at + 1;
                     self.quoted_or_comment_skip(at)?;

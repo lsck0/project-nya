@@ -15,6 +15,12 @@ fn agreement(body: &str) -> Agreement {
 }
 
 const ACCEPTED: &[&str] = &[
+    // The padding of a name, R-122.
+    r"let size\   _x := position\ _x + a\  1\ _b;",
+    r"let point := Point.{ x\  _1 = size.x\ _1 };",
+    r"for\ _each(all\   _of);",
+    r"retry { go(); } un\  til done;",
+    r"let make := fn(na\ me: u32, $Ki\ nd: type) -> u32 { return na\ me; };",
     "retry 3 = let v := x;",
     "with 3 = let v := x and y { go(); }",
     "f a 3 = let v := x;",
@@ -540,6 +546,17 @@ const REFUSED: &[&str] = &[
     "@std .inline const g := fn() {};",
     // A mark is no pattern for the whole, R-212.
     "switch x { case .a(w @not): w; case _: 2; }",
+    // Padding needs spaces and the rest of the name behind it, and stands in names alone, R-122.
+    r"let size\_x := 1;",
+    r"let size\   := 1;",
+    "let size\\\t_x := 1;",
+    "let size\\\n_x := 1;",
+    "loo\\ p limit iterations 5 {}",
+    "if a {} els\\ e {}",
+    r"let \  size := 1;",
+    r"re\ turn;",
+    r"let i\ f := 1;",
+    r#"let text := f\ m"x";"#,
     // A reserved word names nothing, R-122.
     "let if := 3;",
     "let (if, b) := t;",

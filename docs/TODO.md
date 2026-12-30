@@ -70,9 +70,6 @@ place and its test. Steps 1 to 4 are small changes and make the refactor safe; s
      form of `@` the designer said: "maybe we needa improve on that syntax down the line... but add it so far."
    - `let a := Type.{ ... }` for `let a: Type = .{ ... }`, about 2,550 places, and `defer call();` without a
      block, which `nya format` folds.
-   - A name padded with `\`, by the designer, 2026-12-30: "Also like jai, asdf_var and asdf\    _var should be the same
-     to allow for nice alignment". The `\` and the spaces behind it are no part of the name, R-122; `nya format` keeps
-     them, and messages print the joined name. Built on `feat/short-case-if`.
    - The test that reads `tests/syntax/exposition.nl`, below.
 5. **Ground of the refactor**, wave 0: the corpus that reaches every function, `salsa.bookkeeping_ns`, the spike of
    TPDE, circles from the syntax alone, the line budgets under Accepted on 2026-12-26, and the measurement on a quiet

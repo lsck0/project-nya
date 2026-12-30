@@ -194,6 +194,7 @@ const OUTLINE_INPUTS: &[&str] = &[
     "scope outlined;\nconst S := struct(T: type) { a: T = 1; } requires T is .x; const f: fn(a: u8) -> u8;\n",
     "scope outlined;\nconst x: u8[3] = .{ 1, 2, 3 }; const y := if a == b { 1 } else { 2 };\n",
     "scope outlined;\nconst f := fn() { ) };\n",
+    "scope outlined;\nconst si\\  ze := 1; pub const T.a\\ b := fn() { let c\\ d := 2; }; const size_x := si\\ ze;\n",
     "scope outlined;\n@single const x := 1;\n",
     "scope outlined;\nconst a := f(1, // outside the scope\n    \"message\");\n",
     "scope outlined;\nconst a := // no scope\n    \"message\"; const b := scope // no path\n    \"std/io\";\n",

@@ -246,20 +246,22 @@ is lowered again at its turn.
 `SyntaxTree` follows Zig's AST. Tokens are two columns, `kinds`, a `TokenKind` of one byte each, and `starts`, `u32`.
 Trivia tokens stay in the arrays, so the tree is lossless and `nya format` never refuses a file for a comment it cannot
 place. A number literal is one token of R-262's wide shape, one byte-class test per byte as an identifier, and its exact
-value is parsed once per distinct spelling, when the checker first needs it, and interned with the spelling. Nodes are
-four columns, `kinds`, one byte, `main_token` and `last_token`, `u32`, a node's first and last significant token, and
-`data`, two `u32`, with variable-length children in `extra`, a list being a `[start, end]` pair there: 17 bytes per
-node, the 13 measured below and 4 for `last_token`, since an error node and a node's own closing tokens, `)`, `}` and
-`;`, lie past its last child, so its end cannot be derived from its children. `named_items` holds the `field = name`
-items of patterns and literals, 8 bytes each, which the check of pattern names reads. A node is a `NodeIndex(u32)`. Node
-0 is the root and never a child, so 0 in a child slot means absent, and the one item walker never visits it. Nesting
-deeper than 256 is an error node, so the parser and every recursive walk of the tree are bounded; an error node never
-covers `Eof`. Parsing a file allocates nothing: the columns of the tree and the parser's own lists, the indices of the
-significant tokens and the one stack lists build on, lie in the job's scope, The memory system, which measured no faster
-than vectors kept per thread and is taken for R-378, the two token columns sized from the byte count, about one token
-per 2.5 bytes and 32 more, the node columns and `extra` from the lexed token count. The compiler reads a tree, a file's
-or a declaration's copy, through one borrowed view, `TreeView`. Doc comments attach to the declaration that follows them
-through the token stream.
+value is parsed once per distinct spelling, when the checker first needs it, and interned with the spelling. A name with
+padding, R-122, is one token over all it is written with. A file that has one keeps its text without the padding beside
+the columns, `joined`, with 8 bytes for each padding, and reads the text of a token there; for any other file that is
+empty, so a text costs one look at a length more and no allocation. Nodes are four columns, `kinds`, one byte,
+`main_token` and `last_token`, `u32`, a node's first and last significant token, and `data`, two `u32`, with
+variable-length children in `extra`, a list being a `[start, end]` pair there: 17 bytes per node, the 13 measured below
+and 4 for `last_token`, since an error node and a node's own closing tokens, `)`, `}` and `;`, lie past its last child,
+so its end cannot be derived from its children. `named_items` holds the `field = name` items of patterns and literals, 8
+bytes each, which the check of pattern names reads. A node is a `NodeIndex(u32)`. Node 0 is the root and never a child,
+so 0 in a child slot means absent, and the one item walker never visits it. Nesting deeper than 256 is an error node, so
+the parser and every recursive walk of the tree are bounded; an error node never covers `Eof`. Parsing a file allocates
+nothing: the columns of the tree and the parser's own lists, the indices of the significant tokens and the one stack
+lists build on, lie in the job's scope, The memory system, which measured no faster than vectors kept per thread and is
+taken for R-378, the two token columns sized from the byte count, about one token per 2.5 bytes and 32 more, the node
+columns and `extra` from the lexed token count. The compiler reads a tree, a file's or a declaration's copy, through one
+borrowed view, `TreeView`. Doc comments attach to the declaration that follows them through the token stream.
 
 The tree is flat, with no pointer tree beside it, and `CheckedBody` below holds parallel arrays; rowan's green trees are
 not used. The parser, the formatter, the documentation writer and the language server read one structure. A pass that
@@ -2821,15 +2823,15 @@ unmeasured is reset at its first measurement, P3's spikes or P10.
 | :-- | :-- | --: | :-- |
 | CLI and driver: commands, output forms, query table, `nya mcp`, `nya-sim` | `crates/cli/src/{lib,commands,queries,format_command,fix_command,bind_command}.rs`, `crates/cli/src/bin/**`, `crates/nya/src/main.rs` | 4.5k | measured 250 to 820 for 7 to 8 commands without JSON; v1 has about 30 commands with R-178's flag forms, help and completions 0.8k, dispatch 1k, R-336's three forms and R-341's trust section 0.5k, R-351's query table generating four surfaces 0.6k, `nya mcp` 0.4k, the warm database attach 0.3k, test and fuzz orchestration 0.5k, `nya-sim` 0.3k |
 | harness: simulation, executor, interners, tracing, logger and counters, crash funnel | `crates/harness/src/**` | 4.803k | measured 0.72 to 0.99k with interner, both executors, trace, crash, log and simulated files; adds the lock-free `TypeId` pool 0.4k, `GitRemote` and its seeded remote 0.5k, the watcher with its polling fallback 0.3k, the five traits of processes, environment, sockets, terminal and entropy 0.4k, the shuttle facade, `Budget` and fault probes 0.3k |
-| lexer, parser, tree, fold, precedence and shape families | `crates/frontend/src/{syntax,precedence}.rs` | 6.6k | measured 1.1 to 1.5k for the P1a grammar, about a third of v1's; 4.5k for the grammar and tree, 1k for the group graph, families and import rules, 0.5k for recovery, dumps and asserts; Zig's tokenizer, parser and AST are about 8k for a larger grammar |
+| lexer, parser, tree, fold, precedence and shape families | `crates/frontend/src/{syntax,precedence}.rs` | 6.8k | measured 1.1 to 1.5k for the P1a grammar, about a third of v1's; 4.5k for the grammar and tree, 1k for the group graph, families and import rules, 0.5k for recovery, dumps and asserts; Zig's tokenizer, parser and AST are about 8k for a larger grammar |
 | formatter | `crates/frontend/src/format.rs` | 2.5k | measured 307 for a slice without width breaking; R-004's 120-column list and pipeline breaking, clause placement and kept comments over the whole grammar; Zig's `render.zig` is about 3k; its own row, since the formatter is a deliverable with its own users |
 | scopes, modules, packages, `.ni` | `crates/frontend/src/{loader,project,checkout,summary,interface,outline}.rs` | 6k | measured 0.06 to 0.36k without packages; summaries and scope tables 1.5k, the loader fixpoint and import graph 1k, fetch, repository keys, R-291 and `nya update` 1.2k, the checkout writer about 1k, `.ni` 0.8k, `file.embed` and R-306 0.3k |
 | type checker: guards, places, shapes, variance, the conversion memo, layouts and niches, exact literals, language items with native mirrors | `crates/frontend/src/{check,check_ahead,check_lowered,lang,layout,exact}.rs`, `crates/frontend/src/check/**` | 25k | types-impl's 4.7k cover about 38% of the static semantics, so 12.5k, times 1.4 for diagnostics with candidates and fixes and the `Error` type, 17.5k; plus Maranget 0.8k, layouts and niches 0.6k, the items and mirrors 0.8k, variance and the per-thread memo 0.4k, `#pure` 0.3k, error-set SCCs 0.3k, exact arithmetic 1k: 21.7k to 23.5k, and one margin |
 | overload resolution | `crates/frontend/src/check/{uses,operator_uses,candidates}.rs` | 3.5k | two passes, literal classes, postponed literals, return types, reading and writing pairs, defaults in arity, the per-body cache |
 | expansion | `crates/frontend/src/expand.rs` | 5k | measured 391 for copy templates without marks or origins; templates 1.5k, hygiene 1.5k, origins, interning, conflicts and `nya query expand` 0.5k each |
 | compile time interpreter, reflection, macros, message loop | `crates/frontend/src/{interpret,constant,constant_order,instances,meta,build_loop}.rs`, `crates/frontend/src/{interpret,instances}/**` | 16k | a register VM with heap frames, traps, budget and tail measured 1.2k, about 15% of the bytecode scope; bytecode compiler 3k, VM with the Miri memory model 2k, R-349's reference mode 2k, serializer and canonical encoding 1.4k, `meta` primitives and constructed types 2.5k, macros and the host process 0.6k, the loop's reorder buffer, journal, rounds and checkpoints 2k, the interpreter side of tier-up 0.5k, the walk over the program's instances with what grows in it 0.7k: 14.7k to 15.2k, the slack kept for R-349's unmeasured threaded mode |
-| incremental queries, scheduler, on-disk cache | `crates/frontend/src/{database,query,schedule,cache}.rs` | 3.67k | measured 0.16 to 0.44k for about 12 queries; v1 declares about 30 with immortal adapters, `cycle_result` with the rotated backtrace, `file_diagnostics`; the project-owned scheduler and its reverse index 0.6k, the raw-array mapped cache 0.8k |
-| diagnostics | `crates/frontend/src/diagnostic.rs` | 2.3k | measured 0.06 to 0.16k for a renderer; R-140's model, secondary spans, edits, JSON, candidate lists closest first; `nya explain`'s long texts are data files, not code |
+| incremental queries, scheduler, on-disk cache | `crates/frontend/src/{database,query,schedule,cache}.rs` | 3.7k | measured 0.16 to 0.44k for about 12 queries; v1 declares about 30 with immortal adapters, `cycle_result` with the rotated backtrace, `file_diagnostics`; the project-owned scheduler and its reverse index 0.6k, the raw-array mapped cache 0.8k |
+| diagnostics | `crates/frontend/src/diagnostic.rs` | 2.04k | measured 0.06 to 0.16k for a renderer; R-140's model, secondary spans, edits, JSON, candidate lists closest first; `nya explain`'s long texts are data files, not code |
 | IR and lowering | `crates/backend/src/{ir,lower}.rs`, `crates/backend/src/{ir,lower}/**` | 7.5k | measured 0.97 to 1.08k with a verifier over scalars, structs, calls, loops, unions and `tail`, 15 to 20% of v1's |
 | LLVM backend, native macros | `crates/backend/src/{codegen_llvm,macro_native,trap_report}.rs`, `crates/backend/src/codegen_llvm/**` | 10.5k | measured 0.45 to 0.76k with ORC, tier-up and an object cache; tier-up sharing the step counter, `linkonce_odr` placement |
 | SPIR-V backend | `crates/backend/src/codegen_spirv.rs`, `crates/backend/src/codegen_spirv/**` | 5k | unmeasured; reset after P3's compute shader spike |
@@ -2841,7 +2843,7 @@ unmeasured is reset at its first measurement, P3's spikes or P10.
 | hot reload, compiler side | `crates/backend/src/hot.rs` | 2.5k | measured 0.1 to 0.17k for one patch path; revisions, coalescing, deleted-function stubs, signature patches with the caller frame check, the socket and token |
 | language server | `crates/lsp/src/**`, frontend `completion.rs`, `editor.rs`, `rename.rs`, `importers.rs` | 7k | measured 0.17 to 0.26k for diagnostics and hover; completion with speculative expansion, definition, references, rename, symbols, semantic tokens, formatting, code actions, the custom requests, cancellation, the macro host |
 | `nya doc` | `crates/documentation/src/**` | 1.5k | unmeasured |
-| generator with its typed model, fuzzer, reducer, brute-force oracles | `crates/fuzz/src/**` | 12.321k | measured 0.26 to 1.29k, 1.2k for the P1a slice's generator and model; this repository's P1a generator without its model 2.06k, 2026-12-22; the generator and model grow with every phase to the whole language, 5k; the brute-force resolver, the exhaustiveness enumerator and the reference scope-set resolver 1.2k; 20 target bodies 1k; reducer and mutator 0.8k; measured 8.18k on 2026-12-23 with the generator of the interpreter's bodies, about 10k estimated with the generators of the open work |
+| generator with its typed model, fuzzer, reducer, brute-force oracles | `crates/fuzz/src/**` | 12.351k | measured 0.26 to 1.29k, 1.2k for the P1a slice's generator and model; this repository's P1a generator without its model 2.06k, 2026-12-22; the generator and model grow with every phase to the whole language, 5k; the brute-force resolver, the exhaustiveness enumerator and the reference scope-set resolver 1.2k; 20 target bodies 1k; reducer and mutator 0.8k; measured 8.18k on 2026-12-23 with the generator of the interpreter's bodies, about 10k estimated with the generators of the open work |
 | total, Rust and C++ | | 151.157k | |
 | Neovim plugin, R-402 | `editors/nvim/**` | 1k | filetype, parser build and registration, `vim.lsp.config`, format on save and the `:Nya` commands with the quickfix list, about 0.55k of Lua; highlight, injection, fold and text object queries about 0.3k, the text objects' Lua about 0.1k; its headless test outside |
 

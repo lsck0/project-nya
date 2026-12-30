@@ -75,6 +75,27 @@ fn a_rename_edits_every_file_of_the_project_and_reads_the_open_ones_as_edited() 
 }
 
 #[test]
+fn r122_a_rename_finds_both_spellings_of_a_padded_name() {
+    let source = MAIN.replace("fn(box: ", "fn(b\\   ox: ");
+    let shapes = SHAPES.replace("const twice", "const twi\\ ce");
+    for (context, inside) in [("b\\   ox:", "ox"), ("box.height", "box")] {
+        let mut script = Script::new();
+        script.open(MAIN_URI, 1, &source);
+        let renamed = script.rename(document_place(MAIN_URI, &source, byte(&source, context, inside)), "area_of");
+        let transcript = run(script);
+        let changes = &transcript.result(renamed)["changes"];
+        let expected = source.replace("b\\   ox", "area_of").replace("box.height", "area_of.height");
+        assert_eq!(edits_apply(&source, &changes[MAIN_URI]), expected, "from `{context}`");
+    }
+    let mut script = Script::new();
+    script.open(MAIN_URI, 1, MAIN);
+    let renamed = script.rename(document_place(MAIN_URI, MAIN, byte(MAIN, "shapes.twice", "twice")), "doubled");
+    let transcript = script.run(&script_platform(&[("main.nl", MAIN), ("shapes.nl", &shapes)]), Seed(0));
+    let changes = &transcript.result(renamed)["changes"];
+    assert_eq!(edits_apply(&shapes, &changes[SHAPES_URI]), SHAPES.replace("twice", "doubled"));
+}
+
+#[test]
 fn a_refused_rename_answers_with_the_reason_and_nowhere_with_nothing() {
     let mut script = Script::new();
     script.open(MAIN_URI, 1, MAIN);

@@ -44,7 +44,8 @@ const NUMBER = new RegExp(
   ].join("|"),
 );
 
-const IDENTIFIER = /[A-Za-z_][A-Za-z0-9_]*/;
+/** A name, whose parts a `\` and spaces may set apart, `size\   _x`, R-122. */
+const IDENTIFIER = /[A-Za-z_][A-Za-z0-9_]*(?:\\ +[A-Za-z0-9_]+)*/;
 
 /** The fixed compound assignments of R-116. */
 const COMPOUND_ASSIGNMENTS = ["+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>="];
@@ -780,7 +781,7 @@ module.exports = grammar({
     _and_after_block: (_) => token.immediate(prec(1, /[ \t]*and/)),
 
     /** The name after a block, on the closing `}`'s line: its leading spaces are part of the token. */
-    _word_after_block: (_) => token.immediate(prec(1, /[ \t]*[A-Za-z_][A-Za-z0-9_]*/)),
+    _word_after_block: (_) => token.immediate(prec(1, /[ \t]*[A-Za-z_][A-Za-z0-9_]*(?:\\ +[A-Za-z0-9_]+)*/)),
 
     /** `let pattern := value` inside a form or a guard, the value ending at a top-level `and`, R-276. */
     let_condition: ($) =>

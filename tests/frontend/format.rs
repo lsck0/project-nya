@@ -119,6 +119,16 @@ const total := fn() -> u32 {\n    // Before the return.\n\n    return (count + 1
 }
 
 #[test]
+fn r004_format_keeps_the_padding_of_a_name() {
+    let platform = platform_with_std(Seed(0));
+    let source = "scope main;\n\nconst main := fn() {\n    let position_x := 1;\n    let size\\   _x   := 2;\n    \
+assert(size_x+position\\ _x == 3);\n};\n";
+    let expected = "scope main;\n\nconst main := fn() {\n    let position_x := 1;\n    let size\\   _x := 2;\n    \
+assert(size_x + position\\ _x == 3);\n};\n";
+    formats_to_assert(&platform, source, expected);
+}
+
+#[test]
 fn r004_format_check_exits_1_on_a_difference_and_writes_nothing() {
     let platform = platform_with_std(Seed(0));
     let unformatted = b"scope main;\n\nconst total := fn(count: u64) -> u64 {\n  return (count+1);\n};\n";

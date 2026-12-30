@@ -65,6 +65,7 @@ const PIECES: &[&[u8]] = &[
     b"\"",
     b"\"a\\\"b\"",
     b"\\",
+    b"\\  ",
     b"\\u{1F600}",
     b"'",
     b"'a'",
@@ -127,10 +128,11 @@ fn input_draw(random: &mut Random) -> Vec<u8> {
     (0..count).flat_map(|_| PIECES[random.below(PIECES.len() as u64) as usize].iter().copied()).collect()
 }
 
-/// Every token's text concatenates to the input, starts never go back, and exactly the last token is `Eof`.
+/// Every token's bytes concatenate to the input, starts never go back, and exactly the last token is `Eof`.
 fn lossless_check(input: &[u8]) -> Result<(), String> {
     let tokens = lex(input);
-    let joined: Vec<u8> = tokens.items(input).flat_map(|item| item.text.to_vec()).collect();
+    let joined: Vec<u8> =
+        (0..tokens.count()).flat_map(|token| tokens.written(TokenIndex(token), input)).copied().collect();
     if joined != input {
         return Err(format!("texts {joined:?} differ from input {input:?}"));
     }

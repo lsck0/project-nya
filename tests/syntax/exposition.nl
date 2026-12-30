@@ -1278,6 +1278,13 @@ const guards := fn(ready: b8, found: ?u32) -> u32 {
     return 1;
 };
 
+// Padding inside names, so that they line up; both spellings are one name: R-122.
+const padded_names := fn(position_x: u32) -> u32 {
+    let distance_x := position_x + 1;
+    let size\    _x := 2;
+    return distance\ _x + size_x;
+};
+
 // `if` as a statement and as a value, `else if`, and with patterns and conditions in any order: R-061, R-276.
 // not checked yet: P6
 const conditions := fn(ready: b8, found: ?u32, other: ?u32) -> u32 {

@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use frontend::completion::{self, ItemKind, Outside, OutsideScope, SignatureDescribed};
 use frontend::database::{Database, SourceFile};
+use frontend::syntax::name_joined;
 use lsp_types::{
     CodeAction, CodeActionKind, CompletionItem, CompletionItemKind, CompletionItemLabelDetails, CompletionList,
     CompletionTextEdit, Documentation, ParameterInformation, ParameterLabel, SignatureHelp, SignatureInformation,
@@ -100,7 +101,8 @@ pub fn import_actions(
     let text = database.text(file).bytes();
     let lines = Lines::new(text);
     let [start, end] = unknown.bytes;
-    let name = String::from_utf8_lossy(&text[start as usize..end as usize]);
+    let written = name_joined(&text[start as usize..end as usize]);
+    let name = String::from_utf8_lossy(&written);
     let mut actions = Vec::new();
     for fix in completion::name_fixes(database, file, &name, outside) {
         let title = match &fix.import {

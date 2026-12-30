@@ -246,7 +246,7 @@ fn clause_entries(view: &View<'_>, requires: NodeIndex) -> Vec<Vec<NodeIndex>> {
 fn entry_text(db: Db<'_>, view: &View<'_>, entry: &[NodeIndex]) -> NameId {
     let (Some(&first), Some(&last)) = (entry.first(), entry.last()) else { return name_intern(db, "") };
     let (start, end) = (view.tree.byte_range(first).start, view.tree.byte_range(last).end);
-    let bytes = view.source.get(start as usize..end as usize).unwrap_or_default();
+    let bytes = view.tree.tokens.text_between(start..end, view.source);
     name_intern(db, std::str::from_utf8(bytes).unwrap_or_default().trim())
 }
 
