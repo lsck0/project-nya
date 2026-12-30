@@ -293,11 +293,18 @@ where
     result
 }
 
-/// The crashes a long session reported: each message's first line without its digits, and place, with its report. The
-/// digits and what follows that line tell one time from the next, as the bytes of refused memory, the values of a
-/// failed `assert_eq!` and the quiet point of a broken law.
+/// What crashes of one cause share: the message's first line without its digits, and the place. The digits and what
+/// follows that line tell one time from the next, as the bytes of refused memory, the values of a failed `assert_eq!`
+/// and the quiet point of a broken law.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct CrashCause {
+    first_line: String,
+    location: Option<Box<str>>,
+}
+
+/// The crashes a long session reported, each cause with its report.
 #[derive(Default)]
-pub struct CrashesReported(Mutex<BTreeMap<(String, Option<Box<str>>), PathBuf>>);
+pub struct CrashesReported(Mutex<BTreeMap<CrashCause, PathBuf>>);
 
 /// `catch` in a session that meets one panic many times, as `nya lsp` does while its cause is typed on: a panic
 /// `reported` holds gives the report written for it and writes none.
@@ -328,17 +335,18 @@ where
         return Err(Crash::new(record.is_refusal, message, context.root.join(CRASH_DIRECTORY)));
     }
     let first_line = record.message.lines().next().unwrap_or_default();
-    let place = (first_line.replace(|character: char| character.is_ascii_digit(), ""), record.location.clone());
+    let first_line = first_line.replace(|character: char| character.is_ascii_digit(), "");
+    let cause = CrashCause { first_line, location: record.location.clone() };
     let is_refusal = record.is_refusal;
     let mut reported = lock(&reported.0);
-    if let Some(report) = reported.get(&place) {
+    if let Some(report) = reported.get(&cause) {
         return Err(Crash::new(is_refusal, record.message, report.clone()));
     }
     let panicked = record.message.clone();
     let (message, report) =
         report_write(context, platform, CrashedWork { session: SessionReader::of_thread(), record });
     if message == panicked {
-        reported.insert(place, report.clone());
+        reported.insert(cause, report.clone());
     }
     Err(Crash::new(is_refusal, message, report))
 }
