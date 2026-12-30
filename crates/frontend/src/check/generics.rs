@@ -105,8 +105,9 @@ pub(crate) fn type_parameters_build(db: Db<'_>, declaration: Declaration) -> Typ
         if found.parameters.iter().any(|parameter| name_text(db, parameter.name) == text) {
             let message = format!("this type already has a parameter `{text}`");
             found.diagnostics.push(Diagnostic::error(Code::NameTaken, message).with_primary(span, "named twice"));
+        } else {
+            found.diagnostics.extend(local_shadow_error(db, scope, text, span));
         }
-        found.diagnostics.extend(local_shadow_error(db, scope, text, span));
         found.parameters.push(CompileTimeParameter { name: name_intern(db, text), kind });
     }
     if let Some(requires) = view.slot(value, 3) {

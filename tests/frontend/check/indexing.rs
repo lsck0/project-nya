@@ -171,15 +171,16 @@ fn an_index_that_only_a_conversion_reads_takes_the_exact_operator() {
 /// Of a pair the reading one is taken where nothing writes, R-278, and an operator that fits exactly in both ways reads.
 #[test]
 fn an_index_reads_where_a_reading_operator_fits_as_well() {
-    let platform = platform_with_std(Seed(0));
-    let source = format!(
-        "{TILES}const Board.(_[_]) := fn(board: *Board, index: u32) -> *u32 {{\n    return &board.x;\n}};\n\n\
-         const Board.(_[_]) := fn(board: *mut Board, index: u32) -> *mut u32 {{\n    return &mut board.x;\n}};\n\n\
-         const Board.(_[_]) := fn(board: *mut Board, index: b8) -> *mut u32 {{\n    return &mut board.x;\n}};\n\n\
-         const main := fn() {{\n    let mut board := Board.{{ x = 1 }};\n    let key: u8 = 1;\n    let one := \
-         board[key];\n    let two := board[2];\n    let mut values: Array(u32, 2) = .{{ 1, 2 }};\n    let read: \
-         Slice(*u32) = values[..];\n}};\n"
-    );
-    let (_, code, diagnostics) = check_run(&platform, source.as_bytes());
-    assert_eq!((code, diagnostics.len()), (0, 0), "{diagnostics:?}");
+    for (name, used) in [("converted", "board[key]"), ("literal", "board[2]")] {
+        let source = format!(
+            "{TILES}const Board.(_[_]) := fn(board: *Board, index: u32) -> *u32 {{\n    io.println(\"ok\");\n    \
+             return &board.x;\n}};\n\n\
+             const Board.(_[_]) := fn(board: *mut Board, index: u32) -> *mut u32 {{\n    io.println(\"wrong\");\n    \
+             return &mut board.x;\n}};\n\n\
+             const Board.(_[_]) := fn(board: *mut Board, index: b8) -> *mut u32 {{\n    return &mut board.x;\n}};\n\n\
+             const main := fn() {{\n    let mut board := Board.{{ x = 1 }};\n    let key: u8 = 1;\n    let value := \
+             {used};\n    let mut values: Array(u32, 2) = .{{ 1, 2 }};\n    let read: Slice(*u32) = values[..];\n}};\n"
+        );
+        assert_prints_ok(&format!("index_reads_{name}"), &source);
+    }
 }

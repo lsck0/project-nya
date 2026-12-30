@@ -759,7 +759,7 @@ impl BodyChecker<'_> {
         fits
     }
 
-    /// Drops each fit that writes through its receiver where another fit reads what it writes and differs in nothing else.
+    /// Drops each fit that writes through a pointer where another fit reads what it writes and differs in nothing else.
     fn paired_writing_drop(&self, checked: &Use, fits: &mut Scratch<Fit>) {
         let mut index = 0;
         while index < fits.len() {

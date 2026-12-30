@@ -1709,8 +1709,9 @@ impl SignatureReader<'_> {
         if self.parameter_find(text).is_some() {
             let message = format!("this function already has a parameter `{text}`");
             self.error(Code::NameTaken, message, self.view.token_span(name), "named twice");
+        } else {
+            self.parameter_shadow_check(declared);
         }
-        self.parameter_shadow_check(declared);
         self.type_arguments.push(TypeArgument { position, parameter: self.parameters.len() as u32 });
         self.parameters.push(CompileTimeParameter { name: name_intern(self.db, text), kind: CompileTimeKind::Type });
         true

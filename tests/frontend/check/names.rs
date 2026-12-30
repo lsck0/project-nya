@@ -538,6 +538,24 @@ fn a_compile_time_parameter_takes_its_name_as_any_other_does() {
     }
 }
 
+/// Two parameters of one name that a constant or a type of the language has as well are one error each, R-142.
+#[test]
+fn a_repeated_compile_time_parameter_is_one_error_where_its_name_is_taken_outside_too() {
+    let platform = platform_with_std(Seed(0));
+    let declared = [
+        "const T := 3;\nconst f := fn(T: type, T: type) { };",
+        "const T := 3;\nconst Held := struct(T: type, T: type) { x: u8; };",
+        "const f := fn(u8: type, u8: type) { };",
+        "const Held := struct(u8: type, u8: type) { x: u8; };",
+    ];
+    for declarations in declared {
+        let source = format!("scope main;\n\n{declarations}\n\nconst main := fn() {{ }};\n");
+        let (_, code, diagnostics) = check_run(&platform, source.as_bytes());
+        let codes: Vec<String> = codes_and_lines(&diagnostics).into_iter().map(|(code, _)| code).collect();
+        assert_eq!((code, codes), (1, vec!["N0030".to_owned(); 2]), "{declarations}: {diagnostics:?}");
+    }
+}
+
 /// A local of an inner block may take a parameter's name, R-210, and there the name means the local, which is no type.
 #[test]
 fn a_local_of_an_inner_block_shadows_a_compile_time_parameter() {

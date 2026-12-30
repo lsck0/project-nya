@@ -424,8 +424,8 @@ pub(crate) struct StatedConstant {
     pub stated: Type,
 }
 
-/// `shape_constant_types`' body: the constants of the shape and of those it includes, sorted by name, R-223. The type that the
-/// shape itself states goes before that of one it includes.
+/// `shape_constant_types`' body: the constants of the shape and of those it includes, sorted by name, R-223. The type
+/// that the shape itself states goes before that of one it includes.
 pub(crate) fn shape_constant_types_build(db: Db<'_>, shape: Declaration) -> Arc<[StatedConstant]> {
     let constants = shapes_included(db, shape).into_iter().flat_map(|shape| shape_constants(db, shape));
     let stated_of = |(constant, name): (Declaration, String)| {
