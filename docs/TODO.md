@@ -57,7 +57,7 @@ at once, and with five open all work goes into reviewing and merging them. What 
 place and its test. Steps 1 to 4 are small changes and make the refactor safe; steps 5 and 6 are most of the work.
 
 1. **Crashes, wrong results, red tests.** Bugs, its first three groups, each its own commit with its failing test first:
-   memory that is refused; then the order of `Option`, the arena's alignment; then the red tests.
+   the order of `Option`; then the red tests.
 2. **Correct programs refused.** One design for how an argument is judged, `check/uses.rs`, `candidates.rs` and
    `operator_uses.rs`: by its place, by the type already bound, with literals kept open until a type is known. It closes
    `a[..]`, the `for` variable, tuples as an index, inherited operators, the branches of an `if`, and the rest of
@@ -190,11 +190,10 @@ order of work.
 
 Crashes, before any other work:
 
-- [ ] Memory the machine refuses ends in 30 s of silence and exit 142, or in exit 134 and a core dump, never in the
-  report of COMPILER_SPEC, Failure modes 9, and `nya lsp` falls silent for good. `harness/src/trace.rs:412` makes a ring
-  of 32 MiB under the lock of all rings, which the crash report then waits for; in the other form the report itself
-  allocates. The ring before the lock, a report that tries each lock for a moment, a few MiB kept back for it, and the
-  bytes named. Its test: `prlimit` in steps, exit codes 0, 1, 3 and 4 alone (LSP-MEM-1, HARNESS-4).
+- [ ] A build that has about 1,080 MiB of room beside what it holds at its start ends in exit 4 and names the bytes,
+  where less than that would do, likely by mimalloc's reservation of 1 GiB.
+- [ ] `nya lsp` checks that there is memory before it parses a message; where other threads take it in between, the
+  parse can still end the server, with the report.
 - [ ] A stack overflow is to be reported as a trap, "stack overflow in `triangle`", and not to die by SIGSEGV, R-316,
   P9 (PROGRAMS-3, TRIAGE-8).
 - [ ] A self call that reads an array parameter taken by value by its index, `return f(table, count - 1, total +
@@ -210,16 +209,6 @@ Wrong code or wrong results, before anything else but a crash:
 - [ ] `Option` declares `none` first, `lib/language/core.nl` and `crates/frontend/src/lang.rs`, where R-034 gives `some`
   the first place and tag 0. It moves the tag of each optional in every object and golden, so it comes before more
   goldens are written (COMPILER-SPEC-2).
-- [ ] LLVM's arena gives misaligned memory once a slice of 256 MiB is full: `memalign` falls back to a `malloc` that
-  aligns to 16, `crates/nya_native/src/llvm_arena.cpp`. 1,500 of 2,000 calls in a driver (HARNESS-3).
-
-Red tests of P0:
-
-- [ ] `r378_build_is_byte_equal_with_llvm_arena_on_off_protected_and_without_teardown` wants `thread_exits == 0` and an
-  empty `main` gives 2: `FRAME_SLOTS` and `FRAME_SCRATCH` are first touched inside an open part. Take both before the
-  part opens; never loosen the test (HARNESS-1).
-- [ ] `tests/backend/llvm_arena.rs` always fails: a refused arena counts `refused: 1`. Expect it, and run the test in a
-  process of its own, since the flag is one for the process (HARNESS-2).
 
 Correct programs refused:
 
@@ -280,11 +269,6 @@ Wrong behaviour of a command:
   says the file "declares no `main := fn()`" at 1:1 (MESSAGES-2, LANGUAGE-1-11).
 - [ ] `nya run main.nl -- -compiler_threads 1` sizes the compiler by an argument of the program,
   `crates/nya/src/main.rs:27` (STYLE-2).
-- [ ] Every command reserves 8.5 GiB for LLVM's arena, `check` and `lsp` too, which generate no code,
-  `crates/nya/src/main.rs:44`. Under a limit of 8 GB each prints "LLVM's arena could not be turned on", `nya version`
-  too, and at 12 to 14 GB, where it is granted, 32 threads no longer start. Reserve it at the first code generation,
-  halved down to one slice, and go on with the threads that started (HARNESS-12, LSP-MEM-7).
-- [ ] `NYA_LLVM_ARENA=protct`, a misspelt word, is ignored in silence (HARNESS-13).
 - [ ] `resolve::r186_return_type_overloads_carry_their_return_type_in_the_stable_symbol` expects one event for each
   write and fails when two arrive as one: join the texts first.
 
@@ -908,8 +892,7 @@ Wave 1, local fixes, side by side:
     `harness` needs it, before a compiler for Windows, R-301.
 - [x] The spike of LLVM's arena: the output is equal with it on, protected and without the teardown over a generated
   corpus in `debug` and `release`,
-  `tests/determinism.rs::r378_build_is_byte_equal_with_llvm_arena_on_off_protected_and_without_teardown`, which is red
-  today, see Bugs, Red tests, and a
+  `tests/determinism.rs::r378_build_is_byte_equal_with_llvm_arena_on_off_protected_and_without_teardown`, and a
   pointer that survives a reset is unreadable, `llvm_arena::tests`. Kept states without a known way out: one, LLVM's
   two pass timer groups, which are made before the first arena opens. The test builds one corpus of 40,000 lines under
   4 settings in 2 modes; a run by hand of 4 seeds of 60,000 lines at 1, 8 and 32 threads in both modes gave equal
