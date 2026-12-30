@@ -599,7 +599,7 @@ renames = 77650
 
 [scaling.syntax]
 functions = 10
-files = 12000
+files = 10020
 instances = 10
 held_types = 20
 captures = 10
@@ -609,9 +609,9 @@ held_generics = 10
 shaders = 20
 errors = 10
 headers = 30
-requests = 12000
-references = 12000
-renames = 12000
+requests = 10000
+references = 10000
+renames = 10000
 
 [scaling.names]
 functions = 13010

@@ -42,7 +42,7 @@ use crate::instances::{self, GrowingTypes, HeldBy, ProgramInstances};
 use crate::interpret::{self, BodyAsks, Bytecode, ConstantRun, EntryTable, Evaluation, Functions, Limits, Subject};
 use crate::lang;
 use crate::layout::{self, TypeLayout};
-use crate::loader::Layout;
+use crate::loader::{Layout, path_order};
 use crate::outline::{self, Outline, OutlineEntry};
 use crate::precedence::{self, FilePrecedence, FoldedChains, PrecedenceTable};
 use crate::query::{self, DeclarationNames, Seen};
@@ -3396,7 +3396,7 @@ impl Database {
     /// The file at `path`, when the program holds it.
     pub fn file(&self, path: &Path) -> Option<SourceFile> {
         let files = self.files();
-        files.binary_search_by(|file| file.path(self).as_path().cmp(path)).ok().map(|index| files[index])
+        files.binary_search_by(|file| path_order(file.path(self), path)).ok().map(|index| files[index])
     }
 
     /// The directories the program reads as scopes, sorted by path, R-021.

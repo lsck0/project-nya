@@ -363,7 +363,7 @@ fn token_text(syntax: &DeclarationSyntax, token: TokenIndex) -> &[u8] {
 
 /// The skeleton of an operator's name, `(while:_ _ limit _ {_})`, by the tokens inside its parentheses.
 fn skeleton_read(tokens: &Tokens, source: &[u8], inside: Range<u32>) -> Skeleton {
-    let mut skeleton = Skeleton::default();
+    let mut skeleton = Skeleton { parts: Vec::with_capacity(inside.len()), text: Vec::new() };
     for token in inside.map(TokenIndex) {
         match tokens.kind(token) {
             kind if kind.is_trivia() => {}

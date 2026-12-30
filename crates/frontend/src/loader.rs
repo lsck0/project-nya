@@ -1108,6 +1108,20 @@ fn sources_read(platform: &Platform, executor: &dyn Executor, asked: Vec<AskedFi
     results(map(executor, asked, Arc::new(move |asked: AskedFile| source_read(files.as_ref(), &asked))))
 }
 
+/// The order of `left` and `right`, by their bytes alone where the first that differ stand within a component: a separator
+/// ends one, and a `.` may be one that counts for nothing.
+pub(crate) fn path_order(left: &Path, right: &Path) -> std::cmp::Ordering {
+    let [bytes, others] = [left, right].map(|path| path.as_os_str().as_encoded_bytes());
+    if bytes == others {
+        return std::cmp::Ordering::Equal;
+    }
+    let differing = bytes.iter().zip(others).find(|(byte, other)| byte != other);
+    match differing.filter(|(byte, other)| ![byte, other].iter().any(|byte| matches!(byte, b'/' | b'.'))) {
+        Some((byte, other)) => byte.cmp(other),
+        None => left.cmp(right),
+    }
+}
+
 /// The bytes at a path that may be a pipe or a device, which is an error and is not read.
 pub fn file_read(files: &dyn FileSystem, path: &Path) -> io::Result<Vec<u8>> {
     if files.is_special(path) {
@@ -1148,6 +1162,19 @@ pub(crate) fn results<Output>(outputs: Vec<Result<Output, PanicRecord>>) -> Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_order_of_paths_by_their_bytes_is_that_of_their_components() {
+        let parts = ["", "/", "//", ".", "./", "..", "a", "a.nl", "a-b", "b", "/a", "/a/", "/a/.", "/a/./b", "/a/.b"];
+        let paths: Vec<String> =
+            parts.iter().flat_map(|first| parts.map(|second| format!("{first}{second}"))).collect();
+        for left in &paths {
+            for right in &paths {
+                let [left, right] = [left, right].map(Path::new);
+                assert_eq!(path_order(left, right), left.cmp(right), "{left:?} {right:?}");
+            }
+        }
+    }
 
     fn layout() -> Layout {
         Layout { library: Library::of_scopes("/toolchain", &["engine", "std"]), project: PathBuf::from("/project") }

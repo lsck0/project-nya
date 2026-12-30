@@ -20,9 +20,11 @@ use harness::meter::{Owner, owner_enter};
 
 use crate::diagnostic::{Applicability, Code, Diagnostic, Edit, FileId, Span};
 
-/// One token per 2.5 bytes of source, measured, the arrays' starting capacity.
+/// One token per 2.5 bytes of source, measured, the arrays' starting capacity. A short text, one declaration, may be
+/// denser by as many as `TOKENS_SPARE`.
 const BYTES_PER_TOKEN_NUMERATOR: usize = 2;
 const BYTES_PER_TOKEN_DENOMINATOR: usize = 5;
+const TOKENS_SPARE: usize = 32;
 
 /// The longest source a `u32` start can index; a longer one lexes to one `TooLarge` token.
 pub const SOURCE_LENGTH_MAX: usize = u32::MAX as usize;
@@ -331,7 +333,7 @@ pub(crate) fn tokens_scan_into(source: &[u8], tokens: &mut Tokens) {
         tokens.starts.extend([0, u32::MAX]);
         return;
     }
-    let capacity = source.len() * BYTES_PER_TOKEN_NUMERATOR / BYTES_PER_TOKEN_DENOMINATOR + 2;
+    let capacity = source.len() * BYTES_PER_TOKEN_NUMERATOR / BYTES_PER_TOKEN_DENOMINATOR + TOKENS_SPARE;
     tokens.kinds.reserve(capacity);
     tokens.starts.reserve(capacity);
     let mut position = 0;
@@ -361,8 +363,19 @@ pub(crate) fn is_identifier_start(byte: u8) -> bool {
     byte.is_ascii_alphabetic() || byte == b'_'
 }
 
+/// Which bytes go on with a name, looked up since the scan of every word asks for each of its bytes.
+const IDENTIFIER_BYTES: [bool; 256] = {
+    let mut bytes = [false; 256];
+    let mut byte = 0u8;
+    while byte.is_ascii() {
+        bytes[byte as usize] = byte.is_ascii_alphanumeric() || byte == b'_';
+        byte += 1;
+    }
+    bytes
+};
+
 pub(crate) const fn is_identifier_continue(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_'
+    IDENTIFIER_BYTES[byte as usize]
 }
 
 /// The symbol characters of R-257, whose runs are operator tokens.

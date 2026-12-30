@@ -257,8 +257,8 @@ deeper than 256 is an error node, so the parser and every recursive walk of the 
 covers `Eof`. Parsing a file allocates nothing: the columns of the tree and the parser's own lists, the indices of the
 significant tokens and the one stack lists build on, lie in the job's scope, The memory system, which measured no faster
 than vectors kept per thread and is taken for R-378, the two token columns sized from the byte count, about one token
-per 2.5 bytes, the node columns and `extra` from the lexed token count. The compiler reads a tree, a file's or a
-declaration's copy, through one borrowed view, `TreeView`. Doc comments attach to the declaration that follows them
+per 2.5 bytes and 32 more, the node columns and `extra` from the lexed token count. The compiler reads a tree, a file's
+or a declaration's copy, through one borrowed view, `TreeView`. Doc comments attach to the declaration that follows them
 through the token stream.
 
 The tree is flat, with no pointer tree beside it, and `CheckedBody` below holds parallel arrays; rowan's green trees are
