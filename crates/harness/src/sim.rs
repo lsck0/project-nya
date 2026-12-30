@@ -1125,9 +1125,7 @@ impl RealFileSystem {
 /// and runs it again, so a file whose directory stands costs no further call. The error is then that of making the
 /// directory, or the second run's once the directory stands.
 fn with_parent_directory(path: &Path, place: impl Fn() -> io::Result<()>) -> io::Result<()> {
-    let Err(error) = place() else {
-        return Ok(());
-    };
+    let Err(error) = place() else { return Ok(()) };
     if !matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) {
         return Err(error);
     }
@@ -1157,10 +1155,12 @@ fn file_owned_create(path: &Path) -> io::Result<std::fs::File> {
     options.open(path)
 }
 
-/// The mode of a file for a copy of another group, which gets what everyone gets; no program runs as it.
+/// The mode of a file for a copy of another group: that group and everyone, the last one among them, get what both had.
+/// No program runs as the group.
 #[cfg(unix)]
 const fn mode_of_other_group(mode: u32) -> u32 {
-    mode & !0o2070 | mode & (mode & 0o007) << 3
+    let shared = mode & mode >> 3 & 0o007;
+    mode & !0o2077 | shared << 3 | shared
 }
 
 /// Syncs a file through the handle that wrote it: Windows syncs through none that was opened for reading.
@@ -1433,10 +1433,12 @@ struct StreamChunk {
     bytes: Vec<u8>,
 }
 
+const STREAM_STACK_BYTES: usize = 256 * 1024;
 const END_MARK_BYTES: usize = 16;
 /// How long the end of a stream waits for room in a pipe that does not wait itself.
 const MARK_RETRY_INTERVAL: Duration = Duration::from_millis(1);
-/// The most bytes a pipe holds, Linux's limit for a process without privileges and above that of every other system.
+/// The most bytes a process without privileges may give a pipe on Linux, unless `fs.pipe-max-size` was changed, and
+/// more than a pipe of any other system holds. A new pipe holds 64 KiB.
 const PIPE_BYTES_MAX: usize = 1 << 20;
 
 /// The two streams of a process, by `ProcessStream`, and how its end is told in them, which another process it left
@@ -1467,7 +1469,13 @@ impl ProcessStreams {
 }
 
 /// Runs the command and gives `receive` what it writes to its two streams, in the order it comes, until it ends.
-fn command_stream(mut command: std::process::Command, receive: &mut StreamReceiver<'_>) -> io::Result<ExitStatus> {
+/// `stack_of` gives the bytes of the stack of each of its threads, right before it starts: that of the output, of the
+/// error and of the end.
+fn command_stream(
+    mut command: std::process::Command,
+    stack_of: &dyn Fn(usize) -> usize,
+    receive: &mut StreamReceiver<'_>,
+) -> io::Result<ExitStatus> {
     let mut mark = [0; END_MARK_BYTES];
     RealEntropy {}.fill(&mut mark);
     let (output, output_writer) = io::pipe()?;
@@ -1482,24 +1490,29 @@ fn command_stream(mut command: std::process::Command, receive: &mut StreamReceiv
     let (error_sender, receiver) = sync_channel(0);
     let output_sender = error_sender.clone();
     std::thread::scope(|scope| {
-        let spawn =
-            |work: Box<dyn FnOnce() -> io::Result<()> + Send>| std::thread::Builder::new().spawn_scoped(scope, work);
-        let started = [
-            spawn(Box::new(|| pipe_forward(ProcessStream::Output, output, output_sender, streams))),
-            spawn(Box::new(|| pipe_forward(ProcessStream::Error, error, error_sender, streams))),
-            spawn(Box::new(|| streams.end_mark(child))),
-        ];
-        let threads: Vec<_> = started.into_iter().collect::<io::Result<_>>().inspect_err(|_| {
-            // A thread that did start stops at the mark.
+        let spawn = |thread, work: Box<dyn FnOnce() -> io::Result<()> + Send>| {
+            std::thread::Builder::new().stack_size(stack_of(thread)).spawn_scoped(scope, work)
+        };
+        // The one that waits holds the process, so it starts once nothing is left that has to kill it.
+        let started = spawn(0, Box::new(|| pipe_forward(ProcessStream::Output, output, output_sender, streams)))
+            .and_then(move |output_thread| {
+                let error_forward = || pipe_forward(ProcessStream::Error, error, error_sender, streams);
+                let error_thread = spawn(1, Box::new(error_forward))?;
+                Ok([output_thread, error_thread, spawn(2, Box::new(|| streams.end_mark(child)))?])
+            });
+        let ended = started.and_then(move |threads| {
+            for StreamChunk { stream, bytes } in receiver {
+                if !receive(stream, &bytes) {
+                    streams.are_closed[stream as usize].store(true, Ordering::Relaxed);
+                }
+            }
+            threads.into_iter().try_for_each(|thread| thread.join().expect("a stream's thread does not panic"))
+        });
+        // The receiver is gone here, so a thread that did start stops at the mark or at its next chunk.
+        ended.inspect_err(|_| {
             let _killed = lock(child).kill();
             let _ended = streams.end_mark(child);
-        })?;
-        for StreamChunk { stream, bytes } in receiver {
-            if !receive(stream, &bytes) {
-                streams.are_closed[stream as usize].store(true, Ordering::Relaxed);
-            }
-        }
-        threads.into_iter().try_for_each(|thread| thread.join().expect("a stream's thread does not panic"))
+        })
     })?;
     lock(child).wait()
 }
@@ -1547,7 +1560,7 @@ impl Processes for RealProcesses {
     }
 
     fn run_streamed(&self, command: &ProcessCommand, receive: &mut StreamReceiver<'_>) -> io::Result<Option<i32>> {
-        Ok(command_stream(std_command_build(command), receive)?.code())
+        Ok(command_stream(std_command_build(command), &|_| STREAM_STACK_BYTES, receive)?.code())
     }
 
     fn spawn(&self, _command: &ProcessCommand) -> io::Result<Box<dyn Child>> {
@@ -2917,12 +2930,39 @@ mod tests {
         assert!((1 << 20..2 << 20).contains(&count), "the stream ended after {count} bytes");
     }
 
+    /// Where the machine refuses one of the threads, the call says so at once and the process is dead: one that is
+    /// silent, and one that waits for room in either pipe.
+    #[cfg(unix)]
+    #[test]
+    fn a_process_whose_stream_gets_no_thread_is_killed() {
+        const REFUSED_STACK_BYTES: usize = 1 << 60;
+        for script in ["exec sleep 60", "exec cat /dev/zero", "exec cat /dev/zero >&2"] {
+            for refused in 0..3 {
+                let (sender, ended) = sync_channel(1);
+                let started = Instant::now();
+                std::thread::spawn(move || {
+                    let mut command = std::process::Command::new("sh");
+                    command.args(["-c", script]);
+                    let stack_of = |thread| {
+                        // By now the program has filled its pipe and the threads before wait.
+                        std::thread::sleep(Duration::from_millis(50));
+                        if thread == refused { REFUSED_STACK_BYTES } else { STREAM_STACK_BYTES }
+                    };
+                    let _gone = sender.send(command_stream(command, &stack_of, &mut |_, _| true).is_err());
+                });
+                let is_refused = ended.recv_timeout(Duration::from_secs(20));
+                assert_eq!(is_refused, Ok(true), "`{script}` without thread {refused}, {:?}", started.elapsed());
+            }
+        }
+    }
+
     /// A copy that belongs to another group gives that group no more than everyone.
     #[cfg(unix)]
     #[test]
     fn a_copy_in_another_group_is_open_to_no_new_reader() {
         assert_eq!(mode_of_other_group(0o640), 0o600);
         assert_eq!(mode_of_other_group(0o664), 0o644);
+        assert_eq!(mode_of_other_group(0o604), 0o600);
         assert_eq!(mode_of_other_group(0o2775), 0o755);
     }
 }

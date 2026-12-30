@@ -11398,16 +11398,20 @@ Requirement ids point to where the rule lives now.
   still arrives. A process left running gets `SIGPIPE` at its next write to them, as it would behind any closed pipe.
   Where the program left its full pipe non-blocking, the end waits for the reader to make room. A process left running
   that fills the room each time cannot hold the stream open: the reader stops as well once it has read more than 1 MiB
-  since the end, the most a pipe holds, since all of the program's own bytes came before those. Rejected: `poll` over
-  the pipes and the process, which is unsafe code for each system; and reading on for some time after the end, which
-  guesses.
+  since the end, since all of the program's own bytes came before those: a pipe holds 64 KiB, and a process without
+  privileges may raise its own to 1 MiB, the default of `fs.pipe-max-size`. Bytes past that are lost only where the
+  program raised its pipe further, left it full and left a process running that writes on; the size a pipe has is
+  `F_GETPIPE_SZ` alone, a call that `std` does not have. Where the machine refuses one of the threads that this takes,
+  the program is killed and the start is the error. Rejected: `poll` over the pipes and the process, which is unsafe
+  code for each system; and reading on for some time after the end, which guesses.
 - 2026-12-30, the file that `nya format` and `nya fix` write beside the one they replace has that one's permissions
   before its first byte, and until then its owner alone may open it, decided by the agent, under the principle that
   security is a default. It was written under the process's `umask`, so the text of a file of mode 0600 was readable by
   others until the rename, and for good where a crash left the copy. The copy has the group that a new file of the
-  process gets; where the replaced file had another one, the copy's group may do what everyone may and no more, so a
-  file of mode 0640 becomes one of 0600, and one of 0644 stays as open as it was. Rejected: no rights at all for that
-  group, which closes to its members a file that everyone else may read.
+  process gets; where the replaced file had another one, the copy's group and everyone else may do what both could
+  before and no more, since the old group's members are now among everyone else, so a file of mode 0640 or 0604 becomes
+  one of 0600, and one of 0644 stays as open as it was. Rejected: no rights at all for that group, which closes to its
+  members a file that everyone else may read.
 - 2026-12-30, a fuzz input past its limit is judged alone, decided by the agent, under the principle that a gate fails
   for a fault of the code and not for the load of the machine. `cargo xtask fuzz-smoke` failed `language_server` with
   "libFuzzer: timeout after 10 seconds" for an input that takes 4.0 s alone. The input runs once more after all other
@@ -11422,10 +11426,15 @@ Requirement ids point to where the rule lives now.
   reads the last notices without asking first whether they are there, and what another build removed meanwhile is gone
   and no error. After the rename of its executable it looks at them once more: one that links no library removes them
   only while they are the bytes it found before, and one that links some puts its own back where there are none. What is
-  left: a build that links a library loses its notices where its rename and its look both come between the rename and
-  the removal of a build that links none, three calls in a row there. The next build puts them back. The other way
-  round, an executable that links none may stand beside notices of the build it overtook. Rejected: a lock, for the
-  reasons of the entry on two builds. `nya run` starts `out/bin/<name>` after its link, so another build that ends
-  between the two has it start that one's program, as it did before; to be mended by running the file the link made. A
-  killed build leaves its `<16 hex digits>` files in `out/cache/`, and nothing removes them, so they add up until `out/`
-  is deleted; the cache of R-017, which has to know what no build uses any more, is to remove them too.
+  left, in three cases. Of two builds that link different libraries, the executable of one stands beside the notices of
+  the other, where the other comes whole between the renames of the first one's notices and of its executable. A build
+  that links a library loses its notices where its rename and its look both come between the rename and the removal of a
+  build that links none, three calls in a row there. The next build puts them back. The other way round, an executable
+  that links none may stand beside notices of the build it overtook. No order of renames closes them: the executable and
+  its notices are two names, a rename replaces one of them whatever stands there, and no build can replace the notices
+  on the condition that its own executable still stands. Rejected: a lock, for the reasons of the entry on two builds;
+  and to put a build's own notices back over another's, which takes them from the executable that the other is about to
+  rename. `nya run` starts `out/bin/<name>` after its link, so another build that ends between the two has it start that
+  one's program, as it did before; to be mended by running the file the link made. A killed build leaves its `<16 hex
+  digits>` files in `out/cache/`, and nothing removes them, so they add up until `out/` is deleted; the cache of R-017,
+  which has to know what no build uses any more, is to remove them too.

@@ -233,9 +233,8 @@ struct JobEnd<'job> {
 impl Drop for JobEnd<'_> {
     fn drop(&mut self) {
         let Spawner { target, run } = self.spawner;
-        let is_last = run.job_finish();
-        if let SpawnTarget::Pool(pool) = target
-            && is_last
+        if run.job_finish()
+            && let SpawnTarget::Pool(pool) = target
         {
             pool.sleepers_wake(Condvar::notify_all);
         }
@@ -525,9 +524,7 @@ impl Pool {
             return false;
         }
         let joined = lock(&self.batches).iter().find_map(|batch| batch.worker_join());
-        let Some(joined) = joined else {
-            return false;
-        };
+        let Some(joined) = joined else { return false };
         joined.ranges_work();
         true
     }
