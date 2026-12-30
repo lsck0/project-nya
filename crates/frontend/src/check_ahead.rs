@@ -2,7 +2,8 @@
 //! order, COMPILER_SPEC, Checking on all threads. In: a loaded program. Out: nothing but answers that salsa keeps, so
 //! it changes how long the check takes and never what it says.
 //!
-//! 1. `files_ask` asks each file for its scope and lists the declarations to check.
+//! 1. `scopes_ask` asks this thread for the scopes under arguments that the program holds, and `files_ask` asks each
+//!    file for its scope and lists the declarations to check.
 //! 2. `declarations_ask` asks each declaration for its signature, its clause and its body, and collects the instances
 //!    that the bodies call.
 //! 3. `instances_ask` asks each of those for its body, wave after wave, until a wave calls none that is new or its
@@ -15,8 +16,8 @@
 //!    forgotten and nothing asked ahead, since the steps above may have read what the walk did not reach.
 //!
 //! Whatever stops a question ahead is dropped: the walk or the report of a file meets it again, at its place. One that
-//! meets a circle of declarations ends all of this after step 4, `Database::is_circle_given_up`: the caller checks the
-//! program in a database that knows nothing of it.
+//! meets a circle of declarations ends all of this after step 4, or after `scopes_ask` where the scopes have no end,
+//! `Database::is_circle_given_up`: the caller checks the program in a database that knows nothing of it.
 
 use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
@@ -170,6 +171,10 @@ impl<'run> AskedAhead<'run> {
     }
 
     fn program_ask(mut self) -> Unanswered {
+        self.scopes_ask();
+        if self.database.is_circle_given_up() {
+            return self.unanswered;
+        }
         let declarations = self.files_ask();
         let declaration_count = declarations.len() as u64;
         let mut wave = self.declarations_ask(declarations);
@@ -184,6 +189,14 @@ impl<'run> AskedAhead<'run> {
         self.constants_ask();
         harness::log!(Level::Debug, "check_ahead", declaration_count, self.known.len() as u64);
         self.unanswered
+    }
+
+    /// Finds the scopes under arguments in the order of the program before any thread asks for what stands in one, so that
+    /// imports without an end are found by the first of them and not followed on every thread at once.
+    fn scopes_ask(&mut self) {
+        let _permit = self.permit.thread_enter();
+        let ask = || queries::program_gives_arguments(self.database).then(|| queries::program_scopes(self.database));
+        self.unanswered.has_crashed |= catch_unwind(AssertUnwindSafe(ask)).is_err();
     }
 
     fn files_ask(&mut self) -> Vec<DeclarationAhead> {

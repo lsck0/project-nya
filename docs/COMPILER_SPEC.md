@@ -961,14 +961,22 @@ imports give it, and the file as written is the scope with the defaults.
   parameter share one count, where one for each would let them multiply. After 256 scopes of one file that way has no
   end. Every import that stands on it more than once is dropped with the scopes it led to, and the one of them with the
   smallest stable key has the N0050. The search goes on with the imports that are left, so another growth is an error
-  too, and ends for good once those have repeated 256 scopes for each file of the program. So beside the scopes of the
-  imports before it that end, the first import without an end and all after it make at most 2 x 256 scopes that repeat
-  for each file of the program, however the imports lead to each other. Every other query that follows an import may
-  come before `program_scopes`, so a table of the revision, `ScopeTable`, counts and drops the same way at twice as many
-  of each, and no query of a revision makes a scope past 4 x 256 for each file, whatever the order they come in. It
-  counts a scope before the clause is checked, and the scopes under the first arguments alone, which a type or a default
-  is read in, apart: either may lead to the next scope. An import that ends so gives no scope, reports an untracked
-  read, and has a check on several threads begin again on one, so that the answer is the same on each count of them.
+  too, and ends for good once those have repeated 256 scopes for each file of the program. A scope counts for the import
+  that leads to it first and is not followed again.
+- The scopes in any order. A query that follows an import may come before `program_scopes` or within it, so a table of
+  the revision, `ScopeTable`, counts all that any query makes, before the clause is checked, since that may lead to the
+  next scope. The first written import that repeats more than 256 scopes of a file there is the long one, and is refused
+  after 512. From the moment it is long, all other imports together may repeat 512 scopes for each file of the program,
+  also where the long one ends before it is refused, and then no import in a scope under arguments gives one. So the
+  long import and all after it make at most 4 x 256 scopes that repeat for each file of the program, in whatever order
+  the queries come. A scope under the first arguments alone, which a type or a default is read in, counts apart for each
+  such parameter: the long import may repeat 512 of a file for each of them too. The check of an argument that is there
+  already may make one more for its type, after the end too. What imports made before any was long is bounded by the
+  program alone, 256 scopes of a file for each written import, as in a program that is legal: four files in a ring that
+  ends after 1000 scopes have 4000, a ring of them for each file. A check therefore asks `program_scopes` before all
+  else, on one thread, Checking on all threads, and that follows one import to its end before the next. An import that
+  ends so gives no scope, reports an untracked read, and has a check on several threads begin again on one, so that the
+  answer is the same on each count of them.
 - The depth. Scopes whose arguments need each other are evaluated off the stack, as entries and counts are: where more
   than 8 evaluations stand in each other, `body_foresee` reads `import_instance`, `import_prefix`, `alias_target`,
   `macro_at` and `expansion` apart from their queries, notes each argument that is not known yet and evaluates it first,
@@ -1143,11 +1151,12 @@ R-079.
 
 A check runs in these steps, and its output, diagnostics and their order are those of one thread, byte for byte:
 
-1. Ahead. One run over the declarations asks scope diagnostics, signature, clauses and body. Then the instances run in
-   waves, each wave those the one before found, sorted; then the constants by level; then the rounds of the names used
-   of outlined files. The waves end at the depth of 64, or once one is over more than 16 lists of arguments and four
-   for each list of the first wave: where instances multiply, each wave holds twice those before it or more, and the
-   walk alone tells whether they end.
+1. Ahead. In a program whose imports set parameters one thread first finds the scopes under arguments, `program_scopes`,
+   and where they have no end step 8 follows at once. One run over the declarations asks scope diagnostics, signature,
+   clauses and body. Then the instances run in waves, each wave those the one before found, sorted; then the constants
+   by level; then the rounds of the names used of outlined files. The waves end at the depth of 64, or once one is over
+   more than 16 lists of arguments and four for each list of the first wave: where instances multiply, each wave holds
+   twice those before it or more, and the walk alone tells whether they end.
 2. The answers only fill salsa. Nothing is reported, and no form of a later phase is noted.
 3. The walk. Every worker's clone is dropped, and one thread calls `outlined_reads_find`, which asks the program and the
    names used of outlined files in their order and finds the answers ready. It runs before the first file is printed.

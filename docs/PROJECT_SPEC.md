@@ -11645,6 +11645,15 @@ Requirement ids point to where the rule lives now.
   times 256, and an end at the first growth, which hides the others. Scopes whose arguments need each other are
   evaluated off the stack, by the evaluator of entries and counts, R-311. Rejected: a bound on how many of them nest,
   which refused a recursion of 8 steps.
+- 2026-12-30, the scopes that queries make in any order count together from the first import that repeats more than 256,
+  decided by the agent, under the principles of R-229 and R-337. The common count began where an import was refused,
+  after 512, so 20 files in a ring whose clauses hold just before that made 20 times as many and took over 4 GB; and on
+  several threads each file's import ran ahead at once, so 40 files whose clauses hold just below 256 took 9 GB. Now the
+  common count begins at 256, and a check finds the scopes of the program on one thread before anything runs beside it.
+  R-229 has an import come back within 256 scopes, so no import of a legal program is long. `program_scopes` counts a
+  scope for the import that leads to it first, so it takes one that repeats 400 where an import before it made the last
+  200; where such an import is also read before its turn and the others repeat 512 scopes for each file, the table now
+  refuses it. Rejected: a common count from the first scope on, which refuses a legal program of many recursions.
 - 2026-12-30, the answers of a circle equal none, decided by the agent, under the principle of R-081 that the language
   server and `nya check` give the same errors. An edit that took a scope off a circle left the error of the circle in
   what read it, since the new answer rested on what had stayed equal and so looked as old as that. Such an answer, and
@@ -11654,5 +11663,5 @@ Requirement ids point to where the rule lives now.
   query that may read such an answer, which would run it again at every edit of every program.
 - 2026-12-30, `component.type_checker` raised from 25,000 to 26,460 lines and `component.queries` from 3,700 to 4,220,
   and `component.linking` lowered from 10,298 to 8,318, the total unchanged, decided by the agent as COMPILER_SPEC, Line
-  budgets, allows. Scope parameters bring the checker to 26,447 lines and the queries to 4,213. Linking measures 969 and
+  budgets, allows. Scope parameters bring the checker to 26,460 lines and the queries to 4,213. Linking measures 969 and
   has the most room. Rejected: a raise of the total.

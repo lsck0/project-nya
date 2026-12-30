@@ -21,6 +21,8 @@ use crate::query::program;
 
 const MAIN: &str = "/project/main.nl";
 const RING: &str = "/project/ring.nl";
+/// `SCOPES_REPEATED_MAX` of the checker.
+const SCOPES_REPEATED_MAX: usize = 256;
 const RING_SOURCE: &str = "scope ring(slots: u64 = 8, wide: b8 = false) requires slots > 0;
 
 pub const Ring := struct {
@@ -517,25 +519,120 @@ fn ring_of_files(count: usize, followers: usize) -> Vec<(String, String)> {
     std::iter::once(main).chain((0..count).map(file)).collect()
 }
 
+/// `count` files, by the text that `text_of` gives each from its place and that of the next one in the ring.
+fn ring_of_texts(count: usize, text_of: &dyn Fn(usize, usize) -> String) -> Vec<(String, String)> {
+    let main = (MAIN.to_owned(), "scope main;\nconst a := scope \"f0\";\nconst z: u64 = a.v;\n".to_owned());
+    let file = |index: usize| (format!("/project/f{index}.nl"), text_of(index, (index + 1) % count));
+    std::iter::once(main).chain((0..count).map(file)).collect()
+}
+
+/// Each file imports the next one in a body that its clause runs, until `p0` passes `limit`: all that an import leads to
+/// is made before its clause holds, so its evaluation ends there, and the scopes go on without an end.
+fn ring_of_clauses(count: usize, limit: usize) -> Vec<(String, String)> {
+    ring_of_texts(count, &|index, next| {
+        format!(
+            "scope f{index}(p0: u64 = 0) requires (p0 > {limit} or g());
+const g := fn() -> b8 {{ const q := scope \"f{next}\"(.{{ p0 = p0 + 1 }}); return q.v > 0; }};
+pub const v: u64 = p0;
+"
+        )
+    })
+}
+
+/// `ring_of_clauses` with parameters whose defaults read the ones before them.
+fn ring_of_defaults(count: usize, limit: usize) -> Vec<(String, String)> {
+    ring_of_texts(count, &|index, next| {
+        format!(
+            "scope f{index}(p0: u64 = 0, p1: u64 = p0 + 1, p2: u64 = g()) requires (p0 > {limit} or g() > 0);
+const g := fn() -> u64 {{
+    const q := scope \"f{next}\"(.{{ p0 = p0 + 1, p1 = p1 + 2, p2 = p1 + 3 }});
+    return q.v;
+}};
+pub const v: u64 = p0 + 1;
+"
+        )
+    })
+}
+
+/// Each file imports the next one until `p0` passes `limit`, and then itself again.
+fn ring_with_an_end(count: usize, limit: usize) -> Vec<(String, String)> {
+    ring_of_texts(count, &|index, next| {
+        format!(
+            "scope f{index}(p0: u64 = 0);
+const q := scope \"f{next}\"(.{{ p0 = if p0 > {limit} {{ p0 }} else {{ p0 + 1 }} }});
+pub const v: u64 = p0;
+"
+        )
+    })
+}
+
+/// What a check of a program of scopes says, and the scopes it made: a circle that the queries ahead meet has the program
+/// checked anew, as the command does, and the larger of both counts.
+struct ScopesChecked {
+    codes: Vec<Code>,
+    made: usize,
+    files: usize,
+}
+
+fn scopes_checked(files: &[(String, String)]) -> ScopesChecked {
+    let files: Vec<(&str, &str)> = files.iter().map(|(name, text)| (name.as_str(), text.as_str())).collect();
+    let mut loaded = program(&files);
+    program_check_ahead(&mut loaded.database, &SimulatedExecutor::new(Seed(0)));
+    let made_ahead = loaded.database.scopes_made();
+    if loaded.database.is_circle_given_up() {
+        loaded = loaded.unasked();
+    }
+    let errors_of = |&file: &SourceFile| loaded.database.file_check_diagnostics(file);
+    let codes = loaded.database.files().iter().flat_map(errors_of).map(|error| error.code).collect();
+    let made = made_ahead.max(loaded.database.scopes_made());
+    ScopesChecked { codes, made, files: loaded.database.files().len() }
+}
+
 /// The end that `ScopesMade` states, as `ScopeTable` counts all that any query makes: for each file four times the scopes
 /// that one import may repeat, and the few that none does, however many ways lead round.
 #[test]
 fn a_program_without_an_end_of_scopes_makes_as_few_as_its_files_allow() {
-    const SCOPES_REPEATED_MAX: usize = 256;
     for (count, followers) in [(4, 2), (8, 2), (10, 2), (6, 5)] {
-        let files = ring_of_files(count, followers);
-        let files: Vec<(&str, &str)> = files.iter().map(|(name, text)| (name.as_str(), text.as_str())).collect();
-        let mut loaded = program(&files);
-        program_check_ahead(&mut loaded.database, &SimulatedExecutor::new(Seed(0)));
-        let errors_of = |&file: &SourceFile| loaded.database.file_check_diagnostics(file);
-        let codes: Vec<Code> = loaded.database.files().iter().flat_map(errors_of).map(|error| error.code).collect();
+        let ScopesChecked { codes, made, files } = scopes_checked(&ring_of_files(count, followers));
         assert!(!codes.is_empty(), "{count} files are refused");
         assert_eq!(codes.iter().find(|&&code| code != Code::InstancesTooDeep), None, "and for nothing else");
-        let made = loaded.database.scopes_made();
-        let bound = 4 * loaded.database.files().len() * SCOPES_REPEATED_MAX + count * followers;
+        let bound = 4 * files * SCOPES_REPEATED_MAX + count * followers;
         assert!(made > SCOPES_REPEATED_MAX, "{count} files count the {made} scopes that they make");
         assert!(made <= bound, "{count} files with {followers} imports each make {made} scopes, over {bound}");
     }
+}
+
+/// The evaluation of each import ends just below or above a bound: around 256 scopes of a file, its double and beyond.
+/// Every file of the ring starts one, and where each ends below what is refused only their sum shows it.
+#[test]
+fn a_ring_whose_clauses_hold_near_a_bound_makes_as_few_scopes_as_any() {
+    let around = |rounds: usize| [4 * rounds - 1, 4 * rounds, 4 * rounds + 1].map(|limit| (4, limit));
+    let around = [1, 255, 256, 257, 511, 512, 513, 1024].into_iter().flat_map(around);
+    for (count, limit) in around.chain([(4, 2040), (20, 5000), (20, 9999), (20, 1_000_000)]) {
+        let ScopesChecked { codes, made, files } = scopes_checked(&ring_of_clauses(count, limit));
+        let bound = 4 * files * SCOPES_REPEATED_MAX + count;
+        assert!(made <= bound, "{count} files up to {limit} make {made} scopes, over {bound}");
+        assert_eq!(codes, [Code::InstancesTooDeep], "{count} files up to {limit}");
+    }
+    for limit in [1530, 3060, 6200] {
+        let ScopesChecked { codes, made, files } = scopes_checked(&ring_of_defaults(6, limit));
+        let bound = (3 + 1) * 2 * files * SCOPES_REPEATED_MAX + 6;
+        assert!(made <= bound, "two defaults up to {limit} make {made} scopes, over {bound}");
+        assert_eq!(codes, [Code::InstancesTooDeep], "two defaults up to {limit}");
+    }
+}
+
+/// Each written import may lead to 256 scopes of a file again, so a ring of files, each of which starts one, has that
+/// many for each of them.
+#[test]
+fn a_ring_that_ends_within_the_bound_has_every_scope_it_leads_to() {
+    for limit in [1, 255, 1000, 1022] {
+        let ScopesChecked { codes, made, .. } = scopes_checked(&ring_with_an_end(4, limit));
+        assert_eq!(codes, [], "up to {limit}");
+        assert!(made >= 4 * limit, "four imports lead to {limit} scopes each, together to {made}");
+    }
+    let ScopesChecked { codes, .. } = scopes_checked(&ring_with_an_end(4, 1040));
+    assert_eq!(codes, [Code::InstancesTooDeep], "past 256 scopes of a file");
 }
 
 #[test]

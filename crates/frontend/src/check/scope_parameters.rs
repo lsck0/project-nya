@@ -707,31 +707,32 @@ const _: () = assert!(size_of::<Dropped>() == 8);
 /// file the import that a way starts at led to by one that repeats. An import that adds 1 to a parameter of its own
 /// file leads to one after the other, and two of them to twice as many at each level, which all count for that start.
 ///
-/// The end: a start is refused once more than `repeated_max` scopes of one file repeat, and with it is dropped every
-/// import that repeats on that way, of which one is blamed. What later starts repeat counts together from then on, and
-/// no scope is made once `repeated_max` for each file of the program are, `is_spent`. So the first start without
-/// an end and all after it make at most `2 * files * repeated_max` scopes that repeat, however the imports lead to each
-/// other, and only starts that end come before. Each scope stands
-/// there once more for a parameter whose type or default is read before the next one is known, `ScopeMade::before`.
+/// The end: a start is long once more than `SCOPES_REPEATED_MAX` scopes of one file repeat, and refused once more than
+/// `refused_max` do. With it is dropped every import that repeats on that way, of which one is blamed. What the other
+/// starts repeat counts together from the first long one on, whether that is refused or ends just before, and no scope
+/// is made once `refused_max` for each file of the program are, `is_spent`. So the first long start and all that comes
+/// after it make at most `2 * files * refused_max` scopes that repeat, however the imports lead to each other, and what
+/// came before is at most `SCOPES_REPEATED_MAX` of a file for a start. Each scope stands there once more for a
+/// parameter whose type or default is read before the next one is known, `ScopeMade::before`.
 struct ScopesMade {
     places: BTreeMap<FileId, u32>,
     makers: Vec<Maker>,
     repeated: BTreeMap<Repeated, usize>,
-    repeated_max: usize,
+    refused_max: usize,
     dropped: Vec<Dropped>,
-    refused_start: Option<u32>,
+    long_start: Option<u32>,
     left: usize,
 }
 
 impl ScopesMade {
-    fn new(repeated_max: usize) -> Self {
+    fn new(refused_max: usize) -> Self {
         Self {
             places: BTreeMap::new(),
             makers: Vec::new(),
             repeated: BTreeMap::new(),
-            repeated_max,
+            refused_max,
             dropped: Vec::new(),
-            refused_start: None,
+            long_start: None,
             left: 0,
         }
     }
@@ -757,20 +758,25 @@ impl ScopesMade {
         }
         let start = self.way_before(maker).last().map_or(maker.import, |first| first.import);
         let start = declaration_index(start);
-        if self.refused_start.is_some_and(|refused| refused != start) {
+        if self.long_start.is_some_and(|long| long != start) {
             self.left = self.left.saturating_sub(1);
+            // The long start may have ended, and then none is blamed yet.
+            if self.left == 0 && self.dropped.is_empty() {
+                return self.way_drop(db, maker);
+            }
         }
         let repeated = Repeated { start, scope: file_id(scope.written(db)), before: made.before };
         let count = self.repeated.entry(repeated).or_default();
         *count += 1;
-        if *count <= self.repeated_max {
+        if *count <= SCOPES_REPEATED_MAX {
             return None;
         }
-        if self.refused_start.is_none() {
-            self.refused_start = Some(start);
-            self.left = program_files(db).len() * self.repeated_max;
+        let is_refused = *count > self.refused_max;
+        if self.long_start.is_none() {
+            self.long_start = Some(start);
+            self.left = program_files(db).len() * self.refused_max;
         }
-        self.way_drop(db, maker)
+        if is_refused { self.way_drop(db, maker) } else { None }
     }
 
     /// Drops every import that stands more than once on the way that ends at `last`, and gives the one to blame.
@@ -794,7 +800,7 @@ impl ScopesMade {
 
     /// Whether no more scopes are made, whatever leads to them.
     fn is_spent(&self) -> bool {
-        self.refused_start.is_some() && self.left == 0
+        self.long_start.is_some() && self.left == 0
     }
 
     /// The import to blame where no search follows `import`: it is dropped, or one that led to the scope it stands in.
@@ -818,7 +824,7 @@ impl ScopesMade {
 
 /// What ends each search that follows imports from scope to scope, whatever query makes it, in one revision:
 /// `program_scopes` finds the same end in the order of the program, and mostly before. Where it does not, the bound of
-/// `ScopesMade` holds for twice its `repeated_max`.
+/// `ScopesMade` holds for its `refused_max`, which is twice as many here.
 #[derive(Default)]
 pub struct ScopeTable {
     kept: Mutex<ScopesKept>,
@@ -859,11 +865,12 @@ impl ScopeTable {
         self.kept(db).blamed.clone()
     }
 
-    /// Notes the scope that an import made, before anything in it is asked for.
+    /// How many scopes the queries of this revision made.
     pub(crate) fn scopes_made(&self, db: Db<'_>) -> usize {
         self.kept(db).made.makers.len()
     }
 
+    /// Notes the scope that an import made, before anything in it is asked for.
     fn scope_made(&self, db: Db<'_>, import: Declaration, made: ScopeMade) {
         let mut kept = self.kept(db);
         let blamed = kept.made.add(db, import, made);
