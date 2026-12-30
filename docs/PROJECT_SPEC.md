@@ -11408,6 +11408,15 @@ Requirement ids point to where the rule lives now.
   process gets; where the replaced file had another one, the copy's group may do what everyone may and no more, so a
   file of mode 0640 becomes one of 0600, and one of 0644 stays as open as it was. Rejected: no rights at all for that
   group, which closes to its members a file that everyone else may read.
+- 2026-12-30, a fuzz input past its limit is judged alone, decided by the agent, under the principle that a gate fails
+  for a fault of the code and not for the load of the machine. `cargo xtask fuzz-smoke` failed `language_server` with
+  "libFuzzer: timeout after 10 seconds" for an input that takes 4.0 s alone. The input runs once more after all other
+  runs, after those that ran before it for a target that keeps a program between them. Alone it is held to the same 10
+  s, since only the load of the machine is excused, and killed at 30 s, so that the failure of one that ends says its
+  time. A replay with all the inputs before it takes 10 minutes at most and fails past that. One that passes is printed
+  with both times, and its part starts again for the seconds that were left, together with the other such parts, since
+  the seeds after that input have not run: 3 times, then the part fails. Rejected: a higher limit for every input, which
+  finds a hang later and still depends on the load.
 - 2026-12-30, the licence notices beside an executable that two builds make at once, and what such builds still do to
   each other, decided by the agent, under the principle of R-404 that no executable stands without its notices. A build
   reads the last notices without asking first whether they are there, and what another build removed meanwhile is gone

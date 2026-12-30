@@ -8,10 +8,12 @@
 //!    has one, a gate stub has none, and each names the features its body reaches, so no part of a body is left out.
 //! 2. `toolchain_read` finds the pinned nightly.
 //! 3. `wrapper_build` builds each wrapper through cargo-fuzz.
-//! 4. `target_parts_list` splits a target whose seeds outlast one process into parts, and `part_run_start` starts all
-//!    parts of all wrappers, one libFuzzer process each.
+//! 4. `target_parts_list` splits a target whose seeds outlast one process into parts, and `parts_fuzz` starts all parts
+//!    of all wrappers through `part_run_start`, one libFuzzer process each.
 //! 5. `runs_wait` waits for every run, kills the late ones and reads each outcome with `run_outcome`.
-//! 6. `artifacts_empty_remove` clears the directory cargo-fuzz leaves behind.
+//! 6. `timeout_replay` runs an input that met the limit again, alone: only one that meets it there too is a failure.
+//! 7. A part that such an input stopped goes back to step 4 for the time it has left, `PART_RESTARTS_MAX` times at most.
+//! 8. `artifacts_empty_remove` clears the directory cargo-fuzz leaves behind.
 //!
 //! A failure is `ci: FAIL fuzz-smoke <part> <message>`, a part being `<target>` or, of a split one, `<target>-<index>`,
 //! and the message names the input and the replay command. Build output, corpora, crash inputs and logs go under the
@@ -67,8 +69,18 @@ const RUN_SECONDS: u64 = 30;
 const GATE_RUN_SECONDS: u64 = 3600;
 /// An input running longer is a hang, the limit `tests/fuzz/fuzz.rs` gives the in-tree mutator.
 const INPUT_SECONDS_LIMIT: u64 = 10;
+/// When such an input is killed once it runs without the others. One that ends before that fails as well where it took
+/// `INPUT_SECONDS_LIMIT`, and then its time is known.
+const INPUT_ALONE_SECONDS_LIMIT: u64 = 30;
+/// The most that a replay takes with all the inputs that ran before the one it is for.
+const REPLAY_SECONDS_MAX: u64 = 600;
+/// How often a part starts again after an input that ran past the limit beside the other runs alone.
+const PART_RESTARTS_MAX: usize = 3;
 /// A run still going this long past its budget and one input's limit is killed: libFuzzer itself hangs.
 const RUN_SECONDS_GRACE: u64 = 60;
+/// How libFuzzer names the input of a timeout, and one that it only reports as slow.
+const TIMEOUT_INPUT: &str = "timeout-";
+const SLOW_INPUT: &str = "slow-unit-";
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
 
 // ------------------------------------------------------------------------------------------------------------ commands
@@ -90,22 +102,18 @@ pub fn fuzz_smoke_run(arguments: &[String]) -> Result<(), Failures> {
         }
     }
     let seconds = if ci_gate(&environment) { GATE_RUN_SECONDS } else { RUN_SECONDS };
-    let mut runs = Vec::new();
+    let mut parts = Vec::new();
     for wrapper in &built {
         for part in target_parts_list(&wrapper.name) {
-            match part_run_start(wrapper, &part, &toolchain, &directory, seconds) {
-                Ok(run) => runs.push(run),
-                Err(message) => failures.push(STEP, &part.name, message),
-            }
+            parts.push(FuzzedPart { wrapper, part, seconds, restarts: 0 });
         }
     }
-    let deadline = Instant::now() + Duration::from_secs(seconds + INPUT_SECONDS_LIMIT + RUN_SECONDS_GRACE);
-    for (part, outcome) in runs_wait(runs, deadline) {
-        match outcome {
-            Ok(summary) => stdout_write("xtask", &format!("{STEP} {part}: {summary}\n"))?,
-            Err(message) => failures.push(STEP, &part, message),
-        }
-    }
+    let part_start =
+        |fuzzed: &FuzzedPart<'_>| part_run_start(fuzzed.wrapper, &fuzzed.part, &toolchain, &directory, fuzzed.seconds);
+    let replay_command = |wrapper: &Wrapper| cargo_fuzz_command("run", wrapper, &toolchain, &directory);
+    let runner = PartRunner { directory: &directory, part_start, replay_command };
+    let summaries = parts_fuzz(parts, &runner, &mut failures);
+    stdout_write("xtask", &summaries)?;
     for wrapper in built {
         if let Err(message) = artifacts_empty_remove(Path::new(CARGO_FUZZ_ARTIFACTS_PATH), &wrapper.name) {
             failures.push(STEP, &wrapper.name, message);
@@ -670,6 +678,7 @@ fn replayed_inputs_list(input: &Path) -> Result<Vec<PathBuf>, String> {
 struct PartRun {
     part: String,
     child: Child,
+    started: Instant,
     log_path: PathBuf,
     replay: String,
     inputs: PathBuf,
@@ -691,13 +700,92 @@ fn part_run_start(
     command.arg(format!("-max_total_time={seconds}")).stdin(Stdio::null()).stdout(log).stderr(log_copy);
     let child = command.spawn().map_err(|error| format!("cargo fuzz run does not start: {error}"))?;
     let replay = format!("cargo xtask fuzz {}", wrapper.name);
-    Ok(PartRun { part: part.name.clone(), child, log_path, replay, inputs: inputs_directory(directory, &part.name) })
+    let inputs = inputs_directory(directory, &part.name);
+    Ok(PartRun { part: part.name.clone(), child, started: Instant::now(), log_path, replay, inputs })
 }
 
 // ------------------------------------------------------------------------------------------------------------ outcomes
 
-/// Waits for every run, killing those past `deadline`, and gives the summary or the failure of each, by part.
-fn runs_wait(mut runs: Vec<PartRun>, deadline: Instant) -> BTreeMap<String, Result<String, String>> {
+/// A part to fuzz for `seconds`, and how often it was started again.
+struct FuzzedPart<'wrapper> {
+    wrapper: &'wrapper Wrapper,
+    part: TargetPart,
+    seconds: u64,
+    restarts: usize,
+}
+
+/// Starts the run of a part, and the command that replays inputs of a wrapper.
+struct PartRunner<'run, Start, Replay> {
+    directory: &'run Path,
+    part_start: Start,
+    replay_command: Replay,
+}
+
+/// Fuzzes all parts at once and gives a line for each run that found nothing. A part that an input stopped which is
+/// slow beside the other runs alone starts again with the other such parts: libFuzzer reads the seeds after that input
+/// and fuzzes for the seconds that were left.
+fn parts_fuzz<'wrapper, Start, Replay>(
+    mut parts: Vec<FuzzedPart<'wrapper>>,
+    runner: &PartRunner<'_, Start, Replay>,
+    failures: &mut Failures,
+) -> String
+where
+    Start: Fn(&FuzzedPart<'wrapper>) -> Result<PartRun, String>,
+    Replay: Fn(&Wrapper) -> Command,
+{
+    let mut summaries = String::new();
+    while !parts.is_empty() {
+        let mut runs = Vec::new();
+        for fuzzed in &parts {
+            match (runner.part_start)(fuzzed) {
+                Ok(run) => runs.push(run),
+                Err(message) => failures.push(STEP, &fuzzed.part.name, message),
+            }
+        }
+        let seconds = parts.iter().map(|fuzzed| fuzzed.seconds).max().unwrap_or(0);
+        let deadline = Instant::now() + Duration::from_secs(seconds + INPUT_SECONDS_LIMIT + RUN_SECONDS_GRACE);
+        let mut ended = runs_wait(runs, deadline);
+        let mut stopped = Vec::new();
+        for mut fuzzed in parts {
+            let name = &fuzzed.part.name;
+            let Some(run) = ended.remove(name) else { continue };
+            let message = match run.outcome {
+                Ok(summary) => {
+                    summaries.push_str(&format!("{STEP} {name}: {summary}\n"));
+                    continue;
+                }
+                Err(message) => message,
+            };
+            let command = (runner.replay_command)(fuzzed.wrapper);
+            let replay = PartReplay { command, target: &fuzzed.wrapper.name, part: name, directory: runner.directory };
+            match timeout_replay(replay, message) {
+                Ok(summary) if fuzzed.restarts < PART_RESTARTS_MAX => {
+                    summaries.push_str(&format!("{STEP} {name}: {summary}\n"));
+                    // libFuzzer takes 0 for no limit, and reads every seed whatever the time.
+                    fuzzed.seconds = fuzzed.seconds.saturating_sub(run.seconds).max(1);
+                    fuzzed.restarts += 1;
+                    stopped.push(fuzzed);
+                }
+                Ok(summary) => {
+                    let message = format!("{summary}; it stopped so after {PART_RESTARTS_MAX} more starts too");
+                    failures.push(STEP, name, message);
+                }
+                Err(message) => failures.push(STEP, name, message),
+            }
+        }
+        parts = stopped;
+    }
+    summaries
+}
+
+/// How a run ended, its summary or its failure, and after how many seconds.
+struct RunEnd {
+    outcome: Result<String, String>,
+    seconds: u64,
+}
+
+/// Waits for every run, killing those past `deadline`, and gives the end of each, by part.
+fn runs_wait(mut runs: Vec<PartRun>, deadline: Instant) -> BTreeMap<String, RunEnd> {
     let mut finished = BTreeMap::new();
     while !runs.is_empty() {
         let mut running = Vec::new();
@@ -713,7 +801,7 @@ fn runs_wait(mut runs: Vec<PartRun>, deadline: Instant) -> BTreeMap<String, Resu
             };
             let outcome = run_outcome(&run.log_path, &run.replay, status)
                 .map_err(|message| inputs_replay_add(message, &run.replay, &run.inputs));
-            finished.insert(run.part, outcome);
+            finished.insert(run.part, RunEnd { outcome, seconds: run.started.elapsed().as_secs() });
         }
         runs = running;
         if !runs.is_empty() {
@@ -721,6 +809,53 @@ fn runs_wait(mut runs: Vec<PartRun>, deadline: Instant) -> BTreeMap<String, Resu
         }
     }
     finished
+}
+
+/// What it takes to run inputs of a part again: `command` runs those that follow it.
+struct PartReplay<'part> {
+    command: Command,
+    target: &'part str,
+    part: &'part str,
+    directory: &'part Path,
+}
+
+/// The outcome of a part whose run failed with `message`: where an input met the limit, that of its replay when no other
+/// run is left, after the inputs that ran before it where the target keeps something between them.
+fn timeout_replay(replay: PartReplay<'_>, message: String) -> Result<String, String> {
+    let PartReplay { mut command, target, part, directory } = replay;
+    let logs = directory.join("logs");
+    let log = fs::read(logs.join(format!("{part}.log"))).unwrap_or_default();
+    let Some(input) = log_timeout_input(&String::from_utf8_lossy(&log)) else { return Err(message) };
+    let kept = inputs_directory(directory, part);
+    let inputs = replayed_inputs_list(&kept).unwrap_or_else(|_| vec![input.clone()]);
+    let log_path = logs.join(format!("{part}.alone.log"));
+    let failure = |error: std::io::Error| format!("{message}; alone: {}: {error}", log_path.display());
+    let log = fs::File::create(&log_path).map_err(failure)?;
+    let log_copy = log.try_clone().map_err(failure)?;
+    command.args(&inputs).arg("--").arg(format!("-timeout={INPUT_ALONE_SECONDS_LIMIT}")).args(leak_flags(target));
+    let child = command.stdin(Stdio::null()).stdout(log).stderr(log_copy).spawn().map_err(failure)?;
+    let replay = format!("cargo xtask fuzz {target}");
+    let started = Instant::now();
+    let run = PartRun { part: part.to_owned(), child, started, log_path: log_path.clone(), replay, inputs: kept };
+    let deadline = started + Duration::from_secs(replay_seconds_max(inputs.len()));
+    let alone = runs_wait(vec![run], deadline).remove(part).expect("the one run is waited for");
+    alone.outcome.map_err(|alone| format!("{message}; alone: {alone}"))?;
+    let log = fs::read(&log_path).map_err(failure)?;
+    let seconds = log_input_seconds(&String::from_utf8_lossy(&log))
+        .ok_or_else(|| format!("{message}; alone it did not run, log {}", log_path.display()))?;
+    let times = format!(
+        "input {} ran past {INPUT_SECONDS_LIMIT} s beside the other runs and takes {seconds:.1} s alone",
+        input.display()
+    );
+    if seconds >= INPUT_SECONDS_LIMIT as f64 {
+        return Err(format!("{message}; {times}, past the limit there too, log {}", log_path.display()));
+    }
+    Ok(format!("{times}, which the load of the machine explains, log {}", log_path.display()))
+}
+
+/// How long a replay of `inputs` inputs runs before it is killed.
+fn replay_seconds_max(inputs: usize) -> u64 {
+    (INPUT_ALONE_SECONDS_LIMIT * inputs as u64 + RUN_SECONDS_GRACE).min(REPLAY_SECONDS_MAX)
 }
 
 /// A failure's message with the replay of the inputs that led there, where the target wrote any.
@@ -804,6 +939,33 @@ fn log_runs_done(log: &str) -> Option<String> {
     log.lines().rev().find_map(|line| line.strip_prefix("Done ")).map(|done| done.trim().to_owned())
 }
 
+/// The input libFuzzer wrote because it ran past the limit.
+fn log_timeout_input(log: &str) -> Option<PathBuf> {
+    log.lines().find(|line| line.starts_with("SUMMARY: libFuzzer: timeout"))?;
+    log_inputs(log).find(|input| input_name_starts(input, TIMEOUT_INPUT)).map(PathBuf::from)
+}
+
+/// The input libFuzzer wrote for its finding.
+fn log_input(log: &str) -> Option<&str> {
+    log_inputs(log).find(|input| !input_name_starts(input, SLOW_INPUT))
+}
+
+/// Every input libFuzzer wrote, in order; the slow ones among them are no finding.
+fn log_inputs(log: &str) -> impl Iterator<Item = &str> {
+    log.lines().filter_map(|line| line.split("Test unit written to ").nth(1)).map(str::trim)
+}
+
+fn input_name_starts(input: &str, kind: &str) -> bool {
+    Path::new(input).file_name().and_then(|name| name.to_str()).is_some_and(|name| name.starts_with(kind))
+}
+
+/// The time of the last input of a replay, from libFuzzer's `Executed <input> in <n> ms`.
+fn log_input_seconds(log: &str) -> Option<f64> {
+    let line = log.lines().rev().find(|line| line.starts_with("Executed "))?;
+    let milliseconds: u32 = line.strip_suffix(" ms")?.rsplit(' ').next()?.parse().ok()?;
+    Some(f64::from(milliseconds) / 1000.0)
+}
+
 /// One line from a failed run's log: libFuzzer's or the sanitizer's summary, the panic's place and message, and the
 /// input libFuzzer wrote with the command that replays it.
 fn log_finding_describe(log: &str, replay: &str, status: ExitStatus) -> String {
@@ -818,8 +980,7 @@ fn log_finding_describe(log: &str, replay: &str, status: ExitStatus) -> String {
         let message = lines.get(index + 1).map_or("", |line| line.trim());
         parts.push(format!("panicked at {place} {message}").trim_end().to_owned());
     }
-    if let Some(input) = lines.iter().find_map(|line| line.split("Test unit written to ").nth(1)) {
-        let input = input.trim();
+    if let Some(input) = log_input(log) {
         parts.push(format!("input {input}, replay {replay} {input}"));
     }
     parts.join("; ")
@@ -1161,5 +1322,133 @@ mod tests {
         assert_eq!(described, format!("libFuzzer: timeout; input a/timeout-cd34, replay {REPLAY} a/timeout-cd34"));
         let silent = log_finding_describe("", REPLAY, ExitStatus::from_raw(1 << 8));
         assert_eq!(silent, "cargo fuzz run exited with exit status: 1");
+    }
+
+    /// Judges a run that ended with `log` by a replay that `script` stands in for.
+    fn replayed(name: &str, log: &str, script: &str) -> Result<String, String> {
+        let directory = std::env::temp_dir().join(format!("nya-xtask-{name}-{}", std::process::id()));
+        for part in ["logs", "inputs/lex"] {
+            fs::create_dir_all(directory.join(part)).expect("the scratch directory is made");
+        }
+        fs::write(directory.join("logs/lex.log"), log).expect("the log is written");
+        let mut command = Command::new("sh");
+        command.args(["-c", script, "sh"]);
+        let outcome = timeout_replay(
+            PartReplay { command, target: "lex", part: "lex", directory: &directory },
+            "found".to_owned(),
+        );
+        fs::remove_dir_all(&directory).expect("the scratch directory is removed");
+        outcome
+    }
+
+    const TIMEOUT_LOG: &str = "Test unit written to a/timeout-cd34\nSUMMARY: libFuzzer: timeout\n";
+
+    #[test]
+    fn an_input_past_its_limit_that_ends_alone_is_no_failure() {
+        let script = "[ \"$1 $3\" = 'a/timeout-cd34 -timeout=30' ] && echo \"Executed $1 in 4012 ms\"";
+        let line = replayed("alone-ends", TIMEOUT_LOG, script).expect("the input ends");
+        assert!(line.starts_with("input a/timeout-cd34 ran past 10 s beside the other runs and takes 4.0 s"), "{line}");
+    }
+
+    #[test]
+    fn an_input_past_its_limit_that_hangs_alone_stays_a_failure() {
+        let script = "echo 'SUMMARY: libFuzzer: timeout'; exit 70";
+        let message = replayed("alone-hangs", TIMEOUT_LOG, script).expect_err("a hang");
+        assert!(message.starts_with("found; alone: libFuzzer: timeout"), "{message}");
+        let silent = replayed("alone-silent", TIMEOUT_LOG, "exit 0").expect_err("an input that did not run");
+        assert!(silent.starts_with("found; alone it did not run"), "{silent}");
+    }
+
+    #[test]
+    fn an_input_as_slow_alone_stays_a_failure() {
+        for milliseconds in [10_000, 25_000] {
+            let script = format!("echo \"Executed $1 in {milliseconds} ms\"");
+            let message = replayed("alone-slow", TIMEOUT_LOG, &script).expect_err("the limit holds alone too");
+            assert!(message.starts_with("found; input a/timeout-cd34 ran past 10 s beside the other"), "{message}");
+            assert!(message.contains(&format!("takes {}.0 s alone", milliseconds / 1000)), "{message}");
+        }
+        assert!(replayed("alone-fast", TIMEOUT_LOG, "echo \"Executed $1 in 9999 ms\"").is_ok(), "below the limit");
+    }
+
+    /// libFuzzer writes a slow input before it goes on, under a name of its own.
+    #[test]
+    fn the_input_that_hangs_is_replayed_and_not_a_slow_one_before_it() {
+        let log = format!("artifact_prefix='a/'; Test unit written to a/slow-unit-ab12\n{TIMEOUT_LOG}");
+        let script = "[ \"$1\" = a/slow-unit-ab12 ] && echo \"Executed $1 in 4012 ms\" && exit 0; exit 70";
+        replayed("slow-first", &log, script).expect_err("the hang is found");
+        assert_eq!(log_input(&log), Some("a/timeout-cd34"));
+        let slow = "Test unit written to a/slow-unit-ab12\nSUMMARY: libFuzzer: timeout\n";
+        assert_eq!(log_timeout_input(slow), None);
+    }
+
+    #[test]
+    fn a_replay_of_many_inputs_has_an_end() {
+        assert_eq!(replay_seconds_max(1), 90);
+        assert_eq!(replay_seconds_max(4096), REPLAY_SECONDS_MAX);
+    }
+
+    /// The seconds each run of a part got, its lines and its failures, where the first `stops` runs end at an input
+    /// that is slow beside the others alone.
+    fn stopped_part_fuzz(name: &str, stops: usize) -> (Vec<u64>, String, Vec<String>) {
+        let directory = std::env::temp_dir().join(format!("nya-xtask-{name}-{}", std::process::id()));
+        fs::create_dir_all(directory.join("logs")).expect("the scratch directory is made");
+        let wrapper = wrapper("lex", &[]);
+        let seconds = std::cell::RefCell::new(Vec::new());
+        let part_start = |fuzzed: &FuzzedPart<'_>| {
+            let is_stopped = seconds.borrow().len() < stops;
+            seconds.borrow_mut().push(fuzzed.seconds);
+            let log_path = directory.join("logs/lex.log");
+            let (log, script) = if is_stopped {
+                (TIMEOUT_LOG, "sleep 1.2; exit 70")
+            } else {
+                ("Done 7 runs in 1 second(s)\n", "exit 0")
+            };
+            fs::write(&log_path, log).expect("the log is written");
+            let child = Command::new("sh").args(["-c", script]).spawn().expect("the shell starts");
+            let inputs = directory.join("inputs/lex");
+            Ok(PartRun {
+                part: "lex".to_owned(),
+                child,
+                started: Instant::now(),
+                log_path,
+                replay: REPLAY.to_owned(),
+                inputs,
+            })
+        };
+        let replay_command = |_: &Wrapper| {
+            let mut command = Command::new("sh");
+            command.args(["-c", "echo \"Executed $1 in 4012 ms\"", "sh"]);
+            command
+        };
+        let mut failures = Failures::default();
+        let parts = vec![FuzzedPart { wrapper: &wrapper, part: TargetPart::whole("lex"), seconds: 3, restarts: 0 }];
+        let runner = PartRunner { directory: &directory, part_start, replay_command };
+        let summaries = parts_fuzz(parts, &runner, &mut failures);
+        fs::remove_dir_all(&directory).expect("the scratch directory is removed");
+        (seconds.into_inner(), summaries, failures.lines)
+    }
+
+    #[test]
+    fn a_part_that_a_slow_input_stopped_fuzzes_on_for_the_time_left() {
+        let (seconds, summaries, failures) = stopped_part_fuzz("fuzzed-on", 1);
+        assert_eq!(seconds, [3, 2]);
+        assert!(summaries.contains("takes 4.0 s alone"), "{summaries}");
+        assert!(summaries.contains("7 runs in 1 second(s)"), "{summaries}");
+        assert_eq!(failures, [""; 0]);
+    }
+
+    #[test]
+    fn a_part_that_slow_inputs_stop_every_time_fails() {
+        let (seconds, _, failures) = stopped_part_fuzz("stopped-always", usize::MAX);
+        assert_eq!(seconds, [3, 2, 1, 1]);
+        assert_eq!(failures.len(), 1, "{failures:?}");
+        assert!(failures[0].contains("stopped so after 3 more starts too"), "{failures:?}");
+    }
+
+    #[test]
+    fn a_failure_that_is_no_timeout_is_not_replayed() {
+        let log = "Test unit written to a/crash-ab12\nSUMMARY: libFuzzer: deadly signal\n";
+        let script = "echo 'Executed a/crash-ab12 in 1 ms'";
+        assert_eq!(replayed("no-timeout", log, script), Err("found".to_owned()));
     }
 }
