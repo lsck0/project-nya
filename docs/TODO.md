@@ -993,6 +993,10 @@ Left of the scope parameters, R-229, all small:
 - [ ] `parameter_set_by` and `item_parameter`, `check/scope_parameters.rs`, search the literal's names once for each
   argument, and `import_prefix_build` copies the arguments before it once for each parameter whose type names another:
   a scope line of many parameters costs their square.
+- [ ] One mistake is two errors in three programs whose scopes need themselves: a default that needs its own parameter
+  through an import, `scope ring(n: u64 = s.v); const s := scope "ring"(.{ n = 4 }); pub const v: u64 = n;`, gives two
+  N0041; growth by `n = n * 2` gives N0050 and, once the number overflows, N0048; and a macro that calls itself through
+  an import that grows gives N0050 and N0004.
 
 Designer's order of 2026-12-26:
 

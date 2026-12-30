@@ -11636,7 +11636,10 @@ Requirement ids point to where the rule lives now.
   it computes from its own parameters is `N0050` at that import. Rejected: 256 scopes of one file, which refused a
   program that writes 300 imports; a bound on how deep a scope is made from another alone, since two imports that each
   add to a parameter give twice as many at each level; and the needs under each set of arguments, whose graph has no end
-  where the arguments have none.
+  where the arguments have none. What repeats counts together for the written import that led to it, since imports that
+  each change another parameter gave each other a new 256 at every depth. Scopes whose arguments need each other are
+  evaluated off the stack, by the evaluator of entries and counts, R-311. Rejected: a bound on how many of them nest,
+  which refused a recursion of 8 steps.
 - 2026-12-30, `component.type_checker` raised from 25,000 to 26,460 lines and `component.queries` from 3,700 to 4,220,
   and `component.linking` lowered from 10,298 to 8,318, the total unchanged, decided by the agent as COMPILER_SPEC, Line
   budgets, allows. Scope parameters bring the checker to 26,447 lines and the queries to 4,213. Linking measures 969 and

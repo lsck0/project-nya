@@ -26,8 +26,8 @@ use harness::log::Level;
 
 use crate::check::{self, MacroNames};
 use crate::database::{
-    self as queries, Declaration, DeclarationKind, DeclarationSyntax, Expands, Program, ScopeTarget, SourceFile,
-    SyntaxFault, TemplateCopyId,
+    self as queries, Declaration, DeclarationKind, DeclarationSyntax, Expands, MacroCall, Program, ScopeTarget,
+    SourceFile, SyntaxFault, TemplateCopyId,
 };
 use crate::diagnostic::{Applicability, Code, Diagnostic, FileId, LineIndex, Position, Span};
 use crate::format;
@@ -492,7 +492,7 @@ fn macro_called(
     let names: Vec<_> = names.into_iter().map(|name| String::from_utf8_lossy(token_text(syntax, name))).collect();
     let path = names.join(".");
     let is_unknown = names.len() > 2 || macros.is_unread(&path);
-    if is_unknown { queries::macro_at(db, file, path) } else { macros.find(&path) }
+    if is_unknown { queries::macro_at(db, MacroCall::new(db, file, &path)) } else { macros.find(&path) }
 }
 
 impl Template {

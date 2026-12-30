@@ -283,6 +283,86 @@ fn a_scope_line_that_needs_the_scope_under_ever_new_arguments_is_one_error_at_th
 }
 
 #[test]
+fn imports_that_each_change_another_parameter_end_at_one_count() {
+    let import = |name: &str, set: &str| format!("const {name} := scope \"ring\"(.{{ {set} }});\n");
+    let two = format!(
+        "scope ring(n: u64 = 3, k: u64 = 0);\n{}{}",
+        import("a", "n = n + 1, k = k"),
+        import("b", "n = n, k = k + 1")
+    );
+    assert_eq!(errors(&two, BARE), [2, 3].map(|line| format!("ring.nl:{line}: {ENDLESS}")));
+    let three = format!(
+        "scope ring(n: u64 = 3, k: u64 = 0, j: u64 = 0);\n{}{}{}",
+        import("a", "n = n + 1, k = k, j = j"),
+        import("b", "n = n, k = k + 1, j = j"),
+        import("c", "n = n, k = k, j = j + 1")
+    );
+    assert_eq!(errors(&three, BARE), [2, 3, 4].map(|line| format!("ring.nl:{line}: {ENDLESS}")));
+}
+
+/// `v` is counted down under one parameter and handed on by another, `c` naming the scope at `holder`.
+fn counted_down(from: u64, holder: &str) -> [String; 2] {
+    let ring = format!(
+        "scope ring(n: u64 = {from}, k: u64 = 0);
+const b := scope \"ring\"(.{{ n = if n == 0 {{ 0 }} else {{ n - 1 }} }});
+const c := scope \"{holder}\"(.{{ n = 0, k = if n == 0 {{ 0 }} else {{ b.v }} }});
+pub const v: u64 = if n == 0 {{ 1 }} else {{ c.w + 1 }};
+pub const w: u64 = k;
+"
+    );
+    let main = format!("scope main;\nconst ring := scope \"ring\";\nconst kept: u8[{}] = ring.items;\n", from + 1);
+    [format!("{ring}pub const items: u8[v] = .{{}};\n"), main]
+}
+
+#[test]
+fn a_recursion_over_arguments_ends_where_the_sets_of_arguments_do_and_nowhere_before() {
+    let pool = "scope pool(n: u64 = 0, k: u64 = 0);\npub const w: u64 = k + n;\n";
+    for holder in ["ring", "pool"] {
+        for from in [1, 7, 8, 9, 40, 250] {
+            let [ring, main] = counted_down(from, holder);
+            let found = errors_of(&[("main.nl", &main), ("pool.nl", pool), ("ring.nl", &ring)]);
+            assert_eq!(found, [""; 0], "from {from} through `{holder}`");
+        }
+        let [ring, _] = counted_down(300, holder);
+        let main = "scope main;\nconst ring := scope \"ring\";\n";
+        let found = errors_of(&[("main.nl", main), ("pool.nl", pool), ("ring.nl", &ring)]);
+        assert_eq!(found, [format!("ring.nl:2: {ENDLESS}")], "through `{holder}`");
+    }
+}
+
+#[test]
+fn a_recursion_over_arguments_goes_as_deep_through_a_name_a_body_and_a_default() {
+    let import = "scope \"ring\"(.{ n = if n == 0 { 0 } else { n - 1 } });\n";
+    for ring in [
+        format!(
+            "scope ring(n: u64 = 200);\nconst b := {import}const below := b.v;\npub const v: u64 = if n == 0 {{ 1 }} else {{ below + 1 }};\n"
+        ),
+        format!(
+            "scope ring(n: u64 = 200);\nconst .{{ v as below }} := {import}pub const v: u64 = if n == 0 {{ 1 }} else {{ below + 1 }};\n"
+        ),
+        format!(
+            "scope ring(n: u64 = 200) requires n < 1000;\nconst b := {import}const f := fn() -> u64 {{ return if n == 0 {{ 1 }} else {{ b.v }}; }};\npub const v: u64 = f();\n"
+        ),
+        format!(
+            "scope ring(n: u64 = 200, k: u64 = f());\nconst b := {import}const f := fn() -> u64 {{ return if n == 0 {{ 1 }} else {{ b.v }}; }};\npub const v: u64 = k;\n"
+        ),
+    ] {
+        assert_eq!(errors(&ring, "const ring := scope \"ring\";\nconst unread: u64 = ring.v;\n"), [""; 0], "{ring}");
+    }
+}
+
+/// The body of `f` names `b`, whose import holds the clause, whichever branch runs.
+#[test]
+fn a_clause_that_needs_its_own_scope_is_refused_also_where_its_values_would_end() {
+    let ring = "scope ring(n: u64 = 3) requires f();
+const b := scope \"ring\"(.{ n = if n == 0 { 0 } else { n - 1 } });
+const f := fn() -> b8 { return if n == 0 { true } else { b.v > 0 }; };
+pub const v: u64 = n;
+";
+    assert_eq!(errors(ring, BARE), ["ring.nl:2: `ring` requires `f()`, which has no value: it needs itself"]);
+}
+
+#[test]
 fn two_scopes_that_give_each_other_ever_new_arguments_are_one_error() {
     let ring = "scope ring(n: u64 = 1);\n\nconst other := scope \"pool\"(.{ k = n + 1 });\n";
     let pool = "scope pool(k: u64 = 1);\n\nconst other := scope \"ring\"(.{ n = k + 1 });\n";

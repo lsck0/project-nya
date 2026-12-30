@@ -10,7 +10,7 @@ use std::ops::Range;
 use std::path::Path;
 use std::sync::Arc;
 
-use super::clauses::evaluated_nodes;
+use super::clauses::{ENTRY_NAME, evaluated_nodes};
 use super::enums::enum_name_taken;
 use super::names::{
     Named, OwnMembers, PathName, Scope, alias_named, first_names, import_split, member_name, member_owner, name_find,
@@ -1325,12 +1325,14 @@ fn runs_past(graph: &NeedsGraph) -> BTreeSet<u32> {
     (0..count).filter(is_past).map(|index| declaration_index(graph.declarations[index])).collect()
 }
 
-/// The paths that the arguments of an import name, where `value` is one with arguments.
+/// The paths that the arguments of an import name, where `value` is one with arguments. Each has a type, its
+/// parameter's, so it needs what a constant with a declared type does.
 fn argument_paths(view: &View<'_>, value: Option<NodeIndex>) -> Vec<NodeIndex> {
     let import = value.filter(|&value| view.kind(value) == NodeKind::ScopeImport);
     let arguments = import.and_then(|import| view.slot(import, 1));
     let arguments = arguments.map(|arguments| view.children(arguments)).unwrap_or_default();
-    arguments.into_iter().flat_map(|argument| signature_paths(view, argument, false)).collect()
+    let items = arguments.into_iter().flat_map(|literal| literal_parts(view, literal));
+    items.flat_map(|item| signature_paths(view, item, true)).collect()
 }
 
 /// Adds the parameters and the results of the function literals in a value, none within another's body.
@@ -1410,7 +1412,9 @@ fn needs_diagnostics_written(db: Db<'_>, declaration: Declaration) -> Vec<Diagno
         false => queries::cycles(db),
     };
     let own = cycles.get(&declaration_index(declaration)).map(Vec::as_slice).unwrap_or_default();
-    let is_type = |step: Declaration| declaration_kind(db, step) == Some(DeclarationKind::Type);
+    // An import on the way has a signature that asks for arguments.
+    let gives_arguments = queries::program_gives_arguments(db);
+    let is_type = |step: Declaration| !gives_arguments || declaration_kind(db, step) == Some(DeclarationKind::Type);
     let is_growing = |steps: &[Step]| {
         steps.iter().any(|&(step, _)| is_type(step) && is_growing_by_value(db, step))
             || import_circled(db, steps).is_some()
@@ -1932,7 +1936,9 @@ fn step_texts(db: Db<'_>, steps: &[Declaration]) -> Vec<String> {
     let names = names_told_apart(db, &named).into_iter();
     let step_text = |(&step, name): (&Declaration, String)| match tagged(step) {
         Some(_) => format!("the tag of `{name}`"),
-        None if declaration_kind(db, step) == Some(DeclarationKind::Clause) => {
+        None if declaration_name(db, step) == ENTRY_NAME
+            && declaration_kind(db, step) == Some(DeclarationKind::Clause) =>
+        {
             format!("the `requires` of `{}`", scope_name(db, step.file(db)))
         }
         None => format!("`{name}`"),

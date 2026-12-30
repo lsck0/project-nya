@@ -721,9 +721,7 @@ fn answer_or_phase<Answer>(owner: Owner, build: impl FnOnce() -> Answer) -> Kept
     let _owner = owner_enter(owner);
     QUERIES_EXECUTED.with(|executed| executed.set(executed.get() + 1));
     let around = interpret::body_asks_set(BodyAsks::default());
-    let names_around = check::names_as_written_set(false);
     let kept = supported(build).map_err(|NotSupported(phase)| phase);
-    check::names_as_written_set(names_around);
     interpret::body_asks_set(around);
     kept
 }
@@ -779,7 +777,6 @@ queries_asked! {
     declaration_syntax = declaration_syntax_or_phase(declaration: Declaration) -> Option<Arc<DeclarationSyntax>>;
     signature_syntax = signature_syntax_or_phase(declaration: Declaration) -> Option<Arc<DeclarationSyntax>>;
     scope_declarations = scope_declarations_or_phase(file: SourceFile) -> Arc<DeclarationTable>;
-    alias_target = alias_target_or_phase(declaration: Declaration) -> Found;
     alias_as_written = alias_as_written_or_phase(declaration: Declaration) -> Found;
     generics_held = generics_held_or_phase(program: Program) -> Arc<check::GenericsHeld>;
     needs_past = needs_past_or_phase(program: Program, needs: Needs) -> Arc<BTreeSet<u32>>;
@@ -790,8 +787,6 @@ queries_asked! {
     scope_diagnostics = scope_diagnostics_or_phase(file: SourceFile) -> Arc<Vec<Diagnostic>>;
     names_lost = names_lost_or_phase(file: SourceFile) -> Arc<NamesLost>;
     arguments_symbol = arguments_symbol_or_phase(file: SourceFile) -> Arc<str>;
-    import_instance = import_instance_or_phase(import: Declaration) -> Arc<ImportInstance>;
-    import_prefix = import_prefix_or_phase(prefix: ImportPrefix) -> Arc<Vec<ScopeArgument>>;
     file_attachments = file_attachments_or_phase(file: SourceFile) -> Arc<Attachments>;
     file_imports = file_imports_or_phase(file: SourceFile) -> Option<Arc<[ImportedFile]>>;
     outlined_attached = outlined_attached_or_phase(program: Program, key: u64) -> Arc<Vec<Attached>>;
@@ -800,7 +795,7 @@ queries_asked! {
     compile_time_names = compile_time_names_or_phase(function: Declaration) -> Arc<[NameId]>;
     variant_order = variant_order_or_phase(declaration: Declaration) -> Arc<[u32]>;
     macro_names = macro_names_or_phase(file: SourceFile) -> Arc<MacroNames>;
-    macro_at = macro_at_or_phase(file: SourceFile, path: String) -> Option<Declaration>;
+    macro_at = macro_at_or_phase(call: MacroCall) -> Option<Declaration>;
     template = template_or_phase(declaration: Declaration) -> Option<Arc<Template>>;
     template_needs = template_needs_or_phase(declaration: Declaration) -> Arc<TemplateNeeds>;
     template_cycle = template_cycle_or_phase(declaration: Declaration) -> Arc<TemplateCycle>;
@@ -839,6 +834,31 @@ pub(crate) fn constant_value(db: &dyn salsa::Database, constant: Instance) -> Ar
 pub(crate) fn constant_count_value(db: &dyn salsa::Database, constant: Instance) -> Arc<Evaluation> {
     let (subject, in_error) = (Subject::Value(constant), constant_order::evaluation_cyclic);
     answer_or_raise(subject.query_ask(db, in_error, || constant_count_value_or_phase(db, constant)))
+}
+
+/// `import_instance_or_phase` as other code asks it. Its arguments are constants, so where the asker is only looked at
+/// for what it needs, it is read apart, as `constant_body` is.
+pub(crate) fn import_instance(db: &dyn salsa::Database, import: Declaration) -> Arc<ImportInstance> {
+    if interpret::is_foreseeing() {
+        return Arc::new(check::import_instance_build(db, import));
+    }
+    answer_or_raise(salsa_ask(|| import_instance_or_phase(db, import)))
+}
+
+/// `import_prefix_or_phase` as other code asks it, read apart as `import_instance` is.
+pub(crate) fn import_prefix(db: &dyn salsa::Database, prefix: ImportPrefix) -> Arc<Vec<ScopeArgument>> {
+    if interpret::is_foreseeing() {
+        return Arc::new(check::import_prefix_build(db, prefix));
+    }
+    answer_or_raise(salsa_ask(|| import_prefix_or_phase(db, prefix)))
+}
+
+/// `alias_target_or_phase` as other code asks it, read apart as `import_instance` is where one may stand on the way.
+pub(crate) fn alias_target(db: &dyn salsa::Database, alias: Declaration) -> Found {
+    if interpret::is_foreseeing() && program_gives_arguments(db) {
+        return check::alias_target_build(db, alias);
+    }
+    answer_or_raise(salsa_ask(|| alias_target_or_phase(db, alias)))
 }
 
 /// `constant_body_or_phase` as other code asks it. One that is only looked at is read apart, as what asks for it is.
@@ -1277,7 +1297,7 @@ fn alias_target_cyclic(db: &dyn salsa::Database, _id: salsa::Id, _declaration: D
 }
 
 /// `alias_target` with the names on the way read as written, for an alias of a file as written, `names_as_written`.
-#[salsa::tracked(returns(clone))]
+#[salsa::tracked(returns(clone), cycle_result = alias_target_cyclic)]
 fn alias_as_written_or_phase(db: &dyn salsa::Database, declaration: Declaration) -> Kept<Found> {
     let _span = harness::probe!("alias_as_written");
     answer_or_phase(Owner::Names, || check::alias_as_written_build(db, declaration))
@@ -1712,12 +1732,33 @@ fn macro_names_or_phase(db: &dyn salsa::Database, file: SourceFile) -> Kept<Arc<
     answer_or_phase(Owner::Names, || Arc::new(check::macro_names_build(db, file)))
 }
 
+/// A path by which a file calls what may be a macro.
+#[salsa::interned(unsafe(no_lifetime), revisions = usize::MAX, constructor = interned, debug)]
+pub struct MacroCall {
+    #[returns(copy)]
+    pub file: SourceFile,
+    #[returns(deref)]
+    pub path: String,
+}
+
+impl MacroCall {
+    pub(crate) fn new(db: &dyn salsa::Database, file: SourceFile, path: &str) -> Self {
+        salsa_ask(|| Self::interned(db, file, path))
+    }
+}
+
 /// The macro a file calls by a path that `macro_names` does not hold: a longer one, `std.io.println`, and one into an
 /// outlined file, whose declarations are read by name.
-#[salsa::tracked(returns(copy))]
-fn macro_at_or_phase(db: &dyn salsa::Database, file: SourceFile, path: String) -> Kept<Option<Declaration>> {
+#[salsa::tracked(returns(copy), cycle_result = macro_at_cyclic)]
+fn macro_at_or_phase(db: &dyn salsa::Database, call: MacroCall) -> Kept<Option<Declaration>> {
     let _span = harness::probe!("macro_at");
-    answer_or_phase(Owner::Names, || check::macro_at_build(db, file, &path))
+    answer_or_phase(Owner::Names, || check::macro_at_build(db, call.file(db), call.path(db)))
+}
+
+/// A macro of a scope whose arguments need the call: the query of the argument reports the cycle, R-198.
+fn macro_at_cyclic(db: &dyn salsa::Database, _id: salsa::Id, _call: MacroCall) -> Kept<Option<Declaration>> {
+    interpret::circle_give_up(db);
+    cycle_member_answer(db, None)
 }
 
 /// The declaration as a template, R-268, `None` for any but a free operator's function and one returning `meta.Code`.

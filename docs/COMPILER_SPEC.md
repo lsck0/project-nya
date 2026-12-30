@@ -843,15 +843,15 @@ iterates each component to its fixed point; salsa's `cycle_fn` is not used, sinc
 component's size, measured at 4.2 s for a ring of 10 000 functions against 24 ms for the same chain without its back
 edge. Every query that may cycle as an error, `constant_value`, `constant_count_value`, `constant_body`,
 `declaration_signature`, `body_check`, `function_bytecode`, `declaration_lowers`, `declaration_layout`,
-`shape_requirement`, `shape_constant_types`, `alias_target`, `alias_as_written`, `import_prefix`, `import_instance`,
-`shader_diagnostics` and `shader_code`, and `variant_order` if a cycle is found that its head is met at, declares
-`cycle_result`, salsa's immediate fallback, which becomes the diagnostic of R-198; a cycle salsa does not handle would
-panic. Salsa gives the fallback to every query on a cycle, whichever thread entered it, as long as each declares one.
-Each fallback reports an untracked read, so every member of a cycle runs again in each revision and meets the cycle
-again. Salsa ends the members after the cycle's first query, so an edit that comes between leaves that one alone with an
-answer to reuse, beside which the others would run again as members of no cycle, and the error would be lost. A
-template's own cycle is `template_cycle`'s, and a macro's expansion, P5, will declare `cycle_result`. Name and type
-resolution read a declaration's kind, type, function, constant or import, from its file's summary, never from its
+`shape_requirement`, `shape_constant_types`, `alias_target`, `alias_as_written`, `macro_at`, `import_prefix`,
+`import_instance`, `shader_diagnostics` and `shader_code`, and `variant_order` if a cycle is found that its head is met
+at, declares `cycle_result`, salsa's immediate fallback, which becomes the diagnostic of R-198; a cycle salsa does not
+handle would panic. Salsa gives the fallback to every query on a cycle, whichever thread entered it, as long as each
+declares one. Each fallback reports an untracked read, so every member of a cycle runs again in each revision and meets
+the cycle again. Salsa ends the members after the cycle's first query, so an edit that comes between leaves that one
+alone with an answer to reuse, beside which the others would run again as members of no cycle, and the error would be
+lost. A template's own cycle is `template_cycle`'s, and a macro's expansion, P5, will declare `cycle_result`. Name and
+type resolution read a declaration's kind, type, function, constant or import, from its file's summary, never from its
 signature, so `const f := fn(a: f)` never asks `f`'s signature from inside it. Every query user text reaches is acyclic
 by construction or declares `cycle_result`, and the `check` fuzz target gates it: measured 2026-12-22, it found that
 panic in 30 s where the kind came from the signature (design repo: `experiments/mini-a/`). The fallback marks its result
@@ -924,16 +924,25 @@ imports give it, and the file as written is the scope with the defaults.
   What reads syntax alone reads the files: the precedence table, the language items, the scope paths, the directories.
 - The needs, R-198. What a declaration needs is read as the files are written: a name that leads through an import with
   arguments needs the import and the declaration of the file as written, and the import what its arguments name, the
-  parameters it sets and the clause. No argument is evaluated for it, so a circle through arguments is found before
+  parameters it sets and the clause. An argument has a type, its parameter's, so it names what the value of a constant
+  with a declared type does: a path that it is, and not what an `if` in it would read, which its evaluation finds. No
+  argument is evaluated for it, so a circle through arguments is found before
   anything runs in it, by the same walk and with the same N0041 as any other. Where a circle comes back to a scope under
   arguments that are computed from its own parameters, the error is N0050 at the import that computes them.
 - The end. A program writes as many sets of arguments as it likes, and what follows from itself has to end, R-229. An
-  import repeats where it stands in a scope that it made itself, itself or through others. After 256 scopes from one
-  import that repeats `program_scopes` ends the search with N0050 at that import, and drops the scopes it led to. Every
-  other query that follows an import may come before `program_scopes`, so a table of the revision, `ScopeTable`, counts
-  the same way and stops all of them at twice as many, and at 8 evaluations of one import that stand in each other,
-  before the stack ends. An import that ends so gives no scope, reports an untracked read, and has a check on several
-  threads begin again on one, so that the answer is the same on each count of them.
+  import repeats where it stands in a scope that it made itself, itself or through others. What repeats counts for the
+  import of a file as written that the way to it began at, for each file apart: several imports that each change another
+  parameter share one count, where one for each would let them multiply. After 256 scopes `program_scopes` ends the
+  search with N0050 at the import that repeats, and drops the scopes it led to. Every other query that follows an import
+  may come before `program_scopes`, so a table of the revision, `ScopeTable`, counts the same way and stops all of them
+  at twice as many. It counts a scope before the clause is checked, and the scopes under the first arguments alone,
+  which a type or a default is read in, apart: either may lead to the next scope. An import that ends so gives no scope,
+  reports an untracked read, and has a check on several threads begin again on one, so that the answer is the same on
+  each count of them.
+- The depth. Scopes whose arguments need each other are evaluated off the stack, as entries and counts are: where more
+  than 8 evaluations stand in each other, `body_foresee` reads `import_instance`, `import_prefix` and `alias_target`
+  apart from their queries, notes each argument that is not known yet and evaluates it first, `EntryEvaluator`. So the
+  count of scopes is the only bound.
 - Syntax is shared. The copies, the folded chains and the summary of a file under arguments are those of the file as
   written with the ids of its own declarations, and no text is parsed twice.
 - The report. The check of a file runs the steps of its scopes under arguments after its own. A mistake that stands in

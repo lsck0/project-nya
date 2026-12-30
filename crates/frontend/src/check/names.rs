@@ -1,7 +1,6 @@
 //! Names, R-258, and what they give: the lookup in a file, the prelude and the scalars, a path through scopes, an alias
 //! followed to what it names, a local's scope, a declaration used as a value, and `let`.
 
-use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
@@ -30,6 +29,7 @@ use crate::database::{
 use crate::diagnostic::{Code, Diagnostic, FileId, Span};
 use crate::exact::{FoldValue, Form};
 use crate::expand::Expansion;
+use crate::interpret::{body_asks, body_asks_set};
 use crate::lang::{self, Lanes, Scalar};
 use crate::query::{Seen, Target};
 use crate::syntax::{NodeIndex, NodeKind, TokenIndex, TokenKind};
@@ -408,20 +408,10 @@ fn alias_follow(db: Db<'_>, found: Found) -> Found {
     }
 }
 
-thread_local! {
-    static ARE_NAMES_AS_WRITTEN: Cell<bool> = const { Cell::new(false) };
-}
-
 /// Whether the names this thread follows lead through an import with arguments into the file as written, whose
 /// declarations have the names and the syntax that they have under any arguments, `names_as_written`.
 fn are_names_as_written() -> bool {
-    ARE_NAMES_AS_WRITTEN.get()
-}
-
-/// Sets `are_names_as_written`, `false` for the body of a query, which answers the same whoever asks, and gives back
-/// what it was.
-pub(crate) fn names_as_written_set(are_as_written: bool) -> bool {
-    ARE_NAMES_AS_WRITTEN.replace(are_as_written)
+    body_asks().reads_as_written
 }
 
 /// Runs `read` with the names it follows read as written, so that it asks for no argument's value: what a declaration
@@ -433,15 +423,19 @@ where
 {
     /// What the names were read as before, also where a phase's end unwinds.
     struct Before {
-        are_as_written: bool,
+        reads_as_written: bool,
     }
     impl Drop for Before {
         fn drop(&mut self) {
-            names_as_written_set(self.are_as_written);
+            body_asks_set(body_asks().reading_as_written(self.reads_as_written));
         }
     }
-    let are_as_written = names_as_written_set(queries::program_gives_arguments(db));
-    let _before = Before { are_as_written };
+    if !queries::program_gives_arguments(db) {
+        return read();
+    }
+    let asks = body_asks();
+    let _before = Before { reads_as_written: asks.reads_as_written };
+    body_asks_set(asks.reading_as_written(true));
     read()
 }
 

@@ -9,7 +9,8 @@
 //! 2. `EntryEvaluator::evaluate` takes one of them and all it needs, each after those it needs. `body_foresee` checks a
 //!    body apart from its query: each query that an evaluation may stand in, the signature, the layout and the value of
 //!    a declaration, asks `subject_foresee` first, which notes what is not known yet, and the check goes on as if that
-//!    were in error. So what a body needs is what its check asks for, in that order, and no guess.
+//!    were in error. So what a body needs is what its check asks for, in that order, and no guess. The arguments of an
+//!    import, R-229, are constants too: `value_foresee` notes one, where `queries::import_instance` reads the import.
 //! 3. `EntryEvaluator::body_look` begins what is noted, looks at the body again and asks its query once nothing is. It
 //!    ends an entry that may have no answer, `EntryRefusal`, and with it each that needs it.
 //! 4. `EntryEvaluator::circle_meet` ends what needs itself. The query of each member asks `is_circular` and gives what
@@ -175,13 +176,21 @@ enum Foresees {
 }
 
 /// The check of a body on a thread: what `body_foresee` looks at it for, and why an entry that it asked for has no
-/// answer.
+/// answer. Where `reads_as_written`, the names it follows lead through an import with arguments into the file as
+/// written, `check::names_as_written`.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct BodyAsks {
     foresees: Foresees,
+    pub(crate) reads_as_written: bool,
     pub(crate) refusal: Option<EntryRefusal>,
 }
-const _: () = assert!(size_of::<BodyAsks>() == 2);
+const _: () = assert!(size_of::<BodyAsks>() == 3);
+
+impl BodyAsks {
+    pub(crate) fn reading_as_written(self, reads_as_written: bool) -> Self {
+        Self { reads_as_written, ..self }
+    }
+}
 
 /// What an evaluator takes: the value of an entry or a constant, the check of a body, which stands on a circle apart
 /// from its value, or all that a signature or a declared type's layout needs.
@@ -304,6 +313,11 @@ pub(crate) fn body_asks_set(asks: BodyAsks) -> BodyAsks {
     BODY_ASKS.replace(asks)
 }
 
+/// What the body around has asked.
+pub(crate) fn body_asks() -> BodyAsks {
+    BODY_ASKS.get()
+}
+
 /// Whether a body on this thread is looked at for all that it needs.
 pub(crate) fn is_foreseeing() -> bool {
     BODY_ASKS.get().foresees == Foresees::All
@@ -329,6 +343,16 @@ fn subject_foresee(db: Db<'_>, subject: Subject) -> bool {
         THREAD_ENTRIES.with_borrow_mut(|entries| entries.wanted.push(subject));
     }
     !is_unneeded
+}
+
+/// Whether a body that is looked at needs what is not known yet, so that what it read since may be no answer.
+pub(crate) fn is_wanting() -> bool {
+    is_foreseeing() && THREAD_ENTRIES.with_borrow(|entries| !entries.wanted.is_empty())
+}
+
+/// Notes for a body that is looked at that it needs the value of `constant` where that is not known yet.
+pub(crate) fn value_foresee(db: Db<'_>, constant: Instance) -> bool {
+    subject_foresee(db, Subject::Value(constant))
 }
 
 fn is_checked(db: Db<'_>, subject: Subject) -> bool {
@@ -511,7 +535,7 @@ struct ForeseenCheck {
 
 impl ForeseenCheck {
     fn begin(foresees: Foresees) -> Self {
-        let asks = BODY_ASKS.replace(BodyAsks { foresees, refusal: None });
+        let asks = BODY_ASKS.replace(BodyAsks { foresees, refusal: None, ..BODY_ASKS.get() });
         THREAD_ENTRIES.with_borrow_mut(|entries| Self {
             asks,
             asked: std::mem::take(&mut entries.asked),
