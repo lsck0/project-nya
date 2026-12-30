@@ -11369,3 +11369,36 @@ Requirement ids point to where the rule lives now.
   cycle, which is an error, pay for it. Held by a unit test of `crates/frontend/src/database.rs` that lets the edit
   come at each read of a query in turn, in five programs. Rejected: a patched salsa, which stays as released, and a
   check that is finished before an edit may stop it, which the latency of R-312 does not allow.
+- 2026-12-30, decided by the agent, under the principles of R-378: a path that needs no change is borrowed by the
+  simulated files, and each shard of the name interner has room for 28 names from its first one on, at most 35 KB in
+  all. So the objects of a build, which are written under names of its own and then renamed onto their places, cost no
+  more allocator calls in all than those written there did, and the rows of `[scaling.harness]` fell. Rejected: one
+  sorted array for the simulated files, which lowers the row `files` by another 13% and the others by 2% at most, and
+  takes more code than the line budget holds.
+- 2026-12-30, two builds of one project at once, decided by the agent, under the principles of the entry on the first
+  build, that a reader of the executable meets the old one or the new one whole, and of R-021. The linker reads each
+  object as `out/cache/<16 hex digits>.<index>.o`, a file of that build alone, and only then are the objects renamed
+  onto `out/cache/<module>.o`. Before, a linker read what another build had just written under the same name: one of the
+  other mode; one of another root file, whose program reaches other instances of `std/io`, so that a symbol was
+  undefined; or one of the text before an edit, which is a wrong program. What the linker says of an object names its
+  place. A failed link removes only what it wrote itself, and `out/bin/` stays as the last build left it, as a failed
+  check leaves it; that entry had a failed link remove the executable, which was then the one another build had just
+  made: of 60 pairs of a `debug` and a `release` build, 18 ended with an exit 0 and no executable for one program and 4
+  for another, and none does now. The builds of one process no longer hold a lock while they link. A build that is
+  killed leaves its own files in `out/cache/`. Rejected: names by the hash of the content, since no build takes an
+  object from another yet, R-017 bringing that for functions, and each edit would leave files that no build can tell
+  from those another one is about to link; a directory for each mode, which parts neither two root files nor two texts;
+  and a lock on `out/` between processes, which has one build wait for another's link and outlives a killed one on a
+  network file system.
+- 2026-12-30, the licence notices beside an executable that two builds make at once, and what such builds still do to
+  each other, decided by the agent, under the principle of R-404 that no executable stands without its notices. A build
+  reads the last notices without asking first whether they are there, and what another build removed meanwhile is gone
+  and no error. After the rename of its executable it looks at them once more: one that links no library removes them
+  only while they are the bytes it found before, and one that links some puts its own back where there are none. What is
+  left: a build that links a library loses its notices where its rename and its look both come between the rename and
+  the removal of a build that links none, three calls in a row there. The next build puts them back. The other way
+  round, an executable that links none may stand beside notices of the build it overtook. Rejected: a lock, for the
+  reasons of the entry on two builds. `nya run` starts `out/bin/<name>` after its link, so another build that ends
+  between the two has it start that one's program, as it did before; to be mended by running the file the link made. A
+  killed build leaves its `<16 hex digits>` files in `out/cache/`, and nothing removes them, so they add up until `out/`
+  is deleted; the cache of R-017, which has to know what no build uses any more, is to remove them too.

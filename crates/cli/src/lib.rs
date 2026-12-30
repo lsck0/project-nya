@@ -997,12 +997,6 @@ fn interpret_dump(loaded: &Loaded, output: &Output<'_>) {
     }
 }
 
-/// Held by each `build` and `run` of this process while it links, so one thread never rewrites an object in
-/// `out/cache` another thread's linker reads; the executable needs no lock, since each link writes a path of its own
-/// and renames it onto `out/bin/<stem>` in one step. The load, check, lowering, code generation and the run hold no
-/// lock, and another process's build of the same project is not ordered against it.
-static OUT_WRITER: Mutex<()> = Mutex::new(());
-
 /// Where a build writes its objects and its executable, under the project root, R-021.
 const OBJECT_DIRECTORY: &str = "out/cache";
 const EXECUTABLE_DIRECTORY: &str = "out/bin";
@@ -1043,12 +1037,8 @@ fn build(
     }
     let project = &loaded.database.layout().project;
     if host != Some(row) {
-        let written = {
-            let _out = lock(&OUT_WRITER);
-            objects_write(platform, &objects, &project.join(OBJECT_DIRECTORY).join(row.name))
-        };
-        return match written {
-            Ok(_) => harness::not_supported("P8"),
+        return match objects_write(platform, &objects, &project.join(OBJECT_DIRECTORY).join(row.name)) {
+            Ok(()) => harness::not_supported("P8"),
             Err(error) => link_report(&loaded, &root, &error, output),
         };
     }
@@ -1057,7 +1047,6 @@ fn build(
     let names = lower::program_libraries(&loaded, &reached);
     let libraries = link::libraries_read(platform, row, &archives_directory(platform), &names);
     let linked = libraries.and_then(|libraries| {
-        let _out = lock(&OUT_WRITER);
         executable_link(platform, &objects, &libraries, &project.join(OBJECT_DIRECTORY), &executable)
     });
     if let Err(error) = linked {

@@ -1,19 +1,25 @@
 //! `crates/backend/src/link.rs` on the real platform: IR generated, linked by the system `cc` and run through
 //! `Processes`, its output and exit code checked; a trap ends the run with status 101; a failing link names `cc`,
-//! leaves no executable and tells objects the linker refuses from an `ld` that cannot write. On the simulated platform:
-//! objects of one name and a path that is not UTF-8 are refused, and an error before the linker runs removes the last
-//! build's executable too.
+//! leaves the last build's executable and tells objects the linker refuses from an `ld` that cannot write. On the
+//! simulated platform: objects of one name and a path that is not UTF-8 are refused, and a link that fails at any step,
+//! beside another one too, leaves the executable and its notices as they were.
 
 use std::collections::BTreeSet;
 use std::io;
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use backend::codegen_llvm::{CodegenOptions, Object, Target, module_generate};
 use backend::ir::opcode::{Opcode, TrapKind};
 use backend::ir::{Class, FunctionBuilder, Module, SymbolIndex, SymbolKind, Symbols, Type, Value};
 use backend::link::{LINKER, Libraries, LinkError, executable_link, libraries_read, libraries_shipped};
-use harness::sim::{Faults, FileSystem, Platform, ProcessCommand, ProcessOutput, Processes, Seed};
+use harness::log::Level;
+use harness::sim::{
+    DirectoryEntry, EntryKind, FaultKind, Faults, FileSystem, Platform, ProcessCommand, ProcessOutput, Processes, Seed,
+};
+
+use harness::trace::{SessionOptions, session_begin};
 
 use fuzz::generate_ir::{hello_module, string_constant, string_layout};
 
@@ -490,7 +496,7 @@ fn a_path_that_is_not_utf8_is_a_write_error_not_a_lossy_argument() {
 }
 
 #[test]
-fn a_link_that_fails_before_the_linker_runs_removes_the_last_executable() {
+fn a_link_that_fails_before_the_linker_runs_keeps_the_last_executable() {
     use std::os::unix::ffi::OsStrExt;
     let object =
         |name: &str| Object { name: name.to_owned(), bytes: vec![1], function_count: 1, text: None, passes: None };
@@ -508,7 +514,205 @@ fn a_link_that_fails_before_the_linker_runs_removes_the_last_executable() {
         platform.files.write(output, b"the last build").expect("the old executable writes");
         let error = executable_link(&platform, &objects, &Libraries::default(), directory, output).expect_err(case);
         assert_eq!(error.tool(), None, "{case} fails before the linker: {error}");
-        assert!(!platform.files.exists(output), "{case} left the last build's executable: {error}");
+        let kept = platform.files.read(output).expect("the last build's executable stands");
+        assert_eq!(kept, b"the last build", "{case} changed the last build's executable: {error}");
+    }
+}
+
+/// A linker that runs while another build links the same program from other objects, as when two commands build one
+/// project: it reads its own objects after that and exits with `code`.
+struct OvertakenLinker {
+    platform: Platform,
+    code: i32,
+    read: Mutex<Vec<u8>>,
+}
+
+impl Processes for OvertakenLinker {
+    fn run(&self, command: &ProcessCommand) -> io::Result<ProcessOutput> {
+        let linker =
+            Arc::new(RecordingLinker { files: self.platform.files.clone(), arguments: Mutex::default(), code: 0 });
+        let platform = Platform { processes: linker, ..self.platform.clone() };
+        let output = Path::new("/out/bin/main");
+        executable_link(&platform, &[main_object(b"other")], &Libraries::default(), Path::new("/out/objects"), output)
+            .expect("the other build links");
+        let object = command.arguments.iter().find(|argument| argument.ends_with(".o")).expect("an object");
+        *self.read.lock().unwrap_or_else(PoisonError::into_inner) = self.platform.files.read(Path::new(object))?;
+        let linked = command.arguments.iter().skip_while(|argument| *argument != "-o").nth(1).expect("an output");
+        self.platform.files.write(Path::new(linked), b"overtaken")?;
+        Ok(ProcessOutput { code: Some(self.code), stdout: Vec::new(), stderr: Vec::new() })
+    }
+}
+
+fn main_object(bytes: &[u8]) -> Object {
+    Object { name: "main".to_owned(), bytes: bytes.to_vec(), function_count: 1, text: None, passes: None }
+}
+
+/// The result of a link that another build overtakes, the object its linker read and the executable that is left.
+fn overtaken_link(code: i32) -> (Result<(), LinkError>, Vec<u8>, Vec<u8>) {
+    let simulated = Platform::simulated(Seed(0), Faults::NONE);
+    let linker = Arc::new(OvertakenLinker { platform: simulated.clone(), code, read: Mutex::default() });
+    let platform = Platform { processes: linker.clone(), ..simulated };
+    let output = Path::new("/out/bin/main");
+    let objects = [main_object(b"own")];
+    let result = executable_link(&platform, &objects, &Libraries::default(), Path::new("/out/objects"), output);
+    let read = linker.read.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    (result, read, platform.files.read(output).expect("an executable stands"))
+}
+
+#[test]
+fn a_link_reads_its_own_objects_after_another_build_wrote_the_same_modules() {
+    let (result, read, executable) = overtaken_link(0);
+    assert_eq!(result, Ok(()));
+    assert_eq!(String::from_utf8_lossy(&read), "own");
+    assert_eq!(executable, b"overtaken");
+}
+
+#[test]
+fn a_failed_link_leaves_the_executable_another_build_made_meanwhile() {
+    let (result, _, executable) = overtaken_link(1);
+    assert!(matches!(result, Err(LinkError::Failed { .. })), "{result:?}");
+    assert_eq!(executable, b"linked");
+}
+
+/// Faults of half of all renames, which may report an error after they took effect.
+const RENAME_FAULTS: Faults = Faults::NONE.with(FaultKind::RenameError, 500);
+
+/// The executable and the notices beside it are of one link, whatever its last rename reports.
+#[test]
+fn an_executable_whose_rename_fails_keeps_its_own_notices() {
+    let output = Path::new("/out/bin/main");
+    let (mut kept, mut replaced) = (0, 0);
+    for seed in 0..400 {
+        let simulated = archives_write(Platform::simulated(Seed(seed), RENAME_FAULTS));
+        let last = libraries_link(&simulated, &["zip"], 0).2;
+        simulated.files.write(output, b"the last build").expect("the last executable writes");
+        let linked: &[&str] = if seed % 2 == 0 { &["font"] } else { &["c"] };
+        let options = SessionOptions { clock: simulated.clock.clone(), fault_probe: None, log_level: Level::Error };
+        let session = session_begin(options);
+        let (_, _, notices) = libraries_link(&simulated, linked, 0);
+        session.end();
+        let fired = simulated.faults.fired();
+        if !fired.iter().any(|fault| fault.at == output) || fired.iter().any(|fault| fault.at != output) {
+            continue;
+        }
+        if simulated.files.read(output).expect("an executable stands") == b"the last build" {
+            assert_eq!(notices, last, "seed {seed}: the last executable lost its notices");
+            kept += 1;
+        } else {
+            assert_ne!(notices, last, "seed {seed}: the new executable has the last one's notices");
+            replaced += 1;
+        }
+    }
+    assert!(kept > 0, "no rename failed");
+    assert!(replaced > 0, "no rename that reported an error took effect");
+}
+
+/// A linker whose executable is the text it is given.
+struct TextLinker {
+    files: Arc<dyn FileSystem>,
+    text: &'static str,
+}
+
+impl Processes for TextLinker {
+    fn run(&self, command: &ProcessCommand) -> io::Result<ProcessOutput> {
+        let output = command.arguments.iter().skip_while(|argument| *argument != "-o").nth(1).expect("an output");
+        self.files.write(Path::new(output), self.text.as_bytes())?;
+        Ok(ProcessOutput { code: Some(0), stdout: Vec::new(), stderr: Vec::new() })
+    }
+}
+
+/// Links the shipped library `library` into an executable whose text is the library's name.
+fn library_link(platform: &Platform, library: &'static str) -> Result<(), LinkError> {
+    let linker = Arc::new(TextLinker { files: platform.files.clone(), text: library });
+    let platform = Platform { processes: linker, ..platform.clone() };
+    let libraries = libraries_read(&platform, archives_target(), Path::new(ARCHIVES), &names(&[library]))?;
+    executable_link(&platform, &[main_object(b"1")], &libraries, Path::new("/out/objects"), Path::new("/out/bin/main"))
+}
+
+/// The files of a build beside which another one links `library` whole, right before the call number `at`, the moment
+/// after a rename counted as one more.
+struct OvertakenFiles {
+    platform: Platform,
+    library: &'static str,
+    at: usize,
+    calls: AtomicUsize,
+}
+
+impl OvertakenFiles {
+    fn call_count(&self) {
+        if self.calls.fetch_add(1, Ordering::Relaxed) == self.at {
+            library_link(&self.platform, self.library).expect("the other build links");
+        }
+    }
+}
+
+impl FileSystem for OvertakenFiles {
+    fn read_into(&self, path: &Path, bytes: &mut Vec<u8>) -> io::Result<()> {
+        self.call_count();
+        self.platform.files.read_into(path, bytes)
+    }
+
+    fn write(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        self.call_count();
+        self.platform.files.write(path, bytes)
+    }
+
+    fn entries(&self, path: &Path) -> io::Result<Vec<DirectoryEntry>> {
+        self.call_count();
+        self.platform.files.entries(path)
+    }
+
+    fn entry_kind(&self, path: &Path) -> Option<EntryKind> {
+        self.call_count();
+        self.platform.files.entry_kind(path)
+    }
+
+    fn exists(&self, path: &Path) -> bool {
+        self.call_count();
+        self.platform.files.exists(path)
+    }
+
+    /// Notices that come between the last look at them and their removal are lost, PROJECT_SPEC, Decisions, 2026-12-30,
+    /// so a build that places some does not come here.
+    fn remove_file(&self, path: &Path) -> io::Result<()> {
+        if self.library == "c" {
+            self.call_count();
+        }
+        self.platform.files.remove_file(path)
+    }
+
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.call_count();
+        self.platform.files.rename(from, to)?;
+        self.call_count();
+        Ok(())
+    }
+}
+
+/// Another build that comes at any call of this one's fails neither, and an executable that links a library has its
+/// notices whichever of the two came last.
+#[test]
+fn an_overtaken_build_links_and_leaves_the_notices_of_the_other() {
+    for (last, own, other) in [("font", "c", "c"), ("font", "zip", "c"), ("font", "c", "zip"), ("c", "c", "zip")] {
+        let mut at = 0;
+        loop {
+            let platform = archives_simulated();
+            library_link(&platform, last).expect("the last build links");
+            let files = OvertakenFiles { platform: platform.clone(), library: other, at, calls: AtomicUsize::new(0) };
+            let files = Arc::new(files);
+            let case = format!("{own} after {last}, {other} before call {at}");
+            assert_eq!(library_link(&Platform { files: files.clone(), ..platform.clone() }, own), Ok(()), "{case}");
+            if files.calls.load(Ordering::Relaxed) <= at {
+                break;
+            }
+            let executable = platform.files.read(Path::new("/out/bin/main")).expect("an executable stands");
+            let notices = platform.files.read(Path::new("/out/bin/main.licenses.txt")).ok();
+            if executable == b"zip" {
+                assert_eq!(notices.as_deref(), Some(&b"zip's licence\n"[..]), "{case}");
+            }
+            at += 1;
+        }
+        assert!(at > 4, "the other build comes at {at} calls alone");
     }
 }
 
@@ -525,7 +729,7 @@ fn calling_object(name: &str, symbol: &[u8]) -> Object {
 /// Whatever the linker refuses the objects over is a refusal: a symbol nothing defines, and one that is no function,
 /// libc's thread-local `errno`.
 #[test]
-fn refused_objects_name_cc_and_the_symbol_and_remove_the_output() {
+fn refused_objects_name_cc_and_the_symbol_and_keep_the_last_executable() {
     let platform = Platform::real();
     for (name, symbol) in [
         ("undefined", "nya_link_test_undefined_symbol"),
@@ -535,12 +739,14 @@ fn refused_objects_name_cc_and_the_symbol_and_remove_the_output() {
         let object = calling_object(name, symbol.as_bytes());
         let directory = Path::new(BUILD_DIRECTORY).join(name);
         let executable = directory.join(name);
+        platform.files.write(&executable, b"the last build").expect("the last executable writes");
         let result =
             executable_link(&platform, &[object], &Libraries::default(), &directory.join("objects"), &executable);
         match &result {
             Err(LinkError::Refused { tool, stderr }) => {
                 assert_eq!(tool, LINKER);
                 assert!(stderr.contains(symbol), "{stderr}");
+                assert!(stderr.contains(&format!("objects/{name}.o")), "the object by the name of its place: {stderr}");
             }
             other => panic!("a link of `{symbol}` gave {other:?}"),
         }
@@ -550,7 +756,8 @@ fn refused_objects_name_cc_and_the_symbol_and_remove_the_output() {
         let mut left = platform.files.read_dir(&directory.join("objects")).expect("the objects' directory reads");
         left.retain(|path| path.extension().is_some_and(|extension| extension == "link"));
         assert!(left.is_empty(), "a failed link left {left:?}");
-        assert!(!platform.files.exists(&executable), "a failed link left {}", executable.display());
+        let kept = platform.files.read(&executable).expect("the last executable stands");
+        assert_eq!(kept, b"the last build", "a failed link changed {}", executable.display());
     }
 }
 
@@ -626,7 +833,10 @@ fn archives_target() -> &'static Target {
 
 /// Three shipped libraries: `font` takes `zip` and libm, `image` takes `zip` too, and `zip` takes libc's threads.
 fn archives_simulated() -> Platform {
-    let platform = Platform::simulated(Seed(0), Faults::NONE);
+    archives_write(Platform::simulated(Seed(0), Faults::NONE))
+}
+
+fn archives_write(platform: Platform) -> Platform {
     for (name, link) in [
         ("font", "archive zip\nsystem m\n"),
         ("image", "archive zip\nsystem m\nsystem dl\n"),
@@ -696,7 +906,7 @@ fn shipped_libraries_link_after_the_objects_each_before_what_it_takes() {
         places[0]
     };
     let archives = [place("libfont.a"), place("libimage.a")];
-    assert!(archives.iter().all(|&at| place("main.o") < at && at < place("libzip.a")), "{arguments:?}");
+    assert!(archives.iter().all(|&at| place(".0.o") < at && at < place("libzip.a")), "{arguments:?}");
     assert!(place("--gc-sections") < place("-lm") && place("--as-needed") < place("-lm"), "{arguments:?}");
     assert!(place("libzip.a") < place("-lm") && place("-lm") < place("-lpthread"), "{arguments:?}");
     let notices = notices.expect("the notices stand beside the executable");
@@ -710,11 +920,14 @@ fn notices_stand_only_beside_an_executable_that_links_a_library() {
     let (result, arguments, notices) = libraries_link(&platform, &["c"], 0);
     assert_eq!((result, notices), (Ok(()), None), "a link of none removes the last link's notices");
     assert!(!arguments.iter().any(|argument| argument.starts_with("-l") || argument.ends_with(".a")), "{arguments:?}");
-    assert!(libraries_link(&platform, &["zip"], 0).2.is_some());
-    let (result, _, notices) = libraries_link(&platform, &["zip"], 1);
-    assert!(matches!(result, Err(LinkError::Failed { .. })), "{result:?}");
-    assert_eq!(notices, None, "a failed link leaves no notices");
-    assert!(!platform.files.exists(Path::new("/out/bin/main")), "and no executable");
+    let linked = libraries_link(&platform, &["zip"], 0).2;
+    assert!(linked.is_some());
+    for libraries in [&["font"][..], &["c"]] {
+        let (result, _, notices) = libraries_link(&platform, libraries, 1);
+        assert!(matches!(result, Err(LinkError::Failed { .. })), "{result:?}");
+        assert_eq!(notices, linked, "a failed link of {libraries:?} leaves the last executable's notices");
+        assert!(platform.files.exists(Path::new("/out/bin/main")), "and the executable");
+    }
 }
 
 #[test]

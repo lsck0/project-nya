@@ -45,6 +45,8 @@ impl NameId {
 pub struct TypeId(pub u32);
 
 const SHARD_COUNT: usize = 64;
+/// The names a shard has room for from its first one on, near what each holds of the prelude's names.
+const SHARD_NAMES_FIRST: usize = 28;
 /// The hash bits picking a shard sit above those `hashbrown` takes for a bucket and below the 7 of its control byte.
 const SHARD_SHIFT: u32 = 32;
 const FIRST_CHUNK_BITS: u32 = 10;
@@ -182,6 +184,9 @@ impl NameInterner {
         let id = self.id_allocate();
         self.name_store(id, name);
         let entry = Entry { hash, id };
+        if shard.table.is_empty() {
+            shard.table.reserve(SHARD_NAMES_FIRST, |entry| entry.hash);
+        }
         shard.table.insert_unique(hash, entry, |entry| entry.hash);
         let name_bytes = name.len() as u64;
         shard.name_bytes += name_bytes;

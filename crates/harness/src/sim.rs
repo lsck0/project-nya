@@ -1566,15 +1566,15 @@ const LINKS_FOLLOWED_MAX: u32 = 40;
 impl SimulatedFiles {
     /// Puts `file` under the name `path`, or nothing, and returns what stood there. A test's own arrangement, outside
     /// every session, is on the disk at once.
-    fn name_set(&mut self, faults: &FaultPoints, path: PathBuf, file: Option<SimulatedFile>) -> Option<SimulatedFile> {
+    fn name_set(&mut self, faults: &FaultPoints, path: &Path, file: Option<SimulatedFile>) -> Option<SimulatedFile> {
         if !crate::trace::session_is_active() {
-            self.names_unsynced.remove(&path);
-        } else if faults.may_lose_power() && !self.names_unsynced.contains_key(&path) {
-            self.names_unsynced.insert(path.clone(), self.files.get(&path).cloned());
+            self.names_unsynced.remove(path);
+        } else if faults.may_lose_power() && !self.names_unsynced.contains_key(path) {
+            self.names_unsynced.insert(path.to_path_buf(), self.files.get(path).cloned());
         }
         match file {
-            Some(file) => self.files.insert(path, file),
-            None => self.files.remove(&path),
+            Some(file) => self.files.insert(path.to_path_buf(), file),
+            None => self.files.remove(path),
         }
     }
 
@@ -1605,20 +1605,23 @@ impl SimulatedFiles {
     }
 
     /// Where a path's file is held. Without links that is `path_resolve`'s lexical answer.
-    fn path_follow(&self, path: &Path) -> io::Result<PathBuf> {
+    fn path_follow<'path>(&self, path: &'path Path) -> io::Result<Cow<'path, Path>> {
         match self.links.is_empty() {
-            true => path_resolve(path).map(Cow::into_owned),
-            false => self.links_follow(&path_absolute(path)?),
+            true => path_resolve(path),
+            false => self.links_follow(&path_absolute(path)?).map(Cow::Owned),
         }
     }
 
     /// Where a path's own entry is held, a link that it names not followed.
-    fn entry_follow(&self, path: &Path) -> io::Result<PathBuf> {
-        let absolute = path_absolute(path)?;
-        match (absolute.parent(), absolute.file_name()) {
-            (Some(parent), Some(name)) => Ok(self.path_follow(parent)?.join(name)),
-            _ => self.path_follow(&absolute),
+    fn entry_follow<'path>(&self, path: &'path Path) -> io::Result<Cow<'path, Path>> {
+        if self.links.is_empty() {
+            return path_resolve(path);
         }
+        let absolute = path_absolute(path)?;
+        let Some(name) = absolute.file_name() else { return self.links_follow(&absolute).map(Cow::Owned) };
+        let mut entry = self.links_follow(absolute.parent().expect("a path with a name has a parent"))?;
+        entry.push(name);
+        Ok(Cow::Owned(entry))
     }
 
     /// An absolute path with its links followed and without `.` and `..`, each `..` after a directory. The entry
@@ -1776,7 +1779,7 @@ impl FileSystem for SimulatedFileSystem {
         self.faults.path_check(path)?;
         let state = lock(&self.state);
         let place = state.path_follow(path)?;
-        let file = state.files.get(&place);
+        let file = state.files.get(&*place);
         if crate::trace::session_is_active() {
             self.faults.read_draw(path, file.map(|file| file.bytes.len()))?;
         }
@@ -1797,10 +1800,10 @@ impl FileSystem for SimulatedFileSystem {
         if let Some(length) = fate.length {
             let is_synced = !crate::trace::session_is_active();
             let written = SimulatedFile { bytes: bytes[..length].to_vec(), is_synced };
-            match state.files.get_mut(&place) {
+            match state.files.get_mut(&*place) {
                 // The name stays the same file's, whose old bytes are gone from the disk too.
                 Some(file) => *file = written,
-                None => drop(state.name_set(&self.faults, place, Some(written))),
+                None => drop(state.name_set(&self.faults, &place, Some(written))),
             }
         }
         Self::change_end(&mut state, fate)
@@ -1810,7 +1813,7 @@ impl FileSystem for SimulatedFileSystem {
         let _owner = owner_enter(Owner::Harness);
         let mut state = lock(&self.state);
         let (source, target) = (state.entry_follow(from)?, state.entry_follow(to)?);
-        if !state.files.contains_key(&source) && !state.links.contains_key(&source) {
+        if !state.files.contains_key(&*source) && !state.links.contains_key(&*source) {
             return Err(error_not_found(from));
         }
         if source == target {
@@ -1819,13 +1822,13 @@ impl FileSystem for SimulatedFileSystem {
         file_place_check(&state.files, &target)?;
         let fate = self.faults.change_draw(Change::Rename, to);
         if fate.length.is_some() {
-            if let Some(link) = state.links.remove(&source) {
-                state.name_set(&self.faults, target.clone(), None);
-                state.links.insert(target, link);
+            if let Some(link) = state.links.remove(&*source) {
+                state.name_set(&self.faults, &target, None);
+                state.links.insert(target.into_owned(), link);
             } else {
-                let file = state.name_set(&self.faults, source, None);
-                state.links.remove(&target);
-                state.name_set(&self.faults, target, file);
+                let file = state.name_set(&self.faults, &source, None);
+                state.links.remove(&*target);
+                state.name_set(&self.faults, &target, file);
             }
         }
         Self::change_end(&mut state, fate)
@@ -1844,7 +1847,7 @@ impl FileSystem for SimulatedFileSystem {
         let _owner = owner_enter(Owner::Harness);
         let state = lock(&self.state);
         let directory = state.path_follow(path)?;
-        if state.files.contains_key(&directory) {
+        if state.files.contains_key(&*directory) {
             return Err(io::Error::new(io::ErrorKind::NotADirectory, format!("{}: not a directory", path.display())));
         }
         let mut entries: Vec<DirectoryEntry> = Vec::new();
@@ -1875,10 +1878,10 @@ impl FileSystem for SimulatedFileSystem {
         let _owner = owner_enter(Owner::Harness);
         let state = lock(&self.state);
         let entry = state.entry_follow(path).ok()?;
-        if state.links.contains_key(&entry) {
+        if state.links.contains_key(&*entry) {
             return Some(EntryKind::Symlink);
         }
-        if state.files.contains_key(&entry) {
+        if state.files.contains_key(&*entry) {
             return Some(EntryKind::File);
         }
         state.is_directory(&entry).then_some(EntryKind::Directory)
@@ -1892,19 +1895,19 @@ impl FileSystem for SimulatedFileSystem {
     fn exists(&self, path: &Path) -> bool {
         let _owner = owner_enter(Owner::Harness);
         let state = lock(&self.state);
-        state.path_follow(path).is_ok_and(|path| state.files.contains_key(&path) || state.is_directory(&path))
+        state.path_follow(path).is_ok_and(|path| state.files.contains_key(&*path) || state.is_directory(&path))
     }
 
     fn remove_file(&self, path: &Path) -> io::Result<()> {
         let _owner = owner_enter(Owner::Harness);
         let mut state = lock(&self.state);
         let entry = state.entry_follow(path)?;
-        if !state.links.contains_key(&entry) && !state.files.contains_key(&entry) {
+        if !state.links.contains_key(&*entry) && !state.files.contains_key(&*entry) {
             return Err(error_not_found(path));
         }
         let fate = self.faults.change_draw(Change::Remove, path);
-        if fate.length.is_some() && state.links.remove(&entry).is_none() {
-            state.name_set(&self.faults, entry, None);
+        if fate.length.is_some() && state.links.remove(&*entry).is_none() {
+            state.name_set(&self.faults, &entry, None);
         }
         Self::change_end(&mut state, fate)
     }
@@ -1913,11 +1916,11 @@ impl FileSystem for SimulatedFileSystem {
         let _owner = owner_enter(Owner::Harness);
         let mut state = lock(&self.state);
         let entry = state.entry_follow(link)?;
-        if state.files.contains_key(&entry) || state.links.contains_key(&entry) {
+        if state.files.contains_key(&*entry) || state.links.contains_key(&*entry) {
             return Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("{}: exists", link.display())));
         }
         file_place_check(&state.files, &entry)?;
-        state.links.insert(entry, target.to_path_buf());
+        state.links.insert(entry.into_owned(), target.to_path_buf());
         Ok(())
     }
 

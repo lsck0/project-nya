@@ -13,7 +13,7 @@ use harness::sim::{
     Clock, Console, Environment, FaultKind, FaultPoints, Faults, FileSystem, LocalSocket, LocalStream, Platform,
     ProcessCommand, ProcessOutput, ProcessStream, Processes, Random, RealClock, RealEnvironment, RealFileSystem,
     RealLocalSocket, SIMULATED_CURRENT_DIRECTORY, Seed, SeededTest, SimulatedConsole, SimulatedEnvironment,
-    StreamReceiver, directory_copy, files_remove, seeds_pick,
+    SimulatedProcesses, StreamReceiver, directory_copy, files_remove, seeds_pick,
 };
 
 const SOURCE_PATH: &str = "/project/main.nl";
@@ -1772,6 +1772,49 @@ fn an_imported_symbol_no_library_defines_exits_1_naming_it() {
         assert!(errors[0]["message"].as_str().is_some_and(|message| message.contains(symbol)), "{errors:?}");
         assert!(!platform.files.exists(Path::new(&executable_path)), "no executable is left");
     }
+}
+
+/// Builds of one project at once share no file that a linker reads, whether they differ in the mode, in the root file,
+/// whose program reaches other instances of a module, or in an edit that came between them. Each leaves its objects
+/// under the names of their modules and nothing else.
+#[test]
+fn builds_of_one_project_give_the_linker_no_file_in_common() {
+    let simulated = platform_simulated_with_std(Arc::new(SimulatedConsole::new()));
+    let edited = String::from_utf8(WRITE_SOURCE.to_vec()).expect("UTF-8").replace("15", "14");
+    for (path, source) in
+        [("/project/a.nl", WRITE_SOURCE), ("/project/b.nl", WRITE_SOURCE), ("/project/edited/a.nl", edited.as_bytes())]
+    {
+        simulated.files.write(Path::new(path), source).expect("the simulated file system writes");
+    }
+    let linked = Arc::new(Mutex::new(Vec::new()));
+    let (files, seen) = (simulated.files.clone(), linked.clone());
+    let script = move |command: &ProcessCommand| {
+        let output = command.arguments.iter().skip_while(|argument| *argument != "-o").nth(1).expect("an output");
+        files.write(Path::new(output), b"linked")?;
+        let objects = command.arguments.iter().filter(|argument| argument.ends_with(".o"));
+        seen.lock().unwrap().extend(objects.cloned());
+        Ok(ProcessOutput { code: Some(0), stdout: Vec::new(), stderr: Vec::new() })
+    };
+    let processes = Arc::new(SimulatedProcesses::scripted(simulated.faults.clone(), Box::new(script)));
+    let platform = Platform { processes, ..simulated };
+    let build = |root: &str, mode: &str| {
+        assert_eq!(cli::run(&arguments(&["build", root, mode]), &platform), 0, "{root} builds as {mode}");
+    };
+    build("/project/a.nl", "debug");
+    build("/project/a.nl", "release");
+    build("/project/b.nl", "debug");
+    let text = platform.files.read(Path::new("/project/edited/a.nl")).expect("the edit reads");
+    platform.files.write(Path::new("/project/a.nl"), &text).expect("the edit writes");
+    build("/project/a.nl", "debug");
+
+    let linked = linked.lock().unwrap();
+    let distinct: BTreeSet<&String> = linked.iter().collect();
+    assert!(linked.len() >= 4, "each build links an object: {linked:?}");
+    assert_eq!(distinct.len(), linked.len(), "two linkers read one file: {linked:?}");
+    let left = platform.files.read_dir(Path::new("/project/out/cache")).expect("the objects' directory reads");
+    let is_module = |path: &&PathBuf| path.file_name().is_some_and(|name| name == "a.o" || name == "b.o");
+    assert_eq!(left.iter().filter(is_module).count(), 2, "{left:?}");
+    assert!(left.iter().all(|path| !linked.iter().any(|drawn| Path::new(drawn) == path)), "{left:?}");
 }
 
 /// The control link of a refused program succeeds over two files whose objects' paths differ only in bytes the linker

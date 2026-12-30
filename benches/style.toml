@@ -572,7 +572,7 @@
 "crates/backend/src/codegen_spirv/number.rs" = 12
 "crates/backend/src/codegen_spirv/words.rs" = 4
 "crates/backend/src/ir.rs" = 8
-"crates/backend/src/link.rs" = 4
+"crates/backend/src/link.rs" = 3
 "crates/backend/src/lower.rs" = 1
 "crates/backend/src/lower/matching.rs" = 3
 "crates/backend/src/lower/places.rs" = 2

@@ -1601,8 +1601,10 @@ R-012. The target table, `TARGETS` in `crates/backend/src/codegen_llvm.rs`, hold
 `none`, P5's: its name, its triple, `<arch>-unknown-linux-gnu`, `<arch>-unknown-linux-android`, `<arch>-w64-windows-gnu`
 or `wasm64-unknown-unknown`, its object format and lld driver, the directory of its shipped archives,
 `<arch>-linux-glibc` on Linux and the pair's name elsewhere, how a system library is written on the command line and the
-flags that collect unreached sections. A build for a row other than the host's writes its objects to
-`out/cache/<target>/`.
+flags that collect unreached sections. A build leaves its objects at `out/cache/<module>.o`, and one for a row other
+than the host's at `out/cache/<target>/<module>.o`. The linker reads them under names of that build alone, opened by 16
+random hex digits, and they are renamed onto their places after it, so builds of one project at once, of two modes, two
+root files or two texts, never read each other's. A link that fails, as a check that fails, leaves `out/bin/` as it was.
 
 Ahead of time, a debug or dev job lowers the function instances of one file that the program reaches, R-197, into one
 LLVM module, whose nya IR `nya build -compiler_dump codegen` prints, where `nya check` prints every function, and runs
@@ -2894,7 +2896,7 @@ path in front and is capped at 1 KiB, and program and test output is an `output`
     function, the opcode and the broken rule, R-347.
 33. A build's environment fails, a linker process that does not start, dies or cannot write, an object or executable
     that is not written, or an executable that does not start: `N0028` at the root file naming the tool or the path,
-    exit 3, no crash report, no executable left, R-337.
+    exit 3, no crash report, the last build's executable left as it was, R-337.
 34. The linker refuses the objects, an imported symbol no library defines or one that is no function, as `errno`:
     `N0029` at the root file with the linker's words, exit 1, R-337. `cc` exits 1 for this and for mode 33 alike, and
     its words hold the program's symbols and paths, so its exit codes alone decide: a link that exited 1 runs once more

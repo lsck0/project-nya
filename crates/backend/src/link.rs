@@ -2,15 +2,16 @@
 //! `harness::sim::Processes`, so a simulated build scripts it and a refused spawn is a diagnostic naming the tool,
 //! COMPILER_SPEC, Failure modes.
 //!
-//! Objects are written under the build's object directory by module name and handed to the linker sorted by that
-//! name, so the executable is the same whatever order code generation finished in.
+//! The linker reads and writes files of the build's own under the object directory; the objects and the executable are
+//! renamed onto their places after it.
 //!
 //! A shipped C library, R-403, is a directory under the toolchain's `archives/<target>/`, as `cargo xtask archives`
 //! writes it, R-404: `lib<name>.a`, `link`, what follows it on the command line, and `licences.txt`. No list of them
 //! stands here: what lies there is shipped.
 
 use std::collections::BTreeSet;
-use std::fmt;
+use std::fmt::{self, Write as _};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use frontend::check::C_LIBRARY;
@@ -218,16 +219,14 @@ impl LibraryWalk<'_> {
     }
 }
 
-/// Links `objects` into the executable at `output`, writing each object to `object_directory/<module>.o` through the
-/// platform's files first. The linker writes a path of its own under `object_directory`, `<16 hex digits>.link`, the
-/// digits drawn from the platform's entropy, and a link that succeeds renames it onto `output` in one step, so a reader
-/// or a start of `output` meets the old executable or the new one whole while another link writes. A link that fails at
-/// any step, before the linker runs too, removes its own path and `output`, so it never leaves an executable that looks
-/// current.
+/// Links `objects` into the executable at `output`. The linker reads and writes files of this build's own under
+/// `object_directory`, so no other build changes what it reads, and a link that succeeds renames the executable onto
+/// `output` in one step: a reader or a start of `output` meets the old executable or the new one whole while another
+/// link writes. A link that fails at any step leaves `output` the last build's, or the one that another build made
+/// meanwhile. The objects lie at `object_directory/<module>.o` afterwards, whether the linker took them or not.
 ///
 /// The shipped `libraries` follow the objects, and what no call reaches of them is dropped, R-403. Their notices stand
-/// beside `output` as `<output name>.licenses.txt`, written first, so no executable stands without them; a program that
-/// links none has no such file, R-404.
+/// beside `output` as `<output name>.licenses.txt`; a program that links none has no such file, R-404.
 pub fn executable_link(
     platform: &Platform,
     objects: &[Object],
@@ -238,50 +237,172 @@ pub fn executable_link(
     let _owner = owner_enter(Owner::Link);
     let object_count = objects.len() as u64;
     let _span = harness::probe!("link", object_count);
-    let linked = link_path(platform, object_directory);
-    let notices = notices_path(output);
-    let result = objects_write(platform, objects, object_directory).and_then(|paths| {
-        linker_run(platform, &paths, libraries, path_text(&linked)?)?;
-        notices_write(platform, &libraries.notices, &notices)?;
-        platform.files.rename(&linked, output).map_err(|error| write_error(output, error.to_string()))
-    });
+    let linked = OwnFile::draw(platform, object_directory);
+    let result =
+        objects_link(objects, libraries, &linked).and_then(|()| executable_place(&linked, &libraries.notices, output));
     match &result {
         Ok(()) => {
             let bytes = objects.iter().map(|object| object.bytes.len() as u64).sum::<u64>();
             harness::log!(Level::Debug, "link.linked", object_count, bytes);
         }
-        Err(error) => harness::log!(Level::Debug, "link.failed", text = &error.to_string()),
-    }
-    if result.is_err() {
-        for path in [linked.as_path(), output, &notices] {
-            // The failure is already the error; a file that will not go is reported beside it in the log.
-            if platform.files.exists(path)
-                && let Err(error) = platform.files.remove_file(path)
-            {
-                harness::log!(Level::Warn, "link.output_kept", text = &error.to_string());
-            }
+        Err(error) => {
+            harness::log!(Level::Debug, "link.failed", text = &error.to_string());
+            linked.remove();
         }
     }
     result
 }
 
-/// Writes each object to `object_directory/<module>.o` and returns the paths in name order, the linker's arguments; all
-/// a build for a target it cannot link yet does. The counters are of the objects written, those before a failed write
-/// included.
-pub fn objects_write(
-    platform: &Platform,
-    objects: &[Object],
-    object_directory: &Path,
-) -> Result<Vec<String>, LinkError> {
+/// Links the objects to `linked` from files of their own beside it, then puts them in place. What the linker says of
+/// them names their places.
+fn objects_link(objects: &[Object], libraries: &Libraries, linked: &OwnFile<'_>) -> Result<(), LinkError> {
+    let stored = ObjectFiles::store(linked, objects)?;
+    let output = path_text(&linked.path)?;
+    let ran = linker_run(linked.platform, &stored.paths, libraries, output);
+    let placed = stored.place();
+    ran.map_err(|error| stored.error_name(error))?;
+    placed
+}
+
+/// Writes each object to `object_directory/<module>.o`, all a build for a target it cannot link yet does.
+pub fn objects_write(platform: &Platform, objects: &[Object], object_directory: &Path) -> Result<(), LinkError> {
     let _owner = owner_enter(Owner::Link);
-    let object_count = objects.len() as u64;
-    let _span = harness::probe!("objects_write", object_count);
-    let mut arguments = Vec::with_capacity(objects.len() + 2);
-    let mut bytes = 0;
-    let result = objects_store(platform, objects, object_directory, &mut arguments, &mut bytes);
-    harness::counter!("link.objects", arguments.len() as u64);
-    harness::counter!("link.bytes", bytes);
-    result.map(|()| arguments)
+    ObjectFiles::store(&OwnFile::draw(platform, object_directory), objects)?.place()
+}
+
+const OWN_EXTENSION: &str = "link";
+/// The most bytes of an object's `<index>.o`.
+const OBJECT_NUMBER_BYTES: usize = "4294967295.o".len();
+
+/// A file of one build alone, renamed onto its place once it is whole. It lies under the object directory, named by 16
+/// hex digits of the platform's entropy, so no two builds write one file, and not by its place, whose name may leave no
+/// room.
+struct OwnFile<'platform> {
+    platform: &'platform Platform,
+    path: PathBuf,
+}
+
+impl<'platform> OwnFile<'platform> {
+    fn draw(platform: &'platform Platform, object_directory: &Path) -> Self {
+        let mut digits = [0u8; 8];
+        platform.entropy.fill(&mut digits);
+        let path = object_directory.join(format!("{:016x}.{OWN_EXTENSION}", u64::from_le_bytes(digits)));
+        Self { platform, path }
+    }
+
+    /// Puts `bytes` at `place` in one step, so a reader there meets the last file or this one whole.
+    fn bytes_place(&self, bytes: &[u8], place: &Path) -> Result<(), LinkError> {
+        let written = self.platform.files.write(&self.path, bytes);
+        let placed = written.and_then(|()| self.platform.files.rename(&self.path, place));
+        placed.map_err(|error| {
+            self.remove();
+            write_error(place, error.to_string())
+        })
+    }
+
+    fn remove(&self) {
+        own_file_remove(self.platform, &self.path);
+    }
+}
+
+/// Removes what a failed step wrote. The failure is already the error; a file that will not go is reported beside it in
+/// the log.
+fn own_file_remove(platform: &Platform, path: &Path) {
+    if platform.files.exists(path)
+        && let Err(error) = platform.files.remove_file(path)
+    {
+        harness::log!(Level::Warn, "link.output_kept", text = &error.to_string());
+    }
+}
+
+/// The objects of one build in files of its own, `<the digits of its files>.<index>.o`, in the order of their modules'
+/// names, so the executable is the same whatever order code generation finished in. The linker takes `paths`.
+struct ObjectFiles<'link> {
+    platform: &'link Platform,
+    objects: Vec<&'link Object>,
+    paths: Vec<String>,
+}
+
+impl<'link> ObjectFiles<'link> {
+    /// Writes the objects beside `own`. The counters are of the objects written, those before a failed write included.
+    fn store(own: &'link OwnFile<'_>, objects: &'link [Object]) -> Result<Self, LinkError> {
+        let object_count = objects.len() as u64;
+        let _span = harness::probe!("objects_write", object_count);
+        let mut order: Vec<&Object> = objects.iter().collect();
+        order.sort_by(|left, right| left.name.cmp(&right.name));
+        if let Some(pair) = order.windows(2).find(|pair| pair[0].name == pair[1].name) {
+            return Err(LinkError::DuplicateObject { name: pair[0].name.clone() });
+        }
+        let mut stored = Self { platform: own.platform, objects: order, paths: Vec::with_capacity(objects.len()) };
+        let result = stored.objects_store(&own.path);
+        let bytes = stored.objects[..stored.paths.len()].iter().map(|object| object.bytes.len() as u64);
+        harness::counter!("link.objects", stored.paths.len() as u64);
+        harness::counter!("link.bytes", bytes.sum::<u64>());
+        if let Err(error) = result {
+            stored.remove();
+            return Err(error);
+        }
+        Ok(stored)
+    }
+
+    fn objects_store(&mut self, own: &Path) -> Result<(), LinkError> {
+        let Some(first) = self.objects.first() else { return Ok(()) };
+        let own_text =
+            own.to_str().ok_or_else(|| write_error(&object_place(own, &first.name), PATH_NOT_UTF8.into()))?;
+        let stem = own_text.trim_end_matches(OWN_EXTENSION);
+        for (index, object) in self.objects.iter().enumerate() {
+            let mut path = String::with_capacity(stem.len() + OBJECT_NUMBER_BYTES);
+            let _infallible = write!(path, "{stem}{index}.o");
+            if let Err(error) = self.platform.files.write(Path::new(&path), &object.bytes) {
+                own_file_remove(self.platform, Path::new(&path));
+                return Err(write_error(&object_place(own, &object.name), error.to_string()));
+            }
+            self.paths.push(path);
+        }
+        Ok(())
+    }
+
+    /// Renames each object onto its place, and removes the rest where one does not go.
+    fn place(&self) -> Result<(), LinkError> {
+        let name_bytes_max = self.objects.iter().map(|object| object.name.len()).max().unwrap_or(0);
+        let own_bytes_max = self.paths.last().map_or(0, String::len);
+        let mut place = PathBuf::with_capacity(own_bytes_max + name_bytes_max);
+        place.extend(self.paths.first().and_then(|path| Path::new(path).parent()));
+        for (object, path) in self.objects.iter().zip(&self.paths) {
+            place.push(&object.name);
+            place.as_mut_os_string().push(".o");
+            if let Err(error) = self.platform.files.rename(Path::new(path), &place) {
+                self.remove();
+                return Err(write_error(&place, error.to_string()));
+            }
+            place.pop();
+        }
+        Ok(())
+    }
+
+    fn remove(&self) {
+        for path in &self.paths {
+            own_file_remove(self.platform, Path::new(path));
+        }
+    }
+
+    /// The linker's error with each object under the name of its place, since a name of this build alone says nothing.
+    fn error_name(&self, mut error: LinkError) -> LinkError {
+        if let LinkError::Refused { stderr, .. } | LinkError::Failed { stderr, .. } = &mut error {
+            for (object, path) in self.objects.iter().zip(&self.paths) {
+                let own = Path::new(path).file_name().and_then(|name| name.to_str()).unwrap_or(path);
+                if stderr.contains(own) {
+                    *stderr = stderr.replace(own, &format!("{}.o", object.name));
+                }
+            }
+        }
+        error
+    }
+}
+
+/// `<module>.o` beside `own`.
+fn object_place(own: &Path, module: &str) -> PathBuf {
+    own.with_file_name(format!("{module}.o"))
 }
 
 /// Where the licence notices of what `output` links stand, R-404.
@@ -290,61 +411,71 @@ fn notices_path(output: &Path) -> PathBuf {
     output.with_file_name(format!("{name}.licenses.txt"))
 }
 
-/// Writes the notices to `path`, or removes the last link's where this one has none.
-fn notices_write(platform: &Platform, notices: &[u8], path: &Path) -> Result<(), LinkError> {
-    let written = if !notices.is_empty() {
-        platform.files.write(path, notices)
-    } else if platform.files.exists(path) {
-        platform.files.remove_file(path)
+/// Puts the linked executable and the notices of what it links in place: new notices before it and the last ones away
+/// after it, so no executable stands without its own. A rename may report an error after it took effect, so the file it
+/// moved tells whose notices belong there. Another build may do the same meanwhile, so what stands there afterwards is
+/// replaced only where it is what this build expects, `stale`: its own notices after a failed rename, those it found
+/// where it has none, or none where it has some.
+fn executable_place(linked: &OwnFile<'_>, notices: &[u8], output: &Path) -> Result<(), LinkError> {
+    let files = &linked.platform.files;
+    let own = OwnFile { platform: linked.platform, path: linked.path.with_extension("notices") };
+    let placed = PlacedNotices { own, place: notices_path(output) };
+    let notices_last = placed.read()?;
+    if !notices.is_empty() {
+        placed.own.bytes_place(notices, &placed.place)?;
+    }
+    let renamed = files.rename(&linked.path, output);
+    let is_placed = renamed.is_ok() || !files.exists(&linked.path);
+    let wanted = if is_placed { notices } else { &notices_last };
+    let stale: &[u8] = if !is_placed {
+        notices
+    } else if notices.is_empty() {
+        &notices_last
     } else {
-        Ok(())
+        &[]
     };
-    written.map_err(|error| write_error(path, error.to_string()))
+    if wanted != stale
+        && let Err(kept) = placed.replace(stale, wanted)
+    {
+        harness::log!(Level::Warn, "link.notices_kept", text = &kept.to_string());
+    }
+    renamed.map_err(|error| write_error(output, error.to_string()))
 }
 
-/// Writes the objects in name order, adding each one's path to `arguments` and its size to `bytes` once it is written.
-fn objects_store(
-    platform: &Platform,
-    objects: &[Object],
-    object_directory: &Path,
-    arguments: &mut Vec<String>,
-    bytes: &mut u64,
-) -> Result<(), LinkError> {
-    let mut order: Vec<&Object> = objects.iter().collect();
-    order.sort_by(|left, right| left.name.cmp(&right.name));
-    if let Some(pair) = order.windows(2).find(|pair| pair[0].name == pair[1].name) {
-        return Err(LinkError::DuplicateObject { name: pair[0].name.clone() });
-    }
-    for object in order {
-        let text = object_path(object_directory, &object.name)?;
-        let path = Path::new(&text);
-        platform.files.write(path, &object.bytes).map_err(|error| write_error(path, error.to_string()))?;
-        arguments.push(text);
-        *bytes += object.bytes.len() as u64;
-    }
-    Ok(())
+/// The notices at `place`, which another build may change at any moment, and this build's own file for new ones.
+struct PlacedNotices<'platform> {
+    own: OwnFile<'platform>,
+    place: PathBuf,
 }
 
-/// `object_directory/<name>.o` as the linker's argument, gathered in the memory of the argument itself.
-fn object_path(object_directory: &Path, name: &str) -> Result<String, LinkError> {
-    let extension = ".o";
-    let mut path = PathBuf::with_capacity(object_directory.as_os_str().len() + 1 + name.len() + extension.len());
-    path.push(object_directory);
-    path.push(name);
-    path.as_mut_os_string().push(extension);
-    path.into_os_string().into_string().or_else(|path| path_text(Path::new(&path)))
+impl PlacedNotices<'_> {
+    /// Empty where there are none, and where the executable's name is so long that theirs is no file's.
+    fn read(&self) -> Result<Vec<u8>, LinkError> {
+        match self.own.platform.files.read(&self.place) {
+            Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::InvalidFilename) => Ok(Vec::new()),
+            read => read.map_err(|error| write_error(&self.place, error.to_string())),
+        }
+    }
+
+    /// Puts `notices` there, or removes the file where there are none, unless what stands there is not `stale`.
+    fn replace(&self, stale: &[u8], notices: &[u8]) -> Result<(), LinkError> {
+        if self.read()? != stale {
+            return Ok(());
+        }
+        if !notices.is_empty() {
+            return self.own.bytes_place(notices, &self.place);
+        }
+        match self.own.platform.files.remove_file(&self.place) {
+            Err(error) if error.kind() != ErrorKind::NotFound => Err(write_error(&self.place, error.to_string())),
+            _ => Ok(()),
+        }
+    }
 }
+
+const PATH_NOT_UTF8: &str = "the path is not UTF-8, which the linker's command line needs";
 
 fn write_error(path: &Path, message: String) -> LinkError {
     LinkError::Write { path: path.to_path_buf(), message }
-}
-
-/// The path the linker writes before the rename onto its output: under `object_directory`, named by 16 hex digits of
-/// the platform's entropy, so two links never write one file, and not by the output, whose name may leave no room.
-fn link_path(platform: &Platform, object_directory: &Path) -> PathBuf {
-    let mut digits = [0u8; 8];
-    platform.entropy.fill(&mut digits);
-    object_directory.join(format!("{:016x}.link", u64::from_le_bytes(digits)))
 }
 
 /// Links `objects` and `libraries` into `linked`, the linker's spawn failure or its failure the error naming it. `cc`
@@ -383,9 +514,7 @@ fn linker_run(platform: &Platform, objects: &[String], libraries: &Libraries, li
 
 /// The path as the linker's argument; one that is not UTF-8 is a write error, never a lossy stand-in.
 fn path_text(path: &Path) -> Result<String, LinkError> {
-    path.to_str()
-        .map(str::to_owned)
-        .ok_or_else(|| write_error(path, "the path is not UTF-8, which the linker's command line needs".to_owned()))
+    path.to_str().map(str::to_owned).ok_or_else(|| write_error(path, PATH_NOT_UTF8.to_owned()))
 }
 
 #[cfg(test)]

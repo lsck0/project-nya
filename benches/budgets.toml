@@ -568,19 +568,19 @@ renames = 41480
 requests = 80000
 
 [scaling.harness]
-functions = 2345
-files = 11650
-instances = 3390
-held_types = 1310
-captures = 1270
-signature_constants = 2310
-nested_counts = 3370
-held_generics = 1250
-shaders = 1280
-errors = 1245
+functions = 2030
+files = 10580
+instances = 3115
+held_types = 1040
+captures = 1030
+signature_constants = 2030
+nested_counts = 3055
+held_generics = 1010
+shaders = 1220
+errors = 1010
 requests = 7000
-references = 12160
-renames = 26340
+references = 10160
+renames = 16340
 
 [scaling.load]
 functions = 36350

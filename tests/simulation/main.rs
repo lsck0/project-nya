@@ -1730,6 +1730,8 @@ const LINKER_OUTCOMES: [LinkerOutcome; 5] = [
 const LINKER_STDERR: &str = "ld: scripted failure";
 /// What `CODEGEN_EXECUTABLE_PATH` holds before each link.
 const LAST_EXECUTABLE: &[u8] = b"the last build";
+/// What the path of each object holds before each link.
+const LAST_OBJECT: &[u8] = b"the last object";
 
 /// A linker that gives `outcome` and, when it succeeds, writes an empty executable at its `-o` path into `files`, as
 /// `cc` does; a write that fails there fails the linker.
@@ -1758,23 +1760,43 @@ fn linker_script(outcome: LinkerOutcome, files: Arc<dyn FileSystem>) -> Box<Proc
     })
 }
 
+/// Whether an error names the path `fault` met: its own, or for a file written beside an object that object's.
+fn fault_path_is_named<Names>(fault: &FaultFired, names: Names, objects: &[PathBuf]) -> bool
+where
+    Names: Fn(&Path) -> bool,
+{
+    let is_object = fault.at.extension().is_some_and(|extension| extension == "o");
+    let is_beside = is_object && !objects.contains(&fault.at);
+    if is_beside { objects.iter().any(|path| names(path)) } else { names(&fault.at) }
+}
+
 /// Links `objects` on the simulated platform of `seed` whose linker gives `outcome` and whose writes, renames and starts
-/// of a program fail at the seeded rates, and checks the result against the fault met: a failed write or rename is the write error naming
-/// its path, a linker that did not start or failed is the error naming `cc`, every failure leaves no executable, not
-/// even the last build's, and a link that succeeds wrote every object and left no temporary output beside them.
+/// of a program fail at the seeded rates, and checks the result against the fault met: a failed write or rename is the
+/// write error naming its path, or the object's that was written beside it, a linker that did not start or failed is
+/// the error naming `cc`, every failure leaves the last build's executable, no object is ever a part of one, and a link
+/// that succeeds wrote every object.
 fn link_check(seed: Seed, outcome: LinkerOutcome, objects: &[Object]) -> Result<(), String> {
     let simulated = Platform::simulated(seed, LINK_FAULTS);
     let script = linker_script(outcome, simulated.files.clone());
     let processes = Arc::new(SimulatedProcesses::scripted(simulated.faults.clone(), script));
     let platform = Platform { processes, ..simulated };
     let output = Path::new(CODEGEN_EXECUTABLE_PATH);
-    platform.files.write(output, LAST_EXECUTABLE).map_err(|error| error.to_string())?;
+    let object_paths: Vec<PathBuf> =
+        objects.iter().map(|object| Path::new(CODEGEN_OBJECT_DIRECTORY).join(format!("{}.o", object.name))).collect();
+    let last_objects = object_paths.iter().map(|path| (path.as_path(), LAST_OBJECT));
+    for (path, bytes) in last_objects.chain([(output, LAST_EXECUTABLE)]) {
+        platform.files.write(path, bytes).map_err(|error| error.to_string())?;
+    }
     let session =
         session_begin(SessionOptions { clock: platform.clock.clone(), fault_probe: None, log_level: Level::Error });
     let linked =
         executable_link(&platform, objects, &Libraries::default(), Path::new(CODEGEN_OBJECT_DIRECTORY), output);
     session.end();
-    let fault = fault_first(&platform, &[&CHANGE_ERRORS[..], &[FaultKind::SpawnError]].concat());
+    // After a linker that failed the objects are put in place all the same, and its failure stands.
+    let is_hidden = |fault: &FaultFired| outcome != LinkerOutcome::Exit(0) && object_paths.contains(&fault.at);
+    let met = fault_first(&platform, &[&CHANGE_ERRORS[..], &[FaultKind::SpawnError]].concat());
+    let is_faultless = met.is_none();
+    let fault = met.filter(|fault| !is_hidden(fault));
     let is_failed = |linked: &Result<(), LinkError>| {
         matches!(linked, Err(LinkError::Failed { code: Some(1), .. } | LinkError::Refused { .. }))
     };
@@ -1790,7 +1812,8 @@ fn link_check(seed: Seed, outcome: LinkerOutcome, objects: &[Object]) -> Result<
         // The linker's own write, at the name it links under.
         (Some(fault), _) if fault.at.extension().is_some_and(|extension| extension == "link") => is_failed(&linked),
         (Some(fault), _) => matches!(&linked, Err(LinkError::Write { path, message })
-            if *path == fault.at && message.contains(&fault_text(fault))),
+            if fault_path_is_named(fault, |named| *named == *path, &object_paths)
+                && message.contains(&fault_text(fault))),
         (None, LinkerOutcome::Refused) => {
             matches!(&linked, Err(LinkError::Spawn { tool, message }) if tool == LINKER && message.contains(LINKER))
         }
@@ -1807,15 +1830,18 @@ fn link_check(seed: Seed, outcome: LinkerOutcome, objects: &[Object]) -> Result<
     if !expected {
         return Err(format!("a linker giving {outcome:?} with the fault {fault:?} gave {linked:?}"));
     }
-    if linked.is_err() == platform.files.exists(output) {
-        return Err(format!("a link giving {linked:?} left the executable {}", platform.files.exists(output)));
+    let executable = platform.files.read(output).map_err(|error| error.to_string())?;
+    // A rename may report an error after it took effect, which leaves the new executable whole.
+    let is_rename_doubtful = fault.as_ref().is_some_and(|fault| fault.at == output);
+    let is_last = executable == LAST_EXECUTABLE;
+    let is_expected = if linked.is_ok() { !is_last } else { is_last || is_rename_doubtful && executable.is_empty() };
+    if !is_expected {
+        return Err(format!("a link giving {linked:?} left the executable {}", executable.escape_ascii()));
     }
-    if fault.is_none() {
-        for object in objects {
-            let path = Path::new(CODEGEN_OBJECT_DIRECTORY).join(format!("{}.o", object.name));
-            if platform.files.read(&path).ok().as_deref() != Some(object.bytes.as_slice()) {
-                return Err(format!("{} does not hold its object", path.display()));
-            }
+    for (object, path) in objects.iter().zip(&object_paths) {
+        let bytes = platform.files.read(path).map_err(|error| error.to_string())?;
+        if bytes != object.bytes && (is_faultless || bytes != LAST_OBJECT) {
+            return Err(format!("{} does not hold its object", path.display()));
         }
     }
     Ok(())
@@ -1824,7 +1850,7 @@ fn link_check(seed: Seed, outcome: LinkerOutcome, objects: &[Object]) -> Result<
 /// Code generation over the corpus, as `debug` builds it and in two files a module as `release` does, on a
 /// `SimulatedExecutor` gives the objects of one thread under every schedule seed; linking the first on the simulated
 /// platform under the seed's write faults, once for each outcome of a scripted linker, gives the error of the fault
-/// met, each naming its path or the linker, and leaves no executable when it fails.
+/// met, each naming its path or the linker, and leaves the last executable when it fails.
 #[test]
 fn codegen_schedules() {
     let corpus = codegen_corpus();
@@ -1879,6 +1905,10 @@ fn codegen_schedules_for_every_target() {
 fn cross_target_write_faults() {
     let source = Platform::real().files.read(Path::new("examples/hello/main.nl")).expect("hello reads");
     let source = String::from_utf8(source).expect("hello is UTF-8");
+    let object_paths = |target: &str| {
+        let directory = Path::new(CODEGEN_OBJECT_DIRECTORY).join(target);
+        ["main.o", "std-_io.o"].map(|name| directory.join(name))
+    };
     // The exit code, what both streams said, the objects written and the path whose write failed: a diagnostic goes to
     // standard output, an unsupported phase's end to standard error.
     let build = |seed: Seed, target: &str, faults: Faults| {
@@ -1886,8 +1916,7 @@ fn cross_target_write_faults() {
         let platform = Platform { console: console.clone(), ..platform_with(seed, &[(MAIN_PATH, &source)]) };
         platform.faults.rates_set(faults);
         let code = cli::run(&["build", MAIN_PATH, "-target", target].map(str::to_owned), &platform);
-        let directory = Path::new(CODEGEN_OBJECT_DIRECTORY).join(target);
-        let objects = ["main.o", "std-_io.o"].map(|name| platform.files.read(&directory.join(name)).ok());
+        let objects = object_paths(target).map(|path| platform.files.read(&path).ok());
         let text = [console.output(), console.error()].concat();
         (code, String::from_utf8_lossy(&text).into_owned(), objects, fault_first(&platform, &CHANGE_ERRORS))
     };
@@ -1911,11 +1940,14 @@ fn cross_target_write_faults() {
                 Some(fault) => {
                     code == 3
                         && fault.at.starts_with(Path::new(CODEGEN_OBJECT_DIRECTORY).join(target))
-                        && error.contains(&format!(
-                            "{} could not be written: {}",
-                            fault.at.display(),
-                            fault_text(fault)
-                        ))
+                        && fault_path_is_named(
+                            fault,
+                            |path| {
+                                let failed = format!("{} could not be written: {}", path.display(), fault_text(fault));
+                                error.contains(&failed)
+                            },
+                            &object_paths(target),
+                        )
                         && !error.contains(CROSS_LINK_PHASE)
                 }
                 None => {
