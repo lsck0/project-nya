@@ -494,7 +494,7 @@ Rust allocator is mimalloc, and a block of Rust's made during a part would lie i
 AddressSanitizer never have the arena, and the unit tests that run a part do so over glibc's internal names,
 `GlibcAllocator`. The words of `NYA_LLVM_ARENA` choose how it runs: `off` leaves LLVM on the system's allocator,
 `protect` makes a closed slice unreadable until its next turn and aborts on the free or the realloc of a block that
-outlived its part, `forget` leaves LLVM's teardown undone, `stats` prints the counters to standard error at the end.
+outlived its part, `forget` leaves LLVM's teardown undone, `stats` prints the counters to standard error at the end. Any other word is named on standard error, exit 2.
 
 Its counters are events as every stage's are, Observability: after each build `nya` adds what the arena counted to the
 trace as the counters `arena.parts`, `arena.slices`, `arena.no_slice`, `arena.spilled_calls`, `arena.spilled_bytes`,

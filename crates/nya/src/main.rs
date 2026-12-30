@@ -34,21 +34,35 @@ fn workers_wanted(platform: &Platform) -> usize {
 }
 
 /// The settings for `threads` workers and the calling thread, from the words of `NYA_LLVM_ARENA`, separated by spaces or
-/// commas: `off`, `protect`, `forget` and `stats`; `None` where they say off.
-fn arena_settings(words: Option<&str>, threads: usize) -> Option<ArenaSettings> {
-    let words = words.unwrap_or_default();
-    let holds = |word: &str| words.split([' ', ',']).any(|found| found == word);
-    let protect = holds("protect");
-    let per_thread = if protect { SLICES_PER_THREAD } else { 1 };
-    let slices = u32::try_from((threads + 1) * per_thread).unwrap_or(u32::MAX);
-    (!holds("off")).then_some(ArenaSettings { slices, protect, forget: holds("forget"), stats: holds("stats") })
+/// commas: `off`, `protect`, `forget` and `stats`; `None` where they say off, and any other word as the error.
+fn arena_settings(words: Option<&str>, threads: usize) -> Result<Option<ArenaSettings>, &str> {
+    let mut is_off = false;
+    let mut settings = ArenaSettings { slices: 0, protect: false, forget: false, stats: false };
+    for word in words.unwrap_or_default().split([' ', ',']).filter(|word| !word.is_empty()) {
+        match word {
+            "off" => is_off = true,
+            "protect" => settings.protect = true,
+            "forget" => settings.forget = true,
+            "stats" => settings.stats = true,
+            unknown => return Err(unknown),
+        }
+    }
+    let per_thread = if settings.protect { SLICES_PER_THREAD } else { 1 };
+    settings.slices = u32::try_from((threads + 1) * per_thread).unwrap_or(u32::MAX);
+    Ok((!is_off).then_some(settings))
 }
 
 fn main() -> ExitCode {
     let platform = Platform::real();
     let words = platform.environment.variable(ARENA_VARIABLE);
-    if let Some(settings) = arena_settings(words.as_deref(), workers_wanted(&platform)) {
-        arena_prepare(settings);
+    match arena_settings(words.as_deref(), workers_wanted(&platform)) {
+        Ok(Some(settings)) => arena_prepare(settings),
+        Ok(None) => {}
+        Err(word) => {
+            let taken = "it takes off, protect, forget and stats";
+            platform.console.error_write(format!("nya: {ARENA_VARIABLE} has no word `{word}`: {taken}\n").as_bytes());
+            return ExitCode::from(cli::EXIT_USAGE);
+        }
     }
     let exit_code = deep_stack_run(|| cli::process_run(&platform, &BUILD));
     // The build's trace counts a refusal too, `arena.refused`; code generation then ran on the system's allocator.
@@ -66,10 +80,12 @@ mod tests {
     /// The words of `NYA_LLVM_ARENA` become slices, `protect` doubling them, and `off` leaves the arena out.
     #[test]
     fn the_words_of_the_arena_become_its_settings() {
-        assert_eq!(arena_settings(Some("off"), 4), None);
-        let settings = arena_settings(Some("protect,stats"), 4).expect("the arena stays on");
-        assert_eq!(settings, ArenaSettings { slices: 10, protect: true, forget: false, stats: true });
-        assert_eq!(arena_settings(None, 4).map(|found| found.slices), Some(5));
-        assert!(arena_settings(Some("forget"), 4).is_some_and(|found| found.forget));
+        let plain = ArenaSettings { slices: 5, protect: false, forget: false, stats: false };
+        assert_eq!(arena_settings(None, 4), Ok(Some(plain)));
+        assert_eq!(arena_settings(Some("off"), 4), Ok(None));
+        let protected = ArenaSettings { slices: 10, protect: true, stats: true, ..plain };
+        assert_eq!(arena_settings(Some("protect, stats"), 4), Ok(Some(protected)));
+        assert_eq!(arena_settings(Some("forget"), 4), Ok(Some(ArenaSettings { forget: true, ..plain })));
+        assert_eq!(arena_settings(Some("stats protct"), 4), Err("protct"));
     }
 }

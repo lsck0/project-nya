@@ -776,6 +776,27 @@ fn memory_limited(nya: &str, words: &[&str], address_bytes: u64) -> ProcessComma
     })
 }
 
+/// A word `NYA_LLVM_ARENA` does not have is named and nothing runs, since a build that ignored it would look tested.
+#[test]
+fn a_misspelt_word_of_the_arena_ends_the_command() {
+    let platform = Platform::real();
+    let nya_run_with = |words: &str| {
+        let command = ProcessCommand {
+            program: nya_path(&platform).into(),
+            arguments: vec!["version".to_owned()],
+            directory: None,
+            environment: vec![("NYA_LLVM_ARENA".to_owned(), words.to_owned())],
+        };
+        platform.processes.run(&crate::process::core_limited(&command)).expect("nya runs")
+    };
+    assert_eq!(nya_run_with("protect, stats").code, Some(0));
+    let output = nya_run_with("stats protct");
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.code, Some(2), "{error}");
+    assert_eq!(error, "nya: NYA_LLVM_ARENA has no word `protct`: it takes off, protect, forget and stats\n");
+    assert!(output.stdout.is_empty());
+}
+
 /// The least address space that `nya` starts in, where the dynamic loader finds room for its libraries.
 fn address_bytes_least(platform: &Platform, nya: &str) -> u64 {
     let starts = |address_bytes: &u64| {
