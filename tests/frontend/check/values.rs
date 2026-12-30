@@ -4,6 +4,7 @@ use frontend::diagnostic::Code;
 use harness::sim::Seed;
 
 use super::super::check::{check_run, codes_and_lines, platform_with_std, position};
+use super::depth::{checked, program, relayed};
 
 const TYPES: &str = "scope main;
 
@@ -159,6 +160,26 @@ fn a_part_of_a_type_past_the_largest_size_is_one_error_behind_a_pointer() {
         assert_eq!((code, diagnostics.len()), (u8::from(errors > 0), errors), "{statement}: {diagnostics:?}");
         let codes = diagnostics.iter().all(|diagnostic| diagnostic["code"] == Code::TypeTooLarge.to_string());
         assert!(codes, "{statement}: {diagnostics:?}");
+    }
+    let big = "const Big := struct(T: type) { a: T[1048576]; last: u8; };\n\
+               const Pair := struct(T: type) { left: T; right: ?*Pair(T); };\n\
+               const Tag := struct(T: type) { last: u8; };";
+    for ([taken, given, read], errors) in [
+        (["$P", "?*D", "if let .some(held) := deep { return held.last; }"], 1),
+        (["?*Big($T)", "?*D", "if let .some(held) := deep { return held.last; }"], 1),
+        (["**Big($T)", "**D", "let held := *deep; if held.last > 0 { return 1; }"], 1),
+        (["$P", "(*D, u8)", "let (held, _) := deep; if held.last > 0 { return 1; }"], 1),
+        (["Slice(*Big($T))", "Slice(*D)", "if deep[0].last > 0 { return 1; }"], 1),
+        (["(*Big($T))[2]", "(*D)[2]", "if deep[0].last > 0 { return 1; }"], 1),
+        (["$P", "Pair(*D)", "if deep.left.last > 0 { return 1; }"], 1),
+        (["fn() -> *Big($T)", "fn() -> *D", "if deep().last > 0 { return 1; }"], 1),
+        (["$P", "Tag(D)", "if deep.last > 0 { return 1; }"], 0),
+    ] {
+        let program =
+            program(&format!("{big}\n{}", relayed(taken, &given.replace('D', "Big(Big(Big(Big(u8))))"), read)), "");
+        let checked = checked(&program);
+        let expected = vec![(Code::TypeTooLarge.to_string(), "outer".to_owned()); errors];
+        assert_eq!(checked.errors, expected, "{taken} {given}: {:?}", checked.messages);
     }
 }
 

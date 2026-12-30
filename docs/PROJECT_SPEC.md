@@ -11222,11 +11222,10 @@ Requirement ids point to where the rule lives now.
   that fits exactly wins before one that converts, and among equally good ones the reading one is taken where nothing
   writes, since "anything else reads", R-278. Rejected: the reading one always, which converted an index that another
   operator takes as it is.
-- 2026-12-30, `component.type_checker` raised from 24,448 to 24,900 lines and `component.linking` lowered from 12,000
-  to 11,548, the total unchanged, decided by the agent as COMPILER_SPEC, Line budgets, allows. The fixes of programs
-  that ran wrongly bring the checker to 24,591 lines, and those reviewed beside them, a type past the largest size among
-  them, stand in the same files. Linking measures 868 and has the most room. Rejected: a
-  raise of 2%, which would raise the total.
+- 2026-12-30, `component.type_checker` raised from 24,448 to 24,900 lines and `component.linking` lowered from 12,000 to
+  11,548, the total unchanged, decided by the agent as COMPILER_SPEC, Line budgets, allows. The fixes of programs that
+  ran wrongly bring the checker to 24,609 lines, and those reviewed beside them, a type past the largest size among
+  them, to 24,804. Linking measures 868 and has the most room. Rejected: a raise of 2%, which would raise the total.
 - 2026-12-30, what `nya bind` does with C that clang or a linker takes badly, decided by the agent under the principles
   of R-304, "nothing is left out in silence", and of R-337, by which a valid header never ends the compiler. A macro
   that takes more than 65,536 tokens to expand, or as many bytes of text by `#` and `##`, is left out with a warning,
@@ -11441,12 +11440,14 @@ Requirement ids point to where the rule lives now.
   which has to know what no build uses any more, is to remove them too.
 - 2026-12-30, where a type of a type constructor past the largest size is reported, decided by the agent under the
   principles of R-330, R-337 (no crash on a program) and R-142: a pointer to one is no error, and the body that reads a
-  part of what it points to or steps over it has the error, `N0025`. An instance whose arguments are such a type, or
-  make one of its parameters, or hold a function of which this is true, has none: every body that names the instance has
-  it, whether it calls it, passes it or holds it as a value, and since what is compiled is named from a function without
-  arguments on, one always does. A type nested too deep, R-311, `N0050`, follows the same rule. So no error stands in
-  `std` for a type of the program. Rejected: the error wherever such a pointer is written, since a declaration that only
-  passes one on needs no size; and to read the arguments of a call, which one through a function value has not.
+  part of what it points to or steps over it has the error, `N0025`. An instance whose arguments are such a type or lead
+  to one has none: every body that names the instance has it, whether it calls it, passes it or holds it as a value, and
+  since what is compiled is named from a function without arguments on, one always does. A type nested too deep, R-311,
+  `N0050`, follows the same rule. So no error stands in `std` for a type of the program. One walk over the arguments
+  answers for the instance and for whoever names it, so the two never disagree; it stops at a type without arguments and
+  at a constructor that grows its own, whose declarations write what follows. Rejected: the error wherever such a
+  pointer is written, since a declaration that only passes one on needs no size; and to read the arguments of a call,
+  which one through a function value has not.
 - 2026-12-30, the prefix `__nya_`, decided by the agent under the principles of R-057 and R-337: codegen names its own
   functions under it, so a `@c_import` of such a symbol is the error a `llvm.` one is, `N0013`. Rejected: to rename
   what codegen makes where a program takes the name, since the runtime's own symbols would differ by program.

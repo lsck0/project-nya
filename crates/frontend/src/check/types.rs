@@ -105,7 +105,7 @@ pub fn type_pool_new() -> TypePool<TypeKey> {
     TypePool::new([TypeKey::Error].into_iter().chain(scalars).chain([TypeKey::ListEnd]))
 }
 
-/// The parts of a list that are replaced without a call to the allocator; few lists have more.
+/// The parts of a list that are read and replaced without a call to the allocator; few lists have more.
 const FEW_PARTS: usize = 8;
 
 impl TypeList {
@@ -126,13 +126,28 @@ impl TypeList {
     }
 
     fn substitute(self, db: Db<'_>, arguments: &[Type]) -> Self {
-        let mut few = [Type::ERROR; FEW_PARTS];
-        let parts = self.types(db).map(|part| part.substitute(db, arguments));
+        self.read(db, |parts| {
+            let mut few = [Type::ERROR; FEW_PARTS];
+            let made = parts.iter().map(|part| part.substitute(db, arguments));
+            if parts.len() > FEW_PARTS {
+                return Self::of(db, &made.collect::<Vec<Type>>());
+            }
+            few.iter_mut().zip(made).for_each(|(place, part)| *place = part);
+            Self::of(db, &few[..parts.len()])
+        })
+    }
+
+    /// Gives `read` the types of the list, without a call to the allocator where they are few.
+    pub(super) fn read<Read, Given>(self, db: Db<'_>, read: Read) -> Given
+    where
+        Read: FnOnce(&[Type]) -> Given,
+    {
         if self.types(db).nth(FEW_PARTS).is_some() {
-            return Self::of(db, &parts.collect::<Vec<Type>>());
+            return read(&self.to_vec(db));
         }
-        let count = few.iter_mut().zip(parts).map(|(place, part)| *place = part).count();
-        Self::of(db, &few[..count])
+        let mut few = [Type::ERROR; FEW_PARTS];
+        let count = few.iter_mut().zip(self.types(db)).map(|(place, part)| *place = part).count();
+        read(&few[..count])
     }
 
     pub fn types(self, db: Db<'_>) -> impl Iterator<Item = Type> + '_ {

@@ -30,7 +30,7 @@ use crate::database::{
 };
 use crate::diagnostic::{Code, Diagnostic, FileId, Span};
 use crate::expand::{self, Expanded, Expansion};
-use crate::instances::HeldBy;
+use crate::instances::{HeldBy, has_grown_argument};
 use crate::interpret::{BodyAsks, EntryRefusal, body_asks_set};
 use crate::lang::{self, Intrinsic, Scalar, TrapKind};
 use crate::layout::{self, LayoutKind};
@@ -1549,29 +1549,95 @@ pub(crate) fn constant_body_build(db: Db<'_>, declaration: Declaration, seen: Se
     sizes_checked(db, holder, declared, checker.body)
 }
 
-/// The type past the largest size or nested too deep that the arguments of a generic function's instance are or make of
-/// its parameters, themselves or behind a pointer, or that a function among its arguments brings. Each body that names
-/// the instance has the error, never its own body: what is compiled is named from a function without arguments on, so
-/// one of them always has it.
+/// The type past the largest size or nested too deep that the arguments of a generic function's instance are, make of its
+/// parameters or lead to, `TypesBrought`. Each body that names the instance has the error, never its own body: what is
+/// compiled is named from a function without arguments on, so one of them always has it.
 fn unsized_type_brought(db: Db<'_>, instance: Instance) -> Option<Type> {
-    let arguments = instance.arguments(db);
-    if arguments.is_empty() {
+    if instance.arguments(db).is_empty() {
         return None;
     }
-    let signature = queries::declaration_signature(db, instance.declaration(db));
-    let parameters = signature.function().map_or(&[][..], |function| &function.parameters);
-    let taken = parameters.iter().filter_map(|&parameter| {
-        let made = parameter.substitute(db, arguments);
-        (made != parameter).then_some(made)
-    });
-    let mut brought = arguments.iter().copied().chain(taken);
-    brought.find_map(|written| {
-        if let TypeKey::KnownFunction(passed) = *written.key(db) {
-            return unsized_type_brought(db, passed);
+    let mut brought = TypesBrought { types: [Type::ERROR; TYPES_BROUGHT_MAX], count: 0 };
+    brought.instance_add(db, instance);
+    let mut next = 0;
+    while next < brought.count {
+        let written = brought.types[next];
+        if layout::type_passes_size_max(db, written) {
+            return Some(written);
         }
-        let pointee = written.pointee(db).map(|(pointee, _)| pointee);
-        std::iter::once(written).chain(pointee).find(|&reached| layout::type_passes_size_max(db, reached))
-    })
+        brought.held_add(db, written);
+        next += 1;
+    }
+    None
+}
+
+/// The types that an instance's arguments lead to through pointers, tuples, unions, functions and what a generic type
+/// holds of its own arguments, each once and nearest first. A type without arguments leads no further: what it points to
+/// is written at its declaration, and whoever reads that has the error itself. Of more than there is room for the rest
+/// is left out, for the instance and for whoever names it alike.
+struct TypesBrought {
+    types: [Type; TYPES_BROUGHT_MAX],
+    count: usize,
+}
+
+const TYPES_BROUGHT_MAX: usize = 256;
+
+impl TypesBrought {
+    fn add(&mut self, written: Type) {
+        let is_known = written.as_scalar().is_some() || self.types[..self.count].contains(&written);
+        if !is_known && self.count < TYPES_BROUGHT_MAX {
+            self.types[self.count] = written;
+            self.count += 1;
+        }
+    }
+
+    /// Adds what `written`, over a parameter, is over `arguments`.
+    fn made_add(&mut self, db: Db<'_>, written: Type, arguments: &[Type]) {
+        let made = written.substitute(db, arguments);
+        if made != written {
+            self.add(made);
+        }
+    }
+
+    fn instance_add(&mut self, db: Db<'_>, instance: Instance) {
+        let arguments = instance.arguments(db);
+        for &argument in arguments {
+            self.add(argument);
+        }
+        let signature = queries::declaration_signature(db, instance.declaration(db));
+        for &parameter in signature.function().map_or(&[][..], |function| &function.parameters) {
+            self.made_add(db, parameter, arguments);
+        }
+    }
+
+    fn held_add(&mut self, db: Db<'_>, written: Type) {
+        if let TypeKey::KnownFunction(passed) = *written.key(db) {
+            self.instance_add(db, passed);
+        } else if let TypeKey::Instance { declaration, arguments } = *written.key(db) {
+            // What is too large over any argument or grows without end is an error of the declaration.
+            let is_reported =
+                queries::declaration_layout(db, Instance::of(db, declaration)).kind == LayoutKind::TooLarge;
+            if !is_reported && !has_grown_argument(db, declaration) {
+                arguments.read(db, |arguments| self.members_add(db, declaration, arguments));
+            }
+        } else {
+            for part in written.parts(db) {
+                self.add(part);
+            }
+        }
+    }
+
+    fn members_add(&mut self, db: Db<'_>, declaration: Declaration, arguments: &[Type]) {
+        let signature = queries::declaration_signature(db, declaration);
+        if let SignatureKind::Struct(fields) | SignatureKind::CUnion(fields) = &signature.kind {
+            for field in fields {
+                self.made_add(db, field.field_type, arguments);
+            }
+        } else if let SignatureKind::Union(variants) = &signature.kind {
+            for payload in variants.iter().filter_map(|variant| variant.payload) {
+                self.made_add(db, payload, arguments);
+            }
+        }
+    }
 }
 
 /// The types that a body reaches through a pointer, reading a part of one or stepping over one, and those that the

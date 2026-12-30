@@ -306,6 +306,47 @@ fn a_deep_type_behind_a_pointer_is_one_error_where_it_is_brought() {
         let checked = checked(&program(&declarations, ""));
         assert_eq!(checked.errors, [("N0050".to_owned(), "outer".to_owned())], "{value}: {:?}", checked.messages);
     }
+    let boxed = "const Box := struct(T: type) { value: ?*T; last: u8; };";
+    for (count, [taken, given, read]) in [
+        (70, ["$P", "?*D", "if let .some(held) := deep { return held.last; }"]),
+        (65, ["?*Box($T)", "?*D", "if let .some(held) := deep { return held.last; }"]),
+        (65, ["**Box($T)", "**D", "let held := *deep; if held.last > 0 { return 1; }"]),
+        (70, ["$P", "(*D, u8)", "let (held, _) := deep; if held.last > 0 { return 1; }"]),
+        (65, ["Slice(*Box($T))", "Slice(*D)", "if deep[0].last > 0 { return 1; }"]),
+        (65, ["(*Box($T))[2]", "(*D)[2]", "if deep[0].last > 0 { return 1; }"]),
+        (65, ["*Box($T)", "*D", "let copy := *deep; if copy.last > 0 { return 1; }"]),
+        (65, ["fn() -> *Box($T)", "fn() -> *D", "if deep().last > 0 { return 1; }"]),
+    ] {
+        let program = program(&format!("{boxed}\n{}", relayed(taken, &given.replace('D', &boxes(count)), read)), "");
+        let checked = checked(&program);
+        assert_eq!(
+            checked.errors,
+            [("N0050".to_owned(), "outer".to_owned())],
+            "{taken} {given}: {:?}",
+            checked.messages
+        );
+    }
+    // A constructor that grows its own argument has the one error, and what is written at one is no matter of its users.
+    let far = format!(
+        "const Box := struct(T: type) {{ value: ?*T; }};\nconst Far := struct(T: type) {{ held: {}; last: T; }};",
+        boxes(70)
+    );
+    let growing = "const Nested := struct(T: type) { inner: ?*Nested(T[2]); last: T; };";
+    for (declared, given, marked) in [(growing, "*Nested(u8)", "Nested"), (far.as_str(), "*Far(u8)", "Far")] {
+        let checked =
+            checked(&program(&format!("{declared}\n{}", relayed("$P", given, "if deep.last > 0 { return 1; }")), ""));
+        assert_eq!(checked.errors, [("N0050".to_owned(), marked.to_owned())], "{given}: {:?}", checked.messages);
+    }
+}
+
+/// Two generic functions that take `taken` and `read` a part of what it leads to, the one through the other, and
+/// `outer`, which gives them a `given`.
+pub fn relayed(taken: &str, given: &str, read: &str) -> String {
+    format!(
+        "const reader := fn(deep: {taken}) -> u8 {{ {read} return 0; }};\n\
+         const relay := fn(deep: {taken}) -> u8 {{ if reader(deep) > 0 {{ return 2; }} {read} return 0; }};\n\
+         const outer := fn(deep: {given}) -> u8 {{ return relay(deep); }};"
+    )
 }
 
 /// A pointer, an array and `?` are no instances of a type constructor, so none of them counts as a level of a type
