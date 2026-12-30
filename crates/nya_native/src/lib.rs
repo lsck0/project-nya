@@ -23,7 +23,7 @@ pub use llvm::*;
 #[cfg(feature = "llvm")]
 pub use llvm_arena::{
     ArenaCounts, ArenaPart, ArenaSettings, SLICES_PER_THREAD, arena_counters_take, arena_enable, arena_is_refused,
-    arena_prepare,
+    arena_prepare, arena_prepared_enable,
 };
 #[cfg(feature = "signal")]
 pub use signal::*;

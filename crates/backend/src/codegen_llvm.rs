@@ -324,6 +324,7 @@ pub fn modules_generate(
         Err(record) => return vec![Err(CodegenError::crashed("the program", record))],
     };
     let jobs = jobs_list(split.parts, sharings, can_trap && trap_report(options).is_some());
+    nya_native::arena_prepared_enable();
     let generated = jobs_generate(executor, jobs, options);
     generated_count(&generated);
     arena_record();
@@ -338,6 +339,7 @@ pub fn module_generate(module: &Arc<Module>, options: &CodegenOptions) -> Result
     let end = ordered.order.len() as u32;
     let part = ModulePart { module: ordered, module_index: 0, name: module.name.clone(), start: 0, end };
     let is_output = true;
+    nya_native::arena_prepared_enable();
     let generated = [part_generate(&part, &PartSharing::default(), options, trap_report(options).as_ref(), is_output)];
     generated_count(&generated);
     arena_record();
@@ -963,10 +965,11 @@ struct DirectCall<'call> {
     arguments: &'call [u32],
 }
 
-/// What a thread keeps from one part to the next, so that the allocator is called when a part needs more than any before
-/// it, never once for each part. `frame_slots` holds the address of each stack slot of the function being written, made
-/// at its first use, and `frame` the buffers its frame is found in. It is taken before LLVM's arena opens: the first take
-/// on a thread registers the destructors of the thread's scratch, which `ArenaCounts::thread_exits` counts inside a part.
+/// What a thread keeps from one part to the next, so that the allocator is called when a part needs more than any
+/// before it, never once for each part. `frame_slots` holds the address of each stack slot of the function being
+/// written, made at its first use, and `frame` the buffers its frame is found in. It is taken before LLVM's arena
+/// opens: the first take on a thread registers the destructors of the thread's scratch, which
+/// `ArenaCounts::thread_exits` counts inside a part.
 struct PartScratch {
     frame_slots: Vec<Option<ValueId>>,
     frame: FrameScratch,

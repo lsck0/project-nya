@@ -80,9 +80,7 @@ pub fn arena_enable(settings: ArenaSettings) -> bool {
     stands
 }
 
-/// Keeps `settings` for the first part of the process, which turns the arena on as `arena_enable` does, so that a command
-/// that generates no code reserves nothing. Where the machine refuses the slices, half as many are asked for, down to
-/// those of one thread, and a thread that then finds none runs its parts on the system's allocator.
+/// Keeps `settings` for `arena_prepared_enable`, so that a command that generates no code reserves nothing.
 pub fn arena_prepare(settings: ArenaSettings) {
     let _kept_before = PREPARED.set(settings);
 }
@@ -93,7 +91,11 @@ const _: () = assert!(SLICES_PROTECTED_MIN as usize == SLICES_PER_THREAD);
 
 static PREPARED: OnceLock<ArenaSettings> = OnceLock::new();
 
-fn arena_prepared_enable() {
+/// Turns the arena on with the settings `arena_prepare` kept, once: before the parts go to the workers, since the
+/// mapping is tried at twice its size and would leave another part too little for that moment. Where the machine
+/// refuses the slices, half as many are asked for, down to those of one thread, and a thread that then finds none runs
+/// its parts on the system's allocator.
+pub fn arena_prepared_enable() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
         let Some(mut settings) = PREPARED.get().copied() else { return };
@@ -177,7 +179,6 @@ pub struct ArenaPart {
 impl ArenaPart {
     /// `None` where the process runs without the arena, or no slice is left.
     pub fn open() -> Option<Self> {
-        arena_prepared_enable();
         let _outlived = unanswered_take();
         let functions = functions()?;
         let count = usize::try_from((functions.slices_per_thread)())
@@ -707,6 +708,23 @@ mod tests {
                 });
             });
             assert!((HEADER_BYTES..HEADER_BYTES + (1 << 20)).contains(&named), "{named} bytes");
+        });
+    }
+
+    /// Slices that a limit has no room for are halved until they fit, before any part runs.
+    #[test]
+    fn slices_that_do_not_fit_a_limit_are_halved_until_they_do() {
+        const SLICE_BYTES: usize = 256 << 20;
+        in_child("slices_that_do_not_fit_a_limit_are_halved_until_they_do", || {
+            let held = crate::reserve::address_space_bytes;
+            let before = held();
+            // Room for the mapping of two slices, twice as much and one more, and not for that of four.
+            address_space_limit((before + 5 * SLICE_BYTES + (1 << 20)) as u64);
+            super::arena_prepare(ArenaSettings { slices: 9, protect: false, forget: false, stats: false });
+            super::arena_prepared_enable();
+            assert!(!super::arena_is_refused());
+            let taken = held() - before;
+            assert!((2 * SLICE_BYTES..2 * SLICE_BYTES + (1 << 20)).contains(&taken), "{taken} bytes");
         });
     }
 
