@@ -11242,3 +11242,7 @@ Requirement ids point to where the rule lives now.
 - 2026-12-30, a pipe or a device that an `import` or an `embed` names, decided by the agent under the principles of
   R-337: it is not read, since its read may never end, and is the error of a file that does not read, `N0002`. The root
   file may be one, as a shell's `<(...)` is, and a directory's scope still passes over them.
+- 2026-12-30, `component.nya_native` raised from 5,850 to 6,000 lines and `component.linking` lowered from 11,548 to
+  11,398, the total unchanged, decided by the agent as COMPILER_SPEC, Line budgets, allows. The fixes of `nya bind`
+  stand in `clang.cpp`, where alone clang's tokens and types are seen, and bring the crate to 5,976 lines. Linking
+  measures 868 and has the most room. Rejected: a raise of 2%, 117 lines, which is not enough.
