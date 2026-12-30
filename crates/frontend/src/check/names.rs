@@ -1,6 +1,7 @@
 //! Names, R-258, and what they give: the lookup in a file, the prelude and the scalars, a path through scopes, an alias
 //! followed to what it names, a local's scope, a declaration used as a value, and `let`.
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
@@ -12,7 +13,9 @@ use super::clauses::is_declared_as;
 use super::generics::{self, CompileTimeKind, Members, ParameterMeaning, members_of};
 use super::operators::is_alike;
 use super::patterns::variant_find;
-use super::scope_parameters::{has_every_parameter, import_under_arguments, parameters_unset};
+use super::scope_parameters::{
+    has_every_parameter, holds_arguments, import_as_written, import_under_arguments, parameters_unset,
+};
 use super::scopes::{self, Told, signature_told};
 use super::shaders::GpuMark;
 use super::{
@@ -297,10 +300,7 @@ impl Found {
             Self::Scope(target) => Some(Some(*target)),
             Self::Nothing { silent: true } => Some(None),
             Self::Declarations(named) if named.kind() == DeclarationKind::Import => {
-                match queries::declaration_signature(db, named.first()).kind {
-                    SignatureKind::Import(target) => Some(target),
-                    _ => Some(None),
-                }
+                Some(import_scope_named(db, named.first()))
             }
             _ => None,
         }
@@ -403,8 +403,66 @@ fn member_declared(db: Db<'_>, target: Option<ScopeTarget>, name: &str) -> Found
 /// What an alias names, anything else unchanged.
 fn alias_follow(db: Db<'_>, found: Found) -> Found {
     match alias_of(&found) {
-        Some(alias) => queries::alias_target(db, alias),
+        Some(alias) => alias_named(db, alias),
         None => found,
+    }
+}
+
+thread_local! {
+    static ARE_NAMES_AS_WRITTEN: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether the names this thread follows lead through an import with arguments into the file as written, whose
+/// declarations have the names and the syntax that they have under any arguments, `names_as_written`.
+fn are_names_as_written() -> bool {
+    ARE_NAMES_AS_WRITTEN.get()
+}
+
+/// Sets `are_names_as_written`, `false` for the body of a query, which answers the same whoever asks, and gives back
+/// what it was.
+pub(crate) fn names_as_written_set(are_as_written: bool) -> bool {
+    ARE_NAMES_AS_WRITTEN.replace(are_as_written)
+}
+
+/// Runs `read` with the names it follows read as written, so that it asks for no argument's value: what a declaration
+/// needs is the same under any arguments, and finite where the scopes are not. A program that gives none reads them
+/// so anyway.
+pub(super) fn names_as_written<Answer, Read>(db: Db<'_>, read: Read) -> Answer
+where
+    Read: FnOnce() -> Answer,
+{
+    /// What the names were read as before, also where a phase's end unwinds.
+    struct Before {
+        are_as_written: bool,
+    }
+    impl Drop for Before {
+        fn drop(&mut self) {
+            names_as_written_set(self.are_as_written);
+        }
+    }
+    let are_as_written = names_as_written_set(queries::program_gives_arguments(db));
+    let _before = Before { are_as_written };
+    read()
+}
+
+/// What an alias names, as the names of this thread are read.
+pub(super) fn alias_named(db: Db<'_>, alias: Declaration) -> Found {
+    if are_names_as_written() {
+        queries::alias_as_written(db, alias.written(db))
+    } else {
+        queries::alias_target(db, alias)
+    }
+}
+
+/// The scope an import names, as the names of this thread are read; `None` when a diagnostic elsewhere says why it has
+/// none.
+fn import_scope_named(db: Db<'_>, import: Declaration) -> Option<ScopeTarget> {
+    if are_names_as_written() && holds_arguments(db, import) {
+        return import_as_written(db, import);
+    }
+    match queries::declaration_signature(db, import).kind {
+        SignatureKind::Import(target) => target,
+        _ => None,
     }
 }
 
@@ -420,11 +478,8 @@ fn alias_of(found: &Found) -> Option<Declaration> {
 /// says why it has none; `None` for a declaration of anything else.
 pub(crate) fn scope_bound(db: Db<'_>, entry: &NameEntry) -> Option<Option<ScopeTarget>> {
     match entry.kind {
-        DeclarationKind::Import => match queries::declaration_signature(db, entry.declaration).kind {
-            SignatureKind::Import(target) => Some(target),
-            _ => Some(None),
-        },
-        DeclarationKind::Alias => queries::alias_target(db, entry.declaration).scope(db),
+        DeclarationKind::Import => Some(import_scope_named(db, entry.declaration)),
+        DeclarationKind::Alias => alias_named(db, entry.declaration).scope(db),
         DeclarationKind::Function
         | DeclarationKind::Constant
         | DeclarationKind::Type
@@ -454,7 +509,7 @@ impl Walk {
         let mut steps = if whole { vec![found.declaration()] } else { Vec::new() };
         found = alias_follow(db, found);
         for name in names {
-            let member = member_of(db, file, &found, name, &|alias| Some(queries::alias_target(db, alias)));
+            let member = member_of(db, file, &found, name, &|alias| Some(alias_named(db, alias)));
             let Ok(Some(member)) = member else { break };
             steps.push(member.declaration());
             found = alias_follow(db, member);
@@ -617,7 +672,7 @@ pub(super) fn type_constant_seen(db: Db<'_>, asking: SourceFile, owner: Type, na
     let found = match (owner.as_scalar(), owner.as_declared(db)) {
         (Some(scalar), _) => scalar_member(db, asking, scalar, name),
         (None, Some((declaration, _))) => {
-            let member = type_member(db, asking, declaration, name, &|alias| Some(queries::alias_target(db, alias)));
+            let member = type_member(db, asking, declaration, name, &|alias| Some(alias_named(db, alias)));
             member.unwrap_or(Found::Nothing { silent: true })
         }
         (None, None) => Found::Nothing { silent: owner.is_error() },
@@ -739,7 +794,7 @@ pub(super) fn path_walk(db: Db<'_>, scope: Scope, names: &[&str]) -> Walk {
 /// Whether a declaration is an enum in error, or names one: a name it lacks may be one that the error lost.
 fn enum_is_in_error(db: Db<'_>, named: Declaration) -> bool {
     let is_alias = declaration_kind(db, named) == Some(DeclarationKind::Alias);
-    let named = if is_alias { queries::alias_target(db, named).declaration() } else { Some(named) };
+    let named = if is_alias { alias_named(db, named).declaration() } else { Some(named) };
     named.filter(|&named| is_declared_as(db, named, NodeKind::Enum)).is_some_and(|named| {
         queries::needs_too_long(db, named) || queries::declaration_signature(db, named).kind == SignatureKind::Error
     })
@@ -763,8 +818,8 @@ where
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct MacroNames {
     paths: Vec<(String, Declaration)>,
-    /// The scopes it binds whose files are outlined or stand under arguments, R-229, and its aliases of what those hold,
-    /// where `queries::macro_at` looks up each name called.
+    /// The scopes it binds whose files are outlined or stand under arguments, R-229, and its aliases of what those
+    /// hold, where `queries::macro_at` looks up each name called.
     unread: Vec<String>,
     /// Whether the file is outlined itself, so that no path is known here.
     is_unread: bool,
@@ -824,6 +879,9 @@ pub(crate) fn macro_names_build(db: Db<'_>, file: SourceFile) -> MacroNames {
 /// Whether an import sets parameters of what it names, or an alias of the same file starts from one that does. What
 /// such a name means follows from values, and what computes them asks for the file's macros too.
 fn leads_through_arguments(names: &DeclarationTable, entry: &NameEntry) -> bool {
+    if !names.gives_arguments {
+        return false;
+    }
     let mut entry = entry;
     // As many aliases follow each other as are followed, or one leads back to itself.
     for _ in 0..NEEDS_MAX {
@@ -875,10 +933,14 @@ fn macro_found(found: &Found) -> Option<Declaration> {
     }
 }
 
-/// `macro_at`'s body.
+/// `macro_at`'s body. Whether a macro is called is the same under any arguments, so it is asked of the names as written:
+/// what the arguments on the way are may follow from the body that asks. Only a macro is then found in the scope that
+/// they give, whose parameters it reads.
 pub(crate) fn macro_at_build(db: Db<'_>, file: SourceFile, path: &str) -> Option<Declaration> {
     let names: Vec<&str> = path.split('.').collect();
-    macro_found(&path_walk(db, Scope::whole(db, file), &names).found)
+    let found = || macro_found(&path_walk(db, Scope::whole(db, file), &names).found);
+    names_as_written(db, found)?;
+    found()
 }
 
 /// Records the macros a declaration calls, whose callees its core tree no longer holds, R-340.
@@ -947,8 +1009,8 @@ fn target_open<'target>(
 ) -> (Found, std::str::Split<'target, char>) {
     if let Some((path, names)) = import_split(target) {
         let import = match queries::target_gives_arguments(target) {
-            true => import_under_arguments(db, alias),
-            false => scopes::import_scope(db, path),
+            true if !are_names_as_written() => import_under_arguments(db, alias),
+            _ => scopes::import_scope(db, path),
         };
         return (import.map_or(Found::Nothing { silent: true }, Found::Scope), names);
     }
@@ -985,6 +1047,11 @@ pub(crate) fn alias_target_build(db: Db<'_>, alias: Declaration) -> Found {
             is_followed.then(|| aliases_follow(db, alias, NEEDS_MAX + 1)).flatten()
         })
         .unwrap_or(Found::Nothing { silent: true })
+}
+
+/// `alias_as_written`'s body.
+pub(crate) fn alias_as_written_build(db: Db<'_>, alias: Declaration) -> Found {
+    names_as_written(db, || alias_target_build(db, alias))
 }
 
 /// What an alias names, `None` past `open_max` aliases that wait for each other.
@@ -1239,7 +1306,7 @@ pub(crate) fn function_duplicated(db: Db<'_>, declaration: Declaration) -> Optio
                 let SignatureKind::Attached(attached) = &signature.kind else { return None };
                 return attached_duplicated(db, declaration, attached);
             };
-            let members = type_members(db, owner, member, &|alias| Some(queries::alias_target(db, alias))).ok()?;
+            let members = type_members(db, owner, member, &|alias| Some(alias_named(db, alias))).ok()?;
             // One that another scope attaches is no member, and `names_diagnostics` says so where it takes a name.
             let is_member = |&position: &u32| members.table.ordered(position as usize).declaration == declaration;
             if members.positions.iter().any(is_member) {

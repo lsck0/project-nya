@@ -8,6 +8,7 @@ use frontend::editor::describe;
 use frontend::loader::Loaded;
 use frontend::query::{self, Location};
 use frontend::rename::{Replacement, name_renamable, rename_replacements};
+use serde_json::Value;
 
 use super::project_check;
 use crate::query::program;
@@ -177,6 +178,137 @@ fn arguments_that_need_the_scope_they_give_are_a_cycle() {
     assert_eq!(errors(RING_SOURCE, own), [message]);
 }
 
+const COUNTED: &str = "scope ring(n: u64 = 3, k: u64 = 1);
+
+pub const v: u64 = n;
+pub const w: u64 = k;
+pub const f := fn() -> u64 { return n; };
+";
+
+#[test]
+fn arguments_that_need_each_other_are_one_cycle() {
+    let two = |first: &str, second: &str| {
+        format!("const a := scope \"ring\"(.{{ {first} }});\nconst c := scope \"ring\"(.{{ {second} }});\n")
+    };
+    let cycle = |steps: &[&str]| {
+        let needs =
+            steps.iter().zip(steps.iter().cycle().skip(1)).map(|(step, next)| format!("`{step}` needs `{next}`"));
+        format!("`{}` needs itself to be computed: {}", steps[0], needs.collect::<Vec<String>>().join(", "))
+    };
+    for main in [two("n = c.v", "n = a.v"), two("n = c.f()", "n = a.f()"), two("n = c.v", "k = a.v")] {
+        assert_eq!(errors(COUNTED, &main), [format!("main.nl:2: {}", cycle(&["a", "c"]))], "{main}");
+    }
+    let three = format!("{}const d := scope \"ring\"(.{{ n = c.v }});\n", two("n = d.v", "n = a.v"));
+    assert_eq!(errors(COUNTED, &three), [format!("main.nl:2: {}", cycle(&["a", "d", "c"]))]);
+    let between = format!("{}const b := c.v + 1;\n", two("n = b", "n = a.v"));
+    assert_eq!(errors(COUNTED, &between), [format!("main.nl:2: {}", cycle(&["a", "b", "c"]))]);
+
+    let main = "scope main;\n\nconst other := scope \"other\";\npub const a := scope \"ring\"(.{ n = other.b });\n";
+    let other = "scope other;\n\nconst main := scope \"main\";\npub const b: u64 = main.a.v;\n";
+    let through = errors_of(&[("main.nl", main), ("other.nl", other), ("ring.nl", COUNTED)]);
+    assert_eq!(through, [format!("main.nl:4: {}", cycle(&["a", "b"]))]);
+    let main = "scope main;\n\nconst a := scope \"ring\"(.{ n = c.v });\nconst c := scope \"pool\"(.{ n = a.v });\n";
+    let pool = COUNTED.replace("scope ring", "scope pool");
+    let beside = errors_of(&[("main.nl", main), ("pool.nl", &pool), ("ring.nl", COUNTED)]);
+    assert_eq!(beside, [format!("main.nl:3: {}", cycle(&["a", "c"]))]);
+
+    let body = format!("const main := fn() {{\n{}    let unread := a.v;\n}};\n", two("n = c.v", "n = a.v"));
+    assert_eq!(errors(COUNTED, &body), [format!("main.nl:3: {}", cycle(&["a", "c"]))]);
+}
+
+/// Whether a call names a macro is asked of every body, also of one that the arguments on the way follow from.
+#[test]
+fn a_call_through_an_import_that_needs_the_calling_body_is_a_cycle_of_its_names() {
+    let ring = "scope ring(n: u64 = 4);
+const s := scope \"ring\"(.{ n = 1 });
+const t := scope \"pool\"(.{ n = s.w, k = f() + 1 });
+pub const v: u64 = t.f();
+pub const w: u64 = if v == 3 { w } else { t.f() };
+pub const f := fn() -> u64 { return v; };
+";
+    let pool = COUNTED.replace("scope ring", "scope pool");
+    let main = "scope main;\n\nconst ring := scope \"ring\"(.{ n = 1 });\n";
+    let found = errors_of(&[("main.nl", main), ("pool.nl", &pool), ("ring.nl", ring)]);
+    assert!(!found.is_empty(), "the cycle is an error");
+    assert!(found.iter().all(|error| error.contains("needs itself to be computed")), "{found:?}");
+}
+
+const BARE: &str = "const ring := scope \"ring\";\n";
+const ENDLESS: &str = "this import leads to more than 256 sets of arguments for one scope";
+const CIRCLING: &str = "what this import gives needs the import again under other arguments";
+
+#[test]
+fn a_scope_that_reads_what_it_gives_under_ever_new_arguments_is_one_error_at_its_import() {
+    let own = "const s := scope \"ring\"(.{ n = n + 1 });\n";
+    let main = "const a := scope \"ring\"(.{ n = 2 });\nconst unread: u64 = a.v;\n";
+    for read in [
+        "pub const v: u64 = s.v;\n",
+        "pub const v: u64 = s.v + 1;\n",
+        "pub const v := s.v;\n",
+        "pub const v: u64 = if n == 300 { 0 } else { s.v };\n",
+        "pub const f := fn() -> u64 { return s.f(); };\npub const v: u64 = f();\n",
+        "pub const f := fn() -> u64 { return s.v; };\npub const v: u64 = f();\n",
+        "pub const f := fn() -> u64 { return s.f(); };\npub const v: u64 = n;\n",
+        "pub const T := struct { inner: s.T; };\npub const v: u64 = n;\n",
+        "pub const T := struct { inner: ?*s.T; };\npub const v: u64 = n;\n",
+    ] {
+        let ring = format!("scope ring(n: u64 = 1);\n{own}{read}");
+        assert_eq!(errors(&ring, main), [format!("ring.nl:2: {ENDLESS}")], "{read}");
+        assert_eq!(errors(&ring, BARE), [format!("ring.nl:2: {ENDLESS}")], "{read} alone");
+    }
+    let pattern = "scope ring(n: u64 = 1);\npub const .{ v } := scope \"ring\"(.{ n = n + 1 });\n";
+    assert_eq!(errors(pattern, main), [format!("ring.nl:2: {CIRCLING}")], "a pattern that binds what it reads");
+    let twice = "scope ring(n: u64 = 1);\nconst s := scope \"ring\"(.{ n = n * 2 });\nconst t := scope \"ring\"(.{ n = n * 2 + 1 });\npub const v: u64 = n;\n";
+    let both = [format!("ring.nl:2: {ENDLESS}"), format!("ring.nl:3: {ENDLESS}")];
+    assert_eq!(errors(twice, main), both, "two that double at each level");
+}
+
+#[test]
+fn a_scope_line_that_needs_the_scope_under_ever_new_arguments_is_one_error_at_the_import() {
+    let main = "const a := scope \"ring\"(.{ n = 2 });\nconst unread: u64 = a.v;\n";
+    for ring in [
+        "scope ring(n: u64 = 1) requires s.v > 0;\nconst s := scope \"ring\"(.{ n = n + 1 });\npub const v: u64 = n;\n",
+        "scope ring(n: u64 = 1, m: u64 = s.v);\nconst s := scope \"ring\"(.{ n = n + 1, m = 4 });\npub const v: u64 = n;\n",
+    ] {
+        assert_eq!(errors(ring, main), [format!("ring.nl:2: {CIRCLING}")], "{ring}");
+        assert_eq!(errors(ring, BARE), [format!("ring.nl:2: {CIRCLING}")], "{ring} alone");
+    }
+    // Neither names itself before a body runs.
+    for ring in [
+        "scope ring(n: u64 = 1) requires f() > 0;\nconst s := scope \"ring\"(.{ n = n + 1 });\npub const v: u64 = n;\nconst f := fn() -> u64 { return s.v; };\n",
+        "scope ring(n: u64 = 1, m: u64 = f());\nconst s := scope \"ring\"(.{ n = n + 1, m = 4 });\npub const v: u64 = n;\nconst f := fn() -> u64 { return s.v; };\n",
+    ] {
+        assert_eq!(errors(ring, main), [format!("ring.nl:2: {ENDLESS}")], "{ring}");
+    }
+}
+
+#[test]
+fn two_scopes_that_give_each_other_ever_new_arguments_are_one_error() {
+    let ring = "scope ring(n: u64 = 1);\n\nconst other := scope \"pool\"(.{ k = n + 1 });\n";
+    let pool = "scope pool(k: u64 = 1);\n\nconst other := scope \"ring\"(.{ n = k + 1 });\n";
+    let main = "scope main;\n\nconst a := scope \"ring\"(.{ n = 2 });\n";
+    let found = errors_of(&[("main.nl", main), ("pool.nl", pool), ("ring.nl", ring)]);
+    assert_eq!(found, [format!("pool.nl:3: {ENDLESS}")]);
+}
+
+#[test]
+fn a_program_takes_as_many_sets_of_arguments_as_its_imports_write() {
+    let own = |index: usize| format!("const a{index} := scope \"ring\"(.{{ n = {} }});\n", index + 10);
+    let wide: String = (0..300).map(own).collect();
+    assert_eq!(errors(COUNTED, &wide), [""; 0]);
+    let within: String = format!("scope middle(m: u64 = 1);\n{wide}");
+    let main = "scope main;\nconst middle := scope \"middle\"(.{ m = 2 });\n";
+    let ring = "scope ring(n: u64 = 3);\nconst leaf := scope \"leaf\"(.{ n = n + 1 });\npub const v: u64 = leaf.v;\n";
+    let leaf = "scope leaf(n: u64 = 3);\npub const v: u64 = n;\n";
+    let files = [("main.nl", main), ("middle.nl", &within), ("ring.nl", ring), ("leaf.nl", leaf)];
+    assert_eq!(errors_of(&files), [""; 0], "scopes that a scope under arguments makes");
+    // It comes back to where it started, whichever way it is read.
+    let toggled = "scope ring(wide: b8 = false);\nconst other := scope \"ring\"(.{ wide = wide == false });\npub const bytes: u64 = if wide { 8 } else { 4 };\npub const Lane := struct { value: u64 = other.bytes; back: ?*other.Lane; };\n";
+    assert_eq!(errors(toggled, "const a := scope \"ring\"(.{ wide = true });\nconst b: u64 = a.bytes;\n"), [""; 0]);
+    let ending = "scope ring(n: u64 = 200);\nconst s := scope \"ring\"(.{ n = if n == 0 { 0 } else { n - 1 } });\npub const f := fn() -> u64 { return s.f(); };\n";
+    assert_eq!(errors(ending, BARE), [""; 0]);
+}
+
 #[test]
 fn a_scope_that_leads_to_ever_new_arguments_of_itself_is_an_error() {
     let ring = "scope ring(slots: u64 = 8);\n\npub const next := scope \"ring\"(.{ slots = slots + 1 });\n";
@@ -199,6 +331,40 @@ fn a_single_scope_refuses_a_second_set_from_another_file_and_through_a_directory
     let through = format!("{beside}const total: u64 = lib.ring.total;\n");
     let found = errors_of(&[("lib/ring.nl", SINGLE), ("main.nl", &through)]);
     assert_eq!(found, [format!("main.nl:4: {SINGLE_MESSAGE}")]);
+}
+
+/// One import line under two sets of arguments of its own file is both places, so each is told with its arguments.
+#[test]
+fn a_single_scope_that_one_line_gives_two_sets_names_both() {
+    let outer =
+        "scope outer(slots: u64);\n\nconst ring := scope \"ring\"(.{ slots });\npub const total: u64 = ring.total;\n";
+    let main =
+        "scope main;\n\nconst a := scope \"outer\"(.{ slots = 1 });\nconst b := scope \"outer\"(.{ slots = 2 });\n";
+    let (_, diagnostics) = project_check(&[("ring.nl", SINGLE), ("outer.nl", outer), ("main.nl", main)]);
+    assert_eq!(diagnostics[0]["message"], SINGLE_MESSAGE);
+    let labels = ["the second set, `ring(slots = 2)`", "the first set, `ring(slots = 1)`"];
+    assert_eq!(labels_of_one(&diagnostics), labels);
+}
+
+/// The labels of the places that the one error names.
+fn labels_of_one(diagnostics: &[Value]) -> Vec<&str> {
+    let [error] = diagnostics else { panic!("one error: {diagnostics:?}") };
+    let spans = error["spans"].as_array().expect("a diagnostic carries its spans");
+    spans.iter().filter_map(|span| span["label"].as_str()).collect()
+}
+
+/// Two scopes of one file have their functions at one place, so each is told with its arguments.
+#[test]
+fn two_functions_that_scopes_of_one_file_attach_are_told_apart_by_the_arguments() {
+    let key = "scope key;\n\npub const Key := struct { held: u64; };\n";
+    let ring =
+        "scope ring(slots: u64 = 8);\n\nconst .{ Key } := scope \"key\";\npub const Key.over := fn(self: Key) {};\n";
+    let main = "scope main;\n\nconst key := scope \"key\";\nconst a := scope \"ring\"(.{ slots = 3 });\n\
+        const b := scope \"ring\"(.{ slots = 2 });\nconst main := fn() { let held := key.Key.{ held = 1 }; held.over(); };\n";
+    let (_, diagnostics) = project_check(&[("key.nl", key), ("ring.nl", ring), ("main.nl", main)]);
+    let labels = labels_of_one(&diagnostics);
+    assert!(labels.contains(&"one that may be meant, in `ring(slots = 3)`"), "{labels:?}");
+    assert!(labels.contains(&"one that may be meant, in `ring(slots = 2)`"), "{labels:?}");
 }
 
 // ----------------------------------------------------------------------------------------------------------- tools

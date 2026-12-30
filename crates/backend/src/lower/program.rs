@@ -49,10 +49,10 @@ pub fn program_lower(loaded: &Loaded, root: &Path, path_shown: impl Fn(&Path) ->
     modules_lower(loaded, root, &reached, path_shown)
 }
 
-/// One module per scope that has a function to lower, a file and it under each set of arguments, in load order, its functions in source order and after them the
-/// instances the walk placed in it, `InstancesReached`; the root file's module carries the entry, its `main`. Each
-/// function's `function_code` is asked first, so the trace counts the query the build loop keys on, COMPILER_SPEC,
-/// Salsa. A trap names its file by what `path_shown` gives its path.
+/// One module per scope that has a function to lower, a file and it under each set of arguments, in load order, its
+/// functions in source order and after them the instances the walk placed in it, `InstancesReached`; the root file's
+/// module carries the entry, its `main`. Each function's `function_code` is asked first, so the trace counts the query
+/// the build loop keys on, COMPILER_SPEC, Salsa. A trap names its file by what `path_shown` gives its path.
 ///
 /// Over `entry_reach` it gives what an executable is made of, R-014: no object then names a C function that never runs,
 /// whose library is no part of the link, R-403.

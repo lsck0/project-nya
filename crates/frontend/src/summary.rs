@@ -196,6 +196,7 @@ pub struct DeclarationTable {
     /// source order, for `members_named`.
     pub members: Vec<u32>,
     pub has_imports: bool,
+    pub(crate) gives_arguments: bool,
     pub text: String,
 }
 
@@ -235,6 +236,7 @@ impl DeclarationTable {
         let key = |position: u32| (self.member_of(position), self.order[position as usize]);
         members.sort_by(|&left, &right| key(left).cmp(&key(right)));
         self.members = members;
+        self.gives_arguments = self.entries.iter().any(|entry| target_gives_arguments(self.text_of(entry.target)));
     }
 
     /// The name after the last `.` of the member at a position of `order`.

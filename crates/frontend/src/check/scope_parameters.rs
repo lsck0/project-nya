@@ -9,18 +9,19 @@
 //! 4. `arguments_reduce` drops each argument that its parameter's default equals, so that every import with equal
 //!    arguments gives one file, however it writes them, and one with the defaults the file as written.
 //! 5. `clause_error` checks the line's `requires` in that file, at the import, R-240.
-//! 6. `program_scopes_build` finds every such file the program holds.
+//! 6. `program_scopes_build` finds every such file the program holds. `ScopesMade` ends the search, and `ScopeTable`
+//!    every other one, where an import gives its own file ever new arguments.
 //! 7. `argument_given` is what a parameter's value is in such a file, in place of its default.
 
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use super::clauses::{ENTRY_SPAN_LABEL, entry_span, requirement_missed};
 use super::generics::{Members, members_of};
 use super::names::{Scope, import_split, path_names, scope_bound};
-use super::scopes::{import_scope, pattern_scope, statement_first};
+use super::scopes::{Use, import_scope, imports_circled, pattern_scope, stable_key, statement_first};
 use super::show::{value_shown, value_symbol};
 use super::signatures::string_value;
 use super::{
@@ -29,11 +30,11 @@ use super::{
 };
 use crate::database::{
     self as queries, Declaration, DeclarationKind, ImportPrefix, Instance, ScopeArgument, ScopeTarget, SourceDirectory,
-    SourceFile, declaration_name, file_id, name_intern, target_gives_arguments,
+    SourceFile, declaration_index, declaration_name, file_id, name_intern, target_gives_arguments,
 };
 use crate::diagnostic::{Code, Diagnostic, FileId, Span};
 use crate::expand;
-use crate::interpret::{Cause, Value};
+use crate::interpret::{Cause, Value, circle_give_up};
 use crate::precedence;
 use crate::query::{Seen, Target};
 use crate::syntax::{NodeIndex, NodeKind};
@@ -69,12 +70,14 @@ impl ScopeHead {
 }
 
 /// What an import that sets parameters names: the file under the arguments, `None` where one of them is in error, and
-/// those that `failed`, whose evaluation gave no value and which the constants of the file report.
+/// those that `failed`, whose evaluation gave no value and which the constants of the file report. `endless` is the
+/// import, of a file as written, that the search for this one ended at, `ScopeTable`.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct ImportInstance {
     pub file: Option<SourceFile>,
     pub diagnostics: Vec<Diagnostic>,
     pub failed: Vec<Instance>,
+    pub endless: Option<Declaration>,
 }
 
 /// `scope_head`'s body: `None` for a file whose scope line takes no parameters.
@@ -144,7 +147,13 @@ impl<'read> ImportLiteral<'read> {
         self.view.span(self.literal)
     }
 
-    fn items(&self) -> Vec<NodeIndex> {
+    /// Whether a place in the import's copy stands in the literal.
+    pub(super) fn holds(&self, place: Span) -> bool {
+        let own = self.span();
+        own.start <= place.start && place.end <= own.end
+    }
+
+    pub(super) fn items(&self) -> Vec<NodeIndex> {
         self.view.slot(self.literal, 1).map(|list| self.view.children(list)).unwrap_or_default()
     }
 }
@@ -158,6 +167,30 @@ fn item_name(view: &View<'_>, item: NodeIndex) -> Option<NodeIndex> {
     let children = view.children(item);
     let [name, operator, ..] = children[..] else { return None };
     Some(name).filter(is_name).filter(|_| view.token_text(operator) == "=")
+}
+
+/// The nodes of the value that an item gives, `n`, `+` and `1` of `slots = n + 1` and `slots` of `slots` alone.
+pub(super) fn item_value(view: &View<'_>, item: NodeIndex) -> Vec<NodeIndex> {
+    let is_set = view.kind(item) == NodeKind::Chain && item_name(view, item).is_some();
+    if is_set { view.children(item).split_off(2) } else { vec![item] }
+}
+
+/// What is evaluated of a scope line for an import that sets its parameters, each used where the import stands: the
+/// parameters it sets, whose types it reads and whose defaults it compares, and the `requires`. None for any other
+/// declaration.
+pub(super) fn scope_line_uses(db: Db<'_>, declaration: Declaration, view: &View<'_>) -> Vec<Use> {
+    let Some(literal) = ImportLiteral::read(declaration, view) else { return Vec::new() };
+    let path = ImportSyntax::read(view).and_then(|nodes| string_value(view, nodes.path));
+    let Some(ScopeTarget::File(target)) = path.and_then(|path| import_scope(db, &path)) else { return Vec::new() };
+    let Some(head) = queries::scope_head(db, target) else { return Vec::new() };
+    let mut uses = Vec::new();
+    for item in literal.items() {
+        let Some(name) = item_name(view, item) else { continue };
+        let Some(parameter) = head.parameter_named(db, view.token_text(name)) else { continue };
+        uses.push((head.parameters[parameter].declaration, view.token_span(name)));
+    }
+    uses.extend(head.clause.map(|clause| (clause, literal.span())));
+    uses
 }
 
 /// The index of a place among the items of one declaration.
@@ -205,7 +238,8 @@ impl<'read> ScopeLine<'read> {
                 error(Code::FieldMissing, message, view.span(item), "without a name");
                 continue;
             };
-            let (text, span) = (view.token_text(name), view.token_span(name));
+            let text = view.token_text(name);
+            let span = view.token_span(name);
             let Some(parameter) = self.head.parameter_named(self.db, text) else {
                 let message = format!("`{}` has no parameter `{text}`", scope());
                 error(Code::FieldUnknown, message, span, "no such parameter");
@@ -236,8 +270,9 @@ impl<'read> ScopeLine<'read> {
         Some(Diagnostic::error(Code::FieldMissing, message).with_primary(span, "a parameter is missing"))
     }
 
-    /// The arguments without each that equals what its parameter's default gives beside the others. The values the file's
-    /// parameters have stay as they are, so the arguments left are the same in whatever order they are looked at.
+    /// The arguments without each that equals what its parameter's default gives beside the others. The values the
+    /// file's parameters have stay as they are, so the arguments left are the same in whatever order they are looked
+    /// at.
     fn arguments_reduce(&self, mut arguments: Vec<ScopeArgument>) -> Vec<ScopeArgument> {
         let db = self.db;
         for parameter in self.head.parameters.iter().filter(|parameter| parameter.has_default) {
@@ -255,13 +290,13 @@ impl<'read> ScopeLine<'read> {
         arguments
     }
 
-    /// The error of an argument whose parameter has another type in the file than the one the argument was checked against:
-    /// the type needs a parameter that stands behind it.
+    /// The error of an argument whose parameter has another type in the file than the one the argument was checked
+    /// against: the type needs a parameter that stands behind it.
     fn types_changed_error(&self, literal: &ImportLiteral<'_>, file: SourceFile) -> Option<Diagnostic> {
         let db = self.db;
         let items = literal.items();
         self.head.parameters.iter().enumerate().find_map(|(place, parameter)| {
-            let (_, item) = parameter_item(db, literal.import, place)?;
+            let item = parameter_set_by(db, literal.import, place)?.item;
             let checked = argument_type(db, literal.import, place)?;
             let given = parameter_type(db, parameter.declaration.within(db, file))?;
             if types_alike(db, checked, given) {
@@ -275,7 +310,8 @@ impl<'read> ScopeLine<'read> {
         })
     }
 
-    /// The error of the first entry of the scope line's `requires` that the file's parameters do not meet, at the import.
+    /// The error of the first entry of the scope line's `requires` that the file's parameters do not meet, at the
+    /// import.
     fn clause_error(&self, file: SourceFile, import: Span) -> Option<Diagnostic> {
         let db = self.db;
         let clause = self.head.clause?;
@@ -305,14 +341,21 @@ pub(crate) fn parameters_unset(db: Db<'_>, file: SourceFile) -> String {
     queries::scope_head(db, file).map_or(String::new(), |head| unset_names(db, &head, &|_| false))
 }
 
+/// An error at a declaration, its places in the declaration's copy.
+pub(crate) struct DeclarationError {
+    pub declaration: Declaration,
+    pub error: Diagnostic,
+}
+const _: () = assert!(size_of::<DeclarationError>() == size_of::<Diagnostic>() + 8);
+
 /// The error of a program's root file with a parameter that has no default, since no import sets it, at the first one.
-pub(crate) fn root_unset_error(db: Db<'_>, root: SourceFile) -> Option<(Declaration, Diagnostic)> {
+pub(crate) fn root_unset_error(db: Db<'_>, root: SourceFile) -> Option<DeclarationError> {
     let head = queries::scope_head(db, root)?;
     let parameter = head.parameters.iter().find(|parameter| !parameter.has_default)?.declaration;
     let message = format!("nothing sets `{}` of the program's root file", declaration_name(db, parameter));
     let span = Span { file: FileId(0), ..declaration_name_span(db, parameter)? };
     let error = Diagnostic::error(Code::FieldMissing, message).with_primary(span, "without a default");
-    Some((parameter, error.with_help("give it a default")))
+    Some(DeclarationError { declaration: parameter, error: error.with_help("give it a default") })
 }
 
 /// The error of an import without arguments, at `span`, of a file with a parameter that has no default.
@@ -326,15 +369,53 @@ pub(super) fn import_under_arguments(db: Db<'_>, declaration: Declaration) -> Op
     queries::import_instance(db, statement_first(db, declaration)?).file.map(ScopeTarget::File)
 }
 
+/// The scope that the import of a declaration's statement names, as its file is written.
+pub(super) fn import_as_written(db: Db<'_>, declaration: Declaration) -> Option<ScopeTarget> {
+    let names = declaration_table(db, declaration);
+    let entry = names.entry(declaration_name(db, declaration), declaration)?;
+    let (path, bound) = import_split(names.text_of(entry.target))?;
+    pattern_scope(db, path, bound)
+}
+
 /// Whether a declaration holds the arguments of an import: the import's name, or the first of its scope pattern.
 pub(crate) fn holds_arguments(db: Db<'_>, declaration: Declaration) -> bool {
     let names = declaration_table(db, declaration);
+    if !names.gives_arguments {
+        return false;
+    }
     let entry = names.entry(declaration_name(db, declaration), declaration);
     entry.is_some_and(|entry| entry.binding == 0 && target_gives_arguments(names.text_of(entry.target)))
 }
 
-/// `import_instance`'s body.
+/// `import_instance`'s body. An import whose arguments need it, or what it gives under others, has no file.
 pub(crate) fn import_instance_build(db: Db<'_>, import: Declaration) -> ImportInstance {
+    if queries::needs_too_long(db, import) {
+        return ImportInstance::default();
+    }
+    let known = queries::scope_table(db).endless(db);
+    let started = match known {
+        Some(endless) if import.file(db).is_instance() => Err(endless),
+        _ => ImportStarted::begin(db, import),
+    };
+    let ended = started.and_then(|_started| {
+        let found = import_check(db, import);
+        let made = found.file.and_then(|file| queries::scope_table(db).scope_made(db, import, file));
+        // One that ended a search within this one leaves it without all it needs.
+        match made.or_else(|| queries::scope_table(db).endless(db)).filter(|_| known.is_none()) {
+            Some(endless) => Err(endless),
+            None => Ok(found),
+        }
+    });
+    ended.unwrap_or_else(|endless| {
+        // No query sees what the table knows.
+        db.report_untracked_read();
+        circle_give_up(db);
+        ImportInstance { endless: Some(endless), ..ImportInstance::default() }
+    })
+}
+
+/// What an import's literal gives the scope line of the file it names.
+fn import_check(db: Db<'_>, import: Declaration) -> ImportInstance {
     let Some(syntax) = queries::signature_syntax(db, import) else { return ImportInstance::default() };
     let view = View::new(&syntax);
     let Some(nodes) = ImportSyntax::read(&view) else { return ImportInstance::default() };
@@ -366,6 +447,7 @@ pub(crate) fn import_instance_build(db: Db<'_>, import: Declaration) -> ImportIn
     let mut found = ImportInstance { diagnostics: matched.diagnostics, ..ImportInstance::default() };
     let is_matched = found.diagnostics.is_empty();
     let mut is_known = is_matched;
+    let mut arguments: Vec<ScopeArgument> = Vec::with_capacity(matched.items.len());
     for (parameter, item) in matched.items.iter().enumerate() {
         let Some(item) = *item else { continue };
         let constant = argument_constant(db, import, item);
@@ -380,10 +462,13 @@ pub(crate) fn import_instance_build(db: Db<'_>, import: Declaration) -> ImportIn
             continue;
         }
         let evaluation = queries::constant_count_value(db, constant);
-        let Err(failure) = &evaluation.outcome else {
-            // Asked in the order of the parameters, so that none nests in another.
-            arguments_before(db, import, parameter + 1);
-            continue;
+        let failure = match &evaluation.outcome {
+            Ok(value) => {
+                let name = line.head.parameters[parameter].declaration.name(db);
+                arguments.push(ScopeArgument { name, value: value.clone() });
+                continue;
+            }
+            Err(failure) => failure,
         };
         is_known = false;
         if matches!(failure.cause, Cause::NeedsItself) {
@@ -399,8 +484,7 @@ pub(crate) fn import_instance_build(db: Db<'_>, import: Declaration) -> ImportIn
         return found;
     }
 
-    let arguments = arguments_before(db, import, line.head.parameters.len());
-    let file = SourceFile::new(db, target.input(db), line.arguments_reduce(arguments.as_ref().clone()));
+    let file = SourceFile::new(db, target.input(db), line.arguments_reduce(arguments));
     let error = line.types_changed_error(&literal, file);
     let error = error.or_else(|| line.clause_error(file, view.span(nodes.import)));
     match error {
@@ -420,6 +504,9 @@ fn arguments_before(db: Db<'_>, import: Declaration, count: usize) -> Arc<Vec<Sc
 /// has no value left out.
 pub(crate) fn import_prefix_build(db: Db<'_>, prefix: ImportPrefix) -> Vec<ScopeArgument> {
     let import = prefix.import(db);
+    if queries::needs_too_long(db, import) {
+        return Vec::new();
+    }
     let Some(parameter) = (prefix.count(db) as usize).checked_sub(1) else { return Vec::new() };
     let mut arguments = arguments_before(db, import, parameter).as_ref().clone();
     arguments.extend(parameter_set(db, import, parameter));
@@ -428,7 +515,7 @@ pub(crate) fn import_prefix_build(db: Db<'_>, prefix: ImportPrefix) -> Vec<Scope
 
 /// What the import gives a parameter, by the parameter's place.
 fn parameter_set(db: Db<'_>, import: Declaration, parameter: usize) -> Option<ScopeArgument> {
-    let (declaration, item) = parameter_item(db, import, parameter)?;
+    let ParameterSet { declaration, item } = parameter_set_by(db, import, parameter)?;
     let constant = argument_constant(db, import, item);
     if !queries::body_check(db, constant).is_clean() {
         return None;
@@ -437,8 +524,14 @@ fn parameter_set(db: Db<'_>, import: Declaration, parameter: usize) -> Option<Sc
     Some(ScopeArgument { name: declaration.name(db), value })
 }
 
-/// A parameter of the file an import names, by its place, and the item of the import's literal that sets it.
-fn parameter_item(db: Db<'_>, import: Declaration, parameter: usize) -> Option<(Declaration, usize)> {
+/// A parameter of the file an import names, and the item of the import's literal that sets it, by its place there.
+struct ParameterSet {
+    declaration: Declaration,
+    item: usize,
+}
+
+/// The parameter at a place of the scope line that an import sets.
+fn parameter_set_by(db: Db<'_>, import: Declaration, parameter: usize) -> Option<ParameterSet> {
     let syntax = queries::signature_syntax(db, import)?;
     let view = View::new(&syntax);
     let nodes = ImportSyntax::read(&view)?;
@@ -447,14 +540,14 @@ fn parameter_item(db: Db<'_>, import: Declaration, parameter: usize) -> Option<(
     let name = declaration_name(db, declaration);
     let items = view.children(view.slot(nodes.literal(&view)?, 1)?);
     let is_set_by = |&item: &NodeIndex| item_name(&view, item).is_some_and(|set| view.token_text(set) == name);
-    Some((declaration, items.iter().position(is_set_by)?))
+    Some(ParameterSet { declaration, item: items.iter().position(is_set_by)? })
 }
 
 // ------------------------------------------------------------------------------------------------------- the arguments
 
 /// The type of the constant that an argument is: its parameter's.
 pub(super) fn argument_type_of(db: Db<'_>, argument: Declaration) -> Option<Type> {
-    let import = argument.owner(db)?;
+    let import = argument.owner(db).filter(|&import| !queries::needs_too_long(db, import))?;
     let item = argument.ordinal(db) as usize;
     let parameter = item_parameter(db, import, item)?;
     argument_type(db, import, parameter)
@@ -474,9 +567,13 @@ fn item_parameter(db: Db<'_>, import: Declaration, item: usize) -> Option<usize>
 /// The type an argument is checked against: the parameter's in the file as written, which an import can name, or, where
 /// an argument before it changes what the type holds, the one in the file under those.
 fn argument_type(db: Db<'_>, import: Declaration, parameter: usize) -> Option<Type> {
-    let (declaration, _) = parameter_item(db, import, parameter)?;
-    let prefix = arguments_before(db, import, parameter);
+    let declaration = parameter_set_by(db, import, parameter)?.declaration;
     let written = parameter_type(db, declaration)?;
+    // Most types name nothing that an argument could change.
+    if parameter == 0 || queries::declaration_needs(db, declaration).is_empty() {
+        return Some(written);
+    }
+    let prefix = arguments_before(db, import, parameter);
     if prefix.is_empty() {
         return Some(written);
     }
@@ -525,20 +622,163 @@ pub(super) fn arguments_seen(db: Db<'_>, literal: ImportLiteral<'_>, seen: Seen<
     }
     let ImportLiteral { import, view, .. } = literal;
     for (place, item) in literal.items().into_iter().enumerate() {
-        let parameter = item_parameter(db, import, place).and_then(|parameter| parameter_item(db, import, parameter));
-        let (Some(name), Some((parameter, _))) = (item_name(view, item), parameter) else { continue };
-        seen.uses(view.token_span(name), Target::Declaration(parameter));
+        let Some(name) = item_name(view, item) else { continue };
+        let parameter = item_parameter(db, import, place).and_then(|place| parameter_set_by(db, import, place));
+        let Some(parameter) = parameter else { continue };
+        seen.uses(view.token_span(name), Target::Declaration(parameter.declaration));
         argument_body(db, argument_constant(db, import, place), seen);
     }
 }
 
 // ------------------------------------------------------------------------------------------- the scopes of the program
 
-/// How many sets of arguments one file stands under. A file that imports itself with other arguments may have no end.
-pub(crate) const FILE_SCOPES_MAX: usize = 256;
+/// How many scopes an import may lead to that stands again in a scope it made, each under other arguments: a program
+/// writes as many sets of arguments as it likes, and what follows from itself has to end.
+pub(crate) const SCOPES_REPEATED_MAX: usize = 256;
+
+/// How many evaluations of one import may stand in each other, each under other arguments: its arguments or the scope
+/// line it sets read a body that reads it again.
+const IMPORT_NESTED_MAX: usize = 8;
+
+/// Which import made each scope under arguments first, and by its index how many scopes each import led to that stands
+/// again in what it made, noted where it stands in a scope that it did not make. An import that adds 1 to a parameter
+/// of its own file leads to one after the other, and two of them to twice as many at each level.
+struct ScopesMade {
+    makers: BTreeMap<FileId, Declaration>,
+    repeated: BTreeMap<u32, usize>,
+    repeated_max: usize,
+}
+
+impl ScopesMade {
+    fn new(repeated_max: usize) -> Self {
+        Self { makers: BTreeMap::new(), repeated: BTreeMap::new(), repeated_max }
+    }
+
+    /// Notes the scope that an import made, and gives the import to blame, of a file as written, once more than
+    /// `repeated_max` have come from one that repeats: of all that repeat on the way the one with the smallest stable
+    /// key.
+    fn add(&mut self, db: Db<'_>, import: Declaration, scope: SourceFile) -> Option<Declaration> {
+        if !scope.is_instance() || self.makers.contains_key(&file_id(scope)) {
+            return None;
+        }
+        self.makers.insert(file_id(scope), import);
+        let way = self.way_to(db, import);
+        let written: Vec<Declaration> = way.iter().map(|import| import.written(db)).collect();
+        let first = written.iter().rposition(|&other| other == written[0]).filter(|&first| first > 0)?;
+        let count = self.repeated.entry(declaration_index(way[first])).or_default();
+        *count += 1;
+        if *count <= self.repeated_max {
+            return None;
+        }
+        let is_repeated = |import: &Declaration| written.iter().filter(|&other| other == import).count() > 1;
+        written.iter().copied().filter(is_repeated).min_by_key(|&import| stable_key(db, import))
+    }
+
+    /// The import and those that made the scopes it stands in, the last first.
+    fn way_to(&self, db: Db<'_>, import: Declaration) -> Vec<Declaration> {
+        let mut way = vec![import];
+        // The makers of an earlier revision's scopes are not known, so that two may lead to each other.
+        while let Some(&maker) = self.makers.get(&file_id(way[way.len() - 1].file(db)))
+            && way.len() <= self.makers.len()
+        {
+            way.push(maker);
+        }
+        way
+    }
+
+    /// Whether one of `imports`, each of a file as written, is on the way to a scope.
+    fn leads_through(&self, db: Db<'_>, scope: SourceFile, imports: &[Declaration]) -> bool {
+        if imports.is_empty() {
+            return false;
+        }
+        let maker = self.makers.get(&file_id(scope));
+        let way = maker.map(|&maker| self.way_to(db, maker)).unwrap_or_default();
+        way.iter().any(|import| imports.contains(&import.written(db)))
+    }
+}
+
+/// What ends each search that follows imports from scope to scope, whatever query makes it, in one revision:
+/// `program_scopes` finds the same end in the order of the program, and mostly before. `endless` is the import that a
+/// search ended at, after which none goes on into a scope that a scope makes.
+#[derive(Default)]
+pub struct ScopeTable {
+    kept: Mutex<ScopesKept>,
+}
+
+struct ScopesKept {
+    revision: Option<salsa::Revision>,
+    made: ScopesMade,
+    endless: Option<Declaration>,
+}
+
+/// Its searches end later than that of `program_scopes`, which says where the end is.
+impl Default for ScopesKept {
+    fn default() -> Self {
+        Self { revision: None, made: ScopesMade::new(2 * SCOPES_REPEATED_MAX), endless: None }
+    }
+}
+
+impl ScopeTable {
+    fn kept(&self, db: Db<'_>) -> MutexGuard<'_, ScopesKept> {
+        let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+        let revision = Some(salsa::plumbing::current_revision(db));
+        if kept.revision != revision {
+            *kept = ScopesKept { revision, ..ScopesKept::default() };
+        }
+        kept
+    }
+
+    fn endless(&self, db: Db<'_>) -> Option<Declaration> {
+        self.kept(db).endless
+    }
+
+    fn endless_set(&self, db: Db<'_>, import: Declaration) -> Declaration {
+        *self.kept(db).endless.get_or_insert(import)
+    }
+
+    /// Notes the scope that an import made.
+    fn scope_made(&self, db: Db<'_>, import: Declaration, scope: SourceFile) -> Option<Declaration> {
+        let endless = self.kept(db).made.add(db, import, scope)?;
+        Some(self.endless_set(db, endless))
+    }
+}
+
+thread_local! {
+    /// The imports whose evaluations stand in each other on this thread, each of its file as written.
+    static IMPORTS_STARTED: RefCell<Vec<Declaration>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The evaluation of an import on this thread, until this is dropped, also where a phase's end unwinds.
+struct ImportStarted;
+
+impl ImportStarted {
+    /// The error is the import to blame where too many evaluations of this one stand in each other.
+    fn begin(db: Db<'_>, import: Declaration) -> Result<Self, Declaration> {
+        let written = import.written(db);
+        let started = IMPORTS_STARTED.with_borrow_mut(|started| {
+            started.push(written);
+            started.clone()
+        });
+        let begun = Self;
+        let count_of = |import: &Declaration| started.iter().filter(|&other| other == import).count();
+        if count_of(&written) <= IMPORT_NESTED_MAX {
+            return Ok(begun);
+        }
+        let repeated = started.iter().copied().filter(|import| count_of(import) > 1);
+        let endless = repeated.min_by_key(|&import| stable_key(db, import)).unwrap_or(written);
+        Err(queries::scope_table(db).endless_set(db, endless))
+    }
+}
+
+impl Drop for ImportStarted {
+    fn drop(&mut self) {
+        IMPORTS_STARTED.with_borrow_mut(|started| started.pop());
+    }
+}
 
 /// The files under arguments that the program's imports name, R-229, by the path of the file, then in the order an
-/// import first names them. `endless` is the first import past `FILE_SCOPES_MAX` of each file, in the file as written.
+/// import first names them. `endless` are the imports that lead to more than `SCOPES_REPEATED_MAX` scopes, each in its
+/// file as written; no scope that one of them led to is among the instances.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct ProgramScopes {
     pub instances: Vec<SourceFile>,
@@ -552,22 +792,27 @@ pub(crate) fn program_scopes_build(db: Db<'_>) -> ProgramScopes {
     let giving = queries::parameter_files(db).iter().filter(|known| known.used.gives_arguments);
     let giving: Vec<SourceFile> = giving.map(|known| known.file).collect();
     let mut open: VecDeque<SourceFile> = giving.iter().copied().collect();
-    let mut counts: BTreeMap<&Path, usize> = BTreeMap::new();
-    let mut known: BTreeSet<FileId> = BTreeSet::new();
+    let mut made = ScopesMade::new(SCOPES_REPEATED_MAX);
     while let Some(importer) = open.pop_front() {
+        if made.leads_through(db, importer, &found.endless) {
+            continue;
+        }
         for import in queries::declarations(db, importer).into_iter().filter(|&import| holds_arguments(db, import)) {
-            // An import that a form of a later phase stops is reported by its own check.
-            let Ok(instance) = queries::supported(|| queries::import_instance(db, import)) else { continue };
-            let Some(file) = instance.file.filter(|file| file.is_instance()) else { continue };
-            if !known.insert(file_id(file)) {
+            if found.endless.contains(&import.written(db)) {
                 continue;
             }
-            let count = counts.entry(file.path(db)).or_insert(0);
-            *count += 1;
-            if *count > FILE_SCOPES_MAX {
-                if *count == FILE_SCOPES_MAX + 1 {
-                    found.endless.push(import.written(db));
-                }
+            // An import that a form of a later phase stops is reported by its own check.
+            let Ok(instance) = queries::supported(|| queries::import_instance(db, import)) else { continue };
+            let Some(file) = instance.file else {
+                let endless = instance.endless.filter(|endless| !found.endless.contains(endless));
+                found.endless.extend(endless);
+                continue;
+            };
+            if !file.is_instance() || made.makers.contains_key(&file_id(file)) {
+                continue;
+            }
+            if let Some(endless) = made.add(db, import, file) {
+                found.endless.push(endless);
                 continue;
             }
             found.instances.push(file);
@@ -576,6 +821,7 @@ pub(crate) fn program_scopes_build(db: Db<'_>) -> ProgramScopes {
             }
         }
     }
+    found.instances.retain(|&scope| !made.leads_through(db, scope, &found.endless));
     found.instances.sort_by(|left, right| left.path(db).cmp(right.path(db)));
     found
 }
@@ -605,8 +851,10 @@ pub(crate) fn file_instances(db: Db<'_>, file: SourceFile) -> Vec<SourceFile> {
     if file.is_instance() || queries::scope_head(db, file).is_none() {
         return Vec::new();
     }
-    let scopes = queries::program_scopes(db);
-    scopes.instances.iter().copied().filter(|instance| instance.input(db) == file.input(db)).collect()
+    let instances = &queries::program_scopes(db).instances;
+    let first = instances.partition_point(|instance| instance.path(db) < file.path(db));
+    let own = instances[first..].iter().copied();
+    own.take_while(|instance| instance.input(db) == file.input(db)).collect()
 }
 
 /// Whether a declaration of a file as written is a parameter of its scope line.
@@ -621,29 +869,46 @@ pub(crate) fn has_every_parameter(db: Db<'_>, file: SourceFile) -> bool {
     file.is_instance() || queries::scope_head(db, file).is_none_or(|head| head.has_every_default())
 }
 
-/// The errors of a file's imports of a scope that has no end of arguments.
-pub(crate) fn endless_diagnostics(db: Db<'_>, file: SourceFile) -> Vec<(Declaration, Diagnostic)> {
-    let scopes = queries::program_scopes(db);
-    let own = scopes.endless.iter().copied().filter(|import| import.file(db) == file);
-    own.filter_map(|import| {
-        let span = declaration_name_span(db, import)?;
-        let message = format!("this import leads to more than {FILE_SCOPES_MAX} sets of arguments for one scope");
-        let error = Diagnostic::error(Code::InstancesTooDeep, message);
-        Some((import, error.with_primary(Span { file: FileId(0), ..span }, "each of them sets another")))
-    })
-    .collect()
+/// The errors of a file's imports of a scope that has no end of arguments, and of those that give what they need again
+/// under other arguments, R-198.
+pub(crate) fn endless_diagnostics(db: Db<'_>, file: SourceFile) -> Vec<DeclarationError> {
+    let error_of = |import: Declaration, message: String, label: &str| {
+        let span = Span { file: FileId(0), ..declaration_name_span(db, import)? };
+        let error = Diagnostic::error(Code::InstancesTooDeep, message).with_primary(span, label);
+        Some(DeclarationError { declaration: import, error })
+    };
+    let is_own = |import: &Declaration| import.file(db) == file;
+    let endless = &queries::program_scopes(db).endless;
+    let endless_errors = endless.iter().copied().filter(is_own).filter_map(|import| {
+        let message = format!("this import leads to more than {SCOPES_REPEATED_MAX} sets of arguments for one scope");
+        error_of(import, message, "each of them sets another")
+    });
+    let circled = imports_circled(db).into_iter().filter(|import| is_own(import) && !endless.contains(import));
+    let circled_errors = circled.filter_map(|import| {
+        let message = "what this import gives needs the import again under other arguments".to_owned();
+        error_of(import, message, "without an end")
+    });
+    endless_errors.chain(circled_errors).collect()
 }
 
 // ----------------------------------------------------------------------------------------- one set of arguments alone
 
-/// Two imports of one `@single` scope, `scope` as written, that give it other arguments, each in its file as written.
+/// Two imports that give one `@single` scope other arguments: one line under two sets of arguments of its own file may
+/// be both.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct SingleBroken {
-    pub scope: SourceFile,
-    pub earlier: Declaration,
-    pub later: Declaration,
+    pub earlier: SingleSet,
+    pub later: SingleSet,
 }
-const _: () = assert!(size_of::<SingleBroken>() == 16);
+const _: () = assert!(size_of::<SingleBroken>() == 24);
+
+/// A `@single` scope under the arguments that an import gave it, the import in its file as written.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct SingleSet {
+    pub scope: SourceFile,
+    pub import: Declaration,
+}
+const _: () = assert!(size_of::<SingleSet>() == 12);
 
 /// An import met on the walk, and the scope it names.
 #[derive(Clone, Copy)]
@@ -657,7 +922,8 @@ const _: () = assert!(size_of::<ImportMet>() == 16);
 pub(crate) fn singles_broken_build(db: Db<'_>) -> Vec<SingleBroken> {
     let is_single = |file: SourceFile| queries::scope_head(db, file).is_some_and(|head| head.is_single);
     let is_scoped = |file: &SourceFile| !queries::is_outlined(db, *file);
-    if queries::program_scopes(db).instances.iter().all(|&file| !is_single(file)) {
+    let scopes = queries::program_scopes(db);
+    if scopes.instances.iter().all(|&file| !is_single(file)) {
         return Vec::new();
     }
     let mut found: Vec<SingleBroken> = Vec::new();
@@ -669,10 +935,14 @@ pub(crate) fn singles_broken_build(db: Db<'_>) -> Vec<SingleBroken> {
             continue;
         }
         let mut walked: BTreeSet<FileId> = BTreeSet::from([file_id(root)]);
-        let mut first: BTreeMap<FileId, (SourceFile, Declaration)> = BTreeMap::new();
+        let mut first: BTreeMap<FileId, SingleSet> = BTreeMap::new();
         let mut open = imports_met(db, root);
         open.reverse();
         while let Some(ImportMet { import, target }) = open.pop() {
+            // What an import without end leads to is no part of the program.
+            if scopes.endless.contains(&import.written(db)) {
+                continue;
+            }
             let file = match target {
                 ScopeTarget::File(file) => file,
                 ScopeTarget::Directory(directory) => {
@@ -686,11 +956,12 @@ pub(crate) fn singles_broken_build(db: Db<'_>) -> Vec<SingleBroken> {
                 continue;
             }
             if is_single(file) {
-                let (known, earlier) = *first.entry(file_id(file.written(db))).or_insert((file, import));
-                let broken =
-                    SingleBroken { scope: file.written(db), earlier: earlier.written(db), later: import.written(db) };
-                if known != file && !found.contains(&broken) {
-                    found.push(broken);
+                let later = SingleSet { scope: file, import: import.written(db) };
+                let earlier = *first.entry(file_id(file.written(db))).or_insert(later);
+                let is_told =
+                    |known: &SingleBroken| known.earlier.import == earlier.import && known.later.import == later.import;
+                if earlier.scope != file && !found.iter().any(is_told) {
+                    found.push(SingleBroken { earlier, later });
                 }
             }
             if walked.insert(file_id(file)) {
@@ -774,24 +1045,25 @@ fn file_within(
 }
 
 /// The errors of a file's imports that give a `@single` scope other arguments than one before them, R-229.
-pub(crate) fn single_diagnostics(db: Db<'_>, file: SourceFile) -> Vec<(Declaration, Diagnostic)> {
+pub(crate) fn single_diagnostics(db: Db<'_>, file: SourceFile) -> Vec<DeclarationError> {
     let broken = queries::singles_broken(db);
-    let own = broken.iter().filter(|broken| broken.later.file(db) == file);
-    own.filter_map(|&SingleBroken { scope, earlier, later }| {
-        let span = declaration_name_span(db, later)?;
-        let message =
-            format!("`{}` is `@single`, and this import gives it a second set of arguments", scope_name(db, scope));
+    let own = broken.iter().filter(|broken| broken.later.import.file(db) == file);
+    own.filter_map(|&SingleBroken { earlier, later }| {
+        let span = declaration_name_span(db, later.import)?;
+        let name = scope_name(db, later.scope);
+        let message = format!("`{name}` is `@single`, and this import gives it a second set of arguments");
+        let label_of = |which: &str, set: SingleSet| format!("the {which} set, `{}`", scope_name_shown(db, set.scope));
         let mut error = Diagnostic::error(Code::NameTaken, message)
-            .with_primary(Span { file: FileId(0), ..span }, "the second set");
-        if let Some(first) = declaration_name_span(db, earlier) {
-            error = error.with_secondary(first, "the first set");
+            .with_primary(Span { file: FileId(0), ..span }, label_of("second", later));
+        if let Some(first) = declaration_name_span(db, earlier.import) {
+            error = error.with_secondary(first, label_of("first", earlier));
         }
-        Some((later, error))
+        Some(DeclarationError { declaration: later.import, error })
     })
     .collect()
 }
 
-// ------------------------------------------------------------------------------------------- a parameter under arguments
+// ------------------------------------------------------------------------------------------ a parameter under arguments
 
 /// What the import gave a declaration that is a parameter of a file under arguments; `None` for one that takes its
 /// default and for every other declaration.
@@ -808,7 +1080,8 @@ pub(crate) fn argument_given(db: Db<'_>, declaration: Declaration) -> Option<&Va
     is_parameter.then_some(&argument.value)
 }
 
-/// The arguments a file stands under as its symbols write them, `(slots = 1024)`, R-025, in the order of the scope line.
+/// The arguments a file stands under as its symbols write them, `(slots = 1024)`, R-025, in the order of the scope
+/// line.
 pub(crate) fn arguments_symbol_build(db: Db<'_>, file: SourceFile) -> String {
     arguments_format(db, file, value_symbol)
 }
@@ -837,41 +1110,56 @@ pub(super) fn given_body(value: &Value) -> CheckedBody {
     CheckedBody { callees, ..CheckedBody::default() }
 }
 
+/// Two types that are to be alike.
+#[derive(Clone, Copy)]
+struct TypePair {
+    left: Type,
+    right: Type,
+}
+const _: () = assert!(size_of::<TypePair>() == 8);
+
+/// The types of two lists, one with the other; `None` where the lists are of other lengths.
+fn types_pair(left: Vec<Type>, right: Vec<Type>) -> Option<Vec<TypePair>> {
+    let is_equal = left.len() == right.len();
+    is_equal.then(|| left.into_iter().zip(right).map(|(left, right)| TypePair { left, right }).collect())
+}
+
 /// Whether two types hold the same bytes with the same meaning: the same type but for declarations of one file under
 /// two sets of arguments, whose members are looked at in turn.
 fn types_alike(db: Db<'_>, left: Type, right: Type) -> bool {
     let mut met: BTreeSet<[u32; 2]> = BTreeSet::new();
-    let mut open = vec![[left, right]];
-    while let Some([left, right]) = open.pop() {
-        if left == right || !met.insert([left.index(), right.index()]) {
+    let mut open = vec![TypePair { left, right }];
+    while let Some(pair) = open.pop() {
+        if pair.left == pair.right || !met.insert([pair.left.index(), pair.right.index()]) {
             continue;
         }
-        let declared = left.as_declared(db).zip(right.as_declared(db));
-        let Some(((left_declaration, left_arguments), (right_declaration, right_arguments))) = declared else {
-            if !keys_alike(db, left, right) {
-                return false;
-            }
-            let (left_parts, right_parts) =
-                (left.parts(db).collect::<Vec<Type>>(), right.parts(db).collect::<Vec<Type>>());
-            if left_parts.len() != right_parts.len() {
-                return false;
-            }
-            open.extend(left_parts.into_iter().zip(right_parts).map(|(left, right)| [left, right]));
-            continue;
-        };
-        if left_declaration.written(db) != right_declaration.written(db) {
-            return false;
-        }
-        open.extend(left_arguments.types(db).zip(right_arguments.types(db)).map(|(left, right)| [left, right]));
-        let Some(members) = members_alike(db, left, right) else { return false };
-        open.extend(members);
+        let Some(needed) = pairs_needed(db, pair) else { return false };
+        open.extend(needed);
     }
     true
 }
 
+/// The types that have to be alike so that two are; `None` for two that differ by themselves.
+fn pairs_needed(db: Db<'_>, TypePair { left, right }: TypePair) -> Option<Vec<TypePair>> {
+    let Some((left_declaration, left_arguments)) = left.as_declared(db) else {
+        if !keys_alike(db, left, right) {
+            return None;
+        }
+        return types_pair(left.parts(db).collect(), right.parts(db).collect());
+    };
+    let (right_declaration, right_arguments) = right.as_declared(db)?;
+    if left_declaration.written(db) != right_declaration.written(db) {
+        return None;
+    }
+    let mut needed = types_pair(left_arguments.types(db).collect(), right_arguments.types(db).collect())?;
+    needed.extend(members_pair(db, left, right)?);
+    Some(needed)
+}
+
 /// Whether two types that are no declared ones differ in their parts alone.
 fn keys_alike(db: Db<'_>, left: Type, right: Type) -> bool {
-    let (left, right) = (left.key(db), right.key(db));
+    let left = left.key(db);
+    let right = right.key(db);
     if std::mem::discriminant(left) != std::mem::discriminant(right) {
         return false;
     }
@@ -902,21 +1190,25 @@ fn keys_alike(db: Db<'_>, left: Type, right: Type) -> bool {
 }
 
 /// The types of the members of one declared type in two files, pair by pair; `None` where their members differ.
-fn members_alike(db: Db<'_>, left: Type, right: Type) -> Option<Vec<[Type; 2]>> {
-    let base_of = |written: Type| {
-        let signature = queries::declaration_signature(db, written.as_declared(db)?.0);
-        if let SignatureKind::Distinct { base, .. } = signature.kind { Some(base) } else { None }
-    };
+fn members_pair(db: Db<'_>, left: Type, right: Type) -> Option<Vec<TypePair>> {
     let left_members = members_of(db, left);
     let right_members = members_of(db, right);
     if let (Members::Values(left), Members::Values(right)) = (&left_members, &right_members) {
         return (left == right).then(Vec::new);
     }
-    let left_types = member_types(&left_members);
-    let right_types = member_types(&right_members);
-    let is_equal = left_types.len() == right_types.len();
-    let bases = base_of(left).zip(base_of(right)).map(|(left, right)| [left, right]);
-    is_equal.then(|| left_types.into_iter().zip(right_types).map(|(left, right)| [left, right]).chain(bases).collect())
+    let types_of = |members: &Members, declared: Type| {
+        let mut types = member_types(members);
+        types.extend(base_type(db, declared));
+        types
+    };
+    types_pair(types_of(&left_members, left), types_of(&right_members, right))
+}
+
+/// The type that a distinct type is made of.
+fn base_type(db: Db<'_>, declared: Type) -> Option<Type> {
+    let (declaration, _) = declared.as_declared(db)?;
+    let signature = queries::declaration_signature(db, declaration);
+    if let SignatureKind::Distinct { base, .. } = signature.kind { Some(base) } else { None }
 }
 
 fn member_types(members: &Members) -> Vec<Type> {

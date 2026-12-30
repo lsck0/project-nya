@@ -13,11 +13,11 @@ use std::sync::Arc;
 use super::clauses::evaluated_nodes;
 use super::enums::enum_name_taken;
 use super::names::{
-    Named, OwnMembers, PathName, Scope, first_names, import_split, member_name, member_owner, name_find, path_names,
-    path_read, scope_bound, target_walk, type_members, written_walk,
+    Named, OwnMembers, PathName, Scope, alias_named, first_names, import_split, member_name, member_owner, name_find,
+    names_as_written, path_names, path_read, scope_bound, target_walk, type_members, written_walk,
 };
 use super::operators::attached_named;
-use super::scope_parameters::is_parameter_of_scope;
+use super::scope_parameters::{ImportLiteral, holds_arguments, is_parameter_of_scope, item_value, scope_line_uses};
 use super::signatures::{names_function_type, string_value};
 use super::tags::declaration_tags;
 use super::uses::Scratch;
@@ -28,8 +28,8 @@ use super::{
 };
 use crate::database::{
     self as queries, BodySummary, Declaration, DeclarationKind, DeclarationSyntax, DeclarationTable, DirectoryEntry,
-    DirectoryTable, Instance, LITERAL_NAME, NameEntry, Program, ScopeTarget, SourceDirectory, SourceFile, SyntaxFault,
-    declaration_file_id, declaration_index, declaration_name,
+    DirectoryTable, Instance, LITERAL_NAME, NameEntry, PlacedDeclaration, Program, ScopeTarget, SourceDirectory,
+    SourceFile, SyntaxFault, declaration_file_id, declaration_index, declaration_name,
 };
 use crate::diagnostic::{Code, Diagnostic, FileId, Span};
 use crate::instances::{Graph, is_growing_by_value};
@@ -58,8 +58,8 @@ pub(crate) fn import_scope_find(db: Db<'_>, text: &str) -> Option<ScopeTarget> {
     file_at(db, path.binding.as_ref()?).map(ScopeTarget::File)
 }
 
-/// A file that another imports directly. An import that sets parameters stands beside the file as written: which file it
-/// names follows from values, and what computes them asks for the imports too, R-229.
+/// A file that another imports directly. An import that sets parameters stands beside the file as written: which file
+/// it names follows from values, and what computes them asks for the imports too, R-229.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct ImportedFile {
     pub written: SourceFile,
@@ -102,8 +102,12 @@ pub(crate) fn imported_files(db: Db<'_>, file: SourceFile) -> ImportedFiles {
     imported
 }
 
-/// The declaration of the first name that a declaration's statement binds, which holds the arguments of its import.
+/// The declaration of the first name that a declaration's statement binds, which holds the arguments of its import. An
+/// outlined file has a copy of the statement for each name, and what it imports waits for its phase at any of them.
 pub(super) fn statement_first(db: Db<'_>, declaration: Declaration) -> Option<Declaration> {
+    if queries::is_outlined(db, declaration.file(db)) {
+        return Some(declaration);
+    }
     let names = declaration_table(db, declaration);
     names.statement_first(declaration_name(db, declaration), declaration).map(|entry| entry.declaration)
 }
@@ -382,7 +386,7 @@ pub(super) fn names_diagnostics(
                 }));
             continue;
         }
-        let found = type_members(db, owner, name, &|alias| Some(queries::alias_target(db, alias)));
+        let found = type_members(db, owner, name, &|alias| Some(alias_named(db, alias)));
         let Ok(OwnMembers { table, positions }) = found else { continue };
         // Each member is one name of the type's, whichever of its aliases a declaration writes. Their positions are the
         // table's of the scope that declares the type, which may be another than `names`.
@@ -412,8 +416,8 @@ fn attached_elsewhere_error(db: Db<'_>, first: &NameEntry, entry: &NameEntry) ->
     Some(shadowing(db, message, span, first.declaration))
 }
 
-/// The error of a declaration after the first of its name, `None` for an overload of a function. A parameter of the scope
-/// line shadows what the file declares, as any parameter does, R-210, and the error is at it.
+/// The error of a declaration after the first of its name, `None` for an overload of a function. A parameter of the
+/// scope line shadows what the file declares, as any parameter does, R-210, and the error is at it.
 fn twice_error(db: Db<'_>, first: &NameEntry, entry: &NameEntry) -> Option<Diagnostic> {
     if entry.kind == DeclarationKind::Function && first.kind == DeclarationKind::Function {
         return None;
@@ -467,7 +471,7 @@ pub(crate) fn name_diagnostics(db: Db<'_>, file: SourceFile, names: &Declaration
 // ------------------------------------------------------------------------------------------------------------- cycles
 
 /// A declaration another needs before it is computed, and where that one names it.
-type Use = (Declaration, Span);
+pub(super) type Use = (Declaration, Span);
 
 /// The types that a type written out of others holds by value: a union's payloads in place, what `?` stands before,
 /// what `[n]` stands after and a tuple's elements; `None` for a name, an instance or any other type.
@@ -801,19 +805,24 @@ fn primitive_marked(view: &View<'_>) -> Option<Primitive> {
 /// The declarations a constant's value or a type's layout needs, in source order, each once: the names of an alias's
 /// path or of a constant's value, and the types a struct's fields or a union's variants hold by value, R-198. A
 /// constant needs the constants in its declared type, one that names a function type those in it, and a type those in
-/// what its fields and values write, a count behind a pointer among them.
-fn declaration_uses(db: Db<'_>, declaration: Declaration) -> Vec<Use> {
+/// what its fields and values write, a count behind a pointer among them. An import that sets parameters needs what its
+/// arguments name and the parts of the scope line that are evaluated for it, and a scope line's `requires` all it
+/// names.
+pub(super) fn declaration_uses(db: Db<'_>, declaration: Declaration) -> Vec<Use> {
     let syntax = queries::signature_syntax(db, declaration).filter(|syntax| syntax.fault == SyntaxFault::None);
     let Some(syntax) = syntax else { return Vec::new() };
     let view = View::new(&syntax);
     let scope = Scope::of(db, declaration);
     let names = declaration_table(db, declaration);
     let entry = names.entry(declaration_name(db, declaration), declaration);
+    if entry.is_some_and(|entry| entry.kind == DeclarationKind::Clause) {
+        return names_within(db, declaration, &view, view.children(SyntaxTree::ROOT));
+    }
     let Some((entry, node)) = entry.zip(view.declaration()) else { return Vec::new() };
     let mut uses: Vec<Use> = Vec::new();
     // A name another follows is needed for what it is alone, so a type's own needs are none of the path's.
     let is_type = |step: Declaration| match declaration_kind(db, step) {
-        Some(DeclarationKind::Alias) => queries::alias_target(db, step)
+        Some(DeclarationKind::Alias) => alias_named(db, step)
             .declaration()
             .is_some_and(|target| declaration_kind(db, target) == Some(DeclarationKind::Type)),
         kind => kind == Some(DeclarationKind::Type),
@@ -901,6 +910,7 @@ fn declaration_uses(db: Db<'_>, declaration: Declaration) -> Vec<Use> {
         DeclarationKind::Import => argument_paths(&view, value),
         DeclarationKind::Tag | DeclarationKind::Clause => Vec::new(),
     };
+    let line_uses = scope_line_uses(db, declaration, &view);
     let pointed_to = LazyCell::new(|| value.map_or(Vec::new(), |value| scope.paths_pointed_to(db, &view, value)));
     for (place, written) in paths.into_iter().enumerate() {
         if !path_read(&view, written, &mut path) || scope.is_parameter_name(db, &view, path[0].text) {
@@ -916,6 +926,7 @@ fn declaration_uses(db: Db<'_>, declaration: Declaration) -> Vec<Use> {
         let held = held.filter(|_| !pointed_to.contains(&written));
         held.for_each(|held| steps_add(&[Some(held)], 0, &|_| path[path.len() - 1].span));
     }
+    line_uses.into_iter().for_each(|(need, span)| use_add(need, span));
     uses
 }
 
@@ -1234,9 +1245,12 @@ pub(crate) fn declaration_needs_build(db: Db<'_>, declaration: Declaration) -> V
             | DeclarationKind::Constant
             | DeclarationKind::Function
             | DeclarationKind::Type
-            // One that sets parameters needs what its arguments name.
-            | DeclarationKind::Import,
-        ) => declaration_uses(db, declaration).into_iter().map(|(step, _)| step).collect(),
+            | DeclarationKind::Import
+            | DeclarationKind::Clause,
+        ) => {
+            let uses = names_as_written(db, || declaration_uses(db, declaration));
+            uses.into_iter().map(|(step, _)| step).collect()
+        }
         _ => Vec::new(),
     }
 }
@@ -1261,10 +1275,11 @@ const _: () = assert!(size_of::<Needs>() == 1);
 pub(super) const NEEDS_NEAR: usize = 16;
 const NEEDS_NEAR_MET: usize = 256;
 
+/// The needs of one kind of a declaration, which for `Needs::All` stands in a file as written, as those it gives do.
 fn needs_of(db: Db<'_>, declaration: Declaration, needs: Needs) -> Cow<'_, [Declaration]> {
     let steps_of = |uses: Vec<Use>| Cow::Owned(uses.into_iter().map(|(step, _)| step).collect());
     match needs {
-        Needs::All => Cow::Borrowed(queries::declaration_needs(db, declaration)),
+        Needs::All => Cow::Borrowed(queries::declaration_needs_as_written(db, declaration)),
         Needs::FirstNames if declaration_kind(db, declaration) == Some(DeclarationKind::Alias) => {
             Cow::Owned(first_names(db, declaration))
         }
@@ -1276,11 +1291,8 @@ fn needs_of(db: Db<'_>, declaration: Declaration, needs: Needs) -> Cow<'_, [Decl
 
 /// `needs_past`' body: a declaration's run is one longer than the longest of what it needs, each found once, and what a
 /// cycle keeps waiting has no end.
-pub(crate) fn needs_past_build(db: Db<'_>, program: Program, needs: Needs) -> Option<BTreeSet<u32>> {
-    if queries::program_gives_arguments(db) {
-        return None;
-    }
-    Some(runs_past(&NeedsGraph::of_whole_files(db, program, needs)))
+pub(crate) fn needs_past_build(db: Db<'_>, program: Program, needs: Needs) -> BTreeSet<u32> {
+    names_as_written(db, || runs_past(&NeedsGraph::of_whole_files(db, program, needs)))
 }
 
 /// The declarations of a graph whose runs are longer than `NEEDS_MAX`.
@@ -1342,17 +1354,17 @@ fn signature_nodes(view: &View<'_>, function: NodeIndex) -> impl Iterator<Item =
 }
 
 /// Whether more than `NEEDS_MAX` needs follow each other from the declaration on, as they do without end before a
-/// cycle. The answer depends on the declarations alone, never on the query that asks.
+/// cycle. The answer depends on the declarations alone, never on the query that asks, and is that of the declaration as
+/// written: needs that come back to it under other arguments have no end either.
 pub(super) fn needs_run_past(db: Db<'_>, declaration: Declaration, needs: Needs) -> bool {
-    if needs_end_near(db, declaration, needs) {
+    let declaration = declaration.written(db);
+    if names_as_written(db, || needs_end_near(db, declaration, needs)) {
         return false;
     }
     let index = declaration_index(declaration);
-    let is_outlined = queries::is_outlined(db, declaration.file(db));
-    let past = if is_outlined { None } else { queries::needs_past(db, Program::get(db), needs) };
-    match past {
-        Some(past) => past.contains(&index),
-        None => runs_past(&NeedsGraph::build(db, vec![declaration], needs)).contains(&index),
+    match queries::is_outlined(db, declaration.file(db)) {
+        true => runs_past(&NeedsGraph::build(db, vec![declaration], needs)).contains(&index),
+        false => queries::needs_past(db, Program::get(db), needs).contains(&index),
     }
 }
 
@@ -1386,18 +1398,23 @@ pub(crate) fn needs_too_long_build(db: Db<'_>, declaration: Declaration) -> bool
 }
 
 /// The errors of a declaration `needs_too_long` holds for: the cycles that start at it, but for one through a type that
-/// grows its own argument, and, where each of its own needs is still computed, that it is the first one too far. Any
-/// other says nothing: what it needs is the error.
+/// grows its own argument and one through ever other arguments of a scope, `scopes_circled`, and, where each of its own
+/// needs is still computed, that it is the first one too far. Any other says nothing: what it needs is the error.
 pub(super) fn needs_diagnostics(db: Db<'_>, declaration: Declaration) -> Vec<Diagnostic> {
-    let file = declaration.file(db);
-    // The program's cycles are those of its files as written.
-    let is_alone = queries::is_outlined(db, file) || file.is_instance();
-    let cycles = match is_alone {
+    names_as_written(db, || needs_diagnostics_written(db, declaration.written(db)))
+}
+
+fn needs_diagnostics_written(db: Db<'_>, declaration: Declaration) -> Vec<Diagnostic> {
+    let cycles = match queries::is_outlined(db, declaration.file(db)) {
         true => queries::outlined_cycles(db, declaration),
         false => queries::cycles(db),
     };
     let own = cycles.get(&declaration_index(declaration)).map(Vec::as_slice).unwrap_or_default();
-    let is_growing = |steps: &[Step]| steps.iter().any(|&(step, _)| is_growing_by_value(db, step));
+    let is_type = |step: Declaration| declaration_kind(db, step) == Some(DeclarationKind::Type);
+    let is_growing = |steps: &[Step]| {
+        steps.iter().any(|&(step, _)| is_type(step) && is_growing_by_value(db, step))
+            || import_circled(db, steps).is_some()
+    };
     let cyclic = own.iter().filter(|steps| !is_growing(steps));
     let reported = cyclic.map(|steps| cycle_diagnostic(db, declaration, steps, Needs::All));
     let mut diagnostics: Vec<Diagnostic> = reported.collect();
@@ -1621,7 +1638,11 @@ impl NeedsGraph {
                 false
             }
         };
-        let listed = declared.filter(|placed| is_listed(placed.kind));
+        let gives_arguments = needs == Needs::All && queries::program_gives_arguments(db);
+        let holds_needs = |placed: &PlacedDeclaration| {
+            gives_arguments && placed.kind == DeclarationKind::Import && holds_arguments(db, placed.declaration)
+        };
+        let listed = declared.filter(|placed| is_listed(placed.kind) || holds_needs(placed));
         Self::build(db, listed.map(|placed| placed.declaration).collect(), needs)
     }
 
@@ -1764,7 +1785,7 @@ fn repeated_part(way: &[(u32, u32)]) -> Option<Range<usize>> {
 /// cycle by each use through which it needs itself, the shortest way back, R-198; then what the others still are
 /// without it. So each cycle is found once, whatever query met it first.
 pub(crate) fn cycles_build(db: Db<'_>) -> Cycles {
-    cycles_of(db, &NeedsGraph::of_whole_files(db, Program::get(db), Needs::All))
+    names_as_written(db, || cycles_of(db, &NeedsGraph::of_whole_files(db, Program::get(db), Needs::All)))
 }
 
 /// `outlined_cycles`' body. The cycle's other declarations find the same one, since each leads to all of them.
@@ -1773,11 +1794,17 @@ pub(crate) fn outlined_cycles_build(db: Db<'_>, declaration: Declaration) -> Cyc
 }
 
 fn cycles_of(db: Db<'_>, graph: &NeedsGraph) -> Cycles {
+    let holds_parameters = !queries::parameter_files(db).is_empty();
     let key = |index: &u32| stable_key(db, graph.declarations[*index as usize]);
     let mut cycles = Cycles::new();
     let mut knots = graph.knots(&(0..graph.declarations.len() as u32).collect::<Vec<u32>>());
     while let Some(mut knot) = knots.pop() {
-        let Some(start) = knot.iter().copied().min_by_key(key) else { continue };
+        // A `requires` has no check of its own to report from; the import that needs it has.
+        let is_clause = |index: u32| {
+            holds_parameters
+                && declaration_kind(db, graph.declarations[index as usize]) == Some(DeclarationKind::Clause)
+        };
+        let Some(start) = knot.iter().copied().filter(|&member| !is_clause(member)).min_by_key(key) else { continue };
         let step = |(index, place): (u32, u32)| (graph.declarations[index as usize], place);
         let mut ways: Vec<Vec<Step>> = Vec::new();
         let mut reported = vec![start];
@@ -1797,6 +1824,74 @@ fn cycles_of(db: Db<'_>, graph: &NeedsGraph) -> Cycles {
         knots.extend(graph.knots(&knot));
     }
     cycles
+}
+
+/// The import by which a cycle comes back to a declaration under other arguments, `const s := scope "ring"(.{ n = n + 1
+/// });` in `ring.nl` for `pub const v: u64 = s.v;`: of several the one with the smallest stable key. `None` for a cycle
+/// that stays under the same ones.
+fn import_circled(db: Db<'_>, steps: &[Step]) -> Option<Declaration> {
+    if !queries::program_gives_arguments(db) {
+        return None;
+    }
+    let entered = steps.iter().filter_map(|&(step, place)| import_entered(db, step, place as usize));
+    let entered: Vec<Declaration> = entered.collect();
+    let is_changing = entered.iter().any(|&import| arguments_change(db, import));
+    entered.into_iter().filter(|_| is_changing).min_by_key(|&import| stable_key(db, import))
+}
+
+/// The import with arguments through which a declaration's use of another, by its place, leads into the file it names.
+fn import_entered(db: Db<'_>, user: Declaration, place: usize) -> Option<Declaration> {
+    let uses = declaration_uses(db, user);
+    let (need, mut span) = *uses.get(place)?;
+    // A name of a path stands behind the `.` of the one before it.
+    while let Some(&(before, before_span)) = uses.iter().find(|(_, before)| before.end + 1 == span.start) {
+        if holds_arguments(db, before) {
+            return Some(before);
+        }
+        span = before_span;
+    }
+    let is_of_scope_line =
+        is_parameter_of_scope(db, need) || declaration_kind(db, need) == Some(DeclarationKind::Clause);
+    let is_bound_by_import = queries::signature_syntax(db, user).is_some_and(|syntax| {
+        let view = View::new(&syntax);
+        ImportLiteral::read(user, &view).is_some_and(|literal| is_of_scope_line || !literal.holds(span))
+    });
+    if is_bound_by_import { statement_first(db, user) } else { None }
+}
+
+/// Whether an argument of an import is computed from a parameter of the scope line of its own file, so that it may be
+/// another one each time the import is read under what it gave. One that passes a parameter on is not.
+fn arguments_change(db: Db<'_>, import: Declaration) -> bool {
+    let Some(syntax) = queries::signature_syntax(db, import) else { return false };
+    let view = View::new(&syntax);
+    let Some(literal) = ImportLiteral::read(import, &view) else { return false };
+    let scope = Scope::of(db, import);
+    let is_own_parameter = |named: Declaration| named.file(db) == import.file(db) && is_parameter_of_scope(db, named);
+    literal.items().into_iter().any(|item| {
+        let value = item_value(&view, item);
+        let is_passed_on = match value[..] {
+            [name] => scope.declaration_named(db, &view, name).is_some_and(is_own_parameter),
+            _ => false,
+        };
+        let named = names_within(db, import, &view, value).into_iter().map(|(named, _)| named.written(db)).collect();
+        !is_passed_on && NeedsGraph::build(db, named, Needs::All).declarations.into_iter().any(is_own_parameter)
+    })
+}
+
+/// The imports, of files as written, that give what a cycle needs again under other arguments, each once.
+pub(super) fn imports_circled(db: Db<'_>) -> Vec<Declaration> {
+    // Only a file that has parameters and sets some can give arguments that follow from its own.
+    if !queries::parameter_files(db).iter().any(|known| known.used.gives_arguments && known.used.takes_parameters) {
+        return Vec::new();
+    }
+    let mut found: Vec<Declaration> = Vec::new();
+    names_as_written(db, || {
+        for steps in queries::cycles(db).values().flatten() {
+            let import = import_circled(db, steps).filter(|import| !found.contains(import));
+            found.extend(import);
+        }
+    });
+    found
 }
 
 /// Whether a step is a constant that needs the next in the type it declares, `const list: u8[count] = .{};`.
@@ -1837,6 +1932,9 @@ fn step_texts(db: Db<'_>, steps: &[Declaration]) -> Vec<String> {
     let names = names_told_apart(db, &named).into_iter();
     let step_text = |(&step, name): (&Declaration, String)| match tagged(step) {
         Some(_) => format!("the tag of `{name}`"),
+        None if declaration_kind(db, step) == Some(DeclarationKind::Clause) => {
+            format!("the `requires` of `{}`", scope_name(db, step.file(db)))
+        }
         None => format!("`{name}`"),
     };
     steps.iter().zip(names).map(step_text).collect()

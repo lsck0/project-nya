@@ -26,7 +26,7 @@ use super::integers::Operand;
 use super::operators::{Attached, operator_key, operator_shown};
 use super::{
     BodyChecker, Db, FunctionSignature, ImportedFile, Owner, Place, Signature, SignatureKind, Type,
-    declaration_name_span, prelude,
+    declaration_name_span, prelude, scope_name_shown,
 };
 use crate::database::{Declaration, Instance, SourceFile, name_text};
 use crate::diagnostic::{Applicability, Code, Diagnostic, Span};
@@ -1224,10 +1224,14 @@ impl BodyChecker<'_> {
 
     /// An error with a candidate named at its declaration.
     pub(super) fn candidate_named(&self, error: Diagnostic, candidate: &Candidate) -> Diagnostic {
-        match declaration_name_span(self.db, candidate.declaration) {
-            Some(declared) => error.with_secondary(declared, "one that may be meant"),
-            None => error,
-        }
+        let Some(declared) = declaration_name_span(self.db, candidate.declaration) else { return error };
+        // Scopes of one file have their candidates at one place.
+        let scope = candidate.declaration.file(self.db);
+        let label = match scope.is_instance() {
+            true => format!("one that may be meant, in `{}`", scope_name_shown(self.db, scope)),
+            false => "one that may be meant".to_owned(),
+        };
+        error.with_secondary(declared, label)
     }
 }
 

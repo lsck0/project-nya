@@ -30,8 +30,8 @@ use serde_json::{Map, Value};
 
 use crate::check::{
     self, Attached, Attachments, CheckedBody, Cycles, Found, FunctionInput, ImportInstance, ImportedFile,
-    LanguageItems, MacroNames, Needs, Operators, ProgramScopes, ScopeHead, ScopePaths, ShaderInput, Signature,
-    SignatureKind, SingleBroken, StatedConstant, Type, TypeKey, TypeParameters,
+    LanguageItems, MacroNames, Needs, Operators, ProgramScopes, ScopeHead, ScopePaths, ScopeTable, ShaderInput,
+    Signature, SignatureKind, SingleBroken, StatedConstant, Type, TypeKey, TypeParameters,
 };
 use crate::constant::ConstantData;
 use crate::constant_order::{self, ConstantFailures};
@@ -91,8 +91,8 @@ impl SourceText {
     }
 }
 
-/// A source file as it is on disk, keyed by its path. salsa 0.29's input takes no `id =`, so it holds salsa's 8-byte id,
-/// its generation always 0, since inputs are never deleted. The path is of `NEVER_CHANGE` durability whatever the
+/// A source file as it is on disk, keyed by its path. salsa 0.29's input takes no `id =`, so it holds salsa's 8-byte
+/// id, its generation always 0, since inputs are never deleted. The path is of `NEVER_CHANGE` durability whatever the
 /// text's, since it is never written again and `std`'s queries read every path of the program to find `std`'s files.
 #[salsa::input(debug)]
 pub struct SourceInput {
@@ -296,8 +296,8 @@ pub struct ScopeInstance {
     pub arguments: Vec<ScopeArgument>,
 }
 
-/// A source file as one scope, its id the table's `FileId`, COMPILER_SPEC, Interned ids: the file as it is written, whose
-/// parameters take their defaults, or it under arguments, R-238. Every declaration's key holds it, so what a file
+/// A source file as one scope, its id the table's `FileId`, COMPILER_SPEC, Interned ids: the file as it is written,
+/// whose parameters take their defaults, or it under arguments, R-238. Every declaration's key holds it, so what a file
 /// declares under other arguments is another declaration, with types and symbols of its own. A file as written is its
 /// input alone, so a program that sets no parameter interns nothing for it.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, salsa::Supertype)]
@@ -384,17 +384,21 @@ impl Declaration {
 
     /// The same declaration in `file`, its own file under other arguments, R-229.
     pub(crate) fn within(self, db: &dyn salsa::Database, file: SourceFile) -> Self {
-        assert_eq!(self.file(db).input(db), file.input(db), "a declaration stands in one source file");
-        if self.file(db) == file {
+        let own = self.file(db);
+        if own == file {
             return self;
         }
+        assert_eq!(own.input(db), file.input(db), "a declaration stands in one source file");
         let owner = self.owner(db).map(|owner| owner.within(db, file));
         Self::new(db, file, owner, self.name(db), self.signature(db), self.ordinal(db))
     }
 
     /// The declaration in its file as written, which has the same syntax.
     pub fn written(self, db: &dyn salsa::Database) -> Self {
-        self.within(db, self.file(db).written(db))
+        match self.file(db) {
+            SourceFile::Written(_) => self,
+            SourceFile::Instance(scope) => self.within(db, SourceFile::Written(scope.input(db))),
+        }
     }
 }
 
@@ -659,17 +663,24 @@ pub(crate) fn name_note(db: &dyn salsa::Database, file: SourceFile, key: u64) {
 }
 
 /// Where `file_parse` counts the trees it holds and the evaluation of clauses, `interpret/entries.rs`, keeps what it
-/// knows. Set once by `Database::new` and never written again, so no query reading it ever re-executes for it.
+/// knows, and that of imports which scope each made. Set once by `Database::new` and never written again, so no query
+/// reading it ever re-executes for it.
 #[salsa::input(singleton)]
 struct Ledger {
     #[returns(ref)]
     trees: Arc<TreeCount>,
     #[returns(ref)]
     entries: Arc<EntryTable>,
+    #[returns(ref)]
+    scopes: Arc<ScopeTable>,
 }
 
 pub(crate) fn entry_table(db: &dyn salsa::Database) -> &EntryTable {
     Ledger::get(db).entries(db)
+}
+
+pub(crate) fn scope_table(db: &dyn salsa::Database) -> &ScopeTable {
+    Ledger::get(db).scopes(db)
 }
 
 // ---------------------------------------------------------------------------------------------------------- queries
@@ -685,7 +696,9 @@ fn answer_or_phase<Answer>(owner: Owner, build: impl FnOnce() -> Answer) -> Kept
     let _owner = owner_enter(owner);
     QUERIES_EXECUTED.with(|executed| executed.set(executed.get() + 1));
     let around = interpret::body_asks_set(BodyAsks::default());
+    let names_around = check::names_as_written_set(false);
     let kept = supported(build).map_err(|NotSupported(phase)| phase);
+    check::names_as_written_set(names_around);
     interpret::body_asks_set(around);
     kept
 }
@@ -742,8 +755,9 @@ queries_asked! {
     signature_syntax = signature_syntax_or_phase(declaration: Declaration) -> Option<Arc<DeclarationSyntax>>;
     scope_declarations = scope_declarations_or_phase(file: SourceFile) -> Arc<DeclarationTable>;
     alias_target = alias_target_or_phase(declaration: Declaration) -> Found;
+    alias_as_written = alias_as_written_or_phase(declaration: Declaration) -> Found;
     generics_held = generics_held_or_phase(program: Program) -> Arc<check::GenericsHeld>;
-    needs_past = needs_past_or_phase(program: Program, needs: Needs) -> Option<Arc<BTreeSet<u32>>>;
+    needs_past = needs_past_or_phase(program: Program, needs: Needs) -> Arc<BTreeSet<u32>>;
     growing_types = growing_types_or_phase(program: Program, held_by: HeldBy) -> Arc<GrowingTypes>;
     outlined_cycles = outlined_cycles_or_phase(declaration: Declaration) -> Arc<Cycles>;
     import_scope = import_scope_or_phase(_program: Program, path: Arc<str>) -> Option<ScopeTarget>;
@@ -1237,6 +1251,13 @@ fn alias_target_cyclic(db: &dyn salsa::Database, _id: salsa::Id, _declaration: D
     cycle_member_answer(db, Found::Nothing { silent: true })
 }
 
+/// `alias_target` with the names on the way read as written, for an alias of a file as written, `names_as_written`.
+#[salsa::tracked(returns(clone))]
+fn alias_as_written_or_phase(db: &dyn salsa::Database, declaration: Declaration) -> Kept<Found> {
+    let _span = harness::probe!("alias_as_written");
+    answer_or_phase(Owner::Names, || check::alias_as_written_build(db, declaration))
+}
+
 /// The declarations a constant's value or a type's layout needs, in source order, each once, R-198.
 #[salsa::tracked(returns(ref))]
 fn declaration_needs_or_phase(db: &dyn salsa::Database, declaration: Declaration) -> Kept<Vec<Declaration>> {
@@ -1246,7 +1267,13 @@ fn declaration_needs_or_phase(db: &dyn salsa::Database, declaration: Declaration
 
 /// `declaration_needs` for one that others may need: none for a declaration that a form of a later phase stops, which
 /// its own check reports. Raised here, one such form would end every search for a long row or a cycle in the program.
+/// They are those of the declaration in its file as written, and stand in files as written.
 pub(crate) fn declaration_needs(db: &dyn salsa::Database, declaration: Declaration) -> &[Declaration] {
+    declaration_needs_as_written(db, declaration.written(db))
+}
+
+/// `declaration_needs` for a declaration that stands in a file as written already.
+pub(crate) fn declaration_needs_as_written(db: &dyn salsa::Database, declaration: Declaration) -> &[Declaration] {
     salsa_ask(|| declaration_needs_or_phase(db, declaration)).as_deref().unwrap_or_default()
 }
 
@@ -1276,12 +1303,11 @@ fn generics_held_or_phase(db: &dyn salsa::Database, program: Program) -> Kept<Ar
 
 /// The constants, aliases and types that more than `check::NEEDS_MAX` needs follow, or needs without end, found by one
 /// pass over the program on no stack of its queries, so it costs what the declarations are, however wide and deep they
-/// stand; asked only for a declaration whose needs pass what is followed for it alone. `None` in a program whose imports
-/// give arguments: such an import names a file that its arguments' values choose, and one of them may be what asks.
+/// stand; asked only for a declaration whose needs pass what is followed for it alone.
 #[salsa::tracked(returns(clone))]
-fn needs_past_or_phase(db: &dyn salsa::Database, program: Program, needs: Needs) -> Kept<Option<Arc<BTreeSet<u32>>>> {
+fn needs_past_or_phase(db: &dyn salsa::Database, program: Program, needs: Needs) -> Kept<Arc<BTreeSet<u32>>> {
     let _span = harness::probe!("needs_past");
-    answer_or_phase(Owner::Names, || check::needs_past_build(db, program, needs).map(Arc::new))
+    answer_or_phase(Owner::Names, || Arc::new(check::needs_past_build(db, program, needs)))
 }
 
 /// Whether the declaration needs itself, needs one that does or needs more than `check::NEEDS_MAX` in a row, so that
@@ -1293,6 +1319,7 @@ pub(crate) fn needs_too_long(db: &dyn salsa::Database, declaration: Declaration)
 
 /// `needs_too_long` for a need of one that is, which mostly has needs itself and so is not asked for them first.
 pub(crate) fn need_too_long(db: &dyn salsa::Database, need: Declaration) -> bool {
+    let need = need.written(db);
     answer_or_raise(salsa_ask(|| needs_too_long_or_phase(db, need)))
 }
 
@@ -2520,7 +2547,8 @@ impl Database {
             Types::builder(Arc::new(check::type_pool_new())).durability(Durability::NEVER_CHANGE).new(&database);
         let trees_cap = threads.max(1);
         let trees = Arc::new(TreeCount { evicted_cap: trees_cap as u64, ..TreeCount::default() });
-        let _ledger = Ledger::builder(trees, Arc::default()).durability(Durability::NEVER_CHANGE).new(&database);
+        let _ledger =
+            Ledger::builder(trees, Arc::default(), Arc::default()).durability(Durability::NEVER_CHANGE).new(&database);
         let _noted = NameLedger::builder(Arc::default(), 0)
             .durability(Durability::HIGH)
             .noted_durability(Durability::NEVER_CHANGE)
@@ -3582,6 +3610,10 @@ impl Database {
             outline = file_outline(database, file);
             if outline.is_none() {
                 declarations = database.declarations_placed(file);
+                // Asked first, so that the scopes are found in the order of the program and by one query.
+                if program_gives_arguments(database) {
+                    program_scopes(database);
+                }
                 instances = check::file_instances(database, file);
             }
             StepFound::default()
@@ -3696,13 +3728,13 @@ impl Database {
         }
         let mut found = check::endless_diagnostics(self, file);
         found.extend(check::single_diagnostics(self, file));
-        found.into_iter().flat_map(|(import, error)| self.diagnostics_move(import, [&error].into_iter())).collect()
+        found.iter().flat_map(|found| self.diagnostics_move(found.declaration, [&found.error].into_iter())).collect()
     }
 
     /// The error of a root file that builds with a parameter of its scope line that nothing sets, R-238.
     pub fn root_unset_diagnostic(&self, root: SourceFile) -> Option<Diagnostic> {
-        let (parameter, error) = check::root_unset_error(self, root)?;
-        self.diagnostics_move(parameter, [&error].into_iter()).into_iter().next()
+        let unset = check::root_unset_error(self, root)?;
+        self.diagnostics_move(unset.declaration, [&unset.error].into_iter()).into_iter().next()
     }
 
     /// The steps of one declaration's check: its signature, its clause and, unless it has none, its body.
@@ -3781,8 +3813,8 @@ impl Database {
         }
     }
 
-    /// The scopes whose functions lower: each file with a value for every parameter of its scope line, and it under each
-    /// set of arguments that an import gives, R-229.
+    /// The scopes whose functions lower: each file with a value for every parameter of its scope line, and it under
+    /// each set of arguments that an import gives, R-229.
     pub fn scopes_lowered(&self) -> Vec<SourceFile> {
         let scopes = check::scopes_all(self);
         let mut lowered = Vec::with_capacity(scopes.len());
@@ -4490,24 +4522,77 @@ mod tests {
                 CycleQuestion { name: "length_of", ask: ASK_BODY },
             ],
         ),
+        (
+            "const alfa := scope \"ring\"(.{ slots = zulu.total });\n\
+             const zulu := scope \"ring\"(.{ slots = alfa.total });\n\
+             const READ: u64 = alfa.total;\n",
+            &[
+                CycleQuestion { name: "alfa", ask: ASK_SIGNATURE },
+                CycleQuestion { name: "zulu", ask: ASK_SIGNATURE },
+                CycleQuestion { name: "READ", ask: ASK_SIGNATURE },
+            ],
+        ),
+        (
+            "const alfa := scope \"ring\"(.{ slots = mike.total });\n\
+             const mike := scope \"ring\"(.{ slots = BETWEEN });\n\
+             const zulu := scope \"ring\"(.{ slots = alfa.total });\n\
+             const BETWEEN: u64 = zulu.total + 1;\n",
+            &[
+                CycleQuestion { name: "alfa", ask: ASK_SIGNATURE },
+                CycleQuestion { name: "BETWEEN", ask: ASK_SIGNATURE },
+                CycleQuestion { name: "zulu", ask: ASK_SIGNATURE },
+            ],
+        ),
+        (
+            "const alfa := scope \"ring\"(.{ slots = zulu.counted() });\n\
+             const zulu := scope \"ring\"(.{ wide = u8.(alfa.total) });\n\
+             const reads := fn() -> u64 { return alfa.total + zulu.counted(); };\n",
+            &[
+                CycleQuestion { name: "alfa", ask: ASK_SIGNATURE },
+                CycleQuestion { name: "zulu", ask: ASK_SIGNATURE },
+                CycleQuestion { name: "reads", ask: ASK_BODY },
+            ],
+        ),
     ];
 
-    const RING: &str = "scope ring(slots: u64 = 8, wide: u8 = 1);\n\npub const total: u64 = slots;\n";
+    /// A program whose import leads to 256 scopes, each of which asks as many queries as a whole program of `CYCLES`.
+    const GROWING: (&str, &[CycleQuestion]) = (
+        "const more := scope \"grow\"(.{ count = 2 });\n\
+         const FIRST: u64 = more.total;\n\
+         const reads := fn() -> u64 { return more.counted(); };\n",
+        &[
+            CycleQuestion { name: "more", ask: ASK_SIGNATURE },
+            CycleQuestion { name: "FIRST", ask: ASK_SIGNATURE },
+            CycleQuestion { name: "reads", ask: ASK_BODY },
+        ],
+    );
 
-    /// The library's files that a literal of a struct needs and `ring.nl`, in a database that tells `events` what its queries do.
-    fn library_database(events: Box<dyn Fn(salsa::Event) + Send + Sync>) -> Database {
+    const RING: &str = "scope ring(slots: u64 = 8, wide: u8 = 1);\n\npub const total: u64 = slots;\n\
+        pub const counted := fn() -> u64 { return slots; };\n";
+    /// It leads to itself under ever new arguments.
+    const GROW: &str = "scope grow(count: u64 = 1);\n\nconst next := scope \"grow\"(.{ count = count + 1 });\n\
+        pub const total: u64 = next.total;\npub const counted := fn() -> u64 { return next.counted(); };\n";
+
+    /// The library's files that a literal of a struct needs and the file that `program` imports, in a database that tells
+    /// `events` what its queries do.
+    fn library_database(program: &str, events: Box<dyn Fn(salsa::Event) + Send + Sync>) -> Database {
         let layout =
             Layout { library: Library::of_scopes("/", &["engine", "std"]), project: PathBuf::from("/project") };
         let mut database = Database::with_events(layout, 2, shaders_refused, events);
-        let texts = [include_str!("../../../lib/language/core.nl"), include_str!("../../../lib/std/meta.nl"), RING];
-        let paths = ["/language/core.nl", "/std/meta.nl", "/project/ring.nl"].map(PathBuf::from);
+        // `grow.nl` leads to its 256 scopes in every program that holds it.
+        let (imported_path, imported) = match program.contains("\"grow\"") {
+            true => ("/project/grow.nl", GROW),
+            false => ("/project/ring.nl", RING),
+        };
+        let texts = [include_str!("../../../lib/language/core.nl"), include_str!("../../../lib/std/meta.nl"), imported];
+        let paths = ["/language/core.nl", "/std/meta.nl", imported_path].map(PathBuf::from);
         database.apply_edit(&paths, texts.map(read).into());
         database
     }
 
     /// A program in a database that nothing has checked, whose queries tell `meeting`, and its root file.
     fn cycle_database(program: &str, meeting: Arc<CycleMeeting>) -> (Database, SourceFile) {
-        let mut database = library_database(Box::new(move |event| meeting.event_meet(&event)));
+        let mut database = library_database(program, Box::new(move |event| meeting.event_meet(&event)));
         database.apply_edit(&[PathBuf::from(MAIN)], vec![read(&format!("scope main;\n\n{program}"))]);
         let file = database.file(Path::new(MAIN)).expect("the root file is loaded");
         (database, file)
@@ -4528,7 +4613,7 @@ mod tests {
         let meeting_of = |threads: usize| {
             Arc::new(CycleMeeting { both_run: std::sync::Barrier::new(threads), waited: AtomicU64::new(0) })
         };
-        for &(program, questions) in CYCLES {
+        for &(program, questions) in CYCLES.iter().chain([&GROWING]) {
             let mut waited = 0;
             for (first, &question) in questions.iter().enumerate() {
                 for (second, &other) in questions.iter().enumerate().filter(|&(second, _)| second != first) {
@@ -4631,6 +4716,8 @@ mod tests {
         }
     }
 
+    const GROWING_READS_APART: usize = 997;
+
     /// An edit that stops a check at any read of a query leaves nothing behind: the next check gives what a database gives
     /// that never held another text, R-081.
     #[test]
@@ -4638,25 +4725,31 @@ mod tests {
         let executor = harness::jobs::ThreadExecutor::new(2);
         let main_path = [PathBuf::from(MAIN)];
         let main_file = |database: &Database| database.file(Path::new(MAIN)).expect("the root file is loaded");
+        // The error of a scope without end stands in the file that it is a scope of.
+        let errors_of = |database: &Database| {
+            let files = [MAIN, "/project/grow.nl"].map(|path| database.file(Path::new(path)));
+            files.into_iter().flatten().map(|file| database.file_check_diagnostics(file)).collect::<Vec<_>>()
+        };
         let programs = CYCLES.iter().map(|&(program, _)| program).chain([COUNT_BESIDE_A_CYCLE]);
-        for program in programs {
+        // A check of the last one takes as long as all others, so the edit comes at some of its reads.
+        for (program, reads_apart) in programs.map(|program| (program, 1)).chain([(GROWING.0, GROWING_READS_APART)]) {
             // Another signature has the check that is stopped run every query again, another value the next check few.
             let texts = |count: u32, value: u32| {
                 let edited = format!("const sized := fn(given: *u8[{count}]) {{}};\nconst EDITED: u64 = {value};\n");
                 vec![read(&format!("scope main;\n\n{edited}{program}"))]
             };
-            let mut fresh = library_database(Box::new(|_| {}));
+            let mut fresh = library_database(program, Box::new(|_| {}));
             fresh.apply_edit(&main_path, texts(2, 2));
-            let expected = fresh.file_check_diagnostics(main_file(&fresh));
-            assert!(!expected.is_empty(), "the cycle is an error: {program}");
+            let expected = errors_of(&fresh);
+            assert!(expected.iter().any(|errors| !errors.is_empty()), "the cycle is an error: {program}");
 
-            for boundary in 0.. {
+            for boundary in (0..).step_by(reads_apart) {
                 let meeting = Arc::new(EditMeeting { boundary, ..EditMeeting::default() });
                 let events = meeting.clone();
-                let mut database = library_database(Box::new(move |event| events.event_meet(&event)));
+                let mut database = library_database(program, Box::new(move |event| events.event_meet(&event)));
                 database.apply_edit(&main_path, texts(1, 1));
                 let file = main_file(&database);
-                assert_eq!(database.file_check_diagnostics(file), expected, "before any edit: {program}");
+                assert_eq!(errors_of(&database), expected, "before any edit: {program}");
                 database.apply_edit(&main_path, texts(2, 1));
 
                 meeting.tell(&meeting.is_stopped, false);
@@ -4665,7 +4758,7 @@ mod tests {
                 let met = meeting.clone();
                 let ended = harness::jobs::map(&executor, sides, Arc::new(move |side: Side| side.run(&met)));
                 let database = ended.into_iter().find_map(|side| side.expect("neither thread panics"));
-                let found = database.expect("the edit gives it back").file_check_diagnostics(file);
+                let found = errors_of(&database.expect("the edit gives it back"));
                 assert_eq!(found, expected, "after an edit at read {boundary} of the check: {program}");
                 if meeting.reads.load(Ordering::Relaxed) <= boundary {
                     break;

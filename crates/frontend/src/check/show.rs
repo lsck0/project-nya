@@ -28,8 +28,8 @@ pub(super) fn constant_value_format(db: Db<'_>, declaration: Declaration) -> Opt
     Some(ValueFormatter { db, value }.value_format(written, ValueAddress { object: 0, offset: 0, depth: 0 }))
 }
 
-/// A value as a message writes it: whole where it is short and names no type of a file under arguments, whose name leads
-/// back to the value, else as a symbol does.
+/// A value as a message writes it: whole where it is short and names no type of a file under arguments, whose name
+/// leads back to the value, else as a symbol does.
 pub(super) fn value_shown(db: Db<'_>, written: Type, value: &Value) -> String {
     let is_of_instance =
         |part: Type| part.as_declared(db).is_some_and(|(declaration, _)| declaration.file(db).is_instance());

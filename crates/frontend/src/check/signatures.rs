@@ -1454,8 +1454,11 @@ impl SignatureReader<'_> {
 
     /// The file under the arguments that the import of a declaration's statement sets, `None` where they are in error.
     fn import_arguments_read(&mut self, declaration: Declaration) -> Option<SourceFile> {
-        // `body_check` says which constant an argument names is too far.
         if queries::needs_too_long(self.db, declaration) {
+            // The body of an alias says what it needs, and an import has none.
+            if declaration_kind(self.db, declaration) == Some(DeclarationKind::Import) {
+                self.diagnostics.extend(scopes::needs_diagnostics(self.db, declaration));
+            }
             return None;
         }
         let holder = statement_first(self.db, declaration)?;

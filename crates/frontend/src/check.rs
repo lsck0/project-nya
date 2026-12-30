@@ -103,8 +103,8 @@ pub(crate) use input::{
     input_missing, name_last, shader_input_build, written_as,
 };
 pub(crate) use names::{
-    Found, MacroNames, alias_target_build, compile_time_names_build, duplicate_error, function_duplicated,
-    macro_at_build, macro_names_build, scope_bound,
+    Found, MacroNames, alias_as_written_build, alias_target_build, compile_time_names_build, duplicate_error,
+    function_duplicated, macro_at_build, macro_names_build, names_as_written_set, scope_bound,
 };
 pub use operators::{Attached, Attachments, OperatorEntry, OperatorMatches, Operators};
 pub(crate) use operators::{
@@ -112,7 +112,9 @@ pub(crate) use operators::{
     outlined_attached_build, shape_functions_build,
 };
 pub(crate) use patterns::variant_order_build;
-pub use scope_parameters::{ImportInstance, ProgramScopes, ScopeHead, ScopeParameter, SingleBroken};
+pub use scope_parameters::{
+    ImportInstance, ProgramScopes, ScopeHead, ScopeParameter, ScopeTable, SingleBroken, SingleSet,
+};
 pub(crate) use scope_parameters::{
     argument_given, arguments_symbol_build, endless_diagnostics, file_instances, has_every_parameter, holds_arguments,
     import_instance_build, import_prefix_build, is_parameter_of_scope, program_scopes_build, root_unset_error,

@@ -956,8 +956,8 @@ pub(super) fn attached_find(db: Db<'_>, around: SourceFile, key: AttachedKey<'_>
     found
 }
 
-/// The scopes that `around` imports. One under arguments is among them only where its file attaches the name to a type of
-/// the owner's name, since those arguments may need what asks.
+/// The scopes that `around` imports. One under arguments is among them only where its file attaches the name to a type
+/// of the owner's name, since those arguments may need what asks.
 fn imports_attaching(db: Db<'_>, around: SourceFile, key: AttachedKey<'_>) -> impl Iterator<Item = SourceFile> {
     let AttachedKey { owner, name } = key;
     let written_owner = match owner {
