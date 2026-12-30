@@ -276,6 +276,38 @@ fn a_deep_type_is_reported_where_a_value_of_it_is_held() {
     }
 }
 
+/// A pointer to a type nested too deep that is passed on, itself or in a capture, is one error at the function that
+/// brings it, whatever the functions on its way read, give back or wrap, R-142.
+#[test]
+fn a_deep_type_behind_a_pointer_is_one_error_where_it_is_brought() {
+    let functions = "const Box := struct(T: type) { value: ?*T; last: u8; };\n\
+                     const drop := fn(value: $T) { };\n\
+                     const read := fn(deep: $P) -> u8 { return deep.last; };\n\
+                     const own_read := fn(deep: *Box($T)) -> u8 { return deep.last; };\n\
+                     const own_relay := fn(deep: *Box($T)) -> u8 { return own_read(deep); };\n\
+                     const relay := fn(deep: $P) -> u8 { return read(deep); };\n\
+                     const wrap := fn(deep: $P) -> u8 { let held := &deep; drop(&held); return deep.last; };\n\
+                     const run := fn($step: fn(more: u8) -> u8) -> u8 { return step(1); };\n\
+                     const pass := fn($step: fn(more: u8) -> u8) -> u8 { return run(step); };";
+    let capture = "fn[deep](more: u8) -> u8 { return deep.last + more; }";
+    for (count, value) in [
+        (70, "relay(deep)".to_owned()),
+        (65, "own_relay(deep)".to_owned()),
+        (70, format!("run({capture})")),
+        (70, format!("pass({capture})")),
+        (65, "given(deep).last".to_owned()),
+        (126, "wrap(deep)".to_owned()),
+    ] {
+        let deep = boxes(count);
+        let declarations = format!(
+            "{functions}\nconst given := fn(deep: *Box($T)) -> {deep} {{ return .{{ value = .none, last = deep.last }}; }};\n\
+             const outer := fn(deep: *{deep}) -> u8 {{ return {value}; }};"
+        );
+        let checked = checked(&program(&declarations, ""));
+        assert_eq!(checked.errors, [("N0050".to_owned(), "outer".to_owned())], "{value}: {:?}", checked.messages);
+    }
+}
+
 /// A pointer, an array and `?` are no instances of a type constructor, so none of them counts as a level of a type
 /// that a declaration holds, R-311.
 #[test]

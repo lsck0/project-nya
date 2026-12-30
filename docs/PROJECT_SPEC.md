@@ -11444,9 +11444,9 @@ Requirement ids point to where the rule lives now.
   part of what it points to or steps over it has the error, `N0025`. An instance whose arguments are such a type, or
   make one of its parameters, or hold a function of which this is true, has none: every body that names the instance has
   it, whether it calls it, passes it or holds it as a value, and since what is compiled is named from a function without
-  arguments on, one always does. So no error stands in `std` for a type of the program. Rejected: the error wherever
-  such a pointer is written, since a declaration that only passes one on needs no size; and to read the arguments of a
-  call, which one through a function value has not.
+  arguments on, one always does. A type nested too deep, R-311, `N0050`, follows the same rule. So no error stands in
+  `std` for a type of the program. Rejected: the error wherever such a pointer is written, since a declaration that only
+  passes one on needs no size; and to read the arguments of a call, which one through a function value has not.
 - 2026-12-30, the prefix `__nya_`, decided by the agent under the principles of R-057 and R-337: codegen names its own
   functions under it, so a `@c_import` of such a symbol is the error a `llvm.` one is, `N0013`. Rejected: to rename
   what codegen makes where a program takes the name, since the runtime's own symbols would differ by program.

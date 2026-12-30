@@ -16,7 +16,7 @@ use super::scopes::type_parameter_names;
 use super::types::{NESTED_NAMES_SHOWN, type_name_shown};
 use super::{
     CheckedBody, Db, Expression, Type, View, constant_type, declaration_name_span, declared_parameters_named,
-    file_is_std, is_constant, token_span_from, type_name,
+    file_is_std, is_constant, token_span_from, type_name, unsized_type_brought,
 };
 use crate::database::{
     self as queries, Declaration, Instance, Program, declaration_index, declaration_name, instance_index, name_text,
@@ -302,7 +302,8 @@ pub(super) fn is_deep_type_given(db: Db<'_>, named: &[Instance]) -> bool {
             true => constant_type(db, named),
             false => instance_function(db, named).map(|function| function.result),
         };
-        given.is_some_and(|given| layout::deep_type_within(db, given).is_some()) && !is_over_deep_type(db, named)
+        let has_deep = given.is_some_and(|given| layout::deep_type_within(db, given).is_some());
+        has_deep && !is_over_deep_type(db, named) && unsized_type_brought(db, named).is_none()
     })
 }
 

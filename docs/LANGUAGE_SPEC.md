@@ -4430,7 +4430,8 @@ requires T: Ordered
       count for nothing, also where such a type is by chance one of the instance's arguments, `take(held)` after `let
       held: ?*u8 = .none` in an instance over `u8`, and so whether a program is accepted never depends on the order of
       its declarations. Each cause is one error, functions that call one another without end being one, beside every
-      other error of the program, R-142. A type constructor whose members, by value or behind a pointer, hold it over an
+      other error of the program, R-142, and a type nested too deep that functions pass on behind a pointer is the error
+      of the function that R-330 names. A type constructor whose members, by value or behind a pointer, hold it over an
       argument written over its own parameter never ends, so it is an error at the member that grows it, used or not,
       the first to be named where several grow one another: `const Nested := struct(T: type) { inner: ?*Nested(T[2]);
       };` fails with an error naming 64 and the growing argument, and `struct(T: type) { left: Nest(?T); right:

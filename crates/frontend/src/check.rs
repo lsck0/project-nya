@@ -1549,11 +1549,11 @@ pub(crate) fn constant_body_build(db: Db<'_>, declaration: Declaration, seen: Se
     sizes_checked(db, holder, declared, checker.body)
 }
 
-/// The type past the largest size that the arguments of a generic function's instance are or make of its parameters,
-/// themselves or behind a pointer, or that a function among its arguments brings. Each body that names the instance has
-/// the error, never its own body: what is compiled is named from a function without arguments on, so one of them always
-/// has it.
-fn large_type_brought(db: Db<'_>, instance: Instance) -> Option<Type> {
+/// The type past the largest size or nested too deep that the arguments of a generic function's instance are or make of
+/// its parameters, themselves or behind a pointer, or that a function among its arguments brings. Each body that names
+/// the instance has the error, never its own body: what is compiled is named from a function without arguments on, so
+/// one of them always has it.
+fn unsized_type_brought(db: Db<'_>, instance: Instance) -> Option<Type> {
     let arguments = instance.arguments(db);
     if arguments.is_empty() {
         return None;
@@ -1567,7 +1567,7 @@ fn large_type_brought(db: Db<'_>, instance: Instance) -> Option<Type> {
     let mut brought = arguments.iter().copied().chain(taken);
     brought.find_map(|written| {
         if let TypeKey::KnownFunction(passed) = *written.key(db) {
-            return large_type_brought(db, passed);
+            return unsized_type_brought(db, passed);
         }
         let pointee = written.pointee(db).map(|(pointee, _)| pointee);
         std::iter::once(written).chain(pointee).find(|&reached| layout::type_passes_size_max(db, reached))
@@ -1582,7 +1582,7 @@ fn types_reached<'body>(db: Db<'body>, body: &'body CheckedBody) -> impl Iterato
     let steps = body.expressions.iter().zip(&body.types);
     let steps = steps.filter(|(row, _)| matches!(row, Expression::Element { .. } | Expression::Dangling));
     let stepped = steps.filter_map(move |(_, &pointer)| Some(pointer.pointee(db)?.0));
-    let brought = body.callees.iter().filter_map(move |&callee| large_type_brought(db, callee));
+    let brought = body.callees.iter().filter_map(move |&callee| unsized_type_brought(db, callee));
     read.chain(body.pattern_types.iter().copied()).chain(stepped).chain(brought)
 }
 
@@ -1595,10 +1595,12 @@ fn sizes_checked(db: Db<'_>, holder: Instance, written: Option<Type>, mut body: 
     let error = {
         let own = written.into_iter().chain(locals).chain(body.types.iter().copied());
         let held = own.chain(types_reached(db, &body));
-        held.clone().filter(|&written| layout::type_passes_size_max(db, written)).find_map(|large| {
-            let Some(deep) = layout::deep_type_within(db, large) else {
-                let is_brought = large_type_brought(db, holder).is_some();
-                return if is_brought { None } else { too_large(db, declaration, &type_name(db, large)) };
+        held.clone().filter(|&written| layout::type_passes_size_max(db, written)).find_map(|refused| {
+            if unsized_type_brought(db, holder).is_some() {
+                return None;
+            }
+            let Some(deep) = layout::deep_type_within(db, refused) else {
+                return too_large(db, declaration, &type_name(db, refused));
             };
             if depth::is_deep_type_reported(db, held.clone())
                 || depth::is_over_deep_type(db, holder)
