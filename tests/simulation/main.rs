@@ -3963,8 +3963,9 @@ fn lsp_answer(transcript: &Transcript, id: i32) -> Result<Value, String> {
 
 const LSP_REFUSAL: &str = "no memory for";
 
-/// What is wrong at the end of a session where the memory is refused at `probe` and at `second`: the client shows what a fresh server shows of the documents open then and nothing of any other, the last
-/// requests are answered as by the fresh server, and each request is answered once.
+/// What is wrong at the end of a session where the memory is refused at `probe` and at `second`: the client shows what
+/// a fresh server shows of the documents open then and nothing of any other, the last requests are answered as by the
+/// fresh server, and each request is answered once.
 fn lsp_refused_session_judge(end: &CircleEnd, probe: u64, second: u64) -> Result<(), String> {
     let mut session = CircleSession::play(end.messages, end.has_huge);
     let asked = session.end(end.last);

@@ -1441,6 +1441,16 @@ Language server:
 - The sessions that are refused memory, `lsp_refused_session_judge`, run each message's jobs to their end before the
   next one, since the harness seeds no order of messages and jobs on several threads. One unit test holds a job over
   the next message.
+- Where the text of an open document is itself refused its memory at every message, its path stays in `changes_left`,
+  and each message begins a revision in every program that holds it, `has_new_version` in `programs_update`: their
+  requests end with "the document changed". To leave out the paths that `read_again` was refused once more closes it.
+- `document_skip` removes the `Checked` of a file without a look at its URI: an imported file whose skipped `didOpen`
+  spells the URI another way keeps its old diagnostics under the first spelling.
+- `revision_begin` for a program that was refused memory waits for its handles, so a references or rename job that is
+  queued and holds one makes the server's thread wait until that job starts, `$/cancelRequest` with it.
+- A skipped `didClose` leaves the document open in the server, `frame_skip`.
+- The sessions that are refused memory reach neither the probes of `initialize` nor a refusal outside a `catch`,
+  `lsp.message` and `lsp.check`.
 - `textDocument/prepareRename` answers nothing where a rename is refused, and drops the reason, which the client shows
   only once the new name is typed. It also asks for no other file, so it can offer a name whose rename is refused.
 - A pipe named straight by an import hangs `nya check` and the server, A97; a rename leaves such a file out.
@@ -1830,8 +1840,8 @@ For the designer. Each has a recommendation, and work that does not depend on on
 
 ## Last stop
 
-2026-12-30, at work. `cargo xtask ci full` ran on `b9a3ff62c`, 83 minutes beside seven agents: one failure, an input of
-the fuzz target `language_server` that passed its limit of 10 s of wall time under that load and takes 4.0 s alone. Its
-wall-time clauses did not run. Step 1 of Order of work stands on `fix/backend-crashes`, `fix/bind-crashes`,
-`fix/memory-refused`, `fix/checker-wrong-code` and `fix/build-races`, the syntax on `feat/short-case-if`, and R-229 on
-`feat/scope-parameters`, each in a worktree under `.claude/worktrees/`. An entry under Bugs goes when its branch lands.
+2026-12-30, at work. `cargo xtask ci full` ran on `892e8f5c0`, 63 minutes beside other work: one failure, a stale test
+of `tests/cli`, repaired since. Its wall-time clauses did not run. Step 1 of Order of work has landed but for the order
+of `Option` and the red tests; the short `if` stands on `feat/short-case-if` and R-229 on `feat/scope-parameters`, each
+in a worktree under `.claude/worktrees/`. An entry under Bugs goes when its branch lands. `cargo test --test cli` runs
+beside each `cargo xtask ci fast`, which leaves it out.

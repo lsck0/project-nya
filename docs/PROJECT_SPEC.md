@@ -11507,7 +11507,7 @@ Requirement ids point to where the rule lives now.
   reader of a stopped session waits 200 ms for a lock, and the `SIGALRM` of a report that hangs exits 4 with a fixed
   line instead of 142. 64 KiB stay back on glibc's heap, whose own refusal ends the process. A report is written once
   for a message without its digits, so that refusals of many sizes make one. The trace of a run is copied out only for
-  `-compiler_trace`. `component.linking` gives 600 lines at an unchanged total, 11,118 to 10,518: 400 to
+  `-compiler_trace`. `component.linking` gives 600 lines at an unchanged total, 11,085 to 10,485: 400 to
   `component.nya_native`, 6,160 to 6,560, and 200 to `component.harness`, 4,501 to 4,701. Rejected: a larger reserve in
   every command, which a limit on the address space counts though nothing uses it; and to end the refused thread, whose
   locks the others would wait for.
@@ -11538,7 +11538,7 @@ Requirement ids point to where the rule lives now.
   MiB of their texts, writes its events one on a line instead of from one tree, and is left out where its reserves have
   no room, so that it never ends `nya lsp`. The arena is taken only where twice as much could be mapped, as the server's
   reserve is, before the parts go to the workers, and keeps no surplus of its alignment: with 520 MiB of room one slice
-  took 512. `component.linking` gives 187 lines more at an unchanged total, 10,518 to 10,331: 85 to
+  took 512. `component.linking` gives 187 lines more at an unchanged total, 10,485 to 10,298: 85 to
   `component.nya_native`, 6,560 to 6,645, and 102 to `component.harness`, 4,701 to 4,803. Rejected: a larger reserve for
   the report, which every command would hold; and one value for the process, which named an abort after memory that
   another thread was refused or that LLVM had done without in a part before.
