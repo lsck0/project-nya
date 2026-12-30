@@ -4146,19 +4146,20 @@ pub const version_get := fn() -> Version {
       An object-like macro is a constant of the type C gives it, a value written through `INT64_C` or `UINT64_C` being
       `s64` or `u64` on every target and a string a `*u8`; a cast and another macro's name in it are clang's to
       evaluate, so `CURL_SOCKET_BAD` binds as `-1`. A macro that expands to `__LINE__`, `__FILE__` or another value of
-      the place it is used at is no constant, nor is one that expands to more than 65,536 tokens, which clang is never
-      given, and one whose value has no literal, a pointer, an infinity, a wide string or 128 bits, is left out with a
-      `warning`. An `extern const` variable is an `@c_import` of its type; a variable C
-      may write is left out with a `warning`.
+      the place it is used at is no constant. One whose value has no literal, a pointer, an infinity, a wide string or
+      128 bits, is left out with a `warning`, and so is one that takes more than 65,536 tokens to expand, counted as
+      they are made, those of each step and each argument among them. An `extern const` variable is an `@c_import` of
+      its type; a variable C may write is left out with a `warning`.
       A function whose body the header holds, `static inline`, is in no library, so the bind writes `<stem>.inline.c`
       beside the `.ni`, one definition for each, `nya_inline_<name>`, that calls it, never a macro of its name, and the
       `.ni` imports that symbol under the function's own name. The library's build compiles the file with its own
       sources, as the shipped libraries' does, R-404. An inline function that is variadic, or that takes or gives a type
-      no second declaration can write, a struct without a name or one its parameters declare, is left out with a
-      `warning`. So is what no import names or reaches: a symbol R-057 refuses, C's `main` among them, a `static`
-      function without a body, an `extern const` variable each thread has its own of, a name that is `_` alone, and
-      every `overloadable` function but the first of its name, which is imported by its mangled symbol. A `void`
-      function C marks as never returning gives `noreturn`, R-060.
+      no second declaration can write, a struct without a name or one its parameters declare, or whose call C refuses,
+      since it is `unavailable` or inlined for a processor the target is not, is left out with a `warning`. So is what
+      no import names or reaches: a symbol R-057 refuses, C's `main` among them, a `static` function without a body, an
+      `extern const` variable each thread has its own of, a name that is `_` alone, and every `overloadable` function
+      but the first of its name, which is imported by its mangled symbol. A `void` function C marks as never returning
+      gives `noreturn`, R-060, and any other one its own type and a `warning`.
 
 ### Library configuration and privacy
 

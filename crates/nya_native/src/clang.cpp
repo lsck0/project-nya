@@ -27,13 +27,13 @@
 #include "clang/Frontend/CompilerInstance.h"
 #include "clang/Frontend/CompilerInvocation.h"
 #include "clang/Frontend/FrontendActions.h"
+#include "clang/Lex/MacroArgs.h"
 #include "clang/Lex/MacroInfo.h"
 #include "clang/Lex/PPCallbacks.h"
 #include "clang/Lex/Preprocessor.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/StringSet.h"
-#include "llvm/Support/MathExtras.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/Path.h"
 #include "llvm/Support/VirtualFileSystem.h"
@@ -104,9 +104,6 @@ constexpr unsigned VALUES_LINE = 3;
 constexpr uint32_t USE_DEPENDENT = UINT32_MAX;
 // The most `*` and `[` one declarator holds; clang bounds its parentheses alone, and recurses over each.
 constexpr unsigned DECLARATOR_DEPTH_MAX = 1000;
-// The most tokens a macro that is evaluated expands to. Clang holds a syntax tree of them all, and macros that each name
-// the one before twice double it at each step, so a few lines of a header would take all memory.
-constexpr uint64_t MACRO_TOKENS_MAX = 1 << 16;
 // `clang::WRAPPER_PREFIX` of `clang.rs`.
 constexpr llvm::StringLiteral WRAPPER_PREFIX = "nya_inline_";
 constexpr llvm::StringLiteral PARAMETER_PREFIX = "nya_a";
@@ -196,8 +193,8 @@ struct MacroFound {
     std::string file;
     uint32_t offset;
     uint32_t order;
-    bool is_function_like;
-    bool is_evaluated;
+    // `Integer` for one that the parse evaluates, which says what it is.
+    MacroKind kind;
 };
 
 uint32_t order_of(const clang::SourceManager &sources, clang::SourceLocation location) {
@@ -247,63 +244,83 @@ private:
     Header &header;
 };
 
-// How many tokens each macro expands to, never fewer than clang makes: what stands in the parentheses behind a macro's
-// name counts once for each token of that macro, as if every one were its parameter.
-class MacroSizes {
+// Counts the tokens clang makes as it expands a macro, those of each step and of each argument among them, and cuts the
+// expansion short past `MACRO_TOKENS_MAX`. Clang tells of a macro's use before it builds what it expands to, and holds
+// that and each expanded argument whole, so the size of both is known here first.
+class ExpansionMeter final : public clang::PPCallbacks {
 public:
-    explicit MacroSizes(clang::Preprocessor &preprocessor) : preprocessor(preprocessor) {}
+    explicit ExpansionMeter(clang::Preprocessor &preprocessor) : preprocessor(preprocessor) {}
 
-    // The macros that `asked` names are weighed before it, by a list and not by recursion, since a header chains any
-    // number of them.
-    uint64_t size_of(const clang::MacroInfo &asked) {
-        struct Pending {
-            const clang::MacroInfo *macro;
-            size_t token;
-        };
-        std::vector<Pending> pending;
-        if (sizes.try_emplace(&asked, UINT64_MAX).second) pending.push_back({&asked, 0});
-        while (!pending.empty()) {
-            auto &[macro, token] = pending.back();
-            const clang::MacroInfo *unweighed = nullptr;
-            for (; token < macro->getNumTokens() && !unweighed; token++) {
-                const auto *named = macro_named(macro->tokens()[token]);
-                // One that is met again before it is weighed names itself through others and keeps no bound.
-                if (named && sizes.try_emplace(named, UINT64_MAX).second) unweighed = named;
-            }
-            if (unweighed) {
-                pending.push_back({unweighed, 0});
-                continue;
-            }
-            sizes[macro] = tokens_weigh(*macro);
-            pending.pop_back();
+    void begin() {
+        is_counting = true;
+        count = 0;
+    }
+
+    // Whether the expansion since `begin` was whole.
+    bool end() {
+        for (auto *macro : disabled) {
+            if (!macro->isEnabled()) macro->EnableMacro();
         }
-        return sizes.lookup(&asked);
+        disabled.clear();
+        is_counting = false;
+        return count <= MACRO_TOKENS_MAX;
+    }
+
+    void MacroExpands(
+        const clang::Token &, const clang::MacroDefinition &definition, clang::SourceRange, const clang::MacroArgs *used
+    ) override {
+        auto *macro = definition.getMacroInfo();
+        if (!is_counting || !macro) return;
+        auto *arguments = const_cast<clang::MacroArgs *>(used);
+        if (count <= MACRO_TOKENS_MAX) count += size_of(*macro, arguments);
+        if (count > MACRO_TOKENS_MAX) expansion_cut(*macro, arguments);
+        // A use within an argument may have disabled it, and clang does so itself once this returns.
+        if (!macro->isEnabled()) macro->EnableMacro();
     }
 
 private:
-    const clang::MacroInfo *macro_named(const clang::Token &token) {
-        auto *identifier = token.getIdentifierInfo();
-        return identifier ? preprocessor.getMacroInfo(identifier) : nullptr;
+    // An argument beside `#` or `##` stands as it was written, any other one expanded.
+    uint64_t size_of(const clang::MacroInfo &macro, clang::MacroArgs *arguments) {
+        uint64_t size = 0;
+        auto tokens = macro.tokens();
+        for (size_t index = 0; index < tokens.size() && count + size <= MACRO_TOKENS_MAX; index++) {
+            int parameter = arguments ? macro.getParameterNum(tokens[index].getIdentifierInfo()) : -1;
+            if (parameter < 0) {
+                size++;
+                continue;
+            }
+            bool is_written = index > 0 && tokens[index - 1].isOneOf(clang::tok::hash, clang::tok::hashhash);
+            is_written |= index + 1 < tokens.size() && tokens[index + 1].is(clang::tok::hashhash);
+            size += is_written ? arguments->getArgLength(arguments->getUnexpArgument(parameter))
+                               : arguments->getPreExpArgument(parameter, preprocessor).size();
+        }
+        return size;
     }
 
-    uint64_t tokens_weigh(const clang::MacroInfo &macro) {
-        uint64_t total = 0;
-        uint64_t before = 1;
-        llvm::SmallVector<uint64_t> factors{1};
-        for (const auto &token : macro.tokens()) {
-            const auto *named = macro_named(token);
-            // C does not expand a macro's own name inside it.
-            uint64_t own = named && named != &macro ? std::max<uint64_t>(sizes.lookup(named), 1) : 1;
-            if (token.is(clang::tok::r_paren) && factors.size() > 1) factors.pop_back();
-            total = llvm::SaturatingMultiplyAdd(factors.back(), own, total);
-            if (token.is(clang::tok::l_paren)) factors.push_back(llvm::SaturatingMultiply(factors.back(), before));
-            before = own;
+    // Empties the arguments and leaves the names of the body as they are, so that each use still open ends at once.
+    void expansion_cut(clang::MacroInfo &macro, clang::MacroArgs *arguments) {
+        unsigned argument_count = arguments ? arguments->getNumMacroArguments() : 0;
+        for (unsigned index = argument_count; index-- > 0;) {
+            auto *written = const_cast<clang::Token *>(arguments->getUnexpArgument(index));
+            for (; written->isNot(clang::tok::eof); written++) written->setKind(clang::tok::eof);
         }
-        return total;
+        for (unsigned index = 0; index < argument_count; index++) {
+            auto &expanded = const_cast<std::vector<clang::Token> &>(arguments->getPreExpArgument(index, preprocessor));
+            expanded.erase(expanded.begin(), expanded.end() - 1);
+        }
+        for (const auto &token : macro.tokens()) {
+            auto *identifier = token.getIdentifierInfo();
+            auto *named = identifier ? preprocessor.getMacroInfo(identifier) : nullptr;
+            if (!named || named == &macro || !named->isEnabled()) continue;
+            named->DisableMacro();
+            disabled.push_back(named);
+        }
     }
 
     clang::Preprocessor &preprocessor;
-    llvm::DenseMap<const clang::MacroInfo *, uint64_t> sizes;
+    std::vector<clang::MacroInfo *> disabled;
+    uint64_t count = 0;
+    bool is_counting = false;
 };
 
 class MacrosAction final : public clang::PreprocessOnlyAction {
@@ -335,6 +352,7 @@ public:
         preprocessor.setTokenWatcher(std::move(token_watch));
         clang::PreprocessOnlyAction::ExecuteAction();
         is_header_read = true;
+        if (refusal) return;
         auto &sources = preprocessor.getSourceManager();
         // Expanding one may define another.
         std::vector<std::pair<clang::IdentifierInfo *, const clang::MacroInfo *>> defined;
@@ -342,7 +360,9 @@ public:
             auto *name = const_cast<clang::IdentifierInfo *>(entry.first);
             if (const auto *information = preprocessor.getMacroInfo(name)) defined.emplace_back(name, information);
         }
-        MacroSizes sizes(preprocessor);
+        auto owned = std::make_unique<ExpansionMeter>(preprocessor);
+        auto &meter = *owned;
+        preprocessor.addPPCallbacks(std::move(owned));
         for (const auto &[name, information] : defined) {
             uint32_t offset = 0;
             auto path = path_of(sources, information->getDefinitionLoc(), offset);
@@ -351,9 +371,8 @@ public:
             if (!is_under(path, root) || (!is_function_like && information->tokens_empty())) continue;
             found.push_back(
                 {name->getName().str(), path, offset, order_of(sources, information->getDefinitionLoc()),
-                 is_function_like,
-                 !is_function_like && sizes.size_of(*information) <= MACRO_TOKENS_MAX &&
-                     is_expression(preprocessor, name, information->getDefinitionLoc())}
+                 is_function_like ? MacroKind::FunctionLike
+                                  : macro_weigh(preprocessor, meter, name, information->getDefinitionLoc())}
             );
         }
         std::sort(found.begin(), found.end(), [](const MacroFound &left, const MacroFound &right) {
@@ -368,10 +387,11 @@ private:
         refusal = Refusal{std::move(message), std::move(path), offset};
     }
 
-    // Whether what a macro expands to can stand in the parentheses of its evaluation line: it leaves the closing one
-    // alone, so that it takes none of the lines behind it along, and holds no `::`.
-    static bool is_expression(
-        clang::Preprocessor &preprocessor, clang::IdentifierInfo *name, clang::SourceLocation location
+    // Whether what a macro expands to can stand in the parentheses of its evaluation line: it is of a size clang holds,
+    // leaves the closing one alone, so that it takes none of the lines behind it along, and holds no `::`.
+    static MacroKind macro_weigh(
+        clang::Preprocessor &preprocessor, ExpansionMeter &meter, clang::IdentifierInfo *name,
+        clang::SourceLocation location
     ) {
         using namespace clang::tok;
         clang::Token line[3];
@@ -384,6 +404,7 @@ private:
         line[1].setKind(r_paren);
         line[2].setKind(eof);
         preprocessor.EnterTokenStream(line, false, false);
+        meter.begin();
         std::string open = ")";
         bool is_whole = true;
         clang::Token token;
@@ -399,7 +420,8 @@ private:
             }
         }
         preprocessor.RemoveTopOfLexerStack();
-        return is_whole && open.empty();
+        if (!meter.end()) return MacroKind::Oversized;
+        return is_whole && open.empty() ? MacroKind::Integer : MacroKind::Unevaluated;
     }
 
     llvm::StringRef root;
@@ -515,7 +537,7 @@ private:
         if (const auto *function = llvm::dyn_cast<clang::FunctionDecl>(&declaration)) {
             if (!functions_seen.insert(function->getCanonicalDecl()).second) return;
             bool is_overload = !names_seen.insert(function->getName()).second;
-            if (!is_overload || function->hasAttr<clang::OverloadableAttr>()) function_read(*function, is_overload);
+            function_read(*function, is_overload);
         } else if (const auto *variable = llvm::dyn_cast<clang::VarDecl>(&declaration)) {
             if (!names_seen.insert(variable->getName()).second) return;
             Function row{};
@@ -565,12 +587,36 @@ private:
         header.functions.push_back(row);
     }
 
-    static Obstacle wrapper_obstacle(const clang::FunctionDecl &function) {
+    Obstacle wrapper_obstacle(const clang::FunctionDecl &function) {
         if (!function.hasExternalFormalLinkage() && !function.isDefined()) return Obstacle::Bodiless;
         if (function.isVariadic()) return Obstacle::InlineVariadic;
+        if (is_call_refused(function)) return Obstacle::InlineUncallable;
         UnwritableFinder finder;
         finder.TraverseType(type_writable(function.getType()));
         return finder.has_unnamed ? Obstacle::InlineUnnamed : Obstacle::None;
+    }
+
+    // Whether clang refuses a plain call, some only as it generates code: an inlined body may use no feature of the
+    // processor its caller has not.
+    bool is_call_refused(const clang::FunctionDecl &function) {
+        const auto *diagnosed = function.getAttr<clang::ErrorAttr>();
+        if (function.isUnavailable() || (diagnosed && diagnosed->isError())) return true;
+        // A condition over a parameter, which is no constant in a wrapper, holds for neither attribute.
+        auto holds = [&](const auto *attribute) {
+            bool is_true = false;
+            return attribute->getCond()->EvaluateAsBooleanCondition(is_true, *context) && is_true;
+        };
+        if (!llvm::all_of(function.specific_attrs<clang::EnableIfAttr>(), holds)) return true;
+        for (const auto *attribute : function.specific_attrs<clang::DiagnoseIfAttr>()) {
+            if (attribute->getDefaultSeverity() == clang::DiagnoseIfAttr::DS_error && holds(attribute)) return true;
+        }
+        if (!function.hasAttr<clang::AlwaysInlineAttr>()) return false;
+        llvm::StringMap<bool> needed;
+        context->getFunctionFeatureMap(needed, &function);
+        const auto &present = context->getTargetInfo().getTargetOpts().FeatureMap;
+        return llvm::any_of(needed, [&](const auto &feature) {
+            return feature.second && !present.lookup(feature.first());
+        });
     }
 
     // `<result> nya_inline_<name>(<parameters>) { return (<name>)(<parameters>); }`, each type in C's own declarator
@@ -612,7 +658,7 @@ private:
     void macro_read(const MacroFound &macro, const clang::VarDecl *variable, uint32_t fixed_bits) {
         Macro row{};
         row.symbol = {header.text_add(macro.name), header.file_find(macro.file), macro.offset, macro.order, true};
-        row.kind = macro.is_function_like ? MacroKind::FunctionLike : MacroKind::Unevaluated;
+        row.kind = macro.kind == MacroKind::Integer ? MacroKind::Unevaluated : macro.kind;
         row.type_id = NONE;
         row.fixed_bits = fixed_bits == USE_DEPENDENT ? 0 : fixed_bits;
         const clang::Expr *value = variable && !variable->isInvalidDecl() ? variable->getInit() : nullptr;
@@ -924,7 +970,7 @@ void header_read(const HeaderRequest &request, Header &header) {
     }
     std::string main = include + "typedef int " + HEADER_END.str() + ";\n";
     for (size_t index = 0; index < found.size(); index++) {
-        if (found[index].is_evaluated) {
+        if (found[index].kind == MacroKind::Integer) {
             main += "__auto_type " + VALUE_PREFIX.str() + std::to_string(index) + " = (" + found[index].name + ");";
         }
         main += '\n';

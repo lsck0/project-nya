@@ -10,14 +10,16 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use backend::bind::{Binding, TargetBinding, WRAPPERS_EXTENSION, header_bind};
+use backend::bind::{Binding, Interface, TARGETS, Target, WRAPPERS_EXTENSION, header_bind};
 use frontend::diagnostic::{Code, FileId, Severity};
 use frontend::format::format;
 use frontend::loader::LIBRARY_VARIABLE;
 use frontend::syntax::{TokenKind, parse};
 use fuzz::checkout::std_write;
+use fuzz::differential::process_run;
 use fuzz::generate_header::{header_random, platform_with_clang_headers};
-use harness::jobs::ThreadExecutor;
+use harness::crash::panic_resume;
+use harness::jobs::{ThreadExecutor, map};
 use harness::sim::{
     Faults, Platform, Random, Seed, SeededTest, SimulatedConsole, SimulatedEnvironment, directory_copy, files_remove,
     seeded_run,
@@ -216,7 +218,7 @@ const VARIABLE_IMPORTED: &str = "`@c_import` and `@intrinsic` declare a function
 
 /// Holds each interface of a binding to `nya check`, its library being C's own, since no other of these headers is
 /// linked. It is the root file, since a program's check reads no more of an import than the program uses. One that waits
-/// for a later phase, as bit-fields do, has its errors told before that.
+/// for a later phase, as bit-fields do, has its errors told before that and says so.
 fn interfaces_check(name: &str, binding: &Binding) -> Result<(), String> {
     let library = Path::new("/toolchain");
     let named = (LIBRARY_VARIABLE.to_owned(), library.to_string_lossy().into_owned());
@@ -238,30 +240,70 @@ fn interfaces_check(name: &str, binding: &Binding) -> Result<(), String> {
             .lines()
             .filter(|line| line.contains("error[") && !line.ends_with(VARIABLE_IMPORTED))
             .collect();
-        if !told.is_empty() || !matches!(code, 0..=2) {
+        let error = console.error();
+        let waits = || String::from_utf8_lossy(&error).contains("not supported yet: P");
+        if !told.is_empty() || !matches!(code, 0..=2) || (code == 2 && !waits()) {
             return Err(format!("{} does not check, exit code {code}: {told:?}\n{text}", interface.file_name));
         }
     }
     Ok(())
 }
 
-/// Compiles the C of the inline functions of `<name>.h`, each file for the targets it says it is written for.
+/// Generates code for the C of the inline functions of `<name>.h`, each file for the targets it says it is written
+/// for: some of what C refuses it says only then.
 fn wrappers_prove(name: &str, header: &str, binding: &Binding) -> Result<(), String> {
-    let platform = platform_with_clang_headers();
+    let is_wrappers = |interface: &&Interface| interface.file_name.ends_with(WRAPPERS_EXTENSION);
+    if !binding.interfaces.iter().any(|interface| is_wrappers(&interface)) {
+        return Ok(());
+    }
+    let platform = Platform::real();
+    let checkout = platform.environment.current_directory().expect("the working directory reads");
+    let directory = checkout.join(PROOF_DIRECTORY).join(name);
+    let files = platform.files.clone();
     let write = |file_name: &str, text: &str| {
-        let path = Path::new("/project").join(file_name);
-        platform.files.write(&path, text.as_bytes()).expect("the simulated file system writes");
-        path
+        files.write(&directory.join(file_name), text.as_bytes()).expect("the proof is written");
     };
     write(&format!("{name}.h"), header);
-    for wrappers in binding.interfaces.iter().filter(|interface| interface.file_name.ends_with(WRAPPERS_EXTENSION)) {
-        let proof = bind(&platform, &write("proof.h", &wrappers.text));
-        let is_refused = |target: &&TargetBinding| wrappers.text.contains(target.pair) && !target.errors.is_empty();
-        if let Some(target) = proof.targets.iter().find(is_refused) {
-            return Err(format!("{}: {:?}\n{}", target.pair, target.errors, wrappers.text));
+    let compile = {
+        let directory = directory.clone();
+        Arc::new(move |target: Target| {
+            let clang = Path::new("clang");
+            let mut words = vec!["-cc1".to_owned()];
+            words.extend(target.clang_arguments(".").into_iter().filter(|word| word != "-fsyntax-only"));
+            words.extend(["-emit-obj", "-o", "/dev/null", "proof.c"].map(str::to_owned));
+            process_run(&platform, clang, &words, &directory)?
+                .succeeded(clang)
+                .map(drop)
+                .map_err(|problem| format!("{}: {problem}", target.pair))
+        })
+    };
+    for wrappers in binding.interfaces.iter().filter(is_wrappers) {
+        write("proof.c", &wrappers.text);
+        let targets = TARGETS.iter().filter(|target| wrappers.text.contains(target.pair)).copied().collect();
+        for compiled in map(&ThreadExecutor::new(4), targets, compile.clone()) {
+            compiled
+                .unwrap_or_else(|record| panic_resume(record))
+                .map_err(|problem| format!("{problem}\n{}", wrappers.text))?;
         }
     }
+    files_remove(files.as_ref(), &directory).expect("the proof is removed");
     Ok(())
+}
+
+/// A read of a pipe or a device may never end, so none is read.
+#[test]
+fn r337_an_include_of_a_device_is_an_error() {
+    let platform = Platform::real();
+    let checkout = platform.environment.current_directory().expect("the working directory reads");
+    let directory = checkout.join(PROOF_DIRECTORY).join("device");
+    let header = directory.join("device.h");
+    platform.files.write(&header, b"#include \"/dev/null\"\nint kept(void);\n").expect("the header is written");
+    let found = bind(&platform, &header).diagnostics;
+    files_remove(platform.files.as_ref(), &directory).expect("the header is removed");
+    let is_told = found.iter().any(|error| error.message.contains("it is neither a file nor a directory"));
+    assert!(is_told, "{found:?}");
+    // The header itself may be one, as a shell's `<(...)` is.
+    assert_eq!(bind(&platform, Path::new("/dev/null")).diagnostics, []);
 }
 
 #[test]
@@ -486,6 +528,38 @@ const EDGES: &[(&str, &[&str], &[&str])] = &[
         &["symbol = \"_Z4picki\" })\npub const pick: fn(x: c_int) -> c_int;", "pub const local: fn(x: f32) -> f32;"],
         &["`pick` is not bound", "`local` is not bound"],
     ),
+    // One of them may go without the attribute, and has C's own symbol.
+    (
+        "float pick(float x) __attribute__((overloadable));\nint pick(int x);\nint pick(int x);",
+        &["symbol = \"_Z4pickf\" })\npub const pick: fn(x: f32) -> f32;"],
+        &["`pick` is not bound"],
+    ),
+    (
+        "int pick(int x);\nfloat pick(float x) __attribute__((overloadable));",
+        &["@c_import(.{ library = \"edges\" })\npub const pick: fn(x: c_int) -> c_int;"],
+        &["`pick` is not bound"],
+    ),
+    // C refuses the call of a wrapper to some, a few of them only as it generates code.
+    (
+        "#define LOCAL static inline __attribute__\n#ifdef __x86_64__\n#define WIDE \"avx2\"\n#define OWN \"sse2\"\n\
+         #elif defined(__aarch64__)\n#define WIDE \"sve2\"\n#define OWN \"neon\"\n#elif defined(__riscv)\n\
+         #define WIDE \"arch=+v\"\n#define OWN \"arch=+m\"\n#else\n#define WIDE \"simd128\"\n#define OWN \"sign-ext\"\n\
+         #endif\n\
+         LOCAL((unavailable(\"use g\"))) int gone(int x) { return x; }\n\
+         LOCAL((error(\"use g\"))) int failing(int x) { return x; }\n\
+         LOCAL((diagnose_if(1, \"use g\", \"error\"))) int judged(int x) { return x; }\n\
+         static inline int positive(int x) __attribute__((diagnose_if(x > 0, \"use g\", \"error\")));\n\
+         static inline int positive(int x) { return x; }\n\
+         static inline int picky(int x) __attribute__((enable_if(x > 0, \"use g\")));\n\
+         static inline int picky(int x) { return x; }\n\
+         LOCAL((always_inline, target(WIDE))) int wide(int x) { return x; }\n\
+         LOCAL((deprecated(\"use g\"))) int old(int x) { return x; }\n\
+         LOCAL((warning(\"use g\"))) int warned(int x) { return x; }\n\
+         LOCAL((always_inline, target(OWN))) int own(int x) { return x; }\n\
+         LOCAL((target(WIDE))) int called(int x) { return x; }",
+        &["pub const positive:", "pub const old:", "pub const warned:", "pub const own:", "pub const called:"],
+        &["`gone`", "`failing`", "`judged`", "`picky`", "`wide`"],
+    ),
     (
         "_Noreturn void die(int code);\nvoid ended(void) __attribute__((noreturn));\nvoid returns(void);\n\
          static inline _Noreturn void stop(void) { for (;;) {} }",
@@ -496,6 +570,11 @@ const EDGES: &[(&str, &[&str], &[&str])] = &[
             "pub const stop: fn() -> noreturn;",
         ],
         &[],
+    ),
+    (
+        "_Noreturn int ends(void);",
+        &["pub const ends: fn() -> c_int;"],
+        &["`ends` is bound, but not as C has it: it never returns"],
     ),
     // No name of C's stands between a wrapper's parameters and what they mean.
     (

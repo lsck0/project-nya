@@ -12,6 +12,7 @@ use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use frontend::diagnostic::{Code, Diagnostic, FileId, Severity, Span};
 use frontend::format::tree_format;
 use frontend::lang;
+use frontend::loader::file_read;
 use frontend::outline::outline_read;
 use frontend::syntax::{TokenKind, parse};
 use harness::crash::panic_resume;
@@ -20,8 +21,8 @@ use harness::log::Level;
 use harness::meter::{Owner, owner_enter};
 use harness::sim::{FileSystem, Platform};
 use nya_native::clang::{
-    self, C_LIBRARY_HEADERS, Enum, Field, Function, Header, HeaderFile, Macro, MacroKind, NONE, Obstacle, Record,
-    Symbol, Text, Type, TypeKind, WRAPPER_PREFIX, header_read,
+    self, C_LIBRARY_HEADERS, Enum, Field, Function, Header, HeaderFile, MACRO_TOKENS_MAX, Macro, MacroKind, NONE,
+    Obstacle, Record, Symbol, Text, Type, TypeKind, WRAPPER_PREFIX, header_read,
 };
 use serde_json::{Map, Value};
 
@@ -81,7 +82,7 @@ pub const TARGETS: &[Target] = &[
 impl Target {
     /// `clang -cc1`'s arguments for a header whose `<...>` includes resolve against `include_root`: the language a C
     /// compiler reads by default, clang's resource headers and the target's C library, and nothing of the machine's.
-    fn clang_arguments(&self, include_root: &str) -> Vec<String> {
+    pub fn clang_arguments(&self, include_root: &str) -> Vec<String> {
         let mut arguments: Vec<String> = ["-triple", self.triple, "-fsyntax-only", "-x", "c", "-std=gnu17", "-w"]
             .into_iter()
             .chain(["-ferror-limit", "0", "-fgnuc-version=4.2.1", "-nostdsysteminc", "-I", include_root])
@@ -120,8 +121,10 @@ enum Known {
 }
 
 /// The files of one bind, each read once and shared by every target, so all of them see one state of the disk.
+/// `main`, the header itself, alone may be a pipe, as a shell's `<(...)` is.
 struct HeaderFiles {
     files: Arc<dyn FileSystem>,
+    main: String,
     known: Mutex<Read>,
 }
 
@@ -144,9 +147,12 @@ impl HeaderFiles {
                 known
             }
             None => {
-                let known = match self.files.read(Path::new(path)) {
+                let is_main = path == self.main;
+                let files = self.files.as_ref();
+                let bytes = if is_main { files.read(Path::new(path)) } else { file_read(files, Path::new(path)) };
+                let known = match bytes {
                     Ok(bytes) => Known::File(bytes.into()),
-                    Err(_) if self.files.read_dir(Path::new(path)).is_ok() => Known::Directory,
+                    Err(_) if files.read_dir(Path::new(path)).is_ok() => Known::Directory,
                     Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => {
                         Known::Missing
                     }
@@ -256,6 +262,16 @@ impl Item {
 
 const _: () = assert!(size_of::<Item>() == 32);
 
+/// An error of clang's; `path` is empty where it names no file.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub struct HeaderError {
+    pub path: String,
+    pub offset: u32,
+    pub message: String,
+}
+
+const _: () = assert!(size_of::<HeaderError>() == 56);
+
 /// One target's binding as rows in declaration order.
 #[derive(Clone, PartialEq, Eq, Default, Debug)]
 pub struct TargetBinding {
@@ -265,8 +281,8 @@ pub struct TargetBinding {
     pub items: Vec<Item>,
     /// The C definitions the inline functions are imported through, a line each.
     wrappers: String,
-    /// Clang's errors, each a path, an offset and a message; the target is not bound when there is one.
-    pub errors: Vec<(String, u32, String)>,
+    /// The target is not bound when there is one.
+    pub errors: Vec<HeaderError>,
 }
 
 const _: () = assert!(size_of::<TargetBinding>() == 136);
@@ -371,7 +387,7 @@ pub fn header_bind(platform: &Platform, executor: &dyn Executor, header: &Path) 
     };
     let path = path_text(header)?;
     let root = path_text(include_root(header))?;
-    let files = Arc::new(HeaderFiles { files: platform.files.clone(), known: Mutex::default() });
+    let files = Arc::new(HeaderFiles { files: platform.files.clone(), main: path.clone(), known: Mutex::default() });
     let work = {
         let (files, path, root, stem) = (files.clone(), path.clone(), root, stem.clone());
         Arc::new(move |target: Target| target_bind(&target, &files, &path, &root, &stem))
@@ -431,28 +447,32 @@ impl Findings<'_> {
         self.binding.diagnostics.push(diagnostic.with_primary(Span::new(file, offset, offset + length), label));
     }
 
+    fn header_error_add(&mut self, error: &HeaderError, header: &str, diagnostic: Diagnostic) {
+        let path = if error.path.is_empty() { header } else { &error.path };
+        self.add(path, error.offset, diagnostic, "clang stops here");
+    }
+
     /// A header that compiles for no target is clang's errors; one that compiles for some is a warning naming the
     /// targets it does not and clang's first error there, and one per declaration left out of the others.
     fn targets_report(&mut self, targets: &[TargetBinding], header: &str) {
         let is_bound = targets.iter().any(|target| target.errors.is_empty());
         if !is_bound {
-            for (path, offset, message) in targets.iter().flat_map(|target| &target.errors) {
-                let diagnostic = Diagnostic::error(Code::HeaderInvalid, message);
-                self.add(if path.is_empty() { header } else { path }, *offset, diagnostic, "clang stops here");
+            for error in targets.iter().flat_map(|target| &target.errors) {
+                self.header_error_add(error, header, Diagnostic::error(Code::HeaderInvalid, &error.message));
             }
         }
-        let mut failed: BTreeMap<&(String, u32, String), Vec<&str>> = BTreeMap::new();
+        let mut failed: BTreeMap<&HeaderError, Vec<&str>> = BTreeMap::new();
         for target in targets.iter().filter(|_| is_bound) {
             if let Some(error) = target.errors.first() {
                 failed.entry(error).or_default().push(target.pair);
             }
         }
-        for ((path, offset, message), pairs) in failed {
+        for (error, pairs) in failed {
             let pairs = pairs.join(", ");
-            let message = format!("the header does not compile for {pairs}: {message}");
+            let message = format!("the header does not compile for {pairs}: {}", error.message);
             let diagnostic = Diagnostic::new(Severity::Warning, Code::HeaderInvalid, message)
                 .with_note(format!("the interface leaves out {pairs}"));
-            self.add(if path.is_empty() { header } else { path }, *offset, diagnostic, "clang stops here");
+            self.header_error_add(error, header, diagnostic);
         }
         for target in targets {
             for item in &target.items {
@@ -541,14 +561,22 @@ fn target_bind(target: &Target, files: &HeaderFiles, path: &str, root: &str, ste
         header_read(path, root, &target.clang_arguments(root), &|path| files.find(path))
     };
     let file_path = |file: u32| header.files.get(file as usize).map_or("", |&path| header.text(path));
-    let errors: Vec<(String, u32, String)> = header
+    let errors: Vec<HeaderError> = header
         .findings
         .iter()
-        .map(|finding| (file_path(finding.file).to_owned(), finding.offset, header.text(finding.message).to_owned()))
+        .map(|finding| HeaderError {
+            path: file_path(finding.file).to_owned(),
+            offset: finding.offset,
+            message: header.text(finding.message).to_owned(),
+        })
         .collect();
     let mut bound = TargetBinding { pair: target.pair, errors, ..TargetBinding::default() };
     if !bound.errors.is_empty() {
-        harness::log!(Level::Info, "bind.target_failed", text = &format!("{}: {}", target.pair, bound.errors[0].2));
+        harness::log!(
+            Level::Info,
+            "bind.target_failed",
+            text = &format!("{}: {}", target.pair, bound.errors[0].message)
+        );
         return bound;
     }
     let _span = harness::probe!("bind.write");
@@ -675,6 +703,7 @@ fn obstacle_reason(obstacle: Obstacle) -> Option<&'static str> {
         Obstacle::None => return None,
         Obstacle::InlineVariadic => "it is inline and variadic, so nothing can call it on",
         Obstacle::InlineUnnamed => "it is inline, and C has no name for a type it takes or gives",
+        Obstacle::InlineUncallable => "it is inline, and C refuses the call that an import needs",
         Obstacle::Bodiless => "it is `static` without a body, so no library has it",
         Obstacle::Overloaded => "C overloads it, and the first declaration has the name",
         Obstacle::ThreadLocal => "each thread has its own of it, and an import has one address",
@@ -1611,7 +1640,8 @@ impl<'header> Writer<'header> {
             Ok(bound) => bound,
             Err(reason) => return self.skip(function.symbol, written, &reason),
         };
-        if function.is_noreturn && self.canonical(signature.first).kind == TypeKind::Void {
+        let is_void = self.canonical(signature.first).kind == TypeKind::Void;
+        if function.is_noreturn && is_void {
             text.push_str(" -> noreturn");
         }
         let mut options = format!("library = \"{}\"", self.library);
@@ -1636,6 +1666,10 @@ impl<'header> Writer<'header> {
         let _ = writeln!(declaration, "@c_import(.{{ {options} }})\npub const {name}: {text};");
         self.add(function.symbol, &name, ItemKind::Function, &declaration);
         self.name_tell(function.symbol, written, &name);
+        if function.is_noreturn && !is_void {
+            let reason = "it never returns, and `noreturn` would hide the type C gives it";
+            self.tell(function.symbol, written, ItemKind::Changed, reason);
+        }
         // A body says itself that it takes nothing.
         let told = if function.is_local { !Type::UNPROTOTYPED } else { !0 };
         self.flags_tell(function.symbol, written, self.part_flags[function.type_id as usize] & told);
@@ -1701,6 +1735,10 @@ impl<'header> Writer<'header> {
             MacroKind::Unevaluated => {
                 let reason = "clang evaluates it to no constant";
                 return self.tell(found.symbol, written, ItemKind::Valueless, reason);
+            }
+            MacroKind::Oversized => {
+                let reason = format!("it takes more than {MACRO_TOKENS_MAX} tokens to expand");
+                return self.skip(found.symbol, written, &reason);
             }
             MacroKind::Formless => None,
             MacroKind::String => {

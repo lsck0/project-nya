@@ -17,6 +17,9 @@ pub const C_LIBRARY_HEADERS: &str = env!("NYA_C_LIBRARY_HEADERS");
 
 /// What stands before a local function's name in its wrapper's.
 pub const WRAPPER_PREFIX: &str = "nya_inline_";
+/// The most tokens clang makes to expand a macro that is evaluated. It holds a syntax tree of them all, and macros that
+/// each name the one before twice double it at each step, so a few lines of a header would take all memory.
+pub const MACRO_TOKENS_MAX: u32 = 65536;
 /// No row, no file or no width.
 pub const NONE: u32 = u32::MAX;
 
@@ -200,6 +203,7 @@ pub enum Obstacle {
     None,
     InlineVariadic,
     InlineUnnamed,
+    InlineUncallable,
     Bodiless,
     Overloaded,
     ThreadLocal,
@@ -234,6 +238,7 @@ pub enum MacroKind {
     FunctionLike,
     /// An object-like macro clang does not evaluate to a constant.
     Unevaluated,
+    Oversized,
     Integer,
     Float,
     String,

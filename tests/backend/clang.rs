@@ -67,6 +67,53 @@ fn r304_a_macro_of_more_tokens_than_clang_can_hold_is_no_constant() {
     }
 }
 
+/// What a macro expands to is counted as it is expanded, so no way to write a call hides its size.
+#[test]
+fn r304_a_macro_too_large_for_clang_is_told_of() {
+    let chain = |step: &dyn Fn(u32) -> String| {
+        let steps: String = (1..=40).map(|index| format!("#define A{index} {}\n", step(index - 1))).collect();
+        format!("#define TW(x) (x + x)\n#define F() TW\n#define CALL(f, x) f(x)\n#define A0 1\n{steps}")
+    };
+    let long = format!("(x{})", " + x".repeat(200));
+    let headers = [
+        (chain(&|before| format!("F()(A{before})")), "A40"),
+        (chain(&|before| format!("CALL(TW, A{before})")), "A40"),
+        (format!("#define T(x) {long}\n#define CALL(f, x) f(x)\n#define TALL CALL(T, CALL(T, CALL(T, 1)))\n"), "TALL"),
+        (format!("#define T(x) {long}\n#define U(x) T(T(x))\n#define TALL U(U(U(U(U(1)))))\n"), "TALL"),
+        (format!("#define TALL {}\n", "1 +".repeat(70_000) + "1"), "TALL"),
+    ];
+    for (header, last) in headers {
+        let binding = bind_text("tall", &format!("{header}#define KEPT 7\n"));
+        let text = &binding.interfaces[0].text;
+        assert!(text.contains("pub const KEPT: c_int = 7;"), "{header:.200}: {text}");
+        assert!(!text.contains(&format!("{last}:")), "{header:.200}: {text}");
+        let told = format!("`{last}` is not bound: it takes more than 65536 tokens to expand");
+        let is_told = binding.diagnostics.iter().any(|found| found.message == told);
+        assert!(is_told, "{header:.200}: {:?}", binding.diagnostics);
+    }
+}
+
+/// A macro is as large as what it expands to and not as what its text might, whatever it leaves unused.
+#[test]
+fn r304_a_macro_whose_expansion_is_small_is_a_constant() {
+    let doubled: String = (1..=40).map(|index| format!("#define A{index} (A{0} + A{0})\n", index - 1)).collect();
+    let header = format!(
+        "#define MAX(a, b) ((a) > (b) ? (a) : (b))\n#define BIGGEST MAX(1, MAX(2, MAX(3, MAX(4, 5))))\n#define A0 1\n\
+         {doubled}#define DROP(x) 6\n#define DROPPED DROP(A40)\n#define TEXT(x) #x\n#define NAMED TEXT(A40)\n\
+         enum {{ FIRST = 1 }};\n#define FIRST SECOND\n#define SECOND FIRST\n"
+    );
+    let binding = bind_text("small", &header);
+    let text = &binding.interfaces[0].text;
+    for line in [
+        "pub const BIGGEST: c_int = 5;",
+        "pub const DROPPED: c_int = 6;",
+        "pub const NAMED: *u8 = \"A40\";",
+        "pub const FIRST: c_int = 1;",
+    ] {
+        assert!(text.contains(line), "{line}: {text}");
+    }
+}
+
 /// The parentheses that a macro opens or closes for others are not those of its own value.
 #[test]
 fn r304_a_macro_takes_no_other_ones_value_along() {
@@ -94,6 +141,7 @@ fn r304_a_scope_operator_stops_no_bind() {
         ("int held = sizeof ::f;", refused),
         ("typeof(::f) held;", refused),
         ("#include <absent>\nint held = (::f);", "'absent' file not found"),
+        ("#define F(x) x\n#define UNUSED F(1, 2)\nint held = (::f);", refused),
     ] {
         let binding = bind_text("scoped", header);
         assert_eq!(binding.interfaces, [], "{header}");
