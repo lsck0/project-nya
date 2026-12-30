@@ -1043,6 +1043,24 @@ fn a_switch_over_a_type_that_needs_itself_is_the_cycle_s_one_error() {
     }
 }
 
+/// An arm over a variant whose payload has no type is left out of a body that has no error of its own.
+#[test]
+fn an_arm_over_a_payload_of_an_unknown_type_is_the_type_s_one_error() {
+    for arms in ["case .a(x): 7; case .b(y): 8;", "case .b(y): 8; case _: 7;", "case .b(whole @ (y, _)): 8; case _: 7;"]
+    {
+        let source = format!(
+            "scope main;\nconst Held := union {{ a: u8; b: Missing; }};\nconst read := fn(held: *Held) -> s64 {{ return \
+             switch *held {{ {arms} }}; }};\n"
+        );
+        let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
+        assert_eq!(
+            (code, codes_and_lines(&diagnostics)),
+            (1, vec![("N0008".to_owned(), 2)]),
+            "{arms}: {diagnostics:?}"
+        );
+    }
+}
+
 /// A form of a later phase in a type of a generic function's body ends the search for cycles and rows of no other
 /// declaration, R-142, and a constant's row through that type is found.
 #[test]

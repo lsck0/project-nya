@@ -714,6 +714,8 @@ impl BodyChecker<'_> {
             return Some(Pattern::Any);
         }
         if written.is_error() {
+            // The error stands at the type's declaration, and this body lacks the arm.
+            self.error_expression();
             self.refused_names_bind(node, names);
             return None;
         }
