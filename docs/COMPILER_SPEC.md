@@ -879,8 +879,8 @@ evaluations that nest, pays for it.
 
 One difference to a new check is left, on circles that an edit makes. Salsa verifies what read the changed file before
 it runs it, so the first query of a new circle runs apart from the evaluations it would stand in, and the circle may be
-met at another member: the errors then name other places of the same circle, until the next edit. Of 1500 random
-sessions of six edits 6 had one, all in circles through clauses that run bodies.
+met at another member: the errors then name other places of the same circle, until the next edit. Of 3000 random
+sessions of six edits 19 had one, all in circles through clauses that run bodies.
 
 A template's own cycle is `template_cycle`'s. Name and type resolution read a declaration's kind, type, function,
 constant or import, from its file's summary, never from its signature, so `const f := fn(a: f)` never asks `f`'s

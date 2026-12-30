@@ -1005,7 +1005,11 @@ Left of the scope parameters, R-229, all small:
 - [ ] A default that needs its own import only through a branch nothing takes, `scope ring(n: u64 = if true { 3 } else {
   s.v }); const s := scope "ring"(.{ n = 4 });`, is refused, as R-229 says, but the error is "`s` needs itself to be
   computed" without the steps of R-198.
-- [ ] An edit that makes a circle may have `nya lsp` name other places of it than `nya check`, 6 of 1500 random sessions
+- [ ] A debug build ends with "a query asks for what `body_foresee` did not note", `NestedEvaluation::begin`, on a
+  program of scopes that need themselves, 1 of 5000 random ones: `NYA_SEED=2518 cargo test --test frontend
+  check_ahead::scopes_that_read_each_other`. A release build gives the right errors on 1 and 8 threads, over more than
+  32 evaluations that stand in each other.
+- [ ] An edit that makes a circle may have `nya lsp` name other places of it than `nya check`, 19 of 3000 random sessions
   of six edits, all through clauses that run bodies; in circles without parameters none of 6000, where the compiler
   before them had 17. Salsa's verification runs the first query of the circle apart from its evaluations. One empty
   revision more where a check met a circle that the revision before had not gave 0 of 1500, `language_server.rs`,
