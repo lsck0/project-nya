@@ -154,7 +154,7 @@ fn a_mistake_in_a_constant_or_a_type_of_std_is_reported_where_a_program_reads_it
 /// Instances without an end are R-311's error, and hide no other mistake of the program, R-142.
 #[test]
 fn an_endless_instantiation_hides_no_mistake_of_the_program() {
-    let source = "scope main;\n\nconst grow := fn(value: $T) { grow(&value); };\n\n\
+    let source = "scope main;\n\nconst grow := fn(value: $T) { let held: ?T = value; grow(held); };\n\n\
                   const main := fn() {\n    let wrong: u8 = true;\n    grow(1);\n};\n";
     let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
     let expected = [("N0050".to_owned(), 3), ("N0009".to_owned(), 6)];

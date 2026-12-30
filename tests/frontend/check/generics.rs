@@ -3,7 +3,7 @@
 use frontend::diagnostic::Code;
 use harness::sim::Seed;
 
-use super::super::check::{check_error_text, check_run, codes_and_lines, platform_with_std};
+use super::super::check::{check_error_text, check_run, codes_and_lines, platform_with_std, program_run};
 use super::depth::errors_marked;
 use super::indexing::body_check;
 
@@ -125,4 +125,101 @@ fn a_value_for_a_type_parameter_names_the_parameter() {
     assert_eq!(diagnostics[0]["message"], "`Stack` takes a type for `T`, found `4`");
     let help = "`Stack` is declared over `(T: type, capacity: u64)`, in this order";
     assert!(diagnostics[0].to_string().contains(help), "{diagnostics:?}");
+}
+
+/// Runs `source` as the program `name` and asserts that it prints `ok` alone.
+pub(super) fn assert_prints_ok(name: &str, source: &str) {
+    let run = program_run(name, source);
+    assert_eq!((run.code, run.stdout.as_str()), (0, "ok\n"), "{source}\n{}", run.stderr);
+}
+
+const POINTER_FUNCTIONS: &str = "scope main;
+
+const io := scope \"std/io\";
+
+const same := fn(value: $T) -> T {
+    return value;
+};
+
+const second := fn(left: $T, right: T) -> T {
+    return right;
+};
+
+const last := fn(left: $T, right: $T) -> T {
+    return right;
+};
+
+const typed := fn(T: type, value: T) -> T {
+    return value;
+};
+
+const in_slice := fn(held: Slice($T), value: T) -> T {
+    return value;
+};
+
+const Holder := struct { count: u32; };
+
+const Holder.pass := fn(holder: *Holder, value: $T) -> T {
+    return value;
+};
+
+";
+
+/// Runs `body` over `POINTER_FUNCTIONS`, printing `ok` where `condition` holds.
+fn assert_pointer_program(name: &str, body: &str, condition: &str) {
+    let report = format!("    if {condition} {{\n        io.println(\"ok\");\n    }}\n");
+    assert_prints_ok(name, &format!("{POINTER_FUNCTIONS}const main := fn() {{\n{body}{report}}};\n"));
+}
+
+/// A bare `$T` given a pointer binds what it points to and reads it, R-283, so the function holds a copy and never the
+/// caller's place.
+#[test]
+fn a_bare_parameter_binds_what_a_pointer_points_to() {
+    let body = "    let mut x: u32 = 5;
+    let holder := Holder.{ count = 1 };
+    let from_reading := same(&x);
+    let from_writing := same(&mut x);
+    let from_method := holder.pass(&x);
+    x = 9;
+";
+    assert_pointer_program("bare_pointee", body, "from_reading == 5 and from_writing == 5 and from_method == 5");
+}
+
+/// One level is read, R-283: a pointer to a pointer binds the inner one.
+#[test]
+fn a_bare_parameter_reads_one_pointer() {
+    let body = "    let mut x: u32 = 5;
+    let inner: *u32 = &x;
+    let held := same(&inner);
+    x = 9;
+";
+    assert_pointer_program("bare_one_level", body, "*held == 9");
+}
+
+/// An argument is held against the type its `T` is bound to already, in either order, R-283; a `T` that is a pointer
+/// takes the pointer itself.
+#[test]
+fn a_pointer_is_read_where_its_parameter_is_bound() {
+    let body = "    let mut x: u32 = 5;
+    let y: u32 = 7;
+    let p: *u32 = &y;
+    let values: Array(u32, 1) = .{ 3 };
+    let held := typed(*u32, &x);
+    let of_slice := in_slice(values[..], &x);
+    x = 9;
+    let sum := second(y, p) + second(p, x) + last(x, p) + last(p, p);
+";
+    assert_pointer_program("bare_bound", body, "sum == 30 and *held == 9 and *of_slice == 9");
+}
+
+/// The variable of a `for` over a slice is a pointer, R-194, which a bound `T` reads beside a literal and a value.
+#[test]
+fn the_pointer_of_a_loop_is_read_where_its_parameter_is_bound() {
+    let body = "    let values: Array(u32, 3) = .{ 4, 9, 2 };
+    let mut sum: u32 = 0;
+    for value in values {
+        sum = sum + second(sum, value) + second(value, 1);
+    }
+";
+    assert_pointer_program("bare_loop", body, "sum == 18");
 }

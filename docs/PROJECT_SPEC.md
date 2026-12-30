@@ -11189,3 +11189,13 @@ Requirement ids point to where the rule lives now.
   the precedence literal, R-269. The trust is an option of the editor, the shared limit is 1 GB and `ci night` is the
   mode's name, each chosen by the agent. Rejected: an extra allocation of 1 GB for each evaluation, which let a hover
   take 40; and a file of the project that states its own trust, which a hostile checkout would hold.
+- 2026-12-30, how an argument passed by value is judged: decided by the agent, under the principles of R-283 and R-120.
+  A parameter that is a bare `$T` with nothing bound yet binds what a given pointer points to and reads it, one level,
+  so `same(&x)` holds a copy. Once `T` is bound, by an argument before it or by a `T: type`, the argument is held
+  against that type first as it is and then read through its pointer, so `second(value, 1)` over the pointer of a `for`
+  takes the `u32`. A parameter whose type holds a pointer, `*$T`, takes the pointer. This is not the whole rule of an
+  argument: R-279 also widens one into a `T` already bound, "with `total: u64` and `count: u32`, `total + count` widens
+  `count`", which is not built yet. Rejected: to bind `T` to the pointer, which gave a function that asks for a value
+  its caller's place. Consequences: a function that wants the pointer's own type of its argument takes it as `T: type`,
+  and `grow(&value)` over a bare `$T` calls the same instance, so the tests of R-311 grow by `?T` and by
+  `grow(*T, &value)`.

@@ -35,9 +35,12 @@ fn instances_that_double_too_often_are_one_error() {
     let doubling = |levels: usize| {
         let level = |index: usize| {
             let next = index + 1;
-            format!("const d{index} := fn(value: $T) {{ d{next}(&value); let held: ?T = value; d{next}(held); }};\n")
+            format!(
+                "const d{index} := fn(T: type, value: T) {{ d{next}(*T, &value); let held: ?T = value; \
+                 d{next}(?T, held); }};\n"
+            )
         };
-        (0..levels).map(level).collect::<String>() + &format!("const d{levels} := fn(value: $T) {{ }};\n")
+        (0..levels).map(level).collect::<String>() + &format!("const d{levels} := fn(T: type, value: T) {{ }};\n")
     };
     let lengthening = |levels: usize| {
         let level = |index: usize| {
@@ -50,8 +53,8 @@ fn instances_that_double_too_often_are_one_error() {
         };
         (0..=levels).map(level).collect::<String>()
     };
-    assert_eq!(checked(&program(&doubling(11), "d0(true);")).errors, []);
-    for (levels, calls, called) in [(doubling(40), "d0(true);", "d0"), (lengthening(30), "d0();", "d1")] {
+    assert_eq!(checked(&program(&doubling(11), "d0(b8, true);")).errors, []);
+    for (levels, calls, called) in [(doubling(40), "d0(b8, true);", "d0"), (lengthening(30), "d0();", "d1")] {
         let refused = checked(&program(&levels, calls));
         assert_eq!(refused.errors.len(), 1, "{:?}", refused.messages);
         let message = format!(
@@ -75,7 +78,8 @@ fn calls_of_their_own_arguments_are_no_growth() {
         format!("{}const all := fn(v: {DEEP}) {{ {} }};", functions("$T"), calls(&|index| format!("g{index}(v); ")));
     let callbacks = format!(
         "const apply := fn(value: $T, $f: fn(item: T)) {{ f(value); }};\n{}const all := fn(v: {DEEP}) {{ {} }};",
-        functions(DEEP),
+        // A bare `$T` reads the outermost pointer, R-283.
+        functions(&DEEP[1..]),
         calls(&|index| format!("apply(v, g{index}); "))
     );
     for declarations in [row, callbacks] {
@@ -120,10 +124,11 @@ fn an_argument_of_the_same_type_by_chance_is_no_growth() {
 #[test]
 fn endless_functions_leave_the_other_errors_of_the_program() {
     let marked = |code: &str, text: &str| (code.to_owned(), text.to_owned());
-    let bad = "const bad := fn(value: $T) -> u32 { return value; };\nconst grow := fn(value: $T) { grow(&value); };";
+    let bad = "const bad := fn(value: $T) -> u32 { return value; };\n\
+               const grow := fn(value: $T) { let held: ?T = value; grow(held); };";
     let divided = "const divide := fn(value: $T, n: u32) -> u32 { return 1 / n; };\nconst NONE := divide(true, 0);\n\
-                   const grow := fn(value: $T) { grow(&value); };";
-    let two = "const grow := fn(value: $T) { grow(&value); };\n\
+                   const grow := fn(value: $T) { let held: ?T = value; grow(held); };";
+    let two = "const grow := fn(value: $T) { let held: ?T = value; grow(held); };\n\
                const other := fn(value: $T) { let held: ?T = value; other(held); };";
     for (declarations, statements, expected) in [
         (bad, "bad(true); grow(true);", [marked("N0009", "value"), marked("N0050", "grow")]),

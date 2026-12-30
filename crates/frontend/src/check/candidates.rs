@@ -198,6 +198,19 @@ impl BodyChecker<'_> {
         self.error(code, message, span, "not found");
     }
 
+    /// How an argument passed by value stands where the pattern `parameter` is wanted. The parameter that is a bare `$T`
+    /// takes a value, so a pointer given for it binds what it points to and is read, R-283; only one whose `T` is a
+    /// pointer already takes the pointer itself. A receiver or an operand was read by `place_bind` before.
+    fn argument_bind(&self, parameter: Type, given: Type, bound: &mut Vec<Option<Type>>) -> Option<Passing> {
+        let TypeKey::Parameter(index) = *parameter.key(self.db) else {
+            return self.value_bind(parameter, given, bound);
+        };
+        let Some((pointee, _)) = given.pointee(self.db) else { return self.value_bind(parameter, given, bound) };
+        let is_known = bound.get(index as usize).is_some_and(Option::is_some);
+        let as_pointer = if is_known { self.value_bind(parameter, given, bound) } else { None };
+        as_pointer.or_else(|| self.value_bind(parameter, pointee, bound))
+    }
+
     /// How a value of `given` stands where the pattern `parameter` is wanted, a conversion also as the payload of an
     /// `@implicit` variant, R-120, `None` when it does not; binds the parameters it names. Every call asks this, the
     /// direct, the method's and the generic one, R-185. A pointer read is no conversion, R-283.
@@ -362,7 +375,7 @@ impl BodyChecker<'_> {
                 let found = if checked.form.is_place(position) {
                     self.place_bind(checked, taking, &mut unbound)
                 } else {
-                    self.value_bind(parameter, written, &mut unbound)
+                    self.argument_bind(parameter, written, &mut unbound)
                         .or_else(|| self.unwritten_bind(taking, &mut unbound))
                 };
                 let is_taken = |&found: &Passing| types.len() == 1 || found != Passing::Converted;
@@ -414,7 +427,8 @@ impl BodyChecker<'_> {
                 let passing = if checked.form.is_place(position) {
                     self.place_bind(checked, taking, &mut bound)
                 } else {
-                    self.value_bind(parameter, written, &mut bound).or_else(|| self.unwritten_bind(taking, &mut bound))
+                    self.argument_bind(parameter, written, &mut bound)
+                        .or_else(|| self.unwritten_bind(taking, &mut bound))
                 };
                 let is_taken = |&passing: &Passing| types.len() == 1 || passing != Passing::Converted;
                 let Some(passing) = passing.filter(is_taken) else {

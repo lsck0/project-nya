@@ -2,10 +2,13 @@
 
 use super::super::check::depth::{checked, errors_marked, program};
 
-/// `count` functions that each call all of them, over a pointer to their argument and over an optional of it.
+/// `count` functions that each call all of them, over a pair of their argument and over an optional of it.
 fn functions_growing_in_two_ways(count: usize) -> String {
-    let calls: String =
-        (0..count).map(|to| format!(" f{to}(&value); let held{to}: ?T = value; f{to}(held{to});")).collect();
+    let calls: String = (0..count)
+        .map(|to| {
+            format!(" let pair{to} := (value, value); f{to}(pair{to}); let held{to}: ?T = value; f{to}(held{to});")
+        })
+        .collect();
     (0..count).map(|from| format!("const f{from} := fn(value: $T) {{{calls} }};\n")).collect()
 }
 
@@ -16,10 +19,12 @@ const ENDLESS_WORK_MAX: u64 = 10_000;
 /// of the functions a constant or a count of a type runs, and of types held by value.
 #[test]
 fn a_program_that_grows_in_any_number_of_ways_is_one_error_within_bounded_work() {
-    let five_ways = "const f := fn(value: $T) { f(&value); let a: ?T = value; f(a); let b: T[2] = .{ value, value }; f(b); \
-                     let c: ?*T = &value; f(c); let d: T[3] = .{ value, value, value }; f(d); };";
-    let grow = "const grow := fn(value: $T) -> u64 { return grow(&value); };\nconst N: u64 = grow(true);";
-    let grow_until = "const grow := fn(value: $T, n: u64) -> u64 { if n == 0 { return 0; } return grow(&value, n - 1); \
+    let five_ways = "const f := fn(value: $T) { let e := (value, value); f(e); let a: ?T = value; f(a); \
+                     let b: T[2] = .{ value, value }; f(b); let c: ?*T = &value; f(c); let d: T[3] = .{ value, value, value }; f(d); };";
+    let grow =
+        "const grow := fn(value: $T) -> u64 { let held: ?T = value; return grow(held); };\nconst N: u64 = grow(true);";
+    let grow_until = "const grow := fn(value: $T, n: u64) -> u64 { if n == 0 { return 0; } let held: ?T = value; \
+                      return grow(held, n - 1); \
                       };\nconst N: u64 = grow(true, 1000000);";
     let nest = "const Nest := struct(T: type) { left: Nest(?T); right: Nest(*T); };";
     let nest_used = format!("{nest}\nconst f := fn(value: Nest(u8)) {{ }};");

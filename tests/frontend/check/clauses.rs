@@ -513,13 +513,13 @@ const Named.name: fn(value: Self) -> u32;
 const Point := struct { x: u32; };
 const Point.name := fn(value: Point) -> u32 { return value.x; };
 
-const pointer := fn(value: $T) requires T == *u32 {};
-const writing := fn(value: $T) requires T == (*mut u32) {};
-const bare := fn(value: $T) requires T == *mut u32 {};
+const pointer := fn(T: type, value: T) requires T == *u32 {};
+const writing := fn(T: type, value: T) requires T == (*mut u32) {};
+const bare := fn(T: type, value: T) requires T == *mut u32 {};
 const optional := fn(value: $T) requires ?*u32 == T {};
-const other := fn(value: $T) requires T != ?*u32 and not (T == *u32) {};
-const thin := fn(value: $T) requires meta.size_of(T) == 8 {};
-const united := fn(value: $T) requires meta.kind(T) is .union {};
+const other := fn(T: type, value: T) requires T != ?*u32 and not (T == *u32) {};
+const thin := fn(T: type, value: T) requires meta.size_of(T) == 8 {};
+const united := fn(T: type, value: T) requires meta.kind(T) is .union {};
 const named := fn(value: $T) requires T: Named {};
 const Held := struct(T: type) { inner: T; } requires T == ?*u32;
 
@@ -530,17 +530,18 @@ const main := fn() {
     let maybe: ?*u32 = at;
     let place: ?*Point = &point;
 ";
-    let holds = "    pointer(at);\n    writing(&mut number);\n    bare(&mut number);\n    optional(maybe);\n    other(number);\n    other(place);
-    thin(at);\n    thin(maybe);\n    united(maybe);\n    named(point);\n    let held: Held(?*u32) = .{ inner = maybe };\n";
+    let holds = "    pointer(*u32, at);\n    writing(*mut u32, &mut number);\n    bare(*mut u32, &mut number);\n    optional(maybe);
+    other(u32, number);\n    other(?*Point, place);
+    thin(*u32, at);\n    thin(?*u32, maybe);\n    united(?*u32, maybe);\n    named(point);\n    let held: Held(?*u32) = .{ inner = maybe };\n";
     let refused = [
-        ("pointer(maybe);", "`pointer` requires `T == *u32`, which is false here"),
-        ("writing(at);", "`writing` requires `T == (*mut u32)`, which is false here"),
-        ("bare(at);", "`bare` requires `T == *mut u32`, which is false here"),
+        ("pointer(?*u32, maybe);", "`pointer` requires `T == *u32`, which is false here"),
+        ("writing(*u32, at);", "`writing` requires `T == (*mut u32)`, which is false here"),
+        ("bare(*u32, at);", "`bare` requires `T == *mut u32`, which is false here"),
         ("optional(at);", "`optional` requires `?*u32 == T`, which is false here"),
         ("optional(place);", "`optional` requires `?*u32 == T`, which is false here"),
-        ("other(maybe);", "`other` requires `T != ?*u32`, which is false here"),
-        ("other(at);", "`other` requires `not (T == *u32)`, which is false here"),
-        ("united(at);", "requires `meta.kind(T) is .union`, which `*u32` does not meet"),
+        ("other(?*u32, maybe);", "`other` requires `T != ?*u32`, which is false here"),
+        ("other(*u32, at);", "`other` requires `not (T == *u32)`, which is false here"),
+        ("united(*u32, at);", "requires `meta.kind(T) is .union`, which `*u32` does not meet"),
         ("named(place);", "does not meet `Named`: missing `name`"),
         ("let held: Held(*u32) = .{ inner = at };", "`Held` requires `T == ?*u32`, which is false here"),
     ];

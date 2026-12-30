@@ -44,14 +44,19 @@ fn endless_calls_are_one_error_at_the_call_that_grows() {
     let doubles = "const depth := fn(value: $T, levels: u32) -> u32 {\n    if levels == 0 { return 0; }\n    \
                    let doubled: Pair(T) = .{ left = value, right = value };\n    return 1 + depth(doubled, levels - 1);\n};";
     let two_calls = "const grow := fn(value: *$T) { let held := &value; grow(&held); grow(&value); };";
-    let mutual = "const even := fn(value: $T) { odd(value); };\nconst odd := fn(value: $T) { even(&value); };";
-    let two_ways = "const grow := fn(value: $T) { grow(&value); let held: ?T = value; grow(held); };";
-    let helper = "const show := fn(value: $T) { };\nconst grow := fn(value: $T) { show(value); grow(&value); };";
-    let helper_after = "const show := fn(value: $T) { };\nconst grow := fn(value: $T) { grow(&value); show(value); };";
+    let mutual = "const even := fn(value: $T) { odd(value); };\n\
+                   const odd := fn(value: $T) { let held: ?T = value; even(held); };";
+    let two_ways =
+        "const grow := fn(value: $T) { let pair := (value, value); grow(pair); let held: ?T = value; grow(held); };";
+    let helper = "const show := fn(value: $T) { };\n\
+                   const grow := fn(value: $T) { show(value); let held: ?T = value; grow(held); };";
+    let helper_after = "const show := fn(value: $T) { };\n\
+                   const grow := fn(value: $T) { let held: ?T = value; grow(held); show(value); };";
     let two_helpers = "const print := fn(value: $T) { };\nconst show := fn(value: $T) { print(value); };\n\
-                       const grow := fn(value: $T) { show(value); grow(&value); show(&value); };";
+                       const grow := fn(value: $T) { show(value); let held: ?T = value; grow(held); show(held); };";
     let slices = "const grow := fn(value: $T) { let pair: T[2] = .{ value, value }; let one := pair[0..1]; \
-                  grow(&value); };";
+                  let held: ?T = value; grow(held); };";
+    let pointers = "const grow := fn(T: type, value: T) { grow(*T, &value); };";
     let tuples = "const grow := fn(value: $T) { let pair := (value, value); grow(pair); };";
     for (declarations, statement, called) in [
         (doubles, "if depth(u8.(7), 3) == 3 {}", "depth"),
@@ -63,6 +68,7 @@ fn endless_calls_are_one_error_at_the_call_that_grows() {
         (two_helpers, "grow(true);", "grow"),
         (slices, "grow(true);", "grow"),
         (tuples, "grow(true);", "grow"),
+        (pointers, "grow(b8, true);", "grow"),
     ] {
         let expected = vec![("N0050".to_owned(), called.to_owned())];
         assert_eq!(errors_marked(declarations, statement), expected, "{declarations}");
@@ -116,8 +122,11 @@ pub fn row_of_calls(count: usize) -> String {
 fn the_order_of_declarations_does_not_move_the_error() {
     let starts = ["const s := fn() { a(true); };", "const t := fn() { let c: u8 = 1; b(c); };"];
     for functions in [
-        ["const a := fn(value: $T) { b(&value); };", "const b := fn(value: $T) { a(&value); };"],
-        ["const a := fn(value: $T) { b(&value); };", "const b := fn(value: $T) { a(value); };"],
+        [
+            "const a := fn(value: $T) { let held: ?T = value; b(held); };",
+            "const b := fn(value: $T) { let held: ?T = value; a(held); };",
+        ],
+        ["const a := fn(value: $T) { let held: ?T = value; b(held); };", "const b := fn(value: $T) { a(value); };"],
     ] {
         let ordered = [
             [functions[0], functions[1], starts[0], starts[1]],
@@ -166,18 +175,18 @@ fn a_function_takes_what_a_constructor_allows_and_a_pointer_to_it() {
     assert_eq!(checked(&program(&given, "")).errors, []);
 }
 
-/// Every pointer counts in what an instance of a function or of a clause is over, R-311, and the message names the
-/// type.
+/// Every pointer counts in what an instance of a function or of a clause is over, R-311, but for the one that a bare
+/// `$T` reads, R-283, and the message names the type.
 #[test]
 fn an_argument_nested_too_deep_is_one_error_at_its_use() {
     let given = |count: usize| {
         format!("const f := fn(value: $T) {{ }};\nconst h := fn(value: {}u8) {{ f(value); }};", "*".repeat(count))
     };
-    assert_eq!(checked(&program(&given(128), "")).errors, []);
-    let refused = checked(&program(&given(129), ""));
+    assert_eq!(checked(&program(&given(129), "")).errors, []);
+    let refused = checked(&program(&given(130), ""));
     assert_eq!(refused.errors, [("N0050".to_owned(), "f".to_owned())]);
     assert_eq!(refused.messages, ["`f` is instantiated over `****...`, in which more than 128 types nest"]);
-    let clause = given(130).replace("fn(value: $T) { }", "fn(value: $T) requires g(T) { }")
+    let clause = given(131).replace("fn(value: $T) { }", "fn(value: $T) requires g(T) { }")
         + "\nconst g := fn(T: type) -> b8 { let held: ?T = .none; return true; };";
     let refused = checked(&program(&clause, ""));
     let reason = "which is asked over a type in which more than 128 types nest";
