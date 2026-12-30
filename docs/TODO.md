@@ -1066,6 +1066,10 @@ Left by answers of the designer, PROJECT_SPEC, Decisions, 2026-12-24 where no ot
   `r112_strings_have_no_concatenation_...`, `r335_semantics_fixtures_...` and the two `r349_reference_mode_...`. Tests
   of the clauses that P2's row gave to P5 and P6 on 2026-12-25, R-140, R-141, R-144, R-272, are listed there. The
   adapters of `std/iter` that take only `#pure` steps, R-391, have no phase.
+- At P3, a type constructor that counts a constant parameter down, `COUNT - 1`, and one whose array length is a call,
+  against `is_constructor_endless`: over symbols either can look endless though it ends, and then each reader has the
+  error in place of the one body that names the type. Its answer is asked again for each callee: a memo for each
+  declaration.
 - Tests of the faults that were given a phase: a cancelled request, P2; running out of memory, P3; a refused spawn of
   the executor and an edit that races a build, P4; a refused spawn of a runner, P8.
 - `cpu_hours` of `[gate.P1a]`, `[gate.P1b]`, `[gate.P2]`, `[gate.P3]` and `[gate.P4]`: each after its first green `cargo

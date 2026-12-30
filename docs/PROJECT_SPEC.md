@@ -11447,17 +11447,18 @@ Requirement ids point to where the rule lives now.
   `N0050`, follows the same rule. So no error stands in `std` for a type of the program. One walk over the arguments
   answers for the instance and for whoever names it, so the two never disagree; it stops at a type without arguments,
   whose declaration writes what follows. An endless type constructor is one whose members, over its own parameters each
-  standing for itself, lead to more than 256 types or to a refused one: it has its own error, R-311, so its arguments
-  are followed and its members are not. This is asked only where the walk finds a refused type or fills its room, so a
-  program without one pays nothing. The walk looks at 256 types at most and leaves out the rest, for both alike: past
-  them, and for one that only a member of an endless constructor writes, each function that reads such a type has an
-  error of its own, and never none has. Rejected: the error wherever such a pointer is written, since a declaration that
-  only passes one on needs no size; to read the arguments of a call, which one through a function value has not; to
-  follow one pointer only, which gave each function on the way of a `?*T` or of a map an error; to take each argument of
-  a type constructor, which would refuse one that it never holds; to ask `growing_types` which constructor grows,
-  since it reads each type of the program, and a type may need a constant that needs the body that asks; and to tell
-  growth by comparing the types on the way, by the names in their arguments or by their nesting, since `Map(u8, *Map(u8,
-  *T))` only gets smaller and names `u8` again, and one that only some steps deepen looks finite between them.
+  standing for itself, lead to more than 256 types or to a refused one: its arguments are followed and its members are
+  not. One that grows, or that holds a refused type by value, has its own error, R-311. This is asked only where the
+  walk finds a refused type or fills its room, so a program with neither pays nothing. The walk looks at 256 types at
+  most and leaves out the rest, for both alike: past them, and for one that only a member of an endless constructor
+  writes, each function that reads such a type has an error of its own, and never none has. Rejected: the error wherever
+  such a pointer is written, since a declaration that only passes one on needs no size; to read the arguments of a call,
+  which one through a function value has not; to follow one pointer only, which gave each function on the way of a `?*T`
+  or of a map an error; to take each argument of a type constructor, which would refuse one that it never holds; to ask
+  `growing_types` which constructor grows, since it reads each type of the program, and a type may need a constant that
+  needs the body that asks; and to tell growth by comparing the types on the way, by the names in their arguments or by
+  their nesting, since `Map(u8, *Map(u8, *T))` only gets smaller and names `u8` again, and one that only some steps
+  deepen looks finite between them.
 - 2026-12-30, the prefix `__nya_`, decided by the agent under the principles of R-057 and R-337: codegen names its own
   functions under it, so a `@c_import` of such a symbol is the error a `llvm.` one is, `N0013`. Rejected: to rename
   what codegen makes where a program takes the name, since the runtime's own symbols would differ by program.
