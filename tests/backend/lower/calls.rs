@@ -144,8 +144,8 @@ const kept := fn() -> s32 {
 const evaluated := kept();
 ";
 
-/// Each function of `FRAMES_TAKEN` calls itself a million times on a stack of 64 KiB, and each of `FRAMES_KEPT` reads
-/// its own frame after the call, R-390.
+/// Each function of `FRAMES_TAKEN` calls itself a million times on a stack of 64 KiB, and each of `FRAMES_KEPT` needs
+/// its own frame until the call returns, R-390.
 #[test]
 fn a_self_call_in_a_return_takes_its_callers_frame_unless_it_needs_it() {
     let body = "    let many: u64[2] = u64[2].{ 1, 2 };
