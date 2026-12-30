@@ -284,7 +284,8 @@ impl<'read> ScopeLine<'read> {
             let mut default = parameter.declaration;
             if !is_default_fixed(db, default) {
                 let file = SourceFile::new(db, self.file.input(db), arguments.clone());
-                queries::scope_table(db).scope_made(db, import, ScopeMade { file, before: Some(index) });
+                let made = ScopeMade { file, under: Under::DefaultOf(place_index(index)) };
+                queries::scope_table(db).scope_made(db, import, made);
                 default = default.within(db, file);
             }
             let by_default = Instance::of(db, default);
@@ -515,7 +516,7 @@ fn import_check(db: Db<'_>, import: Declaration) -> ImportInstance {
 
     let file = SourceFile::new(db, target.input(db), arguments);
     // What the clause needs may lead to the next one.
-    queries::scope_table(db).scope_made(db, import, ScopeMade { file, before: None });
+    queries::scope_table(db).scope_made(db, import, ScopeMade { file, under: Under::All });
     let error = line.types_changed_error(&literal, file);
     let error = error.or_else(|| line.clause_error(file, view.span(nodes.import)));
     match error {
@@ -609,7 +610,7 @@ fn argument_type(db: Db<'_>, import: Declaration, parameter: usize) -> Option<Ty
         return Some(written);
     }
     let file = SourceFile::new(db, declaration.file(db).input(db), prefix.as_ref().clone());
-    queries::scope_table(db).scope_made(db, import, ScopeMade { file, before: Some(parameter) });
+    queries::scope_table(db).scope_made(db, import, ScopeMade { file, under: Under::TypeOf(place_index(parameter)) });
     let under_prefix = parameter_type(db, declaration.within(db, file))?;
     Some(if types_alike(db, written, under_prefix) { written } else { under_prefix })
 }
@@ -669,30 +670,51 @@ pub(super) fn arguments_seen(db: Db<'_>, literal: ImportLiteral<'_>, seen: Seen<
 /// So one written import that has no end is refused after at most this many for each file that takes parameters.
 pub(crate) const SCOPES_REPEATED_MAX: usize = 256;
 
-/// A file under the arguments that an import sets, or under those `before` a parameter, by its place, which only the
-/// parameter's type or default is read in.
+/// How many scopes that repeat a program may make on ways that start where a type or a default is read. One import of 256
+/// steps with a way from each of them makes half as many.
+const SCOPES_UNDER_FIRST_MAX: usize = SCOPES_REPEATED_MAX * SCOPES_REPEATED_MAX;
+
+/// Which of its arguments an import gives a scope: all, or those that the type or the default of the parameter at a place
+/// is read under, which no written import need give.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Under {
+    All,
+    TypeOf(u32),
+    DefaultOf(u32),
+}
+
+/// A file under arguments of an import.
 #[derive(Clone, Copy)]
 struct ScopeMade {
     file: SourceFile,
-    before: Option<usize>,
+    under: Under,
 }
 
 /// Which import made a scope first: as it stands and as its file is written, and the place of the scope it stands in,
-/// before its own, `None` for an import of a file as written.
+/// before its own, `None` for an import of a file as written; `under` as in `ScopeMade`.
 #[derive(Clone, Copy)]
 struct Maker {
     import: Declaration,
     written: Declaration,
     within: Option<u32>,
+    under: Under,
 }
-const _: () = assert!(size_of::<Maker>() == 16);
+const _: () = assert!(size_of::<Maker>() == 24);
 
-/// A file that an import of a file as written, the start of the way, leads to again and again under other arguments.
+/// Where a way of imports from scope to scope starts: at an import of a file as written, or at the scope that a type or
+/// a default is read in, since no written import need give what that leads to.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Start {
+    import: u32,
+    under: Under,
+}
+
+/// A file that the start of a way leads to again and again under other arguments.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct Repeated {
-    start: u32,
+    start: Start,
     scope: FileId,
-    before: Option<usize>,
+    under: Under,
 }
 
 /// An import of a file as written that no search follows any more, and the one to blame for it.
@@ -707,21 +729,26 @@ const _: () = assert!(size_of::<Dropped>() == 8);
 /// file the import that a way starts at led to by one that repeats. An import that adds 1 to a parameter of its own
 /// file leads to one after the other, and two of them to twice as many at each level, which all count for that start.
 ///
-/// The end: a start is long once more than `SCOPES_REPEATED_MAX` scopes of one file repeat, and refused once more than
-/// `refused_max` do. With it is dropped every import that repeats on that way, of which one is blamed. What the other
-/// starts repeat counts together from the first long one on, whether that is refused or ends just before, and no scope
-/// is made once `refused_max` for each file of the program are, `is_spent`. So the first long start and all that comes
-/// after it make at most `2 * files * refused_max` scopes that repeat, however the imports lead to each other, and what
-/// came before is at most `SCOPES_REPEATED_MAX` of a file for a start. Each scope stands there once more for a
-/// parameter whose type or default is read before the next one is known, `ScopeMade::before`.
+/// The end: a start is long once more than `SCOPES_REPEATED_MAX` scopes of one file repeat, or one import on one way,
+/// since each scope of it may be a start, and refused once more than `refused_max` do. With it is dropped every import
+/// that repeats on that way, of which one is blamed. What the other starts repeat counts together from the first long
+/// one on, whether that is refused or ends just before, and no scope is made once `refused_max` for each file of the
+/// program are, `is_spent`. So the first long start and all that comes after it make at most `2 * files * refused_max`
+/// scopes that repeat, however the imports lead to each other, and what came before is at most `SCOPES_REPEATED_MAX` of
+/// a file for a start.
+///
+/// Each step of a way may read a type or a default in a scope that starts a way of its own, so a legal import of `n`
+/// steps leads to half of `n * n` scopes, `under_first`. They end together at `SCOPES_UNDER_FIRST_MAX`, and once there
+/// are a sixty-fourth of that, a way is long by its steps through all files.
 struct ScopesMade {
     places: BTreeMap<FileId, u32>,
     makers: Vec<Maker>,
     repeated: BTreeMap<Repeated, usize>,
     refused_max: usize,
     dropped: Vec<Dropped>,
-    long_start: Option<u32>,
+    long_start: Option<Start>,
     left: usize,
+    under_first: usize,
 }
 
 impl ScopesMade {
@@ -734,6 +761,7 @@ impl ScopesMade {
             dropped: Vec::new(),
             long_start: None,
             left: 0,
+            under_first: 0,
         }
     }
 
@@ -748,16 +776,22 @@ impl ScopesMade {
         if !scope.is_instance() || self.holds(scope) {
             return None;
         }
-        let maker =
-            Maker { import, written: import.written(db), within: self.places.get(&file_id(import.file(db))).copied() };
+        let within = self.places.get(&file_id(import.file(db))).copied();
+        let maker = Maker { import, written: import.written(db), within, under: made.under };
         self.places.insert(file_id(scope), place_index(self.makers.len()));
         self.makers.push(maker);
-        let is_repeated = self.way_before(maker).any(|other| other.written == maker.written);
-        if !is_repeated {
+        let repeats_on_way = self.way_before(maker).filter(|other| other.written == maker.written).count();
+        if repeats_on_way == 0 {
             return None;
         }
-        let start = self.way_before(maker).last().map_or(maker.import, |first| first.import);
-        let start = declaration_index(start);
+        let start = self.way_start(maker);
+        if start.under != Under::All && self.long_start.is_none() {
+            self.under_first += 1;
+            if self.under_first > SCOPES_UNDER_FIRST_MAX {
+                self.long_start = Some(start);
+                return self.way_drop(db, maker);
+            }
+        }
         if self.long_start.is_some_and(|long| long != start) {
             self.left = self.left.saturating_sub(1);
             // The long start may have ended, and then none is blamed yet.
@@ -765,13 +799,17 @@ impl ScopesMade {
                 return self.way_drop(db, maker);
             }
         }
-        let repeated = Repeated { start, scope: file_id(scope.written(db)), before: made.before };
+        let repeated = Repeated { start, scope: file_id(scope.written(db)), under: made.under };
         let count = self.repeated.entry(repeated).or_default();
         *count += 1;
-        if *count <= SCOPES_REPEATED_MAX {
+        // Each scope of a way may be a start of its own.
+        let count = repeats_on_way.max(*count);
+        let are_many = self.under_first > SCOPES_UNDER_FIRST_MAX / 64;
+        let is_deep = are_many && self.way_before(maker).count() > SCOPES_REPEATED_MAX;
+        if count <= SCOPES_REPEATED_MAX && !is_deep {
             return None;
         }
-        let is_refused = *count > self.refused_max;
+        let is_refused = count > self.refused_max;
         if self.long_start.is_none() {
             self.long_start = Some(start);
             self.left = program_files(db).len() * self.refused_max;
@@ -792,6 +830,18 @@ impl ScopesMade {
         Some(blamed)
     }
 
+    /// The innermost scope a type or a default is read in that the import of `maker` stands in, or else the first import.
+    fn way_start(&self, maker: Maker) -> Start {
+        let mut first = Maker { under: Under::All, ..maker };
+        for around in self.way_before(maker) {
+            first = around;
+            if around.under != Under::All {
+                break;
+            }
+        }
+        Start { import: declaration_index(first.import), under: first.under }
+    }
+
     /// The makers of the scopes that the import of `maker` stands in, the innermost first.
     fn way_before(&self, maker: Maker) -> impl Iterator<Item = Maker> {
         let maker_at = |place: Option<u32>| place.map(|place| self.makers[place as usize]);
@@ -809,7 +859,7 @@ impl ScopesMade {
             return None;
         }
         let within = self.places.get(&file_id(import.file(db))).copied();
-        let maker = Maker { import, written: import.written(db), within };
+        let maker = Maker { import, written: import.written(db), within, under: Under::All };
         let dropped = |written: Declaration| self.dropped.iter().find(|dropped| dropped.import == written);
         let on_way = std::iter::once(maker).chain(self.way_before(maker));
         on_way.map(|maker| maker.written).find_map(dropped).map(|dropped| dropped.blamed)
@@ -921,7 +971,7 @@ pub(crate) fn program_scopes_build(db: Db<'_>) -> ProgramScopes {
         if !file.is_instance() || made.holds(file) {
             continue;
         }
-        if let Some(blamed) = made.add(db, import, ScopeMade { file, before: None }) {
+        if let Some(blamed) = made.add(db, import, ScopeMade { file, under: Under::All }) {
             found.endless.push(blamed);
             continue;
         }

@@ -873,7 +873,14 @@ a circle keeps the age of its fallback, and the others do not, so one that an ed
 that is as young as its own last answer. And one that leaves the circle may read only what stayed equal, so that its new
 answer looks as old as that, and what read the fallback keeps it. So a fallback, and an answer that followed from what
 `EntryTable` knew, is `Unkept::InRevision`: it equals no answer, and a query that has one before or after an edit has
-changed. Only a program with such an error, or with evaluations that nest, pays for it.
+changed. What read such an answer holds for no longer than it: its own answer is `Unkept::InRevision` too and reports an
+untracked read, so the next revision runs it from its own asker again. Only a program with such an error, or with
+evaluations that nest, pays for it.
+
+One difference to a new check is left, on circles that an edit makes. Salsa verifies what read the changed file before
+it runs it, so the first query of a new circle runs apart from the evaluations it would stand in, and the circle may be
+met at another member: the errors then name other places of the same circle, until the next edit. Of 1500 random
+sessions of six edits 6 had one, all in circles through clauses that run bodies.
 
 A template's own cycle is `template_cycle`'s. Name and type resolution read a declaration's kind, type, function,
 constant or import, from its file's summary, never from its signature, so `const f := fn(a: f)` never asks `f`'s
@@ -973,10 +980,16 @@ imports give it, and the file as written is the scope with the defaults.
   such parameter: the long import may repeat 512 of a file for each of them too. The check of an argument that is there
   already may make one more for its type, after the end too. What imports made before any was long is bounded by the
   program alone, 256 scopes of a file for each written import, as in a program that is legal: four files in a ring that
-  ends after 1000 scopes have 4000, a ring of them for each file. A check therefore asks `program_scopes` before all
-  else, on one thread, Checking on all threads, and that follows one import to its end before the next. An import that
-  ends so gives no scope, reports an untracked read, and has a check on several threads begin again on one, so that the
-  answer is the same on each count of them.
+  ends after 1000 scopes have 4000, a ring of them for each file.
+- The scopes that no written import gives. The type or the default of a parameter is read under the arguments known by
+  then, and what that scope leads to counts for it and not for the written import. So where each step of an import reads
+  such a type, a legal import of `n` steps makes about half of `n * n` scopes: 561 for 31 steps, 31,878 for 250. All of
+  them together end at 256 x 256 = 65,536, with N0050: twenty imports of 22 steps are legal, and twenty of 250, which
+  would make 637,000, are refused though each alone is not. A way on which one import repeats more than 256 times is
+  long too, and so is, once there are 1024 such scopes, one of more than 256 steps through any files.
+- The order. A check therefore asks `program_scopes` before all else, on one thread, Checking on all threads, and that
+  follows one import to its end before the next. An import that ends so gives no scope, reports an untracked read, and
+  has a check on several threads begin again on one, so that the answer is the same on each count of them.
 - The depth. Scopes whose arguments need each other are evaluated off the stack, as entries and counts are: where more
   than 8 evaluations stand in each other, `body_foresee` reads `import_instance`, `import_prefix`, `alias_target`,
   `macro_at` and `expansion` apart from their queries, notes each argument that is not known yet and evaluates it first,
@@ -2959,7 +2972,7 @@ unmeasured is reset at its first measurement, P3's spikes or P10.
 | lexer, parser, tree, fold, precedence and shape families | `crates/frontend/src/{syntax,precedence}.rs` | 6.8k | measured 1.1 to 1.5k for the P1a grammar, about a third of v1's; 4.5k for the grammar and tree, 1k for the group graph, families and import rules, 0.5k for recovery, dumps and asserts; Zig's tokenizer, parser and AST are about 8k for a larger grammar |
 | formatter | `crates/frontend/src/format.rs` | 2.5k | measured 307 for a slice without width breaking; R-004's 120-column list and pipeline breaking, clause placement and kept comments over the whole grammar; Zig's `render.zig` is about 3k; its own row, since the formatter is a deliverable with its own users |
 | scopes, modules, packages, `.ni` | `crates/frontend/src/{loader,project,checkout,summary,interface,outline}.rs` | 6k | measured 0.06 to 0.36k without packages; summaries and scope tables 1.5k, the loader fixpoint and import graph 1k, fetch, repository keys, R-291 and `nya update` 1.2k, the checkout writer about 1k, `.ni` 0.8k, `file.embed` and R-306 0.3k |
-| type checker: guards, places, shapes, variance, the conversion memo, layouts and niches, exact literals, language items with native mirrors | `crates/frontend/src/{check,check_ahead,check_lowered,lang,layout,exact}.rs`, `crates/frontend/src/check/**` | 26.46k | types-impl's 4.7k cover about 38% of the static semantics, so 12.5k, times 1.4 for diagnostics with candidates and fixes and the `Error` type, 17.5k; plus Maranget 0.8k, layouts and niches 0.6k, the items and mirrors 0.8k, variance and the per-thread memo 0.4k, `#pure` 0.3k, error-set SCCs 0.3k, exact arithmetic 1k: 21.7k to 23.5k, and one margin |
+| type checker: guards, places, shapes, variance, the conversion memo, layouts and niches, exact literals, language items with native mirrors | `crates/frontend/src/{check,check_ahead,check_lowered,lang,layout,exact}.rs`, `crates/frontend/src/check/**` | 26.5k | types-impl's 4.7k cover about 38% of the static semantics, so 12.5k, times 1.4 for diagnostics with candidates and fixes and the `Error` type, 17.5k; plus Maranget 0.8k, layouts and niches 0.6k, the items and mirrors 0.8k, variance and the per-thread memo 0.4k, `#pure` 0.3k, error-set SCCs 0.3k, exact arithmetic 1k: 21.7k to 23.5k, and one margin |
 | overload resolution | `crates/frontend/src/check/{uses,operator_uses,candidates}.rs` | 3.5k | two passes, literal classes, postponed literals, return types, reading and writing pairs, defaults in arity, the per-body cache |
 | expansion | `crates/frontend/src/expand.rs` | 5k | measured 391 for copy templates without marks or origins; templates 1.5k, hygiene 1.5k, origins, interning, conflicts and `nya query expand` 0.5k each |
 | compile time interpreter, reflection, macros, message loop | `crates/frontend/src/{interpret,constant,constant_order,instances,meta,build_loop}.rs`, `crates/frontend/src/{interpret,instances}/**` | 16k | a register VM with heap frames, traps, budget and tail measured 1.2k, about 15% of the bytecode scope; bytecode compiler 3k, VM with the Miri memory model 2k, R-349's reference mode 2k, serializer and canonical encoding 1.4k, `meta` primitives and constructed types 2.5k, macros and the host process 0.6k, the loop's reorder buffer, journal, rounds and checkpoints 2k, the interpreter side of tier-up 0.5k, the walk over the program's instances with what grows in it 0.7k: 14.7k to 15.2k, the slack kept for R-349's unmeasured threaded mode |
@@ -2968,7 +2981,7 @@ unmeasured is reset at its first measurement, P3's spikes or P10.
 | IR and lowering | `crates/backend/src/{ir,lower}.rs`, `crates/backend/src/{ir,lower}/**` | 7.5k | measured 0.97 to 1.08k with a verifier over scalars, structs, calls, loops, unions and `tail`, 15 to 20% of v1's |
 | LLVM backend, native macros | `crates/backend/src/{codegen_llvm,macro_native,trap_report}.rs`, `crates/backend/src/codegen_llvm/**` | 10.5k | measured 0.45 to 0.76k with ORC, tier-up and an object cache; tier-up sharing the step counter, `linkonce_odr` placement |
 | SPIR-V backend | `crates/backend/src/codegen_spirv.rs`, `crates/backend/src/codegen_spirv/**` | 5k | unmeasured; reset after P3's compute shader spike |
-| linking, targets, C import, packaging, runners | `crates/backend/src/{link,package,asm,c_import}.rs`, `crates/cli/src/runner.rs` | 8.318k | unmeasured beyond the lld shim; 1.5k of it the runners of R-287, qemu-user, qemu-system with the serial state channel, Wine, adb, WebDriver BiDi and the WebSocket |
+| linking, targets, C import, packaging, runners | `crates/backend/src/{link,package,asm,c_import}.rs`, `crates/cli/src/runner.rs` | 8.278k | unmeasured beyond the lld shim; 1.5k of it the runners of R-287, qemu-user, qemu-system with the serial state channel, Wine, adb, WebDriver BiDi and the WebSocket |
 | `nya bind`, C headers to `.ni` | `crates/backend/src/bind.rs` | 1.52k | unmeasured; reset after P3's SDL3 spike |
 | `nya_native`: LLVM facade, C++ shims, signal handler, memory, counter of allocator calls | `crates/nya_native/**` | 6.645k | measured 0.6 to 0.7k of Rust and up to 101 lines of C for a facade over the slice, ORC and lld; the `SimpleRemoteEPC` and `MemoryAccess` shims, `CodeGenABITypes` and the temporary `OrcTargetProcess`; the memory system, the counting allocator, LLVM's arena and TPDE's shim |
 | debug info: the origin policy, inlined frames | `crates/backend/src/debug_info.rs` | 2.5k | unmeasured |

@@ -588,6 +588,54 @@ fn scopes_checked(files: &[(String, String)]) -> ScopesChecked {
     ScopesChecked { codes, made, files: loaded.database.files().len() }
 }
 
+/// Imports of a scope that ends after `steps`, where the type of `t` is read under the two arguments before it alone, so
+/// that each of the scopes leads to a way of its own that no written import gives, about half the square of `steps`.
+fn scopes_under_first_arguments(imports: usize, steps: usize) -> Vec<(String, String)> {
+    let ring = "scope ring(i: u64 = 0, n: u64 = 0, t: u8[h] = .{}, j: u64 = 0);
+const b := scope \"ring\"(.{ i = i, n = if n == 0 { 0 } else { n - 1 }, t = .{}, j = if n == 0 { 0 } else { j + 1 } });
+const c := scope \"ring\"(.{ i = i, n = if n == 0 { 0 } else { n - 1 }, j = if n == 0 { 0 } else { j + 1 } });
+const h: u64 = if n == 0 { 1 } else { c.w };
+pub const w: u64 = if n == 0 { 1 } else { c.w };
+pub const v: u64 = if n > 9999 { 2 } else { 1 };
+";
+    let import = |i| format!("const a{i} := scope \"ring\"(.{{ i = {i}, n = {steps}, t = .{{}}, j = 5 }});\n");
+    let last = imports - 1;
+    let main = format!("scope main;\n{}const z: u64 = a{last}.v;\n", (0..imports).map(import).collect::<String>());
+    vec![(MAIN.to_owned(), main), ("/project/ring.nl".to_owned(), ring.to_owned())]
+}
+
+/// Each evaluation has far fewer steps than are refused, and only all the scopes together are many.
+#[test]
+fn scopes_under_the_first_arguments_alone_are_no_repeats_of_the_import() {
+    for (imports, steps) in [(1, 31), (20, 22), (1, 250)] {
+        let ScopesChecked { codes, made, .. } = scopes_checked(&scopes_under_first_arguments(imports, steps));
+        assert_eq!(codes, [], "{imports} imports of {steps} steps, {made} scopes");
+    }
+}
+
+/// Twenty such imports of 250 steps ask for about 637,000 scopes, which are refused at the square of 256 and the few
+/// that no import repeats.
+#[test]
+fn the_scopes_under_first_arguments_alone_end_together() {
+    let ScopesChecked { codes, made, .. } = scopes_checked(&scopes_under_first_arguments(20, 250));
+    assert_eq!(codes, [Code::InstancesTooDeep]);
+    assert!(made <= SCOPES_REPEATED_MAX * (SCOPES_REPEATED_MAX + 4), "{made} scopes");
+}
+
+/// The type of `t` leads to the next scope under first arguments alone, each the start of a way of its own.
+#[test]
+fn a_type_that_leads_on_without_an_end_is_refused() {
+    let ring = "scope ring(n: u64 = 0, t: u8[h] = .{});
+const c := scope \"ring\"(.{ n = n + 1, t = .{} });
+const h: u64 = c.h;
+";
+    let main = "scope main;\nconst a := scope \"ring\"(.{ n = 1, t = .{} });\n";
+    let files = [("/project/main.nl", main), ("/project/ring.nl", ring)];
+    let ScopesChecked { codes, made, files } = scopes_checked(&files.map(|(name, text)| (name.into(), text.into())));
+    assert_eq!(codes, [Code::InstancesTooDeep]);
+    assert!(made <= 8 * files * SCOPES_REPEATED_MAX, "{made} scopes");
+}
+
 /// The end that `ScopesMade` states, as `ScopeTable` counts all that any query makes: for each file four times the scopes
 /// that one import may repeat, and the few that none does, however many ways lead round.
 #[test]
