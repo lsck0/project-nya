@@ -210,6 +210,7 @@ fn number_draw(random: &mut Random, readable: Readable<'_>, depth: u32) -> Strin
     let Readable { own, imports } = readable;
     let kinds = if depth == 0 { 3 } else { 7 };
     match random.below(kinds) {
+        6 if own.contains(&"f()") && random.below(4) == 0 => "within()".to_owned(),
         1 if imports > 0 => {
             let is_calling = own.contains(&"f()") || own.contains(&"m");
             let member =
@@ -257,6 +258,17 @@ fn imports_draw(random: &mut Random, readable: Readable<'_>, parameters: usize) 
     (0..readable.imports).map(import).collect()
 }
 
+/// A function whose body has an import of its own, mostly one that leads round through some scopes of the file and back:
+/// a clause that calls it stands on that circle, near and past the evaluations that stand in each other.
+fn within_draw(random: &mut Random, name: &str, own: &[&str]) -> String {
+    let import = match random.below(4) {
+        0 => import_draw(random, Readable { own, imports: 0 }, 1),
+        _ => format!("scope \"{name}\"(.{{ n = n % {} + 1 }})", 1 + random.below(12)),
+    };
+    let member = ["v", "w"][random.below(2) as usize];
+    format!("pub const within := fn() -> u64 {{ const q := {import}; return q.{member}; }};\n")
+}
+
 const PARAMETERS: [&str; 3] = ["n", "k", "j"];
 
 /// A file whose parameters, clause, imports, constants, functions, templates and types read each other.
@@ -284,11 +296,13 @@ fn scope_draw(random: &mut Random, name: &str, parameters: usize) -> String {
     let [quoted, over] = [1, 1].map(|depth| number(&named, depth));
     let called = if count > 0 { "s0.g()" } else { "g()" };
     let clause = number(&own, 1);
-    let clause = match random.below(4) {
+    let clause = match random.below(5) {
         0 => format!(" requires {clause} < 9"),
         1 => format!(" requires {} < 9", call_draw(random, count)),
+        2 => " requires within() < 90".to_owned(),
         _ => String::new(),
     };
+    let within = within_draw(random, name, &own);
     // A macro may lead back to itself: its calls end at 64 levels.
     let quoted = if count > 0 && random.below(3) == 0 { "s0.read()".to_owned() } else { quoted };
     let single = if random.below(6) == 0 { "@single\n" } else { "" };
@@ -303,7 +317,7 @@ fn scope_draw(random: &mut Random, name: &str, parameters: usize) -> String {
         "scope {name}({line}){clause};\n{single}\nconst meta := scope \"std/meta\";\n{imports}{pattern}\
          pub const v: u64 = {first};\npub const w{declared} {second};\n\
          pub const f := fn() -> u64 {{ return {returned}; }};\npub const g := fn() -> u64 {{ return {called}; }};\n\
-         pub const over := fn(value: $V) -> u64 {{ return {over}; }};\n\
+         pub const over := fn(value: $V) -> u64 {{ return {over}; }};\n{within}\
          pub const read := fn() -> meta.Code {{ return quote {{ {quoted} }}; }};\n\
          pub const T := struct {{ {inner}items: u8[{held}]; }};\n"
     )
@@ -493,6 +507,44 @@ pub const T := struct { items: u8[s1.v]; };
     let texts = [main.clone(), ring.to_owned(), pool.to_owned()];
     let edits = vec![(2, pool_with_clause.to_owned()), (0, format!("{main}}};\n"))];
     session_check(Session { texts, edits }).unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// The clause of `ring` runs a body whose import leads back to the same clause, through as many scopes as `period`.
+fn ring_of_period(period: usize) -> String {
+    format!(
+        "scope ring(n: u64 = 1) requires g();
+const g := fn() -> b8 {{ const q := scope \"ring\"(.{{ n = n % {period} + 1 }}); return q.v < 9000; }};
+pub const v: u64 = n;
+"
+    )
+}
+
+/// Another import into a circle that stays as it was says what the first one says.
+#[test]
+fn an_edit_that_leads_into_a_circle_elsewhere_has_its_error() {
+    for period in [3, 7, 9, 50] {
+        for [before, after] in [[300, 20], [2, 3], [20, 300]] {
+            let main =
+                |set: usize| format!("scope main;\n{SESSION_IMPORTS}const a := scope \"ring\"(.{{ n = {set} }});\n");
+            let texts = [main(before), ring_of_period(period), "scope pool;\n".to_owned()];
+            let edits = vec![(0, main(after)), (0, format!("{}\n", main(after))), (0, main(before))];
+            session_check(Session { texts, edits })
+                .unwrap_or_else(|error| panic!("{before} to {after} round {period}: {error}"));
+        }
+    }
+}
+
+/// A mistake that has nothing to do with a circle leaves what the circle says as it goes.
+#[test]
+fn an_edit_beside_a_circle_leaves_its_error() {
+    let ring = "scope ring(n: u64 = 0, k: u64 = n + 1) requires g();
+const s := scope \"ring\"(.{ n = n + 1, k = k });
+const g := fn() -> b8 { const q := scope \"ring\"(.{ n = n % 7 + 1 }); return q.v < 9000; };
+pub const v: u64 = n;
+";
+    let main = format!("scope main;\n{SESSION_IMPORTS}");
+    let texts = [format!("{main}const z: b8 = a.v;\n"), ring.to_owned(), "scope pool;\n".to_owned()];
+    session_check(Session { texts, edits: vec![(0, main)] }).unwrap_or_else(|error| panic!("{error}"));
 }
 
 /// The texts a session begins with and its edits: each writes a file anew or puts back a text it had before.

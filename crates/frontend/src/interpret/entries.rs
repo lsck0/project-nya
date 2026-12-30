@@ -315,13 +315,18 @@ pub(crate) fn body_asks_set(asks: BodyAsks) -> BodyAsks {
     BODY_ASKS.replace(asks)
 }
 
+/// Takes why an entry that the body in check asked for has no answer, which its check keeps itself.
+pub(crate) fn refusal_take() -> Option<EntryRefusal> {
+    BODY_ASKS.replace(BodyAsks { refusal: None, ..BODY_ASKS.get() }).refusal
+}
+
 /// What the body around has asked.
 pub(crate) fn body_asks() -> BodyAsks {
     BODY_ASKS.get()
 }
 
 /// Notes in the body in check that what it reads follows from what the table knows.
-fn table_follow() {
+pub(crate) fn table_follow() {
     BODY_ASKS.set(BodyAsks { follows_table: true, ..BODY_ASKS.get() });
 }
 
@@ -554,7 +559,7 @@ impl ForeseenCheck {
 
 impl Drop for ForeseenCheck {
     fn drop(&mut self) {
-        BODY_ASKS.set(self.asks);
+        BODY_ASKS.set(BodyAsks { follows_table: BODY_ASKS.get().follows_table, ..self.asks });
         THREAD_ENTRIES.with_borrow_mut(|entries| {
             entries.asked = std::mem::take(&mut self.asked);
             entries.wanted = std::mem::take(&mut self.wanted);

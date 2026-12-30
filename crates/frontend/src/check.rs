@@ -31,7 +31,7 @@ use crate::database::{
 use crate::diagnostic::{Code, Diagnostic, FileId, Span};
 use crate::expand::{self, Expanded, Expansion};
 use crate::instances::HeldBy;
-use crate::interpret::{BodyAsks, EntryRefusal, body_asks_set};
+use crate::interpret::{EntryRefusal, refusal_take};
 use crate::lang::{self, Intrinsic, Scalar, TrapKind};
 use crate::layout::{self, LayoutKind};
 use crate::loader::Layout;
@@ -1528,7 +1528,7 @@ fn body_copy_read<'read>(
 /// `body_check`'s body: `body_build` with why an entry that the body asked for has no answer.
 pub(crate) fn body_check_build(db: Db<'_>, instance: Instance) -> CheckedBody {
     let mut body = body_build(db, instance);
-    body.refused_entry = body_asks_set(BodyAsks::default()).refusal;
+    body.refused_entry = refusal_take();
     harness::counter!("check.expressions", body.expressions.len() as u64);
     harness::counter!("check.blocks", body.blocks.len() as u64);
     harness::counter!("check.arms", body.arms.len() as u64);

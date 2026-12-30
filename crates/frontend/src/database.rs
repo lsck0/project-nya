@@ -754,7 +754,11 @@ fn kept_read<Answer>(kept: &Kept<Answer>) -> Asked<&Answer> {
             let NotSupported(phase) = **form;
             Err(phase)
         }
-        Err(Unkept::InRevision(InRevision(answer))) => Ok(answer),
+        Err(Unkept::InRevision(InRevision(answer))) => {
+            // What reads it holds for as long as it does.
+            interpret::table_follow();
+            Ok(answer)
+        }
     }
 }
 
@@ -767,7 +771,10 @@ fn answer_or_phase<Answer>(owner: Owner, build: impl FnOnce() -> Answer) -> Kept
     let kept = supported(build);
     let asks = interpret::body_asks_set(around);
     match kept {
-        Ok(answer) if asks.refusal.is_some() || asks.follows_table => in_revision(answer),
+        Ok(answer) if asks.refusal.is_some() || asks.follows_table => {
+            salsa::with_attached_database(|db| db.report_untracked_read());
+            in_revision(answer)
+        }
         Ok(answer) => Ok(answer),
         Err(form) => Err(Unkept::Phase(Arc::new(form))),
     }
