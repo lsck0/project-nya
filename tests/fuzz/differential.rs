@@ -3,11 +3,14 @@
 
 use std::path::Path;
 
-use fuzz::differential::{Run, clang_link, clang_version_check, process_run};
+use fuzz::differential::{CLANG, Run, clang_link, clang_version_check, process_run};
 use harness::sim::{Faults, Platform, Seed};
 
 const BUDGETS_PATH: &str = "benches/budgets.toml";
-const SPAWN_REFUSED: &str = "clang did not run: clang: the simulated platform spawns no process";
+
+fn spawn_refused() -> String {
+    format!("{CLANG} did not run: {CLANG}: the simulated platform spawns no process")
+}
 
 fn run(stdout: &[u8], exit_code: Option<i32>, stderr: &[u8]) -> Run {
     Run { stdout: stdout.to_vec(), exit_code, stderr: stderr.to_vec() }
@@ -38,10 +41,10 @@ fn run_stderr_first_line_is_the_first_line_or_empty() {
 #[test]
 fn process_run_and_clang_link_say_why_a_process_did_not_run() {
     let platform = Platform::simulated(Seed(0), Faults::NONE);
-    let refused = process_run(&platform, Path::new("clang"), &["--version".to_owned()], Path::new("/"));
-    assert_eq!(refused, Err(SPAWN_REFUSED.to_owned()));
+    let refused = process_run(&platform, Path::new(CLANG), &["--version".to_owned()], Path::new("/"));
+    assert_eq!(refused, Err(spawn_refused()));
     let linked = clang_link(&platform, &[Path::new("/main.c")], Path::new("/main"), Path::new("/"));
-    assert_eq!(linked, Err(SPAWN_REFUSED.to_owned()));
+    assert_eq!(linked, Err(spawn_refused()));
 }
 
 #[test]
@@ -52,7 +55,7 @@ fn clang_version_check_reads_the_llvm_pin_before_running_clang() {
     platform.files.write(Path::new(BUDGETS_PATH), b"[tools]\ntree_sitter = \"0.26.9\"\n").expect("the write succeeds");
     assert_eq!(clang_version_check(&platform), Err(format!("{BUDGETS_PATH} pins no llvm under [tools]")));
     platform.files.write(Path::new(BUDGETS_PATH), b"[tools]\nllvm = \"23.1.7\"\n").expect("the write succeeds");
-    assert_eq!(clang_version_check(&platform), Err(SPAWN_REFUSED.to_owned()));
+    assert_eq!(clang_version_check(&platform), Err(spawn_refused()));
 }
 
 #[test]

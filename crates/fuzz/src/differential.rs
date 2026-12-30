@@ -34,6 +34,8 @@ const BUDGETS_PATH: &str = "benches/budgets.toml";
 /// The checkout's `lib/`, the last place `loader::library_directory` looks.
 #[cfg(feature = "backend")]
 const LIBRARY_CHECKOUT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../lib");
+/// The clang of the LLVM the compiler links, whatever `PATH` holds.
+pub const CLANG: &str = concat!(env!("LLVM_SYS_231_PREFIX"), "/bin/clang");
 const CLANG_FLAGS: &[&str] = &["-std=c17", "-O0"];
 
 /// A lowering bug the build plants on request, each a standing CI test of the differential, PROJECT_SPEC, P1a.
@@ -70,7 +72,7 @@ pub fn object_build(
         object_write(platform, &path, object)?;
         words.push(path.to_string_lossy().into_owned());
     }
-    let clang = Path::new("clang");
+    let clang = Path::new(CLANG);
     process_run(platform, clang, &words, Path::new("."))?.succeeded(clang).map(|_| ())
 }
 
@@ -207,7 +209,7 @@ pub fn process_run(platform: &Platform, program: &Path, arguments: &[String], di
 
 /// Builds and links `inputs`, C17 sources or objects, into the executable `output` with clang at `-O0`.
 pub fn clang_link(platform: &Platform, inputs: &[&Path], output: &Path, directory: &Path) -> Result<(), String> {
-    c_link(platform, Path::new("clang"), inputs, output, directory)
+    c_link(platform, Path::new(CLANG), inputs, output, directory)
 }
 
 /// Builds and links `inputs`, C17 sources or objects, into the executable `output` with the C compiler `compiler` at
@@ -225,7 +227,7 @@ pub fn c_link(
     process_run(platform, compiler, &words, directory)?.succeeded(compiler).map(|_| ())
 }
 
-/// Whether the clang on `PATH` is the LLVM release `benches/budgets.toml [tools]` pins, the version rule of R-346's
+/// Whether `CLANG` is the LLVM release `benches/budgets.toml [tools]` pins, the version rule of R-346's
 /// twin, read from the current directory.
 pub fn clang_version_check(platform: &Platform) -> Result<(), String> {
     let text = platform.files.read(Path::new(BUDGETS_PATH)).map_err(|error| format!("{BUDGETS_PATH}: {error}"))?;
@@ -233,10 +235,9 @@ pub fn clang_version_check(platform: &Platform) -> Result<(), String> {
         toml::from_str(&String::from_utf8_lossy(&text)).map_err(|error| format!("{BUDGETS_PATH}: {error}"))?;
     let pinned = budgets.get("tools").and_then(|tools| tools.get("llvm")).and_then(toml::Value::as_str);
     let pinned = pinned.ok_or_else(|| format!("{BUDGETS_PATH} pins no llvm under [tools]"))?;
-    let clang = Path::new("clang");
+    let clang = Path::new(CLANG);
     let printed = process_run(platform, clang, &["--version".to_owned()], Path::new("."))?.succeeded(clang)?;
-    let printed = String::from_utf8_lossy(&printed);
-    let first_line = printed.lines().next().unwrap_or("");
+    let first_line = String::from_utf8_lossy(&printed).lines().next().unwrap_or("").to_owned();
     if !first_line.contains(&format!("clang version {pinned}")) {
         return Err(format!("clang is not {pinned}: {first_line}"));
     }

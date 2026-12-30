@@ -25,7 +25,8 @@ let
             { doCheck = false; };
       });
 
-  # One prefix holding bin/llvm-config and the static LLVM, clang and lld archives, for llvm-sys.
+  # One prefix holding bin/llvm-config, bin/clang, which finds the C library, and the static LLVM, clang and lld
+  # archives, for llvm-sys.
   llvmPrefix = pkgs.symlinkJoin {
     name = "llvm-prefix-${llvmPackages.libllvm.version}";
     paths = with llvmPackages; [
@@ -36,6 +37,7 @@ let
       libclang.dev
       lld.lib
       lld.dev
+      (pkgs.linkFarm "clang-driver" { "bin/clang" = "${clang}/bin/clang"; })
     ];
   };
 
