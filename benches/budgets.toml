@@ -292,7 +292,7 @@ paths = ["crates/cli/src/lib.rs", "crates/cli/src/commands.rs", "crates/cli/src/
          "crates/cli/src/bin/**",
          "crates/nya/src/main.rs"]
 [component.harness]             # Line budgets: harness
-lines = 4786
+lines = 4803
 paths = ["crates/harness/src/**"]
 [component.syntax]              # Line budgets: lexer, parser, tree, fold, precedence and shape families
 lines = 6600
@@ -340,7 +340,7 @@ paths = ["crates/backend/src/codegen_llvm.rs", "crates/backend/src/codegen_llvm/
 lines = 5000
 paths = ["crates/backend/src/codegen_spirv.rs", "crates/backend/src/codegen_spirv/**"]
 [component.linking]             # Line budgets: linking, targets, C import, packaging, runners
-lines = 10315
+lines = 10298
 paths = ["crates/backend/src/link.rs", "crates/backend/src/package.rs", "crates/backend/src/asm.rs",
          "crates/backend/src/c_import.rs", "crates/cli/src/runner.rs"]
 [component.bind]                # Line budgets: nya bind

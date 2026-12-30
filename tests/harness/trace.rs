@@ -9,7 +9,7 @@ use harness::log::Level;
 use harness::probe;
 use harness::sim::{Faults, Platform, Seed};
 use harness::trace::{
-    EventKind, Session, SessionOptions, Trace, chrome_counter_total, session_begin, session_is_active,
+    EventKind, FaultProbe, Session, SessionOptions, Trace, chrome_counter_total, session_begin, session_is_active,
 };
 
 /// A clock advancing 1000 ns at every read, so each event has its own time.
@@ -27,7 +27,7 @@ impl harness::sim::Clock for CountingClock {
 pub fn session_counting(log_level: Level, fault_probe: Option<&str>) -> Session {
     session_begin(SessionOptions {
         clock: Arc::new(CountingClock::default()),
-        fault_probe: fault_probe.map(str::to_owned),
+        fault_probe: fault_probe.map(|probe| FaultProbe::Panic(probe.to_owned())),
         log_level,
     })
 }

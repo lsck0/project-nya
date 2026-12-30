@@ -48,7 +48,7 @@ use harness::log::Level;
 use harness::meter::{Owner, owner_enter};
 use harness::reserve::{self, ThreadStop};
 use harness::sim::{ArgumentsNotUtf8, Console, Platform, ProcessCommand, ProcessStream, Seed, StreamEnd};
-use harness::trace::{self, SessionOptions};
+use harness::trace::{self, FaultProbe, SessionOptions};
 use lsp::language_server::{self, Frame, Settings};
 use nya_native::SignalWatch;
 use serde_json::{Map, Value, json};
@@ -557,7 +557,7 @@ fn invocation_run(
     let context = CrashContext { compiler_version: build_metadata.line(), command: arguments.to_vec(), seed, root };
     let session = trace::session_begin(SessionOptions {
         clock: platform.clock.clone(),
-        fault_probe: invocation.text("compiler_fault").map(str::to_owned),
+        fault_probe: invocation.text("compiler_fault").map(|probe| FaultProbe::Panic(probe.to_owned())),
         log_level: invocation.log_level().unwrap_or(LOG_LEVEL_DEFAULT),
     });
     threads_refused_log(executor.as_ref());

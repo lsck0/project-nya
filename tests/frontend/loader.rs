@@ -28,7 +28,7 @@ use harness::sim::{
     ProcessCommand, ProcessOutput, Processes, Random, Seed, SeededTest, SimulatedConsole, SimulatedEnvironment,
     SimulatedGitRemote, Submodule, directory_files, git_repository_write, seeded_run, seeds_pick,
 };
-use harness::trace::{EventKind, SessionOptions, session_begin};
+use harness::trace::{EventKind, FaultProbe, SessionOptions, session_begin};
 
 use crate::build_loop::{nya_json, primary_place, real_project};
 use crate::check::{
@@ -2918,7 +2918,7 @@ fn a_crashed_job_resumes_its_panic_after_the_round() {
     let platform = platform(&[("/project/main.nl", "scope main;\n")]);
     let session = session_begin(SessionOptions {
         clock: platform.clock.clone(),
-        fault_probe: Some("file_summary".to_owned()),
+        fault_probe: Some(FaultProbe::Panic("file_summary".to_owned())),
         log_level: Level::Error,
     });
     let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

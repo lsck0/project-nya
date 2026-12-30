@@ -18,6 +18,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::marker::PhantomData;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, TryLockError, Weak};
 use std::thread::ThreadId;
 
@@ -117,10 +118,29 @@ fn name_text(name: TraceName) -> &'static str {
 
 // --------------------------------------------------------------------------------------------------------- sessions
 
+/// Where a session injects its fault: a `Panic` at each probe of the name, which `-compiler_fault` gives, or once a
+/// `Refusal` of memory to the work at the probe that so many come before.
+#[derive(Clone)]
+pub enum FaultProbe {
+    Panic(String),
+    Refusal(Arc<AtomicU64>),
+}
+
+/// The bytes of an injected refusal.
+const FAULT_REFUSED_BYTES: usize = 4_242;
+
+impl FaultProbe {
+    fn is_at(&self, name: TraceName) -> bool {
+        match self {
+            Self::Panic(probe) => probe == name_text(name),
+            Self::Refusal(probes_before) => probes_before.fetch_sub(1, Ordering::Relaxed) == 0,
+        }
+    }
+}
+
 pub struct SessionOptions {
     pub clock: Arc<dyn Clock>,
-    /// The probe `-compiler_fault` names: reaching it panics.
-    pub fault_probe: Option<String>,
+    pub fault_probe: Option<FaultProbe>,
     pub log_level: Level,
 }
 
@@ -134,7 +154,7 @@ pub struct Session {
 /// What every thread recording into one session shares.
 struct SessionShared {
     clock: Arc<dyn Clock>,
-    fault_probe: Option<String>,
+    fault_probe: Option<FaultProbe>,
     log_level: Level,
     rings: Mutex<Vec<RegisteredRing>>,
     threads_without_ring: Mutex<Vec<ThreadId>>,
@@ -338,15 +358,17 @@ pub fn span_begin(name: TraceName, argument: u64) -> SpanGuard {
     if reserve::is_refused() {
         crate::crash::memory_refusal_raise();
     }
-    let mut is_fault_probe = false;
+    let mut fault = None;
     let open = thread_session_with(|thread| {
         let open = span_open(thread, name, argument)?;
-        is_fault_probe = thread.session.fault_probe.as_deref().is_some_and(|probe| probe == name_text(name));
+        fault = thread.session.fault_probe.as_ref().filter(|fault| fault.is_at(name)).cloned();
         Some(open)
     });
     let span = SpanGuard { name, open };
-    if is_fault_probe {
-        panic!("fault injected at probe {}", name_text(name));
+    match fault {
+        Some(FaultProbe::Panic(probe)) => panic!("fault injected at probe {probe}"),
+        Some(FaultProbe::Refusal(_)) => crate::crash::read_refusal_raise(FAULT_REFUSED_BYTES),
+        None => {}
     }
     span
 }

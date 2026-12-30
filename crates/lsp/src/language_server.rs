@@ -2800,7 +2800,7 @@ mod tests {
     use harness::jobs::{SimulatedExecutor, ThreadExecutor};
     use harness::memory::OutOfMemory;
     use harness::sim::{DirectoryEntry, EntryKind, Faults, RealFileSystem, Seed, directory_files};
-    use harness::trace::{EventKind, SessionOptions, session_begin};
+    use harness::trace::{EventKind, FaultProbe, SessionOptions, session_begin};
 
     use frontend::database::shaders_refused;
 
@@ -3233,7 +3233,7 @@ mod tests {
         };
         let session = session_begin(SessionOptions {
             clock: platform.clock.clone(),
-            fault_probe: Some("declaration_signature".to_owned()),
+            fault_probe: Some(FaultProbe::Panic("declaration_signature".to_owned())),
             log_level: Level::Error,
         });
         executor.run(Box::new(move |spawner| outlined.start(spawner)));
