@@ -3053,6 +3053,10 @@ impl Database {
         declaration: Declaration,
         diagnostics: impl Iterator<Item = &'moved Diagnostic>,
     ) -> Vec<Diagnostic> {
+        let mut diagnostics = diagnostics.peekable();
+        if diagnostics.peek().is_none() {
+            return Vec::new();
+        }
         let Some(start) = self.declaration_start(declaration) else { return Vec::new() };
         diagnostics.map(|found| self.diagnostic_moved(found, start)).collect()
     }
