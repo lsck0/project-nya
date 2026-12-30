@@ -428,7 +428,7 @@ fn load_dump_names_each_directory_s_scopes() {
 
 #[test]
 fn check_lowers_a_program_that_checks_and_dumps_its_ir() {
-    let source = b"scope main;\nconst twice := fn(value: u32) -> u32 {\n    return twice(value);\n};\n";
+    let source = b"scope main;\nconst twice := fn(value: u32) -> u32 {\n    return value;\n};\n";
     let (code, dumps) = check_dumps(source, "codegen");
     assert_eq!(code, 0);
     assert!(!dumps.is_empty(), "a program that checks lowers");
@@ -436,6 +436,10 @@ fn check_lowers_a_program_that_checks_and_dumps_its_ir() {
     assert!(dumps.iter().all(|dump| dump["function"].as_str().is_some_and(|name| name.contains("twice"))), "{dumps:?}");
     let opcodes: Vec<&str> = dumps.iter().filter_map(|dump| dump["opcode"].as_str()).collect();
     assert_eq!(opcodes.last(), Some(&"return"), "the body ends in its return: {opcodes:?}");
+    let itself = b"scope main;\nconst twice := fn(value: u32) -> u32 {\n    return twice(value);\n};\n";
+    let (code, dumps) = check_dumps(itself, "codegen");
+    let opcodes: Vec<&str> = dumps.iter().filter_map(|dump| dump["opcode"].as_str()).collect();
+    assert_eq!((code, opcodes.last()), (0, Some(&"tail_call")), "a call of itself takes its frame: {opcodes:?}");
     let wrong = b"scope main;\nconst low := fn(count: u64) -> u8 {\n    return count;\n};\n";
     let (code, dumps) = check_dumps(wrong, "codegen");
     assert_eq!((code, dumps.len()), (1, 0), "a program with an error lowers nothing");
