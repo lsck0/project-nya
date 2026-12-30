@@ -4671,43 +4671,46 @@ mod tests {
         (question.ask)(database, named.expect("the program declares the name"))
     }
 
-    /// Two threads each inside a query of one cycle, where one comes to wait for the other and the other closes the cycle:
-    /// both get the answers of one thread, and so does whoever checks the file next, R-198.
-    #[test]
-    fn a_cycle_that_two_threads_are_inside_at_once_gives_what_one_thread_gets() {
-        let executor = harness::jobs::ThreadExecutor::new(2);
+    /// Asks two questions of one program at once, each on a thread that waits inside its first query for the other: both
+    /// get the answers of one thread, and so does whoever checks the file next. Gives how often one waited for the
+    /// other's query.
+    fn cycle_pair_ask(program: &str, pair: [CycleQuestion; 2]) -> u64 {
         let meeting_of = |threads: usize| {
             Arc::new(CycleMeeting { both_run: std::sync::Barrier::new(threads), waited: AtomicU64::new(0) })
         };
+        let expected = pair.map(|question| {
+            let (database, file) = cycle_database(program, meeting_of(1));
+            Ok(cycle_question_ask(&database, file, question))
+        });
+        let case = format!("{program}asked {} and {}", pair[0].name, pair[1].name);
+        let meeting = meeting_of(2);
+        let (database, file) = cycle_database(program, meeting.clone());
+        // What finds a declaration is no part of the cycle and runs before the two meet.
+        database.declarations(file);
+        let asks = pair.iter().map(|&question| (database.clone(), question)).collect();
+        let work = move |(database, question): (Database, CycleQuestion)| cycle_question_ask(&database, file, question);
+        let answers = harness::jobs::map(&harness::jobs::ThreadExecutor::new(2), asks, Arc::new(work));
+        assert_eq!(answers, expected, "{case}");
+        let waited = meeting.waited.load(Ordering::Relaxed);
+        let (alone, alone_file) = cycle_database(program, meeting_of(1));
+        let [found, expected] =
+            [(&database, file), (&alone, alone_file)].map(|(database, file)| database.file_check_diagnostics(file));
+        assert_eq!(found, expected, "the file's check: {case}");
+        waited
+    }
+
+    /// Two threads each inside a query of one cycle, where one comes to wait for the other and the other closes the
+    /// cycle, R-198. The meeting puts both inside, and which of them runs on is the machine's to say: where neither came
+    /// to wait, one having ended before the other went on, the program's pairs are asked again.
+    #[test]
+    fn a_cycle_that_two_threads_are_inside_at_once_gives_what_one_thread_gets() {
         for &(program, questions) in CYCLES.iter().chain([&GROWING]) {
-            let mut waited = 0;
-            for (first, &question) in questions.iter().enumerate() {
-                for (second, &other) in questions.iter().enumerate().filter(|&(second, _)| second != first) {
-                    let expected = |question: CycleQuestion| {
-                        let (database, file) = cycle_database(program, meeting_of(1));
-                        cycle_question_ask(&database, file, question)
-                    };
-                    let case = format!("{program}asked {first} and {second}");
-                    let meeting = meeting_of(2);
-                    let (database, file) = cycle_database(program, meeting.clone());
-                    // What finds a declaration is no part of the cycle and runs before the two meet.
-                    database.declarations(file);
-                    let asks = vec![(database.clone(), question), (database.clone(), other)];
-                    let work = move |(database, question): (Database, CycleQuestion)| {
-                        cycle_question_ask(&database, file, question)
-                    };
-                    let answers = harness::jobs::map(&executor, asks, Arc::new(work));
-                    assert_eq!(answers, [Ok(expected(question)), Ok(expected(other))], "{case}");
-                    waited += meeting.waited.load(Ordering::Relaxed);
-                    let (alone, alone_file) = cycle_database(program, meeting_of(1));
-                    assert_eq!(
-                        database.file_check_diagnostics(file),
-                        alone.file_check_diagnostics(alone_file),
-                        "the file's check: {case}"
-                    );
-                }
-            }
-            assert!(waited > 0, "no thread waited for the other inside the cycle: {program}");
+            let pairs_ask = || -> u64 {
+                let is_other = |first: &CycleQuestion, second: &CycleQuestion| first.name != second.name;
+                let pairs = questions.iter().flat_map(|first| questions.iter().map(move |second| [*first, *second]));
+                pairs.filter(|[first, second]| is_other(first, second)).map(|pair| cycle_pair_ask(program, pair)).sum()
+            };
+            while pairs_ask() == 0 {}
         }
     }
 
