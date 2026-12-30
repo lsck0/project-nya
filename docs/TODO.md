@@ -356,6 +356,10 @@ Limits met, each a dead end that names a phase which will not lift it:
   (SPIRV-BIND-8, SPIRV-BIND-11). 900 random shaders passed `spirv-val`, and the 500 that ran gave what the CPU gives.
 - [ ] `case 0 if (x: T): 1;` is taken by the tree-sitter grammar and refused by the hand parser, PROJECT_SPEC,
   Decisions, 2026-12-30.
+- [ ] The tree-sitter grammar takes `and` and `or` behind the `}` of a form outside a guard's top level, `let x := if
+  b { c } else { d } and e;` and `f(if a { b } and c)`, and the hand parser refuses them; likely `_word_after_block`,
+  which matches reserved words.
+- [ ] The tree-sitter grammar takes `unroll for:a b in c { }`, and the hand parser refuses the label.
 - [ ] An `else if` chain of 265 arms is "nesting deeper than 256": parse the chain in a loop (SYN-14, LSP-MEM-12).
 - [ ] A source past 4 GiB is an internal error of `nya check`, `syntax.rs:28` (LSP-MEM-9).
 - [ ] `nya check` of an empty program does not start under an address space of 4 GB, "worker threads cannot start"

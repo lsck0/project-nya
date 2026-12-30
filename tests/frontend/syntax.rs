@@ -1958,6 +1958,9 @@ fn r046_a_missing_colon_or_semicolon_is_one_error_with_a_certain_fix() {
         ("case 0 if a { 1 }, case _: 2;", 1, "case 0 if a: { 1 }; case _: 2;"),
         ("case 0 return, case _: 2;", 2, "case 0: return; case _: 2;"),
         ("case 0 a = 1, case _: 2;", 2, "case 0: a = 1; case _: 2;"),
+        ("case 0 return case _: 2;", 2, "case 0: return; case _: 2;"),
+        ("case 0 return;; case _: 2;", 2, "case 0: return; case _: 2;"),
+        ("case 0 1;; case _: 2;", 2, "case 0: 1; case _: 2;"),
         // The `:` of a type is not the arm's.
         ("case 0 let a: u32 = 1; case _: 2;", 1, "case 0: let a: u32 = 1; case _: 2;"),
     ] {
@@ -1984,6 +1987,13 @@ fn r046_a_missing_colon_or_semicolon_is_one_error_with_a_certain_fix() {
         ("case 0 { a } b: 1;", "{ a } b"),
         // No name touches the `:`, so it is no label's.
         ("case x loop:1;", "loop:1"),
+        // An `and` is missing before a `let`, whose type's `:` is not the arm's either.
+        ("case .some(x) if x > 1 let .some(y) := z: y;", "let .some(y)"),
+        ("case 0 if a let b := c: 1;", "let b"),
+        ("case 0 if let a := b let c := d: 1;", "let c"),
+        ("case 0 if a { b } let c := d: 1;", "{ b }"),
+        ("case 0 if a let b: u32 = c: 1;", "let b"),
+        ("case 0 if a let b: u32 := c: 1;", "let b"),
     ] {
         let source = body_of_main(&format!("switch x {{ {arm} case _: {{}}; }}"));
         let tree = parse(source.as_bytes(), FileId(0), "main");
@@ -1997,6 +2007,53 @@ fn r046_a_missing_colon_or_semicolon_is_one_error_with_a_certain_fix() {
     let found = problems(source.as_bytes());
     assert_eq!(found.len(), 1, "{found:?}");
     assert!(found[0].2.iter().all(|edit| edit.0 != Applicability::Certain), "{found:?}");
+}
+
+/// The source of a `switch` whose first arm is `pieces`.
+fn source_of_arm(pieces: &[&str]) -> String {
+    body_of_main(&format!("switch x {{ {} case _: 9; }}", pieces.join(" ")))
+}
+
+#[test]
+fn r142_one_slip_in_an_arm_is_at_most_one_error_and_its_certain_fix_parses() {
+    let slips = [":", ",", ";", "and", "let b := c", "let b: u32 = c", "let .some(b) := c"];
+    let arms: [&[&str]; 8] = [
+        &["case", "0", ":", "1", ";"],
+        &["case", "0", ":", "{ a(); }", ";"],
+        &["case", "0", ":", "return", ";"],
+        &["case", "0", ",", "1", ":", "a = 1", ";"],
+        &["case", "0", ":", "let b: u32 = c", ";"],
+        &["case", ".some(y)", "if", "y > 1", ":", "y", ";"],
+        &["case", ".some(y)", "if", "let .some(z) := y", "and", "z > 1", ":", "{ z }", ";"],
+        &["case", "0", "if", "a", "and", "let .some(b) := c", ":", "b", ";"],
+    ];
+    let mut sources = Vec::new();
+    for arm in arms {
+        for place in 2..=arm.len() {
+            sources.extend(slips.map(|slip| source_of_arm(&[&arm[..place], &[slip], &arm[place..]].concat())));
+        }
+        let is_slip = |place: &usize| slips.contains(&arm[*place]);
+        sources.extend(
+            (2..arm.len()).filter(is_slip).map(|place| source_of_arm(&[&arm[..place], &arm[place + 1..]].concat())),
+        );
+    }
+    let mut problems = Vec::new();
+    for source in sources {
+        let tree = parse(source.as_bytes(), FileId(0), "main");
+        let messages: Vec<&str> = tree.diagnostics.iter().map(|diagnostic| diagnostic.message.as_str()).collect();
+        if messages.len() > 1 {
+            problems.push(format!("{source}{messages:?}"));
+        }
+        let is_mended = tree.diagnostics.iter().all(|diagnostic| {
+            let mut edits = diagnostic.edits.iter();
+            edits.len() > 0 && edits.all(|edit| edit.applicability == Applicability::Certain)
+        });
+        let fixed = certain_edits_apply(source.as_bytes(), &tree);
+        if is_mended && !parse(&fixed, FileId(0), "main").diagnostics.is_empty() {
+            problems.push(format!("{source}becomes {}", String::from_utf8_lossy(&fixed)));
+        }
+    }
+    assert!(problems.is_empty(), "{} problems: {}", problems.len(), problems.join("\n"));
 }
 
 #[test]

@@ -786,7 +786,7 @@ cpu_hours = 2
 "tests/frontend/syntax.rs::r212_a_name_for_the_whole_over_every_value_is_the_one_name" = "aedb94ebb0d255f040e3a9478d86e532"
 "tests/frontend/syntax.rs::r212_a_mark_is_no_name_for_the_whole" = "d12a52254da2c8a8b00eaeddf84987e3"
 "tests/frontend/syntax.rs::r046_an_arm_is_a_pattern_a_colon_one_body_and_a_semicolon" = "0e52a803cea095f0847bc396885d4aea"
-"tests/frontend/syntax.rs::r046_a_missing_colon_or_semicolon_is_one_error_with_a_certain_fix" = "e41ec40825cefabe481fa68bd0980139"
+"tests/frontend/syntax.rs::r046_a_missing_colon_or_semicolon_is_one_error_with_a_certain_fix" = "045f891079f7d9293aa8cd4c562319ad"
 "tests/frontend/format.rs::r046_format_writes_an_arm_in_one_form" = "3041112d4498f86028690b29b0384597"
 "tests/cli/commands.rs::r001_a_retired_flag_names_what_took_its_place" = "5c73e2cb2017ede145414206f2629b1a"
 "tests/cli/commands.rs::r001_a_path_is_written_as_one_and_the_build_program_gets_the_other_words" = "bed1d34ce91552c31d8ef0841a9f37d0"
@@ -1020,6 +1020,7 @@ rename_candidate_rate = 0.0
 "tests/fuzz/targets.rs::r271_hygiene_target_finds_a_planted_capture_of_a_caller_name" = "3572aad1ea09be35e8719cfb1ccf38e6"
 
 [gate.P2.tests]
+"tests/frontend/syntax.rs::r142_one_slip_in_an_arm_is_at_most_one_error_and_its_certain_fix_parses" = "65b3538bbd7a4d6ba5985079a02b1c80"
 "tests/cli/commands.rs::r144_a_warning_fails_the_word_release_in_place_of_the_flag_strict" = "f365d56ac40f09cf4c3714c451d7a201"
 "tests/lsp/projects.rs::r442_references_do_not_depend_on_what_is_open" = "0b6c5373f9f511a1ff83f8a6ac5f2ca5"
 "tests/lsp/projects.rs::r442_a_build_nl_that_comes_takes_its_files_out_of_what_was_offered" = "d10845a5b2a34124ec58ae811923692d"

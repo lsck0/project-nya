@@ -11338,13 +11338,19 @@ Requirement ids point to where the rule lives now.
   and R-046. Where the `:` of an arm stands further on, as in `case .some (x): x;` and `case 0 1: 1;`, the error is the
   first token before it that belongs to no pattern or guard, and it has no `certain` fix, since the `:` is there. A
   second `;` behind an arm is an error whose fix deletes it, also where the body's own statement took the first, and a
-  `,` that ends an arm is one whose fix writes the `;`, also where the arm lacks its `:`. A `:` behind `let`, `const` or
-  `pub` is a declaration's, and one behind `loop` or another word that takes a label is a label's only where a name
-  touches it. A condition of a guard may be a bare `switch`, `if` or `loop`, as a scrutinee may, also before an `and`,
-  which joins the entries of a guard and is no operator, R-276; the grammar takes both too now. A membership test in the
-  parentheses of a guard, `if (x: T)`, stays an error of the hand parser that the grammar lets pass, as in every
-  parentheses outside a clause, R-084: a grammar without context would need each operand twice. The form of an arm and
+  `,` that ends an arm is one whose fix writes the `;`, also where the arm lacks its `:`. Behind `let`, `const` or `pub`
+  a `:` before the `:=` or `=` is a type's and never the arm's, so a missing `and` before a `let` is the one error, and
+  one behind `loop` or another word that takes a label is a label's only where a name touches it. A condition of a guard
+  may be a bare `switch`, `if` or `loop`, as a scrutinee may, also before an `and`, which joins the entries of a guard
+  and is no operator, R-276; the grammar takes both too now. A membership test in the parentheses of a guard, `if (x:
+  T)`, stays an error of the hand parser that the grammar lets pass, as in every parentheses outside a clause, R-084: a
+  grammar without context would need each operand twice. One slip is one error, R-142: a stray `;` in an arm says it for
+  all that follows up to the next `case`, and a `:` where a pattern or a guard is missing leaves a later `:` to the arm.
+  A fix is `certain` only where it mends the arm, so with more behind the body on its line the missing `:` is
+  `suggested`, and a stray `;` before a body offers no `{}`;
+  `r142_one_slip_in_an_arm_is_at_most_one_error_and_its_certain_fix_parses` generates the slips. The form of an arm and
   `name @ pattern` are built now, so the Plan's rows of P1a and P1b name those parts of R-046 and R-212, whose rest
-  stays at P6. Rejected: a `certain` fix that writes a second `:`, which made a wrong program of a slip. Two gate tests
-  of `tests/frontend/syntax.rs` ask this beside what they asked and are hashed again:
+  stays at P6, but for what P5 holds of it: patterns inside a variant's pattern, matching through a pointer, and their
+  coverage. Rejected: a `certain` fix that writes a second `:`, which made a wrong program of a slip. Two gate tests of
+  `tests/frontend/syntax.rs` ask this beside what they asked and are hashed again:
   `r046_a_missing_colon_or_semicolon_is_one_error_with_a_certain_fix` and `r212_a_mark_is_no_name_for_the_whole`.

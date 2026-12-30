@@ -4633,16 +4633,20 @@ impl<'source> Parser<'source> {
 
     /// Pushes a switch's cases, up to its `}`.
     fn cases_push(&mut self) {
+        let mut is_arm_broken = false;
         while !matches!(self.kind_here(), TokenKind::BraceClose | TokenKind::Eof) {
             let is_case = self.kind_here() == TokenKind::Case;
-            if !is_case {
+            // What follows an arm that a stray `;` cut short is the rest of it, R-142.
+            if !is_case && !is_arm_broken {
                 self.expected_report("`case`");
             }
+            let reported = self.tree.diagnostics.len();
             let case = if is_case { self.case_read() } else { self.tokens_skip_to_case() };
             if case == 0 {
                 break;
             }
             self.stack.push(case);
+            is_arm_broken = self.has_unmended_error(reported);
             if std::mem::take(&mut self.recovery_pending) {
                 let skipped = self.arm_rest_skip();
                 if skipped != 0 {
@@ -4650,6 +4654,12 @@ impl<'source> Parser<'source> {
                 }
             }
         }
+    }
+
+    /// Whether an error among the diagnostics from `reported` on has no `certain` fix.
+    fn has_unmended_error(&self, reported: usize) -> bool {
+        let is_certain = |edit: &Edit| edit.applicability == Applicability::Certain;
+        self.tree.diagnostics[reported..].iter().any(|diagnostic| !diagnostic.edits.iter().any(is_certain))
     }
 
     /// Skips, balanced, past the `;` of an arm that ended before it, or to the next arm or the switch's `}`.
@@ -4684,20 +4694,26 @@ impl<'source> Parser<'source> {
         self.skipped_tokens_node_add(start)
     }
 
-    /// Whether the `:` of the arm stands further on, before anything that ends the arm. A label's `:`, which touches the
-    /// word before it, is none, nor is the one of a declaration's type.
-    fn arm_colon_follows(&self) -> bool {
+    /// Where the `:` of the arm stands, from the token `offset` ahead on and before anything that ends the arm. A label's `:`, which touches the
+    /// word before it, is none, nor is the one of a declaration's type, before its `:=` or `=`.
+    fn arm_colon_find(&self, mut offset: usize) -> Option<usize> {
         let mut depth = 0u32;
-        let mut offset = 0;
+        let mut declares = false;
         while self.kind_ahead(offset) != TokenKind::Eof {
             let kind = self.kind_ahead(offset);
-            let declares = matches!(kind, TokenKind::Let | TokenKind::Const | TokenKind::Pub);
             let is_end = kind.closes_bracket() || matches!(kind, TokenKind::Semicolon | TokenKind::Case);
-            if depth == 0 && (is_end || declares) {
-                return false;
+            if depth == 0 && is_end {
+                return None;
             }
-            if depth == 0 && kind == TokenKind::Colon && !self.is_label_colon(offset) {
-                return true;
+            if depth == 0 && matches!(kind, TokenKind::Let | TokenKind::Const | TokenKind::Pub) {
+                declares = true;
+            } else if depth == 0 && (kind == TokenKind::ColonEqual || self.is_symbol_ahead(offset, b"=")) {
+                declares = false;
+            } else if depth == 0 && kind == TokenKind::Colon && !self.is_label_colon(offset) {
+                if !declares {
+                    return Some(offset);
+                }
+                declares = false;
             }
             if kind.opens_bracket() {
                 depth += 1;
@@ -4706,7 +4722,7 @@ impl<'source> Parser<'source> {
             }
             offset += 1;
         }
-        false
+        None
     }
 
     /// Whether the `:` at `offset` is a label's, `loop:outer`, R-284, R-230.
@@ -4716,17 +4732,11 @@ impl<'source> Parser<'source> {
         takes_label && self.label_stands(offset)
     }
 
-    /// Skips, balanced, to the `:` of the arm.
-    fn tokens_skip_to_colon(&mut self) -> u32 {
-        let start = self.position;
-        self.tokens_skip_until(|parser| parser.kind_here() == TokenKind::Colon && !parser.is_label_colon(0));
-        self.skipped_tokens_node_add(start)
-    }
-
     /// `case pattern, pattern if guard: body;`, R-046.
     fn case_read(&mut self) -> u32 {
         let first = self.token_take();
         let children_start = self.stack.len();
+        let reported = self.tree.diagnostics.len();
         loop {
             let items = self.tree.named_items.len();
             let pattern = self.expression_read(CASE_PATTERN);
@@ -4748,9 +4758,18 @@ impl<'source> Parser<'source> {
             let guard = self.case_guard_read();
             self.stack.push(guard);
         }
-        if self.kind_here() != TokenKind::Colon && self.arm_colon_follows() {
-            self.expected_report("`:`");
-            let skipped = self.tokens_skip_to_colon();
+        // A `:` where the pattern or the guard failed may be the mistake itself, so a later one is the arm's.
+        let is_head_broken = self.tree.diagnostics.len() > reported;
+        let is_at_colon = self.kind_here() == TokenKind::Colon;
+        if (is_head_broken || !is_at_colon)
+            && let Some(offset) = self.arm_colon_find(usize::from(is_at_colon))
+        {
+            if !is_head_broken {
+                self.expected_report("`:`");
+            }
+            let start = self.position;
+            self.position += offset;
+            let skipped = self.skipped_tokens_node_add(start);
             self.stack.push(skipped);
         }
         let has_colon = self.token_take_if(TokenKind::Colon);
@@ -4769,6 +4788,9 @@ impl<'source> Parser<'source> {
             self.arm_semicolon_read(body);
         } else {
             self.arm_without_colon_end(body, missing_colon);
+        }
+        while self.kind_here() == TokenKind::Semicolon {
+            self.semicolon_refuse("an arm ends in one `;`", "");
         }
         self.list_node_add(NodeKind::Case, first, children_start)
     }
@@ -4813,10 +4835,15 @@ impl<'source> Parser<'source> {
         self.list_node_add(NodeKind::Block, first, children_start)
     }
 
-    /// Reports that no body stands behind a `:`, its fix writing the one that does nothing.
+    /// Reports that no body stands behind a `:`, its fix writing the one that does nothing, unless the body stands
+    /// behind a stray `;`.
     fn missing_body_report(&mut self) {
-        let text = if self.kind_here() == TokenKind::Semicolon { " {}" } else { " {};" };
+        let has_semicolon = self.kind_here() == TokenKind::Semicolon;
+        let ends = |kind: TokenKind| matches!(kind, TokenKind::Case | TokenKind::BraceClose | TokenKind::Semicolon);
+        let is_empty = !has_semicolon || ends(self.kind_ahead(1));
+        let text = if has_semicolon { " {}" } else { " {};" };
         if self.expected_report("a statement or a block")
+            && is_empty
             && let Some(diagnostic) = self.tree.diagnostics.pop()
         {
             let after = self.span_after_previous();
@@ -4825,8 +4852,7 @@ impl<'source> Parser<'source> {
         }
     }
 
-    /// The one `;` that ends an arm, unless the statement that is its `body` took it, or the `,` in its place; any more
-    /// are mistakes.
+    /// The one `;` that ends an arm, unless the statement that is its `body` took it, or the `,` in its place.
     fn arm_semicolon_read(&mut self, body: u32) {
         let is_taken = body != 0 && matches!(self.kind_before(), TokenKind::Semicolon | TokenKind::Comma);
         if !is_taken {
@@ -4834,16 +4860,14 @@ impl<'source> Parser<'source> {
             self.semicolon_read();
             self.in_short_body = is_in_short_body;
         }
-        while self.kind_here() == TokenKind::Semicolon {
-            self.semicolon_refuse("an arm ends in one `;`", "");
-        }
     }
 
     /// The end of an arm that lacks its `:`, for which `missing_colon` stands. A `;` that is missing too is the same
-    /// mistake, whose fix writes both, and so is a `,` in its place.
+    /// mistake, whose fix writes both, and so is a `,` in its place. Where more follows on the line, the `:` alone does
+    /// not mend the arm, so its fix is suggested.
     fn arm_without_colon_end(&mut self, body: u32, missing_colon: Option<usize>) {
-        let is_comma_taken = body != 0 && self.kind_before() == TokenKind::Comma;
-        if is_comma_taken || self.token_take_if(TokenKind::Semicolon) || self.kind_before() == TokenKind::Semicolon {
+        let is_taken = body != 0 && matches!(self.kind_before(), TokenKind::Semicolon | TokenKind::Comma);
+        if is_taken || self.token_take_if(TokenKind::Semicolon) || self.kind_before() == TokenKind::Semicolon {
             return;
         }
         let has_comma = self.comma_ends_arm();
@@ -4851,13 +4875,16 @@ impl<'source> Parser<'source> {
         if has_comma {
             self.token_take();
         }
-        self.recovery_pending |= !has_comma && self.line_continues() && self.kind_here() != TokenKind::Case;
-        let diagnostic = missing_colon.and_then(|index| self.tree.diagnostics.get_mut(index));
-        if let Some(diagnostic) = diagnostic
-            && let Some(colon) = diagnostic.edits.first()
-            && colon.span != after
-        {
+        let goes_on = !has_comma && self.line_continues() && self.kind_here() != TokenKind::Case;
+        self.recovery_pending |= goes_on;
+        let last_edit = self.tree.diagnostics.last().and_then(|diagnostic| diagnostic.edits.last());
+        let is_written = last_edit.is_some_and(|edit| edit.span == after);
+        let Some(diagnostic) = missing_colon.and_then(|index| self.tree.diagnostics.get_mut(index)) else { return };
+        if !diagnostic.edits.is_empty() && !is_written {
             diagnostic.edits.push(Edit { applicability: Applicability::Certain, span: after, text: ";".to_owned() });
+        }
+        if goes_on {
+            diagnostic.edits.iter_mut().for_each(|edit| edit.applicability = Applicability::Suggested);
         }
     }
 

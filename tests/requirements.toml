@@ -905,6 +905,7 @@ tests = [
 tests = [
     { test = "tests/frontend/check.rs::r142_independent_errors_all_reported_in_one_run", phase = "P2" },
     { test = "tests/frontend/check.rs::r142_value_whose_type_failed_is_silent_downstream", phase = "P2" },
+    { test = "tests/frontend/syntax.rs::r142_one_slip_in_an_arm_is_at_most_one_error_and_its_certain_fix_parses", phase = "P2" },
 ]
 
 [R-143]
