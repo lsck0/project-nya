@@ -324,9 +324,12 @@ fn frames_read(console: &Arc<dyn Console>, mut send: impl FnMut(lsp_server::Mess
                     return;
                 }
             }
-            Ok(Frame::Refused(answer)) => {
+            Ok(Frame::Refused { answer, closes }) => {
                 harness::log!(Level::Warn, "cli.content_refused", text = &String::from_utf8_lossy(&answer));
                 console.output_write(&answer);
+                if closes.is_some_and(|message| !send(message)) {
+                    return;
+                }
             }
             Ok(Frame::End) => return,
             Err(error) => {

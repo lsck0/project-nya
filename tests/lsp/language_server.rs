@@ -825,14 +825,23 @@ fn a_check_refused_its_memory_ends_alone_and_the_next_request_is_answered() {
     assert!(refusals > 0, "no check was refused memory");
 }
 
-/// A message larger than the machine has room for is answered as refused and skipped, and the next one is read.
+/// A message larger than the machine has room for is answered as refused and skipped, and the next one is read. A
+/// document whose change was skipped is closed, so that nothing answers from the text before it.
 #[test]
 fn a_message_refused_its_memory_is_answered_and_the_next_one_is_read() {
     const COMMENT_BYTES: usize = 140 << 20;
     let server = RefusedServer { directory: Path::new(env!("CARGO_TARGET_TMPDIR")).join("lsp_message_refused") };
-    let opened = server.opened("big.nl", &format!("scope big;\n\n// {}\n", "x".repeat(COMMENT_BYTES)));
+    let big = format!("scope big;\n\n// {}\n", "x".repeat(COMMENT_BYTES));
+    let opened = server.opened("big.nl", &big);
     let length = opened.to_string().len();
-    let messages = server.messages(4 << 20, &[opened, server.hover(2, "main.nl"), server.hover(3, "main.nl")]);
+    let document = json!({ "uri": server.uri("other.nl"), "version": 2 });
+    let change = json!({ "textDocument": document, "contentChanges": [{ "text": big }] });
+    let changed = json!({ "jsonrpc": "2.0", "method": "textDocument/didChange", "params": change });
+    let other = server.opened("other.nl", "scope other;\n\nconst value := 1;\n");
+    let more = [opened, other, changed, server.hover(2, "other.nl"), server.hover(3, "main.nl")];
+    let messages = server.messages(4 << 20, &more);
+    let hovered = messages.iter().find(|message| message["id"] == 2).expect("the hover is answered");
+    assert!(hovered.get("error").is_some(), "the document of the skipped change is closed: {hovered}");
     let refused = messages.iter().find(|message| message.get("error").is_some()).expect("the message is refused");
     assert_eq!(refused["id"], Value::Null);
     let error = refused["error"]["message"].as_str().expect("an error has a message");

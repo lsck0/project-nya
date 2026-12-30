@@ -91,20 +91,21 @@ const FRAME_BYTES_MAX: u64 = 256 << 20;
 const HEADER_LINE_BYTES_MAX: u64 = 4096;
 const LENGTH_HEADER: &str = "content-length";
 
-/// What `frame_read` found.
+/// What `frame_read` read, `End` where the input ends. `Refused` is a whole frame whose content is no message, or one
+/// that was skipped for want of memory: `answer` is the frame that answers it, and the next one can still be read.
+/// `closes` tells the server in its place that the document closed whose change was skipped, since a later edit of a
+/// range would land in the wrong place of the text from before.
 #[derive(Debug)]
 pub enum Frame {
     Message(Message),
-    /// A whole frame whose content is no message, with the frame that answers it; the next one can still be read.
-    Refused(Vec<u8>),
-    /// The input's end.
+    Refused { answer: Vec<u8>, closes: Option<Message> },
     End,
 }
 
 /// Reads one frame of the protocol. `lsp_server::Message::read` allocates whatever length the header names and ends
 /// the session at a content that is no message; this reads what is there, up to `FRAME_BYTES_MAX`, and answers such a
-/// content, COMPILER_SPEC, LSP and the tool surface, and skips one the machine has no memory for. An error is a header
-/// after which no next frame can be found.
+/// content, COMPILER_SPEC, LSP and the tool surface, and skips one the machine has no memory for, `frame_skip`. An error
+/// is a header after which no next frame can be found.
 pub fn frame_read(input: &mut dyn BufRead) -> io::Result<Frame> {
     let _owner = owner_enter(Owner::LanguageServer);
     let invalid = |message: String| io::Error::new(io::ErrorKind::InvalidData, message);
@@ -137,33 +138,87 @@ pub fn frame_read(input: &mut dyn BufRead) -> io::Result<Frame> {
         }
     }
     let Some(length) = length else { return Err(invalid("a header without `Content-Length`".to_owned())) };
-    let mut content = content_room(length);
-    let read = match &mut content {
-        Some(content) => input.take(length).read_to_end(content)? as u64,
-        None => io::copy(&mut input.take(length), &mut io::sink())?,
+    let (read, frame) = match content_room(length) {
+        Some(mut content) => {
+            let read = input.take(length).read_to_end(&mut content)? as u64;
+            (read, content_parse(&content))
+        }
+        None => frame_skip(input, length)?,
     };
     if read < length {
         return Err(invalid(format!("the input ends after {read} of {length} bytes")));
     }
-    let Some(content) = content else {
-        let message = format!("the machine refuses memory for a message of {length} bytes");
-        return Ok(Frame::Refused(frame_refusal(&Value::Null, ErrorCode::InternalError, &message)));
-    };
+    Ok(frame)
+}
+
+fn content_parse(content: &[u8]) -> Frame {
     let message = {
         let _exempt = exempt_enter(Exemption::IncomingMessages);
-        serde_json::from_slice(&content)
+        serde_json::from_slice(content)
     };
-    Ok(match message {
+    match message {
         Ok(message) => Frame::Message(message),
         Err(error) => {
-            let (code, id) = match serde_json::from_slice::<Value>(&content) {
+            let (code, id) = match serde_json::from_slice::<Value>(content) {
                 Ok(parsed) => (ErrorCode::InvalidRequest, parsed.get("id").cloned()),
                 Err(_) => (ErrorCode::ParseError, None),
             };
-            let id = id.filter(|id| id.is_string() || id.is_number()).unwrap_or(Value::Null);
-            Frame::Refused(frame_refusal(&id, code, &error.to_string()))
+            Frame::Refused { answer: frame_refusal(id, code, &error.to_string()), closes: None }
         }
-    })
+    }
+}
+
+/// How much of the head and of the end of a skipped content is read: what is large is a document's text between them.
+const SKIPPED_PART_BYTES: usize = 4 << 10;
+
+/// Skips a content of `length` bytes and answers it under the id its head names before its parameters, whose own may
+/// hold another. The bytes read, fewer where the input ends, and the frame.
+fn frame_skip(input: &mut dyn BufRead, length: u64) -> io::Result<(u64, Frame)> {
+    let mut content = input.take(length);
+    let mut head = Vec::with_capacity(SKIPPED_PART_BYTES);
+    content.by_ref().take(SKIPPED_PART_BYTES as u64).read_to_end(&mut head)?;
+    let mut end = Vec::new();
+    loop {
+        let bytes = content.fill_buf()?;
+        let count = bytes.len();
+        if count == 0 {
+            break;
+        }
+        end.extend_from_slice(bytes);
+        end.drain(..end.len().saturating_sub(SKIPPED_PART_BYTES));
+        content.consume(count);
+    }
+    let value_find = |key: &str| part_value(&head, key).or_else(|| part_value(&end, key));
+    let id = part_value(part_before(&head, "params"), "id");
+    let is_change = value_find("method").is_some_and(|method| method == "textDocument/didChange");
+    let changed = value_find("textDocument").filter(|_| is_change).map(|document| document["uri"].clone());
+    let mut message = format!("the machine refuses memory for a message of {length} bytes");
+    if let Some(uri) = &changed {
+        message.push_str(&format!(", and {uri} is closed until the client opens it again"));
+    }
+    let closes = changed.map(|uri| {
+        let params = json!({ "textDocument": { "uri": uri } });
+        Notification { method: "textDocument/didClose".to_owned(), params }.into()
+    });
+    let answer = frame_refusal(id, ErrorCode::InternalError, &message);
+    Ok((length - content.limit(), Frame::Refused { answer, closes }))
+}
+
+/// Where `key` stands in a part of a message. No string of it reads the same, since its quotes are escaped there.
+fn key_place(part: &[u8], key: &str) -> Option<usize> {
+    let quoted = format!("\"{key}\"");
+    part.windows(quoted.len()).position(|bytes| bytes == quoted.as_bytes())
+}
+
+/// The value of the first `key` in a part of a message, `None` where the part ends inside it.
+fn part_value(part: &[u8], key: &str) -> Option<Value> {
+    let after_key = &part[key_place(part, key)? + key.len() + 2..];
+    let value = after_key.trim_ascii_start().strip_prefix(b":")?;
+    serde_json::Deserializer::from_slice(value).into_iter().next()?.ok()
+}
+
+fn part_before<'part>(part: &'part [u8], key: &str) -> &'part [u8] {
+    &part[..key_place(part, key).unwrap_or(part.len())]
 }
 
 /// Room for a content of `length` bytes, only where the machine itself gives as much three times more: the parse copies
@@ -183,7 +238,8 @@ fn content_room(length: u64) -> Option<Vec<u8>> {
 
 /// The error answer to a content that is no message, under its id, or the id `null` JSON-RPC asks for where none can be
 /// read, which `lsp_server::Response` has no form for.
-fn frame_refusal(id: &Value, code: ErrorCode, message: &str) -> Vec<u8> {
+fn frame_refusal(id: Option<Value>, code: ErrorCode, message: &str) -> Vec<u8> {
+    let id = id.filter(|id| id.is_string() || id.is_number());
     let error = json!({ "code": code as i32, "message": message });
     let content = json!({ "jsonrpc": "2.0", "id": id, "error": error }).to_string();
     format!("Content-Length: {}\r\n\r\n{content}", content.len()).into_bytes()
@@ -557,6 +613,9 @@ struct LanguageServer {
     /// By root, the order in which a file takes its diagnostics from the first program that holds it.
     programs: BTreeMap<PathBuf, Program>,
     file_places: BTreeMap<PathBuf, FilePlace>,
+    /// What changed in an update that was refused memory, which the next message takes first, `changes_take`: until
+    /// then the server holds no program.
+    changes_left: Option<BTreeSet<PathBuf>>,
     /// Counts the messages that started checks, so a later check's publish is never followed by an earlier one's.
     generation: u64,
 }
@@ -590,6 +649,7 @@ impl LanguageServer {
             documents: Documents::new(),
             programs: BTreeMap::new(),
             file_places: BTreeMap::new(),
+            changes_left: None,
             generation: 0,
         }
     }
@@ -624,14 +684,27 @@ impl LanguageServer {
                 harness::log!(Level::Debug, "lsp.message", text = &request.method);
                 shared.requests_read.fetch_add(1, Ordering::AcqRel);
                 let id = request.id.clone();
-                shared.catch(|| self.request(request)).unwrap_or_else(|stop| {
+                let is_shutdown = request.method == "shutdown";
+                let mut checks = Vec::new();
+                if self.changes_left.is_some() && !is_shutdown {
+                    match self.update_catch(|server, update| server.changes_take("", BTreeSet::new(), update)) {
+                        Ok(started) => checks = started,
+                        Err(stop) => {
+                            shared.respond(id, Err(stop_error(stop)));
+                            return checks;
+                        }
+                    }
+                }
+                let mut jobs = shared.catch(|| self.request(request)).unwrap_or_else(|stop| {
                     shared.respond(id, Err(stop_error(stop)));
                     Vec::new()
-                })
+                });
+                jobs.extend(checks);
+                jobs
             }
             Message::Notification(notification) => {
                 harness::log!(Level::Debug, "lsp.message", text = &notification.method);
-                shared.catch(|| self.notification(notification)).unwrap_or_default()
+                self.update_catch(|server, update| server.notification(notification, update)).unwrap_or_default()
             }
             // The server's request with this id registers its watcher: a client that refuses it reports no change on
             // disk, so its saves stand for them again.
@@ -759,7 +832,7 @@ impl LanguageServer {
     }
 
     /// A notification whose parameters do not parse is logged and dropped, since it has no answer.
-    fn notification(&mut self, notification: Notification) -> Vec<Job> {
+    fn notification(&mut self, notification: Notification, update: &mut Option<BTreeSet<PathBuf>>) -> Vec<Job> {
         let Notification { method, params } = notification;
         if method == "exit" {
             self.phase = Phase::Exited { shut_down: self.phase == Phase::ShutDown };
@@ -806,24 +879,70 @@ impl LanguageServer {
             _ => Ok(BTreeSet::new()),
         };
         match changed {
-            Ok(changed) => {
-                // A save can tell of a `build.nl` that came or went although no program reads one.
-                let has_moved = self.file_places_follow(&method, &changed);
-                if changed.is_empty() && !has_moved {
-                    return Vec::new();
-                }
-                self.shared.public_names.files_changed(&changed);
-                let updated = self.programs_update(&changed);
-                if matches!(method.as_str(), "textDocument/didOpen" | "textDocument/didChange") {
-                    self.checks_start_revision(&updated)
-                } else {
-                    self.checks_start(&updated)
-                }
-            }
+            Ok(changed) => self.changes_take(&method, changed, update),
             Err((_, message)) => {
                 harness::log!(Level::Warn, "lsp.notification_refused", text = &format!("{method}: {message}"));
                 Vec::new()
             }
+        }
+    }
+
+    /// Runs a message's work, which hands `changes_take` its last argument. An update that is refused memory leaves its
+    /// changes to the next message.
+    fn update_catch<Work>(&mut self, work: Work) -> Result<Vec<Job>, Stop>
+    where
+        Work: FnOnce(&mut Self, &mut Option<BTreeSet<PathBuf>>) -> Vec<Job>,
+    {
+        let shared = self.shared.clone();
+        let mut update = None;
+        let started = shared.catch(|| work(self, &mut update));
+        if let Err(Stop::OutOfMemory(message)) = &started
+            && update.is_some()
+        {
+            self.changes_left = update;
+            self.programs_drop(message);
+        }
+        started
+    }
+
+    /// Brings the programs to what a message changed, and to what an update before it left, and returns the checks this
+    /// starts. `update` holds the changes from here on, for `update_catch`.
+    fn changes_take(
+        &mut self,
+        method: &str,
+        mut changed: BTreeSet<PathBuf>,
+        update: &mut Option<BTreeSet<PathBuf>>,
+    ) -> Vec<Job> {
+        let left = self.changes_left.take();
+        let is_left = left.is_some();
+        changed.extend(left.into_iter().flatten());
+        let changed = &*update.insert(changed);
+        // A save can tell of a `build.nl` that came or went although no program reads one.
+        let has_moved = if is_left { self.file_places_find(true) } else { self.file_places_follow(method, changed) };
+        if changed.is_empty() && !has_moved {
+            return Vec::new();
+        }
+        self.shared.public_names.files_changed(changed);
+        let updated = self.programs_update(changed);
+        if is_left || matches!(method, "textDocument/didOpen" | "textDocument/didChange") {
+            self.checks_start_revision(&updated)
+        } else {
+            self.checks_start(&updated)
+        }
+    }
+
+    /// Ends every program after an update that stopped halfway, so that nothing answers from the texts before it, and
+    /// says why at each open document. The next update loads them again.
+    fn programs_drop(&mut self, message: &str) {
+        self.programs.values_mut().for_each(Program::close);
+        self.programs.clear();
+        let checked = std::mem::take(&mut *lock(&self.shared.checked));
+        for file in checked.into_values().filter(|file| file.shown) {
+            self.shared.publish_send(file.uri, None, Vec::new());
+        }
+        for document in self.documents.values() {
+            let failure = failure_published(lsp_types::Range::default(), message.to_owned());
+            self.shared.publish_send(document.uri.clone(), Some(document.version), vec![failure]);
         }
     }
 
@@ -902,10 +1021,12 @@ impl LanguageServer {
         let texts: Texts = changed
             .iter()
             .map(|path| {
-                let text = match loader::file_read(platform.files.as_ref(), path) {
-                    Ok(bytes) => Some(SourceText::read(bytes)),
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-                    Err(error) => Some(SourceText::Failed(error.to_string())),
+                // By itself, so that a file whose room is refused says so and the others are read.
+                let text = match self.shared.catch(|| loader::file_read(platform.files.as_ref(), path)) {
+                    Ok(Ok(bytes)) => Some(SourceText::read(bytes)),
+                    Ok(Err(error)) if error.kind() == io::ErrorKind::NotFound => None,
+                    Ok(Err(error)) => Some(SourceText::Failed(error.to_string())),
+                    Err(stop) => Some(SourceText::Failed(stop_error(stop).1)),
                 };
                 (path.clone(), text)
             })
@@ -1878,7 +1999,11 @@ fn requests_answered(state: &ServerState<'_>, _: &Sample, broken: &mut Broken) {
     }
 }
 
+/// Every open document belongs to a program, but after an update that was refused memory, which ended them all.
 fn documents_held(state: &ServerState<'_>, sample: &Sample, broken: &mut Broken) {
+    if state.server.changes_left.is_some() {
+        return;
+    }
     sample.each(&state.server.documents, |_, (path, _)| {
         if !state.server.programs.values().any(|program| program.holds(path)) {
             broken.item(|| path.display().to_string());
@@ -2673,6 +2798,7 @@ pub fn symbols_dump(loaded: &Loaded) -> Vec<(Map<String, Value>, String)> {
 #[cfg(test)]
 mod tests {
     use harness::jobs::{SimulatedExecutor, ThreadExecutor};
+    use harness::memory::OutOfMemory;
     use harness::sim::{DirectoryEntry, EntryKind, Faults, RealFileSystem, Seed, directory_files};
     use harness::trace::{EventKind, SessionOptions, session_begin};
 
@@ -2800,7 +2926,7 @@ mod tests {
         ] {
             let bytes = [framed(content), good.clone()].concat();
             let mut input = &bytes[..];
-            let Ok(Frame::Refused(answer)) = frame_read(&mut input) else { panic!("{content:?} is no message") };
+            let Ok(Frame::Refused { answer, .. }) = frame_read(&mut input) else { panic!("{content:?} is no message") };
             let answer = String::from_utf8(answer).expect("the answer is UTF-8");
             let (header, answer) = answer.split_once("\r\n\r\n").expect("a header");
             assert_eq!(header, format!("Content-Length: {}", answer.len()));
@@ -3313,14 +3439,22 @@ mod tests {
 
         /// What `message` made the server publish.
         fn step(&mut self, message: Message) -> Vec<(String, Option<i64>, Vec<String>)> {
+            publishes(&self.sent(message))
+        }
+
+        /// Everything the server sent for `message`.
+        fn sent(&mut self, message: Message) -> Vec<Message> {
             let jobs = self.server.handle(message);
-            self.run(jobs)
+            self.jobs_run(jobs)
         }
 
         fn run(&mut self, jobs: Vec<Job>) -> Vec<(String, Option<i64>, Vec<String>)> {
+            publishes(&self.jobs_run(jobs))
+        }
+
+        fn jobs_run(&mut self, jobs: Vec<Job>) -> Vec<Message> {
             self.executor.run(Box::new(move |spawner| jobs.into_iter().for_each(|job| spawner.spawn(job))));
-            let sent: Vec<Message> = self.client.receiver.try_iter().collect();
-            publishes(&sent)
+            self.client.receiver.try_iter().collect()
         }
 
         /// The roots of the programs the server holds.
@@ -3684,20 +3818,128 @@ mod tests {
         );
     }
 
-    /// Files that run `at_read` when `watched` is read.
+    /// Files that run `at_read` when `watched` is read, or listed where it is a directory.
     struct WatchedFiles {
         files: Arc<dyn FileSystem>,
         watched: &'static str,
         at_read: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     }
 
-    impl FileSystem for WatchedFiles {
-        fn read_into(&self, path: &Path, bytes: &mut Vec<u8>) -> io::Result<()> {
+    impl WatchedFiles {
+        fn met(&self, path: &Path) {
             if path == Path::new(self.watched)
                 && let Some(act) = lock(&self.at_read).take()
             {
                 act();
             }
+        }
+
+        /// Has the machine refuse `REFUSED_BYTES` where `watched` is met next.
+        fn refuse(&self) {
+            let refusal = OutOfMemory { wanted_bytes: REFUSED_BYTES, taken_bytes: 0 };
+            *lock(&self.at_read) = Some(Box::new(move || std::panic::panic_any(refusal)));
+        }
+    }
+
+    const REFUSED_BYTES: usize = 4_242;
+
+    fn is_refusal(message: &str) -> bool {
+        message.contains(&format!("internal error: no memory for {REFUSED_BYTES} bytes"))
+    }
+
+    /// Of two files that changed on disk, one whose read is refused memory says so and the other takes its new text.
+    #[test]
+    fn a_refused_read_of_one_changed_file_leaves_the_others_their_change() {
+        const THIRD: &str = "file:///project/third.nl";
+        let importer = "scope main;\n\nconst other := scope \"other\";\nconst third := scope \"third\";\n";
+        let plain = platform(&[("/project/other.nl", "scope other;\n"), ("/project/third.nl", "scope third;\n")]);
+        let files =
+            WatchedFiles { files: plain.files.clone(), watched: "/project/other.nl", at_read: Mutex::new(None) };
+        let files = Arc::new(files);
+        let mut steps = Steps::start(&Platform { files: files.clone(), ..plain }, watches());
+        steps.step(open(MAIN, importer));
+        for path in ["/project/other.nl", "/project/third.nl"] {
+            files.write(Path::new(path), b"scope third;\n\nconst x := ;\n").expect("the file writes");
+        }
+        files.refuse();
+        let changes = json!([{ "uri": OTHER, "type": 2 }, { "uri": THIRD, "type": 2 }]);
+        let shown = steps.step(notify("workspace/didChangeWatchedFiles", json!({ "changes": changes })));
+        let found = |wanted: &str| shown.iter().find(|(uri, ..)| uri == wanted).map(|(.., found)| found.clone());
+        assert!(found(OTHER).is_some_and(|found| found.iter().any(|message| is_refusal(message))), "{shown:?}");
+        let third = found(THIRD).unwrap_or_default();
+        assert!(!third.is_empty(), "{shown:?}");
+        assert!(!third.iter().any(|message| is_refusal(message)), "{shown:?}");
+    }
+
+    /// An edit whose update is refused memory says so at the document, and the next request answers from its text.
+    #[test]
+    fn an_edit_whose_update_is_refused_is_taken_with_the_next_message() {
+        let plain = platform(&[("/toolchain/engine/window.nl", "scope window;\n")]);
+        // A folder that does not list has every update list them all again.
+        plain.faults.paths_fail(vec![PathBuf::from("/toolchain/engine")]);
+        let files = WatchedFiles { files: plain.files.clone(), watched: "/toolchain", at_read: Mutex::new(None) };
+        let files = Arc::new(files);
+        let mut steps = Steps::start(&Platform { files: files.clone(), ..plain }, watches());
+        steps.step(open(MAIN, PUBLIC));
+        let hover = |id: i32| {
+            let place = json!({ "textDocument": { "uri": MAIN }, "position": { "line": 2, "character": 11 } });
+            ask(id, "textDocument/hover", place)
+        };
+        files.refuse();
+        let edited = PUBLIC.replace("u8", "u32");
+        let shown = steps.step(replace(MAIN, 2, &edited));
+        assert!(lock(&files.at_read).is_none(), "the update lists the toolchain's scopes");
+        // Of the update that is refused again the request says so itself.
+        files.refuse();
+        assert_eq!(response(&steps.sent(hover(1)), 1), Err(-32603));
+        let sent = steps.sent(hover(2));
+        let answer = response(&sent, 2).expect("the hover answers").to_string();
+        assert!(answer.contains("u32"), "{answer}");
+        assert_eq!(publishes(&sent), [(MAIN.to_owned(), Some(2), Vec::new())]);
+        let [(uri, version, found)] = &shown[..] else { panic!("the document says so: {shown:?}") };
+        assert_eq!((uri.as_str(), *version, found.len()), (MAIN, Some(2), 1));
+        assert!(is_refusal(&found[0]), "{found:?}");
+    }
+
+    /// What is skipped is told by its head and its end alone, in any order of its keys.
+    #[test]
+    fn a_skipped_message_is_answered_under_its_id_and_closes_the_document_it_would_have_changed() {
+        let long = "x \\\"textDocument\\\": ".repeat(2_000);
+        let change = r#""method":"textDocument/didChange""#;
+        let document = r#""textDocument": {"uri":"file:///project/main.nl","version":2}"#;
+        let changes = format!(r#""contentChanges":[{{"text":"{long}"}}]"#);
+        let closes = |content: &str| {
+            let (read, frame) = frame_skip(&mut content.as_bytes(), content.len() as u64).expect("the content reads");
+            assert_eq!(read, content.len() as u64);
+            let Frame::Refused { answer, closes } = frame else { panic!("the content is refused") };
+            let answer = String::from_utf8(answer).expect("the answer is UTF-8");
+            let (_, answer) = answer.split_once("\r\n\r\n").expect("a header");
+            let id = serde_json::from_str::<Value>(answer).expect("the answer is JSON")["id"].clone();
+            let closes = closes.map(|message| {
+                let Message::Notification(sent) = message else { panic!("a notification closes a document") };
+                (sent.method, sent.params["textDocument"]["uri"].clone())
+            });
+            (id, closes)
+        };
+        let closed = Some(("textDocument/didClose".to_owned(), json!(MAIN)));
+        for params in [format!("{document},{changes}"), format!("{changes},{document}")] {
+            for content in
+                [format!(r#"{{{change},"params":{{{params}}}}}"#), format!(r#"{{"params":{{{params}}},{change}}}"#)]
+            {
+                assert_eq!(closes(&content), (Value::Null, closed.clone()), "{}", &content[..80]);
+            }
+        }
+        let asked =
+            format!(r#"{{"id":7,"method":"textDocument/hover","params":{{{document},"id":8,"data":"{long}"}}}}"#);
+        assert_eq!(closes(&asked), (json!(7), None));
+        // An id inside the parameters is not the request's.
+        let asked = format!(r#"{{"method":"m","params":{{"id":8,"data":"{long}"}},"id":7}}"#);
+        assert_eq!(closes(&asked), (Value::Null, None));
+    }
+
+    impl FileSystem for WatchedFiles {
+        fn read_into(&self, path: &Path, bytes: &mut Vec<u8>) -> io::Result<()> {
+            self.met(path);
             self.files.read_into(path, bytes)
         }
 
@@ -3706,6 +3948,7 @@ mod tests {
         }
 
         fn entries(&self, path: &Path) -> io::Result<Vec<DirectoryEntry>> {
+            self.met(path);
             self.files.entries(path)
         }
 
