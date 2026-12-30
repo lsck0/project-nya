@@ -1662,8 +1662,8 @@ impl FunctionBuilder {
         // An edge stands in a terminator alone, the last instruction of its block.
         for block in 0..self.function.blocks.len() {
             let Block { instructions_start, instruction_count, .. } = self.function.blocks[block];
-            let Some(before_last) = instruction_count.checked_sub(1) else { continue };
-            let index = (instructions_start + before_last) as usize;
+            let Some(last) = instruction_count.checked_sub(1) else { continue };
+            let index = (instructions_start + last) as usize;
             let Instruction { opcode, operands: [first, second], .. } = self.function.instructions[index];
             let record = second as usize;
             match opcode {

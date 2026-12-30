@@ -120,7 +120,7 @@
 "crates/frontend/src/check/names.rs" = 13
 "crates/frontend/src/check/operators.rs" = 2
 "crates/frontend/src/check/patterns.rs" = 12
-"crates/frontend/src/check/places.rs" = 9
+"crates/frontend/src/check/places.rs" = 8
 "crates/frontend/src/check/scopes.rs" = 5
 "crates/frontend/src/check/shaders.rs" = 3
 "crates/frontend/src/check/shapes.rs" = 5
@@ -344,7 +344,7 @@
 "crates/frontend/src/expand.rs" = 102
 "crates/frontend/src/format.rs" = 6
 "crates/frontend/src/interpret.rs" = 24
-"crates/frontend/src/interpret/bytecode.rs" = 67
+"crates/frontend/src/interpret/bytecode.rs" = 66
 "crates/frontend/src/interpret/interning.rs" = 5
 "crates/frontend/src/interpret/memory.rs" = 22
 "crates/frontend/src/interpret/report.rs" = 2

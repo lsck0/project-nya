@@ -266,11 +266,11 @@ impl Lowerer<'_, '_> {
     /// `meta.storage_literal` over a storage: each element at its index, R-280.
     pub(super) fn elements_make(&mut self, shape: Shape, elements: [u32; 2]) -> Option<Value> {
         let input = self.input;
-        let slot = (!is_empty(shape)).then(|| self.builder.local(self.ir_type(shape)));
         let items = input.body.list(elements);
         if items.first().is_some_and(|&item| self.wanted_shape(item) == Shape::Scalar(Scalar::B1)) {
             return self.bits_make(self.ir_type(shape), items);
         }
+        let slot = (!is_empty(shape)).then(|| self.builder.local(self.ir_type(shape)));
         for (index, &element) in items.iter().enumerate() {
             let value = self.expression(element)?;
             let part = self.wanted_shape(element);

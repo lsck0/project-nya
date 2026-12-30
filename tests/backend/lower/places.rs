@@ -23,6 +23,18 @@ fn a_mutable_local_lives_in_a_slot_and_a_reading_one_does_not() {
 }
 
 #[test]
+fn a_literal_of_bits_takes_a_slot_for_its_storage_and_one_for_its_array() {
+    let declarations = "const packed := fn(first: b1) -> b1[2] {\n    return b1[2].{ first, true };\n};\n";
+    let source = exiting(declarations, "    let bits := packed(true);\n    exit(42);\n");
+    let module = program_module(&database_with(source.as_bytes()), "lower_bits_slot");
+    assert_eq!(module_verify(&module), Ok(()));
+    let packed = root_function(&module, "packed");
+    let slots = packed.instructions.iter().filter(|instruction| instruction.opcode == Opcode::Local).count();
+    assert_eq!(slots, 2);
+    assert_eq!(module_run(module).code, Some(42));
+}
+
+#[test]
 fn an_aggregate_read_from_storage_is_returned_passed_and_bound() {
     let source = b"scope main;\n\nconst io := scope \"std/io\";\n\n\
         const Named := struct {\n    count: u8;\n    text: String;\n};\n\n\
