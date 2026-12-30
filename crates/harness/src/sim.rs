@@ -1038,10 +1038,8 @@ pub trait Processes: Send + Sync {
     /// Starts the command as a child that lives until it exits or is killed, R-081; processes that start no child
     /// refuse with an `Unsupported` error naming the program.
     fn spawn(&self, command: &ProcessCommand) -> io::Result<Box<dyn Child>> {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            format!("{}: these processes start no child", command.program.display()),
-        ))
+        let message = format!("{}: these processes start no child", command.program.display());
+        Err(io::Error::new(io::ErrorKind::Unsupported, message))
     }
 }
 
@@ -1328,12 +1326,11 @@ impl Environment for RealEnvironment {
 }
 
 /// The process's standard streams; bytes written to a closed stream are dropped, and any other failed write to standard
-/// output is kept for `output_error`.
+/// output is kept for `output_error`. `stream_ends` is indexed by `ProcessStream`.
 #[derive(Default)]
 pub struct RealConsole {
     output_error: Mutex<Option<String>>,
-    output_end: Mutex<Option<StreamEnd>>,
-    error_end: Mutex<Option<StreamEnd>>,
+    stream_ends: [Mutex<Option<StreamEnd>>; 2],
 }
 
 impl RealConsole {
@@ -1347,7 +1344,7 @@ impl Console for RealConsole {
         let mut output = std::io::stdout().lock();
         if let Err(error) = output.write_all(bytes).and_then(|()| output.flush()) {
             let end = StreamEnd::from_error(&error);
-            lock(&self.output_end).get_or_insert(end);
+            lock(&self.stream_ends[ProcessStream::Output as usize]).get_or_insert(end);
             if end == StreamEnd::Failed {
                 lock(&self.output_error).get_or_insert(error.to_string());
             }
@@ -1356,15 +1353,12 @@ impl Console for RealConsole {
 
     fn error_write(&self, bytes: &[u8]) {
         if let Err(error) = std::io::stderr().lock().write_all(bytes) {
-            lock(&self.error_end).get_or_insert(StreamEnd::from_error(&error));
+            lock(&self.stream_ends[ProcessStream::Error as usize]).get_or_insert(StreamEnd::from_error(&error));
         }
     }
 
     fn stream_end(&self, stream: ProcessStream) -> Option<StreamEnd> {
-        match stream {
-            ProcessStream::Output => *lock(&self.output_end),
-            ProcessStream::Error => *lock(&self.error_end),
-        }
+        *lock(&self.stream_ends[stream as usize])
     }
 
     fn output_is_terminal(&self) -> bool {
@@ -1723,10 +1717,8 @@ fn file_place_check(files: &BTreeMap<PathBuf, SimulatedFile>, path: &Path) -> io
         return Err(error_is_directory(path));
     }
     if let Some(ancestor) = path.ancestors().skip(1).find(|ancestor| files.contains_key(*ancestor)) {
-        return Err(io::Error::new(
-            io::ErrorKind::NotADirectory,
-            format!("{}: {} is a file", path.display(), ancestor.display()),
-        ));
+        let message = format!("{}: {} is a file", path.display(), ancestor.display());
+        return Err(io::Error::new(io::ErrorKind::NotADirectory, message));
     }
     Ok(())
 }
@@ -1769,11 +1761,10 @@ fn path_resolve(path: &Path) -> io::Result<Cow<'_, Path>> {
     }
     let mut folded = PathBuf::new();
     for component in absolute.components() {
-        match component {
-            Component::ParentDir => {
-                folded.pop();
-            }
-            _ => folded.push(component),
+        if component == Component::ParentDir {
+            folded.pop();
+        } else {
+            folded.push(component);
         }
     }
     Ok(Cow::Owned(folded))
@@ -2114,10 +2105,8 @@ impl SimulatedProcesses {
 impl Processes for SimulatedProcesses {
     fn run(&self, command: &ProcessCommand) -> io::Result<ProcessOutput> {
         let Some(script) = &self.script else {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                format!("{}: the simulated platform spawns no process", command.program.display()),
-            ));
+            let message = format!("{}: the simulated platform spawns no process", command.program.display());
+            return Err(io::Error::new(io::ErrorKind::Unsupported, message));
         };
         if crate::trace::session_is_active() {
             self.faults.call_draw(STREAM_SPAWNS, FaultKind::SpawnError, &command.program)?;

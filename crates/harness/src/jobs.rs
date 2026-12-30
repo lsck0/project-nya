@@ -73,6 +73,7 @@ pub fn lock<Value>(mutex: &Mutex<Value>) -> MutexGuard<'_, Value> {
 
 /// A value on cache lines of its own, a pair of them, since the processor fetches lines by twos: threads that write it
 /// take no line from threads that read what stands beside it.
+#[derive(Default)]
 #[repr(align(128))]
 pub(crate) struct CacheAligned<Value> {
     value: Value,
@@ -143,6 +144,7 @@ fn hook_contexts_install(contexts: HookContexts) -> Vec<Box<dyn Any>> {
 // ------------------------------------------------------------------------------------------------------------ runs
 
 /// One `Executor::run`: its jobs still pending and the panic caught first among them.
+#[derive(Default)]
 struct Run {
     pending: AtomicUsize,
     finished: Mutex<bool>,
@@ -154,13 +156,7 @@ struct Run {
 
 impl Run {
     fn new(nested: bool) -> Arc<Self> {
-        Arc::new(Self {
-            pending: AtomicUsize::new(1),
-            finished: Mutex::new(false),
-            finished_signal: Condvar::new(),
-            panic_first: Mutex::new(None),
-            nested,
-        })
+        Arc::new(Self { pending: AtomicUsize::new(1), nested, ..Self::default() })
     }
 
     fn panic_keep_first(&self, caught: Caught) {
@@ -241,7 +237,7 @@ impl Drop for JobEnd<'_> {
         if let SpawnTarget::Pool(pool) = target
             && is_last
         {
-            pool.wake_all();
+            pool.sleepers_wake(Condvar::notify_all);
         }
     }
 }
@@ -267,35 +263,31 @@ pub struct Spawner {
 
 impl Spawner {
     pub fn spawn(&self, job: Job) {
-        let job_context = JobContext::capture();
-        let _owner = owner_enter(Owner::Harness);
-        let task = Task::new(job, job_context, self.run.clone());
-        // Counted once no hook can panic any more, since nobody would count it done.
-        self.run.pending.fetch_add(1, Ordering::AcqRel);
-        match &self.target {
-            SpawnTarget::Pool(pool) => pool.push(task),
-            SpawnTarget::Local(ready) => lock(ready).tasks.push_back(task),
-        }
+        self.task_push(job, false);
     }
 
     /// Spawns at priority one, COMPILER_SPEC, Parallelism: a worker takes the job only when it finds none of `spawn`'s.
     /// In a run a job waits for, it is `spawn`, since a job that waits helps with `spawn`'s jobs alone: a long one of
     /// the background would hold it up.
     pub fn spawn_background(&self, job: Job) {
-        if self.run.nested {
-            return self.spawn(job);
-        }
+        self.task_push(job, !self.run.nested);
+    }
+
+    fn task_push(&self, job: Job, is_background: bool) {
         let job_context = JobContext::capture();
         let _owner = owner_enter(Owner::Harness);
         let task = Task::new(job, job_context, self.run.clone());
+        // Counted once no hook can panic any more, since nobody would count it done.
         self.run.pending.fetch_add(1, Ordering::AcqRel);
         match &self.target {
-            SpawnTarget::Pool(pool) => {
+            SpawnTarget::Pool(pool) if is_background => {
                 pool.background.push(task);
-                // Not `wake_one`, which could wake a job that waits and takes none of the background.
-                pool.wake_all();
+                // Not one alone, which could be a job that waits and takes none of the background.
+                pool.sleepers_wake(Condvar::notify_all);
             }
-            SpawnTarget::Local(ready) => lock(ready).background.push_back(task),
+            SpawnTarget::Pool(pool) => pool.push(task),
+            SpawnTarget::Local(ready) if is_background => lock(ready).background.push_back(task),
+            SpawnTarget::Local(ready) => lock(ready).tasks.push_back(task),
         }
     }
 }
@@ -417,6 +409,7 @@ fn run_local(root: Job, mut pick: impl FnMut(usize) -> usize) {
 /// The pool's shared half: the injector, every worker's stealer and the sleep signal. `batches` holds those that still
 /// run, oldest first, and `batch_count` how many they are, which a worker that looks for work reads without the lock.
 /// `sleepers_waiting` counts the sleeping workers that wait for a run nested in a job, which take no batch.
+#[derive(Default)]
 struct Pool {
     injector: Injector<Task>,
     /// `Spawner::spawn_background`'s tasks.
@@ -434,6 +427,7 @@ struct Pool {
 /// counts itself a sleeper and then reads the epoch. All four are `SeqCst`, so one of the two sees the other and no wake
 /// is lost, while a push that finds no sleeper takes no lock and makes no system call. The epoch also rises at each batch
 /// and at each run's end, so a worker that found nothing sleeps only while nothing changed.
+#[derive(Default)]
 struct PoolSignal {
     epoch: AtomicU64,
     sleepers: AtomicUsize,
@@ -461,22 +455,15 @@ impl Pool {
         if let Some(task) = task {
             self.injector.push(task);
         }
-        self.wake_one();
+        self.sleepers_wake(Condvar::notify_one);
     }
 
-    fn wake_one(&self) {
+    /// Wakes the sleeping workers that `notify` takes, one or all.
+    fn sleepers_wake(&self, notify: fn(&Condvar)) {
         self.signal.epoch.fetch_add(1, Ordering::SeqCst);
         if self.signal.sleepers.load(Ordering::SeqCst) > 0 {
             let _sleepers_waiting = lock(&self.sleepers_waiting);
-            self.wake.notify_one();
-        }
-    }
-
-    fn wake_all(&self) {
-        self.signal.epoch.fetch_add(1, Ordering::SeqCst);
-        if self.signal.sleepers.load(Ordering::SeqCst) > 0 {
-            let _sleepers_waiting = lock(&self.sleepers_waiting);
-            self.wake.notify_all();
+            notify(&self.wake);
         }
     }
 
@@ -490,8 +477,7 @@ impl Pool {
         }
         let sleepers_waiting = lock(&self.sleepers_waiting);
         if *sleepers_waiting > 0 || count >= sleepers {
-            self.wake.notify_all();
-            return;
+            return self.wake.notify_all();
         }
         for _ in 0..count {
             self.wake.notify_one();
@@ -740,10 +726,8 @@ impl ThreadExecutor {
     /// Panics when the OS refuses a worker thread or the count is above `THREAD_COUNT_MAX`, which `try_new` returns
     /// instead.
     pub fn new(thread_count: usize) -> Self {
-        match Self::try_new(thread_count) {
-            Ok(executor) => executor,
-            Err(error) => panic!("the executor's worker threads cannot start: {error}"),
-        }
+        Self::try_new(thread_count)
+            .unwrap_or_else(|error| panic!("the executor's worker threads cannot start: {error}"))
     }
 
     /// `new`, with the OS's refusal of a worker thread as its error, and a count above `THREAD_COUNT_MAX` as an
@@ -760,17 +744,7 @@ impl ThreadExecutor {
             return Ok(Self { thread_count, pool: None, workers: Vec::new() });
         }
         let deques: Vec<Worker<Task>> = (0..thread_count).map(|_| Worker::new_lifo()).collect();
-        let pool = Arc::new(Pool {
-            injector: Injector::new(),
-            background: Injector::new(),
-            stealers: deques.iter().map(Worker::stealer).collect(),
-            batches: Mutex::new(Vec::new()),
-            batch_count: AtomicUsize::new(0),
-            signal: CacheAligned::new(PoolSignal { epoch: AtomicU64::new(0), sleepers: AtomicUsize::new(0) }),
-            sleepers_waiting: Mutex::new(0),
-            wake: Condvar::new(),
-            shutdown: AtomicBool::new(false),
-        });
+        let pool = Arc::new(Pool { stealers: deques.iter().map(Worker::stealer).collect(), ..Pool::default() });
         let mut executor = Self { thread_count, pool: Some(pool.clone()), workers: Vec::new() };
         for (index, deque) in (1..).zip(deques) {
             let pool = pool.clone();
@@ -794,8 +768,7 @@ fn worker_main(pool: Arc<Pool>, deque: Worker<Task>, index: u32) {
 impl Executor for ThreadExecutor {
     fn run(&self, root: Job) {
         let Some(pool) = &self.pool else {
-            run_local(root, |_| 0);
-            return;
+            return run_local(root, |_| 0);
         };
         let job_context = JobContext::capture();
         let _owner = owner_enter(Owner::Harness);
@@ -814,8 +787,7 @@ impl Executor for ThreadExecutor {
         if let Some(pool) = &self.pool {
             let is_small = run.range_count <= 1 && (run.caller_may_work || pool.is_own_worker());
             if run.range_count > 0 && !is_small {
-                pool.batch_run(run);
-                return;
+                return pool.batch_run(run);
             }
         }
         let mut ranges = 0..run.range_count;
@@ -831,7 +803,7 @@ impl Drop for ThreadExecutor {
     fn drop(&mut self) {
         if let Some(pool) = &self.pool {
             pool.shutdown.store(true, Ordering::Release);
-            pool.wake_all();
+            pool.sleepers_wake(Condvar::notify_all);
         }
         for worker in self.workers.drain(..) {
             let _ended = worker.join();
@@ -856,9 +828,7 @@ impl SimulatedExecutor {
     pub fn with_clock(seed: Seed, clock: Arc<dyn Clock>) -> Self {
         Self { random: Mutex::new(Random::from_seed(seed)), clock }
     }
-}
 
-impl SimulatedExecutor {
     /// Moves the clock on by one job and draws which of `count` ready ones it is.
     fn job_pick(&self, count: usize) -> usize {
         self.clock.advance(SIMULATED_JOB_NS);
@@ -877,12 +847,7 @@ impl Executor for SimulatedExecutor {
     fn ranges_run(&self, run: RangeRun) {
         self.job_pick(1);
         let mut ranges: Vec<u32> = (0..run.range_count).collect();
-        ranges_run_here(run.work, || {
-            if ranges.is_empty() {
-                return None;
-            }
-            Some(ranges.remove(self.job_pick(ranges.len())))
-        });
+        ranges_run_here(run.work, || (!ranges.is_empty()).then(|| ranges.remove(self.job_pick(ranges.len()))));
     }
 
     fn thread_count(&self) -> usize {
@@ -928,6 +893,7 @@ pub struct Watched {
 }
 
 /// What the runner thread of one `watched_run` shares with its watchdog.
+#[derive(Default)]
 struct WatchedShared {
     /// The index after the last call that returned, `end` once no call follows, or `WATCHED_ABANDONED`. Runner and
     /// watchdog each move it by one compare-exchange from the index of the running call, so a call either returned or
@@ -1028,13 +994,7 @@ pub fn watched_run<Work>(
 where
     Work: Fn(usize) + Send + Sync + 'static,
 {
-    let shared = Arc::new(WatchedShared {
-        finished: AtomicUsize::new(first),
-        started: AtomicBool::new(false),
-        done: AtomicBool::new(false),
-        panics: Mutex::new(Vec::new()),
-        not_supported: Mutex::new(None),
-    });
+    let shared = Arc::new(WatchedShared { finished: AtomicUsize::new(first), ..WatchedShared::default() });
     let runner_shared = shared.clone();
     let watching_thread = std::thread::current();
     // Read before the thread exists, so a first call that hangs before this thread looks is not counted from its end.
@@ -1185,13 +1145,7 @@ impl<Output> Mapped<Output> {
         let mut panics = self.panics.into_iter();
         self.slots.into_iter().map(move |slot| {
             // `mapped_make` checked that each item without an output has its panic, and both stand in item order.
-            match slot_output(slot) {
-                Some(output) => Ok(output),
-                None => match panics.next() {
-                    Some(panic) => Err(panic.record),
-                    None => panic!("an item of a batch has neither an output nor a panic"),
-                },
-            }
+            slot_output(slot).ok_or_else(|| panics.next().expect("an item without an output has a panic").record)
         })
     }
 
@@ -1258,10 +1212,7 @@ impl BatchItems<()> {
 
 /// The number of `items` as a batch counts them.
 pub fn item_count<Item>(items: &[Item]) -> u32 {
-    match u32::try_from(items.len()) {
-        Ok(count) => count,
-        Err(_) => panic!("{} items are more than a batch numbers", items.len()),
-    }
+    u32::try_from(items.len()).unwrap_or_else(|_| panic!("{} items are more than a batch numbers", items.len()))
 }
 
 /// A batch with its types, which the executor sees as `RangeWork`. The states are those no worker has taken. The

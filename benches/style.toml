@@ -156,7 +156,7 @@
 "crates/fuzz/src/oracle.rs" = 6
 "crates/fuzz/src/session.rs" = 2
 "crates/fuzz/src/targets.rs" = 2
-"crates/harness/src/sim.rs" = 2
+"crates/harness/src/sim.rs" = 1
 "crates/lsp/src/language_server.rs" = 3
 "crates/nya_native/src/c_abi.rs" = 1
 "crates/nya_native/src/lib.rs" = 7
